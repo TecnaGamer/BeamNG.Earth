@@ -1171,6 +1171,12 @@ def _landmark_token(spec):
     return (MATERIALS.index(LANDMARK_MATERIALS[landmarks.material(spec.facade)]), landmarks.colour(spec.facade))
 
 
+def _implausible_ml_height(height, floors, source):
+    """Is a machine-learned height (the footprint's average) no building's of the map's own floors (ML_FLOOR_M)?"""
+    return bool(height is not None and floors and source in ML_HEIGHT_SOURCES
+                and not ML_FLOOR_M[0] <= height / floors <= ML_FLOOR_M[1])
+
+
 @profile_step('Building plan')
 def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, dense=False, west_town=False,
          alpine=False, cover=None):
@@ -1253,8 +1259,7 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
         nf = 1                                          # a nave: one tall storey under a steep gable
     h = None if h is None or not np.isfinite(h) or h <= 0 else float(h)
     nf = None if nf is None or not np.isfinite(nf) or nf <= 0 else int(round(nf))
-    if h is not None and nf is not None and str(attrs.get("height_src") or "") in ML_HEIGHT_SOURCES \
-            and not (ML_FLOOR_M[0] <= h / nf <= ML_FLOOR_M[1]):
+    if _implausible_ml_height(h, nf, str(attrs.get("height_src") or "")):
         h = None            # (an ML height, the footprint's average, against the map's own floors: the floors)
     rh = attrs.get("roof_height")
     rh = float(rh) if rh is not None and np.isfinite(rh) else None
@@ -5038,6 +5043,9 @@ PART_OWN = ("roof_shape", "facade_color", "roof_color", "roof_height", "facade_m
             "roof_direction", "roof_orientation")
 
 
+PART_HEIGHTS = ("height", "min_height", "num_floors", "min_floor")
+
+
 def _parts_index(f):
     """{building id: [rows]} of a building parts layer, kept on it (the cells stay decoded in memory: every tile of
     them looks parts up again)."""
@@ -5097,7 +5105,7 @@ class _PartsOf:
         # (its own roof shape and mapped colours: hudsontadams' PR #167)
         # (and its roof height, materials and roof direction where the layer has them: a part's own roof height was read
         # and dropped, research 2026-11-10)
-        own = {k: (a[k][i] if k in a else None) for k in PART_OWN}
+        own = {k: (a[k][i] if k in a else None) for k in PART_OWN + PART_HEIGHTS}
         if self.colours is not None and "src_record" in a:
             own = self.colours.fill(own, a["src_record"][i])
         return np.stack([e, n], 1), _part_heights(a, i), own
@@ -5360,6 +5368,9 @@ PARTS_COVER_MIN = 0.5           # share of the outline the parts cover (grid sam
 PARTS_COVER_SAMPLES = 400       # about this many samples inside an outline
 PARTS_COVER_MIN_H = 2.5         # m: an outline mapped lower than this is a base or an area, not drawn under its parts
 PARTS_GROUND_M = 0.5            # m: a part whose bottom is higher than this is off the ground
+# ... but parts that all start at a grounded outline's roof (its mapped height, or its storeys) are what stands on that
+# roof: the outline is the building under them (GitHub #590, Belgorod's 17-storey blocks with their parts at 51-57 m)
+PARTS_ROOF_TOL_M = 0.5          # m: slack between a mapped roof height and a rooftop part's base
 
 
 def parts_cover(outline, part_rings):
@@ -5379,6 +5390,44 @@ def parts_cover(outline, part_rings):
     for r in part_rings:
         hit |= np.asarray(Path(np.asarray(r, np.float64)[:, :2]).contains_points(g), bool)
     return float(hit.mean())
+
+
+def _part_on_roof(p, floor_m):
+    """Part p (ring, (own height, bottom) or None, attributes), its storeys counted at its building's storey height."""
+    a = p[2] if len(p) > 2 else {}
+    if "min_floor" not in a:
+        return p
+    top, mh, nf, f0 = (float(v) if v is not None and np.isfinite(v) else None for v in (a.get(k) for k in PART_HEIGHTS))
+    f0 = max(f0 or 0.0, 0.0)
+    bottom = f0 * floor_m if mh is None else max(mh, 0.0)
+    hh = None
+    if top is not None and top > bottom + PART_MIN_THICK_M:
+        hh = (top - bottom, bottom)
+    elif nf is not None and nf > 0:
+        hh = (max(floor_m, (nf - f0) * floor_m), bottom)
+    return (p[0], hh) + tuple(p[2:])
+
+
+def _rooftop_parts(at, bparts):
+    """(the roof's height, the parts on it) of a building whose parts all stand on its outline's roof, its storeys and
+    theirs of one height; (None, bparts) for any other."""
+    for k, limit in (("min_height", PARTS_GROUND_M), ("min_floor", 0.0)):
+        bottom = at.get(k)
+        if bottom is not None and np.isfinite(bottom) and bottom > limit:
+            return None, bparts
+    h, floors = at.get("height"), at.get("num_floors")
+    h = float(h) if h is not None and np.isfinite(h) and h > 0 else None
+    floors = float(floors) if floors is not None and np.isfinite(floors) and floors >= 1 else None
+    if _implausible_ml_height(h, floors, str(at.get("height_src") or "")):
+        h = None
+    if h is None and floors is not None:
+        h = floors * FLOOR_M
+    if h is None or h < PARTS_COVER_MIN_H:
+        return None, bparts
+    parts = bparts if floors is None else [_part_on_roof(p, h / floors) for p in bparts]
+    # (a part without its own height is drawn from the ground by tile_buildings)
+    lowest = min(p[1][1] if p[1] is not None else 0.0 for p in parts)
+    return (h, parts) if abs(lowest - h) <= PARTS_ROOF_TOL_M else (None, bparts)
 
 
 def _outline_under_parts(at, bparts):
@@ -5654,7 +5703,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
             if turbines and turbine_base(e, n, turbines):
                 continue                # (a turbine's base: TURBINE_BASE_M2)
             at = {k: (a[k][i] if k in a else None) for k in
-                  ("class", "subtype", "height", "num_floors", "min_height", "roof_shape", "roof_height", "name",
+                  ("class", "subtype", "height", "num_floors", "min_height", "min_floor", "roof_shape",
+                   "roof_height", "name",
                    "facade_material", "facade_color", "roof_material", "roof_color", "roof_orientation",
                    "roof_direction", "height_src", "roof_rise")}
             if row_cols is not None and row_cols[i] != (None, None):
@@ -5725,6 +5775,9 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 if not bparts and sky_body_h is not None:   # (no part over it: the outline at its parts' height)
                     at = dict(at, height=sky_body_h, roof_height=None, roof_shape="flat", _parts_drawn=True)
                     sky_body_h = None
+            rooftop_base = None
+            if PARTS_COVER_ON and bparts and nyc_group is None and sky_body_h is None:
+                rooftop_base, bparts = _rooftop_parts(at, bparts)
             if bparts and any(p[1] is not None for p in bparts):
                 # drawn as its parts, with the building's class and one look for all of them; a part
                 # without a height takes the building's (else its lowest known part's)
@@ -5808,6 +5861,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 # have their tower's, steeple_part; Codex review of a92a4828)
                 if sky_body_h is not None:      # (the skyline's body under its tall parts: sky_body)
                     at = dict(at, height=sky_body_h, roof_height=None, roof_shape="flat", _parts_drawn=True)
+                elif rooftop_base is not None:
+                    at = dict(at, height=rooftop_base, _parts_drawn=True)
                 elif not (PARTS_COVER_ON and _outline_under_parts(at, bparts)
                           and parts_cover(np.stack([e, n], 1), [p[0] for p in bparts]) < PARTS_COVER_MIN):
                     continue
