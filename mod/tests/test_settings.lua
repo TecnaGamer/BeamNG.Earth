@@ -763,9 +763,10 @@ files[settings.FILE] = nil
 -- a bool, off by default, on the settings page; road signs off by default since version 3 (a version-2 file's true was
 -- the hidden switch's default), a version-3 file's choice kept
 do
-  local exp = { 'roadSigns', 'expNlRoadSigns', 'expRoadRevamp', 'expEuScenery', 'standalonePaths', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
+  local exp = { 'roadSigns', 'expNlRoadSigns', 'expRoadRevamp', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops',
     'expRoadBumps', 'expRoughDirt', 'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expCliffWalls',
     'expTunnelLids', 'expSubseaTunnels', 'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels',
+    'standalonePaths',
     'expRailCurves', 'expWatertight', 'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
     'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
   local inOrder = {}
