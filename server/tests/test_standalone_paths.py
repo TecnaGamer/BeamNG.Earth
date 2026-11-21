@@ -18,6 +18,7 @@ import paintlist
 import pathfootprints
 import roads
 import standalonepaths as paths
+import pathlayout
 import surface
 import vegetation
 from test_buildings import rect
@@ -55,7 +56,7 @@ class StandalonePathsTest(unittest.TestCase):
         ends = starts + [10., 0.]
         radii = np.ones(40)
         bounds = np.c_[starts - radii[:, None], ends + radii[:, None]]
-        runs = paths._outside_verges(np.array([[0., 0.], [2500., 0.]]), 2.,
+        runs = pathlayout._outside_verges(np.array([[0., 0.], [2500., 0.]]), 2.,
                                      starts, ends - starts, np.full(40, 10.), radii, bounds)
         expected = np.c_[np.r_[0., x + 12.], np.r_[x - 2., 2500.]]
         np.testing.assert_allclose([[run[0, 0], run[-1, 0]] for run in runs], expected, rtol=0., atol=1e-9)
@@ -73,7 +74,7 @@ class StandalonePathsTest(unittest.TestCase):
             self.assertFalse(self.parts(f))
         f.attrs["osm_highway"] = np.array([""] * 7 + ["construction", ""])
         f.__dict__.pop("_unbuilt", None)
-        self.assertIsNone(paths.profile(f, 7))
+        self.assertIsNone(pathlayout.profile(f, 7))
 
     def test_unlabelled_sidewalk_turns_into_an_independent_path_across_cells(self):
         street = features([[(0, 0), (100, 0)]], ["residential"])
@@ -168,11 +169,11 @@ class StandalonePathsTest(unittest.TestCase):
         points = np.array([[10., 3.], [10., 4.1], [-3., 0.], [20., 23.],
                            [22., -2.], [24., -4.], [10., 0.]])
         # All but the last centre are off the paving; shrubs/crowns still overlap it.
-        self.assertEqual(paths.keep_outside(points, blockers).tolist(), [True] * 6 + [False])
-        self.assertEqual(paths.keep_outside(points, blockers, np.full(7, 2.)).tolist(),
+        self.assertEqual(pathlayout.keep_outside(points, blockers).tolist(), [True] * 6 + [False])
+        self.assertEqual(pathlayout.keep_outside(points, blockers, np.full(7, 2.)).tolist(),
                          [False, True, False, False, False, True, False])
-        self.assertEqual(paths.keep_outside(points, [], np.full(7, 2.)).tolist(), [True] * 7)
-        self.assertEqual(paths.keep_outside([], blockers, []).size, 0)
+        self.assertEqual(pathlayout.keep_outside(points, [], np.full(7, 2.)).tolist(), [True] * 7)
+        self.assertEqual(pathlayout.keep_outside([], blockers, []).size, 0)
 
     def test_final_plant_filter_uses_each_footprint(self):
         # Shrubs need their full footprint clear, but a tree's branches may
@@ -220,7 +221,7 @@ class StandalonePathsTest(unittest.TestCase):
                 ["hydrant_eu", 64., 90., 10., 0., 1., .79, .5],
                 ["shrub", 68., 80., 10., 0., 1., 1.8, .5],
                 ["bin", 80., 70., 10., 0., 1., 1.1, .5]]
-        for cls in paths.WIDTH:
+        for cls in pathlayout.WIDTH:
             f = features([[(0, 64), (128, 64)], [(64, 0), (64, 128)]],
                          ["residential", cls], widths=[(1, 4.)])
             md = FakeMapData(f, roads.cells_of_tile(FRAME, 0, 0)[0])
@@ -248,7 +249,7 @@ class StandalonePathsTest(unittest.TestCase):
         # Its old canopy radius (1.216 m) misses the overlap at this point.
         points = np.array([[10., 4.], [10., 6.]])
         blockers = [(np.array([[0., 0.], [20., 0.]]), 2.)]
-        self.assertEqual(paths.keep_outside(points, blockers, 1.216).tolist(), [True, True])
+        self.assertEqual(pathlayout.keep_outside(points, blockers, 1.216).tolist(), [True, True])
         self.assertAlmostEqual(pathfootprints.radii('shrub', np.array([1.8]))[0], 3.31)
         items = SimpleNamespace(lon=LON + points[:, 0] / M_LON, lat=LAT + points[:, 1] / M_LAT,
                                 radius=np.full(2, 1.216), height=np.full(2, 1.8),
