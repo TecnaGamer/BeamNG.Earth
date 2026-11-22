@@ -785,6 +785,8 @@
   "settings.item.expRoadRevamp.name": "新版道路",
   "settings.item.expRoughDirt.desc": "实验功能。小土路加入坑洼和磨损倾斜路面，带来拉力赛体验。高速行驶时可能像摩托越野赛道。",
   "settings.item.expRoughDirt.name": "崎岖的土路",
+  "settings.item.expRuralBank.desc": "实验功能。干线以下的乡村道路采用从 LiDAR 高程读取的真实横向坡度：真实弯道倾斜处倾斜，平坦处平坦，最大 8 %。没有 LiDAR 的地方，主要道路在弯道处略微倾斜，小路保持水平。城镇街道、匝道、山口公路、环岛和桥梁保持横向水平。",
+  "settings.item.expRuralBank.name": "乡村道路横坡",
   "settings.item.expStaleRevisit.desc": "实验功能。更新后再次到访时，生成新版内容期间先显示旧版道路、树木、标志和地面照片。",
   "settings.item.expStaleRevisit.name": "重建时显示旧世界",
   "settings.item.expSubseaTunnels.desc": "实验功能。生成因两端未与地形完全吻合而通常被省略的海底隧道。",

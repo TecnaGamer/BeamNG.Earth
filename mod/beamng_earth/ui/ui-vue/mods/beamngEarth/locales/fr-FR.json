@@ -791,6 +791,8 @@
   "settings.item.expRoadRevamp.name": "Routes remaniées",
   "settings.item.expRoughDirt.desc": "Expérimental. Les petits chemins de terre ont des nids-de-poule et des surfaces usées et penchées, façon rallye. À grande vitesse, ils peuvent rappeler un circuit de motocross.",
   "settings.item.expRoughDirt.name": "Chemins de terre accidentés",
+  "settings.item.expRuralBank.desc": "Expérimental. Les routes de campagne, hors grands axes, prennent le dévers réel lu dans les altitudes LiDAR : inclinées là où le vrai virage l'est, à plat ailleurs, jusqu'à 8 %. Sans LiDAR, les routes principales s'inclinent légèrement dans les virages et les petites routes restent à plat. Les rues, bretelles, routes de col, ronds-points et ponts restent à plat.",
+  "settings.item.expRuralBank.name": "Dévers des routes de campagne",
   "settings.item.expStaleRevisit.desc": "Expérimental. Après une mise à jour, les lieux visités affichent les routes, arbres, panneaux et photos au sol de la version précédente pendant leur reconstruction.",
   "settings.item.expStaleRevisit.name": "Afficher l’ancien monde pendant sa reconstruction",
   "settings.item.expSubseaTunnels.desc": "Expérimental. Construit les tunnels sous-marins habituellement omis parce que leurs extrémités ne correspondent pas exactement au terrain.",

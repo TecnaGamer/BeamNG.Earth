@@ -788,6 +788,8 @@
   "settings.item.expRoadRevamp.name": "Überarbeitete Straßen",
   "settings.item.expRoughDirt.desc": "Experimentell. Kleine Erdwege bekommen Schlaglöcher und ausgefahrene, geneigte Flächen wie auf Rallyestrecken. Bei hohem Tempo kann es sich wie Motocross anfühlen.",
   "settings.item.expRoughDirt.name": "Holprige Feldwege",
+  "settings.item.expRuralBank.desc": "Experimentell. Landstraßen unterhalb der Fernstraßen erhalten die Querneigung der echten Straße aus LiDAR-Höhendaten: geneigt, wo die echte Kurve geneigt ist, sonst eben, bis zu 8 %. Ohne LiDAR neigen sich größere Straßen leicht in die Kurve, kleine bleiben eben. Stadtstraßen, Auf- und Abfahrten, Passstraßen, Kreisverkehre und Brücken bleiben quer eben.",
+  "settings.item.expRuralBank.name": "Landstraßen mit Querneigung",
   "settings.item.expStaleRevisit.desc": "Experimentell. Nach einem Update bleiben an besuchten Orten alte Straßen, Bäume, Schilder und Bodenbilder sichtbar, bis die neue Version sie aufgebaut hat.",
   "settings.item.expStaleRevisit.name": "Beim Neuaufbau die ältere Welt anzeigen",
   "settings.item.expSubseaTunnels.desc": "Experimentell. Baut Unterwassertunnel, die sonst fehlen, weil ihre Enden nicht exakt zum Gelände passen.",

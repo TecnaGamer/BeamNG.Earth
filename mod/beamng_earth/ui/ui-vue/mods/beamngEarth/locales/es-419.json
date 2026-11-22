@@ -791,6 +791,8 @@
   "settings.item.expRoadRevamp.name": "Vías renovadas",
   "settings.item.expRoughDirt.desc": "Experimental. Los caminos de tierra secundarios tienen baches y superficies gastadas e inclinadas, como en un rally. A alta velocidad pueden parecer un circuito de motocross.",
   "settings.item.expRoughDirt.name": "Caminos de tierra irregulares",
+  "settings.item.expRuralBank.desc": "Experimental. Los caminos rurales, salvo las rutas principales, toman la inclinación lateral real según la altimetría LiDAR: con peralte donde lo tiene la curva real y planos donde no, hasta un 8 %. Sin LiDAR, los caminos importantes se inclinan un poco en las curvas y los menores quedan planos. Calles, rampas, pasos de montaña, rotondas y puentes quedan planos.",
+  "settings.item.expRuralBank.name": "Caminos rurales con peralte",
   "settings.item.expStaleRevisit.desc": "Experimental. Después de actualizar, los lugares visitados muestran temporalmente las vías, árboles, señales y fotos del suelo de la versión anterior mientras se generan los nuevos datos.",
   "settings.item.expStaleRevisit.name": "Mostrar el mundo anterior durante la reconstrucción",
   "settings.item.expSubseaTunnels.desc": "Experimental. Construye los túneles submarinos que se omiten normalmente porque sus extremos no encajan exactamente con el terreno.",

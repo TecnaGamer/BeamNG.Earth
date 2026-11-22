@@ -197,6 +197,8 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expRoughDirt", type: "bool", default: false, name: "settings.item.expRoughDirt.name", desc: "settings.item.expRoughDirt.desc",
         note: RESTART_NOTE },
+      { id: "expRuralBank", type: "bool", default: false, name: "settings.item.expRuralBank.name", desc: "settings.item.expRuralBank.desc",
+        note: RESTART_NOTE },
       { id: "expWearStrips", type: "bool", default: false, name: "settings.item.expWearStrips.name", desc: "settings.item.expWearStrips.desc",
         note: RESTART_NOTE },
       { id: "expGradeGuard", type: "bool", default: false, name: "settings.item.expGradeGuard.name", desc: "settings.item.expGradeGuard.desc",

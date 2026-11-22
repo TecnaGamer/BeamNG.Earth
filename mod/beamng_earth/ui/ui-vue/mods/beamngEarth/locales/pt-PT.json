@@ -791,6 +791,8 @@
   "settings.item.expRoadRevamp.name": "Estradas renovadas",
   "settings.item.expRoughDirt.desc": "Experimental. Estradas de terra secundárias ganham buracos e piso gasto e inclinado, como num rali. A alta velocidade, podem parecer uma pista de motocrosse.",
   "settings.item.expRoughDirt.name": "Estradas de terra batida irregulares",
+  "settings.item.expRuralBank.desc": "Experimental. As estradas rurais, exceto os grandes eixos, recebem a inclinação lateral real lida da altimetria LiDAR: inclinadas onde a curva real é inclinada, planas onde não é, até 8 %. Sem LiDAR, as estradas principais inclinam ligeiramente nas curvas e as menores ficam planas. Ruas, ramos de acesso, estradas de montanha, rotundas e pontes ficam planos.",
+  "settings.item.expRuralBank.name": "Estradas rurais com inclinação",
   "settings.item.expStaleRevisit.desc": "Experimental. Após uma atualização, os locais visitados mostram as estradas, árvores, sinais e fotografias do solo da versão anterior enquanto se geram os novos dados.",
   "settings.item.expStaleRevisit.name": "Mostrar o mundo anterior durante a reconstrução",
   "settings.item.expSubseaTunnels.desc": "Experimental. Constrói túneis submarinos normalmente omitidos porque as extremidades não se encaixam exatamente no terreno.",

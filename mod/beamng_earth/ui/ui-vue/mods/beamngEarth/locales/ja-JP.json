@@ -785,6 +785,8 @@
   "settings.item.expRoadRevamp.name": "改良型道路",
   "settings.item.expRoughDirt.desc": "実験的機能です。小さな未舗装路に穴や荒れた傾斜を加え、ラリーらしくします。高速ではモトクロスのコースのように感じる場合があります。",
   "settings.item.expRoughDirt.name": "荒れた未舗装路",
+  "settings.item.expRuralBank.desc": "実験的機能です。主要幹線を除く地方道に、LiDAR標高から読み取った実際の道路の左右の傾きを付けます。実際のカーブが傾いていれば傾き、平らなら平らになります（最大8 %）。LiDARがない場所では、主要な道はカーブで緩やかに傾き、細い道は平らなままです。市街地の道路、ランプ、峠道、環状交差点、橋は平らなままです。",
+  "settings.item.expRuralBank.name": "地方道の横断勾配",
   "settings.item.expStaleRevisit.desc": "実験的機能です。更新後に訪問済みの場所を開くと、新版の生成中は旧版の道路、木、標識、地表写真を表示します。",
   "settings.item.expStaleRevisit.name": "再生成中に以前のワールドを表示",
   "settings.item.expSubseaTunnels.desc": "実験的機能です。両端が地形に正確に合わず通常は省かれる海底トンネルも生成します。",

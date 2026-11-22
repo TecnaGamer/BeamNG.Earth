@@ -794,6 +794,8 @@
   "settings.item.expRoadRevamp.name": "Nowy model dróg",
   "settings.item.expRoughDirt.desc": "Funkcja eksperymentalna. Małe drogi gruntowe otrzymują ubytki i zużytą, pochyłą nawierzchnię, co daje efekt rajdowej jazdy. Przy dużej prędkości przypominają tor motocrossowy.",
   "settings.item.expRoughDirt.name": "Nierówne drogi gruntowe",
+  "settings.item.expRuralBank.desc": "Funkcja eksperymentalna. Drogi wiejskie niższej klasy niż główne trasy dostają prawdziwe pochylenie poprzeczne z danych wysokości z lidaru: pochylone tam, gdzie pochylony jest prawdziwy zakręt, poza tym płaskie, do 8 %. Bez lidaru ważniejsze drogi lekko pochylają się na zakrętach, a boczne są płaskie. Ulice, łącznice, drogi przez przełęcze, ronda i mosty pozostają płaskie.",
+  "settings.item.expRuralBank.name": "Przechyłki na drogach wiejskich",
   "settings.item.expStaleRevisit.desc": "Funkcja eksperymentalna. Po aktualizacji odwiedzone miejsca pokazują drogi, drzewa, znaki i zdjęcia terenu z poprzedniej wersji do czasu, aż nowa wersja odbuduje obszar.",
   "settings.item.expStaleRevisit.name": "Poprzednia wersja świata podczas przebudowy",
   "settings.item.expSubseaTunnels.desc": "Funkcja eksperymentalna. Tworzy także podwodne tunele, które standardowe reguły pomijają, gdy ich zakończenia nie pasują dokładnie do terenu.",

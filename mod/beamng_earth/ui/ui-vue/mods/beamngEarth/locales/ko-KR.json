@@ -785,6 +785,8 @@
   "settings.item.expRoadRevamp.name": "개편된 도로",
   "settings.item.expRoughDirt.desc": "실험 기능입니다. 작은 흙길에 포트홀과 닳고 기울어진 노면을 추가해 랠리 느낌을 냅니다. 빠르게 달리면 모토크로스 트랙처럼 느껴질 수 있습니다.",
   "settings.item.expRoughDirt.name": "거친 비포장도로",
+  "settings.item.expRuralBank.desc": "실험 기능입니다. 주요 간선도로를 제외한 지방 도로에 LiDAR 고도에서 읽은 실제 도로의 좌우 기울기를 적용합니다. 실제 커브가 기울어 있으면 기울고 평평하면 평평하며, 최대 8 %입니다. LiDAR가 없는 곳에서는 큰 도로만 커브에서 살짝 기울고 작은 도로는 평평합니다. 시내 도로, 연결로, 산악 고갯길, 회전교차로, 교량은 평평하게 유지됩니다.",
+  "settings.item.expRuralBank.name": "지방 도로의 좌우 경사",
   "settings.item.expStaleRevisit.desc": "실험 기능입니다. 업데이트 뒤 방문한 곳에서는 새 버전이 생성되는 동안 이전 버전의 도로, 나무, 표지판과 지면 사진이 표시됩니다.",
   "settings.item.expStaleRevisit.name": "다시 생성하는 동안 이전 월드 표시",
   "settings.item.expSubseaTunnels.desc": "실험 기능입니다. 양쪽 끝이 지형에 정확히 맞지 않아 기본 규칙에서 제외되는 해저 터널도 생성합니다.",

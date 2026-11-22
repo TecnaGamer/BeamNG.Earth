@@ -788,6 +788,8 @@
   "settings.item.expRoadRevamp.name": "Revamped roads",
   "settings.item.expRoughDirt.desc": "Experimental. Minor dirt roads get potholes and worn, leaning surfaces for a rally feel. Can feel like a motocross track at speed.",
   "settings.item.expRoughDirt.name": "Rough dirt roads",
+  "settings.item.expRuralBank.desc": "Experimental. Country roads below trunk roads take the sideways tilt of the real road, read from lidar elevation: banked where the real bend is banked, level where it is level, up to 8 %. Where there is no lidar, main roads lean gently into their bends and back roads stay level. Town streets, slip roads, mountain pass roads, roundabouts and bridges stay level across.",
+  "settings.item.expRuralBank.name": "Banked country roads",
   "settings.item.expStaleRevisit.desc": "Experimental. After an update, places you visited before show the previous version's roads, trees, signs and ground photos while the new version builds them, instead of loading as a first visit.",
   "settings.item.expStaleRevisit.name": "Show the older world while rebuilding",
   "settings.item.expSubseaTunnels.desc": "Experimental. Builds undersea tunnel tubes the usual rules leave out because their ends do not fit the ground exactly.",
