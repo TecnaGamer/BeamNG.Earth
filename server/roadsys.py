@@ -135,7 +135,7 @@ def set_water_fn(fn):
 # (on: 1 / true / yes / on, revisit.switch_on; any other value off with a warning, keyed as the switch unset)
 import revisit as _revisit  # noqa: E402
 TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
-TUNNELS_KERNEL = 638        # (638: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel)
+TUNNELS_KERNEL = 639        # (639: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
 
@@ -1098,7 +1098,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         return None, None
     out = []
     cache = {tuple(sq): me}
-    # (636, T1) each line as tunnels left off the record have it (pins_near's legacy), only with the record; (638) each
+    # (636, T1) each line as tunnels left off the record have it (pins_near's legacy), only with the record; (639) each
     # tunnel range on its stroke on its own
     if TUNNELS:
         fast.require(TUNNELS_KERNEL, "RoadsysSquare.tunnel_lines")
@@ -1130,7 +1130,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
                                  round(float(np.asarray(tlo)[0]), 9), np.asarray(dt, np.float64), np.asarray(dm, np.float64)))
         for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
             if len(run) >= 2:
-                # (638: the run's cut of each tunnel range's distances, unrounded: roadsys_pins_legacy composes them)
+                # (639: the run's cut of each tunnel range's distances, unrounded: roadsys_pins_legacy composes them)
                 extra = ((np.ascontiguousarray(np.asarray(wf, np.float64)[run]), np.ascontiguousarray(np.asarray(dbase, np.float64)[run]),
                           float(hand_m), tuple((t[0], t[1], t[2], t[3], np.ascontiguousarray(t[4][run]), np.ascontiguousarray(t[5][run]))
                                                for t in tuns)),) if tuns else ()
@@ -1158,7 +1158,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
     legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): round a tunnel range on a line's stroke (within
     LEGACY_REACH_M along it; asked at the range's end nearest the line) that the record does not build (under water, or a
     record fallback: TunnelProfiles.feature_legacy) the line takes the weights and lows it had without the record (that
-    tunnel's fade, no digs at its record mouths): its floor is the old solve's. (638) Each tunnel on its own: round
+    tunnel's fade, no digs at its record mouths): its floor is the old solve's. (639) Each tunnel on its own: round
     round 4 the line's nearest tunnel decided for all, and I-395 N's mouth lost its dig to another range."""
     import math
     import dmath
@@ -1189,7 +1189,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     continue
                 for xy, pla, plo, z, half, w, share, hand, low, *extra in got:
                     if extra and legacy is not None:
-                        # (638: each tunnel range on the line's stroke on its own: a tunnel the record does not build as
+                        # (639: each tunnel range on the line's stroke on its own: a tunnel the record does not build as
                         # without the record, the record's own round the rest)
                         wf, dbase, hand_m, tuns = extra[0]
                         flags = [t[1] <= LEGACY_REACH_M and bool(legacy(t[0], t[2], t[3])) for t in tuns]

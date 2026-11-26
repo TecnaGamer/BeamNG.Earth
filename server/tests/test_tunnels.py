@@ -322,7 +322,7 @@ class Sections(unittest.TestCase):
             self.assertGreaterEqual(xs[ix].min(), 0.0 - 1e-6, sq)
 
     def test_an_underwater_box_s_mouth_band_is_cut_but_never_past_its_portal_or_beside_it(self):
-        # (BNE_ROADSYS=surface, earthfast 638) an underwater tunnel's box: its flat mouth band, level with its floor, was
+        # (BNE_ROADSYS=surface, earthfast 639) an underwater tunnel's box: its flat mouth band, level with its floor, was
         # terrain under the box's floor (Fort McHenry, 2026-11-26); cut with band, only the squares wholly on the arch
         sq, n = 1.0, 64
         xy = np.array([[0.0, 0.0], [30.0, 0.0]])
@@ -702,7 +702,7 @@ class CanonicalPool(unittest.TestCase):
 
 
 class CanonicalNetwork(unittest.TestCase):
-    """(BNE_ROADSYS=surface, TUNNEL_CANON, earthfast 638) One tunnel network, the same cells, parts and keys whichever
+    """(BNE_ROADSYS=surface, TUNNEL_CANON, earthfast 639) One tunnel network, the same cells, parts and keys whichever
     part and whichever cell's copy of it asks (TunnelProfiles._resolve_canon): a piece's copies in two cells key it
     apart (mapdata's copies have their own extents: the range's start is another fraction of each) and came into one
     network twice, and a network asked from another cell held other parts (I-395's motorway: 2, 6 or 16 parts by the
@@ -712,8 +712,8 @@ class CanonicalNetwork(unittest.TestCase):
         import fast
         import geodesy
         import mapcells
-        if getattr(fast._ef, "VERSION", 0) < 638:
-            self.skipTest("earthfast < 638")
+        if getattr(fast._ef, "VERSION", 0) < 639:
+            self.skipTest("earthfast < 639")
         lat0, lon0 = 41.8856, -87.6368
         a = mapcells.cell_of(lat0, lon0)
         b = mapcells.CellKey(a.z, a.x - 1, a.y)          # (west of a)

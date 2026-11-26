@@ -97,7 +97,7 @@ class SubseaProfileTest(unittest.TestCase):
                          "source joints must not cut new mouths")
 
     def test_side_by_side_bores_share_one_floor_eased_to_their_own_portals(self):
-        # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 638) two 14 m bores 13 m apart under a bay, the ground over the
+        # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 639) two 14 m bores 13 m apart under a bay, the ground over the
         # second 0.3 m higher on land: each floor solved under its own ground line came apart at their meeting floors
         # (Fort McHenry's 12-14 cm lips, 2026-11-26); held at the lower, each portal at its own height
         lines = [[(-1200., 0.), (1200., 0.)], [(-1200., 13.), (1200., 13.)]]

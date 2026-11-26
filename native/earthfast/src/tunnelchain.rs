@@ -736,7 +736,7 @@ pub fn portal_cover(kinds: &[i64], cover: &[f64], s: &[f64], shallow: f64, min_m
     k
 }
 
-/// (638, BNE_ROADSYS=surface) The sections of an underwater tunnel's part (subsea's floor; 1 a low box, 2 a full tube,
+/// (639, BNE_ROADSYS=surface) The sections of an underwater tunnel's part (subsea's floor; 1 a low box, 2 a full tube,
 /// never 0): inside the mapped tunnel the road is never open for want of cover (the tunnel record's rule, tunnel plan
 /// 4.2), so the dry stretches between a portal and the water are the cut-and-cover box they are, under the ground or
 /// a mound over its roof. A full tube where the ground (or the water's surface over it) is `need` or more over the
@@ -798,7 +798,7 @@ fn near_count(p: &[[f64; 2]], q: &[[f64; 2]], tol: f64) -> usize {
     }).count()
 }
 
-/// (638, BNE_ROADSYS=surface) The copies of one tunnel piece among a network's candidate parts: mapdata stitches a road's
+/// (639, BNE_ROADSYS=surface) The copies of one tunnel piece among a network's candidate parts: mapdata stitches a road's
 /// copy per map cell to its own extent, and a piece's key (roads._part_keys_new: the start of its range as a fraction
 /// of the copy) differs between copies, so one piece came into one network twice under two keys (I-395's motorway
 /// 81bf71fa@2953504 and @2953872, round 5, 2026-11-26) and a network asked from another cell held other parts.
@@ -864,7 +864,7 @@ pub fn tunnel_copy_groups<'py>(py: Python<'py>, fid: PyReadonlyArray1<'py, i64>,
         .into_iter().map(|v| v as i64).collect::<Vec<i64>>().into_pyarray(py)
 }
 
-/// (638, BNE_ROADSYS=surface) Side-by-side bores of an underwater tunnel held at one floor: the lower of the two at
+/// (639, BNE_ROADSYS=surface) Side-by-side bores of an underwater tunnel held at one floor: the lower of the two at
 /// each station, eased back to each bore's own solved floor (its pinned portal) near its ends. subsea.profiles solves
 /// each bore's floor alone under its own ground line, so two bores beside each other came a few centimetres apart
 /// where their floors meet: 12-14 cm lips between Fort McHenry's bore floors 260-330 ft in from its west portal
