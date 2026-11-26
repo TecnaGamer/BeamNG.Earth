@@ -225,7 +225,6 @@ WALL_FLAT_M = roadsmod.roadmesh.GRID_M  # ... after one terrain grid step (heigh
 OPEN_TUNNEL_EASE = os.environ.get("BNE_OPEN_TUNNEL_EASE", "on") != "off"    # (_make_cell: Plan.open_tunnel)
 TUNNEL_TAG = ":tun"          # in the fid of the tunnels' own plans (open sections, mouths): apply(roads_only) skips them
 MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a grading plan too (Grader._mouth_plans)
-MOUTH_OUT_M = float(os.environ.get("BNE_T1G_MOUTH_OUT", "0"))   # (t1g experiment) m out of a solved underwater portal
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
@@ -2684,8 +2683,7 @@ class _Planner:
         if feats is not None and len(feats):
             portals = {}
             rec_subs = set()
-            sea_subs = set()
-            secs = self._tunnel_sections(feats, key, portals=portals, rec=rec_subs, subsea=sea_subs)
+            secs = self._tunnel_sections(feats, key, portals=portals, rec=rec_subs)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
@@ -2698,7 +2696,7 @@ class _Planner:
                     # trench, the roads beside it on the cover: they keep their ground)
                     p.open_tunnel = OPEN_TUNNEL_EASE and fid.rsplit("#", 1)[0] not in covered
                     plans.append((fid + TUNNEL_TAG, p))
-            plans.extend(self._mouth_plans(secs, portals, out=sea_subs))
+            plans.extend(self._mouth_plans(secs, portals))
             covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs) if k]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
         return plans, keeps, covers, opens
@@ -7222,7 +7220,7 @@ class _Planner:
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
 
-    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, rec=None, subsea=None):
+    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, rec=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the
         floor and the sections the road tiles draw and the terrain blocks cut their holes for): kind 0 an open road at
         z, 1 a low arch, 2 a full tunnel; z the plans' (the terrain's datum: the floor less ROAD_LIFT, which apply
@@ -7278,15 +7276,13 @@ class _Planner:
                     out.append((str(sub), ts[i], pxy, np.asarray(h, np.float64) - ROAD_LIFT, kind))
                     if rec is not None and str(sub) in st.holes:    # (T1: a sub-part of the road system's record)
                         rec.add(str(sub))
-                    if subsea is not None and str(sub).split("#")[0] in getattr(st, "_subsea", ()):
-                        subsea.add(str(sub))     # (UNDERWATER_BOX: a solved underwater part's section)
                     if kind and portals is not None:
                         for at, is_mouth in zip((0, -1), st.mouth(sub)):
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)
         return out
 
     @staticmethod
-    def _mouth_plans(secs, portals=None, out=None):
+    def _mouth_plans(secs, portals=None):
         """(fid, Plan) of the covered sections' mouths: the floor MOUTH_PLAN_M into the tube from a portal (where an
         open section or nothing comes before / after it): the ground at the portal graded to the road on both sides
         of it (the grading faded from the road's plan into the ungraded hill there, and the road tile and the
@@ -7319,16 +7315,6 @@ class _Planner:
                     pxy, pzz = np.r_[xy[m], p[None]], np.r_[z[m], pz]
                 else:
                     pxy, pzz = np.r_[p[None], xy[m]], np.r_[pz, z[m]]
-                if out and fid in out and roadsmod.UNDERWATER_BOX and MOUTH_OUT_M > 0 and len(pxy) >= 2:
-                    # (t1g experiment) a solved underwater part's mouth: its floor's height MOUTH_OUT_M on out of the
-                    # portal too, so the open approach meets the floor (side-by-side portals pinned to one line)
-                    tg = pxy[0] - pxy[1] if at_start else pxy[-1] - pxy[-2]
-                    tg = tg / max(float(dnp.hypot(*tg)), 1e-9)
-                    e_ = (pxy[0] if at_start else pxy[-1]) + tg * MOUTH_OUT_M
-                    if at_start:
-                        pxy, pzz = np.r_[e_[None], pxy], np.r_[pzz[0], pzz]
-                    else:
-                        pxy, pzz = np.r_[pxy, e_[None]], np.r_[pzz, pzz[-1]]
                 if len(pxy) >= 2:
                     mp = Plan(pxy, pzz, hw)
                     mp.rank = GRADE_RANK_NONE    # (no grade rank: PR #1050's rank rule pulled the road over a

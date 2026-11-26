@@ -12600,17 +12600,8 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     subsea = _subsea_of(tunnels) or ()
     # (UNDERWATER_BOX, t1g: rows of three or more side-by-side solved underwater bores, one tube round each row; the
     # rest paired as before)
-    rows = bore_rows(parts, subsea) if subsea and os.environ.get("BNE_T1G_ROWS", "on") == "on" else []
+    rows = bore_rows(parts, subsea) if subsea else []
     in_row = {n for members, _l, _w in rows for n in members}
-    if os.environ.get("BNE_T1G_DEBUG") and subsea:      # (t1g experiment)
-        with open(os.environ["BNE_T1G_DEBUG"], "a") as fh:
-            fh.write(f"TILE {exact}\n")
-            for n, p in enumerate(parts):
-                xy_ = np.asarray(p[2])
-                fh.write(f"PART {n} {p[0]} sub={str(p[0]).split('#')[0] in subsea} w={p[1].width} {xy_[0].tolist()} "
-                         f"{xy_[-1].tolist()} z {float(p[3][0]):.3f} {float(p[3][-1]):.3f} h {getattr(tunnels, 'height', lambda f: None)(p[0])}\n")
-            for members, line, width in rows:
-                fh.write(f"ROW {members} w={width:.2f} {line[0].tolist()} {line[-1].tolist()} n={len(line)}\n")
     if in_row:
         rest = [n for n in range(len(parts)) if n not in in_row]
         twins = [(rest[i], rest[j], mid, w) for i, j, mid, w in twin_tunnels([parts[n] for n in rest], rec)]
@@ -12672,7 +12663,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             ch["tunnel_len"] = round(length, 1)             # (the whole sub-part's: sound_boxes)
                             if spec.cls in CONCRETE_WALL_CLASSES:
                                 ch["concrete"] = True   # (a major road's low arch: concrete, as its cutting's walls)
-                            for flag in ("no_tube", "tube_only", "rec", "twin_floor"):
+                            for flag in ("no_tube", "tube_only", "rec", "twin_floor", "row"):
                                 if look.get(flag):
                                     ch[flag] = True
                             if getattr(tunnels, "height", None) is not None:

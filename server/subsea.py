@@ -49,6 +49,8 @@ TWIN_EASE_GRADE = .01
 PIN_ALONG_M = 25.0
 PIN_GRADE = .04
 PIN_LOOK = 2                # samples (STEP m each) in from the portal its direction is read
+PIN_MAX_M = 0.0             # m a portal moves to the line at most (0: all the way; 0.3 m: mouth steps 0.40 -> 0.16 m at Fort
+                            # McHenry W but its lips 34 -> 63, envelope 5 -> 30 m2: the approaches follow a moved portal only half)
 
 
 def node(p):
@@ -202,29 +204,15 @@ def _profiles(owner, comp, pool):
     offsets = np.r_[0, np.cumsum([len(chains[i]["s"]) for i in active])].astype(np.int64)
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
     import roads
-    if roads.UNDERWATER_BOX and len(active) >= 2 and os.environ.get("BNE_T1G_PINS", "on") == "on":
+    if roads.UNDERWATER_BOX and len(active) >= 2:
         # (BNE_ROADSYS=surface, t1g) side-by-side portals on one line before the solve (earthfast tunnel_portal_rows)
         free = np.asarray([len(ends[node(chains[i]["xy"][at])]) == 1 for i in active for at in (0, -1)], bool)
-        if os.environ.get("BNE_T1G_ENDS") == "on" and getattr(owner, "ends", None) is not None:   # (t1g experiment)
-            for j, i in enumerate(active):
-                for e, at in enumerate((0, -1)):
-                    if free[2 * j + e] and chains[i]["depth"][at] <= .5:
-                        g_ = np.asarray(owner._ends_ground(chains[i]["xy"][[at]]), np.float64)
-                        if np.isfinite(g_).all():
-                            chains[i]["portal"] = chains[i]["portal"].copy()
-                            chains[i]["portal"][e] = float(g_[0])
         fast.require(641, "tunnel_portal_rows")
         pins = np.asarray(fast._ef.tunnel_portal_rows(
             pack([chains[i]["xy"].reshape(-1) for i in active]), offsets,
             np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
             pack([chains[i]["portal"] for i in active]), free, float(TWIN_GAP_M), float(TWIN_COS),
-            float(PIN_ALONG_M), float(TWIN_DZ_OFF_M), float(PIN_GRADE), int(PIN_LOOK)), np.float64)
-        if os.environ.get("BNE_T1G_DEBUG"):     # (t1g experiment)
-            with open(os.environ["BNE_T1G_DEBUG"], "a") as fh:
-                for j, i in enumerate(active):
-                    c_ = chains[i]
-                    fh.write(f"PIN {j} {np.round(c_['xy'][:4], 2).tolist()} {np.round(c_['xy'][-4:], 2).tolist()} free {free[2*j:2*j+2].tolist()} "
-                             f"p {c_['portal'].tolist()} -> {pins[2*j:2*j+2].tolist()} w {c_['width']}\n")
+            float(PIN_ALONG_M), float(TWIN_DZ_OFF_M), float(PIN_GRADE), int(PIN_LOOK), float(PIN_MAX_M)), np.float64)
         for j, i in enumerate(active):
             got = pins[2 * j:2 * j + 2]
             if np.isfinite(got).any():

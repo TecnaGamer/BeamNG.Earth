@@ -873,7 +873,8 @@ pub fn tunnel_copy_groups<'py>(py: Python<'py>, fid: PyReadonlyArray1<'py, i64>,
 /// line lies inside b (not past its ends), the two run within cos_par of parallel and lie within half[a] + half[b] +
 /// gap of each other; held fully while the two solved floors differ by dz_full or less, not at all from dz_off (bores
 /// at two levels), smoothly between. The hold only lowers a floor (each bore's own floor is under its bounds, the
-/// lower of two is too), and a floor's change is eased in over ease_m from each of its ends (a portal keeps its pinned
+/// lower of two is too), and a floor's change is eased in over ease_m from each of its ends (with ease_grade > 0, t1g:
+/// as long as the change near that end asks at that grade, at most ease_m; a portal keeps its pinned
 /// height; a joint with another part keeps its solved one). Iterated to a fixpoint (a row of bores: the lowest holds
 /// them all), every round from the last round's floors (Jacobi: the same answer in any order of the bores).
 /// xy: flat [x0, y0, ...] of every bore's samples, z their solved floors, s their arcs; starts: n + 1 offsets in
@@ -990,17 +991,28 @@ pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64
         }
         out
     };
-    // each end's ease length: ease_m; with ease_grade > 0 (t1g) the change the full hold makes at that end itself over
-    // ease_grade, at most ease_m: an end whose neighbours stand at its own height there (side-by-side portals pinned to
-    // one line before the solve, subsea.profiles) is held right up to it, one standing apart eased in at that grade (a
-    // fixed 40 m left Fort McHenry's bore floors 0.5-15 cm apart for 40 m in from its portals, 2026-11-26)
+    // each end's ease length: ease_m; with ease_grade > 0 (t1g) as long as the full hold's changes within ease_m of that
+    // end ask at ease_grade (each change over ease_grade less its own distance from the end), at most ease_m: an end
+    // whose neighbours stand at its own height there (side-by-side portals pinned to one line before the solve,
+    // subsea.profiles) is held right up to it, one standing apart eased in at that grade (a fixed 40 m left Fort
+    // McHenry's bore floors 0.5-15 cm apart for 40 m in from its portals, 2026-11-26)
     let mut len = vec![[ease_m, ease_m]; nb];
     if ease_grade > 0.0 && ease_m > 0.0 {
         let full = fix(&vec![1.0; np_]);
         for (b, lb) in len.iter_mut().enumerate() {
-            for (e, g) in [(0usize, starts[b]), (1usize, starts[b + 1] - 1)] {
-                lb[e] = ((full[g] - z[g]).abs() / ease_grade).min(ease_m);
+            let (i0, i1) = (starts[b], starts[b + 1]);
+            // (the ramp each change near the end needs at ease_grade beyond its own distance from the end: none where
+            // the change starts at nothing and grows no faster than ease_grade; a neighbour beside the bore only from
+            // its second station on asks the whole change over ease_grade)
+            let (mut l0, mut l1) = (0.0f64, 0.0f64);
+            for g in i0..i1 {
+                let d = (full[g] - z[g]).abs() / ease_grade;
+                let (a0, a1) = (s[g] - s[i0], s[i1 - 1] - s[g]);
+                if a0 <= ease_m { l0 = l0.max(d - a0); }
+                if a1 <= ease_m { l1 = l1.max(d - a1); }
             }
+            lb[0] = l0.min(ease_m);
+            lb[1] = l1.min(ease_m);
         }
     }
     // each station's ease from its bore's ends
@@ -1028,20 +1040,20 @@ pub fn tunnel_twin_hold<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
 }
 
 /// (641, BNE_ROADSYS=surface, t1g) Side-by-side portals of an underwater tunnel's bores pinned to one line before the
-/// solve: subsea.profiles pins each bore's free portal at the ground there, and four bores whose portals stand
-/// staggered along a skewed face (Fort McHenry's west mouth: 4.5 m apart along the road, 11-15 m across) took the
-/// ground of a DEM cut at each, 1.6 m apart over 14 m; their floors then met a few centimetres to decimetres apart,
-/// and holding them after the solve left 0.27-0.69 m mouth steps (the open approaches follow a portal only partly).
-/// Two free ends (per bore [start, end] in `free`) are side by side when their outward directions (the end against the
-/// sample `look` m in) lie within cos_par of each other, their portals within half[a] + half[b] + gap across that
-/// direction and along_max along it, their heights within dz_max; rows of them (transitively) are fitted one line
-/// p = a + b t over t, the portal's place along the row's mean direction (least squares, the slope at most grade, a
-/// then the mean of p - b t): each end's new height, NaN for an end in no row. Every sum in the ends' order (the
-/// bores' as given: subsea's chains of its sorted part keys). xy: flat [x0, y0, ...] of every bore's samples; starts: n + 1 offsets;
+/// solve: subsea.profiles pins each bore's free portal at the ground there, and Fort McHenry's four west portals,
+/// abreast 11-15 m apart, took the ground of a DEM cut at each, 1.6 m apart; their floors then met a few centimetres
+/// to decimetres apart, and holding them after the solve left 0.27-0.69 m mouth steps (the open approaches follow a
+/// portal only partly). Two free ends (per bore [start, end] in `free`) are side by side when their outward directions
+/// (the end against the sample `look` samples in) lie within cos_par of each other, their portals within half[a] +
+/// half[b] + gap across that direction and along_max along it, their heights within dz_max; rows of them
+/// (transitively) are fitted one line p = a + b t over t, the portal's place along the row's mean direction (least
+/// squares, the slope at most grade, a then the mean of p - b t), each portal moved to it by at most max_move (0: all
+/// the way): each end's new height, NaN for an end in no row. Every sum in the ends' order (the bores' as given:
+/// subsea's chains of its sorted part keys). xy: flat [x0, y0, ...] of every bore's samples; starts: n + 1 offsets;
 /// p: per bore [start, end] its portal heights. Pure.
 #[allow(clippy::too_many_arguments)]
 pub fn portal_rows(xy: &[f64], starts: &[usize], half: &[f64], p: &[f64], free: &[bool], gap: f64, cos_par: f64,
-                   along_max: f64, dz_max: f64, grade: f64, look: usize) -> Vec<f64> {
+                   along_max: f64, dz_max: f64, grade: f64, look: usize, max_move: f64) -> Vec<f64> {
     let nb = half.len();
     let mut out = vec![f64::NAN; 2 * nb];
     if starts.len() != nb + 1 || p.len() != 2 * nb || free.len() != 2 * nb || starts.windows(2).any(|w| w[1] < w[0])
@@ -1108,7 +1120,9 @@ pub fn portal_rows(xy: &[f64], starts: &[usize], half: &[f64], p: &[f64], free: 
         let slope = if stt > 1e-9 { (stp / stt).clamp(-grade, grade) } else { 0.0 };
         let a0 = pv.iter().zip(&t).map(|(pp, tt)| pp - slope * tt).sum::<f64>() / k;
         for (&i, tt) in m.iter().zip(&t) {
-            out[ends[i].0] = a0 + slope * tt;
+            let fit = a0 + slope * tt;
+            let p0 = p[ends[i].0];
+            out[ends[i].0] = if max_move > 0.0 { p0 + (fit - p0).clamp(-max_move, max_move) } else { fit };
         }
     }
     out
@@ -1174,8 +1188,8 @@ pub struct BoreRow {
 /// A row's tube runs along its longest member (the first of equal length), its line offset to the middle of the row's
 /// road surfaces and as long as every member's reach along it (beyond the longest's ends: straight on), its width the
 /// surfaces' outer edges apart (medians over the stations where every member lies beside it), its height the members'
-/// floors' mean at each station every line_step m (they are held at one floor, twin_hold). xy: flat [x0, y0, ...] of every part's
-/// points, z their floors; starts: n + 1 offsets. Pure.
+/// floors' mean at each station every line_step m (they are held at one floor, twin_hold). xy: flat [x0, y0, ...]
+/// of every part's points, z their floors; starts: n + 1 offsets. Pure.
 #[allow(clippy::too_many_arguments)]
 pub fn bore_rows(xy: &[f64], z: &[f64], starts: &[usize], half: &[f64], road: &[i64], extra: f64, share: f64,
                  dz_max: f64, step: f64, line_step: f64, join_m: f64) -> (Vec<i64>, Vec<BoreRow>) {
@@ -1328,10 +1342,10 @@ pub fn tunnel_bore_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
 pub fn tunnel_portal_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
                                half: PyReadonlyArray1<'py, f64>, p: PyReadonlyArray1<'py, f64>,
                                free: PyReadonlyArray1<'py, bool>, gap: f64, cos_par: f64, along_max: f64, dz_max: f64,
-                               grade: f64, look: usize) -> Bound<'py, PyArray1<f64>> {
+                               grade: f64, look: usize, max_move: f64) -> Bound<'py, PyArray1<f64>> {
     let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     portal_rows(xy.as_slice().unwrap(), &st, half.as_slice().unwrap(), p.as_slice().unwrap(), free.as_slice().unwrap(),
-                gap, cos_par, along_max, dz_max, grade, look).into_pyarray(py)
+                gap, cos_par, along_max, dz_max, grade, look, max_move).into_pyarray(py)
 }
 
 #[cfg(test)]
@@ -1394,13 +1408,13 @@ mod twin_tests {
 
     #[test]
     fn the_ease_scales_with_the_change_at_the_end() {
-        // portals at one height (-3.0), the floors apart inside: held right up to the portals (no ease needed)
+        // portals at one height (-3.0), the floors 0.1 m apart from the next station in: held from 0.1 / 0.01 - 4 = 6 m in
         let n = 101;
         let a: Vec<f64> = (0..n).map(|i| if i == 0 || i == n - 1 { -3.0 } else { -3.0 - 0.1 }).collect();
         let b: Vec<f64> = vec![-3.0; n];
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (11.0, 0.0, b.clone())]);
         let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.01);
-        for i in 1..n - 1 { assert!((h[n + i] - h[i]).abs() < 1e-9, "{} {} {}", i, h[i], h[n + i]); }
+        for i in 2..n - 2 { assert!((h[n + i] - h[i]).abs() < 1e-9, "{} {} {}", i, h[i], h[n + i]); }
         assert_eq!((h[n], h[2 * n - 1]), (-3.0, -3.0));
         // a portal 0.2 m over its neighbour's floor there: eased over 0.2 / 0.01 = 20 m, not 40
         let b2: Vec<f64> = (0..n).map(|i| if i == 0 { -2.8 } else { -2.9 }).collect();
@@ -1474,7 +1488,7 @@ mod row_tests {
         let (xy, _z, st) = lines(&r);
         let p = [-2.04, 0.0, -2.41, 0.0, -2.67, 0.0, -3.62, 0.0];
         let free = [true, false, true, false, true, false, true, false];
-        let out = portal_rows(&xy, &st, &[7.0; 4], &p, &free, 3.4, COS, 25.0, 2.0, 0.04, 2);
+        let out = portal_rows(&xy, &st, &[7.0; 4], &p, &free, 3.4, COS, 25.0, 2.0, 0.04, 2, 0.0);
         let pins: Vec<f64> = (0..4).map(|b| out[2 * b]).collect();
         for b in 0..4 { assert!(pins[b].is_finite() && out[2 * b + 1].is_nan()); }
         // one line, its slope at most 4 % (from the first portal to the last: 13.6 m)
@@ -1485,7 +1499,7 @@ mod row_tests {
         // apart: no row
         let r2 = [r[0], (80.0, -4.9, 400.0, 0.0, 0.0)];
         let (xy2, _z2, st2) = lines(&r2);
-        let out2 = portal_rows(&xy2, &st2, &[7.0; 2], &p[..4], &free[..4], 3.4, COS, 25.0, 2.0, 0.04, 2);
+        let out2 = portal_rows(&xy2, &st2, &[7.0; 2], &p[..4], &free[..4], 3.4, COS, 25.0, 2.0, 0.04, 2, 0.0);
         assert!(out2.iter().all(|v| v.is_nan()));
     }
 }

@@ -3240,9 +3240,12 @@ def tunnel(chunks, origin, walls=()):
         mat = 3 if stone else 5                               # (its portal faces: 2, the stone in daylight; a full
                                                             # tube's inside: 5, TUNNEL_INNER)
         sec = _tunnel_section(hw, th, low, box=low and not stone and portals.ON)    # (a major road's low tube: a box)
-        if c.get("rec"):
+        if c.get("rec") or c.get("row"):
             # (T1: a tube of the road system's record has a kerb TUBE_KERB_M high along each wall: its shoulders were one
             # with the floor's slab, two coplanar colliding faces over each lane cell (z-fighting; the Caldecott Tunnel))
+            # (t1g, BNE_ROADSYS=surface: and the one tube round a row of underwater bores, roads.bore_rows: its shoulders
+            # at the floors' mean stood 1-5 cm off the outer bores' floors where they ease to their portals, a lip all
+            # along each wall)
             sec = sec.copy()
             sec[[0, 1, -2, -1], 1] = TUBE_KERB_M
         k, m = len(mid), len(sec)

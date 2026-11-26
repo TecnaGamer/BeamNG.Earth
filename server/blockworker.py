@@ -1903,7 +1903,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     rail_rec = rail_early = None    # (BNE_RAIL_ROAD_FIT: one record of the level crossings, the track made first from it,
     if railways.RAIL_ROAD_FIT:      # the decks here for the parts it drew)
         _rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(frame, tx, ty, railways.REACH_M)]
-        _rground = railways.point_ground(frame, *_rail_ground(frame, elev, tunnels, cell_fn, rkey))
+        _rground = railways.point_ground(frame, elev, rkey)
         _rfar = railways.point_ground(frame, lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
                                       ("raw",) + tuple(rkey))
         _rbed = getattr(getattr(_s, "plan_store", None), "elev", None)
@@ -2070,7 +2070,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         mark("cliffs")
     import railways
     rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(frame, tx, ty, railways.REACH_M)]
-    rground = railways.point_ground(frame, *_rail_ground(frame, elev, tunnels, cell_fn, rkey))
+    rground = railways.point_ground(frame, elev, rkey)
     fra_kits = None                 # (the US: the FRA inventory's gates and lamps, else the road classes')
     if getattr(_s, "fra", None) is not None:
         try:
@@ -3708,27 +3708,6 @@ def _rail_tunnel_parts(frame):
         return None
     load = lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")   # noqa: E731
     return lambda box: railways.tunnel_hole_parts(frame, load, store.elev, box)
-
-
-def _rail_ground(frame, elev, tunnels, cell_fn, rkey):
-    """(the railways' point_ground source, its memo key) for a road tile: the graded ground (elev). BNE_ROADSYS=surface
-    (roads.UNDERWATER_BOX, t1g): the block's ground as the terrain has it, raised over the low arches and boxes
-    (roads.block_arch_raise over the asked points' own box: each point's height the same whichever tile asks): the track
-    over an underwater tunnel's shallow box lay on the graded ground, the terrain over the box raised round it, 5-15 cm
-    lips along Fort McHenry's east approach where the railway crosses it (2026-11-26). Off: elev, as before."""
-    import roads as roadsmod
-    if not roadsmod.UNDERWATER_BOX or tunnels is None:
-        return elev, rkey
-
-    def raised(la, lo):
-        z = elev(la, lo)
-        e, n, _ = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
-        e, n = np.asarray(e), np.asarray(n)
-        if not len(e):
-            return z
-        box = (float(e.min()) - 8.0, float(n.min()) - 8.0, float(e.max()) + 8.0, float(n.max()) + 8.0)
-        return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box)
-    return raised, ("raised",) + tuple(rkey or ())
 
 
 def tunnel_profiles(aid, frame, elev, g=None):
