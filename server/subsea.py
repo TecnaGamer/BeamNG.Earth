@@ -213,7 +213,7 @@ def _profiles(owner, comp, pool):
                         if np.isfinite(g_).all():
                             chains[i]["portal"] = chains[i]["portal"].copy()
                             chains[i]["portal"][e] = float(g_[0])
-        fast.require(640, "tunnel_portal_rows")
+        fast.require(641, "tunnel_portal_rows")
         pins = np.asarray(fast._ef.tunnel_portal_rows(
             pack([chains[i]["xy"].reshape(-1) for i in active]), offsets,
             np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
@@ -323,7 +323,7 @@ def _profiles(owner, comp, pool):
         # (BNE_ROADSYS=surface) side-by-side bores at one floor, the lower, eased back to each bore's own near its ends
         # (earthfast tunnel_twin_hold): each bore's floor solved under its own ground line left 12-14 cm lips between
         # Fort McHenry's bore floors 260-330 ft in from its west portal (2026-11-26). Off: as before.
-        fast.require(640, "tunnel_twin_hold")
+        fast.require(641, "tunnel_twin_hold")
         z = np.asarray(fast._ef.tunnel_twin_hold(
             pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64),
             pack([chains[i]["s"] for i in active]), offsets,

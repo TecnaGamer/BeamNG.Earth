@@ -561,18 +561,18 @@ def keyed_env(k):
 # network on the legacy solve) the terrain targets as without the record too (TunnelProfiles.feature_legacy); a
 # network of service ways the ground never covers (a building passage, a car park's lower deck) is a covered way at the
 # street's level, left on the legacy solve (tunnelrec._covered_way).
-# BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 640): legacy per tunnel: each tunnel range on a terrain target line's
+# BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 641): legacy per tunnel: each tunnel range on a terrain target line's
 # stroke on its own (roadsys tunnel_lines / roadsys_pins_legacy), and TunnelProfiles.feature_legacy asks only about
 # the tunnel at the point (a feature can be several tunnels: I-395's motorway).
 # BNE_ROADSYS=surface 11 (M5 round 7): ... the end at its 0.1 m key and its direction to 1e-4 instead, the same
 # whichever cells were read, and a batch of pins planned with the union's landings again (9's per-part landings and
 # 10's reads of every end's own cell cost 2-5x the CPU where the map's reads are short and never kept).
 ROADSYS_STRUCTURES_VERSION = 2
-# BNE_ROADSYS=surface 12 (earthfast 640): an underwater tunnel's dry stretches a box under the ground, never open for want
+# BNE_ROADSYS=surface 12 (earthfast 641): an underwater tunnel's dry stretches a box under the ground, never open for want
 # of cover inside its mapped extent (roads.UNDERWATER_BOX, tunnelchain.rs underwater_kinds: Fort McHenry's open
-# trenches, 2026-11-26); a tunnel network read as a fixpoint of its own cells, every piece once (earthfast 640,
+# trenches, 2026-11-26); a tunnel network read as a fixpoint of its own cells, every piece once (earthfast 641,
 # roads.TUNNEL_CANON: the same network, parts and keys from whichever part and cell).
-# BNE_ROADSYS=surface 13 (earthfast 640): an underwater tunnel's side-by-side bores at one floor (subsea TWIN_*,
+# BNE_ROADSYS=surface 13 (earthfast 641): an underwater tunnel's side-by-side bores at one floor (subsea TWIN_*,
 # tunnelchain.rs twin_hold) and its box mouths' flat band cut from the terrain (roads.tunnel_hole_mask band, lib.rs
 # tunnel_holes): the 12-14 cm lips between Fort McHenry's bore floors and the terrain level with its box floors.
 ROADSYS_SURFACE_VERSION = 13

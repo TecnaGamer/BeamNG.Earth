@@ -6113,13 +6113,13 @@ TUNNEL_STEP = 4.0       # m between tunnel profile points
 TUNNEL_WET_SHARE = 0.25 # a tunnel part with more of its points under water is left out (TunnelProfiles.wet)
 TUNNEL_WET_COVER_M = 60.0   # m: water this far over the chain's lower portal is no underwater tunnel's (_mark_drowned)
 TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far away from its ends (_mark_drowned)
-# (BNE_ROADSYS=surface, earthfast 640) An underwater tunnel's part is never open for want of cover inside its mapped
+# (BNE_ROADSYS=surface, earthfast 641) An underwater tunnel's part is never open for want of cover inside its mapped
 # extent (earthfast tunnel_underwater_kinds): a full tube where TUNNEL_COVER is over it, a low box elsewhere, a full run
 # shorter than UNDERWATER_FULL_MIN_M a box too. Off (the default mode): open below TUNNEL_COVER as before (Fort
 # McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
 UNDERWATER_BOX = roadsys.SURFACE
 UNDERWATER_FULL_MIN_M = 30.0
-# (BNE_ROADSYS=surface, earthfast 640) A tunnel network read as a fixpoint of its own cells, every piece once
+# (BNE_ROADSYS=surface, earthfast 641) A tunnel network read as a fixpoint of its own cells, every piece once
 # (TunnelProfiles._resolve_canon): the same network, parts and keys from whichever part and cell. Off: as before.
 TUNNEL_CANON = roadsys.SURFACE
 TUNNEL_COPY_TOL_M = 1.0     # m: a copy's points this near another copy's line lie on it (copies differ by <= 0.33 m)
@@ -10128,7 +10128,7 @@ class TunnelProfiles(BridgeProfiles):
         {each copy's key: its piece's key}. extra: (key, value) of a copy no cell may give (the asked part's own),
         placed among them but never a representative over a cell's copy."""
         import fast
-        fast.require(640, "tunnel_copy_groups")
+        fast.require(641, "tunnel_copy_groups")
         cands = [(k, v, (1,) + r) for k, v, r in self._cell_cands(cells)]
         if extra is not None:
             cands.append((extra[0], extra[1], (0, 0, 0, 0)))
@@ -10634,7 +10634,7 @@ class TunnelProfiles(BridgeProfiles):
                     # (Revamped: never open for want of cover inside the mapped tunnel, the record's rule: the dry
                     # stretches to the water a box under the ground, earthfast tunnel_underwater_kinds)
                     import fast
-                    fast.require(640, "tunnel_underwater_kinds")
+                    fast.require(641, "tunnel_underwater_kinds")
                     kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                         np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
@@ -11399,12 +11399,12 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
         m0, m1 = (mouths or {}).get(_fid, (True, True))
         # (a low arch: the squares from its flat mouth band, LOW_HOLE_M, up to the soil over its vault)
         # (BNE_ROADSYS=surface, UNDERWATER_BOX: an underwater tunnel's box (subsea: the parts whose underwater profile
-        # was solved) has its band cut too, earthfast 640: the band, level with the floor, was terrain under the box's
+        # was solved) has its band cut too, earthfast 641: the band, level with the floor, was terrain under the box's
         # floor, two surfaces at one height at Fort McHenry's mouths (2026-11-26). A part's own floor only: never the
         # strip between twin floors)
         band = bool(low and UNDERWATER_BOX and subsea and k_ < n_own and str(_fid).split("#")[0] in subsea)
         if band:
-            fast.require(640, "tunnel_holes band")
+            fast.require(641, "tunnel_holes band")
         fast._ef.tunnel_holes(mask, u, float(x0), float(y0), float(square), np.ascontiguousarray(xy),
                               np.ascontiguousarray(z), float(hw), float(th), bool(low), bool(m0), bool(m1),
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
@@ -12552,7 +12552,7 @@ def bore_rows(parts, subsea):
     idx = [n for n, p in enumerate(parts) if str(p[0]).split("#")[0] in subsea and len(p[2]) >= 2]
     if len(idx) < 3:
         return []
-    fast.require(640, "tunnel_bore_rows")
+    fast.require(641, "tunnel_bore_rows")
     roads_ = {}
     road = np.asarray([roads_.setdefault(_tunnel_road(parts[n][0]), len(roads_)) for n in idx], np.int64)
     xy = [np.asarray(parts[n][2], np.float64)[:, :2] for n in idx]

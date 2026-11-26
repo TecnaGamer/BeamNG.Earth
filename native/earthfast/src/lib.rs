@@ -115,6 +115,7 @@ mod fartex;
 mod photojpeg;
 mod leafon;
 mod snowlook;
+mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
 mod deshadow;
 mod colormatch;
@@ -4944,7 +4945,7 @@ const TUNNEL_WEDGE_M: f64 = 1.5;
 /// mouths (arc within end_m of a portal end flagged m0 / m1) out to hw + side_extra, whatever the height. A tube's
 /// test (and with squares a mouth's) is per engine square (the hole flag of a sample cuts the square it is the
 /// south-west corner of): any of it within hw, its four corners' ground reaching between the floor and the vault.
-/// band (640, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
+/// band (641, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
 /// on the arch (in the band or over the vault) and one in the band; else only the squares from the band up over the
 /// vault (an underwater tunnel's box: its band, level with the floor, was terrain under the floor, two surfaces at
 /// one height: Fort McHenry's box mouths, 2026-11-26). A square with a corner off the arch (beside the tube, or past
@@ -7831,6 +7832,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 625: SnowLook / snow_ela / snow_perm_possible / snow_evergreen, finish_far_photo(snow=) (snowlook.rs: the winter
     // W2 snow on the ground photos, server/snowcover.py)
     snow::py::register(m)?;
+    // 640 (W3, see the end): snowroad.rs, server/snowroad.py
+    snowroad::py::register(m)?;
     // 626: road M5 rounds 2-3 (roadsys: twins, widen_out, class / sign / rail clearance floors, mapped ranges,
     // RoadsysSegments(rails=), RSTILE06) on top of 624 and 625
     // 627: deck_shape(lhw=, nbi=): the deck ends' skew only as the abutment of a short structure's crossing, waterways
@@ -7854,13 +7857,17 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(landings::landing_chain, m)?)?;
     // 639: roadwear::puddle_plan (a tile's puddles: sags, gutters, ruts) and
     // puddle_atlas_px (their masks)
-    // 640 (the tunnel branch's kernels renumbered over dev's 637, the landings port's 638, the weather visuals' 639): tunnel plan T1 round 5, legacy per tunnel:
+    // 640 (637-639 taken on dev): winter W3 (snowroad.rs: snowroad_classes / zones / class_at / banks / look /
+    // walk_slots / crossing_discs; SnowLook's road mask by (class, zone), 15 slots)
+    // 641 (the tunnel branch's kernels renumbered over dev's 640, winter W3): tunnel plan T1 round 5, legacy per tunnel:
     // RoadsysSquare.tunnel_lines (each tunnel range on a pin line's stroke, in place of tunnel_pins' nearest one) and
     // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
     // dry stretches a box, never open for want of cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26);
     // tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network:
-    // roads.TunnelProfiles' canonical networks); tunnel_twin_hold (side-by-side underwater bores at one floor) and
-    // tunnel_holes' band (an underwater box's mouth band cut)
-    m.add("VERSION", 640)?;
+    // roads.TunnelProfiles' canonical networks); tunnel_twin_hold (side-by-side underwater bores at one floor, t1g: its
+    // ease scaled by the change at the end), tunnel_holes' band (an underwater box's mouth band cut), t1g's
+    // tunnel_portal_rows (side-by-side portals on one line before the solve) and tunnel_bore_rows (rows of 3+ bores,
+    // one tube)
+    m.add("VERSION", 641)?;
     Ok(())
 }
