@@ -284,7 +284,7 @@ def _profiles(owner, comp, pool):
         # (BNE_ROADSYS=surface) side-by-side bores at one floor, the lower, eased back to each bore's own near its ends
         # (earthfast tunnel_twin_hold): each bore's floor solved under its own ground line left 12-14 cm lips between
         # Fort McHenry's bore floors 260-330 ft in from its west portal (2026-11-26). Off: as before.
-        fast.require(640, "tunnel_twin_hold")
+        fast.require(637, "tunnel_twin_hold")
         z = np.asarray(fast._ef.tunnel_twin_hold(
             pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64),
             pack([chains[i]["s"] for i in active]), offsets,

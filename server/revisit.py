@@ -568,11 +568,11 @@ def keyed_env(k):
 # whichever cells were read, and a batch of pins planned with the union's landings again (9's per-part landings and
 # 10's reads of every end's own cell cost 2-5x the CPU where the map's reads are short and never kept).
 ROADSYS_STRUCTURES_VERSION = 2
-# BNE_ROADSYS=surface 12 (earthfast 638): an underwater tunnel's dry stretches a box under the ground, never open for want
+# BNE_ROADSYS=surface 12 (earthfast 637): an underwater tunnel's dry stretches a box under the ground, never open for want
 # of cover inside its mapped extent (roads.UNDERWATER_BOX, tunnelchain.rs underwater_kinds: Fort McHenry's open
-# trenches, 2026-11-26); a tunnel network read as a fixpoint of its own cells, every piece once (earthfast 639,
+# trenches, 2026-11-26); a tunnel network read as a fixpoint of its own cells, every piece once (earthfast 637,
 # roads.TUNNEL_CANON: the same network, parts and keys from whichever part and cell).
-# BNE_ROADSYS=surface 13 (earthfast 640): an underwater tunnel's side-by-side bores at one floor (subsea TWIN_*,
+# BNE_ROADSYS=surface 13 (earthfast 637): an underwater tunnel's side-by-side bores at one floor (subsea TWIN_*,
 # tunnelchain.rs twin_hold) and its box mouths' flat band cut from the terrain (roads.tunnel_hole_mask band, lib.rs
 # tunnel_holes): the 12-14 cm lips between Fort McHenry's bore floors and the terrain level with its box floors.
 ROADSYS_SURFACE_VERSION = 13

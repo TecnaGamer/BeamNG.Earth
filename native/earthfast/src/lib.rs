@@ -4942,7 +4942,7 @@ const TUNNEL_WEDGE_M: f64 = 1.5;
 /// mouths (arc within end_m of a portal end flagged m0 / m1) out to hw + side_extra, whatever the height. A tube's
 /// test (and with squares a mouth's) is per engine square (the hole flag of a sample cuts the square it is the
 /// south-west corner of): any of it within hw, its four corners' ground reaching between the floor and the vault.
-/// band (640, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
+/// band (637, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
 /// on the arch (in the band or over the vault) and one in the band; else only the squares from the band up over the
 /// vault (an underwater tunnel's box: its band, level with the floor, was terrain under the floor, two surfaces at
 /// one height: Fort McHenry's box mouths, 2026-11-26). A square with a corner off the arch (beside the tube, or past
@@ -7841,6 +7841,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26)
     // 639: tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network,
     // BNE_ROADSYS=surface: roads.TunnelProfiles' canonical networks)
-    m.add("VERSION", 640)?;
+    m.add("VERSION", 637)?;
     Ok(())
 }
