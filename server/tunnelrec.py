@@ -29,7 +29,8 @@ HOLE_MARGIN_M = 0.5         # m round the tube's footprint the holes reach (tunn
 HOLE_OVER_M = 1.0           # m: a square is kept where the vault top + this is under all its corners' ground
 END_PAST_M = 0.5            # m past a portal end the approach's graded ground is read (the hand-over)
 STUB_M = 5.0                # (636) m: a lone mapped tunnel shorter than this is drawn open (solve)
-STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0}
+WAY_STEP_M = 2.0            # (r4) m between the ground samples of the covered-way test (_covered_way)
+STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0, "covered_way": 0}
 _lock = threading.Lock()
 
 
@@ -61,10 +62,50 @@ def _runs(kinds):
     return [(a if n == 0 else a - 1, b, kd) for n, (a, b, kd) in enumerate(secs)]
 
 
+def _covered_way(store, keys, pool):
+    """(T1 r4) Is the network keys a covered way at the street's level: every part a service way (a building passage, a
+    car park's lower deck, a lane under a block) that the ground nowhere covers (roads.tunnel_sections, the old solve's
+    own rule, on each part: nothing TUNNEL_OPEN_COVER over the line between its ends), every end, joints too, within
+    TUNNEL_OPEN_COVER of its lowest free end (no joint inside a hill)? The plan's covered roadways (4.2 rows 1-2: the
+    building or the deck over it is the roof) are T4/T5's: the record's tube under a bare-earth ground dug them 6-8 m
+    under their street (Baltimore's building passages, Hofheim's car park under its upper deck): left on the legacy
+    solve, which draws them on the street, its digs with it (builds)."""
+    import roads
+    if any(pool[k][0] is None or getattr(pool[k][0], "cls", None) != "service" for k in keys):
+        return False
+    gfn = store._raw_ground if store.raw is not None else store._ground
+    xys = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
+    ends = [(xy[0], xy[-1]) for xy in xys]
+    eg = [np.asarray(gfn(np.stack([xy[0], xy[-1]])), np.float64).reshape(-1) for xy in xys]
+    if not all(np.isfinite(g).all() for g in eg):
+        return False
+
+    def joined(i, e):
+        return any(j != i and float(dnp.hypot(*(q - ends[i][e]))) < JOIN_M for j, pr in enumerate(ends) for q in pr)
+    free = [float(eg[i][e]) for i in range(len(keys)) for e in (0, 1) if not joined(i, e)]
+    if not free:
+        return False
+    top = min(free) + roads.TUNNEL_OPEN_COVER
+    for i, xy in enumerate(xys):
+        if float(eg[i].max()) > top:
+            return False
+        arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        if arc[-1] < 0.5:
+            continue
+        sa = np.unique(np.r_[np.arange(0.0, arc[-1], WAY_STEP_M), arc[-1]])
+        p = np.stack([dnp.interp(sa, arc, xy[:, 0]), dnp.interp(sa, arc, xy[:, 1])], 1)
+        g = np.asarray(gfn(p), np.float64)
+        if not np.isfinite(g).all():
+            return False
+        if np.asarray(roads.tunnel_sections(sa, g)[1]).any():
+            return False
+    return True
+
+
 def _prep(store, comp, pool, count=True):
     """solve's record reads for the network comp: (keys, lls, lines, sqs, [(feat, tangents, z, kinds, cmin)]), or None
-    when the record cannot build it (the legacy solve: a square not at hand, a vertex on no stroke of its feature, a
-    floor not finite). One test for the solve and for the grading's legacy targets (builds), so the two never differ."""
+    when the record does not build it (the legacy solve: a covered way at the street's level (_covered_way), a square
+    not at hand, a vertex on no stroke of its feature, a floor not finite). One test for the solve and for the grading's legacy targets (builds), so the two never differ."""
     import fast
     fast.require(KERNEL, "roadsys_tunnel_kinds")
     keys = [k for k in sorted(comp, key=str) if len(pool[k][1]) >= 2]
@@ -72,6 +113,10 @@ def _prep(store, comp, pool, count=True):
         return None
     if count:
         _count("networks")
+    if _covered_way(store, keys, pool):
+        if count:
+            _count("covered_way")
+        return None
     sf = store.frame
     lls, regs = [], []
     for k in keys:

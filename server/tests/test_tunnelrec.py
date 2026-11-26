@@ -142,5 +142,31 @@ class FallbackLegacy(unittest.TestCase):
         self.assertFalse(roads.TunnelProfiles.feature_legacy(st, "other", 40.0, -74.0), "no part of that feature")
 
 
+class CoveredWay(unittest.TestCase):
+    def test_an_uncovered_service_network_stays_on_the_legacy_solve(self):
+        # (T1 r4) service ways the ground never covers (a building passage, a car park's lower deck) are covered ways at
+        # the street's level: no record (the legacy solve draws them on the street); under a hill, a joint inside it
+        # or a road of another class, the record builds them
+        from types import SimpleNamespace
+        a = np.column_stack((np.linspace(0.0, 30.0, 7), np.zeros(7)))
+        b = np.column_stack((np.full(5, 30.0), np.linspace(0.0, 15.0, 5)))
+        pool = {("p", 0): (Spec(3.5, "service"), a), ("p", 1): (Spec(3.5, "service"), b)}
+
+        def ground(fn):
+            return SimpleNamespace(raw=None, _ground=lambda xy: fn(np.asarray(xy, np.float64)))
+        flat = ground(lambda xy: np.full(len(xy), 10.0))
+        hill = ground(lambda xy: 10.0 + 12.0 * np.exp(-((xy[:, 0] - 15.0) / 6.0) ** 2))
+        knob = ground(lambda xy: 10.0 + 12.0 * np.exp(-(np.hypot(xy[:, 0] - 30.0, xy[:, 1]) / 5.0) ** 2))
+        keys = sorted(pool, key=str)
+        self.assertTrue(tunnelrec._covered_way(flat, keys, pool))
+        self.assertFalse(tunnelrec.builds(flat, set(pool), pool))
+        self.assertIsNone(tunnelrec.solve(flat, set(pool), pool))
+        self.assertFalse(tunnelrec._covered_way(hill, keys, pool), "under a hill: a tunnel")
+        self.assertFalse(tunnelrec._covered_way(knob, keys, pool), "a joint inside a hill")
+        main = dict(pool)
+        main[("p", 1)] = (Spec(7.0, "primary"), b)
+        self.assertFalse(tunnelrec._covered_way(flat, keys, main), "another class: the record's")
+
+
 if __name__ == "__main__":
     unittest.main()

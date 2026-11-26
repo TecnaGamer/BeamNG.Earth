@@ -537,7 +537,9 @@ def keyed_env(k):
 # BNE_ROADSYS=surface 10 (M5 round 7): each deck end's landing from the copy of the cell the end lies in
 # (grading._landings_in), whichever cells were read round the points.
 # BNE_ROADSYS_TUNNELS 4 (T1 round 4): round a record fallback (a short or failed square, an unmatched vertex: the
-# network on the legacy solve) the terrain targets as without the record too (TunnelProfiles.feature_legacy).
+# network on the legacy solve) the terrain targets as without the record too (TunnelProfiles.feature_legacy); a
+# network of service ways the ground never covers (a building passage, a car park's lower deck) is a covered way at the
+# street's level, left on the legacy solve (tunnelrec._covered_way).
 ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 10
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
