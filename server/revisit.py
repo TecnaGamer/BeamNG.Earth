@@ -572,7 +572,10 @@ ROADSYS_STRUCTURES_VERSION = 2
 # of cover inside its mapped extent (roads.UNDERWATER_BOX, tunnelchain.rs underwater_kinds: Fort McHenry's open
 # trenches, 2026-11-26); a tunnel network read as a fixpoint of its own cells, every piece once (earthfast 639,
 # roads.TUNNEL_CANON: the same network, parts and keys from whichever part and cell).
-ROADSYS_SURFACE_VERSION = 12
+# BNE_ROADSYS=surface 13 (earthfast 640): an underwater tunnel's side-by-side bores at one floor (subsea TWIN_*,
+# tunnelchain.rs twin_hold) and its box mouths' flat band cut from the terrain (roads.tunnel_hole_mask band, lib.rs
+# tunnel_holes): the 12-14 cm lips between Fort McHenry's bore floors and the terrain level with its box floors.
+ROADSYS_SURFACE_VERSION = 13
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,

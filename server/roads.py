@@ -10027,6 +10027,12 @@ class TunnelProfiles(BridgeProfiles):
         self.holes = {}             # (T1, BNE_ROADSYS_TUNNELS) sub-part fid -> its holes' reach in from its start / end
                                     # portal (the road system's record, tunnelrec.py; 0: no portal there)
 
+    @property
+    def subsea(self):
+        """The part ids whose underwater profile was solved (tunnel_hole_mask's box mouth bands)."""
+        with self.lock:
+            return frozenset(self._subsea)
+
     def _raw_ground(self, xy):
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
         return self.frame.geodetic_to_enu(la, lo, np.asarray(self.raw(la, lo), np.float64))[2]
@@ -11296,6 +11302,15 @@ class ChainView:
     mouths = property(lambda self: self._merged("mouths"))
     holes = property(lambda self: self._merged("holes"))
 
+    @property
+    def subsea(self):
+        """The part ids of every store's solved underwater profiles (TunnelProfiles.subsea)."""
+        out = set()
+        for st in self._stores():
+            with st.lock:
+                out |= set(getattr(st, "_subsea", ()) or ())
+        return frozenset(out)
+
     def _sub(self, method, fid, default):
         for st in self._stores():
             with st.lock:
@@ -11335,12 +11350,13 @@ LOW_HOLE_STEP = roadmesh.GRID_M + 0.5  # ... the cut a terrain grid step further
 TUNNEL_HOLE_MARGIN = 0.5    # m around the tube a portal's terrain hole reaches (above, below and sideways)
 
 
-def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None):
+def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea=None):
     """Where the terrain block (heights u [iy, ix]: sample (ix, iy) at (cx - half + ix * square, cy - half +
     iy * square), half = n * square / 2) must be a hole for the tunnels `parts` ([(fid, spec, xy, z, lon)]: a
     TunnelProfiles' parts): the samples over a tube's footprint whose ground lies between its floor and its
     vault (+- TUNNEL_HOLE_MARGIN): the portals' openings into the hillside (the ground over the vault stays, as
-    does ground under a tube crossing a hollow). Pure."""
+    does ground under a tube crossing a hollow). subsea: the part ids of solved underwater profiles
+    (TunnelProfiles.subsea; their boxes' mouth bands cut too, UNDERWATER_BOX). Pure."""
     import fast
     import roadmesh
     n = u.shape[0]
@@ -11374,10 +11390,17 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None):
         # the Rust kernel: the samples over the part between its floor and vault (a low arch: its mouths only)
         m0, m1 = (mouths or {}).get(_fid, (True, True))
         # (a low arch: the squares from its flat mouth band, LOW_HOLE_M, up to the soil over its vault)
+        # (BNE_ROADSYS=surface, UNDERWATER_BOX: an underwater tunnel's box (subsea: the parts whose underwater profile
+        # was solved) has its band cut too, earthfast 640: the band, level with the floor, was terrain under the box's
+        # floor, two surfaces at one height at Fort McHenry's mouths (2026-11-26). A part's own floor only: never the
+        # strip between twin floors)
+        band = bool(low and UNDERWATER_BOX and subsea and k_ < n_own and str(_fid).split("#")[0] in subsea)
+        if band:
+            fast.require(640, "tunnel_holes band")
         fast._ef.tunnel_holes(mask, u, float(x0), float(y0), float(square), np.ascontiguousarray(xy),
                               np.ascontiguousarray(z), float(hw), float(th), bool(low), bool(m0), bool(m1),
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
-                              float(ARCH_SIDE_M + 1.0), not low)
+                              float(ARCH_SIDE_M + 1.0), not low, *((True,) if band else ()))
     return mask
 
 
@@ -11484,6 +11507,14 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
         return z
 
 
+def _subsea_of(tunnels):
+    """The part ids of a TunnelProfiles' (or a ChainView's stores') solved underwater profiles, for tunnel_hole_mask's
+    box mouth bands (UNDERWATER_BOX only: None otherwise, as before)."""
+    if not UNDERWATER_BOX:
+        return None
+    return getattr(tunnels, "subsea", None)
+
+
 def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts=None):
     """tunnel_hole_mask for a terrain block being built (heightmap.generate's keep: lat, lon, u), its tunnels from
     the map cells under it (cell_fn(key) -> roads Features) through the anchor's TunnelProfiles. rail_parts: box ->
@@ -11524,12 +11555,12 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
                                getattr(tunnels, "holes", {}) or {})
         if rest:
             mask |= tunnel_hole_mask(rest, u, cx, cy, square, getattr(tunnels, "heights", None),
-                                     getattr(tunnels, "mouths", None))
+                                     getattr(tunnels, "mouths", None), _subsea_of(tunnels))
         if mask.any():
             mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square)
     elif parts:
         mask = tunnel_hole_mask(parts, u, cx, cy, square, getattr(tunnels, "heights", None),
-                                getattr(tunnels, "mouths", None))
+                                getattr(tunnels, "mouths", None), _subsea_of(tunnels))
         if mask is not None and mask.any():
             mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square)
     if rail:

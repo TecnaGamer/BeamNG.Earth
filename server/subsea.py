@@ -29,6 +29,15 @@ COVER = 8.
 # only under the ground: Fort McHenry's floor 1 m under the lots for 100 m at its east portal, the box's vault 4 m
 # over them (2026-11-26). Off: as before.
 BOX_NEED_M = 5.6
+# (BNE_ROADSYS=surface, roads.UNDERWATER_BOX) Bores side by side held at one floor (earthfast tunnel_twin_hold): near
+# parallel (25 deg), their lines apart by at most their half widths + TWIN_GAP_M (the mesher's twin reach, roads.
+# twin_tunnels: two shoulders and a metre), their solved floors within TWIN_DZ_FULL_M (fully) to TWIN_DZ_OFF_M (not at
+# all: two levels, roads.TWIN_DZ_M), the change eased in over TWIN_EASE_M from each bore's ends (its pinned portals).
+TWIN_GAP_M = 3.4
+TWIN_COS = 0.9063077870366499
+TWIN_DZ_FULL_M = 1.0
+TWIN_DZ_OFF_M = 2.0
+TWIN_EASE_M = 40.0
 
 
 def node(p):
@@ -270,6 +279,17 @@ def _profiles(owner, comp, pool):
                 owner, [c["xy"][e] for c in chains for e in (0, -1)], f"its bores cannot be solved ({info['status']})"):
             return LEFT_OUT
         return None
+    import roads
+    if roads.UNDERWATER_BOX and len(active) >= 2:
+        # (BNE_ROADSYS=surface) side-by-side bores at one floor, the lower, eased back to each bore's own near its ends
+        # (earthfast tunnel_twin_hold): each bore's floor solved under its own ground line left 12-14 cm lips between
+        # Fort McHenry's bore floors 260-330 ft in from its west portal (2026-11-26). Off: as before.
+        fast.require(640, "tunnel_twin_hold")
+        z = np.asarray(fast._ef.tunnel_twin_hold(
+            pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64),
+            pack([chains[i]["s"] for i in active]), offsets,
+            np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
+            float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M)))
     result = {}
     for k, (i, s) in locations.items():
         if i in local:

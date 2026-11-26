@@ -864,6 +864,206 @@ pub fn tunnel_copy_groups<'py>(py: Python<'py>, fid: PyReadonlyArray1<'py, i64>,
         .into_iter().map(|v| v as i64).collect::<Vec<i64>>().into_pyarray(py)
 }
 
+/// (640, BNE_ROADSYS=surface) Side-by-side bores of an underwater tunnel held at one floor: the lower of the two at
+/// each station, eased back to each bore's own solved floor (its pinned portal) near its ends. subsea.profiles solves
+/// each bore's floor alone under its own ground line, so two bores beside each other came a few centimetres apart
+/// where their floors meet: 12-14 cm lips between Fort McHenry's bore floors 260-330 ft in from its west portal
+/// (2026-11-26). Modelled on the T1 record's twin rule (roadsys prof.rs twin_pairs: near parallel within cos_par,
+/// apart by at most their half widths + gap): a station of bore a is held by bore b where its nearest point on b's
+/// line lies inside b (not past its ends), the two run within cos_par of parallel and lie within half[a] + half[b] +
+/// gap of each other; held fully while the two solved floors differ by dz_full or less, not at all from dz_off (bores
+/// at two levels), smoothly between. The hold only lowers a floor (each bore's own floor is under its bounds, the
+/// lower of two is too), and a floor's change is eased in over ease_m from each of its ends (a portal keeps its pinned
+/// height; a joint with another part keeps its solved one). Iterated to a fixpoint (a row of bores: the lowest holds
+/// them all), every round from the last round's floors (Jacobi: the same answer in any order of the bores).
+/// xy: flat [x0, y0, ...] of every bore's samples, z their solved floors, s their arcs; starts: n + 1 offsets in
+/// samples; half: per bore its half width. Pure: comparisons, IEEE products, sums and sqrt only.
+#[allow(clippy::too_many_arguments)]
+pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64], gap: f64, cos_par: f64,
+                 dz_full: f64, dz_off: f64, ease_m: f64) -> Vec<f64> {
+    let nb = half.len();
+    let np_ = z.len();
+    let mut out = z.to_vec();
+    if nb < 2 || starts.len() != nb + 1 || xy.len() != 2 * np_ || s.len() != np_ || starts[nb] != np_
+        || starts.windows(2).any(|w| w[1] < w[0]) {
+        return out;
+    }
+    let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
+    let mut chain_of = vec![0usize; np_];
+    for b in 0..nb {
+        for c in &mut chain_of[starts[b]..starts[b + 1]] {
+            *c = b;
+        }
+    }
+    // the bores' segments (k, k + 1 within one bore) in a grid of CELL squares by their boxes
+    const CELL: f64 = 16.0;
+    let hmax = half.iter().cloned().fold(0.0f64, f64::max);
+    let reach = 2.0 * hmax + gap.max(0.0);
+    let key = |v: f64| (v / CELL).floor() as i64;
+    let mut grid: std::collections::BTreeMap<(i64, i64), Vec<usize>> = std::collections::BTreeMap::new();
+    for b in 0..nb {
+        for k in starts[b]..starts[b + 1].saturating_sub(1) {
+            let (p, q) = (pt(k), pt(k + 1));
+            for gx in key(p[0].min(q[0]))..=key(p[0].max(q[0])) {
+                for gy in key(p[1].min(q[1]))..=key(p[1].max(q[1])) {
+                    grid.entry((gx, gy)).or_default().push(k);
+                }
+            }
+        }
+    }
+    let smooth = |x: f64| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+    // per station: the bores holding it, (segment k on that bore, its fraction t, weight by the floors' difference)
+    let mut held: Vec<Vec<(usize, f64, f64)>> = vec![Vec::new(); np_];
+    let mut cand: Vec<usize> = Vec::new();
+    for a in 0..nb {
+        let (i0, i1) = (starts[a], starts[a + 1]);
+        if i1 < i0 + 2 { continue; }
+        for g in i0..i1 {
+            let p = pt(g);
+            let (u, v) = (pt(if g > i0 { g - 1 } else { g }), pt(if g + 1 < i1 { g + 1 } else { g }));
+            let (tx, ty) = (v[0] - u[0], v[1] - u[1]);
+            let tl = (tx * tx + ty * ty).sqrt();
+            if !(tl > 0.0) { continue; }
+            let ta = [tx / tl, ty / tl];
+            cand.clear();
+            for gx in key(p[0] - reach)..=key(p[0] + reach) {
+                for gy in key(p[1] - reach)..=key(p[1] + reach) {
+                    if let Some(v) = grid.get(&(gx, gy)) { cand.extend(v.iter().copied().filter(|&k| chain_of[k] != a)); }
+                }
+            }
+            cand.sort_unstable();
+            cand.dedup();
+            // the nearest point on each other bore (the first segment of equal distance)
+            let mut best: Vec<(usize, f64, usize, f64, f64)> = Vec::new();     // (bore, d2, k, t, t0)
+            for &k in &cand {
+                let b = chain_of[k];
+                let (aa, bb) = (pt(k), pt(k + 1));
+                let (dx, dy) = (bb[0] - aa[0], bb[1] - aa[1]);
+                let l2 = dx * dx + dy * dy;
+                if !(l2 > 0.0) { continue; }
+                let t0 = ((p[0] - aa[0]) * dx + (p[1] - aa[1]) * dy) / l2;
+                let t = t0.clamp(0.0, 1.0);
+                let (ex, ey) = (aa[0] + t * dx - p[0], aa[1] + t * dy - p[1]);
+                let d2 = ex * ex + ey * ey;
+                match best.iter_mut().find(|e| e.0 == b) {
+                    Some(e) => if d2 < e.1 { *e = (b, d2, k, t, t0); },
+                    None => best.push((b, d2, k, t, t0)),
+                }
+            }
+            best.sort_by(|x, y| x.0.cmp(&y.0));
+            for &(b, d2, k, t, t0) in &best {
+                // (inside b: not its nearest end point with the station past it)
+                if (k == starts[b] && t0 < 0.0) || (k + 2 == starts[b + 1] && t0 > 1.0) { continue; }
+                let lim = half[a] + half[b] + gap;
+                if d2 > lim * lim { continue; }
+                let (aa, bb) = (pt(k), pt(k + 1));
+                let (dx, dy) = (bb[0] - aa[0], bb[1] - aa[1]);
+                let l = (dx * dx + dy * dy).sqrt();
+                if ((ta[0] * dx + ta[1] * dy) / l).abs() < cos_par { continue; }
+                let zb = z[k] + t * (z[k + 1] - z[k]);
+                let dz = (z[g] - zb).abs();
+                let w = if dz <= dz_full { 1.0 } else if dz >= dz_off { 0.0 } else { smooth((dz_off - dz) / (dz_off - dz_full)) };
+                if w > 0.0 { held[g].push((k, t, w)); }
+            }
+        }
+    }
+    if held.iter().all(|h| h.is_empty()) {
+        return out;
+    }
+    // each station's ease from its bore's nearer end
+    let ease: Vec<f64> = (0..np_).map(|g| {
+        let b = chain_of[g];
+        let e = (s[g] - s[starts[b]]).min(s[starts[b + 1] - 1] - s[g]);
+        if ease_m > 0.0 { smooth(e / ease_m) } else { 1.0 }
+    }).collect();
+    let mut nxt = out.clone();
+    for _round in 0..64 {
+        let mut moved = 0.0f64;
+        for g in 0..np_ {
+            let mut c = z[g];
+            for &(k, t, w) in &held[g] {
+                let zb = out[k] + t * (out[k + 1] - out[k]);
+                if zb < z[g] { c = c.min(z[g] + w * (zb - z[g])); }
+            }
+            nxt[g] = z[g] + ease[g] * (c - z[g]);
+            moved = moved.max((nxt[g] - out[g]).abs());
+        }
+        std::mem::swap(&mut out, &mut nxt);
+        if moved <= 1e-7 { break; }
+    }
+    out
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_twin_hold<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
+                             s: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                             half: PyReadonlyArray1<'py, f64>, gap: f64, cos_par: f64, dz_full: f64, dz_off: f64,
+                             ease_m: f64) -> Bound<'py, PyArray1<f64>> {
+    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    twin_hold(xy.as_slice().unwrap(), z.as_slice().unwrap(), s.as_slice().unwrap(), &st, half.as_slice().unwrap(),
+              gap, cos_par, dz_full, dz_off, ease_m).into_pyarray(py)
+}
+
+#[cfg(test)]
+mod twin_tests {
+    use super::twin_hold;
+
+    const COS: f64 = 0.9063077870366499;
+
+    /// (y offset, x start, floors every 4 m along +x) per bore
+    fn bores(rows: &[(f64, f64, Vec<f64>)]) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<usize>) {
+        let (mut xy, mut z, mut s, mut st) = (vec![], vec![], vec![], vec![0usize]);
+        for (y, x0, f) in rows {
+            for (i, &v) in f.iter().enumerate() {
+                xy.push(x0 + i as f64 * 4.0);
+                xy.push(*y);
+                z.push(v);
+                s.push(i as f64 * 4.0);
+            }
+            st.push(z.len());
+        }
+        (xy, z, s, st)
+    }
+
+    #[test]
+    fn twins_take_the_lower_floor_eased_to_their_portals() {
+        let n = 101;                                            // two 400 m bores 11 m apart
+        let a: Vec<f64> = (0..n).map(|i| -3.0 - 0.13 * (((i % 20) as f64) / 20.0)).collect();
+        let b: Vec<f64> = vec![-3.06; n];
+        let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (11.0, 0.0, b.clone())]);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0);
+        for i in 10..91 {                                       // (40 m and more from both portals: one floor)
+            let lo = a[i].min(b[i]);
+            assert!((h[i] - lo).abs() < 1e-6 && (h[n + i] - lo).abs() < 1e-6, "{} {} {} {}", i, h[i], h[n + i], lo);
+        }
+        assert_eq!((h[0], h[n - 1], h[n], h[2 * n - 1]), (a[0], a[n - 1], b[0], b[n - 1]));  // (pinned portals)
+        for i in 0..2 * n { assert!(h[i] <= z[i]); }            // (never raised)
+        // the bores in the other order: the same floors
+        let (xy2, z2, s2, st2) = bores(&[(11.0, 0.0, b.clone()), (0.0, 0.0, a.clone())]);
+        let h2 = twin_hold(&xy2, &z2, &s2, &st2, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0);
+        assert_eq!(&h2[..n], &h[n..]);
+        assert_eq!(&h2[n..], &h[..n]);
+    }
+
+    #[test]
+    fn far_apart_two_levels_or_past_the_end_are_not_held_and_a_row_takes_its_lowest() {
+        let n = 51;
+        let a = vec![-3.0; n];
+        let b = vec![-3.5; n];
+        let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (30.0, 0.0, b.clone())]);     // 30 m apart
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0), z);
+        let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 0.0, vec![-6.0; n])]);  // two levels
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0), z);
+        let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 400.0, b.clone())]);    // past its end
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0), z);
+        // a row of three 10 m apart (the outer two not beside each other): the lowest holds all three
+        let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 0.0, vec![-3.2; n]), (20.0, 0.0, b.clone())]);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0);
+        for (i, v) in h.iter().enumerate() { assert!((v + 3.5).abs() < 1e-6, "{} {}", i, v); }
+    }
+}
+
 #[cfg(test)]
 mod copy_tests {
     use super::copy_groups;

@@ -4942,11 +4942,17 @@ const TUNNEL_WEDGE_M: f64 = 1.5;
 /// mouths (arc within end_m of a portal end flagged m0 / m1) out to hw + side_extra, whatever the height. A tube's
 /// test (and with squares a mouth's) is per engine square (the hole flag of a sample cuts the square it is the
 /// south-west corner of): any of it within hw, its four corners' ground reaching between the floor and the vault.
+/// band (640, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
+/// on the arch (in the band or over the vault) and one in the band; else only the squares from the band up over the
+/// vault (an underwater tunnel's box: its band, level with the floor, was terrain under the floor, two surfaces at
+/// one height: Fort McHenry's box mouths, 2026-11-26). A square with a corner off the arch (beside the tube, or past
+/// the portal: the road in front, GitHub #450) is never cut by it.
 #[pyfunction]
+#[pyo3(signature = (mask, u, x0, y0, square, xy, z, hw, th, low, m0, m1, margin, end_m, side_extra, squares, band=false))]
 #[allow(clippy::too_many_arguments)]
 fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u: PyReadonlyArray2<'_, f64>, x0: f64, y0: f64,
                 square: f64, xy: PyReadonlyArray2<'_, f64>, z: PyReadonlyArray1<'_, f64>, hw: f64, th: f64, low: bool,
-                m0: bool, m1: bool, margin: f64, end_m: f64, side_extra: f64, squares: bool) {
+                m0: bool, m1: bool, margin: f64, end_m: f64, side_extra: f64, squares: bool, band: bool) {
     let (uv, xv, zv) = (u.as_array(), xy.as_array(), z.as_array());
     let mut mv = mask.as_array_mut();
     py.detach(|| {
@@ -5004,7 +5010,9 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
                 for ix in ix0..=ix1 {
                     let at = |dx: i64, dy: i64| cls[(iy - iy0 + dy) as usize * cols + (ix - ix0 + dx) as usize];
                     let c = [at(0, 0), at(1, 0), at(0, 1), at(1, 1)];
-                    if c.contains(&1) && c.contains(&2) { mv[[iy as usize, ix as usize]] = true; }
+                    if c.contains(&1) && (c.contains(&2) || (band && !c.contains(&0))) {
+                        mv[[iy as usize, ix as usize]] = true;
+                    }
                 }
             }
             return;
@@ -6663,6 +6671,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_hold, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
@@ -7832,6 +7841,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26)
     // 639: tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network,
     // BNE_ROADSYS=surface: roads.TunnelProfiles' canonical networks)
-    m.add("VERSION", 639)?;
+    m.add("VERSION", 640)?;
     Ok(())
 }

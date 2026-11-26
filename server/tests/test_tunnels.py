@@ -321,6 +321,34 @@ class Sections(unittest.TestCase):
             self.assertLessEqual((xs[ix] + sq).max(), 30.0 + 1e-6, sq)      # (a square spans [x, x + sq])
             self.assertGreaterEqual(xs[ix].min(), 0.0 - 1e-6, sq)
 
+    def test_an_underwater_box_s_mouth_band_is_cut_but_never_past_its_portal_or_beside_it(self):
+        # (BNE_ROADSYS=surface, earthfast 640) an underwater tunnel's box: its flat mouth band, level with its floor, was
+        # terrain under the box's floor (Fort McHenry, 2026-11-26); cut with band, only the squares wholly on the arch
+        sq, n = 1.0, 64
+        xy = np.array([[0.0, 0.0], [30.0, 0.0]])
+        part = ("p.0#0", Spec(7.0, "paved", False, "motorway"), xy, np.array([10.0, 10.0]), 0.0)
+        u = np.full((n, n), 10.0 - 0.02)            # (arch_raise: the band 2 cm under the floor; the rest too here)
+        xs = 15.0 - n * sq / 2 + np.arange(n) * sq
+        ys = -n * sq / 2 + np.arange(n) * sq
+        with mock.patch.object(roads, "UNDERWATER_BOX", True):
+            plain = roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0})
+            other = roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0}, None, {"q.0"})
+            cut = roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0}, None, {"p.0"})
+        with mock.patch.object(roads, "UNDERWATER_BOX", False):
+            off = roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0}, None, {"p.0"})
+        np.testing.assert_array_equal(plain, other)        # (not a solved underwater part: as before)
+        np.testing.assert_array_equal(plain, off)          # (off: as before)
+        self.assertTrue((cut & ~plain).any(), "the band cut")
+        self.assertFalse((plain & ~cut).any())
+        iy, ix = np.nonzero(cut & ~plain)           # (the band's own squares)
+        self.assertLessEqual((xs[ix] + sq).max(), 30.0 + 1e-6)         # (never past the portal: GitHub #450)
+        self.assertGreaterEqual(xs[ix].min(), 0.0 - 1e-6)
+        hw = 3.5 + roadmesh.TUNNEL_SHOULDER + roads.TUNNEL_HOLE_MARGIN
+        self.assertLessEqual(np.abs(np.r_[ys[iy], ys[iy] + sq]).max(), hw + 1e-6)    # (never beside the tube)
+        # the band itself: the squares wholly within LOW_HOLE_M of the west portal, across the floor
+        band = (xs[ix] >= 0.0) & (xs[ix] + sq <= roads.LOW_HOLE_M) & (np.abs(ys[iy] + sq / 2) < 3.5)
+        self.assertGreaterEqual(int(band.sum()), 2 * 6)
+
 
 class TwinTunnels(unittest.TestCase):
     """GitHub #84: two carriageways 9.5 m apart, each an 11 m road in its own tube, the tubes through each other."""

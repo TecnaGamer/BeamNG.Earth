@@ -96,6 +96,47 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertFalse(any(fid.startswith(str(f.ids[1]) + ".0#") for fid, _p in mouths),
                          "source joints must not cut new mouths")
 
+    def test_side_by_side_bores_share_one_floor_eased_to_their_own_portals(self):
+        # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 640) two 14 m bores 13 m apart under a bay, the ground over the
+        # second 0.3 m higher on land: each floor solved under its own ground line came apart at their meeting floors
+        # (Fort McHenry's 12-14 cm lips, 2026-11-26); held at the lower, each portal at its own height
+        lines = [[(-1200., 0.), (1200., 0.)], [(-1200., 13.), (1200., 13.)]]
+        f = features(lines, ["motorway"] * 2, widths=[(0, 14.0), (1, 14.0)], flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+
+        def ground(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            y = (np.asarray(lat) - 39.2834) * 111320.0
+            return np.where(np.abs(x) < 600., -30., 5. + .3 * (y > 6.5) + .002 * np.abs(x))
+
+        def water(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            d = np.where(np.abs(x) < 600., 30., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def floors(box_on):
+            with patch.object(roads, "UNDERWATER_BOX", box_on):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+                parts = tp.parts([f], (-1300., -100., 1300., 100.))
+            out = {}
+            for fid, _sp, xy, z, _lo in parts:
+                out.setdefault(1 if float(np.mean(xy[:, 1])) > 6.5 else 0, []).append((xy, z))
+            ret = []
+            for b in (0, 1):
+                xy = np.concatenate([p[0] for p in sorted(out[b], key=lambda p: p[0][0, 0])])
+                z = np.concatenate([p[1] for p in sorted(out[b], key=lambda p: p[0][0, 0])])
+                o = np.argsort(xy[:, 0], kind="stable")
+                ret.append((xy[o, 0], z[o]))
+            return ret
+
+        (xa, za), (xb, zb) = floors(True)
+        xs = np.linspace(-1150., 1150., 47)
+        fa, fb = np.interp(xs, xa, za), np.interp(xs, xb, zb)
+        self.assertLess(float(np.abs(fa - fb).max()), 1e-3, "one floor 40 m and more in from the portals")
+        self.assertAlmostEqual(float(zb[0] - za[0]), .3, delta=.02)     # (each portal at its own ground)
+        (xa0, za0), (xb0, zb0) = floors(False)
+        self.assertGreater(float(np.abs(np.interp(xs, xa0, za0) - np.interp(xs, xb0, zb0)).max()), .05)
+
     def test_missing_surface_datum_keeps_the_safe_exclusion(self):
         tp, f = self.setup_bay()
         water = tp.water
