@@ -428,10 +428,31 @@ OUTPUT_ENV = ("BNGE_ONEWAY_JOINS", "BNGE_ROADS_IN_GROUND", "BNGE_ROADZ_TLM_URL")
 # BNE_ROADSYS_AREAS (osmareas.py) at audit only reports how the road system's faces meet OSM's mapped road areas;
 # at on the areas shape the carriageways (keyed, with the areas' build in MapData.versions()).
 UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": ("", "off", "audit")}
+# On/off switches read as on at any of ON_VALUES (switch_on), off at OFF_VALUES or unset, and off with a warning at any
+# other value: keyed only when on, and as "on" however it was spelt, so 1 and on share their items and an off or
+# unrecognised value keys as the switch unset (BNE_ROADSYS_TUNNELS=1 was read as off but keyed apart: a whole playtest
+# on its own keys with the record off, 2026-11-26)
+ON_VALUES = ("on", "1", "true", "yes")
+OFF_VALUES = ("", "off", "0", "false", "no")
+ON_ONLY = ("BNE_ROADSYS_TUNNELS",)
+
+
+def switch_on(name, log=None):
+    """Is on/off switch name (an environment variable) on: one of ON_VALUES? An unrecognised value is off, with a
+    warning on log."""
+    v = os.environ.get(name, "").strip().lower()
+    if v in ON_VALUES:
+        return True
+    if v not in OFF_VALUES and log is not None:
+        log.warning("%s=%r is not a recognised value (on: %s; off: %s): read as off", name, os.environ.get(name),
+                    "/".join(ON_VALUES), "/".join(v_ for v_ in OFF_VALUES if v_))
+    return False
 
 
 def keyed_env(k):
     """Is environment variable k part of the build switches' hash (code_key, switches_key)?"""
+    if k in ON_ONLY:
+        return switch_on(k)
     if k in UNKEYED_VALUES:
         return os.environ.get(k, "").strip().lower() not in UNKEYED_VALUES[k]
     return (k.startswith("BNE_") and k not in NOT_SWITCHES) or k in OUTPUT_ENV
@@ -554,6 +575,8 @@ SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER
 def keyed_value(k, v):
     """The text a set build switch k = v is hashed as (code_key, switches_key, bakepack.switches): k=v, its
     SWITCH_VERSIONS version after it when it has one."""
+    if k in ON_ONLY:            # (keyed only when on: one spelling for every on value)
+        v = "on"
     # The surface generation includes the supporting deck and its parapet outline.
     n = 8 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
     if k == "BNE_ROADSYS" and v.strip().lower() == "structures":

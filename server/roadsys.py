@@ -132,7 +132,9 @@ def set_water_fn(fn):
 # (629, T1) BNE_ROADSYS_TUNNELS=on with surface: the tunnels from the road system's record (native/roadsys tunnel.rs,
 # server/tunnelrec.py): the profile squares make it with their profiles; roads.TunnelProfiles hands it on to every
 # consumer (floors, sections, portals, holes), its own solve left to the networks under water (T3)
-TUNNELS = SURFACE and os.environ.get("BNE_ROADSYS_TUNNELS", "off").strip().lower() == "on"
+# (on: 1 / true / yes / on, revisit.switch_on; any other value off with a warning, keyed as the switch unset)
+import revisit as _revisit  # noqa: E402
+TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
 TUNNELS_KERNEL = 637        # (637: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
