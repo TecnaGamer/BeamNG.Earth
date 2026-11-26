@@ -1129,6 +1129,142 @@ pub fn portal_rows(xy: &[f64], starts: &[usize], half: &[f64], p: &[f64], free: 
     out
 }
 
+/// (641, BNE_ROADSYS=surface, t1g) One set of sections for side-by-side underwater bores: each bore's kinds
+/// (tunnelchain underwater_kinds: 1 a low box, 2 a full tube; anything else kept as it is) lowered to a neighbour's box
+/// where the two lie side by side (twin_hold's rule: the station's nearest point on the other bore inside it, near
+/// parallel within cos_par, within half[a] + half[b] + gap), to a fixpoint (a row takes its lowest), then a full run
+/// shorter than full_min_m a box again, and again until nothing changes (both only lower a kind: it ends). Each bore's
+/// kinds came from its own cover: the Harbor Tunnel's two bores had their north boxes 95 m and 9 m long, Fort
+/// McHenry's west boxes 67-360 m, so a box and a full tube of different heights stood side by side, their inner
+/// walls in each other's lanes and the bores never paired as twins (2026-11-26). xy: flat [x0, y0, ...] of every
+/// bore's samples, s their arcs, kinds per sample; starts: n + 1 offsets. Pure.
+#[allow(clippy::too_many_arguments)]
+pub fn row_kinds(xy: &[f64], s: &[f64], kinds: &[i64], starts: &[usize], half: &[f64], gap: f64, cos_par: f64,
+                 full_min_m: f64) -> Vec<i64> {
+    let nb = half.len();
+    let np_ = kinds.len();
+    let mut out = kinds.to_vec();
+    if nb < 2 || starts.len() != nb + 1 || xy.len() != 2 * np_ || s.len() != np_ || starts[nb] != np_
+        || starts.windows(2).any(|w| w[1] < w[0]) {
+        return out;
+    }
+    let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
+    let mut chain_of = vec![0usize; np_];
+    for b in 0..nb {
+        for c in &mut chain_of[starts[b]..starts[b + 1]] { *c = b; }
+    }
+    const CELL: f64 = 16.0;
+    let hmax = half.iter().cloned().fold(0.0f64, f64::max);
+    let reach = 2.0 * hmax + gap.max(0.0);
+    let key = |v: f64| (v / CELL).floor() as i64;
+    let mut grid: std::collections::BTreeMap<(i64, i64), Vec<usize>> = std::collections::BTreeMap::new();
+    for b in 0..nb {
+        for k in starts[b]..starts[b + 1].saturating_sub(1) {
+            let (p, q) = (pt(k), pt(k + 1));
+            for gx in key(p[0].min(q[0]))..=key(p[0].max(q[0])) {
+                for gy in key(p[1].min(q[1]))..=key(p[1].max(q[1])) {
+                    grid.entry((gx, gy)).or_default().push(k);
+                }
+            }
+        }
+    }
+    // per station: the neighbours' nearest samples (the nearer end of the nearest segment on each other bore)
+    let mut near: Vec<Vec<usize>> = vec![Vec::new(); np_];
+    let mut cand: Vec<usize> = Vec::new();
+    for a in 0..nb {
+        let (i0, i1) = (starts[a], starts[a + 1]);
+        if i1 < i0 + 2 { continue; }
+        for g in i0..i1 {
+            let p = pt(g);
+            let (u, v) = (pt(if g > i0 { g - 1 } else { g }), pt(if g + 1 < i1 { g + 1 } else { g }));
+            let (tx, ty) = (v[0] - u[0], v[1] - u[1]);
+            let tl = (tx * tx + ty * ty).sqrt();
+            if !(tl > 0.0) { continue; }
+            let ta = [tx / tl, ty / tl];
+            cand.clear();
+            for gx in key(p[0] - reach)..=key(p[0] + reach) {
+                for gy in key(p[1] - reach)..=key(p[1] + reach) {
+                    if let Some(v) = grid.get(&(gx, gy)) { cand.extend(v.iter().copied().filter(|&k| chain_of[k] != a)); }
+                }
+            }
+            cand.sort_unstable();
+            cand.dedup();
+            let mut best: Vec<(usize, f64, usize, f64, f64)> = Vec::new();     // (bore, d2, k, t, t0)
+            for &k in &cand {
+                let b = chain_of[k];
+                let (aa, bb) = (pt(k), pt(k + 1));
+                let (dx, dy) = (bb[0] - aa[0], bb[1] - aa[1]);
+                let l2 = dx * dx + dy * dy;
+                if !(l2 > 0.0) { continue; }
+                let t0 = ((p[0] - aa[0]) * dx + (p[1] - aa[1]) * dy) / l2;
+                let t = t0.clamp(0.0, 1.0);
+                let (ex, ey) = (aa[0] + t * dx - p[0], aa[1] + t * dy - p[1]);
+                let d2 = ex * ex + ey * ey;
+                match best.iter_mut().find(|e| e.0 == b) {
+                    Some(e) => if d2 < e.1 { *e = (b, d2, k, t, t0); },
+                    None => best.push((b, d2, k, t, t0)),
+                }
+            }
+            best.sort_by(|x, y| x.0.cmp(&y.0));
+            for &(b, d2, k, t, t0) in &best {
+                if (k == starts[b] && t0 < 0.0) || (k + 2 == starts[b + 1] && t0 > 1.0) { continue; }
+                let lim = half[a] + half[b] + gap;
+                if d2 > lim * lim { continue; }
+                let (aa, bb) = (pt(k), pt(k + 1));
+                let (dx, dy) = (bb[0] - aa[0], bb[1] - aa[1]);
+                let l = (dx * dx + dy * dy).sqrt();
+                if ((ta[0] * dx + ta[1] * dy) / l).abs() < cos_par { continue; }
+                near[g].push(if t < 0.5 { k } else { k + 1 });
+            }
+        }
+    }
+    if near.iter().all(|h| h.is_empty()) {
+        return out;
+    }
+    loop {
+        let mut changed = false;
+        // a box beside a full tube lowers it (Jacobi rounds to a fixpoint)
+        for _round in 0..np_ + 1 {
+            let prev = out.clone();
+            let mut moved = false;
+            for g in 0..np_ {
+                if prev[g] != 2 { continue; }
+                if near[g].iter().any(|&j| prev[j] == 1) { out[g] = 1; moved = true; }
+            }
+            if !moved { break; }
+            changed = true;
+        }
+        // a full run shorter than full_min_m: a box
+        for b in 0..nb {
+            let (i0, i1) = (starts[b], starts[b + 1]);
+            let mut i = i0;
+            while i < i1 {
+                if out[i] != 2 { i += 1; continue; }
+                let mut j = i;
+                while j + 1 < i1 && out[j + 1] == 2 { j += 1; }
+                if s[j] - s[i] < full_min_m {
+                    for v in &mut out[i..=j] { *v = 1; }
+                    changed = true;
+                }
+                i = j + 1;
+            }
+        }
+        if !changed { break; }
+    }
+    out
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_row_kinds<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, s: PyReadonlyArray1<'py, f64>,
+                             kinds: PyReadonlyArray1<'py, i64>, starts: PyReadonlyArray1<'py, i64>,
+                             half: PyReadonlyArray1<'py, f64>, gap: f64, cos_par: f64, full_min_m: f64)
+                             -> Bound<'py, PyArray1<i64>> {
+    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    row_kinds(xy.as_slice().unwrap(), s.as_slice().unwrap(), kinds.as_slice().unwrap(), &st, half.as_slice().unwrap(),
+              gap, cos_par, full_min_m).into_pyarray(py)
+}
+
 /// The nearest point on polyline k (samples i0..i1 of xy / z) to p: (distance, point, height there, segment, fraction
 /// unclamped). None for a line of under two samples.
 fn nearest_on(xy: &[f64], z: &[f64], i0: usize, i1: usize, p: [f64; 2]) -> Option<(f64, [f64; 2], f64, usize, f64)> {
@@ -1426,6 +1562,41 @@ mod twin_tests {
         // grade 0: the fixed ease as before
         let old = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0);
         assert!(old[n + 5] > -3.0 + 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod row_kind_tests {
+    use super::row_kinds;
+
+    const COS: f64 = 0.9063077870366499;
+
+    #[test]
+    fn side_by_side_sections_as_one() {
+        // the Harbor Tunnel's north mouth: one bore's box 96 m long, the other's 8 m, then full tubes; 11 m apart
+        let n = 101;                                                 // 400 m, every 4 m
+        let mut xy = vec![];
+        let mut s = vec![];
+        for y in [0.0, 11.0] {
+            for i in 0..n { xy.push(i as f64 * 4.0); xy.push(y); s.push(i as f64 * 4.0); }
+        }
+        let a: Vec<i64> = (0..n).map(|i| if i <= 24 { 1 } else { 2 }).collect();
+        let b: Vec<i64> = (0..n).map(|i| if i <= 2 { 1 } else { 2 }).collect();
+        let k = [a.clone(), b.clone()].concat();
+        let st = [0usize, n, 2 * n];
+        let out = row_kinds(&xy, &s, &k, &st, &[5.1, 5.2], 3.4, COS, 30.0);
+        assert_eq!(&out[..n], &a[..]);                               // (the longer box stays)
+        assert_eq!(&out[n..], &a[..]);                               // (the other's box as long)
+        // a full run between two boxes shorter than 30 m: a box
+        let c: Vec<i64> = (0..n).map(|i| if (40..=45).contains(&i) { 1 } else { 2 }).collect();
+        let d: Vec<i64> = (0..n).map(|i| if (40..=41).contains(&i) || (45..=46).contains(&i) { 1 } else { 2 }).collect();
+        let out = row_kinds(&xy, &s, &[c.clone(), d].concat(), &st, &[5.1, 5.2], 3.4, COS, 30.0);
+        assert!(out[n + 40..=n + 46].iter().all(|&v| v == 1) && out[40..=46].iter().all(|&v| v == 1));
+        assert_eq!(out[39], 2);
+        // apart: as they were
+        let mut far = xy.clone();
+        for i in 0..n { far[2 * (n + i) + 1] = 40.0; }
+        assert_eq!(row_kinds(&far, &s, &k, &st, &[5.1, 5.2], 3.4, COS, 30.0), k);
     }
 }
 

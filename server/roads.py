@@ -10597,13 +10597,14 @@ class TunnelProfiles(BridgeProfiles):
             jdeg[b] = jdeg.get(b, 0) + 1
         dry = [k for k in comp if k not in underwater_floors]
         pins = self._chain_pins(dry, pool, ground) if len(dry) == len(comp) else {}
+        uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if UNDERWATER_BOX else {}
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
             if len(xy) < 2:
                 out.append(np.full(len(xy), np.nan))
                 continue
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-            g = np.asarray(gfn(xy), np.float64)
+            g = uw_pre[k][0] if k in uw_pre else np.asarray(gfn(xy), np.float64)
             g_raw = g
             underwater = k in underwater_floors
             # (the graded ground only at the ends that are portals: a joint inside the hill takes the network's floor,
@@ -10630,7 +10631,9 @@ class TunnelProfiles(BridgeProfiles):
                 level = np.asarray(level, np.float64)
                 lz = self.frame.geodetic_to_enu(la, lo, np.where(np.isfinite(level), level, 0.))[2]
                 cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
-                if UNDERWATER_BOX:
+                if k in uw_pre:
+                    kinds = uw_pre[k][1]        # (t1g: side-by-side bores' sections as one, _underwater_kinds)
+                elif UNDERWATER_BOX:
                     # (Revamped: never open for want of cover inside the mapped tunnel, the record's rule: the dry
                     # stretches to the water a box under the ground, earthfast tunnel_underwater_kinds)
                     import fast
@@ -10713,6 +10716,45 @@ class TunnelProfiles(BridgeProfiles):
             self._tls.staged[k] = (secs, subs, underwater)
             out.append(floor)
         return out
+
+    def _underwater_kinds(self, comp, pool, gfn, underwater_floors):
+        """(BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) {part key: (its ground, its sections' kinds)} of a network's
+        solved underwater parts, side-by-side bores' kinds made one (earthfast tunnel_row_kinds: a box beside a box, a
+        full run under UNDERWATER_FULL_MIN_M a box): each part's kinds from its own cover gave the Harbor Tunnel's two
+        bores north boxes of 95 m and 9 m, Fort McHenry's west boxes 67-360 m, a box and a full tube side by side, their
+        walls in each other's lanes (2026-11-26). Empty for fewer than two such parts (_solve as before)."""
+        keys = [k for k in comp if k in underwater_floors and len(pool[k][1]) >= 2]
+        if len(keys) < 2:
+            return {}
+        import fast
+        fast.require(641, "tunnel_row_kinds")
+        xys, ss, gs, ks = [], [], [], []
+        for k in keys:
+            xy = np.asarray(pool[k][1], np.float64)
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            g = np.asarray(gfn(xy), np.float64)
+            floor = underwater_floors[k]
+            la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
+            d, level = self.water(la, lo)[:2]
+            level = np.asarray(level, np.float64)
+            lz = self.frame.geodetic_to_enu(la, lo, np.where(np.isfinite(level), level, 0.))[2]
+            cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
+            fast.require(641, "tunnel_underwater_kinds")
+            kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
+                np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
+                float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
+            xys.append(xy[:, :2])
+            ss.append(s)
+            gs.append(g)
+            ks.append(kinds)
+        import subsea
+        starts = np.r_[0, np.cumsum([len(v) for v in ks])].astype(np.int64)
+        out = np.asarray(fast._ef.tunnel_row_kinds(
+            np.ascontiguousarray(np.concatenate(xys).reshape(-1), np.float64),
+            np.ascontiguousarray(np.concatenate(ss), np.float64), np.ascontiguousarray(np.concatenate(ks), np.int64),
+            starts, np.asarray([pool[k][0].width / 2 for k in keys], np.float64), float(subsea.TWIN_GAP_M),
+            float(subsea.TWIN_COS), float(UNDERWATER_FULL_MIN_M)), np.int64)
+        return {k: (gs[n], out[starts[n]:starts[n + 1]]) for n, k in enumerate(keys)}
 
     def _race_dig(self, spec, xy, s, floor, kinds, ground):
         """racedig.dig_part for a tunnel part (spec, its line xy, arc s, floor and sections as solved) under the

@@ -6677,6 +6677,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_hold, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_rows, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_row_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
@@ -7866,8 +7867,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network:
     // roads.TunnelProfiles' canonical networks); tunnel_twin_hold (side-by-side underwater bores at one floor, t1g: its
     // ease scaled by the change at the end), tunnel_holes' band (an underwater box's mouth band cut), t1g's
-    // tunnel_portal_rows (side-by-side portals on one line before the solve) and tunnel_bore_rows (rows of 3+ bores,
-    // one tube)
+    // tunnel_portal_rows (side-by-side portals on one line before the solve), tunnel_bore_rows (rows of 3+ bores,
+    // one tube) and tunnel_row_kinds (side-by-side bores' sections as one: a box beside a box)
     m.add("VERSION", 641)?;
     Ok(())
 }
