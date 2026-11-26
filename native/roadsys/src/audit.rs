@@ -350,7 +350,27 @@ pub struct Metrics { pub m: BTreeMap<&'static str, f64> }
 /// 5: a tunnel lane never rides a roof: a row on a tunnel's own structure or the ground lying on or over the vault of a
 ///    roofed floor under it takes that floor (a buried box's roof slab under another tube's vault read as the lane,
 ///    terrain in the envelope over it: Fort McHenry's box mouths, 2026-11-26). Only such cells move (t1f cmpaudit.py).
-pub const AUDIT_VERSION: f64 = 5.0;
+/// 6: a hand-over lip is one at a lane's own level only: a lane cell within LIP_NEAR_XY of the edge driven within
+///    LIP_LEVEL of its height (the lane mask is flat: a railway's bed 5-20 cm over the ground 6 m above Fort McHenry's
+///    east box lanes counted 180-450 lips there, 2026-11-26). Only handover_lip_* move.
+pub const AUDIT_VERSION: f64 = 6.0;
+const LIP_NEAR_XY: f64 = 1.0;   // m round a free edge's sample its lane cells are looked for (the cells stop 0.5 m in)
+const LIP_LEVEL: f64 = 1.0;     // m: a lane cell driven within this of the edge's height is at its level
+
+/// (6) Is a free edge's sample (x, y, its height z) at a lane's own level: a lane cell (lane_z: drivable heights by
+/// 0.5 m bucket) within LIP_NEAR_XY driven within LIP_LEVEL of z.
+fn lane_level(lane_z: &BTreeMap<(i64, i64), Vec<f64>>, x: f64, y: f64, z: f64) -> bool {
+    let r = (LIP_NEAR_XY / CELL).ceil() as i64;
+    let (bx, by) = ((x / CELL).floor() as i64, (y / CELL).floor() as i64);
+    for i in -r..=r {
+        for j in -r..=r {
+            if let Some(v) = lane_z.get(&(bx + i, by + j)) {
+                if v.iter().any(|&h| (h - z).abs() <= LIP_LEVEL) { return true; }
+            }
+        }
+    }
+    false
+}
 
 impl Metrics {
     pub(crate) fn add(&mut self, k: &'static str, v: f64) { *self.m.entry(k).or_insert(0.0) += v; }
@@ -721,6 +741,11 @@ pub fn audit(sc: &Scene) -> Metrics {
     }
     // free edges of the colliding tops (hand-overs) and of the road surfaces (cracks), in lanes
     let mask = LaneMask::new(&sc.lines);
+    // (6) the lane cells' drivable heights by place (0.5 m buckets), for the hand-overs at a lane's own level
+    let mut lane_z: BTreeMap<(i64, i64), Vec<f64>> = BTreeMap::new();
+    for &(z, x, y, _level) in heights.values() {
+        if z.is_finite() { lane_z.entry(((x / CELL).floor() as i64, (y / CELL).floor() as i64)).or_default().push(z); }
+    }
     let mut lips: Vec<f64> = Vec::new();
     let mut lips_terrain: Vec<f64> = Vec::new();
     let mut lips_tunnel: Vec<f64> = Vec::new();
@@ -798,6 +823,9 @@ pub fn audit(sc: &Scene) -> Metrics {
                 let p = [a[0] + dx * u, a[1] + dy * u];
                 if !mask.inside(&sc.lines, p[0], p[1], 0.3) { continue; }
                 let ze = a[2] + (b[2] - a[2]) * u;
+                // (6) only an edge at a lane's own level: a lane cell within LIP_NEAR_XY of it driven within LIP_LEVEL of its
+                // height (a railway's bed on the ground 6 m over a tunnel's lanes is no hand-over of theirs)
+                if !lane_level(&lane_z, p[0], p[1], ze) { continue; }
                 let pin = [p[0] + 0.05 * inn[0], p[1] + 0.05 * inn[1]];
                 let zin = ray(tri, pin[0], pin[1]).unwrap_or(ze);
                 let zt_in = ter.at(pin[0], pin[1]);
@@ -947,6 +975,20 @@ mod tests {
         let m = audit(&sc);
         assert!((m.m["handover_lip_max_mm"] - 12.0).abs() < 0.01, "{:?}", m.m);
         assert!(m.m["handover_lip_over_5mm"] > 0.0);
+    }
+
+    #[test]
+    fn a_free_edge_far_over_the_lane_is_no_lip_of_it() {
+        // (6) a railway's bed 8 cm over a plate 6 m above a road on the ground (Fort McHenry's east approach: the track
+        // over the box lanes): no hand-over of the lane's; the same edge at the lane's level still is
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![road_line(0)] };
+        sc.tris = rect(0, KIND_OTHER, true, 0, -10.0, -6.0, 10.0, 6.0, 5.92);
+        sc.tris.extend(rect(1, KIND_RAILCOL, true, 0, -3.0, -6.0, 3.0, 6.0, 6.0));
+        let m = audit(&sc);
+        assert_eq!(m.m.get("handover_lip_over_5mm").copied().unwrap_or(0.0), 0.0, "{:?}", m.m);
+        sc.tris = rect(1, KIND_RAILCOL, true, 0, -3.0, -6.0, 3.0, 6.0, 0.08);
+        let m = audit(&sc);
+        assert!(m.m["handover_lip_over_5mm"] > 0.0, "{:?}", m.m);
     }
 
     /// A rectangle whose height grows `grade` per metre along x from z0 at x0 (an up face, kind `kind`).
