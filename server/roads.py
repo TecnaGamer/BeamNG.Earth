@@ -6105,6 +6105,12 @@ TUNNEL_STEP = 4.0       # m between tunnel profile points
 TUNNEL_WET_SHARE = 0.25 # a tunnel part with more of its points under water is left out (TunnelProfiles.wet)
 TUNNEL_WET_COVER_M = 60.0   # m: water this far over the chain's lower portal is no underwater tunnel's (_mark_drowned)
 TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far away from its ends (_mark_drowned)
+# (BNE_ROADSYS=surface, earthfast 638) An underwater tunnel's part is never open for want of cover inside its mapped
+# extent (earthfast tunnel_underwater_kinds): a full tube where TUNNEL_COVER is over it, a low box elsewhere, a full run
+# shorter than UNDERWATER_FULL_MIN_M a box too. Off (the default mode): open below TUNNEL_COVER as before (Fort
+# McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
+UNDERWATER_BOX = roadsys.SURFACE
+UNDERWATER_FULL_MIN_M = 30.0
 TUNNEL_OPEN_COVER = 4.0 # m: a 'tunnel' whose ground nowhere rises this far over the straight line between its portals
                         # is an underpass in the open (under a bridge the map does not draw as a deck over it): a road
                         # on the ground, no tube, portals or holes (Central Park's 86th Street Transverse under its
@@ -10478,7 +10484,16 @@ class TunnelProfiles(BridgeProfiles):
                 level = np.asarray(level, np.float64)
                 lz = self.frame.geodetic_to_enu(la, lo, np.where(np.isfinite(level), level, 0.))[2]
                 cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
-                kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
+                if UNDERWATER_BOX:
+                    # (Revamped: never open for want of cover inside the mapped tunnel, the record's rule: the dry
+                    # stretches to the water a box under the ground, earthfast tunnel_underwater_kinds)
+                    import fast
+                    fast.require(638, "tunnel_underwater_kinds")
+                    kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
+                        np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
+                        float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
+                else:
+                    kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
             else:
                 sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
                 fl = {}

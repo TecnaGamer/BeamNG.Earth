@@ -736,6 +736,69 @@ pub fn portal_cover(kinds: &[i64], cover: &[f64], s: &[f64], shallow: f64, min_m
     k
 }
 
+/// (638, BNE_ROADSYS=surface) The sections of an underwater tunnel's part (subsea's floor; 1 a low box, 2 a full tube,
+/// never 0): inside the mapped tunnel the road is never open for want of cover (the tunnel record's rule, tunnel plan
+/// 4.2), so the dry stretches between a portal and the water are the cut-and-cover box they are, under the ground or
+/// a mound over its roof. A full tube where the ground (or the water's surface over it) is `need` or more over the
+/// floor; a low box elsewhere; a full run shorter than full_min_m that is not the whole part a low box too (a bump in
+/// the ground over the box, not a tube between two boxes). Was: open below `need` (cover >= TUNNEL_COVER or open):
+/// Fort McHenry's four bores open trenches for 1,090-1,250 ft from the west portal across the port's lots and through
+/// the east portal's ventilation building, 5-9 m tube stubs at the portals and 140-190 ft open gaps at the shore
+/// (the player's "broken entrances that stretch for hundreds of feet", 2026-11-26). Pure.
+pub fn underwater_kinds(s: &[f64], cover: &[f64], need: f64, full_min_m: f64) -> Vec<i64> {
+    let n = cover.len().min(s.len());
+    let mut k: Vec<i64> = (0..n).map(|i| if cover[i] >= need { 2 } else { 1 }).collect();
+    if n == 0 || k.iter().all(|&v| v == 2) {
+        return k;
+    }
+    let mut q = 0;
+    while q < n {
+        let mut e = q;
+        while e + 1 < n && k[e + 1] == k[q] {
+            e += 1;
+        }
+        // (a run's extent: from the sample shared with the run before to the one shared with the run after)
+        let a = if q > 0 { s[q - 1] } else { s[q] };
+        let b = if e + 1 < n { s[e + 1] } else { s[e] };
+        if k[q] == 2 && b - a < full_min_m {
+            for v in &mut k[q..=e] {
+                *v = 1;
+            }
+        }
+        q = e + 1;
+    }
+    k
+}
+
+#[pyfunction]
+pub fn tunnel_underwater_kinds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, cover: PyReadonlyArray1<'py, f64>,
+                                    need: f64, full_min_m: f64) -> Bound<'py, PyArray1<i64>> {
+    underwater_kinds(s.as_slice().unwrap(), cover.as_slice().unwrap(), need, full_min_m).into_pyarray(py)
+}
+
+#[cfg(test)]
+mod uw_tests {
+    use super::underwater_kinds;
+
+    #[test]
+    fn never_open_and_short_full_runs_are_boxes() {
+        let s: Vec<f64> = (0..12).map(|i| i as f64 * 10.0).collect();
+        // portal (0 cover), shallow lots, a 10 m bump of full cover, shallow again, then the deep part
+        let c = [0.0, 4.5, 4.6, 9.0, 4.4, 5.0, 7.0, 8.5, 9.0, 12.0, 11.0, f64::NAN];
+        let k = underwater_kinds(&s, &c, 7.98, 30.0);
+        assert!(k.iter().all(|&v| v == 1 || v == 2));
+        assert_eq!(k[3], 1, "a 20 m full run between boxes is a box");
+        assert_eq!(&k[7..11], &[2, 2, 2, 2]);
+        assert_eq!(k[11], 1, "NaN cover: a box, never open");
+        // all deep: one tube
+        assert_eq!(underwater_kinds(&s[..3], &[9.0, 9.0, 9.0], 7.98, 30.0), vec![2, 2, 2]);
+        // a short part all full stays full (the whole part)
+        assert_eq!(underwater_kinds(&[0.0, 5.0], &[9.0, 9.0], 7.98, 30.0), vec![2, 2]);
+        // the same on any platform: no float sums, comparisons only
+        assert_eq!(underwater_kinds(&s, &c, 7.98, 30.0), k);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
