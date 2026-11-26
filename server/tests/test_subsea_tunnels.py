@@ -139,6 +139,25 @@ class SubseaProfileTest(unittest.TestCase):
         (xa0, za0), (xb0, zb0) = floors(False)
         self.assertGreater(float(np.abs(np.interp(xs, xa0, za0) - np.interp(xs, xb0, zb0)).max()), .05)
         self.assertGreater(float(zb0[0] - za0[0]), .25)                     # (off: each portal at its own ground)
+    def test_side_by_side_bores_take_one_set_of_sections(self):
+        # (t1g, UNDERWATER_BOX) two bores 11 m apart under dry ground, the first with 10 m over its floor for its first
+        # 100 m, the other 6 m: alone, the first a full tube there, the other a box; together both a box
+        x = np.arange(0.0, 400.1, 4.0)
+        xy_a, xy_b = np.c_[x, np.zeros_like(x)], np.c_[x, np.full_like(x, 11.0)]
+        floor = np.full(len(x), -5.0)
+        g_a = np.where(x < 100.0, 5.0, 1.0)
+        g_b = np.full(len(x), 1.0)
+        spec = SimpleNamespace(width=10.0)
+        pool = {"a": (spec, xy_a), "b": (spec, xy_b)}
+        gfn = lambda xy: g_a if float(np.mean(xy[:, 1])) < 5.0 else g_b      # noqa: E731
+        tp = SimpleNamespace(frame=FRAME, water=lambda la, lo: (np.zeros(np.shape(la)), np.full(np.shape(la), np.nan)))
+        alone = roads.TunnelProfiles._underwater_kinds(tp, ["a"], pool, gfn, {"a": floor})
+        self.assertEqual(alone, {})                                     # (one part: _solve as before)
+        got = roads.TunnelProfiles._underwater_kinds(tp, ["a", "b"], pool, gfn, {"a": floor, "b": floor})
+        self.assertTrue((got["a"][1] == got["b"][1]).all())
+        self.assertTrue((got["a"][1] == 1).all(), got["a"][1])
+        np.testing.assert_array_equal(got["a"][0], g_a)                 # (the ground it read, for _solve)
+
     def test_missing_surface_datum_keeps_the_safe_exclusion(self):
         tp, f = self.setup_bay()
         water = tp.water
