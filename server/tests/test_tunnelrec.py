@@ -74,15 +74,24 @@ class TwinFloors(unittest.TestCase):
 class LegacyPins(unittest.TestCase):
     def test_round_a_tunnel_the_record_does_not_build_the_targets_are_the_old_ones(self):
         # (636) a line with the record's dig at a mouth (low 1) and its legacy variant (the tunnel fade, no mouth low):
-        # pins_near takes the legacy one only when legacy() says its nearest tunnel is left off the record (under water)
+        # pins_near takes the legacy one only when legacy() says the tunnel is left off the record (under water);
+        # (637, T1 r5) each tunnel on the line's stroke on its own: another tunnel's mouth (one the record builds) keeps
+        # its dig when this one is left off (I-395 N, round 4: the line's nearest tunnel decided for all)
         import roadsys
         old = roadsys._square_pins
         self.addCleanup(setattr, roadsys, "_square_pins", old)
         la = np.linspace(40.0, 40.0005, 6)
         lo = np.full(6, -74.0)
-        line = (np.zeros((6, 2)), la, lo, np.full(6, 5.0), 4.0, np.ones(6), np.ones(6), np.zeros(6), np.ones(6),
-                np.zeros(6), np.zeros(6), "tun", 10.0, 40.0, -74.0)
-        roadsys._square_pins = lambda fid, frame, sq, cell_fn, ground_ll: [line]
+        inf = np.full(6, np.inf)
+
+        def line(*tuns):
+            return (np.zeros((6, 2)), la, lo, np.full(6, 5.0), 4.0, np.ones(6), np.ones(6), np.zeros(6), np.ones(6),
+                    (np.ones(6), inf, 40.0, tuns))
+        # "tun" nearest (1 m, its mouth on the line), "rec" farther (200 m along: past its fade, its mouth too)
+        near = ("tun", 1.0, 40.0, -74.0, np.full(6, 1.0), np.zeros(6))
+        other = ("rec", 200.0, 40.0005, -74.0, np.full(6, 200.0), np.full(6, 200.0))
+        lines = [line(near)]
+        roadsys._square_pins = lambda fid, frame, sq, cell_fn, ground_ll: lines
 
         def today(a, b):
             return np.full(len(a), 7.0)            # (the plans 2 m over the profile: a dig)
@@ -92,6 +101,29 @@ class LegacyPins(unittest.TestCase):
         self.assertEqual(repr(dug), repr(same))
         old_ = roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, today, legacy=lambda f, a, b: f == "tun")
         self.assertEqual(old_, [], "no dig round a tunnel left off the record")
+        lines[:] = [line(near, other)]
+        both = roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, today, legacy=lambda f, a, b: f == "rec")
+        self.assertEqual(repr(both), repr(dug), "the record-built tunnel's mouth keeps its dig")
+        self.assertEqual(roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, today, legacy=lambda f, a, b: True), [])
+        # the legacy tunnel nearer (125 m: past its fade) than the record's mouth (130 m, hand-over 200 m): round 4 took
+        # the nearest's legacy for the whole line and lost the record mouth's dig; now only that tunnel's
+        a = ("tun", 125.0, 40.0, -74.0, np.full(6, 125.0), np.full(6, 125.0))
+        b = ("rec", 130.0, 40.0005, -74.0, np.full(6, 130.0), np.full(6, 130.0))
+        lines[:] = [(np.zeros((6, 2)), la, lo, np.full(6, 5.0), 4.0, np.ones(6), np.ones(6), np.zeros(6), np.ones(6),
+                     (np.ones(6), inf, 200.0, (a, b)))]
+        part = roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, today, legacy=lambda f, a, b: f == "tun")
+        u = 1.0 - 130.0 / 200.0
+        self.assertTrue(part)
+        self.assertAlmostEqual(float(part[0][2][0]), round(-2.0 * round(u * u * (3.0 - 2.0 * u), 4), 4), places=4)
+        far = ("rec", roadsys.LEGACY_REACH_M + 1.0, 40.0005, -74.0, np.full(6, 300.0), np.full(6, 300.0))
+        lines[:] = [line(far)]
+        asked = []
+
+        def ask(f, a, b):
+            asked.append(f)
+            return True
+        roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, today, legacy=ask)
+        self.assertEqual(asked, [], "a tunnel past LEGACY_REACH_M is not asked about")
 
 
 class FallbackLegacy(unittest.TestCase):
@@ -123,7 +155,7 @@ class FallbackLegacy(unittest.TestCase):
         tunnelrec.builds = builds
 
         def stub(wet):
-            return SimpleNamespace(lock=threading.Lock(), wet=(lambda la, lo: 0.0) if wet is not None else None,
+            return SimpleNamespace(lock=threading.Lock(), wet=(lambda la, lo: 0.0) if wet is not None else None, frame=frame,
                                    _load=lambda ck, pool, ground: pool.update(pool0),
                                    _resolve=lambda key, pool, ground, loaded: set(pool),
                                    _chain_wet=lambda comp, pool: bool(wet))
@@ -140,6 +172,15 @@ class FallbackLegacy(unittest.TestCase):
         self.assertFalse(roads.TunnelProfiles.feature_legacy(st, "tun", 40.0, -74.0))
         self.assertEqual(list(st._feat_legacy.values()), [False])
         self.assertFalse(roads.TunnelProfiles.feature_legacy(st, "other", 40.0, -74.0), "no part of that feature")
+        # (T1 r5) a feature that is two tunnels: only the one at the point is asked about (I-395's motorway: a southern
+        # cover in a fallback network, the northern mouth's network built by the record)
+        e2, n2, _u = frame.geodetic_to_enu(np.array([40.01, 40.011]), np.array([-74.0, -74.0]), 0.0)
+        pool2 = {("tun", 0): (None, np.column_stack((e, n))), ("tun", 16): (None, np.column_stack((e2, n2)))}
+        st2 = SimpleNamespace(lock=threading.Lock(), wet=None, frame=frame, _load=lambda ck, pool, ground: pool.update(pool2),
+                              _resolve=lambda key, pool, ground, loaded: {key}, _chain_wet=lambda comp, pool: False)
+        tunnelrec.builds = lambda st, comp, pool: ("tun", 16) not in comp     # (the northern one falls back)
+        self.assertFalse(roads.TunnelProfiles.feature_legacy(st2, "tun", 40.0005, -74.0))
+        self.assertTrue(roads.TunnelProfiles.feature_legacy(st2, "tun", 40.0105, -74.0))
 
 
 class CoveredWay(unittest.TestCase):

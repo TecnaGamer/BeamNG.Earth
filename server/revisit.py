@@ -540,12 +540,15 @@ def keyed_env(k):
 # network on the legacy solve) the terrain targets as without the record too (TunnelProfiles.feature_legacy); a
 # network of service ways the ground never covers (a building passage, a car park's lower deck) is a covered way at the
 # street's level, left on the legacy solve (tunnelrec._covered_way).
+# BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 637): legacy per tunnel: each tunnel range on a terrain target line's
+# stroke on its own (roadsys tunnel_lines / roadsys_pins_legacy), and TunnelProfiles.feature_legacy asks only about
+# the tunnel at the point (a feature can be several tunnels: I-395's motorway).
 ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 10
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_TUNNELS": 4}
+                   "BNE_ROADSYS_TUNNELS": 5}
 
 
 def keyed_value(k, v):

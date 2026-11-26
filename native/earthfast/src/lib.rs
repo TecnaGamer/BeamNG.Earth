@@ -7824,6 +7824,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 636 (the tunnel branch's 633 renumbered over dev's 635): tunnel plan T1 round 3, the tunnel record's lids under
     // a road crossing over the tube kept (tunnel.rs StrokeIn.held), RoadsysSquare.tunnel_pins (the squares' targets as
     // without the record: roadsys.pins_near legacy)
-    m.add("VERSION", 636)?;
+    // 637: tunnel plan T1 round 5, legacy per tunnel: RoadsysSquare.tunnel_lines (each tunnel range on a pin line's
+    // stroke, in place of tunnel_pins' nearest one) and roadsys_pins_legacy (square.rs legacy_weights)
+    m.add("VERSION", 637)?;
     Ok(())
 }

@@ -8030,6 +8030,7 @@ CORNER_CONCRETE_M = 4.0  # m: a concrete street this close to a curb return fill
 AT_GRADE_M = 3.0        # m: a road crossing a deck within AT_GRADE_REACH_M of an abutment that cannot get this
 AT_GRADE_REACH_M = 12.0     # high over it is a junction at grade (the intersection a ramp starts from)
 CHAIN_CELLS = 12        # map cells read at most to close one bridge chain
+LEGACY_PIECE_M = 2.0    # (T1 r5) m past the nearest a feature's tunnel parts still count as the tunnel asked about (TunnelProfiles.feature_legacy: its copies)
 PROFILE_RETRY_S = 10.0  # s after a chain published while its joint profile read short it is solved again (P3c, _retry_due)
 # BNE_DECK_STRUCT=shadow (RS S2a fix): the cells the closure reads only for its halo (structures.halo: within reach of
 # the chain, holding none of its parts) have this budget of their own, apart from CHAIN_CELLS (the cells that hold the
@@ -10178,12 +10179,17 @@ class TunnelProfiles(BridgeProfiles):
         cell of (lat, lon) in a chain the record does not build: under water (drowned: left on this store's solve until
         T3) or a record fallback (a short or failed square, an unmatched vertex: tunnelrec.builds, the solve's own
         test)? The grading takes the profile squares' terrain targets round such a tunnel as they were without the
-        record (roadsys.pins_near legacy): the record's portal digs are for the floors it builds."""
+        record (roadsys.pins_near legacy): the record's portal digs are for the floors it builds.
+        (T1 r5) Only the tunnel at (lat, lon) (the range's end nearest the asking line, roadsys tunnel_lines): the
+        feature's tunnel parts within LEGACY_PIECE_M of the nearest one to it. A feature can be several tunnels: I-395's
+        motorway (81bf71fa) is three covers in its trench, the southern one part of the 3rd Street Tunnel's network (a
+        fallback: its whole-tunnel parts are not in the road system), the northern one a record-built network whose
+        mouth then lost its dig (round 4: CS 20 -> 42)."""
         import revisit
         import roadsys
         import tunnelrec
         ck = mapcells.cell_of(float(lat), float(lon))
-        mk = (feat, str(ck))
+        mk = (feat, round(float(lat), 9), round(float(lon), 9))
         with self.lock:
             got = self.__dict__.setdefault("_feat_legacy", {}).get(mk)
         if got is not None:
@@ -10192,9 +10198,16 @@ class TunnelProfiles(BridgeProfiles):
             pool, ground = {}, {}
             self._load(ck, pool, ground)
             legacy = False
-            for key in sorted(pool, key=str):
-                if roadsys.feature(key[0]) != feat or len(pool[key][1]) < 2:
+            e, n, _u = self.frame.geodetic_to_enu(np.array([float(lat)]), np.array([float(lon)]), 0.0)
+            q = np.array([float(np.asarray(e)[0]), float(np.asarray(n)[0])])
+            cand = [(_seg_dist_min(np.ascontiguousarray(np.asarray(pool[k][1], np.float64)[:, :2]), q), k) for k in sorted(pool, key=str)
+                    if roadsys.feature(k[0]) == feat and len(pool[k][1]) >= 2]
+            dmin = min((d for d, _k in cand), default=float("inf"))
+            for d, key in cand:
+                if d > dmin + LEGACY_PIECE_M:
                     continue
+                pool, ground = {}, {}           # (each piece's network from the asking cell alone, as a solve reads it)
+                self._load(ck, pool, ground)
                 comp = self._resolve(key, pool, ground, {str(ck)})
                 # (the chain's own wet test, pure: never the parts' marks, which a solve's underwater membership
                 # rewrites; then the record's own fallback test)

@@ -302,15 +302,37 @@ impl RoadsysSquare {
         Ok(out)
     }
 
-    /// (636, T1) per line of pins(), in its order: (the weight with the tunnel fade, the lows without the record's mouths:
-    /// the line as a tunnel left off the record has it; the nearest tunnel range on its stroke: its map feature ("" none),
-    /// the distance along to it, its nearest end (x, y)).
+    /// (637, T1 r5) per line of pins(), in its order, what roadsys_pins_legacy needs to leave any of its stroke's tunnels
+    /// off the record, each on its own: (the weight before any tunnel fade, the distance along to the nearest low that
+    /// is not a record mouth (inf: none), the stroke's hand-over reach, [(each tunnel range on the stroke: its map
+    /// feature, the distance along from the line to it, the line's nearest end of it (x, y), per point the distance
+    /// along to the range, to its record mouths (inf: none))]). Empty lists without the record.
     #[allow(clippy::type_complexity)]
-    fn tunnel_pins<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, String, f64, (f64, f64))> {
+    fn tunnel_lines<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, f64,
+                                                         Vec<(String, f64, (f64, f64), Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>)> {
         roadsys::square::pins(&self.sq).into_iter()
-            .map(|p| (PyArray1::from_vec(py, p.w_leg), PyArray1::from_vec(py, p.low_leg), p.tfeat, p.tdist, (p.tp[0], p.tp[1])))
+            .map(|p| (PyArray1::from_vec(py, p.wf), PyArray1::from_vec(py, p.dbase), p.hand_m,
+                      p.tuns.into_iter().map(|u| (u.feat, u.dist, (u.p[0], u.p[1]), PyArray1::from_vec(py, u.dt), PyArray1::from_vec(py, u.dm))).collect()))
             .collect()
     }
+}
+
+/// (637, T1 r5) A pin line's (weight, low) with the tunnels flagged in legacy left off the record, each tunnel on its
+/// own (roadsys square.rs legacy_weights; the arrays from RoadsysSquare.tunnel_lines, cut alike).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn roadsys_pins_legacy<'py>(py: Python<'py>, wf: PyReadonlyArray1<'py, f64>, dbase: PyReadonlyArray1<'py, f64>, hand_m: f64,
+                                dts: Vec<PyReadonlyArray1<'py, f64>>, dms: Vec<PyReadonlyArray1<'py, f64>>, legacy: Vec<bool>)
+                                -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let (wf, dbase) = (wf.as_slice()?, dbase.as_slice()?);
+    let dts: Vec<&[f64]> = dts.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
+    let dms: Vec<&[f64]> = dms.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
+    if dbase.len() != wf.len() || dts.len() != legacy.len() || dms.len() != legacy.len()
+        || dts.iter().chain(dms.iter()).any(|a| a.len() != wf.len()) {
+        return Err(PyValueError::new_err("roadsys_pins_legacy: inconsistent lengths"));
+    }
+    let (w, low) = roadsys::square::legacy_weights(wf, dbase, hand_m, &dts, &dms, &legacy);
+    Ok((PyArray1::from_vec(py, w), PyArray1::from_vec(py, low)))
 }
 
 /// The square's window (its read box in the region frame) and the squares whose weight reaches a box.
@@ -742,6 +764,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RoadsysSquare>()?;
     m.add_function(wrap_pyfunction!(roadsys_square_window, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_squares_of_box, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_pins_legacy, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_square, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_deck_depth, m)?)?;
