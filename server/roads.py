@@ -12555,6 +12555,9 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     # (T1: the sub-parts the road system's record built (its holes): their cover meets the ground, portals.cover; a
     # network on the legacy solve keeps its cover as before)
     rec = set(getattr(tunnels, "holes", None) or ()) if roadsys.TUNNELS else set()
+    # (UNDERWATER_BOX: the solved underwater parts, whose side-by-side bores subsea holds at one floor: their floors
+    # trimmed where they overlap as one surface, roadmesh.trim_overlaps' coplanar cut, as a record's are)
+    subsea = _subsea_of(tunnels) or ()
     twins = twin_tunnels(parts, rec)
     twinned = {k for i, j, _, _ in twins for k in (i, j)}
     jobs = []                                   # (fid, its ends, [(look, width, line)])
@@ -12567,7 +12570,8 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
         # A covered road needs its own colliding floor even when its mapped surface normally belongs to the
         # terrain paint (rock/grass). That paint lies on the hill/seabed above the bore, never inside it.
         look = _deck_look(spec)
-        lines = [] if look is None else [({**look, "deck": True, "tunnel": True, "no_tube": n in twinned, "rec": fid in rec},
+        lines = [] if look is None else [({**look, "deck": True, "tunnel": True, "no_tube": n in twinned, "rec": fid in rec,
+                                           **({"twin_floor": True} if str(fid).split("#")[0] in subsea else {})},
                                           spec.width, pts)]
         for look, w, line in rampmerges.trim(fid, extras(spec, pts, lon, defer_dashes=True), layouts):
             if look["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"]):     # (no ground beside a deck)
@@ -12602,7 +12606,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             ch["tunnel_len"] = round(length, 1)             # (the whole sub-part's: sound_boxes)
                             if spec.cls in CONCRETE_WALL_CLASSES:
                                 ch["concrete"] = True   # (a major road's low arch: concrete, as its cutting's walls)
-                            for flag in ("no_tube", "tube_only", "rec"):
+                            for flag in ("no_tube", "tube_only", "rec", "twin_floor"):
                                 if look.get(flag):
                                     ch[flag] = True
                             if getattr(tunnels, "height", None) is not None:

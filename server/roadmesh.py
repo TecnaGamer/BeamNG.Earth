@@ -842,8 +842,10 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         # (T1, BNE_ROADSYS_TUNNELS: a record's tunnel floor ("rec") is a face of the one profile too, and the record
         # holds twin carriageways at one floor: two parallel bores 7 m apart (the Caldecott Tunnel) were two slabs over
         # each other at one height, 500 m2 of lanes with two owners; a legacy tunnel floor stays out as before)
+        # (BNE_ROADSYS=surface: and an underwater tunnel's floor whose bores subsea holds at one floor ("twin_floor",
+        # roads._tunnel_chunks): Fort McHenry's 14 m bores 11-15 m apart overlap, two slabs at one height)
         ok = np.array([bool(c.get("deck")) and not (c.get("noslab") or c.get("sx") or c.get("surface_ref")
-                                                    or (c.get("tunnel") and not c.get("rec")))
+                                                    or (c.get("tunnel") and not (c.get("rec") or c.get("twin_floor"))))
                        for (r, c) in list(rb) + list(context) if r[5] is not None], bool)
         if ok.any():
             pick = np.flatnonzero(ok)
