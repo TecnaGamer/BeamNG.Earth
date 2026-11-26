@@ -402,6 +402,36 @@ class TwinTunnels(unittest.TestCase):
         self.assertLess(float(P[:, 1].min()), -5.5)     # the walls outside both carriageways
         self.assertGreater(float(P[:, 1].max()), 9.5 + 5.5)
 
+    def test_a_row_of_four_underwater_bores_one_tube(self):
+        # (t1g, UNDERWATER_BOX) Fort McHenry's four 14 m bores 11-15 m apart: twin_tunnels paired two and two, the
+        # inner tubes' walls in the neighbouring bores' lanes; a row of solved underwater bores is one tube round all
+        sp = Spec(14.0, "paved", True, "motorway")
+        ys, x0s = (0.0, 11.3, 25.9, 36.6), (0.0, 4.5, 9.0, 13.5)
+        parts = [(f"w{k}.0#0", sp, np.array([[x0, y], [400.0, y]]), np.array([-3.0, -3.0]), 0.0)
+                 for k, (y, x0) in enumerate(zip(ys, x0s))]
+
+        class T:
+            subsea = frozenset(f"w{k}.0" for k in range(4))
+
+            def parts(self, cells, exact):
+                return parts
+        with mock.patch.object(roads, "UNDERWATER_BOX", True):
+            ch = roads._tunnel_chunks(T(), [], (-50.0, -50.0, 450.0, 100.0))
+            rows = roads.bore_rows(parts, T.subsea)
+            self.assertEqual(roads.bore_rows(parts, frozenset()), [], "not solved underwater: none")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0][0], [0, 1, 2, 3])
+        tubes = [c for c in ch if c.get("tunnel") and not c.get("no_tube")]
+        self.assertTrue(tubes and all(c.get("tube_only") for c in tubes))
+        self.assertEqual({round(float(c["w"]), 3) for c in tubes}, {36.6 + 14.0})
+        floors = [c for c in ch if c.get("no_tube")]
+        self.assertEqual(len({round(c["n"][0][1], 1) for c in floors}), 4)
+        self.assertTrue(all(c.get("twin_floor") for c in floors))
+        # off (the default mode): paired two and two as before
+        ch0 = roads._tunnel_chunks(T(), [], (-50.0, -50.0, 450.0, 100.0))
+        self.assertGreater(len({round(float(c["w"]), 3) for c in ch0 if c.get("tube_only")}), 0)
+        self.assertFalse(any(c.get("twin_floor") for c in ch0))
+
     def test_holes_round_both_and_their_mouths(self):
         parts = self.parts()
         n, sq = 128, 2.0

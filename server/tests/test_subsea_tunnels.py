@@ -130,13 +130,15 @@ class SubseaProfileTest(unittest.TestCase):
             return ret
 
         (xa, za), (xb, zb) = floors(True)
-        xs = np.linspace(-1150., 1150., 47)
+        # (t1g: side-by-side portals pinned to one line before the solve, subsea PIN_*: here abreast, both at their mean;
+        # the ease scaled by the hold's change at the portal, none: one floor right up to the portals)
+        xs = np.linspace(-1200., 1200., 49)
         fa, fb = np.interp(xs, xa, za), np.interp(xs, xb, zb)
-        self.assertLess(float(np.abs(fa - fb).max()), 1e-3, "one floor 40 m and more in from the portals")
-        self.assertAlmostEqual(float(zb[0] - za[0]), .3, delta=.02)     # (each portal at its own ground)
+        self.assertLess(float(np.abs(fa - fb).max()), 1e-3, "one floor all along")
+        self.assertAlmostEqual(float(zb[0] - za[0]), 0.0, delta=1e-3)       # (the solver's tolerance)
         (xa0, za0), (xb0, zb0) = floors(False)
         self.assertGreater(float(np.abs(np.interp(xs, xa0, za0) - np.interp(xs, xb0, zb0)).max()), .05)
-
+        self.assertGreater(float(zb0[0] - za0[0]), .25)                     # (off: each portal at its own ground)
     def test_missing_surface_datum_keeps_the_safe_exclusion(self):
         tp, f = self.setup_bay()
         water = tp.water

@@ -38,6 +38,17 @@ TWIN_COS = 0.9063077870366499
 TWIN_DZ_FULL_M = 1.0
 TWIN_DZ_OFF_M = 2.0
 TWIN_EASE_M = 40.0
+# (t1g) ... the ease as long as the change the full hold makes at a bore's end over TWIN_EASE_GRADE, at most
+# TWIN_EASE_M: an end whose neighbours stand at its height there is held right up to it (tunnel_twin_hold ease_grade)
+TWIN_EASE_GRADE = .01
+# (t1g, BNE_ROADSYS=surface) Side-by-side portals pinned to one line before the solve (earthfast tunnel_portal_rows):
+# free ends heading the same way (TWIN_COS), within their half widths + TWIN_GAP_M across and PIN_ALONG_M along, heights
+# within TWIN_DZ_OFF_M, fitted one line along the row (least squares, its slope at most PIN_GRADE). Each portal took
+# the ground at its own point: Fort McHenry's four west portals, staggered 4.5 m along a skewed face, 1.6 m apart in the
+# DEM's cut, their floors decimetres apart where they meet (2026-11-26). Off: as before.
+PIN_ALONG_M = 25.0
+PIN_GRADE = .04
+PIN_LOOK = 2                # samples (STEP m each) in from the portal its direction is read
 
 
 def node(p):
@@ -189,6 +200,35 @@ def _profiles(owner, comp, pool):
         return {}, membership
     local = {i: j for j, i in enumerate(active)}
     offsets = np.r_[0, np.cumsum([len(chains[i]["s"]) for i in active])].astype(np.int64)
+    pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
+    import roads
+    if roads.UNDERWATER_BOX and len(active) >= 2 and os.environ.get("BNE_T1G_PINS", "on") == "on":
+        # (BNE_ROADSYS=surface, t1g) side-by-side portals on one line before the solve (earthfast tunnel_portal_rows)
+        free = np.asarray([len(ends[node(chains[i]["xy"][at])]) == 1 for i in active for at in (0, -1)], bool)
+        if os.environ.get("BNE_T1G_ENDS") == "on" and getattr(owner, "ends", None) is not None:   # (t1g experiment)
+            for j, i in enumerate(active):
+                for e, at in enumerate((0, -1)):
+                    if free[2 * j + e] and chains[i]["depth"][at] <= .5:
+                        g_ = np.asarray(owner._ends_ground(chains[i]["xy"][[at]]), np.float64)
+                        if np.isfinite(g_).all():
+                            chains[i]["portal"] = chains[i]["portal"].copy()
+                            chains[i]["portal"][e] = float(g_[0])
+        fast.require(640, "tunnel_portal_rows")
+        pins = np.asarray(fast._ef.tunnel_portal_rows(
+            pack([chains[i]["xy"].reshape(-1) for i in active]), offsets,
+            np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
+            pack([chains[i]["portal"] for i in active]), free, float(TWIN_GAP_M), float(TWIN_COS),
+            float(PIN_ALONG_M), float(TWIN_DZ_OFF_M), float(PIN_GRADE), int(PIN_LOOK)), np.float64)
+        if os.environ.get("BNE_T1G_DEBUG"):     # (t1g experiment)
+            with open(os.environ["BNE_T1G_DEBUG"], "a") as fh:
+                for j, i in enumerate(active):
+                    c_ = chains[i]
+                    fh.write(f"PIN {j} {np.round(c_['xy'][:4], 2).tolist()} {np.round(c_['xy'][-4:], 2).tolist()} free {free[2*j:2*j+2].tolist()} "
+                             f"p {c_['portal'].tolist()} -> {pins[2*j:2*j+2].tolist()} w {c_['width']}\n")
+        for j, i in enumerate(active):
+            got = pins[2 * j:2 * j + 2]
+            if np.isfinite(got).any():
+                chains[i]["portal"] = np.where(np.isfinite(got), got, chains[i]["portal"])
     targets, weights, lowers, uppers, reaches, svals, params = [], [], [], [], [], [], []
     for i in active:
         c = chains[i]; s = c["s"]; wet = c["wet"]
@@ -244,7 +284,6 @@ def _profiles(owner, comp, pool):
     for adjacent in ends.values():
         selected = [(local[i], at) for i, at in adjacent if i in local]
         for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
-    pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
     fast.require(156, "subsea profiles")
     solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
         np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
@@ -289,7 +328,8 @@ def _profiles(owner, comp, pool):
             pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64),
             pack([chains[i]["s"] for i in active]), offsets,
             np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
-            float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M)))
+            float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M),
+            float(TWIN_EASE_GRADE)))
     result = {}
     for k, (i, s) in locations.items():
         if i in local:

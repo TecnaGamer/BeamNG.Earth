@@ -880,10 +880,10 @@ pub fn tunnel_copy_groups<'py>(py: Python<'py>, fid: PyReadonlyArray1<'py, i64>,
 /// samples; half: per bore its half width. Pure: comparisons, IEEE products, sums and sqrt only.
 #[allow(clippy::too_many_arguments)]
 pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64], gap: f64, cos_par: f64,
-                 dz_full: f64, dz_off: f64, ease_m: f64) -> Vec<f64> {
+                 dz_full: f64, dz_off: f64, ease_m: f64, ease_grade: f64) -> Vec<f64> {
     let nb = half.len();
     let np_ = z.len();
-    let mut out = z.to_vec();
+    let out = z.to_vec();
     if nb < 2 || starts.len() != nb + 1 || xy.len() != 2 * np_ || s.len() != np_ || starts[nb] != np_
         || starts.windows(2).any(|w| w[1] < w[0]) {
         return out;
@@ -970,39 +970,368 @@ pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64
     if held.iter().all(|h| h.is_empty()) {
         return out;
     }
-    // each station's ease from its bore's nearer end
+    // the hold to its fixpoint with each station's ease (0: its own floor, 1: held fully)
+    let fix = |ease: &[f64]| -> Vec<f64> {
+        let mut out = z.to_vec();
+        let mut nxt = out.clone();
+        for _round in 0..64 {
+            let mut moved = 0.0f64;
+            for g in 0..np_ {
+                let mut c = z[g];
+                for &(k, t, w) in &held[g] {
+                    let zb = out[k] + t * (out[k + 1] - out[k]);
+                    if zb < z[g] { c = c.min(z[g] + w * (zb - z[g])); }
+                }
+                nxt[g] = z[g] + ease[g] * (c - z[g]);
+                moved = moved.max((nxt[g] - out[g]).abs());
+            }
+            std::mem::swap(&mut out, &mut nxt);
+            if moved <= 1e-7 { break; }
+        }
+        out
+    };
+    // each end's ease length: ease_m; with ease_grade > 0 (t1g) the change the full hold makes at that end itself over
+    // ease_grade, at most ease_m: an end whose neighbours stand at its own height there (side-by-side portals pinned to
+    // one line before the solve, subsea.profiles) is held right up to it, one standing apart eased in at that grade (a
+    // fixed 40 m left Fort McHenry's bore floors 0.5-15 cm apart for 40 m in from its portals, 2026-11-26)
+    let mut len = vec![[ease_m, ease_m]; nb];
+    if ease_grade > 0.0 && ease_m > 0.0 {
+        let full = fix(&vec![1.0; np_]);
+        for (b, lb) in len.iter_mut().enumerate() {
+            for (e, g) in [(0usize, starts[b]), (1usize, starts[b + 1] - 1)] {
+                lb[e] = ((full[g] - z[g]).abs() / ease_grade).min(ease_m);
+            }
+        }
+    }
+    // each station's ease from its bore's ends
     let ease: Vec<f64> = (0..np_).map(|g| {
         let b = chain_of[g];
-        let e = (s[g] - s[starts[b]]).min(s[starts[b + 1] - 1] - s[g]);
-        if ease_m > 0.0 { smooth(e / ease_m) } else { 1.0 }
-    }).collect();
-    let mut nxt = out.clone();
-    for _round in 0..64 {
-        let mut moved = 0.0f64;
-        for g in 0..np_ {
-            let mut c = z[g];
-            for &(k, t, w) in &held[g] {
-                let zb = out[k] + t * (out[k + 1] - out[k]);
-                if zb < z[g] { c = c.min(z[g] + w * (zb - z[g])); }
-            }
-            nxt[g] = z[g] + ease[g] * (c - z[g]);
-            moved = moved.max((nxt[g] - out[g]).abs());
+        let mut f = 1.0f64;
+        for (e, d) in [(0usize, s[g] - s[starts[b]]), (1usize, s[starts[b + 1] - 1] - s[g])] {
+            if len[b][e] > 0.0 { f = f.min(smooth(d / len[b][e])); }
         }
-        std::mem::swap(&mut out, &mut nxt);
-        if moved <= 1e-7 { break; }
-    }
-    out
+        f
+    }).collect();
+    fix(&ease)
 }
 
 #[pyfunction]
+#[pyo3(signature = (xy, z, s, starts, half, gap, cos_par, dz_full, dz_off, ease_m, ease_grade=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_twin_hold<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
                              s: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
                              half: PyReadonlyArray1<'py, f64>, gap: f64, cos_par: f64, dz_full: f64, dz_off: f64,
-                             ease_m: f64) -> Bound<'py, PyArray1<f64>> {
+                             ease_m: f64, ease_grade: f64) -> Bound<'py, PyArray1<f64>> {
     let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     twin_hold(xy.as_slice().unwrap(), z.as_slice().unwrap(), s.as_slice().unwrap(), &st, half.as_slice().unwrap(),
-              gap, cos_par, dz_full, dz_off, ease_m).into_pyarray(py)
+              gap, cos_par, dz_full, dz_off, ease_m, ease_grade).into_pyarray(py)
+}
+
+/// (640, BNE_ROADSYS=surface, t1g) Side-by-side portals of an underwater tunnel's bores pinned to one line before the
+/// solve: subsea.profiles pins each bore's free portal at the ground there, and four bores whose portals stand
+/// staggered along a skewed face (Fort McHenry's west mouth: 4.5 m apart along the road, 11-15 m across) took the
+/// ground of a DEM cut at each, 1.6 m apart over 14 m; their floors then met a few centimetres to decimetres apart,
+/// and holding them after the solve left 0.27-0.69 m mouth steps (the open approaches follow a portal only partly).
+/// Two free ends (per bore [start, end] in `free`) are side by side when their outward directions (the end against the
+/// sample `look` m in) lie within cos_par of each other, their portals within half[a] + half[b] + gap across that
+/// direction and along_max along it, their heights within dz_max; rows of them (transitively) are fitted one line
+/// p = a + b t over t, the portal's place along the row's mean direction (least squares, the slope at most grade, a
+/// then the mean of p - b t): each end's new height, NaN for an end in no row. Every sum in the ends' order (the
+/// bores' as given: subsea's chains of its sorted part keys). xy: flat [x0, y0, ...] of every bore's samples; starts: n + 1 offsets;
+/// p: per bore [start, end] its portal heights. Pure.
+#[allow(clippy::too_many_arguments)]
+pub fn portal_rows(xy: &[f64], starts: &[usize], half: &[f64], p: &[f64], free: &[bool], gap: f64, cos_par: f64,
+                   along_max: f64, dz_max: f64, grade: f64, look: usize) -> Vec<f64> {
+    let nb = half.len();
+    let mut out = vec![f64::NAN; 2 * nb];
+    if starts.len() != nb + 1 || p.len() != 2 * nb || free.len() != 2 * nb || starts.windows(2).any(|w| w[1] < w[0])
+        || starts[nb] * 2 != xy.len() {
+        return out;
+    }
+    let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
+    // each free end: its point and outward unit direction
+    let mut ends: Vec<(usize, [f64; 2], [f64; 2])> = Vec::new();     // (end index 2 b + e, point, outward)
+    for b in 0..nb {
+        let (i0, i1) = (starts[b], starts[b + 1]);
+        if i1 < i0 + 2 { continue; }
+        let lk = look.max(1).min(i1 - i0 - 1);
+        for e in 0..2usize {
+            if !free[2 * b + e] || !p[2 * b + e].is_finite() { continue; }
+            let (a, q) = if e == 0 { (pt(i0), pt(i0 + lk)) } else { (pt(i1 - 1), pt(i1 - 1 - lk)) };
+            let (dx, dy) = (a[0] - q[0], a[1] - q[1]);
+            let l = (dx * dx + dy * dy).sqrt();
+            if !(l > 0.0) { continue; }
+            ends.push((2 * b + e, a, [dx / l, dy / l]));
+        }
+    }
+    let n = ends.len();
+    let mut root: Vec<usize> = (0..n).collect();
+    fn find(r: &mut [usize], mut i: usize) -> usize {
+        while r[i] != i { r[i] = r[r[i]]; i = r[i]; }
+        i
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            let (ei, pi, di) = ends[i];
+            let (ej, pj, dj) = ends[j];
+            if ei / 2 == ej / 2 { continue; }
+            if di[0] * dj[0] + di[1] * dj[1] < cos_par { continue; }
+            let v = [pj[0] - pi[0], pj[1] - pi[1]];
+            let along = v[0] * di[0] + v[1] * di[1];
+            let across = (v[0] * di[1] - v[1] * di[0]).abs();
+            if across > half[ei / 2] + half[ej / 2] + gap || along.abs() > along_max { continue; }
+            if (p[ei] - p[ej]).abs() > dz_max { continue; }
+            let (ri, rj) = (find(&mut root, i), find(&mut root, j));
+            if ri != rj { root[ri.max(rj)] = ri.min(rj); }
+        }
+    }
+    let mut rows: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    for i in 0..n {
+        let r = find(&mut root, i);
+        rows.entry(r).or_default().push(i);
+    }
+    for (_r, m) in rows {
+        if m.len() < 2 { continue; }
+        let (mut ux, mut uy) = (0.0f64, 0.0f64);
+        for &i in &m { ux += ends[i].2[0]; uy += ends[i].2[1]; }
+        let ul = (ux * ux + uy * uy).sqrt();
+        if !(ul > 0.0) { continue; }
+        let u = [ux / ul, uy / ul];
+        let o = ends[m[0]].1;
+        let t: Vec<f64> = m.iter().map(|&i| (ends[i].1[0] - o[0]) * u[0] + (ends[i].1[1] - o[1]) * u[1]).collect();
+        let pv: Vec<f64> = m.iter().map(|&i| p[ends[i].0]).collect();
+        let k = m.len() as f64;
+        let tm = t.iter().sum::<f64>() / k;
+        let pm = pv.iter().sum::<f64>() / k;
+        let (mut stp, mut stt) = (0.0f64, 0.0f64);
+        for (a, b) in t.iter().zip(&pv) { stp += (a - tm) * (b - pm); stt += (a - tm) * (a - tm); }
+        let slope = if stt > 1e-9 { (stp / stt).clamp(-grade, grade) } else { 0.0 };
+        let a0 = pv.iter().zip(&t).map(|(pp, tt)| pp - slope * tt).sum::<f64>() / k;
+        for (&i, tt) in m.iter().zip(&t) {
+            out[ends[i].0] = a0 + slope * tt;
+        }
+    }
+    out
+}
+
+/// The nearest point on polyline k (samples i0..i1 of xy / z) to p: (distance, point, height there, segment, fraction
+/// unclamped). None for a line of under two samples.
+fn nearest_on(xy: &[f64], z: &[f64], i0: usize, i1: usize, p: [f64; 2]) -> Option<(f64, [f64; 2], f64, usize, f64)> {
+    let mut best: Option<(f64, [f64; 2], f64, usize, f64)> = None;
+    for k in i0..i1.saturating_sub(1) {
+        let (a, b) = ([xy[2 * k], xy[2 * k + 1]], [xy[2 * k + 2], xy[2 * k + 3]]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dy * dy;
+        let t0 = if l2 > 0.0 { ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2 } else { 0.0 };
+        let t = t0.clamp(0.0, 1.0);
+        let q = [a[0] + t * dx, a[1] + t * dy];
+        let d = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+        if best.is_none_or(|b| d < b.0) {
+            best = Some((d, q, z[k] + t * (z[k + 1] - z[k]), k, t0));
+        }
+    }
+    best
+}
+
+/// Arc positions along polyline i0..i1, and the samples' points at arcs `at` (linear past its ends along its end
+/// segments) with their left normals.
+fn arc_of(xy: &[f64], i0: usize, i1: usize) -> Vec<f64> {
+    let mut s = vec![0.0f64; i1 - i0];
+    for k in i0 + 1..i1 {
+        s[k - i0] = s[k - i0 - 1] + ((xy[2 * k] - xy[2 * k - 2]).powi(2) + (xy[2 * k + 1] - xy[2 * k - 1]).powi(2)).sqrt();
+    }
+    s
+}
+
+fn point_at(xy: &[f64], i0: usize, i1: usize, arc: &[f64], at: f64) -> ([f64; 2], [f64; 2]) {
+    let n = i1 - i0;
+    let mut k = 0usize;
+    while k + 2 < n && arc[k + 1] < at { k += 1; }
+    let (a, b) = ([xy[2 * (i0 + k)], xy[2 * (i0 + k) + 1]], [xy[2 * (i0 + k + 1)], xy[2 * (i0 + k + 1) + 1]]);
+    let l = arc[k + 1] - arc[k];
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let dl = (dx * dx + dy * dy).sqrt().max(1e-12);
+    let u = [dx / dl, dy / dl];
+    let t = if l > 0.0 { (at - arc[k]) / l } else { 0.0 };
+    ([a[0] + t * dx, a[1] + t * dy], [-u[1], u[0]])
+}
+
+
+/// A row of side-by-side bores: its members (part indices, ascending), the tube's line (x, y, z per point) and the
+/// width of the road surface covering them all.
+pub struct BoreRow {
+    pub members: Vec<usize>,
+    pub line: Vec<[f64; 3]>,
+    pub width: f64,
+}
+
+/// (640, BNE_ROADSYS=surface, t1g) Rows of three or more side-by-side tunnel bores, one tube round them all (roads.
+/// twin_tunnels pairs two: Fort McHenry's four 14 m bores 11-15 m apart were two twin tubes whose inner walls stood in
+/// the neighbouring bores' lanes, 2026-11-26). Two parts are beside each other by twin_tunnels' rule, both ways (each
+/// near the other, under half[a] + half[b] + extra, for `share` of its samples every `step` m; their floors within
+/// dz_max at those samples); never two parts of one road (`road`: its id per part) nor one going on from the other's
+/// end (ends within join_m heading away from there opposite ways). The rows are the connected sets of three or more.
+/// A row's tube runs along its longest member (the first of equal length), its line offset to the middle of the row's
+/// road surfaces and as long as every member's reach along it (beyond the longest's ends: straight on), its width the
+/// surfaces' outer edges apart (medians over the stations where every member lies beside it), its height the members'
+/// floors' mean at each station every line_step m (they are held at one floor, twin_hold). xy: flat [x0, y0, ...] of every part's
+/// points, z their floors; starts: n + 1 offsets. Pure.
+#[allow(clippy::too_many_arguments)]
+pub fn bore_rows(xy: &[f64], z: &[f64], starts: &[usize], half: &[f64], road: &[i64], extra: f64, share: f64,
+                 dz_max: f64, step: f64, line_step: f64, join_m: f64) -> (Vec<i64>, Vec<BoreRow>) {
+    let nb = half.len();
+    let mut label = vec![-1i64; nb];
+    if starts.len() != nb + 1 || road.len() != nb || z.len() * 2 != xy.len() || starts[nb] != z.len()
+        || starts.windows(2).any(|w| w[1] < w[0]) || !(step > 0.0) {
+        return (label, Vec::new());
+    }
+    let ok: Vec<bool> = (0..nb).map(|b| starts[b + 1] >= starts[b] + 2).collect();
+    let arcs: Vec<Vec<f64>> = (0..nb).map(|b| if ok[b] { arc_of(xy, starts[b], starts[b + 1]) } else { vec![] }).collect();
+    let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
+    // each part's samples every `step` m (numpy linspace's count) with their floors
+    let samples: Vec<Vec<([f64; 2], f64)>> = (0..nb).map(|b| {
+        if !ok[b] { return vec![]; }
+        let a = &arcs[b];
+        let l = *a.last().unwrap();
+        let ns = 2usize.max((l / step) as usize + 1);
+        (0..ns).map(|i| {
+            let at = l * i as f64 / (ns - 1) as f64;
+            let (p, _) = point_at(xy, starts[b], starts[b + 1], a, at);
+            let mut k = 0usize;
+            while k + 2 < a.len() && a[k + 1] < at { k += 1; }
+            let seg = a[k + 1] - a[k];
+            let t = if seg > 0.0 { ((at - a[k]) / seg).clamp(0.0, 1.0) } else { 0.0 };
+            (p, z[starts[b] + k] + t * (z[starts[b] + k + 1] - z[starts[b] + k]))
+        }).collect()
+    }).collect();
+    let beside_of = |a: usize, b: usize| -> bool {
+        let reach = half[a] + half[b] + extra;
+        let mut near = 0usize;
+        for &(p, za) in &samples[a] {
+            if let Some((d, _q, zb, _k, _t)) = nearest_on(xy, z, starts[b], starts[b + 1], p) {
+                if d < reach {
+                    if (za - zb).abs() > dz_max { return false; }
+                    near += 1;
+                }
+            }
+        }
+        !samples[a].is_empty() && near as f64 / samples[a].len() as f64 >= share
+    };
+    let goes_on = |a: usize, b: usize| -> bool {
+        for ea in [0usize, 1] {
+            for eb in [0usize, 1] {
+                let (ia, na) = if ea == 0 { (starts[a], starts[a] + 1) } else { (starts[a + 1] - 1, starts[a + 1] - 2) };
+                let (ib, nb_) = if eb == 0 { (starts[b], starts[b] + 1) } else { (starts[b + 1] - 1, starts[b + 1] - 2) };
+                let (pa, pb) = (pt(ia), pt(ib));
+                if ((pa[0] - pb[0]).powi(2) + (pa[1] - pb[1]).powi(2)).sqrt() > join_m { continue; }
+                let (qa, qb) = (pt(na), pt(nb_));
+                if (qa[0] - pa[0]) * (qb[0] - pb[0]) + (qa[1] - pa[1]) * (qb[1] - pb[1]) < 0.0 { return true; }
+            }
+        }
+        false
+    };
+    let mut root: Vec<usize> = (0..nb).collect();
+    fn find(r: &mut [usize], mut i: usize) -> usize {
+        while r[i] != i { r[i] = r[r[i]]; i = r[i]; }
+        i
+    }
+    for a in 0..nb {
+        if !ok[a] { continue; }
+        for b in a + 1..nb {
+            if !ok[b] || road[a] == road[b] || goes_on(a, b) { continue; }
+            if !(beside_of(a, b) && beside_of(b, a)) { continue; }
+            let (ra, rb) = (find(&mut root, a), find(&mut root, b));
+            if ra != rb { root[ra.max(rb)] = ra.min(rb); }
+        }
+    }
+    let mut comps: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+    for b in 0..nb {
+        if ok[b] {
+            let r = find(&mut root, b);
+            comps.entry(r).or_default().push(b);
+        }
+    }
+    let mut rows = Vec::new();
+    for (_r, m) in comps {
+        if m.len() < 3 { continue; }
+        // the longest member carries the line
+        let rf = *m.iter().max_by(|&&a, &&b| arcs[a].last().unwrap().total_cmp(arcs[b].last().unwrap())
+            .then(b.cmp(&a))).unwrap();
+        let (r0, r1) = (starts[rf], starts[rf + 1]);
+        let ra = &arcs[rf];
+        let lr = *ra.last().unwrap();
+        // a point's place along the reference (straight on past its ends)
+        let along = |p: [f64; 2]| -> f64 {
+            let (_d, _q, _z, kg, t0) = nearest_on(xy, z, r0, r1, p).unwrap();
+            let k = kg - r0;
+            let seg = ra[k + 1] - ra[k];
+            if k == 0 && t0 < 0.0 { t0 * seg } else if k + 2 == ra.len() && t0 > 1.0 { lr + (t0 - 1.0) * seg }
+            else { ra[k] + t0.clamp(0.0, 1.0) * seg }
+        };
+        let span: Vec<(f64, f64)> = m.iter().map(|&b| {
+            let (u, v) = (along(pt(starts[b])), along(pt(starts[b + 1] - 1)));
+            (u.min(v), u.max(v))
+        }).collect();
+        let s_lo = span.iter().map(|v| v.0).fold(f64::INFINITY, f64::min);
+        let s_hi = span.iter().map(|v| v.1).fold(f64::NEG_INFINITY, f64::max);
+        if !(s_hi > s_lo) { continue; }
+        let ns = 2usize.max(((s_hi - s_lo) / line_step.max(0.5)).ceil() as usize + 1);
+        let mut st: Vec<(f64, [f64; 2], [f64; 2], usize, f64, f64, f64)> = Vec::with_capacity(ns);     // (s, P, n, count, lo, hi, z)
+        for i in 0..ns {
+            let s = s_lo + (s_hi - s_lo) * i as f64 / (ns - 1) as f64;
+            let (p, n) = point_at(xy, r0, r1, ra, s);
+            let (mut lo, mut hi, mut zs, mut cnt) = (f64::INFINITY, f64::NEG_INFINITY, 0.0f64, 0usize);
+            for (j, &b) in m.iter().enumerate() {
+                if s < span[j].0 - 1e-9 || s > span[j].1 + 1e-9 { continue; }
+                let Some((_d, q, zq, _k, _t)) = nearest_on(xy, z, starts[b], starts[b + 1], p) else { continue };
+                let o = (q[0] - p[0]) * n[0] + (q[1] - p[1]) * n[1];
+                lo = lo.min(o - half[b]);
+                hi = hi.max(o + half[b]);
+                zs += zq;
+                cnt += 1;
+            }
+            st.push((s, p, n, cnt, lo, hi, if cnt > 0 { zs / cnt as f64 } else { f64::NAN }));
+        }
+        let most = st.iter().map(|v| v.3).max().unwrap_or(0);
+        if most < 2 { continue; }
+        let ws: Vec<f64> = st.iter().filter(|v| v.3 == most).map(|v| v.5 - v.4).collect();
+        let cs: Vec<f64> = st.iter().filter(|v| v.3 == most).map(|v| 0.5 * (v.4 + v.5)).collect();
+        let (width, c) = (median(ws), median(cs));
+        let line: Vec<[f64; 3]> = st.iter().filter(|v| v.6.is_finite())
+            .map(|v| [v.1[0] + v.2[0] * c, v.1[1] + v.2[1] * c, v.6]).collect();
+        if line.len() < 2 { continue; }
+        for &b in &m { label[b] = rows.len() as i64; }
+        rows.push(BoreRow { members: m, line, width });
+    }
+    (label, rows)
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn tunnel_bore_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
+                             starts: PyReadonlyArray1<'py, i64>, half: PyReadonlyArray1<'py, f64>,
+                             road: PyReadonlyArray1<'py, i64>, extra: f64, share: f64, dz_max: f64, step: f64,
+                             line_step: f64, join_m: f64)
+                             -> (Bound<'py, PyArray1<i64>>, Vec<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f64>>, f64)>) {
+    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    let (label, rows) = bore_rows(xy.as_slice().unwrap(), z.as_slice().unwrap(), &st, half.as_slice().unwrap(),
+                                  road.as_slice().unwrap(), extra, share, dz_max, step, line_step, join_m);
+    let rows = rows.into_iter().map(|r| (r.members.iter().map(|&v| v as i64).collect::<Vec<i64>>().into_pyarray(py),
+                                         r.line.iter().flatten().copied().collect::<Vec<f64>>().into_pyarray(py),
+                                         r.width)).collect();
+    (label.into_pyarray(py), rows)
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_portal_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                               half: PyReadonlyArray1<'py, f64>, p: PyReadonlyArray1<'py, f64>,
+                               free: PyReadonlyArray1<'py, bool>, gap: f64, cos_par: f64, along_max: f64, dz_max: f64,
+                               grade: f64, look: usize) -> Bound<'py, PyArray1<f64>> {
+    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    portal_rows(xy.as_slice().unwrap(), &st, half.as_slice().unwrap(), p.as_slice().unwrap(), free.as_slice().unwrap(),
+                gap, cos_par, along_max, dz_max, grade, look).into_pyarray(py)
 }
 
 #[cfg(test)]
@@ -1032,7 +1361,7 @@ mod twin_tests {
         let a: Vec<f64> = (0..n).map(|i| -3.0 - 0.13 * (((i % 20) as f64) / 20.0)).collect();
         let b: Vec<f64> = vec![-3.06; n];
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (11.0, 0.0, b.clone())]);
-        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0);
         for i in 10..91 {                                       // (40 m and more from both portals: one floor)
             let lo = a[i].min(b[i]);
             assert!((h[i] - lo).abs() < 1e-6 && (h[n + i] - lo).abs() < 1e-6, "{} {} {} {}", i, h[i], h[n + i], lo);
@@ -1041,7 +1370,7 @@ mod twin_tests {
         for i in 0..2 * n { assert!(h[i] <= z[i]); }            // (never raised)
         // the bores in the other order: the same floors
         let (xy2, z2, s2, st2) = bores(&[(11.0, 0.0, b.clone()), (0.0, 0.0, a.clone())]);
-        let h2 = twin_hold(&xy2, &z2, &s2, &st2, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0);
+        let h2 = twin_hold(&xy2, &z2, &s2, &st2, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0);
         assert_eq!(&h2[..n], &h[n..]);
         assert_eq!(&h2[n..], &h[..n]);
     }
@@ -1052,15 +1381,112 @@ mod twin_tests {
         let a = vec![-3.0; n];
         let b = vec![-3.5; n];
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (30.0, 0.0, b.clone())]);     // 30 m apart
-        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0), z);
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0), z);
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 0.0, vec![-6.0; n])]);  // two levels
-        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0), z);
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0), z);
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 400.0, b.clone())]);    // past its end
-        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0), z);
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0, 0.0), z);
         // a row of three 10 m apart (the outer two not beside each other): the lowest holds all three
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 0.0, vec![-3.2; n]), (20.0, 0.0, b.clone())]);
-        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0, 0.0);
         for (i, v) in h.iter().enumerate() { assert!((v + 3.5).abs() < 1e-6, "{} {}", i, v); }
+    }
+
+    #[test]
+    fn the_ease_scales_with_the_change_at_the_end() {
+        // portals at one height (-3.0), the floors apart inside: held right up to the portals (no ease needed)
+        let n = 101;
+        let a: Vec<f64> = (0..n).map(|i| if i == 0 || i == n - 1 { -3.0 } else { -3.0 - 0.1 }).collect();
+        let b: Vec<f64> = vec![-3.0; n];
+        let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (11.0, 0.0, b.clone())]);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.01);
+        for i in 1..n - 1 { assert!((h[n + i] - h[i]).abs() < 1e-9, "{} {} {}", i, h[i], h[n + i]); }
+        assert_eq!((h[n], h[2 * n - 1]), (-3.0, -3.0));
+        // a portal 0.2 m over its neighbour's floor there: eased over 0.2 / 0.01 = 20 m, not 40
+        let b2: Vec<f64> = (0..n).map(|i| if i == 0 { -2.8 } else { -2.9 }).collect();
+        let (xy, z, s, st) = bores(&[(0.0, 0.0, b.clone()), (11.0, 0.0, b2.clone())]);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.01);
+        assert_eq!(h[n], -2.8);                                     // (its portal kept)
+        assert!((h[n + 5] + 3.0).abs() < 1e-9 && h[n + 4] > -3.0 + 1e-6, "{:?}", &h[n..n + 7]);   // (20 m in: held)
+        // grade 0: the fixed ease as before
+        let old = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0);
+        assert!(old[n + 5] > -3.0 + 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod row_tests {
+    use super::{bore_rows, portal_rows};
+
+    const COS: f64 = 0.9063077870366499;
+
+    /// lines along +x from x0 to x1 at y, points every 4 m, floor z0 + gz * x
+    fn lines(rows: &[(f64, f64, f64, f64, f64)]) -> (Vec<f64>, Vec<f64>, Vec<usize>) {
+        let (mut xy, mut z, mut st) = (vec![], vec![], vec![0usize]);
+        for &(y, x0, x1, z0, gz) in rows {
+            let k = ((x1 - x0) / 4.0).round() as usize;
+            for i in 0..=k {
+                let x = x0 + (x1 - x0) * i as f64 / k as f64;
+                xy.push(x);
+                xy.push(y);
+                z.push(z0 + gz * x);
+            }
+            st.push(z.len());
+        }
+        (xy, z, st)
+    }
+
+    #[test]
+    fn four_bores_side_by_side_are_one_row() {
+        // Fort McHenry's west mouth: four 14 m bores 11-15 m apart, portals staggered 4.5 m
+        let r = [(0.0, 0.0, 400.0, -3.0, 0.0), (11.3, 4.5, 400.0, -3.0, 0.0), (25.9, 9.0, 400.0, -3.0, 0.0),
+                 (36.6, 13.5, 400.0, -3.0, 0.0)];
+        let (xy, z, st) = lines(&r);
+        let (label, rows) = bore_rows(&xy, &z, &st, &[7.0; 4], &[1, 2, 3, 4], 3.4, 0.8, 2.0, 10.0, 4.0, 1.0);
+        assert_eq!(label, vec![0, 0, 0, 0]);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.members, vec![0, 1, 2, 3]);
+        assert!((row.width - (36.6 + 14.0)).abs() < 1e-6, "{}", row.width);
+        let (p0, p1) = (row.line[0], row.line[row.line.len() - 1]);
+        assert!((p0[0] - 0.0).abs() < 1e-6 && (p1[0] - 400.0).abs() < 1e-6, "{:?} {:?}", p0, p1);   // (all their reach)
+        assert!((p0[1] - 18.3).abs() < 1e-6 && (p0[2] + 3.0).abs() < 1e-9, "{:?}", p0);           // (the middle)
+        // any order of the parts: the same row (its line along the longest)
+        let r2 = [r[2], r[0], r[3], r[1]];
+        let (xy2, z2, st2) = lines(&r2);
+        let (label2, rows2) = bore_rows(&xy2, &z2, &st2, &[7.0; 4], &[3, 1, 4, 2], 3.4, 0.8, 2.0, 10.0, 4.0, 1.0);
+        assert_eq!(label2, vec![0, 0, 0, 0]);
+        assert!((rows2[0].width - row.width).abs() < 1e-9);
+        // two bores are no row (twin_tunnels pairs them); one road's sections, or floors at two levels, never beside
+        let (xy3, z3, st3) = lines(&r[..2]);
+        assert!(bore_rows(&xy3, &z3, &st3, &[7.0; 2], &[1, 2], 3.4, 0.8, 2.0, 10.0, 4.0, 1.0).1.is_empty());
+        assert!(bore_rows(&xy, &z, &st, &[7.0; 4], &[1, 1, 3, 3], 3.4, 0.8, 2.0, 10.0, 4.0, 1.0).1.is_empty());
+        let r4 = [r[0], r[1], (25.9, 9.0, 400.0, -9.0, 0.0), r[3]];
+        let (xy4, z4, st4) = lines(&r4);
+        assert!(bore_rows(&xy4, &z4, &st4, &[7.0; 4], &[1, 2, 3, 4], 3.4, 0.8, 2.0, 10.0, 4.0, 1.0).1.is_empty());
+    }
+
+    #[test]
+    fn side_by_side_portals_on_one_line() {
+        // four portals (bores heading -x from their portal at x0), staggered 4.5 m, the DEM's heights 1.6 m apart
+        let r = [(0.0, -9.4, 400.0, 0.0, 0.0), (11.3, -4.9, 400.0, 0.0, 0.0), (25.9, 0.5, 400.0, 0.0, 0.0),
+                 (36.6, 4.2, 400.0, 0.0, 0.0)];
+        let (xy, _z, st) = lines(&r);
+        let p = [-2.04, 0.0, -2.41, 0.0, -2.67, 0.0, -3.62, 0.0];
+        let free = [true, false, true, false, true, false, true, false];
+        let out = portal_rows(&xy, &st, &[7.0; 4], &p, &free, 3.4, COS, 25.0, 2.0, 0.04, 2);
+        let pins: Vec<f64> = (0..4).map(|b| out[2 * b]).collect();
+        for b in 0..4 { assert!(pins[b].is_finite() && out[2 * b + 1].is_nan()); }
+        // one line, its slope at most 4 % (from the first portal to the last: 13.6 m)
+        let slope = (pins[3] - pins[0]) / 13.6;
+        assert!((slope.abs() - 0.04).abs() < 1e-9, "{:?}", pins);
+        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
+        assert!((mean(&pins) - mean(&[-2.04, -2.41, -2.67, -3.62])).abs() < 1e-9);
+        // apart: no row
+        let r2 = [r[0], (80.0, -4.9, 400.0, 0.0, 0.0)];
+        let (xy2, _z2, st2) = lines(&r2);
+        let out2 = portal_rows(&xy2, &st2, &[7.0; 2], &p[..4], &free[..4], 3.4, COS, 25.0, 2.0, 0.04, 2);
+        assert!(out2.iter().all(|v| v.is_nan()));
     }
 }
 

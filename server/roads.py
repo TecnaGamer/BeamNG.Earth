@@ -12438,6 +12438,11 @@ TWIN_DZ_M = 2.0         # ... with its floor within this of the other's: twin tu
                         # tube, the tubes through each other's walls and portals)
 TWIN_STEP_M = 10.0
 TWIN_JOIN_M = 1.0       # m: parts with ends this near, heading away from there opposite ways, are one tube going on
+# (BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) side-by-side underwater floors held at one floor ("twin_floor") and their
+# row's tube simplified to this vertically (_tunnel_chunks), not SIMPLIFY_Z_M: each floor simplified on its own came
+# 1-6 cm apart from the others and from the tube's shoulders (Fort McHenry's west mouth, 2026-11-26)
+TWIN_FLOOR_ZTOL_M = 0.002
+ROW_LINE_STEP_M = 4.0   # m between a row's tube line points (bore_rows; its floors are solved every 4 m)
 
 
 def _tunnel_road(fid):
@@ -12535,6 +12540,33 @@ def twin_tunnels(parts, rec=None):
     return out
 
 
+def bore_rows(parts, subsea):
+    """(BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) Rows of three or more side-by-side bores among the solved underwater
+    parts of `parts` ([(fid, spec, xy, z, lon)]; subsea: their part ids, TunnelProfiles.subsea): [(members (their
+    indices, ascending), the tube's line (k, 3), the width of a road surface covering them all)], one tube round each
+    row (earthfast tunnel_bore_rows, by twin_tunnels' rule both ways; twin_tunnels pairs only two: Fort McHenry's four
+    14 m bores 11-15 m apart were two twin tubes, their inner walls in the neighbouring bores' lanes, 2026-11-26).
+    Pure."""
+    import fast
+    import roadmesh
+    idx = [n for n, p in enumerate(parts) if str(p[0]).split("#")[0] in subsea and len(p[2]) >= 2]
+    if len(idx) < 3:
+        return []
+    fast.require(640, "tunnel_bore_rows")
+    roads_ = {}
+    road = np.asarray([roads_.setdefault(_tunnel_road(parts[n][0]), len(roads_)) for n in idx], np.int64)
+    xy = [np.asarray(parts[n][2], np.float64)[:, :2] for n in idx]
+    starts = np.r_[0, np.cumsum([len(v) for v in xy])].astype(np.int64)
+    _label, rows = fast._ef.tunnel_bore_rows(
+        np.ascontiguousarray(np.concatenate(xy).reshape(-1), np.float64),
+        np.ascontiguousarray(np.concatenate([np.asarray(parts[n][3], np.float64) for n in idx]), np.float64),
+        starts, np.asarray([parts[n][1].width / 2 for n in idx], np.float64), road,
+        float(2 * roadmesh.TUNNEL_SHOULDER + 1.0), float(TWIN_SHARE), float(TWIN_DZ_M), float(TWIN_STEP_M),
+        float(ROW_LINE_STEP_M), float(TWIN_JOIN_M))
+    return [([idx[int(m)] for m in members], np.asarray(line, np.float64).reshape(-1, 3), float(width))
+            for members, line, width in rows]
+
+
 def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     """The chunks of the tunnels crossing the tile box `exact`: the road surface ("deck", "tunnel": the tube is
     built around it, roadmesh.tunnel) and its lines, every one "fixed" at the floor's heights; a surface chunk
@@ -12566,9 +12598,32 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     # (UNDERWATER_BOX: the solved underwater parts, whose side-by-side bores subsea holds at one floor: their floors
     # trimmed where they overlap as one surface, roadmesh.trim_overlaps' coplanar cut, as a record's are)
     subsea = _subsea_of(tunnels) or ()
-    twins = twin_tunnels(parts, rec)
-    twinned = {k for i, j, _, _ in twins for k in (i, j)}
+    # (UNDERWATER_BOX, t1g: rows of three or more side-by-side solved underwater bores, one tube round each row; the
+    # rest paired as before)
+    rows = bore_rows(parts, subsea) if subsea and os.environ.get("BNE_T1G_ROWS", "on") == "on" else []
+    in_row = {n for members, _l, _w in rows for n in members}
+    if os.environ.get("BNE_T1G_DEBUG") and subsea:      # (t1g experiment)
+        with open(os.environ["BNE_T1G_DEBUG"], "a") as fh:
+            fh.write(f"TILE {exact}\n")
+            for n, p in enumerate(parts):
+                xy_ = np.asarray(p[2])
+                fh.write(f"PART {n} {p[0]} sub={str(p[0]).split('#')[0] in subsea} w={p[1].width} {xy_[0].tolist()} "
+                         f"{xy_[-1].tolist()} z {float(p[3][0]):.3f} {float(p[3][-1]):.3f} h {getattr(tunnels, 'height', lambda f: None)(p[0])}\n")
+            for members, line, width in rows:
+                fh.write(f"ROW {members} w={width:.2f} {line[0].tolist()} {line[-1].tolist()} n={len(line)}\n")
+    if in_row:
+        rest = [n for n in range(len(parts)) if n not in in_row]
+        twins = [(rest[i], rest[j], mid, w) for i, j, mid, w in twin_tunnels([parts[n] for n in rest], rec)]
+    else:
+        twins = twin_tunnels(parts, rec)
+    twinned = {k for i, j, _, _ in twins for k in (i, j)} | in_row
     jobs = []                                   # (fid, its ends, [(look, width, line)])
+    for members, line, width in rows:           # the tube round the row, with its longest member's portals
+        if len(line) >= 2:
+            ref = max(members, key=lambda n: (float(dnp.hypot(*np.diff(np.asarray(parts[n][2])[:, :2], axis=0).T).sum()), -n))
+            jobs.append((parts[ref][0], (line[0, :2], line[-1, :2]),
+                         [({**TUNNEL, "tunnel": True, "tube_only": True, "row": True, "rec": parts[ref][0] in rec}, width, line)],
+                         parts[ref][1]))
     for i, j, mid, width in twins:              # the tube round both, with the first's portals
         if len(mid) >= 2:
             jobs.append((parts[i][0], (mid[0, :2], mid[-1, :2]),
@@ -12602,7 +12657,10 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 guard = {"id": f"{fid}:{identity}", "r": w / 2 + roadmesh.TUNNEL_SHOULDER + 1.,
                          "h": height, "nodes": nodes}
             for piece in clip_polyline(line, *exact):
-                for c in split(densify(simplify(piece, ztol=SIMPLIFY_Z_M))):
+                # (UNDERWATER_BOX, t1g: side-by-side floors held at one floor and their row's tube kept to TWIN_FLOOR_ZTOL_M:
+                # each simplified to SIMPLIFY_Z_M on its own came 1-6 cm apart, lips between them and the tube's shoulders)
+                ztol = TWIN_FLOOR_ZTOL_M if (look.get("twin_floor") or look.get("row")) else SIMPLIFY_Z_M
+                for c in split(densify(simplify(piece, ztol=ztol))):
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
