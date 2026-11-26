@@ -6,6 +6,7 @@
 // reason; `cargo clippy` fails on a new one.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
 mod cliffcuts;
+mod mapcells;
 mod cliffsurface;
 mod cliffappearance;
 mod cliffphoto;
@@ -4942,7 +4943,7 @@ const TUNNEL_WEDGE_M: f64 = 1.5;
 /// mouths (arc within end_m of a portal end flagged m0 / m1) out to hw + side_extra, whatever the height. A tube's
 /// test (and with squares a mouth's) is per engine square (the hole flag of a sample cuts the square it is the
 /// south-west corner of): any of it within hw, its four corners' ground reaching between the floor and the vault.
-/// band (637, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
+/// band (638, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
 /// on the arch (in the band or over the vault) and one in the band; else only the squares from the band up over the
 /// vault (an underwater tunnel's box: its band, level with the floor, was terrain under the floor, two surfaces at
 /// one height: Fort McHenry's box mouths, 2026-11-26). A square with a corner off the arch (beside the tube, or past
@@ -7175,6 +7176,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(membudget::ram_desktop_sizes, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_effective_mb, m)?)?;
     m.add_function(wrap_pyfunction!(membudget::ram_watch, m)?)?;
+    // 637: the swapped pages at the RAM they hold (zram), a far burst's room by the system's memory under Auto
+    m.add_function(wrap_pyfunction!(membudget::ram_swap_weight, m)?)?;
+    m.add_function(wrap_pyfunction!(membudget::ram_counted_mb, m)?)?;
+    m.add_function(wrap_pyfunction!(membudget::ram_burst_room_mb, m)?)?;
+    // 637: the map cells of arrays of points (mapcells.cells_of / cell_of)
+    m.add_function(wrap_pyfunction!(mapcells::mapcells_xy, m)?)?;
+    m.add_function(wrap_pyfunction!(mapcells::mapcells_cell, m)?)?;
         // 259: tunnel entrances (portal: portal_mesh, tunnel_cover_mesh, portal_style)
     m.add_function(wrap_pyfunction!(portal::portal_mesh, m)?)?;
     m.add_function(wrap_pyfunction!(portal::tunnel_cover_mesh, m)?)?;
@@ -7835,12 +7843,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 636 (the tunnel branch's 633 renumbered over dev's 635): tunnel plan T1 round 3, the tunnel record's lids under
     // a road crossing over the tube kept (tunnel.rs StrokeIn.held), RoadsysSquare.tunnel_pins (the squares' targets as
     // without the record: roadsys.pins_near legacy)
-    // 637: tunnel plan T1 round 5, legacy per tunnel: RoadsysSquare.tunnel_lines (each tunnel range on a pin line's
-    // stroke, in place of tunnel_pins' nearest one) and roadsys_pins_legacy (square.rs legacy_weights)
-    // 638: tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's dry stretches a box, never open for want of
-    // cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26)
-    // 639: tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network,
-    // BNE_ROADSYS=surface: roads.TunnelProfiles' canonical networks)
-    m.add("VERSION", 637)?;
+    // 637: dev's world-gen speed work (shared roadsys tables, the Rust mapcells kernel)
+    // 638 (the tunnel branch's 637-640 renumbered over dev's 637): tunnel plan T1 round 5, legacy per tunnel:
+    // RoadsysSquare.tunnel_lines (each tunnel range on a pin line's stroke, in place of tunnel_pins' nearest one) and
+    // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
+    // dry stretches a box, never open for want of cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26);
+    // tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network:
+    // roads.TunnelProfiles' canonical networks); tunnel_twin_hold (side-by-side underwater bores at one floor) and
+    // tunnel_holes' band (an underwater box's mouth band cut)
+    m.add("VERSION", 638)?;
     Ok(())
 }
