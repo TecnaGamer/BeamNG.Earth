@@ -1116,8 +1116,9 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
     region's squares, sorted by content (roadshape.pins_near). today_ll is read only at those points.
     legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): a line whose nearest tunnel (within LEGACY_REACH_M
-    along its stroke) is one the record does not build (under water: TunnelProfiles.feature_drowned) takes the weights and
-    lows it had without the record (the tunnel fade, no digs at the record's mouths): its floor is the old solve's."""
+    along its stroke) is one the record does not build (under water, or a record fallback: TunnelProfiles.feature_legacy)
+    takes the weights and lows it had without the record (the tunnel fade, no digs at the record's mouths): its floor is
+    the old solve's."""
     import math
     import dmath
     import revisit

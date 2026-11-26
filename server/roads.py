@@ -10173,34 +10173,40 @@ class TunnelProfiles(BridgeProfiles):
         with self.lock:
             return bool(self._drowned.get(pid))
 
-    def feature_drowned(self, feat, lat, lon):
+    def feature_legacy(self, feat, lat, lon):
         """(T1, BNE_ROADSYS_TUNNELS) Is a tunnel part of the road system's map feature feat (roadsys.feature) in the
-        cell of (lat, lon) in a chain under water (drowned: left on this store's solve until T3)? The grading takes the
-        profile squares' terrain targets round such a tunnel as they were without the record (roadsys.pins_near
-        legacy): the record's portal digs are for the floors it builds."""
+        cell of (lat, lon) in a chain the record does not build: under water (drowned: left on this store's solve until
+        T3) or a record fallback (a short or failed square, an unmatched vertex: tunnelrec.builds, the solve's own
+        test)? The grading takes the profile squares' terrain targets round such a tunnel as they were without the
+        record (roadsys.pins_near legacy): the record's portal digs are for the floors it builds."""
+        import revisit
         import roadsys
-        if self.wet is None:
-            return False
+        import tunnelrec
         ck = mapcells.cell_of(float(lat), float(lon))
         mk = (feat, str(ck))
         with self.lock:
-            got = self.__dict__.setdefault("_feat_wet", {}).get(mk)
+            got = self.__dict__.setdefault("_feat_legacy", {}).get(mk)
         if got is not None:
             return got
-        pool, ground = {}, {}
-        self._load(ck, pool, ground)
-        wet = False
-        for key in sorted(pool, key=str):
-            if roadsys.feature(key[0]) != feat or len(pool[key][1]) < 2:
-                continue
-            # (the chain's own test, pure: never the parts' marks, which a solve's underwater membership rewrites)
-            comp = self._resolve(key, pool, ground, {str(ck)})
-            if self._chain_wet(comp, pool):
-                wet = True
-                break
-        with self.lock:
-            self._feat_wet[mk] = wet
-        return wet
+        with revisit.scope() as b:
+            pool, ground = {}, {}
+            self._load(ck, pool, ground)
+            legacy = False
+            for key in sorted(pool, key=str):
+                if roadsys.feature(key[0]) != feat or len(pool[key][1]) < 2:
+                    continue
+                comp = self._resolve(key, pool, ground, {str(ck)})
+                # (the chain's own wet test, pure: never the parts' marks, which a solve's underwater membership
+                # rewrites; then the record's own fallback test)
+                if (self.wet is not None and self._chain_wet(comp, pool)) or not tunnelrec.builds(self, comp, pool):
+                    legacy = True
+                    break
+        if b.complete:
+            with self.lock:
+                self._feat_legacy[mk] = legacy
+        else:
+            revisit.fault(here=True)    # (a short read: the answer is this query's alone, never kept)
+        return legacy
 
     def _chain_pins(self, comp, pool, ground):
         """{key: (start, end)}: the floor height (this frame's z, NaN at a portal) at each end of the chain comp's parts

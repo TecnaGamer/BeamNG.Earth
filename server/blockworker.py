@@ -1119,14 +1119,14 @@ def _roads_cell(key):
 
 def _pins_legacy(planner):
     """(636, T1, BNE_ROADSYS_TUNNELS) roadsys.pins_near's legacy(feature, lat, lon): round a tunnel the record does not
-    build (under water: T3) the squares' targets as without the record; the planner's own tunnel networks say which, as
-    its tunnel sections do (TunnelProfiles.feature_drowned). None without the record."""
+    build (under water: T3; a record fallback) the squares' targets as without the record; the planner's own tunnel networks say which, as
+    its tunnel sections do (TunnelProfiles.feature_legacy). None without the record."""
     import roadsys
     if not roadsys.TUNNELS or not hasattr(planner, "_tunnel_chains"):
         return None
 
     def legacy(feat, la, lo):
-        return planner._tunnel_chains().store_at(la, lo).feature_drowned(feat, la, lo)
+        return planner._tunnel_chains().store_at(la, lo).feature_legacy(feat, la, lo)
     return legacy
 
 

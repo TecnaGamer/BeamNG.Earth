@@ -94,5 +94,53 @@ class LegacyPins(unittest.TestCase):
         self.assertEqual(old_, [], "no dig round a tunnel left off the record")
 
 
+class FallbackLegacy(unittest.TestCase):
+    def test_a_record_fallback_takes_the_old_solves_targets(self):
+        # (T1 r4) a dry network the record cannot build (a square not at hand: the legacy solve) is one the grading
+        # takes the old targets round (feature_legacy -> pins_near legacy), as a wet one; one the record builds is not;
+        # an answer read short is this query's alone (never kept, the caller's scope faulted)
+        import threading
+        from types import SimpleNamespace
+        import revisit
+        import roads
+        import roadsys
+        fid, frame = roadsys.region(40.0, -74.0)
+        e, n, _u = frame.geodetic_to_enu(np.array([40.0, 40.001]), np.array([-74.0, -74.0]), 0.0)
+        pool0 = {("tun", 0): (None, np.column_stack((e, n)))}
+        old_sq, old_b = roadsys._squares_for, tunnelrec.builds
+        self.addCleanup(setattr, roadsys, "_squares_for", old_sq)
+        self.addCleanup(setattr, tunnelrec, "builds", old_b)
+        store = SimpleNamespace(frame=frame, cell_fn=None)
+        roadsys._squares_for = lambda *a: [None]
+        self.assertFalse(tunnelrec.builds(store, set(pool0), pool0))
+        self.assertIsNone(tunnelrec.solve(store, set(pool0), pool0))
+        short = [False]
+
+        def builds(st, comp, pool):
+            if short[0]:
+                revisit.fault(here=True)
+            return verdict[0]
+        tunnelrec.builds = builds
+
+        def stub(wet):
+            return SimpleNamespace(lock=threading.Lock(), wet=(lambda la, lo: 0.0) if wet is not None else None,
+                                   _load=lambda ck, pool, ground: pool.update(pool0),
+                                   _resolve=lambda key, pool, ground, loaded: set(pool),
+                                   _chain_wet=lambda comp, pool: bool(wet))
+        for wet, builds_, want in ((None, False, True), (None, True, False), (True, True, True), (False, False, True)):
+            verdict = [builds_]
+            self.assertEqual(roads.TunnelProfiles.feature_legacy(stub(wet), "tun", 40.0, -74.0), want, (wet, builds_))
+        st = stub(None)
+        verdict, short[0] = [False], True
+        with revisit.scope() as b:
+            self.assertTrue(roads.TunnelProfiles.feature_legacy(st, "tun", 40.0, -74.0))
+        self.assertFalse(b.complete)
+        self.assertEqual(st._feat_legacy, {}, "a short answer is never kept")
+        verdict, short[0] = [True], False
+        self.assertFalse(roads.TunnelProfiles.feature_legacy(st, "tun", 40.0, -74.0))
+        self.assertEqual(list(st._feat_legacy.values()), [False])
+        self.assertFalse(roads.TunnelProfiles.feature_legacy(st, "other", 40.0, -74.0), "no part of that feature")
+
+
 if __name__ == "__main__":
     unittest.main()
