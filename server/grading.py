@@ -225,6 +225,17 @@ WALL_FLAT_M = roadsmod.roadmesh.GRID_M  # ... after one terrain grid step (heigh
 OPEN_TUNNEL_EASE = os.environ.get("BNE_OPEN_TUNNEL_EASE", "on") != "off"    # (_make_cell: Plan.open_tunnel)
 TUNNEL_TAG = ":tun"          # in the fid of the tunnels' own plans (open sections, mouths): apply(roads_only) skips them
 MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a grading plan too (Grader._mouth_plans)
+# (BNE_ROADSYS=surface, roads.UNDERWATER_BOX, t1h) a road plan meeting a solved underwater portal (its line within
+# PORTAL_RAMP_JOIN_M of it, heading out within PORTAL_RAMP_COS, its height there within PORTAL_RAMP_MAX_M of the floor)
+# ramped to the floor, eased out over 1.5 x the difference / PORTAL_RAMP_GRADE (PORTAL_RAMP_MIN_M..PORTAL_RAMP_MAX_LEN_M)
+# (_Planner._portal_ramps, earthfast tunnel_portal_ramps)
+PORTAL_RAMP_JOIN_M = 3.5
+PORTAL_RAMP_COS = 0.866
+PORTAL_RAMP_MAX_M = 3.0
+PORTAL_RAMP_GRADE = 0.02
+PORTAL_RAMP_MIN_M = 10.0
+PORTAL_RAMP_MAX_LEN_M = 80.0
+PORTAL_RAMP_FLOOR_GRADE = 0.08    # ... its first metres on the floor's own grade out of the portal, at most this
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
@@ -2683,7 +2694,8 @@ class _Planner:
         if feats is not None and len(feats):
             portals = {}
             rec_subs = set()
-            secs = self._tunnel_sections(feats, key, portals=portals, rec=rec_subs)
+            sea_subs = set() if roadsmod.UNDERWATER_BOX else None
+            secs = self._tunnel_sections(feats, key, portals=portals, rec=rec_subs, subsea=sea_subs)
             covered = {f.rsplit("#", 1)[0] for f, _s, _xy, _z, k in secs if k}
             for fid, spec, xy, z, k in secs:
                 if k == 0:
@@ -2696,6 +2708,8 @@ class _Planner:
                     # trench, the roads beside it on the cover: they keep their ground)
                     p.open_tunnel = OPEN_TUNNEL_EASE and fid.rsplit("#", 1)[0] not in covered
                     plans.append((fid + TUNNEL_TAG, p))
+            if roadsmod.UNDERWATER_BOX:
+                plans = self._portal_ramps(plans, secs, portals, sea_subs)
             plans.extend(self._mouth_plans(secs, portals))
             covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs) if k]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
@@ -7220,7 +7234,7 @@ class _Planner:
         with holder.lock:
             return holder.__dict__.setdefault("_tunnel_cs", cs)
 
-    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, rec=None):
+    def _tunnel_sections(self, feats, key=None, road_plans=(), portals=None, rec=None, subsea=None):
         """[(fid, spec, xy, z, kind)] of the tunnels' sections, as the tunnel networks have them (_tunnel_chains: the
         floor and the sections the road tiles draw and the terrain blocks cut their holes for): kind 0 an open road at
         z, 1 a low arch, 2 a full tunnel; z the plans' (the terrain's datum: the floor less ROAD_LIFT, which apply
@@ -7274,11 +7288,61 @@ class _Planner:
                     pxy = np.stack([np.asarray(e_, np.float64), np.asarray(n_, np.float64)], axis=1)
                     # (by the section's own id, the networks' fid.part#section: its mouths are the networks' too)
                     out.append((str(sub), ts[i], pxy, np.asarray(h, np.float64) - ROAD_LIFT, kind))
+                    if subsea is not None and str(sub).split("#")[0] in getattr(st, "_subsea", ()):
+                        subsea.add(str(sub))     # (UNDERWATER_BOX: a solved underwater part's section, _portal_ramps)
                     if rec is not None and str(sub) in st.holes:    # (T1: a sub-part of the road system's record)
                         rec.add(str(sub))
                     if kind and portals is not None:
                         for at, is_mouth in zip((0, -1), st.mouth(sub)):
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)
+        return out
+
+    @staticmethod
+    def _portal_ramps(plans, secs, portals, subsea):
+        """(BNE_ROADSYS=surface, roads.UNDERWATER_BOX, t1h) plans ([(fid, Plan)]) with each road plan meeting a solved
+        underwater part's portal (subsea: its sections' ids; a covered section's end a mouth by portals and no covered
+        section of its own going on) ramped to the floor there (earthfast tunnel_portal_ramps: moved by the difference
+        at the portal, eased out at PORTAL_RAMP_GRADE, stopping at the plan's own end). The floor is pinned before the
+        solve (subsea: the raw ground, a row's fitted line) and the road planned on its own ground: 0.36-0.44 m mouth
+        steps at Fort McHenry's east and the Harbor Tunnel's north mouths, 0.40 m at its west ones. The road stage's
+        plans are shared: a moved one is a new Plan (_replan)."""
+        if not subsea:
+            return plans
+        pr = []
+        for n, (fid, spec, xy, z, kind) in enumerate(secs):
+            if not kind or fid not in subsea or len(xy) < 2:
+                continue
+            for at_start in (True, False):
+                end = xy[0 if at_start else -1]
+                if portals is not None and portals.get((fid, tuple(np.round(end, 3)))) is False:
+                    continue
+                nb = n - 1 if at_start else n + 1
+                if 0 <= nb < len(secs) and secs[nb][0] == fid and secs[nb][4] != 0:
+                    continue
+                out = (xy[0] - xy[1]) if at_start else (xy[-1] - xy[-2])
+                ol = max(float(dnp.hypot(*out)), 1e-9)
+                ze, zi = (float(z[0]), float(z[1])) if at_start else (float(z[-1]), float(z[-2]))
+                gout = float(np.clip((ze - zi) / ol, -PORTAL_RAMP_FLOOR_GRADE, PORTAL_RAMP_FLOOR_GRADE))   # (rise outward)
+                pr.append([float(end[0]), float(end[1]), ze, float(out[0]), float(out[1]), gout])
+        idx = [i for i, (fid, p) in enumerate(plans) if TUNNEL_TAG not in str(fid) and len(p.xy) >= 2]
+        if not pr or not idx:
+            return plans
+        import fast
+        fast.require(641, "tunnel_portal_ramps")
+        xy = [np.asarray(plans[i][1].xy, np.float64)[:, :2] for i in idx]
+        starts = np.r_[0, np.cumsum([len(v) for v in xy])].astype(np.int64)
+        z, moved = fast._ef.tunnel_portal_ramps(
+            np.ascontiguousarray(np.concatenate(xy).reshape(-1), np.float64),
+            np.ascontiguousarray(np.concatenate([np.asarray(plans[i][1].z, np.float64) for i in idx]), np.float64),
+            starts, np.ascontiguousarray(np.asarray(pr, np.float64).reshape(-1)), float(PORTAL_RAMP_JOIN_M),
+            float(PORTAL_RAMP_COS), float(PORTAL_RAMP_MAX_M), float(PORTAL_RAMP_GRADE), float(PORTAL_RAMP_MIN_M),
+            float(PORTAL_RAMP_MAX_LEN_M))
+        z = np.asarray(z, np.float64)
+        out = list(plans)
+        for n, i in enumerate(idx):
+            if moved[n]:
+                fid, p = plans[i]
+                out[i] = (fid, _replan(p, p.xy, z[starts[n]:starts[n + 1]].copy(), cut=True))
         return out
 
     @staticmethod

@@ -1265,6 +1265,166 @@ pub fn tunnel_row_kinds<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, s:
               gap, cos_par, full_min_m).into_pyarray(py)
 }
 
+/// (641, BNE_ROADSYS=surface, t1h) Each free portal (per bore [start, end] in `free`) standing beside another bore's
+/// floor: that floor there (the lowest of several), NaN for one standing beside none. Beside by twin_hold's rule: the
+/// portal's nearest point on the other bore inside it (not past its end), the two near parallel within cos_par at
+/// their stations, within half[a] + half[b] + gap. The Harbor Tunnel's north portals are mapped 29 m apart along the
+/// road, each floor falling at the grade from its own, so the two floors stood 2.1-2.6 m apart abreast; the portal
+/// further in takes its neighbour's floor and the network is solved again (subsea.profiles). xy: flat [x0, y0, ...]
+/// of every bore's samples, z their (held) floors; starts: n + 1 offsets. Pure.
+#[allow(clippy::too_many_arguments)]
+pub fn stagger_pins(xy: &[f64], z: &[f64], starts: &[usize], half: &[f64], free: &[bool], gap: f64, cos_par: f64)
+                    -> Vec<f64> {
+    let nb = half.len();
+    let np_ = z.len();
+    let mut out = vec![f64::NAN; 2 * nb];
+    if starts.len() != nb + 1 || free.len() != 2 * nb || xy.len() != 2 * np_ || starts[nb] != np_
+        || starts.windows(2).any(|w| w[1] < w[0]) {
+        return out;
+    }
+    let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
+    for a in 0..nb {
+        let (i0, i1) = (starts[a], starts[a + 1]);
+        if i1 < i0 + 2 { continue; }
+        for e in 0..2usize {
+            if !free[2 * a + e] { continue; }
+            let (g, h) = if e == 0 { (i0, i0 + 1) } else { (i1 - 1, i1 - 2) };
+            let p = pt(g);
+            let (ux, uy) = (pt(h)[0] - p[0], pt(h)[1] - p[1]);
+            let ul = (ux * ux + uy * uy).sqrt();
+            if !(ul > 0.0) { continue; }
+            let ta = [ux / ul, uy / ul];
+            let mut best = f64::NAN;
+            for b in 0..nb {
+                if b == a { continue; }
+                let (j0, j1) = (starts[b], starts[b + 1]);
+                let Some((d, _q, zb, k, t0)) = nearest_on(xy, z, j0, j1, p) else { continue };
+                if (k == j0 && t0 < 0.0) || (k + 2 == j1 && t0 > 1.0) { continue; }
+                if d > half[a] + half[b] + gap { continue; }
+                let (aa, bb) = (pt(k), pt(k + 1));
+                let (dx, dy) = (bb[0] - aa[0], bb[1] - aa[1]);
+                let l = (dx * dx + dy * dy).sqrt();
+                if !(l > 0.0) || ((ta[0] * dx + ta[1] * dy) / l).abs() < cos_par { continue; }
+                if !(zb >= best) { best = if best.is_nan() { zb } else { best.min(zb) }; }
+            }
+            out[2 * a + e] = best;
+        }
+    }
+    out
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn tunnel_stagger_pins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
+                                starts: PyReadonlyArray1<'py, i64>, half: PyReadonlyArray1<'py, f64>,
+                                free: PyReadonlyArray1<'py, bool>, gap: f64, cos_par: f64) -> Bound<'py, PyArray1<f64>> {
+    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    stagger_pins(xy.as_slice().unwrap(), z.as_slice().unwrap(), &st, half.as_slice().unwrap(), free.as_slice().unwrap(),
+                 gap, cos_par).into_pyarray(py)
+}
+
+/// (641, BNE_ROADSYS=surface, t1h) The open approaches of an underwater tunnel's portals ramped to the floor there:
+/// grading plans each approach road on its own ground, and the floor's portal is pinned before the solve (subsea's
+/// raw ground, its row's fitted line), so the road met the floor 0.36-0.44 m off it at Fort McHenry's east and the
+/// Harbor Tunnel's north mouths, 0.40 m where the west portals moved to their row's line (the mouth's own plan grades
+/// only 4 m into the tube: the approach followed it about halfway). Per portal (px, py; its floor pz in the plans'
+/// datum; its way out ox, oy; the floor's grade out of the portal gout): every plan whose line passes within join_m of
+/// it, heading out within cos_par, with its own height there within max_delta of the floor, is drawn to the floor's
+/// own line out of the portal (pz + gout s: the terrain's squares across the mouth then lie on one plane with the floor,
+/// no lip where the floor ends), eased back to its own profile along the plan (smoothstep over L = 1.5 |difference at
+/// the portal| / grade, min_len..max_len) on the outer side only, and stops at its own end (the plan ends at the next
+/// junction or the cell's edge); its vertex just inside the portal on the floor's line. The portals
+/// in turn, each on the heights the last left. xy: flat [x0, y0, ...] of every plan's vertices, z their heights;
+/// starts: n + 1 offsets. Returns the new heights and per plan whether it moved. Pure.
+#[allow(clippy::too_many_arguments)]
+pub fn portal_ramps(xy: &[f64], z: &[f64], starts: &[usize], portals: &[[f64; 6]], join_m: f64, cos_par: f64,
+                    max_delta: f64, grade: f64, min_len: f64, max_len: f64) -> (Vec<f64>, Vec<bool>) {
+    let np_ = z.len();
+    let nplan = starts.len().saturating_sub(1);
+    let mut out = z.to_vec();
+    let mut moved = vec![false; nplan];
+    if xy.len() != 2 * np_ || starts.last().copied() != Some(np_) || starts.windows(2).any(|w| w[1] < w[0])
+        || !(grade > 0.0) {
+        return (out, moved);
+    }
+    let smooth = |x: f64| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+    for pr in portals {
+        let (p, pz, o, gout) = ([pr[0], pr[1]], pr[2], [pr[3], pr[4]], pr[5]);
+        let ol = (o[0] * o[0] + o[1] * o[1]).sqrt();
+        if !(ol > 0.0) || !pz.is_finite() { continue; }
+        let o = [o[0] / ol, o[1] / ol];
+        for (q, mv) in moved.iter_mut().enumerate() {
+            let (i0, i1) = (starts[q], starts[q + 1]);
+            if i1 < i0 + 2 { continue; }
+            let Some((d, _qp, zq, k, t0)) = nearest_on(xy, &out, i0, i1, p) else { continue };
+            if d > join_m { continue; }
+            let t = t0.clamp(0.0, 1.0);
+            // the plan's way at the portal, taken outward
+            let (a, b) = ([xy[2 * k], xy[2 * k + 1]], [xy[2 * k + 2], xy[2 * k + 3]]);
+            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+            let dl = (dx * dx + dy * dy).sqrt();
+            if !(dl > 0.0) { continue; }
+            let c = (dx * o[0] + dy * o[1]) / dl;
+            if c.abs() < cos_par { continue; }
+            let delta = pz - zq;
+            if delta.abs() > max_delta || delta.abs() < 1e-4 { continue; }
+            let len = (1.5 * delta.abs() / grade).clamp(min_len, max_len);
+            // arc from the portal's point on the plan, along the plan outward (forward when it heads out, else back)
+            let forward = c > 0.0;
+            let seg = dl;
+            let mut s = if forward { (1.0 - t) * seg } else { t * seg };
+            let mut idx: Vec<usize> = Vec::new();
+            if forward {
+                let mut j = k + 1;
+                loop {
+                    idx.push(j);
+                    if j + 1 >= i1 { break; }
+                    j += 1;
+                }
+            } else {
+                let mut j = k;
+                loop {
+                    idx.push(j);
+                    if j == i0 { break; }
+                    j -= 1;
+                }
+            }
+            let mut prev = [p[0], p[1]];
+            let mut first = true;
+            for &j in &idx {
+                let v = [xy[2 * j], xy[2 * j + 1]];
+                if !first { s += ((v[0] - prev[0]).powi(2) + (v[1] - prev[1]).powi(2)).sqrt(); }
+                first = false;
+                prev = v;
+                if s >= len { break; }
+                out[j] += smooth(1.0 - s / len) * (pz + gout * s - out[j]);
+            }
+            // the vertex just inside the portal on that segment (the plan's end there, or a vertex past it): to the floor
+            let back = if forward { k } else { k + 1 };
+            if back >= i0 && back < i1 && ((xy[2 * back] - p[0]) * o[0] + (xy[2 * back + 1] - p[1]) * o[1]) <= 0.0 {
+                let din = (xy[2 * back] - p[0]) * o[0] + (xy[2 * back + 1] - p[1]) * o[1];     // (<= 0: inside)
+                out[back] = pz + gout * din;
+            }
+            *mv = true;
+        }
+    }
+    (out, moved)
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity)]
+pub fn tunnel_portal_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
+                                starts: PyReadonlyArray1<'py, i64>, portals: PyReadonlyArray1<'py, f64>, join_m: f64,
+                                cos_par: f64, max_delta: f64, grade: f64, min_len: f64, max_len: f64)
+                                -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>) {
+    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    let pr: Vec<[f64; 6]> = portals.as_slice().unwrap().chunks_exact(6).map(|c| [c[0], c[1], c[2], c[3], c[4], c[5]]).collect();
+    let (z, m) = portal_ramps(xy.as_slice().unwrap(), z.as_slice().unwrap(), &st, &pr, join_m, cos_par, max_delta,
+                              grade, min_len, max_len);
+    (z.into_pyarray(py), m.into_pyarray(py))
+}
+
 /// The nearest point on polyline k (samples i0..i1 of xy / z) to p: (distance, point, height there, segment, fraction
 /// unclamped). None for a line of under two samples.
 fn nearest_on(xy: &[f64], z: &[f64], i0: usize, i1: usize, p: [f64; 2]) -> Option<(f64, [f64; 2], f64, usize, f64)> {
@@ -1562,6 +1722,61 @@ mod twin_tests {
         // grade 0: the fixed ease as before
         let old = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0);
         assert!(old[n + 5] > -3.0 + 1e-6);
+    }
+}
+
+#[cfg(test)]
+mod stagger_tests {
+    use super::stagger_pins;
+
+    #[test]
+    fn a_portal_further_in_takes_its_neighbours_floor() {
+        // two bores 13 m apart, their west portals at x = 0 and x = 29, each floor falling 8 % from its own (2.4 m)
+        let (mut xy, mut z) = (vec![], vec![]);
+        for (y, x0) in [(0.0, 0.0), (13.0, 29.0)] {
+            for i in 0..=50 {
+                let x = x0 + i as f64 * (400.0 - x0) / 50.0;
+                xy.push(x);
+                xy.push(y);
+                z.push((2.4 - 0.08 * (x - x0)).max(-10.0));
+            }
+        }
+        let st = [0usize, 51, 102];
+        let out = stagger_pins(&xy, &z, &st, &[5.2, 5.2], &[true, false, true, false], 3.4, 0.906);
+        assert!(out[0].is_nan());                                    // (the outer portal: nobody beside it there)
+        assert!((out[2] - (2.4 - 0.08 * 29.0)).abs() < 1e-9, "{:?}", out);
+        assert!(out[1].is_nan() && out[3].is_nan());                 // (not free)
+    }
+}
+
+#[cfg(test)]
+mod ramp_tests {
+    use super::portal_ramps;
+
+    #[test]
+    fn the_approach_meets_the_floor_and_eases_back() {
+        // a portal at x = 0 (the tube to +x, its way out -x), its floor 0.4 m under the approach there
+        let n = 41;                                                  // the approach from x = -160 to 0, every 4 m
+        let xy: Vec<f64> = (0..n).flat_map(|i| [-160.0 + 4.0 * i as f64, 0.0]).collect();
+        let z = vec![2.0; n];
+        let (out, moved) = portal_ramps(&xy, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02,
+                                        10.0, 60.0);
+        assert!(moved[0]);
+        assert!((out[n - 1] - 1.6).abs() < 1e-9);                    // (at the portal: the floor)
+        // eased over 1.5 * 0.4 / 0.02 = 30 m: its own height from there on, never more than 3 % between
+        assert_eq!(out[n - 1 - 8], 2.0);
+        for i in 0..n - 1 { assert!((out[i + 1] - out[i]).abs() / 4.0 <= 0.03 + 1e-9, "{} {:?}", i, &out[n - 10..]); }
+        // the plan the other way round (from the portal out): the same
+        let xy2: Vec<f64> = (0..n).flat_map(|i| [-4.0 * i as f64, 0.0]).collect();
+        let (out2, _) = portal_ramps(&xy2, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02,
+                                     10.0, 60.0);
+        let rev: Vec<f64> = out2.iter().rev().copied().collect();
+        for i in 0..n { assert!((rev[i] - out[i]).abs() < 1e-9); }
+        // a road crossing over the mouth, or one 2 m higher: left alone
+        let xy3: Vec<f64> = (0..n).flat_map(|i| [0.5, -80.0 + 4.0 * i as f64]).collect();
+        assert!(!portal_ramps(&xy3, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02, 10.0, 60.0).1[0]);
+        assert!(!portal_ramps(&xy, &vec![3.7; n], &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02, 10.0,
+                              60.0).1[0]);
     }
 }
 

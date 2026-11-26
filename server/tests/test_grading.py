@@ -1842,3 +1842,26 @@ class BumpsOffRoadSidesTest(unittest.TestCase):
         la, lo, _ = self._across([24.0])
         self.assertTrue(np.array_equal(np.asarray(grading.terrain_bumps(la, lo, g)),
                                        np.asarray(grading.terrain_bumps(la, lo))))
+
+
+class PortalRampTest(unittest.TestCase):
+    """(t1h, roads.UNDERWATER_BOX) a road plan meeting a solved underwater portal ramps to the floor there."""
+
+    def test_the_approach_meets_the_floor(self):
+        x = np.arange(-160.0, 0.1, 4.0)
+        road = grading.Plan(np.c_[x, np.zeros_like(x)], np.full(len(x), 2.0), 7.0)
+        road.rank, road.rid = 5, 1
+        other = grading.Plan(np.c_[np.zeros(20), np.arange(-40.0, 40.0, 4.0)], np.full(20, 6.0), 4.0)  # (over it)
+        tx = np.arange(0.0, 200.1, 4.0)
+        sec = ("t.0#0", types.SimpleNamespace(width=14.0), np.c_[tx, np.zeros_like(tx)], 1.6 - 0.03 * tx, 1)
+        plans = [("road", road), ("other", other), ("t.0#0" + grading.TUNNEL_TAG, road)]
+        out = grading._Planner._portal_ramps(plans, [sec], {}, {"t.0#0"})
+        z = out[0][1].z
+        self.assertAlmostEqual(float(z[-1]), 1.6, places=6)                  # (at the portal: the floor)
+        self.assertAlmostEqual(float(z[-2]), 1.6 + 0.03 * 4.0, delta=0.03)   # (out of it: on the floor's grade)
+        self.assertEqual(float(z[0]), 2.0)                                   # (its own profile further out)
+        self.assertIs(out[1][1], other)                                      # (a road crossing over: as it was)
+        self.assertIs(out[2][1], road)                                       # (a tunnel's own plan: as it was)
+        self.assertIsNot(out[0][1], road)                                    # (a new Plan: the stage's are shared)
+        self.assertEqual(float(road.z[-1]), 2.0)
+        self.assertIs(grading._Planner._portal_ramps(plans, [sec], {}, set()), plans)     # (none solved under water)
