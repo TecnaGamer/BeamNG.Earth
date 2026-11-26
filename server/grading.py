@@ -7299,7 +7299,7 @@ class _Planner:
                     whole = roadsmod.BridgeProfiles.parts_todo(st, [(k, feats, i)])
                     subs = st._closed_of(whole) + st._open_of(whole)
                     with st.lock:
-                        secs = list(st.sections.get(st._part_id(k), ()))
+                        secs = list(st.sections.get(st._part_id(st._canon_key(k)), ()))   # (a merged copy: its piece's)
                 except pools.Abandoned:
                     raise
                 except Exception as e:      # (no plans for this tunnel rather than none for the cell)
