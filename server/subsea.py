@@ -38,9 +38,11 @@ TWIN_COS = 0.9063077870366499
 TWIN_DZ_FULL_M = 1.0
 TWIN_DZ_OFF_M = 2.0
 TWIN_EASE_M = 40.0
-# (t1g) ... the ease as long as the change the full hold makes at a bore's end over TWIN_EASE_GRADE, at most
-# TWIN_EASE_M: an end whose neighbours stand at its height there is held right up to it (tunnel_twin_hold ease_grade)
+# (t1g) ... the ease as long as the full hold's changes near a bore's end ask over TWIN_EASE_GRADE (each less
+# TWIN_EASE_GROW per metre from the end), at most TWIN_EASE_M: an end whose neighbours stand at its height there
+# (portals pinned to one line) is held right up to it (tunnel_twin_hold ease_grade, grow)
 TWIN_EASE_GRADE = .01
+TWIN_EASE_GROW = .04
 # (t1g, BNE_ROADSYS=surface) Side-by-side portals pinned to one line before the solve (earthfast tunnel_portal_rows):
 # free ends heading the same way (TWIN_COS), within their half widths + TWIN_GAP_M across and PIN_ALONG_M along, heights
 # within TWIN_DZ_OFF_M, fitted one line along the row (least squares, its slope at most PIN_GRADE). Each portal took
@@ -317,7 +319,7 @@ def _profiles(owner, comp, pool):
             pack([chains[i]["s"] for i in active]), offsets,
             np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
             float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M),
-            float(TWIN_EASE_GRADE)))
+            float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW)))
     result = {}
     for k, (i, s) in locations.items():
         if i in local:
