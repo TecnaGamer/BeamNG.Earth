@@ -23,6 +23,12 @@ RELAX = os.environ.get("BNE_SUBSEA_RELAX", "off").strip().lower() in ("on", "1",
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
 STEP = 4.
 COVER = 8.
+# (BNE_ROADSYS=surface, roads.UNDERWATER_BOX) On dry land inside the mapped tunnel the floor goes under the ground by a
+# box's height and its soil (roads.MAJOR_LOW_H + roads.ARCH_SOIL_MIN) as soon as a pinned portal's grade reach lets
+# it: the box (never open, tunnelchain.rs underwater_kinds) then lies under the ground, not in a mound over it. Was:
+# only under the ground: Fort McHenry's floor 1 m under the lots for 100 m at its east portal, the box's vault 4 m
+# over them (2026-11-26). Off: as before.
+BOX_NEED_M = 5.6
 
 
 def node(p):
@@ -210,6 +216,12 @@ def _profiles(owner, comp, pool):
                     log.warning("subsea chain ends under water; awaiting its missing source continuation")
                     return None
                 lower[at] = upper[at] = p
+        import roads
+        if roads.UNDERWATER_BOX:
+            pins = [(at, lower[at]) for at in (0, -1) if np.isfinite(lower[at])]
+            if pins:
+                rp = np.max(np.stack([pv - GRADE * np.abs(s - s[at]) for at, pv in pins]), axis=0)
+                upper = np.where(wet, upper, np.minimum(upper, np.maximum(c["ground"] - BOX_NEED_M, rp)))
         # (a floor leaves its portal at the grade at most: a dry ground under that reach cannot bound it there. Used
         # only when the bounds as they are cannot be met: the second solve below, BNE_SUBSEA_RELAX)
         reach = upper.copy()
