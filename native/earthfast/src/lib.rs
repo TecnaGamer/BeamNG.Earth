@@ -4943,7 +4943,7 @@ const TUNNEL_WEDGE_M: f64 = 1.5;
 /// mouths (arc within end_m of a portal end flagged m0 / m1) out to hw + side_extra, whatever the height. A tube's
 /// test (and with squares a mouth's) is per engine square (the hole flag of a sample cuts the square it is the
 /// south-west corner of): any of it within hw, its four corners' ground reaching between the floor and the vault.
-/// band (639, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
+/// band (640, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
 /// on the arch (in the band or over the vault) and one in the band; else only the squares from the band up over the
 /// vault (an underwater tunnel's box: its band, level with the floor, was terrain under the floor, two surfaces at
 /// one height: Fort McHenry's box mouths, 2026-11-26). A square with a corner off the arch (beside the tube, or past
@@ -7845,13 +7845,14 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // without the record: roadsys.pins_near legacy)
     // 637: dev's world-gen speed work (shared roadsys tables, the Rust mapcells kernel)
     // 638: the road landings port (gating 89ee5900f)
-    // 639 (the tunnel branch's 637-640 renumbered over dev's 637 and the landings port's 638): tunnel plan T1 round 5, legacy per tunnel:
+    // 639: the weather visuals (next)
+    // 640 (the tunnel branch's kernels renumbered over dev's 637, the landings port's 638, the weather visuals' 639): tunnel plan T1 round 5, legacy per tunnel:
     // RoadsysSquare.tunnel_lines (each tunnel range on a pin line's stroke, in place of tunnel_pins' nearest one) and
     // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
     // dry stretches a box, never open for want of cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26);
     // tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network:
     // roads.TunnelProfiles' canonical networks); tunnel_twin_hold (side-by-side underwater bores at one floor) and
     // tunnel_holes' band (an underwater box's mouth band cut)
-    m.add("VERSION", 639)?;
+    m.add("VERSION", 640)?;
     Ok(())
 }
