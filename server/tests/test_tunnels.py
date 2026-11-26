@@ -724,3 +724,6 @@ class CanonicalNetwork(unittest.TestCase):
         self.assertEqual(len(comp), 2, "each piece once: P's two copies one part, Q's two one part")
         self.assertEqual(sorted(k[0] for k in comp), ["f", "g"])
         self.assertNotIn(("h", 0), comp)
+        # (read with the store's lock held, as grading's _tunnel_sections does: its own lock, no deadlock)
+        with tp.lock:
+            self.assertEqual(tp._canon_key(("f", 100)), tp._canon_key(("f", 116)))

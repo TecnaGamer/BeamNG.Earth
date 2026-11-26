@@ -6119,6 +6119,7 @@ TUNNEL_COPY_SHARE = 0.5     # ... for this share of the shorter one's points: on
 TUNNEL_HALO_M = 20.0        # m round a network's parts whose cells are read too (a part beside or crossing them)
 TUNNEL_CANON_PASSES = 8
 TUNNEL_CANON_CELLS = 24
+_ALIAS_LOCK = threading.Lock()  # (TunnelProfiles' merged-copy tables: a leaf lock, taken with others held)
 TUNNEL_OPEN_COVER = 4.0 # m: a 'tunnel' whose ground nowhere rises this far over the straight line between its portals
                         # is an underpass in the open (under a bridge the map does not draw as a deck over it): a road
                         # on the ground, no tube, portals or holes (Central Park's 86th Street Transverse under its
@@ -10083,8 +10084,13 @@ class TunnelProfiles(BridgeProfiles):
         return comp
 
     def _canon_key(self, key):
-        with self.lock:
+        # (its own lock, never held while another is taken: callers hold self.lock, grading's _tunnel_sections)
+        with _ALIAS_LOCK:
             return self.__dict__.get("_alias", {}).get(key, key)
+
+    def _alias_of(self, comp):
+        with _ALIAS_LOCK:
+            return {k: v for k, v in self.__dict__.get("_alias", {}).items() if v in comp}
 
     def _cell_cands(self, cells):
         """[(key, value, rank)] of every tunnel part copy the cells (keys, in their order) give: rank (home copy, length
@@ -10174,7 +10180,7 @@ class TunnelProfiles(BridgeProfiles):
             if got == want:
                 break
             want = got
-        with self.lock:
+        with _ALIAS_LOCK:
             table = self.__dict__.setdefault("_alias", {})
             for k, v in sorted(alias.items(), key=lambda kv: str(kv[0])):
                 if v in comp and k != v:
@@ -10936,7 +10942,7 @@ class TunnelProfiles(BridgeProfiles):
                                                                                if o.split("#")[0] in pids},
                 "drowned": {k: v for k, v in self._drowned.items() if k in pids},
                 "subsea": self._subsea & pids,
-                "alias": {k: v for k, v in self.__dict__.get("_alias", {}).items() if v in comp}}
+                "alias": self._alias_of(comp)}
 
     def _adopt_take(self, extra):
         if not extra:
@@ -10949,9 +10955,10 @@ class TunnelProfiles(BridgeProfiles):
         for k, v in extra["drowned"].items():
             self._drowned.setdefault(k, v)
         if extra.get("alias"):          # (TUNNEL_CANON: the owner's merged copies, so this store's askers find them)
-            table = self.__dict__.setdefault("_alias", {})
-            for k, v in sorted(extra["alias"].items(), key=lambda kv: str(kv[0])):
-                table.setdefault(k, v)
+            with _ALIAS_LOCK:
+                table = self.__dict__.setdefault("_alias", {})
+                for k, v in sorted(extra["alias"].items(), key=lambda kv: str(kv[0])):
+                    table.setdefault(k, v)
 
     def _dry(self, out):
         """Dry parts and successfully solved wet profiles; incomplete/unsupported wet chains remain excluded."""
