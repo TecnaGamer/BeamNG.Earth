@@ -776,6 +776,127 @@ pub fn tunnel_underwater_kinds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f6
     underwater_kinds(s.as_slice().unwrap(), cover.as_slice().unwrap(), need, full_min_m).into_pyarray(py)
 }
 
+/// The squared distance from point p to the segment a-b (no hypot: sqrt-free, IEEE products and sums only, the same
+/// bits on every platform).
+fn seg_d2(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let l2 = dx * dx + dy * dy;
+    let t = if l2 > 0.0 { (((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2).clamp(0.0, 1.0) } else { 0.0 };
+    let (ex, ey) = (a[0] + t * dx - p[0], a[1] + t * dy - p[1]);
+    ex * ex + ey * ey
+}
+
+/// How many of line p's points lie within tol of line q (each a slice of [x, y]).
+fn near_count(p: &[[f64; 2]], q: &[[f64; 2]], tol: f64) -> usize {
+    let t2 = tol * tol;
+    p.iter().filter(|&&pt| {
+        if q.len() == 1 {
+            let (ex, ey) = (pt[0] - q[0][0], pt[1] - q[0][1]);
+            return ex * ex + ey * ey <= t2;
+        }
+        q.windows(2).any(|w| seg_d2(pt, w[0], w[1]) <= t2)
+    }).count()
+}
+
+/// (639, BNE_ROADSYS=surface) The copies of one tunnel piece among a network's candidate parts: mapdata stitches a road's
+/// copy per map cell to its own extent, and a piece's key (roads._part_keys_new: the start of its range as a fraction
+/// of the copy) differs between copies, so one piece came into one network twice under two keys (I-395's motorway
+/// 81bf71fa@2953504 and @2953872, round 5, 2026-11-26) and a network asked from another cell held other parts.
+/// Parts i and j are one piece when they are of one feature (fid equal) and the share of the shorter's points within
+/// tol of the other's line is `share` or more. Returns, per part, its group's representative: the group's first part
+/// in the given order (the caller orders them best first: the home copy, the longest, the most map vertices, the key).
+/// lines: flat [x0, y0, x1, y1, ...], starts: n + 1 offsets in points. Pure, order-independent grouping (union of
+/// pairs), comparisons and IEEE arithmetic only.
+pub fn copy_groups(fid: &[i64], starts: &[usize], xy: &[f64], tol: f64, share: f64) -> Vec<usize> {
+    let n = fid.len();
+    let line = |i: usize| -> Vec<[f64; 2]> {
+        (starts[i]..starts[i + 1]).map(|k| [xy[2 * k], xy[2 * k + 1]]).collect()
+    };
+    let lines: Vec<Vec<[f64; 2]>> = (0..n).map(line).collect();
+    let bbox: Vec<[f64; 4]> = lines.iter().map(|l| {
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for p in l {
+            b[0] = b[0].min(p[0]);
+            b[1] = b[1].min(p[1]);
+            b[2] = b[2].max(p[0]);
+            b[3] = b[3].max(p[1]);
+        }
+        b
+    }).collect();
+    let mut root: Vec<usize> = (0..n).collect();
+    fn find(r: &mut [usize], mut q: usize) -> usize {
+        while r[q] != q {
+            r[q] = r[r[q]];
+            q = r[q];
+        }
+        q
+    }
+    for i in 0..n {
+        for j in (i + 1)..n {
+            if fid[i] != fid[j] || lines[i].is_empty() || lines[j].is_empty() {
+                continue;
+            }
+            let (a, b) = (bbox[i], bbox[j]);
+            if a[0] > b[2] + tol || b[0] > a[2] + tol || a[1] > b[3] + tol || b[1] > a[3] + tol {
+                continue;
+            }
+            // (the shorter in points: its share on the other)
+            let (p, q) = if lines[i].len() <= lines[j].len() { (&lines[i], &lines[j]) } else { (&lines[j], &lines[i]) };
+            let m = near_count(p, q, tol);
+            if (m as f64) >= share * (p.len() as f64) {
+                let (ri, rj) = (find(&mut root, i), find(&mut root, j));
+                if ri != rj {
+                    // (the root is the group's first in order: the representative)
+                    let (lo, hi) = if ri < rj { (ri, rj) } else { (rj, ri) };
+                    root[hi] = lo;
+                }
+            }
+        }
+    }
+    (0..n).map(|i| find(&mut root, i)).collect()
+}
+
+#[pyfunction]
+pub fn tunnel_copy_groups<'py>(py: Python<'py>, fid: PyReadonlyArray1<'py, i64>, starts: PyReadonlyArray1<'py, i64>,
+                               xy: PyReadonlyArray1<'py, f64>, tol: f64, share: f64) -> Bound<'py, PyArray1<i64>> {
+    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    copy_groups(fid.as_slice().unwrap(), &st, xy.as_slice().unwrap(), tol, share)
+        .into_iter().map(|v| v as i64).collect::<Vec<i64>>().into_pyarray(py)
+}
+
+#[cfg(test)]
+mod copy_tests {
+    use super::copy_groups;
+
+    fn flat(lines: &[Vec<[f64; 2]>]) -> (Vec<usize>, Vec<f64>) {
+        let mut st = vec![0usize];
+        let mut xy = vec![];
+        for l in lines {
+            for p in l {
+                xy.push(p[0]);
+                xy.push(p[1]);
+            }
+            st.push(st.last().unwrap() + l.len());
+        }
+        (st, xy)
+    }
+
+    #[test]
+    fn copies_merge_pieces_do_not() {
+        let a: Vec<[f64; 2]> = (0..50).map(|i| [i as f64 * 4.0, 0.0]).collect();          // a 196 m piece
+        let a2: Vec<[f64; 2]> = (0..30).map(|i| [i as f64 * 4.0 + 0.2, 0.3]).collect();    // its clipped copy
+        let b: Vec<[f64; 2]> = (0..20).map(|i| [300.0 + i as f64 * 4.0, 0.0]).collect();   // another piece, same road
+        let c: Vec<[f64; 2]> = (0..50).map(|i| [i as f64 * 4.0, 0.5]).collect();           // another road beside
+        let (st, xy) = flat(&[a.clone(), a2.clone(), b.clone(), c.clone()]);
+        let g = copy_groups(&[1, 1, 1, 2], &st, &xy, 1.0, 0.5);
+        assert_eq!(g, vec![0, 0, 2, 3]);
+        // any order: the same groups (their first member the representative)
+        let (st, xy) = flat(&[c, b, a2, a]);
+        let g = copy_groups(&[2, 1, 1, 1], &st, &xy, 1.0, 0.5);
+        assert_eq!(g, vec![0, 1, 2, 2]);
+    }
+}
+
 #[cfg(test)]
 mod uw_tests {
     use super::underwater_kinds;

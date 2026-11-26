@@ -6662,6 +6662,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_cover, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_side_ground, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
@@ -7829,6 +7830,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // stroke, in place of tunnel_pins' nearest one) and roadsys_pins_legacy (square.rs legacy_weights)
     // 638: tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's dry stretches a box, never open for want of
     // cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26)
-    m.add("VERSION", 638)?;
+    // 639: tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network,
+    // BNE_ROADSYS=surface: roads.TunnelProfiles' canonical networks)
+    m.add("VERSION", 639)?;
     Ok(())
 }

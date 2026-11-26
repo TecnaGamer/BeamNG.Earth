@@ -671,3 +671,56 @@ class CanonicalPool(unittest.TestCase):
             got.append(np.asarray(pool[("f", 0)][1]))
         self.assertTrue(np.array_equal(got[0], got[1]), "the copy depended on the asker's cell")
         self.assertTrue(np.array_equal(got[0], copies[str(a)]), "not the home copy")
+
+
+class CanonicalNetwork(unittest.TestCase):
+    """(BNE_ROADSYS=surface, TUNNEL_CANON, earthfast 639) One tunnel network, the same cells, parts and keys whichever
+    part and whichever cell's copy of it asks (TunnelProfiles._resolve_canon): a piece's copies in two cells key it
+    apart (mapdata's copies have their own extents: the range's start is another fraction of each) and came into one
+    network twice, and a network asked from another cell held other parts (I-395's motorway: 2, 6 or 16 parts by the
+    asking cell, round 5, 2026-11-26)."""
+
+    def test_every_start_gives_one_network(self):
+        import fast
+        import geodesy
+        import mapcells
+        if getattr(fast._ef, "VERSION", 0) < 639:
+            self.skipTest("earthfast < 639")
+        lat0, lon0 = 41.8856, -87.6368
+        a = mapcells.cell_of(lat0, lon0)
+        b = mapcells.CellKey(a.z, a.x - 1, a.y)          # (west of a)
+        c = mapcells.CellKey(a.z, a.x + 1, a.y)          # (east of a)
+        n = 2 ** a.z
+        frame = geodesy.EnuFrame(lat0, mapcells._lon_of(a.x, n))     # (x 0: the b | a edge)
+        e_ac = float(np.asarray(frame.geodetic_to_enu(np.array([lat0]), np.array([mapcells._lon_of(a.x + 1, n)]),
+                                                      0.0)[0])[0])  # (the a | c edge, m east)
+        spec = Spec(7.0, "paved", False, "primary", False)
+        p = line(20, -40, step=-4.0)                      # piece P of road f: from 20 m inside a into b
+        q = line(20, e_ac + 40.0)                         # piece Q of road g: on from P's end in a into c
+        far = line(e_ac + 200.0, e_ac + 300.0, y=500.0)   # another road's tunnel in c, apart (not this network)
+
+        def ent(k, xy):
+            return (k, (spec, np.ascontiguousarray(xy, np.float64), lon0, -1.0, len(xy), ""))
+        cells = {str(b): [ent(("f", 100), p + [0.0, 0.2])],                 # (each cell's copy, its own key)
+                 str(a): [ent(("f", 116), p), ent(("g", 0), q)],
+                 str(c): [ent(("g", 32), q[q[:, 0] > e_ac - 30.0] - [0.0, 0.25]), ent(("h", 0), far)]}
+
+        def entries(key):
+            return cells[str(key)], []
+
+        got = []
+        for start, first in ((("f", 100), b), (("f", 116), a), (("g", 0), a), (("g", 32), c)):
+            with mock.patch.object(roads, "TUNNEL_CANON", True):
+                tp = roads.TunnelProfiles(frame, lambda key: None, lambda la, lo: np.zeros(np.shape(la)))
+                tp._cell_entries = entries
+                pool, ground, loaded = {}, {}, {str(first)}
+                tp._load(first, pool, ground)
+                comp = tp._resolve(start, pool, ground, loaded)
+                self.assertIn(tp._canon_key(start), comp, start)
+                got.append((comp, sorted(loaded), [np.asarray(pool[k][1]).tobytes() for k in comp]))
+        for g in got[1:]:
+            self.assertEqual(g, got[0], "the network depended on the asking part or cell")
+        comp = got[0][0]
+        self.assertEqual(len(comp), 2, "each piece once: P's two copies one part, Q's two one part")
+        self.assertEqual(sorted(k[0] for k in comp), ["f", "g"])
+        self.assertNotIn(("h", 0), comp)
