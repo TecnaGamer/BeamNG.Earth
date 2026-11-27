@@ -7326,12 +7326,9 @@ class _Planner:
                 ze, zi = (float(z[0]), float(z[1])) if at_start else (float(z[-1]), float(z[-2]))
                 gout = float(np.clip((ze - zi) / ol, -PORTAL_RAMP_FLOOR_GRADE, PORTAL_RAMP_FLOOR_GRADE))   # (rise outward)
                 pr.append([float(end[0]), float(end[1]), ze, float(out[0]), float(out[1]), gout])
-        idx = [i for i, (fid, p) in enumerate(plans) if TUNNEL_TAG not in str(fid) and len(p.xy) >= 2]
-        if os.environ.get("BNE_T1H_DEBUG"):     # (t1h experiment)
-            with open(os.environ["BNE_T1H_DEBUG"], "a") as fh:
-                fh.write("CELL subsea=%d secs=%s portals=%d plans=%d\n" % (
-                    len(subsea), [(f, int(k), len(x)) for f, _s, x, _z, k in secs if f in subsea][:12], len(pr),
-                    len(idx)))
+        # (roads only: a railway's bed (rank GRADE_RANK_NONE, "rail:...") along the approach is no approach of the mouth)
+        idx = [i for i, (fid, p) in enumerate(plans) if TUNNEL_TAG not in str(fid) and len(p.xy) >= 2
+               and getattr(p, "rank", GRADE_RANK_NONE) != GRADE_RANK_NONE]
         if not pr or not idx:
             return plans
         import fast
@@ -7345,18 +7342,6 @@ class _Planner:
             float(PORTAL_RAMP_COS), float(PORTAL_RAMP_MAX_M), float(PORTAL_RAMP_GRADE), float(PORTAL_RAMP_MIN_M),
             float(PORTAL_RAMP_MAX_LEN_M))
         z = np.asarray(z, np.float64)
-        if os.environ.get("BNE_T1H_DEBUG"):     # (t1h experiment)
-            with open(os.environ["BNE_T1H_DEBUG"], "a") as fh:
-                for p_ in pr:
-                    fh.write("PORTAL " + " ".join("%.3f" % v for v in p_) + "\n")
-                for n, i in enumerate(idx):
-                    xy_ = xy[n]
-                    for p_ in pr:
-                        d_ = float(np.min(dnp.hypot(xy_[:, 0] - p_[0], xy_[:, 1] - p_[1])))
-                        if d_ < 30.0:
-                            fh.write("PLAN %s moved=%s mind=%.2f ends %s %s z %.3f..%.3f\n" % (
-                                plans[i][0], bool(moved[n]), d_, np.round(xy_[0], 2).tolist(),
-                                np.round(xy_[-1], 2).tolist(), float(plans[i][1].z[0]), float(plans[i][1].z[-1])))
         out = list(plans)
         for n, i in enumerate(idx):
             if moved[n]:
