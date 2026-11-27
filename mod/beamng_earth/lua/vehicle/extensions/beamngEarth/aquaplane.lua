@@ -13,11 +13,14 @@
 --   (1979) does, ~ depth^-0.06 (2 mm: +15 %, 70 mph);
 --   below it the tyre's dry contact shrinks as the water wedge's lift grows with v^2: grip x (1 - (v / vp)^2), never
 --   under F_MIN (a hydroplaning tyre keeps ~0.05-0.1 of its grip);
---   a film thinner than D_MIN (the texture and tread clear it) does nothing, the effect grows to full at D_FULL.
+--   a film thinner than D_MIN (the wet tyre tests' own water: the wet slot has it) does nothing, the effect grows to
+--   full at D_FULL.
 -- Nothing runs while the game side sends no water (dry, the weather Off, the setting off: the extension not loaded).
 local M = {}
 
-M.D_MIN_MM = 0.5          -- water under this: no effect (cleared by the road texture and the tread)
+M.D_MIN_MM = 1.0          -- water under this: no effect beyond the wet road's own grip (winter.lua's 'wet' slot is
+                          -- calibrated to tyre wet-braking tests, run in 1.0 +- 0.5 mm of water: UNECE R117 / EU 2020/740
+                          -- label test, ADAC; at 0.5 the film's loss counted that water twice: grip pass 2, 2026-11-27)
 M.D_FULL_MM = 3.0         -- the full effect from this depth (about a summer tyre's groove capacity)
 M.D_REF_MM = 20           -- Horne's speed at and beyond this depth
 M.F_MIN = 0.1             -- the share of grip left when fully hydroplaning

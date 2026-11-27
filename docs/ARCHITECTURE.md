@@ -737,7 +737,8 @@ in 2026-10-10-weather-probe-results.md.
   smoothed over 60 s), only when the list changes (or every 3 s); the vehicle extension `beamngEarth_aquaplane`
   looks each tyre's contact point up (the atlas's pool: depth = DMAX per row x (alpha - ref)), takes the Horne /
   Gallaway hydroplaning speed (6.35 sqrt(kPa) km/h, x (20 mm / depth)^0.06) and scales its tread nodes' friction
-  (`obj:setNodeFrictionSlidingCoefs`, the stock deflation's call) by 1 - w(depth) (1 - max(0.1, 1 - (v / vp)^2)),
+  (`obj:setNodeFrictionSlidingCoefs`, the stock deflation's call) by 1 - w(depth) (1 - max(0.1, 1 - (v / vp)^2))
+  (w 0 at 1 mm, the wet slot's own tyre-test water, to 1 at 3 mm),
   quantised to 0.05 and written at changes only; a deflated tyre is left alone. Drops never collide (doCollision off); `shelterCheck` fades
   them under cover. Winter's trees: one look per tree at every distance (`baretrees.lua`: bare copies, tinted copies
   at the season's tint in 4 steps, or stock; seasonlook's live tint off meanwhile), the leaf cycle scaled by the

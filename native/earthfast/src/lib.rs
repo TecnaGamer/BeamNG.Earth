@@ -7848,6 +7848,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 640 (637-639 taken on dev): winter W3 (snowroad.rs: snowroad_classes / zones / class_at / banks / look /
     // walk_slots / crossing_discs; SnowLook's road mask by (class, zone), 15 slots)
     // 641: roadwear::puddle_spots (a skin's puddles as spots for the mod's aquaplaning)
-    m.add("VERSION", 641)?;
+    // 642: snow.rs road water: the film a drained pavement keeps (texture 0.5 mm + Gallaway's rain film), the sun's
+    // evaporation at the Penman radiation share, the air's by the vapour deficit, black ice from a 0.05 mm film (grip
+    // pass 2; selftest a84bf5db...)
+    m.add("VERSION", 642)?;
     Ok(())
 }

@@ -59,6 +59,12 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- Reduced the chance of a road staying wet for hours after a shower in the sunshine, or drying out on a humid night,
+  with Winter (Experimental) on: a road now holds only the water its surface keeps once the rain has run off, and it
+  dries by the sun, the wind and how dry the air is. A wet road that freezes at night now turns to black ice, as real
+  roads do, instead of thick ice.
+- Reduced the chance of heavy rain cutting grip twice: the wet-road grip already includes the water of ordinary rain,
+  and aquaplaning on the water film now starts only above about 1 mm of water (rain heavier than about 10 mm an hour).
 - Reduced the chance of the game's terrain texture cache (`temp/art/terrainmaterialcache` in BeamNG's user folder)
   filling up with old ground photos: they now go with their session, and a one-time clean-up at the next start removes
   the ones earlier versions left behind (several GB on long-time test machines).

@@ -491,6 +491,42 @@ pub fn pavement(h: &Hour, veh: i64, bridge: bool) -> i64 {
     tp
 }
 
+/// The water a drained pavement keeps, 0.01 mm: its macrotexture's (mean texture depth 0.5-1.2 mm on road asphalt, about
+/// half of it held once the free film has run off).
+pub const FILM_HOLD: i64 = 50;
+/// The thinnest ice film (0.01 mm) on bare pavement that reads as black ice.
+pub const BLACK_ICE_MIN: i64 = 5;
+/// The sun's evaporation from a wet pavement: shortwave (W/m2) / this, 0.01 mm an hour (600 W/m2: 0.15 mm/h, the
+/// Penman radiation term: Delta / (Delta + gamma) ~0.55 of the net radiation, ~40 % of it left after the pavement's own
+/// heating, at 2.45 MJ/kg; at / 100 it was 0.06 mm/h).
+pub const SUN_EVAP_DIV: i64 = 40;
+
+/// The air's evaporation from a wet pavement, 0.01 mm an hour: Dalton / Penman's wind function, E = 0.26 (1 + 0.54 u)
+/// mm/day per hPa of vapour deficit, the deficit ~0.6 hPa per degC of pavement above the dew point (tp, td in
+/// 0.01 degC, wind in 0.1 m/s): 10 degC over the dew point in a 2 m/s wind 0.135 mm/h, a humid night (1.5 degC) 0.02,
+/// at or under the dew point none (the road stays wet).
+pub fn air_evap(tp: i64, td: i64, wind: i64) -> i64 {
+    (tp - td).max(0) * (1000 + 54 * wind.max(0)) * 65 / 10_000_000
+}
+/// The water film rain keeps over the texture (0.01 mm) at a rain rate (0.01 mm an hour): Gallaway et al. 1979
+/// (FHWA-RD-79-31), WD = 3.38e-3 T^-0.11 L^0.43 I^0.59 S^-0.42 - T in inches, texture T 0.02 in, drainage path L 24 ft
+/// (two lanes from the crown), cross slope S 2 % (as aquaplane.lua's filmMm): 2 mm/h 0.09 mm, 5 mm/h 0.52 mm, 10 mm/h
+/// 1.04 mm, 25 mm/h 2.14 mm, 50 mm/h 3.48 mm; linear between, flat beyond.
+const RAIN_FILM: [(i64, i64); 7] = [(0, 0), (100, 0), (200, 9), (500, 52), (1000, 104), (2500, 214), (5000, 348)];
+
+pub fn rain_film(rain: i64) -> i64 {
+    if rain <= 0 {
+        return 0;
+    }
+    for w in RAIN_FILM.windows(2) {
+        let ((r0, f0), (r1, f1)) = (w[0], w[1]);
+        if rain <= r1 {
+            return f0 + (f1 - f0) * (rain - r0) / (r1 - r0);
+        }
+    }
+    RAIN_FILM[RAIN_FILM.len() - 1].1
+}
+
 impl Road {
     /// One hour of a class's road (plan 2.7). snow_ahead: snow is forecast within 6 h (pre-treatment).
     pub fn step(&mut self, h: &Hour, class: usize, bridge: bool, regime: i64, snow_ahead: bool) {
@@ -621,8 +657,13 @@ impl Road {
                 water += x;
             }
         }
-        // the water film: evaporates (sun, wind) and drains; freezes into black ice below 0 degC without brine
-        let evap = 2 + h.sw / 100 + h.wind / 20 + if water > 50 { water / 10 } else { 0 };
+        // the water film: what the pavement holds after the hour's drainage (the sheet flow runs off a 2 % crossfall
+        // within minutes: the texture's water, plus the film the rain still keeps on the road), then evaporates (sun,
+        // the air's dryness and the wind); freezes into black ice below 0 degC without brine. (Without the cap a 2 mm/h
+        // rain stood 20 mm deep and a sunny residential street stayed wet 10 h after a shower, then froze as thick
+        // ice; the old 0.02 mm/h floor dried a road under a humid night that stays wet: grip pass 2, 2026-11-27.)
+        water = water.min(FILM_HOLD + rain_film(h.rain));
+        let evap = h.sw / SUN_EVAP_DIV + air_evap(tp, h.td, h.wind) + if water > 50 { water / 10 } else { 0 };
         water -= evap.min(water);
         if tp < 0 && water > 0 && !brine(salt) {
             ice += water;
@@ -659,7 +700,9 @@ impl Road {
         let wet = water > 0 || tp > -50 || brine;
         let packed_d = packed / 4;
         let snow_d = loose + packed_d;
-        let cond = if ice >= 50 && snow_d < 30 || ice >= 20 && snow_d < 10 {
+        // (a damp road's film frozen, 0.05 mm, is black ice already: a glaze that thin is as slippery; at the old 0.2 mm
+        // a damp street freezing at night read dry once the water film was held to what a pavement keeps)
+        let cond = if ice >= 50 && snow_d < 30 || ice >= BLACK_ICE_MIN && snow_d < 10 {
             if tp >= -50 && water >= 10 {
                 WET_ICE
             } else if ice >= 150 {
@@ -1354,6 +1397,63 @@ mod tests {
         let out = run_roads(&rows(&f2), 9, &FLAT, 0);
         assert!(matches!(out[3].cond, WET | DAMP | DRY), "road {:?}", out[3]);
         assert!(matches!(out[CLASSES + 3].cond, BLACK_ICE | ICE | FROST), "deck {:?}", out[CLASSES + 3]);
+    }
+
+    #[test]
+    fn water_film_and_evaporation() {
+        // Gallaway's film by rain rate, flat beyond 50 mm/h; the air's evaporation by the deficit and the wind
+        assert_eq!(rain_film(0), 0);
+        assert_eq!(rain_film(100), 0);
+        assert_eq!(rain_film(200), 9);
+        assert_eq!(rain_film(1000), 104);
+        assert_eq!(rain_film(20_000), 348);
+        assert_eq!(air_evap(-200, -100, 20), 0); // under the dew point: none
+        assert_eq!(air_evap(1000, 0, 20), 13); // 10 degC over it in 2 m/s: 0.135 mm/h
+        assert!(air_evap(1000, 0, 80) > air_evap(1000, 0, 20));
+    }
+
+    /// Records from (hours, t, td, rain, sw, tsurf, hour of the first) runs: wind 2 m/s, no snow.
+    fn wx(spec: &[(usize, i32, i32, i32, i32, i32, i32)]) -> Vec<i32> {
+        let mut out = Vec::new();
+        for &(n, t, td, p, sw, ts, h0) in spec {
+            for k in 0..n {
+                let mut r = rec(t, p, 0, ts, (h0 + k as i32) % 24);
+                r[F_TD] = td;
+                r[F_SW] = sw;
+                out.extend_from_slice(&r);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_shower_dries_in_the_sun() {
+        // 2 h of 5 mm/h rain at +15 degC, then sun (600 W/m2, the pavement +22, the dew point +12): every class dry
+        // within 2 h (it held 20 mm of water and a residential street stayed wet 10 h before the film cap)
+        let f = wx(&[(2, 1500, 1400, 500, 100, 1500, 10), (2, 1800, 1200, 0, 600, 2200, 12)]);
+        let out = run_roads(&rows(&f), 3, &FLAT, 2);
+        for (k, o) in out.iter().enumerate() {
+            assert_eq!(o.cond, DRY, "class {k} {:?}", o);
+        }
+    }
+
+    #[test]
+    fn a_humid_night_keeps_a_wet_road_then_black_ice() {
+        // 6 h of 2 mm/h rain at +5 degC, then a calm humid night cooling 0.6 degC an hour (the dew point 1 degC under
+        // the air): the quiet residential street stays wet into the night and refreezes as black ice (a thin glaze),
+        // not thick ice
+        let mut spec = vec![(6usize, 500, 450, 200, 100, 500, 12)];
+        for k in 0..16 {
+            let ts = 500 - k * 60;
+            spec.push((1, ts, ts - 100, 0, 0, ts, (18 + k) % 24));
+        }
+        let f = wx(&spec);
+        let recs = rows(&f);
+        let wet_at_22 = run_roads(&recs, 10, &FLAT, 2);
+        assert!(matches!(wet_at_22[3].cond, WET | DAMP), "P3 at 22 h {:?}", wet_at_22[3]);
+        let out = run_roads(&recs, 21, &FLAT, 2);
+        assert_eq!(out[3].cond, BLACK_ICE, "P3 {:?}", out[3]);
+        assert_eq!(out[CLASSES + 3].cond, BLACK_ICE, "P3 deck {:?}", out[CLASSES + 3]);
     }
 
     #[test]
