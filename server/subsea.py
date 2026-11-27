@@ -54,6 +54,9 @@ PIN_LOOK = 2                # samples (STEP m each) in from the portal its direc
 # (t1h) a free portal beside another bore's floor more than this off it: pinned to that floor, solved again
 # (earthfast tunnel_stagger_pins: mapped portals staggered along the road)
 STAGGER_MIN_M = 0.1
+# (t1h) a floor leaves a pinned portal at this grade at most for PORTAL_FLAT_M on dry ground (when the network can)
+PORTAL_GRADE = .04
+PORTAL_FLAT_M = 30.
 PIN_MAX_M = 0.0             # m a portal moves to the line at most (0: all the way; 0.3 m: mouth steps 0.40 -> 0.16 m at Fort
                             # McHenry W but its lips 34 -> 63, envelope 5 -> 30 m2: the approaches follow a moved portal only half)
 
@@ -282,9 +285,40 @@ def _profiles(owner, comp, pool):
         fast.require(156, "subsea profiles")
         solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
             np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
-        z, info = solve(pack(uppers))
-        bounds = uppers                 # (the upper bounds of the solve whose verdict stands)
         ok = lambda info: info["converged"] and info["feasible"]
+        info = None
+        if roads.UNDERWATER_BOX and PORTAL_GRADE > 0:
+            # (t1h) a floor leaves a pinned portal at PORTAL_GRADE at most for PORTAL_FLAT_M on dry ground: the solve
+            # took the model's 8 % right from the portal (out under the water fast), so the floor's own grade read as a
+            # 10 cm step 1 m out of the mouth (the open approach follows the floor's line out of it). The bounds as
+            # before when the network cannot meet these (the solve below).
+            lo_e, up_e = [], []
+            for j, i in enumerate(active):
+                c = chains[i]; s = c["s"]; wet = c["wet"]
+                lo, up = lowers[j].copy(), uppers[j].copy()
+                for at in (0, -1):
+                    if np.isfinite(lowers[j][at]):
+                        p = lowers[j][at]
+                        d = np.abs(s - s[at])
+                        near = (d <= PORTAL_FLAT_M) & ~wet
+                        lo = np.where(near, np.maximum(lo, p - PORTAL_GRADE * d), lo)
+                        # (the box's dig under the ground (BOX_NEED_M) reached from the portal at this grade for
+                        # PORTAL_FLAT_M, at GRADE after it, not at GRADE from the portal)
+                        reach_e = p - PORTAL_GRADE * np.minimum(d, PORTAL_FLAT_M) - GRADE * np.maximum(d - PORTAL_FLAT_M,
+                                                                                                         0.)
+                        up = np.where(wet, up, np.maximum(up, np.minimum(c["ground"], reach_e)))
+                        up = np.where(near, np.minimum(up, p + PORTAL_GRADE * d), up)
+                lo_e.append(lo)
+                up_e.append(up)
+            if all(bool((a <= b + 1e-9).all()) for a, b in zip(lo_e, up_e)):
+                z_e, info_e = fast._ef.carriageway_profiles(
+                    pack(targets), pack(weights), pack(lo_e), pack(up_e), offsets, np.asarray(params, np.float64),
+                    np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+                if ok(info_e):
+                    z, info = z_e, info_e
+        if info is None:
+            z, info = solve(pack(uppers))
+        bounds = uppers                 # (the upper bounds of the solve whose verdict stands)
         if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
             # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
             # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %
