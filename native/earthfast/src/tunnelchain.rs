@@ -1389,13 +1389,18 @@ pub fn portal_ramps(xy: &[f64], z: &[f64], starts: &[usize], portals: &[[f64; 6]
                     j -= 1;
                 }
             }
+            let mut arcs: Vec<f64> = Vec::with_capacity(idx.len());
             let mut prev = [p[0], p[1]];
-            let mut first = true;
-            for &j in &idx {
+            for (n, &j) in idx.iter().enumerate() {
                 let v = [xy[2 * j], xy[2 * j + 1]];
-                if !first { s += ((v[0] - prev[0]).powi(2) + (v[1] - prev[1]).powi(2)).sqrt(); }
-                first = false;
+                if n > 0 { s += ((v[0] - prev[0]).powi(2) + (v[1] - prev[1]).powi(2)).sqrt(); }
                 prev = v;
+                arcs.push(s);
+            }
+            // (all within the plan: a ramp longer than the plan ends at its far end, steeper, never cut off there with
+            // a step to the next road's plan)
+            let len = len.min(arcs.last().copied().unwrap_or(0.0)).max(1e-6);
+            for (&j, &s) in idx.iter().zip(&arcs) {
                 if s >= len { break; }
                 out[j] += smooth(1.0 - s / len) * (pz + gout * s - out[j]);
             }

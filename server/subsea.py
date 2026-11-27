@@ -224,132 +224,132 @@ def _profiles(owner, comp, pool):
                 chains[i]["portal"] = np.where(np.isfinite(got), got, chains[i]["portal"])
     first = None            # (t1h: the first pass's held floors, when a staggered portal asks for a second solve)
     for _pass in (0, 1):
-            targets, weights, lowers, uppers, reaches, svals, params = [], [], [], [], [], [], []
-            for i in active:
-                c = chains[i]; s = c["s"]; wet = c["wet"]
-                t = dnp.interp(s, [0., s[-1]], c["portal"])
-                t = np.where(wet, c["ground"] - COVER, t)
-                w = np.where(wet, 1., .2)
-                upper = np.where(wet, c["ground"] - COVER, c["ground"])
-                # Surveyed road heights take precedence over an inferred bathymetric bed. Do not infer a survey from OSM.
-                import roadz
-                provider = roadz.PROVIDER
-                if provider is not None and provider.enabled:
-                    try:
-                        observed = provider.observed(owner.frame, c["xy"], c["width"] / 2, -1, c["name"])
-                    except Exception as e:
-                        log.debug("subsea survey unavailable: %s: %s", type(e).__name__, e)
-                        observed = None
-                    if observed is not None:
-                        observed = np.asarray(observed, np.float64)
-                        ok = np.isfinite(observed)
-                        if ok.mean() >= .9:
-                            observed = dnp.interp(s, s[ok], observed[ok])
-                            la, lo, _ = owner.frame.enu_to_geodetic(c["xy"][:, 0], c["xy"][:, 1], 0.)
-                            observed = np.asarray(owner.frame.geodetic_to_enu(la, lo, observed)[2])
-                            t, w = observed, np.full(len(s), 100.)
-                            upper = np.where(wet, np.minimum(c["level"] - COVER,
-                                                            np.maximum(c["ground"] - COVER, observed + .05)), upper)
-                lower = np.full(len(s), -np.inf)
-                for at, p in [(0, c["portal"][0]), (-1, c["portal"][1])]:
-                    if len(ends[node(c["xy"][at])]) == 1:
-                        if c["depth"][at] > .5:
-                            if _final(owner, [ch["xy"][e] for ch in chains for e in (0, -1)],
-                                      "a chain ends under water with nothing mapped beyond"):
-                                return LEFT_OUT
-                            log.warning("subsea chain ends under water; awaiting its missing source continuation")
-                            return None
-                        lower[at] = upper[at] = p
-                import roads
-                if roads.UNDERWATER_BOX:
-                    pins = [(at, lower[at]) for at in (0, -1) if np.isfinite(lower[at])]
-                    if pins:
-                        rp = np.max(np.stack([pv - GRADE * np.abs(s - s[at]) for at, pv in pins]), axis=0)
-                        upper = np.where(wet, upper, np.minimum(upper, np.maximum(c["ground"] - BOX_NEED_M, rp)))
-                # (a floor leaves its portal at the grade at most: a dry ground under that reach cannot bound it there. Used
-                # only when the bounds as they are cannot be met: the second solve below, BNE_SUBSEA_RELAX)
-                reach = upper.copy()
-                for at in (0, -1):
-                    if np.isfinite(lower[at]):
-                        reach = np.where(wet, reach, np.maximum(reach, lower[at] - GRADE * np.abs(s - s[at])))
-                targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
-                svals.append(s)
-                params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
-            rows = []
-            for adjacent in ends.values():
-                selected = [(local[i], at) for i, at in adjacent if i in local]
-                for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
-            fast.require(156, "subsea profiles")
-            solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
-                np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
-            z, info = solve(pack(uppers))
-            bounds = uppers                 # (the upper bounds of the solve whose verdict stands)
-            ok = lambda info: info["converged"] and info["feasible"]
-            if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
-                # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
-                # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %
-                # asked, 8 % allowed; 2026-11-13): no floor leaves its portal steeply enough to stay under it, so there the
-                # floor is held under the portal's reach instead (wet ground keeps its cover). Only after the bounds as they
-                # are failed: every network solved before is solved by the same call on the same bounds. (RELAX: off by
-                # default; such a network is then infeasible, and final below.)
-                up = pack(reaches)
-                if not np.array_equal(up, pack(uppers)):
-                    z, info = solve(up)
-                    bounds = reaches
-                    if ok(info):
-                        log.info("subsea profile at %s solved with its dry ground under its portals' reach",
-                                 chains[active[0]]["name"] or "an unnamed tunnel")
-            if not ok(info) and first is not None:
-                z = first           # (the second pass unsolved: the first pass's floors stand)
-                break
-            if not ok(info):
-                log.warning("subsea profile unsolved: %s; grade %.6g, curve %.6g, bounds %.3g/%.3g m", info["status"],
-                            info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"],
-                            info["upper_excess_m"])
-                # Infeasible is the same answer on every build of the same inputs: once the map holds no more of the network
-                # (_final), it is left out for good, as an unsolved one, and its cells kept. Infeasible here: bounds that
-                # cross, or the solver's strict primal infeasibility AND the bounds' own proof (_proven). Anything else (an
-                # "Almost" or dual status, a time or iteration limit, a numerical failure), or a cell or input still short:
-                # awaiting (None, a fault): a numerically troubled solve must never become an omission kept for good.
-                final = info["status"] == "InconsistentBounds" or (
-                    info["status"] == "PrimalInfeasible" and _proven(lowers, bounds, svals))
-                if final and not info["timed_out"] and _final(
-                        owner, [c["xy"][e] for c in chains for e in (0, -1)], f"its bores cannot be solved ({info['status']})"):
-                    return LEFT_OUT
-                return None
+        targets, weights, lowers, uppers, reaches, svals, params = [], [], [], [], [], [], []
+        for i in active:
+            c = chains[i]; s = c["s"]; wet = c["wet"]
+            t = dnp.interp(s, [0., s[-1]], c["portal"])
+            t = np.where(wet, c["ground"] - COVER, t)
+            w = np.where(wet, 1., .2)
+            upper = np.where(wet, c["ground"] - COVER, c["ground"])
+            # Surveyed road heights take precedence over an inferred bathymetric bed. Do not infer a survey from OSM.
+            import roadz
+            provider = roadz.PROVIDER
+            if provider is not None and provider.enabled:
+                try:
+                    observed = provider.observed(owner.frame, c["xy"], c["width"] / 2, -1, c["name"])
+                except Exception as e:
+                    log.debug("subsea survey unavailable: %s: %s", type(e).__name__, e)
+                    observed = None
+                if observed is not None:
+                    observed = np.asarray(observed, np.float64)
+                    ok = np.isfinite(observed)
+                    if ok.mean() >= .9:
+                        observed = dnp.interp(s, s[ok], observed[ok])
+                        la, lo, _ = owner.frame.enu_to_geodetic(c["xy"][:, 0], c["xy"][:, 1], 0.)
+                        observed = np.asarray(owner.frame.geodetic_to_enu(la, lo, observed)[2])
+                        t, w = observed, np.full(len(s), 100.)
+                        upper = np.where(wet, np.minimum(c["level"] - COVER,
+                                                        np.maximum(c["ground"] - COVER, observed + .05)), upper)
+            lower = np.full(len(s), -np.inf)
+            for at, p in [(0, c["portal"][0]), (-1, c["portal"][1])]:
+                if len(ends[node(c["xy"][at])]) == 1:
+                    if c["depth"][at] > .5:
+                        if _final(owner, [ch["xy"][e] for ch in chains for e in (0, -1)],
+                                  "a chain ends under water with nothing mapped beyond"):
+                            return LEFT_OUT
+                        log.warning("subsea chain ends under water; awaiting its missing source continuation")
+                        return None
+                    lower[at] = upper[at] = p
             import roads
-            if roads.UNDERWATER_BOX and len(active) >= 2:
-                # (BNE_ROADSYS=surface) side-by-side bores at one floor, the lower, eased back to each bore's own near its ends
-                # (earthfast tunnel_twin_hold): each bore's floor solved under its own ground line left 12-14 cm lips between
-                # Fort McHenry's bore floors 260-330 ft in from its west portal (2026-11-26). Off: as before.
-                fast.require(641, "tunnel_twin_hold")
-                z = np.asarray(fast._ef.tunnel_twin_hold(
-                    pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64),
-                    pack([chains[i]["s"] for i in active]), offsets,
-                    np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
-                    float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M),
-                    float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW)))
-            if first is not None or not (roads.UNDERWATER_BOX and len(active) >= 2):
-                break
-            # (t1h) a free portal standing beside another bore's floor (its mapped portal further in than its
-            # neighbour's: the Harbor Tunnel's north portals 29 m apart along the road, each floor falling 8 % from
-            # its own, 2.1-2.6 m apart abreast) pinned to that floor there, solved once more (earthfast
-            # tunnel_stagger_pins); its open approach ramps to it (grading._portal_ramps)
-            first = z
-            fast.require(641, "tunnel_stagger_pins")
-            pins = np.asarray(fast._ef.tunnel_stagger_pins(
-                pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64), offsets,
-                np.asarray([chains[i]["width"] / 2 for i in active], np.float64), free, float(TWIN_GAP_M),
-                float(TWIN_COS)), np.float64)
-            moved = False
-            for j, i in enumerate(active):
-                got = pins[2 * j:2 * j + 2]
-                diff = np.where(np.isfinite(got), np.abs(got - chains[i]["portal"]), 0.0)
-                if (diff > STAGGER_MIN_M).any():
-                    chains[i]["portal"] = np.where(diff > STAGGER_MIN_M, got, chains[i]["portal"])
-                    moved = True
-            if not moved:
-                break
+            if roads.UNDERWATER_BOX:
+                pins = [(at, lower[at]) for at in (0, -1) if np.isfinite(lower[at])]
+                if pins:
+                    rp = np.max(np.stack([pv - GRADE * np.abs(s - s[at]) for at, pv in pins]), axis=0)
+                    upper = np.where(wet, upper, np.minimum(upper, np.maximum(c["ground"] - BOX_NEED_M, rp)))
+            # (a floor leaves its portal at the grade at most: a dry ground under that reach cannot bound it there. Used
+            # only when the bounds as they are cannot be met: the second solve below, BNE_SUBSEA_RELAX)
+            reach = upper.copy()
+            for at in (0, -1):
+                if np.isfinite(lower[at]):
+                    reach = np.where(wet, reach, np.maximum(reach, lower[at] - GRADE * np.abs(s - s[at])))
+            targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
+            svals.append(s)
+            params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
+        rows = []
+        for adjacent in ends.values():
+            selected = [(local[i], at) for i, at in adjacent if i in local]
+            for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
+        fast.require(156, "subsea profiles")
+        solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
+            np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+        z, info = solve(pack(uppers))
+        bounds = uppers                 # (the upper bounds of the solve whose verdict stands)
+        ok = lambda info: info["converged"] and info["feasible"]
+        if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
+            # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
+            # portal's point on the DEM's wall of the approach cut, 4.8 m, the street over the bore 28 m in 2.5 m: 8.2 %
+            # asked, 8 % allowed; 2026-11-13): no floor leaves its portal steeply enough to stay under it, so there the
+            # floor is held under the portal's reach instead (wet ground keeps its cover). Only after the bounds as they
+            # are failed: every network solved before is solved by the same call on the same bounds. (RELAX: off by
+            # default; such a network is then infeasible, and final below.)
+            up = pack(reaches)
+            if not np.array_equal(up, pack(uppers)):
+                z, info = solve(up)
+                bounds = reaches
+                if ok(info):
+                    log.info("subsea profile at %s solved with its dry ground under its portals' reach",
+                             chains[active[0]]["name"] or "an unnamed tunnel")
+        if not ok(info) and first is not None:
+            z = first           # (the second pass unsolved: the first pass's floors stand)
+            break
+        if not ok(info):
+            log.warning("subsea profile unsolved: %s; grade %.6g, curve %.6g, bounds %.3g/%.3g m", info["status"],
+                        info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"],
+                        info["upper_excess_m"])
+            # Infeasible is the same answer on every build of the same inputs: once the map holds no more of the network
+            # (_final), it is left out for good, as an unsolved one, and its cells kept. Infeasible here: bounds that
+            # cross, or the solver's strict primal infeasibility AND the bounds' own proof (_proven). Anything else (an
+            # "Almost" or dual status, a time or iteration limit, a numerical failure), or a cell or input still short:
+            # awaiting (None, a fault): a numerically troubled solve must never become an omission kept for good.
+            final = info["status"] == "InconsistentBounds" or (
+                info["status"] == "PrimalInfeasible" and _proven(lowers, bounds, svals))
+            if final and not info["timed_out"] and _final(
+                    owner, [c["xy"][e] for c in chains for e in (0, -1)], f"its bores cannot be solved ({info['status']})"):
+                return LEFT_OUT
+            return None
+        import roads
+        if roads.UNDERWATER_BOX and len(active) >= 2:
+            # (BNE_ROADSYS=surface) side-by-side bores at one floor, the lower, eased back to each bore's own near its ends
+            # (earthfast tunnel_twin_hold): each bore's floor solved under its own ground line left 12-14 cm lips between
+            # Fort McHenry's bore floors 260-330 ft in from its west portal (2026-11-26). Off: as before.
+            fast.require(641, "tunnel_twin_hold")
+            z = np.asarray(fast._ef.tunnel_twin_hold(
+                pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64),
+                pack([chains[i]["s"] for i in active]), offsets,
+                np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
+                float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M),
+                float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW)))
+        if first is not None or not (roads.UNDERWATER_BOX and len(active) >= 2):
+            break
+        # (t1h) a free portal standing beside another bore's floor (its mapped portal further in than its
+        # neighbour's: the Harbor Tunnel's north portals 29 m apart along the road, each floor falling 8 % from
+        # its own, 2.1-2.6 m apart abreast) pinned to that floor there, solved once more (earthfast
+        # tunnel_stagger_pins); its open approach ramps to it (grading._portal_ramps)
+        first = z
+        fast.require(641, "tunnel_stagger_pins")
+        pins = np.asarray(fast._ef.tunnel_stagger_pins(
+            pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64), offsets,
+            np.asarray([chains[i]["width"] / 2 for i in active], np.float64), free, float(TWIN_GAP_M),
+            float(TWIN_COS)), np.float64)
+        moved = False
+        for j, i in enumerate(active):
+            got = pins[2 * j:2 * j + 2]
+            diff = np.where(np.isfinite(got), np.abs(got - chains[i]["portal"]), 0.0)
+            if (diff > STAGGER_MIN_M).any():
+                chains[i]["portal"] = np.where(diff > STAGGER_MIN_M, got, chains[i]["portal"])
+                moved = True
+        if not moved:
+            break
     result = {}
     for k, (i, s) in locations.items():
         if i in local:
