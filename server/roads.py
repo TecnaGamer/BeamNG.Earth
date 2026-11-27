@@ -38,7 +38,6 @@ import fast
 import junctions
 import mapcells
 import mapgeom
-import photosurface
 import racedig
 import roadmesh
 import roadsurf
@@ -2001,39 +2000,9 @@ def _surface_rules():
 
 
 def _surface_value(feats, i):
-    """Feature i's surface value: the map's (_map_surface_value), else, for a road the map says nothing about, what the
-    regional photo's colour says (photosurface.py, BNE_PHOTO_SURFACE=1: "asphalt" for a road that is grey like it, "grass"
-    for a lane as green as its verges, "gravel" for a pale neutral one)."""
-    v = _map_surface_value(feats, i)
-    if v is None and photosurface.ON:
-        v = _photo_surface(feats).get(i)
-    return v
-
-
-def _photo_surface(feats):
-    """{feature index: "asphalt", "grass" or "gravel"} of feats' roads the photo says are paved, grass lanes or gravel, remembered on feats. A candidate whose photo
-    tile is not on the disk yet is not known: the verdicts stand for FACTS_SHORT_S s and revisit.fault says nothing
-    built from them is kept (the specs' disk cache included: PR #634's idiom), so they are made again once it is."""
-    st = feats.__dict__
-    got = st.get("_photo_surface")
-    if got is not None and (got[1] is None or time.monotonic() < got[1]):
-        if got[1] is not None:
-            import revisit
-            revisit.fault()
-        return got[0]
-    if st.get("_photo_busy"):           # (asked again from inside its own making: the map's value alone)
-        return {}
-    st["_photo_busy"] = True
-    try:
-        v, missing = photosurface.verdicts(feats, lambda i: _map_surface_value(feats, i))
-    finally:
-        st["_photo_busy"] = False
-    v = {i: {"paved": "asphalt"}.get(k, k) for i, k in v.items()}     # ("grass" and "gravel" are surface values as they are)
-    if missing:
-        import revisit
-        revisit.fault()
-    st["_photo_surface"] = (v, time.monotonic() + FACTS_SHORT_S if missing else None)
-    return v
+    """Feature i's surface value: the map's (_map_surface_value). (The regional photo's colour once filled in a road the
+    map says nothing about, BNE_PHOTO_SURFACE, retired 2026-11-26: roadsurf.py's aerial verdict does that.)"""
+    return _map_surface_value(feats, i)
 
 
 def _map_surface_value(feats, i):
@@ -2474,7 +2443,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
         keep = True             # (specs made while a download failed are not remembered: asked again, PR #634)
         import germanroads
         extra = (widths is not None, bool(left_hand)) + ((franceroads.VERSION,) if franceroads.ON else ()) + (
-            (photosurface.TAG,) if photosurface.ON else ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
+            ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
             (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats)
         cid = feats.__dict__.get("_bnge_cell")
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
@@ -3983,7 +3952,7 @@ def _raw_flat(feats):
 def _spec_inputs(feats):
     """A layer's columns as the spec kernels read them (earthfast.RoadRules): geometry, class codes, the rules' and
     OpenStreetMap's values, lane evidence, surface kinds (surface_kind of each class and surface value), the sidewalk
-    tag, Sweden's and the European tests; kept on feats (not with BNE_PHOTO_SURFACE: its verdicts expire)."""
+    tag, Sweden's and the European tests; kept on feats."""
     st = feats.__dict__
     got = st.get("_spec_inputs")
     if got is not None:
@@ -4018,15 +3987,9 @@ def _spec_inputs(feats):
         r = ring_radius(feats, i)
         if r is not None:
             radius[i] = r
-    # surfaces: the map's value (BNE_PHOTO_SURFACE: the photo's for a road the map says nothing of), its kind by
+    # surfaces: the map's value, its kind by
     # surface_kind and its token by surface_token, each pair worked out once
-    import photosurface
-    vals = _map_surface_values(feats)
-    if photosurface.ON:         # (earthfast roadnet::verdicts: the photo asked only where an eligible road has none)
-        fast.require(392, "photo_values")
-        vals = fast._ef.photo_values(vals, np.ascontiguousarray(elig, bool), lambda: _photo_surface(feats))
-    else:
-        vals = list(vals)
+    vals = list(_map_surface_values(feats))
     good = sc["good"]
     name = sc["name"]
     # the aerial's verdict on an untagged minor road (roadsurf.py; this run's, made by an earlier one): unpaved -> gravel
@@ -4059,8 +4022,7 @@ def _spec_inputs(feats):
             "region": _width_regions(feats)}
     got = {"geo": (ll, co, ro, po), "cols": cols, "built": [k in BUILT for k in _KINDS], "names": names, "pos": pos,
            "tokens": tokens}
-    if not photosurface.ON:
-        st["_spec_inputs"] = got
+    st["_spec_inputs"] = got
     return got
 
 
@@ -6113,13 +6075,13 @@ TUNNEL_STEP = 4.0       # m between tunnel profile points
 TUNNEL_WET_SHARE = 0.25 # a tunnel part with more of its points under water is left out (TunnelProfiles.wet)
 TUNNEL_WET_COVER_M = 60.0   # m: water this far over the chain's lower portal is no underwater tunnel's (_mark_drowned)
 TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far away from its ends (_mark_drowned)
-# (BNE_ROADSYS=surface, earthfast 641) An underwater tunnel's part is never open for want of cover inside its mapped
+# (BNE_ROADSYS=surface, earthfast 642) An underwater tunnel's part is never open for want of cover inside its mapped
 # extent (earthfast tunnel_underwater_kinds): a full tube where TUNNEL_COVER is over it, a low box elsewhere, a full run
 # shorter than UNDERWATER_FULL_MIN_M a box too. Off (the default mode): open below TUNNEL_COVER as before (Fort
 # McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
 UNDERWATER_BOX = roadsys.SURFACE
 UNDERWATER_FULL_MIN_M = 30.0
-# (BNE_ROADSYS=surface, earthfast 641) A tunnel network read as a fixpoint of its own cells, every piece once
+# (BNE_ROADSYS=surface, earthfast 642) A tunnel network read as a fixpoint of its own cells, every piece once
 # (TunnelProfiles._resolve_canon): the same network, parts and keys from whichever part and cell. Off: as before.
 TUNNEL_CANON = roadsys.SURFACE
 TUNNEL_COPY_TOL_M = 1.0     # m: a copy's points this near another copy's line lie on it (copies differ by <= 0.33 m)
@@ -10128,7 +10090,7 @@ class TunnelProfiles(BridgeProfiles):
         {each copy's key: its piece's key}. extra: (key, value) of a copy no cell may give (the asked part's own),
         placed among them but never a representative over a cell's copy."""
         import fast
-        fast.require(641, "tunnel_copy_groups")
+        fast.require(642, "tunnel_copy_groups")
         cands = [(k, v, (1,) + r) for k, v, r in self._cell_cands(cells)]
         if extra is not None:
             cands.append((extra[0], extra[1], (0, 0, 0, 0)))
@@ -10637,7 +10599,7 @@ class TunnelProfiles(BridgeProfiles):
                     # (Revamped: never open for want of cover inside the mapped tunnel, the record's rule: the dry
                     # stretches to the water a box under the ground, earthfast tunnel_underwater_kinds)
                     import fast
-                    fast.require(641, "tunnel_underwater_kinds")
+                    fast.require(642, "tunnel_underwater_kinds")
                     kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                         np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
@@ -10727,7 +10689,7 @@ class TunnelProfiles(BridgeProfiles):
         if len(keys) < 2:
             return {}
         import fast
-        fast.require(641, "tunnel_row_kinds")
+        fast.require(642, "tunnel_row_kinds")
         xys, ss, gs, ks = [], [], [], []
         for k in keys:
             xy = np.asarray(pool[k][1], np.float64)
@@ -10739,7 +10701,7 @@ class TunnelProfiles(BridgeProfiles):
             level = np.asarray(level, np.float64)
             lz = self.frame.geodetic_to_enu(la, lo, np.where(np.isfinite(level), level, 0.))[2]
             cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
-            fast.require(641, "tunnel_underwater_kinds")
+            fast.require(642, "tunnel_underwater_kinds")
             kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                 np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                 float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
@@ -11441,12 +11403,12 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
         m0, m1 = (mouths or {}).get(_fid, (True, True))
         # (a low arch: the squares from its flat mouth band, LOW_HOLE_M, up to the soil over its vault)
         # (BNE_ROADSYS=surface, UNDERWATER_BOX: an underwater tunnel's box (subsea: the parts whose underwater profile
-        # was solved) has its band cut too, earthfast 641: the band, level with the floor, was terrain under the box's
+        # was solved) has its band cut too, earthfast 642: the band, level with the floor, was terrain under the box's
         # floor, two surfaces at one height at Fort McHenry's mouths (2026-11-26). A part's own floor only: never the
         # strip between twin floors)
         band = bool(low and UNDERWATER_BOX and subsea and k_ < n_own and str(_fid).split("#")[0] in subsea)
         if band:
-            fast.require(641, "tunnel_holes band")
+            fast.require(642, "tunnel_holes band")
         fast._ef.tunnel_holes(mask, u, float(x0), float(y0), float(square), np.ascontiguousarray(xy),
                               np.ascontiguousarray(z), float(hw), float(th), bool(low), bool(m0), bool(m1),
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
@@ -11885,13 +11847,14 @@ class _Segs:
         self.lo = np.minimum(self.a, self.b)
         self.hi = np.maximum(self.a, self.b)
 
-    def near(self, pts, gap, skip=None):
-        """Which points (k, 2) lie within a segment's half width + gap (its road's fid not skip). Pure."""
+    def near(self, pts, gap, skip=None, bounds=None):
+        """Which points (k, 2) lie within a segment's half width + gap (its road's fid not skip). bounds: the points'
+        (min, max) per axis when the caller has them (the same values pts.min(0), pts.max(0) give). Pure."""
         import fast
         pts = np.ascontiguousarray(np.asarray(pts, np.float64))
         if not len(pts) or not len(self.h):
             return np.zeros(len(pts), bool)
-        lo, hi = pts.min(0), pts.max(0)
+        lo, hi = (pts.min(0), pts.max(0)) if bounds is None else bounds
         r = self.h + gap
         keep = (self.hi[:, 0] + r >= lo[0]) & (self.hi[:, 1] + r >= lo[1]) & (self.lo[:, 0] - r <= hi[0]) & \
             (self.lo[:, 1] - r <= hi[1])
@@ -11905,11 +11868,11 @@ class _Segs:
                                                         np.ascontiguousarray(r[keep])), bool)
 
 
-def _on_carriageways(pts, others, gap):
+def _on_carriageways(pts, others, gap, bounds=None):
     """Which points (k, 2) lie on a carriageway of others {fid: (centreline (m, 2), half width)} or a _Segs of them
-    (+ gap). Pure."""
+    (+ gap). bounds: the points' (min, max) when the caller has them (_Segs.near). Pure."""
     segs = others if isinstance(others, _Segs) else _Segs(others)
-    return segs.near(pts, gap)
+    return segs.near(pts, gap, bounds=bounds)
 
 
 def _clear_depth(base, out, depth, others, own):
@@ -12594,7 +12557,7 @@ def bore_rows(parts, subsea):
     idx = [n for n, p in enumerate(parts) if str(p[0]).split("#")[0] in subsea and len(p[2]) >= 2]
     if len(idx) < 3:
         return []
-    fast.require(641, "tunnel_bore_rows")
+    fast.require(642, "tunnel_bore_rows")
     roads_ = {}
     road = np.asarray([roads_.setdefault(_tunnel_road(parts[n][0]), len(roads_)) for n in idx], np.int64)
     xy = [np.asarray(parts[n][2], np.float64)[:, :2] for n in idx]

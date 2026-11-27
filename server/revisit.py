@@ -390,6 +390,7 @@ def all_source_id(here):
 NOT_SWITCHES = ("BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
+                "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
                 "BNE_ROADSHAPE_DEBUG",      # (v2 P2a's fork records written beside the build: nothing built reads them)
                 "BNE_ROADSURF_V3_DEBUG",    # (v3 S1's lane graphs written beside the build: nothing built reads them)
                 # (which process makes a cell's plans and road stage: the same plans, earthd.Server.plan_first,
@@ -561,21 +562,21 @@ def keyed_env(k):
 # network on the legacy solve) the terrain targets as without the record too (TunnelProfiles.feature_legacy); a
 # network of service ways the ground never covers (a building passage, a car park's lower deck) is a covered way at the
 # street's level, left on the legacy solve (tunnelrec._covered_way).
-# BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 641): legacy per tunnel: each tunnel range on a terrain target line's
+# BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 642): legacy per tunnel: each tunnel range on a terrain target line's
 # stroke on its own (roadsys tunnel_lines / roadsys_pins_legacy), and TunnelProfiles.feature_legacy asks only about
 # the tunnel at the point (a feature can be several tunnels: I-395's motorway).
 # BNE_ROADSYS=surface 11 (M5 round 7): ... the end at its 0.1 m key and its direction to 1e-4 instead, the same
 # whichever cells were read, and a batch of pins planned with the union's landings again (9's per-part landings and
 # 10's reads of every end's own cell cost 2-5x the CPU where the map's reads are short and never kept).
 ROADSYS_STRUCTURES_VERSION = 2
-# BNE_ROADSYS=surface 12 (earthfast 641): an underwater tunnel's dry stretches a box under the ground, never open for want
+# BNE_ROADSYS=surface 12 (earthfast 642): an underwater tunnel's dry stretches a box under the ground, never open for want
 # of cover inside its mapped extent (roads.UNDERWATER_BOX, tunnelchain.rs underwater_kinds: Fort McHenry's open
-# trenches, 2026-11-26); a tunnel network read as a fixpoint of its own cells, every piece once (earthfast 641,
+# trenches, 2026-11-26); a tunnel network read as a fixpoint of its own cells, every piece once (earthfast 642,
 # roads.TUNNEL_CANON: the same network, parts and keys from whichever part and cell).
-# BNE_ROADSYS=surface 13 (earthfast 641): an underwater tunnel's side-by-side bores at one floor (subsea TWIN_*,
+# BNE_ROADSYS=surface 13 (earthfast 642): an underwater tunnel's side-by-side bores at one floor (subsea TWIN_*,
 # tunnelchain.rs twin_hold) and its box mouths' flat band cut from the terrain (roads.tunnel_hole_mask band, lib.rs
 # tunnel_holes): the 12-14 cm lips between Fort McHenry's bore floors and the terrain level with its box floors.
-# BNE_ROADSYS=surface 14 (earthfast 641, t1g): side-by-side underwater portals pinned to one line before the solve
+# BNE_ROADSYS=surface 14 (earthfast 642, t1g): side-by-side underwater portals pinned to one line before the solve
 # (subsea PIN_*, tunnelchain.rs portal_rows), the twin hold's ease scaled by the change near each end (TWIN_EASE_GRADE),
 # rows of three or more bores one tube with a kerb (roads.bore_rows, tunnelchain.rs bore_rows; roadmesh.tunnel "row"),
 # their floors simplified to TWIN_FLOOR_ZTOL_M, their sections made one (tunnelchain.rs row_kinds: a box beside a box).

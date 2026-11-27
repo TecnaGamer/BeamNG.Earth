@@ -4945,7 +4945,7 @@ const TUNNEL_WEDGE_M: f64 = 1.5;
 /// mouths (arc within end_m of a portal end flagged m0 / m1) out to hw + side_extra, whatever the height. A tube's
 /// test (and with squares a mouth's) is per engine square (the hole flag of a sample cuts the square it is the
 /// south-west corner of): any of it within hw, its four corners' ground reaching between the floor and the vault.
-/// band (641, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
+/// band (642, a low arch's mouths without squares): the mouth band itself cut too, every square with all four corners
 /// on the arch (in the band or over the vault) and one in the band; else only the squares from the band up over the
 /// vault (an underwater tunnel's box: its band, level with the floor, was terrain under the floor, two surfaces at
 /// one height: Fort McHenry's box mouths, 2026-11-26). A square with a corner off the arch (beside the tube, or past
@@ -7635,6 +7635,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadwear::surface_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadwear::puddle_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadwear::puddle_atlas_px, m)?)?;
+    m.add_function(wrap_pyfunction!(roadwear::puddle_spots, m)?)?;
     // 499: road revamp v2 P1c (BNE_SURFACE_V2): roadwear::surface_plan (surface variation, tyre wear on the lane
     // centres, repair patch strips along a tile's roads) and follow_tris's `clear` (a whole overlay triangle raised
     // where the ground bulges inside it: no dip under its lift). 495-498 are other branches'
@@ -7862,7 +7863,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // puddle_atlas_px (their masks)
     // 640 (637-639 taken on dev): winter W3 (snowroad.rs: snowroad_classes / zones / class_at / banks / look /
     // walk_slots / crossing_discs; SnowLook's road mask by (class, zone), 15 slots)
-    // 641 (the tunnel branch's kernels renumbered over dev's 640, winter W3): tunnel plan T1 round 5, legacy per tunnel:
+    // 641: roadwear::puddle_spots (a skin's puddles as spots for the mod's aquaplaning)
+    // 642 (the tunnel branch's kernels renumbered over dev's 641, wet grip): tunnel plan T1 round 5, legacy per tunnel:
     // RoadsysSquare.tunnel_lines (each tunnel range on a pin line's stroke, in place of tunnel_pins' nearest one) and
     // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
     // dry stretches a box, never open for want of cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26);
@@ -7873,6 +7875,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // one tube), tunnel_row_kinds (side-by-side bores' sections as one: a box beside a box) and t1h's
     // tunnel_portal_ramps (the open approaches ramped to the floor at the portal), tunnel_stagger_pins (a portal
     // further in pinned to its neighbour's floor)
-    m.add("VERSION", 641)?;
+    m.add("VERSION", 642)?;
     Ok(())
 }
