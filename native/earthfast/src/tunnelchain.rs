@@ -736,7 +736,7 @@ pub fn portal_cover(kinds: &[i64], cover: &[f64], s: &[f64], shallow: f64, min_m
     k
 }
 
-/// (642, BNE_ROADSYS=surface) The sections of an underwater tunnel's part (subsea's floor; 1 a low box, 2 a full tube,
+/// (645, BNE_ROADSYS=surface) The sections of an underwater tunnel's part (subsea's floor; 1 a low box, 2 a full tube,
 /// never 0): inside the mapped tunnel the road is never open for want of cover (the tunnel record's rule, tunnel plan
 /// 4.2), so the dry stretches between a portal and the water are the cut-and-cover box they are, under the ground or
 /// a mound over its roof. A full tube where the ground (or the water's surface over it) is `need` or more over the
@@ -798,7 +798,7 @@ fn near_count(p: &[[f64; 2]], q: &[[f64; 2]], tol: f64) -> usize {
     }).count()
 }
 
-/// (642, BNE_ROADSYS=surface) The copies of one tunnel piece among a network's candidate parts: mapdata stitches a road's
+/// (645, BNE_ROADSYS=surface) The copies of one tunnel piece among a network's candidate parts: mapdata stitches a road's
 /// copy per map cell to its own extent, and a piece's key (roads._part_keys_new: the start of its range as a fraction
 /// of the copy) differs between copies, so one piece came into one network twice under two keys (I-395's motorway
 /// 81bf71fa@2953504 and @2953872, round 5, 2026-11-26) and a network asked from another cell held other parts.
@@ -864,7 +864,7 @@ pub fn tunnel_copy_groups<'py>(py: Python<'py>, fid: PyReadonlyArray1<'py, i64>,
         .into_iter().map(|v| v as i64).collect::<Vec<i64>>().into_pyarray(py)
 }
 
-/// (642, BNE_ROADSYS=surface) Side-by-side bores of an underwater tunnel held at one floor: the lower of the two at
+/// (645, BNE_ROADSYS=surface) Side-by-side bores of an underwater tunnel held at one floor: the lower of the two at
 /// each station, eased back to each bore's own solved floor (its pinned portal) near its ends. subsea.profiles solves
 /// each bore's floor alone under its own ground line, so two bores beside each other came a few centimetres apart
 /// where their floors meet: 12-14 cm lips between Fort McHenry's bore floors 260-330 ft in from its west portal
@@ -1040,7 +1040,7 @@ pub fn tunnel_twin_hold<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
               gap, cos_par, dz_full, dz_off, ease_m, ease_grade, grow).into_pyarray(py)
 }
 
-/// (642, BNE_ROADSYS=surface, t1g) Side-by-side portals of an underwater tunnel's bores pinned to one line before the
+/// (645, BNE_ROADSYS=surface, t1g) Side-by-side portals of an underwater tunnel's bores pinned to one line before the
 /// solve: subsea.profiles pins each bore's free portal at the ground there, and Fort McHenry's four west portals,
 /// abreast 11-15 m apart, took the ground of a DEM cut at each, 1.6 m apart; their floors then met a few centimetres
 /// to decimetres apart, and holding them after the solve left 0.27-0.69 m mouth steps (the open approaches follow a
@@ -1129,7 +1129,7 @@ pub fn portal_rows(xy: &[f64], starts: &[usize], half: &[f64], p: &[f64], free: 
     out
 }
 
-/// (642, BNE_ROADSYS=surface, t1g) One set of sections for side-by-side underwater bores: each bore's kinds
+/// (645, BNE_ROADSYS=surface, t1g) One set of sections for side-by-side underwater bores: each bore's kinds
 /// (tunnelchain underwater_kinds: 1 a low box, 2 a full tube; anything else kept as it is) lowered to a neighbour's box
 /// where the two lie side by side (twin_hold's rule: the station's nearest point on the other bore inside it, near
 /// parallel within cos_par, within half[a] + half[b] + gap), to a fixpoint (a row takes its lowest), then a full run
@@ -1265,7 +1265,7 @@ pub fn tunnel_row_kinds<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, s:
               gap, cos_par, full_min_m).into_pyarray(py)
 }
 
-/// (642, BNE_ROADSYS=surface, t1h) Each free portal (per bore [start, end] in `free`) standing beside another bore's
+/// (645, BNE_ROADSYS=surface, t1h) Each free portal (per bore [start, end] in `free`) standing beside another bore's
 /// floor: that floor there (the lowest of several), NaN for one standing beside none. Beside by twin_hold's rule: the
 /// portal's nearest point on the other bore inside it (not past its end), the two near parallel within cos_par at
 /// their stations, within half[a] + half[b] + gap. The Harbor Tunnel's north portals are mapped 29 m apart along the
@@ -1323,7 +1323,7 @@ pub fn tunnel_stagger_pins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>,
                  gap, cos_par).into_pyarray(py)
 }
 
-/// (642, BNE_ROADSYS=surface, t1h) The open approaches of an underwater tunnel's portals ramped to the floor there:
+/// (645, BNE_ROADSYS=surface, t1h) The open approaches of an underwater tunnel's portals ramped to the floor there:
 /// grading plans each approach road on its own ground, and the floor's portal is pinned before the solve (subsea's
 /// raw ground, its row's fitted line), so the road met the floor 0.36-0.44 m off it at Fort McHenry's east and the
 /// Harbor Tunnel's north mouths, 0.40 m where the west portals moved to their row's line (the mouth's own plan grades
@@ -1481,7 +1481,7 @@ pub struct BoreRow {
     pub width: f64,
 }
 
-/// (642, BNE_ROADSYS=surface, t1g) Rows of three or more side-by-side tunnel bores, one tube round them all (roads.
+/// (645, BNE_ROADSYS=surface, t1g) Rows of three or more side-by-side tunnel bores, one tube round them all (roads.
 /// twin_tunnels pairs two: Fort McHenry's four 14 m bores 11-15 m apart were two twin tubes whose inner walls stood in
 /// the neighbouring bores' lanes, 2026-11-26). Two parts are beside each other by twin_tunnels' rule, both ways (each
 /// near the other, under half[a] + half[b] + extra, for `share` of its samples every `step` m; their floors within

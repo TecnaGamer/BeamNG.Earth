@@ -41,6 +41,13 @@ What changed in each release of BeamNG.Earth, newest first.
 - **Puddles**: in rain, water collects in the low points of roads, along the kerbs and in the wheel ruts of worn
   roads: mirror-like water that reflects the sky and the street. They grow as it keeps raining and shrink as the road
   dries.
+- **New puddle look (Experimental, Weather page, off by default)**: puddles that look like still water mirroring the grey
+  sky (dark at night), wet streets that reflect an overcast sky rather than a sunny one, and puddles that fill by how much it has rained: a drizzle only
+  wets the road, an hour of heavy rain fills them, and the deep ones stay for hours after. The roads' wetness and grip
+  follow the same water, the same on every computer; in multiplayer with the host's real weather everyone sees the
+  same puddles, also players who join later. No water film on the road in tunnels and under bridges. With **New
+  puddles (server)** on the Experimental page, the world server sends the last day of real rain, so you arrive after
+  a wet morning to puddles.
 - **Wet roads**: roads lose grip in the rain you see, also with the winter road conditions off: a little when damp,
   more when wet (stopping from 50 mph takes about 129 ft instead of 108 ft), and they stay slippery while they dry.
   At speed, deep water in the puddles and the water on the road in heavy rain can make the tyres aquaplane (in deep
@@ -79,6 +86,12 @@ What changed in each release of BeamNG.Earth, newest first.
 - Reduced the chance of streets staying dry in a rain preset with Winter on where the real weather is dry.
 - Reduced the chance of the world stopping loading with Revamped roads (Experimental) on: after driving a while, the
   ground ahead could fail to build again and again.
+- Reduced the chance of snow from a previous place showing after a teleport (with Winter on): the snow on the ground
+  now belongs to the place it was worked out for, a new place shows none until its own weather is in, and that comes
+  within seconds instead of up to 5 minutes when the first try is busy.
+- Reduced the chance of snow showing where it has not really snowed (with Winter on): mountains no longer turn white
+  from their climate alone (mapped glaciers and ice stay), and the snow worked out for the heights above a place's own
+  ground no longer whitens higher mountains in view.
 
 ### Changed
 - Retired the Experimental "Road surface from aerial photos" setting (`BNE_PHOTO_SURFACE`). Roads should look the same as they do by default, and an old setting or variable is now ignored.

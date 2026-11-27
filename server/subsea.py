@@ -215,7 +215,7 @@ def _profiles(owner, comp, pool):
     if roads.UNDERWATER_BOX and len(active) >= 2:
         # (BNE_ROADSYS=surface, t1g) side-by-side portals on one line before the solve (earthfast tunnel_portal_rows)
         free = np.asarray([len(ends[node(chains[i]["xy"][at])]) == 1 for i in active for at in (0, -1)], bool)
-        fast.require(642, "tunnel_portal_rows")
+        fast.require(645, "tunnel_portal_rows")
         pins = np.asarray(fast._ef.tunnel_portal_rows(
             pack([chains[i]["xy"].reshape(-1) for i in active]), offsets,
             np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
@@ -356,7 +356,7 @@ def _profiles(owner, comp, pool):
             # (BNE_ROADSYS=surface) side-by-side bores at one floor, the lower, eased back to each bore's own near its ends
             # (earthfast tunnel_twin_hold): each bore's floor solved under its own ground line left 12-14 cm lips between
             # Fort McHenry's bore floors 260-330 ft in from its west portal (2026-11-26). Off: as before.
-            fast.require(642, "tunnel_twin_hold")
+            fast.require(645, "tunnel_twin_hold")
             z = np.asarray(fast._ef.tunnel_twin_hold(
                 pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64),
                 pack([chains[i]["s"] for i in active]), offsets,
@@ -370,7 +370,7 @@ def _profiles(owner, comp, pool):
         # its own, 2.1-2.6 m apart abreast) pinned to that floor there, solved once more (earthfast
         # tunnel_stagger_pins); its open approach ramps to it (grading._portal_ramps)
         first = z
-        fast.require(642, "tunnel_stagger_pins")
+        fast.require(645, "tunnel_stagger_pins")
         pins = np.asarray(fast._ef.tunnel_stagger_pins(
             pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64), offsets,
             np.asarray([chains[i]["width"] / 2 for i in active], np.float64), free, float(TWIN_GAP_M),
