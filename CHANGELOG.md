@@ -59,6 +59,13 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- Reduced the chance of the wheels locking and the car spinning when you brake hard with ABS on snow and ice: the
+  game's own ABS lost track of the car's speed on very slippery roads. On snow and ice it now works from the car's real
+  speed and, on ice, keeps the tyres nearer their grip, for every car (Winter, Experimental). Your ABS setting stays as
+  it is.
+- Wet roads: grip now falls a little with speed (more if the wheels lock), the rear tyres aquaplane less in the track
+  the front ones have cleared, and roads dry as fast as the weather shown allows: about an hour in summer sunshine,
+  much longer on a cold, grey day or at night.
 - Reduced the chance of a road staying wet for hours after a shower in the sunshine, or drying out on a humid night,
   with Winter (Experimental) on: a road now holds only the water its surface keeps once the rain has run off, and it
   dries by the sun, the wind and how dry the air is. A wet road that freezes at night now turns to black ice, as real

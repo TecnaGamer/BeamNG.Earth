@@ -101,7 +101,7 @@ local m = byName()
 T.check(m.ASPHALT_OLD and m.ASPHALT_OLD.staticFrictionCoefficient == 0.27 and m.ASPHALT_OLD.collisiontype == 22,
   'terrain roads: packed snow (SNOW particles)')
 T.check(m.GROUNDMODEL_ASPHALT_OLD and m.GROUNDMODEL_ASPHALT_OLD ~= m.ASPHALT_OLD, 'its alias set too, its own copy')
-T.check(m.ASPHALT and m.ASPHALT.staticFrictionCoefficient == 0.15 and m.ASPHALT.collisiontype == 21, 'decks: black ice')
+T.check(m.ASPHALT and m.ASPHALT.staticFrictionCoefficient == 0.18 and m.ASPHALT.collisiontype == 21, 'decks: black ice')
 T.check(m.GRID and m.GROUNDMODEL_ASPHALT1, 'the deck aliases')
 T.check(m.CONCRETE == nil and m.CONCRETE2 == nil, 'tunnel concrete (aliases of ASPHALT) keeps its grip')
 T.check(asphStock.staticFrictionCoefficient == 0.96 and asphStock.collisiontype == 10, 'the stock cdata is never written')
@@ -283,5 +283,49 @@ W.onHello()
 for _ = 1, 70 do W.update(1.0) end
 T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.80 and speeding.winter == W, 'stale: the shown wet stays')
 W.reset()
+
+-- every vehicle's grip helpers: the ABS fix on snow and ice, the wet speed loss on wet roads
+local function flags(c, d) return { W.vehicleFlags({ c, 30, -5, c, 30, 0, 1 }, d and { d, 30, -5, d, 30, 0, 1 }, nil) } end
+T.check(flags('packed')[1] and not flags('packed')[2], 'packed snow: the ABS fix, not wet')
+T.check(flags('ice')[1] and flags('frost')[1] and flags('slush')[1], 'ice, frost, slush: the ABS fix')
+T.check(not flags('wet')[1] and flags('wet')[2] and flags('damp')[2] and flags('salt_wet')[2], 'wet roads: the wet loss')
+T.check(not flags('dry')[1] and not flags('dry')[2], 'dry: neither')
+T.check(flags('dry', 'black_ice')[1], 'a dry road with an icy deck: the ABS fix')
+T.check(W.vehicleFlags({ 'dry', 0, -5, 'dry', 0, 0, 1 }, nil, { 50, 2, 6, 0, 0, 10, 5 }), 'snow on the open ground: the fix')
+local cmd = W.vehicleCommand(true, false)
+T.check(cmd:find("extensions.load('beamngEarth_absFix')", 1, true) and cmd:find('absFix.set(true)', 1, true)
+  and cmd:find('setWet(false)', 1, true), 'the command: both flags')
+-- the sync: every own vehicle once at a change, again after VEH_RESEND_S, nothing while dry and never sent
+local vsent = {}
+local function car(id) return { getID = function() return id end, queueLuaCommand = function(_, c) vsent[#vsent + 1] = { id, c } end } end
+local cars = { car(1), car(2) }
+_G.getAllVehicles = function() return cars end
+T.check(W.syncVehicles(0) == 0 and #vsent == 0, 'dry and nothing sent: no loop')
+W.force('packed')
+T.check(#vsent == 2 and vsent[1][2]:find('absFix.set(true)', 1, true), 'packed snow: both cars told')
+local k = #vsent
+W.update(1.0)
+T.check(#vsent == k, 'unchanged within the resend time: nothing')
+for _ = 1, 11 do W.update(1.0) end
+T.check(#vsent == k + 2, 'after 10 s: again (a reloaded car)')
+cars[3] = car(3)
+W.update(1.0)
+T.check(vsent[#vsent][1] == 3, 'a new car: told at once')
+W.force('wet')
+T.check(vsent[#vsent][2]:find('absFix.set(false)', 1, true) and vsent[#vsent][2]:find('setWet(true)', 1, true),
+  'wet: the fix off, the wet loss on')
+_G.MPVehicleGE = { isOwn = function(id) return id ~= 2 end }
+W.force('ice')
+local told2 = false
+for i = #vsent - 1, #vsent do if vsent[i][1] == 2 then told2 = true end end
+T.check(not told2, "BeamMP: another player's car is not told")
+_G.MPVehicleGE = nil
+W.reset()
+T.check(vsent[#vsent][2]:find('absFix.set(false)', 1, true) and vsent[#vsent][2]:find('setWet(false)', 1, true),
+  'reset: everything off')
+k = #vsent
+W.syncVehicles(100)
+T.check(#vsent == k, 'all told off: idle')
+_G.getAllVehicles = nil
 
 T.done('test_winter')

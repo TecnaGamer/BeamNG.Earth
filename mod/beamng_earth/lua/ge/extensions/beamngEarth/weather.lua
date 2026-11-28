@@ -485,6 +485,7 @@ function M.targets(msg, limitM)
   local tempC = tonumber(msg.slTempC) or 15
   return {
     coverage = M.coverageFor(deck),
+    deck = deck,
     sunDim = M.sunDimFor(deck),
     cirrusCoverage = cc, cirrusDensity = cd,
     cloudAboveKm = clamp((tonumber(msg.baseAglM) or 1800) / 1000, M.CLOUD_ABOVE_MIN_KM, M.CLOUD_ABOVE_MAX_KM),
@@ -1603,6 +1604,14 @@ end
 local streaks = require('beamngEarth/rainstreaks')
 local wetlook = require('beamngEarth/wetlook')
 local aquaplane = require('beamngEarth/aquaplane')
+-- The weather shown as wetlook's drying needs it (called only while a wet surface dries): air temperature, wind, the
+-- cloud deck, the sun's height (sky.lua).
+local function dryEnv()
+  local c = S.cur or {}
+  local sk = sky()
+  local ok, st = pcall(function() return sk and sk.status and sk.status() end)
+  return { tempC = c.tempC, windMs = c.windMs, deck = c.deck, sunElev = ok and type(st) == 'table' and st.sunElev or nil }
+end
 local function phaseB(e, dt)
   local rain = (M.rainNow or 0) * (S.shelter or 1)
   if (M.STREAKS and rain > 0) or streaks.shown() then
@@ -1626,7 +1635,7 @@ local function phaseB(e, dt)
   local gripOn = M.WET_GRIP and mode ~= 'manual' and not S.mission
   local rainMmH = S.cur and S.cur.rainMmH or 0
   if wetOn or gripOn or S.wetActive then
-    local ok, on = pcall(wetlook.update, dt, rainMmH, wetOn, gripOn)
+    local ok, on = pcall(wetlook.update, dt, rainMmH, wetOn, gripOn, dryEnv)
     S.wetActive = ok and on or false
     if not ok then log('W', 'beamngEarth', 'weather wet look: ' .. tostring(on)) end
   end

@@ -1,0 +1,129 @@
+-- The stock ABS on snow and ice (winter.lua: the user, 2026-11-27, "Patch the ABS"). wheels.lua's 'realistic' ABS
+-- takes the car's speed from its own estimate (updateVirtualAirspeed: the wheels' speed plus the accelerometer), which
+-- under heavy braking is pulled halfway to the wheels' speed whenever it has read them 30 % slower for 0.3 s. On
+-- grip under ~0.3 a released wheel cannot spin back up within that, so the estimate sinks with the locking wheels,
+-- the ABS stops releasing, and the car brakes on locked wheels: on packed snow from 30 mph 0.07-0.17 g and a spin in 6
+-- of 7 runs, against 0.22 g straight with the true speed (grip pass 2, broker runs on Windows and the Deck).
+--
+-- Each wheel's ABS brake function goes through wheels.setWheelBrakeUpdate (the stock API controllers use) wrapped:
+-- while any of the car's tyres is on snow or ice (contact collision types SNOW / ICE: winter's snow and ice slots) and
+-- the brake is on, the speed the ABS works from is at least the car's ground speed (what a good accelerometer-aided
+-- estimate gives on uniform snow; the stock 'arcade' mode uses the same). The ABS's own logic, its frequency and slip
+-- target, and the player's ABS setting ('realistic', 'arcade', 'off') are untouched: 'arcade' already has the true
+-- speed, 'off' never calls the ABS function. The game side (winter.lua absSync) loads this and turns it on only while a
+-- road or deck slot is snow or ice; off, every wheel gets its own function back.
+local M = {}
+
+M.LOW_GRIP_IDS = { [21] = true, [22] = true }     -- particles.json collision types ICE, SNOW
+M.ICE_ID = 21
+-- On ice the stock slip target (absSlipRatioTarget 0.18 + 2 / speed: 33 % at 30 mph) holds every tyre far past
+-- the ice slots' grip peak (their Stribeck velocity 1 m/s: ~7 % slip at 30 mph), where a tyre has almost no side
+-- force left: with the true speed the stops still spun on ice, wet ice and black ice (yaw 35-180 deg, grip pass 2b;
+-- a softer Stribeck 2-3 m/s did not help). Real ABS brakes ice near its peak, ~5-10 % slip. On an ice contact the
+-- target becomes ICE_SLIP_BASE + ICE_SLIP_SPEED / speed (a slip speed under the peak's): 30 mph 9 %, 60 mph 6 %.
+M.ICE_SLIP_BASE = 0.03
+M.ICE_SLIP_SPEED = 0.8
+
+local on = false
+local engaged = false        -- a tyre on snow / ice now (updateGFX)
+local onIce = false          -- one on ice
+local stock = {}             -- wheel name -> its ABS brake function before the wrap
+M.engagedFrames = 0
+
+-- Pure: the speed (and its inverse, the cut-off flag) the ABS should work from: the estimate, raised to the ground
+-- speed while engaged and braking.
+function M.reference(airspeed, invAirspeed, cutOff, brake, ground, isEngaged)
+  if isEngaged and brake > 0 and ground and ground > airspeed then
+    return ground, 1 / (ground + 1e-30), ground > 5
+  end
+  return airspeed, invAirspeed, cutOff
+end
+
+-- Pure: the slip target the stock ABS should be given on ice (its own adds 2 / speed): the total ICE_SLIP_BASE +
+-- ICE_SLIP_SPEED / speed.
+function M.iceTarget(invAirspeed)
+  return M.ICE_SLIP_BASE + (M.ICE_SLIP_SPEED - 2) * invAirspeed
+end
+
+local function wrap(fn)
+  return function(wd, brake, invAirspeed, airspeed, cutOff, dt)
+    if engaged and brake > 0 then
+      airspeed, invAirspeed, cutOff = M.reference(airspeed, invAirspeed, cutOff, brake, obj:getGroundSpeed(), true)
+      if onIce and wd.slipRatioTarget then
+        local keep = wd.slipRatioTarget
+        wd.slipRatioTarget = M.iceTarget(invAirspeed)
+        local r = fn(wd, brake, invAirspeed, airspeed, cutOff, dt)
+        wd.slipRatioTarget = keep
+        return r
+      end
+    end
+    return fn(wd, brake, invAirspeed, airspeed, cutOff, dt)
+  end
+end
+
+local function install()
+  if not (wheels and wheels.wheelRotators and wheels.setWheelBrakeUpdate) then return 0 end
+  local n = 0
+  for i = 0, (wheels.wheelRotatorCount or 0) - 1 do
+    local wd = wheels.wheelRotators[i]
+    if wd and wd.name and wd.updateBrakeABS and not stock[wd.name] then
+      stock[wd.name] = wd.updateBrakeABS
+      wheels.setWheelBrakeUpdate(wd.name, wd.updateBrakeNoABS, wrap(wd.updateBrakeABS))
+      n = n + 1
+    end
+  end
+  return n
+end
+
+local function uninstall()
+  if wheels and wheels.wheelRotators and wheels.setWheelBrakeUpdate then
+    for i = 0, (wheels.wheelRotatorCount or 0) - 1 do
+      local wd = wheels.wheelRotators[i]
+      local fn = wd and wd.name and stock[wd.name]
+      if fn then wheels.setWheelBrakeUpdate(wd.name, wd.updateBrakeNoABS, fn) end
+    end
+  end
+  stock, engaged, onIce = {}, false, false
+end
+
+-- The game side: on (true / false). Idempotent.
+function M.set(want)
+  want = want == true
+  if want and not on then
+    install()
+  elseif not want and on then
+    uninstall()
+  end
+  on = want
+end
+
+function M.updateGFX(dt)
+  if not on then return end
+  local e, ice = false, false
+  local ws = wheels and wheels.wheels
+  if ws then
+    for i = 0, (wheels.wheelCount or 0) - 1 do
+      local wd = ws[i]
+      local id = wd and wd.contactMaterialID1
+      if M.LOW_GRIP_IDS[id] then e = true end
+      if id == M.ICE_ID then ice = true end
+    end
+  end
+  engaged, onIce = e, ice
+  if e then M.engagedFrames = M.engagedFrames + 1 end
+end
+
+-- A vehicle reset keeps this Lua and the wheels' functions; a reload (a new vehicle) starts without both: the game side
+-- sends again.
+function M.onReset()
+  engaged, onIce = false, false
+end
+
+function M.status()
+  local n = 0
+  for _ in pairs(stock) do n = n + 1 end
+  return string.format('on=%s engaged=%s ice=%s wrapped=%d frames=%d', tostring(on), tostring(engaged), tostring(onIce),
+    n, M.engagedFrames)
+end
+
+return M
