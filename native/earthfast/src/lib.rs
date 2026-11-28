@@ -7854,6 +7854,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // tunnels' and the roads' branches)
     // 648 (645-647 are taken by the snow S1, power plant and air traffic branches): phenology::leaf_calendar (the trees' leaf cycle at a place); texdds derive "coverage:REF[:SCALE]" (the winter
     // twig cards' opacity mips keep their drawn share: no LOD pop)
-    m.add("VERSION", 657)?;
+    m.add("VERSION", 648)?;
     Ok(())
 }

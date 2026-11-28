@@ -200,32 +200,6 @@ class WatchTest(unittest.TestCase):
                          "the largest process's pool without a backlog")
         self.assertEqual(memwatch._state["rotations"], 1)
 
-    def test_the_block_processes_are_replaced_last(self):
-        # (a Steam Deck, 2026-11-27: the block process, the largest, replaced mid-drive made the ground under the car
-        # from cold, 15 s a block against 2 s)
-        block, far = _Pool([11]), _Pool([12])
-        memwatch.keep_warm(block)
-        self.assertTrue(block.keep_warm)
-        mbs = {1: 1500, 11: 1300, 12: 700}
-        total = 4500
-        memwatch._state["setting"] = 4.0
-        with mock.patch.object(budget, "ROTATE_MB", 1800):
-            self.assertEqual(self.w.step(mbs, total, 8000, [block, far]), "shed")
-            self.t[0] += 25
-            self.assertEqual(self.w.step(mbs, total, 8000, [block, far]), "rotate")
-            self.assertEqual((len(block.rotated), len(far.rotated)), (0, 1), "the far tiles' process, not the block's")
-            far.inflight = 5                        # (no other pool to replace: the block's after all)
-            self.t[0] += 61
-            self.w.last_shed = self.t[0] - 30
-            self.assertEqual(self.w.step(mbs, total, 8000, [block, far]), "rotate")
-            self.assertEqual(len(block.rotated), 1)
-            far.inflight, block.rotated, far.rotated = 0, [], []
-            mbs[11] = 1900                          # (past its own ceiling: an ordinary pool again)
-            self.t[0] += 61
-            self.w.last_shed = self.t[0] - 30
-            self.assertEqual(self.w.step(mbs, total, 8000, [block, far]), "rotate")
-            self.assertEqual((len(block.rotated), len(far.rotated)), (1, 0))
-
     def test_short_system_lowers_the_limit(self):
         memwatch._state["limit"] = 8000.0
         mbs = {1: 2000, 11: 2000, 12: 2000}         # 6000 of 8000, but 200 MB available of a 954 MB reserve
