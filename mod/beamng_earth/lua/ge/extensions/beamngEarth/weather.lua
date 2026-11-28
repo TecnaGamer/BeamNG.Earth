@@ -486,6 +486,7 @@ function M.targets(msg, limitM)
   local tempC = tonumber(msg.slTempC) or 15
   return {
     coverage = M.coverageFor(deck),
+    deck = deck,
     sunDim = M.sunDimFor(deck),
     cirrusCoverage = cc, cirrusDensity = cd,
     cloudAboveKm = clamp((tonumber(msg.baseAglM) or 1800) / 1000, M.CLOUD_ABOVE_MIN_KM, M.CLOUD_ABOVE_MAX_KM),
@@ -1614,6 +1615,14 @@ end
 local streaks = require('beamngEarth/rainstreaks')
 local wetlook = require('beamngEarth/wetlook')
 local aquaplane = require('beamngEarth/aquaplane')
+-- The weather shown as wetlook's drying needs it (called only while a wet surface dries): air temperature, wind, the
+-- cloud deck, the sun's height (sky.lua).
+local function dryEnv()
+  local c = S.cur or {}
+  local sk = sky()
+  local ok, st = pcall(function() return sk and sk.status and sk.status() end)
+  return { tempC = c.tempC, windMs = c.windMs, deck = c.deck, sunElev = ok and type(st) == 'table' and st.sunElev or nil }
+end
 
 -- The new puddle look's inputs (wetlook.lua calls it at its checks only, wetstate.sync): the message shown, where it
 -- comes from (src 'real': this player's real weather with the server's history and place; 'preset': a preset, key its
@@ -1665,7 +1674,7 @@ local function phaseB(e, dt)
   if M.PUDDLE_LOOK ~= wetlook.v2 then pcall(wetlook.setV2, M.PUDDLE_LOOK) end
   aquaplane.coverCheck = M.PUDDLE_LOOK
   if wetOn or gripOn or S.wetActive then
-    local ok, on = pcall(wetlook.update, dt, rainMmH, wetOn, gripOn, wetlook.v2 and wetInputs or nil)
+    local ok, on = pcall(wetlook.update, dt, rainMmH, wetOn, gripOn, wetlook.v2 and wetInputs or nil, dryEnv)
     S.wetActive = ok and on or false
     if not ok then log('W', 'beamngEarth', 'weather wet look: ' .. tostring(on)) end
     -- BeamMP 'real-host' on the host: a new seed of its wet state (a teleport, the first history) goes to the others at

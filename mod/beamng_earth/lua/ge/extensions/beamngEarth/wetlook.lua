@@ -33,7 +33,16 @@ M.LOOK_MAX = 64           -- ... and at most this many looked at a frame (those 
 M.LEVEL_HYST = 0.04       -- a step changes only this far past its boundary (no back and forth at a boundary in showers)
 M.CHECK_S = 2             -- the wetness looked at this often
 M.WET_TAU_S = 240         -- own model: wetting time constant in rain (to ~63 %)
-M.DRY_S = 2700            -- own model: drying from soaked to dry after the rain (45 min; faster in sun: later)
+M.DRY_S = 2700            -- own model: drying from soaked to dry after the rain without the weather's figures (45 min)
+-- Drying from the weather shown (the user, 2026-11-27: yes; the snow kernel's evaporation, snow.rs 642): a soaked
+-- surface holds HOLD_MM of water (the texture's, once the rain has run off) and loses it at E = the sun's term
+-- (shortwave / 4000 mm/h: the Penman radiation share) + the air's (Penman's wind function 0.26 (1 + 0.54 u) mm/day per
+-- hPa of vapour deficit, Magnus es). Shortwave from the sun's height and the cloud deck: Kasten & Czeplak 1980, clear
+-- 910 sin(h) - 30 W/m2 x (1 - 0.75 N^3.4). The shown weather has no humidity: the dew point below the air by 8 degC
+-- under a clear sky to 2 under a full deck (RH ~60 to ~90 %). A summer noon dries a soaked road in ~1 h, a cold
+-- overcast day in a day; DRY_FLOOR_MMH (wind, traffic) the slowest.
+M.HOLD_MM = 0.5
+M.DRY_FLOOR_MMH = 0.02
 M.RAIN_SOAK_MMH = 2       -- own model: this rain soaks surfaces fully
 M.RESCAN_S = 30           -- while wet, new materials (tiles loaded since) looked for this often
 
@@ -215,15 +224,40 @@ function M.levelStep(w, prev)
   return (w <= (prev - 0.5) / M.LEVELS - M.LEVEL_HYST) and k or prev
 end
 
--- Pure: one step of the own wetness model: w (0..1) after dt s of rain mmh (mm/h).
-function M.wetStep(w, mmh, dt)
+-- Pure: the saturation vapour pressure (hPa) at t degC (Magnus, Alduchov & Eskridge 1996).
+function M.esat(t)
+  return 6.1094 * math.exp(17.625 * t / (t + 243.04))
+end
+
+-- Pure: the evaporation (mm/h) from a wet surface in env { tempC, windMs, deck (0..1), sunElev (deg) }.
+function M.evapMmH(env)
+  local t = tonumber(env.tempC) or 10
+  local deck = math.max(0, math.min(1, tonumber(env.deck) or 0.5))
+  local u = math.max(0, tonumber(env.windMs) or 2)
+  local h = tonumber(env.sunElev) or -10
+  local sw = math.max(0, 910 * math.sin(math.rad(h)) - 30) * (1 - 0.75 * deck ^ 3.4)
+  local td = t - (8 - 6 * deck)
+  local air = 0.26 * (1 + 0.54 * u) / 24 * math.max(0, M.esat(t) - M.esat(td))
+  return math.max(M.DRY_FLOOR_MMH, sw / 4000 + air)
+end
+
+-- Pure: the drying rate (wetness per second) in env, or the fixed one without it.
+function M.dryRate(env)
+  if type(env) ~= 'table' then return 1 / M.DRY_S end
+  return M.evapMmH(env) / M.HOLD_MM / 3600
+end
+
+-- Pure: one step of the own wetness model: w (0..1) after dt s of rain mmh (mm/h); env: the weather shown for the
+-- drying (M.dryRate), nil: the fixed DRY_S.
+function M.wetStep(w, mmh, dt, env)
   w, mmh, dt = tonumber(w) or 0, tonumber(mmh) or 0, math.max(0, tonumber(dt) or 0)
   if mmh > 0.02 then
     local target = math.min(1, 0.35 + 0.65 * mmh / M.RAIN_SOAK_MMH)
     if w < target then return w + (target - w) * (1 - math.exp(-dt / M.WET_TAU_S)) end
     return w
   end
-  return math.max(0, w - dt / M.DRY_S)
+  if w <= 0 then return 0 end
+  return math.max(0, w - dt * M.dryRate(type(env) == 'function' and env() or env))
 end
 
 -- Pure: the wet values of a material from its own (colour {r, g, b, a} or nil, roughness or nil) at wetness level k:
@@ -562,9 +596,10 @@ end
 
 -- Every frame from weather.lua while the weather is on or a wet look is applied: rainMmH = the rain shown (mm/h, its
 -- intensity included; 0 with the weather off), on = the wet look's setting, gripOn = the grip's (weather.lua
--- WET_GRIP), src = with the new look, a function giving the weather shown for wetstate (weather.lua's wetInputs).
+-- WET_GRIP), src = with the new look, a function giving the weather shown for wetstate (weather.lua's wetInputs), env =
+-- the weather shown for the own model's drying (weather.lua's dryEnv: a function, called only while it dries).
 -- Returns true while it has work, a look applied or a wet grip.
-function M.update(dt, rainMmH, on, gripOn, src)
+function M.update(dt, rainMmH, on, gripOn, src, env)
   dt = tonumber(dt) or 0
   if queue then
     -- (the checks go on meanwhile; a new step restarts the queue, and what is already on it is skipped)
@@ -585,7 +620,7 @@ function M.update(dt, rainMmH, on, gripOn, src)
   if M.v2 then
     step = checkV2(on, gripOn, src, timer)
   else
-    own = (on or gripOn) and M.wetStep(own, rainMmH, timer) or 0      -- (both off: no memory of the rain kept)
+    own = (on or gripOn) and M.wetStep(own, rainMmH, timer, env) or 0      -- (both off: no memory of the rain kept)
   end
   timer = 0
   setGrip(gripOn and M.gripCond(own, grip) or nil)

@@ -7967,6 +7967,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
-    m.add("VERSION", 655)?;
+    // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
+    // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
+    // black ice from a 0.05 mm film (grip pass 2)
+    m.add("VERSION", 656)?;
     Ok(())
 }

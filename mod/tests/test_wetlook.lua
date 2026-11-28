@@ -23,6 +23,21 @@ check(w > 0.95, 'half an hour of 4 mm/h: soaked (' .. w .. ')')
 local w2 = W.wetStep(0, 0.3, 600)
 check(w2 > 0.2 and w2 < 0.6, 'drizzle: damp')
 check(W.wetStep(1, 0, W.DRY_S / 2) == 0.5 and W.wetStep(0.1, 0, W.DRY_S) == 0, 'drying')
+-- drying from the weather shown: a summer noon ~1 h, a clear calm night ~8 h, a cold overcast day ~17 h
+local function hoursToDry(env) return W.HOLD_MM / W.evapMmH(env) end
+local noon = hoursToDry({ tempC = 25, windMs = 3, deck = 0, sunElev = 60 })
+local night = hoursToDry({ tempC = 5, windMs = 1, deck = 0, sunElev = -10 })
+local grey = hoursToDry({ tempC = 2, windMs = 2, deck = 1, sunElev = 10 })
+check(noon > 0.7 and noon < 1.3, string.format('summer noon: %.1f h', noon))
+check(night > 5 and night < 11, string.format('clear night: %.1f h', night))
+check(grey > 12 and grey < 26, string.format('cold overcast day: %.1f h', grey))
+near(W.esat(0), 6.11, 0.01, 'Magnus at 0 degC')
+check(W.wetStep(1, 0, 3600, { tempC = 25, windMs = 3, deck = 0, sunElev = 60 }) < 0.1, 'an hour of summer sun: dry')
+local calls = 0
+local wf = W.wetStep(1, 0, 3600, function() calls = calls + 1 return { tempC = 2, windMs = 2, deck = 1, sunElev = 10 } end)
+check(wf > 0.9 and calls == 1, 'an hour of a cold grey day: still soaked, the weather read once')
+W.wetStep(0, 0, 60, function() calls = calls + 1 return {} end)
+check(calls == 1, 'dry: the weather not read')
 -- the wet values: darker by porosity, glossier by gloss
 local col, ro = W.wetValues('asphalt', { 0.5, 0.5, 0.5, 1 }, 0.8, W.LEVELS)
 near(tonumber(col:match('^(%S+)')), 0.5 * (1 - W.WET_DARK * W.CLASSES.asphalt[1]), 1e-4, 'soaked asphalt darker')

@@ -27,7 +27,7 @@ ICY = ("ice", "black_ice", "wet_ice", "frost")
 # snow.rs selftest(seed 1, 10,000 records): Linux (rustc, the .so) and Windows (the same file cross-built, run under
 # Wine) gave this number (~/bnge-tests/winter/w1/snowdet/build_win.sh); a kernel change that is meant to change the
 # state changes it too: run the harness on both, then update it here
-SELFTEST_1_10000 = 0xD3418E11011E7D95
+SELFTEST_1_10000 = 0xA84BF5DBABA3307A   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2)
 
 NATIVE = getattr(fast._ef, "VERSION", 0) >= snow.NATIVE if fast._ef is not None else False
 
@@ -123,8 +123,11 @@ class MessageTest(unittest.TestCase):
         self.assertLessEqual(bands[0][1], bands[7][1])             # more snow higher up
         # 600 m lower the same storm leaves less
         self.assertLess(self.msg("davos", dz=-600, upto=263)["ground"][0], depth)
-        # roads: something on the minor ones, the deck no warmer than the road
-        self.assertTrue(any(r[0] not in ("dry", "damp") for r in m["roads"]), m["roads"])
+        # roads: something on the minor ones (the night's refrozen film an hour earlier, black ice; at 263 the pavement
+        # is +0.3 degC and the thin glaze melts: damp, not dry, since the 656 water film), the deck no warmer than the road
+        night = self.msg("davos", upto=262)
+        self.assertTrue(any(r[0] not in ("dry", "damp") for r in night["roads"]), night["roads"])
+        self.assertTrue(all(r[0] != "dry" for r in m["roads"][3:]), m["roads"])
         for road, deck in zip(m["roads"], m["bridges"]):
             self.assertLessEqual(deck[2], road[2])
 
