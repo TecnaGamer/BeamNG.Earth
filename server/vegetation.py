@@ -394,6 +394,12 @@ def _conifer_share(lat, lon):
     return np.where(_north_america(lat, lon), share, other)
 
 
+@dataclass
+class _PathClearance:
+    frame: object = None
+    blockers: tuple = ()
+
+
 def _plain(o):
     """json.dumps's default for the cell key (Vegetation._folder): a set as its sorted list; anything else not plain
     raises (no key rather than one that differs from run to run, such as an object's repr)."""
@@ -439,8 +445,7 @@ class Vegetation:
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
         import standalonepaths
-        if self.dir and standalonepaths.enabled():
-            self.dir = os.path.join(self.dir, "standalone-paths-v5")  # individual trees use their trunk position
+        self._standalone_paths = standalonepaths.enabled()
         self._mem = OrderedDict()       # (folder, x, y) -> Items (_folder: the inputs' key)
         self._short_at = {}             # the _mem keys built short (_short): time.monotonic() when built
         self._lock = threading.Lock()
@@ -637,6 +642,8 @@ class Vegetation:
         # (tq557 iso-F: a cell a release before masked with road answers it may have had from the decision archive:
         # never read again, whatever the namespace)
         ident["iso"] = revisit.ISO_EPOCH
+        if self._standalone_paths:
+            ident["standalone-paths-v5"] = getattr(self.surface, "urban", None) is not None
         return ident
 
     def _folder(self):
@@ -745,6 +752,11 @@ class Vegetation:
             return [None] * len(f.kind)
 
     def _build(self, x, y):
+        paths = _PathClearance()
+        items = self._build_items(x, y, paths)
+        return items.take(_off_paths(items, paths.frame, paths.blockers)) if paths.blockers else items
+
+    def _build_items(self, x, y, paths):
         key = (mapcells.ZOOM, x, y)
         cd = self.md.cell(key, layers=("canopy", "landcover", "buildings", "roads", "water"))
         chm = cd.layers.get("canopy")
@@ -810,17 +822,15 @@ class Vegetation:
             self._short()
         # the rounded corners of curbless junctions (roadcorners.py): no tree, bush or rock on their asphalt
         _mask_corners(road_cells, (road, curb), chm, cd.bounds, getattr(self.surface, "urban", None), self.widths)
-        import pathlayout
-        path_frame = path_box = path_parts = None
-        path_blockers = []
         # smoothed heights (3 x 3 mean), then the local maxima by height band
         p = np.pad(h, 1, mode="edge")
         hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
-        import standalonepaths
-        if standalonepaths.enabled():
-            path_frame, path_box, path_parts = pathlayout.cell_parts(
+        if self._standalone_paths:
+            import pathlayout
+            path_frame, _, path_parts = pathlayout.cell_parts(
                 cd.bounds, road_cells, getattr(self.surface, "urban", None), self.widths)
-            path_blockers.extend((xy, width / 2) for _, xy, width, _ in path_parts)
+            paths.frame = path_frame
+            paths.blockers = tuple((xy, width / 2) for _, xy, width, _ in path_parts)
         tops = np.zeros(h.shape, bool)
         k = _merc_k((lat0 + lat1) / 2)     # (the radii below in pixels at MERC_REF_LAT: scaled to the ground's)
         for lo_m, hi_m, r in ((BUSH_MIN_M, TREE_MIN_M, 1), (TREE_MIN_M, 8.0, 2), (8.0, 15.0, 3), (15.0, 1e9, 4)):
@@ -936,11 +946,11 @@ class Vegetation:
         except Exception as e:                  # not at hand: scattered as before (the cell not kept)
             log.debug("vegetation: land use of %s: %s", (x, y), e)
             self._short()
+        if paths.blockers:
+            keep = _off_paths(tree, paths.frame, paths.blockers)
+            tree, lcls = tree.take(keep), lcls[keep]
         if orchard.any():
             keep = _keep_off_mask(tree, orchard, chm)
-            tree, lcls = tree.take(keep), lcls[keep]
-        if path_blockers:
-            keep = _off_paths(tree, path_frame, path_blockers)
             tree, lcls = tree.take(keep), lcls[keep]
         if vines.any():             # (the vines' own canopy read as bushes all over a vineyard: its rows stand there)
             keep = _keep_off_mask(tree, vines, chm) | (tree.height >= VINE_TREE_M)
@@ -980,8 +990,7 @@ class Vegetation:
                 _sourced(part, S.S_DERIVED, S.S_DERIVED, S.S_DEFAULT)
             _sourced(bales, S.S_PRIOR)
             extra = [p if p.source is not None else _sourced(p, S.S_MAPPED) for p in extra]
-        items = _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
-        return items.take(_off_paths(items, path_frame, path_blockers)) if path_blockers else items
+        return _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
 
     # --- the mapped natural features (natural.py) ---------------------------------------------------------------
     def _land(self, key):
