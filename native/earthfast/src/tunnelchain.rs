@@ -964,6 +964,12 @@ pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64
                 let zb = z[k] + t * (z[k + 1] - z[k]);
                 let dz = (z[g] - zb).abs();
                 let w = if dz <= dz_full { 1.0 } else if dz >= dz_off { 0.0 } else { smooth((dz_off - dz) / (dz_off - dz_full)) };
+                // (659, t1j: `scale` marks the tunnels' own samples (>= 0.5) on chains carried on along their
+                // approaches: an approach's station is held only by another chain's tunnel beside it (portals
+                // staggered along the road: one surface across the row there), not by another approach)
+                if let Some(sc) = scale {
+                    if sc.len() == np_ && sc[g] < 0.5 && !(sc[k] >= 0.5 && sc[k + 1] >= 0.5) { continue; }
+                }
                 if w > 0.0 { held[g].push((k, t, w)); }
             }
         }
@@ -1023,9 +1029,6 @@ pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64
         for (e, d) in [(0usize, s[g] - s[starts[b]]), (1usize, s[starts[b + 1] - 1] - s[g])] {
             if len[b][e] > 0.0 { f = f.min(smooth(d / len[b][e])); }
         }
-        // (659, t1j: each station's own share of the hold, 0..1: a chain carried on along its approach is held less
-        // and less out of its portal, subsea.APPROACH_HOLD_M)
-        if let Some(sc) = scale { if sc.len() == np_ { f *= sc[g].clamp(0.0, 1.0); } }
         f
     }).collect();
     fix(&ease)

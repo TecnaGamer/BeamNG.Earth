@@ -1844,59 +1844,63 @@ class BumpsOffRoadSidesTest(unittest.TestCase):
                                        np.asarray(grading.terrain_bumps(la, lo))))
 
 
-class PortalRampTest(unittest.TestCase):
-    """(t1h, roads.UNDERWATER_BOX) a road plan meeting a solved underwater portal ramps to the floor there."""
+class ApproachPlansTest(unittest.TestCase):
+    """(t1j, roads.UNDERWATER_BOX) the road plans along an underwater portal's solved approach take its heights."""
 
-    def test_the_approach_meets_the_floor(self):
-        x = np.arange(-160.0, 0.1, 4.0)
+    @staticmethod
+    def _approach():
+        # (a portal at x = 0, its approach running west 120 m: 1.5 m under the road at the portal, on it at its end)
+        ax = -np.arange(0.0, 120.1, 4.0)
+        return np.c_[ax, np.zeros_like(ax)], 2.0 - 1.5 * (1.0 + ax / 120.0) ** 2
+
+    def test_the_road_takes_the_solved_approach(self):
+        x = np.arange(-200.0, 0.1, 2.0)
         road = grading.Plan(np.c_[x, np.zeros_like(x)], np.full(len(x), 2.0), 7.0)
         road.rank, road.rid = 5, 1
-        other = grading.Plan(np.c_[np.zeros(20), np.arange(-40.0, 40.0, 4.0)], np.full(20, 6.0), 4.0)  # (over it)
-        tx = np.arange(0.0, 200.1, 4.0)
-        sec = ("t.0#0", types.SimpleNamespace(width=14.0), np.c_[tx, np.zeros_like(tx)], 1.6 - 0.03 * tx, 1)
-        plans = [("road", road), ("other", other), ("t.0#0" + grading.TUNNEL_TAG, road)]
-        out = grading._Planner._portal_ramps(plans, [sec], {}, {"t.0#0"})
+        other = grading.Plan(np.c_[np.full(20, -30.0), np.arange(-40.0, 40.0, 4.0)], np.full(20, 6.0), 4.0)  # (over it)
+        beside = grading.Plan(np.c_[x, np.full(len(x), 12.0)], np.full(len(x), 2.0), 7.0)    # (the other carriageway)
+        beside.rank, beside.rid = 5, 2
+        axy, az = self._approach()
+        plans = [("road", road), ("other", other), ("beside", beside), ("t.0#0" + grading.TUNNEL_TAG, road)]
+        out = grading._Planner._approach_plans(plans, [(axy, az)])
         z = out[0][1].z
-        self.assertAlmostEqual(float(z[-1]), 1.6, places=6)                  # (at the portal: the floor)
-        self.assertAlmostEqual(float(z[-2]), 1.6 + 0.03 * 4.0, delta=0.03)   # (out of it: on the floor's grade)
-        self.assertEqual(float(z[0]), 2.0)                                   # (its own profile further out)
+        self.assertAlmostEqual(float(z[-1]), 0.5, places=6)                  # (at the portal: the solved height)
+        k = int(np.argmin(np.abs(x + 40.0)))
+        self.assertAlmostEqual(float(z[k]), float(np.interp(40.0, -axy[:, 0], az)), places=6)   # (along it: the same)
+        self.assertEqual(float(z[0]), 2.0)                                   # (past its outer end: its own)
+        self.assertLessEqual(float(np.abs(np.diff(z, 2)).max()), 0.004)      # (no step where it is handed back)
         self.assertIs(out[1][1], other)                                      # (a road crossing over: as it was)
-        self.assertIs(out[2][1], road)                                       # (a tunnel's own plan: as it was)
+        self.assertIs(out[2][1], beside)                                     # (12 m beside: as it was)
+        self.assertIs(out[3][1], road)                                       # (a tunnel's own plan: as it was)
         self.assertIsNot(out[0][1], road)                                    # (a new Plan: the stage's are shared)
         self.assertEqual(float(road.z[-1]), 2.0)
-        self.assertIs(grading._Planner._portal_ramps(plans, [sec], {}, set()), plans)     # (none solved under water)
+        self.assertIs(grading._Planner._approach_plans(plans, []), plans)    # (no approach solved)
 
-    def test_a_steep_floor_is_met_on_one_vertical_curve(self):
-        """(t1i, earthfast portal_ramps: its own tests do not link here) a level approach, the portal sunk 1.09 m under
-        it, the floor rising 8 % out of the portal: one curve 4 x 0.08 / 0.006 = 53.3 m long, its curvature within
-        0.006 / m (0.6 g at 70 mph), on the floor's grade at the portal, never over the approach's own height."""
-        import fast
-        n = 81
-        xy = np.ascontiguousarray(np.c_[-np.arange(n, dtype=np.float64), np.zeros(n)].reshape(-1))
-        z, moved = fast._ef.tunnel_portal_ramps(xy, np.full(n, 2.0), np.array([0, n], np.int64),
-                                                np.array([0.0, 0.0, 0.91, -1.0, 0.0, 0.08]), 2.0, 0.866, 3.0, 0.02, 10.0, 80.0)
-        z = np.asarray(z)
-        self.assertTrue(moved[0])
-        self.assertAlmostEqual(float(z[0]), 0.91, places=9)
-        self.assertAlmostEqual(float(z[1] - z[0]), 0.08, delta=0.004)
-        self.assertLessEqual(float(np.abs(np.diff(z, 2)).max()), 0.006 + 1e-6)
-        self.assertLessEqual(float(z.max()), 2.05)       # (3 cm over where the turn outlasts the parabola)
-        self.assertLess(float(z[27]), 2.0)
-        self.assertEqual(float(z[54]), 2.0)
+    def test_a_road_leaving_the_approach_is_eased_off_it(self):
+        """A slip road beside the approach, drawing away from it: on the approach's height while within half of
+        grading.APPROACH_JOIN_M of its line, its own beyond the whole of it, no step between."""
+        x = np.arange(-100.0, 0.1, 1.0)
+        slip = grading.Plan(np.c_[x, 0.06 * -x], np.full(len(x), 2.0), 3.0)
+        slip.rank, slip.rid = 3, 3
+        axy, az = self._approach()
+        z = grading._Planner._approach_plans([("slip", slip)], [(axy, az)])[0][1].z
+        self.assertAlmostEqual(float(z[-1]), 0.5, places=6)
+        far = np.abs(0.06 * x) > grading.APPROACH_JOIN_M + 0.1
+        self.assertTrue(np.array_equal(z[far], np.full(int(far.sum()), 2.0)))
+        self.assertLess(float(np.abs(np.diff(z)).max()), 0.08)
 
-    def test_a_bed_crossing_the_ramped_approach_yields(self):
+    def test_a_bed_crossing_the_approach_yields(self):
         """(t1i) a railway's bed across the approach just out of the mouth is cut out of its carriageway (it kept its
-        height on the road's own ground, 0.4 m over the ramped road); one far from the portal keeps its bed."""
+        height on the road's own ground, over the lowered road); one far from the portal keeps its bed."""
         x = np.arange(-160.0, 0.1, 4.0)
         road = grading.Plan(np.c_[x, np.zeros_like(x)], np.full(len(x), 2.0), 8.0, road_half=7.0)
         road.rank, road.rid = 5, 1
         ry = np.arange(-40.0, 40.1, 2.0)
         bed = grading.Plan(np.c_[np.full(len(ry), -3.0), ry], np.full(len(ry), 2.0), 3.0, road_half=1.8)
         far = grading.Plan(np.c_[np.full(len(ry), -140.0), ry], np.full(len(ry), 2.0), 3.0, road_half=1.8)
-        tx = np.arange(0.0, 200.1, 4.0)
-        sec = ("t.0#0", types.SimpleNamespace(width=14.0), np.c_[tx, np.zeros_like(tx)], 1.6 - 0.03 * tx, 1)
+        axy, az = self._approach()
         plans = [("road", road), (grading.RAIL_TAG + "a", bed), (grading.RAIL_TAG + "b", far)]
-        out = grading._Planner._portal_ramps(plans, [sec], {}, {"t.0#0"})
+        out = grading._Planner._approach_plans(plans, [(axy, az)])
         beds = [q for f, q in out if f == grading.RAIL_TAG + "a"]
         self.assertEqual(len(beds), 2)                                       # (cut in two round the carriageway)
         for q in beds:

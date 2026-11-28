@@ -744,7 +744,7 @@ def _facts_key(feats, kind, extra):
     # (by FACTS_FORMAT, not the code: kept across updates, the user, 2026-11-02; cid carries the map data's versions)
     # (MAPPED_RANGES: the facts of the mapped ranges, apart from everyone else's)
     if MAPPED_RANGES():
-        kind = f"{kind}.mapped"
+        kind = f"{kind}.mapped2"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs)
     return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra)
 
 
@@ -4546,7 +4546,10 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
         elig = [i for i in elig if ground[i] is None]
         if not elig:
             return [None] * n
-    lv = _level_lists(feats, elig) if want == "bridge" else _raw_all(feats)
+    # (MAPPED_RANGES, t1j: the tunnels' specs by the ranges the parts are cut by, the map's tags: by the raw ones a way
+    # whose tunnel range a grade separation's rule had made ground had no tunnel spec and yet a tunnel range: neither a
+    # ground road nor a tunnel part, built by no solve (a service slip in the Burnley Tunnel's west portal))
+    lv = _level_lists(feats, elig) if want == "bridge" or MAPPED_RANGES() else _raw_all(feats)
     has = _has_kind(lv, elig, want, n)
     import fast
     fast.require(381, "ground_med_dir")
@@ -9998,6 +10001,8 @@ class TunnelProfiles(BridgeProfiles):
         self._pins = {}             # part id -> (start, end) geodetic floor heights of its ends inside the hill
                                     # (_chain_pins; NaN at a portal)
         self._subsea = set()        # part ids whose underwater profile was solved successfully
+        self._boxed = set()         # (t1j) ... those of them solved as one profile through their portals (subsea.
+                                    # _one_profile) with a point off a pinned portal's side: the box's parts (subsea)
         self.approaches = {}        # (t1j, subsea.ONE_PROFILE) part id -> [(at the part's last point, lat, lon,
                                     # geodetic height: (n,) each, from the portal outward along its approach road)]:
                                     # the approach profiles solved with the floor (grading._approach_profiles)
@@ -10006,9 +10011,11 @@ class TunnelProfiles(BridgeProfiles):
 
     @property
     def subsea(self):
-        """The part ids whose underwater profile was solved (tunnel_hole_mask's box mouth bands)."""
+        """The part ids of the underwater boxes (roads.UNDERWATER_BOX: their mouths' hand-over, their rows' tubes, their
+        floors held at one): the underwater parts solved as one profile through their portals (t1j, _boxed). A part
+        solved as before is none of them: it is built as before."""
         with self.lock:
-            return frozenset(self._subsea)
+            return frozenset(self._boxed)
 
     def _raw_ground(self, xy):
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
@@ -10235,6 +10242,8 @@ class TunnelProfiles(BridgeProfiles):
             self._subsea.add(pid)
         if len(staged) > 4 and staged[4]:
             self.approaches[pid] = staged[4]
+        if len(staged) > 5 and staged[5]:
+            self._boxed.add(pid)
         self.sections[pid] = secs
         for n, (kind, th, ups, mouths, caps) in subs.items():
             sub = f"{pid}#{n}"
@@ -10559,12 +10568,15 @@ class TunnelProfiles(BridgeProfiles):
                         out.append(floor)
                     return out
                 tunnelrec._count("fallback")
-        underwater_floors, approaches = {}, {}
+        underwater_floors, approaches, mid_joins, olds = {}, {}, set(), None
         if any(self._drowned.get(self._part_id(k)) for k in comp):
             import subsea
             answer = subsea.profiles(self, comp, pool, ground)
             if answer is not None:
                 underwater_floors, membership = answer[:2]
+                mid_joins = answer[3] if len(answer) > 3 else set()
+                # (t1j: per part its points on a pinned portal's side; a network not solved as one profile: all of it)
+                olds = answer[4] if len(answer) > 4 else None
                 # (t1j: the solved approaches, per end part; as geodetic points: a store of another region's frame
                 # takes them with the parts, _adopt_take)
                 import geotiles
@@ -10588,7 +10600,9 @@ class TunnelProfiles(BridgeProfiles):
             jdeg[b] = jdeg.get(b, 0) + 1
         dry = [k for k in comp if k not in underwater_floors]
         pins = self._chain_pins(dry, pool, ground) if len(dry) == len(comp) else {}
-        uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if UNDERWATER_BOX else {}
+        # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
+        uw_box = UNDERWATER_BOX and olds is not None
+        uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
             if len(xy) < 2:
@@ -10624,7 +10638,7 @@ class TunnelProfiles(BridgeProfiles):
                 cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
                 if k in uw_pre:
                     kinds = uw_pre[k][1]        # (t1g: side-by-side bores' sections as one, _underwater_kinds)
-                elif UNDERWATER_BOX:
+                elif uw_box:
                     # (Revamped: never open for want of cover inside the mapped tunnel, the record's rule: the dry
                     # stretches to the water a box under the ground, earthfast tunnel_underwater_kinds)
                     import fast
@@ -10634,6 +10648,10 @@ class TunnelProfiles(BridgeProfiles):
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
                 else:
                     kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
+                if uw_box and olds.get(k) is not None and np.asarray(olds[k], bool).any():
+                    # (t1j: on a pinned portal's side the sections as without the box: open for want of cover)
+                    kinds = np.where(np.asarray(olds[k], bool),
+                                     np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0), np.asarray(kinds))
             else:
                 sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
                 fl = {}
@@ -10697,14 +10715,18 @@ class TunnelProfiles(BridgeProfiles):
                 mouths = (n == 0 or secs[n - 1][2] == 0, n == len(secs) - 1 or secs[n + 1][2] == 0)
                 mouths = (mouths[0] and not (a == 0 and pinned[0]), mouths[1] and not (b == len(xy) - 1 and pinned[1]))
                 if underwater:
-                    joined = tuple(jdeg.get(e, 0) > 1 for e in jends.get(k, (None, None)))
+                    # (t1j: an end joining another bore inside the tunnel, subsea's mid joins, is no mouth either)
+                    joined = tuple(jdeg.get(e, 0) > 1 or (k, bool(n_)) in mid_joins
+                                   for n_, e in enumerate(jends.get(k, (None, None))))
                     mouths = (mouths[0] and not (a == 0 and joined[0]),
                               mouths[1] and not (b == len(xy) - 1 and joined[1]))
                 caps = None
                 if kd == 1:
                     caps, ups = self._road_caps(xy[a:b + 1], floor[a:b + 1], th, ups, mouths, pool[k][0].width, ground)
                 subs[n] = (kd, th, ups, mouths, caps)
-            self._tls.staged[k] = (secs, subs, underwater, {}, approaches.get(k))
+            self._tls.staged[k] = (secs, subs, underwater, {}, approaches.get(k),
+                                   bool(underwater and uw_box and not (olds.get(k) is not None
+                                                                       and np.asarray(olds[k], bool).all())))
             out.append(floor)
         return out
 
@@ -10989,6 +11011,7 @@ class TunnelProfiles(BridgeProfiles):
                                                                                if o.split("#")[0] in pids},
                 "drowned": {k: v for k, v in self._drowned.items() if k in pids},
                 "subsea": self._subsea & pids,
+                "boxed": self._boxed & pids,
                 "approaches": {k: v for k, v in self.approaches.items() if k in pids},
                 "alias": self._alias_of(comp)}
 
@@ -11000,6 +11023,7 @@ class TunnelProfiles(BridgeProfiles):
                 getattr(self, name).setdefault(k, v)
         self.open.update(extra["open"])
         self._subsea.update(extra.get("subsea", ()))
+        self._boxed.update(extra.get("boxed", ()))
         for k, v in extra.get("approaches", {}).items():
             self.approaches.setdefault(k, v)
         for k, v in extra["drowned"].items():
@@ -11406,7 +11430,7 @@ class ChainView:
         out = set()
         for st in self._stores():
             with st.lock:
-                out |= set(getattr(st, "_subsea", ()) or ())
+                out |= set(getattr(st, "_boxed", ()) or ())
         return frozenset(out)
 
     def _sub(self, method, fid, default):

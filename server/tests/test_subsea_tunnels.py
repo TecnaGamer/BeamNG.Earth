@@ -100,8 +100,11 @@ class SubseaProfileTest(unittest.TestCase):
         # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 640) two 14 m bores 13 m apart under a bay, the ground over the
         # second 0.3 m higher on land: each floor solved under its own ground line came apart at their meeting floors
         # (Fort McHenry's 12-14 cm lips, 2026-11-26); held at the lower, each portal at its own height
-        lines = [[(-1200., 0.), (1200., 0.)], [(-1200., 13.), (1200., 13.)]]
-        f = features(lines, ["motorway"] * 2, widths=[(0, 14.0), (1, 14.0)], flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+        lines = [[(-1200., 0.), (1200., 0.)], [(-1200., 13.), (1200., 13.)],
+                 [(-1500., 0.), (-1200., 0.)], [(1200., 0.), (1500., 0.)],
+                 [(-1500., 13.), (-1200., 13.)], [(1200., 13.), (1500., 13.)]]      # (t1j: their approach roads)
+        f = features(lines, ["motorway"] * 6, widths=[(i, 14.0) for i in range(6)],
+                     flags=[(0, "is_tunnel"), (1, "is_tunnel")])
 
         def ground(lat, lon):
             x = (np.asarray(lon) - LON) * M_LON
@@ -130,8 +133,8 @@ class SubseaProfileTest(unittest.TestCase):
             return ret
 
         (xa, za), (xb, zb) = floors(True)
-        # (t1g: side-by-side portals pinned to one line before the solve, subsea PIN_*: here abreast, both at their mean;
-        # the ease scaled by the hold's change at the portal, none: one floor right up to the portals)
+        # (t1j: solved as one profile through the portals, each bore's approach with it, held at one floor right
+        # through the mouths)
         xs = np.linspace(-1200., 1200., 49)
         fa, fb = np.interp(xs, xa, za), np.interp(xs, xb, zb)
         self.assertLess(float(np.abs(fa - fb).max()), 1e-3, "one floor all along")
@@ -195,7 +198,8 @@ class SubseaProfileTest(unittest.TestCase):
         # (off: the portal pinned to the ground there, nothing solved outside)
         tp0, x0, z0 = solve(False)
         self.assertFalse(tp0.approaches)
-        self.assertAlmostEqual(float(z0[0]), 5. + .002 * 1200., delta=0.05)
+        self.assertFalse(tp0.subsea)                    # (... and nothing of the box: built as without it)
+        self.assertTrue(tp.subsea)
 
     def test_side_by_side_bores_take_one_set_of_sections(self):
         # (t1g, UNDERWATER_BOX) two bores 11 m apart under dry ground, the first with 10 m over its floor for its first

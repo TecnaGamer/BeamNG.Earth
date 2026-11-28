@@ -159,24 +159,37 @@ pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64,
 /// samples under water. pin: a portal held at a height (finite: a free end with no approach to carry it on), NaN
 /// otherwise. prm: [cover, box_need, grade, max_cut, w_dry, w_ext, w_end, end_m, box, w_box].
 /// The tunnel: under water its floor under the bed by `cover` (target and upper bound); dry, the ground its upper
-/// bound, its target the line between its ends' grounds at w_dry; with `box`, dry ground bounds it box_need under
-/// itself as soon as a pinned portal's grade reach lets it, and on a chain with an approach the dry floor's target is
-/// box_need under the ground (never over the line between its ends) at w_box: no bound from an approach's portal. A
-/// floor cannot leave a portal it runs through on one curve at the grade at once: that bound made the Harbor Tunnel's
-/// network infeasible (its north approaches 40 m long), and the weight lets the solve share the dig between the
-/// approach's cut and the first metres of the box.
+/// bound, its target the line between its ends' grounds at w_dry; with `box`, the dry floor's target is box_need under
+/// the ground (never over the line between its ends) at w_box: a weight, not a bound (a floor cannot leave a portal it
+/// runs through on one curve at the grade at once, and the weight lets the solve share the dig between the approach's
+/// cut and the first metres of the box). Not on a pinned portal's side of the chain: a portal with no approach to
+/// carry it on keeps the floor it had without the box (a railway's bed at grade across the Harbor Tunnel's north
+/// approaches: a box there stood as a mound round the track, worse than the open trench it replaced).
 /// An approach: its ground the upper bound (an open cut needs no cover), the ground less max_cut the lower, the ground
 /// its target at w_ext, at w_end over its outermost end_m (where the solved profile is handed back to the road's own).
-/// The portal of an approach is no pin: its height is the solve's. Returns (target, weight, lower, upper).
+/// The portal of an approach is no pin: its height is the solve's. Returns (target, weight, lower, upper, old): old
+/// marks the tunnel's samples on a pinned portal's side.
 #[allow(clippy::type_complexity)]
 pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, pin: [f64; 2], prm: &[f64])
-                      -> Option<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
+                      -> Option<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>, Vec<bool>)> {
     let n = s.len();
     if g.len() != n || wet.len() != n || prm.len() < 10 || n0 + n1 + 2 > n { return None; }
     let (cover, box_need, grade, max_cut, w_dry, w_ext, w_end, end_m, boxed, w_box) =
         (prm[0], prm[1], prm[2], prm[3], prm[4], prm[5], prm[6], prm[7], prm[8] != 0.0, prm[9]);
-    let soft = boxed && n0 + n1 > 0;
-    let (a, b) = (n0, n - n1);      // (the tunnel's samples a..b)
+    let _ = grade;
+    // (a pinned portal's side: the tunnel's samples nearer it along the chain than its other end, when that end is
+    // not pinned too: nothing of the box there, the floor and its sections as without it)
+    let (a, b) = (n0, n - n1);
+    let old: Vec<bool> = (0..n).map(|i| {
+        if i < a || i >= b { return false; }
+        let (d0, d1) = (s[i] - s[a], s[b - 1] - s[i]);
+        match (pin[0].is_finite(), pin[1].is_finite()) {
+            (true, true) => true,
+            (true, false) => d0 <= d1,
+            (false, true) => d1 < d0,
+            (false, false) => false,
+        }
+    }).collect();
     let ends = [a, b - 1];
     let span = s[b - 1] - s[a];
     let p = [if pin[0].is_finite() { pin[0] } else { g[a] }, if pin[1].is_finite() { pin[1] } else { g[b - 1] }];
@@ -194,39 +207,20 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
             t[i] = p[0] + f * (p[1] - p[0]);
             w[i] = w_dry;
             up[i] = g[i];
-            if soft {
+            if boxed && !old[i] {
                 t[i] = t[i].min(g[i] - box_need);
                 w[i] = w_box;
             }
         }
     }
-    let mut refs: Vec<(usize, f64)> = Vec::new();
     for e in 0..2 {
         if pin[e].is_finite() {
             lo[ends[e]] = pin[e];
             up[ends[e]] = pin[e];
-            refs.push((ends[e], pin[e]));
-        }
-    }
-    // (the portal samples themselves: on the line between the ends, as before; an approach's portal at its weight)
-    for e in 0..2 {
-        if soft && !wet[ends[e]] {
+        } else if boxed && !wet[ends[e]] {
+            // (a portal the profile runs through, or a joint: on the line between the ends, as before)
             t[ends[e]] = p[e];
             w[ends[e]] = if [n0, n1][e] > 0 { w_ext } else { w_dry };
-        }
-    }
-    if boxed && !refs.is_empty() {
-        for i in a..b {
-            if wet[i] { continue; }
-            // (on a chain with one end pinned and one carried on: only the half nearer the pinned end; the other
-            // half's dig is the target's, or the approach's portal, bounded max_cut under its road, could not be met)
-            if soft && refs.iter().all(|&(k, _)| {
-                let other = if k == a { b - 1 } else { a };
-                (s[i] - s[k]).abs() > (s[i] - s[other]).abs()
-            }) { continue; }
-            let mut rp = f64::NEG_INFINITY;
-            for &(k, v) in &refs { rp = rp.max(v - grade * (s[i] - s[k]).abs()); }
-            up[i] = up[i].min((g[i] - box_need).max(rp));
         }
     }
     for e in 0..2 {
@@ -246,7 +240,7 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
             w[i] = w_ext + (w_end - w_ext) * smooth((d - (len - em)) / em);
         }
     }
-    Some((t, w, lo, up))
+    Some((t, w, lo, up, old))
 }
 
 /// The grading plans handed the solved approaches: each approach a line from its portal outward (axy flat [x0, y0,
@@ -339,6 +333,54 @@ pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], a
     (out, moved)
 }
 
+/// A chain's free end that lies in another chain's carriageway, away from that chain's own ends: a lane joining a bore
+/// inside the tunnel (a 61 m service slip merging into the Burnley Tunnel's westbound bore 60 m in from its portal: the
+/// map splits neither there, so the slip's inner end read as a portal of its own, and its floor as a tunnel's of its
+/// own on the ground over the bore's box). Per end (two per chain: its first sample's, its last's): [the other chain,
+/// its sample nearest the end], or [-1, -1]. An end is joined when its point lies within half[b] + extra of chain b's
+/// line, its nearest sample there at least `skip` samples from both of b's ends; of several chains the nearest (to the
+/// mm), then the first. xy: flat [x0, y0, ...] of every chain's samples; starts: n + 1 offsets; free: per end.
+pub fn mid_joins(xy: &[f64], starts: &[usize], half: &[f64], free: &[bool], extra: f64, skip: usize) -> Vec<[i64; 2]> {
+    let nb = half.len();
+    let mut out = vec![[-1i64, -1i64]; 2 * nb];
+    if starts.len() != nb + 1 || free.len() != 2 * nb || starts.windows(2).any(|w| w[1] < w[0])
+        || xy.len() != 2 * starts[nb] {
+        return out;
+    }
+    let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
+    for a in 0..nb {
+        if starts[a + 1] < starts[a] + 2 { continue; }
+        for e in 0..2 {
+            if !free[2 * a + e] { continue; }
+            let p = pt(if e == 0 { starts[a] } else { starts[a + 1] - 1 });
+            let mut best: Option<(i64, usize, usize)> = None;      // (mm, chain, sample)
+            for b in 0..nb {
+                let (i0, i1) = (starts[b], starts[b + 1]);
+                if b == a || i1 < i0 + 2 * skip + 2 { continue; }
+                let l: Vec<[f64; 2]> = (i0..i1).map(pt).collect();
+                let Some((d, k, t, _t0, _q)) = nearest(&l, p) else { continue };
+                if d > half[b] + extra { continue; }
+                let at = if t >= 0.5 { k + 1 } else { k };
+                if at < skip || at + skip >= l.len() { continue; }
+                let mm = (d * 1000.0).round() as i64;
+                if best.is_none_or(|x| mm < x.0) { best = Some((mm, b, at)); }
+            }
+            if let Some((_, b, at)) = best { out[2 * a + e] = [b as i64, at as i64]; }
+        }
+    }
+    out
+}
+
+/// mid_joins for Python: flat [chain, sample] per end (-1, -1: none).
+#[pyfunction]
+pub fn tunnel_mid_joins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
+                             half: PyReadonlyArray1<'py, f64>, free: PyReadonlyArray1<'py, bool>, extra: f64,
+                             skip: usize) -> Bound<'py, PyArray1<i64>> {
+    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    let got = mid_joins(xy.as_slice().unwrap(), &st, half.as_slice().unwrap(), free.as_slice().unwrap(), extra, skip);
+    got.iter().flat_map(|v| v.iter().copied()).collect::<Vec<i64>>().into_pyarray(py)
+}
+
 fn lines_of(xy: &[f64], starts: &[i64]) -> Vec<Vec<[f64; 2]>> {
     let mut lines = Vec::with_capacity(starts.len().saturating_sub(1));
     for w in starts.windows(2) {
@@ -374,7 +416,7 @@ pub fn tunnel_approach_lines<'py>(py: Python<'py>, portals: PyReadonlyArray1<'py
     (flat.into_pyarray(py), offs.into_pyarray(py))
 }
 
-/// profile_bounds for Python: (target, weight, lower, upper); a ValueError on arrays that do not fit.
+/// profile_bounds for Python: (target, weight, lower, upper, old); a ValueError on arrays that do not fit.
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::type_complexity)]
@@ -382,10 +424,12 @@ pub fn tunnel_profile_bounds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>
                                   wet: PyReadonlyArray1<'py, bool>, n0: usize, n1: usize, pin0: f64, pin1: f64,
                                   prm: PyReadonlyArray1<'py, f64>)
                                   -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>,
-                                               Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+                                               Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>,
+                                               Bound<'py, PyArray1<bool>>)> {
     let got = profile_bounds(s.as_slice()?, g.as_slice()?, wet.as_slice()?, n0, n1, [pin0, pin1], prm.as_slice()?)
         .ok_or_else(|| pyo3::exceptions::PyValueError::new_err("tunnel_profile_bounds: arrays do not fit"))?;
-    Ok((got.0.into_pyarray(py), got.1.into_pyarray(py), got.2.into_pyarray(py), got.3.into_pyarray(py)))
+    Ok((got.0.into_pyarray(py), got.1.into_pyarray(py), got.2.into_pyarray(py), got.3.into_pyarray(py),
+        got.4.into_pyarray(py)))
 }
 
 /// approach_apply for Python: (the plans' new heights, per plan whether it moved).
