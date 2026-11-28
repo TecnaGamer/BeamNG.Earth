@@ -2283,14 +2283,41 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
             _out(f"\r  Downloading... {done * 100 // total}% ({done >> 20} of {total >> 20} MB)")
 
     try:
-        version, _ = (download or selfupdate.download)(net, current, None, progress)
+        version, new_path = (download or selfupdate.download)(net, current, None, progress)
     except Exception as e:              # selfupdate.UpdateError or anything else: this version starts
         say()
         problem(f"The update could not be downloaded: {e}", "Starting this version instead.")
         return False
     say()
     row("Update", f"BeamNG.Earth {version} downloaded")
+    try:
+        mine = selfupdate.packaged_path()
+        replaced = bool(mine) and os.path.abspath(mine) == os.path.abspath(new_path)
+    except Exception:
+        replaced = False
+    if replaced:                        # (Linux: this AppImage's file was replaced in place: run the file again)
+        return (start or start_replaced)(new_path)
     return (start or hand_over)()
+
+
+def start_replaced(path):
+    """The AppImage at path was replaced in place by an update: start it with these arguments instead of this running
+    copy. True when it was started (and stays up for HANDOVER_CHECK_S)."""
+    print(f"Starting the updated BeamNG.Earth: {os.path.basename(path)}", flush=True)
+    try:
+        proc = subprocess.Popen([path] + sys.argv[1:], env=clean_env(), cwd=os.path.dirname(os.path.abspath(path)),
+                                start_new_session=True)
+    except OSError as e:
+        problem(f"The updated BeamNG.Earth could not be started ({e}).", "Starting this version instead.")
+        return False
+    try:
+        code = proc.wait(timeout=HANDOVER_CHECK_S)
+    except subprocess.TimeoutExpired:
+        return True
+    if code == 0:
+        return True
+    problem(f"The updated BeamNG.Earth closed right after starting ({code}).", "Starting this version instead.")
+    return False
 
 
 def beammp_wait_seconds(value):
@@ -2326,6 +2353,8 @@ def main():
         return
     tee_log()
     ensure_ca_certs()
+    if os.environ.get("APPIMAGE"):      # (the server and everything else this starts learn the AppImage's real path)
+        os.environ.setdefault("BNE_APP_PATH", os.environ["APPIMAGE"])
     if hand_over():
         return
     prune_old_copies()

@@ -79,6 +79,11 @@ class PickTest(unittest.TestCase):
 class DownloadTest(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
+        self.meta = tempfile.mkdtemp()
+        self.adir = tempfile.mkdtemp()
+        p = mock.patch.object(selfupdate, "META_DIR", self.meta)
+        p.start()
+        self.addCleanup(p.stop)
         self.me = os.path.join(self.dir, "BeamNG.Earth-1.5.5-beta.exe")
         open(self.me, "wb").close()
 
@@ -94,21 +99,112 @@ class DownloadTest(unittest.TestCase):
         self.assertIsNone(selfupdate.staged("9.9.9-beta", path), "the new copy runs itself")
         self.assertEqual(selfupdate.staged("1.5.5-beta", self.me), path, "... and the old one still hands over")
 
-    def test_a_renamed_appimage_updates(self):
-        # (an AppImage manager renamed the player's file "...-x86_64.appimage": "not a packaged BeamNG.Earth file",
-        # 2026-11-24. The release's ".AppImage" is downloaded under its own name and the old file hands over)
-        me = os.path.join(self.dir, "BeamNG.Earth-1.5.5-beta-x86_64.appimage")
-        open(me, "wb").close()
-        self.assertEqual(selfupdate.asset_suffix(me), ".AppImage")
+    def appimage_release(self):
         name = "BeamNG.Earth-9.9.9-beta-x86_64.AppImage"
         rel = release(url=selfupdate.ASSET_PREFIX + "v9.9.9-beta/" + name, name=name)
         rel["assets"] = rel["assets"][1:]        # (the fixture's placeholder AppImage entry: this one instead)
-        with mock.patch("urllib.request.urlopen", opener(rel)):
-            version, path = selfupdate.download(FakeNet(), "1.5.5-beta", me)
-        self.assertEqual(os.path.basename(path), name)
-        self.assertTrue(os.access(path, os.X_OK))
-        self.assertEqual(selfupdate.staged("1.5.5-beta", me), path)
-        self.assertIsNone(selfupdate.asset_suffix("/a/BeamNG.Earth.tar.gz"))
+        return rel
+
+    def test_a_renamed_appimage_is_replaced_in_place(self):
+        # (an AppImage manager renamed the file: the player keeps their own name and gets no second file)
+        for fname in ("BeamNG.Earth-1.5.5-beta-x86_64.appimage", "BeamNG.Earth", "gear_lever_name.AppImage"):
+            me = os.path.join(self.adir, fname)
+            with open(me, "wb") as f:
+                f.write(b"old")
+            old_inode = os.stat(me).st_ino
+            held = open(me, "rb")               # (the running process keeps the old inode)
+            try:
+                with mock.patch("urllib.request.urlopen", opener(self.appimage_release())):
+                    with mock.patch.dict(os.environ, {"APPIMAGE": me}):
+                        version, path = selfupdate.download(FakeNet(), "1.5.5-beta", me)
+                self.assertEqual(held.read(), b"old")
+            finally:
+                held.close()
+            self.assertEqual(path, me)
+            self.assertEqual(Path(me).read_bytes(), DATA)
+            self.assertTrue(os.access(me, os.X_OK))
+            self.assertNotEqual(os.stat(me).st_ino, old_inode)
+            self.assertIsNone(selfupdate.staged("1.5.5-beta", me), "nothing to hand over to")
+            os.remove(me)
+        self.assertEqual(os.listdir(self.adir), [], "no second file, no .part, no notes beside it")
+        self.assertEqual(os.listdir(self.meta), [])
+        self.assertIsNone(selfupdate.asset_suffix("/a/BeamNG.Earth.tar.gz", {}))
+
+    def test_appimage_bad_checksum_leaves_the_old_file(self):
+        me = os.path.join(self.adir, "B.AppImage")
+        Path(me).write_bytes(b"old")
+        with mock.patch("urllib.request.urlopen", opener(self.appimage_release(), body=b"tampered")):
+            with self.assertRaises(selfupdate.UpdateError):
+                selfupdate.download(FakeNet(), "1.5.5-beta", me)
+        self.assertEqual(Path(me).read_bytes(), b"old")
+        self.assertEqual(os.listdir(self.adir), ["B.AppImage"], "the temp file is deleted")
+
+    def test_redirect_to_another_host_refused(self):
+        me = os.path.join(self.adir, "B.AppImage")
+        Path(me).write_bytes(b"old")
+
+        def urlopen(req, timeout=None, context=None):
+            if req.full_url == selfupdate.API_URL:
+                return FakeResp(json.dumps(self.appimage_release()).encode(), req.full_url)
+            return FakeResp(DATA, "https://evil.example.com/x")
+        with mock.patch("urllib.request.urlopen", urlopen):
+            with self.assertRaises(selfupdate.UpdateError):
+                selfupdate.download(FakeNet(), "1.5.5-beta", me)
+        self.assertEqual(os.listdir(self.adir), ["B.AppImage"])
+        self.assertEqual(Path(me).read_bytes(), b"old")
+
+    def test_unwritable_folder_says_so(self):
+        me = os.path.join(self.adir, "B.AppImage")
+        Path(me).write_bytes(b"old")
+        with mock.patch("urllib.request.urlopen", opener(self.appimage_release())), \
+                mock.patch("os.access", return_value=False):
+            with self.assertRaises(selfupdate.UpdateError) as c:
+                selfupdate.download(FakeNet(), "1.5.5-beta", me)
+        self.assertIn("not writable", str(c.exception))
+
+    def test_notes_live_in_the_data_folder_and_old_ones_move(self):
+        with mock.patch("urllib.request.urlopen", opener(release())):
+            _v, path = selfupdate.download(FakeNet(), "1.5.5-beta", self.me)
+        self.assertEqual(sorted(os.listdir(self.meta)), [selfupdate.STAGED])
+        self.assertNotIn(selfupdate.STAGED, os.listdir(self.dir))
+        # a note of the old kind beside the file: used once, moved, removed (BLOCKED too)
+        os.remove(os.path.join(self.meta, selfupdate.STAGED))
+        Path(self.dir, selfupdate.STAGED).write_text(json.dumps(
+            {"version": "9.9.9-beta", "path": os.path.basename(path), "sha256": DIGEST}))
+        Path(self.dir, selfupdate.STAGED + ".tmp").write_text("{")
+        Path(self.dir, selfupdate.BLOCKED).write_text(json.dumps({"version": "9.0.0", "by": "x"}))
+        self.assertEqual(selfupdate.staged("1.5.5-beta", self.me), path)
+        self.assertEqual(selfupdate.blocked(self.me), {"version": "9.0.0", "by": "x"})
+        self.assertFalse([n for n in os.listdir(self.dir) if n in (selfupdate.STAGED, selfupdate.BLOCKED)
+                          or n.endswith(".tmp")])
+        self.assertEqual(sorted(os.listdir(self.meta)), [selfupdate.BLOCKED, selfupdate.STAGED])
+
+    def test_not_packaged_messages_name_the_path(self):
+        env = {}
+        m = selfupdate.not_packaged_message("/tmp/.mount_BeamNGabc/usr/bin/BeamNG.Earth", env)
+        self.assertIn("/tmp/.mount_BeamNGabc/usr/bin/BeamNG.Earth", m)
+        self.assertIn("own AppImage", m)
+        self.assertIn("extracted", selfupdate.not_packaged_message("/h/squashfs-root/AppRun", env))
+        self.assertIn("Host", selfupdate.not_packaged_message("/h/BeamNG.Earth-Host", env))
+        self.assertIn("/h/foo/start.bin", selfupdate.not_packaged_message("/h/foo/start.bin", env))
+        with mock.patch("selfupdate.packaged_path", return_value="/h/squashfs-root/AppRun"):
+            with self.assertRaises(selfupdate.UpdateError) as c:
+                selfupdate.download(FakeNet(), "1.5.5-beta")
+        self.assertIn("squashfs-root", str(c.exception))
+
+    def test_app_path_survives_a_stripped_environment(self):
+        """The mount's binary is what sys.executable is: the AppImage's path comes from BNE_APP_PATH / ARGV0."""
+        mount = "/tmp/.mount_BeamNGx/usr/bin/BeamNG.Earth"
+        self.assertEqual(selfupdate.packaged_path({"BNE_APP_PATH": "/d/B"}, True, mount), "/d/B")
+        self.assertEqual(selfupdate.asset_suffix("/d/B", {"BNE_APP_PATH": "/d/B"}), ".AppImage")
+        me = os.path.join(self.dir, "B")
+        Path(me).write_bytes(b"x")
+        env = {"APPDIR": "/tmp/.mount_BeamNGx", "ARGV0": "./B", "OWD": self.dir}
+        self.assertEqual(selfupdate.packaged_path(env, True, mount), me)
+        env = {"APPIMAGE": me}
+        self.assertEqual(selfupdate.note_app_path(env), me)
+        self.assertEqual(env["BNE_APP_PATH"], me)
+        self.assertEqual(selfupdate.packaged_path({"BNE_APP_PATH": env["BNE_APP_PATH"]}, True, mount), me)
 
     def test_bad_checksum_deleted(self):
         with mock.patch("urllib.request.urlopen", opener(release(), body=b"tampered")):

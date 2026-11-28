@@ -51,6 +51,19 @@ class UpdateAtStart(unittest.TestCase):
         self.assertFalse(r)
         self.assertEqual((self.downloads, self.started), ([], []))
 
+    def test_an_appimage_replaced_in_place_is_started_again(self):
+        """Linux: the download replaced the running file: no staged copy to hand over to, the file itself starts."""
+        import selfupdate
+        started = []
+        with mock.patch.object(selfupdate, "packaged_path", lambda: "/d/My.AppImage"):
+            r = launcher.update_at_start(argparse.Namespace(no_update_check=False), ask=lambda q: "y",
+                                         popup=lambda text: True, packaged=True,
+                                         check=lambda current, net: {"current": "1.0.0", "latest": "1.1.0"},
+                                         download=lambda net, cur, p, prog: ("1.1.0", "/d/My.AppImage"),
+                                         start=lambda path: started.append(path) or True)
+        self.assertTrue(r)
+        self.assertEqual(started, ["/d/My.AppImage"])
+
     def test_up_to_date_or_offline_asks_nothing(self):
         r, asked = self.go(got=None)
         self.assertFalse(r)
