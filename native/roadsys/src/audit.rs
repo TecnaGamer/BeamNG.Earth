@@ -353,7 +353,10 @@ pub struct Metrics { pub m: BTreeMap<&'static str, f64> }
 /// 6: a hand-over lip is one at a lane's own level only: a lane cell within LIP_NEAR_XY of the edge driven within
 ///    LIP_LEVEL of its height (the lane mask is flat: a railway's bed 5-20 cm over the ground 6 m above Fort McHenry's
 ///    east box lanes counted 180-450 lips there, 2026-11-26). Only handover_lip_* move.
-pub const AUDIT_VERSION: f64 = 6.0;
+/// 7 (proposed, 2026-11-27: the user's OK pending): new keys only, tunnel_mouth_jump_* (tunaudit.rs: the drivable height
+///    traced through a mouth, its second difference there: the mouth step counts a floor's own grade as a step); every
+///    other key as in 6.
+pub const AUDIT_VERSION: f64 = 7.0;
 const LIP_NEAR_XY: f64 = 1.0;   // m round a free edge's sample its lane cells are looked for (the cells stop 0.5 m in)
 const LIP_LEVEL: f64 = 1.0;     // m: a lane cell driven within this of the edge's height is at its level
 
