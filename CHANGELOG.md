@@ -147,6 +147,17 @@ What changed in each release of BeamNG.Earth, newest first.
 - Reduced the chance of snow showing where it has not really snowed (with Winter on): mountains no longer turn white
   from their climate alone (mapped glaciers and ice stay), and the snow worked out for the heights above a place's own
   ground no longer whitens higher mountains in view.
+- Reduced the chance of a saved area or route staying on "Queued" (GitHub #1573): pre-caching now uses the same
+  fallbacks as driving does when a source is down (Overture's map tiles, Mapterhorn's elevation archives), and an
+  area with items that failed now says why and when it tries again (after 2, 6 and 18 minutes) instead of waiting
+  half an hour with no reason given. An area waiting for another one, or for the world around the car to load, says
+  so too.
+- Saved areas and routes finished on an older version are now checked again after an update, and whatever the new
+  version no longer finds is downloaded again (a route pre-cached on 1.9.1 counted as done on 1.10, so driving it
+  downloaded everything).
+- "Build the world too" in France should now keep its world tiles: France's measured building heights (IGN BD TOPO)
+  are now downloaded ahead with the area (they were refused), and one that cannot be had is tried again later
+  without holding back the rest of the area.
 
 ### Changed
 - Painting roads, car parks and pads into the ground photos should take less time and memory (about half the time
