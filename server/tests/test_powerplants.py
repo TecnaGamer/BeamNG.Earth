@@ -1,4 +1,4 @@
-"""Power plants (powerplants.py, earthfast 646 powerplants.rs, buildings' cooling towers and chimneys): the bundled
+"""Power plants (powerplants.py, earthfast 663 powerplants.rs, buildings' cooling towers and chimneys): the bundled
 index, the map layer's query, the generic kit's layout, the mapped structures' shells, and the plant stream's rows."""
 import math
 import os
@@ -26,7 +26,7 @@ class Index(unittest.TestCase):
         self.assertTrue((np.diff(d["s_lat"]) >= 0).all())
         self.assertTrue(set(np.unique(d["p_fuel"]).tolist()) <= set(range(len(pp.FUELS))))
 
-    @unittest.skipUnless(native(), "earthfast 646")
+    @unittest.skipUnless(native(), "earthfast 663")
     def test_known_plants(self):
         near = {p["name"]: p for p in pp.map_items(53.737, -0.997, 3.0)}
         self.assertIn("Drax Power Station", near)
@@ -34,7 +34,7 @@ class Index(unittest.TestCase):
         gavin = [p for p in pp.map_items(38.935, -82.115, 3.0) if "Gavin" in p["name"]]
         self.assertTrue(gavin and gavin[0]["fuel"] == "C" and not gavin[0]["closed"])
 
-    @unittest.skipUnless(native(), "earthfast 646")
+    @unittest.skipUnless(native(), "earthfast 663")
     def test_map_ranks_by_size_within_radius(self):
         items = pp.map_items(51.0, 10.0, 600.0, max_n=50)
         self.assertEqual(len(items), 50)
@@ -42,14 +42,14 @@ class Index(unittest.TestCase):
         self.assertEqual(mw, sorted(mw, reverse=True))
         self.assertTrue(all(p["km"] <= 600.0 for p in items))
 
-    @unittest.skipUnless(native(), "earthfast 646")
+    @unittest.skipUnless(native(), "earthfast 663")
     def test_box_wraps_the_antimeridian(self):
         lat = np.array([0, 0, 0], np.int32)
         lon = np.array([-179_900_000, 0, 179_900_000], np.int32)
         got = fast._ef.pp_box(lat, lon, -1, 179_000_000, 1, -179_000_000)
         self.assertEqual(list(got), [0, 2])
 
-    @unittest.skipUnless(native(), "earthfast 646")
+    @unittest.skipUnless(native(), "earthfast 663")
     def test_drax_structures(self):
         s = pp.structures(53.72, -1.02, 53.75, -0.98)
         towers = [x for x in s if x["kind"] == pp.KIND_COOLING]
@@ -59,7 +59,7 @@ class Index(unittest.TestCase):
         self.assertTrue(all(x["plant"] >= 0 for x in towers))
 
 
-@unittest.skipUnless(native(), "earthfast 646")
+@unittest.skipUnless(native(), "earthfast 663")
 class Kernels(unittest.TestCase):
     def test_structure_rules(self):
         k = fast._ef.pp_structure(0, 91.0, 0.98, 114.0)
@@ -110,7 +110,7 @@ class Kernels(unittest.TestCase):
         self.assertEqual(fast._ef.pp_seed("a"), 0xAF63DC4C8601EC8C)
 
 
-@unittest.skipUnless(native(), "earthfast 646")
+@unittest.skipUnless(native(), "earthfast 663")
 class Stream(unittest.TestCase):
     def test_rows(self):
         import geotiles
@@ -139,7 +139,7 @@ class Stream(unittest.TestCase):
         self.assertTrue(solids and sources and lights)
 
 
-@unittest.skipUnless(native(), "earthfast 646")
+@unittest.skipUnless(native(), "earthfast 663")
 class Buildings(unittest.TestCase):
     def test_round_cooling_tower_is_a_shell(self):
         import buildings as B

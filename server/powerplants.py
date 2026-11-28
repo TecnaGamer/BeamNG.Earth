@@ -10,7 +10,7 @@ Used by:
   shapes (earthfast pp_layout: the add-on's layout, its pylons left out: powerlines.py draws the real lines);
 - the building pipeline (buildings.tile_buildings): the mapped chimneys OSM has outside Overture (structures_xy).
 
-Kernels: earthfast 646 (powerplants.rs). The index's hash is pinned here (DATA_SHA256) so a new dataset changes the
+Kernels: earthfast 663 (powerplants.rs). The index's hash is pinned here (DATA_SHA256) so a new dataset changes the
 code's fingerprint, and with it every cache keyed by the code (road tiles: the chimneys in their buildings)."""
 import hashlib
 import logging
@@ -31,7 +31,7 @@ FUEL_NAMES = {"C": "coal", "N": "nuclear", "G": "gas", "O": "oil", "B": "biomass
 FLAG_TOWERS_GONE, FLAG_OSM_AREA, FLAG_STATUS_LIST, FLAG_EIA = 1, 2, 4, 8
 KIND_COOLING, KIND_CHIMNEY, KIND_COOLING_CELLS = 0, 1, 2
 KIND_NAMES = {KIND_COOLING: "tower", KIND_CHIMNEY: "stack", KIND_COOLING_CELLS: "cells"}
-NEED = 646
+NEED = 663
 MAP_MAX = 300               # the map layer's most plants at once (the largest first)
 MAP_R_KM_MAX = 2500.0
 # the generic kit (the add-on's thresholds: smaller plants get no kit, only their map icon)

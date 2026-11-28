@@ -1,4 +1,4 @@
-//! Power plants (earthfast 646): the plant index's box query, a mapped cooling tower's / chimney's dimensions and its
+//! Power plants (earthfast 663): the plant index's box query, a mapped cooling tower's / chimney's dimensions and its
 //! shell mesh for the building pipeline, and the generic plant kit for plants nothing of which is mapped.
 //!
 //! The generic layout is devo343's Earth Power Plants add-on's `M.layout` (used with the author's permission,

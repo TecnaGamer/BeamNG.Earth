@@ -1939,7 +1939,7 @@ POWER_SINK_M = 1.0          # m under the lowest ground
 
 def _power_dims(ring, cls, h):
     """(kind, height, r_base, r_throat, z_throat share, r_top, centre) of a tower / chimney footprint, or None."""
-    fast.require(646, "pp_structure")
+    fast.require(663, "pp_structure")
     r = np.asarray(ring, np.float64)[:, :2]
     if len(r) > 3 and np.allclose(r[0], r[-1]):
         r = r[:-1]
