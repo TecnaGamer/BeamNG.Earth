@@ -27,7 +27,7 @@ ICY = ("ice", "black_ice", "wet_ice", "frost")
 # snow.rs selftest(seed 1, 10,000 records): Linux (rustc, the .so) and Windows (the same file cross-built, run under
 # Wine) gave this number (~/bnge-tests/winter/w1/snowdet/build_win.sh); a kernel change that is meant to change the
 # state changes it too: run the harness on both, then update it here
-SELFTEST_1_10000 = 0xA84BF5DBABA3307A   # (642: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2)
+SELFTEST_1_10000 = 0xA84BF5DBABA3307A   # (656: the road water film cap, evaporation, black ice from 0.05 mm: grip pass 2)
 
 NATIVE = getattr(fast._ef, "VERSION", 0) >= snow.NATIVE if fast._ef is not None else False
 
@@ -124,7 +124,7 @@ class MessageTest(unittest.TestCase):
         # 600 m lower the same storm leaves less
         self.assertLess(self.msg("davos", dz=-600, upto=263)["ground"][0], depth)
         # roads: something on the minor ones (the night's refrozen film an hour earlier, black ice; at 263 the pavement
-        # is +0.3 degC and the thin glaze melts: damp, not dry, since the 642 water film), the deck no warmer than the road
+        # is +0.3 degC and the thin glaze melts: damp, not dry, since the 656 water film), the deck no warmer than the road
         night = self.msg("davos", upto=262)
         self.assertTrue(any(r[0] not in ("dry", "damp") for r in night["roads"]), night["roads"])
         self.assertTrue(all(r[0] != "dry" for r in m["roads"][3:]), m["roads"])
@@ -160,10 +160,10 @@ class FakeCover:
         return ("Table", rows, road, ice)
 
     def __init__(self):
-        self.provider = None
+        self.provider, self.climate = None, None
 
-    def set_provider(self, fn):
-        self.provider = fn
+    def set_provider(self, fn, climate=False):
+        self.provider, self.climate = fn, climate
 
 
 @unittest.skipUnless(NATIVE, "needs earthfast 624 (the snow kernel)")
@@ -176,7 +176,7 @@ class W2InterfaceTest(unittest.TestCase):
         def __init__(self):
             self.changes, self.connections = 0, []
 
-        def snow_changed(self):
+        def snow_changed(self, fields=None):
             self.changes += 1
 
     class Conn:
@@ -187,6 +187,12 @@ class W2InterfaceTest(unittest.TestCase):
             self.sent.append(m)
 
     def setUp(self):
+        # (W2's own interface: W3's road look off, whatever an earlier test module imported snowroad with; test_snowcover
+        # imports it under BNE_WINTER=on and its ON stayed True: the 15 road shares instead of 5 when run before this)
+        import snowroad
+        on = snowroad.ON
+        snowroad.ON = False
+        self.addCleanup(setattr, snowroad, "ON", on)
         self.cover = FakeCover()
         self.svc = snow.Service(fetch=FakeHourly(), mode="light", cover=self.cover)
         self.server = self.Server()
