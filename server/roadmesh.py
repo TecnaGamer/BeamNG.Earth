@@ -831,6 +831,18 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
             np.array(oid, np.int64), np.array(gid, np.int64), np.array(sh, bool), np.array(targets, np.int64))
     tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, np.array(
         [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS], np.float64))
+    # (keep_edges: a tunnel's floor inside its own tube, roads._tunnel_chunks, is not pulled in under another deck
+    # over it: its tube is built at the floor's whole width, and the pulled-in edge stood 0.25-0.5 m off its own tube's
+    # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k)
+    at = 0
+    for (r, c) in rb:
+        if r[5] is None:
+            continue
+        k = len(r[0])
+        if c.get("keep_edges"):
+            tl_all[at:at + k] = 0.0
+            tr_all[at:at + k] = 0.0
+        at += k
     cop = None
     if coplanar:
         # (BNE_ROADSHAPE=profile, road revamp v2 P3d / P3e: two decks running along each other in plan whose surfaces

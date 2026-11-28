@@ -11538,7 +11538,56 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
                               np.ascontiguousarray(z), float(hw), float(th), bool(low), bool(m0), bool(m1),
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
                               float(ARCH_SIDE_M + 1.0), not low, *((True,) if band else ()))
+    if MOUTH_HANDOVER and subsea:
+        _spare_mouth_ground(mask, parts, n_own, x0, y0, square, heights, mouths, subsea)
     return mask
+
+
+MOUTH_GROUND_SQUARES = 1.5      # lattice squares in from a box's mouth the ground is the road's (handover.rs D0_SQUARES)
+
+
+def _spare_mouth_ground(mask, parts, n_own, x0, y0, square, heights, mouths, subsea):
+    """(t1k, MOUTH_HANDOVER) mask (tunnel_hole_mask's, in place) with no hole over the ground an underwater box's mouth
+    hands over to: from its end line (and out of it) to MOUTH_GROUND_SQUARES lattice squares in, across the tube's
+    footprint. The hand-over drops the ground under the slab only from there and clears the slab before it (handover.rs
+    zone: the ground is the road there), so a hole there was nothing at all: a crack along the Elbtunnel's north mouths,
+    the slab's end 5-20 cm short of the hole's edge. The parts as tunnel_hole_mask reads them (n_own its own, the rest
+    twin tubes' midlines)."""
+    import roadmesh
+    ny, nx = mask.shape
+    for k_, (fid, spec, xy, z, _lon) in enumerate(parts):
+        pid = str(fid).split("#")[0]
+        th = (heights or {}).get(fid, roadmesh.TUNNEL_H)
+        if pid not in subsea or th >= roadmesh.TUNNEL_H - 0.05:
+            continue
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) < 2 or not np.isfinite(xy).all():
+            continue
+        hw = spec.width / 2 + roadmesh.TUNNEL_SHOULDER + TUNNEL_HOLE_MARGIN
+        m0, m1 = (mouths or {}).get(fid, (True, True))
+        for on, line in ((m0, xy), (m1, xy[::-1])):
+            if not on:
+                continue
+            d = line[1:] - line[0]
+            far = np.flatnonzero(dnp.hypot(d[:, 0], d[:, 1]) > 0.5)
+            if not len(far):
+                continue
+            tin = d[far[0]] / float(dnp.hypot(*d[far[0]]))      # (into the box)
+            p = line[0]
+            reach = hw + MOUTH_GROUND_SQUARES * square + 2.0
+            i0 = max(int(np.floor((p[0] - reach - x0) / square)), 0)
+            i1 = min(int(np.ceil((p[0] + reach - x0) / square)), nx - 1)
+            j0 = max(int(np.floor((p[1] - reach - y0) / square)), 0)
+            j1 = min(int(np.ceil((p[1] + reach - y0) / square)), ny - 1)
+            if i1 < i0 or j1 < j0:
+                continue
+            gx = x0 + np.arange(i0, i1 + 1) * square
+            gy = y0 + np.arange(j0, j1 + 1) * square
+            qx, qy = np.meshgrid(gx - p[0], gy - p[1])
+            along = qx * tin[0] + qy * tin[1]
+            lat = np.abs(qx * tin[1] - qy * tin[0])
+            spare = (along < MOUTH_GROUND_SQUARES * square) & (along > -reach) & (lat <= hw)
+            mask[j0:j1 + 1, i0:i1 + 1] &= ~spare
 
 
 ARCH_SIDE_M = 1.0           # m beside a low arch's tube its soil is raised too
@@ -12963,6 +13012,11 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             # of the next section's: 66 -> 30 crack points there) put the dry tunnels' wider slabs into
                             # their walls' and openings' room: 12 more of them worse on the drivability keys)
                             ch["slab_pad"] = BOX_FLOOR_PAD_M
+                        if look.get("tunnel") and look.get("deck") and UNDERWATER_BOX and not look.get("no_tube"):
+                            # (t1k: a floor in its own tube keeps its whole width under another deck over it: its tube
+                            # does, roadmesh.trim_overlaps; pulled in, its edge stood 0.25-0.5 m off its own tube's
+                            # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes)
+                            ch["keep_edges"] = True
                         if look.get("tunnel") and look.get("deck") and joints:
                             # (t1j: a floor's end at a joint with the next section's or part's floor ends on the
                             # joint's own line, as a cut on a tile's edge does: roadmesh.skew_ends' ct0 / ct1)

@@ -329,6 +329,49 @@ def decode(b):
     return out
 
 
+def patch_verts(b, fn):
+    """A shape file's bytes with every standard mesh's vertices replaced by fn(k, verts (n, 3) float32 copy) -> (n, 3)
+    (the k-th mesh; None: as it was), in place: every other byte as it was (its bounds too), compressed again when it
+    was (blockworker._skin_follow). b's own bytes when fn changes nothing."""
+    packed = is_packed(b)
+    raw = bytearray(plain(b))
+    header, end = unpack_one(bytes(raw), 8)
+    s = _Stream(bytes(raw), end)
+    s.float(), s.int(), s.float(), s.float(), s.floats(3), s.floats(6)
+    for _name in SHAPE_VECTORS:
+        s.vector()
+    for _ in range(s.int()):
+        s.next()
+    changed = False
+    for k in range(s.int()):
+        t = s.int()
+        if t == 4:
+            continue
+        if t != 0:
+            raise CdaeError(f"mesh type {t} not supported")
+        s.int(), s.int(), s.int(), s.floats(6), s.floats(3), s.float()
+        for name in MESH_VECTORS:
+            n, size, data = s.vector()
+            if name != "verts" or not n:
+                continue
+            at = s.i - len(data)
+            v = np.frombuffer(data, "<f4").reshape(n, 3).copy()
+            got = fn(k, v)
+            if got is None:
+                continue
+            got = np.ascontiguousarray(np.asarray(got, "<f4").reshape(n, 3))
+            if got.tobytes() != data:
+                raw[at:at + len(data)] = got.tobytes()
+                changed = True
+        s.int(), s.int()
+    if not changed:
+        return b
+    if packed:
+        fast.require(PACK_NATIVE, "compressed shapes (cdae_pack)")
+        return fast._ef.cdae_pack(bytes(raw))
+    return bytes(raw)
+
+
 def mesh_arrays(m):
     """numpy views of a decoded standard mesh: verts (n,3), tverts (n,2), norms (n,3),
     tangents (n,4), indices (k,), primitives (p,3)."""

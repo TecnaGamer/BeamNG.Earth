@@ -3168,12 +3168,13 @@ def geo_stats():
     return dict(_geo_stats)
 
 
-def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None):
+def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None, follow=None):
     """Exact variants of geotile (gx, gy)'s parts for anchor aid (parts: {what: {pivot}}): each shape's vertices moved
     by s (z - pivot) (earthfast.cdae_shear; s = R^T c of geotiles.placement at the pivot), so the mod's rigid
     placement there lands them where the exact world map does. {what: vfs path of rx_<aid>_<key>_<what>.cdae}.
     BNE_ROADSYS=structures: the deck's rebuilt round its ground ends on the anchor's terrain lattice (_deck_handover;
-    zoom: the anchor's DEM zoom, q its height quantum)."""
+    zoom: the anchor's DEM zoom, q its height quantum). follow: a list the deck's drivable tops before and after its
+    hand-over are put in (_skin_follow)."""
     import fast
     import geotiles
     fast.require(geotiles.NEED_CONTENT, "cdae_shear")
@@ -3200,7 +3201,7 @@ def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None
         import roadsys
         if what == "deck" and roadsys.STRUCTURES and zoom is not None and q:
             try:
-                blob = _deck_handover(blob, e["pos"], tile, frame, piv, aid, lat, lon, zoom, q) or blob
+                blob = _deck_handover(blob, e["pos"], tile, frame, piv, aid, lat, lon, zoom, q, follow) or blob
             except Exception as ex:     # (the sheared deck as it was rather than none: logged, counted)
                 log.warning("deck hand-over: geotile %s anchor %s: %s: %s", tile.key, aid, type(ex).__name__, ex)
                 roadsys.HANDOVER_STATS["zone_errors"] += 1
@@ -3236,13 +3237,14 @@ def _anchor_drawn(aid, lat, lon, zoom, box):
 HANDOVER_GRID_MAX = 400_000     # lattice nodes one deck's hand-over may read (beyond: the sheared deck as it was)
 
 
-def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
+def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=None):
     """The deck's exact variant (blob: its sheared shape) rebuilt round its ground ends on anchor aid's terrain lattice
     (BNE_ROADSYS=structures, native/roadsys handover.rs zone): the lattice nodes round each end (roadsys.ends_for_box)
     read as the anchor's terrain blocks read them (heightmap.surface over its drawn ground, quantised by q; their drop,
     roadsys.handover_drop, from the same points), the shape placed rigidly in the anchor's world as the mod places it
     (geotiles.placement), rebuilt there and placed back. Returns the new shape's bytes, or None (no ground end near it,
-    a shape it does not take)."""
+    a shape it does not take). follow: a list (old tops, new tops) is appended to, the drivable tops' up faces (k, 3, 3)
+    in the anchor's world before and after (_skin_follow: the road drawn over them follows the rebuilt slab)."""
     import cdae
     import fast
     import geotiles
@@ -3285,6 +3287,8 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
     fr, drawn, cell_fn, pre, tunnels = _anchor_drawn(aid, lat, lon, zoom, (x0 - 60.0, y0 - 60.0, x1 + 60.0, y1 + 60.0))
     # the decks' ground ends, then (roads.MOUTH_HANDOVER) the underwater boxes' mouths: the floor slab's ends
     got = None
+    W0, T0, M0 = W, T, M
+    grounds = []
     for top, ends in ((tops[0], roadsys.ends_for_box(fr, cell_fn, (x0, y0, x1, y1)) if tops[0] is not None else None),
                       (tops[1], roadsmod.mouth_ends(tunnels, cell_fn, fr, (x0, y0, x1, y1)) if tops[1] is not None else None)):
         if ends is None or not ends.count():
@@ -3297,13 +3301,128 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
                    [[float(a), float(b)] for a, b in np.asarray(geotiles.quad(fr, tile.gx, tile.gy, tile.z), np.float64)])
         new = _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, (x0, y0, x1, y1), q, aid, tile, ref)
         if new is not None:
-            W, UV, T, M = got = new
+            W, UV, T, M = got = new[:4]
+            grounds.append(new[4])
     if got is None:
         return None
+    if follow is not None:
+        top_ids = [t for t in tops if t is not None]
+        follow.append((_up_faces(W0, T0, M0, top_ids), _up_faces(W, T, M, top_ids), grounds))
     back = dnp.matmul(np.asarray(W, np.float64) - off, rot) - np.asarray(pos, np.float64)
     return cdae.encode(back, np.asarray(T, np.int64), uvs=np.asarray(UV, np.float64), material=names,
                        tri_materials=np.asarray(M, np.int64), object_name="road", unaligned=True,
                        split_drawn=roadmeshmod.SURFACE_V2 or roadsurf3.ON)
+
+
+def _up_faces(W, T, M, mats):
+    """(k, 3, 3) the up-facing triangles of soup (W, T, M) whose material is one of mats."""
+    W, T, M = np.asarray(W, np.float64), np.asarray(T, np.int64), np.asarray(M, np.int64)
+    t = W[T[np.isin(M, np.asarray(mats, np.int64))]]
+    if not len(t):
+        return np.zeros((0, 3, 3))
+    n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    return t[n[:, 2] > 0.45 * np.linalg.norm(n, axis=1)]
+
+
+def _lattice_at(grounds, x, y):
+    """The terrain's height at (x, y) from the hand-over zones' lattice grounds [(i0, j0, s, z (ny, nx))] (the block's
+    alternating diagonals by node parity, as the terrain draws it), NaN outside them."""
+    for i0, j0, s, z in grounds:
+        z = np.asarray(z, np.float64)
+        fx, fy = x / s - i0, y / s - j0
+        ix, iy = int(np.floor(fx)), int(np.floor(fy))
+        if not (0 <= ix < z.shape[1] - 1 and 0 <= iy < z.shape[0] - 1):
+            continue
+        u, v = fx - ix, fy - iy
+        a, b, c, d = z[iy, ix], z[iy, ix + 1], z[iy + 1, ix], z[iy + 1, ix + 1]
+        if not np.isfinite([a, b, c, d]).all():
+            continue
+        if (i0 + ix + j0 + iy) % 2 == 1:
+            return float(a + u * (b - a) + v * (c - a) if u + v <= 1.0 else d + (1.0 - u) * (c - d) + (1.0 - v) * (b - d))
+        return float(a + v * (c - a) + u * (d - c) if v > u else a + u * (b - a) + v * (d - b))
+    return float("nan")
+
+
+SKIN_RIDE_M = 0.08          # m over a deck's top a vertex of the road drawn on it lies at most (DECK_SKIN, the markings')
+
+
+def _skin_follow(path, pos, follow):
+    """(t1k) The skin's road shape at path (pos: its entry's place in the anchor's world) with every vertex riding a
+    deck top the hand-over rebuilt (follow: _deck_handover's (old, new) tops) moved with it: on the rebuilt top at its
+    own height over the old one (its skin or marking's lift). The slab's ends at an underwater box's mouth came 2-3 cm
+    lower than the road drawn over them (the hand-over's blend of the end's mismatch); the mouth trace rode the drawn
+    surface inside and the slab outside, a row jump at six mouths. Only the vertices over a face the hand-over made
+    move. Returns whether the file changed."""
+    import cdae
+    olds = [f[0] for f in follow if len(f[0])]
+    news = [f[1] for f in follow if len(f[1])]
+    grounds = [g for f in follow for g in (f[2] if len(f) > 2 else ())]
+    if not olds or not news:
+        return False
+    old, new = np.concatenate(olds), np.concatenate(news)
+    okey = {tuple(np.round(t, 4).ravel()) for t in old}
+    nkey = {tuple(np.round(t, 4).ravel()) for t in new}
+    made = np.array([tuple(np.round(t, 4).ravel()) not in okey for t in new], bool)
+    gone = np.array([tuple(np.round(t, 4).ravel()) not in nkey for t in old], bool)
+    if not made.any() and not gone.any():
+        return False
+    box = np.concatenate([new[made], old[gone]])        # (where the hand-over made faces or took them away)
+    bx0, by0 = box[:, :, 0].min(1), box[:, :, 1].min(1)
+    bx1, by1 = box[:, :, 0].max(1), box[:, :, 1].max(1)
+
+    def heights(tris, x, y):
+        a, b, c = tris[:, 0], tris[:, 1], tris[:, 2]
+        d = (b[:, 0] - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (b[:, 1] - a[:, 1])
+        ok = np.abs(d) > 1e-12
+        d = np.where(ok, d, 1.0)
+        w1 = ((x - a[:, 0]) * (c[:, 1] - a[:, 1]) - (c[:, 0] - a[:, 0]) * (y - a[:, 1])) / d
+        w2 = ((b[:, 0] - a[:, 0]) * (y - a[:, 1]) - (x - a[:, 0]) * (b[:, 1] - a[:, 1])) / d
+        m = ok & (w1 >= -1e-9) & (w2 >= -1e-9) & (w1 + w2 <= 1.0 + 1e-9)
+        return (a[:, 2] + w1 * (b[:, 2] - a[:, 2]) + w2 * (c[:, 2] - a[:, 2]))[m]
+
+    def fn(_k, v):
+        w = v.astype(np.float64) + np.asarray(pos, np.float64)
+        out = v.copy()
+        hit = False
+        near = np.flatnonzero((w[:, 0] >= bx0.min()) & (w[:, 0] <= bx1.max()) & (w[:, 1] >= by0.min()) & (w[:, 1] <= by1.max()))
+        for i in near:
+            x, y, z = w[i]
+            if not ((bx0 <= x) & (bx1 >= x) & (by0 <= y) & (by1 >= y)).any():
+                continue
+            so = (old[:, :, 0].min(1) <= x) & (old[:, :, 0].max(1) >= x) & (old[:, :, 1].min(1) <= y) & (old[:, :, 1].max(1) >= y)
+            zo = heights(old[so], x, y)
+            dz = z - zo
+            dz = dz[(dz >= -0.002) & (dz <= SKIN_RIDE_M)]
+            if not len(dz):
+                continue
+            ride = float(dz.min())
+            zref = z - ride
+            sn = (new[:, :, 0].min(1) <= x) & (new[:, :, 0].max(1) >= x) & (new[:, :, 1].min(1) <= y) & (new[:, :, 1].max(1) >= y)
+            zn = heights(new[sn], x, y)
+            zn = zn[np.abs(zn - zref) <= 0.5]
+            if len(zn):
+                znew = float(zn[np.argmin(np.abs(zn - zref))])
+            else:
+                # (the slab cleared there, the squares before a mouth's drop: the road drawn on the ground they hand
+                # over to, the terrain lattice's own surface)
+                znew = _lattice_at(grounds, x, y)
+                if not np.isfinite(znew) or abs(znew - zref) > 0.5:
+                    continue
+            if abs(znew - zref) > 1e-5:
+                out[i, 2] = np.float32(znew + ride - float(pos[2]))
+                hit = True
+        return out if hit else None
+    try:
+        with open(path, "rb") as f:
+            b = f.read()
+        got = cdae.patch_verts(b, fn)
+    except (OSError, ValueError) as ex:
+        log.warning("skin follow: %s: %s: %s", path, type(ex).__name__, ex)
+        return False
+    if got is b:
+        return False
+    _write_bytes(path, got)
+    return True
 
 
 def _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box, q, aid, tile, ref=None):
@@ -3373,7 +3492,8 @@ def _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box
                                 "drop": np.nan_to_num(dg, nan=-1.0).round(3).tolist(),
                                 "z": np.nan_to_num(zg, nan=-1.0).round(4).tolist()}))
     return (np.ascontiguousarray(np.asarray(p2, np.float64)), np.ascontiguousarray(np.asarray(uv2, np.float64)),
-            np.ascontiguousarray(np.asarray(t2, np.int64)), np.ascontiguousarray(np.asarray(m2, np.int64)))
+            np.ascontiguousarray(np.asarray(t2, np.int64)), np.ascontiguousarray(np.asarray(m2, np.int64)),
+            (i0, j0, s, zg))     # (the anchor's drawn ground: the drops in it already, as its terrain blocks)
 
 
 URGENT_PHOTO_M = 500.0      # a road geotile whose centre is this near its anchor's place: its roof photo fetched urgent
@@ -3440,7 +3560,25 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             info = out["content"][2] if out["content"] is not None else {}
             exact = roadsmod.geo_exact_auto(geotiles.frame(gx, gy), geodesy.EnuFrame(lat, lon), info.get("parts"))
         if exact:
-            out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q)
+            follow = []
+            out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q, follow)
+            if follow and skin and out.get("skin") is not None:
+                # (t1k: the road drawn over the deck follows its hand-over's rebuilt top: the skin written just now,
+                # its digest with the change, so a skin sent before is sent again)
+                import geotiles
+                import json
+                names = geo_names(geotiles.geobox(gx, gy).key, aid)
+                try:
+                    with open(os.path.join(out_dir, names["json"]), encoding="utf-8") as f:
+                        ent = json.loads(f.read()).get("road")
+                except (OSError, ValueError):
+                    ent = None
+                if isinstance(ent, dict) and _skin_follow(os.path.join(out_dir, names["road"]), ent.get("pos", (0, 0, 0)), follow):
+                    info = out["skin"][1]
+                    if isinstance(info, dict) and info.get("h"):
+                        import hashlib
+                        with open(os.path.join(out_dir, names["road"]), "rb") as f:
+                            info["h"] = hashlib.sha1((info["h"] + "|").encode() + f.read()).hexdigest()[:16]
         out["time"] = {"content_s": t1 - t0, "content_cpu": c1 - c0, "skin_s": t2 - t1, "skin_cpu": c2 - c1,
                        "exact_s": time.perf_counter() - t2}
         return out

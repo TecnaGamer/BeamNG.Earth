@@ -518,6 +518,24 @@ class FloorPadTest(unittest.TestCase):
         self.assertTrue(np.allclose(l1[:, 1] - r1[:, 1], 7.0 + 2 * roads.BOX_FLOOR_PAD_M))
 
 
+class KeepEdgesTest(unittest.TestCase):
+    def test_a_floor_in_its_own_tube_keeps_its_width_under_a_deck_over_it(self):
+        """(t1k) roadmesh.trim_overlaps: a tunnel floor in its own tube ("keep_edges") is not pulled in under another
+        deck running along it 1.5 m over it (its tube is built at its whole width); that deck still is."""
+        lo = {"m": "asphalt", "w": 8.0, "tl": 10.0, "p": 0, "deck": True, "fixed": True, "fid": "lo",
+              "n": [[0.0, 0.0, 1.0], [40.0, 0.0, 1.0]]}
+        hi = {**lo, "fid": "hi", "n": [[0.0, 6.0, 2.5], [40.0, 6.0, 2.5]]}
+
+        def widths(chunks):
+            got = roadmesh.trim_overlaps(roadmesh.ribbon_pairs(chunks))
+            return [float(np.max(np.hypot(*(r[0] - r[1]).T))) for r, _c in got]
+        w_lo, w_hi = widths([lo, hi])
+        self.assertLess(w_lo, 8.0 - 1e-6, "pulled in, as before")
+        w_lo2, w_hi2 = widths([{**lo, "keep_edges": True}, hi])
+        self.assertAlmostEqual(w_lo2, 8.0, places=6)
+        self.assertAlmostEqual(w_hi2, w_hi, places=6)
+
+
 class ShallowFullTest(unittest.TestCase):
     def kinds(self, length, cover):
         s = np.arange(0.0, length + 40.0 + 1e-9, 2.0)
