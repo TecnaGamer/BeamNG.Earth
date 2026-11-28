@@ -7331,9 +7331,15 @@ class _Planner:
                 continue
             if feats is None or not len(feats):
                 continue
-            ts = roadsmod.tunnel_specs(feats)
             for i in range(len(feats)):
-                if ts[i] is None:
+                # (by the map's tags and the feature's box first: a neighbour cell's specs ask for its buildings, and
+                # every planned cell asked for its eight neighbours': only a tunnel-tagged road reaching the box is
+                # looked at further)
+                if not any(kd == "tunnel" for _a, _b, kd in roadsmod.tag_level_ranges(feats, i)):
+                    continue
+                if not self._feature_near(feats, i, box):
+                    continue
+                if roadsmod.tunnel_specs(feats)[i] is None:
                     continue
                 fid = str(feats.ids[i])
                 for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
@@ -7371,6 +7377,19 @@ class _Planner:
                                     np.asarray(h, np.float64) - ROAD_LIFT,
                                     np.minimum(np.asarray(h, np.float64) - np.asarray(hg, np.float64), 0.0)))
         return out
+
+    def _feature_near(self, feats, i, box):
+        """Does feature i's line reach the frame box (x0, y0, x1, y1)? By its points' bounds: cheap, no specs."""
+        for part in feats.parts(i):
+            for ring in part:
+                r = np.asarray(ring, np.float64)
+                if len(r) < 2:
+                    continue
+                e_, n_, _ = self.frame.geodetic_to_enu(r[:, 1], r[:, 0], 0.0)
+                e_, n_ = np.asarray(e_), np.asarray(n_)
+                if not (e_.max() < box[0] or e_.min() > box[2] or n_.max() < box[1] or n_.min() > box[3]):
+                    return True
+        return False
 
     @staticmethod
     def _approach_plans(plans, appr):
