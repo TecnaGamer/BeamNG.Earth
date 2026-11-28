@@ -2170,6 +2170,11 @@ local function updateWorld(dt)
       frameMs = fMean and math.floor(fMean * 10 + 0.5) / 10 or nil,
       frameMaxMs = fMax and math.floor(fMax * 10 + 0.5) / 10 or nil,
       cam = c and { x = c.x, y = c.y, z = c.z, fx = c.fx, fy = c.fy, fz = c.fz, fovDeg = c.fovDeg, h = c.h } or nil })
+    -- far tiles a swap named that never came: asked for again (farfield.groupReady; earthd Connection.far_missing)
+    if farfield.takeMissing and farfield.session() == st.sessionId then
+      local miss = farfield.takeMissing()
+      if miss then net.send({ type = 'far_missing', anchorId = farfield.anchorId(), keys = miss }) end
+    end
   end
 
   -- a resync the server could not build (anchor_error: offline, never visited) is asked again

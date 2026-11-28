@@ -853,6 +853,7 @@ ANCHOR_CENTRE_MAX = 21000.0
 # A superseded anchor's files are deleted this long after the new anchor's far_done: the mod
 # still shows (and deletes, time-sliced) old tiles after far_done, and the engine watches
 # loaded files (ge/main.lua onFileChanged), so a shape must not vanish under a live TSStatic.
+FAR_MISSING_MAX = 256       # keys taken from one far_missing message (Connection.far_missing)
 PRUNE_DELAY = 30.0
 # A tile the server swapped out (retired) keeps its files this long: the mod shows it until the swap
 # has run there, and with an import backlog (in-game 2026-10-10, ball drive at ~38 m/s: ~1000 swap
@@ -9622,6 +9623,23 @@ class Connection:
         self.refined, self.node_changed = set(), {}
         log.info("world reset: the mod's level started again, every tile sent anew")
 
+    def far_missing(self, msg):
+        """far_missing {anchorId, keys}: the adds of far_swap groups the mod never had (neither loading nor shown there
+        when the group was due; farfield.lua groupReady). The group waits for them, its old tiles still shown, instead of
+        opening a hole to the sky where they should be (the user's report #1, 2026-11-28, the Stelvio: 536 such adds in
+        one session's game log, each a hole until the place was selected again). They are forgotten as shown here, so
+        the next regroup sends each again. Keys of another anchor, or no longer shown, change nothing."""
+        aid, keys = msg.get("anchorId"), msg.get("keys")
+        if aid is None or aid != self.active or not isinstance(keys, (list, tuple)):
+            return
+        keys = [str(k) for k in keys[:FAR_MISSING_MAX]]
+        n = self._far().forget_shown(aid, keys)
+        if n:
+            log.warning("far tiles the mod never had, sent again: %d of %d (%s%s)", n, len(keys),
+                        ", ".join(keys[:6]), " ..." if len(keys) > 6 else "")
+            self._regroup()
+            self.wake.set()
+
     def build_far_geo(self, kind):
         """The far geotile tracker's build(gx, gy) of kind (Server.build_far_geo)."""
         return lambda gx, gy: self.s.build_far_geo(kind, gx, gy)
@@ -10045,6 +10063,8 @@ class Connection:
         elif kind == "world_reset":             # the mod's level started again after another one (the level took
             self.release_legacy_terrain()
             self.forget_world()                 # every tile): all sent again
+        elif kind == "far_missing":             # far tiles a far_swap named that the mod never had: sent again
+            self.far_missing(msg)
         elif kind == "roads_reset":             # the mod dropped its roads (settings): send them all again
             self.roads.close()
             self.roads = road_tracker(self)

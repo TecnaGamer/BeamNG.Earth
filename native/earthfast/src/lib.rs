@@ -7805,6 +7805,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 523: v2 P3c (profile_pin_field: each approach's pin weight local to its own line and abutment)
     // 529: try598 with 526 and 523 (P3c) merged; 525, 527, 528 are other branches'
     m.add_function(wrap_pyfunction!(railprof::rail_profile, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_tunnel_bed, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_approach_rays, m)?)?;
     // 525: the full port's railways.profile (railprof: the beds, the decks' approach levels, the underpasses'
     // clearance and the decks run out along the track in one call; the ground stays the caller's)
@@ -7970,6 +7971,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
     // black ice from a 0.05 mm film (grip pass 2)
-    m.add("VERSION", 656)?;
+    // 662: rail_profile's 12th constant (TUNNEL_NEED_M: a rail tunnel's bed under the ground, railprof tunnel_bed) and
+    // FarState.forget_shown (a far tile the mod never had: sent again, the user's report #1, 2026-11-28) and
+    // rail_tunnel_bed (railprofile.tunnel_beds: a tunnel chain laid once, the same in every window)
+    m.add("VERSION", 662)?;
     Ok(())
 }
