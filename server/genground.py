@@ -38,11 +38,14 @@ rings, the warm-up or the prefetch, nor for the roofs, squares or street fronts 
 Off (BNE_GEN_GROUND=off: the settings page's "Aerial photos", srvrestart.apply_ground_source; as every build before
 2026-11-27 by default): the 1 m photos, byte for byte the path of before.
 Keys: on is the default and adds nothing to the environment, and BNE_GEN_GROUND=on (a hand-set or older dev
-variable) means the same (revisit.UNKEYED_VALUES): the same keys, so the shared decision archives, the bake packs and
+variable, or any value but an off one) means the same (revisit.KEYED_ONLY_OFF; off keyed as "off" whatever its
+spelling): the same keys, so the shared decision archives, the bake packs and
 the BeamMP plans shares (plans_switches_key) are the defaults' (the planning never reads the switch:
 tests/test_plan_neutral.py; its one way into the road specs, roadsurf's verdicts from the photos on the disk, is in
-their keys per cell, roadsurf.cell_tags). Off is a keyed build switch (revisit.code_key, switches_key,
-plans_switches_key). What it changes is in its items' own keys as well: the base photos' (genground part and the
+their keys per cell, roadsurf.cell_tags). Off is a build switch of code_key and switches_key but plan-neutral
+(revisit.PLAN_NEUTRAL, tests/test_plan_neutral.py: the static guard with its photo-pipeline state allowed and checked,
+GATED_WRITES_OK / GATED_CALLS_OK, and the corpus's plans and facts identical): a player on the photos reads the same
+shared archives, packs and shares. What it changes is in its items' own keys as well: the base photos' (genground part and the
 chain, earthd.Server.base_revisit_key), the far textures' (far_key), the roofs' building tiles (code_key's switch).
 Every input is map data whose versions are in the base photo's key (mapdata.versions()); a photo made before some of
 it was on disk is marked (GEN_PENDING) and made again once it is.

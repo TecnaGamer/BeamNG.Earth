@@ -373,8 +373,8 @@ You can help support development by reporting [issues](https://github.com/TecnaG
     satellite colour and the map, with no 1 m photos to download: places load faster, most where the photo servers
     are slow or have no photos, but the ground shows less real detail where the map has none (unmapped ponds, drives
     and yards, crop stripes). Aerial photos uses the real 1 m photos where a free source exists; each square then
-    waits for its photo downloads, and the prebuilt shared world data is made for the default, so first visits load
-    more slowly. From the next world server restart. `BNE_GEN_GROUND=off` forces the photos.
+    waits for its photo downloads. Either way the prebuilt shared road data is used. From the next world server
+    restart. `BNE_GEN_GROUND=off` forces the photos.
   - **Ground grid** (1 m / 2 m): how fine the ground you drive on is. 2 m (the Low and Medium presets) loads a
     quarter of the data each time the ground moves with you: shorter hitches while driving, at the cost of softer
     small bumps and road edges; from the next world server restart (Restart world server, below).
