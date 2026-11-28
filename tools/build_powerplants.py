@@ -633,7 +633,154 @@ def build(inputs, osm_dir, out=OUT):
     return prov
 
 
+# --- the weekly data-repo build (BeamNG.Earth-data .github/workflows/powerplants.yml) ----------------------------------
+OVERPASS = ("https://overpass-api.de/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter",
+            "https://overpass.kumi.systems/api/interpreter")
+OVERPASS_HOSTS = {"overpass-api.de", "maps.mail.ru", "overpass.kumi.systems"}
+BAND_DEG = 15
+MAX_BAND_BYTES = 256 << 20
+# Plants any build must hold (validate): (name word, lat, lon, fuel letter, mapped cooling towers at least)
+ANCHORS = (("drax", 53.737, -0.997, "B", 12), ("gavin", 38.935, -82.116, "C", 2), ("cattenom", 49.416, 6.218, "N", 4),
+           ("niederau", 50.996, 6.670, "C", 6), ("irsching", 48.766, 11.584, "G", 0))
+GROWTH = (0.9, 1.15)        # a build's plants and structures against the published one's: at most this much change
+
+
+def fetch_osm(out_dir, tries=9, wait_s=90):
+    """The Overpass export of the mapped chimneys and cooling towers, one file per BAND_DEG of longitude (out tags bb),
+    each checked as JSON with no runtime error remark; mirrors in turn, waits between tries. Exits on a band that never
+    came."""
+    import time
+    from urllib.parse import urlencode, urlparse
+    os.makedirs(out_dir, exist_ok=True)
+    for lo in range(-180, 180, BAND_DEG):
+        hi = lo + BAND_DEG
+        out = os.path.join(out_dir, f"band_{lo}.json")
+        q = (f'[out:json][timeout:400][maxsize:268435456];(nwr["man_made"="chimney"](-90,{lo},90,{hi});'
+             f'nwr["man_made"="cooling_tower"](-90,{lo},90,{hi});nwr["tower:type"="cooling"](-90,{lo},90,{hi}););'
+             f'out tags bb;')
+        for k in range(tries):
+            url = OVERPASS[k % len(OVERPASS)]
+            assert urlparse(url).hostname in OVERPASS_HOSTS
+            try:
+                req = urllib.request.Request(url, data=urlencode({"data": q}).encode(),
+                                             headers={"User-Agent": "BeamNG.Earth-data-build"})
+                with urllib.request.urlopen(req, timeout=900) as r:
+                    body = r.read(MAX_BAND_BYTES + 1)
+                if len(body) > MAX_BAND_BYTES:
+                    raise ValueError("band too large")
+                d = json.loads(body)
+                remark = str(d.get("remark") or "")
+                if "error" in remark.lower() or "runtime" in remark.lower():
+                    raise ValueError(remark[:200])
+                if not isinstance(d.get("elements"), list):
+                    raise ValueError("no elements")
+                with open(out + ".part", "wb") as f:
+                    f.write(body)
+                os.replace(out + ".part", out)
+                print(f"band {lo}: {len(d['elements'])} elements", flush=True)
+                break
+            except Exception as e:      # (a busy server: the next mirror, later)
+                print(f"band {lo} try {k + 1}: {type(e).__name__}: {str(e)[:160]}", flush=True)
+                time.sleep(wait_s)
+        else:
+            sys.exit(f"band {lo}: no answer after {tries} tries")
+
+
+def stage(inputs, osm_dir, out_dir, version):
+    """The published form in out_dir: power_plants.npz, provenance.json and manifest.json (format 1, name, version,
+    build: 16 hex of the npz's SHA-256, plants, structures, files [{path, size, sha256}])."""
+    os.makedirs(out_dir, exist_ok=True)
+    npz = os.path.join(out_dir, "power_plants.npz")
+    prov = build(inputs, osm_dir, npz)
+    os.replace(os.path.join(out_dir, "power_plants.provenance.json"), os.path.join(out_dir, "provenance.json"))
+    digest = sha256(npz)
+    m = {"format": 1, "name": "powerplants", "version": version, "build": digest[:16],
+         "plants": prov["counts"]["plants"], "structures": sum(prov["counts"]["structures"].values()),
+         "files": [{"path": "power_plants.npz", "size": os.path.getsize(npz), "sha256": digest}]}
+    with open(os.path.join(out_dir, "manifest.json"), "w", encoding="utf-8", newline="\n") as f:
+        json.dump(m, f, indent=1, sort_keys=True)
+        f.write("\n")
+    return m
+
+
+def validate(out_dir, previous=None):
+    """A staged build checked before it may be published: the npz's columns (the server's own reader rules), the
+    anchors (ANCHORS: known plants with their mapped towers), and its counts against the published build's manifest
+    (previous: within GROWTH). Exits non-zero with the reasons."""
+    bad = []
+    with open(os.path.join(out_dir, "manifest.json"), encoding="utf-8") as f:
+        m = json.load(f)
+    npz = os.path.join(out_dir, "power_plants.npz")
+    if sha256(npz) != m["files"][0]["sha256"] or os.path.getsize(npz) != m["files"][0]["size"]:
+        bad.append("the npz is not the manifest's")
+    with np.load(npz, allow_pickle=False) as z:
+        d = {k: np.array(z[k]) for k in z.files}
+    for key, prefix in (("p_lat", "p_"), ("s_lat", "s_")):     # (the server's reader rules: powerplants.validate)
+        rows = len(d[key])
+        if any(len(v) != rows for c, v in d.items() if c.startswith(prefix) and c != "p_name_off") \
+                or (np.diff(d[key]) < 0).any():
+            bad.append(f"{prefix} columns: lengths or latitude order")
+    if len(d["p_name_off"]) != len(d["p_lat"]) + 1 or int(d["p_name_off"][-1]) != len(d["names"]):
+        bad.append("names")
+    n, k = len(d["p_lat"]), len(d["s_lat"])
+    if n != m["plants"] or k != m["structures"]:
+        bad.append("counts differ from the manifest's")
+    names = d["names"].tobytes()
+    off = d["p_name_off"]
+    lat, lon = d["p_lat"] / 1e6, d["p_lon"] / 1e6
+    for word, la, lo, fuel, towers in ANCHORS:
+        near = np.flatnonzero((np.abs(lat - la) < 0.05) & (np.abs(lon - lo) < 0.08))
+        hit = [i for i in near if word in names[off[i]:off[i + 1]].decode("utf-8", "replace").lower()]
+        if not hit:
+            bad.append(f"anchor {word}: missing")
+            continue
+        i = hit[0]
+        if FUELS[int(d["p_fuel"][i])] != fuel:
+            bad.append(f"anchor {word}: fuel {FUELS[int(d['p_fuel'][i])]}, not {fuel}")
+        got = int(((d["s_plant"] == i) & (d["s_kind"] == KIND_COOLING)).sum())
+        if got < towers:
+            bad.append(f"anchor {word}: {got} mapped cooling towers, fewer than {towers}")
+    if previous:
+        with open(previous, encoding="utf-8") as f:
+            pm = json.load(f)
+        for key in ("plants", "structures"):
+            r = m[key] / max(1, pm[key])
+            if not GROWTH[0] <= r <= GROWTH[1]:
+                bad.append(f"{key}: {m[key]} against the published {pm[key]} ({r:.3f}x)")
+    for b in bad:
+        print("REFUSED:", b)
+    if bad:
+        sys.exit(1)
+    print(f"ok: {n} plants, {k} structures, every anchor")
+
+
 if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] in ("fetch-osm", "stage", "validate"):
+        ap = argparse.ArgumentParser(description="the weekly data-repo build")
+        sub = ap.add_subparsers(dest="cmd", required=True)
+        p_ = sub.add_parser("fetch-osm")
+        p_.add_argument("out_dir")
+        p_ = sub.add_parser("stage")
+        p_.add_argument("--inputs", required=True)
+        p_.add_argument("--osm", required=True)
+        p_.add_argument("--out", required=True)
+        p_.add_argument("--version", required=True)
+        p_.add_argument("--fetch", action="store_true")
+        p_ = sub.add_parser("validate")
+        p_.add_argument("out_dir")
+        p_.add_argument("--previous")
+        a = ap.parse_args()
+        if a.cmd == "fetch-osm":
+            fetch_osm(a.out_dir)
+        elif a.cmd == "stage":
+            if not re.fullmatch(r"v[1-9][0-9]{0,3}", a.version):
+                sys.exit("bad version")
+            if a.fetch:
+                fetch(a.inputs)
+            print(json.dumps(stage(a.inputs, a.osm, a.out, a.version)))
+        else:
+            validate(a.out_dir, a.previous)
+        sys.exit(0)
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--inputs", required=True)
     ap.add_argument("--osm", required=True)

@@ -1,7 +1,16 @@
 """Power plants (the user, 2026-11-27: devo343's Earth Power Plants add-on built in, with the author's permission):
 the world's thermal plants and their mapped cooling towers and chimneys from the bundled power_plants.npz
 (tools/build_powerplants.py: OpenStreetMap through GMWID, GPPD, GEM, GeoNuclearData, powerplantmatching and the add-on's
-hand-checked list; ODbL, CREDITS.md). No runtime network.
+hand-checked list; ODbL, CREDITS.md), and its weekly rebuild published by the data repo (the powerplants workflow:
+<tile host>/powerplants/<version>/, named by cdn.json's {"powerplants": {"enabled": true, "version": "vN"}}; winterpacks.Pack
+reads it: the manifest decided once per server run, the file checked against its size and SHA-256 and pinned on disk).
+
+Two sources, by what is kept across runs:
+- the BUNDLED index (pinned: DATA_SHA256, in the code's fingerprint) for the building tiles, which are cached by the
+  code: their mapped towers and chimneys change with an app update, never under a cached tile;
+- the PUBLISHED weekly index, when the switch names one and it reads, else the bundled one (the pinned fallback), for
+  what lives only for a server run: the map layer and the plant stream (plumes, stand-ins, the generic kit).
+  (A tower mapped this week has its plume before its shell: the two meet again at the next app release.)
 
 Used by:
 - the world map's "Power plants" layer (earthd plants -> plants_result: map_items);
@@ -45,8 +54,130 @@ STACK_D_PER_H = 1 / 16.0
 CELLS_MOUTH_R = 14.0        # m: a mechanical-draft cell bank's plume radius when its size is unknown
 CELLS_H = 18.0
 
+ENV = "BNGE_POWERPLANTS"      # "off": the bundled index only; "vN": that published version
+LOCAL_ENV = "BNGE_POWERPLANTS_DIR"
+FILE = "power_plants.npz"
+MAX_PLANTS, MAX_STRUCTS = 200_000, 2_000_000
+MAX_FILE = 64 << 20
+
 _data = None
+_live = None                # the published index (dict), False: none this run, None: not decided
+_live_id = None
+_pack = None
 _lock = threading.Lock()
+
+
+def validate(d):
+    """d (the npz's arrays) checked: the columns, their lengths and dtypes, sorted by latitude; else ValueError."""
+    need = {"p_lat": "i", "p_lon": "i", "p_fuel": "u", "p_state": "u", "p_flags": "u", "p_mw": "f", "p_closed": "i",
+            "p_radius": "f", "p_osm": "i", "p_osm_type": "u", "p_name_off": "i", "names": "u", "s_lat": "i",
+            "s_lon": "i", "s_kind": "u", "s_height": "f", "s_diam": "f", "s_osm": "i", "s_osm_type": "u",
+            "s_building": "u", "s_plant": "i"}
+    for k, kind in need.items():
+        if k not in d or d[k].dtype.kind != kind or d[k].ndim != 1:
+            raise ValueError(f"power plants index: column {k}")
+    n, m = len(d["p_lat"]), len(d["s_lat"])
+    if not 0 < n <= MAX_PLANTS or not 0 <= m <= MAX_STRUCTS:
+        raise ValueError("power plants index: row counts")
+    if any(len(d[k]) != n for k in need if k.startswith("p_") and k != "p_name_off") \
+            or len(d["p_name_off"]) != n + 1 or any(len(d[k]) != m for k in need if k.startswith("s_")):
+        raise ValueError("power plants index: columns of different lengths")
+    if (np.diff(d["p_lat"]) < 0).any() or m and (np.diff(d["s_lat"]) < 0).any():
+        raise ValueError("power plants index: not sorted by latitude")
+    if int(d["p_name_off"][-1]) != len(d["names"]) or (np.diff(d["p_name_off"]) < 0).any() \
+            or int(d["p_fuel"].max()) >= len(FUELS) or (d["s_plant"] >= n).any() or (d["s_plant"] < -1).any():
+        raise ValueError("power plants index: names, fuels or plant references")
+    return d
+
+
+def _read_npz(body_or_path):
+    import io
+    src = io.BytesIO(body_or_path) if isinstance(body_or_path, (bytes, bytearray)) else body_or_path
+    with np.load(src, allow_pickle=False) as z:
+        d = {k: np.array(z[k]) for k in z.files}
+    validate(d)
+    for a in d.values():
+        a.flags.writeable = False
+    return d
+
+
+def check_manifest(m, version=None):
+    """m when it is a manifest of the published index (and version) this reader understands, else None."""
+    import winterpacks
+    if not isinstance(m, dict) or m.get("format") != 1 or m.get("name") != "powerplants":
+        return None
+    if not winterpacks.VERSION_RE.fullmatch(str(m.get("version"))) or (version and m["version"] != version):
+        return None
+    if not winterpacks.BUILD_RE.fullmatch(str(m.get("build"))):
+        return None
+    f = m.get("files")
+    if not isinstance(f, list) or len(f) != 1 or not isinstance(f[0], dict) or f[0].get("path") != FILE \
+            or not winterpacks._entry_ok(f[0].get("size"), f[0].get("sha256")) or f[0]["size"] > MAX_FILE:
+        return None
+    for k, top in (("plants", MAX_PLANTS), ("structures", MAX_STRUCTS)):
+        v = m.get(k)
+        if not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= top:
+            return None
+    return m
+
+
+def configure(cache_dir, fetcher, local=None):
+    """The process's reader of the published index (mapdata.MapData: its cache folder and fetcher)."""
+    global _pack, _live, _live_id
+    import winterpacks
+
+    class _Pack(winterpacks.Pack):
+        ROOT = "powerplants"
+
+        def env_value(self):
+            return os.environ.get("BNGE_POWERPLANTS", "")
+
+        def check(self, m, version=None):
+            return check_manifest(m, version)
+
+    with _lock:
+        _pack = _Pack(cache_dir, fetcher, "powerplants", local or os.environ.get(LOCAL_ENV) or None)
+        _live, _live_id = None, None
+
+
+def _published():
+    """The published index (dict) in use this run, or None (off, not named, not had, or it does not read)."""
+    global _live, _live_id
+    with _lock:
+        if _live is not None:
+            return _live or None
+        pack = _pack
+    got, ident = False, None
+    if pack is not None:
+        m = pack.manifest()
+        if m is not None:
+            f = m["files"][0]
+            body = pack.file(FILE, f["size"], f["sha256"])
+            try:
+                if body is None:
+                    raise ValueError("its file not had")
+                d = _read_npz(body)
+                if len(d["p_lat"]) != m["plants"] or len(d["s_lat"]) != m["structures"]:
+                    raise ValueError("row counts differ from the manifest's")
+                got, ident = d, pack.version()
+            except (ValueError, KeyError, OSError) as e:
+                log.info("power plants: the published index is not used this run (%s)", e)
+    with _lock:
+        if _live is None:       # (a file not had is asked again only at the next run: one source per run)
+            _live, _live_id = got, ident
+        return _live or None
+
+
+def identity(live=True):
+    """The index in use: "<version>-<build>" of the published one, else "bundled-<16 hex>" (live=False: always the
+    bundled one, the building tiles')."""
+    if live and _published() is not None:
+        return _live_id
+    return "bundled-" + DATA_SHA256[:16]
+
+
+def _src(live):
+    return (_published() if live else None) or _load()
 
 
 def _load():
@@ -56,20 +187,11 @@ def _load():
         if _data is None:
             try:
                 with open(PATH, "rb") as f:
-                    digest = hashlib.sha256(f.read()).hexdigest()
-                if DATA_SHA256 != "PENDING" and digest != DATA_SHA256:
+                    body = f.read()
+                digest = hashlib.sha256(body).hexdigest()
+                if digest != DATA_SHA256:
                     raise ValueError(f"power_plants.npz differs from its pinned hash ({digest})")
-                with np.load(PATH, allow_pickle=False) as z:
-                    d = {k: np.array(z[k]) for k in z.files}
-                n, m = len(d["p_lat"]), len(d["s_lat"])
-                if any(len(d[k]) != n for k in d if k.startswith("p_") and k != "p_name_off") \
-                        or len(d["p_name_off"]) != n + 1 or any(len(d[k]) != m for k in d if k.startswith("s_")):
-                    raise ValueError("power_plants.npz: columns of different lengths")
-                if n and (np.diff(d["p_lat"]) < 0).any() or m and (np.diff(d["s_lat"]) < 0).any():
-                    raise ValueError("power_plants.npz: not sorted by latitude")
-                for a in d.values():
-                    a.flags.writeable = False
-                _data = d
+                _data = _read_npz(body)
             except (OSError, ValueError, KeyError) as e:
                 log.warning("power plants unavailable: %s", e)
                 _data = {}
@@ -80,8 +202,8 @@ def available():
     return _load() is not None
 
 
-def _box(lat_key, lon_key, la0, lo0, la1, lo1, rank=None, max_n=None):
-    d = _load()
+def _box(lat_key, lon_key, la0, lo0, la1, lo1, rank=None, max_n=None, live=False):
+    d = _src(live)
     if d is None or not len(d[lat_key]):
         return np.zeros(0, np.int64)
     fast.require(NEED, "pp_box")
@@ -102,28 +224,28 @@ def _box(lat_key, lon_key, la0, lo0, la1, lo1, rank=None, max_n=None):
     return np.asarray(got, np.int64)
 
 
-def name(i):
-    d = _load()
+def name(i, live=False):
+    d = _src(live)
     a, b = int(d["p_name_off"][i]), int(d["p_name_off"][i + 1])
     return bytes(d["names"][a:b]).decode("utf-8", "replace")
 
 
-def plant(i):
-    """Plant i as a dict: id, lat, lon, fuel (letter), mw (None unknown), closed (bool), closedYear, towersGone, osm,
-    radius (m), name."""
-    d = _load()
+def plant(i, live=False):
+    """Plant i (of the bundled index, live: of the one in use this run) as a dict: id, lat, lon, fuel (letter), mw
+    (None unknown), closed (bool), closedYear, towersGone, osm, radius (m), name."""
+    d = _src(live)
     mw = float(d["p_mw"][i])
-    return {"id": plant_id(i), "lat": int(d["p_lat"][i]) / SCALE, "lon": int(d["p_lon"][i]) / SCALE,
+    return {"id": plant_id(i, live), "lat": int(d["p_lat"][i]) / SCALE, "lon": int(d["p_lon"][i]) / SCALE,
             "fuel": FUELS[int(d["p_fuel"][i])], "mw": None if not math.isfinite(mw) else round(mw),
             "closed": bool(d["p_state"][i]), "closedYear": int(d["p_closed"][i]),
             "towersGone": bool(int(d["p_flags"][i]) & FLAG_TOWERS_GONE),
             "osmArea": bool(int(d["p_flags"][i]) & FLAG_OSM_AREA), "radius": float(d["p_radius"][i]),
-            "name": name(i)}
+            "name": name(i, live)}
 
 
-def plant_id(i):
+def plant_id(i, live=False):
     """A plant's stable id: its OSM element where OSM maps it, else its point (millionths)."""
-    d = _load()
+    d = _src(live)
     osm = int(d["p_osm"][i])
     if osm:
         return "osm:" + "nwr"[int(d["p_osm_type"][i])] + str(osm)
@@ -151,10 +273,10 @@ def map_items(lat, lon, r_km, max_n=MAP_MAX):
     r_km = min(max(float(r_km), 0.1), MAP_R_KM_MAX)
     la0, lo0, la1, lo1 = _deg_box(lat, lon, r_km * 1000.0)
     la0, la1 = max(la0, -90.0), min(la1, 90.0)
-    idx = _box("p_lat", "p_lon", la0, lo0, la1, lo1, rank="p_mw", max_n=max_n * 4)
+    idx = _box("p_lat", "p_lon", la0, lo0, la1, lo1, rank="p_mw", max_n=max_n * 4, live=True)
     out = []
     for i in idx.tolist():
-        p = plant(i)
+        p = plant(i, live=True)
         km = _km(lat, lon, p["lat"], p["lon"])
         if km <= r_km:
             out.append({"id": p["id"], "lat": p["lat"], "lon": p["lon"], "name": p["name"], "fuel": p["fuel"],
@@ -164,25 +286,20 @@ def map_items(lat, lon, r_km, max_n=MAP_MAX):
     return out
 
 
-def structures(la0, lo0, la1, lo1):
+def structures(la0, lo0, la1, lo1, live=False):
     """The mapped towers and chimneys in the box: [{kind, lat, lon, height (None), diam (None), osm ('w123'), building,
-    plant (index or -1)}] (index order)."""
-    d = _load()
+    plant (index or -1)}] (index order; live: of the index in use this run, else the bundled one)."""
+    d = _src(live)
     if d is None:
         return []
     out = []
-    for i in _box("s_lat", "s_lon", la0, lo0, la1, lo1).tolist():
+    for i in _box("s_lat", "s_lon", la0, lo0, la1, lo1, live=live).tolist():
         h, dm = float(d["s_height"][i]), float(d["s_diam"][i])
         out.append({"kind": int(d["s_kind"][i]), "lat": int(d["s_lat"][i]) / SCALE, "lon": int(d["s_lon"][i]) / SCALE,
                     "height": h if math.isfinite(h) else None, "diam": dm if math.isfinite(dm) else None,
                     "osm": "nwr"[int(d["s_osm_type"][i])] + str(int(d["s_osm"][i])),
                     "building": bool(d["s_building"][i]), "plant": int(d["s_plant"][i])})
     return out
-
-
-def _closed_plants(rows):
-    d = _load()
-    return {p for p in rows if p >= 0 and bool(d["p_state"][p])}
 
 
 # --- the building pipeline: mapped chimneys ---------------------------------------------------------------------------
@@ -257,18 +374,18 @@ def kit(p):
 def stream_plants(la0, lo0, la1, lo1, owns=None):
     """The plants in the box for the plant stream: [(index, plant dict, [mapped structures of it])], each plant
     once (owns(lat, lon): whether its point is this geotile's)."""
-    d = _load()
+    d = _src(True)
     if d is None:
         return []
-    idx = _box("p_lat", "p_lon", la0, lo0, la1, lo1).tolist()
+    idx = _box("p_lat", "p_lon", la0, lo0, la1, lo1, live=True).tolist()
     out = []
     for i in idx:
-        p = plant(i)
+        p = plant(i, live=True)
         if owns is not None and not owns(p["lat"], p["lon"]):
             continue
         r = max(p["radius"], 600.0) + 400.0
         b = _deg_box(p["lat"], p["lon"], r)
-        st = [s for s in structures(*b) if s["plant"] == i]
+        st = [s for s in structures(*b, live=True) if s["plant"] == i]
         out.append((i, p, st))
     return out
 

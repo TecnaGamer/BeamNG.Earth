@@ -162,5 +162,59 @@ class Buildings(unittest.TestCase):
         self.assertEqual((spec.cls, spec.height), ("chimney", 259.0))
 
 
+class Published(unittest.TestCase):
+    """The weekly index the data repo publishes: read when the switch names it and it checks, else the bundled one."""
+
+    def _staged(self, tmp, plants_delta=0):
+        import json
+        import shutil
+        d = os.path.join(tmp, "powerplants")
+        os.makedirs(d)
+        shutil.copyfile(pp.PATH, os.path.join(d, pp.FILE))
+        import hashlib
+        body = open(pp.PATH, "rb").read()
+        z = pp._load()
+        m = {"format": 1, "name": "powerplants", "version": "v3", "build": hashlib.sha256(body).hexdigest()[:16],
+             "plants": len(z["p_lat"]) + plants_delta, "structures": len(z["s_lat"]),
+             "files": [{"path": pp.FILE, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}]}
+        with open(os.path.join(d, "manifest.json"), "w") as f:
+            json.dump(m, f)
+        return m
+
+    def tearDown(self):
+        pp.configure(None, None)
+
+    @unittest.skipUnless(native(), "earthfast 663")
+    def test_published_used(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            m = self._staged(tmp)
+            pp.configure(None, None, local=tmp)
+            self.assertEqual(pp.identity(), "v3-" + m["build"])
+            self.assertEqual(pp.identity(live=False), "bundled-" + pp.DATA_SHA256[:16], "the building tiles' source")
+            self.assertTrue(any("Drax" in p["name"] for p in pp.map_items(53.737, -0.997, 3.0)))
+
+    def test_bad_published_falls_back(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            self._staged(tmp, plants_delta=5)        # (the manifest's counts are not the file's)
+            pp.configure(None, None, local=tmp)
+            self.assertTrue(pp.identity().startswith("bundled-"))
+
+    def test_manifest_rules(self):
+        good = {"format": 1, "name": "powerplants", "version": "v12", "build": "0" * 16, "plants": 5, "structures": 0,
+                "files": [{"path": pp.FILE, "size": 10, "sha256": "a" * 64}]}
+        self.assertIsNotNone(pp.check_manifest(good))
+        for k, v in (("version", "w1"), ("name", "nbiskew"), ("format", 2), ("plants", -1)):
+            self.assertIsNone(pp.check_manifest(dict(good, **{k: v})), k)
+        self.assertIsNone(pp.check_manifest(dict(good, files=[{"path": "../x", "size": 10, "sha256": "a" * 64}])))
+
+    def test_validate_refuses_unsorted(self):
+        d = {k: np.array(v) for k, v in pp._load().items()}
+        d["p_lat"] = d["p_lat"][::-1].copy()
+        with self.assertRaises(ValueError):
+            pp.validate(d)
+
+
 if __name__ == "__main__":
     unittest.main()
