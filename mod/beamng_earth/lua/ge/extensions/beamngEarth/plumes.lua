@@ -488,6 +488,7 @@ local function newPlume(rec, g)
   return p
 end
 
+M.MOVE_EPS_M = 0.05       -- m: a source moved less than this is the same one (plantstream.reanchor after transform)
 local function reconcile(id)
   local rec = preferred(id)
   local g = rec and not rec.closed and M.geometry(rec.kind, rec.fuel, rec.r, rec.h) or nil
@@ -503,7 +504,8 @@ local function reconcile(id)
     delBillows(p)              -- (another kind of steam or size: made again, within the budget)
     delEmitters(p)
     p.lvl, p.mode, p.n = nil, nil, nil
-  elseif oldRec.x ~= rec.x or oldRec.y ~= rec.y or oldRec.z ~= rec.z then
+  elseif math.abs(oldRec.x - rec.x) > M.MOVE_EPS_M or math.abs(oldRec.y - rec.y) > M.MOVE_EPS_M
+      or math.abs(oldRec.z - rec.z) > M.MOVE_EPS_M then   -- (a rebase's re-placed sources agree to float noise)
     p.needPlace = true         -- (moved: re-laid in the next frames, within the budget)
     if p.emit then delEmitters(p) end
   end                          -- (the same again, a stream's repeat: nothing)

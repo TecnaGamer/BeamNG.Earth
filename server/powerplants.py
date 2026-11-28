@@ -85,8 +85,13 @@ def _box(lat_key, lon_key, la0, lo0, la1, lo1, rank=None, max_n=None):
     if d is None or not len(d[lat_key]):
         return np.zeros(0, np.int64)
     fast.require(NEED, "pp_box")
-    lo0 = (lo0 + 180.0) % 360.0 - 180.0
-    lo1 = (lo1 + 180.0) % 360.0 - 180.0 if lo1 < 180.0 else 180.0
+    if lo1 - lo0 >= 360.0:
+        lo0, lo1 = -180.0, 180.0
+    else:                       # (both ends wrapped: lo0 > lo1 is a box across the antimeridian, pp_box's wrap)
+        lo0 = (lo0 + 180.0) % 360.0 - 180.0
+        lo1 = (lo1 + 180.0) % 360.0 - 180.0
+        if lo1 == -180.0 and lo0 > -180.0:
+            lo1 = 180.0
     kw = {}
     if rank is not None:
         kw["rank"] = d[rank]
@@ -193,7 +198,10 @@ def structures_xy(frame, x0, y0, x1, y1, margin=60.0):
                                       np.array([y0 - margin, y0 - margin, y1 + margin, y1 + margin], np.float64),
                                       np.zeros(4))
     la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-    rows = structures(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
+    lo_w, lo_e = float(lo.min()), float(lo.max())
+    if lo_e - lo_w > 180.0:     # (a tile across the antimeridian: its east side is the box's start)
+        lo_w, lo_e = float(lo[lo > 0].min()), float(lo[lo < 0].max())
+    rows = structures(float(la.min()), lo_w, float(la.max()), lo_e)
     records, free = {}, []
     pts = [r for r in rows if r["kind"] == KIND_CHIMNEY]
     if not pts:
@@ -203,6 +211,8 @@ def structures_xy(frame, x0, y0, x1, y1, margin=60.0):
         if r["building"] and r["osm"][0] == "w":
             records[r["osm"]] = (KIND_CHIMNEY, r["height"])
             continue
+        if r["height"] is None and r["plant"] < 0:
+            continue            # (a chimney of no plant with no height mapped: a house's, a bakery's; left out)
         d = r["diam"]
         if d is None:
             d = STACK_DEFAULT_D if r["height"] is None else min(max(r["height"] * STACK_D_PER_H, 2.0), 14.0)
@@ -274,7 +284,7 @@ def plume_source(s, fuel):
         if got is None:
             return "cells", (s["height"] or CELLS_H) + 0.5, min(max((d or 28.0) / 2, 6.0), 40.0)
         _k, h, _rb, _rt, _zt, rtop = got
-        return "tower", h + 1.0, rtop * 0.95
+        return "tower", h + 1.0, rtop
     if fuel == "N":
         return None
     dd = d if d is not None else (STACK_DEFAULT_D if s["height"] is None else max(s["height"] * STACK_D_PER_H, 2.0))
@@ -282,7 +292,7 @@ def plume_source(s, fuel):
     if got is None:
         return None
     _k, h, _rb, _rt, _zt, rtop = got
-    return "stack", h + 1.0, rtop * 1.3
+    return "stack", h + 1.0, rtop
 
 
 def geotile_rows(frame, plants, elev):
@@ -332,7 +342,7 @@ def geotile_rows(frame, plants, elev):
             if src is not None and not p["closed"]:
                 kind, mh, r = src
                 row["sources"].append({"id": sid, "kind": kind, "x": round(sx, 2), "y": round(sy, 2),
-                                       "z": round(sz + mh, 2), "r": round(r, 2)})
+                                       "z": round(sz + mh, 2), "r": round(r, 2), "h": round(mh, 2)})
             if src is not None and src[0] in ("tower", "stack"):
                 row["stands"].append({"id": sid, "kind": src[0], "x": round(sx, 2), "y": round(sy, 2),
                                       "z": round(sz, 2), "h": round(src[1] - 1.0, 2),
@@ -346,7 +356,8 @@ def geotile_rows(frame, plants, elev):
                                       "sy": round(b, 4), "sz": round(c, 4)})
             for n_, (kind, kx, ky, kz, r) in enumerate(sources):
                 row["sources"].append({"id": f"{p['id']}:k{n_}", "kind": kind, "x": round(px + kx, 2),
-                                       "y": round(py + ky, 2), "z": round(pz + kz, 2), "r": round(r, 2)})
+                                       "y": round(py + ky, 2), "z": round(pz + kz, 2), "r": round(r, 2),
+                                       "h": round(kz, 2)})
             row["lights"] = [[round(px + lx, 2), round(py + ly, 2), round(pz + lz, 2)] for lx, ly, lz in lights]
         out.append(row)
     return out

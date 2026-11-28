@@ -850,7 +850,7 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "pp")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1959,22 +1959,25 @@ def _power_spec(ring, cls, h, seed):
     if got is None:
         return None
     hh = float(got[1])
+    # (its shape fixed here: later trims of the ring (road clearance, the skyline's simplified outlines) never change
+    # or drop it; bands only on a mapped height, a guessed one is modest and plain)
+    mapped = h is not None and bool(np.isfinite(h))
     return Spec(ring=ring, floors=1, floor_h=hh, height=hh, roof="flat", roof_mat=POWER_LOOK, facade=POWER_LOOK,
                 band=None, shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False, steeple=False,
-                porch=False, cls=cls, deck=False, pitch=None)
+                porch=False, cls=cls, deck=False, pitch=None, pp=tuple(got) + (mapped,))
 
 
 def _power_shell(m, spec, gmin, mat_idx, lite, mats=None):
     """A tower's / chimney's shell on its footprint (earthfast pp_shell) from POWER_SINK_M under its lowest ground.
     mats: the three slots' material tokens (the skyline's (index, colour)), else from mat_idx."""
-    got = _power_dims(spec.ring, spec.cls, spec.height)
+    got = spec.pp
     if got is None:
         return
-    kind, h, rb, rt, zt, rtop, c = got
+    kind, h, rb, rt, zt, rtop, c, mapped = got
     z0 = float(gmin) - POWER_SINK_M
     q, qu, slot = fast._ef.pp_shell(int(kind), float(c[0]), float(c[1]), z0, float(h) + POWER_SINK_M, float(rb),
                                     float(rt), float(zt), float(rtop), POWER_SEGS_LITE if lite else POWER_SEGS,
-                                    POWER_UV_M, True)
+                                    POWER_UV_M, bool(mapped))
     if mats is None:
         mats = [mat_idx[POWER_LOOK], mat_idx[POWER_BAND if kind == 1 else POWER_RIM], mat_idx[POWER_INSIDE]]
     m.quads(np.asarray(q, np.float64), np.asarray(qu, np.float64), np.asarray(slot, np.intp), mats)
@@ -4904,15 +4907,26 @@ def _power_structures(frame, x0, y0, x1, y1, structures):
         return {}, []
 
 
-def _chimney_items(frame, x0, y0, x1, y1, elev, free, own=None):
+def _chimney_items(frame, x0, y0, x1, y1, elev, free, own=None, rings=()):
     """[(Spec, gmin, gmax)] of the mapped chimneys no building outline has (powerplants.structures_xy's free ones),
-    whose point is the tile's."""
+    whose point is the tile's and in no footprint drawn (rings: the tile's, relative to (x0, y0): a chimney node on a
+    boiler house's roof, one mapped as a building part, is the building's own)."""
     out = []
+    paths = None
     for x, y, d, h, _key in free:
         mine = bool(np.asarray(own.owns(np.array([x]), np.array([y])), bool)[0]) if own is not None \
             else (x0 <= x < x1 and y0 <= y < y1)
         if not mine:
             continue
+        if rings:
+            from polygon import Path
+            if paths is None:
+                paths = [(np.asarray(r, np.float64)[:, :2].min(0), np.asarray(r, np.float64)[:, :2].max(0),
+                          Path(np.asarray(r, np.float64)[:, :2])) for r in rings if len(r) >= 3]
+            p_ = np.array([[x - x0, y - y0]])
+            if any(lo_[0] <= p_[0, 0] <= hi_[0] and lo_[1] <= p_[0, 1] <= hi_[1] and P_.contains_points(p_)[0]
+                   for lo_, hi_, P_ in paths):
+                continue
         ring = power_ring(x - x0, y - y0, d)
         la, lo, _ = frame.enu_to_geodetic(ring[:, 0] + x0, ring[:, 1] + y0, np.zeros(len(ring)))
         la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
@@ -5552,7 +5566,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     if tanks:
         out += _tank_items(frame, x0, y0, x1, y1, elev, tanks, tank_used, own)
     if pp_free:
-        out += _chimney_items(frame, x0, y0, x1, y1, elev, pp_free, own)
+        out += _chimney_items(frame, x0, y0, x1, y1, elev, pp_free, own, rings)
     lines = roads_xy if roads_xy else ml_roads_xy
     if lines and out:
         isl = _toll_islands(frame, layers, parts_of, lines, x0, y0)

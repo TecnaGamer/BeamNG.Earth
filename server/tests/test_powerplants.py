@@ -71,6 +71,8 @@ class Kernels(unittest.TestCase):
         self.assertAlmostEqual(fast._ef.pp_structure(0, 100.0, 0.98, float("nan"))[1], 125.0)
         c = fast._ef.pp_structure(1, 28.0, 0.9, 259.0)
         self.assertEqual((c[0], c[1]), (1, 259.0))
+        self.assertEqual(fast._ef.pp_structure(1, 8.0, 1.0, float("nan"))[1], 45.0, "a guessed chimney is modest")
+        self.assertIsNone(fast._ef.pp_structure(1, 3.0, 1.0, 5.0), "a 5 m chimney is a house's")
 
     def test_shell(self):
         q, uv, slot = fast._ef.pp_shell(0, 10.0, 20.0, 5.0, 114.0, 45.0, 27.0, 0.78, 30.0, 32, 6.0, True)

@@ -30,7 +30,8 @@ M.STAND_M = 30000
 M.LIGHT_M = 20000
 M.CHECK_S = 0.5
 M.PER_CHECK = 6
-M.BLINK_S = 1.5          -- the lights' period: on for the first half
+M.BLINK_S = 2.0          -- the lights' period (a multiple of 2 x CHECK_S): on for the first half
+M.HYST_M = 300           -- each distance switch has this much slack (a road winding across one never flips it)
 M.SHAPE_H = { tower = 150, stack = 200 }     -- the kit shapes' heights (the add-on's build_assets.py)
 M.SHAPE_R = { tower = 57, stack = 9.5 }      -- ... and base radii
 M.onCollide = nil        -- (core: roads.markCollisionDirty)
@@ -61,7 +62,7 @@ function M.placeRow(r, pl, yaw)
   for _, s in ipairs(r.sources or {}) do
     if finite(s.x) and finite(s.y) and finite(s.z) then
       local x, y, z = at(s.x, s.y, s.z)
-      p.sources[#p.sources + 1] = { id = s.id, kind = s.kind, x = x, y = y, z = z, r = s.r, fuel = r.fuel,
+      p.sources[#p.sources + 1] = { id = s.id, kind = s.kind, x = x, y = y, z = z, r = s.r, h = s.h, fuel = r.fuel,
         closed = p.closed }
     end
   end
@@ -184,6 +185,7 @@ local function place(key, t, anchor)
         p.solidIds, p.standIds, p.lightIds, p.solidOn, p.collideSaid = o.solidIds, o.standIds, o.lightIds, o.solidOn,
           o.collideSaid
         moveObjects(p)
+        if p.solidOn and M.onCollide then M.onCollide(p.x, p.y) end   -- (a teleport's rebuild came before the move)
       end
       t.plants[#t.plants + 1] = p
     end
@@ -251,15 +253,23 @@ local function nightNow()
   return ok and type(t) == 'table' and M.isNight(t.time)
 end
 
+-- Pure: whether a distance switch is on, with slack (on below lo, off above hi, else as it was).
+function M.band(d, lo, hi, was)
+  if was then return d <= hi end
+  return d <= lo
+end
+
 local function syncPlant(p, cx, cy, budget, night, blinkOn)
   local d = math.sqrt((p.x - cx) ^ 2 + (p.y - cy) ^ 2)
+  local H = M.HYST_M
   -- the kit
-  if #p.solids > 0 and d <= M.KIT_M then
+  local wantKit = #p.solids > 0 and M.band(d, M.KIT_M, M.KIT_M + H, p.solidIds ~= nil)
+  if wantKit then
     if not p.solidIds then
       if budget[1] <= 0 then return end
       p.solidIds = {}
     end
-    local collide = d <= M.SOLID_M
+    local collide = M.band(d, M.SOLID_M - H / 2, M.SOLID_M + H / 2, p.solidOn == true)
     if p.solidOn ~= nil and p.solidOn ~= collide then         -- (solid now / no longer: made again)
       for _, id in pairs(p.solidIds) do deleteId(id) end
       p.solidIds, p.collideSaid = {}, nil
@@ -280,27 +290,30 @@ local function syncPlant(p, cx, cy, budget, night, blinkOn)
     if p.solidOn and M.onCollide then M.onCollide(p.x, p.y) end
     p.solidIds, p.solidOn, p.collideSaid = nil, nil, nil
   end
-  -- stand-ins for its mapped towers and chimneys, past the building tiles
-  local wantStand = #p.stands > 0 and d >= M.STAND_MIN_M and d <= M.STAND_M
-  if wantStand then
+  -- stand-ins for its mapped towers and chimneys past the skyline, each by its own distance
+  if #p.stands > 0 then
     p.standIds = p.standIds or {}
     for i, s in ipairs(p.stands) do
-      if not p.standIds[i] then
+      local ds = math.sqrt((s.x - cx) ^ 2 + (s.y - cy) ^ 2)
+      local has = p.standIds[i] ~= nil
+      local want = M.band(-ds, -M.STAND_MIN_M - H, -M.STAND_MIN_M, has) and M.band(ds, M.STAND_M, M.STAND_M + H, has)
+      if want and not has then
         if budget[1] <= 0 then return end
         budget[1] = budget[1] - 1
         local q = M.standPiece(s)
         local ok, id = pcall(makeStatic, M.shapeOf(q.shape, p.closed), q.x, q.y, q.z, q.yaw, q.sx, q.sy, q.sz, false)
         p.standIds[i] = ok and id or false
+      elseif not want and has then
+        deleteId(p.standIds[i])
+        p.standIds[i] = nil
       end
     end
-  elseif p.standIds then
-    for _, id in pairs(p.standIds) do deleteId(id) end
-    p.standIds = nil
   end
-  -- aviation lights (night only; blinking, sized with distance)
+  -- aviation lights (night only; blinking, sized with distance: set again only when 10 % off)
   local wantLights = night and #p.lights > 0 and d <= M.LIGHT_M
   if wantLights then
     p.lightIds = p.lightIds or {}
+    p.lightSize = p.lightSize or {}
     for i, l in ipairs(p.lights) do
       local id = p.lightIds[i]
       local o = id and scenetree.findObjectById(id)
@@ -310,15 +323,18 @@ local function syncPlant(p, cx, cy, budget, night, blinkOn)
         budget[1] = budget[1] - 1
         local ok, nid = pcall(makeStatic, M.LIGHT_SHAPE, l.x, l.y, l.z, 0, size, size, size, false)
         p.lightIds[i] = ok and nid or false
+        p.lightSize[i] = size
         o = ok and scenetree.findObjectById(nid) or nil
-      else
+      elseif math.abs(size - (p.lightSize[i] or 0)) > 0.1 * size then
         o:setScale(vec3(size, size, size))
+        p.lightSize[i] = size
       end
-      if o and o.setHidden then o:setHidden(not blinkOn) end
+      if o and o.setHidden and p.lightOn ~= blinkOn then o:setHidden(not blinkOn) end
     end
+    p.lightOn = blinkOn
   elseif p.lightIds then
     for _, id in pairs(p.lightIds) do deleteId(id) end
-    p.lightIds = nil
+    p.lightIds, p.lightSize, p.lightOn = nil, nil, nil
   end
 end
 

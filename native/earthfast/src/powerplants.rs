@@ -50,8 +50,9 @@ const TOWER_H_PER_D: f64 = 1.25;                // an unmapped height: this x th
 const TOWER_H: (f64, f64) = (40.0, 210.0);
 const TOWER_RATIO: (f64, f64) = (0.6, 2.4);     // a mapped height outside this x the base: not a hyperbolic tower
 const STACK_D: (f64, f64) = (1.5, 40.0);
-const STACK_H_PER_D: f64 = 16.0;
-const STACK_H: (f64, f64) = (20.0, 300.0);
+const STACK_H_PER_D: f64 = 8.0;                 // an unmapped height: modest (a guess never gets the aviation bands)
+const STACK_H: (f64, f64) = (25.0, 45.0);
+const STACK_MIN_H: f64 = 8.0;                   // a mapped height under this: no chimney (a house's, a typo)
 
 fn clamp(x: f64, a: f64, b: f64) -> f64 { if x < a { a } else if x > b { b } else { x } }
 
@@ -77,6 +78,9 @@ pub fn pp_structure(kind: u8, d: f64, circ: f64, h: f64) -> Option<(u8, f64, f64
         }
         1 => {
             if !(d >= STACK_D.0 && d <= STACK_D.1) {
+                return None;
+            }
+            if h.is_finite() && h > 0.0 && h < STACK_MIN_H {
                 return None;
             }
             let h = if h.is_finite() && h > 0.0 { h } else { clamp(STACK_H_PER_D * d, STACK_H.0, STACK_H.1) };
@@ -151,7 +155,7 @@ pub fn pp_shell<'py>(py: Python<'py>, kind: u8, cx: f64, cy: f64, z0: f64, h: f6
     // outer wall (and, for a tower, the inner wall facing in, a little thinner)
     for w in 0..(if kind == 0 { 2 } else { 1 }) {
         let inner = w == 1;
-        let off = if inner { -0.35_f64.max(-0.01 * rb) } else { 0.0 };
+        let off = if inner { -(0.35_f64.min(0.01 * rb)) } else { 0.0 };
         for k in 0..lv.len() - 1 {
             let (s0, r0, sl) = lv[k];
             let (s1, r1, _) = lv[k + 1];
@@ -272,11 +276,11 @@ pub fn pp_layout(seed: u64, fuel: &str, mw: f64, closed: bool, towers_gone: bool
             let yy = y + r.r(-10.0, 10.0);
             let yaw = r.r(0.0, 360.0);
             k.solid("tower", x, yy, ts, ts, ts, yaw);
-            if !closed { k.sources.push(("tower".into(), x, y, hh + 1.5 * ts, TOWER_SHAPE_TOP * ts * 0.95)); }
+            if !closed { k.sources.push(("tower".into(), x, yy, hh + 1.5 * ts, TOWER_SHAPE_TOP * ts)); }
             let rt = TOWER_SHAPE_TOP * ts;
             for j in 0..3 {
                 let a = (j as f64 * 120.0 + 30.0) * rad;
-                k.lights.push((x + rt * libm::cos(a), y + rt * libm::sin(a), hh + 2.5 * ts));
+                k.lights.push((x + rt * libm::cos(a), yy + rt * libm::sin(a), hh + 2.5 * ts));
             }
         }
         y - rb
@@ -287,7 +291,7 @@ pub fn pp_layout(seed: u64, fuel: &str, mw: f64, closed: bool, towers_gone: bool
         for i in 1..=n {
             let x = x0 + (i as f64 - (n as f64 + 1.0) / 2.0) * 55.0;
             k.solid("stack", x, y, ss, ss, ss, 0.0);
-            if smoke && !closed { k.sources.push(("stack".into(), x, y, hh + 2.4 * ss, STACK_SHAPE_TOP * ss * 1.3)); }
+            if smoke && !closed { k.sources.push(("stack".into(), x, y, hh + 2.4 * ss, STACK_SHAPE_TOP * ss)); }
             k.lights.push((x, y, hh + 3.5 * ss));
             xs.push(x);
         }

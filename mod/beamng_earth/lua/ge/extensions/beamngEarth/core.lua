@@ -1735,7 +1735,10 @@ local function onMessage(msg)
   elseif t == 'plants_drop' then
     M._plantstream().onDrop(msg)
   elseif t == 'plants_result' then           -- the map's power plant layer (settings.uiPlants)
-    if msg.id then M._plantResults = { [msg.id] = { items = msg.items or {}, error = msg.error } } end
+    if msg.id then
+      M._plantResults = M._plantResults or {}
+      M._plantResults[msg.id] = { items = msg.items or {}, error = msg.error }
+    end
   elseif t == 'bldfar_tile' then
     -- far buildings (server buildings.far_tile, --buildings on): render-only, roads.lua
     roads.onFarTile(msg, st.anchorId)
