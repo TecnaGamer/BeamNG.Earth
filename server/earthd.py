@@ -8667,9 +8667,14 @@ class Connection:
             self.send({"type": "update_status", "state": "error", "text": f"{type(e).__name__}: {e}"[:200]})
             return
         log.info("update now: %s downloaded to %s", version, path)
-        self.send({"type": "update_status", "state": "ready", "version": version,
-                   "text": f"BeamNG.Earth {version} is downloaded. Close the game: the next time you start "
-                           f"BeamNG.Earth it starts {os.path.basename(path)}."})
+        mine = selfupdate.packaged_path()
+        if mine and os.path.realpath(mine) == os.path.realpath(path):    # (Linux: the AppImage itself was replaced)
+            text = (f"BeamNG.Earth {version} is installed in {os.path.basename(path)}. Close the game and start "
+                    f"BeamNG.Earth again to use it.")
+        else:
+            text = (f"BeamNG.Earth {version} is downloaded. Close the game: the next time you start "
+                    f"BeamNG.Earth it starts {os.path.basename(path)}.")
+        self.send({"type": "update_status", "state": "ready", "version": version, "text": text})
 
     async def addons_list(self, refresh=False):
         """The Add-ons page's list: 'addons' {addons: [card...], error?} (addons.Addons.cards)."""

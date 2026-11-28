@@ -107,6 +107,13 @@ What changed in each release of BeamNG.Earth, newest first.
   cars they imitate (the same wind moved a simple Covet about three times as far, a simple Midsize ten times as far
   as the real car). The wind our weather sets is now scaled for those cars, per model, so they stay in their lane
   more like a car you drive. A few models whose simple version already drifts like the real car are left alone.
+- **Updating on Linux**: reduced the chance that the update button (in the game or at start) says "not a packaged
+  BeamNG.Earth file" for an AppImage that was renamed or has no extension, or that the world server cannot tell which
+  file is the AppImage; the message now names the file it saw and says what to do (an extracted AppImage and the Host
+  zip cannot update themselves). The AppImage is now replaced in place after the checksum is checked, so you keep your
+  own file name and get no second file (the file and its folder are checked first, and only GitHub's own hosts are
+  followed), and the update's notes (`BeamNG.Earth-update*.json`) are kept in the BeamNG.Earth data folder instead of
+  beside the file (old ones beside it are moved there). Windows keeps its notes beside the .exe.
 - Wet look: reduced the chance of the game freezing for several seconds (over 10 s on the Steam Deck) when rain makes
   the roads wetter or drier. The tyres' skid marks are no longer darkened, the wet look is now applied one material a
   frame instead of a dozen, and the wetness no longer steps back and forth when a shower comes and goes.
