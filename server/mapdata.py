@@ -717,6 +717,11 @@ class MapData:
             return None
         return self._mirror_dir(self.path(_key(key), "roads")) + "." + name
 
+    def layer_stamp(self, key, layer):
+        """The stamp now of cell key's layer file (its size and time; a CIP cell's build), or None (not there): what a
+        product made from the decoded layer is kept by (genground's sun fits on disk, FIT_KIND)."""
+        return self._dec_stamp(layer, str(_key(key)))
+
     def roads_stamp(self, cell):
         """The stamp now of cell's (its string) roads layer file (its size and time), or None (not there)."""
         return self._dec_stamp("roads", cell)

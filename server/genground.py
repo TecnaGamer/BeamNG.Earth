@@ -1048,6 +1048,118 @@ def _imagery_key(imagery):
             bool(getattr(imagery, "finished_only", False)), sigs, quick)
 
 
+# The fits kept on disk (the revisit store, kind FIT_KIND; the Steam Deck, 2026-11-27: a fresh block process spent 5.7
+# CPU-s on the four sun fits of its first block, gg_sun_fit 3.7 of it, every time its pool was replaced mid-drive or the
+# server started again). Only a complete fit is kept (its photo, ground and map data all there: no pending tile, no
+# revisit fault in its scope, nothing missing), never a partial one. Its key (fit_disk_key) holds everything the fit is
+# made from, so a fit read back is the one this code would make now, bit for bit:
+# - the code: revisit.key's code_key (the server's sources, the native module, the build switches: SHADE_VERSION, the
+#   gates, sun_candidates and gg_sun_fit with them) and FIT_DISK_VERSION (the record's layout);
+# - the cell (its frame, square and candidate suns are functions of it and of the code);
+# - the photo by its bytes (the rendered 4 m square, rgb_b: whatever the Sentinel-2 packs, their zooms and versions,
+#   the chain, tone, finished tiles' settings, the season or a quick render made of it);
+# - the ground by its bytes (the DEM's nodes, dn as sampled, before the relief gate: its source, version, the lidar,
+#   the ground filter), or "none" without a DEM;
+# - the occluders' map data (_occluders, read only on a miss): MapData.versions(buildings=True) (Overture's release,
+#   the pipeline, the canopy model's release, the elevation id, the sources' keys ...) and, per cell it reads, the
+#   stamp (size and time, or the CIP build) of its buildings and canopy layer files; a cell in France's BD TOPO area
+#   (its measured heights joined into the outlines once its records are on disk, apart from the file) keeps no fit.
+#   The stamps are read again after the fit is made: changed meanwhile, the fit is not kept.
+FIT_KIND = "sunfit"
+FIT_DISK_VERSION = 1
+
+
+def _digest(a):
+    """A content hash of an array (dtype, shape, bytes), or "none"."""
+    if a is None:
+        return "none"
+    a = np.ascontiguousarray(a)
+    h = hashlib.blake2b(digest_size=16)
+    h.update(f"{a.dtype.str}{a.shape}".encode())
+    h.update(memoryview(a).cast("B"))
+    return h.hexdigest()
+
+
+def _occluder_stamps(md, keys):
+    """[(cell, buildings stamp, canopy stamp)] of the cells _occluders reads, or None when one is not on disk, the map data
+    cannot say (a stand-in), or one lies in BD TOPO's area (fit_disk_key)."""
+    if md is None:
+        return []
+    stamp = getattr(md, "layer_stamp", None)
+    if stamp is None:
+        return None
+    if getattr(md, "bdtopo", None) is not None:
+        import bdtopo
+        if any(bdtopo.covers(k.bounds()) for k in keys):
+            return None
+    out = []
+    for k in keys:
+        b, c = stamp(k, "buildings"), stamp(k, "canopy")
+        if b is None or c is None:
+            return None
+        out.append((str(k), b, c))
+    return out
+
+
+def _occluder_keys(fr, x0, y0, size):
+    """The cells _occluders reads for the square (building_heights' and its canopy's: the same box)."""
+    la, lo, _ = fr.enu_to_geodetic(np.array([x0, x0 + size, x0, x0 + size]), np.array([y0, y0, y0 + size, y0 + size]),
+                                   0.0)
+    return mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
+
+
+def fit_disk_key(key, md, rgb_b, dn, stamps):
+    """The revisit key of cell key's fit made from photo rgb_b, the DEM's nodes dn (None: no DEM) and the occluders'
+    map data (stamps: _occluder_stamps), or None when it cannot be kept (revisit off, no cache folder, no stamps). See
+    FIT_KIND's note."""
+    if not revisit.ON or FIT_KIND in revisit.SKIP or revisit.CACHE_DIR is None or stamps is None:
+        return None
+    try:
+        ver = md.versions(buildings=True) if md is not None else None
+        return revisit.key(FIT_KIND, FIT_DISK_VERSION, str(key), SHADE_VERSION, _digest(rgb_b), _digest(dn),
+                           json.dumps(ver, sort_keys=True, default=str), stamps)
+    except Exception as e:      # (no key: made here, not kept)
+        log.debug("genground: shade fit %s: no disk key: %s: %s", key, type(e).__name__, e)
+        return None
+
+
+def _fit_load(dk):
+    """(row or None, info) of a kept fit, or None."""
+    got = revisit.load(revisit.CACHE_DIR, FIT_KIND, dk)
+    if got is None:
+        return None
+    try:
+        blobs, extra = got
+        info = dict(extra["info"])
+        if "k" in info:
+            info["k"] = tuple(info["k"])
+        if not extra.get("row"):
+            return None, info
+        row = np.frombuffer(blobs["row"], np.float32).copy()
+        return (row if row.shape == (10,) else None), info
+    except Exception as e:      # (an unreadable record: made again)
+        log.debug("genground: kept shade fit: %s: %s", type(e).__name__, e)
+        return None
+
+
+def _fit_store(dk, row, info):
+    blobs = {"row": np.ascontiguousarray(row, np.float32).tobytes()} if row is not None else {}
+    revisit.store(revisit.CACHE_DIR, FIT_KIND, dk, blobs, {"info": info, "row": row is not None})
+
+
+# The timing line (one INFO line a render(): which part of a block's generated ground took the time, for in-game A/Bs)
+_timing = threading.local()
+
+
+def _timed(name, t0, n=0):
+    """Add the time since t0 (perf_counter) and n to this thread's render timing's name."""
+    d = getattr(_timing, "d", None)
+    if d is not None:
+        v = d.setdefault(name, [0.0, 0])
+        v[0] += time.perf_counter() - t0
+        v[1] += n
+
+
 def _fit_key(key, imagery, md, dem):
     """A sun fit's memo key: the cell, SHADE_VERSION, the imagery by its settings (its chain's sources, tone, leaf-on,
     season: not id(), which a new object can reuse once the old one is gone: the mini PC's gate, 2026-11-16), the map
@@ -1076,7 +1188,17 @@ def cell_sun(key, imagery, md, dem, pending=None, missing=None):
             and not (memo[4] and md is not None and all(md.has(k2, layer) for k2, layer in memo[4])):
         if missing is not None and _fit_pending(key, memo[1], memo[4]):
             missing.append((key, SHADE_LAYER))
+        _timed("fit_mem", time.perf_counter(), 1)
         return memo[2], memo[3]
+    t0 = time.perf_counter()
+    with revisit.scope() as b:      # (its own faults, read for the disk: they still count for the builds round it)
+        row, info, how = _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing)
+    _timed(how, t0, 1)
+    return row, info
+
+
+def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
+    """cell_sun's fit made (or read from the disk: FIT_KIND) in revisit scope b: (row, info, "fit_made" / "fit_disk")."""
     import geodesy
     lon0, lat0, lon1, lat1 = key.bounds()
     latc, lonc = (lat0 + lat1) / 2, (lon0 + lon1) / 2
@@ -1107,21 +1229,38 @@ def cell_sun(key, imagery, md, dem, pending=None, missing=None):
         revisit.fault()
         if missing is not None and _fit_pending(key, True, []):
             missing.append((key, SHADE_LAYER))
-        return None, info
-    occ = _occluders(fr, x0, y0, size, nb, md, sub)
-    sub = [(k2, layer) for k2, layer in sub if k2 == key]     # (its neighbours' layers: only the square's fringe)
-    rgb_t = (rgb_b.reshape(nt, FIT_COARSE, nt, FIT_COARSE, 3).astype(np.uint32).sum((1, 3))
-             // (FIT_COARSE * FIT_COARSE)).astype(np.uint8)
+        return None, info, "fit_made"
     pad = int(SHADE_PAD_M / FIT_RES_T)
-    dn = None
+    dn = dn_raw = None
     if dem is not None:
-        dn = _dem_nodes(fr, x0, y0 + size, FIT_RES_T, -pad, -pad, 1, nt + 2 * pad, nt + 2 * pad, dem)
+        dn = dn_raw = _dem_nodes(fr, x0, y0 + size, FIT_RES_T, -pad, -pad, 1, nt + 2 * pad, nt + 2 * pad, dem)
         if dn is None:
             partial = True
         else:
             core = dn[pad:pad + nt, pad:pad + nt]
             if float(core.max() - core.min()) < RELIEF_MIN_M:
                 dn = None
+    # (kept on disk: FIT_KIND. Asked only when the photo and the ground are whole; its map data's stamps read again
+    # after a fit is made, before it is kept)
+    okeys = _occluder_keys(fr, x0, y0, size)
+    dk = None
+    if not partial:
+        stamps = _occluder_stamps(md, okeys)
+        dk = fit_disk_key(key, md, rgb_b, dn_raw, stamps)
+        got = _fit_load(dk) if dk is not None else None
+        if got is not None:
+            row, info = got
+            with _fits_lock:
+                if len(_fits) >= FITS_MAX:
+                    _fits.pop(next(iter(_fits)))
+                _fits[fk] = (now, False, row, info, [])
+            log.debug("genground: shade fit %s (kept)", info)
+            return row, info, "fit_disk"
+    occ = _occluders(fr, x0, y0, size, nb, md, sub)
+    sub_all = list(sub)
+    sub = [(k2, layer) for k2, layer in sub if k2 == key]     # (its neighbours' layers: only the square's fringe)
+    rgb_t = (rgb_b.reshape(nt, FIT_COARSE, nt, FIT_COARSE, 3).astype(np.uint32).sum((1, 3))
+             // (FIT_COARSE * FIT_COARSE)).astype(np.uint8)
     if int((occ >= 2.0).sum()) < OCC_MIN:
         occ = None
     cands, meta = sun_candidates(latc)
@@ -1163,8 +1302,10 @@ def cell_sun(key, imagery, md, dem, pending=None, missing=None):
         revisit.fault()
         if missing is not None and _fit_pending(key, partial, sub):
             missing.append((key, SHADE_LAYER))
+    elif dk is not None and not sub_all and b.complete and _occluder_stamps(md, okeys) == stamps:
+        _fit_store(dk, row, info)
     log.debug("genground: shade fit %s", info)
-    return row, info
+    return row, info, "fit_made"
 
 
 def shade(rgb, frame, x0, y0, size, px, kind, region, canopy, md, dem, imagery, pending, missing, gr, gc,
@@ -1331,15 +1472,19 @@ def generate(rgb, frame, x0, y0, size, px, md, surface, widths=None, veg=None, d
     rgb = np.ascontiguousarray(np.asarray(rgb, np.uint8)[:, :, :3])
     if rgb.shape[:2] != (px, px):
         raise ValueError(f"generated ground: a {rgb.shape[:2]} photo for {px} px")
+    t0 = time.perf_counter()
     kind, region, canopy, complete, poly, dirs, phases, floor, mode = inputs(frame, x0, y0, size, px, md, surface,
                                                                              widths, veg)
+    _timed("inputs", t0)
     t = size / px
     # (the global texel grid of the anchor frame: the blocks' texels lie on it, so their lattices agree)
     gc, gr = int(np.floor(x0 / t + 0.5)), int(np.floor(-(y0 + size) / t + 0.5))
     if imagery is not None and relight:  # (stage 5) the capture sun's shadows out of the photo (shade())
         miss = []
+        t0 = time.perf_counter()
         rgb, region = shade(rgb, frame, x0, y0, size, px, kind, region, canopy, md, dem, imagery, pending, miss, gr,
                             gc, surface)
+        _timed("shade", t0)
         complete = complete and not miss
     args = (rgb, kind, region, canopy, poly, dirs, phases, float(x0 + t / 2), float(y0 + size - t / 2), float(t), gr,
             gc)
@@ -1352,10 +1497,14 @@ def generate(rgb, frame, x0, y0, size, px, md, surface, widths=None, veg=None, d
         # its unplaced gaps under the canopy model (their gap colour, the forest floor in dense woods: half a wood's
         # texels at Penns Valley and Patapsco) the photo's own colour too, as the far squares' woods (every wooded
         # texel a tree there). An older module: no canopy version, the plain encoding)
+        t0 = time.perf_counter()
         out, can = fast._ef.gen_ground_pair(*args, floor, int(mode), not getattr(_far_tl, "on", False))
+        _timed("gen_ground_pair", t0)
         canopy_out.append(can)
     else:
+        t0 = time.perf_counter()
         out = fast._ef.gen_ground(*args, floor, int(mode))
+        _timed("gen_ground", t0)
     return out, complete
 
 
@@ -1366,6 +1515,37 @@ def render(imagery, frame, x0, y0, size, px, md, surface, widths=None, pending=N
     map data still missing GEN_PENDING goes into pending (earthd.Server.base_ready: made again once it is here).
     The season (imagery's season grade: fall colours, bare winter canopy, the spring flush) goes over the generated
     ground, not under it: Sentinel-2 rendered as it is, the ground made, then graded like any photo of the place."""
+    if getattr(_timing, "d", None) is not None:     # (a render inside one: timed as part of it)
+        return _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg, dem, relight, canopy_out)
+    _timing.d = {}
+    w0, c0 = time.perf_counter(), time.process_time()
+    try:
+        out = _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg, dem, relight, canopy_out)
+        _log_timing(_timing.d, px, relight and not getattr(_far_tl, "on", False), time.perf_counter() - w0,
+                    time.process_time() - c0)
+        return out
+    finally:
+        _timing.d = None
+
+
+def _log_timing(d, px, block, wall, cpu):
+    """render()'s INFO line: its parts' ms (inputs, the sun fits made / read back / in memory, the relight round them,
+    gen_ground_pair), for in-game A/Bs (the Steam Deck, 2026-11-27)."""
+    def ms(name):
+        return d.get(name, [0.0, 0])[0] * 1000.0
+
+    def n(name):
+        return d.get(name, [0.0, 0])[1]
+    fits = ms("fit_made") + ms("fit_disk") + ms("fit_mem")
+    pair = ms("gen_ground_pair") + ms("gen_ground")
+    log.info("genground: %s render %d px in %.0f ms (process cpu %.0f ms): inputs %.0f ms, sun fits %d made in %.0f "
+             "ms, %d from disk in %.0f ms, %d in memory, relight %.0f ms, gen_ground_pair %.0f ms, rest %.0f ms",
+             "block" if block else "far", px, wall * 1000.0, cpu * 1000.0, ms("inputs"), n("fit_made"),
+             ms("fit_made"), n("fit_disk"), ms("fit_disk"), n("fit_mem"), max(0.0, ms("shade") - fits), pair,
+             max(0.0, wall * 1000.0 - ms("inputs") - ms("shade") - pair))
+
+
+def _render(imagery, frame, x0, y0, size, px, md, surface, widths, pending, veg, dem, relight, canopy_out):
     hx0, hy0, hsize, hpx, h = halo_square(x0, y0, size, px)
     where = None
     if hasattr(imagery, "_render") and hasattr(imagery, "_seasoned"):
