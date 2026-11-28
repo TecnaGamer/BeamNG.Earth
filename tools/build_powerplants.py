@@ -433,14 +433,17 @@ def merge(osm, listed):
             inside = y0 - 0.005 <= s["lat"] <= y1 + 0.005 and x0 - 0.005 <= s["lon"] <= x1 + 0.005
             same = s["fuel"] == o["fuel"] or (s["fuel"] in "CO" and o["fuel"] in "CO") or s["fuel"] == "N" or \
                 o["fuel"] == "N"
-            if (inside or d <= OSM_MATCH_M) and same:
+            # (inside the mapped area: that plant whatever its fuel was, a coal site converted to biomass or gas is
+            # still the site: Drax, coal in GPPD, biomass in OSM; nearby only: of the same fuel)
+            if inside or (d <= OSM_MATCH_M and same):
                 best = s
                 break
         if best is not None:
             used.add(id(best))
             p["listed"] = True
-            p["state"] = 1 if best["state"] == "I" else p["state"]
-            p["closed_year"] = int(best.get("closed") or 0)
+            same = best["fuel"] == o["fuel"] or (best["fuel"] in "CO" and o["fuel"] in "CO")
+            if best["state"] == "I" and same:       # (a site's old fuel closed, OSM mapping it on another: running)
+                p["state"], p["closed_year"] = 1, int(best.get("closed") or 0)
             p["towers_gone"] = "t" in (best.get("flags") or "")
             if best["fuel"] == "N":
                 p["fuel"] = "N"
@@ -449,8 +452,13 @@ def merge(osm, listed):
             if not p["name"]:
                 p["name"] = best["name"]
         plants.append(p)
+    ogrid = Grid([p for p in plants if p["osm"] or p["eia"]])
     for s in listed:
         if id(s) in used:
+            continue
+        # (another unit list of a site OSM maps: GPPD's Bruce A and Bruce B are one mapped Bruce station; never a
+        # second, generic plant beside the real one)
+        if any(d <= max(2000.0, o["radius"] + 1000.0) for d, o in ogrid.near(s["lat"], s["lon"], SITE_MAX_M + 1000.0)):
             continue
         plants.append({"lat": s["lat"], "lon": s["lon"], "fuel": s["fuel"], "mw": float(s["mw"]), "area": 0.0,
                        "radius": 0.0, "name": s["name"], "osm": 0, "osm_type": 0, "eia": False, "listed": True,

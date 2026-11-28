@@ -111,9 +111,14 @@ pub fn pp_shell<'py>(py: Python<'py>, kind: u8, cx: f64, cy: f64, z0: f64, h: f6
     // levels: (share of the height, radius, slot of the quads above it)
     let mut lv: Vec<(f64, f64, i64)> = Vec::new();
     if kind == 0 {
+        // 14 levels and the throat itself (the waist's narrowest ring drawn where it is)
         let n = 14usize;
-        for k in 0..=n {
-            let s = k as f64 / n as f64;
+        let mut ss: Vec<f64> = (0..=n).map(|k| k as f64 / n as f64).collect();
+        if zt > 0.0 && zt < 1.0 && ss.iter().all(|&s| (s - zt).abs() > 1e-9) {
+            ss.push(zt);
+            ss.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        }
+        for s in ss {
             lv.push((s, tower_r(s, rb, rt, zt, rtop), 0));
         }
     } else {

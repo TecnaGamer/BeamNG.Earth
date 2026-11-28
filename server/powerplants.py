@@ -24,7 +24,7 @@ import fast
 
 log = logging.getLogger("earthd.powerplants")
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "power_plants.npz")
-DATA_SHA256 = "PENDING"
+DATA_SHA256 = "b506fbc390ba1c749be2f9d3a312b1bfd696e9c1aec04f50c26be3e26785db59"
 SCALE = 1e6
 FUELS = "CNGOBT"
 FUEL_NAMES = {"C": "coal", "N": "nuclear", "G": "gas", "O": "oil", "B": "biomass", "T": "geothermal"}

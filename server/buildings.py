@@ -1110,10 +1110,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # a round tank or silo (OSM's storage tanks, silos, gasometers, digesters are mapped as circles): painted steel or
     # plain concrete with a shallow dome, not a shed in siding with a gable over a circle (the user, 2026-11-10:
     # "smarter procedural generation to make them more realistic")
-    if cls in POWER_CLASSES and POWER_STRUCTS_ON:
-        sp = _power_spec(ring, cls, h, seed)
+    if cls in POWER_CLASSES:
+        sp = _power_spec(ring, cls, h, seed) if POWER_STRUCTS_ON else None
         if sp is not None:
             return sp
+        cls, industrial = "industrial", True    # (not round, a cell bank, a squat block: a plant building as before)
     if cls in TANK_CLASSES and len(ring) >= 8 and not (attrs.get("roof_shape") or "") and area <= TANK_MAX_M2 \
             and circularity(ring) >= TANK_ROUND:
         diam = 2.0 * math.sqrt(area / math.pi)
@@ -1963,8 +1964,9 @@ def _power_spec(ring, cls, h, seed):
                 porch=False, cls=cls, deck=False, pitch=None)
 
 
-def _power_shell(m, spec, gmin, mat_idx, lite):
-    """A tower's / chimney's shell on its footprint (earthfast pp_shell) from POWER_SINK_M under its lowest ground."""
+def _power_shell(m, spec, gmin, mat_idx, lite, mats=None):
+    """A tower's / chimney's shell on its footprint (earthfast pp_shell) from POWER_SINK_M under its lowest ground.
+    mats: the three slots' material tokens (the skyline's (index, colour)), else from mat_idx."""
     got = _power_dims(spec.ring, spec.cls, spec.height)
     if got is None:
         return
@@ -1973,7 +1975,8 @@ def _power_shell(m, spec, gmin, mat_idx, lite):
     q, qu, slot = fast._ef.pp_shell(int(kind), float(c[0]), float(c[1]), z0, float(h) + POWER_SINK_M, float(rb),
                                     float(rt), float(zt), float(rtop), POWER_SEGS_LITE if lite else POWER_SEGS,
                                     POWER_UV_M, True)
-    mats = [mat_idx[POWER_LOOK], mat_idx[POWER_BAND if kind == 1 else POWER_RIM], mat_idx[POWER_INSIDE]]
+    if mats is None:
+        mats = [mat_idx[POWER_LOOK], mat_idx[POWER_BAND if kind == 1 else POWER_RIM], mat_idx[POWER_INSIDE]]
     m.quads(np.asarray(q, np.float64), np.asarray(qu, np.float64), np.asarray(slot, np.intp), mats)
 
 
@@ -7285,6 +7288,13 @@ def _sky_mesh(items, day=False):
         starts.append(m.n)
         if spec.cls == landmarks.LANDMARK:      # (its far-away model, not a box of its footprint's size)
             landmarks.build(m, spec, gmin, _landmark_token(spec), lite=True, tokens=_landmark_tokens())
+            continue
+        if spec.cls in POWER_CLASSES:          # (a cooling tower's waist, a chimney's bands: the shell, lite)
+            f = 1.0 + JITTER * (2.0 * _hash01(spec.seed, "jit") - 1.0)
+            _power_shell(m, spec, gmin, None, True,
+                         mats=[(mi, _sky_colour(POWER_LOOK, f)), (mi, _sky_colour(POWER_BAND if spec.cls == "chimney"
+                                                                                  else POWER_RIM, f)),
+                               (mi, _sky_colour(POWER_INSIDE, f))])
             continue
         ring = np.asarray(spec.ring, np.float64)[:, :2]
         if len(ring) < 3:

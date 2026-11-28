@@ -69,7 +69,7 @@ end
 T.check(dirty >= 1, 'solid near: the collision rebuild asked for')
 T.check(ps.status().standIns == 0, 'a stand-in is not drawn near (the building tiles draw the real one)')
 -- mid distance: the stand-in, not the kit's collision
-ps.update(202, px + 5000, py)
+ps.update(202, px + 8000, py)
 T.check(ps.status().standIns == 1, 'a stand-in past the building tiles')
 
 -- drop and reset

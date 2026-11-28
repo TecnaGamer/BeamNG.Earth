@@ -5,6 +5,14 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
+- **Power plants** (based on devo343's Earth Power Plants add-on, built in with their permission): cooling towers
+  that the map has are now drawn as real hyperbolic towers (open at the top) instead of plain round blocks, and
+  mapped chimneys as tall tapered stacks, banded red and white at the top on the tall ones. A new **Power plants**
+  setting (off by default for now) adds steam plumes over the real coal, nuclear, gas, oil, biomass and geothermal
+  plants within about 25 miles, drifting and bending with the live wind and growing longer in cold, damp air; red
+  aviation lights on their towers at night; and a generic plant (towers, chimneys, halls) where the map has the
+  plant's place but none of its buildings. The world map has a **Power plants** layer (an icon by fuel, faded when
+  closed; click one to set the GPS).
 - **Weather controls**: a Weather page in the BeamNG.Earth settings and a Weather ring in the radial menu. Real
   weather, one of 15 presets (Clear, Few clouds, Cloudy, Overcast, Drizzle, Rain, Heavy rain, Thunderstorm, Fog, Light
   snow, Snow, Blizzard, Sleet, Freezing rain, Hail shower) or Off (the game's own Time & Weather controls); intensity,
