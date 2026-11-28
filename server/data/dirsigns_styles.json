@@ -91,7 +91,7 @@
     },
     "BG": {
       "verified": false,
-      "source": "Наредба № 18 (2001, as amended to ДВ бр. 13/2020; sars.gov.bg): чл. 165 (3) 1 the board green on a motorway, blue outside towns, white in towns, (4) white text on green or blue, black on white; чл. 159 (9) only motorways, expressways and I and II class roads have their numbers on the board; чл. 160 the national number (Ж20.1 motorway, green; Ж20.2 road, blue) before the European (Ж21, blue off motorways: чл. 165 (3) 8). The law names the colours, not their values: the green and blue are the other countries' here, so verified stays false. Networks as Overture has them round Sofia and Plovdiv (2026-11-17): a national road of one or two digits is I or II class.",
+      "source": "Наредба № РД-02-21-1 от 2023 (ДВ 101/2023, replaced Наредба № 18 от 2001 where чл. 165, 159, 160 were read): the board green on a motorway, blue outside towns, white in towns, white text on green or blue, black on white; only motorways, expressways and I and II class roads have their numbers on the board; the national number (Ж20.1 motorway, green; Ж20.2 road, blue) before the European (Ж21, blue off motorways). The law names the colours, not their values: the green and blue are the other countries' here, so verified stays false. Networks as Overture has them round Sofia and Plovdiv (2026-11-17): a national road of one or two digits is I or II class.",
       "board": {"freeway": {"bg": [0, 110, 60], "ink": [255, 255, 255], "trim": [255, 255, 255]},
                 "road": {"bg": [0, 85, 165], "ink": [255, 255, 255], "trim": [255, 255, 255]},
                 "urban": {"bg": [255, 255, 255], "ink": [0, 0, 0], "trim": [0, 0, 0]}},

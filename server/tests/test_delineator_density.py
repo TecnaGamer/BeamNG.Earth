@@ -195,6 +195,17 @@ class DensityTest(unittest.TestCase):
             if code not in dp.PROFILES:
                 self.assertIn('provisional', p.evidence)
 
+    def test_bulgaria_c1_delineators_cover_regional_roads_at_50m(self):
+        self.assertEqual(dp.policy('BG').mode, 'regular')
+        self.assertEqual(dp.policy('BG').spacing, 50.)
+        for cls in ('primary', 'secondary', 'tertiary'):
+            rows = self.markers(self.rows('BG', [self.road(cls=cls)]))
+            self.assertEqual(len(rows), 40)
+            for side in (-1, 1):
+                xs = sorted(r[1] for r in rows if side*r[2] > 0)
+                self.assertEqual(len(xs), 20)
+                np.testing.assert_allclose(np.diff(xs), 50., atol=.011)
+
 
 if __name__ == '__main__':
     unittest.main()

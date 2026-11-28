@@ -171,6 +171,10 @@ class Poles(unittest.TestCase):
         sys_row = roadsigns.system("BG")
         self.assertEqual(sys_row["atlas"], "vienna_w")
         self.assertEqual(sys_row["order"][:2], ["priority", "warning"])
+        sizes = roadsigns.sizes_of(sys_row)
+        self.assertEqual(sizes["tri_up"], [0.7, 0.9, 1.2])
+        self.assertEqual(sizes["circle"], [0.6, 0.7, 0.9])
+        self.assertEqual(sizes["square"], [0.6, 0.7, 0.9])
         rules = roadsigns.tables()[1]["rules"]
         rule = lambda name: float(rules.index(name))        # noqa: E731
         names = ["warn.side_left", "prio.give_way", "prio.stop", "warn.chevron_left", "info.pedestrian_zone",
@@ -181,6 +185,7 @@ class Poles(unittest.TestCase):
                                 "info.living_street", "info.bus_stop", "reg.no_entry"])
         self.assertEqual(roadsigns.pole_params(sys_row)[len(rules)], 2.0)
         t = roadsigns.table(signs[:1], np.zeros(1), np.zeros(1), sys_row)
+        self.assertAlmostEqual(t[0, 8], 0.7)                # BDS 1517 типоразмер I town warning triangle
         self.assertAlmostEqual(t[0, 9], 2.25)               # over the pavement in a town
         expected_roles = {
             "info.crossing_right": "info.crossing_bg",
