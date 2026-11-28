@@ -476,7 +476,34 @@ def _replace_in_place(net, url, size, digest, real, st, progress):
         if not os.access(folder, os.W_OK):
             raise UpdateError(f"the folder {folder} is not writable, so the AppImage cannot be replaced there. "
                               "Download the new version from the releases page.")
-        clean_leftovers(real, dfd)
+        try:        # (held open until the rename: its inode number cannot be reused by a file swapped in meanwhile)
+            tfd = os.open(base, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dfd)
+        except OSError as e:
+            raise UpdateError(f"the AppImage file {base} could not be opened ({e})") from e
+        try:
+            held = os.fstat(tfd)
+            want = os.environ.get(APP_ID_ENV)
+            if (held.st_dev, held.st_ino) != (st.st_dev, st.st_ino) or not stat.S_ISREG(held.st_mode) or \
+                    (want and want != f"{held.st_dev}:{held.st_ino}"):
+                raise UpdateError("the AppImage file changed since BeamNG.Earth started. Close the game and start "
+                                  "BeamNG.Earth again from your AppImage.")
+            _replace_pinned(net, url, size, digest, folder, base, dfd, tfd, progress)
+        finally:
+            os.close(tfd)
+    finally:
+        os.close(dfd)
+    return real
+
+
+def _same_file(a, b):
+    return (a.st_dev, a.st_ino, a.st_ctime_ns) == (b.st_dev, b.st_ino, b.st_ctime_ns) and stat.S_ISREG(b.st_mode)
+
+
+def _replace_pinned(net, url, size, digest, folder, base, dfd, tfd, progress):
+    """The download, checked, staged in the pinned folder and renamed over base, given the folder fd and an fd held on the
+    target (_replace_in_place)."""
+    if True:
+        clean_leftovers(os.path.join(folder, base), dfd)
         name = PART_PREFIX + secrets.token_hex(8) + ".part"
         try:
             fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=dfd)
@@ -488,13 +515,9 @@ def _replace_in_place(net, url, size, digest, real, st, progress):
                     _stream(net, url, size, digest, f, progress)
                 os.fchmod(fd, 0o755)                # (only now: the digest matched)
                 os.fsync(fd)
-                mine, now = os.fstat(fd), os.stat(name, dir_fd=dfd, follow_symlinks=False)
-                target = os.stat(base, dir_fd=dfd, follow_symlinks=False)
-                if (mine.st_dev, mine.st_ino) != (now.st_dev, now.st_ino) or not stat.S_ISREG(now.st_mode):
+                if not _same_file(os.fstat(fd), os.stat(name, dir_fd=dfd, follow_symlinks=False)):
                     raise UpdateError("the update's temporary file was replaced while it was written (deleted)")
-                want = os.environ.get(APP_ID_ENV)
-                if (target.st_dev, target.st_ino) != (st.st_dev, st.st_ino) or \
-                        (want and want != f"{target.st_dev}:{target.st_ino}"):
+                if not _same_file(os.fstat(tfd), os.stat(base, dir_fd=dfd, follow_symlinks=False)):
                     raise UpdateError("the AppImage file changed while the update was downloaded (nothing replaced). "
                                       "Close the game and start BeamNG.Earth again from your AppImage.")
                 os.replace(name, base, src_dir_fd=dfd, dst_dir_fd=dfd)
@@ -508,9 +531,6 @@ def _replace_in_place(net, url, size, digest, real, st, progress):
             raise UpdateError(f"the update could not replace {base} ({e})") from e
         finally:
             os.close(fd)
-    finally:
-        os.close(dfd)
-    return real
 
 
 def clean_leftovers(path, dfd=None):
