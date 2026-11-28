@@ -103,6 +103,10 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- Real weather wind: reduced the chance of the game's simple traffic cars being blown sideways much harder than the
+  cars they imitate (the same wind moved a simple Covet about three times as far, a simple Midsize ten times as far
+  as the real car). The wind our weather sets is now scaled for those cars, per model, so they stay in their lane
+  more like a car you drive. A few models whose simple version already drifts like the real car are left alone.
 - Wet look: reduced the chance of the game freezing for several seconds (over 10 s on the Steam Deck) when rain makes
   the roads wetter or drier. The tyres' skid marks are no longer darkened, the wet look is now applied one material a
   frame instead of a dozen, and the wetness no longer steps back and forth when a shower comes and goes.
