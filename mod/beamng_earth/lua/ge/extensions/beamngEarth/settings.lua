@@ -152,7 +152,7 @@ M.SCHEMA = {
   -- plumes, their generic buildings where the map has none, their aviation lights; plumeDetail: the plumes' per-frame
   -- budget (the quality presets set it)
   powerPlants = { kind = 'bool', default = false, label = 'Power plants' },
-  plumeDetail = { kind = 'enum', default = 'medium', values = { 'low', 'medium', 'high' }, label = 'Steam plume detail' },
+  plumeDetail = { kind = 'enum', default = 'high', values = { 'low', 'medium', 'high' }, label = 'Steam plume detail' },
   -- roads near the player (roads.lua; the server's --roads on)
   roads = { kind = 'bool', default = true, label = 'Roads' },
   -- exit, overhead and merge signs and Interstate mile markers along highways (roads.lua sign tiles; server
