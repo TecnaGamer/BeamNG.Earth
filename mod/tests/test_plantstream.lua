@@ -72,6 +72,20 @@ T.check(ps.status().standIns == 0, 'a stand-in is not drawn near (the building t
 ps.update(202, px + 8000, py)
 T.check(ps.status().standIns == 1, 'a stand-in past the building tiles')
 
+-- a rebase: the same objects, moved to the new anchor's places
+local made = ps.made
+local b = geodesy.newAnchor(lat + 0.05, lon + 0.05)
+ps.reanchor(b)
+T.check(ps.made == made and ps.status().kitObjects == 2 and ps.status().standIns == 1, 'rebase: moved, not made again')
+local bx, by = geo.worldMap(src, b, 100, 200, 5)
+local moved = false
+for _, o in ipairs(S.liveOf('TSStatic')) do
+  if o.fields.shapeName:find('bne_pp_tower.dae', 1, true) and math.abs(o.pos.x - bx) < 1e-3 and math.abs(o.pos.y - by) < 1e-3 then
+    moved = true
+  end
+end
+T.check(moved, 'the kit tower at its new place')
+
 -- drop and reset
 ps.onDrop({ key = key })
 T.check(not ps.active() and got['plants:' .. key] == nil, 'dropped: inactive, its plume sources gone')

@@ -40,6 +40,7 @@ local tiles = {}         -- geotile key -> { frame, pivot, rows (the server's), 
 local count = 0          -- plants held
 local lastCheck = -1e9
 local materialsLoaded = false
+local moveObjects                 -- (below)
 M.made = 0
 
 local function finite(v) return type(v) == 'number' and v == v and v > -math.huge and v < math.huge end
@@ -141,6 +142,24 @@ local function dropObjects(p)
   p.solidIds, p.standIds, p.lightIds, p.solidOn = nil, nil, nil, nil
 end
 
+local function moveTo(id, x, y, z, yaw, sx, sy, sz)
+  local o = id and scenetree.findObjectById(id)
+  if not o then return end
+  local h = math.rad(yaw or 0) / 2
+  if sx then o:setScale(vec3(sx, sy, sz)) end
+  o:setPosRot(x, y, z, 0, 0, -math.sin(h), math.cos(h))
+end
+
+-- A plant's objects placed at its (new) row's places (after a rebase).
+moveObjects = function(p)
+  for i, s in ipairs(p.solids) do moveTo(p.solidIds and p.solidIds[i], s.x, s.y, s.z, s.yaw) end
+  for i, s in ipairs(p.stands) do
+    local q = M.standPiece(s)
+    moveTo(p.standIds and p.standIds[i], q.x, q.y, q.z, q.yaw)
+  end
+  for i, l in ipairs(p.lights) do moveTo(p.lightIds and p.lightIds[i], l.x, l.y, l.z, 0) end
+end
+
 local function plumeSources(t)
   local out = {}
   for _, p in ipairs(t.plants) do
@@ -153,13 +172,23 @@ local function place(key, t, anchor)
   if not anchor then return end
   local pl = geotile.placement(t.frame, anchor, 0, 0, t.pivot)
   local yaw = geotile.yawOf(pl)
-  for _, p in ipairs(t.plants or {}) do dropObjects(p) end
+  local old = {}
+  for _, p in ipairs(t.plants or {}) do old[p.id] = p end
   t.plants = {}
   for _, r in ipairs(t.rows) do
     if type(r) == 'table' and finite(r.x) and finite(r.y) and finite(r.z) then
-      t.plants[#t.plants + 1] = M.placeRow(r, pl, yaw)
+      local p = M.placeRow(r, pl, yaw)
+      local o = old[p.id]
+      if o then           -- (a rebase: its objects moved to the new places, not made again; the rows are the same)
+        old[p.id] = nil
+        p.solidIds, p.standIds, p.lightIds, p.solidOn, p.collideSaid = o.solidIds, o.standIds, o.lightIds, o.solidOn,
+          o.collideSaid
+        moveObjects(p)
+      end
+      t.plants[#t.plants + 1] = p
     end
   end
+  for _, o in pairs(old) do dropObjects(o) end
   if M.plumes then M.plumes.setSources(owner(key), plumeSources(t)) end
 end
 
