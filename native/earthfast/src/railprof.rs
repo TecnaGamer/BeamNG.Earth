@@ -151,15 +151,19 @@ fn tunnel_bed(s: &[f64], g: &[f64], za: Option<f64>, zb: Option<f64>, grade: f64
         if b < a { b } else { a }
     }).collect();
     // the caps: the ground less the tube and its cover where that is reachable, under the chord between two portals;
-    // the chord alone (none without one) where the cover cannot be had
+    // where the full cover cannot be had from the portals, the deepest bed their grades allow (lo, under the chord: a
+    // flat tunnel between two portals too near each other for the full cover still buries what it can of its vault,
+    // Codex's review of 61fc2e899); the chord where the ground is unknown (none without one)
     let cap: Vec<f64> = (0..n).map(|i| {
         let chord = match (za, zb) {
             (Some(a), Some(b)) => a + ((b - a) * s[i]) / l,
             _ => f64::INFINITY,
         };
         let t = g[i] - need;
-        if t.is_nan() || t < lo[i] {
+        if t.is_nan() {
             chord
+        } else if t < lo[i] {
+            if lo[i] < chord { lo[i] } else { chord }
         } else if t < chord {
             t
         } else {
@@ -176,6 +180,25 @@ fn tunnel_bed(s: &[f64], g: &[f64], za: Option<f64>, zb: Option<f64>, grade: f64
         let v = if lo[i] > v { lo[i] } else { v };
         if hi[i] < v { hi[i] } else { v }
     }).collect()
+}
+
+/// tunnel_bed for Python (railprofile.tunnel_beds: a whole tunnel chain laid once for every window): s (n,) the arcs
+/// ascending, g (n,) the ground under each point, za / zb the portals' beds at its first / last point (None: no
+/// portal there), grade, need (railways.TUNNEL_NEED_M). (662)
+#[pyfunction]
+#[pyo3(signature = (s, g, za, zb, grade, need))]
+pub fn rail_tunnel_bed<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g: PyReadonlyArray1<'py, f64>,
+                            za: Option<f64>, zb: Option<f64>, grade: f64, need: f64)
+                            -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let s: Vec<f64> = s.as_array().iter().copied().collect();
+    let g: Vec<f64> = g.as_array().iter().copied().collect();
+    if s.is_empty() || s.len() != g.len() {
+        return Err(PyValueError::new_err("rail_tunnel_bed: a ground height per arc, at least one"));
+    }
+    if s.windows(2).any(|w| !(w[1] >= w[0])) {
+        return Err(PyValueError::new_err("rail_tunnel_bed: the arcs ascending"));
+    }
+    Ok(tunnel_bed(&s, &g, za, zb, grade, need).into_pyarray(py))
 }
 
 /// The tunnel parts as chains, each [(part, reversed)] in order along it: parts joined end to end at a node where two

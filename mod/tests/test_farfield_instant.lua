@@ -147,12 +147,31 @@ do
   farfield.onTile(tile(7, 0, 81, 17, { z = 101 }))
   step(3)
   T.check(not visible(parent) and visible(obj(kids[1])) and visible(obj(kids[4])), 'sent again: the group runs whole')
+  -- the add sent again only after MISSING_WAIT_S (Codex's review of 61fc2e899: the timeout opened the hole again)
   parent, kids = split(42, 3)
   T.check(farfield.takeMissing() ~= nil, 'another add missing: asked for')
   local t0 = farfield._clock()
   while farfield._clock() - t0 < farfield.MISSING_WAIT_S - 0.5 do step() end
-  T.check(visible(parent), 'still waiting just under MISSING_WAIT_S')
-  step(60)
-  T.check(not visible(parent) and visible(obj(kids[1])), 'never sent again: the group runs without it after MISSING_WAIT_S')
+  T.check(visible(parent) and not visible(obj(kids[1])), 'still waiting just under MISSING_WAIT_S')
+  -- the missing tile's footprint (L0 85, 17) must show ground in every frame from here on
+  local function covered()
+    local x, y = 85.5 * 256, 17.5 * 256
+    for _, ob in ipairs(S.liveOf('TSStatic')) do
+      local sz = ob.fields.shapeName:match('_1_%d+_%d+%.cdae$') and 512 or 256
+      if not ob.hidden and x >= ob.pos.x and x < ob.pos.x + sz and y >= ob.pos.y and y < ob.pos.y + sz then return true end
+    end
+    return false
+  end
+  local holes = 0
+  for _ = 1, 120 do step(); if not covered() then holes = holes + 1 end end
+  T.check(visible(obj(kids[1])) and visible(obj(kids[3])), 'past MISSING_WAIT_S the group runs: its tiles shown')
+  T.check(visible(parent) and parent.pos.z < 100, 'the old tile stays over the missing one, a stand-in sunk under the new tiles')
+  -- sent again late: its own group (the server's regroup after far_missing), then the stand-in goes
+  farfield.onTile(tile(7, 0, 85, 17, { z = 101 }))
+  farfield.onSwap(swap(7, nextId, { kids[4] })); nextId = nextId + 1
+  for _ = 1, 10 do step(); if not covered() then holes = holes + 1 end end
+  T.check(holes == 0, 'no frame without ground over the missing tile (' .. holes .. ' frames)')
+  T.check(visible(obj(kids[4])) and not visible(parent), 'sent again: shown, and the stand-in gone (covered whole)')
+  T.check(farfield.counters().standInsDropped == 1, 'one stand-in dropped')
 end
 T.done('test_farfield_instant')

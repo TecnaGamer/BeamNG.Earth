@@ -7716,6 +7716,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 523: v2 P3c (profile_pin_field: each approach's pin weight local to its own line and abutment)
     // 529: try598 with 526 and 523 (P3c) merged; 525, 527, 528 are other branches'
     m.add_function(wrap_pyfunction!(railprof::rail_profile, m)?)?;
+    m.add_function(wrap_pyfunction!(railprof::rail_tunnel_bed, m)?)?;
     m.add_function(wrap_pyfunction!(railprof::rail_approach_rays, m)?)?;
     // 525: the full port's railways.profile (railprof: the beds, the decks' approach levels, the underpasses'
     // clearance and the decks run out along the track in one call; the ground stays the caller's)
@@ -7868,7 +7869,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 649: the M5 round 8 kernels above (roadsys_kept_ends / approach_run / ramp_dz, embank_lift / along), so that a
     // 644 module, which lacks them, fails fast.require
     // 662: rail_profile's 12th constant (TUNNEL_NEED_M: a rail tunnel's bed under the ground, railprof tunnel_bed) and
-    // FarState.forget_shown (a far tile the mod never had: sent again, the user's report #1, 2026-11-28)
+    // FarState.forget_shown (a far tile the mod never had: sent again, the user's report #1, 2026-11-28) and
+    // rail_tunnel_bed (railprofile.tunnel_beds: a tunnel chain laid once, the same in every window)
     m.add("VERSION", 662)?;
     Ok(())
 }

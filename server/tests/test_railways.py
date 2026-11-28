@@ -239,6 +239,25 @@ class RailwayTest(unittest.TestCase):
         self.assertTrue(deep.any())
         np.testing.assert_allclose(zb[deep], 10.0 - need, atol=1e-6, err_msg="then under the ground with its cover")
 
+    def test_two_portals_too_near_for_the_full_cover_bury_what_they_can(self):
+        """Codex's review of 61fc2e899: an 800 m tunnel under flat ground between two portals, too short for the full
+        cover (8.3 m at 2 % needs 415 m each side): the bed went to the chord between the portals, the street's level,
+        where it could be buried 8 m deep in the middle. Now the deepest the portals' grades allow, a V."""
+        f = features([[(-300.0, 100.0), (1100.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                      flags=[(0, "is_tunnel", 300.0 / 1400.0, 1100.0 / 1400.0)])
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True):
+            parts = railways.parts(FRAME, [f], (0.0, 0.0, 800.0, 256.0), reach=400.0, clip=True)
+            prof = railways.profile(parts, flat)
+        (xy, z), = [(np.asarray(p[3]), np.asarray(b)) for p, (b, _g) in zip(parts, prof) if p[2] == "tunnel"]
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        mid = int(np.argmin(np.abs(s - s[-1] / 2)))
+        self.assertAlmostEqual(float(z[0]), 10.0, delta=1e-6)
+        self.assertAlmostEqual(float(z[-1]), 10.0, delta=1e-6)
+        self.assertAlmostEqual(float(z[mid]), 10.0 - railways.GRADE * s[-1] / 2, delta=railways.GRADE * railways.STEP_M + 1e-6,
+                               msg="down from both portals at the grade")
+        top = z[mid] + railways.TUNNEL_NEED_M - railways.TUNNEL_COVER_M
+        self.assertLess(float(top), 10.0, "the vault buried in the middle (not at the street)")
+
     def test_a_tunnel_split_in_two_segments_is_one_bed(self):
         """A tunnel the map splits into two segments 100 m into it (a connector inside it): the two parts are laid as
         one (railprof.rs tunnel_chains): the portal's ramp runs on into the second part, no step at the joint."""

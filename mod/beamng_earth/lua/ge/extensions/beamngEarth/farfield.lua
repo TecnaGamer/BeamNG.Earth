@@ -575,7 +575,7 @@ local function refresh(inst)
   if inst.doomed then return end
   local o = getObj(inst)
   if not o then return end
-  local off = coverOffNow(inst) + groupOffNow(inst)
+  local off = coverOffNow(inst) + groupOffNow(inst) + (inst.standInOff or 0)
   local hide = (not inst.shown) or (inst.coverHide and not inst.coverAnim)
   if abs(off - inst.off) > 1e-4 then
     writePos(o, inst, off)
@@ -716,8 +716,13 @@ end
 -- and nothing is loading, such an add is one the server counts as sent that the mod never had (the user's report #1,
 -- 2026-11-28: big holes to the sky at the Stelvio, 536 such adds in one session's log, each group run without its add
 -- and its removed tiles gone): it is asked for again (far_missing: the server forgets it as shown and sends it again)
--- and the group waits for it, the tiles it replaces still shown, up to MISSING_WAIT_S; only then does it run without it.
+-- and the group waits for it, the tiles it replaces still shown, up to MISSING_WAIT_S. Then it runs, but the tiles it
+-- removes that lie over a missing add stay shown as stand-ins (sunk STANDIN_SINK_K x their error + STANDIN_SINK_M, so
+-- the new tiles beside them draw over them), still asked for, until shown tiles cover each one whole (the add sent
+-- again, or a later selection's tiles there): visible ground never goes without its replacement (Codex's review of
+-- 61fc2e899: the timeout opened the hole again).
 M.MISSING_WAIT_S = 15
+M.STANDIN_SINK_K, M.STANDIN_SINK_M = 1.2, 0.3
 M.MISSING_ASK_S = 5     -- s before a key asked for and still missing is asked for again
 -- The 3D map (map3d.lua: setPreview): a waiting group's tiles shown as each one loads, lifted over the coarse tiles
 -- they will replace (the user, 2026-11-07: "it still takes way to long to load detailed terrain as i zoom in": a view's
@@ -798,7 +803,7 @@ local function groupReady(g)
   end
   if not missing then return true end
   g.missingAt = g.missingAt or clock
-  if clock - g.missingAt >= M.MISSING_WAIT_S then return true end -- (never sent again: run without it, as before)
+  local late = clock - g.missingAt >= M.MISSING_WAIT_S -- (runs, its old tiles over the missing ones kept: startGroup)
   for _, key in ipairs(g.add) do
     if not pending[key] and not live[key] then
       local t = missingAsked[key]
@@ -810,7 +815,48 @@ local function groupReady(g)
       end
     end
   end
-  return false
+  return late
+end
+
+-- A far key's footprint (x0, y0, x1, y1) in the current frame, nil for a global tile's or a piece's (a plain 'L_i_j').
+local function keyBox(key)
+  local l, i, j = tostring(key):match('^(%-?%d+)_(%-?%d+)_(%-?%d+)$')
+  if not l then return nil end
+  local S = lattice.L0 * 2 ^ tonumber(l)
+  return tonumber(i) * S, tonumber(j) * S, (tonumber(i) + 1) * S, (tonumber(j) + 1) * S
+end
+
+-- Stand-ins (groupReady's timeout): shown tiles the server counts as gone, kept over a missing add's footprint.
+local standIns = {}     -- instance -> true
+
+-- Drop every stand-in that shown tiles (not stand-ins, settled, not failed) cover whole now. Their footprints do not
+-- overlap each other (a selection tiles the plane once), so the covered area is the sum of the overlaps.
+local function dropCoveredStandIns()
+  if next(standIns) == nil then return end
+  local drop = {}
+  for r in pairs(standIns) do
+    if r.doomed or live[r.key] ~= r then
+      drop[#drop + 1] = r
+    else
+      local area, need = 0, (r.x1 - r.x0) * (r.y1 - r.y0)
+      for _, l in pairs(live) do
+        if l ~= r and not standIns[l] and l.shown and not l.failed and l.grp == nil
+            and l.x0 < r.x1 and r.x0 < l.x1 and l.y0 < r.y1 and r.y0 < l.y1 then
+          area = area + (min(l.x1, r.x1) - max(l.x0, r.x0)) * (min(l.y1, r.y1) - max(l.y0, r.y0))
+        end
+      end
+      if area >= need * (1 - 1e-9) then drop[#drop + 1] = r end
+    end
+  end
+  table.sort(drop, function(a, b) return a.seq < b.seq end)     -- (deterministic delete order)
+  for _, r in ipairs(drop) do
+    standIns[r] = nil
+    if live[r.key] == r then live[r.key] = nil end
+    if not r.doomed then
+      doom(r, true)
+      counters.standInsDropped = (counters.standInsDropped or 0) + 1
+    end
+  end
 end
 
 -- The keys to ask the server for again (far_missing), once each; nil when none. (core.lua, with the pose.)
@@ -882,6 +928,8 @@ local function finishGroup(g)
   if g.state == 'run' then activeGroups = activeGroups - 1 end
   g.state = 'done'
   dropCoveredOld(g.adds)
+  for r in pairs(standIns) do refresh(r) end
+  dropCoveredStandIns()
 end
 
 -- Start a ready group. Returns false (nothing changed) when it must wait: it would cross over in
@@ -895,7 +943,7 @@ local function startGroup(g, cam)
     local r = live[key]
     if r and not seen[r] then rems[#rems + 1], seen[r] = r, true end
   end
-  local adds, unknown = {}, nil
+  local adds, unknown, missing = {}, nil, {}
   for _, key in ipairs(g.add) do
     local a = pending[key]
     if a then
@@ -910,7 +958,34 @@ local function startGroup(g, cam)
       end
     elseif not live[key] then
       unknown = key
+      missing[#missing + 1] = key
     end
+  end
+  -- (an add still missing at the timeout: the removed tiles over it stay, stand-ins, until shown tiles cover them)
+  if #missing > 0 then
+    local boxes, any = {}, false
+    for _, key in ipairs(missing) do
+      local x0, y0, x1, y1 = keyBox(key)
+      if not x0 then any = true; break end
+      boxes[#boxes + 1] = { x0, y0, x1, y1 }
+    end
+    local kept = {}
+    for _, r in ipairs(rems) do
+      local over = any
+      for _, b in ipairs(boxes) do
+        if over then break end
+        over = r.x0 < b[3] and b[1] < r.x1 and r.y0 < b[4] and b[2] < r.y1
+      end
+      if over and not r.failed then
+        r.standIn = true
+        r.standInOff = -(M.STANDIN_SINK_K * (r.err or 0) + M.STANDIN_SINK_M)
+        standIns[r] = true
+        counters.standIns = (counters.standIns or 0) + 1
+      else
+        kept[#kept + 1] = r
+      end
+    end
+    rems = kept
   end
   -- adds take their cover state at once; covered (or hidden) removes go at once (nothing to see)
   local visAdds, visRems, errN, errO = {}, {}, 0, 0
@@ -981,6 +1056,8 @@ local function startGroup(g, cam)
     g.state = 'done'
     counters.instant = counters.instant + 1
     dropCoveredOld(visAdds)
+    for r in pairs(standIns) do refresh(r) end
+    dropCoveredStandIns()
     return true
   end
   g.t0, g.dur, g.mode, g.state = clock, crossover.duration(mode == 'cross'), mode, 'run'
@@ -1368,7 +1445,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
     session = newSession
   end
   doneReceived = false
-  missingAsked, missingOut = {}, nil
+  missingAsked, missingOut, standIns = {}, nil, {}
   if blk then
     setBlock(blk.cx, blk.cy, blk)
     for _, inst in pairs(old) do applyCover(inst, false) end
@@ -1760,7 +1837,7 @@ function M.forget()
   mainQ, mH, mT, preQ, pH, pT, nQueued = {}, 1, 0, {}, 1, 0, 0
   groups, activeGroups, removals, rH, rT = {}, 0, {}, 1, 0
   anchorId, doneReceived, block, session = nil, false, nil, nil
-  missingAsked, missingOut = {}, nil
+  missingAsked, missingOut, standIns = {}, nil, {}
   matOf, doomedAnchor, doomedSession, doomedFolder = {}, {}, {}, {}
   spares, spareQ, sH, sT, nSpares = {}, {}, 1, 0, 0
   slotHolder, holderPath = {}, {}
