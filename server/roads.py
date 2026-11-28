@@ -11406,7 +11406,10 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
         # was solved) has its band cut too, earthfast 645: the band, level with the floor, was terrain under the box's
         # floor, two surfaces at one height at Fort McHenry's mouths (2026-11-26). A part's own floor only: never the
         # strip between twin floors)
-        band = bool(low and UNDERWATER_BOX and subsea and k_ < n_own and str(_fid).split("#")[0] in subsea)
+        # (t1i, MOUTH_HANDOVER: no band cut: the band's terrain is lowered under the slab from 1.5 squares in and the
+        # slab handed over on the lattice before them, mouth_ends)
+        band = bool(low and UNDERWATER_BOX and not MOUTH_HANDOVER and subsea and k_ < n_own
+                    and str(_fid).split("#")[0] in subsea)
         if band:
             fast.require(645, "tunnel_holes band")
         fast._ef.tunnel_holes(mask, u, float(x0), float(y0), float(square), np.ascontiguousarray(xy),
@@ -11478,6 +11481,116 @@ def tunnel_floor_at(parts, x, y):
     return best
 
 
+# (BNE_ROADSYS=surface, t1i) An underwater box's mouth hands its floor slab over to the ground as a deck end does
+# (native/roadsys handover.rs, the bridges' kernels): the mouth is a ground end of the slab (mouth_ends), the ground
+# under its first metres lowered (mouth_drop: handover's drop, from 1.5 lattice squares in; every evaluator of the
+# physics ground, block_arch_raise) and the slab rebuilt round the mouth on the anchor's lattice (blockworker.
+# _deck_handover's second pass: cleared over the squares before the drop, lattice polygons from the terrain's own
+# nodes to the slab, the end's mismatch faded out over handover.BLEND_M). The mouth band keeps its terrain (no band
+# cut, tunnel_hole_mask): the slab's straight end crossed the terrain's 1 m squares, a saw of floor over ground and
+# of ground showing beside it at every box mouth (70-290 lips over 5 mm and 6-18 m2 of two surfaces at one height at
+# the Baltimore mouths), and the floor met its approach as each was planned, up to 0.23 m apart (2026-11-27).
+MOUTH_HANDOVER = UNDERWATER_BOX and roadsys.STRUCTURES
+MOUTH_REACH_M = 30.0        # m round a box its mouths' ends and the ground roads beside them are read (handover.REACH_M
+                            # + a half width + its JOIN_M, well inside)
+MOUTH_STUB_M = 12.0         # m: the way out of a mouth as a ground part of its own (handover.STUB_M and more: an end
+                            # at every mouth, whatever the map's cells hold of its approach)
+_MOUTH_LOCK = threading.Lock()
+_MOUTH_MEMO = OrderedDict()
+
+
+def mouth_ends(tunnels, cell_fn, frame, box):
+    """(MOUTH_HANDOVER) earthfast.RoadsysEnds of the underwater boxes' mouths near the frame box (x0, y0, x1, y1), or
+    None (none there): each low sub-part of a solved underwater part a deck part (its half width the road's), a mouth
+    (tunnels.mouths) its ground end by a MOUTH_STUB_M stub straight out of it; the ground roads and the tunnels' open
+    sections of the cells within MOUTH_REACH_M ground parts (a neighbour's approach beside a mouth keeps its ground:
+    staggered portals). A point's drop is the same whichever box asks: an end reaches handover.REACH_M and its half
+    width, and every caller reads MOUTH_REACH_M round its own points. Raises as the cells' and the profiles' reads do
+    (the caller faults)."""
+    if not MOUTH_HANDOVER or tunnels is None or not _subsea_of(tunnels):
+        return None
+    import heightmap
+    x0, y0, x1, y1 = box
+    reg = (x0 - MOUTH_REACH_M, y0 - MOUTH_REACH_M, x1 + MOUTH_REACH_M, y1 + MOUTH_REACH_M)
+    la, lo, _ = frame.enu_to_geodetic(np.array([reg[0], reg[2], reg[2], reg[0]]), np.array([reg[1], reg[1], reg[3], reg[3]]),
+                                      np.zeros(4))
+    keys = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
+                  key=str)
+    cells = [cell_fn(k) for k in keys]
+    parts = tunnels.parts(cells, reg)
+    subsea = _subsea_of(tunnels)
+    if not parts or not subsea:
+        return None
+    mouths = getattr(tunnels, "mouths", None) or {}
+    heights = getattr(tunnels, "heights", None) or {}
+    br, gr = [], []
+    for fid, spec, xy, z, _lon in sorted(parts, key=lambda q: str(q[0])):
+        th = heights.get(fid)
+        if str(fid).split("#")[0] not in subsea or th is None or th >= roadmesh.TUNNEL_H - 0.05:
+            continue
+        xy = np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])
+        if len(xy) < 2 or not np.isfinite(np.asarray(z, np.float64)).all() or not np.isfinite(xy).all():
+            continue
+        hw = float(spec.width) / 2
+        br.append((xy, hw))
+        m = mouths.get(fid, (True, True))
+        for at, on in ((0, m[0]), (-1, m[1])):
+            if not on:
+                continue
+            line = xy if at == 0 else xy[::-1]
+            d = line[1:] - line[0]
+            far = np.flatnonzero(dnp.hypot(d[:, 0], d[:, 1]) > 0.5)
+            if not len(far):
+                continue
+            t = d[far[0]] / float(dnp.hypot(*d[far[0]]))
+            gr.append((np.ascontiguousarray(np.stack([line[0], line[0] - t * MOUTH_STUB_M])), hw))
+    if not br:
+        return None
+    key = (roadsys._frame_key(frame), tuple(map(id, cells)), tuple(round(float(v), 3) for v in reg),
+           hashlib.sha1(b"".join(a.tobytes() for a, _h in br + gr)).hexdigest(), float(heightmap.SQUARE))
+    with _MOUTH_LOCK:
+        got = _MOUTH_MEMO.get(key)
+        if got is not None:
+            _MOUTH_MEMO.move_to_end(key)
+            return got[0]
+    rows, seen = [], set()
+    for feats in cells:
+        if feats is None or not len(feats):
+            continue
+        for kind, fid, j, ll, hw in roadsys._end_rows(feats):
+            if kind in ("g", "G") and (fid, j) not in seen and len(ll) >= 2:
+                seen.add((fid, j))
+                rows.append((ll, hw))
+    for xy, (_ll, hw) in zip(roadsys._to_frame_many(frame, [r[0] for r in rows]), rows):
+        if not (xy[:, 0].max() < reg[0] or xy[:, 0].min() > reg[2] or xy[:, 1].max() < reg[1] or xy[:, 1].min() > reg[3]):
+            gr.append((xy, float(hw)))
+    if hasattr(tunnels, "open_parts"):
+        for _fid, spec, xy, _z, _lon in tunnels.open_parts(cells, reg):
+            xy = np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])
+            if len(xy) >= 2 and np.isfinite(xy).all():
+                gr.append((xy, float(spec.width) / 2))
+    fast.require(roadsys.STRUCTURES_KERNEL, "the box mouths' hand-over")
+    ends = fast._ef.RoadsysEnds(br, gr, [], float(heightmap.SQUARE))
+    with _MOUTH_LOCK:
+        _MOUTH_MEMO[key] = (ends, cells)        # (the cells kept: their ids stay theirs)
+        while len(_MOUTH_MEMO) > 32:
+            _MOUTH_MEMO.popitem(last=False)
+    return ends
+
+
+def mouth_drop(tunnels, cell_fn, frame, la, lo, box):
+    """(MOUTH_HANDOVER) m the physics ground at the points (la, lo) is lowered by under the first metres of the
+    underwater boxes' floors (mouth_ends' drops), shaped as la; None where there is none."""
+    ends = mouth_ends(tunnels, cell_fn, frame, box)
+    if ends is None or not ends.count():
+        return None
+    la = np.asarray(la, np.float64)
+    e, n, _u = frame.geodetic_to_enu(la.ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
+    d = np.asarray(ends.drops(np.ascontiguousarray(np.asarray(e, np.float64).ravel()),
+                              np.ascontiguousarray(np.asarray(n, np.float64).ravel())), np.float64)
+    return d.reshape(la.shape) if d.any() else None
+
+
 def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
     """arch_raise for ground heights at the points (la, lo) of a block in the anchor-frame box (x0, y0, x1, y1),
     the tunnels from the map cells under it. z as it was when the cells are not at hand. BNE_ROADSYS=structures: then
@@ -11490,6 +11603,15 @@ def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
             z = roadsys.ground_cut(frame, cell_fn, la, lo, z, box)
         except Exception as ex:     # no drop rather than no ground (nothing built with it kept)
             (log.debug if isinstance(ex, OSError) else log.warning)("deck ends' hand-over: %s: %s", type(ex).__name__, ex)
+            import revisit
+            revisit.fault()
+    if MOUTH_HANDOVER:
+        try:
+            d = mouth_drop(tunnels, cell_fn, frame, la, lo, box)
+            if d is not None:
+                z = np.asarray(z, np.float64) - d.reshape(np.shape(z))
+        except Exception as ex:     # no drop rather than no ground (nothing built with it kept)
+            (log.debug if isinstance(ex, OSError) else log.warning)("box mouths' hand-over: %s: %s", type(ex).__name__, ex)
             import revisit
             revisit.fault()
     return z

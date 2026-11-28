@@ -1336,6 +1336,8 @@ pub fn tunnel_stagger_pins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>,
 /// junction or the cell's edge); its vertex just inside the portal on the floor's line. The portals
 /// in turn, each on the heights the last left. xy: flat [x0, y0, ...] of every plan's vertices, z their heights;
 /// starts: n + 1 offsets. Returns the new heights and per plan whether it moved. Pure.
+const PORTAL_AT_M: f64 = 1e-3;      // m out of a portal a plan's vertex is still the portal's own (portal_ramps)
+
 #[allow(clippy::too_many_arguments)]
 pub fn portal_ramps(xy: &[f64], z: &[f64], starts: &[usize], portals: &[[f64; 6]], join_m: f64, cos_par: f64,
                     max_delta: f64, grade: f64, min_len: f64, max_len: f64) -> (Vec<f64>, Vec<bool>) {
@@ -1405,8 +1407,11 @@ pub fn portal_ramps(xy: &[f64], z: &[f64], starts: &[usize], portals: &[[f64; 6]
                 out[j] += smooth(1.0 - s / len) * (pz + gout * s - out[j]);
             }
             // the vertex just inside the portal on that segment (the plan's end there, or a vertex past it): to the floor
+            // (t1i: a vertex AT the portal too, within PORTAL_AT_M either way: a plan beginning at the portal has its
+            // first vertex there, 0 or a rounding's 1e-13 m out of it, and kept its own height: Fort McHenry's west
+            // bore 2, 0.87 m under its floor at the portal's vertex, the ground dipping 0.23 m into the mouth)
             let back = if forward { k } else { k + 1 };
-            if back >= i0 && back < i1 && ((xy[2 * back] - p[0]) * o[0] + (xy[2 * back + 1] - p[1]) * o[1]) <= 0.0 {
+            if back >= i0 && back < i1 && ((xy[2 * back] - p[0]) * o[0] + (xy[2 * back + 1] - p[1]) * o[1]) <= PORTAL_AT_M {
                 let din = (xy[2 * back] - p[0]) * o[0] + (xy[2 * back + 1] - p[1]) * o[1];     // (<= 0: inside)
                 out[back] = pz + gout * din;
             }
@@ -1777,6 +1782,14 @@ mod ramp_tests {
                                      10.0, 60.0);
         let rev: Vec<f64> = out2.iter().rev().copied().collect();
         for i in 0..n { assert!((rev[i] - out[i]).abs() < 1e-9); }
+        // (t1i) the plan's vertex at the portal a rounding out of it (the portal's point from the tunnel's line, the
+        // plan's from the road's: 1e-10 m apart): the floor's there all the same (it kept its own height)
+        let mut xy4 = xy2.clone();
+        xy4[0] = -1e-10;
+        let (out4, _) = portal_ramps(&xy4, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02,
+                                     10.0, 60.0);
+        assert!((out4[0] - 1.6).abs() < 1e-9, "{}", out4[0]);
+        for i in 1..n { assert!((out4[i] - out2[i]).abs() < 1e-6); }
         // a road crossing over the mouth, or one 2 m higher: left alone
         let xy3: Vec<f64> = (0..n).flat_map(|i| [0.5, -80.0 + 4.0 * i as f64]).collect();
         assert!(!portal_ramps(&xy3, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02, 10.0, 60.0).1[0]);

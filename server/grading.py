@@ -238,6 +238,7 @@ PORTAL_RAMP_GRADE = 0.02
 PORTAL_RAMP_MIN_M = 10.0
 PORTAL_RAMP_MAX_LEN_M = 80.0
 PORTAL_RAMP_FLOOR_GRADE = 0.08    # ... its first metres on the floor's own grade out of the portal, at most this
+PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
 TUNNEL_KEEP_IN_M = 3.0      # (roads.LOW_HOLE_M: a low arch's mouths, flat at its floor)
 TUNNEL_KEEP_M = 5.0         # m beside a covered tunnel's road where the ground over it is left ungraded ...
 PORTAL_REACH_M = 30.0       # m: the cells this near a tunnel's portal grade it (apply roads_only)
@@ -7343,10 +7344,49 @@ class _Planner:
             float(PORTAL_RAMP_MAX_LEN_M))
         z = np.asarray(z, np.float64)
         out = list(plans)
+        ramped = []
         for n, i in enumerate(idx):
             if moved[n]:
                 fid, p = plans[i]
                 out[i] = (fid, _replan(p, p.xy, z[starts[n]:starts[n + 1]].copy(), cut=True))
+                ramped.append(out[i][1])
+        return _Planner._ramp_yield(out, ramped, pr) if ramped else out
+
+    @staticmethod
+    def _ramp_yield(plans, ramped, pr):
+        """(t1i) plans with every railway bed's plan cut out of the ramped approaches' carriageways (ramped: their new
+        Plans; rail_yield_pieces, the streets' rule) within PORTAL_YIELD_M of their portals (pr: _portal_ramps'
+        rows). A bed never yields to a motorway (RAIL_YIELD_SKIP: a median's track keeps its bed), and the ramp moves
+        the road alone: the bed, planned on the road's own ground, stood 0.45 m over the Harbor Tunnel's north approach
+        3 m out of its mouth (2026-11-27). The road alone grades its surface there."""
+        if not RAIL_YIELD_ON or not any(str(f).startswith(RAIL_TAG) for f, _p in plans):
+            return plans
+        import railways
+        ports = np.asarray([[q[0], q[1]] for q in pr], np.float64)
+        cways = []
+        for p in ramped:
+            xy = np.asarray(p.xy, np.float64)[:, :2]
+            zz = np.asarray(p.z, np.float64)
+            near = (dnp.hypot(xy[:, None, 0] - ports[None, :, 0], xy[:, None, 1] - ports[None, :, 1]).min(1)
+                    <= PORTAL_YIELD_M)
+            # (each run of its vertices near a portal, with the vertex before and after it)
+            edges = np.flatnonzero(np.diff(np.concatenate([[0], near.astype(np.int8), [0]])))
+            for a, b in zip(edges[::2], edges[1::2]):
+                a, b = max(a - 1, 0), min(b + 1, len(xy))
+                if b - a >= 2:
+                    cways.append((xy[a:b], zz[a:b], p.road_half))
+        if not cways:
+            return plans
+        out = []
+        for fid, p in plans:
+            if not str(fid).startswith(RAIL_TAG) or len(p.xy) < 2:
+                out.append((fid, p))
+                continue
+            pieces = rail_yield_pieces(p.xy, p.z, cways, railways.GRADE_HALF_M)
+            if len(pieces) == 1 and len(pieces[0][0]) == len(p.xy) and np.array_equal(pieces[0][0], np.asarray(p.xy)[:, :2]):
+                out.append((fid, p))
+                continue
+            out.extend((fid, _replan(p, pxy, pz, cut=True)) for pxy, pz in pieces)
         return out
 
     @staticmethod

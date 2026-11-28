@@ -1865,3 +1865,22 @@ class PortalRampTest(unittest.TestCase):
         self.assertIsNot(out[0][1], road)                                    # (a new Plan: the stage's are shared)
         self.assertEqual(float(road.z[-1]), 2.0)
         self.assertIs(grading._Planner._portal_ramps(plans, [sec], {}, set()), plans)     # (none solved under water)
+
+    def test_a_bed_crossing_the_ramped_approach_yields(self):
+        """(t1i) a railway's bed across the approach just out of the mouth is cut out of its carriageway (it kept its
+        height on the road's own ground, 0.4 m over the ramped road); one far from the portal keeps its bed."""
+        x = np.arange(-160.0, 0.1, 4.0)
+        road = grading.Plan(np.c_[x, np.zeros_like(x)], np.full(len(x), 2.0), 8.0, road_half=7.0)
+        road.rank, road.rid = 5, 1
+        ry = np.arange(-40.0, 40.1, 2.0)
+        bed = grading.Plan(np.c_[np.full(len(ry), -3.0), ry], np.full(len(ry), 2.0), 3.0, road_half=1.8)
+        far = grading.Plan(np.c_[np.full(len(ry), -140.0), ry], np.full(len(ry), 2.0), 3.0, road_half=1.8)
+        tx = np.arange(0.0, 200.1, 4.0)
+        sec = ("t.0#0", types.SimpleNamespace(width=14.0), np.c_[tx, np.zeros_like(tx)], 1.6 - 0.03 * tx, 1)
+        plans = [("road", road), (grading.RAIL_TAG + "a", bed), (grading.RAIL_TAG + "b", far)]
+        out = grading._Planner._portal_ramps(plans, [sec], {}, {"t.0#0"})
+        beds = [q for f, q in out if f == grading.RAIL_TAG + "a"]
+        self.assertEqual(len(beds), 2)                                       # (cut in two round the carriageway)
+        for q in beds:
+            self.assertGreater(float(np.abs(q.xy[:, 1]).min()), 7.0)         # (none of it on the carriageway)
+        self.assertIs([q for f, q in out if f == grading.RAIL_TAG + "b"][0], far)

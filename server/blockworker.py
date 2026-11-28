@@ -3226,7 +3226,7 @@ def _anchor_drawn(aid, lat, lon, zoom, box):
 
     def pre(la, lo):            # (drawn before the road system's cut: the hand-over's lowering is pre - drawn)
         return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
-    return frame, drawn, cell_fn, pre
+    return frame, drawn, cell_fn, pre, tunnels
 
 
 HANDOVER_GRID_MAX = 400_000     # lattice nodes one deck's hand-over may read (beyond: the sheared deck as it was)
@@ -3251,7 +3251,10 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
     shape = cdae.decode(blob)
     meshes = [m for m in shape["meshes"] if m.get("type") == 0]
     names = [m["name"] for m in shape["materials"]]
-    if not meshes or roadmeshmod.DECK_TOP not in names:
+    # (a tunnel's floor slab is the deck's concrete, DECK_SIDE, its road drawn over it: the box mouths' pass takes that)
+    tops = (names.index(roadmeshmod.DECK_TOP) if roadmeshmod.DECK_TOP in names else None,
+            names.index(roadmeshmod.DECK_SIDE) if roadsmod.MOUTH_HANDOVER and roadmeshmod.DECK_SIDE in names else None)
+    if not meshes or tops == (None, None):
         return None
     P, UV, T, M = [], [], [], []
     nv = 0
@@ -3275,10 +3278,34 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
     W = dnp.matmul(P + np.asarray(pos, np.float64), rot.T) + off
     x0, y0 = float(W[:, 0].min()), float(W[:, 1].min())
     x1, y1 = float(W[:, 0].max()), float(W[:, 1].max())
-    fr, drawn, cell_fn, pre = _anchor_drawn(aid, lat, lon, zoom, (x0 - 60.0, y0 - 60.0, x1 + 60.0, y1 + 60.0))
-    ends = roadsys.ends_for_box(fr, cell_fn, (x0, y0, x1, y1))
-    if ends is None or not ends.count():
+    fr, drawn, cell_fn, pre, tunnels = _anchor_drawn(aid, lat, lon, zoom, (x0 - 60.0, y0 - 60.0, x1 + 60.0, y1 + 60.0))
+    # the decks' ground ends, then (roads.MOUTH_HANDOVER) the underwater boxes' mouths: the floor slab's ends
+    got = None
+    for top, ends in ((tops[0], roadsys.ends_for_box(fr, cell_fn, (x0, y0, x1, y1)) if tops[0] is not None else None),
+                      (tops[1], roadsmod.mouth_ends(tunnels, cell_fn, fr, (x0, y0, x1, y1)) if tops[1] is not None else None)):
+        if ends is None or not ends.count():
+            continue
+        new = _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, (x0, y0, x1, y1), q, aid, tile)
+        if new is not None:
+            W, UV, T, M = got = new
+    if got is None:
         return None
+    back = dnp.matmul(np.asarray(W, np.float64) - off, rot) - np.asarray(pos, np.float64)
+    return cdae.encode(back, np.asarray(T, np.int64), uvs=np.asarray(UV, np.float64), material=names,
+                       tri_materials=np.asarray(M, np.int64), object_name="road", unaligned=True,
+                       split_drawn=roadmeshmod.SURFACE_V2 or roadsurf3.ON)
+
+
+def _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box, q, aid, tile):
+    """_deck_handover's zone for one set of ends (the decks' ground ends; the underwater boxes' mouths): the shape's
+    soup (W in the anchor's world, UV, T, M; top: its drivable top's material) rebuilt round them on the anchor's
+    lattice, or None (no end's box near it, a lattice too large, no hand-over square)."""
+    import fast
+    import heightmap
+    import roadmesh as roadmeshmod
+    import roads as roadsmod
+    import roadsys
+    x0, y0, x1, y1 = box
     s = float(heightmap.SQUARE)
     boxes = [b for b in ends.boxes(2.0 * s) if b[2] >= x0 and b[0] <= x1 and b[3] >= y0 and b[1] <= y1]
     if not boxes:
@@ -3309,9 +3336,12 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
                                          (gx0, gy0, gx1, gy1))
         else:
             dr = roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])
+        if roadsmod.MOUTH_HANDOVER:     # (a node a box's mouth lowers is its floor slab's, as a dropped one is the deck's)
+            md = roadsmod.mouth_drop(tunnels, cell_fn, fr, keep["lat"], keep["lon"], (gx0, gy0, gx1, gy1))
+            if md is not None:
+                dr = np.asarray(dr, np.float64).reshape(zq.shape) + np.asarray(md, np.float64).reshape(zq.shape)
         zg[b0:b1 + 1, a0:a1 + 1] = zq
         dg[b0:b1 + 1, a0:a1 + 1] = np.asarray(dr, np.float64).reshape(zq.shape)
-    top = names.index(roadmeshmod.DECK_TOP)
     if os.environ.get("BNGE_HANDOVER_DUMP"):    # (probes: the zone's whole input, for `roadsys handover` elsewhere)
         with open(os.path.join(os.environ["BNGE_HANDOVER_DUMP"], f"ho_{aid}_{tile.key}.rsho"), "wb") as f:
             f.write(fast._ef.roadsys_handover_input(
@@ -3331,10 +3361,8 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
             f.write(json.dumps({"ends": ends.points(), "stats": st, "i0": i0, "j0": j0, "s": s,
                                 "drop": np.nan_to_num(dg, nan=-1.0).round(3).tolist(),
                                 "z": np.nan_to_num(zg, nan=-1.0).round(4).tolist()}))
-    back = dnp.matmul(np.asarray(p2, np.float64) - off, rot) - np.asarray(pos, np.float64)
-    return cdae.encode(back, np.asarray(t2, np.int64), uvs=np.asarray(uv2, np.float64), material=names,
-                       tri_materials=np.asarray(m2, np.int64), object_name="road", unaligned=True,
-                       split_drawn=roadmeshmod.SURFACE_V2 or roadsurf3.ON)
+    return (np.ascontiguousarray(np.asarray(p2, np.float64)), np.ascontiguousarray(np.asarray(uv2, np.float64)),
+            np.ascontiguousarray(np.asarray(t2, np.int64)), np.ascontiguousarray(np.asarray(m2, np.int64)))
 
 
 URGENT_PHOTO_M = 500.0      # a road geotile whose centre is this near its anchor's place: its roof photo fetched urgent

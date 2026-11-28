@@ -330,10 +330,14 @@ class Sections(unittest.TestCase):
         u = np.full((n, n), 10.0 - 0.02)            # (arch_raise: the band 2 cm under the floor; the rest too here)
         xs = 15.0 - n * sq / 2 + np.arange(n) * sq
         ys = -n * sq / 2 + np.arange(n) * sq
-        with mock.patch.object(roads, "UNDERWATER_BOX", True):
+        with mock.patch.object(roads, "UNDERWATER_BOX", True), mock.patch.object(roads, "MOUTH_HANDOVER", False):
             plain = roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0})
             other = roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0}, None, {"q.0"})
             cut = roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0}, None, {"p.0"})
+        # (t1i, MOUTH_HANDOVER: the band keeps its terrain, lowered under the slab and handed over on the lattice)
+        with mock.patch.object(roads, "UNDERWATER_BOX", True), mock.patch.object(roads, "MOUTH_HANDOVER", True):
+            np.testing.assert_array_equal(
+                roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0}, None, {"p.0"}), plain)
         with mock.patch.object(roads, "UNDERWATER_BOX", False):
             off = roads.tunnel_hole_mask([part], u, 15.0, 0.0, sq, {"p.0#0": 5.0}, None, {"p.0"})
         np.testing.assert_array_equal(plain, other)        # (not a solved underwater part: as before)
@@ -785,3 +789,52 @@ class CanonicalNetwork(unittest.TestCase):
         # (read with the store's lock held, as grading's _tunnel_sections does: its own lock, no deadlock)
         with tp.lock:
             self.assertEqual(tp._canon_key(("f", 100)), tp._canon_key(("f", 116)))
+
+
+class MouthHandover(unittest.TestCase):
+    """(t1i, roads.MOUTH_HANDOVER) an underwater box's mouth is a ground end of its floor slab: the ground under its
+    first metres lowered as under a deck's (native/roadsys handover.rs), whatever the map's cells hold."""
+
+    def tunnels(self, th=5.0, mouths=(True, False)):
+        import types
+        part = ("f.0#0", types.SimpleNamespace(width=14.0), line(0.0, 100.0), np.linspace(-2.0, -8.0, 26), 0.0)
+        other = ("g.0#0", types.SimpleNamespace(width=14.0), line(0.0, 100.0, y=200.0), np.linspace(-2.0, -8.0, 26), 0.0)
+        return types.SimpleNamespace(parts=lambda cells, box: [part, other], subsea=frozenset({"f.0"}),
+                                     mouths={"f.0#0": mouths}, heights={} if th is None else {"f.0#0": th, "g.0#0": 5.0})
+
+    def drop(self, tun, pts):
+        import geodesy
+        frame = geodesy.EnuFrame(39.26, -76.58)
+        pts = np.asarray(pts, np.float64)
+        la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
+        with mock.patch.object(roads, "MOUTH_HANDOVER", True), mock.patch.object(roads, "UNDERWATER_BOX", True):
+            d = roads.mouth_drop(tun, lambda key: None, frame, la, lo, (-20.0, -20.0, 120.0, 20.0))
+            z = roads.block_arch_raise(types_none(), lambda key: None, frame, la, lo, np.zeros(len(pts)), (-20.0, -20.0, 120.0, 20.0))
+        return d, z
+
+    def test_the_ground_under_the_slab_s_first_metres_is_lowered(self):
+        import heightmap
+        s = float(heightmap.SQUARE)
+        pts = [(1.0 * s, 0.0), (3.0 * s, 0.0), (3.0 * s, 6.9), (3.0 * s, 7.5), (-3.0, 0.0), (20.0, 0.0), (97.0, 0.0),
+               (3.0 * s, 200.0)]
+        d, _z = self.drop(self.tunnels(), pts)
+        # before 1.5 squares in: the approach's ground; then the drop within the road's half width; none past its taper,
+        # at its far end (inside the tube: no mouth), nor under a box that is no underwater tunnel's
+        np.testing.assert_allclose(d, [0.0, 0.3, 0.3, 0.0, 0.0, 0.0, 0.0, 0.0], atol=1e-9)
+
+    def test_a_full_tube_or_an_end_inside_the_hill_has_none(self):
+        pts = [(3.0, 0.0), (97.0, 0.0)]
+        self.assertIsNone(self.drop(self.tunnels(th=None), pts)[0])                 # (a full tube: its own hole rule)
+        self.assertIsNone(self.drop(self.tunnels(mouths=(False, False)), pts)[0])   # (no portal: no ground end)
+
+    def test_off_nothing_is_read(self):
+        tun = self.tunnels()
+        tun.parts = None                # (never asked)
+        with mock.patch.object(roads, "MOUTH_HANDOVER", False):
+            self.assertIsNone(roads.mouth_ends(tun, lambda key: None, None, (0.0, 0.0, 1.0, 1.0)))
+
+
+def types_none():
+    """A tunnels object with no parts (block_arch_raise's own read)."""
+    import types
+    return types.SimpleNamespace(parts=lambda cells, box: [], heights={}, subsea=frozenset(), mouths={})

@@ -583,7 +583,11 @@ ROADSYS_STRUCTURES_VERSION = 2
 # BNE_ROADSYS=surface 15 (earthfast 645, t1h): the open approaches ramped to an underwater portal's floor (grading
 # _Planner._portal_ramps, tunnelchain.rs portal_ramps); a portal mapped further in pinned to its neighbour's floor
 # (subsea STAGGER_MIN_M, tunnelchain.rs stagger_pins).
-ROADSYS_SURFACE_VERSION = 15
+# BNE_ROADSYS=surface 16 (earthfast 645, t1i): an underwater box's mouth hands its floor slab over to the ground on the
+# terrain's lattice as a deck end does (roads.MOUTH_HANDOVER: mouth_ends / mouth_drop through block_arch_raise, no band
+# cut, blockworker._deck_handover's second pass); the portal ramp takes a plan's vertex at the portal itself
+# (tunnelchain.rs PORTAL_AT_M); a railway's bed yields to a ramped approach (grading._ramp_yield).
+ROADSYS_SURFACE_VERSION = 16
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,
