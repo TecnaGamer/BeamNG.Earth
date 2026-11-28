@@ -34,6 +34,7 @@ pub const PAST_EDGE_M: f64 = 0.15;   // the drop's half width: the part's half w
 pub const JOIN_M: f64 = 1.0;         // deck / ground parts' ends this near meet (roads.DECK_JOIN_M)
 pub const CLEAR_M: f64 = 0.5;        // a ground road's own surface: its half width + this keeps its ground
 pub const BACK_M: f64 = 30.0;        // m before the end line the deck's ground-level parts are cleared
+pub const SHARP_M: f64 = 0.25;       // m: the mouth pass's lateral weight of a hand-over node, 1 / (SHARP_M + its distance)^3
 pub const BLEND_M: f64 = 6.0;        // m past the hand-over the end's mismatch fades out over (quintic)
 pub const END_TOL_M: f64 = 0.30;     // an end hands over when its deck meets its ground this near (the median at its
                                      // nodes; each hand-over node too)
@@ -678,7 +679,15 @@ pub fn zone_ref(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: 
                         None => 0.0,
                         Some(v) => {
                             let (mut sw, mut sm) = (0.0, 0.0);
-                            for &(lv, mv) in v.values() { let w = 1.0 / (1.0 + absf(lv - l)); sw += w; sm += w * mv; }
+                            // (t1i, with a reference: the nodes beside it count far more, 1 / (SHARP_M + |dl|)^3: one
+                            // mean over the whole mouth left each node's own few cm in its one square, 4-5 cm second
+                            // differences across the Harbor Tunnel's south and Fort McHenry's east mouths. The decks'
+                            // ends as before)
+                            for &(lv, mv) in v.values() {
+                                let w = if zr.is_some() { let a = SHARP_M + absf(lv - l); 1.0 / (a * a * a) }
+                                        else { 1.0 / (1.0 + absf(lv - l)) };
+                                sw += w; sm += w * mv;
+                            }
                             if sw > 0.0 { sm / sw } else { 0.0 }
                         }
                     };
