@@ -1486,7 +1486,12 @@ local function applyWind(e, dt)
   if l > 1e-3 then x, y = speed * dx / l, speed * dy / l end
   local have = e.getGroundWind and e.getGroundWind()
   if have and have.x and math.abs(have.x - x) < M.WIND_EPS_MS and math.abs(have.y - y) < M.WIND_EPS_MS then return end
-  if envCall(e.setGroundWind, x, y, 0) then S.windSent = { x = x, y = y } end
+  if envCall(e.setGroundWind, x, y, 0) then
+    S.windSent = { x = x, y = y }
+    -- (the game's simple_traffic cars take far more of the same wind than the cars they imitate: trafficwind.lua hands
+    -- them a scaled one right after, only to those cars)
+    pcall(require('beamngEarth/trafficwind').refresh, x, y)
+  end
 end
 
 local function applyGravity(e)
@@ -1786,9 +1791,15 @@ function M.gravityLine()
   return (S.gravity and string.format('%.5f m/s2', S.gravity) or 'not set yet') .. ', ' .. src
 end
 
+-- environment.lua pushes the plain ground wind to every car at a spawn / reset: simple_traffic cars get ours again
+-- (trafficwind.lua marks them; nothing happens without a wind of ours or without such a car).
+function M.onVehicleSpawned(id) require('beamngEarth/trafficwind').onVehicleSpawned(id) end
+function M.onVehicleResetted(id) require('beamngEarth/trafficwind').onVehicleResetted(id) end
+
 function M.onUpdate(dtReal)
   dtReal = dtReal or 0
   S.clock = S.clock + dtReal
+  require('beamngEarth/trafficwind').update()
   if S.dirtyFrames > 0 then
     S.dirtyFrames = S.dirtyFrames - 1
     if S.dirtyFrames == 0 then
@@ -1894,6 +1905,7 @@ function M.setMode(m)
   if mode ~= 'manual' then
     if was == 'manual' then
       S.gravityOverride, S.cur, S.quietUntil, S.windSent = nil, nil, 0, nil
+      pcall(require('beamngEarth/trafficwind').reset)
       local sk = sky()
       if sk and sk.setCloudFollow then sk.setCloudFollow(true) end
     end
@@ -1902,6 +1914,7 @@ function M.setMode(m)
   else
     hidePrecip()
     S.traffic = nil
+    pcall(require('beamngEarth/trafficwind').reset)
   end
   return 'weather mode: ' .. mode
 end
