@@ -548,20 +548,28 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
     // (3) per end: the mismatch at its hand-over nodes (end-side undropped corners of its H squares under its deck:
     // ground - deck top); active when their median is within END_TOL_M (else the deck is kept whole: a deck end high
     // over or buried under its ground is the profile's to fix, not a hand-over's)
+    // (661: decided on the ground before the cut, z + dr: a node the abutment's seat raised, dr < 0, counts as it lay,
+    // so the seat changes no end's or square's choice, only the height built on; the seat follows the published top,
+    // the faces here may lie 0.3 m under it, and its raised node had turned an end's square to a kept deck buried under
+    // the ground, Birmingham 52.5115 N 1.8648 W)
     let mut mism: BTreeMap<usize, BTreeMap<(i64, i64), (f64, f64)>> = BTreeMap::new();     // end -> node -> (lat, m)
+    let mut mism_pre: BTreeMap<usize, BTreeMap<(i64, i64), f64>> = BTreeMap::new();        // end -> node -> |m| before the cut
     for (&(i, j), &(r, k, _)) in &raw {
         if r != Raw::H { continue; }
         let Some((_t0, n0)) = frames[k] else { continue };
         for c in corners_of(i, j) {
             let (z, dr) = g.node(c.0, c.1).unwrap();
             if dr > 0.0 || !end_side(k, c.0, c.1) { continue; }
-            if let Some(dz) = dk[&c] { mism.entry(k).or_default().insert(c, (dot(sub(g.xy(c.0, c.1), ends.ends[k].p), n0), z - dz)); }
+            if let Some(dz) = dk[&c] {
+                mism.entry(k).or_default().insert(c, (dot(sub(g.xy(c.0, c.1), ends.ends[k].p), n0), z - dz));
+                mism_pre.entry(k).or_default().insert(c, absf(z + dr - dz));
+            }
         }
     }
     let mut active: BTreeSet<usize> = BTreeSet::new();
     let mut level: BTreeMap<usize, f64> = BTreeMap::new();         // the end's ground at its hand-over (median)
     for (&k, v) in &mism {
-        let mut a: Vec<f64> = v.values().map(|x| absf(x.1)).collect();
+        let mut a: Vec<f64> = mism_pre[&k].values().copied().collect();
         a.sort_by(|p, q| p.partial_cmp(q).unwrap());
         if a.is_empty() { continue; }
         let med = a[a.len() / 2];
@@ -610,7 +618,7 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
                         let (z, dr) = g.node(a, b).unwrap();
                         match dk[&(a, b)] {
                             None => { if dr > 0.0 { ok = false; } }
-                            Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(z - dz) > END_TOL_M { ok = false; } }
+                            Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(z + dr - dz) > END_TOL_M { ok = false; } }
                         }
                     }
                     if ok && !zs.is_empty() {
@@ -1146,6 +1154,29 @@ mod tests {
         assert_eq!(output_bytes(&d1, &o1), output_bytes(&d2, &o2));
         let (o3, _) = zone(&soup, 1, &e, &g, 4.0);
         assert_eq!(output_bytes(&[], &o1), output_bytes(&[], &o3));
+    }
+
+    #[test]
+    fn a_seated_node_counts_as_it_lay() {
+        // the ground before the cut 0.12 m over the deck's top (it hands over); the seat raised the nodes past the end
+        // line 0.2 m more (dr < 0): the end still hands over, built on the raised nodes; the same ground unseated,
+        // 0.32 m over the top, keeps the deck whole
+        let e = road_ends();
+        let seat = |dz: f64, dr: f64| {
+            let mut g = flat_grid(-45, -20, 90, 1.0, 9.8, &e);
+            for b in 0..g.ny { for a in 0..g.nx {
+                let k = b * g.nx + a;
+                let (x, y) = ((g.i0 + a as i64) as f64, (g.j0 + b as i64) as f64);
+                if g.drop[k] == 0.0 && x >= 0.0 && x <= 2.0 && y.abs() <= 4.45 { g.z[k] += dz; g.drop[k] = dr; }
+            } }
+            g
+        };
+        let soup = deck_soup(0.3, 40.0, 4.45, 9.68);
+        let (out, st) = zone(&soup, 1, &e, &seat(0.2, -0.2), 4.0);
+        assert!(st.squares_h > 0, "{:?}", st);
+        assert!(out.p.iter().any(|p| p[0] > 0.3 && p[0] < 1.8 && p[1].abs() < 3.0 && (p[2] - 10.0).abs() < 1e-9));
+        let (_o2, st2) = zone(&soup, 1, &e, &seat(0.2, 0.0), 4.0);
+        assert_eq!(st2.squares_h, 0, "{:?}", st2);
     }
 
     #[test]

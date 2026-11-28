@@ -350,9 +350,23 @@ impl Ceil {
                 let m = o.line.p.len();
                 if dd > o.hw || (sj == 0 && rr < 0.0) || (sj == m - 2 && rr > 1.0) { continue; }
                 if o.h[sj] + (o.h[sj + 1] - o.h[sj]) * uu < top - SEAT_TWIN_LOW_M { return None; }
+                // (nor under another deck's span, away from its own ends: ground raised there stood just under that
+                // deck, a hand-over mesh of this end's over it and a 0.35 m step on the lanes, where two decks of an
+                // interchange part, Los Angeles 34.0604 N 118.2471 W; a twin's end beside this one keeps its seat)
+                if !self.near_own_end(dj, q) { return None; }
             }
         }
         Some(top)
+    }
+
+    /// (661) Whether q lies by one of deck di's own hand-over ends: within SEAT_TWIN_M of its zone (its end line to
+    /// D0 into the deck, its half width).
+    fn near_own_end(&self, di: usize, q: P2) -> bool {
+        let d0 = D0_SQUARES * self.ends.s;
+        self.decks[di].end_of.iter().flatten().any(|&k| {
+            let (along, lat) = self.ends.local(k, q);
+            along > -SEAT_TWIN_M && along < d0 + SEAT_TWIN_M && absf(lat) <= self.ends.ends[k].hw + SEAT_TWIN_M
+        })
     }
 
     /// (661) The points where seat_decide reads the ground before the cut, per hand-over end with a deck: (end, x, y,
@@ -622,12 +636,19 @@ mod tests {
         // a twin deck overlapping it 0.6 m lower (its own end far away): no seat over the lower one, as without it
         let br3 = vec![Part { pts: straight(0.0, 60.0, 0.0), hw: 5.0 }];
         let gr3 = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }, Part { pts: straight(60.0, 110.0, 0.0), hw: 5.0 }];
-        let tw = Ceil::new(Ends::new(&br3, gr3, &[], 1.0),
+        let tw = Ceil::new(Ends::new(&br3, gr3.clone(), &[], 1.0),
                            &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 },
                              Deck { pts: vec![[-20.0, 6.0], [20.0, 6.0]], h: vec![9.6; 2], hw: 5.0, depth: 1.2 }], &[]);
         let to = tw.seat_decide(&vec![10.0; tw.seat_samples().len()]);
         assert!((tw.ground_seated(0.5, -3.0, 10.0, &to) - 10.2).abs() < 1e-12, "beside the twin: seated");
         assert_eq!(tw.ground_seated(0.5, 2.0, 10.0, &to), 10.0, "over the lower twin: none");
+        // a deck at its height passing over its end zone, its own ends far off: no seat under its span, as without it
+        let sp = Ceil::new(Ends::new(&br3, gr3.clone(), &[], 1.0),
+                           &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 },
+                             Deck { pts: vec![[-40.0, 6.0], [60.0, 6.0]], h: vec![10.2; 2], hw: 5.0, depth: 1.2 }], &[]);
+        let so = sp.seat_decide(&vec![10.0; sp.seat_samples().len()]);
+        assert!((sp.ground_seated(0.5, -3.0, 10.0, &so) - 10.2).abs() < 1e-12, "beside the span: seated");
+        assert_eq!(sp.ground_seated(0.5, 2.0, 10.0, &so), sp.ground(0.5, 2.0, 10.0), "under the span: none");
         // before the deck line's first vertex (a skewed end's row beside the approach): no seat
         assert!(c.seat_top(0, [-0.5, 0.0]).is_none());
     }
