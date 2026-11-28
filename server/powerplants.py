@@ -29,6 +29,7 @@ import threading
 
 import numpy as np
 
+import dmath
 import fast
 
 log = logging.getLogger("earthd.powerplants")
@@ -254,15 +255,17 @@ def plant_id(i, live=False):
 
 def _deg_box(lat, lon, r_m):
     dla = r_m / 110540.0
-    dlo = r_m / (111320.0 * max(0.05, math.cos(math.radians(min(abs(lat), 89.0)))))
+    dlo = r_m / (111320.0 * max(0.05, dmath.cos(math.radians(min(abs(lat), 89.0)))))
     return lat - dla, lon - dlo, lat + dla, lon + dlo
 
 
 def _km(lat0, lon0, lat1, lon1):
     r = math.pi / 180
     dla, dlo = (lat1 - lat0) * r, (lon1 - lon0) * r
-    h = math.sin(dla / 2) ** 2 + math.cos(lat0 * r) * math.cos(lat1 * r) * math.sin(dlo / 2) ** 2
-    return 2 * 6371.0088 * math.asin(min(1.0, math.sqrt(h)))
+    # (dmath: the same bits on every platform, test_determinism; x * x for ** 2)
+    sa, so = dmath.sin(dla / 2), dmath.sin(dlo / 2)
+    h = sa * sa + dmath.cos(lat0 * r) * dmath.cos(lat1 * r) * so * so
+    return 2 * 6371.0088 * dmath.asin(min(1.0, math.sqrt(h)))
 
 
 def map_items(lat, lon, r_km, max_n=MAP_MAX):

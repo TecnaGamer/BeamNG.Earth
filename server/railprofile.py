@@ -243,7 +243,7 @@ def _parts_at(frame, load, xy):
 
 
 def _near(a, b):
-    return float(np.hypot(*(np.asarray(a, np.float64) - np.asarray(b, np.float64)))) <= TUNNEL_JOIN_M
+    return float(dnp.hypot(*(np.asarray(a, np.float64) - np.asarray(b, np.float64)))) <= TUNNEL_JOIN_M
 
 
 def _same(r, q):
@@ -285,7 +285,7 @@ def _tunnel(frame, akey, load, ground, part):
     here = [q for q in _parts_at(frame, load, mid) if q[0] == part[0] and q[2] == "tunnel"]
     if not here:
         return None
-    d = [float(np.min(np.hypot(*(np.asarray(q[3], np.float64) - np.asarray(mid, np.float64)).T))) for q in here]
+    d = [float(np.min(dnp.hypot(*(np.asarray(q[3], np.float64) - np.asarray(mid, np.float64)).T))) for q in here]
     start = here[int(np.argmin(d))]
     after, end_b = _walk(frame, load, start, True)
     before, end_a = _walk(frame, load, start, False)
