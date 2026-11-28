@@ -32,6 +32,7 @@ pub const SEAT_TWIN_M: f64 = 4.0;    // (661) m: another hand-over end within th
                                      // (a twin's): its approaches are no ground road the seat keeps off (seat_over)
 pub const SEAT_ALONG: [f64; 2] = [1.0 / 3.0, 2.0 / 3.0];   // (661) seat_samples' distances past the end line (x D0)
 pub const SEAT_LAT: [f64; 3] = [-0.5, 0.0, 0.5];             // ... and across (x the end's half width)
+pub const SEAT_TWIN_LOW_M: f64 = 0.1;  // (661) another deck over a seat's point this far under its top: no seat there
 pub const SEAT_TWIN_COS: f64 = 0.94; // ... its way in within 20 degrees of the seat's ...
 pub const SEAT_TWIN_DZ_M: f64 = 0.5;   // ... and its deck's top within this of the seat's deck's at their ends
 pub const ALLOW_CAP_M: f64 = 8.3;    // (M5 r5) a ground road or railway limits a deck's cut only within the deck's own
@@ -320,9 +321,10 @@ impl Ceil {
     }
 
     /// (661) Deck di's top over q: its height at q's nearest point of its line, over it (its half width + a lattice
-    /// square), else None. Before the line's first vertex or past its last, where a skewed end's row reaches along
-    /// the road beside it, the deck's own grade carried on there, as its faces are drawn, and the distance off the line
-    /// carried on (the end vertex's height clamped stood 0.3 m over a skewed deck drawn 5 m back, MD 295).
+    /// square) and within the line's own extent, else None. Before the line's first vertex or past its last, where a
+    /// skewed end's row reaches along the road beside it, the end's approach is drawn on the ground: no seat there (its
+    /// end vertex's height clamped stood 0.3 m over a skewed deck drawn 5 m back, MD 295; its grade carried on raised
+    /// the approach's own lanes past the skewed line into 10-15 cm steps, Vancouver 49.2583 N 123.0203 W).
     fn seat_top(&self, di: usize, q: P2) -> Option<f64> {
         let d = &self.decks[di];
         let n = d.line.p.len();
@@ -331,15 +333,26 @@ impl Ceil {
             let (dist, u, raw) = seg_near(q, d.line.p[s], d.line.p[s + 1]);
             if near.map_or(true, |b| dist < b.0) { near = Some((dist, s, u, raw)); }
         }
-        let (mut dist, s, mut u, raw) = near?;
-        if (s == 0 && raw < 0.0) || (s == n - 2 && raw > 1.0) {
-            let (a, b) = (d.line.p[s], d.line.p[s + 1]);
-            let l = norm(sub(b, a));
-            if l > 0.0 { dist = absf(cross(sub(b, a), sub(q, a))) / l; u = raw; }
-        }
+        let (dist, s, u, raw) = near?;
+        if (s == 0 && raw < 0.0) || (s == n - 2 && raw > 1.0) { return None; }
         // (over this deck: another deck's end band reaching over a deck beside or under it is not its seat)
         if dist > d.hw + self.ends.s { return None; }
-        Some(d.h[s] + (d.h[s + 1] - d.h[s]) * u)
+        let top = d.h[s] + (d.h[s + 1] - d.h[s]) * u;
+        // (nor where another deck over q lies lower: q is that deck's, its lanes on it and its ground under it, and a
+        // seat to this deck's top there would bury them)
+        if let Some(v) = self.seg_grid.get(&(cell_of(q[0]), cell_of(q[1]))) {
+            for &(dj, sj) in v {
+                let dj = dj as usize;
+                if dj == di { continue; }
+                let o = &self.decks[dj];
+                let sj = sj as usize;
+                let (dd, uu, rr) = seg_near(q, o.line.p[sj], o.line.p[sj + 1]);
+                let m = o.line.p.len();
+                if dd > o.hw || (sj == 0 && rr < 0.0) || (sj == m - 2 && rr > 1.0) { continue; }
+                if o.h[sj] + (o.h[sj + 1] - o.h[sj]) * uu < top - SEAT_TWIN_LOW_M { return None; }
+            }
+        }
+        Some(top)
     }
 
     /// (661) The points where seat_decide reads the ground before the cut, per hand-over end with a deck: (end, x, y,
@@ -606,6 +619,17 @@ mod tests {
         let xo = x.seat_decide(&vec![10.0; x.seat_samples().len()]);
         assert_eq!(x.ground_seated(1.0, -4.5, 10.0, &xo), 10.0);
         assert!((x.ground_seated(1.0, 0.0, 10.0, &xo) - 10.2).abs() < 1e-12);
+        // a twin deck overlapping it 0.6 m lower (its own end far away): no seat over the lower one, as without it
+        let br3 = vec![Part { pts: straight(0.0, 60.0, 0.0), hw: 5.0 }];
+        let gr3 = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }, Part { pts: straight(60.0, 110.0, 0.0), hw: 5.0 }];
+        let tw = Ceil::new(Ends::new(&br3, gr3, &[], 1.0),
+                           &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 },
+                             Deck { pts: vec![[-20.0, 6.0], [20.0, 6.0]], h: vec![9.6; 2], hw: 5.0, depth: 1.2 }], &[]);
+        let to = tw.seat_decide(&vec![10.0; tw.seat_samples().len()]);
+        assert!((tw.ground_seated(0.5, -3.0, 10.0, &to) - 10.2).abs() < 1e-12, "beside the twin: seated");
+        assert_eq!(tw.ground_seated(0.5, 2.0, 10.0, &to), 10.0, "over the lower twin: none");
+        // before the deck line's first vertex (a skewed end's row beside the approach): no seat
+        assert!(c.seat_top(0, [-0.5, 0.0]).is_none());
     }
 
     #[test]
