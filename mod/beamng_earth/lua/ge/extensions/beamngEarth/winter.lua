@@ -72,6 +72,18 @@ M.ICE_WARM, M.ICE_COLD = { -1, 0.08 }, { -15, 0.22 }    -- ice by pavement tempe
 -- 4, 3.6 mph; (1.0) 5, 9.2 mph; packed snow without 16, 19.1 mph; with (0.75) 7, 16.6 mph.
 -- With the planning-horizon patch (module swap, 8 of 8 cars): ice 2 and 0 crashes (9.4 / 6.5 mph), packed snow 3
 -- (22.2 mph). The fallback cap alone (every car unpatched): ice 0 and 0 (6.6 / 6.9 mph), packed snow 9 (20.8 mph).
+-- Grip pass 2 (2026-11-27, broker jobs on Windows and the Deck, stock pickup d15_4wd_A, W Camelback Rd westbound,
+-- full ABS stops, the wheels spun up before the slot is set; ~/bnge-tests/codexgriptune2/gamereq): steady
+-- deceleration, 30 / 60 mph distances scaled to the exact speed: dry 0.93-0.95 g, 35 / 132 ft; damp 0.82-0.85, 38 /
+-- 144; wet 0.70-0.73, 43 / 166 (no loss with speed: none in the slot, only the aquaplaning film); salt_wet 0.63-0.65,
+-- 49 / 184; dusting 0.38-0.39, 79 / 304; slush 0.32, 96 / 366; loose 0.28-0.31, 106 / 382; frost 0.29-0.30, 102 /
+-- 388. Steady circle (fixed steer, coasting, every ground name at the slot): ASPHALT_OLD 0.78 g, wet 0.66, slush
+-- 0.32, frost 0.32, loose 0.30, packed 0.22-0.23, black ice 0.14, ice (-5) 0.11, wet ice 0.05.
+-- Below ~0.3 the stock ABS in its default 'realistic' mode collapses: its speed estimate (wheels.lua
+-- updateVirtualAirspeed) is pulled toward the wheel speed after 0.3 s over 30 % slip, which a wheel spinning back up
+-- on snow or ice cannot avoid, so the wheels lock and the truck spins (packed snow 30 mph: 0.07-0.17 g, yaw 23-180
+-- deg, 6 of 7 runs). With 'arcade' ABS (the true speed) packed snow stops straight in 123 ft (0.22 g, the slot's
+-- figure, as the W1 runs above); icier slots still yaw 28-110 deg with either.
 -- Open ground by depth bin D1..D6 (static, sliding, roughness): thin cover over grass to deep snow
 M.GROUND = { { 0.55, 0.45, 0.4 }, { 0.45, 0.38, 0.6 }, { 0.40, 0.35, 0.65 }, { 0.38, 0.33, 0.7 }, { 0.36, 0.32, 0.7 },
   { 0.35, 0.31, 0.7 } }
