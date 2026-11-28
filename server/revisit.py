@@ -608,7 +608,12 @@ ROADSYS_STRUCTURES_VERSION = 2
 # approach handed to the road plans along it, across map cells' edges (grading._approach_profiles / _approach_plans), in
 # place of the portal ramp where an approach was solved; the portal sink and its guard gone; an underwater network's
 # cells reach its approaches (roads.TunnelProfiles._need_cells).
-ROADSYS_SURFACE_VERSION = 18
+# BNE_ROADSYS=surface 19 (t1k): a tunnel's portals graded by its cells' road stage alone, kept beside the cell's plans
+# where those replaced some of its plans (grading._Planner.stages, plancache's s* groups: the lowered approaches fed one
+# solve's approach into the next as its ground, so a portal's height hung on which cells were planned first); the map's
+# tunnel ranges as mapped (roads.tunnel_parts: no portal carried on past an underpass's end); an approach's core widened
+# at its mouth whether its line moved or not (grading._approach_plans); audit 9.
+ROADSYS_SURFACE_VERSION = 19
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,

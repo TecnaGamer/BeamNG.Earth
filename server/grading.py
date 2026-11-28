@@ -2485,6 +2485,9 @@ class _Planner:
         self.keeps = {}         # cell key -> [(xy (k, 2), half width)]: the UNGRADED roads' carriageways
         self.opens = {}         # cell key -> [(xy (k, 2), Spec)]: the tunnels' open sections (roads in the open)
         self.dgcells = {}       # cell key -> the corrected decks within reach of it (_cell_deck_patches)
+        # (cell key -> its road stage's plans, where its plans replaced some of them (an underwater tunnel's approaches
+        # lowered under their own ids, _approach_plans): what a tunnel's portals are graded by, _cell_road_plans)
+        self.stages = {}
         # (cell keys whose plans / road stage were made short of something, this session's: whatever reads them is not
         # kept either, _short_read; their own plans not kept for later visits)
         self.short = set()
@@ -2531,6 +2534,7 @@ class _Planner:
                     self.short.add(key)
             keeps, covers, opens = src.keeps.get(key, []), src.covers.get(key, []), src.opens.get(key, [])
             dg = src.dgcells.get(key, [])
+            stage = src.stages.get(key)
         import geotiles
 
         def m(xy):
@@ -2539,6 +2543,8 @@ class _Planner:
                [(m(xy), w) for xy, w in covers], [(m(xy), sp) for xy, sp in opens],
                [(dk, m(line), half, rows) for dk, line, half, rows in dg])
         with self.lock:
+            if stage is not None:
+                self.stages.setdefault(key, [(fid, mapped_plan(p, m)) for fid, p in stage])
             self.cells.setdefault(key, got[0])
             self.keeps.setdefault(key, got[1])
             self.covers.setdefault(key, got[2])
@@ -2633,8 +2639,8 @@ class _Planner:
                         got = self._make_cell(key)
                     finally:
                         stack.pop()
-                    if got is not None:
-                        got = tuple(got) + (dg,)
+                    if got is not None:     # (plans, keeps, covers, opens, corrected decks, road stage or None)
+                        got = tuple(got[:4]) + (dg, got[4] if len(got) > 4 else None)
                         with self.lock:
                             theirs = self.__dict__.get("_stage_decks", {}).pop(key, None)
                         if theirs is not None and theirs != deck_patches_id(dg):
@@ -2663,7 +2669,7 @@ class _Planner:
             if not whole and revisit.SITES:
                 log.info("revisit: cell %s's plans made short: %s", key, b.why_not())
             if mine:        # (kept for later visits too when complete: nothing it read failed or was missing)
-                self.shared.store(key, *got, persist=whole)
+                self.shared.store(key, *got[:5], stage=got[5] if len(got) > 5 else None, persist=whole)
                 refused = getattr(self.shared, "refused", None)
                 if whole and refused is not None and refused(key):
                     # (planned across a change of the map data's versions: short here too, plancache.store)
@@ -2677,7 +2683,10 @@ class _Planner:
         plans, keeps, covers, opens = got[:4]
         # (plans kept without their corrected decks, a pinned bundle's: made here, from the map's road data)
         dg = got[4] if len(got) > 4 and got[4] is not None else self._cell_deck_patches(key)
+        stage = got[5] if len(got) > 5 else None
         with self.lock:
+            if stage is not None:
+                self.stages.setdefault(key, stage)
             self.cells.setdefault(key, plans)
             self.keeps.setdefault(key, keeps)
             self.covers.setdefault(key, covers)
@@ -2688,13 +2697,15 @@ class _Planner:
             return self.cells[key]
 
     def _make_cell(self, key):
-        """(plans, keeps, covers, opens) of cell key, or None when its roads could not be fetched: its roads' plans
-        (_road_stage) and its tunnels' (their open sections and mouths), the tunnels as the process's tunnel networks
-        solved them (_tunnel_sections), from the roads' plans alone."""
+        """(plans, keeps, covers, opens, stage) of cell key, or None when its roads could not be fetched: its roads'
+        plans (_road_stage) and its tunnels' (their open sections and mouths), the tunnels as the process's tunnel
+        networks solved them (_tunnel_sections), from the roads' plans alone; stage: the road stage's plans where the
+        cell's plans replaced some of them (_approach_plans: the same ids at other heights), else None."""
         got = self._road_stage(key)
         if got is None:
             return None
         feats, plans, keeps = got
+        base = plans
         plans = list(plans)
         covers, opens = [], []
         if feats is not None and len(feats):
@@ -2718,7 +2729,12 @@ class _Planner:
             plans.extend(self._mouth_plans(secs, portals))
             covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs) if k]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
-        return plans, keeps, covers, opens
+        # (the plans' roads as the road stage made them, or not: a tunnel's portals are graded by the stage alone,
+        # whether its cells are planned yet or not (_cell_road_plans). The lowered approaches under their own ids fed
+        # one solve's approach into the next as its ground: Dartford's south portal 0.22 m lower each solve, t1k)
+        nt = [(f, p) for f, p in plans if TUNNEL_TAG not in f]
+        same = len(nt) == len(base) and all(a[0] == b[0] and a[1] is b[1] for a, b in zip(nt, base))
+        return plans, keeps, covers, opens, (None if same else list(base))
 
     ROAD_STAGES_KEPT = 48       # cells' road stages kept until their cell is planned (_road_stage)
 
@@ -2836,11 +2852,13 @@ class _Planner:
             revisit.fault(here=True)
 
     def _cell_road_plans(self, key):
-        """[(fid, Plan)] of cell key's roads alone, without its tunnels' plans (TUNNEL_TAG): the cell's plans' when they
-        are made (here, by another process: the shared cache), else its road stage's (the same plans: the tunnels' are
-        added after them). Never plans a tunnel: what a tunnel network's portals are graded by."""
+        """[(fid, Plan)] of cell key's roads alone, without its tunnels' plans (TUNNEL_TAG): its road stage's, whether the
+        cell's plans are made (here, by another process: the shared cache; their stage where they replaced some of its
+        plans, self.stages) or not. Never plans a tunnel: what a tunnel network's portals are graded by, the same
+        whichever cells were planned first."""
         with self.lock:
             got = self.cells.get(key)
+            stage = self.stages.get(key)
         if got is None:
             src = self._foreign(key)
             if src is not None:
@@ -2866,7 +2884,8 @@ class _Planner:
                     log.debug("grading: the kept plans of %s: %s: %s", key, type(e).__name__, e)
                     kept = None
                 if kept is not None:        # (read once: the cell's own planning takes them in later, _plan_cell)
-                    got = [(fid, p) for fid, p in kept[0] if TUNNEL_TAG not in fid]
+                    got = (kept[5] if len(kept) > 5 and kept[5] is not None else
+                           [(fid, p) for fid, p in kept[0] if TUNNEL_TAG not in fid])
                     if self.shared.is_short(key):  # (another process's, made short of something)
                         with self.lock:
                             self.short.add(key)
@@ -2880,6 +2899,8 @@ class _Planner:
             staged = self._road_stage(key)
             return [] if staged is None else staged[1]
         self._short_read((key,))
+        if stage is not None:
+            return stage
         return [(fid, p) for fid, p in got if TUNNEL_TAG not in fid]
 
     def _make_cell_roads(self, key):
