@@ -139,14 +139,64 @@ class SubseaProfileTest(unittest.TestCase):
         (xa0, za0), (xb0, zb0) = floors(False)
         self.assertGreater(float(np.abs(np.interp(xs, xa0, za0) - np.interp(xs, xb0, zb0)).max()), .05)
         self.assertGreater(float(zb0[0] - za0[0]), .25)                     # (off: each portal at its own ground)
-        # (t1i: a floor leaving its portal steeply has the portal sunk by the crest's drop, g^2 PORTAL_CURVE_K / 2: the
-        # open approach falls to it on a vertical curve; without, the portal at its row's line on the ground)
+
+    def test_one_profile_through_the_portal(self):
+        # (t1j, subsea.ONE_PROFILE) a motorway tunnel under a bay, its approach roads mapped on from both portals: each
+        # approach is solved with the floor as one profile (no pin at the portal: its height is an output, under the
+        # road's own surface), the grade continuous through the mouth, back on the road's own height at its outer end
         import subsea
-        with patch.object(subsea, "PORTAL_CURVE_K", 0.0):
-            (xa1, za1), _b = floors(True)
-        g = float(za1[0] - za1[1]) / float(xa1[1] - xa1[0])
-        self.assertGreater(g, 0.04)
-        self.assertAlmostEqual(float(za1[0] - za[0]), min(g, subsea.GRADE) ** 2 * subsea.PORTAL_CURVE_K / 2, delta=0.02)
+        lines = [[(-1500., 0.), (-1200., 0.)], [(-1200., 0.), (1200., 0.)], [(1200., 0.), (1500., 0.)]]
+        f = features(lines, ["motorway"] * 3, widths=[(i, 14.0) for i in range(3)], flags=[(1, "is_tunnel")])
+
+        def ground(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            return np.where(np.abs(x) < 600., -30., 5. + .002 * np.abs(x))
+
+        def water(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            d = np.where(np.abs(x) < 600., 30., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def solve(on):
+            with patch.object(roads, "UNDERWATER_BOX", True), patch.object(subsea, "ONE_PROFILE", on):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+                parts = tp.parts([f], (-1600., -100., 1600., 100.))
+            xy = np.concatenate([p[2] for p in parts])
+            z = np.concatenate([p[3] for p in parts])
+            o = np.argsort(xy[:, 0], kind="stable")
+            return tp, xy[o, 0], z[o]
+
+        tp, x, z = solve(True)
+        self.assertEqual(len(tp.approaches), 1)
+        got = next(iter(tp.approaches.values()))
+        self.assertEqual(len(got), 2)
+        for last, ala, alo, ah in got:
+            ae, an, az = (np.asarray(v, np.float64) for v in FRAME.geodetic_to_enu(ala, alo, ah))
+            axy = np.c_[ae, an]
+            sign = 1.0 if last else -1.0
+            px = float(x[-1] if last else x[0])
+            self.assertAlmostEqual(float(axy[0, 0]), px, delta=0.01)                         # (from its portal ...)
+            self.assertAlmostEqual(float(abs(axy[-1, 0] - px)), subsea.APPROACH_M, delta=subsea.STEP)    # (... outward)
+            g = 5. + .002 * np.abs(axy[:, 0])
+            self.assertLessEqual(float((az - g).max()), 1e-3)                                # (never over the road)
+            self.assertGreaterEqual(float((az - g).min()), -subsea.APPROACH_CUT_M - 1e-3)    # (the cut bounded)
+            self.assertLess(abs(float(az[-1] - g[-1])), 0.25)        # (its outer end: near the road's own; the grading
+                                                                     # eases the rest over grading.APPROACH_BLEND_M)
+            self.assertLess(float(az[0]), float(g[0]) - 0.5)                                 # (the portal: under the ground)
+            fz = z[-1] if last else z[0]
+            self.assertAlmostEqual(float(az[0]), float(fz), delta=1e-6)                      # (the floor's height there)
+            # (the grade out of the portal against the floor's into it, over 8 m each side: one curve, the solver's K)
+            fin = np.interp(px - sign * 8.0, x, z)
+            gin = (float(fz) - float(fin)) / 8.0
+            gout = (float(az[2]) - float(az[0])) / float(np.hypot(*(axy[2] - axy[0])))
+            self.assertLess(abs(gout - gin), 16.0 / (subsea.K * 100.0) + 1e-3)
+            self.assertGreater(gout, 0.02)                                                   # (the approach falls to it)
+        # (off: the portal pinned to the ground there, nothing solved outside)
+        tp0, x0, z0 = solve(False)
+        self.assertFalse(tp0.approaches)
+        self.assertAlmostEqual(float(z0[0]), 5. + .002 * 1200., delta=0.05)
+
     def test_side_by_side_bores_take_one_set_of_sections(self):
         # (t1g, UNDERWATER_BOX) two bores 11 m apart under dry ground, the first with 10 m over its floor for its first
         # 100 m, the other 6 m: alone, the first a full tube there, the other a box; together both a box

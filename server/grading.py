@@ -231,6 +231,17 @@ MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a gradi
 # PORTAL_RAMP_JOIN_M of it, heading out within PORTAL_RAMP_COS, its height there within PORTAL_RAMP_MAX_M of the floor)
 # ramped to the floor, eased out over 1.5 x the difference / PORTAL_RAMP_GRADE (PORTAL_RAMP_MIN_M..PORTAL_RAMP_MAX_LEN_M)
 # (_Planner._portal_ramps, earthfast tunnel_portal_ramps)
+# (t1j, subsea.ONE_PROFILE) a free underwater portal's approach is solved with its floor as one profile and handed to
+# the road plans along it (_Planner._approach_profiles / _approach_plans, earthfast tunnel_approach_apply): a plan's
+# vertex within APPROACH_JOIN_M of the approach's line (wholly within half of it), running within PORTAL_RAMP_COS of it,
+# takes the solved height, eased back to its own over the approach's outermost APPROACH_BLEND_M. The approaches of the
+# networks with a part within APPROACH_REACH_M of the cell's box (subsea.APPROACH_M and the tunnel margin), read from
+# the cells that box touches: an approach runs on across a map cell's edge, and the cell it runs into may hold none of
+# its tunnel. The ramp below only where a portal stayed pinned (no approach to carry it on).
+APPROACH_JOIN_M = 3.5
+APPROACH_BLEND_M = 24.0
+APPROACH_REACH_M = 150.0
+APPROACH_SAME_M = 0.5       # m: a covered section's portal this near a solved approach's start is that approach's
 PORTAL_RAMP_JOIN_M = 3.5
 PORTAL_RAMP_COS = 0.866
 PORTAL_RAMP_MAX_M = 3.0
@@ -2712,7 +2723,9 @@ class _Planner:
                     p.open_tunnel = OPEN_TUNNEL_EASE and fid.rsplit("#", 1)[0] not in covered
                     plans.append((fid + TUNNEL_TAG, p))
             if roadsmod.UNDERWATER_BOX:
-                plans = self._portal_ramps(plans, secs, portals, sea_subs)
+                appr = self._approach_profiles(key)
+                plans = self._approach_plans(plans, appr)
+                plans = self._portal_ramps(plans, secs, portals, sea_subs, [a[0][0] for a in appr])
             plans.extend(self._mouth_plans(secs, portals))
             covers = [(xy, spec.width / 2 + TUNNEL_KEEP_M) for _f, spec, xy, _z, k in _twin_trimmed(secs, rec_subs) if k]
             opens = [(xy, spec) for _f, spec, xy, _z, k in secs if k == 0]
@@ -7305,8 +7318,106 @@ class _Planner:
                             portals[(str(sub), tuple(np.round(pxy[at], 3)))] = bool(is_mouth)
         return out
 
+    def _approach_profiles(self, key):
+        """(t1j, subsea.ONE_PROFILE) [(xy (n, 2) in this frame from the portal outward, its solved heights in the
+        plans' datum)] of the underwater networks' approaches near cell key: of every tunnel part within
+        APPROACH_REACH_M of its box, in the cells that box touches (their keys' order; a network once). The same
+        whichever cell is planned first: a pure reading of those cells and their networks' solves."""
+        import pools
+        import mapcells
+        box = self._clip_box(key, APPROACH_REACH_M)
+        if box is None:
+            return []
+        la, lo, _ = self.frame.enu_to_geodetic(np.array([box[0], box[2], box[2], box[0]]),
+                                               np.array([box[1], box[1], box[3], box[3]]), np.zeros(4))
+        cells = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)),
+                                               float(np.max(lo))), key=str)
+        out, seen, cs = [], set(), None
+        for ck in cells:
+            try:
+                feats = self.md.cell(ck, layers=("roads",), kind="demand").layers.get("roads")
+            except Exception as e:      # (its approaches not known: what is planned without them is short)
+                _caught(e)
+                import revisit
+                revisit.fault()
+                log.debug("grading: approaches: roads of %s: %s: %s", ck, type(e).__name__, e)
+                continue
+            if feats is None or not len(feats):
+                continue
+            ts = roadsmod.tunnel_specs(feats)
+            for i in range(len(feats)):
+                if ts[i] is None:
+                    continue
+                fid = str(feats.ids[i])
+                for j, ring in roadsmod._keyed(roadsmod.TunnelProfiles.keys_of, roadsmod.tunnel_parts, feats, i):
+                    if len(ring) < 2:
+                        continue
+                    r = np.asarray(ring, np.float64)
+                    e_, n_, _ = self.frame.geodetic_to_enu(r[:, 1], r[:, 0], 0.0)
+                    e_, n_ = np.asarray(e_), np.asarray(n_)
+                    if e_.max() < box[0] or e_.min() > box[2] or n_.max() < box[1] or n_.min() > box[3]:
+                        continue
+                    cs = self._tunnel_chains() if cs is None else cs
+                    k = (fid, j)
+                    try:
+                        st = cs.store_at(float(ring[0][1]), float(ring[0][0]))
+                        if not st.drowned(k, ring):
+                            continue            # (a dry network has no approach profile: not solved for this cell)
+                        roadsmod.BridgeProfiles.parts_todo(st, [(k, feats, i)])
+                        pid = st._part_id(st._canon_key(k))
+                        with st.lock:
+                            got = list(st.approaches.get(pid, ()))
+                    except pools.Abandoned:
+                        raise
+                    except Exception as e:
+                        _caught(e)
+                        log.debug("grading: approaches of %s: %s: %s", k, type(e).__name__, e)
+                        continue
+                    if not got or pid in seen:
+                        continue
+                    seen.add(pid)
+                    for _last, la_, lo_, h in got:
+                        if len(h) < 2 or not np.isfinite(h).all():
+                            continue
+                        pe, pn, _ = self.frame.geodetic_to_enu(la_, lo_, 0.0)
+                        out.append((np.stack([np.asarray(pe, np.float64), np.asarray(pn, np.float64)], axis=1),
+                                    np.asarray(h, np.float64) - ROAD_LIFT))
+        return out
+
     @staticmethod
-    def _portal_ramps(plans, secs, portals, subsea):
+    def _approach_plans(plans, appr):
+        """(t1j) plans ([(fid, Plan)]) with the road plans along the solved approaches (appr: _approach_profiles) at
+        their heights (earthfast tunnel_approach_apply); a railway's bed yields to them as to a ramped approach
+        (_ramp_yield). The road stage's plans are shared: a moved one is a new Plan (_replan)."""
+        if not appr:
+            return plans
+        idx = [i for i, (fid, p) in enumerate(plans) if TUNNEL_TAG not in str(fid) and len(p.xy) >= 2
+               and getattr(p, "rank", GRADE_RANK_NONE) != GRADE_RANK_NONE]
+        if not idx:
+            return plans
+        import fast
+        fast.require(659, "tunnel_approach_apply")
+        xy = [np.asarray(plans[i][1].xy, np.float64)[:, :2] for i in idx]
+        starts = np.r_[0, np.cumsum([len(v) for v in xy])].astype(np.int64)
+        z, moved = fast._ef.tunnel_approach_apply(
+            np.ascontiguousarray(np.concatenate(xy).reshape(-1), np.float64),
+            np.ascontiguousarray(np.concatenate([np.asarray(plans[i][1].z, np.float64) for i in idx]), np.float64),
+            starts, np.ascontiguousarray(np.concatenate([a[0] for a in appr]).reshape(-1), np.float64),
+            np.ascontiguousarray(np.concatenate([a[1] for a in appr]), np.float64),
+            np.r_[0, np.cumsum([len(a[1]) for a in appr])].astype(np.int64), float(APPROACH_JOIN_M),
+            float(PORTAL_RAMP_COS), float(APPROACH_BLEND_M))
+        z = np.asarray(z, np.float64)
+        out = list(plans)
+        ramped = []
+        for n, i in enumerate(idx):
+            if moved[n]:
+                fid, p = plans[i]
+                out[i] = (fid, _replan(p, p.xy, z[starts[n]:starts[n + 1]].copy(), cut=True))
+                ramped.append(out[i][1])
+        return _Planner._ramp_yield(out, ramped, [a[0][0] for a in appr]) if ramped else out
+
+    @staticmethod
+    def _portal_ramps(plans, secs, portals, subsea, solved=()):
         """(BNE_ROADSYS=surface, roads.UNDERWATER_BOX, t1h) plans ([(fid, Plan)]) with each road plan meeting a solved
         underwater part's portal (subsea: its sections' ids; a covered section's end a mouth by portals and no covered
         section of its own going on) ramped to the floor there (earthfast tunnel_portal_ramps: moved by the difference
@@ -7327,6 +7438,8 @@ class _Planner:
                 nb = n - 1 if at_start else n + 1
                 if 0 <= nb < len(secs) and secs[nb][0] == fid and secs[nb][4] != 0:
                     continue
+                if any(float(dnp.hypot(end[0] - q[0], end[1] - q[1])) <= APPROACH_SAME_M for q in solved):
+                    continue                    # (t1j: its approach was solved with the floor, _approach_plans)
                 out = (xy[0] - xy[1]) if at_start else (xy[-1] - xy[-2])
                 ol = max(float(dnp.hypot(*out)), 1e-9)
                 ze, zi = (float(z[0]), float(z[1])) if at_start else (float(z[-1]), float(z[-2]))

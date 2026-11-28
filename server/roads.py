@@ -9998,6 +9998,9 @@ class TunnelProfiles(BridgeProfiles):
         self._pins = {}             # part id -> (start, end) geodetic floor heights of its ends inside the hill
                                     # (_chain_pins; NaN at a portal)
         self._subsea = set()        # part ids whose underwater profile was solved successfully
+        self.approaches = {}        # (t1j, subsea.ONE_PROFILE) part id -> [(at the part's last point, lat, lon,
+                                    # geodetic height: (n,) each, from the portal outward along its approach road)]:
+                                    # the approach profiles solved with the floor (grading._approach_profiles)
         self.holes = {}             # (T1, BNE_ROADSYS_TUNNELS) sub-part fid -> its holes' reach in from its start / end
                                     # portal (the road system's record, tunnelrec.py; 0: no portal there)
 
@@ -10128,6 +10131,19 @@ class TunnelProfiles(BridgeProfiles):
                 pts.append(xy + np.array([dx, dy]))
         if not pts:
             return {}
+        if UNDERWATER_BOX and self.wet is not None and self._chain_wet(comp, pool):
+            # (t1j, subsea.ONE_PROFILE: an underwater network's approaches are in its profile: the cells its parts'
+            # ends' approach roads can run into, whichever cell asked)
+            import subsea
+            r = subsea.APPROACH_M + TUNNEL_HALO_M
+            d = r * 0.7071067811865476
+            for k in sorted(comp, key=str):
+                xy = np.asarray(pool[k][1], np.float64)[:, :2]
+                if len(xy) < 2:
+                    continue
+                e = xy[[0, -1]]
+                for dx, dy in ((r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r), (d, d), (d, -d), (-d, d), (-d, -d)):
+                    pts.append(e + np.array([dx, dy]))
         allp = np.concatenate(pts)
         la, lo, _ = self.frame.enu_to_geodetic(allp[:, 0], allp[:, 1], 0.0)
         return {str(c): c for c in mapcells.cells_of(np.asarray(la), np.asarray(lo))}
@@ -10217,6 +10233,8 @@ class TunnelProfiles(BridgeProfiles):
             self.holes[f"{pid}#{n}"] = h
         if underwater:
             self._subsea.add(pid)
+        if len(staged) > 4 and staged[4]:
+            self.approaches[pid] = staged[4]
         self.sections[pid] = secs
         for n, (kind, th, ups, mouths, caps) in subs.items():
             sub = f"{pid}#{n}"
@@ -10541,12 +10559,19 @@ class TunnelProfiles(BridgeProfiles):
                         out.append(floor)
                     return out
                 tunnelrec._count("fallback")
-        underwater_floors = {}
+        underwater_floors, approaches = {}, {}
         if any(self._drowned.get(self._part_id(k)) for k in comp):
             import subsea
-            answer = subsea.profiles(self, comp, pool)
+            answer = subsea.profiles(self, comp, pool, ground)
             if answer is not None:
-                underwater_floors, membership = answer
+                underwater_floors, membership = answer[:2]
+                # (t1j: the solved approaches, per end part; as geodetic points: a store of another region's frame
+                # takes them with the parts, _adopt_take)
+                import geotiles
+                for k_, rows in (answer[2] if len(answer) > 2 else {}).items():
+                    approaches[k_] = [(last,) + tuple(np.asarray(v, np.float64) for v in geotiles.world_to_geodetic(
+                        self.frame, np.c_[np.asarray(xy_, np.float64)[:, :2], np.asarray(z_, np.float64)]))
+                        for last, xy_, z_ in rows]
                 with self.lock:
                     for k, wet in membership.items():
                         self._drowned[self._part_id(k)] = wet
@@ -10679,7 +10704,7 @@ class TunnelProfiles(BridgeProfiles):
                 if kd == 1:
                     caps, ups = self._road_caps(xy[a:b + 1], floor[a:b + 1], th, ups, mouths, pool[k][0].width, ground)
                 subs[n] = (kd, th, ups, mouths, caps)
-            self._tls.staged[k] = (secs, subs, underwater)
+            self._tls.staged[k] = (secs, subs, underwater, {}, approaches.get(k))
             out.append(floor)
         return out
 
@@ -10964,6 +10989,7 @@ class TunnelProfiles(BridgeProfiles):
                                                                                if o.split("#")[0] in pids},
                 "drowned": {k: v for k, v in self._drowned.items() if k in pids},
                 "subsea": self._subsea & pids,
+                "approaches": {k: v for k, v in self.approaches.items() if k in pids},
                 "alias": self._alias_of(comp)}
 
     def _adopt_take(self, extra):
@@ -10974,6 +11000,8 @@ class TunnelProfiles(BridgeProfiles):
                 getattr(self, name).setdefault(k, v)
         self.open.update(extra["open"])
         self._subsea.update(extra.get("subsea", ()))
+        for k, v in extra.get("approaches", {}).items():
+            self.approaches.setdefault(k, v)
         for k, v in extra["drowned"].items():
             self._drowned.setdefault(k, v)
         if extra.get("alias"):          # (TUNNEL_CANON: the owner's merged copies, so this store's askers find them)

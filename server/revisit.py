@@ -603,7 +603,12 @@ ROADSYS_STRUCTURES_VERSION = 2
 # floor and makes each lattice square's polygon in its own tile (handover.rs ZoneRef); a railway's bed yields to a ramped
 # approach (grading._ramp_yield).
 # BNE_ROADSYS=surface 17: the tunnel rounds above (12-16 on their branch) merged with M5 round 8 (dev's 12-14).
-ROADSYS_SURFACE_VERSION = 17
+# BNE_ROADSYS=surface 18 (earthfast 659, t1j): one profile through an underwater portal (subsea.ONE_PROFILE: the chain
+# carried on along its mapped approach road, the portal's height the solve's; earthfast tunnelapproach.rs), the solved
+# approach handed to the road plans along it, across map cells' edges (grading._approach_profiles / _approach_plans), in
+# place of the portal ramp where an approach was solved; the portal sink and its guard gone; an underwater network's
+# cells reach its approaches (roads.TunnelProfiles._need_cells).
+ROADSYS_SURFACE_VERSION = 18
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,

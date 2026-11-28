@@ -82,6 +82,7 @@ mod junctionsnap;
 mod landings;
 mod embank;
 mod tunnelcover;
+mod tunnelapproach;
 mod tunnelchain;
 mod tunnelrec;
 mod portal;
@@ -7894,7 +7895,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // one tube), tunnel_row_kinds (side-by-side bores' sections as one: a box beside a box) and t1h's
     // tunnel_portal_ramps (the open approaches ramped to the floor at the portal), tunnel_stagger_pins (a portal
     // further in pinned to its neighbour's floor)
-    // 659 (655-658 are taken by other branches): the tunnel kernels above on dev's 649
+    // 659 (655-658 are taken by other branches): the tunnel kernels above on dev's 649, and t1j's one profile through
+    // an underwater portal (tunnelapproach.rs: tunnel_approach_lines, tunnel_profile_bounds, tunnel_approach_apply)
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_lines, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_profile_bounds, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_apply, m)?)?;
     m.add("VERSION", 659)?;
     Ok(())
 }
