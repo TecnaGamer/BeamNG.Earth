@@ -2295,7 +2295,7 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
     replaced = False
     if not IS_WIN and asset_is_appimage():
         try:
-            replaced = os.path.realpath(new_path) == selfupdate.verified_appimage()[0]
+            replaced = os.path.realpath(new_path) == os.path.realpath(os.environ.get(selfupdate.APP_PATH_ENV) or "")
         except Exception:
             replaced = False
     if replaced:                        # (Linux: this AppImage's file was replaced in place: run the file again)

@@ -286,6 +286,40 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(selfupdate.note_app_path(env), real)
         self.assertEqual(env["BNE_APP_PATH"], real)
 
+    def test_file_identity_from_the_launcher_start(self):
+        real = os.path.join(self.adir, "B.AppImage")
+        Path(real).write_bytes(ELF + b"old")
+        env = {"APPIMAGE": real, "BNE_APP_ID": "1:2"}
+        self.assertIsNotNone(selfupdate.note_app_path(env))
+        self.assertNotEqual(env["BNE_APP_ID"], "1:2", "set afresh, never inherited")
+        st = os.stat(real)
+        self.assertEqual(env["BNE_APP_ID"], f"{st.st_dev}:{st.st_ino}")
+        selfupdate.verified_appimage(env)
+        os.replace(Path(self.adir, "x").write_bytes(ELF + b"other") and Path(self.adir, "x"), real)   # another file now
+        with self.assertRaises(selfupdate.UpdateError) as c:
+            selfupdate.verified_appimage(env)
+        self.assertIn("start BeamNG.Earth again", str(c.exception))
+
+    def test_a_shared_folder_is_not_updated_unattended(self):
+        shared = tempfile.mkdtemp()
+        os.chmod(shared, 0o777)
+        real = os.path.join(shared, "B.AppImage")
+        Path(real).write_bytes(ELF + b"old")
+        os.environ["APPIMAGE"] = real
+        self.assertIn("releases", selfupdate.folder_problem(shared))
+        with mock.patch.object(selfupdate, "_open", opener(self.appimage_release())):
+            with self.assertRaises(selfupdate.UpdateError) as c:
+                selfupdate.download(FakeNet(), "1.5.5-beta", real)
+        self.assertIn("other users", str(c.exception))
+        self.assertEqual(os.listdir(shared), ["B.AppImage"], "no temp file staged there")
+        os.chmod(shared, 0o700)
+        self.assertIsNone(selfupdate.folder_problem(shared))
+        os.chmod(shared, 0o770)         # (an ancestor too)
+        inner = os.path.join(shared, "in")
+        os.mkdir(inner, 0o700)
+        self.assertIsNotNone(selfupdate.folder_problem(inner, home="/"))
+        os.chmod(shared, 0o700)
+
     def test_temp_file_swap_and_target_swap_are_caught(self):
         real = os.path.join(self.adir, "B.AppImage")
         Path(real).write_bytes(ELF + b"old")

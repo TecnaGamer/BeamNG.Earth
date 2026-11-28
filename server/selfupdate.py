@@ -43,6 +43,8 @@ PART_PREFIX = ".bne-update-"
 # the only hosts a request or a redirect may reach (GitHub's API, its release pages, and its asset delivery)
 ALLOWED_HOSTS = frozenset({"api.github.com", "github.com", "objects.githubusercontent.com",
                            "release-assets.githubusercontent.com"})
+APP_ID_ENV = "BNE_APP_ID"       # "<st_dev>:<st_ino>" of the AppImage file when the launcher started (set afresh with BNE_APP_PATH)
+RELEASES_URL = f"https://github.com/{updates.REPO}/releases/latest"
 META_DIR = None                 # tests: a folder for the notes instead of apppaths.data_dir()
 
 
@@ -78,9 +80,15 @@ def note_app_path(environ=None):
     AppImage runtime's APPIMAGE (or its ARGV0), is passed on. Returns it, or None."""
     environ = os.environ if environ is None else environ
     environ.pop(APP_PATH_ENV, None)
+    environ.pop(APP_ID_ENV, None)
     p = packaged_path(environ)
     if p and (environ.get("APPIMAGE") or asset_suffix(p, environ) == ".AppImage") and os.path.isabs(p):
         environ[APP_PATH_ENV] = p
+        try:
+            st = os.stat(p)
+            environ[APP_ID_ENV] = f"{st.st_dev}:{st.st_ino}"
+        except OSError:
+            pass
         return p
     return None
 
@@ -153,10 +161,36 @@ def verified_appimage(environ=None):
     if appdir and _inside(real, appdir):
         raise UpdateError(f"BeamNG.Earth could not find its own AppImage file (seen: {real}, inside the mount). "
                           "Start it from the .AppImage file itself.")
+    want = environ.get(APP_ID_ENV)
+    if want and want != f"{st.st_dev}:{st.st_ino}":
+        raise UpdateError("the AppImage file is not the one this BeamNG.Earth was started from (it was replaced or "
+                          "moved). Close the game and start BeamNG.Earth again from your AppImage.")
     mounted = _mounted_from(appdir)
     if mounted and not _same(mounted, real):
         raise UpdateError(f"the AppImage's path ({real}) is not the file the system mounted ({mounted})")
     return real, st
+
+
+def folder_problem(folder, home=None):
+    """None when folder and every ancestor up to the home folder (or the root) can only be changed by this user or root
+    (not group- or other-writable, unless sticky and root's, like /tmp); else the player's message: in a shared folder
+    another user could swap the file between the check and the replace."""
+    home = os.path.realpath(home or os.path.expanduser("~"))
+    d = os.path.realpath(folder)
+    uid = os.getuid()
+    while True:
+        try:
+            st = os.stat(d)
+        except OSError as e:
+            return f"the folder {d} could not be checked ({e})"
+        writable = st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        sticky_root = bool(st.st_mode & stat.S_ISVTX) and st.st_uid == 0
+        if st.st_uid not in (uid, 0) or (writable and not sticky_root):
+            return (f"the folder {d} can be changed by other users, so BeamNG.Earth will not replace the AppImage "
+                    f"there by itself. Download the new version from {RELEASES_URL}")
+        if d == home or d == os.path.dirname(d):
+            return None
+        d = os.path.dirname(d)
 
 
 def _same(a, b):
@@ -414,6 +448,9 @@ def _replace_in_place(net, url, size, digest, real, st, progress):
     digest matched, then 0755); the rename publishes it onto the same name, after the temp name and the target are
     seen to be the same files as before. The running process keeps the old inode."""
     folder, base = os.path.split(real)
+    problem = folder_problem(folder)
+    if problem:
+        raise UpdateError(problem)
     try:
         dfd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError as e:
@@ -438,8 +475,11 @@ def _replace_in_place(net, url, size, digest, real, st, progress):
                 target = os.stat(base, dir_fd=dfd, follow_symlinks=False)
                 if (mine.st_dev, mine.st_ino) != (now.st_dev, now.st_ino) or not stat.S_ISREG(now.st_mode):
                     raise UpdateError("the update's temporary file was replaced while it was written (deleted)")
-                if (target.st_dev, target.st_ino) != (st.st_dev, st.st_ino):
-                    raise UpdateError("the AppImage file changed while the update was downloaded (nothing replaced)")
+                want = os.environ.get(APP_ID_ENV)
+                if (target.st_dev, target.st_ino) != (st.st_dev, st.st_ino) or \
+                        (want and want != f"{target.st_dev}:{target.st_ino}"):
+                    raise UpdateError("the AppImage file changed while the update was downloaded (nothing replaced). "
+                                      "Close the game and start BeamNG.Earth again from your AppImage.")
                 os.replace(name, base, src_dir_fd=dfd, dst_dir_fd=dfd)
             except BaseException:
                 try:
