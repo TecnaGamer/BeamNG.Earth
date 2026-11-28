@@ -9506,12 +9506,16 @@ class BridgeProfiles:
                 prof = None
             if prof is not None:
                 dd = self.__dict__.setdefault("depth", {})
+                kk = self.__dict__.setdefault("kept", {})
                 for k in comp:
                     v = shaped[k]
                     shaped[k] = (v[0], v[1], np.asarray(prof["deck_z"][k], np.float64), v[3])
                     # (M3: drawn with the depth its floors were solved with: its structure's, roadsys._deck_depth)
                     if prof.get("depth", {}).get(k) is not None:
                         dd[k] = float(prof["depth"][k])
+                    # (M5 round 8: the ends the chain kept at its profile's heights, their approaches' ramps:
+                    # roadsys._keep_ends, read by roadsys.pins_near through ChainView.kept_of_part)
+                    kk[k] = tuple(prof.get("kept", {}).get(k, ()))
         pre = {k: self._precommit(k, shaped[k], ground) for k in keep}
         beams = tpiers = None
         # (BNE_DECK_STRUCT=shadow, road revamp RS: the chain's structure groups as a JSON, from what this solve read
@@ -10090,7 +10094,7 @@ class TunnelProfiles(BridgeProfiles):
         {each copy's key: its piece's key}. extra: (key, value) of a copy no cell may give (the asked part's own),
         placed among them but never a representative over a cell's copy."""
         import fast
-        fast.require(654, "tunnel_copy_groups")
+        fast.require(659, "tunnel_copy_groups")
         cands = [(k, v, (1,) + r) for k, v, r in self._cell_cands(cells)]
         if extra is not None:
             cands.append((extra[0], extra[1], (0, 0, 0, 0)))
@@ -10599,7 +10603,7 @@ class TunnelProfiles(BridgeProfiles):
                     # (Revamped: never open for want of cover inside the mapped tunnel, the record's rule: the dry
                     # stretches to the water a box under the ground, earthfast tunnel_underwater_kinds)
                     import fast
-                    fast.require(654, "tunnel_underwater_kinds")
+                    fast.require(659, "tunnel_underwater_kinds")
                     kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                         np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
@@ -10689,7 +10693,7 @@ class TunnelProfiles(BridgeProfiles):
         if len(keys) < 2:
             return {}
         import fast
-        fast.require(654, "tunnel_row_kinds")
+        fast.require(659, "tunnel_row_kinds")
         xys, ss, gs, ks = [], [], [], []
         for k in keys:
             xy = np.asarray(pool[k][1], np.float64)
@@ -10701,7 +10705,7 @@ class TunnelProfiles(BridgeProfiles):
             level = np.asarray(level, np.float64)
             lz = self.frame.geodetic_to_enu(la, lo, np.where(np.isfinite(level), level, 0.))[2]
             cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
-            fast.require(654, "tunnel_underwater_kinds")
+            fast.require(659, "tunnel_underwater_kinds")
             kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                 np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                 float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
@@ -11191,6 +11195,50 @@ class ChainView:
         ceiling's boxes asked a short chain again every PROFILE_RETRY_S, M5 r5)."""
         return self._parts(cells_feats, box, part_ids=True, retry=False)
 
+    def parts_published_short(self, cells_feats, box, max_m):
+        """parts_published of the parts of max_m or less alone (their mapped line's length): only their chains solved
+        (roadsys._kept_near: a deck end kept at its profile is one of a short chain's, so the ramps never ask the long
+        viaducts' chains solved; asking every chain near each grading query cost the wide corpus +15 % CPU, railramp
+        +51 %)."""
+        x0, y0, x1, y1 = box
+        by = {}
+        for feats in cells_feats:
+            if feats is None or len(feats) == 0:
+                continue
+            bs = self.specs_of(feats)
+            cand = []
+            for i in range(len(feats)):
+                if bs[i] is None:
+                    continue
+                fid = str(feats.ids[i])
+                for j, ring in _keyed(self.keys_of, self.parts_of, feats, i):
+                    ll = np.asarray(ring, np.float64)
+                    if len(ll) < 2:
+                        continue
+                    c = dmath.cos(math.radians(float(ll[0, 1])))
+                    seg = dnp.hypot(np.diff(ll[:, 0]) * c, np.diff(ll[:, 1])) * 111320.0
+                    if float(np.sum(seg)) <= max_m:
+                        cand.append((fid, j, ring, i))
+            if not cand:
+                continue
+            bb = mapgeom.enu_bounds(feats, self.frame, [c[2] for c in cand]).tolist()
+            for (fid, j, ring, i), (emin, emax, nmin, nmax) in zip(cand, bb):
+                if emax < x0 - NEAR_M or emin > x1 + NEAR_M or nmax < y0 - NEAR_M or nmin > y1 + NEAR_M:
+                    continue
+                st = self.cs.store_at(float(ring[0][1]), float(ring[0][0]))
+                todo = by.setdefault(st.region, (st, []))[1]
+                if all(t[0] != (fid, j) for t in todo):
+                    todo.append(((fid, j), feats, i))
+        out = []
+        for _r, (st, todo) in sorted(by.items()):
+            if self.prefer is not None:
+                pst = self.prefer.store(st.region)
+                solved = [t for t in todo if pst._has(t[0])]
+                out += self._map(pst, pst.parts_todo(solved, solved_only=True, part_ids=True, retry=False))
+                todo = [t for t in todo if t not in solved]
+            out += self._map(st, st.parts_todo(todo, part_ids=True, retry=False))
+        return out
+
     def parts_shaped(self, cells_feats, box):
         """parts() with each part's shape (roadshape, BNE_ROADSHAPE=decks; None without one) as a sixth field, from
         the store its line comes from and mapped as that line is."""
@@ -11289,6 +11337,16 @@ class ChainView:
             if d is not None:
                 return float(d)
         return None
+
+    def kept_of_part(self, key):
+        """(M5 round 8) The ends part key's chain solve kept at its profile's heights: ((end, ramp line [(lat, lon)], its
+        arc m, dz at its read point, ramp m, half width), ...) (roadsys._keep_ends); () when none or not solved here."""
+        for st in self._stores():
+            with st.lock:
+                got = st.__dict__.get("kept", {}).get(key)
+            if got is not None:
+                return got
+        return ()
 
     def depth_of(self, fid):
         ds = []
@@ -11411,7 +11469,7 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
         band = bool(low and UNDERWATER_BOX and not MOUTH_HANDOVER and subsea and k_ < n_own
                     and str(_fid).split("#")[0] in subsea)
         if band:
-            fast.require(654, "tunnel_holes band")
+            fast.require(659, "tunnel_holes band")
         fast._ef.tunnel_holes(mask, u, float(x0), float(y0), float(square), np.ascontiguousarray(xy),
                               np.ascontiguousarray(z), float(hw), float(th), bool(low), bool(m0), bool(m1),
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
@@ -12730,7 +12788,7 @@ def bore_rows(parts, subsea):
     idx = [n for n, p in enumerate(parts) if str(p[0]).split("#")[0] in subsea and len(p[2]) >= 2]
     if len(idx) < 3:
         return []
-    fast.require(654, "tunnel_bore_rows")
+    fast.require(659, "tunnel_bore_rows")
     roads_ = {}
     road = np.asarray([roads_.setdefault(_tunnel_road(parts[n][0]), len(roads_)) for n in idx], np.int64)
     xy = [np.asarray(parts[n][2], np.float64)[:, :2] for n in idx]
