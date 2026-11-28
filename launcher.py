@@ -390,8 +390,10 @@ def ground_source_env(user_dir, env):
     try:
         import experimental         # (experimental_env put the server folder on the path)
         _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir))
-    except Exception as e:          # (an unreadable file: the default, the generated ground)
-        say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is generated.")
+    except Exception as e:          # (an unreadable file: the default, the generated ground, unless set by hand)
+        off = (env.get("BNE_GEN_GROUND") or "on").strip().lower() in ("off", "0", "no", "false")
+        say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is "
+            + ("from the aerial photos (BNE_GEN_GROUND set by hand)." if off else "generated."))
         return
     if env.get("BNE_GEN_GROUND"):
         say(f"Ground: BNE_GEN_GROUND={env['BNE_GEN_GROUND']}")

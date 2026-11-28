@@ -298,14 +298,18 @@ class ChainTest(unittest.TestCase):
                 import srvrestart
                 self.assertEqual(srvrestart._source_of(v), "generated" if on else "photos", "the launcher's rule")
         self.assertEqual(gg.OFF_VALUES, srvrestart.GEN_GROUND_OFF)
+        self.assertEqual(gg.OFF_VALUES, revisit.KEYED_ONLY_OFF["BNE_GEN_GROUND"], "keyed only when genground is off")
+        for v in ("enabled", " On ", "OFF", " 0 "):
+            with mock.patch.dict(os.environ, {"BNE_GEN_GROUND": v}):
+                self.assertEqual(revisit.keyed_env("BNE_GEN_GROUND"), not importlib.reload(gg).ON, v)
         with mock.patch.dict(os.environ, {}):
             os.environ.pop("BNE_GEN_GROUND", None)
             self.assertTrue(importlib.reload(gg).ON, "on by default (2026-11-27)")
 
 
 class KeysTest(unittest.TestCase):
-    """Off makes other base photos, far textures and blocks: it is in the keys they are kept under; on is the default's
-    keys (revisit.UNKEYED_VALUES: the shared archives hold)."""
+    """Off makes other base photos, far textures and blocks: it is in the keys they are kept under, not in the plans'
+    (revisit.PLAN_NEUTRAL); on is the default's keys (revisit.KEYED_ONLY_OFF): the shared archives hold either way."""
 
     def fresh(self):
         with revisit._lock:
@@ -327,8 +331,9 @@ class KeysTest(unittest.TestCase):
         on = self.keys({"BNE_GEN_GROUND": "on"})
         off = self.keys({"BNE_GEN_GROUND": "off"})
         self.assertEqual(on, default, "on is the default: the same keys, the archives' vkey too")
-        for a, b, what in zip(default, off, ("base photo (code_key)", "switches_key", "decision archives' vkey")):
+        for a, b, what in zip(default[:2], off[:2], ("base photo (code_key)", "switches_key")):
             self.assertNotEqual(a, b, what)
+        self.assertEqual(off[2], default[2], "off is plan-neutral: the decision archives' vkey is the default's")
         self.assertNotIn("BNE_GEN_GROUND", revisit.NOT_SWITCHES)
 
 
