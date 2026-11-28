@@ -317,8 +317,28 @@ class DownloadTest(unittest.TestCase):
         os.chmod(shared, 0o770)         # (an ancestor too)
         inner = os.path.join(shared, "in")
         os.mkdir(inner, 0o700)
-        self.assertIsNotNone(selfupdate.folder_problem(inner, home="/"))
+        with mock.patch.object(selfupdate, "_private_group", return_value=False):
+            self.assertIsNotNone(selfupdate.folder_problem(inner, home="/"))
         os.chmod(shared, 0o700)
+
+    def test_user_private_group_folders_are_accepted(self):
+        import pwd
+        d = tempfile.mkdtemp()
+        os.chmod(d, 0o775)
+        me = pwd.getpwuid(os.getuid())
+        fake = type("G", (), {"gr_name": me.pw_name, "gr_mem": []})()
+        with mock.patch("grp.getgrgid", return_value=fake):
+            real = os.stat(d)
+            if real.st_gid == me.pw_gid:
+                self.assertIsNone(selfupdate.folder_problem(d), "775 user:user is the usual private-group home")
+            # a shared group: another member, or a different name, or not the primary group
+            for g in (type("G", (), {"gr_name": me.pw_name, "gr_mem": ["bob"]})(),
+                      type("G", (), {"gr_name": "staff", "gr_mem": []})()):
+                with mock.patch("grp.getgrgid", return_value=g):
+                    self.assertIn("other users", selfupdate.folder_problem(d))
+        with mock.patch.object(selfupdate, "_private_group", return_value=False):
+            self.assertIn("other users", selfupdate.folder_problem(d))
+        self.assertTrue(selfupdate._private_group.__doc__)
 
     def test_temp_file_swap_and_target_swap_are_caught(self):
         real = os.path.join(self.adir, "B.AppImage")

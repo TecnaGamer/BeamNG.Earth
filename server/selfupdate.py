@@ -171,9 +171,24 @@ def verified_appimage(environ=None):
     return real, st
 
 
+def _private_group(gid):
+    """Whether gid is this user's own private group (Debian, Ubuntu, Fedora: umask 002, folders 775 user:user): their
+    primary group, named like them, with no other member and no other user having it as their primary group."""
+    try:
+        import grp
+        import pwd
+        me = pwd.getpwuid(os.getuid())
+        g = grp.getgrgid(gid)
+        if gid != me.pw_gid or g.gr_name != me.pw_name or any(m != me.pw_name for m in g.gr_mem):
+            return False
+        return all(u.pw_gid != gid or u.pw_uid == me.pw_uid for u in pwd.getpwall())
+    except (ImportError, KeyError, OSError):
+        return False
+
+
 def folder_problem(folder, home=None):
     """None when folder and every ancestor up to the home folder (or the root) can only be changed by this user or root
-    (not group- or other-writable, unless sticky and root's, like /tmp); else the player's message: in a shared folder
+    (not group- or other-writable, unless sticky and root's, like /tmp, or group-writable by the user's own private group); else the player's message: in a shared folder
     another user could swap the file between the check and the replace."""
     home = os.path.realpath(home or os.path.expanduser("~"))
     d = os.path.realpath(folder)
@@ -184,6 +199,8 @@ def folder_problem(folder, home=None):
         except OSError as e:
             return f"the folder {d} could not be checked ({e})"
         writable = st.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+        if writable == stat.S_IWGRP and st.st_uid == uid and _private_group(st.st_gid):
+            writable = 0                # (group-writable, but the group is only this user)
         sticky_root = bool(st.st_mode & stat.S_ISVTX) and st.st_uid == 0
         if st.st_uid not in (uid, 0) or (writable and not sticky_root):
             return (f"the folder {d} can be changed by other users, so BeamNG.Earth will not replace the AppImage "
