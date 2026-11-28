@@ -888,8 +888,8 @@ if __name__ == "__main__":
 
 class SkinFollowTest(unittest.TestCase):
     """(t1k) The road drawn over a deck follows the deck's hand-over (blockworker._skin_follow): a vertex riding the
-    old top moves onto the rebuilt one at its own height over it, or onto the lattice ground where the slab was
-    cleared; nothing else moves; cdae.patch_verts changes the vertices alone."""
+    old top moves onto the rebuilt one at its own height over it; nothing else moves (where the slab was cleared it
+    stays); cdae.patch_verts changes the vertices alone."""
 
     @staticmethod
     def square(x0, x1, z):
@@ -908,7 +908,7 @@ class SkinFollowTest(unittest.TestCase):
         with open(path, "wb") as f:
             f.write(blob)
         old = np.concatenate([self.square(0.0, 20.0, 10.0)])
-        # (rebuilt: 0..10 as it was, 10..15 three cm lower, 15..20 cleared: the ground there at 9.95)
+        # (rebuilt: 0..10 as it was, 10..15 three cm lower, 15..20 cleared)
         new = np.concatenate([self.square(0.0, 10.0, 10.0), self.square(10.0, 15.0, 9.97)])
         ground = (0, -6, 1.0, np.full((13, 22), 9.95))
         self.assertTrue(blockworker._skin_follow(path, (0.0, 0.0, 0.0), [(old, new, [ground])]))
@@ -916,7 +916,7 @@ class SkinFollowTest(unittest.TestCase):
         z = {round(float(x), 3): float(zz) for x, zz in zip(v[:, 0], v[:, 2])}
         self.assertAlmostEqual(z[5.0], 10.01, places=5)                 # (as it was)
         self.assertAlmostEqual(z[12.0], 9.98, places=5)                 # (on the rebuilt slab, its 1 cm over it)
-        self.assertAlmostEqual(z[18.0], 9.96, places=5)                 # (on the ground where the slab was cleared)
+        self.assertAlmostEqual(z[18.0], 10.01, places=5)                # (where the slab was cleared: as it was)
         again = open(path, "rb").read()
         blockworker._skin_follow(path, (0.0, 0.0, 0.0), [(old, new, [ground])])
         self.assertEqual(open(path, "rb").read(), again, "applied to the file it wrote: the same")

@@ -3288,7 +3288,6 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
     # the decks' ground ends, then (roads.MOUTH_HANDOVER) the underwater boxes' mouths: the floor slab's ends
     got = None
     W0, T0, M0 = W, T, M
-    grounds = []
     for top, ends in ((tops[0], roadsys.ends_for_box(fr, cell_fn, (x0, y0, x1, y1)) if tops[0] is not None else None),
                       (tops[1], roadsmod.mouth_ends(tunnels, cell_fn, fr, (x0, y0, x1, y1)) if tops[1] is not None else None)):
         if ends is None or not ends.count():
@@ -3301,13 +3300,12 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
                    [[float(a), float(b)] for a, b in np.asarray(geotiles.quad(fr, tile.gx, tile.gy, tile.z), np.float64)])
         new = _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, (x0, y0, x1, y1), q, aid, tile, ref)
         if new is not None:
-            W, UV, T, M = got = new[:4]
-            grounds.append(new[4])
+            W, UV, T, M = got = new
     if got is None:
         return None
     if follow is not None:
         top_ids = [t for t in tops if t is not None]
-        follow.append((_up_faces(W0, T0, M0, top_ids), _up_faces(W, T, M, top_ids), grounds))
+        follow.append((_up_faces(W0, T0, M0, top_ids), _up_faces(W, T, M, top_ids)))
     back = dnp.matmul(np.asarray(W, np.float64) - off, rot) - np.asarray(pos, np.float64)
     return cdae.encode(back, np.asarray(T, np.int64), uvs=np.asarray(UV, np.float64), material=names,
                        tri_materials=np.asarray(M, np.int64), object_name="road", unaligned=True,
@@ -3324,25 +3322,6 @@ def _up_faces(W, T, M, mats):
     return t[n[:, 2] > 0.45 * np.linalg.norm(n, axis=1)]
 
 
-def _lattice_at(grounds, x, y):
-    """The terrain's height at (x, y) from the hand-over zones' lattice grounds [(i0, j0, s, z (ny, nx))] (the block's
-    alternating diagonals by node parity, as the terrain draws it), NaN outside them."""
-    for i0, j0, s, z in grounds:
-        z = np.asarray(z, np.float64)
-        fx, fy = x / s - i0, y / s - j0
-        ix, iy = int(np.floor(fx)), int(np.floor(fy))
-        if not (0 <= ix < z.shape[1] - 1 and 0 <= iy < z.shape[0] - 1):
-            continue
-        u, v = fx - ix, fy - iy
-        a, b, c, d = z[iy, ix], z[iy, ix + 1], z[iy + 1, ix], z[iy + 1, ix + 1]
-        if not np.isfinite([a, b, c, d]).all():
-            continue
-        if (i0 + ix + j0 + iy) % 2 == 1:
-            return float(a + u * (b - a) + v * (c - a) if u + v <= 1.0 else d + (1.0 - u) * (c - d) + (1.0 - v) * (b - d))
-        return float(a + v * (c - a) + u * (d - c) if v > u else a + u * (b - a) + v * (d - b))
-    return float("nan")
-
-
 SKIN_RIDE_M = 0.08          # m over a deck's top a vertex of the road drawn on it lies at most (DECK_SKIN, the markings')
 
 
@@ -3356,7 +3335,6 @@ def _skin_follow(path, pos, follow):
     import cdae
     olds = [f[0] for f in follow if len(f[0])]
     news = [f[1] for f in follow if len(f[1])]
-    grounds = [g for f in follow for g in (f[2] if len(f) > 2 else ())]
     if not olds or not news:
         return False
     old, new = np.concatenate(olds), np.concatenate(news)
@@ -3400,14 +3378,12 @@ def _skin_follow(path, pos, follow):
             sn = (new[:, :, 0].min(1) <= x) & (new[:, :, 0].max(1) >= x) & (new[:, :, 1].min(1) <= y) & (new[:, :, 1].max(1) >= y)
             zn = heights(new[sn], x, y)
             zn = zn[np.abs(zn - zref) <= 0.5]
-            if len(zn):
-                znew = float(zn[np.argmin(np.abs(zn - zref))])
-            else:
-                # (the slab cleared there, the squares before a mouth's drop: the road drawn on the ground they hand
-                # over to, the terrain lattice's own surface)
-                znew = _lattice_at(grounds, x, y)
-                if not np.isfinite(znew) or abs(znew - zref) > 0.5:
-                    continue
+            if not len(zn):
+                # (the slab cleared there, the squares before a mouth's drop: left as it was. On the lattice's ground
+                # its vertices, a triangle apart, sank it 6 cm under the terrain between them at Burnley's Domain
+                # tunnel, a mouth jump of the drawn road alone)
+                continue
+            znew = float(zn[np.argmin(np.abs(zn - zref))])
             if abs(znew - zref) > 1e-5:
                 out[i, 2] = np.float32(znew + ride - float(pos[2]))
                 hit = True
@@ -3492,8 +3468,7 @@ def _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box
                                 "drop": np.nan_to_num(dg, nan=-1.0).round(3).tolist(),
                                 "z": np.nan_to_num(zg, nan=-1.0).round(4).tolist()}))
     return (np.ascontiguousarray(np.asarray(p2, np.float64)), np.ascontiguousarray(np.asarray(uv2, np.float64)),
-            np.ascontiguousarray(np.asarray(t2, np.int64)), np.ascontiguousarray(np.asarray(m2, np.int64)),
-            (i0, j0, s, zg))     # (the anchor's drawn ground: the drops in it already, as its terrain blocks)
+            np.ascontiguousarray(np.asarray(t2, np.int64)), np.ascontiguousarray(np.asarray(m2, np.int64)))
 
 
 URGENT_PHOTO_M = 500.0      # a road geotile whose centre is this near its anchor's place: its roof photo fetched urgent
