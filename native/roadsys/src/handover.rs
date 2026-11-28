@@ -456,6 +456,30 @@ fn ray_tri(p: &[[f64; 3]; 3], x: f64, y: f64) -> Option<f64> {
 /// The deck rebuilt over the lattice squares round the ground ends (see the module notes). `top`: the material of the
 /// deck's drivable top; `tile_uv`: m per texture repeat of the polygons (world xy / it).
 pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup, ZoneStats) {
+    zone_ref(soup, top, ends, g, tile_uv, None)
+}
+
+/// (t1i, the underwater boxes' mouths) What a shape that is one tile's piece of a longer top needs to hand over as
+/// the whole would: `tops`, the whole top's faces round the ends (a tunnel floor's own profile: the end's mismatch,
+/// whether it hands over and the zone's heights are read on them too, so each tile's piece decides alike; a tile
+/// holding a sliver of the slab's end kept it whole, the other tile cleared its own), and `own`, the tile's quad in
+/// the lattice's frame: a zone polygon only in the squares whose centre it holds (each square's once).
+#[derive(Clone, Debug, Default)]
+pub struct ZoneRef { pub tops: Vec<[[f64; 3]; 3]>, pub own: Option<[P2; 4]> }
+
+fn in_quad(q: &[P2; 4], p: P2) -> bool {
+    let (mut pos, mut neg) = (true, true);
+    for k in 0..4 {
+        let (a, b) = (q[k], q[(k + 1) % 4]);
+        let t = cross(sub(b, a), sub(p, a));
+        if t < 0.0 { pos = false; }
+        if t > 0.0 { neg = false; }
+    }
+    pos || neg
+}
+
+/// zone with a reference (None: zone itself).
+pub fn zone_ref(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Option<&ZoneRef>) -> (Soup, ZoneStats) {
     let mut st = ZoneStats { ends: ends.ends.len(), ..Default::default() };
     let s = g.s;
     let d0 = D0_SQUARES * s;
@@ -510,10 +534,15 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
     };
     // (2) the deck's top near each node: the hit nearest the node's own ground (before the drop)
     let mut top_grid: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    // (the shape's own top faces, then the reference's)
+    let mut tops: Vec<[[f64; 3]; 3]> = Vec::new();
     for k in 0..soup.t.len() {
         if soup.m[k] != top { continue; }
         let t = soup.t[k];
-        let pts = [soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]];
+        tops.push([soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]]);
+    }
+    if let Some(r) = zr { tops.extend(r.tops.iter().cloned()); }
+    for (k, pts) in tops.iter().enumerate() {
         let n = normal3(pts[0], pts[1], pts[2]);
         if !(n[2] > 0.45 * n3(n)) { continue; }
         let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
@@ -526,9 +555,7 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
         let mut best: Option<f64> = None;
         if let Some(v) = top_grid.get(&((x / 4.0).floor() as i64, (y / 4.0).floor() as i64)) {
             for &k in v {
-                let t = soup.t[k];
-                let pts = [soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]];
-                if let Some(z) = ray_tri(&pts, x, y) {
+                if let Some(z) = ray_tri(&tops[k], x, y) {
                     if absf(z - near) <= 3.0 && best.map_or(true, |b| absf(z - near) < absf(b - near)) { best = Some(z); }
                 }
             }
@@ -755,6 +782,9 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
     // (5) the zone's polygons: corners, the kept deck's vertices on their edges, fanned from the centre
     for &(i, j) in &zkeys {
         let (x0, y0, x1, y1) = (i as f64 * s, j as f64 * s, (i + 1) as f64 * s, (j + 1) as f64 * s);
+        if let Some(q) = zr.and_then(|r| r.own.as_ref()) {
+            if !in_quad(q, [(x0 + x1) / 2.0, (y0 + y1) / 2.0]) { continue; }
+        }
         let cz = |a: i64, b: i64| corner_z[&(a, b)];
         let corners = [((i, j), [x0, y0]), ((i + 1, j), [x1, y0]), ((i + 1, j + 1), [x1, y1]), ((i, j + 1), [x0, y1])];
         // neighbours across edge 0 (south), 1 (east), 2 (north), 3 (west)

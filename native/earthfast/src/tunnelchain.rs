@@ -1336,6 +1336,7 @@ pub fn tunnel_stagger_pins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>,
 /// junction or the cell's edge); its vertex just inside the portal on the floor's line. The portals
 /// in turn, each on the heights the last left. xy: flat [x0, y0, ...] of every plan's vertices, z their heights;
 /// starts: n + 1 offsets. Returns the new heights and per plan whether it moved. Pure.
+const RAMP_SLOPE_M: f64 = 4.0;      // m out of the portal a plan's own grade there is read over (portal_ramps)
 const PORTAL_AT_M: f64 = 1e-3;      // m out of a portal a plan's vertex is still the portal's own (portal_ramps)
 
 #[allow(clippy::too_many_arguments)]
@@ -1349,7 +1350,6 @@ pub fn portal_ramps(xy: &[f64], z: &[f64], starts: &[usize], portals: &[[f64; 6]
         || !(grade > 0.0) {
         return (out, moved);
     }
-    let smooth = |x: f64| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
     for pr in portals {
         let (p, pz, o, gout) = ([pr[0], pr[1]], pr[2], [pr[3], pr[4]], pr[5]);
         let ol = (o[0] * o[0] + o[1] * o[1]).sqrt();
@@ -1401,10 +1401,22 @@ pub fn portal_ramps(xy: &[f64], z: &[f64], starts: &[usize], portals: &[[f64; 6]
             }
             // (all within the plan: a ramp longer than the plan ends at its far end, steeper, never cut off there with
             // a step to the next road's plan)
+            // (t1i) a vertical curve, not a blend onto the floor's line: the plan moved by a cubic that takes the
+            // difference delta and the floor's slope against the plan's own (m) at the portal and neither at the ramp's
+            // end; its length 2 |delta| / |m| where the floor lies under a plan it climbs out to (the cubic is then the
+            // parabola from the floor's grade to the plan's: one curvature all along, m^2 / (2 |delta|)). The blend onto
+            // the floor's line turned from the plan's grade to the floor's within min_len whatever the grades: a floor
+            // leaving at 8 % under a level approach, a crest of 1.0-1.26 g at 70 mph at the Harbor Tunnel's south
+            // mouths (2026-11-27).
+            let gp = idx.iter().zip(&arcs).find(|(_, &a)| a >= RAMP_SLOPE_M).or(idx.iter().zip(&arcs).last())
+                .map(|(&j, &a)| if a > 1e-6 { (out[j] - zq) / a } else { 0.0 }).unwrap_or(0.0);
+            let m = gout - gp;
+            let len = if delta * m < 0.0 { (2.0 * delta.abs() / m.abs()).clamp(min_len, max_len) } else { len };
             let len = len.min(arcs.last().copied().unwrap_or(0.0)).max(1e-6);
             for (&j, &s) in idx.iter().zip(&arcs) {
                 if s >= len { break; }
-                out[j] += smooth(1.0 - s / len) * (pz + gout * s - out[j]);
+                let t = s / len;
+                out[j] += delta * (2.0 * t * t * t - 3.0 * t * t + 1.0) + m * len * (t * t * t - 2.0 * t * t + t);
             }
             // the vertex just inside the portal on that segment (the plan's end there, or a vertex past it): to the floor
             // (t1i: a vertex AT the portal too, within PORTAL_AT_M either way: a plan beginning at the portal has its

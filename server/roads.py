@@ -11579,6 +11579,56 @@ def mouth_ends(tunnels, cell_fn, frame, box):
     return ends
 
 
+MOUTH_TOPS_M = 24.0         # m of a box's floor from each mouth given as the hand-over's reference top (handover.REACH_M
+                            # and its blend, and more)
+
+
+def mouth_tops(tunnels, cell_fn, frame, box):
+    """(MOUTH_HANDOVER) (k, 9) the floors of mouth_ends' boxes near box as faces (three points each, the frame's x / y
+    and the floor's height), MOUTH_TOPS_M in from each mouth across the road's width: the whole slab's top for the
+    hand-over of one tile's piece of it (handover.rs ZoneRef: the floor slab is the tube's floor line). None: none."""
+    if not MOUTH_HANDOVER or tunnels is None or not _subsea_of(tunnels):
+        return None
+    x0, y0, x1, y1 = box
+    reg = (x0 - MOUTH_REACH_M, y0 - MOUTH_REACH_M, x1 + MOUTH_REACH_M, y1 + MOUTH_REACH_M)
+    la, lo, _ = frame.enu_to_geodetic(np.array([reg[0], reg[2], reg[2], reg[0]]), np.array([reg[1], reg[1], reg[3], reg[3]]),
+                                      np.zeros(4))
+    keys = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
+                  key=str)
+    parts = tunnels.parts([cell_fn(k) for k in keys], reg)
+    subsea = _subsea_of(tunnels)
+    mouths = getattr(tunnels, "mouths", None) or {}
+    heights = getattr(tunnels, "heights", None) or {}
+    rec = getattr(tunnels, "holes", None) or {}
+    out = []
+    for fid, spec, xy, z, _lon in sorted(parts or (), key=lambda q: str(q[0])):
+        th = heights.get(fid)
+        if str(fid).split("#")[0] not in (subsea or ()) or th is None or th >= roadmesh.TUNNEL_H - 0.05 or fid in rec:
+            continue
+        xy = np.asarray(xy, np.float64)[:, :2]
+        z = np.asarray(z, np.float64)
+        if len(xy) < 2 or not np.isfinite(z).all() or not np.isfinite(xy).all():
+            continue
+        hw = float(spec.width) / 2
+        m = mouths.get(fid, (True, True))
+        for at, on in ((0, m[0]), (-1, m[1])):
+            if not on:
+                continue
+            pl, zl = (xy, z) if at == 0 else (xy[::-1], z[::-1])
+            sl = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pl, axis=0).T))]
+            n = int(np.searchsorted(sl, MOUTH_TOPS_M)) + 1
+            pl, zl = pl[:max(n, 2)], zl[:max(n, 2)]
+            d = np.diff(pl, axis=0)
+            dl = np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)
+            t = np.vstack([d / dl[:, None], (d / dl[:, None])[-1:]])
+            nr = np.column_stack([-t[:, 1], t[:, 0]]) * hw
+            L, R = np.column_stack([pl + nr, zl]), np.column_stack([pl - nr, zl])
+            for i in range(len(pl) - 1):        # (counter-clockwise seen from above: up faces)
+                out.append(np.concatenate([R[i], R[i + 1], L[i + 1]]))
+                out.append(np.concatenate([R[i], L[i + 1], L[i]]))
+    return np.ascontiguousarray(np.asarray(out, np.float64).reshape(-1, 9)) if out else None
+
+
 def mouth_drop(tunnels, cell_fn, frame, la, lo, box):
     """(MOUTH_HANDOVER) m the physics ground at the points (la, lo) is lowered by under the first metres of the
     underwater boxes' floors (mouth_ends' drops), shaped as la; None where there is none."""

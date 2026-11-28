@@ -57,7 +57,11 @@ STAGGER_MIN_M = 0.1
 # (t1h) a floor leaves a pinned portal at this grade at most for PORTAL_FLAT_M on dry ground (when the network can)
 PORTAL_GRADE = .04
 PORTAL_FLAT_M = 30.
-PIN_MAX_M = 0.0             # m a portal moves to the line at most (0: all the way; 0.3 m: mouth steps 0.40 -> 0.16 m at Fort
+# (t1i) a free portal whose floor leaves it at grade g is sunk g^2 PORTAL_CURVE_K / 2 under its ground (the drop of a
+# vertical curve PORTAL_CURVE_K g long from a level approach to the floor's grade), from PORTAL_SINK_MIN_M on
+PORTAL_CURVE_K = 340.0
+PORTAL_SINK_MIN_M = 0.25
+PIN_MAX_M = 0.0            # m a portal moves to the line at most (0: all the way; 0.3 m: mouth steps 0.40 -> 0.16 m at Fort
                             # McHenry W but its lips 34 -> 63, envelope 5 -> 30 m2: the approaches follow a moved portal only half)
 
 
@@ -363,18 +367,21 @@ def _profiles(owner, comp, pool):
                 np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
                 float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M),
                 float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW)))
-        if first is not None or not (roads.UNDERWATER_BOX and len(active) >= 2):
+        if first is not None or not roads.UNDERWATER_BOX:
             break
         # (t1h) a free portal standing beside another bore's floor (its mapped portal further in than its
         # neighbour's: the Harbor Tunnel's north portals 29 m apart along the road, each floor falling 8 % from
         # its own, 2.1-2.6 m apart abreast) pinned to that floor there, solved once more (earthfast
         # tunnel_stagger_pins); its open approach ramps to it (grading._portal_ramps)
         first = z
-        fast.require(654, "tunnel_stagger_pins")
-        pins = np.asarray(fast._ef.tunnel_stagger_pins(
-            pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64), offsets,
-            np.asarray([chains[i]["width"] / 2 for i in active], np.float64), free, float(TWIN_GAP_M),
-            float(TWIN_COS)), np.float64)
+        free = np.asarray([len(ends[node(chains[i]["xy"][at])]) == 1 for i in active for at in (0, -1)], bool)
+        pins = np.full(2 * len(active), np.nan)
+        if len(active) >= 2:
+            fast.require(654, "tunnel_stagger_pins")
+            pins = np.asarray(fast._ef.tunnel_stagger_pins(
+                pack([chains[i]["xy"].reshape(-1) for i in active]), np.ascontiguousarray(z, np.float64), offsets,
+                np.asarray([chains[i]["width"] / 2 for i in active], np.float64), free, float(TWIN_GAP_M),
+                float(TWIN_COS)), np.float64)
         moved = False
         for j, i in enumerate(active):
             got = pins[2 * j:2 * j + 2]
@@ -382,6 +389,28 @@ def _profiles(owner, comp, pool):
             if (diff > STAGGER_MIN_M).any():
                 chains[i]["portal"] = np.where(diff > STAGGER_MIN_M, got, chains[i]["portal"])
                 moved = True
+        # (t1i) a free portal whose floor leaves it steeply is sunk under its ground by the crest's drop: the open
+        # approach then falls to it on a vertical curve PORTAL_CURVE_K x the grade long (grading._portal_ramps'
+        # parabola: 27 m and 1.09 m for 8 %, about 0.3 g at 70 mph) instead of turning from its own grade to the floor's
+        # at the portal (the Harbor Tunnel's south mouths: a level approach onto a floor falling 8 %, a crest of
+        # 1.0-1.26 g at 70 mph, 2026-11-27). Not under PORTAL_SINK_MIN_M (a floor leaving under 3.8 %: Fort McHenry's
+        # west row keeps its line); a portal the stagger pin moved keeps that floor.
+        if PORTAL_CURVE_K > 0:
+            for j, i in enumerate(active):
+                c = chains[i]
+                zc = z[offsets[j]:offsets[j + 1]]
+                sink = np.zeros(2)
+                for e, (at, nb) in enumerate(((0, 1), (-1, -2))):
+                    got = pins[2 * j + e]
+                    if not free[2 * j + e] or (np.isfinite(got) and abs(got - c["portal"][e]) > STAGGER_MIN_M):
+                        continue
+                    g = min(max(float(zc[at] - zc[nb]) / max(abs(float(c["s"][at] - c["s"][nb])), 1e-9), 0.0), GRADE)
+                    d = g * g * PORTAL_CURVE_K / 2
+                    if d >= PORTAL_SINK_MIN_M:
+                        sink[e] = d
+                if sink.any():
+                    chains[i]["portal"] = np.asarray(chains[i]["portal"], np.float64) - sink
+                    moved = True
         if not moved:
             break
     result = {}

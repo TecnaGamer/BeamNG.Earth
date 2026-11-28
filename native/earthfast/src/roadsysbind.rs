@@ -640,15 +640,32 @@ pub fn roadsys_handover_input<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds
 /// (n, 3) and uvs (n, 2) in the anchor's world, triangles (m, 3), their materials (m,), the top's material; the lattice
 /// from node (i0, j0) at square s, its quantised heights z and drops (ny, nx); tile_uv m per texture repeat of the
 /// zone's polygons. Returns (positions, uvs, triangles, materials, stats JSON).
+/// (654) ref_tops (k, 9: three points a face) and own (the tile's quad, [[x, y]; 4]): handover.rs ZoneRef, the
+/// underwater boxes' mouths (a tile's piece of a floor slab handed over as the whole slab is).
 #[pyfunction]
+#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, ref_tops=None, own=None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                                   t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64, s: f64,
-                                  z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64)
+                                  z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64,
+                                  ref_tops: Option<PyReadonlyArray2<'py, f64>>, own: Option<[[f64; 2]; 4]>)
                                   -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, String)> {
     let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv)?;
     let e = &ends.ends;
-    let (out, st) = py.detach(move || roadsys::handover::zone(&soup, top, e, &g, tile_uv));
+    let zr = if ref_tops.is_some() || own.is_some() {
+        let mut tops = Vec::new();
+        if let Some(r) = &ref_tops {
+            let a = r.as_array();
+            if a.ncols() != 9 { return Err(PyValueError::new_err("roadsys_handover_zone: ref_tops must be (k, 9)")); }
+            for k in 0..a.nrows() {
+                if (0..9).any(|c| !a[[k, c]].is_finite()) { continue; }
+                let f = |c: usize| [a[[k, 3 * c]], a[[k, 3 * c + 1]], a[[k, 3 * c + 2]]];
+                tops.push([f(0), f(1), f(2)]);
+            }
+        }
+        Some(roadsys::handover::ZoneRef { tops, own })
+    } else { None };
+    let (out, st) = py.detach(move || roadsys::handover::zone_ref(&soup, top, e, &g, tile_uv, zr.as_ref()));
     let np_ = out.p.len();
     let mut pp = numpy::ndarray::Array2::<f64>::zeros((np_, 3));
     let mut uu = numpy::ndarray::Array2::<f64>::zeros((np_, 2));

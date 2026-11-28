@@ -3285,7 +3285,13 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
                       (tops[1], roadsmod.mouth_ends(tunnels, cell_fn, fr, (x0, y0, x1, y1)) if tops[1] is not None else None)):
         if ends is None or not ends.count():
             continue
-        new = _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, (x0, y0, x1, y1), q, aid, tile)
+        ref = None
+        if top == tops[1] and top != tops[0]:
+            # (a box's mouth: the whole floor as the reference top and the tile's quad, so a tile's piece of the slab
+            # hands over as the whole slab does and each lattice square's polygon is made once; handover.rs ZoneRef)
+            ref = (roadsmod.mouth_tops(tunnels, cell_fn, fr, (x0, y0, x1, y1)),
+                   [[float(a), float(b)] for a, b in np.asarray(geotiles.quad(fr, tile.gx, tile.gy, tile.z), np.float64)])
+        new = _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, (x0, y0, x1, y1), q, aid, tile, ref)
         if new is not None:
             W, UV, T, M = got = new
     if got is None:
@@ -3296,7 +3302,7 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
                        split_drawn=roadmeshmod.SURFACE_V2 or roadsurf3.ON)
 
 
-def _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box, q, aid, tile):
+def _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box, q, aid, tile, ref=None):
     """_deck_handover's zone for one set of ends (the decks' ground ends; the underwater boxes' mouths): the shape's
     soup (W in the anchor's world, UV, T, M; top: its drivable top's material) rebuilt round them on the anchor's
     lattice, or None (no end's box near it, a lattice too large, no hand-over square)."""
@@ -3349,7 +3355,8 @@ def _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box
                 top, i0, j0, s, np.ascontiguousarray(zg), np.ascontiguousarray(dg), float(roadmeshmod.DECK_TOP_TILE_M)))
     p2, uv2, t2, m2, stats = fast._ef.roadsys_handover_zone(
         ends, np.ascontiguousarray(W), np.ascontiguousarray(UV), np.ascontiguousarray(T), np.ascontiguousarray(M), top,
-        i0, j0, s, np.ascontiguousarray(zg), np.ascontiguousarray(dg), float(roadmeshmod.DECK_TOP_TILE_M))
+        i0, j0, s, np.ascontiguousarray(zg), np.ascontiguousarray(dg), float(roadmeshmod.DECK_TOP_TILE_M),
+        *(() if ref is None else ref))
     import json
     st = json.loads(stats)
     roadsys.HANDOVER_STATS["zones"] += int(st.get("squares_h", 0) > 0)
