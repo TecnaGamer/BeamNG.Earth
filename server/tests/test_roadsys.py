@@ -736,8 +736,18 @@ class StructuresTest(unittest.TestCase):
         applied; the exact deck reads its nodes through heightmap.surface and the same drop."""
         src = (HERE / "roads.py").read_text(encoding="utf-8")
         i = src.index("def block_arch_raise(")
-        self.assertIn("roadsys.ground_cut(frame, cell_fn, la, lo, z, box)", src[i:i + 1500])
+        self.assertIn("roadsys.ground_cut(frame, cell_fn, la, lo, z, box, elev)", src[i:i + 1700])
         bw = (HERE / "blockworker.py").read_text(encoding="utf-8")
+        # (661: every evaluator hands its own ground to the abutment's seat's decision, so they all decide alike)
+        import re
+        ed = (HERE / "earthd.py").read_text(encoding="utf-8")
+        for text in (bw, ed):
+            for m in re.finditer(r"roadsmod\.block_arch_raise\(", text):
+                depth, k = 1, m.end()
+                while depth:
+                    depth += {"(": 1, ")": -1}.get(text[k], 0)
+                    k += 1
+                self.assertTrue(text[m.end():k - 1].rstrip().endswith("elev"), text[m.start():k])
         for caller in ("def gen(la, lo):", "def drawn(la, lo):"):
             j = bw.index(caller)
             self.assertIn("block_arch_raise(", bw[j:j + 400])
@@ -747,6 +757,7 @@ class StructuresTest(unittest.TestCase):
         self.assertIn('roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])', body)
         # (M5: under surface the lattice's lowering is the drop and the ceiling together, from the same ground before)
         self.assertIn('roadsys.ground_lowering(fr, cell_fn, keep["lat"], keep["lon"],', body)
+        self.assertIn("(gx0, gy0, gx1, gy1), pre.elev)", body)
         self.assertIn("np.rint(np.asarray(u, np.float64) * (1.0 / q)) * q", body)
 
     def test_ground_cut_is_the_drop_alone_under_structures(self):
@@ -992,6 +1003,36 @@ class CeilTest(unittest.TestCase):
                     got = roadsys.ground_cut(F(), None, la, lo, z)
                     self.assertEqual(np.round(got, 9).tolist(), [8.5, 10.0, 10.0])
                     self.assertEqual(np.round(roadsys.ground_lowering(F(), None, la, lo, z), 9).tolist(), [1.5, 0.0, 0.0])
+        finally:
+            importlib.reload(roadsys)
+
+    def test_the_seat_raises_the_ground_only_at_the_ends_the_hand_over_rebuilds(self):
+        """(661) roadsys.ground_cut's abutment seat: each ceiling decides its ends from the caller's ground before the
+        cut (pre) at the ceiling's own sample points (_seat_ends); the ground under a deck's first squares raised to its
+        top only at an end within END_TOL_M of it; no pre, no seat."""
+        import roadsys
+        _e, c = self.ceil([self.low(top=10.2)])
+
+        class F:
+            lat0 = lon0 = 0.0
+
+            def geodetic_to_enu(self, la, lo, h):
+                return np.asarray(lo, np.float64) * 1e5, np.asarray(la, np.float64) * 1e5, np.zeros(np.shape(la))
+
+            def enu_to_geodetic(self, x, y, h):
+                return np.asarray(y, np.float64) / 1e5, np.asarray(x, np.float64) / 1e5, np.zeros(np.shape(x))
+        try:
+            with mock.patch.dict(os.environ, {"BNE_ROADSYS": "surface"}):
+                importlib.reload(roadsys)
+                with mock.patch.object(roadsys, "ceil_of_cell", lambda f, cf, k, box=None: c):
+                    la, lo, z = np.array([0.0]), np.array([0.5e-5]), np.array([10.0])     # (0.5 m past the west end)
+                    level = lambda a, b: np.full(np.shape(a), 10.0)             # noqa: E731
+                    low = lambda a, b: np.full(np.shape(a), 9.5)                # noqa: E731
+                    self.assertEqual(np.round(roadsys.ground_cut(F(), None, la, lo, z, None, level), 9).tolist(), [10.2])
+                    self.assertEqual(roadsys.ground_cut(F(), None, la, lo, z, None, low).tolist(), [10.0], "kept whole")
+                    self.assertEqual(roadsys.ground_cut(F(), None, la, lo, z).tolist(), [10.0], "no pre: no seat")
+                    # (the decision kept per ceiling and pre: the same answer, read once)
+                    self.assertIs(roadsys._seat_ends(c, F(), level), roadsys._seat_ends(c, F(), level))
         finally:
             importlib.reload(roadsys)
 

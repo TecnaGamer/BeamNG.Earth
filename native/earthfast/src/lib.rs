@@ -7855,6 +7855,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 649 (643 at first; 642 tunnels, 645 snow S1, 646 power plants, 647 air traffic, 648 trees): M5 round 8: roadsys_kept_ends / roadsys_approach_run / roadsys_ramp_dz (a short chain
     // keeps its profile's deck end where its approach ground lies in a hollow; the approach is ramped to it) and
     // embank_lift / embank_along (embank.rs: a mapped road's embankment the surface model's ground filter cut)
+    // 661 (650-660 taken on other branches): RoadsysCeil.ground's abutment seat (roadsys ceil.rs seat_over: the ground
+    // under a deck's first D0_SQUARES past a hand-over end raised to its top, END_TOL_M at most)
     m.add_function(wrap_pyfunction!(embank::embank_lift, m)?)?;
     m.add_function(wrap_pyfunction!(embank::embank_along, m)?)?;
     // 644: snow::snow_band_table_relief (W2's band table cut to the cell's real relief; 642 / 643 are taken by the
@@ -7867,6 +7869,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // twig cards' opacity mips keep their drawn share: no LOD pop)
     // 649: the M5 round 8 kernels above (roadsys_kept_ends / approach_run / ramp_dz, embank_lift / along), so that a
     // 644 module, which lacks them, fails fast.require
-    m.add("VERSION", 649)?;
+    m.add("VERSION", 661)?;
     Ok(())
 }

@@ -120,7 +120,7 @@ SKEW_KERNEL = 627
 # under a deck at most at its soffit less 0.3 m (bridgerewrite/DESIGN.md G5; native/roadsys ceil.rs), every evaluator of
 # the physics ground (ground_cut through roads.block_arch_raise)
 CEIL = SURFACE
-CEIL_KERNEL = 632
+CEIL_KERNEL = 661          # (661: ceil.rs seat_over, the abutment's seat under a deck's first squares)
 DECKS_FN = None             # (frame) -> the road bridges' ChainView in frame (blockworker: its bridge chain store), or None
 WATER_FN = None             # water_fn(cell key) -> the water Features (set_water_fn: mapdata.MapData), None: none read
 
@@ -692,6 +692,7 @@ def clear_memory():
         _squares.clear()
         _short_sq.clear()
         _pins.clear()
+        _seat_memo.clear()
     with _ends_lock:
         _ceil_memo.clear()
         _ends_memo.clear()
@@ -2057,7 +2058,39 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
     return c
 
 
-def ground_cut(frame, cell_fn, la, lo, z, box=None):
+SEAT_MEMO_MAX = 64          # (661) ceilings' seat decisions kept per process (by ceiling and ground; each holds its
+                            # ceiling, so few: the ceilings' own memo keeps CEIL_CELLS_KEPT)
+_seat_memo = {}
+
+
+def _seat_ends(c, frame, pre):
+    """(661) The ends of ceiling c whose ground the abutment's seat raises (native/roadsys ceil.rs seat_decide: those
+    the hand-over rebuilds, its deck's top within END_TOL_M of the ground before the cut at seat_samples' points), from
+    pre(la, lo), the ground before the cut (the caller's own evaluator's: every evaluator of a place reads the same
+    ground there, so each decides alike). Kept per ceiling and pre; [] with no samples or no pre."""
+    if pre is None:
+        return []
+    mk = (id(c), id(pre))           # (each evaluator's own ground: never another's decision; both held, no id reused)
+    with _memo_lock:
+        got = _seat_memo.get(mk)
+    if got is not None and got[0] is c and got[1] is pre:
+        return got[2]
+    sm = c.seat_samples()
+    out = []
+    if sm:
+        x = np.array([s[1] for s in sm], np.float64)
+        y = np.array([s[2] for s in sm], np.float64)
+        sla, slo, _u = frame.enu_to_geodetic(x, y, np.zeros(len(x)))
+        g = np.asarray(pre(np.asarray(sla, np.float64), np.asarray(slo, np.float64)), np.float64).ravel()
+        out = list(c.seat_decide([float(v) for v in g]))
+    with _memo_lock:
+        _seat_memo[mk] = (c, pre, out)
+        while len(_seat_memo) > SEAT_MEMO_MAX:
+            _seat_memo.pop(next(iter(_seat_memo)))
+    return out
+
+
+def ground_cut(frame, cell_fn, la, lo, z, box=None, pre=None):
     """The physics ground at the points (la, lo) from its ground z there (geodetic m), in frame: lowered under the first
     metres of the decks' ground ends (BNE_ROADSYS=structures: handover_drop) and, under surface, nowhere over a deck's
     soffit less 0.3 m (ceil_of_cell); z itself in any other mode. Each point by its own map cell's neighbourhood.
@@ -2065,7 +2098,8 @@ def ground_cut(frame, cell_fn, la, lo, z, box=None):
     ceilings' read box with the points': one ceiling per cell for the whole job instead of one per query's points
     (a road geotile's ~25 ground queries built ~7 ceilings, each its own read of the bridge chains: 0.5 s apiece,
     Baltimore 2026-11-26). A ceiling's value at a point is the same whichever box read it (ceil_of_cell), so the
-    ground is too (shown byte for byte with whole-cell boxes, wg1126)."""
+    ground is too (shown byte for byte with whole-cell boxes, wg1126). pre(la, lo) (661): the ground before the cut, from
+    which each ceiling decides the ends whose ground the abutment's seat raises (_seat_ends); None: no seat."""
     z = np.asarray(z, np.float64)
     if not STRUCTURES or not z.size:
         return z
@@ -2097,7 +2131,8 @@ def ground_cut(frame, cell_fn, la, lo, z, box=None):
         if c is None:
             continue
         before = zf[idx]
-        after = c.ground(np.ascontiguousarray(e[idx]), np.ascontiguousarray(n[idx]), np.ascontiguousarray(before))
+        after = c.ground(np.ascontiguousarray(e[idx]), np.ascontiguousarray(n[idx]), np.ascontiguousarray(before),
+                         _seat_ends(c, frame, pre) or None)
         zf[idx] = after
         cut += int((after < before).sum())
     HANDOVER_STATS["points"] += int(la.size)
@@ -2105,13 +2140,13 @@ def ground_cut(frame, cell_fn, la, lo, z, box=None):
     return zf.reshape(shape)
 
 
-def ground_lowering(frame, cell_fn, la, lo, z, box=None):
+def ground_lowering(frame, cell_fn, la, lo, z, box=None, pre=None):
     """m ground_cut lowers the ground z at the points (la, lo) by (the hand-over's lattice: a node lowered by the drop
     or the ceiling is the deck's there, roadsys handover.rs zone). box: ground_cut's."""
     z = np.asarray(z, np.float64)
     if not CEIL:
         return handover_drop(frame, cell_fn, la, lo).reshape(z.shape) if z.size else z * 0.0
-    return z - ground_cut(frame, cell_fn, la, lo, z, box)
+    return z - ground_cut(frame, cell_fn, la, lo, z, box, pre)
 
 
 # ------------------------------------------------------------------------- M4 surface: decks from the road faces

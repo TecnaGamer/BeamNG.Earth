@@ -988,7 +988,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         def gen(la, lo):        # the ground over the low arches raised over their vaults (roads.arch_raise)
             z = elev(la, lo)
             t1 = time.perf_counter()
-            z = roadsmod.block_arch_raise(tun, cell_fn, frame, la, lo, z, (cx - half, cy - half, cx + half, cy + half))
+            z = roadsmod.block_arch_raise(tun, cell_fn, frame, la, lo, z, (cx - half, cy - half, cx + half, cy + half),
+                                          elev)
             part_s["arch"] = part_s.get("arch", 0.0) + time.perf_counter() - t1
             return z
     l0_st = {}                  # (a provisional block's L0 roads: its painted roads' corridors flattened, l0roads.py)
@@ -1905,7 +1906,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
 
     def drawn(la, lo):          # the block's ground: raised over the low arches as the terrain is (_make_heightmap)
         return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo),
-                                         (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8))
+                                         (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), elev)
     P.drawn = drawn
     cover = []                          # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
     marks = []                          # stall lines along parking aisles (parking.finish_markings adds the lot polygons')
@@ -3061,7 +3062,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
 
     def drawn(la, lo):
         return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo),
-                                         (qx0 - 8, qy0 - 8, qx1 + 8, qy1 + 8))
+                                         (qx0 - 8, qy0 - 8, qx1 + 8, qy1 + 8), elev)
     chunks = _map_chunks(tile.frame, frame, inputs.get("chunks") or [])
     ctx = _map_chunks(tile.frame, frame, inputs.get("ctx") or [])
     mark("map")
@@ -3226,10 +3227,11 @@ def _anchor_drawn(aid, lat, lon, zoom, box):
     cell_fn = lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")   # noqa: E731
 
     def drawn(la, lo):
-        return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
+        return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box, elev)
 
     def pre(la, lo):            # (drawn before the road system's cut: the hand-over's lowering is pre - drawn)
         return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
+    pre.elev = elev             # (661: the ground the abutment's seat decides by, roadsys.ground_lowering's pre)
     return frame, drawn, cell_fn, pre
 
 
@@ -3310,7 +3312,7 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
         if roadsys.CEIL:        # (M5: a node the ceiling lowers is the deck's as a dropped one is)
             dr = roadsys.ground_lowering(fr, cell_fn, keep["lat"], keep["lon"],
                                          pre(np.asarray(keep["lat"], np.float64), np.asarray(keep["lon"], np.float64)),
-                                         (gx0, gy0, gx1, gy1))
+                                         (gx0, gy0, gx1, gy1), pre.elev)
         else:
             dr = roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])
         zg[b0:b1 + 1, a0:a1 + 1] = zq

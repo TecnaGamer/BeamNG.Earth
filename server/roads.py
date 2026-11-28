@@ -11299,16 +11299,17 @@ def tunnel_floor_at(parts, x, y):
     return best
 
 
-def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
+def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
     """arch_raise for ground heights at the points (la, lo) of a block in the anchor-frame box (x0, y0, x1, y1),
     the tunnels from the map cells under it. z as it was when the cells are not at hand. BNE_ROADSYS=structures: then
     the ground under the decks' ground ends lowered (roadsys.handover_drop: every evaluator of the physics ground is
     one of this function's callers, so the blocks, the skins and the decks' hand-over agree node for node);
-    BNE_ROADSYS=surface: and nowhere over a deck's soffit less 0.3 m (roadsys.ground_cut)."""
+    BNE_ROADSYS=surface: and nowhere over a deck's soffit less 0.3 m (roadsys.ground_cut). elev(la, lo) (661): the ground
+    z comes from, which the abutment's seat decides by (roadsys._seat_ends; None: no seat): every caller passes its own."""
     z = _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box)
     if roadsys.STRUCTURES:
         try:
-            z = roadsys.ground_cut(frame, cell_fn, la, lo, z, box)
+            z = roadsys.ground_cut(frame, cell_fn, la, lo, z, box, elev)
         except Exception as ex:     # no drop rather than no ground (nothing built with it kept)
             (log.debug if isinstance(ex, OSError) else log.warning)("deck ends' hand-over: %s: %s", type(ex).__name__, ex)
             import revisit
