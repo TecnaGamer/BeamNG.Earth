@@ -276,7 +276,7 @@ def ribbons(chunks, keep_none=False):
                                  corner_half=corner_half)
             if len(xy) < 2:
                 continue
-            hw = float(c["w"]) / 2
+            hw = float(c["w"]) / 2 + float(c.get("slab_pad") or 0.0)     # (roads.BOX_FLOOR_PAD_M)
             if c.get("ws") is not None and len(c["ws"]) == len(p):     # (tapering: roads.deck_width_fn)
                 s0 = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p[:, :2], axis=0).T))]
                 hw = (dnp.interp(s - s[0], s0, np.asarray(c["ws"], np.float64)) / 2)[:, None]

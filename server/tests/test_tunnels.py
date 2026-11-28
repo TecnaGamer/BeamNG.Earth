@@ -506,6 +506,18 @@ class PortalClearTest(unittest.TestCase):
         self.assertAlmostEqual(b[1], 7.0, delta=0.1)
 
 
+class FloorPadTest(unittest.TestCase):
+    def test_a_padded_floor_slab_is_wider_than_its_carriageway(self):
+        """(t1k) roads.BOX_FLOOR_PAD_M: a tunnel floor's slab ("slab_pad") reaches that far past its carriageway each
+        side (a crack along the lanes where its edge stood short of the tube's shoulders or the next section's)."""
+        c = {"m": "asphalt", "w": 7.0, "tl": 10.0, "p": 0, "deck": True, "fixed": True,
+             "n": [[0.0, 0.0, 1.0], [20.0, 0.0, 1.0]]}
+        (l0, r0, *_), = [r for r in roadmesh.ribbons([c])]
+        (l1, r1, *_), = [r for r in roadmesh.ribbons([{**c, "slab_pad": roads.BOX_FLOOR_PAD_M}])]
+        self.assertTrue(np.allclose(l0[:, 1] - r0[:, 1], 7.0))
+        self.assertTrue(np.allclose(l1[:, 1] - r1[:, 1], 7.0 + 2 * roads.BOX_FLOOR_PAD_M))
+
+
 class ShallowFullTest(unittest.TestCase):
     def kinds(self, length, cover):
         s = np.arange(0.0, length + 40.0 + 1e-9, 2.0)
@@ -842,10 +854,11 @@ class MouthHandover(unittest.TestCase):
         with mock.patch.object(roads, "MOUTH_HANDOVER", True), mock.patch.object(roads, "UNDERWATER_BOX", True):
             t = roads.mouth_tops(self.tunnels(), lambda key: None, frame, (-20.0, -20.0, 120.0, 20.0))
         f = t.reshape(-1, 3, 3)
-        # up faces over the road's width, the floor's own heights, MOUTH_TOPS_M in from the mouth (not the far end)
+        # up faces over the slab's width (the road's and BOX_FLOOR_PAD_M each side, t1k), the floor's own heights,
+        # MOUTH_TOPS_M in from the mouth (not the far end)
         n = np.cross(f[:, 1] - f[:, 0], f[:, 2] - f[:, 0])
         self.assertTrue((n[:, 2] > 0).all())
-        self.assertAlmostEqual(float(np.abs(f[:, :, 1]).max()), 7.0)
+        self.assertAlmostEqual(float(np.abs(f[:, :, 1]).max()), 7.0 + roads.BOX_FLOOR_PAD_M)
         self.assertAlmostEqual(float(f[:, :, 2].max()), -2.0)
         self.assertLessEqual(float(f[:, :, 0].max()), roads.MOUTH_TOPS_M + 4.0 + 1e-9)
         self.assertGreaterEqual(float(f[:, :, 0].max()), roads.MOUTH_TOPS_M)
