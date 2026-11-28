@@ -151,6 +151,15 @@ What changed in each release of BeamNG.Earth, newest first.
 ### Changed
 - Painting roads, car parks and pads into the ground photos should take less time and memory (about half the time
   per photo on a four-core server share; the pictures are the same).
+- **Generated ground is now the default.** The ground's and the roofs' colours are made from 10 m satellite colour
+  and the map instead of downloading 1 m aerial photos, which should make places load faster, most where the photo
+  servers are slow or have no photos. The ground can show less real detail where the map has none (unmapped ponds,
+  drives and yards, crop stripes). To get the photos back, set **Ground** on the Graphics settings page to **Aerial
+  photos** (then Restart world server). The Experimental "Generated ground" switch is gone; a setting saved before is
+  not carried over, so everyone starts on the new default.
+- **Generated ground on the Steam Deck and other small machines**: the shadow analysis of each map area is now kept
+  on disk, which should reduce the time the ground takes to appear in places visited before and after the world
+  server restarts its worker processes.
 - Retired the Experimental "Road surface from aerial photos" setting (`BNE_PHOTO_SURFACE`). Roads should look the same as they do by default, and an old setting or variable is now ignored.
 - **Ground photos use less of the world server's CPU**: their texture levels are now made with whole-number maths
   (about a third of the CPU they took before), and on machines with a graphics card the photo encoding should cost the

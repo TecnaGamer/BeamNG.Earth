@@ -1168,6 +1168,10 @@ def bc1_decode(data, w, h):
     return img[:h, :w]
 
 
+import genground  # noqa: E402
+
+
+@mock.patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class LazyStateTest(ImageryCase):
     """imagery.lazy_state / fetch_lazy (the roofs' photo, buildings.roof_photo_final): each lazy tile decided by itself
     (on disk, or known to hold nothing), not by its export parent's last child; an evicted tile and an expired miss

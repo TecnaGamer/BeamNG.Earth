@@ -133,6 +133,9 @@ VERSION = 2                     # pipeline version: bump when what a cell's laye
 # roads (plans, cell facts, road tiles, the decoded roads' cache); the old files, with their own week's tags, are
 # fetched again once.
 LAYER_VERSIONS = {"roads": 10}
+# The decoded layers that carry the stamp of the file they were read from (MapData.layer_stamp_of): what genground's sun
+# fits kept on disk are made from (the stamp of the layer read, not of the file now: a layer kept in memory may be older)
+STAMPED_LAYERS = ("buildings", "canopy")
 
 
 def dem_identity():
@@ -716,6 +719,38 @@ class MapData:
         if MIRROR_MB <= 0:
             return None
         return self._mirror_dir(self.path(_key(key), "roads")) + "." + name
+
+    def layer_stamp(self, key, layer):
+        """The stamp now of cell key's layer file (its size, time and inode: a file written again is a new inode,
+        replace_cached; a CIP cell's build), or None (not there, unreadable): what a product made from the decoded layer
+        is kept by (genground's sun fits on disk, FIT_KIND; the decoded layers of STAMPED_LAYERS carry the stamp they
+        were read with, layer_stamp_of)."""
+        key = _key(key)
+        try:
+            st = os.stat(self.path(key, layer))
+            return f"{st.st_size} {st.st_mtime_ns} {st.st_ino}"
+        except OSError:
+            pass
+        try:
+            r = getattr(self, "cip", None)
+            if r is not None and r.has_section(key, f"m:{self.layer_name(layer)}"):
+                return f"cip {r.build} {key}"
+        except (OSError, ValueError):
+            pass
+        return None
+
+    @staticmethod
+    def layer_stamp_of(obj):
+        """The stamp (layer_stamp) of the file a decoded layer of STAMPED_LAYERS was read from, or None (not one of
+        them, a stand-in, its file changed while it was read)."""
+        return getattr(obj, "__dict__", {}).get("_bnge_stamp") if obj is not None else None
+
+    def layer_stamp_read(self, key, layer, obj):
+        """layer_stamp_of(obj), or for obj None (a raster file's "missing" marker: no data there, decoded to None) the
+        stamp of the marker file this process last decoded and kept for the cell (_none_stamps)."""
+        if obj is not None:
+            return MapData.layer_stamp_of(obj)
+        return self.__dict__.get("_none_stamps", {}).get((str(_key(key)), layer))
 
     def roads_stamp(self, cell):
         """The stamp now of cell's (its string) roads layer file (its size and time), or None (not there)."""
@@ -1817,6 +1852,7 @@ class MapData:
         k = (str(key), layer)
         try:
             t0 = time.perf_counter()
+            st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None
             arrays, hit = self.layer_arrays(key, layer, kind)
             t1 = time.perf_counter()
             fallback = isinstance(arrays, StandIn)
@@ -1878,6 +1914,21 @@ class MapData:
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(self.versions(), sort_keys=True))
             else:
                 f = None if "missing" in arrays else _raster_from(arrays)
+            if layer in STAMPED_LAYERS and not fallback:
+                # (the file it was decoded from, unchanged across the read: layer_stamp_of; or the file this process
+                # built and wrote just now, under the cell's cross-process lock: layer_arrays' last branch, hit False)
+                st1 = self.layer_stamp(key, layer)
+                st = st1 if st1 is not None and (st1 == st0 or (st0 is None and not hit)) else None
+                if f is not None:
+                    if st is not None:
+                        f.__dict__["_bnge_stamp"] = st
+                elif remember:                      # (a "missing" marker: kept with the entry, layer_stamp_read)
+                    with self._mem_lock:
+                        ns = self.__dict__.setdefault("_none_stamps", {})
+                        if st is not None:
+                            ns[k] = st
+                        else:
+                            ns.pop(k, None)
             nb = _nbytes(arrays)
             if layer == "roads" and f is not None:     # (the joined tags' columns: not in the file since roads 10)
                 nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)

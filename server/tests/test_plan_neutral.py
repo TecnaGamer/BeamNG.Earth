@@ -27,6 +27,12 @@ A switch is on the list only with both proofs:
 
   dynamic (CorpusTest, opt-in: PLAN_NEUTRAL_CORPUS=1): tools/portcheck/build.py over the frozen corpus with each
   switch on and with none, compared with plancmp.py / factcmp.py: byte-identical plans and facts.
+  BNE_GEN_GROUND=off (the Graphics page's Aerial photos, PAGE_SWITCHES; its other values unkeyed, the generated ground
+  the default): the portcheck corpus, 2026-11-27: build.py --online over all 8 places (laramie, fells_point,
+  manhattan_penn, vienna_s1_rautenweg, stelvio, phoenix_i10, zermatt, tromso) on a filled copy of the corpus cache
+  with no roadsurf store, unset against BNE_GEN_GROUND=off, and unset again as the control: plancmp 116 plans and
+  factcmp 1243 facts identical both ways. (Online: the frozen corpus lacked the 2026-11-18.0 release's inputs for an
+  offline build; the control shows the online inputs held still.)
 
 A change that makes the planning read a listed switch fails the static guard: take the switch off revisit.PLAN_NEUTRAL
 in the same commit (its keys then hold it again, as before the list)."""
@@ -61,7 +67,45 @@ MUST_REACH = (("grading", "_Planner._plan_cell"), ("grading", "PlanStore.planner
               ("railways", "grade_plans"), ("gradesep", "_underpasses"), ("decisions", "vkey_doc"))
 # Tables of switch NAMES (keys, settings), not of their values: reading one is not reading a switch
 NAME_TABLES = {("revisit", "PLAN_NEUTRAL"), ("revisit", "NOT_SWITCHES"), ("experimental", "FEATURES"),
-               ("experimental", "IDS"), ("bakepack", "CELL_SCOPED")}
+               ("experimental", "IDS"), ("bakepack", "CELL_SCOPED"),
+               # (the keys' own rules: which values of a switch add nothing to them, read by keyed_env alone)
+               ("revisit", "UNKEYED_VALUES"), ("revisit", "KEYED_ONLY_OFF"),
+               # (the Ground setting's variable NAME, which the launcher writes for the page's choice before the
+               # server starts, as experimental.apply does from FEATURES: srvrestart.apply_ground_source)
+               ("srvrestart", "GEN_GROUND_ENV")}
+# The settings page's switches outside Experimental (the Graphics page's Ground, srvrestart.ground_source: its
+# "Aerial photos" is BNE_GEN_GROUND=off); proven plan-neutral like the Experimental ones
+PAGE_SWITCHES = {"BNE_GEN_GROUND": {"BNE_GEN_GROUND": "off"}}
+# What a listed switch's gated code may write or hand on beyond its locals, with why the planning never sees it; each
+# entry is checked (test_allowed_gated_state_is_never_planning_input): a written attribute or module name is never
+# loaded by a planning function, a call's callee or item kind never runs or is read in the planning.
+#   writes: (switch, unit, the written target as the guard prints it) -> why
+#   calls:  (switch, unit, the call's start as the guard prints it) -> (why, check: ("callee", (module, function)) not
+#           in the planning, or ("kind", literal) not in any planning function)
+GATED_WRITES_OK = {
+    ("BNE_GEN_GROUND", ("blockworker", "_far_tile_"), "_geo_t.v"):
+        "a far tile's geometry time in its block process (the fartrace log line), thread-local",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "self.base_worker"):
+        "the count of base photos made in a block process (the photo pipeline's own bookkeeping)",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "self.base_stale.add"):
+        "the block's photo marked to be made again with the imagery analyses (base_refresh: the photo pipeline's)",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "photo.append"):
+        "the base photo handed back to its caller (Server._base_photo's photo list: the block's ground texture)",
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "canopy_out.append"):
+        "the base photo's canopy version handed back to its caller (Server._base_photo, the revisit cache's)",
+    ("BNE_GEN_GROUND", ("earthd", "run"), "args.imagery"):
+        "the imagery chain cut to Sentinel-2 (genground.chain) before the Server is made: the photos only",
+    ("BNE_GEN_GROUND", ("genground", "write_far_dds"), "_fade_tl.last"):
+        "this thread's last far render, consumed by the far texture's mip fade (genground.clear_fade), thread-local",
+}
+GATED_CALLS_OK = {
+    ("BNE_GEN_GROUND", ("earthd", "Server._base_in"), "pool.submit(blockworker.base_photo"):
+        ("the base photo's job in a block process (blockworker.base_photo: the photo, never a plan or fact)",
+         ("callee", ("blockworker", "base_photo"))),
+    ("BNE_GEN_GROUND", ("earthd", "Server.base_revisit_key"), "revisitmod.key('basephoto'"):
+        ("the base photo's own revisit key (kind 'basephoto': no plan, fact or planning item has that kind)",
+         ("kind", "basephoto")),
+}
 # The Experimental switches the planning does read (each changes plans or facts): the guard must see every one
 PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARES", "BNE_EU_ROAD_DETAILS",
               "BNE_FR_ROADS", "BNE_GRADE_GUARD", "BNE_HRDEM_NEAR", "BNE_LIDARBC",
@@ -81,10 +125,6 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
 # Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
 NOT_LISTED = {
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
-    "BNE_GEN_GROUND": "its gated code (the base photo with other arguments: genground.render, blockworker.base_photo, "
-                      "earthd.Server._base_in) stores into the server's own state and drives the photo pipeline whose "
-                      "products feed planning inputs (roadsurf's verdicts measured from photos on the disk): not "
-                      "provable by this guard",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
                      "read; its gated code also stores into its callers' objects (buildings.tile_buildings)",
     "BNE_STALE_REVISIT": "no build switch at all (revisit.NOT_SWITCHES)",
@@ -472,7 +512,10 @@ EXPERIMENTAL_VARS = sorted({k for _sid, env, _n in experimental.FEATURES for k i
 
 
 def _switch_env(var):
-    """The environment the settings page gives for the Experimental switch that sets var (with the switch it needs)."""
+    """The environment the settings page gives for the Experimental switch that sets var (with the switch it needs), or
+    for one of PAGE_SWITCHES its non-default choice."""
+    if var in PAGE_SWITCHES:
+        return dict(PAGE_SWITCHES[var])
     for sid, env, needs in experimental.FEATURES:
         if var in env:
             return experimental.env_for({"version": 3, sid: True, **({needs: True} if needs else {})})
@@ -533,11 +576,12 @@ class StaticGuardTest(unittest.TestCase):
 
     def test_every_experimental_switch_is_accounted_for(self):
         listed = set(revisit.PLAN_NEUTRAL)
-        self.assertTrue(listed <= set(EXPERIMENTAL_VARS), "only Experimental switches (each proven)")
+        self.assertTrue(listed <= set(EXPERIMENTAL_VARS) | set(PAGE_SWITCHES),
+                        "only the settings page's switches (each proven)")
         self.assertFalse(listed & set(revisit.NOT_SWITCHES))
         self.assertFalse(listed & set(PLANS_READ))
         self.assertFalse(listed & set(NOT_LISTED))
-        self.assertEqual(set(EXPERIMENTAL_VARS), listed | set(PLANS_READ) | set(NOT_LISTED),
+        self.assertEqual(set(EXPERIMENTAL_VARS) | set(PAGE_SWITCHES), listed | set(PLANS_READ) | set(NOT_LISTED),
                          "a new Experimental switch: prove it plan-neutral (both ways) or add it to PLANS_READ / "
                          "NOT_LISTED")
         for env, why in revisit.PLAN_NEUTRAL.items():
@@ -564,7 +608,8 @@ class StaticGuardTest(unittest.TestCase):
             tv, readers = self.code.readers(env)
             for q in sorted(readers):
                 with self.subTest(env=env, unit=q):
-                    self.assertEqual(outside_writes(self.code, q, self.code.gated(q, tv, env)), [])
+                    got = outside_writes(self.code, q, self.code.gated(q, tv, env))
+                    self.assertEqual([w for w in got if (env, q, w.split(" (line")[0]) not in GATED_WRITES_OK], [])
 
     def test_gated_code_hands_the_planning_nothing_of_it(self):
         """A planning function the gated code calls (a consumer: catenary's masts on the graded ground, the AI graph's
@@ -588,8 +633,52 @@ class StaticGuardTest(unittest.TestCase):
                         if named and any(self.code.mentions(q[0], a, tv, env, local)
                                          for a in list(n.args) + [k.value for k in n.keywords]):
                             bad.append(f"{ast.unparse(n)[:120]} (line {n.lineno})")
+                bad = [b for b in bad if not any((env, q) == (e, u) and b.startswith(c) for e, u, c in GATED_CALLS_OK)]
                 with self.subTest(env=env, unit=q):
                     self.assertEqual(bad, [])
+
+    def test_allowed_gated_state_is_never_planning_input(self):
+        """Each GATED_WRITES_OK / GATED_CALLS_OK entry: its switch is listed, its unit still writes / calls it (no dead
+        entry), and the planning never reads what it writes or runs what it calls."""
+        loads_attr, loads_name, kinds = set(), set(), set()
+        for q in self.planning:
+            for st in self.code.units[q]:
+                for n in ast.walk(st):
+                    if isinstance(n, ast.Attribute) and isinstance(n.ctx, ast.Load):
+                        loads_attr.add(n.attr)
+                    elif isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load):
+                        loads_name.add((q[0], n.id))
+                    elif isinstance(n, ast.Constant) and isinstance(n.value, str):
+                        kinds.add(n.value)
+        for (env, q, w), why in GATED_WRITES_OK.items():
+            with self.subTest(write=(env, q, w)):
+                self.assertTrue(why and env in revisit.PLAN_NEUTRAL)
+                tv, _r = self.code.readers(env)
+                got = [x.split(" (line")[0] for x in outside_writes(self.code, q, self.code.gated(q, tv, env))]
+                self.assertIn(w, got, "a dead entry: take it off")
+                self.assertNotIn(q, self.planning)
+                head, _, attr = w.rpartition(".")
+                name = (head or w).split(".")[0].split("[")[0]
+                params = {n.arg for st in self.code.units[q] for n in ast.walk(st) if isinstance(n, ast.arg)}
+                if attr in MUTATORS and name in params:
+                    # (a parameter's object filled for the caller: no planning function calls this one)
+                    callers = sorted(u for u in self.planning if q in self.code.info[u][0]
+                                     or q[1].split(".")[-1] in (self.code.info[u][1] | self.code.info[u][2]))
+                    self.assertEqual(callers, [], f"{w}: the planning calls {q}")
+                    continue
+                if attr and head:       # (an attribute: no planning function reads one of that name)
+                    self.assertNotIn(attr, loads_attr, f"{w}: the planning reads .{attr}")
+                if name not in ("self", "args"):   # (a module name: not read by its module's planning functions)
+                    self.assertNotIn((q[0], name), loads_name, f"{w}: the planning reads {name}")
+        for (env, q, c), (why, (kind, what)) in GATED_CALLS_OK.items():
+            with self.subTest(call=(env, q, c)):
+                self.assertTrue(why and env in revisit.PLAN_NEUTRAL)
+                self.assertIn(c.split("(")[0].split(".")[-1] + "(", ast.unparse(ast.Module(
+                    body=list(self.code.units[q]), type_ignores=[])), "a dead entry: take it off")
+                if kind == "callee":
+                    self.assertNotIn(what, self.planning, f"{c}: {what} runs in the planning")
+                else:
+                    self.assertNotIn(what, kinds, f"{c}: the planning names the kind {what!r}")
 
     def test_the_planning_reads_the_environment_by_name(self):
         """A computed name could be any switch's: only the keys' own functions (and the proxy list) do that."""
@@ -606,9 +695,27 @@ class StaticGuardTest(unittest.TestCase):
         src = ROOT / "native" / "earthfast" / "src"
         sources = sorted(src.rglob("*.rs"))
         self.assertIn(src / "lib.rs", sources, "earthfast sources required for the environment audit")
-        text = "\n".join(p.read_text(encoding="utf-8") for p in sources)
+        # (their code: a doc comment naming the switch, genground.rs's "server/genground.py, BNE_GEN_GROUND", reads
+        # nothing)
+        text = "\n".join(line.split("//", 1)[0] for p in sources for line in p.read_text(encoding="utf-8").splitlines())
         for env in revisit.PLAN_NEUTRAL:
             self.assertNotIn(env, text)
+
+    def test_the_generated_ground_is_not_read_by_the_planning(self):
+        """BNE_GEN_GROUND (the generated ground, the default since 2026-11-27; no Experimental switch since) is read by
+        no planning function (directly or through genground.ON and what is made from it): the shared decision
+        archives, built before the default changed, and the default's plans agree (revisit.KEYED_ONLY_OFF keeps its
+        other values out of every key); its "off" (the Ground setting's Aerial photos) is listed in PLAN_NEUTRAL, its
+        gated photo-pipeline state allowed and checked (GATED_WRITES_OK, GATED_CALLS_OK)."""
+        tv, readers = self.code.readers("BNE_GEN_GROUND")
+        self.assertTrue(readers, "the switch is read somewhere")
+        self.assertIn(("genground", "ON"), tv)
+        hit = sorted(readers & self.planning)
+        self.assertEqual(hit, [], [self.path_to(h) for h in hit][:3])
+        self.assertIn("BNE_GEN_GROUND", revisit.PLAN_NEUTRAL)
+        import srvrestart
+        self.assertEqual(PAGE_SWITCHES["BNE_GEN_GROUND"],
+                         srvrestart.apply_ground_source({}, {"version": 4, "groundSource": "photos"}))
 
     def test_the_guard_finds_a_planted_read(self):
         """A planted read of a listed switch in a planning function, directly and through a module value: seen."""
@@ -731,6 +838,23 @@ class KeysTest(unittest.TestCase):
             self.assertEqual(both[k], bumps[k], f"{k}: the neutral one adds nothing to it")
         self.assertNotEqual(both["switches"], bumps["switches"])
 
+    def test_the_generated_ground(self):
+        """Its default (unset) and its "on" values: the default's keys, every one (the archives, the packs, the shares,
+        the code); its "off" (the settings page's Aerial photos): plan-neutral (the plans' keys, the archives' vkey, the
+        packs' and shares' switches the default's), a build switch in every other key (code_key, switches_key)."""
+        base = self.keys({})
+        for v in ("on", "1", "yes", "true", "", "enabled", " On "):
+            with self.subTest(v=v):
+                self.assertEqual(self.keys({"BNE_GEN_GROUND": v}), base)
+        off = self.keys({"BNE_GEN_GROUND": "off"})
+        for v in ("OFF", " off ", "0", "false", "no"):
+            with self.subTest(v=v):
+                self.assertEqual(self.keys({"BNE_GEN_GROUND": v}), off, "off is keyed as one spelling")
+        for k in ("plans_switches", "plans", "cellfacts", "vkey", "bake"):
+            self.assertEqual(off[k], base[k], k)
+        for k in ("switches", "code", "other_kind"):
+            self.assertNotEqual(off[k], base[k], k)
+
     def test_the_settings_page_neutral_ones(self):
         """The settings page's switches whose variables are all listed keep the archives (the user's tester)."""
         base = self.keys({})
@@ -755,7 +879,8 @@ CORPUS = Path(os.environ.get("BNGE_PORTCHECK_CACHE") or os.path.expanduser("~/bn
 class CorpusTest(unittest.TestCase):
     """tools/portcheck/build.py with each listed switch on and with none, offline from the frozen corpus cache
     (PLAN_NEUTRAL_PLACES, default laramie: a small place with rails, crossings and gravel; the full corpus run is the
-    commit's report): plancmp.py and factcmp.py find every plan and fact byte-identical."""
+    commit's report; PLAN_NEUTRAL_SWITCHES=a,b: only those): plancmp.py and factcmp.py find every plan and fact
+    byte-identical."""
 
     def build(self, out, env):
         e = {k: v for k, v in os.environ.items() if not revisit.keyed_env(k)}
@@ -777,7 +902,10 @@ class CorpusTest(unittest.TestCase):
                                          os.path.isdir(os.path.expanduser("~/bnge-tests")) else None) as tmp:
             base = os.path.join(tmp, "base")
             self.build(base, {})
+            only = [x for x in os.environ.get("PLAN_NEUTRAL_SWITCHES", "").split(",") if x]
             for env in sorted(revisit.PLAN_NEUTRAL):
+                if only and env not in only:
+                    continue
                 on = _switch_env(env)
                 with self.subTest(env=env):
                     out = os.path.join(tmp, env)

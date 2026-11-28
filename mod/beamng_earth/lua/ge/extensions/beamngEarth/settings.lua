@@ -31,8 +31,10 @@ local credits = require('beamngEarth/credits')
 local places = require('beamngEarth/places')
 
 M.FILE = '/settings/beamngEarth.json'
-M.VERSION = 3     -- 2: town signs on by default (a version-1 file's townSigns = false was the old default: on)
+M.VERSION = 4     -- 2: town signs on by default (a version-1 file's townSigns = false was the old default: on)
                   -- 3: road signs off by default, a real switch (a version-2 file's roadSigns = true was the hidden default)
+                  -- 4: the generated ground by default (groundSource; a version-3 file's expGenGround = false was the
+                  --    Experimental switch's default, not a choice of the photos: server srvrestart.GROUND_SOURCE_SINCE)
 M.BUTTON_ID = 'beamngEarth-settings' -- index.js: the pause tab's first page button (earthSettingsStore.js pageId)
 M.LEVEL_ID = 'beamng_earth'
 
@@ -80,6 +82,11 @@ M.SCHEMA = {
   -- Medium presets (512² samples a km, a quarter of the data at each block swap), '1' the stock maps' resolution. The
   -- server reads it when it starts (launcher.start_server: BNGE_GROUND_SQUARE), so it holds from the next start
   groundGrid = { kind = 'enum', default = '1', values = { '2', '1' }, label = 'Ground grid (m)' },   -- (least to most)
+  -- where the ground's colour comes from (the user, 2026-11-27: "Also I want to make generated ground default"; server
+  -- genground.py): 'generated' from 10 m satellite colour and the map, no 1 m photo downloads (the default; the
+  -- Experimental "Generated ground" before), 'photos' the 1 m aerial photos (BNE_GEN_GROUND=off). The server reads it
+  -- when it starts (launcher.start_server, srvrestart.apply_ground_source), so it holds from the next start
+  groundSource = { kind = 'enum', default = 'generated', values = { 'generated', 'photos' }, label = 'Ground' },
   -- the drawn terrain block's own sun shadows (terrain.lua setCastShadows; the user, 2026-11-16, "a visible border
   -- between the collision ground and the no collision ground. noticeable in mountain areas": the far tiles past its edge
   -- cast theirs, the block did not, so a ridge's shadow stopped at the block's edge and its shaded slopes were lit). Each
@@ -224,7 +231,6 @@ M.SCHEMA = {
   expSurfaceOverlay = { kind = 'bool', default = false, label = 'Road surface overlay' },
   expNewSidewalks = { kind = 'bool', default = false, label = 'New sidewalks' },
   expCanadaLidar = { kind = 'bool', default = false, label = 'Detailed Canadian lidar' },
-  expGenGround = { kind = 'bool', default = false, label = 'Generated ground' },
   expStaleRevisit = { kind = 'bool', default = false, label = 'Show the older world while rebuilding' },
   expWinter = { kind = 'bool', default = false, label = 'Winter' },
   expWetRoads = { kind = 'bool', default = false, label = 'Wet roads' },
@@ -289,7 +295,7 @@ M.SCHEMA = {
   updateDismissed = { kind = 'string', default = '', maxLen = 40, label = 'Update notice dismissed (version)' },
   devNoticeSeen = { kind = 'string', default = '', maxLen = 40, label = 'Development build notice seen (version)' },
 }
-M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'buildingDistance', 'objectDetail',
+M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'buildingDistance', 'objectDetail',
   'grassDistance', 'nightLights', 'roadDetail', 'distantTraffic', 'distantTrafficWithoutTraffic', 'distantTrafficQuality', 'rebaseDistance',
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
@@ -304,7 +310,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt',
   'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
-  'expCanadaLidar', 'expGenGround', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
+  'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
   'expLeafCycle', 'expLocalSnow' }
 
 -- Stored but not on the settings page
@@ -397,8 +403,9 @@ values = defaults() -- until load(): the defaults (= today's behaviour)
 
 -- Settings no longer on the page, left in older files: ignored without a warning (gasStations: gas stations are
 -- always on since the user's 2026-10-25 "make gas station always enabled and remove the toggle"; framePacing: the
--- engine patch dtsmooth keeps game speed steady instead, 2026-11-11 "make consistent performance the default")
-M.RETIRED = { gasStations = true, framePacing = true }
+-- engine patch dtsmooth keeps game speed steady instead, 2026-11-11 "make consistent performance the default";
+-- expGenGround: the Experimental "Generated ground" is the default since 2026-11-27, the Graphics page's groundSource)
+M.RETIRED = { gasStations = true, framePacing = true, expGenGround = true }
 
 -- A valid value for key, or nil + error. Numbers are clamped to the range; strings that read as a
 -- number or boolean are accepted (the page sends what its controls hold).
@@ -446,6 +453,9 @@ function M.load(path)
     -- (road signs became a real switch, off by default, with version 3, 2026-11-15: a file from before had true as the
     -- hidden switch's default, not as a choice; the server reads it so too, experimental.SINCE_VERSION)
     if (tonumber(data.version) or 1) < 3 then values.roadSigns = false end
+    -- (the generated ground became the default with version 4, 2026-11-27: a file from before had the Experimental
+    -- switch's false as its default, not as a choice of the photos; the server reads it so too, srvrestart.ground_source)
+    if (tonumber(data.version) or 1) < 4 then values.groundSource = 'generated' end
   elseif ok and data ~= nil then
     warnings[#warnings + 1] = 'settings file is not an object'
   elseif not ok and data ~= nil then
