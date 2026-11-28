@@ -113,6 +113,9 @@ What changed in each release of BeamNG.Earth, newest first.
   drives and yards, crop stripes). To get the photos back, set **Ground** on the Graphics settings page to **Aerial
   photos** (then Restart world server). The Experimental "Generated ground" switch is gone; a setting saved before is
   not carried over, so everyone starts on the new default.
+- **Generated ground on the Steam Deck and other small machines**: the shadow analysis of each map area is now kept
+  on disk, and the process that makes the ground under the car is the last one restarted when the server runs short
+  of memory, which should reduce the time the ground takes to appear after a teleport and while driving.
 - Retired the Experimental "Road surface from aerial photos" setting (`BNE_PHOTO_SURFACE`). Roads should look the same as they do by default, and an old setting or variable is now ignored.
 - **BeamMP hosting:** the releases no longer carry the Windows and Linux host bundles with BeamMP's own server program
   inside. Get the server from BeamMP's own releases and add `BeamNG.Earth-BeamMP-Server-<version>.zip` (the mod and

@@ -260,7 +260,7 @@ class KeptFitTest(unittest.TestCase):
         test = self
         self.decoded = self.stamp if not hasattr(self, "decoded_override") else self.decoded_override
         return types.SimpleNamespace(has=lambda k, layer: True, layer_stamp=lambda k, layer: test.stamp,
-                                     layer_stamp_of=lambda obj: obj.stamp,
+                                     layer_stamp_read=lambda cell, layer, obj: obj.stamp,
                                      versions=lambda buildings=False: {"overture": "x", "buildings": buildings},
                                      cache_dir="")
 

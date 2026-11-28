@@ -1116,13 +1116,16 @@ def _fit_seen_ok(md, seen, stamps):
     """Whether every layer _occluders read (seen) was decoded from the file its key's stamp names (stamps): a layer kept
     in this process's memory from a file written again since would otherwise be kept under the new file's stamp (the
     key review of the first version). The map data's own stamp of each decoded layer (MapData.layer_stamp_of)."""
-    of = getattr(md, "layer_stamp_of", None)
+    of = getattr(md, "layer_stamp_read", None)
     if of is None or stamps is None:
         return md is None and stamps == []
     want = {(cell, "buildings"): b for cell, b, _c in stamps}
     want.update({(cell, "canopy"): c for cell, _b, c in stamps})
-    return all(obj is not None and want.get((cell, layer)) is not None and of(obj) == want[(cell, layer)]
-               for cell, layer, obj in seen)
+    try:
+        return all(want.get((cell, layer)) is not None and of(cell, layer, obj) == want[(cell, layer)]
+                   for cell, layer, obj in seen)
+    except Exception:           # (not kept)
+        return False
 
 
 def _occluder_keys(fr, x0, y0, size):
