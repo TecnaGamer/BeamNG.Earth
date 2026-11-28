@@ -7069,6 +7069,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Features in one call; DevContext, the tile's raster and its batched samples); furnstations::furniture_stations
     // (furniture._stations: a sidewalk run's stations with their k arc lengths, one call per run)
     m.add_class::<specs::RoadRules>()?;
+    m.add_function(wrap_pyfunction!(gsrows::gradesep_styles, m)?)?;
     m.add_function(wrap_pyfunction!(gsrows::gradesep_layer_rows, m)?)?;
     m.add_function(wrap_pyfunction!(gsrows::gradesep_to_frame, m)?)?;
     m.add_function(wrap_pyfunction!(gsrows::gradesep_back, m)?)?;
@@ -7535,7 +7536,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadnet::columns::spec_columns, m)?)?;
     // 379: R2a's spec input columns (roadnet::columns: cycle_streets, rule_cols, osm_values, layer_lengths,
     // spec_columns: roads._spec_inputs' class codes, eligibility, rings, smoothness, name codes, sidewalks, connectors)
+    m.add_function(wrap_pyfunction!(roadnet::cachecols::road_cache_items, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::columns::rule_row_index, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_todo, m)?)?;
     m.add_class::<roadnet::surfaces::SurfaceRules>()?;
+    m.add_function(wrap_pyfunction!(roadnet::surfaces::regional_unpaved, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::map_surface_values, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::aisles, m)?)?;
     // 380: R2a's surfaces (roadnet::surfaces: SurfaceRules.token / kind / spec_surfaces / sweden_surfaces,
@@ -7978,6 +7984,11 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // rail_tunnel_bed (railprofile.tunnel_beds: a tunnel chain laid once, the same in every window)
     // 663 (650-662 are queued / claimed on dev and other branches): powerplants.rs (pp_box, pp_structure,
     // pp_shell, pp_layout, pp_seed) and the host's plant geotile tracker (trackers/pose.rs: plant_geo)
-    m.add("VERSION", 663)?;
+    // 664: the road paint-list decode (Codex port 9): roadnet::surfaces regional_unpaved and SurfaceRules
+    // merged_surface / osm_surface_column / regional_rows, roadnet::columns::rule_row_index (RuleTable.rows),
+    // roadnet::levelkinds range_snapshot / range_todo (roads._cell_ranges), roadnet::cachecols::road_cache_items
+    // (roadlayercache.decode) and gsrows::gradesep_styles (gradesep._layer_rows); the native train of 2026-11-28
+    // carries 662 (rail tunnels, far swaps) and 663 (power plants) with it: 664 has every kernel of the three
+    m.add("VERSION", 664)?;
     Ok(())
 }
