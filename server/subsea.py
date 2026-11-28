@@ -441,9 +441,10 @@ def _profiles(owner, comp, pool):
                     if not free[2 * j + e] or (np.isfinite(got) and abs(got - c["portal"][e]) > STAGGER_MIN_M):
                         continue
                     g = min(max(float(zc[at] - zc[nb]) / max(abs(float(c["s"][at] - c["s"][nb])), 1e-9), 0.0), GRADE)
-                    # (against the approach's own fall to the portal: the raw ground PORTAL_LOOK_M on out of it, a line
-                    # fitted; an approach already falling as the floor does needs no crest)
-                    a = g - _out_grade(owner, c["xy"], at)
+                    # (from a level approach, or one the raw ground PORTAL_LOOK_M on out of the portal shows climbing to
+                    # it, a line fitted: the turn is then the larger. A raw ground falling to the portal takes nothing
+                    # off: the road is planned on its own line, level over the Harbor Tunnel's south trench in the DEM)
+                    a = g - min(_out_grade(owner, c["xy"], at), 0.0)
                     d = min(a * a * PORTAL_CURVE_K / 2, PORTAL_SINK_MAX_M) if a > 0 else 0.0
                     if g > 0 and d >= PORTAL_SINK_MIN_M:
                         sink[e] = d
