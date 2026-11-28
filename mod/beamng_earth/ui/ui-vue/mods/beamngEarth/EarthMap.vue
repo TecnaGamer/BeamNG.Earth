@@ -582,7 +582,7 @@ function centreOn(lat, lon, z) {
 // http request, even to 127.0.0.1): beamngEarth_settings.mapTiles reports which are there and asks for the rest.
 // Layers (the Layers panel, remembered): the base map, "sat" (the imagery) or "map" (EOX terrain-light), and the
 // "labels" overlay (EOX overlay_bright: roads and names, transparent PNG) over it.
-const TILE_DIR = "/temp/beamngEarth/maptiles/"
+const TILE_DIR = "/temp/beamngEarth/maptiles2/"      // (server maptiles.MAP_DIR)
 function stored(key, def) { try { const v = localStorage.getItem(key); return v === null ? def : v } catch (e) { return def } }
 function store(key, v) { try { localStorage.setItem(key, v) } catch (e) { /* storage blocked: not kept */ } }
 const BASE_LAYERS = new Set(["sat", "map", "dark"])

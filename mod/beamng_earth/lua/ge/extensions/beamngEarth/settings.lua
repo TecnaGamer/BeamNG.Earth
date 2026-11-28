@@ -1102,7 +1102,7 @@ end
 -- that could not be read yet) comes back as "satp/z/x/y" (its file: mapTilePath('satp', ...)) and is still asked for:
 -- the server builds it again now and then, and the real one's own path makes the screens load it.
 M.MAP_ASK_S = 4
-M.MAP_TILES_DIR = '/temp/beamngEarth/maptiles/'
+M.MAP_TILES_DIR = '/temp/beamngEarth/maptiles2/'      -- (server maptiles.MAP_DIR: a new folder drops Sentinel-only finals)
 M.MAP_LAYERS = { sat = '.jpg', map = '.jpg', labels = '.png' }   -- server maptiles.LAYERS
 function M.mapTilePath(layer, z, x, y)
   local zxy = string.format('%d/%d/%d', z, x, y)
@@ -1432,6 +1432,7 @@ function M.mapHold(on, hold)
     if mapPaused or values.mapPause == false or hold.mpSession() or hold.paused() then return false end
     hold.pause(true)
     mapPaused = true
+    mapPolledAt = os.clock()      -- (armed here, not with the controls: the watchdog below frees the pause if the map vanishes)
     return true
   end
   if not mapPaused then return false end
@@ -1672,16 +1673,17 @@ local function keepMapMenuActions()
 end
 
 -- Our map's hold on the controls let go (the map is not open any more, or its close never came: MAP_LOST_S).
+-- (also the map's own pause: it holds without the controls when the stock big map mode is missing)
 local function releaseMap(why)
-  if not mapCtl then return end
+  if not mapCtl and not mapPaused then return end
   log('W', 'beamngEarth', 'map controls given back: ' .. why)
   mapOpen = false
-  M.mapControls(false)
+  if mapCtl then M.mapControls(false) else M.mapHold(false) end
 end
 
 function M.onUpdate()
   if mapOpen then keepMapMenuActions() end
-  if mapCtl and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
+  if (mapCtl or mapPaused) and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
     releaseMap(string.format('the map has not asked for %.0f s', os.clock() - mapPolledAt))
   end
   if feedbackQ then

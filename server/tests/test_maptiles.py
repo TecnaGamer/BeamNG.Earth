@@ -745,7 +745,7 @@ class MapTilesMessageTest(unittest.TestCase):
         self.assertEqual(sorted(m["tiles"][0][4] for m in got), ["labels", "map", "sat"])
         self.assertTrue(all(m["tiles"][0][3] is True for m in got))
         for layer in ("sat", "map", "labels"):
-            self.assertTrue(os.path.exists(maptiles.tile_path(os.path.join(root, "maptiles"), layer, 12, 1170, 1566)))
+            self.assertTrue(os.path.exists(maptiles.tile_path(os.path.join(root, maptiles.MAP_DIR), layer, 12, 1170, 1566)))
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
@@ -798,6 +798,29 @@ class MapImageryTest(unittest.TestCase):
             same = type("A", (), {"map_chain": ("bngs2", "eox2016")})()
             self.assertIs(earthd.map_imagery(server, same), server.imagery, "no generated ground: one imagery")
             self.assertIs(earthd.map_imagery(server, type("A", (), {})()), server.imagery, "no chain: the server's")
+
+    def test_upgrade_does_not_reuse_sentinel_only_finals(self):
+        """A "sat" tile made with the Sentinel-only chain was written as final in the old folder; the tiles now go to
+        MAP_DIR (the mod's settings.MAP_TILES_DIR, the map's TILE_DIR), so it is never shown as ready or kept, and
+        the old folder is removed."""
+        with tempfile.TemporaryDirectory() as base:
+            old = maptiles.tile_path(os.path.join(base, "maptiles"), "sat", 17, 5, 6)
+            os.makedirs(os.path.dirname(old))
+            with open(old, "wb") as f:
+                f.write(b"sentinel-only blur")
+            new_root = os.path.join(base, maptiles.MAP_DIR)
+            self.assertNotEqual(os.path.basename(new_root), "maptiles")
+            self.assertFalse(os.path.exists(maptiles.tile_path(new_root, "sat", 17, 5, 6)), "not ready in the new folder")
+            self.assertEqual(maptiles.remove_old_dirs(base, gap_s=0), 1)
+            self.assertFalse(os.path.exists(old))
+            self.assertFalse(os.path.exists(os.path.join(base, "maptiles")))
+            self.assertEqual(maptiles.remove_old_dirs(base, gap_s=0), 0, "nothing left: quiet")
+        for path in (os.path.join(os.path.dirname(__file__), "..", "..", "mod", "beamng_earth", "lua", "ge", "extensions",
+                                  "beamngEarth", "settings.lua"),
+                     os.path.join(os.path.dirname(__file__), "..", "..", "mod", "beamng_earth", "ui", "ui-vue", "mods",
+                                  "beamngEarth", "EarthMap.vue")):
+            with open(path, encoding="utf-8") as f:
+                self.assertIn("/temp/beamngEarth/%s/" % maptiles.MAP_DIR, f.read(), "the mod looks where the server writes")
 
 
 if __name__ == "__main__":

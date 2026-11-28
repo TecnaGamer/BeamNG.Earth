@@ -8197,7 +8197,9 @@ class Connection:
                 want.append((layer, z, x, y))
         files = self.s.map_files
         if files is None:
-            files = self.s.map_files = maptilesmod.TileFiles(mt, os.path.join(self.s.root, "maptiles"))
+            files = self.s.map_files = maptilesmod.TileFiles(mt, os.path.join(self.s.root, maptilesmod.MAP_DIR))
+            threading.Thread(target=maptilesmod.remove_old_dirs, args=(self.s.root,), daemon=True,
+                             name="map-old-tiles").start()
         loop, send = self.loop, self.send
 
         def ready(key, ok):                     # (a worker thread) the connection that asked last hears of it
