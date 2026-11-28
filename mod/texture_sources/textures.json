@@ -1030,6 +1030,16 @@
    "format": "BC7_SRGB",
    "role": "color"
   },
+  "levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam_o.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/power_plants/plumes/bne_plume_steam_o.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
   "levels/beamng_earth/art/shapes/beamngEarth/regional_poles/concrete_grain.dds": {
    "source": "levels/beamng_earth/art/shapes/beamngEarth/regional_poles/concrete_grain.webp",
    "format": "BC7",
