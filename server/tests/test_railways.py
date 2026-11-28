@@ -239,6 +239,32 @@ class RailwayTest(unittest.TestCase):
         self.assertTrue(deep.any())
         np.testing.assert_allclose(zb[deep], 10.0 - need, atol=1e-6, err_msg="then under the ground with its cover")
 
+    def test_a_tunnel_split_in_two_segments_is_one_bed(self):
+        """A tunnel the map splits into two segments 100 m into it (a connector inside it): the two parts are laid as
+        one (railprof.rs tunnel_chains): the portal's ramp runs on into the second part, no step at the joint."""
+        f = features([[(-300.0, 100.0), (100.0, 100.0)], [(100.0, 100.0), (2000.0, 100.0)]],
+                     ["standard_gauge", "standard_gauge"], subtypes=["rail", "rail"],
+                     flags=[(0, "is_tunnel", 0.75, 1.0), (1, "is_tunnel")])
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True):
+            parts = railways.parts(FRAME, [f], (0.0, 0.0, 800.0, 256.0), clip=True)
+            prof = railways.profile(parts, flat)
+        tun = [(np.asarray(p[3]), np.asarray(z)) for p, (z, _g) in zip(parts, prof) if p[2] == "tunnel"]
+        self.assertEqual(len(tun), 2)
+        xy = np.concatenate([t[0] for t in tun])
+        z = np.concatenate([t[1] for t in tun])
+        order = np.argsort(xy[:, 0], kind="stable")
+        xs, zs = xy[order, 0], z[order]
+        self.assertAlmostEqual(float(zs[0]), 10.0, delta=1e-6, msg="held at the portal")
+        at = np.abs(xs - 100.0) < 0.6
+        self.assertGreaterEqual(int(at.sum()), 2, "both parts' ends at the joint")
+        self.assertLess(float(np.ptp(zs[at])), 1e-6, "no step at the joint")
+        self.assertAlmostEqual(float(zs[at][0]), 10.0 - railways.GRADE * 100.0, delta=railways.GRADE * railways.STEP_M + 1e-6,
+                               msg="the portal's ramp runs on through the joint")
+        dz = np.diff(zs)
+        dx = np.diff(xs)
+        ok = dx > 0.5
+        self.assertLessEqual(float(np.abs(dz[ok] / dx[ok]).max()), railways.GRADE + 1e-9)
+
     def test_rail_tunnel_holes_cut_the_hillside_at_the_portals(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
                      flags=[(0, "is_tunnel", 0.3, 0.7)])

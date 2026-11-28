@@ -178,6 +178,67 @@ fn tunnel_bed(s: &[f64], g: &[f64], za: Option<f64>, zb: Option<f64>, grade: f64
     }).collect()
 }
 
+/// The tunnel parts as chains, each [(part, reversed)] in order along it: parts joined end to end at a node where two
+/// tunnel parts end and nothing else does (one tunnel split into several segments, a window's clip between them) make
+/// one chain, laid as one by tunnel_bed (each part on its own stepped at the joint: its own ground's demand and ramps).
+/// In the parts' order, each chain from its lowest-numbered part, walked forward then backward: deterministic.
+fn tunnel_chains(edges: &[(usize, usize, Vec<f64>)], kinds: &[u8], n_nodes: usize) -> Vec<Vec<(usize, bool)>> {
+    let mut tun: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+    let mut other = vec![false; n_nodes];
+    for (q, e) in edges.iter().enumerate() {
+        for node in [e.0, e.1] {
+            if kinds[q] == TUNNEL {
+                tun[node].push(q);
+            } else {
+                other[node] = true;
+            }
+        }
+    }
+    let through = |node: usize| !other[node] && tun[node].len() == 2 && tun[node][0] != tun[node][1];
+    let mut done = vec![false; edges.len()];
+    let mut out = Vec::new();
+    for p in 0..edges.len() {
+        if kinds[p] != TUNNEL || done[p] {
+            continue;
+        }
+        done[p] = true;
+        // forward from p's end b, then backward from its end a
+        let mut fwd: Vec<(usize, bool)> = vec![(p, false)];
+        let mut node = edges[p].1;
+        let mut cur = p;
+        while through(node) {
+            let q = if tun[node][0] == cur { tun[node][1] } else { tun[node][0] };
+            if done[q] {
+                break;
+            }
+            done[q] = true;
+            let rev = edges[q].1 == node && edges[q].0 != node;
+            fwd.push((q, rev));
+            node = if rev { edges[q].0 } else { edges[q].1 };
+            cur = q;
+        }
+        let mut back: Vec<(usize, bool)> = Vec::new();
+        node = edges[p].0;
+        cur = p;
+        while through(node) {
+            let q = if tun[node][0] == cur { tun[node][1] } else { tun[node][0] };
+            if done[q] {
+                break;
+            }
+            done[q] = true;
+            // (walking backward: the part runs into node forward when its end b is node)
+            let rev = !(edges[q].1 == node);
+            back.push((q, rev));
+            node = if rev { edges[q].1 } else { edges[q].0 };
+            cur = q;
+        }
+        back.reverse();
+        back.extend(fwd);
+        out.push(back);
+    }
+    out
+}
+
 /// heapq's (distance, node) tuple order: the distances by ==, then the nodes.
 fn lt(a: (f64, usize), b: (f64, usize)) -> bool {
     if a.0 == b.0 { a.1 < b.1 } else { a.0 < b.0 }
@@ -585,7 +646,43 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
         }
     }
     let end_z = |node: usize, or: f64| if ends[node].is_empty() { or } else { np_mean(&ends[node]) };
-    // tunnels straight between their portals; decks between their ends, over the ground, clear of the roads under
+    // the tunnels' beds, a chain of tunnel parts at a time (tunnel_chains, tunnel_bed)
+    let mut tunnel_z: Vec<Option<Vec<f64>>> = vec![None; np_];
+    for chain in tunnel_chains(&edges, kinds, n_nodes) {
+        let mut cs: Vec<f64> = Vec::new();
+        let mut cg: Vec<f64> = Vec::new();
+        let mut at = 0.0f64;
+        for &(q, rev) in &chain {
+            let (s, g) = (&edges[q].2, zgs(q));
+            let last = s[s.len() - 1];
+            for i in 0..s.len() {
+                let k = if rev { s.len() - 1 - i } else { i };
+                cs.push(at + if rev { last - s[k] } else { s[k] });
+                cg.push(g[k]);
+            }
+            at += last;
+        }
+        let (q0, r0) = chain[0];
+        let (q1, r1) = chain[chain.len() - 1];
+        let n0 = if r0 { edges[q0].1 } else { edges[q0].0 };
+        let n1 = if r1 { edges[q1].0 } else { edges[q1].1 };
+        let portal = |node: usize| (0..np_).any(|q| kinds[q] != TUNNEL && (edges[q].0 == node || edges[q].1 == node));
+        let za = portal(n0).then(|| end_z(n0, cg[0]));
+        let zb_ = portal(n1).then(|| end_z(n1, cg[cg.len() - 1]));
+        // (the chain's grade: its first part's class; a chain is one line)
+        let z = tunnel_bed(&cs, &cg, za, zb_, grades[q0], c.tunnel_need);
+        let mut k = 0usize;
+        for &(q, rev) in &chain {
+            let m = edges[q].2.len();
+            let mut part: Vec<f64> = z[k..k + m].to_vec();
+            if rev {
+                part.reverse();
+            }
+            tunnel_z[q] = Some(part);
+            k += m;
+        }
+    }
+    // decks between their ends, over the ground, clear of the roads under
     let mut seeds: Vec<(usize, f64)> = Vec::new();
     let mut seed_at: Vec<Option<usize>> = vec![None; n_nodes];
     for p in 0..np_ {
@@ -600,10 +697,9 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
         let zb_ = end_z(b, g[g.len() - 1]);
         let last = s[s.len() - 1];
         if kind == TUNNEL {
-            // (a portal: a ground or bridge part ends there too; tunnel_bed)
-            let portal = |node: usize| (0..np_).any(|q| q != p && kinds[q] != TUNNEL
-                && (edges[q].0 == node || edges[q].1 == node));
-            zb[p] = tunnel_bed(s, g, portal(a).then_some(za), portal(b).then_some(zb_), grades[p], c.tunnel_need);
+            if let Some(z) = tunnel_z[p].take() {
+                zb[p] = z;
+            }
             continue;
         }
         let za = if let Some((lv, _)) = level[a] { py_max(za, lv) } else { za };
