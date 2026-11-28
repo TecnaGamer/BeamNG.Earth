@@ -66,6 +66,14 @@ LINE_M = 0.30               # m, one line of text to the next
 MARGIN_M = 0.12             # m round the text inside the border
 BORDER_M = (0.025, 0.05)    # m: the border's inset from the panel's edge, its inner edge
 TRACK = 0.06                # letter spacing, of the cap height (the drawing's lettering is wide set)
+# А31 / А32 / А33 (чл. 46, Приложение № 1)
+RAIL_CLASSES = C7_CLASSES
+RAIL_BEACONS = ((240.0, 3), (160.0, 2), (80.0, 1))  # (distance m before crossing, red stripe count: А31, А32, А33)
+RAIL_W_M = 0.30
+RAIL_H_M = 1.00
+RAIL_BOTTOM_M = 1.5
+RAIL_SIDE_M = 1.0
+RAIL_HIT_M = 6.0            # max distance from a rail crossing point to a road polyline to treat as an intersection
 
 # Закон за транслитерацията чл. 4, 5 (2) (final "ия" -> "ia"), 6 (България -> Bulgaria)
 _LATIN = dict(zip("абвгдежзийклмнопрстуфхцчшщъьюя",
@@ -252,6 +260,118 @@ def town_signs(xy, width, cls, oneway, direction, built, name_at):
     return out
 
 
+# --- А31 / А32 / А33 ------------------------------------------------------------------------------------------------
+
+def _polyline_crossings(xy, rail_lines):
+    """Sorted arc-length stations along road polyline xy where ground rail_lines intersect it, and total length."""
+    seg = dnp.hypot(*np.diff(xy, axis=0).T)
+    cum = np.r_[0.0, np.cumsum(seg)]
+    rx0, ry0 = xy[:, 0].min(), xy[:, 1].min()
+    rx1, ry1 = xy[:, 0].max(), xy[:, 1].max()
+    da = np.diff(xy, axis=0)
+    stations = []
+    for rxy in rail_lines:
+        rxy = np.asarray(rxy, np.float64)[:, :2]
+        if len(rxy) < 2:
+            continue
+        if (rxy[:, 0].max() < rx0 - 1e-6 or rxy[:, 0].min() > rx1 + 1e-6
+                or rxy[:, 1].max() < ry0 - 1e-6 or rxy[:, 1].min() > ry1 + 1e-6):
+            continue
+        db = np.diff(rxy, axis=0)
+        dcx = rxy[:-1, 0][None, :] - xy[:-1, 0][:, None]
+        dcy = rxy[:-1, 1][None, :] - xy[:-1, 1][:, None]
+        denom = da[:, 0:1] * db[None, :, 1] - da[:, 1:2] * db[None, :, 0]
+        ok = np.abs(denom) > 1e-9
+        if not ok.any():
+            continue
+        safe = np.where(ok, denom, 1.0)
+        t = (dcx * db[None, :, 1] - dcy * db[None, :, 0]) / safe
+        u = (dcx * da[:, 1:2] - dcy * da[:, 0:1]) / safe
+        hit = ok & (t >= -1e-9) & (t <= 1.0 + 1e-9) & (u >= -1e-9) & (u <= 1.0 + 1e-9)
+        if not hit.any():
+            continue
+        ii, _jj = np.nonzero(hit)
+        tc = np.clip(t[hit], 0.0, 1.0)
+        stations.extend((cum[ii] + tc * seg[ii]).tolist())
+    stations.sort()
+    return stations, float(cum[-1])
+
+
+def _crossing_clusters(stations, gap=25.0):
+    """Group sorted crossing stations within gap m into [(first_s, last_s)]."""
+    if not stations:
+        return []
+    clusters = [[stations[0], stations[0]]]
+    for s in stations[1:]:
+        if s - clusters[-1][1] <= gap:
+            clusters[-1][1] = s
+        else:
+            clusters.append([s, s])
+    return [(a, b) for a, b in clusters]
+
+
+def rail_crossings(frame, box, context):
+    """Ground rail polylines [xy (k, 2) ENU] within NEAR_M of box, or [] if none."""
+    import mapcells
+    import railways
+    x0, y0, x1, y1 = box
+    la, lo, _ = frame.enu_to_geodetic(np.array([x0 - NEAR_M, x1 + NEAR_M]), np.array([y0 - NEAR_M, y1 + NEAR_M]), 0.0)
+    cells = []
+    for key in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max())):
+        feats = context.cell(key)
+        if feats is not None and len(feats):
+            cells.append(feats)
+    if not cells:
+        return []
+    try:
+        parts = railways.parts(frame, cells, box, reach=NEAR_M)
+    except Exception:
+        return []
+    return [np.asarray(xy, np.float64)[:, :2] for _fid, _cls, kind, xy in parts if kind == "ground" and len(xy) >= 2]
+
+
+def rail_beacons(roads_xy, rail_lines, urban=None, frame=None):
+    """А31 / А32 / А33 countdown beacons at 240 / 160 / 80 m before ground rail crossings on rural roads:
+    [(point (2,), face_dir (2,), stripes, side)] where side is +1 right verge, -1 left verge."""
+    rail_lines = list(rail_lines) if rail_lines is not None else []
+    if not rail_lines:
+        return []
+    out = []
+    for _fid, sp, xy in roads_xy:
+        if sp is None or sp.kind != "paved" or getattr(sp, "link", False) or sp.urban or sp.cls not in RAIL_CLASSES:
+            continue
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) < 2:
+            continue
+        stations, total = _polyline_crossings(xy, rail_lines)
+        if not stations or total <= 0.0:
+            continue
+        if sp.oneway:
+            d = int(getattr(sp, "dir", 0) or 0)
+            dirs = (-1,) if d < 0 else (1,)
+        else:
+            dirs = (1, -1)
+        for s_first, s_last in _crossing_clusters(stations):
+            for direction in dirs:
+                s_x = s_first if direction > 0 else s_last
+                for dist_m, stripes in RAIL_BEACONS:
+                    s = s_x - direction * dist_m
+                    if not (0.0 < s < total):
+                        continue
+                    p, t_line = _at(xy, s)
+                    t = t_line * direction
+                    if urban is not None and frame is not None:
+                        la, lo, _ = frame.enu_to_geodetic(np.array([p[0]]), np.array([p[1]]), np.zeros(1))
+                        if bool(np.asarray(urban(la, lo), bool).ravel()[0]):
+                            continue
+                    right = np.array([t[1], -t[0]])
+                    face = -t
+                    for side in (1, -1):
+                        q = p + right * (side * (sp.width / 2.0 + RAIL_SIDE_M))
+                        out.append((q, face, stripes, side))
+    return out
+
+
 # --- meshes -------------------------------------------------------------------------------------------------------
 
 @lru_cache(maxsize=1)
@@ -352,6 +472,38 @@ class Mesh(exitsigns.Mesh):
                 if (by - ay) * (cz - az) - (bz - az) * (cy - ay) < 0:
                     q = q[::-1]
                 self.quad(q, RED)
+
+    def beacon(self, point, face_dir, stripes, side, g_road, g_post):
+        """An А31 / А32 / А33 railway level-crossing countdown beacon: metal post, white panel and 3 / 2 / 1 red
+        diagonal stripes sloping downward toward the carriageway (side +1 right verge, -1 left verge)."""
+        w, h = RAIL_W_M, RAIL_H_M
+        bottom = max(g_post, g_road) + RAIL_BOTTOM_M - g_post
+        face = np.asarray(face_dir, float)
+        n = float(dnp.norm(face))
+        if n > 0.0:
+            face = face / n
+        self.place(np.r_[point, g_post], face)
+        self.box((-0.06, -0.03, -0.3), (0.0, 0.03, bottom + h - 0.05), METAL)
+        # Metal backing + edges (0.00 to 0.01 m), white front at 0.01 m, red stripes 2 mm proud at 0.012 m.
+        self.quad([(0.0, w / 2, bottom), (0.0, -w / 2, bottom),
+                   (0.0, -w / 2, bottom + h), (0.0, w / 2, bottom + h)], METAL)
+        self.quad([(0.01, w / 2, bottom), (0.0, w / 2, bottom),
+                   (0.0, w / 2, bottom + h), (0.01, w / 2, bottom + h)], METAL)
+        self.quad([(0.0, -w / 2, bottom), (0.01, -w / 2, bottom),
+                   (0.01, -w / 2, bottom + h), (0.0, -w / 2, bottom + h)], METAL)
+        self.quad([(0.0, -w / 2, bottom), (0.0, w / 2, bottom),
+                   (0.01, w / 2, bottom), (0.01, -w / 2, bottom)], METAL)
+        self.quad([(0.0, -w / 2, bottom + h), (0.01, -w / 2, bottom + h),
+                   (0.01, w / 2, bottom + h), (0.0, w / 2, bottom + h)], METAL)
+        self.rectangle(w, bottom, h, 0.01, WHITE)
+        rise, band_h, step_z = 0.24, 0.10, 0.22
+        sgn = 1.0 if side >= 0 else -1.0
+        for i in range(stripes):
+            zc = bottom + h / 2.0 + (i - (stripes - 1) / 2.0) * step_z
+            zl = zc - sgn * rise / 2.0
+            zr = zc + sgn * rise / 2.0
+            self.quad([(0.012, -w / 2, zl - band_h / 2.0), (0.012, w / 2, zr - band_h / 2.0),
+                       (0.012, w / 2, zr + band_h / 2.0), (0.012, -w / 2, zl + band_h / 2.0)], RED)
 
     def result(self):
         if not self.t:
@@ -457,10 +609,12 @@ def merge(a, b):
             np.r_[np.asarray(ia, np.int64), remap[np.asarray(ib, np.int64)]])
 
 
-def build_tile(frame, box, elev, roads_xy, urban, places, decks=()):
-    """The mesh (signstream's) of the С7 posts and Д11 / Д12 signs standing in box (x0, y0, x1, y1), or None."""
+def build_tile(frame, box, elev, roads_xy, urban, places, decks=(), rail_lines=()):
+    """The mesh (signstream's) of the С7 posts, Д11 / Д12 signs and А31–А33 beacons standing in box (x0, y0, x1, y1),
+    or None."""
     x0, y0, x1, y1 = box
     posts, towns = rows(roads_xy, frame, urban, places)
+    beacons = rail_beacons(roads_xy, rail_lines, urban=urban, frame=frame) if rail_lines else []
     mesh = Mesh((float(x0), float(y0), 0.0))
     inside = lambda q: x0 <= q[0] < x1 and y0 <= q[1] < y1 and not exitsigns._on_deck(q, decks, 1.5)  # noqa: E731
     for q, boards, outside in posts:
@@ -471,4 +625,8 @@ def build_tile(frame, box, elev, roads_xy, urban, places, decks=()):
         if inside(sign["point"]):
             g = _ground(frame, elev, sign["point"])
             mesh.town(sign, g, g)
+    for point, face_dir, stripes, side in beacons:
+        if inside(point):
+            g = _ground(frame, elev, point)
+            mesh.beacon(point, face_dir, stripes, side, g, g)
     return mesh.result()

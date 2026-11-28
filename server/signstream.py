@@ -142,7 +142,8 @@ def _bulgaria(md, frame, tx, ty, elev, context, decks, left_hand, town_signs=Tru
     try:
         box = roads.tile_bbox(tx, ty)
         return bgsigns.build_tile(frame, box, elev, bgsigns.roads_near(frame, box, context, left_hand),
-                                  context.urban, bgsigns.places(md) if town_signs else None, decks)
+                                  context.urban, bgsigns.places(md) if town_signs else None, decks,
+                                  rail_lines=bgsigns.rail_crossings(frame, box, context))
     except Exception as error:
         now = time.monotonic()
         if now - _bg_warned >= 60.:

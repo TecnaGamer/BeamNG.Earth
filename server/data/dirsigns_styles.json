@@ -91,13 +91,14 @@
     },
     "BG": {
       "verified": false,
-      "source": "Наредба № РД-02-21-1 от 2023 (ДВ 101/2023, replaced Наредба № 18 от 2001 where чл. 165, 159, 160 were read): the board green on a motorway, blue outside towns, white in towns, white text on green or blue, black on white; only motorways, expressways and I and II class roads have their numbers on the board; the national number (Ж20.1 motorway, green; Ж20.2 road, blue) before the European (Ж21, blue off motorways). The law names the colours, not their values: the green and blue are the other countries' here, so verified stays false. Networks as Overture has them round Sofia and Plovdiv (2026-11-17): a national road of one or two digits is I or II class.",
+      "source": "Наредба № РД-02-21-1 от 2023 (ДВ 101/2023, replaced Наредба № 18 от 2001 where чл. 165, 159, 160 were read): the board green on a motorway, blue outside towns, white in towns, white text on green or blue, black on white; only motorways, expressways and I and II class roads have their numbers on the board; the national number (Ж20.1 motorway, green; Ж20.2 road, blue) before the European (Ж21, green on motorways, blue off motorways). The law names the colours, not their values: the green and blue are the other countries' here, so verified stays false. Networks as Overture has them round Sofia and Plovdiv (2026-11-17): a national road of one or two digits is I or II class.",
       "board": {"freeway": {"bg": [0, 110, 60], "ink": [255, 255, 255], "trim": [255, 255, 255]},
                 "road": {"bg": [0, 85, 165], "ink": [255, 255, 255], "trim": [255, 255, 255]},
                 "urban": {"bg": [255, 255, 255], "ink": [0, 0, 0], "trim": [0, 0, 0]}},
       "plates": {"a": [0, [0, 110, 60], [255, 255, 255], [255, 255, 255]],
                  "n": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]],
                  "e": [0, [0, 85, 165], [255, 255, 255], [255, 255, 255]]},
+      "plates_by_kind": {"freeway": {"e": [0, [0, 110, 60], [255, 255, 255], [255, 255, 255]]}},
       "networks": [{"network": "bg:motorway", "plate": "a"}, {"network": "bg:national", "ref": "^\\d{1,2}$", "plate": "n"},
                    {"network": "e-road", "plate": "e"}]
     }

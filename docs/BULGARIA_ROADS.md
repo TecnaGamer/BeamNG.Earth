@@ -15,6 +15,8 @@ Branch `bulgaria-roads`, off `dev`. Everything here applies to country BG only; 
 | С1 delineator posts | Roadside С1 delineator posts on rural primary, secondary and tertiary roads, at 50 m tangent spacing and curve-tightened spacing | Наредба № РД-02-21-1 чл. 199 | `delineatorprofiles.PROFILES['BG']` |
 | С7 bend boards | White boards with a red chevron on the outside of sharp rural bends, two back to back on two-way roads | Наредба № РД-02-21-1 чл. 201 and чл. 24 (1) 3 (radius 200 m or less, turning 30° or more), spacing from annex 23 в | `bgsigns.py` |
 | Д11 / Д12 populated-place signs | The place's name in black on white with a black border where a road enters built-up land, with the Latin transliteration on republican roads; the same with a red diagonal where it leaves | Наредба № РД-02-21-1 чл. 105, 119, 120; Закон за транслитерацията | `bgsigns.py`, `server/bg_sign_glyphs.json`, `roadside/bg_letters_o` |
+| А31 / А32 / А33 rail crossing countdown beacons | White vertical panels with 3, 2, or 1 red diagonal stripes sloping toward the carriageway at 240, 160, and 80 m on both verges before rural ground level crossings | Наредба № РД-02-21-1 от 2023, чл. 46 and Приложение № 1 | `bgsigns.py`, `signstream.py` |
+| Direction sign route shields (Ж20 / Ж21) | Green Ж20.1 and green **Ж21** E-route shields on motorways; blue Ж20.2 and blue Ж21 off motorways | Наредба № РД-02-21-1 от 2023 | `dirsigns_styles.json` |
 
 ## Real-data checks
 

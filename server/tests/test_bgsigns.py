@@ -186,5 +186,98 @@ class TileTest(unittest.TestCase):
         self.assertEqual(posts, [], "no С7 in a town")
 
 
+class RailBeaconTest(unittest.TestCase):
+    ROAD = np.array([[0.0, 0.0], [600.0, 0.0]])
+    RAIL = np.array([[300.0, -100.0], [300.0, 100.0]])
+
+    def test_two_way_rural_crossing_gets_12_beacons(self):
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+        got = bgsigns.rail_beacons([("r", sp, self.ROAD)], [self.RAIL])
+        self.assertEqual(len(got), 12)
+        verge = sp.width / 2.0 + bgsigns.RAIL_SIDE_M
+        fwd = [(p, f, st, sd) for p, f, st, sd in got if f[0] < 0]
+        rev = [(p, f, st, sd) for p, f, st, sd in got if f[0] > 0]
+        self.assertEqual(len(fwd), 6)
+        self.assertEqual(len(rev), 6)
+        self.assertEqual(sorted((round(float(p[0])), st, sd) for p, _, st, sd in fwd),
+                         [(60, 3, -1), (60, 3, 1), (140, 2, -1), (140, 2, 1), (220, 1, -1), (220, 1, 1)])
+        self.assertEqual(sorted((round(float(p[0])), st, sd) for p, _, st, sd in rev),
+                         [(380, 1, -1), (380, 1, 1), (460, 2, -1), (460, 2, 1), (540, 3, -1), (540, 3, 1)])
+        for p, f, _st, sd in fwd:
+            np.testing.assert_allclose(f, [-1.0, 0.0])
+            self.assertAlmostEqual(float(p[1]), -sd * verge)
+        for p, f, _st, sd in rev:
+            np.testing.assert_allclose(f, [1.0, 0.0])
+            self.assertAlmostEqual(float(p[1]), sd * verge)
+
+    def test_one_way_road_gets_6_beacons(self):
+        sp_pos = roads.Spec(6.5, "paved", False, "primary", True, dir=1)
+        got_pos = bgsigns.rail_beacons([("r", sp_pos, self.ROAD)], [self.RAIL])
+        self.assertEqual(len(got_pos), 6)
+        self.assertTrue(all(f[0] < 0 and p[0] < 300.0 for p, f, _, _ in got_pos))
+
+        sp_neg = roads.Spec(6.5, "paved", False, "primary", True, dir=-1)
+        got_neg = bgsigns.rail_beacons([("r", sp_neg, self.ROAD)], [self.RAIL])
+        self.assertEqual(len(got_neg), 6)
+        self.assertTrue(all(f[0] > 0 and p[0] > 300.0 for p, f, _, _ in got_neg))
+
+    def test_multi_track_crossing_deduplicated_per_approach(self):
+        sp = roads.Spec(7.0, "paved", False, "secondary", False)
+        rail2 = np.array([[310.0, -100.0], [310.0, 100.0]])
+        got = bgsigns.rail_beacons([("r", sp, self.ROAD)], [self.RAIL, rail2])
+        self.assertEqual(len(got), 12)
+        fwd_x = sorted({round(float(p[0])) for p, f, _, _ in got if f[0] < 0})
+        rev_x = sorted({round(float(p[0])) for p, f, _, _ in got if f[0] > 0})
+        self.assertEqual(fwd_x, [60, 140, 220], "approach +1 uses nearest track at 300 m")
+        self.assertEqual(rev_x, [390, 470, 550], "approach -1 uses nearest track at 310 m")
+
+    def test_urban_excluded(self):
+        sp_urban = roads.Spec(7.0, "paved", True, "primary", False)
+        self.assertEqual(bgsigns.rail_beacons([("r", sp_urban, self.ROAD)], [self.RAIL]), [])
+
+        class Frame:
+            enu_to_geodetic = staticmethod(lambda x, y, z: (np.asarray(y) * 1e-5, np.asarray(x) * 1e-5, z))
+
+        sp_rural = roads.Spec(7.0, "paved", False, "primary", False)
+        urban = lambda la, lo: np.asarray(lo) * 1e5 < 100.0  # noqa: E731
+        got = bgsigns.rail_beacons([("r", sp_rural, self.ROAD)], [self.RAIL], urban=urban, frame=Frame)
+        self.assertEqual(len(got), 10, "60 m beacons inside urban area are skipped")
+
+    def test_beacon_mesh_materials_and_mirrored_slopes(self):
+        def build(side):
+            m = bgsigns.Mesh((0.0, 0.0, 0.0))
+            m.beacon(np.zeros(2), np.array([-1.0, 0.0]), 3, side, 0.0, 0.0)
+            p, t, uv, mats, mi = m.result()
+            self.assertEqual(mats, bgsigns.MATERIALS)
+            self.assertTrue(np.all(np.isfinite(p)))
+            self.assertTrue(np.all(np.isfinite(uv)))
+            self.assertEqual(set(mi.tolist()), {bgsigns.WHITE, bgsigns.RED, bgsigns.METAL})
+            return p, t, mi
+
+        p_r, t_r, mi_r = build(1)
+        p_l, t_l, mi_l = build(-1)
+        red_r = p_r[t_r[mi_r == bgsigns.RED].ravel()]
+        red_l = p_l[t_l[mi_l == bgsigns.RED].ravel()]
+        self.assertEqual(int((mi_r == bgsigns.RED).sum()), 6, "3 stripes = 6 triangles")
+        self.assertEqual(int((mi_l == bgsigns.RED).sum()), 6)
+        # Facing (-1, 0): viewer's right is (0, -1), viewer's left is (0, +1).
+        # Right verge (side +1) slopes down toward carriageway (viewer's left): z(viewer's right) > z(viewer's left).
+        self.assertGreater(red_r[red_r[:, 1] < 0, 2].mean(), red_r[red_r[:, 1] > 0, 2].mean())
+        # Left verge (side -1) slopes down toward carriageway (viewer's right): z(viewer's left) > z(viewer's right).
+        self.assertGreater(red_l[red_l[:, 1] > 0, 2].mean(), red_l[red_l[:, 1] < 0, 2].mean())
+
+    def test_build_tile_places_beacons(self):
+        class Frame:
+            enu_to_geodetic = staticmethod(lambda x, y, z: (np.asarray(y) * 1e-5, np.asarray(x) * 1e-5, z))
+            geodetic_to_enu = staticmethod(lambda la, lo, z: (np.asarray(lo) * 1e5, np.asarray(la) * 1e5, z))
+
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+        mesh = bgsigns.build_tile(Frame, (0.0, -50.0, 250.0, 50.0), lambda la, lo: np.zeros_like(la),
+                                  [("r", sp, self.ROAD)], None, None, rail_lines=[self.RAIL])
+        self.assertIsNotNone(mesh)
+        _p, _t, _uv, _mats, mi = mesh
+        self.assertEqual(set(mi.tolist()), {bgsigns.WHITE, bgsigns.RED, bgsigns.METAL})
+
+
 if __name__ == "__main__":
     unittest.main()

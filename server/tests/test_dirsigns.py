@@ -386,6 +386,30 @@ class FaceTest(unittest.TestCase):
             self.assertTrue(os.path.exists(os.path.join(self.dir, name + ".dds")), cc)
             self.assertTrue(w > 0 and h > 0, cc)
 
+    def test_bulgaria_e_plate_is_green_on_freeway_and_blue_on_road(self):
+        from unittest import mock
+
+        content = [(0, [("e", "E 80")], [("София", "Sofia", "45")])]
+        specs = {}
+        real = fast._ef.dirsign_face
+
+        def capture(rows, flat, spec, px_per_m):
+            specs[tuple(flat[:3])] = spec
+            return real(rows, flat, spec, px_per_m)
+
+        with mock.patch.object(fast._ef, "dirsign_face", side_effect=capture):
+            fw_name, _, _, _ = self.make(content, "BG", "freeway")
+            rd_name, _, _, _ = self.make(content, "BG", "road")
+
+        self.assertNotEqual(fw_name, rd_name)
+        bg = self.st["countries"]["BG"]
+        self.assertEqual(specs[tuple(bg["board"]["freeway"]["bg"])][0][1:4],
+                         [float(c) for c in bg["plates_by_kind"]["freeway"]["e"][1]])
+        self.assertEqual(specs[tuple(bg["board"]["road"]["bg"])][0][1:4],
+                         [float(c) for c in bg["plates"]["e"][1]])
+        self.assertEqual(specs[tuple(bg["board"]["freeway"]["bg"])][0][1:4], [0.0, 110.0, 60.0])
+        self.assertEqual(specs[tuple(bg["board"]["road"]["bg"])][0][1:4], [0.0, 85.0, 165.0])
+
     def test_more_rows_make_a_taller_board_and_long_names_stay_within_the_widest(self):
         one = self.make([(0, [], [("Ковель", "Kovel", "65")])])
         two = self.make([(0, [], [("Ковель", "Kovel", "65")]), (-1, [], [("Луцьк", "Lutsk", "85")])])
