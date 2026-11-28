@@ -25,6 +25,8 @@ ROLES = os.path.join(ROOT, "server", "data", "sign_roles.json")
 OUT = os.path.join(ROOT, "mod", "beamng_earth", "levels", "beamng_earth", "art", "shapes", "beamngEarth")
 SOURCE = os.path.join(ROOT, "mod", "texture_sources", "levels", "beamng_earth", "art", "shapes", "beamngEarth",
                       "bne_signs_vienna.color.webp")
+D_DIN_BOLD = os.path.join(ROOT, "tools", "fonts", "D-DIN-Bold.otf")
+_FONT_CACHE = {}
 SS = 4                          # supersampling
 
 RED, BLUE, BLACK, WHITE = (196, 18, 32), (0, 72, 150), (24, 24, 24), (244, 244, 240)
@@ -656,78 +658,104 @@ def i_crossing(mirror):
 
 def d17(pen, _field):
     """Bulgarian Д17, appendix 5 and draft BDS 1517 table A.5."""
-    blue_square(pen)
-    pen.poly([(0, .78), (-.85, -.68), (.85, -.68)], WHITE)
+    pen.d.rectangle((0, 0, pen.px, pen.px), fill=BLUE)
+    pen.poly(rounded(inset(square(), 0.965), 0.08), WHITE)
+    pen.poly(rounded(inset(square(), 0.925), 0.065), BLUE)
+    pen.inner = BLUE
+    pen.poly([(0.0, 0.76), (-0.82, -0.68), (0.82, -0.68)], WHITE)
     for i in range(5):
-        x = (i - 2) * .29
-        pen.poly([(x - .075, -.59), (x + .075, -.59), (x * .72 + .058, -.39), (x * .72 - .058, -.39)], BLACK)
-    pen.disc((.10, .40), .083, BLACK)
-    pen.poly([(-.01, .27), (.14, .29), (.15, .12), (.055, -.075), (-.13, -.048)], BLACK)
-    pen.line([(.055, .22), (.20, .08), (.35, .09)], .077, BLACK)
-    pen.line([(-.026, .21), (-.19, .11), (-.27, -.025)], .071, BLACK)
-    pen.line([(-.04, -.035), (-.17, -.235), (-.35, -.32)], .095, BLACK)
-    pen.line([(.006, -.036), (.16, -.18), (.245, -.344), (.328, -.344)], .097, BLACK)
+        xb = (i - 2) * 0.28
+        xt = xb * 0.80
+        pen.poly([(xb - 0.072, -0.60), (xb + 0.072, -0.60), (xt + 0.056, -0.42), (xt - 0.056, -0.42)], BLACK)
+    # Pedestrian silhouette (polygons only, walking right over the zebra bars)
+    pen.disc((0.05, 0.38), 0.078, BLACK)
+    pen.poly([(-0.045, 0.255), (0.095, 0.245), (0.115, 0.145), (0.045, -0.035), (-0.085, -0.025), (-0.070, 0.130)],
+             BLACK)
+    # Front arm bent forward at elbow
+    pen.poly([(0.060, 0.242), (0.102, 0.212), (0.185, 0.120), (0.285, 0.150), (0.298, 0.102), (0.175, 0.062),
+              (0.055, 0.165)], BLACK)
+    # Back arm swinging backward
+    pen.poly([(-0.045, 0.250), (-0.005, 0.205), (-0.130, 0.105), (-0.205, -0.025), (-0.255, -0.005),
+              (-0.175, 0.140)], BLACK)
+    # Front leg stepping forward onto zebra bars
+    pen.poly([(-0.015, -0.015), (0.045, -0.035), (0.170, -0.175), (0.220, -0.355), (0.310, -0.355),
+              (0.310, -0.390), (0.165, -0.390), (0.110, -0.195), (-0.020, -0.060)], BLACK)
+    # Trailing back leg pushing off behind
+    pen.poly([(-0.085, -0.025), (-0.010, -0.035), (-0.135, -0.200), (-0.245, -0.350), (-0.220, -0.390),
+              (-0.275, -0.390), (-0.335, -0.335), (-0.195, -0.180)], BLACK)
 
 
-# Rounded stroke paths for the normal-width Bulgarian figures (draft BDS 1517 figure Г.9). Coordinates are relative
-# to each figure's centre and cap height. The black stroke is one sixth of that height.
-BG_DIGITS = {
-    "0": [[(-.12, -.36), (-.205, -.21), (-.205, .21), (-.12, .36), (0, .416), (.12, .36),
-           (.205, .21), (.205, -.21), (.12, -.36), (0, -.416), (-.12, -.36)]],
-    "1": [[(-.12, .25), (.075, .415), (.075, -.415)]],
-    "2": [[(-.20, .27), (-.12, .38), (.045, .415), (.18, .34), (.21, .19), (.15, .06),
-           (-.185, -.31), (-.21, -.415), (.22, -.415)]],
-    "3": [[(-.185, .34), (-.065, .415), (.09, .40), (.19, .31), (.19, .19), (.11, .085), (-.02, .04),
-           (.12, .018), (.21, -.086), (.21, -.255), (.12, -.383), (-.045, -.415), (-.165, -.37), (-.22, -.29)]],
-    "4": [[(.125, -.415), (.125, .415), (-.225, -.198), (.245, -.198)]],
-    "5": [[(.185, .415), (-.162, .415), (-.19, .033), (-.075, .12), (.072, .105), (.185, .02),
-           (.212, -.14), (.165, -.312), (.061, -.405), (-.092, -.415), (-.205, -.332)]],
-    "6": [[(.174, .366), (.06, .415), (-.086, .382), (-.196, .232), (-.214, -.08), (-.179, -.284),
-           (-.06, -.404), (.092, -.415), (.196, -.313), (.211, -.145), (.146, -.019), (.019, .023), (-.188, -.039)]],
-    "7": [[(-.196, .415), (.216, .415), (-.065, -.415)]],
-    "8": [[(0, .04), (-.149, .115), (-.185, .255), (-.137, .363), (0, .415), (.137, .363), (.185, .255),
-           (.149, .115), (0, .04), (-.163, -.045), (-.217, -.17), (-.184, -.31), (-.108, -.39), (0, -.415),
-           (.108, -.39), (.184, -.31), (.217, -.17), (.163, -.045), (0, .04)]],
-    "9": [[(-.174, -.366), (-.06, -.415), (.086, -.382), (.196, -.232), (.214, .08), (.179, .284),
-           (.06, .404), (-.092, .415), (-.196, .313), (-.211, .145), (-.146, .019), (-.019, -.023), (.188, .039)]],
-}
-
-
-BG_CURVES = {"0": ((0, 10),), "2": ((0, 5),), "3": ((0, 6), (6, 14)), "5": ((2, 10),),
-             "6": ((0, 10),), "8": ((0, 16),), "9": ((0, 10),)}
-
-
-def curve_points(points):
-    """Sample a Catmull–Rom spline through the curved part of a numeral's stroke."""
-    closed = points[0] == points[-1]
-    before = points[-2] if closed else points[0]
-    after = points[1] if closed else points[-1]
-    padded = [before, *points, after]
-    result = [points[0]]
-    for a, b, c, d in zip(padded, padded[1:], padded[2:], padded[3:]):
-        for step in range(1, 7):
-            t = step / 6
-            result.append(tuple((2 * q + (-p + r) * t + (2 * p - 5 * q + 4 * r - v) * t**2
-                                 + (-p + 3 * q - 3 * r + v) * t**3) / 2 for p, q, r, v in zip(a, b, c, d)))
-    return result
+def _d_din_font(px):
+    """Return a cached D-DIN-Bold ImageFont at pixel size px."""
+    font = _FONT_CACHE.get(px)
+    if font is None:
+        font = ImageFont.truetype(D_DIN_BOLD, px)
+        _FONT_CACHE[px] = font
+    return font
 
 
 def v26(value):
-    """Draw the red ring, white field and black figures of Bulgarian В26."""
+    """Draw the white rim, red ring, white field and D-DIN-Bold numerals of Bulgarian В26."""
+    text = str(value)
+
     def draw(pen, _field):
-        ring_sign(pen, band=.20)
-        digits = str(value)
-        height = .68 if len(digits) == 2 else .59
-        advances = [.40 if digit == "1" else .69 for digit in digits]
-        cursor = -height * sum(advances) / 2
-        for digit, advance in zip(digits, advances):
-            x = cursor + height * advance / 2
-            for path in BG_DIGITS[digit]:
-                for first, last in reversed(BG_CURVES.get(digit, ())):
-                    path = path[:first] + curve_points(path[first:last + 1]) + path[last + 1:]
-                pen.line([(x + height * dx, height * dy) for dx, dy in path], height / 6, BLACK)
-            cursor += height * advance
+        pen.disc((0, 0), 1.0, WHITE)
+        pen.disc((0, 0), 0.96, RED)
+        pen.disc((0, 0), 0.78, WHITE)
+        pen.inner = WHITE
+        if len(text) <= 2:
+            font = _d_din_font(int(round(0.61 * pen.px)))
+            l, t, r, b = font.getbbox(text)
+            x = (pen.px - (r - l)) / 2.0 - l
+            y = (pen.px - (b - t)) / 2.0 - t
+            pen.d.text((x, y), text, font=font, fill=BLACK)
+        else:
+            font = _d_din_font(int(round(0.52 * pen.px)))
+            l, t, r, b = font.getbbox(text)
+            w, h = r - l, b - t
+            layer = Image.new("L", (w + 8, h + 8), 0)
+            ImageDraw.Draw(layer).text((4 - l, 4 - t), text, font=font, fill=255)
+            layer = layer.resize((max(1, int(round(layer.width * 0.82))), layer.height), Image.LANCZOS)
+            pen.img.paste(BLACK, (int(round((pen.px - layer.width) / 2.0)),
+                                  int(round((pen.px - layer.height) / 2.0))), layer)
     return draw
+
+
+def curved_roundabout_arrows(pen, center, r_mid, thickness, flare, col,
+                             base_deg=0.0, arc_deg=62.0, head_deg=28.0, steps=16):
+    """Three smooth, curved, counter-clockwise chasing roundabout arrows."""
+    cx, cy = center
+    r_in = r_mid - thickness / 2.0
+    r_out = r_mid + thickness / 2.0
+    r_wing_in = r_in - flare
+    r_wing_out = r_out + flare
+    for k in range(3):
+        a0 = math.radians(base_deg + k * 120.0)
+        a1 = a0 + math.radians(arc_deg)
+        a_tip = a1 + math.radians(head_deg)
+        pts = [(cx + r_out * math.cos(a0 + (a1 - a0) * i / steps),
+                cy + r_out * math.sin(a0 + (a1 - a0) * i / steps)) for i in range(steps + 1)]
+        pts.append((cx + r_wing_out * math.cos(a1), cy + r_wing_out * math.sin(a1)))
+        pts.append((cx + r_mid * math.cos(a_tip), cy + r_mid * math.sin(a_tip)))
+        pts.append((cx + r_wing_in * math.cos(a1), cy + r_wing_in * math.sin(a1)))
+        pts.extend((cx + r_in * math.cos(a1 - (a1 - a0) * i / steps),
+                    cy + r_in * math.sin(a1 - (a1 - a0) * i / steps)) for i in range(steps + 1))
+        pen.poly(pts, col)
+
+
+def g12_roundabout(pen, _field):
+    """Bulgarian Г12 mandatory roundabout disc."""
+    pen.d.rectangle((0, 0, pen.px, pen.px), fill=BLUE)
+    pen.disc((0, 0), 0.955, WHITE)
+    pen.disc((0, 0), 0.915, BLUE)
+    pen.inner = BLUE
+    curved_roundabout_arrows(pen, (0.0, 0.0), r_mid=0.50, thickness=0.14, flare=0.11, col=WHITE)
+
+
+def a29_roundabout(pen, _field):
+    """Bulgarian А29 roundabout-ahead warning triangle (always white field)."""
+    warn_frame(pen, WHITE)
+    curved_roundabout_arrows(pen, (0.0, -0.24), r_mid=0.27, thickness=0.08, flare=0.055, col=BLACK)
 
 
 def d5_motorway(end):
@@ -866,6 +894,7 @@ DRAW = {
     "info.crossing_left": i_crossing(True), "info.bus_lane": blue(i_bus_lane),
     "warn.chevron_right": chevron(1), "warn.chevron_left": chevron(-1), "info.bus_stop_cz": bus_cz,
     "info.bus_stop_de": bus_de, "info.crossing_bg": d17,
+    "warn.roundabout_bg": a29_roundabout, "mand.roundabout_bg": g12_roundabout,
     **{f"speed.bg_{v}": v26(v) for v in range(10, 141, 10)},
     "info.motorway_bg": d5_motorway(False), "info.motorway_end_bg": d5_motorway(True),
     "info.living_street_bg": d15_living(False), "info.living_street_end_bg": d15_living(True),

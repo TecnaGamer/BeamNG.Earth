@@ -75,6 +75,8 @@
     {"id": "warn.chevron_left", "group": "board", "shape": "rect"},
     {"id": "info.bus_stop_cz", "group": "local", "shape": "circle"},
     {"id": "info.bus_stop_de", "group": "local", "shape": "circle"},
+    {"id": "warn.roundabout_bg", "shape": "tri_up", "group": "warning", "cell": 105},
+    {"id": "mand.roundabout_bg", "shape": "circle", "group": "mandatory", "cell": 106},
     {"id": "info.crossing_bg", "shape": "square", "group": "information", "cell": 107},
     {"id": "speed.bg_10", "shape": "circle", "group": "prohibition", "cell": 108},
     {"id": "speed.bg_20", "shape": "circle", "group": "prohibition", "cell": 109},
