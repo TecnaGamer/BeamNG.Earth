@@ -747,6 +747,28 @@ M.WET_FIELDS = {
 local wetWant = 0
 local wetHave, wetOrig = {}, {}     -- layer name -> the field list on it; -> { field = its own value }
 M.wetSets = 0
+-- The ground photo sizes whose wet packs the server has on disk (hello.wetPacks, 'wet_packs'; nil: a server that does
+-- not say: no wait). The game packs a missing one on its main thread at the first wet bind (12.4 s on a Steam Deck,
+-- the 2026-11-28 lag hunt): until the server's are there the paved layers stay dry, the level loads as ever, and the
+-- wanted step comes with the swap after (or core.lua's re-wet swap).
+M.wetReady = nil
+M.wetHeld = 0             -- swaps that bound dry while a wet step waited for its packs
+function M.setWetReady(sizes)
+  if type(sizes) ~= 'table' then M.wetReady = nil else
+    M.wetReady = {}
+    for _, n in ipairs(sizes) do M.wetReady[tonumber(n) or 0] = true end
+  end
+  if wetWant > 0 and M.wetAllowed() then M.wetDirty = true end
+end
+-- May the paved layers take a wet step at the photo size in use?
+function M.wetAllowed()
+  return M.wetReady == nil or M.wetReady[M.BASE_TEX_SIZE] == true
+end
+-- The step the next bind takes: the wanted one, dry while its packs are not ready.
+local function wetEffective()
+  if wetWant > 0 and not M.wetAllowed() then return 0 end
+  return wetWant
+end
 
 -- Pure: is a terrain material one of the paved layers?
 function M.isWetLayer(name)
@@ -762,11 +784,12 @@ function M.setWet(step)
   if s ~= wetWant then M.wetDirty = true end
   wetWant = s
 end
+M._wetEffective = function() return wetEffective() end     -- (tests)
 function M.wetStep() return wetWant end
 
 -- Is a paved layer of the block in use not on the wanted step yet?
 function M.wetPending()
-  local list = M.WET_FIELDS[wetWant] or false
+  local list = M.WET_FIELDS[wetEffective()] or false
   for _, name in ipairs(M.slots or {}) do
     if M.isWetLayer(name) and (wetHave[name] or false) ~= list then return true end
   end
@@ -807,7 +830,9 @@ end
 -- list too). Fields the list leaves out get the layer's own value back. Called inside the swap, before the block's file
 -- is set.
 function M.applyWet(slots)
-  local list = M.WET_FIELDS[wetWant] or false
+  local eff = wetEffective()
+  if eff ~= wetWant then M.wetHeld = M.wetHeld + 1 end
+  local list = M.WET_FIELDS[eff] or false
   for _, name in ipairs(slots or {}) do
     if M.isWetLayer(name) and (wetHave[name] or false) ~= list then
       local m = scenetree.findObject(name)

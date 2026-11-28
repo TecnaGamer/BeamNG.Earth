@@ -1366,6 +1366,7 @@ local function onMessage(msg)
       pcall(beamngEarth_settings.serverPrivacy, msg.privacyRegion, msg.telemetryConsent)
     end
     st.sessionId = msg.sessionId
+    terrain.setWetReady(msg.wetPacks)     -- (the wet terrain packs the server has: dry until they are there)
     -- the start-time values of the settings the server reads only at its start, and whether its launcher starts it
     -- again (the settings page's "Restart world server": srvrestart.lua); a restart under way: the new server
     st.startSettings = type(msg.startSettings) == 'table' and msg.startSettings or nil
@@ -1674,6 +1675,8 @@ local function onMessage(msg)
     if w and w.onWeather then w.onWeather(msg) end
   elseif t == 'audio_state' then
     require('beamngEarth/liveaudio').onAudioState(msg) -- live weather sounds (server liveaudio.py): the synth's state
+  elseif t == 'wet_packs' then
+    terrain.setWetReady(msg.ready)        -- (the wet terrain packs now on disk: the wanted wet step from the next swap)
   elseif t == 'snowstate' then
     -- winter grip (server snow.py, BNE_WINTER only): winter.lua loads with the first one (nothing of it runs before)
     M._winter = M._winter or require('beamngEarth/winter')

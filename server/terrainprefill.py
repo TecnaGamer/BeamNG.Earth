@@ -382,6 +382,7 @@ def box_mips(img):
         a = chain[-1].astype(np.uint16)
         chain.append(((a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2] + 2) >> 2).astype(np.uint8))
         pacer.pace()
+        pacer.hold()            # (a teleport's first block meanwhile: it waits, not the block)
     return chain
 
 
@@ -396,6 +397,7 @@ def encode_paced(img):
     for y in range(0, h, rows):
         parts.append(bc7.encode(img[y:y + rows]))
         pacer.pace()
+        pacer.hold()            # (between bands: a 4096 px pack is ~1,000 of them, never one block's worth of wait)
     return b"".join(parts)
 
 
@@ -439,16 +441,52 @@ def write(path, data, newest):
     staging.replace(tmp, path)
 
 
-def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, duty=None, base_sizes=BASE_SIZES):
+def wet_keys(want, px):
+    """The keys of want (wanted()) the wet look needs at ground photo size px: the paved layers' wet steps' macro
+    colour packs and their base packs at px (Pack.what "<material> wet <step> [<px> ]<slot> <kind>")."""
+    out = set()
+    for k, p in want.items():
+        parts = p.what.split()
+        if len(parts) < 3 or parts[1] != "wet":
+            continue
+        if "macro" in parts or (p.px == px and "base" in parts):
+            out.add(k)
+    return out
+
+
+def order(want, active_px=None):
+    """want's keys in the order they are written: the wet look's packs at the active photo size first (the mod keeps
+    the terrain dry until they are there: wet_ready), then everything not tied to a photo size or at the active one,
+    the other photo sizes' base packs last (only needed if the player changes the setting); by key within each."""
+    wet = wet_keys(want, active_px) if active_px else set()
+
+    def rank(k):
+        p = want[k]
+        if k in wet:
+            return 0
+        if " base " in f" {p.what} " and active_px and p.px != active_px:
+            return 2
+        return 1
+    return sorted(want, key=lambda k: (rank(k), k))
+
+
+def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, duty=None, base_sizes=BASE_SIZES,
+            active_px=None, on_wet_ready=None, only_wet=False):
     """Write every missing or outdated packed ground texture (wanted()) into user_dir's terrain cache. -> {"written":
     [keys], "fresh": n, "skipped": [(key, why)]}; never raises. materials / lua_text: the level JSON (dict) and
-    terrain.lua's text (default: mod_src's)."""
+    terrain.lua's text (default: mod_src's). active_px: the ground photo size in use (order(): its wet packs first);
+    on_wet_ready(px): called once those are all on disk or left to the game (the mod's terrain goes wet only then);
+    only_wet: those alone. Without a prefill (off, no user or game folder) on_wet_ready is called at once: the game
+    packs them itself, as before."""
     out = {"written": [], "fresh": 0, "skipped": []}
     if not (ENABLED and not terraincache.NO_PACK and user_dir and game_dir):
+        if on_wet_ready is not None and active_px:
+            on_wet_ready(active_px)
         return out
     t0 = time.monotonic()
     pacer.enable(pacer.DUTY if duty is None else duty)
     src = Sources(user_dir, game_dir, mod_src)
+    left = {None} if active_px else set()      # (the wet keys not done yet; known once wanted() is)
     try:
         if materials is None:
             materials = json.loads(src.read(MATERIALS_VFS) or b"{}")
@@ -459,18 +497,36 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
             except OSError:
                 lua_text = ""
         d = terraincache.cache_dir(user_dir)
-        for k, p in sorted(wanted(materials, lua_text, base_sizes).items()):
-            pacer.hold()
+        want = wanted(materials, lua_text, base_sizes)
+        wet = wet_keys(want, active_px) if active_px else set()
+        keys = order(want, active_px)
+        if only_wet:
+            keys = [k for k in keys if k in wet]
+        left = set(wet)
+
+        def wet_done(k):
+            left.discard(k)
+            if not left and on_wet_ready is not None:
+                on_wet_ready(active_px)
+        if not left and on_wet_ready is not None and active_px:
+            on_wet_ready(active_px)
+        for k in keys:
+            p = want[k]
+            if k not in wet:
+                pacer.hold()        # (the wet look's own packs go first even during a teleport: the mod waits on them)
             if any(src.overridden(v) for v in set(p.sources)):
                 out["skipped"].append((k, "source replaced by a mod or the user folder"))
+                wet_done(k)
                 continue
             times = [src.mtime(v) for v in set(p.sources)]
             if any(t is None for t in times):
                 out["skipped"].append((k, "source missing"))
+                wet_done(k)
                 continue
             path = os.path.join(d, k + ".dds")
             if fresh(path, p.px, max(times)):
                 out["fresh"] += 1
+                wet_done(k)
                 continue
             imgs = {}
             for v in set(p.sources):
@@ -478,14 +534,18 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
                 pacer.pace()
             if any(imgs[v] is None for v in p.sources):
                 out["skipped"].append((k, "source not %d px 8-bit" % p.px))
+                wet_done(k)
                 continue
             data = dds_bytes(p, pack_image(p.kind, [imgs[v] for v in p.sources]))
             os.makedirs(d, exist_ok=True)
             write(path, data, max(times))
             out["written"].append(k)
+            wet_done(k)
             pacer.idle()
     except Exception as e:                  # (the game packs what is missing itself: never the server's end)
         log.warning("terrain prefill: %s", e, exc_info=True)
+        if left and on_wet_ready is not None:       # (no prefill after all: the wet look as before)
+            on_wet_ready(active_px)
     finally:
         src.close()
     if out["written"] or out["skipped"]:
