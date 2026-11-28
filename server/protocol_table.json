@@ -890,7 +890,8 @@
     "mapPort": {"type": "int", "optional": true, "doc": "the world map's tile endpoint on 127.0.0.1 (maptiles.py)"},
     "prewarm": {"type": "str", "optional": true, "doc": "the shape listing our shapes' materials (prewarm.py; with map data)"},
     "imageryCredits": {"type": "list", "optional": true, "doc": "the world map's credits for its view: [[credit, w, s, e, n] or [credit]] per imagery source, and the rest (weather, elevation); with imagery on only"},
-    "otherCredits": {"type": "str", "optional": true}
+    "otherCredits": {"type": "str", "optional": true},
+    "wetPacks": {"type": "dict", "optional": true, "doc": "the wet look's terrain packs ready per ground photo size: {size: [paved layers] or \"all\"} (terrainprefill; the mod keeps the others dry until they are; absent: no gate)"}
    }
   },
   "catchup": {
@@ -1060,6 +1061,12 @@
     "utcOffsetS": {"type": "int", "optional": true},
     "tz": {"type": "str", "optional": true},
     "credit": {"type": "str"}
+   }
+  },
+  "wet_packs": {
+   "doc": "the wet look's terrain packs now ready (earthd.wet_packs_msg; at a change, or at the next pose when one was missed): terrain.lua setWetReady",
+   "fields": {
+    "ready": {"type": "dict", "doc": "{ground photo size: [paved layers] or \"all\"}"}
    }
   },
   "gravity": {
