@@ -496,6 +496,14 @@ class PortalClearTest(unittest.TestCase):
         self.assertAlmostEqual(a[1], -60.0, delta=0.1)
         self.assertAlmostEqual(b[1], -10.0, delta=0.1)
 
+    def test_mapped_ranges_keep_the_mapped_end(self):
+        """(t1k) BNE_ROADSYS=surface (roads.MAPPED_RANGES: the map's tag strictly): the end under the road stays where
+        it is mapped (it was carried 11 m on over the road beside it, Mysen's E18 underpass)."""
+        with mock.patch.object(roads, "MAPPED_RANGES", lambda: True):
+            (a, b), = self.ends([[(0, -40), (0, 7)], [(-200, 0), (200, 0)]], ["service", "trunk"], [(0, "is_tunnel")])
+        self.assertAlmostEqual(a[1], -40.0, delta=0.1)
+        self.assertAlmostEqual(b[1], 7.0, delta=0.1)
+
 
 class ShallowFullTest(unittest.TestCase):
     def kinds(self, length, cover):

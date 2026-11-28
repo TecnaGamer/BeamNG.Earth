@@ -1817,11 +1817,13 @@ def bridge_parts(feats, i):
 
 def tunnel_parts(feats, i):
     """The tunnel pieces of feature i (lon/lat polylines), each end made longer where its portal would stand on a road
-    it passes under (_clear_portals)."""
+    it passes under (_clear_portals); under MAPPED_RANGES the map's own ranges, as every other level's (an underpass's
+    portals were carried 11 m on past their mapped ends over the road beside them, Mysen's E18, t1k)."""
     memo = feats.__dict__.setdefault("_parts_by_level", {})
     got = memo.get((i, "tunnel+"))
     if got is None:
-        got = memo[(i, "tunnel+")] = _clear_portals(feats, i, _parts_by_level(feats, i, "tunnel"))
+        parts = _parts_by_level(feats, i, "tunnel")
+        got = memo[(i, "tunnel+")] = list(parts) if MAPPED_RANGES() else _clear_portals(feats, i, parts)
     return list(got)
 
 
