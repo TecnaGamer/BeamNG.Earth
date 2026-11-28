@@ -36,6 +36,9 @@ MAP_MAX = 300               # the map layer's most plants at once (the largest f
 MAP_R_KM_MAX = 2500.0
 # the generic kit (the add-on's thresholds: smaller plants get no kit, only their map icon)
 KIT_MIN_MW = {"C": 100, "N": 0, "G": 400, "O": 300, "B": 100, "T": 50}
+# (only fuels whose sites have a current status source: GEM for coal, GeoNuclearData for reactors; GPPD alone stopped
+# in 2021 and lists retired gas and oil plants as running: Mystic, Porcheville)
+KIT_FUELS = ("C", "N")
 KIT_FLUE = {"C", "O", "B"}  # chimneys that smoke (gas stacks: vapour only in the cold; nuclear vent stacks: none)
 STACK_DEFAULT_D = 8.0       # m: a mapped chimney with no footprint or diameter
 STACK_D_PER_H = 1 / 16.0
@@ -212,7 +215,7 @@ def kit_eligible(p):
     """Whether a plant gets the generic kit: nothing of it mapped (no OSM area, no mapped towers or chimneys), big
     enough for its fuel (KIT_MIN_MW)."""
     mw = p["mw"] if p["mw"] is not None else 0
-    return not p["osmArea"] and mw >= KIT_MIN_MW[p["fuel"]]
+    return not p["osmArea"] and p["fuel"] in KIT_FUELS and mw >= KIT_MIN_MW[p["fuel"]]
 
 
 def kit(p):
