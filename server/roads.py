@@ -12996,6 +12996,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
 
 
 FLOOR_JOINT_M = 1e-3        # m: two tunnel floors' ends this near are one joint (_floor_joints)
+FLOOR_JOINT_COS = 0.9848    # ... the two going on within 10 degrees of straight
 
 
 def _floor_joints(parts):
@@ -13013,19 +13014,24 @@ def _floor_joints(parts):
             ends.append((n, 1, xy[-1], xy[-1] - xy[-2]))         # (its way out of the part at its end)
     out = {}
     for n, e, p, t in ends:
-        for m, f, q, u in ends:
-            if m == n or float(dnp.hypot(*(p - q))) > FLOOR_JOINT_M:
-                continue
-            # (the other floor's way through the joint in this part's own direction of travel)
-            u = u if f != e else -u
-            lt, lu = float(dnp.hypot(*t)), float(dnp.hypot(*u))
-            if lt <= 1e-9 or lu <= 1e-9:
-                continue
-            d = np.array([-t[1], t[0]]) / lt + np.array([-u[1], u[0]]) / lu
-            ld = float(dnp.hypot(*d))
-            if ld > 1e-6:
-                out[(parts[n][0], e)] = [float(d[0] / ld), float(d[1] / ld)]
-            break
+        # (two floors and no third: a junction inside a tunnel is the junction's own business; going on within
+        # FLOOR_JOINT_COS of straight: a floor turning into another at a joint is no one slab either. Every joint so
+        # joined put the floors' ends askew at Paris's and Bergen's underground junctions: 280 and 156 more lips)
+        met = [(m, f, u) for m, f, q, u in ends if m != n and float(dnp.hypot(*(p - q))) <= FLOOR_JOINT_M]
+        if len(met) != 1:
+            continue
+        m, f, u = met[0]
+        # (the other floor's way through the joint in this part's own direction of travel)
+        u = u if f != e else -u
+        lt, lu = float(dnp.hypot(*t)), float(dnp.hypot(*u))
+        if lt <= 1e-9 or lu <= 1e-9 or float(t[0] * u[0] + t[1] * u[1]) < FLOOR_JOINT_COS * lt * lu:
+            continue
+        if abs(float(parts[n][1].width) - float(parts[m][1].width)) > 1e-6:
+            continue                    # (two widths: no one edge to share)
+        d = np.array([-t[1], t[0]]) / lt + np.array([-u[1], u[0]]) / lu
+        ld = float(dnp.hypot(*d))
+        if ld > 1e-6:
+            out[(parts[n][0], e)] = [float(d[0] / ld), float(d[1] / ld)]
     return out
 
 

@@ -113,7 +113,8 @@ NOT_LISTED = {
 # Functions of the planning closure that read the environment by a computed name: the keys' own (they hash the
 # switches' names and values), the proxy settings (a fixed list of proxy variables)
 ENV_BY_COMPUTED_NAME = {("revisit", "_switch_keys"), ("revisit", "code_key"), ("bakepack", "switches"),
-                        ("netfetch", "HttpsTransport._resolve_proxy")}
+                        ("netfetch", "HttpsTransport._resolve_proxy"),
+                        ("revisit", "switch_on")}       # (the keys' own reading of an on / off switch, keyed_env's)
 
 
 class Code:
