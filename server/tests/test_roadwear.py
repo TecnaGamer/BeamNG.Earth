@@ -274,6 +274,19 @@ class SurfaceV2Test(unittest.TestCase):
         patches = len([c for c in ch if c["m"] == "bne_wear_patchstrip"]) / (L / 1000)
         self.assertTrue(5 <= patches <= 11, patches)      # about 8 a km
 
+    def test_city_tyre_wear_stays_inside_its_lane(self):
+        for cls, urban in (("primary", True), ("primary", False), ("motorway", True)):
+            with self.subTest(cls=cls, urban=urban):
+                street = spec(cls=cls, urban=urban, lanes=3, width=10.2, oneway=True)
+                drive, lanes = roads.lane_layout(street)
+                rd = [("street", street, line(0, 128, 1200, 128), 0.0)]
+                widths = [c["w"] for c in plan(rd, box=(-10, 0, 1210, 256)) if c["m"] == "bne_wear_tread2"]
+                self.assertTrue(widths)
+                if cls == "primary" and urban:
+                    self.assertEqual(set(widths), {round(drive / lanes, 2)})
+                else:
+                    self.assertTrue(all(4.0 <= w <= 5.0 for w in widths))
+
     def test_v2_leaves_out_the_old_lane_strips(self):
         """With the v2 overlays the full-lane strips (polish, sealed, cracks) are left out even with BNE_WEAR_STRIPS=on
         (they lay over the v2 wear and patch strips 0.2 mm apart); the manhole covers stay."""
@@ -305,14 +318,45 @@ class SurfaceV2Test(unittest.TestCase):
             x = np.asarray(c["n"])[:, 0]
             self.assertFalse(x.min() < 124 and x.max() > 132, "the wear stops at the crossing carriageway")
 
+    def test_crossing_cut_fades_but_a_tile_clip_keeps_its_station(self):
+        a = ("a", spec(lanes=2, width=7.4), line(-500, 128, 800, 128), 0.0)
+        b = ("b", spec(lanes=2, width=7.4), line(128, -500, 128, 800), 0.0)
+        full = plan([a, b], box=(-500, -500, 800, 800))
+        clipped = plan([a, b], box=(95, 112, 110, 144))
+        def tread(chunks):
+            return [c for c in chunks if c["m"] == "bne_wear_tread2"
+                    and abs(c["n"][0][1] - 128) < 4 and abs(c["n"][-1][1] - 128) < 4]
+        at_crossing = [c for c in tread(full) if any(abs(p[0] - 128) < 8 for p in (c["n"][0], c["n"][-1]))]
+        self.assertTrue(at_crossing)
+        for c in at_crossing:
+            self.assertEqual(c["s0"], 0.0)
+            self.assertEqual(c["s1"], c["slen"])
+        partial = [c for c in tread(clipped) if c["s0"] > 0.01 or c["s1"] < c["slen"] - 0.01]
+        self.assertTrue(partial)
+        for c in partial:
+            ref = next(v for v in tread(full) if (v["w"], v["fend_m"]) == (c["w"], c["fend_m"]))
+            self.assertEqual(c["slen"], ref["slen"])
+            self.assertAlmostEqual(c["s0"], c["n"][0][0] - ref["n"][0][0], delta=.003)
+
     def test_same_pieces_in_two_tiles(self):
         rd = [("x", spec(lanes=2, cls="secondary"), line(-1000, 300, 1500, 300), 0.0)]
         a = [c for c in plan(rd, box=(0, 172, 256, 428)) if c["m"] in V2_MATS]
         b = [c for c in plan(rd, box=(200, 172, 456, 428)) if c["m"] in V2_MATS]
-        key = lambda c: (c["m"], c["w"], c["tl"], c["slen"], c.get("fend_m"))     # noqa: E731
-        common = {key(c) for c in a if np.asarray(c["n"])[:, 0].max() > 205} & {key(c) for c in b}
-        self.assertTrue(common)
-        self.assertEqual(plan(rd, box=(0, 172, 256, 428)), plan(rd, box=(0, 172, 256, 428)))
+        def overlap(chunks):
+            pieces = []
+            for c in chunks:
+                points = np.asarray(c["n"])
+                lo, hi = max(200., points[0, 0]), min(256., points[-1, 0])
+                if hi <= lo:
+                    continue
+                # This fixture runs due east. The two clipped chunks must draw the same
+                # span, width and texture at the same station on the underlying piece.
+                pieces.append((c["m"], lo, hi, points[0, 1], c["w"], c["tl"], c["slen"],
+                               round(c["s0"] + lo - points[0, 0], 3), c["fend_m"]))
+            return sorted(pieces)
+        shared = overlap(a)
+        self.assertTrue(shared)
+        self.assertEqual(shared, overlap(b))
 
     def test_clear_keeps_a_corner_on_a_flat_cells_edge_beside_a_step(self):
         """follow_ground's clear: a corner on the edge a flat cell shares with a step cell (a wall the lattice draws as
@@ -459,6 +503,79 @@ class SurfaceV2Test(unittest.TestCase):
         ok = np.isfinite(dz)
         self.assertGreater(ok.sum(), 1000)
         self.assertGreaterEqual(float(dz[ok].min()), 0.002 - 1e-6)
+
+
+class PuddleTest(unittest.TestCase):
+    """Puddles (roadwear.puddle_chunks, earthfast.puddle_plan): the sag of a road's profile, kerbs' gutters, worn
+    wheel paths; a chunk of quads marked "puddle" that the road mesh leaves out and the puddle mesh alone draws."""
+
+    @staticmethod
+    def vee(length=400.0, grade=0.01):
+        p = line(0, 128, length, 128, step=2.0)
+        p[:, 2] = np.abs(p[:, 0] - length / 2) * grade
+        return p
+
+    def test_sag_kerbs_and_the_meshes(self):
+        rd = [("p", spec(cls="residential", width=7.0, urban=True), self.vee(), 0.0)]
+        ch = roadwear.puddle_chunks(rd, {}, (0.0, 0.0, 400.0, 256.0), lambda s: True)
+        self.assertEqual(len(ch), 1)
+        c = ch[0]
+        self.assertTrue(c["puddle"] and c["wear"] and c["quads"] and c["m"] == roadwear.PUDDLE_MATERIAL)
+        q = np.asarray(c["poly"], np.float64).reshape(-1, 4, 3)
+        centre = q.mean(axis=1)
+        self.assertTrue(np.any(np.abs(centre[:, 0] - 200.0) < 2.0), "a puddle at the sag")
+        self.assertTrue(np.all(np.abs(centre[:, 1] - 128.0) <= 3.5), "on the carriageway")
+        self.assertEqual(len(c["uvq"]), len(c["poly"]))
+        flat = lambda la, lo: np.zeros(np.shape(la))     # noqa: E731
+        road = roadmesh.build(FRAME, ch, flat, (0.0, 0.0, 0.0))
+        self.assertIsNone(road, "the road mesh leaves them out")
+        pm = roadmesh.build(FRAME, ch, flat, (0.0, 0.0, 0.0), puddles=True)
+        self.assertEqual(len(pm[1]), 2 * len(q))
+        self.assertEqual(pm[3], [roadwear.PUDDLE_MATERIAL])
+        self.assertEqual(roadmesh.layer_of(c), "puddle")       # (its lift: over the paint and the wear)
+        # no kerbs: no gutter puddles (fewer); a flat road: no sag
+        fewer = roadwear.puddle_chunks(rd, {}, (0.0, 0.0, 400.0, 256.0), lambda s: False)
+        self.assertLess(len(fewer[0]["poly"]) if fewer else 0, len(c["poly"]))
+        rd_flat = [("p", spec(cls="residential", width=7.0, urban=True), line(0, 128, 400, 128, step=2.0), 0.0)]
+        for cf in roadwear.puddle_chunks(rd_flat, {}, (0.0, 0.0, 400.0, 256.0), lambda s: False):
+            qf = np.asarray(cf["poly"], np.float64).reshape(-1, 4, 3).mean(axis=1)
+            self.assertFalse(np.any((np.abs(qf[:, 0] - 200.0) < 2.0) & (np.abs(qf[:, 1] - 128.0) > 1.5)))
+
+    def test_spots_for_the_aquaplaning(self):
+        # every puddle quad a spot (its centre, axis, half sizes, cell), its height the puddle mesh's there; a mesh
+        # cut short (the tile's clip) keeps only the spots it still has vertices in
+        rd = [("p", spec(cls="residential", width=7.0, urban=True), self.vee(), 0.0)]
+        ch = roadwear.puddle_chunks(rd, {}, (0.0, 0.0, 400.0, 256.0), lambda s: True)
+        q = np.asarray(ch[0]["poly"], np.float64).reshape(-1, 4, 3)
+        flat = lambda la, lo: np.full(np.shape(la), 2.0)     # noqa: E731
+        origin = (100.0, 50.0, 0.0)
+        pm = roadmesh.build(FRAME, ch, flat, origin, puddles=True)
+        s = roadwear.puddle_spots(ch, pm, origin)
+        self.assertEqual(len(s) % 8, 0)
+        S = np.asarray(s, np.float64).reshape(-1, 8)
+        self.assertEqual(len(S), len(q))
+        centre = q.mean(axis=1)
+        for row, c in zip(S, centre):
+            self.assertAlmostEqual(row[0], c[0] - origin[0], places=2)
+            self.assertAlmostEqual(row[1], c[1] - origin[1], places=2)
+            self.assertAlmostEqual(row[3] ** 2 + row[4] ** 2, 1.0, places=3)
+        self.assertTrue(np.all(np.abs(S[:, 2] - 2.0) < 0.05), "the mesh's height (the ground + its lift)")
+        self.assertTrue(np.all((S[:, 5] > 0.5) & (S[:, 6] > 0.1) & (S[:, 5] >= S[:, 6] - 1e-9)))
+        self.assertTrue(set(int(x) for x in S[:, 7]) <= set(range(16)))
+        self.assertTrue(all(isinstance(x, int) for x in s[7::8]))
+        self.assertEqual(roadwear.puddle_spots(ch, pm, origin), s, "the same every time")
+        half = (pm[0][pm[0][:, 0] + origin[0] < 200.0],) + tuple(pm[1:])
+        self.assertLess(len(roadwear.puddle_spots(ch, half, origin)), len(s))
+        self.assertEqual(roadwear.puddle_spots([], pm, origin), [])
+
+    def test_deterministic_and_switch(self):
+        rd = [("p", spec(cls="residential", width=7.0, urban=True), self.vee(), 0.0)]
+        a = roadwear.puddle_chunks(rd, {}, (0.0, 0.0, 400.0, 256.0), lambda s: True)
+        b = roadwear.puddle_chunks(rd, {}, (0.0, 0.0, 400.0, 256.0), lambda s: True)
+        self.assertEqual(a, b)
+        from unittest import mock
+        with mock.patch.object(roadwear, "PUDDLES", False):
+            self.assertEqual(roadwear.puddle_chunks(rd, {}, (0.0, 0.0, 400.0, 256.0), lambda s: True), [])
 
 
 if __name__ == "__main__":
