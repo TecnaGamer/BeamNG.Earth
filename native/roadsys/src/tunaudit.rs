@@ -347,7 +347,7 @@ mod tests {
         let mut t = Terrain { n, ox: -20, oy: -20, z: vec![10.0; n * n], hole: vec![0; n * n] };
         for y in 20..23 { for x in 20..23 { t.hole[y * n + x] = 1; } }       // squares (0..3, 0..3)
         Scene { quad: [[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]], terrain: t, tris,
-                lines: vec![Line { level: 0, width: 4.0, xy: vec![[-14.0, -10.0], [14.0, -10.0]] }] }
+                lines: vec![Line { level: 0, width: 4.0, xy: vec![[-14.0, -10.0], [14.0, -10.0]] }], near: vec![] }
     }
 
     fn plate(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Vec<Tri> {
@@ -392,7 +392,7 @@ mod tests {
         ];
         Scene { quad: [[-25.0, -25.0], [25.0, -25.0], [25.0, 25.0], [-25.0, 25.0]], terrain: t, tris,
                 lines: vec![Line { level: 2, width: 4.0, xy: vec![[0.0, 0.0], [20.0, 0.0]] },
-                            Line { level: 0, width: 4.0, xy: vec![[-20.0, 0.0], [0.0, 0.0]] }] }
+                            Line { level: 0, width: 4.0, xy: vec![[-20.0, 0.0], [0.0, 0.0]] }], near: vec![] }
     }
 
     #[test]
