@@ -53,7 +53,7 @@ def tables():
         roles = json.load(f)
     with open(os.path.join(DATA, "sign_systems.json"), encoding="utf-8") as f:
         systems = json.load(f)
-    return roles, systems, {r["id"]: (i, r) for i, r in enumerate(roles["roles"])}
+    return roles, systems, {r["id"]: (r.get("cell", i), r) for i, r in enumerate(roles["roles"])}
 
 
 def system(country):
@@ -97,6 +97,18 @@ def is_marked_crossing(tags):
     return t.get("crossing") in CROSSING_KINDS or t.get("crossing_ref") == "zebra"
 
 
+def is_zebra_crossing(tags):
+    """Accept marked zebras with or without signals, including the older OSM crossing tags."""
+    t = _tags(tags)
+    if t.get("highway") != "crossing" or t.get("foot") == "no":
+        return False
+    marking = t.get("crossing:markings")
+    if marking and marking != "yes":
+        return isinstance(marking, str) and (marking == "zebra" or marking.startswith("zebra:"))
+    return (marking == "yes" or t.get("crossing_ref") == "zebra"
+            or t.get("crossing") in CROSSING_KINDS)
+
+
 def points(frame, cells, wanted):
     """(n, 2) of the infrastructure points of class `wanted` (a set) that pass the filter wanted[class](tags), in frame, once."""
     ll = []
@@ -114,9 +126,9 @@ def points(frame, cells, wanted):
     return np.ascontiguousarray(np.column_stack([e, n]), np.float64)
 
 
-def crossings(frame, cells):
+def crossings(frame, cells, zebra=False):
     """(n, 2) of the marked crossings of infrastructure cells, in frame, each once."""
-    return points(frame, cells, {"crossing": is_marked_crossing})
+    return points(frame, cells, {"crossing": is_zebra_crossing if zebra else is_marked_crossing})
 
 
 def signals(frame, cells):
@@ -339,11 +351,11 @@ def pole_params(sys_row):
     return ranks + [float(sys_row.get("max_on_pole", 3)), float(systems["pole"]["join_m"])]
 
 
-def speed_signs(frame, box, context, left_hand, mph):
+def speed_signs(frame, box, context, left_hand, mph, face=speedsigns.STYLE_VIENNA):
     """(n, 4) x, y, travel x, travel y of the speed-limit signs in box and 10 m round it: the road signs keep off them."""
     x0, y0, x1, y1 = box
     try:
-        rows = speedsigns.place(frame, (x0 - 10.0, y0 - 10.0, x1 + 10.0, y1 + 10.0), context, left_hand, mph)
+        rows = speedsigns.place(frame, (x0 - 10.0, y0 - 10.0, x1 + 10.0, y1 + 10.0), context, left_hand, mph, face)
     except Exception:       # (optional scenery: the road signs go on without it)
         return np.zeros((0, 4))
     # (speed_sign_place's rows are 9 or, since the German town signs (#892), 12 wide: the first 4 columns whatever the
@@ -390,13 +402,36 @@ def place(md, frame, box, context, left_hand, mph, sys_row):
         if keep:
             drop = (poi[:, 2] == POI_BUS_STOP) & keep.contains(poi[:, :2])
             poi = np.ascontiguousarray(poi[~drop], np.float64)
-    got = fast._ef.road_sign_place(pts, ll, off, meta, con_at, con_id, con_off, skip, skip_off, crossings(frame, infra),
-                                    signals(frame, infra), open_ends(frame, cells), poly, poly_off, [float(v) for v in box],
-                                    bool(left_hand), [float(v) for v in sys_row["lateral"]], float(widest(sizes)),
-                                    params(sys_row), speed_signs(frame, box, context, left_hand, mph), pole_params(sys_row),
-                                    np.ascontiguousarray(poi, np.float64))
+    zebra = sys_row.get("zebra_both_sides", False)
+    nodes = crossings(frame, infra, zebra)
+    inputs = (pts, ll, off, meta, con_at, con_id, con_off, skip, skip_off, nodes)
+    bounds = [float(v) for v in box]
+    lateral = [float(v) for v in sys_row["lateral"]]
+    thresholds = params(sys_row)
+    pole = pole_params(sys_row)
+    speed_face = speedsigns.STYLE_BULGARIA if zebra else speedsigns.STYLE_VIENNA
+    avoid = speed_signs(frame, box, context, left_hand, mph, speed_face)
+    got = fast._ef.road_sign_place(*inputs, signals(frame, infra), open_ends(frame, cells), poly, poly_off, bounds,
+                                  bool(left_hand), lateral, float(widest(sizes)), thresholds, avoid, pole,
+                                  np.ascontiguousarray(poi, np.float64))
+    if zebra and len(nodes):
+        got = with_zebra_repeats(got, inputs, poly, poly_off, bounds, not left_hand, lateral, float(widest(sizes)),
+                                 thresholds, avoid, pole)
     import roundabouts
     return roundabouts.drop_on_islands(got, list(rows.values()))      # (none on a roundabout's island, plan 038)
+
+
+def with_zebra_repeats(signs, inputs, poly, poly_off, bounds, left_hand, lateral, width, thresholds, avoid, pole):
+    """Place opposite-side D17s through the same pavement, clearance and tile checks as the main signs."""
+    empty = np.zeros((0, 2))
+    crossing_rule = tables()[1]["rules"].index("info.crossing_right")
+    # The opposite-side pass contributes standalone crossing plates only.
+    standalone = [-1.0] * (len(pole) - 2) + pole[-2:]
+    other = fast._ef.road_sign_place(*inputs, empty, empty, poly, poly_off, bounds, bool(left_hand), lateral, width,
+                                    thresholds, avoid, standalone, np.zeros((0, 4)))
+    repeats = other[other[:, 4] == crossing_rule]
+    repeats[:, 9] += signs[:, 9].max() + 1 if len(signs) else 0
+    return np.vstack([signs, repeats])
 
 
 def table(signs, z_ground, z_road, sys_row):
@@ -413,7 +448,7 @@ def table(signs, z_ground, z_road, sys_row):
         rule = systems["rules"][int(row[4])]
         cell, role = by_id[sys_row.get("roles", {}).get(rule, rule)]
         cells.append((variants.get(role["id"], cell), role))
-        width[k] = sizes[role["shape"]][int(row[5])]
+        width[k] = sys_row.get("role_sizes", {}).get(role["id"], sizes[role["shape"]])[int(row[5])]
     out = np.zeros((len(signs), 10))
     for k, row in enumerate(signs):
         below = [width[j] + gap for j in range(len(signs)) if signs[j, 9] == row[9] and signs[j, 10] > row[10]]

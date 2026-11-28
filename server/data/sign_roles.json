@@ -74,6 +74,26 @@
     {"id": "warn.chevron_right", "group": "board", "shape": "rect"},
     {"id": "warn.chevron_left", "group": "board", "shape": "rect"},
     {"id": "info.bus_stop_cz", "group": "local", "shape": "circle"},
-    {"id": "info.bus_stop_de", "group": "local", "shape": "circle"}
+    {"id": "info.bus_stop_de", "group": "local", "shape": "circle"},
+    {"id": "info.crossing_bg", "shape": "square", "group": "information", "cell": 107},
+    {"id": "speed.bg_10", "shape": "circle", "group": "prohibition", "cell": 108},
+    {"id": "speed.bg_20", "shape": "circle", "group": "prohibition", "cell": 109},
+    {"id": "speed.bg_30", "shape": "circle", "group": "prohibition", "cell": 110},
+    {"id": "speed.bg_40", "shape": "circle", "group": "prohibition", "cell": 111},
+    {"id": "speed.bg_50", "shape": "circle", "group": "prohibition", "cell": 112},
+    {"id": "speed.bg_60", "shape": "circle", "group": "prohibition", "cell": 113},
+    {"id": "speed.bg_70", "shape": "circle", "group": "prohibition", "cell": 114},
+    {"id": "speed.bg_80", "shape": "circle", "group": "prohibition", "cell": 115},
+    {"id": "speed.bg_90", "shape": "circle", "group": "prohibition", "cell": 116},
+    {"id": "speed.bg_100", "shape": "circle", "group": "prohibition", "cell": 117},
+    {"id": "speed.bg_110", "shape": "circle", "group": "prohibition", "cell": 118},
+    {"id": "speed.bg_120", "shape": "circle", "group": "prohibition", "cell": 119},
+    {"id": "speed.bg_130", "shape": "circle", "group": "prohibition", "cell": 120},
+    {"id": "speed.bg_140", "shape": "circle", "group": "prohibition", "cell": 121},
+    {"id": "info.motorway_bg", "shape": "square", "group": "information", "cell": 122},
+    {"id": "info.motorway_end_bg", "shape": "square", "group": "information", "cell": 123},
+    {"id": "info.living_street_bg", "shape": "square", "group": "information", "cell": 124},
+    {"id": "info.living_street_end_bg", "shape": "square", "group": "information", "cell": 125},
+    {"id": "info.tunnel_bg", "shape": "square", "group": "information", "cell": 126}
   ]
 }

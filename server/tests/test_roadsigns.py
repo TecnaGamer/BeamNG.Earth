@@ -173,14 +173,44 @@ class Poles(unittest.TestCase):
         self.assertEqual(sys_row["order"][:2], ["priority", "warning"])
         rules = roadsigns.tables()[1]["rules"]
         rule = lambda name: float(rules.index(name))        # noqa: E731
-        names = ["warn.side_left", "prio.give_way", "info.motorway", "info.tunnel", "info.dead_end", "info.living_street",
-                 "info.bus_stop", "reg.no_entry"]
+        names = ["warn.side_left", "prio.give_way", "prio.stop", "warn.chevron_left", "info.pedestrian_zone",
+                 "info.motorway", "info.tunnel", "info.dead_end", "info.living_street", "info.bus_stop", "reg.no_entry"]
         signs = np.array([[0, 0, 1, 0, rule(n), 0, 0, 0, 1, k, 0] for k, n in enumerate(names)], float)
         kept = [rules[int(r)] for r in roadsigns.supported(signs, sys_row)[:, 4]]
-        self.assertEqual(kept, ["warn.side_left", "info.bus_stop", "reg.no_entry"])
+        self.assertEqual(kept, ["warn.side_left", "info.motorway", "info.tunnel", "info.dead_end",
+                                "info.living_street", "info.bus_stop", "reg.no_entry"])
         self.assertEqual(roadsigns.pole_params(sys_row)[len(rules)], 2.0)
         t = roadsigns.table(signs[:1], np.zeros(1), np.zeros(1), sys_row)
         self.assertAlmostEqual(t[0, 9], 2.25)               # over the pavement in a town
+        expected_roles = {
+            "info.crossing_right": "info.crossing_bg",
+            "info.motorway": "info.motorway_bg",
+            "info.motorway_end": "info.motorway_end_bg",
+            "info.living_street": "info.living_street_bg",
+            "info.living_street_end": "info.living_street_end_bg",
+            "info.tunnel": "info.tunnel_bg",
+        }
+        for role, bg_role in expected_roles.items():
+            self.assertEqual(sys_row["roles"][role], bg_role)
+        _, _, by_id = roadsigns.tables()
+        crossing = np.array([[0, 0, 1, 0, rule("info.crossing_right"), 0, 0, 0, 1, 0, 0]], float)
+        tc = roadsigns.table(crossing, np.zeros(1), np.zeros(1), sys_row)
+        self.assertEqual(by_id["info.crossing_bg"][0], 107)
+        self.assertEqual(int(tc[0, 6]), by_id["info.crossing_bg"][0])
+        self.assertAlmostEqual(tc[0, 8], 0.45)
+        self.assertTrue(sys_row["zebra_both_sides"])
+        tags = lambda **kw: json.dumps({"highway": "crossing", **kw})  # noqa: E731
+        for kw in ({"crossing": "zebra"},
+                   {"crossing": "marked"},
+                   {"crossing_ref": "zebra"},
+                   {"crossing": "zebra", "crossing:signals": "yes"},
+                   {"crossing": "traffic_signals", "crossing:markings": "zebra"}):
+            self.assertTrue(roadsigns.is_zebra_crossing(tags(**kw)), kw)
+        for bad in (tags(crossing="zebra", foot="no"),
+                    tags(crossing="unmarked"),
+                    tags(crossing="marked", **{"crossing:markings": "no"}),
+                    tags()):
+            self.assertFalse(roadsigns.is_zebra_crossing(bad), bad)
 
     def test_a_yellow_field_takes_its_own_cells_of_the_one_atlas(self):
         """vienna_y (PL) and vienna_w share one atlas (2026-11-13): a warning triangle in PL takes its yellow cell
@@ -197,7 +227,9 @@ class Poles(unittest.TestCase):
         self.assertEqual(int(cz[0, 6]), by_id["warn.signals"][0])
         self.assertEqual(int(pl[1, 6]), int(cz[1, 6]))
         self.assertEqual(int(pl[1, 6]), by_id["reg.no_entry"][0])
-        self.assertTrue(all(len(roles["roles"]) <= c < roles["cols"] * roles["rows"] for c in yellow.values()))
+        role_cells = {r.get("cell", i) for i, r in enumerate(roles["roles"])}
+        self.assertTrue(all(0 <= c < roles["cols"] * roles["rows"] for c in yellow.values()))
+        self.assertTrue(role_cells.isdisjoint(yellow.values()))
         self.assertEqual(len(set(yellow.values())), len(yellow))
 
     def test_a_tile_of_roads_gives_signs_with_pole_and_slot(self):

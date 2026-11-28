@@ -65,6 +65,9 @@ def posted(mph_value, mph=True, face=STYLE_VIENNA):
     v = mph_value if mph else mph_value * 1.609344
     if face == STYLE_SWEDEN:
         return min(120.0, float(int(v / 10.0 + 0.5) * 10)) if v >= 25.0 else 0.0
+    if face == STYLE_BULGARIA:
+        # Art. 86(1): В26 displays a multiple of 10 km/h. Do not post a limit above the mapped value.
+        return float(min(140, int((v + 1e-6) / 10.0) * 10))
     return float(max(5, int(v / 5.0 + 0.5) * 5))
 
 
@@ -251,6 +254,36 @@ def c31_uv(value, cos, sin):
     return u / C31_SHEET, 1.0 - v / C31_SHEET
 
 
+def bulgaria_mesh(table, ranks, origin):
+    """Bulgarian В26 discs in BDS sizes, using the same mesh as other textured road signs."""
+    import roadsigns
+
+    roles, systems, by_id = roadsigns.tables()
+    town_mount, rural_mount = systems["countries"]["BG"]["mount"]
+    rows = []
+    for row, rank in zip(table, ranks):
+        x, y, ground_z, road_z, tx, ty, value, size, urban = row
+        face = by_id.get(f"speed.bg_{int(value)}")
+        if face is None:
+            continue
+        # Art. 8 and draft BDS 1517 Table Б.2. Road rank approximates the Bulgarian road class.
+        if size >= 3 or (not urban and rank >= RANK["trunk"]):
+            diameter = 0.90
+        elif size >= 2 or (not urban and rank >= RANK["secondary"]):
+            diameter = 0.70
+        elif size >= 1 or not urban or rank >= RANK["secondary"]:
+            diameter = 0.60
+        else:
+            diameter = 0.45
+        rows.append((x, y, ground_z, road_z, tx, ty, face[0], roadsigns.SHAPES["circle"], diameter,
+                     town_mount if urban else rural_mount))
+    if not rows:
+        return None
+    pts, tris, uvs, materials = fast._ef.road_sign_mesh(np.asarray(rows, np.float64), roles["cols"], roles["rows"],
+                                                        list(origin))
+    return pts, tris, uvs, ["bne_signs_vienna_w", roadsigns.METAL], materials
+
+
 def sweden_mesh(table, origin):
     """(positions, triangles, uvs, materials, material of each triangle) of C31 signs, or None: rows as
     speed_sign_mesh's (x, y, ground z, road z, travel x, travel y, value, size class, urban). In a sign's frame, as
@@ -351,6 +384,8 @@ def _speed_mesh(frame, box, elev, signs, decks, face):
     table = np.column_stack([signs[:, 0:2], z[:n], z[n:], signs[:, 2:4], signs[:, 4:6], signs[:, 8]])
     if face == STYLE_SWEDEN:
         return sweden_mesh(table, (float(box[0]), float(box[1]), 0.0))
+    if face == STYLE_BULGARIA:
+        return bulgaria_mesh(table, signs[:, 11], (float(box[0]), float(box[1]), 0.0))
     cp, glyph, cap = _glyphs()
     p, t, uv, mi = fast._ef.speed_sign_mesh(np.ascontiguousarray(table), _kernel_style(face), cp, glyph, cap,
                                             [float(box[0]), float(box[1]), 0.0])

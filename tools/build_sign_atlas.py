@@ -4,6 +4,7 @@ geometry, colours and symbols are exact and the artwork is ours (no third party'
 
     python tools/build_sign_atlas.py            writes mod/.../art/shapes/beamngEarth/bne_signs_<atlas>.color.png (one for
                                                 every system: variant_cells, sign_roles.json)
+    python tools/build_sign_atlas.py --paint-bg  updates only the Bulgarian faces in the shipped WebP
     python tools/build_sign_atlas.py --check    fails if a role has no drawing or a cell falls outside the sheet
 
 A cell is the unit square [-1, 1]^2 with y up. The sign's outline is cut by the mesh (native roadsigns.rs: outline(),
@@ -22,10 +23,13 @@ from PIL import Image, ImageDraw, ImageFont
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ROLES = os.path.join(ROOT, "server", "data", "sign_roles.json")
 OUT = os.path.join(ROOT, "mod", "beamng_earth", "levels", "beamng_earth", "art", "shapes", "beamngEarth")
+SOURCE = os.path.join(ROOT, "mod", "texture_sources", "levels", "beamng_earth", "art", "shapes", "beamngEarth",
+                      "bne_signs_vienna.color.webp")
 SS = 4                          # supersampling
 
 RED, BLUE, BLACK, WHITE = (196, 18, 32), (0, 72, 150), (24, 24, 24), (244, 244, 240)
 YELLOW, GREEN, GREY, AMBER = (250, 200, 10), (0, 140, 70), (120, 120, 120), (240, 160, 0)
+BG_GREEN = (0, 110, 60)         # dirsigns_styles.json BG motorway green
 TRI_TOP, TRI_BOTTOM = 0.90, -0.83       # the triangles' apex and base (native TRI_*)
 CORNER = 0.12                   # the triangles' and diamond's corner radius in cell units
 
@@ -650,6 +654,118 @@ def i_crossing(mirror):
     return go
 
 
+def d17(pen, _field):
+    """Bulgarian Д17, appendix 5 and draft BDS 1517 table A.5."""
+    blue_square(pen)
+    pen.poly([(0, .78), (-.85, -.68), (.85, -.68)], WHITE)
+    for i in range(5):
+        x = (i - 2) * .29
+        pen.poly([(x - .075, -.59), (x + .075, -.59), (x * .72 + .058, -.39), (x * .72 - .058, -.39)], BLACK)
+    pen.disc((.10, .40), .083, BLACK)
+    pen.poly([(-.01, .27), (.14, .29), (.15, .12), (.055, -.075), (-.13, -.048)], BLACK)
+    pen.line([(.055, .22), (.20, .08), (.35, .09)], .077, BLACK)
+    pen.line([(-.026, .21), (-.19, .11), (-.27, -.025)], .071, BLACK)
+    pen.line([(-.04, -.035), (-.17, -.235), (-.35, -.32)], .095, BLACK)
+    pen.line([(.006, -.036), (.16, -.18), (.245, -.344), (.328, -.344)], .097, BLACK)
+
+
+# Rounded stroke paths for the normal-width Bulgarian figures (draft BDS 1517 figure Г.9). Coordinates are relative
+# to each figure's centre and cap height. The black stroke is one sixth of that height.
+BG_DIGITS = {
+    "0": [[(-.12, -.36), (-.205, -.21), (-.205, .21), (-.12, .36), (0, .416), (.12, .36),
+           (.205, .21), (.205, -.21), (.12, -.36), (0, -.416), (-.12, -.36)]],
+    "1": [[(-.12, .25), (.075, .415), (.075, -.415)]],
+    "2": [[(-.20, .27), (-.12, .38), (.045, .415), (.18, .34), (.21, .19), (.15, .06),
+           (-.185, -.31), (-.21, -.415), (.22, -.415)]],
+    "3": [[(-.185, .34), (-.065, .415), (.09, .40), (.19, .31), (.19, .19), (.11, .085), (-.02, .04),
+           (.12, .018), (.21, -.086), (.21, -.255), (.12, -.383), (-.045, -.415), (-.165, -.37), (-.22, -.29)]],
+    "4": [[(.125, -.415), (.125, .415), (-.225, -.198), (.245, -.198)]],
+    "5": [[(.185, .415), (-.162, .415), (-.19, .033), (-.075, .12), (.072, .105), (.185, .02),
+           (.212, -.14), (.165, -.312), (.061, -.405), (-.092, -.415), (-.205, -.332)]],
+    "6": [[(.174, .366), (.06, .415), (-.086, .382), (-.196, .232), (-.214, -.08), (-.179, -.284),
+           (-.06, -.404), (.092, -.415), (.196, -.313), (.211, -.145), (.146, -.019), (.019, .023), (-.188, -.039)]],
+    "7": [[(-.196, .415), (.216, .415), (-.065, -.415)]],
+    "8": [[(0, .04), (-.149, .115), (-.185, .255), (-.137, .363), (0, .415), (.137, .363), (.185, .255),
+           (.149, .115), (0, .04), (-.163, -.045), (-.217, -.17), (-.184, -.31), (-.108, -.39), (0, -.415),
+           (.108, -.39), (.184, -.31), (.217, -.17), (.163, -.045), (0, .04)]],
+    "9": [[(-.174, -.366), (-.06, -.415), (.086, -.382), (.196, -.232), (.214, .08), (.179, .284),
+           (.06, .404), (-.092, .415), (-.196, .313), (-.211, .145), (-.146, .019), (-.019, -.023), (.188, .039)]],
+}
+
+
+BG_CURVES = {"0": ((0, 10),), "2": ((0, 5),), "3": ((0, 6), (6, 14)), "5": ((2, 10),),
+             "6": ((0, 10),), "8": ((0, 16),), "9": ((0, 10),)}
+
+
+def curve_points(points):
+    """Sample a Catmull–Rom spline through the curved part of a numeral's stroke."""
+    closed = points[0] == points[-1]
+    before = points[-2] if closed else points[0]
+    after = points[1] if closed else points[-1]
+    padded = [before, *points, after]
+    result = [points[0]]
+    for a, b, c, d in zip(padded, padded[1:], padded[2:], padded[3:]):
+        for step in range(1, 7):
+            t = step / 6
+            result.append(tuple((2 * q + (-p + r) * t + (2 * p - 5 * q + 4 * r - v) * t**2
+                                 + (-p + 3 * q - 3 * r + v) * t**3) / 2 for p, q, r, v in zip(a, b, c, d)))
+    return result
+
+
+def v26(value):
+    """Draw the red ring, white field and black figures of Bulgarian В26."""
+    def draw(pen, _field):
+        ring_sign(pen, band=.20)
+        digits = str(value)
+        height = .68 if len(digits) == 2 else .59
+        advances = [.40 if digit == "1" else .69 for digit in digits]
+        cursor = -height * sum(advances) / 2
+        for digit, advance in zip(digits, advances):
+            x = cursor + height * advance / 2
+            for path in BG_DIGITS[digit]:
+                for first, last in reversed(BG_CURVES.get(digit, ())):
+                    path = path[:first] + curve_points(path[first:last + 1]) + path[last + 1:]
+                pen.line([(x + height * dx, height * dy) for dx, dy in path], height / 6, BLACK)
+            cursor += height * advance
+    return draw
+
+
+def d5_motorway(end):
+    """Bulgarian Д5 / Д6: green motorway square (with red slash when end=True)."""
+    draw = i_motorway(end)
+    def go(pen, _field):
+        blue_square(pen, BG_GREEN)
+        draw(pen)
+    return go
+
+
+def d15_living(end):
+    """Bulgarian Д15 / Д16: blue living street square with white house, adult, child/ball and car."""
+    def go(pen, _field):
+        blue_square(pen)
+        pen.poly([(-0.80, -0.02), (-0.80, 0.42), (-0.52, 0.68), (-0.24, 0.42), (-0.24, -0.02)], WHITE)
+        pen.poly([(-0.24, -0.02), (-0.24, 0.22), (0.28, 0.22), (0.28, -0.02)], WHITE)
+        walker(pen, WHITE, lambda q: (q[0] * 0.30 + 0.08, q[1] * 0.30 - 0.46))
+        child(pen, WHITE, lambda q: (q[0] * 0.21 - 0.34, q[1] * 0.21 - 0.54))
+        pen.disc((-0.60, -0.66), 0.06, WHITE)
+        car_rear(pen, WHITE, lambda q: (q[0] * 0.35 + 0.56, q[1] * 0.35 - 0.54))
+        pen.poly([(-0.86, -0.82), (0.86, -0.82), (0.86, -0.74), (-0.86, -0.74)], WHITE)
+        if end:
+            pen.line([(-0.82, -0.72), (0.82, 0.72)], 0.14, RED, False)
+    return go
+
+
+def d9_tunnel(pen, _field):
+    """Bulgarian Д9: blue square with white arch, black tunnel portal and white dashed center line."""
+    blue_square(pen)
+    pen.disc((0, 0.02), 0.74, WHITE)
+    pen.poly([(-0.74, -0.80), (0.74, -0.80), (0.74, 0.02), (-0.74, 0.02)], WHITE)
+    pen.disc((0, -0.14), 0.50, BLACK)
+    pen.poly([(-0.50, -0.80), (0.50, -0.80), (0.50, -0.14), (-0.50, -0.14)], BLACK)
+    for y0, y1 in ((-0.74, -0.58), (-0.48, -0.34), (-0.24, -0.12)):
+        pen.poly([(-0.03, y0), (0.03, y0), (0.03, y1), (-0.03, y1)], WHITE)
+
+
 def i_tunnel(pen, _f):
     blue_square(pen)
     pen.poly(rounded(inset(square(), 0.84), 0.04), BLACK if False else WHITE)
@@ -749,7 +865,11 @@ DRAW = {
     "info.parking": blue(i_park), "info.bus_stop": blue(i_bus), "info.crossing_right": i_crossing(False),
     "info.crossing_left": i_crossing(True), "info.bus_lane": blue(i_bus_lane),
     "warn.chevron_right": chevron(1), "warn.chevron_left": chevron(-1), "info.bus_stop_cz": bus_cz,
-    "info.bus_stop_de": bus_de,
+    "info.bus_stop_de": bus_de, "info.crossing_bg": d17,
+    **{f"speed.bg_{v}": v26(v) for v in range(10, 141, 10)},
+    "info.motorway_bg": d5_motorway(False), "info.motorway_end_bg": d5_motorway(True),
+    "info.living_street_bg": d15_living(False), "info.living_street_end_bg": d15_living(True),
+    "info.tunnel_bg": d9_tunnel,
 }
 
 
@@ -781,7 +901,8 @@ def sheet(table):
     out = Image.new("RGB", (cols * px, rows * px), WHITE)
     base = FIELDS[next(iter(table["systems"].values()))]
     by_id = {r["id"]: r for r in table["roles"]}
-    for k, role in enumerate(table["roles"]):
+    for i, role in enumerate(table["roles"]):
+        k = role.get("cell", i)
         out.paste(draw_cell(table, role, base), ((k % cols) * px, (k // cols) * px))
     for field, cells in table.get("variant_cells", {}).items():
         for rid, k in cells.items():
@@ -801,7 +922,9 @@ def field_dependent(table):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
-    ap.add_argument("--check", action="store_true")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true")
+    mode.add_argument("--paint-bg", action="store_true")
     ap.add_argument("--out", default=OUT)
     a = ap.parse_args()
     table = roles()
@@ -812,13 +935,28 @@ def main():
         print(f"roles without a drawing: {missing}; drawings without a role: {extra}", file=sys.stderr)
         return 1
     cells = [c for v in table.get("variant_cells", {}).values() for c in v.values()]
-    if (len(cells) != len(set(cells)) or any(c < len(ids) or c >= table["cols"] * table["rows"] for c in cells)
+    role_cells = [role.get("cell", i) for i, role in enumerate(table["roles"])]
+    occupied = role_cells + cells
+    if (len(occupied) != len(set(occupied)) or any(not 0 <= c < table["cols"] * table["rows"] for c in occupied)
             or {f: sorted(v) for f, v in field_dependent(table).items()}
             != {f: sorted(table.get("variant_cells", {}).get(f, {})) for f in list(table["systems"].values())[1:]}):
         print("variant_cells: not exactly the roles drawn differently on each field colour, or cells taken twice / "
               "outside the sheet", file=sys.stderr)
         return 1
     if a.check:
+        return 0
+    if a.paint_bg:
+        px, cols = table["cell_px"], table["cols"]
+        with Image.open(SOURCE) as original:
+            atlas = original.convert("RGB")
+        if atlas.size != (px * cols, px * table["rows"]):
+            raise ValueError("the shipped atlas does not match the role table")
+        for role in table["roles"]:
+            rid = role["id"]
+            if rid.endswith("_bg") or rid.endswith("_end_bg") or rid.startswith("speed.bg_"):
+                k = role["cell"]
+                atlas.paste(draw_cell(table, role, WHITE), ((k % cols) * px, (k // cols) * px))
+        atlas.save(SOURCE, lossless=True, method=6)
         return 0
     path = os.path.join(a.out, f"bne_signs_{table['atlas']}.color.png")
     sheet(table).quantize(colors=224, dither=Image.NONE).save(path, optimize=True)
