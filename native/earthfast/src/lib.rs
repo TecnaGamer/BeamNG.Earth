@@ -7867,6 +7867,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // twig cards' opacity mips keep their drawn share: no LOD pop)
     // 649: the M5 round 8 kernels above (roadsys_kept_ends / approach_run / ramp_dz, embank_lift / along), so that a
     // 644 module, which lacks them, fails fast.require
-    m.add("VERSION", 649)?;
+    // 662: rail_profile's 12th constant (TUNNEL_NEED_M: a rail tunnel's bed under the ground, railprof tunnel_bed) and
+    // FarState.forget_shown (a far tile the mod never had: sent again, the user's report #1, 2026-11-28)
+    m.add("VERSION", 662)?;
     Ok(())
 }

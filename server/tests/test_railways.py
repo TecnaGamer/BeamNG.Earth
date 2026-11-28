@@ -190,6 +190,55 @@ class RailwayTest(unittest.TestCase):
         self.assertLess(float(under[:, 2].max()), 10.0 + 12.0 * 0.4, "the bed runs straight between the portals, not over the hill")
         self.assertTrue((M == mats.index(railways.CONCRETE)).sum() > ((np.asarray(off[4]) == off[3].index(railways.CONCRETE)).sum() if off else 0))
 
+    def test_a_long_rail_tunnel_seen_in_part_runs_under_the_street(self):
+        """The user's report #8 (2026-11-28, Baltimore): the Howard Street Tunnel, one 2.6 km way, was laid straight
+        between the two points of the street where the tile's window clipped it, so its tube stood at the street: an
+        open trench with walls (its vault drawn from inside only) and holes in the ground over it. A clipped end is no
+        portal: the bed keeps the tube and its cover under the ground (railprof.rs tunnel_bed)."""
+        f = features([[(-2000.0, 100.0), (3000.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                     flags=[(0, "is_tunnel", 0.1, 0.9)])
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True):
+            parts = railways.parts(FRAME, [f], roads.tile_bbox(0, 0), clip=True)
+            self.assertEqual([p[2] for p in parts], ["tunnel"], "only the tunnel near the tile")
+            (zb, _zg), = railways.profile(parts, flat)
+        np.testing.assert_allclose(zb, 10.0 - railways.TUNNEL_NEED_M, atol=1e-9,
+                                   err_msg="the vault and its cover under the street, not a chord along it")
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True), \
+                unittest.mock.patch.object(railways, "cells_near", lambda *a, **k: [0]):
+            got = railways.tunnel_hole_parts(FRAME, lambda k: f, lambda la, lo: np.full(np.shape(la), 10.0),
+                                             roads.tile_bbox(0, 0))
+        n, sq = 256, 1.0
+        mask = railways.tunnel_hole_mask(got, np.full((n, n), 10.0), 128.0, 128.0, sq)
+        self.assertFalse(mask.any(), "no hole in the street over a deep tunnel")
+
+    def test_a_rail_tunnel_leaves_a_portal_in_flat_ground_at_the_grade(self):
+        """From a portal in flat ground the bed runs down at the line's grade until the tube has its cover, then stays
+        under the ground: the ground part before it keeps its own bed."""
+        f = features([[(-300.0, 100.0), (2000.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                     flags=[(0, "is_tunnel", 400.0 / 2300.0, 1.0)])
+        box = (0.0, 0.0, 800.0, 256.0)
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True):
+            parts = railways.parts(FRAME, [f], box, clip=True)
+            prof = railways.profile(parts, flat)
+        kinds = [p[2] for p in parts]
+        self.assertEqual(sorted(kinds), ["ground", "tunnel"])
+        t = kinds.index("tunnel")
+        xy, zb = parts[t][3], np.asarray(prof[t][0])
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        if xy[0, 0] > xy[-1, 0]:        # (from the portal)
+            s, zb = s[-1] - s, zb
+        self.assertAlmostEqual(float(zb[np.argmin(s)]), 10.0, delta=1e-6, msg="held at the portal's bed")
+        need = railways.TUNNEL_NEED_M
+        near = s < need / railways.GRADE - 5.0
+        # (within one step's rise of the straight ramp: the cover is had from the first point past need / GRADE)
+        np.testing.assert_allclose(zb[near], 10.0 - railways.GRADE * s[near], atol=railways.GRADE * railways.STEP_M + 1e-6,
+                                   err_msg="down from the portal at the grade")
+        order = np.argsort(s)
+        self.assertLessEqual(float(np.abs(np.diff(zb[order]) / np.diff(s[order])).max()), railways.GRADE + 1e-9)
+        deep = s > need / railways.GRADE + 5.0
+        self.assertTrue(deep.any())
+        np.testing.assert_allclose(zb[deep], 10.0 - need, atol=1e-6, err_msg="then under the ground with its cover")
+
     def test_rail_tunnel_holes_cut_the_hillside_at_the_portals(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
                      flags=[(0, "is_tunnel", 0.3, 0.7)])

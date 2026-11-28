@@ -157,6 +157,40 @@ class StateViewTest(unittest.TestCase):
         self.assertEqual(far.sent, {})
         self.assertEqual(got, [({"type": "far_remove", "anchorId": 1, "key": t.key}, 0)])
 
+    def test_a_tile_the_mod_never_had_is_sent_again(self):
+        """far_missing (the user's report #1, 2026-11-28: holes to the sky at the Stelvio, swap groups run without
+        adds the mod never had): forget_shown takes them out of what is shown under the anchor, and the next regroup
+        has a group adding each again (to build and send); another anchor's or an unknown key changes nothing."""
+        far = earthd.msgs.FarState(earthd._far_cfg())
+        kids = [ff.tile_of(k) for k in ("0_0_0", "0_1_0", "0_0_1", "0_1_1")]
+        far.set_desired({t.key: t for t in kids})
+        far.set_shown({(3, t.key): t.bbox for t in kids})
+        conn = SimpleNamespace(send=lambda m: None)
+        far.regroup(conn, 3, 0.0, 0.0, None, [], 0, None)
+        self.assertEqual(far.groups, [])
+        self.assertEqual(far.forget_shown(3, ["0_1_1", "9_9_9"]), 1)
+        self.assertEqual(far.forget_shown(4, ["0_0_0"]), 0)
+        self.assertEqual(set(far.shown), {(3, t.key) for t in kids[:3]})
+        far.regroup(conn, 3, 0.0, 0.0, None, [], 0, None)
+        self.assertEqual(far.groups, [(["0_1_1"], [])])
+        self.assertEqual([t.key for t in far.queue], ["0_1_1"])
+
+    def test_connection_far_missing(self):
+        """Connection.far_missing: the active anchor's keys forgotten as shown and the groups made again (_regroup);
+        a message for another anchor or without keys is ignored."""
+        far = earthd.msgs.FarState(earthd._far_cfg())
+        t = ff.tile_of("0_2_2")
+        far.set_desired({t.key: t})
+        far.set_shown({(5, t.key): t.bbox})
+        calls = []
+        conn = SimpleNamespace(active=5, far=far, _far=lambda: far, _regroup=lambda: calls.append("regroup"),
+                               wake=SimpleNamespace(set=lambda: calls.append("wake")))
+        earthd.Connection.far_missing(conn, {"anchorId": 4, "keys": [t.key]})
+        earthd.Connection.far_missing(conn, {"anchorId": 5})
+        self.assertEqual((calls, far.is_shown((5, t.key))), ([], True))
+        earthd.Connection.far_missing(conn, {"anchorId": 5, "keys": [t.key]})
+        self.assertEqual((calls, far.is_shown((5, t.key))), (["regroup", "wake"], False))
+
     def test_rebase_removes_old_key_after_its_new_anchor_swap(self):
         far = earthd.msgs.FarState(earthd._far_cfg())
         tile, outer = ff.tile_of("0_0_0"), ff.tile_of("6_5_4")

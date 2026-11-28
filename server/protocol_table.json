@@ -249,6 +249,13 @@
    "doc": "BeamMP shared generation (peerwork.py, mpsession.lua): our world server serves our group; the players on our anchor ({id, host, port, code, weight} each). (Commented out 2026-10-27: shared world building is off.) roads (roads.py; additive): the mod removed its roads (switched off and on again): send them again",
    "fields": {}
   },
+  "far_missing": {
+   "doc": "the far_swap adds the mod never had when their group was due (farfield.lua groupReady; additive, 2026-11-28): forgotten as shown, sent again (earthd Connection.far_missing)",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "keys": {"type": ["list", "dict"]}
+   }
+  },
   "world_reset": {
    "doc": "the mod's level started again after another level in the same game: forget what was sent",
    "fields": {}

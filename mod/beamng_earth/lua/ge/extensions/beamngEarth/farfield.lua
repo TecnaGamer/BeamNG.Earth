@@ -176,6 +176,8 @@ local block = nil       -- committed terrain block { cx, cy, x0, y0, x1, y1, flo
 local anchorId = nil    -- current (committed) anchor
 local session = nil     -- server session of the current anchor (switchAnchor; nil = not told)
 local doneReceived = false
+local missingAsked = {} -- key -> clock when far_missing asked for it again (current anchor; groupReady)
+local missingOut = nil  -- keys to ask for (takeMissing: core.lua sends far_missing), nil when none
 local seqN = 0          -- arrival counter of far_tile messages
 local serial = 0        -- object name counter
 local clock = 0         -- s, transition clock (advanced by update)
@@ -710,8 +712,13 @@ local function minPendingSeq()
   return m
 end
 
--- Every add loaded (or failed). An add never received makes the group wait (no hole); only once
--- the server said far_done and nothing is loading does such a group run without it (server error).
+-- Every add loaded (or failed). An add never received makes the group wait (no hole). Once the server said far_done
+-- and nothing is loading, such an add is one the server counts as sent that the mod never had (the user's report #1,
+-- 2026-11-28: big holes to the sky at the Stelvio, 536 such adds in one session's log, each group run without its add
+-- and its removed tiles gone): it is asked for again (far_missing: the server forgets it as shown and sends it again)
+-- and the group waits for it, the tiles it replaces still shown, up to MISSING_WAIT_S; only then does it run without it.
+M.MISSING_WAIT_S = 15
+M.MISSING_ASK_S = 5     -- s before a key asked for and still missing is asked for again
 -- The 3D map (map3d.lua: setPreview): a waiting group's tiles shown as each one loads, lifted over the coarse tiles
 -- they will replace (the user, 2026-11-07: "it still takes way to long to load detailed terrain as i zoom in": a view's
 -- new tiles waited, loaded but hidden, for their whole group: ~125 of them for 15 s over Memphis, then one pop). The
@@ -779,15 +786,38 @@ local function previewPending()
 end
 
 local function groupReady(g)
+  local missing = false
   for _, key in ipairs(g.add) do
     local a = pending[key]
     if a then
       if not a.loaded and not a.failed then return false end
-    elseif not live[key] and not (doneReceived and nQueued == 0) then
-      return false
+    elseif not live[key] then
+      if not (doneReceived and nQueued == 0) then return false end
+      missing = true
     end
   end
-  return true
+  if not missing then return true end
+  g.missingAt = g.missingAt or clock
+  if clock - g.missingAt >= M.MISSING_WAIT_S then return true end -- (never sent again: run without it, as before)
+  for _, key in ipairs(g.add) do
+    if not pending[key] and not live[key] then
+      local t = missingAsked[key]
+      if not t or clock - t >= M.MISSING_ASK_S then
+        missingAsked[key] = clock
+        missingOut = missingOut or {}
+        missingOut[#missingOut + 1] = key
+        counters.missingAsked = (counters.missingAsked or 0) + 1
+      end
+    end
+  end
+  return false
+end
+
+-- The keys to ask the server for again (far_missing), once each; nil when none. (core.lua, with the pose.)
+function M.takeMissing()
+  local out = missingOut
+  missingOut = nil
+  return out
 end
 
 -- In view (camera cone + margin, at any distance) and the nearest distance, over instances.
@@ -989,6 +1019,7 @@ function M.onTile(msg)
     return
   end
   local key = tostring(msg.key)
+  missingAsked[key] = nil
   local prev = pending[key]
   if prev then doom(prev, true) end -- re-sent before it was shown: the newer one wins
   seqN = seqN + 1
@@ -1337,6 +1368,7 @@ switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
     session = newSession
   end
   doneReceived = false
+  missingAsked, missingOut = {}, nil
   if blk then
     setBlock(blk.cx, blk.cy, blk)
     for _, inst in pairs(old) do applyCover(inst, false) end
@@ -1728,6 +1760,7 @@ function M.forget()
   mainQ, mH, mT, preQ, pH, pT, nQueued = {}, 1, 0, {}, 1, 0, 0
   groups, activeGroups, removals, rH, rT = {}, 0, {}, 1, 0
   anchorId, doneReceived, block, session = nil, false, nil, nil
+  missingAsked, missingOut = {}, nil
   matOf, doomedAnchor, doomedSession, doomedFolder = {}, {}, {}, {}
   spares, spareQ, sH, sT, nSpares = {}, {}, 1, 0, 0
   slotHolder, holderPath = {}, {}
