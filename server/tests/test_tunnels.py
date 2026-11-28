@@ -484,7 +484,8 @@ class PortalClearTest(unittest.TestCase):
         return out
 
     def test_end_under_a_road_carried_past_it(self):
-        (a, b), = self.ends([[(0, -40), (0, 7)], [(-200, 0), (200, 0)]], ["service", "trunk"], [(0, "is_tunnel")])
+        with mock.patch.object(roads, "MAPPED_RANGES", lambda: False):     # (the default mode's rule)
+            (a, b), = self.ends([[(0, -40), (0, 7)], [(-200, 0), (200, 0)]], ["service", "trunk"], [(0, "is_tunnel")])
         hw = roads.carriageway("trunk", "paved", False) / 2
         self.assertAlmostEqual(a[1], -40.0, delta=0.1, msg="the far end stays")
         self.assertGreaterEqual(b[1], hw + grading.T_MAX - 0.1, "past the road's graded ground")
