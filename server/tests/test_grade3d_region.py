@@ -107,6 +107,34 @@ def test_a_block_is_solved_once():
     assert region.block(pl, 0, 0) is a and a.prof
 
 
+def test_a_block_with_no_answer_is_solved_once_too(monkeypatch, tmp_path):
+    # (Pregerson's block, 6-10 min a solve, was solved again by every cell asking for it: kept, its NotSolved raised)
+    import plancache
+    import pytest
+    from grade3d import solve
+    calls = []
+
+    def none(planner, bx, by):
+        calls.append((bx, by))
+        raise solve.NotSolved("grade3d: block has no answer: these cannot hold together")
+
+    monkeypatch.setattr(region, "solve_block", none)
+    pl = _Planner([])
+    for _ in range(3):
+        with pytest.raises(solve.NotSolved, match="no answer"):
+            region.block(pl, 2, 3)
+    assert calls == [(2, 3)]
+    # (and through the plan cache the run's processes share: another process reads it, solves nothing)
+    pl.shared, pl.region = plancache.PlanCache(str(tmp_path), "t"), (5, 6)
+    with pytest.raises(solve.NotSolved):
+        region.block(pl, 4, 4)
+    other = _Planner([])
+    other.shared, other.region = plancache.PlanCache(str(tmp_path), "t"), (5, 6)
+    with pytest.raises(solve.NotSolved, match="cannot hold together"):
+        region.block(other, 4, 4)
+    assert calls == [(2, 3), (4, 4)]
+
+
 class _Cell:
     """What a planner's _shape_members reads of a cell: its plan (one track, on the ground then on a deck) and its nodes."""
 
