@@ -292,6 +292,9 @@ M.CATALOG = {
   streetlight_high_mast = { { '/levels/driver_training/art/shapes/buildings/s_light_pole_high_mast', 18.03 } },
   streetlight_straight_mast = { { '/levels/driver_training/art/shapes/buildings/s_light_pole', 12.25 } },
   streetlight_double_arm = { { '/art/shapes/objects/pole_light_double', 13.76 } },
+  -- a mapped lamp in a square or pedestrian area, or mapped low: the small island's park post (3.5 m, no arm;
+  -- server worldprops.PED_LAMP; the user, 2026-11-28: "smaller pedestrian lights")
+  streetlight_pedestrian = { { '/levels/small_island/art/shapes/buildings/si_lampost', 3.48 } },
   high_mast_light = { { '/levels/beamng_earth/art/shapes/beamngEarth/bne_lamp_lens', 1.0 } },   -- (a high mast's lens)
   streetlight = { { '/art/shapes/garage_and_dealership/Clutter/eca_lamppost', 9.0 } },
   -- the local lamp posts of Europe and its neighbours (server citylamps.py; tools/build_city_lamps.py)
