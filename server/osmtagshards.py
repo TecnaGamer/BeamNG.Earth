@@ -438,6 +438,19 @@ class TagShards:
                     self._inflight.pop(k, None)
                 ev.set()
 
+    def on_disk(self, built, key):
+        """Is map cell key's tile of build built on disk (no network; False when this process has not read that
+        build's manifest yet: its zoom unknown)? A saved area's step (areas.py "osmtags")."""
+        with self._lock:
+            man = self._man
+        if man is None or man[0] != built:
+            return False
+        z = man[1]["zoom"]
+        if key.z < z:
+            return False
+        x, y = key.x >> (key.z - z), key.y >> (key.z - z)
+        return os.path.exists(os.path.join(self._dir(built), "tiles", f"{x}_{y}.otg"))
+
     def clear_memory(self):
         with self._lock:
             self._mem.clear()

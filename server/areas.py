@@ -425,22 +425,29 @@ class Areas:
             pass
 
     # --- a done area's validity -----------------------------------------------------------------------
-    def validity(self, mode=DEFAULT_MODE):
-        """The stamp of what decides whether a done area's files are still the ones this server reads: the code's key
-        (revisit.code_key: every update, the build switches), where the map data's cells live (each layer's folder:
-        the pipeline and layer versions, the map source and its format, the release), the CIP build's release (its
-        cells answer for the map data), the measured buildings' folder, and for "world" the settings and data
-        versions the world's keys hold (earthd.Server.world_signature). A done area whose stamp is another is walked
-        again (recheck): what is on disk is counted, the rest fetched (GitHub #1573: a route done before 1.10 stayed
-        done after it, its road cells in a folder 1.10 no longer reads, so driving it downloaded and built
-        everything). Deterministic (sorted JSON); never raises."""
+    def validity(self, a):
+        """The stamp of what decides whether area a's files, once done, are still the ones this server reads and
+        fetches: the code's key (revisit.code_key: every update, the build switches), where the map data's cells live
+        (each layer's folder: the pipeline and layer versions, the map source and its format, the release), the CIP
+        build's release (its cells answer for the map data), the measured buildings' folder, and the area's own plan
+        inputs: the imagery chain and its zoom there, and the DEM zoom under each of its z6 tiles (Mapterhorn's file
+        list). A done area whose stamp is another is walked again (recheck): what is on disk is counted, the rest
+        fetched (GitHub #1573: a route done before 1.10 stayed done after it, its road cells in a folder 1.10 no
+        longer reads, so driving it downloaded and built everything).
+        Only what is decided when the server starts: not the player's settings (they come with the mod's messages,
+        after the start) nor the weekly data builds a run picks later (OSM tags, rails, lanes): a "world" area's
+        geotiles are checked against their own keys, which hold those, at every pass (geo_prebuilt), and a stamp
+        holding them would walk every done world area at every start. None while an input is not decided yet (the
+        code key, Mapterhorn's file list not had yet): no re-check then. Deterministic (sorted JSON); never raises;
+        takes no lock of this class (it reads the map data's and the DEM's)."""
         import hashlib
+        mode = a.get("mode", DEFAULT_MODE)
         parts = {"store": STORE_VERSION, "mode": mode}
         try:
             import revisit
             parts["code"] = revisit.code_key()
-        except Exception as e:      # (no key: a stamp that never matches a stored one is safe, a walk too many)
-            parts["code"] = f"none:{type(e).__name__}"
+        except Exception:
+            return None
         md = self.s.mapdata
         if md is not None and hasattr(md, "path"):
             import mapcells
@@ -451,49 +458,71 @@ class Areas:
             parts["cip"] = getattr(cip, "release", None) if cip is not None else None
             src = getattr(md, "bdtopo", None)
             parts["bdtopo"] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
-        if "world" in MODES.get(mode, ()) and hasattr(self.s, "world_signature"):
-            try:
-                parts["world"] = self.s.world_signature()
-            except Exception as e:
-                parts["world"] = f"none:{type(e).__name__}"
+        box = (a["s"], a["w"], a["n"], a["e"])
+        tiles = route_tiles(a["route"]) if a.get("route") else box_tiles(box)
+        try:
+            hm = self._hm_zooms(box, strict=True)
+            if hm is None:
+                return None
+            parts["dem"] = [hm(x, y) for x, y in tiles(6, 0)]
+            im = self.s.imagery
+            parts["img"] = ([[s.name for s in im.chain], self._img_zoom(box)] if im is not None
+                            and hasattr(im, "chain") else None)
+        except Exception as e:      # (an input that cannot be read now: not decided)
+            log.debug("areas: %s stamp: %s: %s", a.get("id"), type(e).__name__, e)
+            return None
         return hashlib.sha1(json.dumps(parts, sort_keys=True, default=repr).encode()).hexdigest()[:20]
 
     def recheck(self):
-        """Done areas whose stamp (validity) is not this server's: queued again, to be walked (the download thread's
-        start). Their failed passes start again; the note says why."""
-        stamps = {}
+        """Done areas whose stamp (validity) is not this server's: queued again, to be walked, their imagery squares'
+        list (<id>.done) dropped (a square is looked at again: its tiles on disk are counted, the rest fetched), their
+        failed passes started again; the note says why. An area whose stamp is not decided yet is left for the next
+        call. True when every done area has been looked at (the download thread calls it until then, lazily: before
+        it picks an area, not at the server's start alone)."""
+        with self.lock:
+            todo = [a for a in self.areas if a["complete"] and not a.get("_checked")]
+        stamps = [(a, self.validity(a)) for a in todo]      # (no lock held: validity reads the map data's)
         changed = False
         with self.lock:
-            for a in self.areas:
-                if not a["complete"]:
+            for a, v in stamps:
+                if v is None or a not in self.areas:
                     continue
-                mode = a.get("mode", DEFAULT_MODE)
-                if mode not in stamps:
-                    stamps[mode] = self.validity(mode)
-                if a.get("valid") == stamps[mode]:
+                a["_checked"] = True
+                if not a["complete"] or a.get("valid") == v:
                     continue
-                log.info("areas: %s was done with other cache formats or settings (an update): checked again", a["id"])
+                log.info("areas: %s was done with other cache formats or plan inputs (an update): checked again",
+                         a["id"])
                 a["complete"], a["retry_at"], a["failedPasses"], a["unavailable"] = False, 0.0, 0, 0
                 a["done"] = 0
+                try:
+                    os.remove(self._done_path(a["id"]))
+                except OSError:
+                    pass
                 if not a["paused"]:
                     a["state"], a["msg"] = "queued", "checking again: the app or its data changed since it was done"
                 changed = True
             if changed:
                 self._save()
+            left = any(a["complete"] and not a.get("_checked") for a in self.areas)
         if changed:
             self.pin_at = -1e18
             self._changed(force=True)
+        return not left
 
     # --- the plan and its estimate ----------------------------------------------------------------------
-    def _hm_zooms(self, box):
-        """x6, y6 -> the near terrain's DEM zoom there (earthd.new_anchor's, capped where Mapterhorn has less)."""
+    def _hm_zooms(self, box, strict=False):
+        """x6, y6 -> the near terrain's DEM zoom there (earthd.new_anchor's, capped where Mapterhorn has less).
+        strict: None when the DEM has a file list to read and it cannot be had now (validity: not decided)."""
         import dem as demmod
         lat = (box[0] + box[2]) / 2
         hm = demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM)
+        own = hasattr(self.s.dem, "_coverage")
         try:        # (Mapterhorn's file list: on disk, read again weekly; None when it cannot be had)
-            cov = self.s.dem._coverage() if hasattr(self.s.dem, "_coverage") else demmod._coverage.get("index")
+            cov = self.s.dem._coverage() if own else demmod._coverage.get("index")
         except Exception:
             cov = None
+        if strict and own and cov is None:
+            return None
 
         def zoom(x6, y6):
             cap = cov.get((x6, y6), demmod.GLOBAL_ZOOM) if cov is not None else demmod.GLOBAL_ZOOM
@@ -530,17 +559,24 @@ class Areas:
         raise ValueError(f"unknown area phase {phase!r}")
 
     def _optional_steps(self, tiles):
-        """The data phase's optional per-cell records (after the cells): France's measured buildings (bdtopo.py) for
-        the buildings cells there ("bdtopo", CELL_Z, x, y; their own steps, so one that cannot be had is asked again
-        later without holding the cell's map data: GitHub #1573, they were asked inside the buildings cell's step at a
-        kind the WFS's policy refused, and that never told the area)."""
+        """The data phase's optional per-cell records (after the cells), each a step of its own so one that cannot be
+        had is asked again later without holding the cell's map data: the OSM road tags joined into the roads at their
+        decode ("osmtags", CELL_Z, x, y: the run's weekly tag shard tile; a tag host down left the roads cell done
+        without them), France's measured buildings for the buildings cells there ("bdtopo"; GitHub #1573: asked inside
+        the buildings cell's step at a kind the WFS's policy refused, and that never told the area)."""
         md = self.s.mapdata
-        src = getattr(md, "bdtopo", None) if md is not None else None
-        if src is None or "buildings" not in area_layers():
+        if md is None:
             return []
         import mapcells
-        return [("bdtopo", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
-                if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
+        out = []
+        layers = area_layers()
+        if "roads" in layers and hasattr(md, "osm_tags_predownload"):
+            out += [("osmtags", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)]
+        src = getattr(md, "bdtopo", None)
+        if src is not None and "buildings" in layers:
+            out += [("bdtopo", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
+                    if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
+        return out
 
     def steps(self, box, mode=DEFAULT_MODE, route=None):
         """Every step of an area's job: its mode's phases in order."""
@@ -568,6 +604,9 @@ class Areas:
         if kind == "bdtopo":
             import mapcells
             return self.s.mapdata.bdtopo.on_disk(mapcells.CellKey(step[1], step[2], step[3]))
+        if kind == "osmtags":
+            import mapcells
+            return self.s.mapdata.osm_tags_on_disk(mapcells.CellKey(step[1], step[2], step[3]))
         if kind == "fuel":
             cached = getattr(self.s.mapdata, "osm_fuel_cached", None)
             if cached is None:
@@ -609,7 +648,7 @@ class Areas:
         im = self.s.imagery
         sizes = self._sizes()
         req = {}
-        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0}
+        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "osmtags": 0}
         dl = disk = 0.0
         for st in steps:
             if st[0] == "cell":
@@ -626,9 +665,13 @@ class Areas:
                     missing["fuel"] += 1
                     req["data.openstreetmap.us"] = req.get("data.openstreetmap.us", 0) + 3
                     dl += 25e3
+            elif st[0] == "osmtags":    # (the OSM road tags: one shard tile for many cells, ~0.1 MB; counted per cell)
+                if not self._present(st):
+                    missing["osmtags"] += 1
+                    dl += 2e4
             elif st[0] == "bdtopo":     # (France's measured buildings: a WFS page or two a cell, ~0.3 MB)
                 if not self._present(st):
-                    missing["fuel"] += 1
+                    missing["bdtopo"] += 1
                     req["data.geopf.fr#ign_wfs"] = req.get("data.geopf.fr#ign_wfs", 0) + 1
                     dl += 3e5
         cells = len(missing["cell"])
@@ -666,7 +709,8 @@ class Areas:
             hosts.append([host, int(r), round(d, 2)])
         seconds = n_req * REQUEST_S + cells * CELL_S + geo_missing * WORLD_TILE_S
         return {"ok": True, "km2": round(km2, 2), "items": len(steps),
-                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"],
+                "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"] + missing["bdtopo"]
+                + missing["osmtags"],
                 "downloadBytes": int(dl), "diskBytes": int(disk), "seconds": int(seconds), "days": round(days, 2),
                 "hosts": hosts, "excluded": sorted(excluded), "worldTiles": len(geo), "worldMissing": geo_missing}
 
@@ -922,14 +966,17 @@ class Areas:
         return None
 
     def _run(self):
-        try:
-            self.recheck()
-        except Exception:
-            log.exception("areas: recheck")
+        rechecked = False
         while not self.closed:
             try:
                 if time.monotonic() - self.pin_at >= PIN_EVERY_S:
                     self.count_pinned()
+                if not rechecked:       # (lazily, until every done area's stamp was decided: validity)
+                    try:
+                        rechecked = self.recheck()
+                    except Exception:
+                        log.exception("areas: recheck")
+                        rechecked = True
                 a = self._next()
                 if a is None:
                     self.wake.wait(30.0)
@@ -983,9 +1030,11 @@ class Areas:
             time.sleep(min(30.0, spent * (1.0 / DUTY_DRIVE - 1.0)))
 
     def _pass(self, a):
-        """One walk over the area's plan: what is on disk is counted, the rest fetched."""
+        """One walk over the area's plan: what is on disk is counted, the rest fetched. The stamp (validity) is taken
+        before the plan: the one stored when the area is done is that of the inputs the walk was planned with."""
         box = (a["s"], a["w"], a["n"], a["e"])
         mode = a.get("mode", DEFAULT_MODE)
+        stamp = self.validity(a)        # (no lock held: it reads the map data's and the DEM's)
         steps = self.steps(box, mode, a["route"])
         done_imgs = self._done_set(a["id"])
         with self.lock:
@@ -1056,7 +1105,7 @@ class Areas:
             else:
                 a["unavailable"], a["why"] = failed + short, why if failed or short else ""
                 a["complete"], a["state"], a["done"] = True, "done", a["total"]
-                a["valid"] = self.validity(mode)
+                a["valid"], a["_checked"] = stamp or "", True
                 a["msg"] = unavailable_msg(failed + short, a["why"]) if failed or short else ""
                 if failed or short:
                     log.info("areas: %s done with %d items unavailable after %d passes (%s)", a["id"],
@@ -1201,16 +1250,21 @@ class Areas:
                 import mapcells
                 fetch(mapcells.CellKey(st[1], st[2], st[3]), kind="predownload")
             return
-        if kind == "bdtopo":
+        if kind in ("bdtopo", "osmtags"):
             # (optional: a refusal that passes is waited for as any; any other failure leaves the cell short, its map
             # data kept, asked again later: never a reason for the whole area to wait)
             import mapcells
+            key = mapcells.CellKey(st[1], st[2], st[3])
             try:
-                self.s.mapdata.bdtopo.load(mapcells.CellKey(st[1], st[2], st[3]), "predownload", raise_errors=True)
+                if kind == "bdtopo":
+                    self.s.mapdata.bdtopo.load(key, "predownload", raise_errors=True)
+                else:
+                    self.s.mapdata.osm_tags_predownload(key)
             except (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline):
                 raise
             except Exception as e:
-                raise Short(f"France's measured buildings: {reason(e)}") from e
+                what = "France's measured buildings" if kind == "bdtopo" else "OpenStreetMap road tags"
+                raise Short(f"{what}: {reason(e)}") from e
             return
         if kind == "cell":
             import mapcells

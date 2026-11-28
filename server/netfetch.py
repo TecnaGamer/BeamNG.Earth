@@ -470,6 +470,9 @@ POLICIES["data.geopf.fr#ign_wfs"] = replace(POLICIES["data.geopf.fr"], rate=25.0
                                             daily_budget=100000, gzip=True, offline_ok=True)
 POLICIES["data.geopf.fr"] = replace(POLICIES["data.geopf.fr"], rate=_IGN_RATE, burst=2.0 * _IGN_RATE,
                                     max_conc=max(12, int(_IGN_RATE / 2)), daily_budget=100000)
+# A saved area's pre-download of Mapterhorn's endpoint (dem.py: only once the regional archives are out): a lane of its
+# own, its own day (PREDOWNLOAD_SHARE of it), so a long route never spends the endpoint's (GitHub #1573 review)
+POLICIES["tiles.mapterhorn.com#predl"] = replace(POLICIES["tiles.mapterhorn.com"], max_conc=8, daily_budget=8000)
 DEFAULT_POLICY = HostPolicy()
 
 # What each source gives the world, and what the player gets while it does not answer (the user, 2026-10-27: "in case

@@ -1364,6 +1364,46 @@ class MapData:
             return _NoTags(({}, []))
 
     # --- the OSM road tags joined at the decode (roads 10: the layer file is Overture's alone) ------------------------
+    def osm_tags_on_disk(self, key):
+        """Is road cell key's OSM tag tile of the run's shards on disk (no network)? True when the run reads no shards
+        (off, none published for it: the Layercake file, read by the decode itself), False while that is not known."""
+        import osmtagshards
+        key = _key(key)
+        sh = self._osm_shards()
+        if sh is None or key.z != mapcells.ZOOM:
+            return True
+        built = sh.build_in_use(network=False)
+        if built is None:
+            return False
+        if not built:
+            return True
+        try:
+            return sh.on_disk(built, key)
+        except (OSError, KeyError, TypeError) as e:     # (a manifest of another layout: fetched again)
+            log.debug("osmtags on disk %s: %s: %s", key, type(e).__name__, e)
+            return False
+
+    def osm_tags_predownload(self, key):
+        """A saved area's road cell's OSM tag tile (the run's weekly shards: on disk for the roads' decode, offline too)
+        fetched at "predownload" (areas.py "osmtags": its own step, as France's measured buildings). Raises its
+        source's errors, and RuntimeError when the run's shards cannot be read now (the area counts the cell short
+        and asks again later: GitHub #1573 review, a tag host down left the cell done without its tags). Nothing when
+        the run reads no shards."""
+        import osmtagshards
+        key = _key(key)
+        sh = self._osm_shards()
+        if sh is None or key.z != mapcells.ZOOM:
+            return
+        built = sh.build_in_use(network=True)
+        if not built:
+            return
+        try:
+            sh.tile(key, "predownload")
+        except osmtagshards.NotInUse:
+            # (a build in use for the run, its shards unreachable a moment ago: no FetchError made here, it would
+            # fault every live build of the process from the areas thread)
+            raise RuntimeError(f"OpenStreetMap road tags ({sh.LABEL}) not reachable now") from None
+
     def _osm_warm(self, key, kind):
         """Pool thread (_build): cell key's tag shard tile read into memory and onto disk while Overture's cell is
         fetched (the decode's join then waits on nothing); nothing raised: the join asks again."""

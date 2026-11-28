@@ -214,11 +214,16 @@ SINGLE_FLIGHT = os.environ.get("BNGE_DEM_SINGLE_FLIGHT", "1") != "0"
 # Zoom 13 and deeper from Mapterhorn's regional PMTiles archives by range reads (mtarchive.py: Source Cooperative's
 # mirror, then download.mapterhorn.com), the tile endpoint only when neither can be read, and never for a prefetch or
 # a background read, a guess (BNGE_DEM_ARCHIVES=0: the endpoint, as before). A saved area's pre-download is the
-# player's own ask, as a load is: the endpoint after the archives too (GitHub #1573: deferred instead, each tile of a
-# route in Europe's lidar archives waited a minute of tries and failed, pass after pass, while live play loaded it
-# from the endpoint; its share of the endpoint's day stays netfetch.PREDOWNLOAD_SHARE).
+# player's own ask: the endpoint too, but only once the archives are really out (GitHub #1573: deferred for good
+# instead, each tile of a route in Europe's lidar archives waited a minute of tries and failed, pass after pass, while
+# live play loaded it from the endpoint): both mirrors' circuits open, or no archive read answered for
+# PREDOWNLOAD_ARCHIVE_GRACE_S (a brief failure of both is waited out: Deferred, the area asks again). Then on a lane
+# of its own (netfetch "tiles.mapterhorn.com#predl": its own day, a small share of the endpoint's), so a long route
+# never spends the endpoint's day on what the archives would give an hour later.
 ARCHIVES = mtarchive.ON
 SPECULATIVE = ("prefetch", "background")
+PREDOWNLOAD_ARCHIVE_GRACE_S = 45.0     # (under a saved area's tries of one step: areas.DEFER_TRIES x DEFER_WAIT_S)
+PREDOWNLOAD_LANE = "predl"
 DL_WAIT_S = 30.0
 DL_LIVE_S = 120.0
 DL_URGENT_WAIT_S = 10.0             # (the urgent lane's: no live wait)
@@ -360,6 +365,7 @@ class Dem:
         self._pack_locks = {}           # pack key -> lock: one fetch of a pack at a time in this process
         # zoom 13 and deeper from Mapterhorn's regional archives (mtarchive.py), the endpoint only when they cannot
         # be read
+        self._arch_bad_since = None     # (monotonic: the first archive read since the last one that answered)
         self.archives = (mtarchive.Archives(cache_dir, self.fetcher, self._archive_items)
                          if ARCHIVES and fast.AVAILABLE and fast._ef is not None
                          and getattr(fast._ef, "VERSION", 0) >= mtarchive.NATIVE else None)
@@ -690,14 +696,17 @@ class Dem:
                 got = self._from_archives([(z, x, y)], kind).get((z, x, y), False)
                 if got is not False:
                     return got
-                if kind in SPECULATIVE and self.archives.region(z, x, y) is not None:
+                if kind in SPECULATIVE + ("predownload",) and self.archives.region(z, x, y) is not None:
                     # (an archive has it but cannot be read now: the endpoint is the demand's last resort, never a
-                    # guess's; with no file list at all every tile is asked as before)
-                    self._note(src, z, "deferred")
-                    raise netfetch.Deferred(f"mapterhorn {z}/{x}/{y}: the archives cannot be read now", url,
-                                            netfetch.host_of(url))
+                    # guess's, and a pre-download's once the archives are out; with no file list at all every tile
+                    # is asked as before)
+                    if kind != "predownload" or not self._archives_out():
+                        self._note(src, z, "deferred")
+                        raise netfetch.Deferred(f"mapterhorn {z}/{x}/{y}: the archives cannot be read now", url,
+                                                netfetch.host_of(url))
             try:
-                data = self.fetcher.get(url, kind=kind).body
+                data = (self.fetcher.get(url, kind=kind, lane=PREDOWNLOAD_LANE) if kind == "predownload"
+                        else self.fetcher.get(url, kind=kind)).body
             except netfetch.NotFound:
                 self._remember_miss([(mk, miss)])   # (again: its time starts the miss TTL)
                 self._count(src["name"] + ":404")
@@ -723,12 +732,29 @@ class Dem:
             if mine:
                 xproc.release(lock)
 
+    def _archives_out(self):
+        """Are Mapterhorn's regional archives out for a pre-download (it may ask the endpoint): both mirrors' circuits
+        open (netfetch), or no archive read has answered for PREDOWNLOAD_ARCHIVE_GRACE_S (since _from_archives last
+        had one answer)?"""
+        now = time.monotonic()
+        with self._lock:
+            if self._arch_bad_since is None:
+                self._arch_bad_since = now
+            since = self._arch_bad_since
+        avail = getattr(self.fetcher, "available", None)
+        if avail is not None and not any(avail(h) for h in mtarchive.HOSTS):
+            return True
+        return now - since >= PREDOWNLOAD_ARCHIVE_GRACE_S
+
     def _from_archives(self, keys, kind):
         """Mapterhorn tiles keys from the regional archives (mtarchive.py), written to the raw cache as the endpoint's
         would be (a tile an archive lacks: its 404 remembered): {key: bytes or None} for those an archive answered;
         the others left out (the endpoint's to ask). Raises netfetch.Deferred (a prefetch refused)."""
         name = MAPTERHORN["name"]
         got = self.archives.fetch(keys, kind)
+        if got:
+            with self._lock:
+                self._arch_bad_since = None
         misses = []
         for (z, x, y), b in got.items():
             mk = (name, z, x, y)
