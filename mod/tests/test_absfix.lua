@@ -61,19 +61,54 @@ F.updateGFX(0.016)
 seen = {}
 wrs[0].updateBrakeABS(wrs[0], 0.6, 0.25, 4, false, 0.0005)
 check(wrs[0].slipRatioTarget == 0.18, 'snow: the stock slip target')
-wrs[1].contactMaterialID1 = 21
+-- split grip: the right front on an icy shoulder, the left front on asphalt
+wrs[0].contactMaterialID1, wrs[1].contactMaterialID1 = 10, 21
+wrs[1].slipRatioTarget = 0.18
+F.updateGFX(0.016)
+wrs[1].updateBrakeABS(wrs[1], 0.6, 0.25, 4, false, 0.0005)
+check(seen[#seen][2] == 13, 'ice: engaged')
+near(seen[#seen][4], F.iceTarget(1 / 13), 1e-12, 'the tyre on ice: the ice target')
+check(wrs[1].slipRatioTarget == 0.18, 'its own target given back after the call')
+wrs[0].updateBrakeABS(wrs[0], 0.6, 0.25, 4, false, 0.0005)
+check(seen[#seen][4] == 0.18 and seen[#seen][2] == 13,
+  'split grip: the tyre on asphalt keeps the stock target (the car-wide speed reference)')
+wrs[2].slipRatioTarget = 0.18
+wrs[2].updateBrakeABS(wrs[2], 0.6, 0.25, 4, false, 0.0005)
+check(seen[#seen][4] == 0.18, 'a rotator without a contact: the stock target')
+near(F.iceTarget(1 / 13.4) + 2 / 13.4, 0.03 + 0.8 / 13.4, 1e-12, 'ice: the total target 9 % at 30 mph')
+check(F.status():find('ice=1', 1, true) ~= nil, 'status: one tyre on ice')
+-- ice to asphalt: the target follows the tyre's contact at once
+wrs[1].contactMaterialID1 = 10
+wrs[0].contactMaterialID1 = 21
+F.updateGFX(0.016)
+wrs[1].updateBrakeABS(wrs[1], 0.6, 0.25, 4, false, 0.0005)
+check(seen[#seen][4] == 0.18, 'off the ice: the stock target again')
+wrs[0].slipRatioTarget = 0.18
+wrs[0].updateBrakeABS(wrs[0], 0.6, 0.25, 4, false, 0.0005)
+near(seen[#seen][4], F.iceTarget(1 / 13), 1e-12, 'the other tyre onto ice: its target')
+wrs[0].contactMaterialID1, wrs[1].contactMaterialID1 = 10, 10
 F.updateGFX(0.016)
 wrs[0].updateBrakeABS(wrs[0], 0.6, 0.25, 4, false, 0.0005)
-check(seen[#seen][2] == 13, 'ice: engaged')
-near(seen[#seen][4], F.iceTarget(1 / 13), 1e-12, 'ice: the stock function saw the ice target')
-check(wrs[0].slipRatioTarget == 0.18, 'ice: the slip target given back after the call')
-near(F.iceTarget(1 / 13.4) + 2 / 13.4, 0.03 + 0.8 / 13.4, 1e-12, 'ice: the total target 9 % at 30 mph')
-check(F.status():find('ice=true', 1, true) ~= nil, 'status: on ice')
-check(F.status():find('engaged=true', 1, true) and F.status():find('wrapped=3', 1, true), 'status')
+check(seen[#seen][2] == 4 and seen[#seen][4] == 0.18, 'all on asphalt: stock reference and target')
+check(F.status():find('engaged=false', 1, true) and F.status():find('wrapped=3', 1, true), 'status')
 -- off: the stock functions back
 F.set(false)
 check(wrs[0].updateBrakeABS == orig and apiCalls == 6, 'off: the stock functions back')
 F.updateGFX(0.016)
 check(F.status():find('on=false engaged=false', 1, true), 'off: idle')
+-- another controller sets its own function while the fix is on: it keeps it when the fix goes off
+F.set(true)
+local theirs = function() return 7 end
+wheels.setWheelBrakeUpdate('FR', noABS, theirs)
+local n0 = apiCalls
+F.set(false)
+check(wrs[1].updateBrakeABS == theirs, "a newer function set meanwhile: kept")
+check(wrs[0].updateBrakeABS == orig and wrs[2].updateBrakeABS ~= theirs and apiCalls == n0 + 2,
+  'the others: the stock functions back')
+F.set(true)
+check(wrs[1].updateBrakeABS ~= theirs and wrs[1].updateBrakeABS(wrs[1], 0, 1, 1, false, 0.001) == 7,
+  'on again: the newer function wrapped, not the old stock one')
+F.set(false)
+check(wrs[1].updateBrakeABS == theirs, 'off again: the newer function back')
 
 T.done('test_absfix')
