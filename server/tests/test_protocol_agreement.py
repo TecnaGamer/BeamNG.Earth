@@ -139,6 +139,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "swap_begin", "swap_end", "swap_abort",       # a generation swap (test_stale_revisit.StaleSwapTest)
                        "runtime_profiler", "runtime_profiler_pong",  # opt-in feed/probe (test_runtimeprofiler_server)
                        "update_status",                              # the player's "Update now" (test_selfupdate)
+                       "wet_packs",                                  # the wet look's packs ready later (test_terrainprefill)
                        "snow",                                       # winter's live state (BNE_WINTER: test_snowcover)
                        "catchup",                                    # the catch-up boost: a driving player behind (test_catchup)
                        "where_result",                               # the status bar: asked by the mod while driving
