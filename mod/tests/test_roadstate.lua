@@ -122,6 +122,19 @@ do
   local R = require('beamngEarth/winterroad')
   T.check(R.onState({ look = { marking = { 0, 0, 0, 0, 0 } } }) == 0, 'the local mode: the snowstate\'s look writes nothing')
 end
+-- the cap is per object: three wet tiles of two objects each take two frames (4, then 2)
+do
+  for _, k in ipairs({ 'g17_5_1', 'g17_6_1', 'g17_7_1' }) do tiles[k] = { road = obj(k .. 'r'), walk = obj(k .. 'w') } end
+  RS.onTeleport()
+  RS.onPatch({ type = 'roadpatch', v = 1, steps = 16, tiles = { g17_5_1 = 16, g17_6_1 = 16, g17_7_1 = 16 } })
+  local per = {}
+  for i = 1, 4 do
+    local u = S.calls.updateInstanceRenderData or 0
+    RS.update(i == 1 and RS.CHECK_S or 0.016)       -- (the check, then frames)
+    per[i] = (S.calls.updateInstanceRenderData or 0) - u
+  end
+  T.check(per[1] == 4 and per[2] == 2 and per[3] == 0, 'at most WRITES_PER_FRAME objects a frame (' .. table.concat(per, ',') .. ')')
+end
 -- the level goes: off, its hooks gone
 RS.reset()
 T.check(not RS.isActive() and W.instanceClasses == nil and roadsStub.onSkinPart == nil

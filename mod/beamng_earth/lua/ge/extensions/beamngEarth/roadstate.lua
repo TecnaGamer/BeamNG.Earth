@@ -171,10 +171,13 @@ function M.update(dt)
     local r = roads()
     local n = 0
     while n < M.WRITES_PER_FRAME and #due > 0 do
-      local k = table.remove(due, 1)
-      dueSet[k] = nil
+      local k = due[1]
       local s = M.stepOf(shown[k] or 0)
       local ids = r and r.skinObjects and r.skinObjects(k, M.PARTS) or {}
+      -- (a tile's objects in one frame; one that would pass the cap waits for the next frame, unless it is the first)
+      if n > 0 and n + #ids > M.WRITES_PER_FRAME then break end
+      table.remove(due, 1)
+      dueSet[k] = nil
       for _, id in ipairs(ids) do
         local ok, did = pcall(paint, id, s)
         if ok and did then n = n + 1 end
