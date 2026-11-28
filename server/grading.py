@@ -7333,7 +7333,7 @@ class _Planner:
         if not pr or not idx:
             return plans
         import fast
-        fast.require(645, "tunnel_portal_ramps")
+        fast.require(654, "tunnel_portal_ramps")
         xy = [np.asarray(plans[i][1].xy, np.float64)[:, :2] for i in idx]
         starts = np.r_[0, np.cumsum([len(v) for v in xy])].astype(np.int64)
         z, moved = fast._ef.tunnel_portal_ramps(

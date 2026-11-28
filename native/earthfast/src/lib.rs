@@ -7866,7 +7866,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 641: roadwear::puddle_spots (a skin's puddles as spots for the mod's aquaplaning)
     // 644: snow::snow_band_table_relief (W2's band table cut to the cell's real relief; 642 / 643 are taken by the
     // tunnels' and the roads' branches)
-    // 645 (the tunnel branch's kernels renumbered over dev's 644, the snow bands): tunnel plan T1 round 5, legacy per tunnel:
+    // 654 (the tunnel branch's kernels; 645-653 are taken by other branches): tunnel plan T1 round 5, legacy per tunnel:
     // RoadsysSquare.tunnel_lines (each tunnel range on a pin line's stroke, in place of tunnel_pins' nearest one) and
     // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
     // dry stretches a box, never open for want of cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26);
@@ -7877,6 +7877,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // one tube), tunnel_row_kinds (side-by-side bores' sections as one: a box beside a box) and t1h's
     // tunnel_portal_ramps (the open approaches ramped to the floor at the portal), tunnel_stagger_pins (a portal
     // further in pinned to its neighbour's floor)
-    m.add("VERSION", 645)?;
+    m.add("VERSION", 654)?;
     Ok(())
 }

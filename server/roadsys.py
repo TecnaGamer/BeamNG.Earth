@@ -135,7 +135,7 @@ def set_water_fn(fn):
 # (on: 1 / true / yes / on, revisit.switch_on; any other value off with a warning, keyed as the switch unset)
 import revisit as _revisit  # noqa: E402
 TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
-TUNNELS_KERNEL = 645        # (645: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel)
+TUNNELS_KERNEL = 654        # (654: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
 
