@@ -61,6 +61,9 @@ PORTAL_FLAT_M = 30.
 # vertical curve PORTAL_CURVE_K g long from a level approach to the floor's grade), from PORTAL_SINK_MIN_M on
 PORTAL_CURVE_K = 340.0
 PORTAL_SINK_MIN_M = 0.25
+PORTAL_SINK_MAX_M = 1.5
+PORTAL_SINK_KEEP = 0.5      # a sunk portal's floor still leaves it at this share of its first grade, or the sink is undone
+PORTAL_LOOK_M = 30.0        # m out of a portal the approach's fall to it is read on the raw ground
 PIN_MAX_M = 0.0            # m a portal moves to the line at most (0: all the way; 0.3 m: mouth steps 0.40 -> 0.16 m at Fort
                             # McHenry W but its lips 34 -> 63, envelope 5 -> 30 m2: the approaches follow a moved portal only half)
 
@@ -123,6 +126,26 @@ def _final(owner, points, why):
         log.info("underwater tunnel at %.5f, %.5f left out for good: %s (its map cells are all read: the map has "
                  "no more of it)", float(la[0]), float(lo[0]), why)
     return True
+
+
+def _out_grade(owner, xy, at):
+    """The raw ground's rise out of a chain's end (at 0 or -1) over PORTAL_LOOK_M straight on from it (a least-squares
+    line through its samples every STEP m; positive: the approach falls to the portal); 0 where it cannot be read."""
+    p = np.asarray(xy[at], np.float64)
+    d = p - np.asarray(xy[1 if at == 0 else -2], np.float64)
+    dl = float(dnp.hypot(*d))
+    if not dl > 0:
+        return 0.0
+    t = np.arange(0.0, PORTAL_LOOK_M + 1e-9, STEP)
+    q = p[None, :] + t[:, None] * (d / dl)[None, :]
+    try:
+        g = np.asarray((owner._raw_ground if owner.raw is not None else owner._ground)(q), np.float64)
+    except Exception:
+        return 0.0
+    if not np.isfinite(g).all():
+        return 0.0
+    tm = t - t.mean()
+    return float((tm * (g - g.mean())).sum() / (tm * tm).sum())
 
 
 def profiles(owner, comp, pool):
@@ -230,6 +253,7 @@ def _profiles(owner, comp, pool):
             if np.isfinite(got).any():
                 chains[i]["portal"] = np.where(np.isfinite(got), got, chains[i]["portal"])
     first = None            # (t1h: the first pass's held floors, when a staggered portal asks for a second solve)
+    sunk = []               # (t1i: (bore, end, the first pass's grade out of it) of the portals sunk for the second)
     for _pass in (0, 1):
         targets, weights, lowers, uppers, reaches, svals, params = [], [], [], [], [], [], []
         for i in active:
@@ -367,6 +391,18 @@ def _profiles(owner, comp, pool):
                 np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
                 float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M),
                 float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW)))
+        if first is not None and sunk:
+            # (t1i) a sunk portal whose floor no longer leaves it steeply (the solve took the depth and went level:
+            # the Holland Tunnel's New Jersey exit) was sunk for nothing, its approach left to climb out of the pit: the
+            # first pass's floors stand
+            for j, e, g in sunk:
+                zc = z[offsets[j]:offsets[j + 1]]
+                at, nb = (0, 1) if e == 0 else (-1, -2)
+                sj = chains[active[j]]["s"]
+                g2 = float(zc[at] - zc[nb]) / max(abs(float(sj[at] - sj[nb])), 1e-9)
+                if g2 < PORTAL_SINK_KEEP * g:
+                    z = first
+                    break
         if first is not None or not roads.UNDERWATER_BOX:
             break
         # (t1h) a free portal standing beside another bore's floor (its mapped portal further in than its
@@ -405,9 +441,13 @@ def _profiles(owner, comp, pool):
                     if not free[2 * j + e] or (np.isfinite(got) and abs(got - c["portal"][e]) > STAGGER_MIN_M):
                         continue
                     g = min(max(float(zc[at] - zc[nb]) / max(abs(float(c["s"][at] - c["s"][nb])), 1e-9), 0.0), GRADE)
-                    d = g * g * PORTAL_CURVE_K / 2
-                    if d >= PORTAL_SINK_MIN_M:
+                    # (against the approach's own fall to the portal: the raw ground PORTAL_LOOK_M on out of it, a line
+                    # fitted; an approach already falling as the floor does needs no crest)
+                    a = g - _out_grade(owner, c["xy"], at)
+                    d = min(a * a * PORTAL_CURVE_K / 2, PORTAL_SINK_MAX_M) if a > 0 else 0.0
+                    if g > 0 and d >= PORTAL_SINK_MIN_M:
                         sink[e] = d
+                        sunk.append((j, e, g))
                 if sink.any():
                     chains[i]["portal"] = np.asarray(chains[i]["portal"], np.float64) - sink
                     moved = True

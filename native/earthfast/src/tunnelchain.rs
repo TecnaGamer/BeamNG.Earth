@@ -1336,6 +1336,7 @@ pub fn tunnel_stagger_pins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>,
 /// junction or the cell's edge); its vertex just inside the portal on the floor's line. The portals
 /// in turn, each on the heights the last left. xy: flat [x0, y0, ...] of every plan's vertices, z their heights;
 /// starts: n + 1 offsets. Returns the new heights and per plan whether it moved. Pure.
+const RAMP_CURV: f64 = 0.006;        // 1 / m: the ramp's curvature at the portal at most (0.6 g at 70 mph), its length allowing
 const RAMP_SLOPE_M: f64 = 4.0;      // m out of the portal a plan's own grade there is read over (portal_ramps)
 const PORTAL_AT_M: f64 = 1e-3;      // m out of a portal a plan's vertex is still the portal's own (portal_ramps)
 
@@ -1411,7 +1412,11 @@ pub fn portal_ramps(xy: &[f64], z: &[f64], starts: &[usize], portals: &[[f64; 6]
             let gp = idx.iter().zip(&arcs).find(|(_, &a)| a >= RAMP_SLOPE_M).or(idx.iter().zip(&arcs).last())
                 .map(|(&j, &a)| if a > 1e-6 { (out[j] - zq) / a } else { 0.0 }).unwrap_or(0.0);
             let m = gout - gp;
-            let len = if delta * m < 0.0 { (2.0 * delta.abs() / m.abs()).clamp(min_len, max_len) } else { len };
+            // (... and never shorter than 4 |m| / RAMP_CURV: the cubic's curvature at the portal where the difference is
+            // small against the turn: Fort McHenry's east bore, its plan falling 6 % out of a portal the floor climbs 8 %
+            // to, turned 14 % in min_len, a crest of 2.1 g at 70 mph)
+            let len = if delta * m < 0.0 { 2.0 * delta.abs() / m.abs() } else { len };
+            let len = len.max(4.0 * m.abs() / RAMP_CURV).clamp(min_len, max_len);
             let len = len.min(arcs.last().copied().unwrap_or(0.0)).max(1e-6);
             for (&j, &s) in idx.iter().zip(&arcs) {
                 if s >= len { break; }
@@ -1773,7 +1778,7 @@ mod stagger_tests {
 
 #[cfg(test)]
 mod ramp_tests {
-    use super::portal_ramps;
+    use super::{portal_ramps, RAMP_CURV};
 
     #[test]
     fn the_approach_meets_the_floor_and_eases_back() {
@@ -1807,6 +1812,28 @@ mod ramp_tests {
         assert!(!portal_ramps(&xy3, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02, 10.0, 60.0).1[0]);
         assert!(!portal_ramps(&xy, &vec![3.7; n], &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02, 10.0,
                               60.0).1[0]);
+    }
+
+    #[test]
+    fn a_steep_floor_under_a_level_approach_is_met_on_one_vertical_curve() {
+        // (t1i) a level approach at 2.0, the portal sunk 1.09 m under it, the floor rising 8 % out of the portal: met
+        // on one curve 4 x 0.08 / RAMP_CURV = 53.3 m long (the parabola's 27.25 m at least), its curvature within
+        // RAMP_CURV (0.6 g at 70 mph) all along, no hump over the approach's own height
+        let n = 81;
+        let xy: Vec<f64> = (0..n).flat_map(|i| [-(i as f64), 0.0]).collect();       // (from the portal out, every 1 m)
+        let z = vec![2.0; n];
+        let (out, moved) = portal_ramps(&xy, &z, &[0, n], &[[0.0, 0.0, 0.91, -1.0, 0.0, 0.08]], 2.0, 0.866, 3.0, 0.02,
+                                        10.0, 80.0);
+        assert!(moved[0]);
+        assert!((out[0] - 0.91).abs() < 1e-9);
+        assert!((out[1] - out[0] - 0.08).abs() < 0.003, "{}", out[1] - out[0]);     // (leaves on the floor's grade)
+        for i in 1..n - 1 {
+            let d2 = (out[i - 1] - 2.0 * out[i] + out[i + 1]).abs();
+            assert!(d2 <= RAMP_CURV + 1e-6, "{} {}", i, d2);
+            assert!(out[i] <= 2.0 + 1e-9);
+        }
+        assert!(out[27] < 2.0);
+        assert_eq!(out[54], 2.0);
     }
 }
 

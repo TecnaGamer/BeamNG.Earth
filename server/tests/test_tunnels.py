@@ -827,6 +827,20 @@ class MouthHandover(unittest.TestCase):
         self.assertIsNone(self.drop(self.tunnels(th=None), pts)[0])                 # (a full tube: its own hole rule)
         self.assertIsNone(self.drop(self.tunnels(mouths=(False, False)), pts)[0])   # (no portal: no ground end)
 
+    def test_the_whole_floor_is_the_hand_over_s_reference_top(self):
+        import geodesy
+        frame = geodesy.EnuFrame(39.26, -76.58)
+        with mock.patch.object(roads, "MOUTH_HANDOVER", True), mock.patch.object(roads, "UNDERWATER_BOX", True):
+            t = roads.mouth_tops(self.tunnels(), lambda key: None, frame, (-20.0, -20.0, 120.0, 20.0))
+        f = t.reshape(-1, 3, 3)
+        # up faces over the road's width, the floor's own heights, MOUTH_TOPS_M in from the mouth (not the far end)
+        n = np.cross(f[:, 1] - f[:, 0], f[:, 2] - f[:, 0])
+        self.assertTrue((n[:, 2] > 0).all())
+        self.assertAlmostEqual(float(np.abs(f[:, :, 1]).max()), 7.0)
+        self.assertAlmostEqual(float(f[:, :, 2].max()), -2.0)
+        self.assertLessEqual(float(f[:, :, 0].max()), roads.MOUTH_TOPS_M + 4.0 + 1e-9)
+        self.assertGreaterEqual(float(f[:, :, 0].max()), roads.MOUTH_TOPS_M)
+
     def test_off_nothing_is_read(self):
         tun = self.tunnels()
         tun.parts = None                # (never asked)

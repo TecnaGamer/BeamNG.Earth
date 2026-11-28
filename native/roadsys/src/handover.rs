@@ -546,7 +546,7 @@ pub fn zone_ref(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: 
         let n = normal3(pts[0], pts[1], pts[2]);
         if !(n[2] > 0.45 * n3(n)) { continue; }
         let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for v in &pts { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
+        for v in pts.iter() { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
         let (a0, a1, b0, b1) = ((x0 / 4.0).floor() as i64, (x1 / 4.0).floor() as i64, (y0 / 4.0).floor() as i64, (y1 / 4.0).floor() as i64);
         if (a1 - a0 + 1) * (b1 - b0 + 1) > 40000 { continue; }
         for a in a0..=a1 { for b in b0..=b1 { top_grid.entry((a, b)).or_default().push(k); } }

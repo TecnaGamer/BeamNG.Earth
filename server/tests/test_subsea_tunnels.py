@@ -139,6 +139,14 @@ class SubseaProfileTest(unittest.TestCase):
         (xa0, za0), (xb0, zb0) = floors(False)
         self.assertGreater(float(np.abs(np.interp(xs, xa0, za0) - np.interp(xs, xb0, zb0)).max()), .05)
         self.assertGreater(float(zb0[0] - za0[0]), .25)                     # (off: each portal at its own ground)
+        # (t1i: a floor leaving its portal steeply has the portal sunk by the crest's drop, g^2 PORTAL_CURVE_K / 2: the
+        # open approach falls to it on a vertical curve; without, the portal at its row's line on the ground)
+        import subsea
+        with patch.object(subsea, "PORTAL_CURVE_K", 0.0):
+            (xa1, za1), _b = floors(True)
+        g = float(za1[0] - za1[1]) / float(xa1[1] - xa1[0])
+        self.assertGreater(g, 0.04)
+        self.assertAlmostEqual(float(za1[0] - za[0]), (min(g, subsea.GRADE) - 0.002) ** 2 * subsea.PORTAL_CURVE_K / 2, delta=0.02)   # (the ground rises 0.2 % out)
     def test_side_by_side_bores_take_one_set_of_sections(self):
         # (t1g, UNDERWATER_BOX) two bores 11 m apart under dry ground, the first with 10 m over its floor for its first
         # 100 m, the other 6 m: alone, the first a full tube there, the other a box; together both a box

@@ -1866,6 +1866,24 @@ class PortalRampTest(unittest.TestCase):
         self.assertEqual(float(road.z[-1]), 2.0)
         self.assertIs(grading._Planner._portal_ramps(plans, [sec], {}, set()), plans)     # (none solved under water)
 
+    def test_a_steep_floor_is_met_on_one_vertical_curve(self):
+        """(t1i, earthfast portal_ramps: its own tests do not link here) a level approach, the portal sunk 1.09 m under
+        it, the floor rising 8 % out of the portal: one curve 4 x 0.08 / 0.006 = 53.3 m long, its curvature within
+        0.006 / m (0.6 g at 70 mph), on the floor's grade at the portal, never over the approach's own height."""
+        import fast
+        n = 81
+        xy = np.ascontiguousarray(np.c_[-np.arange(n, dtype=np.float64), np.zeros(n)].reshape(-1))
+        z, moved = fast._ef.tunnel_portal_ramps(xy, np.full(n, 2.0), np.array([0, n], np.int64),
+                                                np.array([0.0, 0.0, 0.91, -1.0, 0.0, 0.08]), 2.0, 0.866, 3.0, 0.02, 10.0, 80.0)
+        z = np.asarray(z)
+        self.assertTrue(moved[0])
+        self.assertAlmostEqual(float(z[0]), 0.91, places=9)
+        self.assertAlmostEqual(float(z[1] - z[0]), 0.08, delta=0.004)
+        self.assertLessEqual(float(np.abs(np.diff(z, 2)).max()), 0.006 + 1e-6)
+        self.assertLessEqual(float(z.max()), 2.0 + 1e-9)
+        self.assertLess(float(z[27]), 2.0)
+        self.assertEqual(float(z[54]), 2.0)
+
     def test_a_bed_crossing_the_ramped_approach_yields(self):
         """(t1i) a railway's bed across the approach just out of the mouth is cut out of its carriageway (it kept its
         height on the road's own ground, 0.4 m over the ramped road); one far from the portal keeps its bed."""
