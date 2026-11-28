@@ -251,6 +251,25 @@ def resolve_colormatch(mode, chain):
     return "s2" if "usgs" in names else "off"
 
 
+def map_imagery(server, args):
+    """The imagery the world map's "sat" tiles are read from: the server's own, except with the generated ground on
+    (its chain is Sentinel-2 alone, genground.chain: no 1 m photo for the ground), where the map would draw Sentinel's
+    10 m pixels enlarged 16 times at z18 (the user, 2026-11-28, report 4: "map never or takes a very long time to
+    render high quality photos"; the report's chain was bngs2, bngs2fine, eox2016). The map gets an Imagery of the
+    whole chain the user chose (args.map_chain), sharing the imagery cache's files and the network's limits; it
+    fetches what the map shows, on demand, and nothing else."""
+    full = tuple(getattr(args, "map_chain", None) or ())
+    have = tuple(s_.name for s_ in server.imagery.chain)
+    if not full or full == have:
+        return server.imagery
+    im = imagerymod.Imagery(os.path.join(server.cache_dir, "imagery"), list(full), tone=server.tone, fetcher=server.net,
+                            leaf_on=server.imagery.leaf_on, season_mode=server.imagery.season_mode)
+    # (its own registration replaced the server's failover chain: put that back, as coarse_imagery does)
+    server.net.register_chain("imagery", [s_.url for s_ in server.imagery.chain])
+    log.info("map imagery: the whole chain (%s), the ground's is %s", ",".join(full), ",".join(have))
+    return im
+
+
 def resolve_horizon(horizon, near_visual):
     """--horizon / --no-horizon, else on in mesh mode (the owner's choice, 2026-10-11) and off in
     terrain mode. Server() keeps horizon=False (test_v131_default / test_cli_default)."""
@@ -12363,7 +12382,7 @@ async def main_async(args, restart=None):
     map_srv = None
     if getattr(args, "map_tiles", "on") == "on" and server.imagery is not None:
         try:                        # the world map's tiles, 127.0.0.1 only (a failure only loses the map)
-            server.map_tiles = maptilesmod.MapTiles(server.imagery)
+            server.map_tiles = maptilesmod.MapTiles(map_imagery(server, args))
             map_srv, server.map_port = await server.map_tiles.start(getattr(args, "map_port", 0))
             log.info("map tiles on http://127.0.0.1:%d/tiles/{z}/{x}/{y}.jpg", server.map_port)
         except OSError as e:
@@ -12980,6 +12999,7 @@ def run(ap, args):
             args.imagery = cdnmod.chain(args.imagery, netfetch.Fetcher(offline=args.offline), args.cache_dir)
         except Exception as e:
             log.warning("cdn: %s: %s", type(e).__name__, e)
+        args.map_chain = tuple(args.imagery)        # (the world map's photos keep the whole chain: map_imagery)
         if genground.ON:            # (the generated ground: Sentinel-2 alone, no 1 m photo fetched anywhere)
             args.imagery = genground.chain(args.imagery)
             log.info("generated ground on: imagery chain %s", ",".join(args.imagery))

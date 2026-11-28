@@ -774,5 +774,31 @@ class PruneTest(unittest.TestCase):
             self.assertFalse(os.path.exists(os.path.join(root, "0")))        # emptied folders gone
             self.assertEqual(maptiles.prune(root, keep=4, gap_s=0), 0)
 
+class MapImageryTest(unittest.TestCase):
+    """Report 4 of 2026-11-28 ("map never or takes a very long time to render high quality photos"): with the generated
+    ground on the server's imagery chain is Sentinel-2 alone; the map's own keeps the whole chain."""
+
+    def server(self, tmp, names):
+        import netfetch
+        net = netfetch.Fetcher(offline=True)
+        im = imagery.Imagery(os.path.join(tmp, "imagery"), list(names), fetcher=net)
+        net.register_chain("imagery", [s_.url for s_ in im.chain])
+        return type("S", (), {"imagery": im, "cache_dir": tmp, "tone": 0, "net": net})(), net
+
+    def test_the_map_keeps_the_whole_chain(self):
+        import earthd
+        full = ("md6in", "usgs", "bngs2", "eox2016")
+        with tempfile.TemporaryDirectory() as tmp:
+            server, net = self.server(tmp, ("bngs2", "eox2016"))
+            args = type("A", (), {"map_chain": full})()
+            im = earthd.map_imagery(server, args)
+            self.assertIsNot(im, server.imagery)
+            self.assertEqual([s_.name for s_ in im.chain], list(full))
+            self.assertEqual([s_.name for s_ in server.imagery.chain], ["bngs2", "eox2016"], "the ground's is unchanged")
+            same = type("A", (), {"map_chain": ("bngs2", "eox2016")})()
+            self.assertIs(earthd.map_imagery(server, same), server.imagery, "no generated ground: one imagery")
+            self.assertIs(earthd.map_imagery(server, type("A", (), {})()), server.imagery, "no chain: the server's")
+
+
 if __name__ == "__main__":
     unittest.main()
