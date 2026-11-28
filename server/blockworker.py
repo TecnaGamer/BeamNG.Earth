@@ -3549,6 +3549,7 @@ def _us_square_looks(frame):
     def looks(rings):
         import buildings
         import plazas
+        brick = plazas.brick_region(frame.lat0, frame.lon0)      # (an old brick town: unread / muted red = brick)
         xys = []
         for ring in rings:
             e, n, _ = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
@@ -3582,7 +3583,8 @@ def _us_square_looks(frame):
                     _us_looks_kept.clear()
                 for j, k in enumerate(todo):     # (an unread square is not kept: a later build may find its photo)
                     if cols is not None and j < len(cols) and np.all(np.isfinite(cols[j])):
-                        _us_looks_kept[keys[k]] = plazas.is_brick_red(cols[j])
+                        _us_looks_kept[keys[k]] = plazas.is_brick_red(cols[j]) or (
+                            brick and plazas.weak_brick(cols[j]))
             # (an unread square: the cell's read squares' majority, none read: plazas.us_looks' rule)
             votes = [_us_looks_kept[keys[k]] for k in ks if keys[k] in _us_looks_kept]
             default = (sum(votes) * 2 >= len(votes)) if votes else plazas.US_UNREAD_BRICK

@@ -85,6 +85,9 @@ T.check(shape == '/levels/driver_training/art/shapes/buildings/s_light_pole' and
 shape, sc = trees.pick('streetlight_double_arm', 13.76, 0)
 T.check(shape == '/art/shapes/objects/pole_light_double' and sc == 1,
         'double-arm lamp: West Coast stock pole at authored scale')
+shape, sc = trees.pick('streetlight_pedestrian', 3.48, 0)
+T.check(shape == '/levels/small_island/art/shapes/buildings/si_lampost' and sc == 1,
+        'pedestrian lamp: the small island park post at its authored scale')
 T.check(trees.NO_COLLIDE.high_mast_light == true, 'high-mast light markers do not collide')
 
 -- a tile of 100 items with ranks 0 .. 0.99 at the player: all made; far away: a quarter

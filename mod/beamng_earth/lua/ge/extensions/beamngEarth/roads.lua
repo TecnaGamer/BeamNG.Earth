@@ -349,6 +349,22 @@ function M.loadWalkMaterials(walk)
   end
 end
 
+-- Stock materials whose mapTo is not their own name: a mesh finds a material by its mapTo, so a shape naming one of these
+-- got the engine's red NO MATERIAL (2026-11-28 report 3: the town sidewalk's patch mark, stock repair1_west_coast_usa
+-- has mapTo "unmapped_mat"; 438 "[NO-MATERIAL] Unable to find material mapping" lines in a Fells Point drive).
+-- Their mapTo is set to the name once the files are loaded.
+M.MAPTO_FIX = { 'repair1_west_coast_usa' }
+function M.fixMapTo(find)
+  local fixed = 0
+  for _, name in ipairs(M.MAPTO_FIX) do
+    local m = find(name)
+    if m and m:getField('mapTo', 0) ~= name then
+      m:setField('mapTo', 0, name); pcall(function() m:flush(); m:reload() end); fixed = fixed + 1
+    end
+  end
+  return fixed
+end
+
 local function loadMaterials()
   if loadedMaterials then return end
   for _, f in ipairs(M.MATERIAL_FILES) do loadJsonMaterialsFile(f) end
@@ -371,6 +387,7 @@ local function loadMaterials()
       end)
     end
   end
+  pcall(M.fixMapTo, scenetree.findObject)
   local pad = scenetree.findObject('tactile_indicator')    -- curb ramp pads: US truncated domes are yellow
   if pad then pcall(function() pad:setField('baseColorFactor', 0, '0.95 0.78 0.18 1'); pad:flush(); pad:reload() end) end
   loadedMaterials = true

@@ -461,9 +461,9 @@ do
   beamngEarth_core = { requestMapTiles = function(list) sent[#sent + 1] = list; return true end }
   local have = {}
   FS = { fileExists = function(_, p) return have[p] == true end }
-  T.check(settings.mapTilePath('sat', 3, 2, 1) == '/temp/beamngEarth/maptiles/3/2/1.jpg', 'sat tiles where they were')
-  T.check(settings.mapTilePath('map', 3, 2, 1) == '/temp/beamngEarth/maptiles/map/3/2/1.jpg', 'map layer path')
-  T.check(settings.mapTilePath('labels', 3, 2, 1) == '/temp/beamngEarth/maptiles/labels/3/2/1.png', 'labels layer path')
+  T.check(settings.mapTilePath('sat', 3, 2, 1) == '/temp/beamngEarth/maptiles2/3/2/1.jpg', 'sat tiles where they were')
+  T.check(settings.mapTilePath('map', 3, 2, 1) == '/temp/beamngEarth/maptiles2/map/3/2/1.jpg', 'map layer path')
+  T.check(settings.mapTilePath('labels', 3, 2, 1) == '/temp/beamngEarth/maptiles2/labels/3/2/1.png', 'labels layer path')
   have[settings.mapTilePath('sat', 5, 1, 1)] = true
   local list = { { 5, 1, 1 }, { 5, 2, 1, 'map' }, { 5, 2, 1, 'labels' }, { 5, 3, 1, 'osm' }, { 'x', 1, 1 } }
   local ready = settings.mapTiles(list)
@@ -481,7 +481,7 @@ do
   settings.mapTiles(list)
   T.check(#sent == 3, 'and only once')
   -- a sat tile with only its stand-in there (server maptiles.PROV_DIR): shown from its own path, still asked for
-  T.check(settings.mapTilePath('satp', 3, 2, 1) == '/temp/beamngEarth/maptiles/prov/3/2/1.jpg', 'stand-in path')
+  T.check(settings.mapTilePath('satp', 3, 2, 1) == '/temp/beamngEarth/maptiles2/prov/3/2/1.jpg', 'stand-in path')
   have[settings.mapTilePath('satp', 6, 1, 1)] = true
   ready = settings.mapTiles({ { 6, 1, 1 }, { 6, 2, 1 } })
   T.check(#ready == 1 and ready[1] == 'satp/6/1/1', 'a stand-in comes back as satp')
@@ -807,5 +807,75 @@ for name, detail in pairs({ low = 'low', medium = 'medium', high = 'normal', ult
   T.check(settings.PRESETS[name].naturalCliffs == nil and settings.PRESETS[name].cliffRoadCuts == nil,
     'presets preserve cliff category choices')
   T.check(settings.PRESETS[name].cliffTextures == nil, 'presets never opt into a texture download')
+end
+
+-- The 2D map pauses the game while open (mapPause, on by default; report 5 of 2026-11-28): only a pause we made is let
+-- go, never in a BeamMP session, never when the player had paused already.
+do
+  T.check(settings.SCHEMA.mapPause and settings.SCHEMA.mapPause.default == true, 'mapPause is on by default')
+  local function fake(mp, paused)
+    local h = { paused_ = paused, calls = {} }
+    function h.mpSession() return mp end
+    function h.paused() return h.paused_ end
+    function h.carHeld() return false end
+    function h.pause(on) h.paused_ = on; h.calls[#h.calls + 1] = on end
+    return h
+  end
+  local h = fake(false, false)
+  T.check(settings.mapHold(true, h) == true and h.paused_ and settings.mapPausedByUs(), 'open: paused')
+  T.check(settings.mapHold(true, h) == false and #h.calls == 1, 'a second open does not pause again')
+  T.check(settings.mapHold(false, h) == true and not h.paused_ and not settings.mapPausedByUs(), 'close: resumed')
+  T.check(settings.mapHold(false, h) == false and #h.calls == 2, 'a second close does nothing')
+  h = fake(true, false)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0 and not settings.mapPausedByUs(), 'BeamMP: never paused')
+  T.check(settings.mapHold(false, h) == false and #h.calls == 0, 'BeamMP: nothing resumed')
+  h = fake(false, true)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0, 'already paused by the player: left alone')
+  T.check(settings.mapHold(false, h) == false and h.paused_, 'and still paused after the close')
+  local was = settings.get('mapPause')
+  settings.set('mapPause', false)
+  h = fake(false, false)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0, 'switched off: no pause')
+  settings.set('mapPause', was)
+end
+
+-- Report 5 review: the pause is armed when the map opens, whether or not the stock big map mode exists; with the close
+-- never arriving (a UI reload) the watchdog frees it, and so does the next mission start.
+do
+  local function fake(paused)
+    local h = { paused_ = paused, calls = {} }
+    function h.mpSession() return false end
+    function h.paused() return h.paused_ end
+    function h.carHeld() return false end
+    function h.pause(on) h.paused_ = on; h.calls[#h.calls + 1] = on end
+    return h
+  end
+  local savedHold, realClock = package.loaded['beamngEarth/simhold'], os.clock
+  local now = 1000
+  os.clock = function() return now end
+  _G.freeroam_bigMapMode = nil
+  local h = fake(false)
+  package.loaded['beamngEarth/simhold'] = h
+  settings.mapOpened(true)
+  T.check(h.paused_ and settings.mapPausedByUs(), 'no big map mode: the map still pauses')
+  settings.onUpdate()
+  T.check(h.paused_, 'inside MAP_LOST_S: still paused')
+  now = now + settings.MAP_LOST_S + 1
+  settings.onUpdate()
+  T.check(not h.paused_ and not settings.mapPausedByUs(), 'no close, no heartbeat: the watchdog resumes')
+  -- a heartbeat keeps it
+  now = now + 10
+  settings.mapOpened(true)
+  now = now + settings.MAP_LOST_S - 1
+  settings.uiMapState()
+  now = now + settings.MAP_LOST_S - 1
+  settings.onUpdate()
+  T.check(h.paused_, 'the map asking keeps the pause')
+  -- the mission start gives it back too
+  settings.onClientPostStartMission()
+  T.check(not h.paused_ and not settings.mapPausedByUs(), 'a level start resumes')
+  settings.mapOpened(false)
+  os.clock = realClock
+  package.loaded['beamngEarth/simhold'] = savedHold
 end
 T.done('test_settings')

@@ -177,6 +177,31 @@ class WorldPropsTest(unittest.TestCase):
         self.assertEqual([r for r in furniture.place([], [], (256., 0., 512., 256.), mapped_lamps=near)
                           if r[0].startswith("streetlight")], [])
 
+    def test_pedestrian_lamps_in_squares(self):
+        """Report 2 of 2026-11-28 (Broadway Square): a mapped lamp with no mount of its own in a square or pedestrian
+        area, or mapped low, is the pedestrian lamp (3.5 m, no arm); a tall mapped one, a mast and a lamp on the
+        street stay what they were."""
+        def lamp(name, xy, nid, **tags):
+            return (name, xy, {"class": "street_lamp", "src_record": "n%d@1" % nid,
+                               "tags": json.dumps({"highway": "street_lamp", **tags})})
+        infra = feats("infrastructure", [
+            lamp("in", (60., 60.), 1), lamp("out", (150., 150.), 2), lamp("low", (200., 40.), 3, height="4"),
+            lamp("tall", (70., 70.), 4, height="12"), lamp("mast", (80., 80.), 5, lamp_mount="straight_mast"),
+        ], mg.POINT)
+        land = feats("land_use", [("sq", [(40., 40.), (100., 40.), (100., 100.), (40., 100.), (40., 40.)],
+                                   {"class": "pedestrian", "subtype": "pedestrian"})], mg.POLYGON)
+        rows, out = self.lamps(FakeMD({"infrastructure": infra, "land_use": land}))
+        groups = {round(r[1]): r[0] for r in out}
+        self.assertEqual(groups[60], "streetlight_pedestrian")
+        self.assertEqual(groups[150], "streetlight")
+        self.assertEqual(groups[200], "streetlight_pedestrian")
+        self.assertEqual(groups[70], "streetlight")
+        self.assertEqual(groups[80], "streetlight_straight_mast")
+        ped = [r for r in out if r[0] == "streetlight_pedestrian"]
+        self.assertTrue(all(r[6] == wp.PED_LAMP_H for r in ped))
+        import furniture
+        self.assertEqual(len(furniture.lamp_lenses(ped)), 2 * len(ped), "a lens and a glow at each head")
+
     def test_mapped_lamps_are_osm_nodes_only(self):
         infra = feats("infrastructure", [
             ("a", (100., 120.), {"class": "street_lamp", "src_record": "n123@1"}),

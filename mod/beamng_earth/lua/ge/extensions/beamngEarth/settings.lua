@@ -189,6 +189,9 @@ M.SCHEMA = {
   telemetryChoice = { kind = 'number', default = 0, min = 0, max = 1000, label = 'Telemetry choice made (version)' },
   -- what the map key opens (map3d.lua; the user, 2026-11-07: "keep the 2d map and let players choose between the 2")
   mapStyle = { kind = 'enum', default = '2d', values = { '2d', '3d' }, label = 'Map style' },
+  -- the 2D map pauses the game while it is open, as the game's own big map does (the user, 2026-11-28, report 5: "2d map
+  -- should pause the game"); never in a BeamMP session (it would stop every car on the player's screen: simhold.lua)
+  mapPause = { kind = 'bool', default = true, label = 'Pause the game while the map is open' },
   -- ordinary road signs (server roadsigns.py): one of the Experimental switches below since 2026-11-15 (off by default:
   -- the server's BNE_ROADSIGNS=on, set from this file when it starts; off again at once through the message road_signs)
   roadSigns = { kind = 'bool', default = false, label = 'Road signs' },
@@ -294,7 +297,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite',
   'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
-  'placeNamesOnline', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'creditsVisible', 'beammpOnLaunch',
+  'placeNamesOnline', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverPriority', 'teleportPriority', 'maxRamGb', 'devOutlineKm',
   'devMapKm',
   -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above)
@@ -1100,7 +1103,7 @@ end
 -- that could not be read yet) comes back as "satp/z/x/y" (its file: mapTilePath('satp', ...)) and is still asked for:
 -- the server builds it again now and then, and the real one's own path makes the screens load it.
 M.MAP_ASK_S = 4
-M.MAP_TILES_DIR = '/temp/beamngEarth/maptiles/'
+M.MAP_TILES_DIR = '/temp/beamngEarth/maptiles2/'      -- (server maptiles.MAP_DIR: a new folder drops Sentinel-only finals)
 M.MAP_LAYERS = { sat = '.jpg', map = '.jpg', labels = '.png' }   -- server maptiles.LAYERS
 function M.mapTilePath(layer, z, x, y)
   local zxy = string.format('%d/%d/%d', z, x, y)
@@ -1421,7 +1424,27 @@ local function mapInput(kind, a, b)
   if gh then gh.trigger(M.MAP_INPUT_EVENT, { kind = kind, a = a, b = b }) end
 end
 
+-- The game's pause while the 2D map is open (setting mapPause, on by default): only the pause we made is let go of at
+-- the close (a game the player had paused stays so), never in a BeamMP session. simhold is the mod's one pause door.
+local mapPaused = false
+function M.mapHold(on, hold)
+  hold = hold or require('beamngEarth/simhold')
+  if on then
+    if mapPaused or values.mapPause == false or hold.mpSession() or hold.paused() then return false end
+    hold.pause(true)
+    mapPaused = true
+    mapPolledAt = os.clock()      -- (armed here, not with the controls: the watchdog below frees the pause if the map vanishes)
+    return true
+  end
+  if not mapPaused then return false end
+  mapPaused = false
+  if hold.paused() and not hold.carHeld() then hold.pause(false) end
+  return true
+end
+function M.mapPausedByUs() return mapPaused end
+
 function M.mapControls(on)
+  pcall(M.mapHold, on)
   local bm = rawget(_G, 'freeroam_bigMapMode')
   local filter = rawget(_G, 'core_input_actionFilter')
   if on and not mapCtl and bm then
@@ -1651,16 +1674,17 @@ local function keepMapMenuActions()
 end
 
 -- Our map's hold on the controls let go (the map is not open any more, or its close never came: MAP_LOST_S).
+-- (also the map's own pause: it holds without the controls when the stock big map mode is missing)
 local function releaseMap(why)
-  if not mapCtl then return end
+  if not mapCtl and not mapPaused then return end
   log('W', 'beamngEarth', 'map controls given back: ' .. why)
   mapOpen = false
-  M.mapControls(false)
+  if mapCtl then M.mapControls(false) else M.mapHold(false) end
 end
 
 function M.onUpdate()
   if mapOpen then keepMapMenuActions() end
-  if mapCtl and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
+  if (mapCtl or mapPaused) and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
     releaseMap(string.format('the map has not asked for %.0f s', os.clock() - mapPolledAt))
   end
   if feedbackQ then
