@@ -2181,6 +2181,8 @@ def prune_old_copies(environ=None):
         import install
         import selfupdate
         selfupdate.note_started_from(environ.get(selfupdate.HANDED_OVER_FROM))
+        if environ.get("APPIMAGE"):
+            selfupdate.clean_leftovers(environ["APPIMAGE"])
         gone = selfupdate.prune_old(install.version())
     except Exception:
         return []
@@ -2248,7 +2250,7 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
     the same as the in-game "Update now") and starts it instead. True when the new copy was started. Offline, up to
     date, a source copy, --no-update-check or nowhere to ask: False and nothing asked."""
     packaged = (FROZEN or bool(os.environ.get("APPIMAGE"))) if packaged is None else packaged
-    if getattr(args, "no_update_check", False) or not packaged:
+    if getattr(args, "no_update_check", False) or not packaged or os.environ.get("BNE_UPDATER_RESTARTED"):
         return False
     try:
         sys.path.insert(0, os.path.join(ROOT, "server"))
@@ -2290,23 +2292,39 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
         return False
     say()
     row("Update", f"BeamNG.Earth {version} downloaded")
-    try:
-        mine = selfupdate.packaged_path()
-        replaced = bool(mine) and os.path.abspath(mine) == os.path.abspath(new_path)
-    except Exception:
-        replaced = False
+    replaced = False
+    if not IS_WIN and asset_is_appimage():
+        try:
+            replaced = os.path.realpath(new_path) == selfupdate.verified_appimage()[0]
+        except Exception:
+            replaced = False
     if replaced:                        # (Linux: this AppImage's file was replaced in place: run the file again)
         return (start or start_replaced)(new_path)
     return (start or hand_over)()
 
 
-def start_replaced(path):
-    """The AppImage at path was replaced in place by an update: start it with these arguments instead of this running
-    copy. True when it was started (and stays up for HANDOVER_CHECK_S)."""
-    print(f"Starting the updated BeamNG.Earth: {os.path.basename(path)}", flush=True)
+def asset_is_appimage():
     try:
-        proc = subprocess.Popen([path] + sys.argv[1:], env=clean_env(), cwd=os.path.dirname(os.path.abspath(path)),
-                                start_new_session=True)
+        import selfupdate
+        return selfupdate.asset_suffix(selfupdate.packaged_path()) == ".AppImage"
+    except Exception:
+        return False
+
+
+def start_replaced(path):
+    """The AppImage at path (the verified real path download() returned) was replaced in place by an update: start that
+    file, by its absolute path, with these arguments instead of this running copy. A copy started so does not update and
+    restart again (RESTARTED_ENV). True when it was started (and stays up for HANDOVER_CHECK_S)."""
+    import selfupdate
+    path = os.path.realpath(path)
+    if not os.path.isabs(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
+        problem(f"The updated BeamNG.Earth could not be started ({path}).", "Starting this version instead.")
+        return False
+    print(f"Starting the updated BeamNG.Earth: {os.path.basename(path)}", flush=True)
+    env = clean_env()
+    env[selfupdate.RESTARTED_ENV] = "1"
+    try:
+        proc = subprocess.Popen([path] + sys.argv[1:], env=env, cwd=os.path.dirname(path), start_new_session=True)
     except OSError as e:
         problem(f"The updated BeamNG.Earth could not be started ({e}).", "Starting this version instead.")
         return False
@@ -2353,8 +2371,12 @@ def main():
         return
     tee_log()
     ensure_ca_certs()
-    if os.environ.get("APPIMAGE"):      # (the server and everything else this starts learn the AppImage's real path)
-        os.environ.setdefault("BNE_APP_PATH", os.environ["APPIMAGE"])
+    try:                                # (the server and everything else this starts learn the AppImage's real path,
+        sys.path.insert(0, os.path.join(ROOT, "server"))    # set afresh: an inherited value is never kept)
+        import selfupdate
+        selfupdate.note_app_path()
+    except Exception:
+        os.environ.pop("BNE_APP_PATH", None)
     if hand_over():
         return
     prune_old_copies()

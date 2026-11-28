@@ -8602,7 +8602,7 @@ class Connection:
             return
         log.info("update now: %s downloaded to %s", version, path)
         mine = selfupdate.packaged_path()
-        if mine and os.path.abspath(mine) == os.path.abspath(path):    # (Linux: the AppImage itself was replaced)
+        if mine and os.path.realpath(mine) == os.path.realpath(path):    # (Linux: the AppImage itself was replaced)
             text = (f"BeamNG.Earth {version} is installed in {os.path.basename(path)}. Close the game and start "
                     f"BeamNG.Earth again to use it.")
         else:
