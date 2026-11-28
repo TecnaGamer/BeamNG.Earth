@@ -12956,11 +12956,12 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
-                        if look.get("tunnel") and look.get("deck") and UNDERWATER_BOX and BOX_FLOOR_PAD_M:
-                            # (t1k: a tunnel floor's slab BOX_FLOOR_PAD_M wider each side than its carriageway: its edge
-                            # stood 12 cm off the row tube's shoulders at Drogden (40 crack points), and a merge's floor
-                            # 0.25-0.5 m short of the next section's at Bergen's Lovstakk junctions once their portals
-                            # were no longer carried on over each other (MAPPED_RANGES): a crack along the lanes)
+                        if look.get("tunnel") and look.get("deck") and look.get("twin_floor") and BOX_FLOOR_PAD_M:
+                            # (t1k: an underwater floor's slab BOX_FLOOR_PAD_M wider each side than its carriageway: its
+                            # edge stood 12 cm off the row tube's shoulders at Drogden, 40 crack points along the lanes.
+                            # Every tunnel's floor so (a merge's floor at Bergen's Lovstakk junctions 0.25-0.5 m short
+                            # of the next section's: 66 -> 30 crack points there) put the dry tunnels' wider slabs into
+                            # their walls' and openings' room: 12 more of them worse on the drivability keys)
                             ch["slab_pad"] = BOX_FLOOR_PAD_M
                         if look.get("tunnel") and look.get("deck") and joints:
                             # (t1j: a floor's end at a joint with the next section's or part's floor ends on the
@@ -13043,11 +13044,10 @@ def _floor_joints(parts):
     return out
 
 
-BOX_FLOOR_PAD_M = 0.3       # m a tunnel floor's slab reaches past its carriageway each side under BNE_ROADSYS=surface
-                            # (_tunnel_chunks: under its tube's shoulders, over the gaps to the next section's; the mouth
-                            # hand-over's drop band, handover.PAST_EDGE_M 0.15 m past the carriageway, lies on it, and
-                            # mouth_tops gives the slab's own width). 0.6 m: Paris's slabs reached into other floors' gaps,
-                            # 4 -> 61 crack points
+BOX_FLOOR_PAD_M = 0.3       # m an underwater floor's slab reaches past its carriageway each side (_tunnel_chunks: under
+                            # its tube's shoulders; the mouth hand-over's drop band, handover.PAST_EDGE_M 0.15 m past the
+                            # carriageway, lies on it, and mouth_tops gives the slab's own width). 0.6 m (on every
+                            # tunnel's floor): Paris's slabs reached into other floors' gaps, 4 -> 61 crack points
 
 
 def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=None, shift_of=None, width_of=None,
