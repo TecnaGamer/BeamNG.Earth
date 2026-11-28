@@ -538,4 +538,110 @@ do
   package.loaded['beamngEarth/trees'] = nil
 end
 
+
+-- The copy folders earlier versions and game builds left are removed once a session, a few files a check, never the
+-- two in use (nor any other folder under shapes/)
+do
+  local keep = { bare_v1_aaaaaaaa_b = true, tint_v2_bbbbbbbb_b = true }
+  local st = B.staleFolders({ 'tint_v1_111f3743_b', 'bare_v1_aaaaaaaa_b', 'tint_v2_bbbbbbbb_b', 'tint_v2_cccccccc_old',
+    'bare_v1_dddddddd_old', 'cliff_talus_v4', 's_trafficlight_boom_left_v1.dae', 'tint_vx' }, keep)
+  T.check(table.concat(st, ',') == 'bare_v1_dddddddd_old,tint_v1_111f3743_b,tint_v2_cccccccc_old',
+    'stale: the old version, other builds and signatures; kept: the two in use and anything else ' .. table.concat(st, ','))
+
+  B._reset()
+  local files = {}
+  local shape = ECA .. 'trees_oak/tree_oak_large_a'
+  files[shape .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. fix('m_oak_leaves_distant') .. 'TAIL'
+  files[B.TEX .. 'bne_twig_oak_b.color.dds'] = 'dds'
+  local removedDirs = {}
+  local function under(base)
+    local out, seen = {}, {}
+    for p in pairs(files) do
+      if p:sub(1, #base) == base then
+        local rest = p:sub(#base + 1)
+        out[#out + 1] = { p, rest }
+      end
+    end
+    return out
+  end
+  FS = {
+    fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end,
+    removeFile = function(_, p) files[p] = nil; return true end,
+    directoryRemove = function(_, d) removedDirs[#removedDirs + 1] = d end,
+    findFiles = function(_, base, pat, depth, wantFiles, wantDirs)
+      local out, seen = {}, {}
+      for _, e in ipairs(under(base)) do
+        if wantDirs then
+          local d = e[2]:match('^([^/]+)/')
+          if d and not seen[d] then seen[d] = true; out[#out + 1] = base .. d end
+        elseif wantFiles then out[#out + 1] = e[1] end
+      end
+      table.sort(out)
+      return out
+    end,
+  }
+  readFile = function(p) return files[p] end
+  writeFile = function(p, d) files[p] = d; return true end
+  jsonEncode = function() return '{}' end
+  loadJsonMaterialsFile = function() end
+  local stockMats = { oak_leaves_01 = { name = 'oak_leaves_01', Stages = { { baseColorFactor = { 1, 1, 1, 1 } } } } }
+  jsonReadFile = function(p) return p == ECA .. 'trees_oak/main.materials.json' and stockMats or nil end
+  package.loaded['beamngEarth/trees'] = { applySeason = function() end }
+  beamng_versionb = '0.40.6.0'
+  B.set({ mode = 'real' }, 'winter')
+  B.setLat(46.1)
+  local r
+  for i = 1, 400 do
+    local x = (i * 0.6180339887) % 1
+    if not B.isBare('oak', false, x, 1) then r = x; break end
+  end
+  local w4 = B.map(shape, r)
+  local tintDir = w4:match('^(.*/)')
+  local bareDir = B.status().root
+  files[bareDir .. 'tree_oak_large_b.cdae'] = 'x'
+  files['/temp' .. w4 .. '.imposter.dds'] = 'dds'
+  local S = B.SHAPES
+  local stale = { S .. 'tint_v1_111f3743_0.40.6.0/', S .. 'tint_v2_cccccccc_0.40.5.0/', S .. 'bare_v1_dddddddd_0.40.5.0/' }
+  local n = 0
+  for _, d in ipairs(stale) do
+    for i = 1, 30 do
+      files[d .. 'tree_' .. i .. '.cdae'] = 'x'
+      files['/temp' .. d .. 'tree_' .. i .. '.cdae.imposter.dds'] = 'x'
+      n = n + 2
+    end
+  end
+  files[S .. 'cliff_talus_v4/rock.cdae'] = 'x'
+  files[S .. 's_trafficlight_boom_left_v1.dae'] = 'x'
+  local function count(prefix)
+    local c = 0
+    for p in pairs(files) do if p:sub(1, #prefix) == prefix then c = c + 1 end end
+    return c
+  end
+  local before = count(S) + count('/temp' .. S)
+  B.cleanStep()
+  T.check(count(S) + count('/temp' .. S) == before, 'the first step lists the folders only')
+  local steps, maxStep = 0, 0
+  for _ = 1, 200 do
+    local c0 = count(S) + count('/temp' .. S)
+    B.cleanStep()
+    steps = steps + 1
+    maxStep = math.max(maxStep, c0 - (count(S) + count('/temp' .. S)))
+  end
+  local left = 0
+  for _, d in ipairs(stale) do left = left + count(d) + count('/temp' .. d) end
+  T.check(left == 0 and count(S) + count('/temp' .. S) == before - n, 'every stale copy and imposter removed')
+  T.check(maxStep <= B.CLEAN_PER_STEP, 'at most CLEAN_PER_STEP files a check (' .. maxStep .. ')')
+  T.check(files[w4] and files['/temp' .. w4 .. '.imposter.dds'] and files[bareDir .. 'tree_oak_large_b.cdae']
+    and files[tintDir .. 'tints.materials.json'], 'the folders in use untouched')
+  T.check(files[S .. 'cliff_talus_v4/rock.cdae'] and files[S .. 's_trafficlight_boom_left_v1.dae'],
+    'other shapes untouched')
+  T.check(#removedDirs == 6, 'the emptied folders removed (' .. #removedDirs .. ')')
+  files[S .. 'tint_v1_111f3743_0.40.6.0/late.cdae'] = 'x'
+  B.cleanStep()
+  T.check(files[S .. 'tint_v1_111f3743_0.40.6.0/late.cdae'] ~= nil, 'once a session: done until the next')
+  B.restore()
+  B._reset()
+  package.loaded['beamngEarth/trees'] = nil
+end
+
 T.done('test_baretrees')

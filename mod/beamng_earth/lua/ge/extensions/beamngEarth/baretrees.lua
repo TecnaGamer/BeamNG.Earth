@@ -537,9 +537,10 @@ function M.tintFile(dir, shape, kind, step) return dir .. shape:match('[^/]+$') 
 -- cycle's calendar arriving after a latch reuse the copies and the far imposters the engine baked from them. (Before:
 -- a folder per latch's tint set, and another for the leaf cycle, so the same oak at the same winter tint was copied
 -- and its imposter baked again in each, a 1-2 s stall per shape: the 2026-11-28 drive's 41 bakes.)
-local function tintFolder()
-  if tintRoot ~= nil then return tintRoot end
-  tintRoot = false
+local planned = nil     -- { text, dir } of every tint's clones (the stock material files read once a session), false
+local function tintPlan()
+  if planned ~= nil then return planned end
+  planned = false
   local stock = {}
   for sp in pairs(M.TINT_SPECIES) do
     for _, f in ipairs(M.FOLDERS) do
@@ -553,7 +554,15 @@ local function tintFolder()
   if next(mats) == nil then return false end
   local text = M.canonJson(mats)
   local b = tostring(rawget(_G, 'beamng_versionb') or rawget(_G, 'beamng_version') or 'x'):gsub('[^%w%.]', '_')
-  local dir = M.tintDir(text, b)
+  planned = { text, M.tintDir(text, b) }
+  return planned
+end
+local function tintFolder()
+  if tintRoot ~= nil then return tintRoot end
+  tintRoot = false
+  local plan = tintPlan()
+  if not plan then return false end
+  local text, dir = plan[1], plan[2]
   FS:directoryCreate(dir)
   local mat = dir .. 'tints.materials.json'
   if readFile(mat) ~= text then writeFile(mat, text) end
@@ -647,6 +656,70 @@ function M.reportLine()
     #M.stats.stock > 0 and table.concat(M.stats.stock, ' ', 1, math.min(#M.stats.stock, 6)) or '-')
 end
 
+-- The copy folders earlier versions and game builds left (tint_v1_*: a folder per tint set; any bare_v* / tint_v*
+-- folder but the two this build uses), with the imposters the engine baked beside them under /temp: removed once a
+-- session, best effort, CLEAN_PER_STEP files a check (seasonlook's, every 5 s: not per frame), the folder list taken
+-- in one check and each folder's files in another. The folders in use are never touched. (~23 MB a tint folder.)
+M.SHAPES = '/temp/beamngEarth/shapes/'
+M.CLEAN_PER_STEP = 24
+-- Pure: of the folder names under SHAPES, the copy folders not in keep (name -> true), sorted.
+function M.staleFolders(names, keep)
+  local out = {}
+  for _, n in ipairs(names or {}) do
+    if (n:match('^tint_v%d+_%x+_') or n:match('^bare_v%d+_%x+_')) and not keep[n] then out[#out + 1] = n end
+  end
+  table.sort(out)
+  return out
+end
+local clean = nil       -- this session's clean-up: { dirs = folders left, files = files left }, or 'done'
+local function folderName(path) return path and path:match('([^/]+)/?$') end
+function M.cleanStep()
+  if clean == 'done' or not (FS and FS.findFiles and FS.removeFile) then return end
+  if clean == nil then
+    local plan = tintPlan()
+    local keep = { [folderName(root())] = true }
+    if plan then keep[folderName(plan[2])] = true end
+    local names, seen = {}, {}
+    for _, base in ipairs({ M.SHAPES, '/temp' .. M.SHAPES }) do
+      local ok, dirs = pcall(FS.findFiles, FS, base, '*', 0, false, true)
+      for _, d in ipairs(ok and type(dirs) == 'table' and dirs or {}) do
+        local n = folderName(d)
+        if n and not seen[n] then seen[n] = true; names[#names + 1] = n end
+      end
+    end
+    local list = {}
+    for _, n in ipairs(M.staleFolders(names, keep)) do
+      list[#list + 1] = M.SHAPES .. n .. '/'
+      list[#list + 1] = '/temp' .. M.SHAPES .. n .. '/'
+    end
+    clean = { dirs = list, files = {}, removed = 0 }
+    return
+  end
+  local n = 0
+  while n < M.CLEAN_PER_STEP do
+    local f = table.remove(clean.files)
+    if not f then
+      local d = table.remove(clean.dirs, 1)
+      if not d then
+        if clean.removed > 0 then
+          log('I', 'beamngEarth.baretrees', 'removed ' .. clean.removed .. ' files of old tree copy folders')
+        end
+        clean = 'done'
+        return
+      end
+      local ok, files = pcall(FS.findFiles, FS, d, '*', -1, true, false)
+      local q = {}
+      if FS.directoryRemove then q[1] = { d } end        -- (the folder itself, taken last: after its files)
+      for _, x in ipairs(ok and type(files) == 'table' and files or {}) do q[#q + 1] = x end
+      clean.files = q
+      return       -- (a folder's listing: this check's work)
+    end
+    if type(f) == 'table' then pcall(FS.directoryRemove, FS, f[1])
+    elseif pcall(FS.removeFile, FS, f) then clean.removed = clean.removed + 1 end
+    n = n + 1
+  end
+end
+
 -- seasonlook.lua's check (in our level): the season's mode, and winter back on in a level started again.
 function M.resume(mode)
   inputs.mode = mode
@@ -660,6 +733,7 @@ function M.resume(mode)
       if net.isConnected() then net.send({ type = 'perf_log', lines = { line } }) end
     end)
   end
+  if active then M.cleanStep() end
 end
 -- The anchor's latitude (seasonlook.lua, as it changes): a place this much farther north or south (a teleport; the
 -- level starts at one place and the player is sent to another) takes its own amount from its next tree on.
@@ -709,6 +783,7 @@ function M._setDay(d) leafD = d end
 
 function M._reset()      -- (tests)
   active, latched, inputs, copies = false, nil, {}, {}
+  planned, clean = nil, nil
   tints, tintRoot, tcopies = nil, nil, {}
   leaf, leafD = nil, nil
   M.ROOT = nil
