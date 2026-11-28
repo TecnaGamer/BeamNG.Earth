@@ -144,7 +144,8 @@ def reason(err):
 def pass_retry_s(n):
     """The wait before the next pass after n failed (or short) passes in a row (PASS_RETRY_MIN_S, x3 each, at most
     PASS_RETRY_S)."""
-    return min(PASS_RETRY_S, PASS_RETRY_MIN_S * 3.0 ** max(0, n - 1))
+    k = min(max(0, int(n) - 1), 8)      # (x3 per pass: an integer power, exact; 3 ** 8 is past any cap)
+    return min(PASS_RETRY_S, PASS_RETRY_MIN_S * (3 ** k))
 
 
 def _mins(seconds):
