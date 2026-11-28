@@ -6981,6 +6981,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // Features in one call; DevContext, the tile's raster and its batched samples); furnstations::furniture_stations
     // (furniture._stations: a sidewalk run's stations with their k arc lengths, one call per run)
     m.add_class::<specs::RoadRules>()?;
+    m.add_function(wrap_pyfunction!(gsrows::gradesep_styles, m)?)?;
     m.add_function(wrap_pyfunction!(gsrows::gradesep_layer_rows, m)?)?;
     m.add_function(wrap_pyfunction!(gsrows::gradesep_to_frame, m)?)?;
     m.add_function(wrap_pyfunction!(gsrows::gradesep_back, m)?)?;
@@ -7445,7 +7446,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadnet::columns::spec_columns, m)?)?;
     // 379: R2a's spec input columns (roadnet::columns: cycle_streets, rule_cols, osm_values, layer_lengths,
     // spec_columns: roads._spec_inputs' class codes, eligibility, rings, smoothness, name codes, sidewalks, connectors)
+    m.add_function(wrap_pyfunction!(roadnet::cachecols::road_cache_items, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::columns::rule_row_index, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_snapshot, m)?)?;
+    m.add_function(wrap_pyfunction!(roadnet::levelkinds::range_todo, m)?)?;
     m.add_class::<roadnet::surfaces::SurfaceRules>()?;
+    m.add_function(wrap_pyfunction!(roadnet::surfaces::regional_unpaved, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::map_surface_values, m)?)?;
     m.add_function(wrap_pyfunction!(roadnet::surfaces::aisles, m)?)?;
     // 380: R2a's surfaces (roadnet::surfaces: SurfaceRules.token / kind / spec_surfaces / sweden_surfaces,
@@ -7867,6 +7873,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // twig cards' opacity mips keep their drawn share: no LOD pop)
     // 649: the M5 round 8 kernels above (roadsys_kept_ends / approach_run / ramp_dz, embank_lift / along), so that a
     // 644 module, which lacks them, fails fast.require
-    m.add("VERSION", 649)?;
+    m.add("VERSION", 664)?;
     Ok(())
 }

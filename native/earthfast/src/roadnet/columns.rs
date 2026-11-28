@@ -283,3 +283,27 @@ pub fn spec_columns<'py>(py: Python<'py>, n: usize, names: Vec<String>, unbuilt:
     d.set_item("ncon", ncon.map(|v| v.into_pyarray(py)))?;
     Ok(d)
 }
+
+/// Group a rule table's stable row permutation into writable NumPy views with one common base.
+/// Iterating the boundaries here avoids two np.split calls and two swapaxes calls for every group.
+#[pyfunction]
+pub fn rule_row_index<'py>(py: Python<'py>, feature: &Bound<'py, PyAny>) -> PyResult<Bound<'py, PyDict>> {
+    use pyo3::types::{PyInt, PySlice};
+    let np = py.import("numpy")?;
+    let kw = PyDict::new(py);
+    kw.set_item("kind", "stable")?;
+    let order = np.call_method("argsort", (feature,), Some(&kw))?;
+    let sorted = feature.get_item(&order)?;
+    let out = PyDict::new(py);
+    let n = sorted.len()?;
+    if n == 0 { return Ok(out); }
+    let diff = np.call_method1("diff", (&sorted,))?;
+    let cuts: CArr1<i64> = np.call_method1("flatnonzero", (diff,))?.extract()?;
+    let mut start = 0;
+    for end in cuts.as_slice()?.iter().map(|&i| i as isize + 1).chain(std::iter::once(n as isize)) {
+        let key = py.get_type::<PyInt>().call1((sorted.get_item(start)?,))?;
+        out.set_item(key, order.get_item(PySlice::new(py, start, end, 1))?)?;
+        start = end;
+    }
+    Ok(out)
+}

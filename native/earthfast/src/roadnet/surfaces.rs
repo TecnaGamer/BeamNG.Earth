@@ -100,6 +100,99 @@ impl Tokens {
 
 #[pymethods]
 impl SurfaceRules {
+    /// Pick the longest surface outside the joined way, in map order.
+    fn merged_surface<'py>(&self, py: Python<'py>, cls: &str, osm: &Bound<'py, PyAny>, own: Vec<(f64, f64)>,
+                           rules: Vec<(Bound<'py, PyAny>, f64, f64)>, rock: BTreeSet<String>, grass: BTreeSet<String>)
+                           -> PyResult<Bound<'py, PyAny>> {
+        let looks = SurfaceLooks { rules: self, rock, grass, sum: py.import("builtins")?.getattr("sum")? };
+        Ok(match looks.replacement(cls, &py_str(osm)?, &own, rules)? {
+            Some(v) => PyString::new(py, &v).into_any(),
+            None => osm.clone(),
+        })
+    }
+
+    #[pyo3(signature = (col, records, classes, ways, surfaces, rock, grass))]
+    fn osm_surface_column<'py>(&self, py: Python<'py>, col: Bound<'py, PyAny>, records: Bound<'py, PyAny>,
+                               classes: Option<&Bound<'py, PyAny>>, ways: Bound<'py, PyAny>, surfaces: Bound<'py, PyAny>,
+                               rock: BTreeSet<String>, grass: BTreeSet<String>) -> PyResult<Bound<'py, PyAny>> {
+        if col.is_none() || records.is_none() || ways.is_none() || ways.getattr("feature")?.len()? == 0
+            || surfaces.is_none() || surfaces.getattr("feature")?.len()? == 0 {
+            return Ok(col);
+        }
+        let looks = SurfaceLooks { rules: self, rock, grass, sum: py.import("builtins")?.getattr("sum")? };
+        let mut values: Option<Vec<String>> = None;
+        let n = col.len()? as i64;
+        let np = py.import("numpy")?;
+        let feature = np.call_method1("asarray", (ways.getattr("feature")?, np.getattr("int64")?))?
+            .call_method0("tolist")?.extract::<Vec<i64>>()?;
+        let indices: BTreeSet<i64> = feature.into_iter().collect();
+        for i in indices {
+            if i >= n { continue; }
+            let s = py_str(&col.get_item(i)?)?;
+            let osm = py_strip(&s);
+            if missing_text(osm) { continue; }
+            let record = py_str(&records.get_item(i)?)?;
+            let ways: Vec<(Bound<'_, PyAny>, f64, f64)> = ways.call_method1("for_feature", (i,))?.extract()?;
+            let mut own = Vec::new();
+            for (way, a, b) in ways {
+                if py_str(&way)? == record { own.push((a, b)); }
+            }
+            let rules = surfaces.call_method1("for_feature", (i,))?.extract::<Vec<_>>()?;
+            if own.is_empty() || rules.is_empty() { continue; }
+            let cls = match classes { Some(c) => py_str(&c.get_item(i)?)?, None => "unknown".to_owned() };
+            if let Some(v) = looks.replacement(&cls, osm, &own, rules)? {
+                if values.is_none() {
+                    values = Some(col.call_method0("tolist")?.try_iter()?.map(|x| py_str(&x?)).collect::<PyResult<_>>()?);
+                }
+                let index = if i < 0 { n + i } else { i } as usize; // col[i] already checked the bounds
+                values.as_mut().unwrap()[index] = v;
+            }
+        }
+        match values {
+            None => Ok(col),
+            Some(v) => crate::textcol::text_column(py, PyList::new(py, v)?.into_any()),
+        }
+    }
+
+    /// Select surfaced minor roads in feature order. Lengths are fetched only for these indices.
+    #[pyo3(signature = (ids, classes, names, values, regional))]
+    fn regional_rows<'py>(&self, py: Python<'py>, ids: &Bound<'py, PyAny>,
+                          classes: Option<&Bound<'py, PyAny>>, names: Option<&Bound<'py, PyAny>>,
+                          values: Option<&Bound<'py, PyList>>, regional: BTreeSet<String>)
+                          -> PyResult<(Vec<String>, Vec<String>, Bound<'py, PyArray1<i64>>, Vec<bool>, Vec<String>)> {
+        let mut fids = Vec::new();
+        let mut kinds = Vec::new();
+        let mut indices = Vec::new();
+        let mut unpaved = Vec::new();
+        let mut keys = Vec::new();
+        if let (Some(classes), Some(values)) = (classes, values) {
+            let classes = if classes.hasattr("tolist")? { classes.call_method0("tolist")? } else { classes.clone() };
+            for (i, c) in classes.try_iter()?.enumerate() {
+                let c = py_str(&c?)?;
+                if !regional.contains(&c) { continue; }
+                let value = values.get_item(i)?;
+                if value.is_none() { continue; }
+                let fid = py_str(&ids.get_item(i)?)?;
+                let name = match names {
+                    Some(col) => opt_str(&col.get_item(i)?)?.unwrap_or_default(),
+                    None => String::new(),
+                };
+                let name = py_strip(&name);
+                keys.push(if name.is_empty() || name == "None" || name == "nan" {
+                    format!("i:{fid}")
+                } else {
+                    format!("n:{name}")
+                });
+                let token = token_of(py, &py_str(&value)?)?;
+                unpaved.push(matches!(self.kind_of_token(Some(&c), Some(&token)), GRAVEL | DIRT));
+                fids.push(fid);
+                kinds.push(c);
+                indices.push(i as i64);
+            }
+        }
+        Ok((fids, kinds, indices.into_pyarray(py), unpaved, keys))
+    }
+
     /// SurfaceRules(paved, cobble (with its aliases), gravel, unpaved, {class: paved}, unknown paved).
     #[new]
     fn new(paved: Vec<String>, cobble: Vec<String>, gravel: Vec<String>, unpaved: Vec<String>,
@@ -332,4 +425,116 @@ pub fn aisles<'py>(py: Python<'py>, sweden: CArr1<'py, bool>, table: Option<Boun
         }
     }
     Ok(out.into_pyarray(py))
+}
+
+fn missing_text(value: &str) -> bool {
+    value.is_empty() || lower_is(value, "nan") || lower_is(value, "none")
+}
+
+struct SurfaceLooks<'a, 'py> {
+    rules: &'a SurfaceRules,
+    rock: BTreeSet<String>,
+    grass: BTreeSet<String>,
+    sum: Bound<'py, PyAny>,
+}
+
+impl SurfaceLooks<'_, '_> {
+    fn look(&self, cls: &str, token: &str) -> usize {
+        if self.rock.contains(token) { 4 }
+        else if self.grass.contains(token) { 5 }
+        else { self.rules.kind_of_token(Some(cls), Some(token)) as usize }
+    }
+
+    // sum() changed its rounding in Python 3.12. Use the host sum for multiple terms.
+    fn sum_ranges(&self, ranges: &[(f64, f64)], f: impl Fn(f64, f64) -> f64) -> PyResult<f64> {
+        match ranges {
+            [] => Ok(0.0),
+            &[(a, b)] => Ok(0.0 + f(a, b)),
+            _ => self.sum.call1((ranges.iter().map(|&(a, b)| f(a, b)).collect::<Vec<_>>(),))?.extract(),
+        }
+    }
+
+    fn replacement(&self, cls: &str, osm: &str, own: &[(f64, f64)], rules: Vec<(Bound<'_, PyAny>, f64, f64)>)
+                   -> PyResult<Option<String>> {
+        let py = self.sum.py();
+        let mine = self.look(cls, &token_of(py, osm)?);
+        let mut order = vec![mine];
+        let mut share = [0.0; 6];
+        let mut best = [0.0; 6];
+        let mut values: [Option<String>; 6] = Default::default();
+        share[mine] = self.sum_ranges(own, |a, b| b - a)?;
+        for (value, s, e) in rules {
+            let text = py_str(&value)?;
+            let v = py_strip(&text);
+            if missing_text(v) || py_lower(py, v)? == "unknown" { continue; }
+            let w = (e - s) - self.sum_ranges(own, |a,b| {
+                let left = if a > s { a } else { s };
+                let right = if b < e { b } else { e };
+                (right - left).max(0.0)
+            })?;
+            if w <= 0.0 { continue; }
+            let token = token_of(py, v)?;
+            let look = if mine >= GRAVEL as usize && token == "unpaved" { mine } else { self.look(cls, &token) };
+            if !order.contains(&look) { order.push(look); }
+            share[look] += w;
+            if w > best[look] {
+                best[look] = w;
+                values[look] = Some(v.to_owned());
+            }
+        }
+        let mut winner = mine;
+        for &look in &order[1..] {
+            if share[look] > share[winner] { winner = look; }
+        }
+        Ok(if winner == mine { None } else { values[winner].take() })
+    }
+}
+
+/// Pool each feature's first copy. Keep both dictionaries' first-insertion order for
+/// Python's built-in sum, including its version-specific float accumulation.
+#[pyfunction]
+pub fn regional_unpaved<'py>(py: Python<'py>, layers: Vec<(Vec<String>, Vec<String>, CArr1<'py, f64>, Vec<bool>, Vec<String>)>,
+                             classes: Vec<String>, share: f64, min_m: f64, pool_m: f64, min_roads: usize)
+                             -> PyResult<Vec<String>> {
+    use std::collections::HashSet;
+    #[derive(Default)]
+    struct Class {
+        total: f64,
+        unpaved: f64,
+        roads: HashSet<String>,
+        unpaved_roads: HashSet<String>,
+    }
+    let mut stats = BTreeMap::<String, Class>::new();
+    let mut seen = HashSet::new();
+    let mut total_order = Vec::new();
+    let mut unpaved_order = Vec::new();
+    let mut pooled_roads = HashSet::new();
+    for (ids, kinds, lens, unpaved, keys) in layers {
+        let lens = lens.as_slice()?;
+        for ((((id, kind), &length), unpaved), key) in ids.into_iter().zip(kinds).zip(lens).zip(unpaved).zip(keys) {
+            if !seen.insert(id) { continue; }
+            let stat = stats.entry(kind.clone()).or_insert_with(|| {
+                total_order.push(kind.clone());
+                Class::default()
+            });
+            stat.total += length;
+            if unpaved {
+                if stat.unpaved_roads.is_empty() { unpaved_order.push(kind); }
+                stat.unpaved += length;
+                stat.unpaved_roads.insert(key.clone());
+                pooled_roads.insert(key.clone());
+            }
+            stat.roads.insert(key);
+        }
+    }
+    let sum = py.import("builtins")?.getattr("sum")?;
+    let total: f64 = sum.call1((total_order.iter().map(|c| stats[c].total).collect::<Vec<_>>(),))?.extract()?;
+    let unpaved: f64 = sum.call1((unpaved_order.iter().map(|c| stats[c].unpaved).collect::<Vec<_>>(),))?.extract()?;
+    let pooled = total >= pool_m && unpaved >= share * total && pooled_roads.len() >= min_roads;
+    Ok(classes.into_iter().filter(|c| match stats.get(c) {
+        Some(s) if s.total >= min_m && s.roads.len() >= min_roads => {
+            !(s.unpaved < share * s.total) && (s.unpaved_roads.len() >= min_roads || pooled)
+        }
+        _ => pooled,
+    }).collect())
 }
