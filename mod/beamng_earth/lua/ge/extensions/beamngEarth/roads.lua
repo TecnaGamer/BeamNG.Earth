@@ -1290,6 +1290,8 @@ function M.onSkin(msg, currentAnchor)
     pivot = { tonumber(pv[1]) or t.cx or 0, tonumber(pv[2]) or t.cy or 0, tonumber(pv[3]) or 0 }, q = tonumber(data.q) or 0 }
   local road = type(data.road) == 'table' and data.road.shape and type(data.road.pos) == 'table' and data.road
   M.loadWalkMaterials(data.walk)
+  -- (the local road state's skins name its level materials: made before any of their parts, winterroad.lua)
+  if data.rs then pcall(function() require('beamngEarth/winterroad').loadLevels() end) end
   local leanWalk = type(data.walkcol) == 'table' and data.walkcol.shape ~= nil
   for _, what in ipairs(M.SKIN_WHATS) do
     local w = data[what]
@@ -1469,6 +1471,19 @@ end
 -- later takes the state as it is made.
 M.puddlesShown = false
 M.puddleFlips = 0
+-- (roadstate.lua) the object ids of geotile gkey's skin parts named in whats (its new and its old skin's: the old one
+-- shows until the new one is made); {} for a tile the mod does not have.
+function M.skinObjects(gkey, whats)
+  local t = tiles[geoKey(gkey)]
+  local out = {}
+  if not t then return out end
+  for _, w in ipairs(whats or M.SKIN_WHATS) do
+    if t[w] then out[#out + 1] = t[w] end
+    if t.oldSkin and t.oldSkin[w] then out[#out + 1] = t.oldSkin[w] end
+  end
+  return out
+end
+
 function M.setPuddles(on)
   on = on and true or false
   if on == M.puddlesShown then return 0 end
@@ -2984,6 +2999,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       -- (a deck or road surface: its far bridge piece hides this frame, flushFar)
       if ok and t.geo and (q.what == 'deck' or q.what == 'road') then M._markBridge(t.gkey) end
       if ok and M.onKeepupPart then M.onKeepupPart(q.what, t) end     -- (keepup.lua: a debug recorder)
+      if ok and q.skin and M.onSkinPart then M.onSkinPart(t, q.what, id) end   -- (roadstate.lua: the tile's wet step)
       if ok then
         if not isRoad then t.cq = t.cq or {}; t.cq[q.what] = q end
         if isRoad or staged then t[q.what] = id else       -- (a staged collider: registered at the swap's commit)

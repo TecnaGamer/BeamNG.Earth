@@ -121,6 +121,7 @@ mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
 mod snowlook;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
+mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
 mod deshadow;
@@ -8030,6 +8031,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_mouth_aprons, m)?)?;
     // 669 (668 is dev's Earth Radio): shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal
     // hoods and t1k round 4's shared shell cuts at diverging lanes (tunnelchain.rs), on dev's 668
-    m.add("VERSION", 669)?;
+    // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
+    // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
+    roadstate::py::register(m)?;
+    m.add("VERSION", 672)?;
     Ok(())
 }

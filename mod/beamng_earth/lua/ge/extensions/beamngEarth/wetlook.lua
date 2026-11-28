@@ -31,6 +31,7 @@ M.LEVELS = 4              -- wetness steps (0 dry .. LEVELS soaked)
 M.BATCH = 1
 M.LOOK_MAX = 64           -- ... and at most this many looked at a frame (those already on the step's values are skipped)
 M.LEVEL_HYST = 0.04       -- a step changes only this far past its boundary (no back and forth at a boundary in showers)
+M.instanceClasses = nil   -- classes whose colour is not written (roadstate.lua: their tiles' instance colour does it)
 M.CHECK_S = 2             -- the wetness looked at this often
 M.WET_TAU_S = 240         -- own model: wetting time constant in rain (to ~63 %)
 M.DRY_S = 2700            -- own model: drying from soaked to dry after the rain without the weather's figures (45 min)
@@ -500,6 +501,8 @@ local function writeOne(name, k)
   else
     -- (a field already holding this step's value is not set again: a material with nothing to change is not reloaded)
     local col, ro = M.wetValues(o.class, o.color, o.rough, k)
+    -- (the local road state, roadstate.lua: these classes are darkened per tile by their objects' instance colour)
+    if M.instanceClasses and M.instanceClasses[o.class] then col = nil end
     if col and not (o.ours.colorK == k and m:getField('baseColorFactor', 0) == o.ours.color) then
       m:setField('baseColorFactor', 0, col); o.ours.color = m:getField('baseColorFactor', 0); o.ours.colorK = k; changed = true
     end

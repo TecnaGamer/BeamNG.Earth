@@ -16669,15 +16669,27 @@ class GeoTracker:
         self.skin_gen = 0       # (reskin) bumped when every skin is due again: a skin started before is not counted
         self.reskinning = set()     # (gx, gy) whose skin reskin asked for again: done for progress() meanwhile
 
-    def reskin(self):
+    def reskin(self, keys=None):
         """The skins' inputs changed, not the content (earthd Server.snow_roads_changed: the road skins' winter part):
         every skin sent is built and sent again, nearest first as any tile; the content (buildings, bridges, props,
         season-free) stays as the mod has it, and the mod swaps a skin in place, its old parts kept until the new ones
         are made (roads.lua onSkin). Before (2026-11-28, Baltimore) a new tracker sent every tile's content again and
-        dropped the builds running. A skin building now (made with the old inputs) is sent but stays due."""
-        self.reskinning |= self.skins
-        self.skins = set()
-        self.skin_gen += 1
+        dropped the builds running. A skin building now (made with the old inputs) is sent but stays due.
+        keys: only those tiles (the local road state, roadstate.py: the tiles whose own state changed; a skin of
+        another tile building now is counted as ever)."""
+        if keys is None:
+            self.reskinning |= self.skins
+            self.skins = set()
+            self.skin_gen += 1
+            return
+        due = self.skins & set(keys)
+        if not due:
+            return
+        self.reskinning |= due
+        self.skins -= due
+        gens = self.__dict__.setdefault("tile_gen", {})
+        for k in due:
+            gens[k] = gens.get(k, 0) + 1
 
     def redo_all(self):
         """Every geotile sent is asked for again, content and skin (earthd Connection.stale_swap: they were an
@@ -16796,7 +16808,8 @@ class GeoTracker:
             if hasattr(getattr(conn, "s", None), "matslots"):
                 job = functools.partial(staging.prepare_shapes, conn.s, "roads", True, aid, k, job)
             fut = self.futs[k] = loop.run_in_executor(self.pool, job, aid, k[0], k[1], content, skin, make)
-            fut.add_done_callback(lambda f, kk=k, a=aid, c=content, sk=skin, m=make, g=self.skin_gen:
+            g0 = self.skin_gen if not getattr(self, "tile_gen", None) else (self.skin_gen, self.tile_gen.get(k, 0))
+            fut.add_done_callback(lambda f, kk=k, a=aid, c=content, sk=skin, m=make, g=g0:
                                   self._built(conn, a, kk, f, c, sk, m, g))
 
         def stuck():
@@ -16933,7 +16946,10 @@ class GeoTracker:
                     m["slots"] = slots
             return m
         if skin and sk is not None:
-            if gen is None or gen == getattr(self, "skin_gen", 0):
+            tg = getattr(self, "tile_gen", None)
+            cur = getattr(self, "skin_gen", 0) if not tg else (getattr(self, "skin_gen", 0), tg.get(key, 0))
+            if gen is None or gen == cur or (isinstance(gen, int) and not isinstance(cur, int)
+                                             and gen == cur[0] and cur[1] == 0):
                 self.skins.add(key)         # (else started before a reskin: made with the old inputs, still due)
                 getattr(self, "reskinning", set()).discard(key)
             self.stats["skins"] += 1

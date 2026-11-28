@@ -302,6 +302,17 @@ class Service:
         self.bank_bins = [-1] * 5    # W3's bank bins (hysteresis)
         self.road_snow = None        # W3: the road skins' winter part (snowroad.wear_snow; Server.wear_arg)
         self.ice = -1
+        # the local road state's dev-only synthetic field (roadstate.FIELD, BNE_RS_FIELD with BNE_ROAD_STATE=local):
+        # this place's forcing from it, at the ground of the place's first state (synth_ref m; a new place: again)
+        self.synth = None
+        self.synth_ref = None
+        if self.winter and self.mode not in PRESETS:
+            try:
+                import roadstate
+                if roadstate.enabled() and roadstate.FIELD:
+                    self.synth = roadstate.FIELD
+            except ImportError:
+                pass
         self.table_changes = 0
         self.places_left = 0
         self.cover = (cover if cover is not None else _snowcover()) if self.winter else None
@@ -393,6 +404,9 @@ class Service:
             return False
         with self.lock:
             site = self.site
+            if self.synth is not None and (site is None or weather.distance_m(site[0], site[1], lat, lon)
+                                           > NEW_PLACE_M):
+                self.synth_ref = None       # (the synthetic field's place: this one's ground at its first state)
             if self.table is None and self.road_snow is None:
                 self.site = None
                 return False
@@ -474,6 +488,8 @@ class Service:
             part = snowroad.wear_snow(look)
             changed = part != self.road_snow
             self.road_snow = part
+        if getattr(conn.s, "roadstate", None) is not None:
+            return False                # (the local road state: each tile its own part, roadstate.RoadState)
         if changed and hasattr(conn.s, "snow_roads_changed"):
             conn.s.snow_roads_changed()
         return changed
@@ -540,6 +556,8 @@ class Service:
         site too, and the cell's relief for the band table)."""
         if self.mode in PRESETS:
             return preset_message(self.mode, lat, lon, prev_bin, raw=raw, prev_banks=self.bank_bins)
+        if self.synth is not None:
+            return self._synth_message(lat, lon, z_site, prev_bin, raw)
         recs, times, z_cell, clat, clon = self.forcing(lat, lon)
         now = self.clock()
         i = hour_index(times, now)
@@ -549,6 +567,23 @@ class Service:
             raw["site"] = (float(lat), float(lon), int(z_site))
             if self.winter and self.cover is not None:
                 raw["relief"] = self.relief_at(clat, clon)
+        return msg
+
+
+    def _synth_message(self, lat, lon, z_site, prev_bin, raw):
+        """The snowstate of the synthetic field (roadstate.synth_records) at a site: the field's forcing at the
+        place's reference ground (synth_ref, set by the place's first state), the site at its own height, so the
+        point state, W2's band table and the tiles' keys all see the same snowline."""
+        import roadstate
+        with self.lock:
+            if self.synth_ref is None:
+                self.synth_ref = int(round(z_site))
+            z_ref = self.synth_ref
+        recs, regime, z_cell = roadstate.synth_records(self.synth, z_ref)
+        msg = message(recs, recs.shape[0] - 1, 0, lat, lon, z_site, z_cell, regime, prev_bin, src=self.synth, raw=raw,
+                      winter=self.winter, prev_banks=self.bank_bins)
+        if raw is not None:
+            raw["site"] = (float(lat), float(lon), int(z_site))
         return msg
 
 

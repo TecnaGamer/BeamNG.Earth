@@ -3074,7 +3074,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     snow_lines = None
     if snow is not None:
         snow_lines = _snow_lines(frame, bbox)
-        chunks = snowroad.remap_chunks(chunks, snow_lines)
+        chunks = snowroad.remap_chunks(chunks, snow_lines, snow)
         mark("snow")
     mesh = roadmeshmod.build(frame, chunks, elev, origin, lift, clip=bbox, follow=True, q=q, drawn=drawn,
                              context=ctx, clip_poly=quad)
@@ -3087,6 +3087,8 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     names = geo_names(tile.key, aid)
     data = {"v": roadsmod.VERSION, "key": tile.key, "anchorId": aid, "lift": round(float(lift), 3),
             "q": float(q) if q else 0.0}
+    if snow is not None and snowroad.rs_of(snow) is not None:
+        data["rs"] = snowroad.RS_VERSION        # (the local road state's level materials: the mod makes them first)
     if snow is not None:
         bm = snowroad.bank_mesh(snow, _snow_lines(frame, bbox, True), snowroad.crossing_cuts(chunks), bbox,
                                 lambda xy: roadmeshmod.drawn_ground(frame, drawn, xy, q), origin,
@@ -3131,7 +3133,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
             P_, T_, UV_, M_ = b.arrays()
             wm = _clip_mesh((P_, T_, UV_, list(b.materials), M_), origin, quad)
             if wm is not None and snow is not None:
-                wm = snowroad.remap_walks(wm, snow_lines, origin)
+                wm = snowroad.remap_walks(wm, snow_lines, origin, snow)
             if wm is not None:
                 cdae.write(os.path.join(out_dir, names["walk"]), wm[0], wm[1], uvs=wm[2], material=wm[3],
                            tri_materials=wm[4], object_name="walk")

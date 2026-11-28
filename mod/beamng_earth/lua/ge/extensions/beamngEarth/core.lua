@@ -1685,6 +1685,9 @@ local function onMessage(msg)
     require('beamngEarth/liveaudio').onAudioState(msg) -- live weather sounds (server liveaudio.py): the synth's state
   elseif t == 'wet_packs' then
     terrain.setWetReady(msg.ready)        -- (the wet terrain packs now on disk: the wanted wet step from the next swap)
+  elseif t == 'roadpatch' then
+    -- the local road state (server roadstate.py, BNE_ROAD_STATE=local only): loaded with the first one
+    require('beamngEarth/roadstate').onPatch(msg)
   elseif t == 'snowstate' then
     -- winter grip (server snow.py, BNE_WINTER only): winter.lua loads with the first one (nothing of it runs before)
     M._winter = M._winter or require('beamngEarth/winter')
@@ -3385,6 +3388,13 @@ local function onUpdate(dtReal, dtSim)
       if not ok then log('E', 'beamngEarth', 'speeding: ' .. tostring(err)) end
     end
     t = mark('speeding', t)
+    do                               -- (the local road state: loaded by its first roadpatch only)
+      local rsm = package.loaded['beamngEarth/roadstate']
+      if rsm then
+        local ok, err = pcall(rsm.update, dtReal)
+        if not ok then log('E', 'beamngEarth', 'road state: ' .. tostring(err)) end
+      end
+    end
     do                               -- (road grip: its once-a-second check; loaded by a snowstate or a wet road shown)
       local wm = M._winter or package.loaded['beamngEarth/winter']
       if wm then
@@ -3511,6 +3521,7 @@ local function onLevelStart()
   if st.inOurLevel then M._enginepatches.levelStart(os.time()) else M._enginepatches.levelEnd() end
   M._psum.epDone, M._psum.epAt = false, 0
   M._gcpace.reset()               -- (the level's load ran full collections of its own: estimate afresh)
+  do local rsm = package.loaded['beamngEarth/roadstate'] if rsm then pcall(rsm.reset) end end
   if not st.inOurLevel then return end
   -- the player's traffic / parked cars choice, before freeroam spawns them on a map without our roads yet
   navgraph.takeChoice(rawget(_G, 'freeroam_freeroam') and freeroam_freeroam.spawningOptionsHelper)
@@ -3717,6 +3728,7 @@ teleportTo = function(lat, lon, name, kind, heading)
     pcall(mpsession.onTeleport)      -- (BeamMP: the camera is ours to put at the target, commitTeleport)
     do local w = rawget(_G, 'beamngEarth_weather') if w and w.onTeleport then pcall(w.onTeleport) end end   -- (wet roads stay behind)
     do local wm = package.loaded['beamngEarth/winter'] if wm and wm.onTeleport then pcall(wm.onTeleport) end end   -- (the origin's road state too)
+    do local rsm = package.loaded['beamngEarth/roadstate'] if rsm then pcall(rsm.onTeleport) end end
     if kind ~= 'tool' then
       statusbar.reset()
       local ok, err = pcall(places.noteTeleport, lat, lon, name, kind)

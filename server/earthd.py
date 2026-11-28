@@ -1572,6 +1572,7 @@ class Server:
         self.airroutes = airtrafficmod.Routes(net=self.net)
         # Winter W1 (snow.py): a snowmod.Service when BNE_WINTER is set (main), else None: no snowstate at all
         self.snow = None
+        self.roadstate = None       # (the local road state, roadstate.py: BNE_ROAD_STATE=local with winter's roads)
         # Live weather sounds (liveaudio.py): the weathersynth child, started by a 'weather_audio' with mode 'live'
         self.liveaudio = liveaudiomod.LiveAudio()
         # Real gravity at the player (gravity.py): a gravitymod.Provider, or None (--gravity off)
@@ -3171,7 +3172,7 @@ class Server:
             "/temp/beamngEarth/stale_scratch", self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
             self.buildings, lh, mph, self.anchor_q(anchor), self.gas_stations, buried, lamps, country,
             Server.pole_profile(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self),
-            Server.wear_arg(self)), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
+            Server.wear_arg(self, (gx, gy))), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
         return bool(got and got.get("content") and got.get("skin"))
 
     def build_roads_geo(self, aid, gx, gy, content=True, skin=True, exact=None):
@@ -3191,7 +3192,7 @@ class Server:
             self.vfs_dir, self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
             self.buildings, lh, mph, self.anchor_q(anchor) if skin else None, self.gas_stations, buried, lamps,
             country, content, skin, exact, Server.pole_profile(self), designsmod.enabled(self.dej_on),
-            Server.towns_enabled(self), Server.wear_arg(self))
+            Server.towns_enabled(self), Server.wear_arg(self, (gx, gy)))
         t0, waited = time.perf_counter(), []
         try:
             res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, waited, abandon=lambda: Server.is_abandoned(self, aid)
@@ -3866,12 +3867,19 @@ class Server:
         Called as Server.wear_tier(self) (the tests' servers are namespaces)."""
         return roadwear.tier_of(getattr(self, "road_wear", None))
 
-    def wear_arg(self):
+    def wear_arg(self, tile=None):
         """The road tiles' wear argument (roadwear.py): the tier and the season mode of the imagery (the fallen leaves:
-        roadwear.fall_of). Called as Server.wear_arg(self)."""
+        roadwear.fall_of). Called as Server.wear_arg(self). tile: the road geotile (gx, gy) a skin is built for (the
+        local road state, roadstate.py: its own winter part; without a tile, none)."""
         im = getattr(self, "imagery", None)
         out = {"tier": Server.wear_tier(self), "season": getattr(im, "season_mode", None) or "off"}
         # (winter W3: the road skins' winter part, snowroad.skin_key; roadwear.wear_key never reads it)
+        rstate = getattr(self, "roadstate", None)
+        if rstate is not None:          # (the local road state: the tile's own levels, never the server's one state)
+            part = rstate.wear_snow(*tile) if tile is not None else None
+            if part:
+                out["snow"] = part
+            return out
         svc = getattr(self, "snow", None)
         rs = getattr(svc, "road_snow", None) if svc is not None else None
         if rs:
@@ -11187,6 +11195,9 @@ class Connection:
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
         if self.s.snow is not None:         # (BNE_WINTER only)
             self.snow.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0), aid)
+        rstate = getattr(self.s, "roadstate", None)
+        if rstate is not None:              # (BNE_ROAD_STATE=local only)
+            rstate.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0), aid)
         self.ground_ahead(aid, x, y, vx, vy)
         self.deck_spans(aid, x, y)
         if self.s.sea is not None:
@@ -12664,6 +12675,10 @@ async def main_async(args, restart=None):
                                                                                                  net=net),
                                       relief=lambda lat, lon: snowmod.cell_relief(server.dem, lat, lon), field=field)
         log.info("road surface state %s (winter %s, wet roads %s)", snowmod.MODE, snowmod.WINTER, snowmod.WET_ROADS)
+        import roadstate as roadstatemod
+        if roadstatemod.enabled():      # (the local road state L1: the road skins' snow and wet look per road geotile)
+            server.roadstate = roadstatemod.RoadState(server.snow, server.dem)
+            log.info("local road state on (field %s)", roadstatemod.FIELD or "real")
     if late_pool is not None:
         server.start_late(late_pool)
     if budget.TREE_MB or budget.LOW_FREE_GB:    # (this process's own caches: dropped by the free memory / the budget)
