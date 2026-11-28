@@ -77,6 +77,13 @@ APPROACH_CUT_M = 4.0
 APPROACH_W = 1.0
 APPROACH_W_END = 20.0
 APPROACH_END_M = 24.0
+# ... on a chain with an approach the dry floor's target is BOX_NEED_M under its ground at APPROACH_W_BOX (no bound from
+# the approach's portal: tunnel_profile_bounds); side-by-side bores' approaches are held at one floor with them at the
+# portal, less and less over APPROACH_HOLD_M out of it (carriageways fan out to their own heights: the Elbtunnel's)
+APPROACH_W_BOX = 1.0
+APPROACH_SLOPE_M = 12.0     # m along an approach its road's surface may not be steeper than GRADE over (else: no approach)
+APPROACH_K = (10., 5.)      # m per %: the curve limits tried after K where the network cannot be solved on it
+APPROACH_HOLD_M = 60.0
 PIN_MAX_M = 0.0            # m a portal moves to the line at most (0: all the way; 0.3 m: mouth steps 0.40 -> 0.16 m at Fort
                             # McHenry W but its lips 34 -> 63, envelope 5 -> 30 m2: the approaches follow a moved portal only half)
 
@@ -221,14 +228,37 @@ def _one_profile(owner, chains, active, ends, ground):
         g = np.asarray(owner._ends_ground(q), np.float64)
         if not np.isfinite(g).all():
             continue
+        # (a road surface steeper than the model's grade over APPROACH_SLOPE_M is no profile to carry a floor on: the
+        # plans' ground of something else across the approach, a railway's bed at grade over the Harbor Tunnel's north
+        # mouths, 12-17 % along the road for 40 m: that end stays pinned)
+        k = max(1, int(round(APPROACH_SLOPE_M / row[4])))
+        if len(g) > k and float(np.abs(g[k:] - g[:-k]).max()) > GRADE * k * row[4]:
+            continue
         ext[(i, e)] = (pts, g)
     if not ext:
         return None
     local = {i: j for j, i in enumerate(active)}
+    if len(active) >= 2:
+        # (the ends left pinned: side-by-side ones on one line, as before, earthfast tunnel_portal_rows)
+        pinned = np.asarray([len(ends[node(chains[i]["xy"][at])]) == 1 and (i, e) not in ext
+                             for i in active for e, at in enumerate((0, -1))], bool)
+        if pinned.any():
+            fast.require(659, "tunnel_portal_rows")
+            pk = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)      # noqa: E731
+            pins = np.asarray(fast._ef.tunnel_portal_rows(
+                pk([chains[i]["xy"].reshape(-1) for i in active]),
+                np.r_[0, np.cumsum([len(chains[i]["s"]) for i in active])].astype(np.int64),
+                np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
+                pk([chains[i]["portal"] for i in active]), pinned, float(TWIN_GAP_M), float(TWIN_COS),
+                float(PIN_ALONG_M), float(TWIN_DZ_OFF_M), float(PIN_GRADE), int(PIN_LOOK), float(PIN_MAX_M)), np.float64)
+            for j, i in enumerate(active):
+                got = pins[2 * j:2 * j + 2]
+                if np.isfinite(got).any():
+                    chains[i]["portal"] = np.where(np.isfinite(got), got, chains[i]["portal"])
     fast.require(659, "tunnel_profile_bounds")
-    prm = np.asarray([COVER, BOX_NEED_M, GRADE, APPROACH_CUT_M, .2, APPROACH_W, APPROACH_W_END, APPROACH_END_M, 1.],
-                     np.float64)
-    targets, weights, lowers, uppers, params, xys, ss, spans = [], [], [], [], [], [], [], []
+    prm = np.asarray([COVER, BOX_NEED_M, GRADE, APPROACH_CUT_M, .2, APPROACH_W, APPROACH_W_END, APPROACH_END_M, 1.,
+                      APPROACH_W_BOX], np.float64)
+    targets, weights, lowers, uppers, params, xys, ss, spans, holds = [], [], [], [], [], [], [], [], []
     for i in active:
         c = chains[i]; s = c["s"]; m = len(s)
         h = float(s[1] - s[0])
@@ -253,6 +283,9 @@ def _one_profile(owner, chains, active, ends, ground):
         targets.append(t); weights.append(w); lowers.append(lo); uppers.append(up)
         params.append([GRADE, K, 2.e4, h, 200.])
         xys.append(xy); ss.append(sx); spans.append((n0, m))
+        out = np.maximum(np.maximum(-sx, sx - sx[n0 + m - 1]), 0.) / APPROACH_HOLD_M        # (m out of a portal / the reach)
+        out = np.clip(out, 0., 1.)
+        holds.append(1. - out * out * (3. - 2. * out))
     offsets = np.r_[0, np.cumsum([len(t) for t in targets])].astype(np.int64)
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
     rows = []
@@ -264,9 +297,19 @@ def _one_profile(owner, chains, active, ends, ground):
     if any(bool((lo > up + 1e-9).any()) for lo, up in zip(lowers, uppers)):
         return None
     fast.require(156, "subsea profiles")
-    z, info = fast._ef.carriageway_profiles(
-        pack(targets), pack(weights), pack(lowers), pack(uppers), offsets, np.asarray(params, np.float64),
-        np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+    # (the model's curve first; a network that cannot run through its portals on it (water close behind a portal with a
+    # short approach: the floor has to be under the bed's cover there, the Harbor Tunnel's north end) on a tighter one,
+    # APPROACH_K: still one curve through the mouth, 0.1 / 0.2 g at 70 mph for 10 / 5 m per %)
+    for k in (K,) + tuple(APPROACH_K):
+        prm_k = np.asarray(params, np.float64).copy()
+        prm_k[:, 1] = k
+        z, info = fast._ef.carriageway_profiles(
+            pack(targets), pack(weights), pack(lowers), pack(uppers), offsets, prm_k,
+            np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+        if info["converged"] and info["feasible"]:
+            break
+        if info["timed_out"] or not info["infeasible"]:
+            break
     if not (info["converged"] and info["feasible"]):
         log.info("subsea: one profile through the portals unsolved (%s) at %s: its portals pinned as before",
                  info["status"], chains[active[0]]["name"] or "an unnamed tunnel")
@@ -279,7 +322,7 @@ def _one_profile(owner, chains, active, ends, ground):
             pack([v.reshape(-1) for v in xys]), np.ascontiguousarray(z, np.float64), pack(ss), offsets,
             np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
             float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M),
-            float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW)), np.float64)
+            float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW), pack(holds)), np.float64)
     floors, approaches = [], {}
     for j, i in enumerate(active):
         n0, m = spans[j]

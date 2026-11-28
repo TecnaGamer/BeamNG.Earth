@@ -881,7 +881,7 @@ pub fn tunnel_copy_groups<'py>(py: Python<'py>, fid: PyReadonlyArray1<'py, i64>,
 /// samples; half: per bore its half width. Pure: comparisons, IEEE products, sums and sqrt only.
 #[allow(clippy::too_many_arguments)]
 pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64], gap: f64, cos_par: f64,
-                 dz_full: f64, dz_off: f64, ease_m: f64, ease_grade: f64, grow: f64) -> Vec<f64> {
+                 dz_full: f64, dz_off: f64, ease_m: f64, ease_grade: f64, grow: f64, scale: Option<&[f64]>) -> Vec<f64> {
     let nb = half.len();
     let np_ = z.len();
     let out = z.to_vec();
@@ -1023,21 +1023,26 @@ pub fn twin_hold(xy: &[f64], z: &[f64], s: &[f64], starts: &[usize], half: &[f64
         for (e, d) in [(0usize, s[g] - s[starts[b]]), (1usize, s[starts[b + 1] - 1] - s[g])] {
             if len[b][e] > 0.0 { f = f.min(smooth(d / len[b][e])); }
         }
+        // (659, t1j: each station's own share of the hold, 0..1: a chain carried on along its approach is held less
+        // and less out of its portal, subsea.APPROACH_HOLD_M)
+        if let Some(sc) = scale { if sc.len() == np_ { f *= sc[g].clamp(0.0, 1.0); } }
         f
     }).collect();
     fix(&ease)
 }
 
 #[pyfunction]
-#[pyo3(signature = (xy, z, s, starts, half, gap, cos_par, dz_full, dz_off, ease_m, ease_grade=0.0, grow=0.0))]
+#[pyo3(signature = (xy, z, s, starts, half, gap, cos_par, dz_full, dz_off, ease_m, ease_grade=0.0, grow=0.0, scale=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_twin_hold<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
                              s: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
                              half: PyReadonlyArray1<'py, f64>, gap: f64, cos_par: f64, dz_full: f64, dz_off: f64,
-                             ease_m: f64, ease_grade: f64, grow: f64) -> Bound<'py, PyArray1<f64>> {
+                             ease_m: f64, ease_grade: f64, grow: f64, scale: Option<PyReadonlyArray1<'py, f64>>)
+                             -> Bound<'py, PyArray1<f64>> {
     let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
+    let sc: Option<Vec<f64>> = scale.map(|a| a.as_slice().unwrap().to_vec());
     twin_hold(xy.as_slice().unwrap(), z.as_slice().unwrap(), s.as_slice().unwrap(), &st, half.as_slice().unwrap(),
-              gap, cos_par, dz_full, dz_off, ease_m, ease_grade, grow).into_pyarray(py)
+              gap, cos_par, dz_full, dz_off, ease_m, ease_grade, grow, sc.as_deref()).into_pyarray(py)
 }
 
 /// (654, BNE_ROADSYS=surface, t1g) Side-by-side portals of an underwater tunnel's bores pinned to one line before the
@@ -1699,7 +1704,7 @@ mod twin_tests {
         let a: Vec<f64> = (0..n).map(|i| -3.0 - 0.13 * (((i % 20) as f64) / 20.0)).collect();
         let b: Vec<f64> = vec![-3.06; n];
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (11.0, 0.0, b.clone())]);
-        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0, None);
         for i in 10..91 {                                       // (40 m and more from both portals: one floor)
             let lo = a[i].min(b[i]);
             assert!((h[i] - lo).abs() < 1e-6 && (h[n + i] - lo).abs() < 1e-6, "{} {} {} {}", i, h[i], h[n + i], lo);
@@ -1708,7 +1713,7 @@ mod twin_tests {
         for i in 0..2 * n { assert!(h[i] <= z[i]); }            // (never raised)
         // the bores in the other order: the same floors
         let (xy2, z2, s2, st2) = bores(&[(11.0, 0.0, b.clone()), (0.0, 0.0, a.clone())]);
-        let h2 = twin_hold(&xy2, &z2, &s2, &st2, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0);
+        let h2 = twin_hold(&xy2, &z2, &s2, &st2, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0, None);
         assert_eq!(&h2[..n], &h[n..]);
         assert_eq!(&h2[n..], &h[..n]);
     }
@@ -1719,14 +1724,14 @@ mod twin_tests {
         let a = vec![-3.0; n];
         let b = vec![-3.5; n];
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (30.0, 0.0, b.clone())]);     // 30 m apart
-        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0), z);
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0, None), z);
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 0.0, vec![-6.0; n])]);  // two levels
-        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0), z);
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0, None), z);
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 400.0, b.clone())]);    // past its end
-        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0, 0.0, 0.0), z);
+        assert_eq!(twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0, 0.0, 0.0, None), z);
         // a row of three 10 m apart (the outer two not beside each other): the lowest holds all three
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (10.0, 0.0, vec![-3.2; n]), (20.0, 0.0, b.clone())]);
-        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0, 0.0, 0.0);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0, 4.0], 3.4, COS, 1.0, 2.0, 0.0, 0.0, 0.0, None);
         for (i, v) in h.iter().enumerate() { assert!((v + 3.5).abs() < 1e-6, "{} {}", i, v); }
     }
 
@@ -1737,17 +1742,17 @@ mod twin_tests {
         let a: Vec<f64> = (0..n).map(|i| if i == 0 || i == n - 1 { -3.0 } else { -3.0 - 0.1 }).collect();
         let b: Vec<f64> = vec![-3.0; n];
         let (xy, z, s, st) = bores(&[(0.0, 0.0, a.clone()), (11.0, 0.0, b.clone())]);
-        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.01, 0.01);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.01, 0.01, None);
         for i in 2..n - 2 { assert!((h[n + i] - h[i]).abs() < 1e-9, "{} {} {}", i, h[i], h[n + i]); }
         assert_eq!((h[n], h[2 * n - 1]), (-3.0, -3.0));
         // a portal 0.2 m over its neighbour's floor there: eased over 0.2 / 0.01 = 20 m, not 40
         let b2: Vec<f64> = (0..n).map(|i| if i == 0 { -2.8 } else { -2.9 }).collect();
         let (xy, z, s, st) = bores(&[(0.0, 0.0, b.clone()), (11.0, 0.0, b2.clone())]);
-        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.01, 0.01);
+        let h = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.01, 0.01, None);
         assert_eq!(h[n], -2.8);                                     // (its portal kept)
         assert!((h[n + 5] + 3.0).abs() < 1e-9 && h[n + 4] > -3.0 + 1e-6, "{:?}", &h[n..n + 7]);   // (20 m in: held)
         // grade 0: the fixed ease as before
-        let old = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0);
+        let old = twin_hold(&xy, &z, &s, &st, &[4.0, 4.0], 3.4, COS, 1.0, 2.0, 40.0, 0.0, 0.0, None);
         assert!(old[n + 5] > -3.0 + 1e-6);
     }
 }

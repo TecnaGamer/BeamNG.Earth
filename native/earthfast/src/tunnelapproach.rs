@@ -157,10 +157,14 @@ pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64,
 /// end's approach (the outermost first), then the tunnel's, then n1 of its last end's approach; s their arcs, g the
 /// ground (the tunnel's raw ground; an approach's and its portal's the road's own surface there), wet the tunnel's
 /// samples under water. pin: a portal held at a height (finite: a free end with no approach to carry it on), NaN
-/// otherwise. prm: [cover, box_need, grade, max_cut, w_dry, w_ext, w_end, end_m, box].
+/// otherwise. prm: [cover, box_need, grade, max_cut, w_dry, w_ext, w_end, end_m, box, w_box].
 /// The tunnel: under water its floor under the bed by `cover` (target and upper bound); dry, the ground its upper
 /// bound, its target the line between its ends' grounds at w_dry; with `box`, dry ground bounds it box_need under
-/// itself as soon as a portal's grade reach lets it (the portal: a pinned one's height, an approach's ground there).
+/// itself as soon as a pinned portal's grade reach lets it, and on a chain with an approach the dry floor's target is
+/// box_need under the ground (never over the line between its ends) at w_box: no bound from an approach's portal. A
+/// floor cannot leave a portal it runs through on one curve at the grade at once: that bound made the Harbor Tunnel's
+/// network infeasible (its north approaches 40 m long), and the weight lets the solve share the dig between the
+/// approach's cut and the first metres of the box.
 /// An approach: its ground the upper bound (an open cut needs no cover), the ground less max_cut the lower, the ground
 /// its target at w_ext, at w_end over its outermost end_m (where the solved profile is handed back to the road's own).
 /// The portal of an approach is no pin: its height is the solve's. Returns (target, weight, lower, upper).
@@ -168,9 +172,10 @@ pub fn approach_lines(portals: &[[f64; 5]], lines: &[Vec<[f64; 2]>], reach: f64,
 pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, pin: [f64; 2], prm: &[f64])
                       -> Option<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> {
     let n = s.len();
-    if g.len() != n || wet.len() != n || prm.len() < 9 || n0 + n1 + 2 > n { return None; }
-    let (cover, box_need, grade, max_cut, w_dry, w_ext, w_end, end_m, boxed) =
-        (prm[0], prm[1], prm[2], prm[3], prm[4], prm[5], prm[6], prm[7], prm[8] != 0.0);
+    if g.len() != n || wet.len() != n || prm.len() < 10 || n0 + n1 + 2 > n { return None; }
+    let (cover, box_need, grade, max_cut, w_dry, w_ext, w_end, end_m, boxed, w_box) =
+        (prm[0], prm[1], prm[2], prm[3], prm[4], prm[5], prm[6], prm[7], prm[8] != 0.0, prm[9]);
+    let soft = boxed && n0 + n1 > 0;
     let (a, b) = (n0, n - n1);      // (the tunnel's samples a..b)
     let ends = [a, b - 1];
     let span = s[b - 1] - s[a];
@@ -189,6 +194,10 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
             t[i] = p[0] + f * (p[1] - p[0]);
             w[i] = w_dry;
             up[i] = g[i];
+            if soft {
+                t[i] = t[i].min(g[i] - box_need);
+                w[i] = w_box;
+            }
         }
     }
     let mut refs: Vec<(usize, f64)> = Vec::new();
@@ -197,13 +206,24 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
             lo[ends[e]] = pin[e];
             up[ends[e]] = pin[e];
             refs.push((ends[e], pin[e]));
-        } else if [n0, n1][e] > 0 {
-            refs.push((ends[e], g[ends[e]]));
+        }
+    }
+    // (the portal samples themselves: on the line between the ends, as before; an approach's portal at its weight)
+    for e in 0..2 {
+        if soft && !wet[ends[e]] {
+            t[ends[e]] = p[e];
+            w[ends[e]] = if [n0, n1][e] > 0 { w_ext } else { w_dry };
         }
     }
     if boxed && !refs.is_empty() {
         for i in a..b {
             if wet[i] { continue; }
+            // (on a chain with one end pinned and one carried on: only the half nearer the pinned end; the other
+            // half's dig is the target's, or the approach's portal, bounded max_cut under its road, could not be met)
+            if soft && refs.iter().all(|&(k, _)| {
+                let other = if k == a { b - 1 } else { a };
+                (s[i] - s[k]).abs() > (s[i] - s[other]).abs()
+            }) { continue; }
             let mut rp = f64::NEG_INFINITY;
             for &(k, v) in &refs { rp = rp.max(v - grade * (s[i] - s[k]).abs()); }
             up[i] = up[i].min((g[i] - box_need).max(rp));
