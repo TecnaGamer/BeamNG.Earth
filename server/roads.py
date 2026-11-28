@@ -11523,10 +11523,11 @@ def mouth_ends(tunnels, cell_fn, frame, box):
         return None
     mouths = getattr(tunnels, "mouths", None) or {}
     heights = getattr(tunnels, "heights", None) or {}
+    rec = getattr(tunnels, "holes", None) or {}     # (T1: a record's section keeps its own holes, from the portal's plane)
     br, gr = [], []
     for fid, spec, xy, z, _lon in sorted(parts, key=lambda q: str(q[0])):
         th = heights.get(fid)
-        if str(fid).split("#")[0] not in subsea or th is None or th >= roadmesh.TUNNEL_H - 0.05:
+        if str(fid).split("#")[0] not in subsea or th is None or th >= roadmesh.TUNNEL_H - 0.05 or fid in rec:
             continue
         xy = np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])
         if len(xy) < 2 or not np.isfinite(np.asarray(z, np.float64)).all() or not np.isfinite(xy).all():
