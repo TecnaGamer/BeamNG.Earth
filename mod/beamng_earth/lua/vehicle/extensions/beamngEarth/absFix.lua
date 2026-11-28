@@ -23,6 +23,11 @@ M.ICE_ID = 21
 -- target becomes ICE_SLIP_BASE + ICE_SLIP_SPEED / speed (a slip speed under the peak's): 30 mph 9 %, 60 mph 6 %.
 M.ICE_SLIP_BASE = 0.03
 M.ICE_SLIP_SPEED = 0.8
+-- (Pass 2c, 30 mph, 'realistic' ABS: the FWD Covet stops straight on every icy slot with this, yaw within 5 deg: ice
+-- -5 degC 268-274 ft, -1 degC 397 ft, wet ice 481 ft, black ice 185 ft. The stock pickup d15_4wd_A, whose transfer case
+-- is locked (its only mode: front and rear propshafts tied, no 2WD), still yaws 10-180 deg on ice at -1 / -5 degC and
+-- wet ice, on the road and on the flat salt of Bonneville alike (no crossfall): its axles cannot be braked apart.
+-- Tried and dropped there: select-low on the rear axle, a 0.7 rear torque scale, a lower target (0.02 + 0.5 / speed).)
 
 local on = false
 local engaged = false        -- a tyre on snow / ice now (updateGFX)

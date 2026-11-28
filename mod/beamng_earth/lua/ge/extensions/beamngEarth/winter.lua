@@ -91,6 +91,10 @@ M.ICE_WARM, M.ICE_COLD = { -1, 0.08 }, { -15, 0.22 }    -- ice by pavement tempe
 -- 452-549 ft, yaw 60-70; wet ice 554 ft straight / 1084 ft spun; packed icy 250-261 ft. A softer Stribeck (2-3 m/s)
 -- on the icy slots did not steady them: kept at 1. Wet with the speed loss (aquaplane setWet): 30 mph 44 ft, 60 mph
 -- 192 ft (0.67 g; 166 ft before). Steady circle: wet 0.67 g, packed 0.23, ice 0.11, black ice 0.18, wet ice 0.07.
+-- Pass 2c: the pickup's remaining yaw on ice is its locked 4WD (transfer case 'locked', its only mode), not the road
+-- (the same on Bonneville's flat salt) nor the slots: the FWD Covet stops straight (yaw within 5 deg) on ice -5 degC
+-- (268-274 ft, 0.11 g), -1 degC (397 ft, 0.07 g), wet ice (481 ft, 0.06 g), black ice (185 ft, 0.16 g), packed snow
+-- (128 ft, 0.24 g; its stock ABS copes there even without the fix).
 -- Open ground by depth bin D1..D6 (static, sliding, roughness): thin cover over grass to deep snow
 M.GROUND = { { 0.55, 0.45, 0.4 }, { 0.45, 0.38, 0.6 }, { 0.40, 0.35, 0.65 }, { 0.38, 0.33, 0.7 }, { 0.36, 0.32, 0.7 },
   { 0.35, 0.31, 0.7 } }
