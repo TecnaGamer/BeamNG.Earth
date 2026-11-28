@@ -736,12 +736,27 @@ class PlanCache:
     def _block_path(self, tag, bx, by):
         return os.path.join(self.dir, "g3d", tag, f"{int(bx)}_{int(by)}.npz")
 
+    def _block_none_path(self, tag, bx, by):
+        return self._block_path(tag, bx, by)[:-4] + ".none.json"
+
     def block_load(self, tag, bx, by):
-        """The grade3d.region.Block (bx, by) of planning frame tag, or None."""
+        """The grade3d.region.Block (bx, by) of planning frame tag; the grade3d.solve.NotSolved it has (block_none);
+        or None."""
         from grade3d.region import Block
         p = self._block_path(tag, bx, by)
         if not os.path.exists(p):
-            return None
+            q = self._block_none_path(tag, bx, by)
+            if not os.path.exists(q):
+                return None
+            try:
+                with open(q, encoding="utf-8") as fh:
+                    msg = json.load(fh)["message"]
+            except (OSError, ValueError, KeyError, TypeError) as e:
+                log.warning("3D block (%s, %s) of %s: its shared file %s is damaged (%s: %s): solved again", bx, by,
+                            tag, q, type(e).__name__, e)
+                return None
+            from grade3d.solve import NotSolved
+            return NotSolved(msg)
         try:
             with np.load(p, allow_pickle=False) as f:
                 meta = json.loads(bytes(f["meta"]).decode("utf-8"))
@@ -772,6 +787,23 @@ class PlanCache:
             os.replace(tmp, p)
         except (OSError, ValueError, TypeError) as e:
             log.warning("3D block (%s, %s) of %s: not written (%s: %s)", bx, by, tag, type(e).__name__, e)
+            return False
+        return True
+
+    def block_none(self, tag, bx, by, e):
+        """Keeps block (bx, by)'s grade3d.solve.NotSolved e: its answer, that it has none, read as a solved block is
+        (block_load) and never solved again in the run. Pregerson's block, 6-10 min a solve, was solved again by each
+        cell asking for it: 6 times in one eval's junction, 1.5 h of its 3 h (#135)."""
+        try:
+            p = self._block_none_path(tag, bx, by)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"message": str(e)}, fh)
+            os.replace(tmp, p)
+        except (OSError, ValueError, TypeError) as ex:
+            log.warning("3D block (%s, %s) of %s: its having no answer not written (%s: %s)", bx, by, tag,
+                        type(ex).__name__, ex)
             return False
         return True
 

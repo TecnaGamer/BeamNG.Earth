@@ -122,19 +122,21 @@ def _solve_block(planner, bx, by):
 def block(planner, bx, by):
     """Block (bx, by), solved once a run: the first asking thread of the first asking process solves it, the others
     wait for it and read it (the shared plan cache's blocks, plancache.block_*; a process without one: once per
-    planner)."""
+    planner). A block with no answer is solved once too: its NotSolved is kept (plancache.block_none) and raised to
+    every later asker."""
+    from .solve import NotSolved
     with planner.lock:
         memo = planner.__dict__.setdefault("_grade3d_blocks", {})
         locks = planner.__dict__.setdefault("_grade3d_block_locks", {})
         got = memo.get((bx, by))
         if got is not None:
-            return got
+            return _kept(got)
         lk = locks.setdefault((bx, by), threading.RLock())
     with lk:
         with planner.lock:
             got = memo.get((bx, by))
         if got is not None:
-            return got
+            return _kept(got)
         shared = planner.shared
         tag = None if shared is None else "%d_%d" % tuple(planner.region)
         got, mine = shared.block_claim(tag, bx, by) if shared is not None else (None, False)
@@ -146,6 +148,16 @@ def block(planner, bx, by):
                 watch = stackdump.watch(BLOCK_SLOW_S, what)
                 try:
                     got = solve_block(planner, bx, by)
+                except NotSolved as e:
+                    log.error("grading: 3D block (%d, %d) of region %s: %s: %s", bx, by, planner.region,
+                              type(e).__name__, e)
+                    if mine:
+                        shared.block_none(tag, bx, by, e)
+                    with planner.lock:
+                        if len(memo) >= KEPT:
+                            memo.clear()
+                        memo[(bx, by)] = e
+                    raise
                 except Exception as e:
                     log.error("grading: 3D block (%d, %d) of region %s: %s: %s", bx, by, planner.region,
                               type(e).__name__, e)
@@ -170,7 +182,16 @@ def block(planner, bx, by):
             if len(memo) >= KEPT:
                 memo.clear()
             memo[(bx, by)] = got
-        return got
+        return _kept(got)
+
+
+def _kept(got):
+    """A kept block, or its kept NotSolved raised again (a new one of its message: one exception object raised from
+    several threads would chain their tracebacks)."""
+    from .solve import NotSolved
+    if isinstance(got, NotSolved):
+        raise NotSolved(str(got))
+    return got
 
 
 def z_at(blk, fid, mode, pts, tan):
