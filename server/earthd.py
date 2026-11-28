@@ -1230,7 +1230,8 @@ class Server:
         # (the wet look's packs at the ground photo size in use first: the mod keeps the terrain dry until they are
         # on disk, the 'wet_packs' message / hello.wetPacks; the 2026-11-28 lag hunt: the game packing them itself at
         # the first damp and wet steps froze it 12.4 s on a Steam Deck)
-        self.wet_ready = set()              # ground photo sizes whose wet packs are ready
+        self.wet_ready = {}                 # ground photo size -> the paved layers ready (None: all, no gate)
+        self.wet_version = 0                # (bumped at each change: a connection that missed one gets it at a pose)
         self.wet_lock = threading.Lock()
         self.ground_dirs = (user_dir, os.environ.get("BNGEARTH_GAME_DIR"))
         self.base_px = BASE_PX
@@ -1881,25 +1882,37 @@ class Server:
         terraintexmod.ensure(user_dir, game_dir)
         terrainprefill.prefill(user_dir, game_dir, active_px=getattr(self, "base_px", px))
 
-    def wet_packs_ready(self, px):
-        """(any thread) The wet look's packs of ground photo size px are on disk (or left to the game): every
-        connection is told (the mod's terrain may go wet at that size now)."""
+    def wet_packs_ready(self, px, layers=None):
+        """(any thread) The wet look's packs of ground photo size px are done: layers = the paved layers whose packs
+        are all on disk (the others stay dry in the mod), None = no gate (no prefill: the game packs them as before).
+        Every connection is told: at once through the loop when there is one, else (or if that is missed) at its next
+        pose (Connection.wet_packs_due)."""
         lock = getattr(self, "wet_lock", None)
         if lock is None:
             return
+        val = None if layers is None else sorted(layers)
         with lock:
-            if px in self.wet_ready:
+            if self.wet_ready.get(int(px), False) == val:
                 return
-            self.wet_ready.add(int(px))
-        log.info("terrain prefill: the wet look's packs at %d px ready", px)
+            self.wet_ready[int(px)] = val
+            self.wet_version += 1
+        log.info("terrain prefill: the wet look's packs at %d px ready (%s)", px,
+                 "no gate" if val is None else ", ".join(val) or "no paved layer verified: they stay dry")
         loop = getattr(self, "loop", None)
         if loop is not None and not loop.is_closed():
             loop.call_soon_threadsafe(self._send_wet_ready)
 
+    def wet_packs_msg(self):
+        """(version, the 'wet_packs' message) of the readiness now: ready = {photo size: [layers] or "all"}."""
+        with self.wet_lock:
+            ready = {str(px): ("all" if v is None else list(v)) for px, v in sorted(self.wet_ready.items())}
+            return self.wet_version, {"type": "wet_packs", "ready": ready}
+
     def _send_wet_ready(self):
-        msg = {"type": "wet_packs", "ready": sorted(self.wet_ready)}
         for c in list(getattr(self, "connections", ()) or ()):
-            c.send(msg)
+            due = getattr(c, "wet_packs_due", None)
+            if callable(due):
+                due()
 
     def check_user_dir(self, conn, game_path):
         """The game's own user folder (hello.userPath) against the one this server writes into: a game whose user
@@ -9713,9 +9726,10 @@ class Connection:
             if airtrafficmod.TEST_ON:           # (BNE_AIRTRAFFIC_TEST=on: test runs see the aircraft without the page)
                 m["airTrafficTest"] = True
             if getattr(self.s, "wet_lock", None) is not None:
-                # (the photo sizes whose wet terrain packs are ready: the mod keeps its terrain dry at the others; a
+                # (the paved layers whose wet terrain packs are ready, per photo size: the mod keeps the others dry; a
                 # server without the key: no wait, as before)
-                m["wetPacks"] = sorted(self.s.wet_ready)
+                self.wet_sent, wm = Server.wet_packs_msg(self.s)
+                m["wetPacks"] = wm["ready"]
             import budget
             from cliffsettings import SETTINGS as cliff_settings
             from cliffsettings import available as cliffs_available
@@ -11002,7 +11016,19 @@ class Connection:
         fast.require(557, "connection_pose")
         fast._ef.connection_pose(self, msg, globals())
 
+    def wet_packs_due(self):
+        """(event loop) The wet packs' readiness to this connection when it changed since what it was sent (hello,
+        the last 'wet_packs'): a change the loop could not deliver (before Server.loop was set, a send lost) comes at the
+        next pose (Codex round 2 on b6ac08398: otherwise the terrain stayed dry for the whole connection)."""
+        if getattr(self.s, "wet_lock", None) is None:
+            return
+        if getattr(self, "wet_sent", None) == self.s.wet_version:
+            return
+        self.wet_sent, msg = Server.wet_packs_msg(self.s)
+        self.send(msg)
+
     def _pose_ground(self, aid, x, y, vx, vy, msg):
+        self.wet_packs_due()
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
         if self.s.snow is not None:         # (BNE_WINTER only)
             self.snow.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0), aid)
@@ -12498,6 +12524,7 @@ async def main_async(args, restart=None):
     server.global_far = args.global_far == "on"
     server.lod_px = args.lod_px
     loop = asyncio.get_running_loop()
+    server.loop = loop          # (before any connection: the threads' notices, the wet packs' readiness, have a loop)
 
     def areas_changed():            # (any thread) every connection gets the saved areas' progress
         def send():

@@ -160,6 +160,16 @@ do
   T.check(terrain.wetDirty == true and terrain.wetPending(), 'ready: the wanted step is due (the re-wet swap)')
   terrain.swap('/t/d2.ter', 2, 512, 0, 0, 0, { materials = mats }, nil)
   T.check(tostring(asph.fields.roughnessBaseTex):find('bngEarth_base_nm') ~= nil, 'ready: wet at the next swap')
+  -- per layer (Codex round 2: a pack the server could not verify keeps its layer dry, the others go wet)
+  terrain.setWetReady({ [tostring(terrain.BASE_TEX_SIZE)] = { 'bngEarthGroundCobble' } })
+  T.check(not terrain.wetAllowed('bngEarthGroundAsphalt') and terrain.wetAllowed('bngEarthGroundCobble'),
+    'per layer: only the verified one')
+  terrain.swap('/t/d3.ter', 2, 512, 0, 0, 0, { materials = mats }, nil)
+  T.check(not tostring(asph.fields.roughnessBaseTex):find('bngEarth_base_nm'), 'an unverified layer: dry')
+  terrain.setWetReady({ [tostring(terrain.BASE_TEX_SIZE)] = 'all' })
+  T.check(terrain.wetAllowed('bngEarthGroundAsphalt'), '"all": every layer')
+  terrain.setWetReady({})
+  T.check(not terrain.wetAllowed('bngEarthGroundAsphalt'), 'a gate with nothing ready: dry')
   terrain.setWetReady(nil)                      -- (a server that does not say: no wait, as before)
   T.check(terrain.wetAllowed(), 'no list: allowed')
 end
