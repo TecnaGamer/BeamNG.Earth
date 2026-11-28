@@ -1876,6 +1876,25 @@ class ApproachPlansTest(unittest.TestCase):
         self.assertEqual(float(road.z[-1]), 2.0)
         self.assertIs(grading._Planner._approach_plans(plans, []), plans)    # (no approach solved)
 
+    def test_a_road_already_on_the_approach_is_widened_at_the_mouth(self):
+        """(t1k) a road whose line is already at the solved approach's heights (nothing moves) still takes the wider
+        core at the mouth: the widening was given only to a plan whose line moved."""
+        axy, az = self._approach()
+        x = np.arange(-200.0, 0.1, 2.0)
+        z0 = np.where(x >= -120.0, np.interp(-x, -axy[:, 0], az), 2.0)
+        road = grading.Plan(np.c_[x, np.zeros_like(x)], z0.copy(), 7.0)
+        road.rank, road.rid = 5, 1
+        out = grading._Planner._approach_plans([("road", road)], [(axy, az, az - 2.0)])
+        q = out[0][1]
+        self.assertIsNot(q, road)
+        self.assertEqual(np.asarray(q.z).tobytes(), np.asarray(road.z).tobytes())    # (its heights as they were)
+        self.assertIsNotNone(q.widen)
+        self.assertAlmostEqual(float(q.widen[-1]), grading.APPROACH_WIDEN_M, places=9)   # (at the portal: the whole)
+        self.assertEqual(float(q.widen[0]), 0.0)
+        self.assertIsNone(road.widen)                                        # (the stage's plan untouched)
+        # (and once widened as much, as it was)
+        self.assertIs(grading._Planner._approach_plans([("road", q)], [(axy, az, az - 2.0)])[0][1], q)
+
     def test_a_road_leaving_the_approach_is_eased_off_it(self):
         """A slip road on the approach at the portal, drawing away from it: on the approach's height while within
         half of grading.APPROACH_JOIN_M of its line, lowered by its cut less and less out to APPROACH_WIDE_M, its own

@@ -7440,17 +7440,21 @@ class _Planner:
         out = list(plans)
         ramped = []
         for n, i in enumerate(idx):
+            fid, p = plans[i]
+            # (its core APPROACH_WIDEN_M wider each side at the mouth: the tunnel's floor reaches its shoulders' width
+            # past the carriageway, and the strip between two carriageways of one trench is cut with them; the cut's
+            # side stood 10-12 cm over the slab's outer corners at Fort McHenry's mouths. Wherever that widens the plan,
+            # moved or not: a centre line already at the approach's height kept its narrower core, t1k)
+            w = APPROACH_WIDEN_M * mouth[starts[n]:starts[n + 1]]
+            old_w = getattr(p, "widen", None)
+            wider = bool(w.any()) and (old_w is None or bool((w > np.asarray(old_w, np.float64)).any()))
+            if not (moved[n] or wider):
+                continue
+            q = _replan(p, p.xy, (z[starts[n]:starts[n + 1]] if moved[n] else np.asarray(p.z)).copy(), cut=True)
+            if w.any():
+                set_widen(q, w if old_w is None else np.maximum(np.asarray(old_w, np.float64), w))
+            out[i] = (fid, q)
             if moved[n]:
-                fid, p = plans[i]
-                q = _replan(p, p.xy, z[starts[n]:starts[n + 1]].copy(), cut=True)
-                # (its core APPROACH_WIDEN_M wider each side at the mouth: the tunnel's floor reaches its shoulders'
-                # width past the carriageway, and the strip between two carriageways of one trench is cut with them;
-                # the cut's side stood 10-12 cm over the slab's outer corners at Fort McHenry's mouths)
-                w = APPROACH_WIDEN_M * mouth[starts[n]:starts[n + 1]]
-                if w.any():
-                    old_w = getattr(p, "widen", None)
-                    set_widen(q, w if old_w is None else np.maximum(np.asarray(old_w, np.float64), w))
-                out[i] = (fid, q)
                 ramped.append(q)
         return _Planner._ramp_yield(out, ramped, [a[0][0] for a in appr]) if ramped else out
 
