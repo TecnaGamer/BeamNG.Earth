@@ -188,6 +188,36 @@ class AgglomerationTest(unittest.TestCase):
         far = commune("LOIN", 5000, 5000, 6000, 6000, east_of(0.0))
         self.assertEqual(signs([road("r")], [far]), [])
 
+    def test_bulgaria_drops_isolated_satellite_pockets(self):
+        """A Bulgarian town's isolated industrial/warehouse pocket (< BG_SATELLITE_SHARE of the main body) is
+        dropped while a substantial second half (>= BG_SATELLITE_SHARE) and non-BG defaults keep both."""
+        xy = [[np.array([(-1000.0, -1000.0), (2200.0, -1000.0), (2200.0, 1000.0), (-1000.0, 1000.0)], np.float64)]]
+        ll = [[r / M for r in rings] for rings in xy]
+        main_center = (0.0, 0.0)
+
+        def built_fn(sat_half_m):
+            def built(lat, lon):
+                x = np.asarray(lon) * M
+                y = np.asarray(lat) * M
+                main = (np.abs(x) <= 500.0) & (np.abs(y) <= 500.0)  # 100 ha
+                sat = (x >= 900.0) & (x <= 900.0 + 2 * sat_half_m) & (np.abs(y) <= sat_half_m)
+                return main | sat
+            return built
+
+        # 10 ha satellite pocket (320 m x 320 m = 10.24 ha >= 5 ha MIN_AGGLO_M2) 400 m east of main
+        small_urban = built_fn(160.0)
+        small_pts = ([0.0, 0.0], [0.0, 1060.0 / M])
+        default_agg = ts.agglomeration(ll, small_urban, main_share=0.0)
+        self.assertEqual(ts.on_agglo(default_agg, *small_pts).tolist(), [True, True])
+        bg_agg = ts.agglomeration(ll, small_urban, anchor=main_center, main_share=ts.BG_SATELLITE_SHARE)
+        self.assertEqual(ts.on_agglo(bg_agg, *small_pts).tolist(), [True, False])
+
+        # 40 ha second half (640 m x 640 m = 40.96 ha >= 25% of main) 400 m east of main
+        big_urban = built_fn(320.0)
+        big_pts = ([0.0, 0.0], [0.0, 1220.0 / M])
+        half_agg = ts.agglomeration(ll, big_urban, anchor=main_center, main_share=ts.BG_SATELLITE_SHARE)
+        self.assertEqual(ts.on_agglo(half_agg, *big_pts).tolist(), [True, True])
+
 
 class RoadsTest(unittest.TestCase):
     VILLAGE = None

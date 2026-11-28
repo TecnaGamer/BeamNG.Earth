@@ -115,6 +115,7 @@ AGGLO_MARGIN_M = 400.0          # m around a commune its grid reaches (a town ac
 CLOSE_M = 60.0                  # m the built-up land is grown and shrunk back by: gaps up to ~2x closed
 OPEN_M = 20.0                   # m the closed area is shrunk and grown back by: strips up to ~3 cells wide out
 MIN_AGGLO_M2 = 50000.0          # m2: a smaller piece of built-up land is no agglomeration (5 ha)
+BG_SATELLITE_SHARE = 0.25       # drop isolated industrial/warehouse pockets smaller than 25% of a Bulgarian town's main body
 # m the area reaches past its last built-up land: a road along a town's last houses is in it (Val-Cenis' street along
 # the Arc, 30-60 m from Lanslebourg's houses, went in and out of the area in 100-200 m stretches: 10 signs, 2026-10-28),
 # and the entry sign stands a little before the first houses, as on the real roads
@@ -426,11 +427,12 @@ def _pieces(m):
     return lab, sizes
 
 
-def agglomeration(lonlat_parts, urban_fn, box=None):
+def agglomeration(lonlat_parts, urban_fn, box=None, anchor=None, main_share=0.0):
     """The Agglo of a commune (lonlat_parts: its parts in lon/lat, as inside's), or None when the land cover has no
     built-up land in or near it (the whole commune is then its agglomeration). urban_fn(lat, lon) -> bool array: the
     land cover's built-up class (roads.road_specs'). box: (lon0, lat0, lon1, lat1) of the commune's part the grid
-    covers (a village's, commune_agglomeration), the commune's own box when None."""
+    covers (a village's, commune_agglomeration), the commune's own box when None. anchor: optional (lon, lat) point
+    identifying the main component when main_share > 0 drops satellite pockets smaller than main_share of its size."""
     pts = np.concatenate([r for rings in lonlat_parts for r in rings[:1] if len(r)]) if lonlat_parts else None
     if pts is None or not len(pts):
         return None
@@ -466,6 +468,19 @@ def agglomeration(lonlat_parts, urban_fn, box=None):
     keep[0] = False
     if not keep.any():
         keep[int(np.argmax(sizes[1:])) + 1] = True  # (no piece that large: the largest, the village's bourg)
+    if main_share > 0.0 and int(keep.sum()) > 1:
+        main_id = 0
+        if anchor is not None:
+            ai = int(math.floor((float(anchor[1]) - i0 * dlat) / dlat))
+            aj = int(math.floor((float(anchor[0]) - j0 * dlon) / dlon))
+            if 0 <= ai < lab.shape[0] and 0 <= aj < lab.shape[1]:
+                cid = int(lab[ai, aj])
+                if cid > 0 and keep[cid]:
+                    main_id = cid
+        if main_id == 0:
+            main_id = int(np.argmax(np.where(keep, sizes, 0)))
+        keep &= sizes >= main_share * sizes[main_id]
+        keep[main_id] = True
     area = keep[lab]
     # the land it encloses is in it too (a field or a park inside the town: no exit sign at its edge on every street
     # around it, Boisset-et-Gaujac 2026-10-28): the outside's pieces that do not reach the grid's edge
@@ -1098,7 +1113,7 @@ def commune_agglomeration(c, urban_fn):
     if c.sites is None:
         if _km2(c.lonlat) > WHOLE_MAX_KM2:          # (too large for one grid: no town of it)
             return None
-        return agglomeration(c.lonlat, urban_fn)
+        return agglomeration(c.lonlat, urban_fn, main_share=BG_SATELLITE_SHARE if c.country == "BG" else 0.0)
     pts = np.concatenate([r for rings in c.lonlat for r in rings[:1]])
     lon0, lat0 = pts.min(axis=0)
     lon1, lat1 = pts.max(axis=0)
@@ -1131,8 +1146,13 @@ def commune_agglomeration(c, urban_fn):
             return None
         box = (max(box[0], lo[built].min() - 2 * dlon), max(box[1], la[built].min() - 2 * dlat),
                min(box[2], lo[built].max() + 2 * dlon), min(box[3], la[built].max() + 2 * dlat))
-    return agglomeration(c.lonlat, lambda lat, lon: np.asarray(urban_fn(lat, lon), bool)
-                         & (nearest_site(c.sites, lat, lon) == c.site), box=box)
+    return agglomeration(
+        c.lonlat,
+        lambda lat, lon: np.asarray(urban_fn(lat, lon), bool) & (nearest_site(c.sites, lat, lon) == c.site),
+        box=box,
+        anchor=p if c.country == "BG" else None,
+        main_share=BG_SATELLITE_SHARE if c.country == "BG" else 0.0,
+    )
 
 
 # the countries whose villages grown into their commune's centre are named after the commune: Italy's frazioni in a

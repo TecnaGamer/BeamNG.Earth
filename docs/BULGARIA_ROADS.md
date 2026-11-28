@@ -30,8 +30,9 @@ Built offline from the cached map data:
 - **Town signs** (Settings > World > Town signs, `townentry.py`): when they are on, they draw Bulgaria's town boards and
   `bgsigns` leaves out its own Д11 / Д12 (no doubled boards). Bulgaria's `townentry.py` Д11 / Д12 signs use the
   bundled `FiraSansCondensed` font for matching Cyrillic and Latin lines, clip the Д12 red slash inside the border,
-  and fall back to `bgsigns.translit` when Overture has no Latin name. With the switch off, Bulgaria gets the
-  Д11 / Д12 above.
+  and fall back to `bgsigns.translit` when Overture has no Latin name. Bulgarian agglomerations also drop small
+  isolated industrial/warehouse pockets (`< 25%` of the town's main built-up area) so highways and bypasses don't
+  repeatedly enter and exit the same city. With the switch off, Bulgaria gets the Д11 / Д12 above.
 - **Roads painted into the ground photo** (`ROADS_IN_GROUND`, the default): the yellow paving is a sixth paint kind.
   The native paint needs paved asphalt as the fifth kind (`paintlist.rs` `PAVED_KIND`) and the last kind over a pixel
   wins, so yellow paving comes after asphalt: where a yellow boulevard meets an asphalt street, the yellow runs on
