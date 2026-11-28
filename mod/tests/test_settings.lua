@@ -907,4 +907,17 @@ do
   os.clock = realClock
   package.loaded['beamngEarth/simhold'] = savedHold
 end
+
+-- power plants: on by default (the user, 2026-11-28); the light presets (Low, and Medium: the Steam Deck's first-run
+-- pick) use the lightest plume detail, the others the default
+do
+  T.check(settings.SCHEMA.powerPlants.default == true, 'power plants on by default')
+  T.check(settings.SCHEMA.plumeDetail.default == 'high', 'plume detail defaults to the High preset\'s')
+  T.check(settings.PRESETS.low.plumeDetail == 'low', 'Low: the lightest plume detail')
+  T.check(settings.PRESETS.medium.plumeDetail == 'low', 'Medium (the Steam Deck\'s): the lightest plume detail')
+  T.check(settings.PRESETS.high.plumeDetail == 'high' and settings.PRESETS.ultra.plumeDetail == 'high'
+    and settings.PRESETS.extreme.plumeDetail == 'high', 'High and up: the high detail')
+  local q = settings.detectQuality({ name = 'AMD Custom GPU 0405 (RADV VANGOGH)', memoryMB = 1024 }, 16e9)
+  T.check(q == 'medium' and settings.PRESETS[q].plumeDetail == 'low', 'a Steam Deck starts on the lightest plumes')
+end
 T.done('test_settings')

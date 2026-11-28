@@ -543,6 +543,8 @@ class MapData:
         regionaldata.configure(cache_dir, self.fetcher)     # (PR #505's regional scenery data, fetched on demand)
         import nbiskew                  # (the US bridge inventory's skews: roadshape's deck ends, BNE_DECK_SKEW)
         nbiskew.configure(cache_dir, self.fetcher)
+        import powerplants              # (the power plants' weekly index on the tile host: the map layer, the plant
+        powerplants.configure(cache_dir, self.fetcher)  # stream; the building tiles keep the bundled one)
         import roadsys                  # (the waterways a deck end crosses: the road system's deck-end skew)
         roadsys.set_water_fn(lambda key: self.cell(key, layers=("water",), kind="demand").layers.get("water"))
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)

@@ -1195,6 +1195,14 @@ TURBINE_Z = 15             # about 1 km cells at mid-latitudes; existing far-con
 TURBINE_SEND_M = 4000.0
 TURBINE_DROP_M = 5000.0
 TURBINE_PER_POSE = 2       # bounded batches: only populated cells request terrain elevations
+# Power plants (powerplants.py; the mod's plantstream.lua / plumes.lua, hello.plantGeo with the "Power plants" setting
+# on): geotiles of PLANT_Z (~10-20 km) within PLANT_SEND_M of the view carry each plant's plume sources, stand-ins for
+# its mapped towers and its generic kit; the plumes read from far away (a nuclear plant's from 40 km and more)
+PLANT_GEO = 1
+PLANT_Z = 11
+PLANT_SEND_M = float(os.environ.get("BNE_PLANT_SEND_M", "40000"))
+PLANT_DROP_M = PLANT_SEND_M + 8000.0
+PLANT_PER_POSE = 2
 
 
 class _SentLog(deque):
@@ -2498,6 +2506,45 @@ class Server:
                 return None
         pivot = float(np.mean([r["z"] for r in rows])) if rows else 0.0
         data = {"key": key, "sid": self.sid, "frame": [clat, clon], "pivot": pivot, "turbines": rows}
+        tmp = staging.tmp_for(path)
+        with open(tmp, "w", encoding="utf-8") as target:
+            json.dump(data, target, separators=(",", ":"))
+        staging.replace(tmp, path)
+        result = (f"{self.vfs_dir}/{filename}", len(rows), (clat, clon), pivot)
+        if len(memo) >= 4096:
+            memo.clear()
+        memo[key] = result
+        return result
+
+    def build_plants_geo(self, gx, gy):
+        """The power plants of geotile (gx, gy) at PLANT_Z (powerplants.geotile_rows: plume sources, stand-ins for the
+        mapped towers, the generic kit of a plant nothing of which is mapped), their ground from the DEM at a coarse
+        zoom (a plant's point and its mapped structures'; the kit's pieces reach 60 m under it). An empty tile does no
+        DEM work."""
+        import geotiles
+        import powerplants
+        memo = self.__dict__.setdefault("_plants_geo_done", {})
+        key = geotiles.key(gx, gy, PLANT_Z)
+        filename = "plants_" + key + ".json"
+        path = os.path.join(self.out_dir, filename)
+        cached = memo.get(key)
+        if cached is not None and os.path.exists(path):
+            return cached
+        clat, clon, south, west, north, east = geotiles.info(gx, gy, PLANT_Z)
+        frame = geotiles.frame(gx, gy, PLANT_Z)
+        plants = powerplants.stream_plants(south, west, north, east,
+                                           owns=lambda la, lo: geotiles.tile_of(la, lo, PLANT_Z) == (gx, gy))
+        rows = []
+        if plants:
+            zoom = demmod.zoom_for(clat, 30.0, demmod.FINE_ZOOM)
+
+            def elev(la, lo):
+                return self.ground(frame, la, lo, self.dem.sample(la, lo, zoom))
+            rows = powerplants.geotile_rows(frame, plants, elev)
+            if rows is None:                    # (heights not there yet: asked again, never kept partial)
+                return None
+        pivot = float(np.mean([r["z"] for r in rows])) if rows else 0.0
+        data = {"key": key, "sid": self.sid, "frame": [clat, clon], "pivot": pivot, "plants": rows}
         tmp = staging.tmp_for(path)
         with open(tmp, "w", encoding="utf-8") as target:
             json.dump(data, target, separators=(",", ":"))
@@ -8359,6 +8406,8 @@ class Connection:
         self.turbine_geo = False               # separate capability; no road/building radius increase
         self.turbines = vegetationmod.Tracker(TURBINE_SEND_M, TURBINE_DROP_M, TURBINE_PER_POSE, "turbines",
                                               geo=True, z=TURBINE_Z)
+        self.plant_geo = False                  # the power plants' geotiles (hello.plantGeo: the setting on)
+        self.plants = vegetationmod.Tracker(PLANT_SEND_M, PLANT_DROP_M, PLANT_PER_POSE, "plants", geo=True, z=PLANT_Z)
         self.nav = navgraphmod.Tracker()        # the AI road graph around the player (--traffic on)
         self.traffic_visuals = False            # negotiated visual routes, requested only at night with traffic on
         self.traffic_on = False
@@ -9274,6 +9323,24 @@ class Connection:
                 log.debug("stations: %s", out["error"])
         self.send(out)
 
+    async def plants_query(self, msg):
+        """The map's power plant layer {"id", "lat", "lon", "r_km"} -> plants_result {"id", "items": [{"id", "lat",
+        "lon", "name", "fuel", "mw", "closed", "closedYear", "km"}], "error"?} (powerplants.map_items: the bundled
+        index, no network)."""
+        out = {"type": "plants_result", "id": msg.get("id"), "items": []}
+        try:
+            import powerplants
+            if not powerplants.available():
+                out["error"] = "no power plant data"
+            else:
+                out["items"] = await asyncio.get_running_loop().run_in_executor(
+                    self.s.search_pool, powerplants.map_items, float(msg["lat"]), float(msg["lon"]),
+                    float(msg.get("r_km") or 50.0))
+        except Exception as e:      # a bad ask: an empty answer that says why
+            out["error"] = f"{type(e).__name__}: {e}"[:200]
+            log.debug("plants: %s", out["error"])
+        self.send(out)
+
     async def debug_map(self, msg):
         """Bounded, read-only placement overlays; never starts world generation."""
         out = {"type": "debug_map_result", "id": msg.get("id")}
@@ -9517,8 +9584,8 @@ class Connection:
                 self.s.slots_let_go(list(self.slot_holds))
             self.slot_holds = {}
             for tr in (self.roads, self.signs, self.veg, self.bldfar, self.bldsky, self.brfar, getattr(self, "bldpack", None),
-                       getattr(self, "bldhz", None), getattr(self, "turbines", None), self.nav,
-                       self.distant_traffic, self.distant_traffic_far):
+                       getattr(self, "bldhz", None), getattr(self, "turbines", None), getattr(self, "plants", None),
+                       self.nav, self.distant_traffic, self.distant_traffic_far):
                 if tr is not None:
                     tr.close()
             self.s.drop_claims(self)
@@ -9610,7 +9677,7 @@ class Connection:
         self.signs.close()
         self.signs = signstream.Tracker()
         for tr in (self.veg, self.bldfar, self.bldsky, self.brfar, getattr(self, "bldpack", None), getattr(self, "bldhz", None),
-                   getattr(self, "turbines", None),
+                   getattr(self, "turbines", None), getattr(self, "plants", None),
                    self.distant_traffic, self.distant_traffic_far):
             if tr is not None:
                 tr.forget()
@@ -9877,6 +9944,10 @@ class Connection:
             self.turbine_geo = msg.get("turbineGeo") == TURBINE_GEO
             if self.turbine_geo:
                 m["turbineGeo"] = TURBINE_GEO
+            import powerplants
+            self.plant_geo = msg.get("plantGeo") == PLANT_GEO and powerplants.available()
+            if self.plant_geo:
+                m["plantGeo"] = PLANT_GEO
             # ... and the far field's levels from 3 up as global tiles when it places those (hello.globalFar:
             # farfield.lua's GLOBAL_FAR; geotiles phase 3b, --global-far): built once, kept across rebases
             self.ready_set = msg.get("readySet") == 1      # (the mod takes 'terrain_ready_set': follow.preferReady)
@@ -9965,6 +10036,17 @@ class Connection:
             self.preload_place(msg)
         elif kind == "stations":                # the station finder: the map's layers, Nearest (stationindex.py)
             self.spawn(self.stations(msg))
+        elif kind == "plants":                  # the map's power plant layer (powerplants.py)
+            self.spawn(self.plants_query(msg))
+        elif kind == "plant_geo":               # the "Power plants" setting turned on / off in play
+            import powerplants
+            on = bool(msg.get("on")) and powerplants.available()
+            if on != self.plant_geo:
+                self.plant_geo = on
+                if not on:              # (the mod drops its plants itself; what was sent is forgotten)
+                    self.plants.close()
+                    self.plants = vegetationmod.Tracker(PLANT_SEND_M, PLANT_DROP_M, PLANT_PER_POSE, "plants", geo=True,
+                                                        z=PLANT_Z)
         elif kind == "route":                   # the GPS: the whole road route (routing.py)
             self.spawn(self.route(msg))
         elif kind == "where":                   # the status bar's street, town and country (geocode.py)

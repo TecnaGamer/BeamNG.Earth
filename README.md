@@ -52,6 +52,10 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   machinery and power plants, and rain you can hear.
 - Pump jacks at oil wells (OpenStreetMap), animated, with their sounds.
 - Wind turbines at their mapped OpenStreetMap positions worldwide, with animated blades and distant streaming.
+- Power plants: mapped cooling towers drawn as real hyperbolic towers and mapped chimneys as banded stacks; with the
+  Power plants setting on, steam plumes that drift with the live wind and grow in cold, damp air, red aviation
+  lights at night, and a generic plant where the map has none of its buildings; a Power plants layer on the world
+  map. Based on devo343's Earth Power Plants.
 - High-voltage power lines along their mapped routes (OpenStreetMap), with towers, conductors and fenced substations
   (on wooden poles where the line's voltage is low or its mapped supports are poles).
 - The satellite map with the real roads drawn over it on cars' own navigation screens.

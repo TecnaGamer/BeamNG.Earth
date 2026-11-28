@@ -144,6 +144,9 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 - **US Interstates and US routes** (Natural Earth): the world map's Highways layer.
 - **Climate zones** (Beck et al. Köppen-Geiger map): which trees grow where and which landscape sounds play.
 - **Oil wells and refineries** (OpenStreetMap, exported once): pump jacks, refinery sounds.
+- **Power plants** (OpenStreetMap through GMWID, WRI's Global Power Plant Database, Global Energy Monitor,
+  GeoNuclearData, powerplantmatching; bundled, no requests while playing): the map's Power plants layer, the plants'
+  steam plumes and lights, the real cooling towers and chimneys.
 - **Bridge types** (the US National Bridge Inventory and Wikidata): trusses, arches, suspension and cable-stayed
   bridges, and their real spans and heights.
 - **The Overture Maps file index**: a copy for when its server does not answer.

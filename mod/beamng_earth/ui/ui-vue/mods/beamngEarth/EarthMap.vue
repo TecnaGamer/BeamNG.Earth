@@ -109,6 +109,20 @@
         <div class="station-icon">{{ ms.ICON[m.kind] }}</div>
         <div v-if="m.showLabel" class="marker-label">{{ m.name || ms.NAMES[m.kind] }}</div>
       </div>
+      <!-- power plants (Layers; server powerplants.py): an icon by fuel, faded when closed; click to set the GPS -->
+      <div
+        v-for="m in plantMarkers"
+        :key="'p' + m.id"
+        class="marker station plant"
+        :class="{ closed: m.closed }"
+        :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
+        :title="mp.title(m)"
+        @mousedown.stop
+        @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
+      >
+        <div class="station-icon">{{ mp.ICON[m.fuel] }}</div>
+        <div v-if="m.showLabel" class="marker-label">{{ m.name }}</div>
+      </div>
       <!-- the live air traffic (Layers; airtraffic.lua, only while it is on): click one to set the GPS to where it is -->
       <div
         v-for="a in airMarkers"
@@ -261,6 +275,8 @@
             <input type="checkbox" v-model="fuelOn" /> Gas stations <span class="layer-hint">(zoom in)</span></label>
           <label class="layer-opt" title="EV chargers where the map data is downloaded (around the car, where you have driven, pre-cached areas); click one to set the GPS">
             <input type="checkbox" v-model="evOn" /> EV chargers <span class="layer-hint">(zoom in)</span></label>
+          <label class="layer-opt" title="Coal, nuclear, gas, oil, biomass and geothermal power plants (the biggest first when zoomed out; faded: closed but still standing); click one to set the GPS">
+            <input type="checkbox" v-model="plantsOn" /> Power plants</label>
           <label v-if="airFeature" class="layer-opt" title="The live air traffic's aircraft (Settings, Air traffic); click one to set the GPS to where it is">
             <input type="checkbox" v-model="airOn" /> Aircraft <span class="layer-hint">(live)</span></label>
           <label class="layer-opt" title="What is downloaded on this computer, and at what detail (LB / RB: the next view)">
@@ -519,6 +535,7 @@ import { vBngOnUiNav } from "@/common/directives"
 import { paintDebugFeatures } from "./debugoverlay.js"
 import * as mm from "./mapmath.js"
 import * as ms from "./mapstations.js"
+import * as mp from "./mapplants.js"
 import * as ma from "./mapaircraft.js"
 import * as sm from "./mapsearch.js"
 import layerData from "./maplayers.js"
@@ -1325,6 +1342,46 @@ watch([fuelOn, evOn], () => scheduleStations(0), { immediate: true })
 onUnmounted(() => {
   mapSlot.seq++; nearSlot.seq++; nearSearchState.gen++
   clearTimeout(stationTimer); clearTimeout(mapSlot.timer); clearTimeout(nearSlot.timer); clearTimeout(nearSearchState.retry)
+})
+// ---- power plants (server powerplants.py map_items: the bundled index, no download): asked PLANT_ASK_MS after the view
+// stops moving
+const plantsOn = ref(stored("beamngEarth.map.plants", "0") === "1")
+watch(plantsOn, on => store("beamngEarth.map.plants", on ? "1" : "0"), { flush: "sync" })
+const plantItems = shallowRef([])
+const PLANT_ASK_MS = 400
+let plantTimer = null, plantPoll = null, plantGen = 0
+function askPlants() {
+  plantTimer = null
+  clearTimeout(plantPoll)
+  const v = view.value
+  if (!plantsOn.value || v.z < mp.ICON_Z) { plantItems.value = []; return }
+  const gen = ++plantGen
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlants and beamngEarth_settings.uiPlants(${luaNum(v.lat)}, ${luaNum(v.lon)}, ${luaNum(mp.radiusKm(v, w.value, h.value))}) or nil`, r => {
+    if (gen !== plantGen || !r || !r.id) return
+    let tries = 0
+    const poll = () => {
+      engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlantsResult(${r.id}) or nil`, res => {
+        if (gen !== plantGen) return
+        if (res) { plantItems.value = toArray(res.items); return }
+        if (++tries < STATION_POLL_TRIES) plantPoll = setTimeout(poll, STATION_POLL_MS)
+      })
+    }
+    plantPoll = setTimeout(poll, STATION_POLL_MS)
+  })
+}
+function schedulePlants(ms_) {
+  clearTimeout(plantTimer)
+  plantTimer = setTimeout(askPlants, ms_)
+}
+watch([view, w, h], () => { if (plantsOn.value) schedulePlants(PLANT_ASK_MS) })
+watch(plantsOn, () => schedulePlants(0), { immediate: true })
+onUnmounted(() => { clearTimeout(plantTimer); clearTimeout(plantPoll) })
+const plantMarkers = computed(() => {
+  const v = view.value
+  const shown = mp.visible(plantItems.value, v.z)
+    .map(i => { const s = screen(i.lat, i.lon); return { ...i, sx: s.x, sy: s.y } })
+    .filter(m => onScreen({ x: m.sx, y: m.sy }))
+  return v.z >= mp.LABEL_Z ? ms.labels(shown, ms.LABEL_Z, w.value, h.value) : shown.map(m => ({ ...m, showLabel: false }))
 })
 const stationMarkers = computed(() => {
   const v = view.value
@@ -2483,6 +2540,8 @@ const fmtLatLon = mm.fmtLatLon
   font-size: 13px; border-radius: 50%; background: rgba(20, 24, 28, 0.85); border: 2px solid #f0a020;
 }
 .marker.station.ev .station-icon { border-color: #3cc8ff; }
+.marker.station.plant .station-icon { border-color: #f2d22e; }
+.marker.station.plant.closed { opacity: 0.55; }
 .marker.aircraft { cursor: pointer; z-index: 3; }
 .marker.aircraft .aircraft-icon {
   position: absolute; left: -11px; top: -11px; width: 22px; height: 22px;

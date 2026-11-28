@@ -6,6 +6,7 @@
 // reason; `cargo clippy` fails on a new one.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
 mod cliffcuts;
+mod powerplants;
 mod mapcells;
 mod cliffsurface;
 mod cliffappearance;
@@ -7794,6 +7795,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // height solve, shadow only, BNE_ROADSHAPE=profile)
     // 521: v2 P3b (roadshape::pins::profile_pin_field: the joint profile's approach ground into the graded ground)
     bldmesh::register(m)?;
+    powerplants::register(m)?;
     // 519: the full Rust port's r2a19 (bldmesh: buildings.Mesh as BldMesh, the box-frame roofs, lids, cornices, boxes,
     // stoops, signs and roof-clutter boxes of buildings.build); 516-518 are other branches'
     // 524: try598 with 521 (P3b) and 519 (r2a19) merged; 522-523 are other branches'
@@ -7974,6 +7976,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 662: rail_profile's 12th constant (TUNNEL_NEED_M: a rail tunnel's bed under the ground, railprof tunnel_bed) and
     // FarState.forget_shown (a far tile the mod never had: sent again, the user's report #1, 2026-11-28) and
     // rail_tunnel_bed (railprofile.tunnel_beds: a tunnel chain laid once, the same in every window)
-    m.add("VERSION", 662)?;
+    // 663 (650-662 are queued / claimed on dev and other branches): powerplants.rs (pp_box, pp_structure,
+    // pp_shell, pp_layout, pp_seed) and the host's plant geotile tracker (trackers/pose.rs: plant_geo)
+    m.add("VERSION", 663)?;
     Ok(())
 }
