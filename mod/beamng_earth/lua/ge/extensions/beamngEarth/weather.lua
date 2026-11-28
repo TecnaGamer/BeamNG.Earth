@@ -1851,7 +1851,11 @@ function M.onEnvironmentChanged(changes)
   local keys = M.changedKeys(changes, env(), { groundWind = S.windSent })
   if #keys == 0 then return end
   S.quietUntil = S.clock + M.USER_QUIET_S
-  trafficwind.forget()       -- (someone else sets the wind: theirs reaches every car, ours is not replayed over it)
+  -- (someone else sets the wind: theirs reaches every car, ours is not replayed over it: forget. Any other change
+  -- pauses the weather with no wind broadcast to follow: the plain wind back to the traffic first)
+  local windKey = false
+  for _, k in ipairs(keys) do if k == 'groundWind' then windKey = true end end
+  if windKey then trafficwind.forget() else pcall(releaseTrafficWind) end
   if not S.pending then
     local vals = {}         -- (what and who, for the log: GitHub #418)
     for _, k in ipairs(keys) do vals[#vals + 1] = k .. '=' .. tostring(changes[k]) end
