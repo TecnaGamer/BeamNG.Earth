@@ -285,6 +285,31 @@ class RealArchiveTest(_Base):
         self.assertEqual(d2._download(demmod.MAPTERHORN, *k), self.ep[k], "a demand load: the endpoint, last")
         self.assertIn(ENDPOINT, f2.hosts())
 
+    def test_a_pre_download_falls_back_to_the_endpoint(self):
+        """GitHub #1573: a saved area's tile in an archive that cannot be read was deferred (as a prefetch's guess),
+        so every such tile of a route waited out the area's tries and failed, pass after pass, while live play loaded
+        it from the endpoint. A pre-download is the player's own ask: the endpoint after both mirrors, as a load; a
+        prefetch still never asks it."""
+        k = (16, 18530, 24623)
+        f = self.fetcher()
+        f.mirror[SRC]["fail"] = f.mirror[MTD]["fail"] = True
+        d = self.dem(f, "pd")
+        self.assertFalse(d.has(*k))
+        with self.assertRaises(netfetch.Deferred):
+            d._download(demmod.MAPTERHORN, *k, kind="prefetch")
+        self.assertNotIn(ENDPOINT, f.hosts(), "a prefetch never falls back to the endpoint")
+        self.assertTrue(d.predownload(*k))
+        self.assertTrue(d.has(*k))
+        self.assertEqual(self.raw("pd", k), self.ep[k])
+        self.assertIn((ENDPOINT, "predownload"), {(c[0], c[3]) for c in f.calls}, "asked as a pre-download")
+        # the archives readable: never the endpoint
+        k2 = (16, 18531, 24623)
+        g = self.fetcher()
+        d2 = self.dem(g, "pd2")
+        self.assertTrue(d2.predownload(*k2))
+        self.assertEqual(self.raw("pd2", k2), self.ep[k2])
+        self.assertNotIn(ENDPOINT, g.hosts())
+
     def test_no_binding_no_archive(self):
         f = self.fetcher()
         f.binding = None                    # (none published: the endpoint, as before)

@@ -213,9 +213,12 @@ PACK_CLAIM_STALE_S = 30.0           # a pack claim older than this: its process 
 SINGLE_FLIGHT = os.environ.get("BNGE_DEM_SINGLE_FLIGHT", "1") != "0"
 # Zoom 13 and deeper from Mapterhorn's regional PMTiles archives by range reads (mtarchive.py: Source Cooperative's
 # mirror, then download.mapterhorn.com), the tile endpoint only when neither can be read, and never for a prefetch or
-# a pre-download (BNGE_DEM_ARCHIVES=0: the endpoint, as before).
+# a background read, a guess (BNGE_DEM_ARCHIVES=0: the endpoint, as before). A saved area's pre-download is the
+# player's own ask, as a load is: the endpoint after the archives too (GitHub #1573: deferred instead, each tile of a
+# route in Europe's lidar archives waited a minute of tries and failed, pass after pass, while live play loaded it
+# from the endpoint; its share of the endpoint's day stays netfetch.PREDOWNLOAD_SHARE).
 ARCHIVES = mtarchive.ON
-SPECULATIVE = ("prefetch", "predownload", "background")
+SPECULATIVE = ("prefetch", "background")
 DL_WAIT_S = 30.0
 DL_LIVE_S = 120.0
 DL_URGENT_WAIT_S = 10.0             # (the urgent lane's: no live wait)

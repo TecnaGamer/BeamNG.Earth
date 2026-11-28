@@ -164,6 +164,25 @@ DEFERRED = (netfetch.Deferred, netfetch.PolicyDenied, netfetch.BudgetExceeded, n
             netfetch.RateLimited)
 
 
+# The refusals that pass (the limiter's spare tokens, a rate limit, a daily budget): a pre-download (areas.py) waits and
+# asks the same source again; any other failure of a source that has a fallback (its host down or its circuit open, a
+# policy that never allows it) goes on to the fallback as live play's loads do. GitHub #1573: a pre-download raised a
+# circuit open on Overture's tiles instead of reading the parquet files, so a saved area failed every cell, pass after
+# pass, while live play loaded the same cells from the fallback.
+PASSING = (netfetch.Deferred, netfetch.RateLimited, netfetch.BudgetExceeded)
+
+
+def refusal_raises(e, kind):
+    """Does a source's failure e end a read of this kind (raised to its caller) instead of going on to the source's
+    fallback? Live play (demand, urgent): never. A pre-download: a refusal that passes only (PASSING). A prefetch or a
+    background read: any refusal (DEFERRED), the read is not made now."""
+    if kind in ("demand", "urgent"):
+        return False
+    if kind == "predownload":
+        return isinstance(e, PASSING)
+    return isinstance(e, DEFERRED)
+
+
 def executor_closed(e):
     """Did a thread pool refuse e's work because it was shut down? At a process's exit concurrent.futures stops every
     pool's workers while the builds still running finish: their next submit fails with this (gate 293, a builder
@@ -1192,7 +1211,7 @@ class MapData:
                 try:
                     feats, sources = self.pmtiles.query(layer, key, kind)
                 except Exception as e:      # (any: the parquet files have the same layer, slower)
-                    if isinstance(e, DEFERRED) and kind not in ("demand", "urgent"):
+                    if refusal_raises(e, kind):
                         if osm is not None:
                             osm.cancel()
                         raise               # (a prefetch the hosts had no room for: as the parquet path's)
@@ -1202,8 +1221,10 @@ class MapData:
                                 type(e).__name__, e)
             if fell is not None:
                 # what is built from the parquet cell is not kept (revisit) and the cell is stored with the parquet
-                # ones (layer_arrays): the two sources never share a file or a cache key
-                revisit.fault()
+                # ones (layer_arrays): the two sources never share a file or a cache key. (A pre-download builds
+                # nothing: its fault, in a thread no build's scope covers, would fault every build running now)
+                if kind != "predownload":
+                    revisit.fault()
                 got = self._load(self.path(key, layer, parquet=True))
                 if got is not None:
                     if osm is not None:
@@ -1246,8 +1267,8 @@ class MapData:
         bnwt.PMT, else "parquet"), (None, None) when they cannot say (the source itself then: the same content)."""
         try:
             return self.bnwt.query(layer, key, kind, source)
-        except DEFERRED:
-            if kind not in ("demand", "urgent"):
+        except DEFERRED as e:
+            if refusal_raises(e, kind):
                 raise                       # (a prefetch the hosts had no room for: as the parquet path's)
         except bnwt.Unavailable as e:
             log.debug("mapdata %s %s: no prebaked tile (%s): from the parquet files", key, layer, e)
@@ -1287,7 +1308,7 @@ class MapData:
         except osmtagshards.NotInUse:
             return False                # (none published, or off)
         except Exception as e:
-            if (isinstance(e, DEFERRED) and kind not in ("demand", "urgent")) or executor_closed(e):
+            if refusal_raises(e, kind) or executor_closed(e):
                 raise
             shards.down(e)
             return False
@@ -1328,11 +1349,11 @@ class MapData:
                 if getattr(self, "osmtags", None) is None:
                     self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
             return self.osmtags.cell(key.bounds(), kind)
-        except DEFERRED:
+        except DEFERRED as e:
             # a prefetch the host had no room for: the cell is not built now (MapData.prefetch: False) rather than cached
             # for good without its tags (a player's start cell in Baltimore kept the roads' guesses, 2026-10-23); on
             # demand the roads go on without them, as below
-            if kind not in ("demand", "urgent"):
+            if refusal_raises(e, kind):
                 raise
             log.warning("mapdata: OSM road tags of %s: the host is busy (%s); the roads go on without them", key, kind)
             return _NoTags(({}, []))
@@ -2174,11 +2195,11 @@ class MapData:
 
     def predownload(self, key, layer):
         """A saved area's cell layer (areas.py): built from its sources at netfetch "predownload" and stored, unless it
-        is on disk; not loaded or mirrored (the session's cells keep the mirror). True when built now. Raises the
-        sources' netfetch errors."""
+        is on disk; not loaded or mirrored (the session's cells keep the mirror). True when built now, False when on
+        disk, "fallback" when the source failed and its fallback's cell is stored (or was: the parquet files' for a
+        layer from Overture's tiles, as live play's loads keep it; the area asks for the tiles' cell again later).
+        Raises the sources' netfetch errors. (France's measured buildings are a step of their own: areas.py "bdtopo".)"""
         key = _key(key)
-        if layer == "buildings" and getattr(self, "bdtopo", None) is not None and self.bdtopo.wanted(key):
-            self.bdtopo.load(key, "predownload")    # (a saved area: France's measured buildings with it)
         path = self.path(key, layer)
         if os.path.exists(path):
             return False
@@ -2192,11 +2213,11 @@ class MapData:
                 dest = path
                 if arrays.pop("_fallback", None) is not None:
                     dest = self.path(key, layer, parquet=True)      # (as layer_arrays: with the parquet cells)
-                    if os.path.exists(dest):
-                        return False
+                    if not os.path.exists(dest):
+                        self._store(dest, arrays)
+                    return "fallback"
                 self._store(dest, arrays)
-                if dest == path:
-                    self._stand_in_drop(path)       # (the tiles' file: read before any kept fallback)
+                self._stand_in_drop(path)           # (the tiles' file: read before any kept fallback)
             finally:
                 if mine:
                     xproc.release(path + ".lock")

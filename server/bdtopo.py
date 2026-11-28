@@ -325,6 +325,11 @@ class Source:
     def wanted(self, key):
         return ON and covers(_key(key).bounds())
 
+    def on_disk(self, key):
+        """Are the cell's records on disk (an empty record set too; not read)?"""
+        p = self.path(_key(key))
+        return bool(p) and os.path.exists(p)
+
     # ---- what is here ----
     def cached(self, key):
         """The cell's Records in memory or on disk, or None (never the network)."""
@@ -395,9 +400,10 @@ class Source:
                 self._pending.pop(k, None)
             ev.set()
 
-    def load(self, key, kind="demand"):
+    def load(self, key, kind="demand", raise_errors=False):
         """The cell's Records, downloaded now when not here (one process at a time: an xproc lock), or None when the
-        download failed (asked again after RETRY_S). Blocks: the background threads and saved-area downloads only."""
+        download failed (asked again after RETRY_S; raise_errors: its error raised instead, a saved area's step,
+        areas.py, says why). Blocks: the background threads and saved-area downloads only."""
         import xproc
         key = _key(key)
         got = self.cached(key)
@@ -421,6 +427,8 @@ class Source:
                 log.debug("bdtopo fetch %s: %s: %s", key, type(e).__name__, e)
                 with self._lock:
                     self._failed[k] = time.time()
+                if raise_errors:
+                    raise
                 return None
             got = Records(arrays) if len(arrays["lon"]) else EMPTY
             if p:
