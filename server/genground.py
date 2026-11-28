@@ -1456,7 +1456,10 @@ def _far_square(imagery, frame, i, j, ts, md, surface, widths, veg, share=1.0):
     now = _now()
     with _far_lock:
         got = _far_sq.get(key)
-    if got is not None and (got[1] or now - got[0] < FAR_RETRY_S):
+    # (an incomplete square is kept FAR_RETRY_S for its missing map data, but not once one of the imagery's regions it
+    # was rendered without is ready: its tiles are retextured for that region, and the memo's old markers left each
+    # still pending on it, retextured again and again until the memo expired)
+    if got is not None and (got[1] or (now - got[0] < FAR_RETRY_S and not _any_ready(imagery, got[4]))):
         if not got[1]:
             revisit.fault()
         return got[2], got[3], got[1], got[4], got[5]
@@ -1477,6 +1480,31 @@ def _far_square(imagery, frame, i, j, ts, md, surface, widths, veg, share=1.0):
             _far_sq.pop(next(iter(_far_sq)))
         _far_sq[key] = (now, complete and not pend, rgb, used, frozenset(pend), cout[0] if cout else None)
     return rgb, used, complete and not pend, frozenset(pend), cout[0] if cout else None
+
+
+def _any_ready(imagery, markers):
+    """Whether one of an imagery render's pending markers (a colour-match region (rx, ry), a de-shadow one
+    (DS_PENDING, rx, ry), a quick render's later photos (IMG_PENDING, batch)) is ready now: the status calls of
+    earthd.Server._region_status (memory and stat calls only, never a wait). A marker it cannot ask about: not ready."""
+    for rk in markers or ():
+        try:
+            if not isinstance(rk, tuple) or not rk:
+                continue
+            if len(rk) == 3 and rk[0] == "ds":                     # (imagery.DS_PENDING)
+                obj = getattr(imagery, "deshadow", None)
+                st = obj.status(tuple(rk[1:])) if obj is not None and hasattr(obj, "status") else None
+            elif len(rk) == 2 and rk[0] == "img":                  # (imagery.IMG_PENDING)
+                st = imagery.img_status(rk) if hasattr(imagery, "img_status") else None
+            elif len(rk) == 2:
+                obj = getattr(imagery, "colormatch", None)
+                st = obj.status(tuple(rk)) if obj is not None and hasattr(obj, "status") else None
+            else:
+                continue
+        except Exception:               # (a stand-in's or a failing status: as not ready, the memo's FAR_RETRY_S)
+            continue
+        if st is not None:
+            return True
+    return False
 
 
 def far_fetch(x0, y0, size, px, level):
