@@ -111,6 +111,7 @@ class DownloadTest(unittest.TestCase):
         rel["assets"] = rel["assets"][1:]        # (the fixture's placeholder AppImage entry: this one instead)
         return rel
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)")
     def test_a_renamed_appimage_is_replaced_in_place(self):
         # (an AppImage manager renamed the file: the player keeps their own name and gets no second file)
         for fname in ("BeamNG.Earth-1.5.5-beta-x86_64.appimage", "BeamNG.Earth", "gear_lever_name.AppImage"):
@@ -161,6 +162,7 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(os.listdir(self.adir), ["B.AppImage"])
         self.assertEqual(Path(me).read_bytes(), ELF + b"old")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)")
     def test_unwritable_folder_says_so(self):
         me = os.path.join(self.adir, "B.AppImage")
         os.environ["APPIMAGE"] = me
@@ -243,6 +245,7 @@ class DownloadTest(unittest.TestCase):
             self.assertIsNone(selfupdate.staged("1.5.5-beta", other), "another install has no note, and erases none")
             self.assertEqual(selfupdate.staged("1.5.5-beta", self.me), path, "this install still hands over")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)")
     def test_untrusted_path_inputs(self):
         real = os.path.join(self.adir, "Real.AppImage")
         Path(real).write_bytes(ELF + b"old")
@@ -300,6 +303,7 @@ class DownloadTest(unittest.TestCase):
             selfupdate.verified_appimage(env)
         self.assertIn("start BeamNG.Earth again", str(c.exception))
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)")
     def test_a_shared_folder_is_not_updated_unattended(self):
         shared = tempfile.mkdtemp()
         os.chmod(shared, 0o777)
@@ -321,6 +325,7 @@ class DownloadTest(unittest.TestCase):
             self.assertIsNotNone(selfupdate.folder_problem(inner, home="/"))
         os.chmod(shared, 0o700)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)")
     def test_user_private_group_folders_are_accepted(self):
         import pwd
         d = tempfile.mkdtemp()
@@ -340,6 +345,7 @@ class DownloadTest(unittest.TestCase):
             self.assertIn("other users", selfupdate.folder_problem(d))
         self.assertTrue(selfupdate._private_group.__doc__)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)")
     def test_temp_file_swap_and_target_swap_are_caught(self):
         real = os.path.join(self.adir, "B.AppImage")
         Path(real).write_bytes(ELF + b"old")
@@ -368,6 +374,7 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(Path(real).read_bytes(), ELF + b"someone else's")
         self.assertEqual([n for n in os.listdir(self.adir) if n.startswith(selfupdate.PART_PREFIX)], [])
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "the AppImage's in-place update: Linux only (POSIX file modes, owners, dir fds)")
     def test_part_is_never_executable_and_leftovers_are_cleaned(self):
         real = os.path.join(self.adir, "B.AppImage")
         Path(real).write_bytes(ELF + b"old")
