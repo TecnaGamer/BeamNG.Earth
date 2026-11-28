@@ -280,7 +280,7 @@ do
   end
   local c = leafy and B.map(shape, leafy)
   local st = B.status()
-  T.check(c and st.tintRoot and c == st.tintRoot .. 'tree_oak_large_a.cdae' and st.tintRoot:find('^/temp/beamngEarth/shapes/tint_v1_') ~= nil,
+  T.check(c and st.tintRoot and c == st.tintRoot .. 'tree_oak_large_a_w4.cdae' and st.tintRoot:find('^/temp/beamngEarth/shapes/tint_v2_') ~= nil,
     'a leafy oak in winter: its tinted copy ' .. tostring(c))
   local w = st.tints and st.tints.oak
   T.check(c and files[c] and files[c]:find(fix(B.tintName('oak_leaves_01', w.step, w.kind)), 1, true)
@@ -439,6 +439,102 @@ do
   seasonlook.restore()
   T.check(B.status().leaf == nil, 'the level ended: no calendar')
   seasonlook.setSnow(nil)
+  package.loaded['beamngEarth/trees'] = nil
+end
+
+
+-- The tinted copies are written once per content (the 2026-11-28 drive: 41 imposter bakes, 'shape file is newer than
+-- imposter', each a 1-2 s stall, and duplicate imposter_mat datablocks after them): one folder for every tint, named
+-- by a hash of all of them in a fixed order; a file per shape and tint, the same in a latch and in the leaf cycle;
+-- never written again while it is there (its mtime stays older than the imposter baked from it).
+do
+  T.check(B.canonJson({ b = 1, a = { 1, 2.5, 'x"\\' }, c = true }) == '{"a":[1,2.5,"x\\"\\\\"],"b":1,"c":true}',
+    'canonJson: sorted keys, arrays, escapes')
+  local t1, t2 = {}, {}
+  for i = 1, 40 do t1['m' .. i] = { Stages = { { baseColorFactor = { i / 7, 1, 0.5, 1 } } }, alphaRef = i } end
+  for i = 40, 1, -1 do t2['m' .. i] = { alphaRef = i, Stages = { { baseColorFactor = { i / 7, 1, 0.5, 1 } } } } end
+  T.check(B.canonJson(t1) == B.canonJson(t2) and B.tintDir(B.canonJson(t1), 'b') == B.tintDir(B.canonJson(t2), 'b'),
+    'the same materials in another insertion order: the same text and folder')
+  T.check(B.tintFile('/d/', ECA .. 'trees_oak/tree_oak_large_a', 'w', 4) == '/d/tree_oak_large_a_w4.cdae',
+    'a copy named by its shape, kind and step')
+
+  B._reset()
+  local files, writes, matWrites, loads = {}, {}, 0, 0
+  local shape = ECA .. 'trees_oak/tree_oak_large_a'
+  files[shape .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. fix('m_oak_leaves_distant') .. 'TAIL'
+  files[B.TEX .. 'bne_twig_oak_b.color.dds'] = 'dds'
+  FS = { fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end }
+  readFile = function(p) return files[p] end
+  writeFile = function(p, d)
+    if p:find('%.cdae$') then writes[p] = (writes[p] or 0) + 1 end
+    if p:find('tints%.materials%.json$') then matWrites = matWrites + 1 end
+    files[p] = d
+    return true
+  end
+  jsonEncode = function() return '{}' end
+  loadJsonMaterialsFile = function(p) if p:find('tints%.materials%.json$') then loads = loads + 1 end end
+  local stockMats = { oak_leaves_01 = { name = 'oak_leaves_01', Stages = { { baseColorFactor = { 1, 1, 1, 1 } } } },
+    m_oak_leaves_distant = { name = 'm_oak_leaves_distant', Stages = { {} } } }
+  jsonReadFile = function(p) return p == ECA .. 'trees_oak/main.materials.json' and stockMats or nil end
+  package.loaded['beamngEarth/trees'] = { applySeason = function() end }
+  beamng_versionb = '0.40.6.0'
+  local function leafyRank(amount)
+    for i = 1, 400 do
+      local r = (i * 0.6180339887) % 1
+      if not B.isBare('oak', false, r, amount) then return r end
+    end
+  end
+  local function cdaeWrites()
+    local n = 0
+    for _, k in pairs(writes) do n = n + k end
+    return n
+  end
+  -- a winter latch: the leafy oak's w4 copy
+  B.set({ mode = 'real' }, 'winter')
+  B.setLat(46.1)
+  local r = leafyRank(1)
+  local w4 = r and B.map(shape, r)
+  T.check(w4 and w4:find('/tint_v2_%x+_0%.40%.6%.0/tree_oak_large_a_w4%.cdae$') ~= nil,
+    'a winter latch: the w4 copy ' .. tostring(w4))
+  T.check(cdaeWrites() == 1 and loads == 1 and matWrites == 1, 'one copy written, the materials written and loaded once')
+  for _ = 1, 20 do B.map(shape, r) end
+  T.check(cdaeWrites() == 1, 'the same tree again: nothing written')
+  -- a teleport 6 degrees south in autumn (a new latch, another tint set): the same folder, a new file for the new tint
+  B.set({ mode = 'real' }, 'fall')
+  B.setLat(40.1)
+  local f4 = B.map(shape, leafyRank(B.amountFor('fall', 300, 40.1, { mode = 'real' }, nil, 1)) or r)
+  T.check(f4 and f4 ~= w4 and f4:match('^(.*/)') == w4:match('^(.*/)') and f4:find('_f4%.cdae$') ~= nil,
+    'a new latch: the f4 copy beside the w4 one ' .. tostring(f4))
+  T.check(writes[w4] == 1 and writes[f4] == 1 and loads == 1 and matWrites == 1,
+    'the w4 copy untouched, the materials neither written nor loaded again')
+  -- the leaf cycle's calendar arrives: a kept oak at the winter tint draws the very copy the latch made
+  B.setLeaf(BALT)
+  B._setDay(360)
+  local kr
+  for i = 1, 4000 do
+    local x = (i * 0.6180339887) % 1
+    local what, k, s = B.treeLeaf(BALT, 'oak', false, x, 360)
+    if what == 'tint' and k == 'w' and s == B.TINT_STEPS then kr = x; break end
+  end
+  T.check(kr and B.map(shape, kr) == w4, 'the leaf cycle: the latch\'s w4 copy, the same file')
+  T.check(writes[w4] == 1 and cdaeWrites() == 2 and loads == 1, '... not written again, the materials not loaded again')
+  -- the next session (the files on disk): nothing written at all
+  B._reset()
+  writes, matWrites, loads = {}, 0, 0
+  B.set({ mode = 'real' }, 'winter')
+  B.setLat(46.1)
+  T.check(B.map(shape, r) == w4 and cdaeWrites() == 0 and matWrites == 0 and loads == 1,
+    'the next session: the same copy, no file written, the materials loaded once')
+  B.setLeaf(BALT)
+  B._setDay(360)
+  T.check(B.map(shape, kr) == w4 and cdaeWrites() == 0, '... and the leaf cycle too')
+  -- a level ended and started again: the materials loaded again for the new level, still nothing written
+  B.restore()
+  B.set({ mode = 'real' }, 'winter')
+  B.setLat(46.1)
+  T.check(B.map(shape, r) == w4 and cdaeWrites() == 0 and loads == 2, 'a new level: loaded again, nothing written')
+  B.restore()
+  B._reset()
   package.loaded['beamngEarth/trees'] = nil
 end
 
