@@ -290,16 +290,22 @@ class ChainTest(unittest.TestCase):
         self.assertEqual(gg.chain(()), gg.SOURCES)
 
     def test_switch(self):
-        for v, on in (("on", True), ("1", True), ("off", False), ("", False)):
+        self.addCleanup(importlib.reload, gg)
+        for v, on in (("on", True), ("1", True), ("off", False), ("OFF", False), ("0", False), ("false", False),
+                      ("", True)):
             with mock.patch.dict(os.environ, {"BNE_GEN_GROUND": v}):
                 self.assertEqual(importlib.reload(gg).ON, on, v)
+                import srvrestart
+                self.assertEqual(srvrestart._source_of(v), "generated" if on else "photos", "the launcher's rule")
+        self.assertEqual(gg.OFF_VALUES, srvrestart.GEN_GROUND_OFF)
         with mock.patch.dict(os.environ, {}):
             os.environ.pop("BNE_GEN_GROUND", None)
-            self.assertFalse(importlib.reload(gg).ON, "off by default")
+            self.assertTrue(importlib.reload(gg).ON, "on by default (2026-11-27)")
 
 
 class KeysTest(unittest.TestCase):
-    """The switch makes other base photos, far textures and blocks: it is in the keys they are kept under."""
+    """Off makes other base photos, far textures and blocks: it is in the keys they are kept under; on is the default's
+    keys (revisit.UNKEYED_VALUES: the shared archives hold)."""
 
     def fresh(self):
         with revisit._lock:
@@ -317,9 +323,11 @@ class KeysTest(unittest.TestCase):
 
     def test_in_the_keys(self):
         self.addCleanup(self.fresh)
-        off = self.keys({})
+        default = self.keys({})
         on = self.keys({"BNE_GEN_GROUND": "on"})
-        for a, b, what in zip(off, on, ("base photo (code_key)", "switches_key", "decision archives' vkey")):
+        off = self.keys({"BNE_GEN_GROUND": "off"})
+        self.assertEqual(on, default, "on is the default: the same keys, the archives' vkey too")
+        for a, b, what in zip(default, off, ("base photo (code_key)", "switches_key", "decision archives' vkey")):
             self.assertNotEqual(a, b, what)
         self.assertNotIn("BNE_GEN_GROUND", revisit.NOT_SWITCHES)
 

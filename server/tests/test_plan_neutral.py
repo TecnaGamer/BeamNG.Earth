@@ -81,10 +81,6 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
 # Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
 NOT_LISTED = {
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
-    "BNE_GEN_GROUND": "its gated code (the base photo with other arguments: genground.render, blockworker.base_photo, "
-                      "earthd.Server._base_in) stores into the server's own state and drives the photo pipeline whose "
-                      "products feed planning inputs (roadsurf's verdicts measured from photos on the disk): not "
-                      "provable by this guard",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
                      "read; its gated code also stores into its callers' objects (buildings.tile_buildings)",
     "BNE_STALE_REVISIT": "no build switch at all (revisit.NOT_SWITCHES)",
@@ -605,6 +601,19 @@ class StaticGuardTest(unittest.TestCase):
         for env in revisit.PLAN_NEUTRAL:
             self.assertNotIn(env, text)
 
+    def test_the_generated_ground_is_not_read_by_the_planning(self):
+        """BNE_GEN_GROUND (the generated ground, the default since 2026-11-27; no Experimental switch since) is read by
+        no planning function (directly or through genground.ON and what is made from it): the shared decision
+        archives, built before the default changed, and the default's plans agree (revisit.UNKEYED_VALUES keeps its
+        "on" values out of every key). Its gated code is not proven to write only its locals (the photo pipeline: the
+        imagery chain, the base worker, the far textures' fade), so its "off" stays a keyed switch."""
+        tv, readers = self.code.readers("BNE_GEN_GROUND")
+        self.assertTrue(readers, "the switch is read somewhere")
+        self.assertIn(("genground", "ON"), tv)
+        # (the keys' own rule names it: revisit.keyed_env's UNKEYED_VALUES, which keeps its "on" values out of them)
+        hit = sorted((readers & self.planning) - {("revisit", "keyed_env")})
+        self.assertEqual(hit, [], [self.path_to(h) for h in hit][:3])
+
     def test_the_guard_finds_a_planted_read(self):
         """A planted read of a listed switch in a planning function, directly and through a module value: seen."""
         code = Code(SERVER)
@@ -725,6 +734,17 @@ class KeysTest(unittest.TestCase):
             self.assertNotEqual(bumps[k], base[k], k)
             self.assertEqual(both[k], bumps[k], f"{k}: the neutral one adds nothing to it")
         self.assertNotEqual(both["switches"], bumps["switches"])
+
+    def test_the_generated_ground(self):
+        """Its default (unset) and its "on" values: the default's keys, every one (the archives, the packs, the shares,
+        the code); its "off" (the settings page's Aerial photos): a build switch in every key."""
+        base = self.keys({})
+        for v in ("on", "1", "yes", "true", ""):
+            with self.subTest(v=v):
+                self.assertEqual(self.keys({"BNE_GEN_GROUND": v}), base)
+        off = self.keys({"BNE_GEN_GROUND": "off"})
+        for k in ("plans_switches", "plans", "cellfacts", "vkey", "bake", "switches", "code"):
+            self.assertNotEqual(off[k], base[k], k)
 
     def test_the_settings_page_neutral_ones(self):
         """The settings page's switches whose variables are all listed keep the archives (the user's tester)."""

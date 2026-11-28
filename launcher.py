@@ -383,6 +383,20 @@ def experimental_env(user_dir, env):
     return ids
 
 
+def ground_source_env(user_dir, env):
+    """The settings page's Ground (srvrestart.apply_ground_source): "Aerial photos" puts BNE_GEN_GROUND=off into env,
+    the server's environment, before it starts; the generated ground (the default) adds nothing. A variable set by
+    hand stays. Read at every server start."""
+    try:
+        import experimental         # (experimental_env put the server folder on the path)
+        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir))
+    except Exception as e:          # (an unreadable file: the default, the generated ground)
+        say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is generated.")
+        return
+    if env.get("BNE_GEN_GROUND"):
+        say(f"Ground: BNE_GEN_GROUND={env['BNE_GEN_GROUND']}")
+
+
 def _srvrestart():
     here = os.path.join(ROOT, "server")
     if here not in sys.path:
@@ -516,6 +530,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         if sq:
             env["BNGE_GROUND_SQUARE"] = sq
     experimental_env(user_dir, env)     # the settings page's Experimental switches (server/experimental.py)
+    ground_source_env(user_dir, env)    # ... and its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
     # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
     # alone, not the game, e.g. a heap profiler)
     for kv in os.environ.get("BNGE_SERVER_ENV", "").split():

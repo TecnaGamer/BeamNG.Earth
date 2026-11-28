@@ -428,7 +428,10 @@ OUTPUT_ENV = ("BNGE_ONEWAY_JOINS", "BNGE_ROADS_IN_GROUND", "BNGE_ROADZ_TLM_URL")
 # facts' keys: switches_key, plans_switches_key; its version in SWITCH_VERSIONS).
 # BNE_ROADSYS_AREAS (osmareas.py) at audit only reports how the road system's faces meet OSM's mapped road areas;
 # at on the areas shape the carriageways (keyed, with the areas' build in MapData.versions()).
-UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": ("", "off", "audit")}
+# BNE_GEN_GROUND (genground.py): the generated ground is the default since 2026-11-27, so its "on" values (and unset)
+# are the default's keys; only "off" (the settings page's Aerial photos) is a build switch.
+UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": ("", "off", "audit"),
+                  "BNE_GEN_GROUND": ("", "on", "1", "yes", "true")}
 
 
 def keyed_env(k):
@@ -667,9 +670,9 @@ _switches = []
 # skins; switches_key itself; the stale generations) still holds them. A switch is listed only with both proofs
 # (tests/test_plan_neutral.py): no function the planning and the cell facts can reach reads it or anything it sets
 # (the static guard), and the portcheck corpus's plans and facts byte-identical with it on (build.py, plancmp, factcmp).
-# A change that makes one of these reach the plans or facts must take it off this list in the same commit. (Not listed
-# though the planning never reads it: BNE_GEN_GROUND, whose gated code drives the photo pipeline that feeds planning
-# inputs; tests/test_plan_neutral.py NOT_LISTED says why for each.)
+# A change that makes one of these reach the plans or facts must take it off this list in the same commit.
+# (BNE_GEN_GROUND is not listed: its default and "on" are unkeyed, UNKEYED_VALUES; its "off", the photo pipeline that
+# feeds roadsurf's verdicts, is not proven: tests/test_plan_neutral.py test_the_generated_ground_is_not_read_by_...)
 PLAN_NEUTRAL = {
     "BNE_ROADSIGNS": "roadsigns.ON: the sign tiles' road signs (signstream), never the roads layer, plans or facts",
     "BNE_NL_ROADSIGNS": "roadsigns.NL_ON: the Dutch sign system in the sign tiles (roadsigns.system), as above",

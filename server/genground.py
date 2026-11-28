@@ -1,5 +1,7 @@
-"""Generated ground (BNE_GEN_GROUND=on: the settings page's Experimental "Generated ground"; the user, 2026-11-15: "What
-if instead of trying to use the highest res pics, we use them as a base and generate the extra detail?").
+"""Generated ground (the default since 2026-11-27, the user: "Also I want to make generated ground default"; the
+settings page's Graphics "Ground": Generated / Aerial photos, groundSource; BNE_GEN_GROUND=off forces the photos;
+the user, 2026-11-15: "What if instead of trying to use the highest res pics, we use them as a base and generate the
+extra detail?").
 
 Why: the regional 1 m aerial photo services were the world's bottleneck (telemetry of 2026-11-15: our own per-host
 limits queued ~70 % of their requests, PASDA, Ohio, Japan's GSI, North Carolina, Virginia, Spain's PNOA, NSW, Indiana,
@@ -31,13 +33,19 @@ the crop shrubs line up with them).
 The rest of the photo's path is unchanged: the roofs filled, the roads, lots, fields' furrows and golf painted in at
 0.5 m, the cliffs as rock, the terrain material layers' sharp detail textures over it in the game.
 
-With the switch on, the imagery chain holds SOURCES alone (chain(), earthd's main): no 1 m photo is fetched for the
-ground, the far rings, the warm-up or the prefetch, nor for the roofs, squares or street fronts
-(buildings._photo_sources).
-Off (the default): nothing changes. The switch is a BNE_* variable, so it is in revisit.code_key (the base photos' and
-far tiles' revisit keys, the blocks, the road tiles), switches_key and the decision archives' vkey_doc like every build
-switch (experimental.py). Every input is map data whose versions are in the base photo's key (mapdata.versions()); a
-photo made before some of it was on disk is marked (GEN_PENDING) and made again once it is.
+On, the imagery chain holds SOURCES alone (chain(), earthd's main): no 1 m photo is fetched for the ground, the far
+rings, the warm-up or the prefetch, nor for the roofs, squares or street fronts (buildings._photo_sources).
+Off (BNE_GEN_GROUND=off: the settings page's "Aerial photos", srvrestart.apply_ground_source; as every build before
+2026-11-27 by default): the 1 m photos, byte for byte the path of before.
+Keys: on is the default and adds nothing to the environment, and BNE_GEN_GROUND=on (a hand-set or older dev
+variable) means the same (revisit.UNKEYED_VALUES): the same keys, so the shared decision archives, the bake packs and
+the BeamMP plans shares (plans_switches_key) are the defaults' (the planning never reads the switch:
+tests/test_plan_neutral.py; its one way into the road specs, roadsurf's verdicts from the photos on the disk, is in
+their keys per cell, roadsurf.cell_tags). Off is a keyed build switch (revisit.code_key, switches_key,
+plans_switches_key). What it changes is in its items' own keys as well: the base photos' (genground part and the
+chain, earthd.Server.base_revisit_key), the far textures' (far_key), the roofs' building tiles (code_key's switch).
+Every input is map data whose versions are in the base photo's key (mapdata.versions()); a photo made before some of
+it was on disk is marked (GEN_PENDING) and made again once it is.
 
 The noise is anchor-locked (the anchor frame's east / north): blocks of one anchor agree along their seams; another
 anchor's view of the same place draws another grain (each anchor's photos are its own in the caches anyway).
@@ -55,10 +63,13 @@ import dnp
 import fast
 import mapcells
 import revisit
+import season as seasonmod
 
 log = logging.getLogger("earthd.genground")
 
-ON = os.environ.get("BNE_GEN_GROUND", "off").strip().lower() in ("on", "1", "yes", "true")
+# (on unless set to one of OFF_VALUES; "" counts as unset)
+OFF_VALUES = ("off", "0", "no", "false")
+ON = (os.environ.get("BNE_GEN_GROUND") or "on").strip().lower() not in OFF_VALUES
 PAIR_NEED = 370             # earthfast gen_ground_pair (the ground and its canopy version in one pass)
 NEED = 314                  # earthfast gg_* / gen_ground (stage 2: lines, surfaces, patterns; linear axes)
 # m round a block its generated ground is made over and cut from: a texel's colour reads the inputs this far round
@@ -1019,7 +1030,7 @@ def _render_square(imagery, frame, x0, y0, size, px, pending):
 
 def _imagery_key(imagery):
     """An imagery's identity for the memos (sun fits, far squares): everything that changes its pixels: its chain's
-    sources, tone, leaf-on, season, whether it reads the finished tiles alone and their settings (a raw driving render
+    sources, tone, leaf-on, season (its week for "auto"), whether it reads the finished tiles alone and their settings (a raw driving render
     and a finished one never share an entry: the Codex review of a3c7895f), a quick render (this thread's or the
     worker's). A stand-in without a chain: by its object."""
     chain = getattr(imagery, "chain", None)
@@ -1028,8 +1039,12 @@ def _imagery_key(imagery):
     caller = getattr(imagery, "_caller", None)
     quick = bool(getattr(imagery, "quick_all", False) or getattr(caller, "quick", False))
     sigs = tuple(sorted((str(k), str(v)) for k, v in (getattr(imagery, "_fin_sigs", None) or {}).items()))
+    mode = getattr(imagery, "season_mode", None)
+    # ("auto" grades with its week's date, season.slot_date: a server running into the next week makes its far
+    # squares again, as the revisit keys hold the week, season.season_key)
+    season = (str(mode), seasonmod.slot_date().isoformat()) if mode == "auto" else str(mode)
     return (tuple(str(getattr(s, "name", s)) for s in chain), str(getattr(imagery, "tone", None)),
-            str(getattr(imagery, "leaf_on", None)), str(getattr(imagery, "season_mode", None)),
+            str(getattr(imagery, "leaf_on", None)), season,
             bool(getattr(imagery, "finished_only", False)), sigs, quick)
 
 

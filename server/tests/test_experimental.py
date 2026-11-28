@@ -116,8 +116,11 @@ class ChoiceTest(unittest.TestCase):
                 self.assertRegex(lua, r"\n  " + sid + r" = \{ kind = 'bool', default = false,")
                 self.assertIn(f"'{sid}'", order)
                 self.assertRegex(js, r'\{ id: "' + sid + r'", type: "bool", default: false,')
-        self.assertRegex(lua, r"M\.VERSION = 3\b")
+        # (3: road signs a real switch; 4: the generated ground the default, srvrestart.GROUND_SOURCE_SINCE)
+        self.assertRegex(lua, r"M\.VERSION = 4\b")
         self.assertEqual(experimental.SINCE_VERSION["roadSigns"], 3)
+        import srvrestart
+        self.assertEqual(srvrestart.GROUND_SOURCE_SINCE, 4)
 
 
 class KeysTest(unittest.TestCase):

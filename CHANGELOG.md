@@ -94,6 +94,12 @@ What changed in each release of BeamNG.Earth, newest first.
   ground no longer whitens higher mountains in view.
 
 ### Changed
+- **Generated ground is now the default.** The ground's and the roofs' colours are made from 10 m satellite colour
+  and the map instead of downloading 1 m aerial photos, which should make places load faster, most where the photo
+  servers are slow or have no photos. The ground can show less real detail where the map has none (unmapped ponds,
+  drives and yards, crop stripes). To get the photos back, set **Ground** on the Graphics settings page to **Aerial
+  photos** (then Restart world server). The Experimental "Generated ground" switch is gone; a setting saved before is
+  not carried over, so everyone starts on the new default.
 - Retired the Experimental "Road surface from aerial photos" setting (`BNE_PHOTO_SURFACE`). Roads should look the same as they do by default, and an old setting or variable is now ignored.
 - **BeamMP hosting:** the releases no longer carry the Windows and Linux host bundles with BeamMP's own server program
   inside. Get the server from BeamMP's own releases and add `BeamNG.Earth-BeamMP-Server-<version>.zip` (the mod and

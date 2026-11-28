@@ -80,7 +80,8 @@ FEATURES = (
     ("expRailCurves", {"BNE_RAIL_CURVES": "on"}, None),                   # roadsmooth.RAIL_ON
     ("expWatertight", {"BNE_WATERTIGHT": "on"}, None),                    # shells.ON
     ("expCanadaLidar", {"BNE_LIDARBC": "1", "BNE_HRDEM_NEAR": "1"}, None),     # dem.LIDARBC / HRDEM_NEAR
-    ("expGenGround", {"BNE_GEN_GROUND": "on"}, None),                     # genground.ON
+    # (expGenGround, "Generated ground", left the page on 2026-11-27: the default now, the Graphics page's Ground,
+    # srvrestart.ground_source; an old file's value is ignored, settings.lua RETIRED)
     ("expStaleRevisit", {"BNE_STALE_REVISIT": "on"}, None),               # revisit.STALE_ON (not a key: NOT_SWITCHES)
     ("expWinter", {"BNE_WINTER": "on"}, None),                            # snow.WINTER / snowcover.ON (not a key)
     ("expWetRoads", {"BNE_WET_ROADS": "on"}, None),                       # snow.WET_ROADS: rain's wet roads (not a key)
