@@ -460,11 +460,28 @@ def merge(osm, listed):
         # second, generic plant beside the real one)
         if any(d <= max(2000.0, o["radius"] + 1000.0) for d, o in ogrid.near(s["lat"], s["lon"], SITE_MAX_M + 1000.0)):
             continue
+        # (... or one OSM maps by the same name farther off: GPPD's "Kozienice" point lies 12 km from the mapped
+        # Elektrownia Kozienice, and a generic plant stood in a village there, in game 2026-11-27)
+        words = name_words(s["name"])
+        if words and any(words & name_words(o["name"]) for _d, o in ogrid.near(s["lat"], s["lon"], NAME_MATCH_M)):
+            continue
         plants.append({"lat": s["lat"], "lon": s["lon"], "fuel": s["fuel"], "mw": float(s["mw"]), "area": 0.0,
                        "radius": 0.0, "name": s["name"], "osm": 0, "osm_type": 0, "eia": False, "listed": True,
                        "state": 1 if s["state"] == "I" else 0, "closed_year": int(s.get("closed") or 0),
                        "towers_gone": "t" in (s.get("flags") or "")})
     return plants
+
+
+NAME_MATCH_M = 30000.0       # a status-list site this near an OSM plant of the same name is that plant
+GENERIC_WORDS = {"power", "station", "plant", "generating", "energy", "thermal", "nuclear", "electric", "electricity",
+                 "centrale", "central", "kraftwerk", "heizkraftwerk", "elektrownia", "elektrocieplownia", "unit",
+                 "units", "complex", "project", "company", "limited", "facility", "combined", "cycle", "steam",
+                 "electrica", "termica", "termoelectrica", "nucleaire", "thermique", "atomic", "fossil", "plants"}
+
+
+def name_words(name):
+    """A plant name's distinctive words (lower case, five letters or more, not GENERIC_WORDS)."""
+    return {w for w in re.findall(r"[^\W\d_]{5,}", str(name or "").lower()) if w not in GENERIC_WORDS}
 
 
 def demolished_site(p, demolished):

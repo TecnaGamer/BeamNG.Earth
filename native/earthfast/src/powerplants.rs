@@ -44,7 +44,7 @@ pub fn pp_box(lat: PyReadonlyArray1<'_, i32>, lon: PyReadonlyArray1<'_, i32>, la
 // --- mapped towers and chimneys ---------------------------------------------------------------------------------------
 
 /// The add-on's real-structure rules (M.REAL), as the building pipeline applies them to a mapped footprint.
-const TOWER_D: (f64, f64) = (30.0, 200.0);      // m across: a natural-draft cooling tower's base
+const TOWER_D: (f64, f64) = (30.0, 260.0);      // m across: a natural-draft cooling tower's footprint (with its basin)
 const TOWER_ROUND: f64 = 0.8;                   // 4 pi A / P^2 at least
 const TOWER_H_PER_D: f64 = 1.25;                // an unmapped height: this x the base (Drax: 114 m on ~91 m)
 const TOWER_H: (f64, f64) = (40.0, 210.0);
@@ -72,7 +72,10 @@ pub fn pp_structure(kind: u8, d: f64, circ: f64, h: f64) -> Option<(u8, f64, f64
             } else {
                 clamp(TOWER_H_PER_D * d, TOWER_H.0, TOWER_H.1)
             };
-            let rb = d / 2.0;
+            // (a footprint wider than the tower its height allows maps the basin round it too: Cattenom's 165 m
+            // towers on 208-216 m cadastre rings, plain 165 m drums in game 2026-11-27; the shell's base is then the
+            // height's, centred in it)
+            let rb = d.min(h / TOWER_H_PER_D) / 2.0;
             // (the add-on's tower: base 57, top 38.1 of 150 m: the throat at ~0.8 of the height, ~0.6 of the base)
             Some((0, h, rb, rb * 0.6, 0.78, rb * 0.668))
         }

@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "description": "Thermal power plants worldwide with their mapped cooling towers and chimneys",
-  "built_utc": "2026-11-28T00:13:46Z",
+  "built_utc": "2026-11-28T07:23:36Z",
   "inputs": {
     "power_plant.parquet": {
       "url": "https://parquetry.geomermaids.com/gmwid/latest/power_plant.parquet",
@@ -90,31 +90,31 @@
     "T": "geothermal"
   },
   "counts": {
-    "plants": 11636,
+    "plants": 11519,
     "by_fuel_state": {
-      "BA": 1718,
+      "BA": 1691,
       "BI": 24,
-      "CA": 2955,
-      "CI": 284,
-      "GA": 5002,
+      "CA": 2937,
+      "CI": 280,
+      "GA": 4961,
       "GI": 95,
       "NA": 211,
-      "NI": 71,
-      "OA": 1041,
+      "NI": 70,
+      "OA": 1022,
       "OI": 32,
-      "TA": 200,
+      "TA": 193,
       "TI": 3
     },
     "structures": {
       "0": 4932,
-      "1": 47187,
+      "1": 47014,
       "2": 1907
     },
-    "structures_in_plants": 37395,
+    "structures_in_plants": 37203,
     "osm_plants": 11012,
     "eia_plants": 44,
-    "status_list_only": 580
+    "status_list_only": 463
   },
-  "npz_sha256": "b506fbc390ba1c749be2f9d3a312b1bfd696e9c1aec04f50c26be3e26785db59",
-  "npz_bytes": 1078527
+  "npz_sha256": "f195df68a52656338ef5ec21665a804eebc43fe7830cef92ee7e6d4852ae1fc2",
+  "npz_bytes": 1073875
 }

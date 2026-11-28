@@ -5155,8 +5155,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 at = osmcolours.fill_from(at, row_cols[i])
             if pp_records and a.get("src_record") is not None:
                 rec_ = str(a["src_record"][i]).split("@", 1)[0]
-                if rec_ in pp_records:     # (a chimney OSM maps as a building: powerplants.structures_xy)
-                    at["class"] = "chimney"
+                if rec_ in pp_records:     # (a chimney / cooling tower OSM maps as a building: structures_xy)
+                    at["class"] = "chimney" if pp_records[rec_][0] == 1 else "cooling_tower"
                     if pp_records[rec_][1] is not None and (at.get("height") is None or not np.isfinite(at["height"])):
                         at["height"] = float(pp_records[rec_][1])
             if key is not None:         # (plan's random choices keyed on the feature, not where the anchor puts it)

@@ -24,7 +24,7 @@ import fast
 
 log = logging.getLogger("earthd.powerplants")
 PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "power_plants.npz")
-DATA_SHA256 = "b506fbc390ba1c749be2f9d3a312b1bfd696e9c1aec04f50c26be3e26785db59"
+DATA_SHA256 = "f195df68a52656338ef5ec21665a804eebc43fe7830cef92ee7e6d4852ae1fc2"
 SCALE = 1e6
 FUELS = "CNGOBT"
 FUEL_NAMES = {"C": "coal", "N": "nuclear", "G": "gas", "O": "oil", "B": "biomass", "T": "geothermal"}
@@ -187,11 +187,12 @@ def _closed_plants(rows):
 
 # --- the building pipeline: mapped chimneys ---------------------------------------------------------------------------
 def structures_xy(frame, x0, y0, x1, y1, margin=60.0):
-    """The mapped chimneys reaching tile (x0, y0)-(x1, y1) of the anchor frame, for buildings.tile_buildings:
-    (records {"w123": (kind, height or None)} of those OSM maps as buildings (Overture has their footprints, not that
-    they are chimneys), [(x, y, diameter, height or None, key)] of the others (OSM's nodes and plain ways: no building
-    stands there, drawn from the index)). Cooling towers come with Overture's infrastructure layer (buildings.tank_rings).
-    Chimneys of closed plants whose towers were demolished are kept (the add-on's rule removes only the towers)."""
+    """The mapped chimneys and cooling towers reaching tile (x0, y0)-(x1, y1) of the anchor frame, for
+    buildings.tile_buildings: (records {"w123": (kind, height or None)} of those OSM maps as buildings (Overture has
+    their footprints, not what they are: every building tile reads them, the far and skyline tiles too, which read no
+    infrastructure layer: Gavin's unmapped-height towers were 6 m blocks past the near tiles, Cattenom's plain 165 m
+    drums, in game 2026-11-27), [(x, y, diameter, height or None, key)] of the chimneys no building stands for (OSM's
+    nodes and plain ways, drawn from the index)). A plant whose towers were demolished keeps its chimneys."""
     if _load() is None:
         return {}, []
     la, lo, _ = frame.enu_to_geodetic(np.array([x0 - margin, x1 + margin, x0 - margin, x1 + margin], np.float64),
@@ -203,6 +204,9 @@ def structures_xy(frame, x0, y0, x1, y1, margin=60.0):
         lo_w, lo_e = float(lo[lo > 0].min()), float(lo[lo < 0].max())
     rows = structures(float(la.min()), lo_w, float(la.max()), lo_e)
     records, free = {}, []
+    for r in rows:
+        if r["kind"] == KIND_COOLING and r["building"] and r["osm"][0] == "w":
+            records[r["osm"]] = (KIND_COOLING, r["height"])
     pts = [r for r in rows if r["kind"] == KIND_CHIMNEY]
     if not pts:
         return records, free
@@ -270,8 +274,8 @@ def stream_plants(la0, lo0, la1, lo1, owns=None):
 
 
 def plume_source(s, fuel):
-    """A mapped structure's plume source (kind, mouth height over its ground, mouth radius) or None (no plume: a
-    chimney of a nuclear plant, a gas plant's stack is the plume module's cold-only vapour)."""
+    """A mapped structure's plume source (kind, mouth height over its ground, mouth radius[, base radius]) or None (no
+    plume: a chimney of a nuclear plant; a gas plant's stack is the plume module's cold-only vapour)."""
     import fast as _f
     kind = s["kind"]
     if kind == KIND_COOLING_CELLS:
@@ -283,16 +287,16 @@ def plume_source(s, fuel):
         got = _f._ef.pp_structure(0, float(d if d is not None else 90.0), 1.0, float(s["height"] or float("nan")))
         if got is None:
             return "cells", (s["height"] or CELLS_H) + 0.5, min(max((d or 28.0) / 2, 6.0), 40.0)
-        _k, h, _rb, _rt, _zt, rtop = got
-        return "tower", h + 1.0, rtop
+        _k, h, rb, _rt, _zt, rtop = got
+        return "tower", h + 1.0, rtop, rb
     if fuel == "N":
         return None
     dd = d if d is not None else (STACK_DEFAULT_D if s["height"] is None else max(s["height"] * STACK_D_PER_H, 2.0))
     got = _f._ef.pp_structure(1, float(min(max(dd, 1.5), 40.0)), 1.0, float(s["height"] or float("nan")))
     if got is None:
         return None
-    _k, h, _rb, _rt, _zt, rtop = got
-    return "stack", h + 1.0, rtop
+    _k, h, rb, _rt, _zt, rtop = got
+    return "stack", h + 1.0, rtop, rb
 
 
 def geotile_rows(frame, plants, elev):
@@ -340,13 +344,12 @@ def geotile_rows(frame, plants, elev):
             src = plume_source(s, p["fuel"])
             sid = "osm:" + s["osm"]
             if src is not None and not p["closed"]:
-                kind, mh, r = src
+                kind, mh, r = src[:3]
                 row["sources"].append({"id": sid, "kind": kind, "x": round(sx, 2), "y": round(sy, 2),
                                        "z": round(sz + mh, 2), "r": round(r, 2), "h": round(mh, 2)})
             if src is not None and src[0] in ("tower", "stack"):
                 row["stands"].append({"id": sid, "kind": src[0], "x": round(sx, 2), "y": round(sy, 2),
-                                      "z": round(sz, 2), "h": round(src[1] - 1.0, 2),
-                                      "r": round((s["diam"] or (90.0 if src[0] == "tower" else STACK_DEFAULT_D)) / 2, 2)})
+                                      "z": round(sz, 2), "h": round(src[1] - 1.0, 2), "r": round(src[3], 2)})
         if entry["kit"] is not None:
             solids, sources, lights = entry["kit"]
             # (the kit's pieces on the plant's own ground: its point's height; the shapes reach 60 m under it)
