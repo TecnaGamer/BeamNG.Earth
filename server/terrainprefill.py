@@ -30,7 +30,9 @@ with its own. A source dated in the future gets the cache file dated just after 
 The materials (wanted()): the level's main.materials.json, which defines every ground material of ours in any level
 (terrain.lua ensureMaterials), each with the base slot at every ground photo size (terrain.lua baseMapFor), plus the
 looks terrain.lua can put on top: M.TILE_FALLBACK's, and M.LOOKS' for a material the JSON does not define (made at
-runtime). tests/test_terrainprefill.py evaluates terrain.lua's tables under luajit and fails when one of them is not
+runtime), and the wet look's steps on the paved layers (M.WET_FIELDS: their roughness base and macro colour maps; the
+2026-11-28 lag hunt: the first damp and the first wet step each froze the game 12.4 s / 10.3 s on the Steam Deck and
+0.6 s on Windows, the game packing those combinations at the re-wet block swap). tests/test_terrainprefill.py evaluates terrain.lua's tables under luajit and fails when one of them is not
 covered here.
 
 The encode is the Rust kernel's (bc7.encode, mode 6; the game's own files are no closer to the sources: over the 31
@@ -155,6 +157,29 @@ def lua_looks(text):
     return out
 
 
+_WET_TABLE = re.compile(r"^M\.WET_FIELDS\s*=\s*\{(.*?)^\}", re.M | re.S)
+_WET_STEP = re.compile(r"\[(\d+)\]\s*=\s*\{(.*?)\n\s*\},", re.S)
+_WET_TEX = re.compile(r"\{\s*'(\w+Tex)'\s*,\s*(?:'([^']+)'|M\.(\w+))")
+
+
+def lua_wet(text):
+    """(name patterns, {step: {texture field: level file}}) of terrain.lua's M.WET_LAYERS and M.WET_FIELDS (the
+    texture fields only: the strengths are constants, no texture)."""
+    m = re.search(r"^M\.WET_LAYERS\s*=\s*\{([^}]*)\}", text or "", re.M)
+    layers = re.findall(r"'([^']+)'", m.group(1)) if m else []
+    consts = dict(re.findall(r"^M\.(\w+)\s*=\s*'([^']+)'", text or "", re.M))
+    t = _WET_TABLE.search(text or "")
+    steps = {}
+    for num, body in (_WET_STEP.findall(t.group(1)) if t else ()):
+        steps[int(num)] = {f: (v or consts.get(c, "")) for f, v, c in _WET_TEX.findall(body)}
+    return layers, steps
+
+
+def _lua_pattern_match(pat, name):
+    """A Lua pattern of terrain.lua's WET_LAYERS ('^' and plain characters) against a name."""
+    return name.startswith(pat[1:]) if pat.startswith("^") else pat in name
+
+
 def level_slot_px(materials):
     """{slot: px} of the level's TerrainMaterialTextureSet (detail / macro; the base slot follows the photo size)."""
     px = {"Detail": 1024, "Macro": 1024}
@@ -193,6 +218,23 @@ def wanted(materials, lua_text=None, base_sizes=BASE_SIZES):
         if name not in level:
             for slot in ("Detail", "Macro"):
                 add(slot_packs(f, slot, px[slot], name + " runtime"))
+    # the wet look's steps on the paved layers (terrain.lua applyWet: a '.png' value is the level's map, the base slot's
+    # at the photo size, M.baseMapFor)
+    layers, steps = lua_wet(lua_text) if lua_text else ([], {})
+    paved = [(name, f) for name, f in sorted(level.items())]
+    # (the fallback and runtime looks of a paved layer too: on top of the level's fields, as uncovered() reads them)
+    for table in ("TILE_FALLBACK", "LOOKS"):
+        paved += [(name, {**level.get(name, {}), **f}) for name, f in sorted(looks.get(table, {}).items())]
+    for name, f in paved:
+        if not any(_lua_pattern_match(p, name) for p in layers):
+            continue
+        for step, fields in sorted(steps.items()):
+            g = dict(f)
+            g.update({k: LEVEL_TERRAINS + v for k, v in fields.items()})
+            add(slot_packs(g, "Macro", px["Macro"], f"{name} wet {step}"))
+            for n in base_sizes:
+                add(slot_packs({k: base_map_for(v, n) if k.endswith("BaseTex") else v for k, v in g.items()}, "Base",
+                               n, f"{name} wet {step} {n}"))
     return out
 
 
@@ -315,6 +357,10 @@ def channels(data, px):
     from PIL import Image
     try:
         im = Image.open(io.BytesIO(data))
+        if im.size == (px, px) and im.mode in ("I;16", "I;16B", "I") and im.getextrema() == (0, 0):
+            # (an all-zero 16-bit map, the level's flat heightmap PNG as the wet look's black colour map: black in any
+            # conversion)
+            return np.zeros((px, px, 3), np.uint8)
         if im.size != (px, px) or im.mode not in ("L", "LA", "RGB", "RGBA", "P"):
             return None
         return np.asarray(im.convert("RGB"), np.uint8)

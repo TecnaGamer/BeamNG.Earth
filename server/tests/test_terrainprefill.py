@@ -119,6 +119,31 @@ class CoverageTest(unittest.TestCase):
         extra = {"LOOKS": {"bngEarthGroundNew": tp.look_fields("x/new/t_new", "x/macro/t_macro")}}
         self.assertEqual(len(self.uncovered(extra, materials, want)), 4)
 
+    def test_wet_steps_covered(self):
+        """The wet look's steps (terrain.lua M.WET_FIELDS on the paved layers) are prefilled: the first damp and wet
+        swap froze the game 12.4 s on the Steam Deck, the game packing them (broker wl2-wl6, 2026-11-28)."""
+        text = TERRAIN_LUA.read_text()
+        layers, steps = tp.lua_wet(text)
+        self.assertIn("^bngEarthGroundAsphalt", layers)
+        self.assertEqual(sorted(steps), [1, 2])
+        self.assertEqual(steps[1]["roughnessBaseTex"], "bngEarth_base_h.png")
+        self.assertEqual(steps[2]["baseColorMacroTex"], "beamngEarth_flat_1024.png")
+        materials = json.loads(LEVEL_JSON.read_text())
+        asphalt = materials["bngEarthGroundAsphalt"]
+        want = tp.wanted(materials, text)
+        px = tp.level_slot_px(materials)
+        for step, fields in steps.items():
+            g = dict(asphalt)
+            g.update({k: tp.LEVEL_TERRAINS + v for k, v in fields.items()})
+            for p in tp.slot_packs(g, "Macro", px["Macro"]):
+                self.assertIn(p.key, want, f"wet {step} macro {p.kind}")
+            for n in tp.BASE_SIZES:
+                gb = {k: tp.base_map_for(v, n) if k.endswith("BaseTex") else v for k, v in g.items()}
+                for p in tp.slot_packs(gb, "Base", n):
+                    self.assertIn(p.key, want, f"wet {step} base {n} {p.kind}")
+        dry = tp.wanted(materials, text.replace("M.WET_FIELDS", "M.WET_FIELDS_X"))
+        self.assertGreater(len(want), len(dry), "the wet steps add packs of their own")
+
     @unittest.skipUnless(LUAJIT, "luajit")
     def test_parse_matches_lua(self):
         """lua_looks' fields of the look() / golfLook() entries are what luajit evaluates (the path rules agree)."""
