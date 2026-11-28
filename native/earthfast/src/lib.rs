@@ -6,6 +6,7 @@
 // reason; `cargo clippy` fails on a new one.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
 mod cliffcuts;
+mod powerplants;
 mod mapcells;
 mod cliffsurface;
 mod cliffappearance;
@@ -7701,6 +7702,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // height solve, shadow only, BNE_ROADSHAPE=profile)
     // 521: v2 P3b (roadshape::pins::profile_pin_field: the joint profile's approach ground into the graded ground)
     bldmesh::register(m)?;
+    powerplants::register(m)?;
     // 519: the full Rust port's r2a19 (bldmesh: buildings.Mesh as BldMesh, the box-frame roofs, lids, cornices, boxes,
     // stoops, signs and roof-clutter boxes of buildings.build); 516-518 are other branches'
     // 524: try598 with 521 (P3b) and 519 (r2a19) merged; 522-523 are other branches'
@@ -7850,6 +7852,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 641: roadwear::puddle_spots (a skin's puddles as spots for the mod's aquaplaning)
     // 644: snow::snow_band_table_relief (W2's band table cut to the cell's real relief; 642 / 643 are taken by the
     // tunnels' and the roads' branches)
-    m.add("VERSION", 644)?;
+    // 646 (645 is snow S1's): powerplants.rs (pp_box, pp_structure, pp_shell, pp_layout, pp_seed) and the host's
+    // plant geotile tracker (trackers/pose.rs: plant_geo)
+    m.add("VERSION", 646)?;
     Ok(())
 }
