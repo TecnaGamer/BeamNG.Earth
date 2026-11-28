@@ -248,13 +248,19 @@ class KeptFitTest(unittest.TestCase):
         rgb[occ > 0] = (200, 80, 70)
         return occ, rgb
 
-    def _occluders(self, frame, x0, y0, size, px, md, missing, inner=None):
+    def _occluders(self, frame, x0, y0, size, px, md, missing, inner=None, seen=None):
         self.occ_calls += 1
+        if seen is not None:            # (the layers it read, each with the stamp of the file it was decoded from)
+            for k in gg._occluder_keys(frame, x0, y0, size):
+                for layer in ("buildings", "canopy"):
+                    seen.append((str(k), layer, types.SimpleNamespace(stamp=self.decoded)))
         return self._scene(px)[0]
 
     def _md(self):
         test = self
+        self.decoded = self.stamp if not hasattr(self, "decoded_override") else self.decoded_override
         return types.SimpleNamespace(has=lambda k, layer: True, layer_stamp=lambda k, layer: test.stamp,
+                                     layer_stamp_of=lambda obj: obj.stamp,
                                      versions=lambda buildings=False: {"overture": "x", "buildings": buildings},
                                      cache_dir="")
 
@@ -329,6 +335,17 @@ class KeptFitTest(unittest.TestCase):
             self._fit()
         self._fit()
         self.assertEqual(self.occ_calls, 2, "made with a fault: not kept")
+
+    def test_a_layer_decoded_from_an_older_file_is_not_kept(self):
+        # (the key review: a layer kept in memory from a file written again since; the key would name the new file)
+        self.revisit.CACHE_DIR = self.tmp
+        self.decoded_override = "100 0"         # (decoded from another file than the one on disk now)
+        self._fit()
+        del self.decoded_override
+        self._fit()
+        self.assertEqual(self.occ_calls, 2, "made from an older file's layer: not kept")
+        self._fit()
+        self.assertEqual(self.occ_calls, 2, "made from the file's own: kept")
 
     def test_no_kept_fits_in_bd_topos_area(self):
         # (France's buildings take BD TOPO's measured heights once its records are on disk, apart from the files)

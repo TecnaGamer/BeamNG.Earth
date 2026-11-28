@@ -12215,6 +12215,8 @@ async def main_async(args, restart=None):
     # the whole server held to its RAM limit (memwatch.py: caches dropped, a pool's processes replaced)
     memwatchmod.register(*[m for p in [p for p, _q in block_pools] + [photo_pool, far_pool, road_pool, far_bld_pool]
                            for m in (poolsmod.members(p) if isinstance(p, poolsmod.SlotPool) else [p])])
+    # (the ground under the car: its processes replaced last, memwatch.keep_warm)
+    memwatchmod.keep_warm(*[p for p, _q in block_pools], photo_pool)
     memwatchmod.start()
     server.boost_cpus = (cpupin.boosted(server.server_cpus, server.game_cpus)
                          if getattr(args, "load_boost", "on") == "on" else None)

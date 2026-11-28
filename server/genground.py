@@ -887,7 +887,7 @@ def sun_candidates(lat):
     return np.asarray(rows, np.float32).reshape(-1, 5), meta
 
 
-def building_heights(frame, x0, y0, size, px, md, missing):
+def building_heights(frame, x0, y0, size, px, md, missing, read=None):
     """(px, px) float32: the buildings' heights over the ground (m) at the texels of the square (their outer rings, the
     tallest over the others; 8 m where none is mapped, as buildings.photo_mask's), None without buildings."""
     import buildings as buildingsmod
@@ -901,6 +901,8 @@ def building_heights(frame, x0, y0, size, px, md, missing):
     items, seen = [], set()
     for k in keys:
         f = _layer(md, k, "buildings", missing)
+        if read is not None:        # (the layers read: _occluders' seen)
+            read.append((str(k), "buildings", f))
         if f is None or not len(f.ids):
             continue
         hs = f.attrs.get("height")
@@ -929,17 +931,20 @@ def building_heights(frame, x0, y0, size, px, md, missing):
     return out.astype(np.float32) / np.float32(10.0)
 
 
-def _occluders(frame, x0, y0, size, px, md, missing, inner=None):
+def _occluders(frame, x0, y0, size, px, md, missing, inner=None, seen=None):
     """The buildings' and canopy's heights over the ground (m, float32 (px, px)): the canopy model where it has one.
     inner (m, canopy): the canopy already read for the square m texels inside this one (inputs()'s): only the ring
-    round it is read here (the grid and the rasters' sampling were most of the cost)."""
-    occ = building_heights(frame, x0, y0, size, px, md, missing)
+    round it is read here (the grid and the rasters' sampling were most of the cost). seen (a list): (cell, layer, the
+    decoded layer or None) of each layer read appended (the kept fits' check, _fit_seen_ok)."""
+    occ = building_heights(frame, x0, y0, size, px, md, missing, seen)
     occ = np.zeros((px, px), np.float32) if occ is None else occ
     t = size / px
     la, lo, _ = frame.enu_to_geodetic(np.array([x0, x0 + size, x0, x0 + size]),
                                       np.array([y0, y0, y0 + size, y0 + size]), 0.0)
     keys = mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
     rasters = [_layer(md, k, "canopy", missing) for k in keys]
+    if seen is not None:
+        seen.extend((str(k), "canopy", r) for k, r in zip(keys, rasters))
     canopy = np.full((px, px), CANOPY_NODATA, np.uint8)
     top = y0 + size
     if inner is None:
@@ -1064,7 +1069,9 @@ def _imagery_key(imagery):
 #   the pipeline, the canopy model's release, the elevation id, the sources' keys ...) and, per cell it reads, the
 #   stamp (size and time, or the CIP build) of its buildings and canopy layer files; a cell in France's BD TOPO area
 #   (its measured heights joined into the outlines once its records are on disk, apart from the file) keeps no fit.
-#   The stamps are read again after the fit is made: changed meanwhile, the fit is not kept.
+#   The stamps are read again after the fit is made: changed meanwhile, the fit is not kept; and every layer it read
+#   must carry the very stamp of the key (MapData.layer_stamp_of: the file it was decoded from, not a layer kept in
+#   memory from a file written again since). A stamp is the file's size, time and inode (or its CIP build).
 FIT_KIND = "sunfit"
 FIT_DISK_VERSION = 1
 
@@ -1088,17 +1095,34 @@ def _occluder_stamps(md, keys):
     stamp = getattr(md, "layer_stamp", None)
     if stamp is None:
         return None
-    if getattr(md, "bdtopo", None) is not None:
-        import bdtopo
-        if any(bdtopo.covers(k.bounds()) for k in keys):
-            return None
-    out = []
-    for k in keys:
-        b, c = stamp(k, "buildings"), stamp(k, "canopy")
-        if b is None or c is None:
-            return None
-        out.append((str(k), b, c))
-    return out
+    try:
+        if getattr(md, "bdtopo", None) is not None:
+            import bdtopo
+            if any(bdtopo.covers(k.bounds()) for k in keys):
+                return None
+        out = []
+        for k in keys:
+            b, c = stamp(k, "buildings"), stamp(k, "canopy")
+            if b is None or c is None:
+                return None
+            out.append((str(k), b, c))
+        return out
+    except Exception as e:      # (no stamps: made here, not kept)
+        log.debug("genground: occluder stamps: %s: %s", type(e).__name__, e)
+        return None
+
+
+def _fit_seen_ok(md, seen, stamps):
+    """Whether every layer _occluders read (seen) was decoded from the file its key's stamp names (stamps): a layer kept
+    in this process's memory from a file written again since would otherwise be kept under the new file's stamp (the
+    key review of the first version). The map data's own stamp of each decoded layer (MapData.layer_stamp_of)."""
+    of = getattr(md, "layer_stamp_of", None)
+    if of is None or stamps is None:
+        return md is None and stamps == []
+    want = {(cell, "buildings"): b for cell, b, _c in stamps}
+    want.update({(cell, "canopy"): c for cell, _b, c in stamps})
+    return all(obj is not None and want.get((cell, layer)) is not None and of(obj) == want[(cell, layer)]
+               for cell, layer, obj in seen)
 
 
 def _occluder_keys(fr, x0, y0, size):
@@ -1112,7 +1136,7 @@ def fit_disk_key(key, md, rgb_b, dn, stamps):
     """The revisit key of cell key's fit made from photo rgb_b, the DEM's nodes dn (None: no DEM) and the occluders'
     map data (stamps: _occluder_stamps), or None when it cannot be kept (revisit off, no cache folder, no stamps). See
     FIT_KIND's note."""
-    if not revisit.ON or FIT_KIND in revisit.SKIP or revisit.CACHE_DIR is None or stamps is None:
+    if not fit_disk_on() or stamps is None:
         return None
     try:
         ver = md.versions(buildings=True) if md is not None else None
@@ -1121,6 +1145,11 @@ def fit_disk_key(key, md, rgb_b, dn, stamps):
     except Exception as e:      # (no key: made here, not kept)
         log.debug("genground: shade fit %s: no disk key: %s: %s", key, type(e).__name__, e)
         return None
+
+
+def fit_disk_on():
+    """Whether fits are kept on disk in this process (revisit on, the kind not skipped, a cache folder)."""
+    return revisit.ON and FIT_KIND not in revisit.SKIP and revisit.CACHE_DIR is not None
 
 
 def _fit_load(dk):
@@ -1136,7 +1165,7 @@ def _fit_load(dk):
         if not extra.get("row"):
             return None, info
         row = np.frombuffer(blobs["row"], np.float32).copy()
-        return (row if row.shape == (10,) else None), info
+        return (row, info) if row.shape == (10,) else None      # (a damaged record: made again)
     except Exception as e:      # (an unreadable record: made again)
         log.debug("genground: kept shade fit: %s: %s", type(e).__name__, e)
         return None
@@ -1191,7 +1220,9 @@ def cell_sun(key, imagery, md, dem, pending=None, missing=None):
         _timed("fit_mem", time.perf_counter(), 1)
         return memo[2], memo[3]
     t0 = time.perf_counter()
-    with revisit.scope() as b:      # (its own faults, read for the disk: they still count for the builds round it)
+    # (its own faults, read for the disk: they still count for the builds round it. Called with no scope open, a fault
+    # in it is this scope's and the thread's, no longer the process's: nothing read the process's count for a fit's)
+    with revisit.scope() as b:
         row, info, how = _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing)
     _timed(how, t0, 1)
     return row, info
@@ -1243,8 +1274,8 @@ def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
     # (kept on disk: FIT_KIND. Asked only when the photo and the ground are whole; its map data's stamps read again
     # after a fit is made, before it is kept)
     okeys = _occluder_keys(fr, x0, y0, size)
-    dk = None
-    if not partial:
+    dk = stamps = None
+    if not partial and fit_disk_on():
         stamps = _occluder_stamps(md, okeys)
         dk = fit_disk_key(key, md, rgb_b, dn_raw, stamps)
         got = _fit_load(dk) if dk is not None else None
@@ -1256,7 +1287,8 @@ def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
                 _fits[fk] = (now, False, row, info, [])
             log.debug("genground: shade fit %s (kept)", info)
             return row, info, "fit_disk"
-    occ = _occluders(fr, x0, y0, size, nb, md, sub)
+    seen = []
+    occ = _occluders(fr, x0, y0, size, nb, md, sub, seen=seen)
     sub_all = list(sub)
     sub = [(k2, layer) for k2, layer in sub if k2 == key]     # (its neighbours' layers: only the square's fringe)
     rgb_t = (rgb_b.reshape(nt, FIT_COARSE, nt, FIT_COARSE, 3).astype(np.uint32).sum((1, 3))
@@ -1302,7 +1334,8 @@ def _cell_sun(key, imagery, md, dem, fk, now, b, pending, missing):
         revisit.fault()
         if missing is not None and _fit_pending(key, partial, sub):
             missing.append((key, SHADE_LAYER))
-    elif dk is not None and not sub_all and b.complete and _occluder_stamps(md, okeys) == stamps:
+    elif dk is not None and not sub_all and b.complete and _fit_seen_ok(md, seen, stamps) \
+            and _occluder_stamps(md, okeys) == stamps:
         _fit_store(dk, row, info)
     log.debug("genground: shade fit %s", info)
     return row, info, "fit_made"

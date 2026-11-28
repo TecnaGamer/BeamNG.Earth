@@ -158,8 +158,10 @@ pub fn ram_burst_room_mb(limit_mb: f64, total_mb: f64, avail_mb: f64, reserve_mb
 /// One watchdog step. limit_mb: the limit; total_mb: the server's measured memory now; avail_mb / reserve_mb: the
 /// system's available memory and the reserve kept for the game and the system (avail < 0: unknown); over_s: how long
 /// the total has been over the limit in force (0: not over); since_shed_s / since_rotate_s: since the last shed
-/// request / pool replacement; pools: (its largest process's MB, has a backlog) per pool (one with a backlog is not
-/// replaced: its queued jobs would run in the old processes beside the new ones).
+/// request / pool replacement; pools: (its largest process's MB, has a backlog, kept warm) per pool (one with a backlog
+/// is not replaced: its queued jobs would run in the old processes beside the new ones; one kept warm, the block
+/// processes under their own ceiling, only when no other pool can be: a fresh block process made the ground under the
+/// car from cold, 15 s on a Steam Deck against 2 s warm, and grew back to the same size within minutes, 2026-11-27).
 /// Returns (action, pool index, the limit in force): "ok" (under the soft threshold), "shed" (ask every process to
 /// drop its caches), "rotate" (replace that pool's processes), "wait" (over, but the gaps hold).
 #[pyfunction]
@@ -172,24 +174,26 @@ pub fn ram_watch(
     over_s: f64,
     since_shed_s: f64,
     since_rotate_s: f64,
-    pools: Vec<(f64, bool)>,
+    pools: Vec<(f64, bool, bool)>,
 ) -> (String, i64, f64) {
     let eff = ram_effective_mb(limit_mb, total_mb, avail_mb, reserve_mb);
     if !(limit_mb > 0.0) || total_mb < SOFT_FRAC * eff {
         return ("ok".into(), -1, eff);
     }
     if total_mb >= eff && over_s >= HARD_HOLD_S && since_rotate_s >= ROTATE_GAP_S && since_shed_s >= SHED_SETTLE_S {
-        let mut best: Option<(usize, f64)> = None;
-        for (i, &(mb, backlog)) in pools.iter().enumerate() {
-            if backlog || !(mb >= ROTATE_FLOOR_MB) {
-                continue;
+        for warm in [false, true] {
+            let mut best: Option<(usize, f64)> = None;
+            for (i, &(mb, backlog, keep)) in pools.iter().enumerate() {
+                if keep != warm || backlog || !(mb >= ROTATE_FLOOR_MB) {
+                    continue;
+                }
+                if best.map_or(true, |(_, b)| mb > b) {
+                    best = Some((i, mb));
+                }
             }
-            if best.map_or(true, |(_, b)| mb > b) {
-                best = Some((i, mb));
+            if let Some((i, _)) = best {
+                return ("rotate".into(), i as i64, eff);
             }
-        }
-        if let Some((i, _)) = best {
-            return ("rotate".into(), i as i64, eff);
         }
     }
     if since_shed_s >= SHED_GAP_S {
@@ -286,7 +290,7 @@ mod tests {
 
     #[test]
     fn watch_steps() {
-        let pools = vec![(1200.0, false), (2500.0, true), (1800.0, false)];
+        let pools = vec![(1200.0, false, false), (2500.0, true, false), (1800.0, false, false)];
         assert_eq!(ram_watch(10000.0, 8000.0, -1.0, 0.0, 0.0, 999.0, 999.0, pools.clone()).0, "ok");
         // soft: shed, then wait for the gap
         assert_eq!(ram_watch(10000.0, 9500.0, -1.0, 0.0, 0.0, 999.0, 999.0, pools.clone()).0, "shed");
@@ -299,8 +303,15 @@ mod tests {
         assert_eq!(ram_watch(10000.0, 11000.0, -1.0, 0.0, 30.0, 999.0, 10.0, pools.clone()).0, "shed");
         assert_eq!(ram_watch(10000.0, 11000.0, -1.0, 0.0, 30.0, 5.0, 999.0, pools.clone()).0, "wait");
         // every pool backlogged or small: shed only
-        assert_eq!(ram_watch(10000.0, 11000.0, -1.0, 0.0, 30.0, 999.0, 999.0, vec![(3000.0, true), (300.0, false)]).0,
-                   "shed");
+        assert_eq!(ram_watch(10000.0, 11000.0, -1.0, 0.0, 30.0, 999.0, 999.0,
+                             vec![(3000.0, true, false), (300.0, false, false)]).0, "shed");
+        // a pool kept warm (the block processes): replaced only when no other one can be
+        let warm = vec![(1300.0, false, true), (700.0, false, false), (900.0, true, false)];
+        let r = ram_watch(10000.0, 11000.0, -1.0, 0.0, 30.0, 999.0, 999.0, warm);
+        assert_eq!((r.0.as_str(), r.1), ("rotate", 1), "the smaller pool not kept warm");
+        let warm = vec![(1300.0, false, true), (300.0, false, false), (900.0, true, false)];
+        let r = ram_watch(10000.0, 11000.0, -1.0, 0.0, 30.0, 999.0, 999.0, warm);
+        assert_eq!((r.0.as_str(), r.1), ("rotate", 0), "no other: the warm one after all");
         // the system short of memory: over a lowered limit
         let r = ram_watch(10000.0, 6000.0, 500.0, 2000.0, 0.0, 999.0, 999.0, pools);
         assert_eq!((r.0.as_str(), r.2), ("shed", 4500.0));

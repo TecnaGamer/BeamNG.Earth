@@ -11,7 +11,7 @@ step (fast.ram_watch), which answers:
   - "shed": every process over its share of the limit drops its caches (budget.shed_ask: the workers between jobs or
     when idle, the main process in its tree_publisher thread);
   - "rotate": the pool holding the largest process gets fresh processes (pools.RespawningPool.rotate: its jobs finish
-    in the old ones, which then exit and give everything back);
+    in the old ones, which then exit and give everything back); the block processes last (keep_warm);
   - "ok" / "wait": nothing now.
 No far-tile burst processes start while the room for them is less than they need (budget.ROOM_MB, at the pool's
 biggest process; budget.OVER: none at all): under the player's own Max RAM the room left under it, under Auto at least
@@ -64,6 +64,32 @@ def _respawning(p):
         ex = getattr(p, "extra", None)
         return [p.base] + ([ex] if ex is not None else [])
     return [p] if hasattr(p, "rotate") else []
+
+
+# Pools kept warm (keep_warm: the block processes, earthd): the watchdog replaces one only when no other pool can be
+# (native ram_watch), while its largest process is under the pools' own ceiling (budget.ROTATE_MB, which their own
+# watch still holds them to: pools.RespawningPool._mem_watch; KEEP_WARM_MAX_MB where there is none). A Steam Deck's
+# block process replaced mid-drive (2026-11-27, the server at its 4.9 GB limit: the block process the largest at 1.26
+# GB) made the next blocks from cold: 15.4 s for the ground under the car against 1.6-2.2 s warm (17.8 CPU-s against
+# 3-3.8), and it grew back to its working set within minutes; the far-tile and road-tile processes give their memory
+# back at a fraction of that (the road ones are replaced every 40 jobs anyway, budget.tasks_per_child).
+KEEP_WARM_MAX_MB = 1800.0
+
+
+def keep_warm(*pools):
+    """Mark the pools (any of RespawningPool / ElasticPool / SlotPool; None skipped) kept warm."""
+    import pools as poolsmod
+    for p in pools:
+        if p is None:
+            continue
+        for m in (poolsmod.members(p) if isinstance(p, poolsmod.SlotPool) else [p]):
+            for rp in _respawning(m):
+                rp.keep_warm = True
+
+
+def _kept_warm(p, big):
+    """Whether pool p is kept warm now (keep_warm) with its largest process at big MB."""
+    return bool(getattr(p, "keep_warm", False)) and big < (budget.ROTATE_MB or KEEP_WARM_MAX_MB)
 
 
 def register(*pools):
@@ -242,7 +268,7 @@ class _Watch:
             except Exception:
                 pids = []
             big = max([mbs.get(pid, 0.0) for pid in pids] or [0.0])
-            cands.append((big, p.inflight > p.workers))
+            cands.append((big, p.inflight > p.workers, _kept_warm(p, big)))
         eff = fast.ram_effective_mb(limit, total, avail, reserve) if limit else 0.0
         w_limit, w_avail = limit, avail
         if limit and eff < FLOOR_MB:        # (the system short of memory: lowered at most to FLOOR_MB)
