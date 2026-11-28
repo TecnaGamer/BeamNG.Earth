@@ -153,6 +153,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "deck_spans",                                 # the bridges round the car: map data (test_deckspans)
                        "veg_tile", "veg_drop",                       # --trees on: needs map data
                        "turbines_tile", "turbines_drop",             # turbineGeo: test_windturbine_farstream
+                       "plants_tile", "plants_drop", "plants_result",  # plantGeo, the map layer: test_powerplants and mod/tests test_plantstream
                        "user_dir_mismatch",                          # another user folder than the game's (test_user_dir)
                        "report_status", "report_context_done",       # the reporter's Send window: a player's click (test_reportsend)
                        "bldfar_tile", "bldfar_drop",                 # --buildings on: needs map data

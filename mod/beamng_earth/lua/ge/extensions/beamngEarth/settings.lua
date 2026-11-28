@@ -151,7 +151,8 @@ M.SCHEMA = {
   -- power plants (plantstream.lua, plumes.lua; devo343's Earth Power Plants built in, 2026-11-27): the plants' steam
   -- plumes, their generic buildings where the map has none, their aviation lights; plumeDetail: the plumes' per-frame
   -- budget (the quality presets set it)
-  powerPlants = { kind = 'bool', default = false, label = 'Power plants' },
+  -- (on by default: the user, 2026-11-28, after the Deck A/B: +0.03 ms average, +0.5 ms p95 at medium detail)
+  powerPlants = { kind = 'bool', default = true, label = 'Power plants' },
   plumeDetail = { kind = 'enum', default = 'high', values = { 'low', 'medium', 'high' }, label = 'Steam plume detail' },
   -- roads near the player (roads.lua; the server's --roads on)
   roads = { kind = 'bool', default = true, label = 'Roads' },
@@ -320,6 +321,8 @@ M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, q
 M.PRESET_KEYS = { 'trees', 'treeDistance', 'groundCover', 'groundCoverDensity', 'grassDistance', 'rocks', 'nightLights', 'distantTrafficQuality',
   'viewDistanceMode', 'viewDistanceKm', 'terrainDetail', 'buildingDistance', 'groundPhoto', 'objectDetail', 'roadDetail',
   'groundGrid', 'terrainShadows', 'cliffDetail', 'plumeDetail' }
+-- (plumeDetail: low on Low and on Medium, the Steam Deck's first-run pick (Handheld): 60 billow moves a frame, at most
+-- 8 plumes; plumes.lua's tiers)
 M.PRESETS = {
   low = { cliffDetail = 'low', trees = 'low', treeDistance = 'near', groundCover = false, groundCoverDensity = 'low', grassDistance = 'near',
     rocks = true, nightLights = 'few', viewDistanceMode = 'fixed', viewDistanceKm = 40, terrainDetail = 'low',
@@ -328,7 +331,7 @@ M.PRESETS = {
   medium = { cliffDetail = 'medium', trees = 'medium', treeDistance = 'medium', groundCover = true, groundCoverDensity = 'low',
     grassDistance = 'normal', rocks = true, nightLights = 'few', viewDistanceMode = 'horizon', viewDistanceKm = 100,
     terrainDetail = 'normal', buildingDistance = 'normal', groundPhoto = '2048', objectDetail = 'game', distantTrafficQuality = 'medium',
-    roadDetail = 'basic', groundGrid = '2', terrainShadows = false, plumeDetail = 'medium' },
+    roadDetail = 'basic', groundGrid = '2', terrainShadows = false, plumeDetail = 'low' },
   high = { cliffDetail = 'normal', trees = 'normal', treeDistance = 'normal', groundCover = true, groundCoverDensity = 'normal',
     grassDistance = 'normal', rocks = true, nightLights = 'normal', viewDistanceMode = 'horizon', viewDistanceKm = 100,
     terrainDetail = 'normal', buildingDistance = 'normal', groundPhoto = '2048', objectDetail = 'game', distantTrafficQuality = 'high',

@@ -8,7 +8,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - **Power plants** (based on devo343's Earth Power Plants add-on, built in with their permission): cooling towers
   that the map has are now drawn as real hyperbolic towers (open at the top) instead of plain round blocks, and
   mapped chimneys as tall tapered stacks, banded red and white at the top on the tall ones. A new **Power plants**
-  setting (off by default for now) adds steam plumes over the real coal, nuclear, gas, oil, biomass and geothermal
+  setting (on by default; it should cost little frame time, and the Low and Medium presets, the Steam Deck's, use
+  the lightest plume detail) adds steam plumes over the real coal, nuclear, gas, oil, biomass and geothermal
   plants within about 25 miles, drifting and bending with the live wind and growing longer in cold, damp air; red
   aviation lights on their towers at night; and a generic plant (towers, chimneys, halls) where the map has the
   plant's place but none of its buildings. The world map has a **Power plants** layer (an icon by fuel, faded when
