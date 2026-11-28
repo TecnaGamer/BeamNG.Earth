@@ -251,21 +251,14 @@ def _approaches_again(z, held, k0, targets, weights, lowers, uppers, params, off
     turning away from the bore it joins stepped 0.4 m where the two stopped being side by side). Where that cannot be
     solved the approach keeps its profile, lowered by the portal's change eased out over APPROACH_HOLD_M."""
     out = held.copy()
-    jobs = []               # (chain, the samples solved again, the outermost first, then two held ones)
+    jobs = []               # (chain, the approach's samples, the outermost first, then the portal's and the next inside)
     for j, (n0, m) in enumerate(spans):
         a, b = int(offsets[j]), int(offsets[j + 1])
         for idx in ((np.arange(a, a + n0 + 2) if n0 > 0 and m >= 2 else None),
                     (np.arange(b - 1, a + n0 + m - 3, -1) if b - a - n0 - m > 0 and m >= 2 else None)):
             if idx is None:
                 continue
-            # (the approach's own samples the hold moved, beside another bore's tunnel (staggered portals), stay held:
-            # solved again from the outermost of them outward)
-            moved = np.flatnonzero(np.abs(held[idx] - z[idx]) > 1e-6)
-            if not len(moved):
-                continue
-            if moved[0] + 2 <= len(idx):
-                idx = idx[:int(moved[0]) + 2]
-            if len(idx) >= 3:
+            if len(idx) >= 3 and np.abs(held[idx] - z[idx]).max() > 1e-6:
                 jobs.append((j, idx))
     if not jobs:
         return out
@@ -273,26 +266,35 @@ def _approaches_again(z, held, k0, targets, weights, lowers, uppers, params, off
     t, w, lo, up = cat(targets), cat(weights), cat(lowers), cat(uppers)
     offs = np.r_[0, np.cumsum([len(idx) for _j, idx in jobs])].astype(np.int64)
     for n, (_j, idx) in enumerate(jobs):
-        e = offs[n + 1]
+        a, e = offs[n], offs[n + 1]
+        # (the approach's own samples beside another bore's tunnel (portals staggered along the road: the hold's answer
+        # there is that bore's floor where it is the lower): under that floor, one surface across the row and the
+        # row's roof clear over it; no pin: the approach is one curve all along)
+        cap = held[idx[:-2]] < z[idx[:-2]] - 1e-6
+        up[a:e - 2] = np.where(cap, np.minimum(up[a:e - 2], held[idx[:-2]]), up[a:e - 2])
+        lo[a:e - 2] = np.minimum(lo[a:e - 2], up[a:e - 2])
+        t[a:e - 2] = np.minimum(t[a:e - 2], up[a:e - 2])
         lo[e - 2:e] = up[e - 2:e] = t[e - 2:e] = held[idx[-2:]]
-    solved = None
-    if bool((lo <= up + 1e-9).all()):
-        for k in [v for v in (K,) + tuple(APPROACH_K) if v <= k0]:
-            prm = np.asarray([params[j] for j, _idx in jobs], np.float64).copy()
-            prm[:, 1] = k
-            zz, info = fast._ef.carriageway_profiles(
-                np.ascontiguousarray(t), np.ascontiguousarray(w), np.ascontiguousarray(lo), np.ascontiguousarray(up),
-                offs, prm, np.zeros((0, 5), np.int64), np.zeros(0), 150, 30.)
-            if info["converged"] and info["feasible"]:
-                solved = np.asarray(zz, np.float64)
-                break
-            if info["timed_out"] or not info["infeasible"]:
-                break
-    for n, (_j, idx) in enumerate(jobs):
+    for n, (j, idx) in enumerate(jobs):         # (each approach on its own: one that cannot be solved is eased alone)
+        a, e = int(offs[n]), int(offs[n + 1])
+        solved = None
+        if bool((lo[a:e] <= up[a:e] + 1e-9).all()):
+            for k in [v for v in (K,) + tuple(APPROACH_K) if v <= k0]:
+                prm = np.asarray([params[j]], np.float64).copy()
+                prm[:, 1] = k
+                zz, info = fast._ef.carriageway_profiles(
+                    np.ascontiguousarray(t[a:e]), np.ascontiguousarray(w[a:e]), np.ascontiguousarray(lo[a:e]),
+                    np.ascontiguousarray(up[a:e]), np.asarray([0, e - a], np.int64), prm, np.zeros((0, 5), np.int64),
+                    np.zeros(0), 150, 30.)
+                if info["converged"] and info["feasible"]:
+                    solved = np.asarray(zz, np.float64)
+                    break
+                if info["timed_out"] or not info["infeasible"]:
+                    break
         if solved is not None:
-            out[idx[:-2]] = solved[offs[n]:offs[n + 1] - 2]
+            out[idx[:-2]] = solved[:-2]
         else:
-            d = np.arange(len(idx) - 2, 0, -1) * params[_j][3] / APPROACH_HOLD_M      # (m out of the portal / the reach)
+            d = np.arange(len(idx) - 2, 0, -1) * params[j][3] / APPROACH_HOLD_M      # (m out of the portal / the reach)
             d = np.clip(d, 0., 1.)
             out[idx[:-2]] = z[idx[:-2]] + (held[idx[-2]] - z[idx[-2]]) * (1. - d * d * (3. - 2. * d))
     return out

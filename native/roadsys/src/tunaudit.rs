@@ -281,6 +281,60 @@ pub fn mouths(sc: &Scene, heights: &Heights, roofed: &BTreeMap<(u32, i64, i64), 
     }
 }
 
+const CRACK_OUT: f64 = 0.02;    // m past a floor face's edge a surface must go on ...
+const CRACK_FAR: f64 = 0.30;    // ... where one does this far past it (a gap narrower than this with floor on both sides)
+const CRACK_TOL: f64 = 0.3;     // m: a surface within this of the edge's height goes on from it
+
+/// (8) `tunnel_floor_crack_points`: gaps in a tunnel lane's drivable floor too narrow for the lane cells' 0.5 m grid to
+/// find. Along every edge of a colliding up-facing floor face (a deck's, a tunnel's) at three points on it that lie in
+/// a tunnel lane's cells: nothing to drive on CRACK_OUT past the edge (no colliding top and no terrain within CRACK_TOL
+/// of the edge's height) though the floor goes on CRACK_FAR past it. Two sections of one bore whose slabs ended each
+/// square to its own last segment left a wedge 4.5 cm wide across the lanes 5 m inside the Elbtunnel's north mouths,
+/// the terrain's hole under it (2026-11-28); the mouth trace read it only where a cell's centre fell into it.
+pub fn floor_cracks(sc: &Scene, heights: &Heights, f: &Faces, m: &mut Metrics) {
+    let dump = std::env::var("ROADSYS_AUDIT_DUMP").is_ok();
+    let mut lane: std::collections::BTreeSet<(i64, i64)> = std::collections::BTreeSet::new();
+    for &(_z, x, y, level) in heights.values() {
+        if level == 2 { lane.insert(((x / 0.5).floor() as i64, (y / 0.5).floor() as i64)); }
+    }
+    let mut n = 0.0f64;
+    if !lane.is_empty() {
+        let covered = |x: f64, y: f64, z: f64| -> bool {
+            let zt = sc.terrain.at(x, y);
+            if zt.is_finite() && (zt - z).abs() <= CRACK_TOL { return true; }
+            (f.flat_at)(x, y).iter().any(|&q| {
+                let tr = &sc.tris[q as usize];
+                tr.collides && tr.cls == UP && (f.ray)(tr, x, y).is_some_and(|zz| (zz - z).abs() <= CRACK_TOL)
+            })
+        };
+        for tr in &sc.tris {
+            if !(tr.collides && tr.cls == UP && (tr.kind == crate::audit::KIND_DECK || tr.kind == crate::audit::KIND_TUNNEL)) {
+                continue;
+            }
+            for e in 0..3 {
+                let (a, b, c) = (tr.p[e], tr.p[(e + 1) % 3], tr.p[(e + 2) % 3]);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let dl = (dx * dx + dy * dy).sqrt();
+                if !(dl > 1e-6) { continue; }
+                // (the edge's normal in plan, away from the face's third corner)
+                let mut nr = [-dy / dl, dx / dl];
+                if nr[0] * (c[0] - a[0]) + nr[1] * (c[1] - a[1]) > 0.0 { nr = [-nr[0], -nr[1]]; }
+                for t in [0.25f64, 0.5, 0.75] {
+                    let q = [a[0] + t * dx, a[1] + t * dy, a[2] + t * (b[2] - a[2])];
+                    if !lane.contains(&((q[0] / 0.5).floor() as i64, (q[1] / 0.5).floor() as i64)) { continue; }
+                    if !(f.in_quad)(q[0], q[1]) { continue; }
+                    if covered(q[0] + nr[0] * CRACK_OUT, q[1] + nr[1] * CRACK_OUT, q[2]) { continue; }
+                    if !covered(q[0] + nr[0] * CRACK_FAR, q[1] + nr[1] * CRACK_FAR, q[2]) { continue; }
+                    n += 1.0;
+                    if dump { eprintln!("FC {:.2} {:.2} z {:.2}", q[0], q[1], q[2]); }
+                    if collecting() { note(Finding { z: q[2], level: 2, ..Finding::at("FC", q[0], q[1]) }); }
+                }
+            }
+        }
+    }
+    m.add("tunnel_floor_crack_points", n);
+}
+
 pub fn is_flat(t: &Tri) -> bool { t.cls == UP || t.cls == DOWN }
 pub fn is_steep(t: &Tri) -> bool { t.cls == STEEP }
 

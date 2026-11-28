@@ -1048,95 +1048,6 @@ pub fn tunnel_twin_hold<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
               gap, cos_par, dz_full, dz_off, ease_m, ease_grade, grow, sc.as_deref()).into_pyarray(py)
 }
 
-/// (654, BNE_ROADSYS=surface, t1g) Side-by-side portals of an underwater tunnel's bores pinned to one line before the
-/// solve: subsea.profiles pins each bore's free portal at the ground there, and Fort McHenry's four west portals,
-/// abreast 11-15 m apart, took the ground of a DEM cut at each, 1.6 m apart; their floors then met a few centimetres
-/// to decimetres apart, and holding them after the solve left 0.27-0.69 m mouth steps (the open approaches follow a
-/// portal only partly). Two free ends (per bore [start, end] in `free`) are side by side when their outward directions
-/// (the end against the sample `look` samples in) lie within cos_par of each other, their portals within half[a] +
-/// half[b] + gap across that direction and along_max along it, their heights within dz_max; rows of them
-/// (transitively) are fitted one line p = a + b t over t, the portal's place along the row's mean direction (least
-/// squares, the slope at most grade, a then the mean of p - b t), each portal moved to it by at most max_move (0: all
-/// the way): each end's new height, NaN for an end in no row. Every sum in the ends' order (the bores' as given:
-/// subsea's chains of its sorted part keys). xy: flat [x0, y0, ...] of every bore's samples; starts: n + 1 offsets;
-/// p: per bore [start, end] its portal heights. Pure.
-#[allow(clippy::too_many_arguments)]
-pub fn portal_rows(xy: &[f64], starts: &[usize], half: &[f64], p: &[f64], free: &[bool], gap: f64, cos_par: f64,
-                   along_max: f64, dz_max: f64, grade: f64, look: usize, max_move: f64) -> Vec<f64> {
-    let nb = half.len();
-    let mut out = vec![f64::NAN; 2 * nb];
-    if starts.len() != nb + 1 || p.len() != 2 * nb || free.len() != 2 * nb || starts.windows(2).any(|w| w[1] < w[0])
-        || starts[nb] * 2 != xy.len() {
-        return out;
-    }
-    let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
-    // each free end: its point and outward unit direction
-    let mut ends: Vec<(usize, [f64; 2], [f64; 2])> = Vec::new();     // (end index 2 b + e, point, outward)
-    for b in 0..nb {
-        let (i0, i1) = (starts[b], starts[b + 1]);
-        if i1 < i0 + 2 { continue; }
-        let lk = look.max(1).min(i1 - i0 - 1);
-        for e in 0..2usize {
-            if !free[2 * b + e] || !p[2 * b + e].is_finite() { continue; }
-            let (a, q) = if e == 0 { (pt(i0), pt(i0 + lk)) } else { (pt(i1 - 1), pt(i1 - 1 - lk)) };
-            let (dx, dy) = (a[0] - q[0], a[1] - q[1]);
-            let l = (dx * dx + dy * dy).sqrt();
-            if !(l > 0.0) { continue; }
-            ends.push((2 * b + e, a, [dx / l, dy / l]));
-        }
-    }
-    let n = ends.len();
-    let mut root: Vec<usize> = (0..n).collect();
-    fn find(r: &mut [usize], mut i: usize) -> usize {
-        while r[i] != i { r[i] = r[r[i]]; i = r[i]; }
-        i
-    }
-    for i in 0..n {
-        for j in i + 1..n {
-            let (ei, pi, di) = ends[i];
-            let (ej, pj, dj) = ends[j];
-            if ei / 2 == ej / 2 { continue; }
-            if di[0] * dj[0] + di[1] * dj[1] < cos_par { continue; }
-            let v = [pj[0] - pi[0], pj[1] - pi[1]];
-            let along = v[0] * di[0] + v[1] * di[1];
-            let across = (v[0] * di[1] - v[1] * di[0]).abs();
-            if across > half[ei / 2] + half[ej / 2] + gap || along.abs() > along_max { continue; }
-            if (p[ei] - p[ej]).abs() > dz_max { continue; }
-            let (ri, rj) = (find(&mut root, i), find(&mut root, j));
-            if ri != rj { root[ri.max(rj)] = ri.min(rj); }
-        }
-    }
-    let mut rows: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
-    for i in 0..n {
-        let r = find(&mut root, i);
-        rows.entry(r).or_default().push(i);
-    }
-    for (_r, m) in rows {
-        if m.len() < 2 { continue; }
-        let (mut ux, mut uy) = (0.0f64, 0.0f64);
-        for &i in &m { ux += ends[i].2[0]; uy += ends[i].2[1]; }
-        let ul = (ux * ux + uy * uy).sqrt();
-        if !(ul > 0.0) { continue; }
-        let u = [ux / ul, uy / ul];
-        let o = ends[m[0]].1;
-        let t: Vec<f64> = m.iter().map(|&i| (ends[i].1[0] - o[0]) * u[0] + (ends[i].1[1] - o[1]) * u[1]).collect();
-        let pv: Vec<f64> = m.iter().map(|&i| p[ends[i].0]).collect();
-        let k = m.len() as f64;
-        let tm = t.iter().sum::<f64>() / k;
-        let pm = pv.iter().sum::<f64>() / k;
-        let (mut stp, mut stt) = (0.0f64, 0.0f64);
-        for (a, b) in t.iter().zip(&pv) { stp += (a - tm) * (b - pm); stt += (a - tm) * (a - tm); }
-        let slope = if stt > 1e-9 { (stp / stt).clamp(-grade, grade) } else { 0.0 };
-        let a0 = pv.iter().zip(&t).map(|(pp, tt)| pp - slope * tt).sum::<f64>() / k;
-        for (&i, tt) in m.iter().zip(&t) {
-            let fit = a0 + slope * tt;
-            let p0 = p[ends[i].0];
-            out[ends[i].0] = if max_move > 0.0 { p0 + (fit - p0).clamp(-max_move, max_move) } else { fit };
-        }
-    }
-    out
-}
-
 /// (654, BNE_ROADSYS=surface, t1g) One set of sections for side-by-side underwater bores: each bore's kinds
 /// (tunnelchain underwater_kinds: 1 a low box, 2 a full tube; anything else kept as it is) lowered to a neighbour's box
 /// where the two lie side by side (twin_hold's rule: the station's nearest point on the other bore inside it, near
@@ -1273,64 +1184,6 @@ pub fn tunnel_row_kinds<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, s:
               gap, cos_par, full_min_m).into_pyarray(py)
 }
 
-/// (654, BNE_ROADSYS=surface, t1h) Each free portal (per bore [start, end] in `free`) standing beside another bore's
-/// floor: that floor there (the lowest of several), NaN for one standing beside none. Beside by twin_hold's rule: the
-/// portal's nearest point on the other bore inside it (not past its end), the two near parallel within cos_par at
-/// their stations, within half[a] + half[b] + gap. The Harbor Tunnel's north portals are mapped 29 m apart along the
-/// road, each floor falling at the grade from its own, so the two floors stood 2.1-2.6 m apart abreast; the portal
-/// further in takes its neighbour's floor and the network is solved again (subsea.profiles). xy: flat [x0, y0, ...]
-/// of every bore's samples, z their (held) floors; starts: n + 1 offsets. Pure.
-#[allow(clippy::too_many_arguments)]
-pub fn stagger_pins(xy: &[f64], z: &[f64], starts: &[usize], half: &[f64], free: &[bool], gap: f64, cos_par: f64)
-                    -> Vec<f64> {
-    let nb = half.len();
-    let np_ = z.len();
-    let mut out = vec![f64::NAN; 2 * nb];
-    if starts.len() != nb + 1 || free.len() != 2 * nb || xy.len() != 2 * np_ || starts[nb] != np_
-        || starts.windows(2).any(|w| w[1] < w[0]) {
-        return out;
-    }
-    let pt = |k: usize| [xy[2 * k], xy[2 * k + 1]];
-    for a in 0..nb {
-        let (i0, i1) = (starts[a], starts[a + 1]);
-        if i1 < i0 + 2 { continue; }
-        for e in 0..2usize {
-            if !free[2 * a + e] { continue; }
-            let (g, h) = if e == 0 { (i0, i0 + 1) } else { (i1 - 1, i1 - 2) };
-            let p = pt(g);
-            let (ux, uy) = (pt(h)[0] - p[0], pt(h)[1] - p[1]);
-            let ul = (ux * ux + uy * uy).sqrt();
-            if !(ul > 0.0) { continue; }
-            let ta = [ux / ul, uy / ul];
-            let mut best = f64::NAN;
-            for b in 0..nb {
-                if b == a { continue; }
-                let (j0, j1) = (starts[b], starts[b + 1]);
-                let Some((d, _q, zb, k, t0)) = nearest_on(xy, z, j0, j1, p) else { continue };
-                if (k == j0 && t0 < 0.0) || (k + 2 == j1 && t0 > 1.0) { continue; }
-                if d > half[a] + half[b] + gap { continue; }
-                let (aa, bb) = (pt(k), pt(k + 1));
-                let (dx, dy) = (bb[0] - aa[0], bb[1] - aa[1]);
-                let l = (dx * dx + dy * dy).sqrt();
-                if !(l > 0.0) || ((ta[0] * dx + ta[1] * dy) / l).abs() < cos_par { continue; }
-                if !(zb >= best) { best = if best.is_nan() { zb } else { best.min(zb) }; }
-            }
-            out[2 * a + e] = best;
-        }
-    }
-    out
-}
-
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-pub fn tunnel_stagger_pins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
-                                starts: PyReadonlyArray1<'py, i64>, half: PyReadonlyArray1<'py, f64>,
-                                free: PyReadonlyArray1<'py, bool>, gap: f64, cos_par: f64) -> Bound<'py, PyArray1<f64>> {
-    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
-    stagger_pins(xy.as_slice().unwrap(), z.as_slice().unwrap(), &st, half.as_slice().unwrap(), free.as_slice().unwrap(),
-                 gap, cos_par).into_pyarray(py)
-}
-
 /// (654, BNE_ROADSYS=surface, t1h) The open approaches of an underwater tunnel's portals ramped to the floor there:
 /// grading plans each approach road on its own ground, and the floor's portal is pinned before the solve (subsea's
 /// raw ground, its row's fitted line), so the road met the floor 0.36-0.44 m off it at Fort McHenry's east and the
@@ -1344,121 +1197,6 @@ pub fn tunnel_stagger_pins<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>,
 /// junction or the cell's edge); its vertex just inside the portal on the floor's line. The portals
 /// in turn, each on the heights the last left. xy: flat [x0, y0, ...] of every plan's vertices, z their heights;
 /// starts: n + 1 offsets. Returns the new heights and per plan whether it moved. Pure.
-const RAMP_CURV: f64 = 0.006;        // 1 / m: the ramp's curvature at the portal at most (0.6 g at 70 mph), its length allowing
-const RAMP_SLOPE_M: f64 = 4.0;      // m out of the portal a plan's own grade there is read over (portal_ramps)
-const PORTAL_AT_M: f64 = 1e-3;      // m out of a portal a plan's vertex is still the portal's own (portal_ramps)
-
-#[allow(clippy::too_many_arguments)]
-pub fn portal_ramps(xy: &[f64], z: &[f64], starts: &[usize], portals: &[[f64; 6]], join_m: f64, cos_par: f64,
-                    max_delta: f64, grade: f64, min_len: f64, max_len: f64) -> (Vec<f64>, Vec<bool>) {
-    let np_ = z.len();
-    let nplan = starts.len().saturating_sub(1);
-    let mut out = z.to_vec();
-    let mut moved = vec![false; nplan];
-    if xy.len() != 2 * np_ || starts.last().copied() != Some(np_) || starts.windows(2).any(|w| w[1] < w[0])
-        || !(grade > 0.0) {
-        return (out, moved);
-    }
-    for pr in portals {
-        let (p, pz, o, gout) = ([pr[0], pr[1]], pr[2], [pr[3], pr[4]], pr[5]);
-        let ol = (o[0] * o[0] + o[1] * o[1]).sqrt();
-        if !(ol > 0.0) || !pz.is_finite() { continue; }
-        let o = [o[0] / ol, o[1] / ol];
-        for (q, mv) in moved.iter_mut().enumerate() {
-            let (i0, i1) = (starts[q], starts[q + 1]);
-            if i1 < i0 + 2 { continue; }
-            let Some((d, _qp, zq, k, t0)) = nearest_on(xy, &out, i0, i1, p) else { continue };
-            if d > join_m { continue; }
-            let t = t0.clamp(0.0, 1.0);
-            // the plan's way at the portal, taken outward
-            let (a, b) = ([xy[2 * k], xy[2 * k + 1]], [xy[2 * k + 2], xy[2 * k + 3]]);
-            let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-            let dl = (dx * dx + dy * dy).sqrt();
-            if !(dl > 0.0) { continue; }
-            let c = (dx * o[0] + dy * o[1]) / dl;
-            if c.abs() < cos_par { continue; }
-            let delta = pz - zq;
-            if delta.abs() > max_delta || delta.abs() < 1e-4 { continue; }
-            let len = (1.5 * delta.abs() / grade).clamp(min_len, max_len);
-            // arc from the portal's point on the plan, along the plan outward (forward when it heads out, else back)
-            let forward = c > 0.0;
-            let seg = dl;
-            let mut s = if forward { (1.0 - t) * seg } else { t * seg };
-            let mut idx: Vec<usize> = Vec::new();
-            if forward {
-                let mut j = k + 1;
-                loop {
-                    idx.push(j);
-                    if j + 1 >= i1 { break; }
-                    j += 1;
-                }
-            } else {
-                let mut j = k;
-                loop {
-                    idx.push(j);
-                    if j == i0 { break; }
-                    j -= 1;
-                }
-            }
-            let mut arcs: Vec<f64> = Vec::with_capacity(idx.len());
-            let mut prev = [p[0], p[1]];
-            for (n, &j) in idx.iter().enumerate() {
-                let v = [xy[2 * j], xy[2 * j + 1]];
-                if n > 0 { s += ((v[0] - prev[0]).powi(2) + (v[1] - prev[1]).powi(2)).sqrt(); }
-                prev = v;
-                arcs.push(s);
-            }
-            // (all within the plan: a ramp longer than the plan ends at its far end, steeper, never cut off there with
-            // a step to the next road's plan)
-            // (t1i) a vertical curve, not a blend onto the floor's line: the plan moved by a cubic that takes the
-            // difference delta and the floor's slope against the plan's own (m) at the portal and neither at the ramp's
-            // end; its length 2 |delta| / |m| where the floor lies under a plan it climbs out to (the cubic is then the
-            // parabola from the floor's grade to the plan's: one curvature all along, m^2 / (2 |delta|)). The blend onto
-            // the floor's line turned from the plan's grade to the floor's within min_len whatever the grades: a floor
-            // leaving at 8 % under a level approach, a crest of 1.0-1.26 g at 70 mph at the Harbor Tunnel's south
-            // mouths (2026-11-27).
-            let gp = idx.iter().zip(&arcs).find(|(_, &a)| a >= RAMP_SLOPE_M).or(idx.iter().zip(&arcs).last())
-                .map(|(&j, &a)| if a > 1e-6 { (out[j] - zq) / a } else { 0.0 }).unwrap_or(0.0);
-            let m = gout - gp;
-            // (... and never shorter than 4 |m| / RAMP_CURV: the cubic's curvature at the portal where the difference is
-            // small against the turn: Fort McHenry's east bore, its plan falling 6 % out of a portal the floor climbs 8 %
-            // to, turned 14 % in min_len, a crest of 2.1 g at 70 mph)
-            let len = if delta * m < 0.0 { 2.0 * delta.abs() / m.abs() } else { len };
-            let len = len.max(4.0 * m.abs() / RAMP_CURV).clamp(min_len, max_len);
-            let len = len.min(arcs.last().copied().unwrap_or(0.0)).max(1e-6);
-            for (&j, &s) in idx.iter().zip(&arcs) {
-                if s >= len { break; }
-                let t = s / len;
-                out[j] += delta * (2.0 * t * t * t - 3.0 * t * t + 1.0) + m * len * (t * t * t - 2.0 * t * t + t);
-            }
-            // the vertex just inside the portal on that segment (the plan's end there, or a vertex past it): to the floor
-            // (t1i: a vertex AT the portal too, within PORTAL_AT_M either way: a plan beginning at the portal has its
-            // first vertex there, 0 or a rounding's 1e-13 m out of it, and kept its own height: Fort McHenry's west
-            // bore 2, 0.87 m under its floor at the portal's vertex, the ground dipping 0.23 m into the mouth)
-            let back = if forward { k } else { k + 1 };
-            if back >= i0 && back < i1 && ((xy[2 * back] - p[0]) * o[0] + (xy[2 * back + 1] - p[1]) * o[1]) <= PORTAL_AT_M {
-                let din = (xy[2 * back] - p[0]) * o[0] + (xy[2 * back + 1] - p[1]) * o[1];     // (<= 0: inside)
-                out[back] = pz + gout * din;
-            }
-            *mv = true;
-        }
-    }
-    (out, moved)
-}
-
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-#[allow(clippy::type_complexity)]
-pub fn tunnel_portal_ramps<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z: PyReadonlyArray1<'py, f64>,
-                                starts: PyReadonlyArray1<'py, i64>, portals: PyReadonlyArray1<'py, f64>, join_m: f64,
-                                cos_par: f64, max_delta: f64, grade: f64, min_len: f64, max_len: f64)
-                                -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>) {
-    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
-    let pr: Vec<[f64; 6]> = portals.as_slice().unwrap().chunks_exact(6).map(|c| [c[0], c[1], c[2], c[3], c[4], c[5]]).collect();
-    let (z, m) = portal_ramps(xy.as_slice().unwrap(), z.as_slice().unwrap(), &st, &pr, join_m, cos_par, max_delta,
-                              grade, min_len, max_len);
-    (z.into_pyarray(py), m.into_pyarray(py))
-}
 
 /// The nearest point on polyline k (samples i0..i1 of xy / z) to p: (distance, point, height there, segment, fraction
 /// unclamped). None for a line of under two samples.
@@ -1669,17 +1407,6 @@ pub fn tunnel_bore_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
     (label.into_pyarray(py), rows)
 }
 
-#[pyfunction]
-#[allow(clippy::too_many_arguments)]
-pub fn tunnel_portal_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, starts: PyReadonlyArray1<'py, i64>,
-                               half: PyReadonlyArray1<'py, f64>, p: PyReadonlyArray1<'py, f64>,
-                               free: PyReadonlyArray1<'py, bool>, gap: f64, cos_par: f64, along_max: f64, dz_max: f64,
-                               grade: f64, look: usize, max_move: f64) -> Bound<'py, PyArray1<f64>> {
-    let st: Vec<usize> = starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
-    portal_rows(xy.as_slice().unwrap(), &st, half.as_slice().unwrap(), p.as_slice().unwrap(), free.as_slice().unwrap(),
-                gap, cos_par, along_max, dz_max, grade, look, max_move).into_pyarray(py)
-}
-
 #[cfg(test)]
 mod twin_tests {
     use super::twin_hold;
@@ -1761,91 +1488,6 @@ mod twin_tests {
 }
 
 #[cfg(test)]
-mod stagger_tests {
-    use super::stagger_pins;
-
-    #[test]
-    fn a_portal_further_in_takes_its_neighbours_floor() {
-        // two bores 13 m apart, their west portals at x = 0 and x = 29, each floor falling 8 % from its own (2.4 m)
-        let (mut xy, mut z) = (vec![], vec![]);
-        for (y, x0) in [(0.0, 0.0), (13.0, 29.0)] {
-            for i in 0..=50 {
-                let x = x0 + i as f64 * (400.0 - x0) / 50.0;
-                xy.push(x);
-                xy.push(y);
-                z.push((2.4 - 0.08 * (x - x0)).max(-10.0));
-            }
-        }
-        let st = [0usize, 51, 102];
-        let out = stagger_pins(&xy, &z, &st, &[5.2, 5.2], &[true, false, true, false], 3.4, 0.906);
-        assert!(out[0].is_nan());                                    // (the outer portal: nobody beside it there)
-        assert!((out[2] - (2.4 - 0.08 * 29.0)).abs() < 1e-9, "{:?}", out);
-        assert!(out[1].is_nan() && out[3].is_nan());                 // (not free)
-    }
-}
-
-#[cfg(test)]
-mod ramp_tests {
-    use super::{portal_ramps, RAMP_CURV};
-
-    #[test]
-    fn the_approach_meets_the_floor_and_eases_back() {
-        // a portal at x = 0 (the tube to +x, its way out -x), its floor 0.4 m under the approach there
-        let n = 41;                                                  // the approach from x = -160 to 0, every 4 m
-        let xy: Vec<f64> = (0..n).flat_map(|i| [-160.0 + 4.0 * i as f64, 0.0]).collect();
-        let z = vec![2.0; n];
-        let (out, moved) = portal_ramps(&xy, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02,
-                                        10.0, 60.0);
-        assert!(moved[0]);
-        assert!((out[n - 1] - 1.6).abs() < 1e-9);                    // (at the portal: the floor)
-        // eased over 1.5 * 0.4 / 0.02 = 30 m: its own height from there on, never more than 3 % between
-        assert_eq!(out[n - 1 - 8], 2.0);
-        for i in 0..n - 1 { assert!((out[i + 1] - out[i]).abs() / 4.0 <= 0.03 + 1e-9, "{} {:?}", i, &out[n - 10..]); }
-        // the plan the other way round (from the portal out): the same
-        let xy2: Vec<f64> = (0..n).flat_map(|i| [-4.0 * i as f64, 0.0]).collect();
-        let (out2, _) = portal_ramps(&xy2, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02,
-                                     10.0, 60.0);
-        let rev: Vec<f64> = out2.iter().rev().copied().collect();
-        for i in 0..n { assert!((rev[i] - out[i]).abs() < 1e-9); }
-        // (t1i) the plan's vertex at the portal a rounding out of it (the portal's point from the tunnel's line, the
-        // plan's from the road's: 1e-10 m apart): the floor's there all the same (it kept its own height)
-        let mut xy4 = xy2.clone();
-        xy4[0] = -1e-10;
-        let (out4, _) = portal_ramps(&xy4, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02,
-                                     10.0, 60.0);
-        assert!((out4[0] - 1.6).abs() < 1e-9, "{}", out4[0]);
-        for i in 1..n { assert!((out4[i] - out2[i]).abs() < 1e-6); }
-        // a road crossing over the mouth, or one 2 m higher: left alone
-        let xy3: Vec<f64> = (0..n).flat_map(|i| [0.5, -80.0 + 4.0 * i as f64]).collect();
-        assert!(!portal_ramps(&xy3, &z, &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02, 10.0, 60.0).1[0]);
-        assert!(!portal_ramps(&xy, &vec![3.7; n], &[0, n], &[[0.0, 0.0, 1.6, -1.0, 0.0, 0.0]], 2.0, 0.866, 1.5, 0.02, 10.0,
-                              60.0).1[0]);
-    }
-
-    #[test]
-    fn a_steep_floor_under_a_level_approach_is_met_on_one_vertical_curve() {
-        // (t1i) a level approach at 2.0, the portal sunk 1.09 m under it, the floor rising 8 % out of the portal: met
-        // on one curve 4 x 0.08 / RAMP_CURV = 53.3 m long (the parabola's 27.25 m at least), its curvature within
-        // RAMP_CURV (0.6 g at 70 mph) all along, within 5 cm of the approach's own height
-        let n = 81;
-        let xy: Vec<f64> = (0..n).flat_map(|i| [-(i as f64), 0.0]).collect();       // (from the portal out, every 1 m)
-        let z = vec![2.0; n];
-        let (out, moved) = portal_ramps(&xy, &z, &[0, n], &[[0.0, 0.0, 0.91, -1.0, 0.0, 0.08]], 2.0, 0.866, 3.0, 0.02,
-                                        10.0, 80.0);
-        assert!(moved[0]);
-        assert!((out[0] - 0.91).abs() < 1e-9);
-        assert!((out[1] - out[0] - 0.08).abs() < 0.003, "{}", out[1] - out[0]);     // (leaves on the floor's grade)
-        for i in 1..n - 1 {
-            let d2 = (out[i - 1] - 2.0 * out[i] + out[i + 1]).abs();
-            assert!(d2 <= RAMP_CURV + 1e-6, "{} {}", i, d2);
-            assert!(out[i] <= 2.05);
-        }
-        assert!(out[27] < 2.0);
-        assert_eq!(out[54], 2.0);
-    }
-}
-
-#[cfg(test)]
 mod row_kind_tests {
     use super::row_kinds;
 
@@ -1882,7 +1524,7 @@ mod row_kind_tests {
 
 #[cfg(test)]
 mod row_tests {
-    use super::{bore_rows, portal_rows};
+    use super::bore_rows;
 
     const COS: f64 = 0.9063077870366499;
 
@@ -1932,28 +1574,6 @@ mod row_tests {
         assert!(bore_rows(&xy4, &z4, &st4, &[7.0; 4], &[1, 2, 3, 4], 3.4, 0.8, 2.0, 10.0, 4.0, 1.0).1.is_empty());
     }
 
-    #[test]
-    fn side_by_side_portals_on_one_line() {
-        // four portals (bores heading -x from their portal at x0), staggered 4.5 m, the DEM's heights 1.6 m apart
-        let r = [(0.0, -9.4, 400.0, 0.0, 0.0), (11.3, -4.9, 400.0, 0.0, 0.0), (25.9, 0.5, 400.0, 0.0, 0.0),
-                 (36.6, 4.2, 400.0, 0.0, 0.0)];
-        let (xy, _z, st) = lines(&r);
-        let p = [-2.04, 0.0, -2.41, 0.0, -2.67, 0.0, -3.62, 0.0];
-        let free = [true, false, true, false, true, false, true, false];
-        let out = portal_rows(&xy, &st, &[7.0; 4], &p, &free, 3.4, COS, 25.0, 2.0, 0.04, 2, 0.0);
-        let pins: Vec<f64> = (0..4).map(|b| out[2 * b]).collect();
-        for b in 0..4 { assert!(pins[b].is_finite() && out[2 * b + 1].is_nan()); }
-        // one line, its slope at most 4 % (from the first portal to the last: 13.6 m)
-        let slope = (pins[3] - pins[0]) / 13.6;
-        assert!((slope.abs() - 0.04).abs() < 1e-9, "{:?}", pins);
-        let mean = |v: &[f64]| v.iter().sum::<f64>() / v.len() as f64;
-        assert!((mean(&pins) - mean(&[-2.04, -2.41, -2.67, -3.62])).abs() < 1e-9);
-        // apart: no row
-        let r2 = [r[0], (80.0, -4.9, 400.0, 0.0, 0.0)];
-        let (xy2, _z2, st2) = lines(&r2);
-        let out2 = portal_rows(&xy2, &st2, &[7.0; 2], &p[..4], &free[..4], 3.4, COS, 25.0, 2.0, 0.04, 2, 0.0);
-        assert!(out2.iter().all(|v| v.is_nan()));
-    }
 }
 
 #[cfg(test)]

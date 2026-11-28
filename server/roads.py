@@ -12929,6 +12929,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
             if look["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"]):     # (no ground beside a deck)
                 lines.append((look, w, line))
         jobs.append((fid, (pts[0, :2], pts[-1, :2]), lines, spec))
+    joints = _floor_joints(parts) if UNDERWATER_BOX else {}
     for fid, ends, lines, spec in jobs:
         length = max((float(dnp.hypot(*np.diff(np.asarray(ln)[:, :2], axis=0).T).sum()) for _, _, ln in lines
                       if len(ln) >= 2), default=0.0)
@@ -12953,6 +12954,13 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
+                        if look.get("tunnel") and look.get("deck") and joints:
+                            # (t1j: a floor's end at a joint with the next section's or part's floor ends on the
+                            # joint's own line, as a cut on a tile's edge does: roadmesh.skew_ends' ct0 / ct1)
+                            for e, at in ((0, 0), (1, -1)):
+                                jd = joints.get((fid, e))
+                                if jd is not None and float(dnp.hypot(*(c[at, :2] - ends[e]))) <= 1e-3:
+                                    ch[f"ct{e}"] = jd
                         if look.get("tunnel"):
                             if guard is not None:
                                 ch["waterguard"] = guard
@@ -12985,6 +12993,40 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     import sys
     out = portals.fit(sys.modules[__name__], tunnels, cells, out, parts)
     return roadmarkings.paint(out)
+
+
+FLOOR_JOINT_M = 1e-3        # m: two tunnel floors' ends this near are one joint (_floor_joints)
+
+
+def _floor_joints(parts):
+    """(BNE_ROADSYS=surface, t1j) {(fid, 0 | 1): the joint's line there (unit (x, y), toward the part's left)} of the
+    tunnel sub-parts `parts` ([(fid, spec, xy, z, lon)]) whose start / end meets another sub-part's end (the next
+    section of its part, the part going on): the mean of the two floors' normals at the joint, the same line from
+    either side. Each floor's ribbon ended square to its own last segment: two sections of one bore meeting at a bend
+    of half a degree left a wedge up to 4.5 cm wide between their slabs, open to the terrain's hole under it (the
+    Elbtunnel's north mouths, 5 m in, where a low box goes on as a full tube; 2026-11-28). Pure."""
+    ends = []
+    for n, (_fid, _spec, xy, _z, _lon) in enumerate(parts):
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) >= 2 and np.isfinite(xy).all():
+            ends.append((n, 0, xy[0], xy[1] - xy[0]))            # (its way into the part from its start)
+            ends.append((n, 1, xy[-1], xy[-1] - xy[-2]))         # (its way out of the part at its end)
+    out = {}
+    for n, e, p, t in ends:
+        for m, f, q, u in ends:
+            if m == n or float(dnp.hypot(*(p - q))) > FLOOR_JOINT_M:
+                continue
+            # (the other floor's way through the joint in this part's own direction of travel)
+            u = u if f != e else -u
+            lt, lu = float(dnp.hypot(*t)), float(dnp.hypot(*u))
+            if lt <= 1e-9 or lu <= 1e-9:
+                continue
+            d = np.array([-t[1], t[0]]) / lt + np.array([-u[1], u[0]]) / lu
+            ld = float(dnp.hypot(*d))
+            if ld > 1e-6:
+                out[(parts[n][0], e)] = [float(d[0] / ld), float(d[1] / ld)]
+            break
+    return out
 
 
 def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=None, shift_of=None, width_of=None,

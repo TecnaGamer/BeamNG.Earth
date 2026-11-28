@@ -356,7 +356,9 @@ pub struct Metrics { pub m: BTreeMap<&'static str, f64> }
 /// 7 (proposed, 2026-11-27: the user's OK pending): new keys only, tunnel_mouth_jump_* (tunaudit.rs: the drivable height
 ///    traced through a mouth, its second difference there: the mouth step counts a floor's own grade as a step); every
 ///    other key as in 6.
-pub const AUDIT_VERSION: f64 = 7.0;
+/// 8 (t1j, 2026-11-28: the coordinator's "an audit rule that flags any gap in a drivable floor"): a new key only,
+///    tunnel_floor_crack_points (tunaudit.rs floor_cracks); every other key as in 7.
+pub const AUDIT_VERSION: f64 = 8.0;
 const LIP_NEAR_XY: f64 = 1.0;   // m round a free edge's sample its lane cells are looked for (the cells stop 0.5 m in)
 const LIP_LEVEL: f64 = 1.0;     // m: a lane cell driven within this of the edge's height is at its level
 
@@ -894,6 +896,7 @@ pub fn audit(sc: &Scene) -> Metrics {
         let faces = crate::tunaudit::Faces { flat_at: &flat_at, steep_around: &steep_around, ray: &rayf, clip_z: &clipf, in_quad: &inq };
         crate::tunaudit::holes(sc, &faces, &mut m);
         crate::tunaudit::mouths(sc, &heights, &roofed, &faces, &mut m);
+        crate::tunaudit::floor_cracks(sc, &heights, &faces, &mut m);
     }
     // folds, zero-area and long triangles on the drivable / drawn road surfaces
     for t in tris.iter() {

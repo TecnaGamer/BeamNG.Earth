@@ -6679,11 +6679,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_underwater_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_hold, m)?)?;
-    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_rows, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_row_kinds, m)?)?;
-    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_portal_ramps, m)?)?;
-    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_stagger_pins, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::lines_covered, m)?)?;
@@ -7889,12 +7886,10 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
     // dry stretches a box, never open for want of cover, BNE_ROADSYS=surface; Fort McHenry, 2026-11-26);
     // tunnel_copy_groups (tunnelchain.rs: one tunnel piece's copies from several map cells, one part of a network:
-    // roads.TunnelProfiles' canonical networks); tunnel_twin_hold (side-by-side underwater bores at one floor, t1g: its
-    // ease scaled by the change at the end), tunnel_holes' band (an underwater box's mouth band cut), t1g's
-    // tunnel_portal_rows (side-by-side portals on one line before the solve), tunnel_bore_rows (rows of 3+ bores,
-    // one tube), tunnel_row_kinds (side-by-side bores' sections as one: a box beside a box) and t1h's
-    // tunnel_portal_ramps (the open approaches ramped to the floor at the portal), tunnel_stagger_pins (a portal
-    // further in pinned to its neighbour's floor)
+    // roads.TunnelProfiles' canonical networks); tunnel_twin_hold (side-by-side underwater bores at one floor),
+    // tunnel_holes' band (an underwater box's mouth band cut), t1g's tunnel_bore_rows (rows of 3+ bores, one tube) and
+    // tunnel_row_kinds (side-by-side bores' sections as one: a box beside a box). (t1g's tunnel_portal_rows and t1h's
+    // tunnel_portal_ramps / tunnel_stagger_pins are gone with 659: the one profile through the portal replaces them.)
     // 659 (655-658 are taken by other branches): the tunnel kernels above on dev's 649, and t1j's one profile through
     // an underwater portal (tunnelapproach.rs: tunnel_approach_lines, tunnel_profile_bounds, tunnel_approach_apply, tunnel_mid_joins)
     m.add_function(wrap_pyfunction!(tunnelapproach::tunnel_approach_lines, m)?)?;
