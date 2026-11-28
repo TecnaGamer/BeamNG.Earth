@@ -1862,7 +1862,7 @@ class ApproachPlansTest(unittest.TestCase):
         beside.rank, beside.rid = 5, 2
         axy, az = self._approach()
         plans = [("road", road), ("other", other), ("beside", beside), ("t.0#0" + grading.TUNNEL_TAG, road)]
-        out = grading._Planner._approach_plans(plans, [(axy, az)])
+        out = grading._Planner._approach_plans(plans, [(axy, az, az - 2.0)])
         z = out[0][1].z
         self.assertAlmostEqual(float(z[-1]), 0.5, places=6)                  # (at the portal: the solved height)
         k = int(np.argmin(np.abs(x + 40.0)))
@@ -1877,17 +1877,25 @@ class ApproachPlansTest(unittest.TestCase):
         self.assertIs(grading._Planner._approach_plans(plans, []), plans)    # (no approach solved)
 
     def test_a_road_leaving_the_approach_is_eased_off_it(self):
-        """A slip road beside the approach, drawing away from it: on the approach's height while within half of
-        grading.APPROACH_JOIN_M of its line, its own beyond the whole of it, no step between."""
+        """A slip road on the approach at the portal, drawing away from it: on the approach's height while within
+        half of grading.APPROACH_JOIN_M of its line, lowered by its cut less and less out to APPROACH_WIDE_M, its own
+        beyond, no step between."""
         x = np.arange(-100.0, 0.1, 1.0)
-        slip = grading.Plan(np.c_[x, 0.06 * -x], np.full(len(x), 2.0), 3.0)
+        slip = grading.Plan(np.c_[x, 0.3 * -x], np.full(len(x), 2.0), 3.0)
         slip.rank, slip.rid = 3, 3
         axy, az = self._approach()
-        z = grading._Planner._approach_plans([("slip", slip)], [(axy, az)])[0][1].z
+        z = grading._Planner._approach_plans([("slip", slip)], [(axy, az, az - 2.0)])[0][1].z
         self.assertAlmostEqual(float(z[-1]), 0.5, places=6)
-        far = np.abs(0.06 * x) > grading.APPROACH_JOIN_M + 0.1
+        far = np.abs(0.3 * x) > grading.APPROACH_WIDE_M + 0.1
         self.assertTrue(np.array_equal(z[far], np.full(int(far.sum()), 2.0)))
+        mid = np.abs(0.3 * x + 6.0) < 0.2                                    # (6 m beside it: part of its cut)
+        self.assertTrue(bool(((z[mid] < 2.0 - 0.2) & (z[mid] > 0.5)).all()))
         self.assertLess(float(np.abs(np.diff(z)).max()), 0.08)
+        # (a road that never lies on the approach, 5 m beside it all along: as it was)
+        other = grading.Plan(np.c_[x, np.full(len(x), 5.0)], np.full(len(x), 2.0), 3.0)
+        other.rank, other.rid = 3, 4
+        plans = [("other", other)]
+        self.assertIs(grading._Planner._approach_plans(plans, [(axy, az, az - 2.0)])[0][1], other)
 
     def test_a_bed_crossing_the_approach_yields(self):
         """(t1i) a railway's bed across the approach just out of the mouth is cut out of its carriageway (it kept its
@@ -1900,7 +1908,7 @@ class ApproachPlansTest(unittest.TestCase):
         far = grading.Plan(np.c_[np.full(len(ry), -140.0), ry], np.full(len(ry), 2.0), 3.0, road_half=1.8)
         axy, az = self._approach()
         plans = [("road", road), (grading.RAIL_TAG + "a", bed), (grading.RAIL_TAG + "b", far)]
-        out = grading._Planner._approach_plans(plans, [(axy, az)])
+        out = grading._Planner._approach_plans(plans, [(axy, az, az - 2.0)])
         beds = [q for f, q in out if f == grading.RAIL_TAG + "a"]
         self.assertEqual(len(beds), 2)                                       # (cut in two round the carriageway)
         for q in beds:

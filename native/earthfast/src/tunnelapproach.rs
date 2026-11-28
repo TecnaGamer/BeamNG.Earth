@@ -16,6 +16,8 @@ use numpy::{IntoPyArray, PyArray1, PyReadonlyArray1};
 use pyo3::prelude::*;
 
 const MIN_RUN_M: f64 = 0.5;         // m of a line left the walk's way for the walk to take it
+const MOUTH_FULL_M: f64 = 12.0;     // m out of a portal along its approach a plan's vertex is wholly "at the mouth" ...
+const MOUTH_END_M: f64 = 36.0;      // ... and not at all from here (approach_apply's third answer)
 const INSIDE_M: f64 = 4.0;          // m into the tube from a portal a plan's vertex still takes the floor's line (apply)
 
 fn smooth(x: f64) -> f64 {
@@ -244,85 +246,109 @@ pub fn profile_bounds(s: &[f64], g: &[f64], wet: &[bool], n0: usize, n1: usize, 
 }
 
 /// The grading plans handed the solved approaches: each approach a line from its portal outward (axy flat [x0, y0,
-/// ...], az its solved heights in the plans' datum, astarts m + 1 offsets). A plan's vertex within join_m of an
-/// approach's line, the plan running within cos_par of it there, takes the approach's height at its nearest point:
-/// wholly within join_m / 2 of the line and up to blend_m short of the approach's outer end, eased back to the plan's
-/// own height across the rest of join_m (a slip road leaving the approach) and over the last blend_m (where the solve
-/// was already drawn to the road's own surface: profile_bounds' w_end). A vertex up to INSIDE_M inside the tube takes
-/// the floor's own line out of the portal. Of several approaches the one that holds the vertex most (then the first).
-/// pxy / pz / pstarts: the plans likewise. Returns the new heights and per plan whether it moved.
+/// ...], az its solved heights in the plans' datum, ad the solved height less the road's own there (the cut, <= 0),
+/// astarts m + 1 offsets). A plan's vertex within join_m of an approach's line, the plan running within cos_par of it
+/// there, takes the approach's height at its nearest point: wholly within join_m / 2 of the line and up to blend_m
+/// short of the approach's outer end, eased back to the plan's own height over the last blend_m (where the solve was
+/// already drawn to the road's own surface: profile_bounds' w_end). A plan that lies on the approach somewhere (a
+/// vertex within join_m / 2 of it) and draws away from it (a slip road, the other branch of a fork at the portal) is
+/// lowered beside it too: by the approach's cut at the nearest point, less and less out to wide_m from its line
+/// (a branch climbed out of the cut within join_m of the line: a 0.85 m ledge 2 m out of the Burnley Tunnel's
+/// west mouth). A vertex up to INSIDE_M inside the tube takes the floor's own line out of the portal. Of several
+/// approaches the one that holds the vertex most (then the first). pxy / pz / pstarts: the plans likewise. Returns
+/// the new heights, per plan whether it moved, and per vertex how near the mouth it lies on an approach's own line
+/// (1 .. 0 over MOUTH_FULL_M .. MOUTH_END_M: the grading widens the plan's core there to the tunnel's floor).
 #[allow(clippy::too_many_arguments)]
-pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], az: &[f64], astarts: &[usize],
-                      join_m: f64, cos_par: f64, blend_m: f64) -> (Vec<f64>, Vec<bool>) {
+#[allow(clippy::type_complexity)]
+pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], az: &[f64], ad: &[f64],
+                      astarts: &[usize], join_m: f64, cos_par: f64, blend_m: f64, wide_m: f64)
+                      -> (Vec<f64>, Vec<bool>, Vec<f64>) {
     let np_ = pz.len();
     let nplan = pstarts.len().saturating_sub(1);
     let mut out = pz.to_vec();
     let mut moved = vec![false; nplan];
+    let mut mouth = vec![0.0f64; np_];
     let na = astarts.len().saturating_sub(1);
     if pxy.len() != 2 * np_ || pstarts.last().copied() != Some(np_) || pstarts.windows(2).any(|w| w[1] < w[0])
-        || axy.len() != 2 * az.len() || astarts.last().copied() != Some(az.len())
+        || axy.len() != 2 * az.len() || ad.len() != az.len() || astarts.last().copied() != Some(az.len())
         || astarts.windows(2).any(|w| w[1] < w[0]) || na == 0 || !(join_m > 0.0) {
-        return (out, moved);
+        return (out, moved, mouth);
     }
     // each approach: its points, arcs and box
-    struct Ap { l: Vec<[f64; 2]>, z: Vec<f64>, arc: Vec<f64>, bx: [f64; 4] }
+    struct Ap { l: Vec<[f64; 2]>, z: Vec<f64>, d: Vec<f64>, arc: Vec<f64>, bx: [f64; 4] }
     let mut aps: Vec<Ap> = Vec::with_capacity(na);
     for q in 0..na {
         let (i0, i1) = (astarts[q], astarts[q + 1]);
         let l: Vec<[f64; 2]> = (i0..i1).map(|k| [axy[2 * k], axy[2 * k + 1]]).collect();
-        let z = az[i0..i1].to_vec();
         let mut arc = vec![0.0f64; l.len()];
         for k in 1..l.len() { arc[k] = arc[k - 1] + dist(l[k - 1], l[k]); }
         let mut bx = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
         for v in &l {
             bx = [bx[0].min(v[0]), bx[1].min(v[1]), bx[2].max(v[0]), bx[3].max(v[1])];
         }
-        aps.push(Ap { l, z, arc, bx });
+        aps.push(Ap { l, z: az[i0..i1].to_vec(), d: ad[i0..i1].to_vec(), arc, bx });
     }
-    let pad = join_m + INSIDE_M;
+    let half = join_m / 2.0;
+    let wide = wide_m.max(join_m);
+    let pad = wide + INSIDE_M;
+    // a vertex against an approach: (lateral distance, the approach's height, its cut, arc) there, None: not beside it
+    let at = |ap: &Ap, v: [f64; 2], tx: f64, ty: f64, tl: f64, reach: f64| -> Option<(f64, f64, f64, f64)> {
+        if ap.l.len() < 2 || v[0] < ap.bx[0] - pad || v[0] > ap.bx[2] + pad || v[1] < ap.bx[1] - pad
+            || v[1] > ap.bx[3] + pad { return None; }
+        let (d, k, t, t0, _q) = nearest(&ap.l, v)?;
+        if k == ap.l.len() - 2 && t0 > 1.0 { return None; }        // (past its outer end)
+        let (a, b) = (ap.l[k], ap.l[k + 1]);
+        let sl = dist(a, b);
+        if (((b[0] - a[0]) * tx + (b[1] - a[1]) * ty) / (sl * tl)).abs() < cos_par { return None; }
+        if k == 0 && t0 < 0.0 {
+            // (inside the tube: beside the floor's line out of the portal, straight on)
+            let din = -t0 * sl;
+            if din > INSIDE_M { return None; }
+            let lat = (d * d - din * din).max(0.0).sqrt();
+            if lat > reach { return None; }
+            return Some((lat, ap.z[0] + t0 * (ap.z[1] - ap.z[0]), ap.d[0], 0.0));
+        }
+        if d > reach { return None; }
+        Some((d, ap.z[k] + t * (ap.z[k + 1] - ap.z[k]), ap.d[k] + t * (ap.d[k + 1] - ap.d[k]), ap.arc[k] + t * sl))
+    };
     for (q, mv) in moved.iter_mut().enumerate() {
         let (i0, i1) = (pstarts[q], pstarts[q + 1]);
         if i1 < i0 + 2 { continue; }
+        let dir = |j: usize| -> (f64, f64, f64) {
+            let (u0, u1) = (if j > i0 { j - 1 } else { j }, if j + 1 < i1 { j + 1 } else { j });
+            let (tx, ty) = (pxy[2 * u1] - pxy[2 * u0], pxy[2 * u1 + 1] - pxy[2 * u0 + 1]);
+            (tx, ty, (tx * tx + ty * ty).sqrt())
+        };
+        // the approaches this plan lies on somewhere
+        let on: Vec<bool> = aps.iter().map(|ap| (i0..i1).any(|j| {
+            let v = [pxy[2 * j], pxy[2 * j + 1]];
+            let (tx, ty, tl) = dir(j);
+            v[0].is_finite() && v[1].is_finite() && tl > 0.0 && at(ap, v, tx, ty, tl, half).is_some()
+        })).collect();
+        if !on.iter().any(|&b| b) { continue; }
         for j in i0..i1 {
             let v = [pxy[2 * j], pxy[2 * j + 1]];
             if !v[0].is_finite() || !v[1].is_finite() || !pz[j].is_finite() { continue; }
-            let (u0, u1) = (if j > i0 { j - 1 } else { j }, if j + 1 < i1 { j + 1 } else { j });
-            let (tx, ty) = (pxy[2 * u1] - pxy[2 * u0], pxy[2 * u1 + 1] - pxy[2 * u0 + 1]);
-            let tl = (tx * tx + ty * ty).sqrt();
+            let (tx, ty, tl) = dir(j);
             if !(tl > 0.0) { continue; }
-            let mut best: Option<(f64, f64)> = None;        // (weight, height)
-            for ap in &aps {
-                if ap.l.len() < 2 || v[0] < ap.bx[0] - pad || v[0] > ap.bx[2] + pad || v[1] < ap.bx[1] - pad
-                    || v[1] > ap.bx[3] + pad { continue; }
-                let Some((d, k, t, t0, _q)) = nearest(&ap.l, v) else { continue };
-                let last = ap.l.len() - 2;
-                if k == last && t0 > 1.0 { continue; }      // (past its outer end)
-                let (a, b) = (ap.l[k], ap.l[k + 1]);
-                let sl = dist(a, b);
-                if (((b[0] - a[0]) * tx + (b[1] - a[1]) * ty) / (sl * tl)).abs() < cos_par { continue; }
+            let mut best: Option<(f64, f64, f64)> = None;   // (how much it holds the vertex, its height by it, mouth)
+            for (ap, &mine) in aps.iter().zip(&on) {
+                if !mine { continue; }
+                let Some((d, za, cut, arc)) = at(ap, v, tx, ty, tl, wide) else { continue };
                 let total = *ap.arc.last().unwrap();
-                let (wl, za, at);
-                if k == 0 && t0 < 0.0 {
-                    // (inside the tube: beside the floor's line out of the portal, straight on)
-                    let din = -t0 * sl;
-                    if din > INSIDE_M { continue; }
-                    let lat = (d * d - din * din).max(0.0).sqrt();
-                    if lat > join_m { continue; }
-                    wl = 1.0 - smooth((lat - join_m / 2.0) / (join_m / 2.0));
-                    za = ap.z[0] + t0 * (ap.z[1] - ap.z[0]);
-                    at = 0.0;
-                } else {
-                    if d > join_m { continue; }
-                    wl = 1.0 - smooth((d - join_m / 2.0) / (join_m / 2.0));
-                    za = ap.z[k] + t * (ap.z[k + 1] - ap.z[k]);
-                    at = ap.arc[k] + t * sl;
-                }
                 let bl = blend_m.min(total).max(1e-9);
-                let wgt = wl * (1.0 - smooth((at - (total - bl)) / bl));
-                if wgt > 0.0 && best.is_none_or(|b| wgt > b.0) { best = Some((wgt, za)); }
+                let wa = 1.0 - smooth((arc - (total - bl)) / bl);
+                let wl = 1.0 - smooth((d - half) / half);                       // (on the line: its height)
+                let ww = 1.0 - smooth((d - half) / (wide - half).max(1e-9));    // (beside it: its cut)
+                let beside = pz[j] + ww * cut.min(0.0);
+                let nz = pz[j] + wa * (wl * za + (1.0 - wl) * beside - pz[j]);
+                let hold = wa * ww;
+                // (how near the mouth on the approach's own line: 1 for MOUTH_FULL_M out of the portal, 0 from MOUTH_END_M)
+                let nm = wl * (1.0 - smooth((arc - MOUTH_FULL_M) / (MOUTH_END_M - MOUTH_FULL_M)));
+                if hold > 0.0 && best.is_none_or(|b| hold > b.0) { best = Some((hold, nz, nm)); }
             }
-            if let Some((wgt, za)) = best {
-                let nz = pz[j] + wgt * (za - pz[j]);
+            if let Some((_, nz, nm)) = best {
+                mouth[j] = nm;
                 if (nz - pz[j]).abs() > 1e-6 {
                     out[j] = nz;
                     *mv = true;
@@ -330,7 +356,7 @@ pub fn approach_apply(pxy: &[f64], pz: &[f64], pstarts: &[usize], axy: &[f64], a
             }
         }
     }
-    (out, moved)
+    (out, moved, mouth)
 }
 
 /// A chain's free end that lies in another chain's carriageway, away from that chain's own ends: a lane joining a bore
@@ -432,16 +458,19 @@ pub fn tunnel_profile_bounds<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>
         got.4.into_pyarray(py)))
 }
 
-/// approach_apply for Python: (the plans' new heights, per plan whether it moved).
+/// approach_apply for Python: (the plans' new heights, per plan whether it moved, per vertex how near a mouth).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_approach_apply<'py>(py: Python<'py>, pxy: PyReadonlyArray1<'py, f64>, pz: PyReadonlyArray1<'py, f64>,
                                   pstarts: PyReadonlyArray1<'py, i64>, axy: PyReadonlyArray1<'py, f64>,
-                                  az: PyReadonlyArray1<'py, f64>, astarts: PyReadonlyArray1<'py, i64>, join_m: f64,
-                                  cos_par: f64, blend_m: f64) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>) {
+                                  az: PyReadonlyArray1<'py, f64>, ad: PyReadonlyArray1<'py, f64>,
+                                  astarts: PyReadonlyArray1<'py, i64>, join_m: f64, cos_par: f64, blend_m: f64,
+                                  wide_m: f64)
+                                  -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<bool>>, Bound<'py, PyArray1<f64>>) {
     let ps: Vec<usize> = pstarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     let as_: Vec<usize> = astarts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
-    let (z, m) = approach_apply(pxy.as_slice().unwrap(), pz.as_slice().unwrap(), &ps, axy.as_slice().unwrap(),
-                                az.as_slice().unwrap(), &as_, join_m, cos_par, blend_m);
-    (z.into_pyarray(py), m.into_pyarray(py))
+    let (z, m, n) = approach_apply(pxy.as_slice().unwrap(), pz.as_slice().unwrap(), &ps, axy.as_slice().unwrap(),
+                                   az.as_slice().unwrap(), ad.as_slice().unwrap(), &as_, join_m, cos_par, blend_m,
+                                   wide_m);
+    (z.into_pyarray(py), m.into_pyarray(py), n.into_pyarray(py))
 }

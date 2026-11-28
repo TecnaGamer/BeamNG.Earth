@@ -10004,8 +10004,9 @@ class TunnelProfiles(BridgeProfiles):
         self._boxed = set()         # (t1j) ... those of them solved as one profile through their portals (subsea.
                                     # _one_profile) with a point off a pinned portal's side: the box's parts (subsea)
         self.approaches = {}        # (t1j, subsea.ONE_PROFILE) part id -> [(at the part's last point, lat, lon,
-                                    # geodetic height: (n,) each, from the portal outward along its approach road)]:
-                                    # the approach profiles solved with the floor (grading._approach_profiles)
+                                    # geodetic height, the road's own surface's: (n,) each, from the portal outward
+                                    # along its approach road)]: the approach profiles solved with the floor
+                                    # (grading._approach_profiles)
         self.holes = {}             # (T1, BNE_ROADSYS_TUNNELS) sub-part fid -> its holes' reach in from its start / end
                                     # portal (the road system's record, tunnelrec.py; 0: no portal there)
 
@@ -10581,9 +10582,13 @@ class TunnelProfiles(BridgeProfiles):
                 # takes them with the parts, _adopt_take)
                 import geotiles
                 for k_, rows in (answer[2] if len(answer) > 2 else {}).items():
-                    approaches[k_] = [(last,) + tuple(np.asarray(v, np.float64) for v in geotiles.world_to_geodetic(
-                        self.frame, np.c_[np.asarray(xy_, np.float64)[:, :2], np.asarray(z_, np.float64)]))
-                        for last, xy_, z_ in rows]
+                    approaches[k_] = [
+                        (last,) + tuple(np.asarray(v, np.float64) for v in geotiles.world_to_geodetic(
+                            self.frame, np.c_[np.asarray(xy_, np.float64)[:, :2], np.asarray(z_, np.float64)]))
+                        + (np.asarray(geotiles.world_to_geodetic(
+                            self.frame, np.c_[np.asarray(xy_, np.float64)[:, :2], np.asarray(g_, np.float64)])[2],
+                            np.float64),)
+                        for last, xy_, z_, g_ in rows]
                 with self.lock:
                     for k, wet in membership.items():
                         self._drowned[self._part_id(k)] = wet
@@ -10687,6 +10692,11 @@ class TunnelProfiles(BridgeProfiles):
                 th = roadmesh.TUNNEL_H
                 low_h = MAJOR_LOW_H if pool[k][0] is not None and pool[k][0].cls in CONCRETE_WALL_CLASSES \
                     else TUNNEL_LOW_H         # (a motorway's box clears a truck, its top in a mound if need be)
+                if underwater and uw_box:
+                    # (t1j: every bore of an underwater box at the motorway's height: a link's or a service lane's
+                    # bore beside the main bores is a member of their row, not a 3.4 m arch in it (the Burnley
+                    # Tunnel's west portal: 1,600 lane cells short of clearance under its ramps' boxes))
+                    low_h = MAJOR_LOW_H
                 if kd == 1:
                     c_ = cover[a:b + 1]
                     k0, k1 = int(len(c_) * 0.2), max(int(len(c_) * 0.8), int(len(c_) * 0.2) + 1)

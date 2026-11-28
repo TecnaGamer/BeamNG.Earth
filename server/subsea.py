@@ -30,13 +30,11 @@ COVER = 8.
 BOX_NEED_M = 5.6
 # (BNE_ROADSYS=surface, _one_profile) Bores side by side held at one floor (earthfast tunnel_twin_hold): near parallel
 # (25 deg), their lines apart by at most their half widths + TWIN_GAP_M (the mesher's twin reach, roads.twin_tunnels:
-# two shoulders and a metre), their solved floors within TWIN_DZ_FULL_M (fully) to TWIN_DZ_OFF_M (not at all: two
+# two shoulders and a metre), their solved floors within HOLD_DZ_FULL_M (fully) to HOLD_DZ_OFF_M (not at all: two
 # levels, roads.TWIN_DZ_M), the change eased in over TWIN_EASE_M from each chain's ends, as long as the full hold's
 # changes near that end ask over TWIN_EASE_GRADE (each less TWIN_EASE_GROW per metre from the end).
 TWIN_GAP_M = 3.4
 TWIN_COS = 0.9063077870366499
-TWIN_DZ_FULL_M = 1.0
-TWIN_DZ_OFF_M = 2.0
 TWIN_EASE_M = 40.0
 TWIN_EASE_GRADE = .01
 TWIN_EASE_GROW = .04
@@ -71,6 +69,13 @@ MID_JOIN_M = 0.5            # m past a bore's half width an end may lie to be a 
 MID_JOIN_SKIP = 3           # ... its nearest sample at least this many (STEP m each) from the bore's ends
 APPROACH_K = (10., 5.)      # m per %: the curve limits tried after K where the network cannot be solved on it
 APPROACH_HOLD_M = 90.0
+HOLD_ROUNDS = 8             # the hold and the approaches' second solve at most this often, till nothing moves HOLD_DONE_M
+# (the floors apart the hold still makes one, fully / not at all: bores side by side in one row are one level whatever
+# each one's own ground asked (the Burnley Tunnel's west bores solved 1.9 m apart: held by halves, a 5 % ramp inside
+# the mouth); two levels of a stacked tunnel stand a tube's height apart)
+HOLD_DZ_FULL_M = 3.0
+HOLD_DZ_OFF_M = 4.0
+HOLD_DONE_M = 0.001
 PIN_MAX_M = 0.0            # m a portal moves to the line at most (0: all the way; 0.3 m: mouth steps 0.40 -> 0.16 m at Fort
                             # McHenry W but its lips 34 -> 63, envelope 5 -> 30 m2: the approaches follow a moved portal only half)
 
@@ -175,7 +180,7 @@ def _survey(owner, c, s, wet, t, w, upper):
 def _one_profile(owner, chains, active, ends, ground, mid=None):
     """(t1j, ONE_PROFILE) The network's floors solved with each free portal's approach road in the profile: (the
     tunnels' floors, one array over the active chains' samples as the solves below give them; {(chain, end): (xy (n, 2)
-    from the portal outward, the solved heights there)}; the tunnels' samples on a pinned portal's side), or None: no free portal has an approach to carry it on, a
+    from the portal outward, the solved heights there, the road's own surface there)}; the tunnels' samples on a pinned portal's side), or None: no free portal has an approach to carry it on, a
     free end lies under water, or the network cannot be solved so (the caller solves it as before)."""
     import roads
     mid = mid or {}
@@ -366,22 +371,32 @@ def _one_solve(owner, chains, active, ends, ext, mid):
         # (side-by-side bores at one floor inside the tunnel, the lower: holds is 0 on every approach's samples. The
         # held floors' approaches are then solved once more below, each to its own portal as held)
         fast.require(659, "tunnel_twin_hold")
-        held = np.asarray(fast._ef.tunnel_twin_hold(
-            pack([v.reshape(-1) for v in xys]), np.ascontiguousarray(z, np.float64), pack(ss), offsets,
-            np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
-            float(TWIN_GAP_M), float(TWIN_COS), float(TWIN_DZ_FULL_M), float(TWIN_DZ_OFF_M), float(TWIN_EASE_M),
-            float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW), pack(holds)), np.float64)
-        z = _approaches_again(z, held, k, targets, weights, lowers, uppers, params, offsets, spans)
+        # (... and once more while that moves anything: a bore whose portal lies further out than its neighbour's runs
+        # beside the neighbour's approach for its first metres, and takes that approach's fall to its held portal: the
+        # Elbtunnel's west bores stepped 0.2 m in 8 m where their neighbours' tunnels began)
+        for _round in range(HOLD_ROUNDS):
+            held = np.asarray(fast._ef.tunnel_twin_hold(
+                pack([v.reshape(-1) for v in xys]), np.ascontiguousarray(z, np.float64), pack(ss), offsets,
+                np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
+                float(TWIN_GAP_M), float(TWIN_COS), float(HOLD_DZ_FULL_M), float(HOLD_DZ_OFF_M), float(TWIN_EASE_M),
+                float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW), pack(holds)), np.float64)
+            again = _approaches_again(z, held, k, targets, weights, lowers, uppers, params, offsets, spans)
+            done = float(np.abs(again - z).max()) <= HOLD_DONE_M
+            z = again
+            if done:
+                break
     floors, approaches = [], {}
     for j, i in enumerate(active):
         n0, m = spans[j]
         zc = z[offsets[j]:offsets[j + 1]]
         floors.append(zc[n0:n0 + m])
         c = chains[i]
+        # (each approach: its points from the portal outward, its solved heights, the road's own surface there)
         if (i, 0) in ext:
-            approaches[(i, 0)] = (np.concatenate([c["xy"][:1], ext[(i, 0)][0]]), zc[n0::-1].copy())
+            approaches[(i, 0)] = (np.concatenate([c["xy"][:1], ext[(i, 0)][0]]), zc[n0::-1].copy(), ext[(i, 0)][1])
         if (i, 1) in ext:
-            approaches[(i, 1)] = (np.concatenate([c["xy"][-1:], ext[(i, 1)][0]]), zc[n0 + m - 1:].copy())
+            approaches[(i, 1)] = (np.concatenate([c["xy"][-1:], ext[(i, 1)][0]]), zc[n0 + m - 1:].copy(),
+                                  ext[(i, 1)][1])
     return np.concatenate(floors), approaches, np.concatenate(olds)
 
 
@@ -499,9 +514,9 @@ def _profiles(owner, comp, pool, roads_ground=None):
                     olds[k] = dnp.interp(s, chains[i]["s"], old[offsets[j]:offsets[j + 1]].astype(np.float64)) > .5
             # (each approach under the part its portal is an end of: (is it the part's last point, xy, z))
             approaches = {}
-            for (i, e), (xy, za) in sorted(appr.items()):
+            for (i, e), (xy, za, ga) in sorted(appr.items()):
                 key, rev = chains[i]["keys"][e]
-                approaches.setdefault(key, []).append((bool((e == 1) != rev), xy, za))
+                approaches.setdefault(key, []).append((bool((e == 1) != rev), xy, za, ga))
             # (the ends joined to another bore inside the tunnel: no mouth there, roads.TunnelProfiles._solve)
             joins = set()
             for (i, at) in sorted(mid):

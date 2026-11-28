@@ -236,6 +236,9 @@ MOUTH_PLAN_M = 4.0          # m into a tunnel from a portal its floor is a gradi
 # its tunnel. (t1h's portal ramp is gone: a portal with no approach keeps its road as it was.)
 APPROACH_JOIN_M = 3.5
 APPROACH_BLEND_M = 48.0
+APPROACH_WIDEN_M = 1.5      # m a plan's core is wider each side at the mouth of its approach (earthfast MOUTH_*_M)
+APPROACH_WIDE_M = 20.0      # m from the approach's line a road that lies on it somewhere and draws away is still lowered
+                            # by its cut (less and less: a slip road, a fork's other branch)
 APPROACH_REACH_M = 150.0
 APPROACH_COS = 0.866        # ... the plan within this of the approach's direction there
 PORTAL_YIELD_M = 80.0       # (t1i) m round such a portal a railway's bed yields to the ramped approach (the ramp's reach)
@@ -7304,7 +7307,7 @@ class _Planner:
 
     def _approach_profiles(self, key):
         """(t1j, subsea.ONE_PROFILE) [(xy (n, 2) in this frame from the portal outward, its solved heights in the
-        plans' datum)] of the underwater networks' approaches near cell key: of every tunnel part within
+        plans' datum, its cut under the road's own surface there (<= 0))] of the underwater networks' approaches near cell key: of every tunnel part within
         APPROACH_REACH_M of its box, in the cells that box touches (their keys' order; a network once). The same
         whichever cell is planned first: a pure reading of those cells and their networks' solves."""
         import pools
@@ -7360,12 +7363,13 @@ class _Planner:
                     if not got or pid in seen:
                         continue
                     seen.add(pid)
-                    for _last, la_, lo_, h in got:
-                        if len(h) < 2 or not np.isfinite(h).all():
+                    for _last, la_, lo_, h, hg in got:
+                        if len(h) < 2 or not np.isfinite(h).all() or not np.isfinite(hg).all():
                             continue
                         pe, pn, _ = self.frame.geodetic_to_enu(la_, lo_, 0.0)
                         out.append((np.stack([np.asarray(pe, np.float64), np.asarray(pn, np.float64)], axis=1),
-                                    np.asarray(h, np.float64) - ROAD_LIFT))
+                                    np.asarray(h, np.float64) - ROAD_LIFT,
+                                    np.minimum(np.asarray(h, np.float64) - np.asarray(hg, np.float64), 0.0)))
         return out
 
     @staticmethod
@@ -7383,21 +7387,31 @@ class _Planner:
         fast.require(659, "tunnel_approach_apply")
         xy = [np.asarray(plans[i][1].xy, np.float64)[:, :2] for i in idx]
         starts = np.r_[0, np.cumsum([len(v) for v in xy])].astype(np.int64)
-        z, moved = fast._ef.tunnel_approach_apply(
+        z, moved, mouth = fast._ef.tunnel_approach_apply(
             np.ascontiguousarray(np.concatenate(xy).reshape(-1), np.float64),
             np.ascontiguousarray(np.concatenate([np.asarray(plans[i][1].z, np.float64) for i in idx]), np.float64),
             starts, np.ascontiguousarray(np.concatenate([a[0] for a in appr]).reshape(-1), np.float64),
             np.ascontiguousarray(np.concatenate([a[1] for a in appr]), np.float64),
+            np.ascontiguousarray(np.concatenate([a[2] for a in appr]), np.float64),
             np.r_[0, np.cumsum([len(a[1]) for a in appr])].astype(np.int64), float(APPROACH_JOIN_M),
-            float(APPROACH_COS), float(APPROACH_BLEND_M))
+            float(APPROACH_COS), float(APPROACH_BLEND_M), float(APPROACH_WIDE_M))
         z = np.asarray(z, np.float64)
+        mouth = np.asarray(mouth, np.float64)
         out = list(plans)
         ramped = []
         for n, i in enumerate(idx):
             if moved[n]:
                 fid, p = plans[i]
-                out[i] = (fid, _replan(p, p.xy, z[starts[n]:starts[n + 1]].copy(), cut=True))
-                ramped.append(out[i][1])
+                q = _replan(p, p.xy, z[starts[n]:starts[n + 1]].copy(), cut=True)
+                # (its core APPROACH_WIDEN_M wider each side at the mouth: the tunnel's floor reaches its shoulders'
+                # width past the carriageway, and the strip between two carriageways of one trench is cut with them;
+                # the cut's side stood 10-12 cm over the slab's outer corners at Fort McHenry's mouths)
+                w = APPROACH_WIDEN_M * mouth[starts[n]:starts[n + 1]]
+                if w.any():
+                    old_w = getattr(p, "widen", None)
+                    set_widen(q, w if old_w is None else np.maximum(np.asarray(old_w, np.float64), w))
+                out[i] = (fid, q)
+                ramped.append(q)
         return _Planner._ramp_yield(out, ramped, [a[0][0] for a in appr]) if ramped else out
 
     @staticmethod

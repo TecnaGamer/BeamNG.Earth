@@ -174,7 +174,7 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertEqual(len(tp.approaches), 1)
         got = next(iter(tp.approaches.values()))
         self.assertEqual(len(got), 2)
-        for last, ala, alo, ah in got:
+        for last, ala, alo, ah, _ag in got:
             ae, an, az = (np.asarray(v, np.float64) for v in FRAME.geodetic_to_enu(ala, alo, ah))
             axy = np.c_[ae, an]
             sign = 1.0 if last else -1.0
