@@ -752,6 +752,17 @@ def g12_roundabout(pen, _field):
     curved_roundabout_arrows(pen, (0.0, 0.0), r_mid=0.50, thickness=0.14, flare=0.11, col=WHITE)
 
 
+def a27_side(side):
+    """Bulgarian А27 / А28 priority main road with side road on right (+1) or left (-1) (always white field)."""
+    def go(pen, _field):
+        warn_frame(pen, WHITE)
+        pen.poly([(-0.072, -0.60), (0.072, -0.60), (0.072, 0.16), (-0.072, 0.16)], BLACK)
+        pen.poly([(0.0, 0.44), (-0.15, 0.08), (-0.072, 0.13), (0.072, 0.13), (0.15, 0.08)], BLACK)
+        x0, x1 = sorted((0.0, side * 0.35))
+        pen.poly([(x0, -0.264), (x1, -0.264), (x1, -0.176), (x0, -0.176)], BLACK)
+    return go
+
+
 def a29_roundabout(pen, _field):
     """Bulgarian А29 roundabout-ahead warning triangle (always white field)."""
     warn_frame(pen, WHITE)
@@ -894,6 +905,7 @@ DRAW = {
     "info.crossing_left": i_crossing(True), "info.bus_lane": blue(i_bus_lane),
     "warn.chevron_right": chevron(1), "warn.chevron_left": chevron(-1), "info.bus_stop_cz": bus_cz,
     "info.bus_stop_de": bus_de, "info.crossing_bg": d17,
+    "warn.side_right_bg": a27_side(1), "warn.side_left_bg": a27_side(-1),
     "warn.roundabout_bg": a29_roundabout, "mand.roundabout_bg": g12_roundabout,
     **{f"speed.bg_{v}": v26(v) for v in range(10, 141, 10)},
     "info.motorway_bg": d5_motorway(False), "info.motorway_end_bg": d5_motorway(True),

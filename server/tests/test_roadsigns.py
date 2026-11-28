@@ -196,6 +196,8 @@ class Poles(unittest.TestCase):
             "info.tunnel": "info.tunnel_bg",
             "warn.roundabout": "warn.roundabout_bg",
             "mand.roundabout": "mand.roundabout_bg",
+            "warn.side_right": "warn.side_right_bg",
+            "warn.side_left": "warn.side_left_bg",
         }
         for role, bg_role in expected_roles.items():
             self.assertEqual(sys_row["roles"][role], bg_role)
