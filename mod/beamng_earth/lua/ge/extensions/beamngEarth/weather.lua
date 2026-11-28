@@ -351,6 +351,7 @@ end
 -- rain), none in a message scaled below THUNDER_MIN_K (scaleMsg's noThunder).
 M.THUNDER_MIN_K = 0.25
 local storm = require('beamngEarth/storm')
+local trafficwind = require('beamngEarth/trafficwind')   -- (the game's simple_traffic cars take more of the same wind)
 function M.thunderOf(msg)
   if type(msg) ~= 'table' or msg.noThunder then return 0 end
   return storm.thunderClass(msg)
@@ -1485,12 +1486,15 @@ local function applyWind(e, dt)
   local x, y = 0, 0
   if l > 1e-3 then x, y = speed * dx / l, speed * dy / l end
   local have = e.getGroundWind and e.getGroundWind()
-  if have and have.x and math.abs(have.x - x) < M.WIND_EPS_MS and math.abs(have.y - y) < M.WIND_EPS_MS then return end
+  if have and have.x and math.abs(have.x - x) < M.WIND_EPS_MS and math.abs(have.y - y) < M.WIND_EPS_MS then
+    trafficwind.ensure(x, y)       -- (no write: only if the traffic does not hold this wind yet)
+    return
+  end
   if envCall(e.setGroundWind, x, y, 0) then
     S.windSent = { x = x, y = y }
     -- (the game's simple_traffic cars take far more of the same wind than the cars they imitate: trafficwind.lua hands
     -- them a scaled one right after, only to those cars)
-    pcall(require('beamngEarth/trafficwind').refresh, x, y)
+    trafficwind.refresh(x, y)
   end
 end
 
@@ -1791,15 +1795,33 @@ function M.gravityLine()
   return (S.gravity and string.format('%.5f m/s2', S.gravity) or 'not set yet') .. ', ' .. src
 end
 
--- environment.lua pushes the plain ground wind to every car at a spawn / reset: simple_traffic cars get ours again
--- (trafficwind.lua marks them; nothing happens without a wind of ours or without such a car).
-function M.onVehicleSpawned(id) require('beamngEarth/trafficwind').onVehicleSpawned(id) end
-function M.onVehicleResetted(id) require('beamngEarth/trafficwind').onVehicleResetted(id) end
+-- environment.lua pushes the plain ground wind to EVERY car at any spawn / reset: all simple_traffic cars get ours again
+-- next frame (trafficwind.lua marks it; nothing happens without a wind of ours or without such a car).
+-- Still ours? the weather owns the wind while it writes it: not in manual, a mission, the quiet after someone's change,
+-- and only while the engine's wind is the one we wrote.
+local function windOwned(x, y)
+  local e = env()
+  local have = e and e.getGroundWind and e.getGroundWind()
+  if not (have and have.x) then return false end
+  local ok = mode ~= 'manual' and not S.mission and S.inOurLevel and S.clock >= S.quietUntil
+    and math.abs(have.x - x) < M.WIND_EPS_MS and math.abs(have.y - y) < M.WIND_EPS_MS
+  return ok, have.x, have.y
+end
+
+-- the plain ground wind back to the traffic and the wind forgotten (Off, a mission)
+local function releaseTrafficWind()
+  local e = env()
+  local have = e and e.getGroundWind and e.getGroundWind()
+  trafficwind.release(have and have.x, have and have.y)
+end
+function M.onVehicleSpawned(id) trafficwind.onVehicleSpawned(id) end
+function M.onVehicleResetted(id) trafficwind.onVehicleResetted(id) end
+function M.onVehicleDestroyed(id) trafficwind.onVehicleDestroyed(id) end
 
 function M.onUpdate(dtReal)
   dtReal = dtReal or 0
   S.clock = S.clock + dtReal
-  require('beamngEarth/trafficwind').update()
+  trafficwind.update(windOwned)
   if S.dirtyFrames > 0 then
     S.dirtyFrames = S.dirtyFrames - 1
     if S.dirtyFrames == 0 then
@@ -1829,6 +1851,7 @@ function M.onEnvironmentChanged(changes)
   local keys = M.changedKeys(changes, env(), { groundWind = S.windSent })
   if #keys == 0 then return end
   S.quietUntil = S.clock + M.USER_QUIET_S
+  trafficwind.forget()       -- (someone else sets the wind: theirs reaches every car, ours is not replayed over it)
   if not S.pending then
     local vals = {}         -- (what and who, for the log: GitHub #418)
     for _, k in ipairs(keys) do vals[#vals + 1] = k .. '=' .. tostring(changes[k]) end
@@ -1839,6 +1862,7 @@ end
 function M.onAnyMissionChanged(state)
   if state == 'started' then
     S.mission = true
+    pcall(releaseTrafficWind)
     pcall(restoreSun)
     pcall(restoreExposure)
     pcall(restoreFogTint)
@@ -1864,6 +1888,7 @@ end
 
 -- core.lua's teleport (a new place's weather): the wet look's memory of the old place's rain goes
 function M.onTeleport()
+  trafficwind.mark()
   pcall(wetlook.onTeleport)
 end
 
@@ -1905,7 +1930,6 @@ function M.setMode(m)
   if mode ~= 'manual' then
     if was == 'manual' then
       S.gravityOverride, S.cur, S.quietUntil, S.windSent = nil, nil, 0, nil
-      pcall(require('beamngEarth/trafficwind').reset)
       local sk = sky()
       if sk and sk.setCloudFollow then sk.setCloudFollow(true) end
     end
@@ -1914,7 +1938,7 @@ function M.setMode(m)
   else
     hidePrecip()
     S.traffic = nil
-    pcall(require('beamngEarth/trafficwind').reset)
+    pcall(releaseTrafficWind)
   end
   return 'weather mode: ' .. mode
 end

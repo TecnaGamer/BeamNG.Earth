@@ -55,60 +55,110 @@ function M.command(x, y, f)
   return string.format('obj:setWind(%.4f,%.4f,0)', x * f, y * f)
 end
 
-local wind = nil            -- { x, y }: the ground wind our weather wrote last (nil: none, or weather off)
-local pending = {}          -- id -> true: spawned / reset since the last write
-local anyPending = false
-M.writes = 0
+local wind = nil            -- { x, y }: the ground wind our weather wrote last, while it owns the ground wind (nil: none)
+local cars = {}             -- id -> true: the cars that got a scaled wind (factor ~= 1) from us
+local fac = {}              -- id -> factor (false: 1 / not simple_traffic): read once per car, forgotten at its spawn / reset
+local scan = true           -- the vehicle list must be read again (a car came, went or was reset)
+local dirty = false         -- a spawn / reset happened: the stock broadcast gave EVERY car the plain wind
+M.writes, M.scans = 0, 0
 
-local function carOf(id)
-  local veh = id and getObjectByID and getObjectByID(id)
-  if not veh then return nil end
-  local ok, jb = pcall(function() return veh:getJBeamFilename() end)
-  if not ok or jb ~= 'simple_traffic' then return nil end
-  local okc, cfg = pcall(function() return veh.partConfig end)
-  return { id = id, jbeam = jb, config = okc and cfg or nil, veh = veh }
+local function factorOf(veh)
+  local id = veh:getID()
+  local f = fac[id]
+  if f ~= nil then return f end
+  local ok, jb = pcall(veh.getJBeamFilename, veh)
+  f = false
+  if ok and jb == 'simple_traffic' then
+    local g = M.factorFor(jb, veh.partConfig)
+    if g ~= 1 then f = g end
+  end
+  fac[id] = f
+  return f
 end
 
-local function send(car)
-  local f = M.factorFor(car.jbeam, car.config)
-  if f == 1 or not wind then return end
-  car.veh:queueLuaCommand(M.command(wind.x, wind.y, f))
+local function sendTo(veh, x, y)
+  veh:queueLuaCommand(M.command(x, y, 1))
   M.writes = M.writes + 1
 end
 
--- weather.lua, after each ground wind write of its own (x, y; nil: the weather has none: back to the game's).
--- Enumerates the vehicles only here (a 4 Hz write that changed the wind).
+local function rescan()
+  scan = false
+  M.scans = M.scans + 1
+  cars = {}
+  if next(M.FACTORS) == nil and M.DEFAULT == 1 then return end
+  for _, veh in ipairs(getAllVehicles and getAllVehicles() or {}) do
+    if factorOf(veh) then cars[veh:getID()] = true end
+  end
+end
+
+local function sendAll()
+  if scan then rescan() end
+  for id in pairs(cars) do
+    local veh = getObjectByID and getObjectByID(id)
+    local f = veh and fac[id]
+    if f then sendTo(veh, wind.x * f, wind.y * f) else cars[id], scan = nil, true end
+  end
+end
+
+-- weather.lua, after each ground wind write of its own (x, y): the plain wind went to every car, ours scaled follows to
+-- the simple_traffic ones. A wind weaker than MIN_WIND_MS is none (the plain write reaches everyone).
 function M.refresh(x, y)
   if not x or math.sqrt(x * x + y * y) < M.MIN_WIND_MS then
-    wind = nil
-    pending, anyPending = {}, false
+    wind, cars, dirty, scan = nil, {}, false, true
     return
   end
   wind = { x = x, y = y }
-  pending, anyPending = {}, false
-  if M.FACTORS == nil or (next(M.FACTORS) == nil and M.DEFAULT == 1) then return end
-  for _, veh in ipairs(getAllVehicles and getAllVehicles() or {}) do
-    local car = carOf(veh:getID())
-    if car then send(car) end
-  end
+  dirty = false
+  sendAll()
 end
 
--- environment.lua pushes the plain wind to every car at a spawn / reset: ours again next frame.
-function M.onVehicleSpawned(id) if wind then pending[id], anyPending = true, true end end
+-- weather.lua, when its write was skipped (the engine already has this wind): reconcile only if we do not hold it yet
+-- (the weather took the wind over again, or the first one after a level start)
+function M.ensure(x, y)
+  if not wind then M.refresh(x, y) end
+end
+
+-- environment.lua pushes the plain wind to EVERY car at any spawn / reset (its onVehicleSpawned / onVehicleResetted
+-- run applyGroundWind: be:queueAllObjectLua): so any of them marks all of our cars for one repair next frame.
+function M.onVehicleSpawned(id)
+  if id then fac[id] = nil end
+  scan = true
+  if wind then dirty = true end
+end
 M.onVehicleResetted = M.onVehicleSpawned
+function M.onVehicleDestroyed(id)
+  if id then fac[id], cars[id] = nil, nil end
+  scan = true
+end
+function M.mark() if wind then dirty, scan = true, true end end
 
--- weather.lua's update, every frame: nothing unless a car was spawned / reset while our wind blows.
-function M.update()
-  if not anyPending then return end
-  local ids = pending
-  pending, anyPending = {}, false
-  for id in pairs(ids) do
-    local car = carOf(id)
-    if car then send(car) end
+-- Plain wind (gx, gy) back to the cars that hold a scaled one, and forget the wind: the weather gives the wind up (Off,
+-- a mission, someone else's change).
+function M.release(gx, gy)
+  if gx and next(cars) then
+    for id in pairs(cars) do
+      local veh = getObjectByID and getObjectByID(id)
+      if veh then sendTo(veh, gx, gy) end
+    end
   end
+  wind, cars, dirty, scan = nil, {}, false, true
+end
+-- Forget without writing (the other party's own ground wind write follows and reaches every car).
+function M.forget() wind, cars, dirty, scan = nil, {}, false, true end
+
+-- weather.lua's update, every frame: nothing unless a spawn / reset happened while our wind blows. owns(x, y) -> bool,
+-- gx, gy: does the weather still own the current ground wind (x, y), and what is it now. Not owned: the plain one back.
+function M.update(owns)
+  if not dirty then return end
+  dirty = false
+  if not wind then return end
+  local ok, gx, gy = owns(wind.x, wind.y)
+  if not ok then M.release(gx, gy) return end
+  scan = true
+  sendAll()
 end
 
-function M.reset() wind, pending, anyPending = nil, {}, false end
+function M.active() return wind ~= nil end
 function M._wind() return wind end
 
 return M
