@@ -808,4 +808,34 @@ for name, detail in pairs({ low = 'low', medium = 'medium', high = 'normal', ult
     'presets preserve cliff category choices')
   T.check(settings.PRESETS[name].cliffTextures == nil, 'presets never opt into a texture download')
 end
+
+-- The 2D map pauses the game while open (mapPause, on by default; report 5 of 2026-11-28): only a pause we made is let
+-- go, never in a BeamMP session, never when the player had paused already.
+do
+  T.check(settings.SCHEMA.mapPause and settings.SCHEMA.mapPause.default == true, 'mapPause is on by default')
+  local function fake(mp, paused)
+    local h = { paused_ = paused, calls = {} }
+    function h.mpSession() return mp end
+    function h.paused() return h.paused_ end
+    function h.carHeld() return false end
+    function h.pause(on) h.paused_ = on; h.calls[#h.calls + 1] = on end
+    return h
+  end
+  local h = fake(false, false)
+  T.check(settings.mapHold(true, h) == true and h.paused_ and settings.mapPausedByUs(), 'open: paused')
+  T.check(settings.mapHold(true, h) == false and #h.calls == 1, 'a second open does not pause again')
+  T.check(settings.mapHold(false, h) == true and not h.paused_ and not settings.mapPausedByUs(), 'close: resumed')
+  T.check(settings.mapHold(false, h) == false and #h.calls == 2, 'a second close does nothing')
+  h = fake(true, false)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0 and not settings.mapPausedByUs(), 'BeamMP: never paused')
+  T.check(settings.mapHold(false, h) == false and #h.calls == 0, 'BeamMP: nothing resumed')
+  h = fake(false, true)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0, 'already paused by the player: left alone')
+  T.check(settings.mapHold(false, h) == false and h.paused_, 'and still paused after the close')
+  local was = settings.get('mapPause')
+  settings.set('mapPause', false)
+  h = fake(false, false)
+  T.check(settings.mapHold(true, h) == false and #h.calls == 0, 'switched off: no pause')
+  settings.set('mapPause', was)
+end
 T.done('test_settings')

@@ -5,6 +5,9 @@ What changed in each release of BeamNG.Earth, newest first.
 ## Unreleased
 
 ### Added
+- **The 2D map pauses the game** while it is open and lets it run again when you close it, like the game's own map
+  (Settings, Interface: "Pause the game while the map is open", on by default). It never pauses in a BeamMP session,
+  where it would stop every car on your screen, and a game you had paused yourself stays paused.
 - **Mod compatibility**: other mods now get more of the map data a stock map gives them. The level's police
   vehicles (`police.vehGroup.json`) and info.json's region and country follow the region you are in, so the game's
   police and traffic pick cars of that region. Buildings sit in a `Buildings` group as on the stock maps. The
@@ -85,6 +88,13 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- Reduced the chance of a red "NO MATERIAL" square on town sidewalks (the small asphalt-patch marks used a stock
+  material the game could not find by name).
+- Broadway Square and other red-brick squares in old brick towns (Baltimore, Boston) are drawn red brick more
+  reliably, even when the aerial photo of the square is dim or mixed with cobbled street; mapped street lamps in
+  squares and pedestrian areas, or mapped lower than 6 m, are now small pedestrian lamps instead of tall street posts.
+- The 2D map's photo tiles could stay blurry (Sentinel-2 enlarged) with Generated ground on; the map now keeps using
+  the sharp aerial photos where there are some.
 - Reduced the chance of the game's terrain texture cache (`temp/art/terrainmaterialcache` in BeamNG's user folder)
   filling up with old ground photos: they now go with their session, and a one-time clean-up at the next start removes
   the ones earlier versions left behind (several GB on long-time test machines).
