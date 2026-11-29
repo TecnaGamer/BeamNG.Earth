@@ -540,12 +540,13 @@ def one_part(members):
     line was a joint, no end of the structure, so it was neither held to the ground it lands on nor given the abutment
     it has no girders over, and its floor (the ground and the girders' depth) stood under it to the very last sample,
     metres over the hill it lands on; the joint of the carriageways it goes on from was raised with it, and the carriageways
-    beside each other came out apart in height. A part lying along another of its own road and kind, within the widths of
-    the two, from end to end, is that part's copy: the longer one stays (the first by key where they are as long)."""
+    beside each other came out apart in height. A part lying along another of its own road, kind and level, within the
+    widths of the two, from end to end, is that part's copy: the longer one stays (the first by key where they are as
+    long). At another level it is another part: a helix's turns (#148)."""
     by = {}
     for n, m in enumerate(members):
         if m.kind in ("deck", "tunnel") and len(m.line) >= 2:
-            by.setdefault((_road_of(m), m.kind), []).append(n)
+            by.setdefault((_road_of(m), m.kind, float(m.level)), []).append(n)     # (another level: another part, #148)
     drop = set()
     for ids in by.values():
         if len(ids) < 2:
