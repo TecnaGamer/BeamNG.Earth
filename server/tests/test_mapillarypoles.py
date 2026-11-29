@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
@@ -66,13 +67,52 @@ class MapillaryPolesTest(unittest.TestCase):
             self.assertFalse(mapillarypoles.signature(extent)[1])
             download.assert_not_called()
             with mapillarypoles.build_inputs():
-                key = mapillarypoles.signature(extent)
+                self.assertFalse(mapillarypoles.signature(extent)[1])
+            mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
+            key = mapillarypoles.signature(extent)
             self.assertTrue(key[1])
             self.assertEqual(key, mapillarypoles.signature(extent))
             path = Path(folder) / "mapillary-poles-v1" / str(cell.x) / f"{cell.y}.bin"
             os.utime(path, (1, 1))
             with mapillarypoles.build_inputs():
-                changed = mapillarypoles.signature(extent)
+                self.assertFalse(mapillarypoles.signature(extent)[1])
+            mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
+            changed = mapillarypoles.signature(extent)
+            with self.subTest("refreshed"):
                 self.assertNotEqual(key, changed)
                 self.assertTrue(changed[1])
             self.assertEqual(download.call_count, 2)
+
+
+    def test_offline_tile_is_cacheable_and_live_points_recover(self):
+        extent = (52.2, 21., 52.2001, 21.0001)
+        release = threading.Event()
+        point = (21.00002, 52.20002)
+
+        def unavailable(cell):
+            if not release.wait(5):
+                raise AssertionError("tile waited for the optional fetch")
+            raise mapillarypoles.netfetch.HostUnavailable("offline")
+
+        with tempfile.TemporaryDirectory() as folder, patch.object(mapillarypoles.netfetch, "SHARED_DIR", folder), \
+                patch.object(mapillarypoles, "_retry_after", 0.), patch.object(mapillarypoles, "_tile", side_effect=unavailable) as fetch:
+            with mapillarypoles.build_inputs(), mapillarypoles.revisit.scope() as tile:
+                missing = mapillarypoles.signature(extent)
+                self.assertEqual(mapillarypoles.points(extent), [])
+                release.set()
+                mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
+                keep, until = tile.kept_until()
+                self.assertTrue(keep)
+                self.assertIsNotNone(until)
+            with mapillarypoles.build_inputs():
+                self.assertEqual(mapillarypoles.signature(extent), missing)
+            fetch.assert_called_once()
+            with patch.object(mapillarypoles, "_retry_after", 0.):
+                fetch.side_effect = None
+                fetch.return_value = [point]
+                with mapillarypoles.build_inputs():
+                    self.assertEqual(mapillarypoles.signature(extent), missing)
+                    mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
+                    self.assertEqual(mapillarypoles.points(extent), [])
+                self.assertNotEqual(mapillarypoles.signature(extent), missing)
+                self.assertEqual(mapillarypoles.points(extent), [point])

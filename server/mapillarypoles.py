@@ -1,10 +1,13 @@
 """Read triangulated utility poles from Mapillary's zoom-14 point-feature tiles."""
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 import hashlib
 import struct
 import tempfile
+import threading
 import time
 import os
 import json
@@ -87,39 +90,73 @@ def build_inputs():
         _job.reset(reset)
 
 
+# Optional live observations never hold up a road worker. The road cache key
+# includes the pinned observations, so a later build sees newly downloaded poles.
+_refresh_pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mapillary-poles")
+_lock = threading.Lock()
+_pending = set()
+_memory = OrderedDict()
+_retry_after = 0.
+RETRY_SECONDS = 60
+
+
+def _refresh(cell, path):
+    global _retry_after
+    try:
+        with _lock:
+            if time.monotonic() < _retry_after:
+                return
+        # A failed optional fetch is local to this background task.
+        with revisit.scope():
+            rows = tuple(sorted(set(_tile(cell))))
+        if path is None:
+            with _lock:
+                _memory[cell] = time.time(), rows
+                _memory.move_to_end(cell)
+                if len(_memory) > 128:
+                    _memory.popitem(last=False)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
+            name = Path(f.name)
+        try:
+            name.write_bytes(b"".join(COORD.pack(*point) for point in rows))
+            os.replace(name, path)
+        finally:
+            name.unlink(missing_ok=True)
+    except OSError as error:
+        with _lock:
+            delay = max(RETRY_SECONDS, getattr(error, "retry_after", 0.) or 0.)
+            _retry_after = time.monotonic() + delay
+    finally:
+        with _lock:
+            _pending.discard((cell, path))
+
+
 def _cell_points(cell, fetch):
     root = netfetch.SHARED_DIR
     path = Path(root) / "mapillary-poles-v1" / str(cell.x) / f"{cell.y}.bin" if root else None
-    if path:
+    if path is None:
+        with _lock:
+            cached = _memory.get(cell)
+        if cached and time.time() - cached[0] < MAX_AGE:
+            return cached[1]
+    else:
         try:
             if time.time() - path.stat().st_mtime < MAX_AGE:
                 return tuple(COORD.iter_unpack(path.read_bytes()))
         except (OSError, struct.error):
             pass
-    if not fetch:
-        return None
-    try:
-        result = tuple(sorted(set(_tile(cell))))
-    except OSError:
-        return None
-    if path:
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
-                name = Path(f.name)
+    if fetch:
+        key = cell, path
+        with _lock:
+            if key not in _pending and len(_pending) < 32 and time.monotonic() >= _retry_after:
+                _pending.add(key)
                 try:
-                    f.write(b"".join(COORD.pack(*point) for point in result))
-                except OSError:
-                    f.close()
-                    name.unlink(missing_ok=True)
-                    raise
-            try:
-                os.replace(name, path)
-            finally:
-                name.unlink(missing_ok=True)
-        except OSError:
-            pass  # The job still holds the exact observations used for this tile.
-    return result
+                    _refresh_pool.submit(_refresh, cell, path)
+                except RuntimeError:  # worker shutting down
+                    _pending.discard(key)
+    return None
 
 
 def observations(extent, *, fetch):
@@ -151,6 +188,6 @@ def signature(extent):
 
 def points(extent):
     rows, complete = observations(extent, fetch=True)
-    if not complete:
-        revisit.fault()
+    if not complete and revisit.depth():
+        revisit.expires(time.time() + RETRY_SECONDS)
     return rows
