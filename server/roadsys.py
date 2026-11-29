@@ -181,8 +181,12 @@ class _Cells:
     def table(self, key):
         import lanegraph
         import revisit
-        feats = self.cell_fn(key)
-        stamp = (str(key), getattr(feats, "_road_revision", 0) if feats is not None else None)
+        with revisit.scope() as layer:
+            feats = self.cell_fn(key)
+            if feats is None:
+                revisit.fault()
+                return None
+        stamp = (str(key), getattr(feats, "_road_revision", 0))
         with self.lock:
             got = self.rows.get(str(key))
             if got is not None and got[0] == stamp:
@@ -196,9 +200,11 @@ class _Cells:
                     return got[1]
         tab = None
         with revisit.scope() as b:
-            if feats is not None and len(feats):
+            if len(feats):
                 rows, _idx = lanegraph._cell_lane_segments(key, self.cell_fn, self.memo)
                 tab = _table(str(key), feats, rows)
+        if not layer.complete:
+            return tab  # A stand-in layer can have the same revision as the real one.
         with self.lock:
             self.rows[str(key)] = (stamp, tab)
             if b.complete:
@@ -1662,7 +1668,12 @@ def _ends_from(frame, cell_fn, keys, reg, sources=None):
             return None
         if not len(feats):
             continue
-        xs = _xsec_extents(cell_fn, k) if XSEC else {}
+        try:
+            xs = _xsec_extents(cell_fn, k) if XSEC else {}
+        except OSError:
+            import revisit
+            revisit.fault()
+            return None
         for kind, fid, j, ll, hw in _end_rows(feats):
             if kind == "b" and feature(fid) in xs:      # (a deck drawn from its cross-section: its own half extent)
                 hw = max(hw, xs[feature(fid)])
@@ -1674,7 +1685,11 @@ def _ends_from(frame, cell_fn, keys, reg, sources=None):
         for k in keys:
             try:
                 feats = cell_fn(k)
-                rails = _rails(feats) if feats is not None and len(feats) else []
+                if feats is None:
+                    import revisit
+                    revisit.fault()
+                    return None
+                rails = _rails(feats) if len(feats) else []
                 waters = _waterways_ll(k)
             except Exception as ex:             # (no ends rather than ends skewed short: nothing built with it kept)
                 log.debug("roadsys hand-over: cell %s: %s: %s", k, type(ex).__name__, ex)
@@ -1795,6 +1810,13 @@ def _xsec_extents(cell_fn, key):
     return out
 
 
+def end_region(frame, key):
+    """The cell bounds padded by the 60 m deck-end discovery reach, in frame."""
+    la0, lo0, la1, lo1 = _cell_bounds(key)
+    bx, by, _ = frame.geodetic_to_enu(np.array([la0, la0, la1, la1]), np.array([lo0, lo1, lo0, lo1]), np.zeros(4))
+    return (float(np.min(bx)) - 60.0, float(np.min(by)) - 60.0, float(np.max(bx)) + 60.0, float(np.max(by)) + 60.0)
+
+
 def ends_of_cell(frame, cell_fn, key):
     """earthfast.RoadsysEnds of the deck ends that may lower the ground in map cell key (in frame): read from the 3 x 3
     cells round it (an end reaches handover.REACH_M + its half width, well inside one cell's neighbours), so a point's
@@ -1810,10 +1832,7 @@ def ends_of_cell(frame, cell_fn, key):
     n = 1 << key.z
     keys = [mapcells.CellKey(key.z, (key.x + dx) % n, key.y + dy) for dy in (-1, 0, 1) for dx in (-1, 0, 1)
             if 0 <= key.y + dy < n]
-    # the region the centre cell's points can be reached from (its bounds + 60 m), in the frame
-    la0, lo0, la1, lo1 = _cell_bounds(key)
-    bx, by, _ = frame.geodetic_to_enu(np.array([la0, la0, la1, la1]), np.array([lo0, lo1, lo0, lo1]), np.zeros(4))
-    reg = (float(np.min(bx)) - 60.0, float(np.min(by)) - 60.0, float(np.max(bx)) + 60.0, float(np.max(by)) + 60.0)
+    reg = end_region(frame, key)
     import revisit
     with revisit.scope() as reads:
         got = _ends_from(frame, cell_fn, keys, reg)
@@ -1833,11 +1852,15 @@ HANDOVER_BACK_M = 40.0          # m round a deck shape's box its hand-over's lat
 def ends_for_box(frame, cell_fn, box, sources=None):
     """earthfast.RoadsysEnds of the deck ends round a frame box (a deck shape's hand-over: the zone's geometry; the
     drops themselves always from handover_drop), from the cells within 60 m of it. If supplied, sources receives
-    the map feature IDs at each bridge endpoint in this frame. None when a cell cannot be read."""
+    the map feature IDs at each bridge endpoint in this frame. None for an oversized search or a short read
+    (the latter faults the caller)."""
     import mapcells
     x0, y0, x1, y1 = box
     reg = (x0 - 60.0, y0 - 60.0, x1 + 60.0, y1 + 60.0)
-    keys = mapcells.cells_for_frame_box(frame, reg)
+    try:
+        keys = mapcells.cells_for_frame_box(frame, reg)
+    except mapcells.CellBudgetExceeded:
+        return None
     return _ends_from(frame, cell_fn, keys, reg, sources)
 
 
@@ -2252,8 +2275,9 @@ def _clip_boxes(boxes, w):
 def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None):
     """Return segments, topology boxes, cell keys and profile feature IDs for a complete deck read.
     Seed it with the roads in box, optionally restricted to selected features. Its outer limit is
-    the drawing tile's normal window. Return None on a short read or when the budget is exceeded."""
+    the drawing tile's normal window. Return None on a short read, raise CellBudgetExceeded at a fixed limit."""
     import fast
+    import mapcells
     import revisit
     cc = _cells_for(cell_fn)
     tile = box if tile_box is None else tile_box
@@ -2284,9 +2308,9 @@ def _deck_read(frame, cell_fn, box, style, tile_box=None, features=None):
         if len(cells | need) > MAX_CELLS:
             with _memo_lock:
                 DECK_STATS["short_max"] += 1
-            return None
+            raise mapcells.CellBudgetExceeded("deck topology exceeds its cell limit")
         cells |= need
-    return None
+    raise mapcells.CellBudgetExceeded("deck topology exceeds its read-round limit")
 
 
 def deck_faces(frame, exact, bridges, cells, country=None):
@@ -2303,7 +2327,7 @@ def deck_tops(frame, exact, bridges, country, end_box, features):
     if r is None:
         out = ("none",)
     elif isinstance(r, str):
-        out = ("short",)
+        out = (r,)
     else:
         V, T, K, bounds = r
         quad = getattr(exact, "quad", bounds)
@@ -2328,6 +2352,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     if raw_out is not None:
         raw_out["raw"] = "short"         # (666: deck_tops' until the kernel's faces are in)
     import fast
+    import mapcells
     import roadmesh
     import roads
     import dnp
@@ -2361,6 +2386,10 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         _la, _lo, _u = frame.enu_to_geodetic(np.array([(x0 + x1) / 2]), np.array([(y0 + y1) / 2]), 0.0)
         read = _deck_read(frame, cell_fn, exact if end_box is None else end_box,
                           _style_of(country, float(np.asarray(_lo).reshape(-1)[0])), exact, features)
+    except mapcells.CellBudgetExceeded:
+        if raw_out is not None:
+            raw_out["raw"] = "budget"
+        read = None
     except Exception as ex:
         log.warning("roadsys decks: read: %s: %s", type(ex).__name__, ex)
         read = None

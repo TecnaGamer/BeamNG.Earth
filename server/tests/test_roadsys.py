@@ -318,6 +318,34 @@ class SquareTest(unittest.TestCase):
 
 
 class CellsShortTableTest(unittest.TestCase):
+    def test_stand_in_layer_cannot_supply_the_final_table(self):
+        import lanegraph
+        import roadsys
+
+        class Layer:
+            def __init__(self, name):
+                self.name = name
+
+            def __len__(self):
+                return 1
+
+        stand_in = True
+        def cell(key):
+            if stand_in:
+                revisit.fault(lidar=True)
+            return Layer("stand-in" if stand_in else "real")
+
+        cc = roadsys._Cells(cell_fn=cell)
+        with mock.patch.object(lanegraph, "_cell_lane_segments", return_value=({}, None)), \
+                mock.patch.object(roadsys, "_table", side_effect=lambda key, feats, rows: feats.name):
+            with revisit.scope() as reads:
+                self.assertEqual(cc.table("cell"), "stand-in")
+            self.assertGreater(reads.lidar, 0)
+            self.assertFalse(cc.rows)
+            stand_in = False
+            self.assertEqual(cc.table("cell"), "real")
+            self.assertEqual(cc.table("cell"), roadsys._Cells(cell_fn=cell).table("cell"))
+
     def test_a_table_built_during_a_fault_faults_again_when_reused(self):
         """_Cells.table kept a table built short (a read failed meanwhile) for good: a square solved later in a clean
         scope was taken as complete (kept on disk). Now each use inside SHORT_TTL_S faults, then it is read again."""
@@ -878,6 +906,7 @@ class StructuresTest(unittest.TestCase):
         seat.raises.return_value = {(1, 0): 0.03}
         seat.tops.return_value = [(1, 0, 0.03)]
         follow = []
+        read_ends = roadsys.ends_for_box
         with mock.patch.object(roadsys, "CEIL", True), mock.patch.object(deckseat, "ON", True), \
                 mock.patch.object(heightmap, "SQUARE", 1.), mock.patch.object(roads, "MOUTH_HANDOVER", True), \
                 mock.patch.object(blockworker, "_anchor_drawn", return_value=(frame, unseated, None, pre, None)), \
@@ -886,7 +915,23 @@ class StructuresTest(unittest.TestCase):
                 mock.patch.object(roads, "mouth_drop", side_effect=AssertionError("mouth drop already included in unseated")), \
                 mock.patch.object(blockworker, "_seat_for", return_value=seat), \
                 mock.patch.object(fast._ef, "roadsys_handover_zone", wraps=fast._ef.roadsys_handover_zone) as zone:
-            out = blockworker._deck_handover(blob, (0., 0., 0.), tile, frame, 0., 1, frame.lat0, frame.lon0, 15, 1/64, follow)
+            def rebuild(follow):
+                return blockworker._deck_handover(blob, (0., 0., 0.), tile, frame, 0., 1, frame.lat0, frame.lon0,
+                                                  15, 1/64, follow)
+
+            # A missing road cell leaves the deck intact while the box mouth can still hand over.
+            with mock.patch.object(roadsys, "ends_for_box", lambda fr, fn, box: read_ends(fr, lambda k: None, box)), \
+                    revisit.scope() as reads:
+                self.assertIsNotNone(rebuild([]))
+                self.assertFalse(reads.complete)
+                self.assertEqual(zone.call_count, 1)
+                self.assertIs(zone.call_args.kwargs["ref_tops"], ref)
+            zone.reset_mock()
+            with mock.patch.object(blockworker, "HANDOVER_GRID_MAX", 1), revisit.scope() as reads:
+                self.assertIsNone(rebuild([]))
+                self.assertTrue(reads.complete)
+                zone.assert_not_called()
+            out = rebuild(follow)
         self.assertIsNotNone(out)
         self.assertEqual(len(follow), 1)
         old, new = follow[0]

@@ -4850,11 +4850,14 @@ class Server:
             return z
         import deckseat
         seat = tun = None
+        chunks = None if provisional else anchor.chunks
         if self.mapdata is not None and not provisional and deckseat.active():
             seat_start = time.perf_counter()
             tun = self.tunnels_of(anchor, elev, g)
             half = self.layout.block * heightmap.SQUARE / 2
             seat = self.seat_for(anchor, blockworker._roads_cell, tun, elev, (cx - half, cy - half, cx + half, cy + half), q)
+            if seat is not None and seat.key is None:
+                chunks = None
             part_s["seat"] = time.perf_counter() - seat_start
         bc = None
         if not provisional:     # (the disk's copy of a graded block: blockcache.py)
@@ -4862,7 +4865,7 @@ class Server:
             bc = blockcachemod.begin(self.cache_dir, anchor.frame, anchor.hm_zoom, cx, cy, self.layout.block, q,
                                      blockcachemod.settings(g is not None, self.mapdata, self.road_widths, self.surface,
                                                             self.sea, self.airports, getattr(self, "lids", None)),
-                                     self.mapdata, self.surface, anchor.chunks, seat)
+                                     self.mapdata, self.surface, chunks, seat)
             got = (bc.hit(self.out_dir, name, ter_name,
                           ground_at, self.surface is not None) if bc is not None else None)
             if bc is None and revisitmod.stale_only():      # (an older version's block alone was asked for)
@@ -4900,7 +4903,7 @@ class Server:
         def heights():
             info = heightmap.generate(anchor.frame, gen,
                                       os.path.join(self.out_dir, name), cx, cy, q=q,
-                                      size=self.layout.block, keep=keep, chunks=None if provisional else anchor.chunks,
+                                      size=self.layout.block, keep=keep, chunks=chunks,
                                       ground_at=ground_at,
                                       post=(l0roads.post_for(anchor.frame, self.surface, cx, cy, self.layout.block, l0_st)
                                             if provisional else seat_post if seat is not None else None),

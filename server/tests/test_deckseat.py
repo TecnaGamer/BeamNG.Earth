@@ -14,6 +14,7 @@ import fast
 import geotiles
 import heightmap
 import roadsys
+import revisit
 
 
 class Plane:
@@ -28,6 +29,7 @@ class Plane:
 
 class DeckSeatTest(unittest.TestCase):
     def setUp(self):
+        self.tiles_of_box = deckseat.tiles_of_box
         self.frame = Plane()
         self.box = (-4., -7., 6., 7.)
         self.ends = fast._ef.RoadsysEnds([(np.array([[.3, .2], [60., .2]]), 4.)],
@@ -38,11 +40,13 @@ class DeckSeatTest(unittest.TestCase):
             m.start()
             self.addCleanup(m.stop)
 
-    def build(self, delay=0., top=10.12, chain="profile", ground=10., status="ok"):
+    def build(self, delay=0., top=10.12, chain="profile", ground=10., status="ok", offline_box=None):
         owner = threading.get_ident()
         def tops(gx, gy, frame, end_box, features):
             self.assertEqual(threading.get_ident(), owner)
             self.assertEqual((gx, gy), (1, 2))
+            if end_box == offline_box:
+                raise OSError("deck tops offline")
             time.sleep(delay)
             if status != "ok":
                 return status, chain
@@ -75,9 +79,61 @@ class DeckSeatTest(unittest.TestCase):
             self.assertFalse(self.build().raises(self.box))
 
     def test_missing_tops_can_be_retried(self):
-        with self.assertRaises(deckseat.InputsUnavailable):
-            self.build(status="short")
+        with revisit.scope() as reads:
+            seat = self.build(status="short")
+        self.assertFalse(reads.complete)
+        self.assertIsNone(seat.key)
+        self.assertFalse(seat.raises(self.box))
         self.assertTrue(self.build().raises(self.box))
+
+    def test_missing_discovery_and_end_inputs(self):
+        def missing(*args):
+            revisit.fault()
+            return None
+
+        for discovery_missing in (True, False):
+            def ends(*args):
+                return missing() if discovery_missing or len(args) == 4 else self.ends
+
+            with self.subTest(discovery_missing=discovery_missing), patch.object(roadsys, "ends_for_box", ends), \
+                    revisit.scope() as reads:
+                seat = self.build()
+                self.assertIsNone(seat.key)
+                self.assertFalse(seat.tops(self.box))
+                self.assertFalse(reads.complete)
+
+    def test_end_budgets_skip_all_partial_faces_and_keep_the_result(self):
+        for limit, cap, tile_count in (("MAX_GRID_NODES", 1, 1), ("MAX_SOUP_VERTICES", 3, 1),
+                                       ("MAX_SOUP_TRIANGLES", 1, 1), ("MAX_SOUP_VERTICES", 7, 2),
+                                       ("MAX_SOUP_TRIANGLES", 3, 2)):
+            with self.subTest(limit=limit, tiles=tile_count), patch.object(deckseat, limit, cap), \
+                    patch.object(deckseat, "tiles_of_box", return_value=[(1, 2)] * tile_count), \
+                    patch.object(fast._ef, "roadsys_seat_plan") as plan, revisit.scope() as reads:
+                seat = self.build()
+                self.assertFalse(seat.raises(self.box))
+                self.assertFalse(seat.tops(self.box))
+                self.assertIsNotNone(seat.key)
+                self.assertTrue(reads.complete)
+                plan.assert_not_called()
+
+    def test_geotile_budget_skips_the_end(self):
+        # The plane fixture maps metres to degrees, so this small lattice spans
+        # thousands of drawing tiles under the real geotile enumerator.
+        with patch.object(deckseat, "tiles_of_box", self.tiles_of_box), \
+                patch.object(fast._ef, "roadsys_seat_plan") as plan, revisit.scope() as reads:
+            seat = self.build()
+            self.assertFalse(seat.tops(self.box))
+            self.assertIsNotNone(seat.key)
+            self.assertTrue(reads.complete)
+            plan.assert_not_called()
+
+    def test_short_end_keeps_an_independent_complete_end(self):
+        first = (-8., -8., 8., 8.)
+        second = (-7., -7., 7., 7.)
+        with patch.object(deckseat.Seat, "_end_boxes", return_value=[first, second]):
+            seat = self.build(offline_box=first)
+        self.assertTrue(seat.raises(self.box))
+        self.assertIsNone(seat.key)
 
     def test_key_covers_profiles_tops_ground_and_format(self):
         keys = [self.build().key, self.build(chain="changed").key, self.build(top=10.15).key,
@@ -126,7 +182,7 @@ class ContentTest(unittest.TestCase):
     def setUp(self):
         from tests.test_roads import FRAME
         self.bands = deckseat.ContentBands(FRAME, None)
-        self.bands.boxes = lambda cell: (FRAME, [(-2., -2., 2., 2.)])
+        self.bands.boxes = FRAME, [(-2., -2., 2., 2.)]
 
     def test_full_track_crossing_band_between_vertices(self):
         from tests.test_roads import features
@@ -135,6 +191,177 @@ class ContentTest(unittest.TestCase):
         filtered, = self.bands.rail_cells([f])
         self.assertEqual(filtered.ids.tolist(), ["id001", "id002"])
         self.assertEqual(len(f), 3)
+
+    def test_long_runs_read_only_the_tiles_local_deck_cells(self):
+        import tempfile
+        import blockworker
+        import mapcells
+        from tests.test_blockworker import FakeMapData, FakeDem
+        from tests.test_roads import features
+
+        # Centre-to-centre fixture runs follow the observed cell displacements. Count
+        # distinct roads cells in the pre-fix footprint too, with complete inputs.
+        cases = [((2593, 5608), [(2594, 5605)], 24), ((4203, 6088), [(4198, 6083)], 64),
+                 ((4826, 6157), [(4832, 6157)], 27), ((4824, 6159), [(4824, 6154), (4830, 6161)], 60)]
+        self.addCleanup(roadsys.clear_memory)
+        for (x, y), destinations, old_count in cases:
+            with self.subTest(home=(x, y)):
+                roadsys.clear_memory()
+                home = mapcells.CellKey(14, x, y)
+                tile = geotiles.geobox(8 * x + 4, 8 * y + 4)
+                frame = tile.frame
+                local = {home, *home.neighbours()}
+                seen, old = set(), set()
+
+                def cell(key):
+                    seen.add(key)
+                    return [] if key in local else None
+
+                lines = []
+                for dst in destinations:
+                    lat, lon = mapcells.CellKey(14, *dst).center()
+                    xy = np.array([[0., 0.], frame.geodetic_to_enu(lat, lon, 0.)[:2]])
+                    footprint = (*xy.min(axis=0), *xy.max(axis=0))
+                    for key in mapcells.cells_for_frame_box(frame, footprint, 16., max_cells=128):
+                        old.update([key, *key.neighbours()])
+                    lines.append([(frame.lon0, frame.lat0), (lon, lat)])
+                f = features([[(0., 0.), (1., 1.)]] * len(lines), ["tram"] * len(lines),
+                             subtypes=["rail"] * len(lines))
+                f.lonlat[:] = np.vstack(lines)
+                # Track ordinary demand reads separately. Dev passes those roads
+                # straight to the track builder. Both seat versions add band reads.
+                baseline = set()
+                class MapData(FakeMapData):
+                    def cell(self, key, layers=(), kind="demand"):
+                        if "roads" in layers and kind == "demand":
+                            baseline.add(key)
+                        return super().cell(key, layers, kind)
+
+                with tempfile.TemporaryDirectory() as tmp, revisit.scope() as reads:
+                    st = SimpleNamespace(md=MapData(f, home), dem=FakeDem(), grading=False, widths=None, airports=None,
+                                         surface=None, sea=None, lock=threading.Lock(), cache_dir=tmp)
+                    with patch.object(blockworker, "_s", st), patch.object(blockworker, "_roads_cell", cell), \
+                            patch.object(roadsys, "CEIL", True):
+                        result = blockworker.roads_geo(1, frame.lat0, frame.lon0, 15, tile.gx, tile.gy, 15, tmp,
+                                                       "/fixture", False, .05, False, False, False, None, False,
+                                                       skin=False)
+                    self.assertGreater(result["content"][1], 0)
+                self.assertEqual(baseline, {home})
+                self.assertEqual((len(baseline | old), len(baseline | seen)), (old_count, 9))
+                self.assertTrue(reads.complete)
+                self.assertEqual(seen, local)
+                self.assertEqual(len(old), old_count)
+
+    def test_remote_end_of_local_geometry_does_not_cull_a_tram(self):
+        frame = geotiles.frame(4826, 6157, 14)
+        remote = (11996., -4., 12004., 4.)
+        local = (-4., -4., 4., 4.)
+        run = [(-120., 0.), (12120., 0.)]
+        for boxes, hit in (([remote], False), ([remote, local], True)):
+            with patch.object(roadsys, "ends_of_cell", return_value=SimpleNamespace(boxes=lambda pad: boxes)):
+                self.assertEqual(deckseat.ContentBands(frame, None).intersects(run, 16.), hit)
+
+    def test_road_geotile_writes_a_long_tram_with_offline_cells(self):
+        import tempfile
+        from pathlib import Path
+        import blockworker
+        import mapcells
+        from tests.test_blockworker import FakeMapData, FakeDem
+        from tests.test_roads import features
+
+        home = mapcells.CellKey(14, 4826, 6157)
+        local = {home, *home.neighbours()}
+        tile = geotiles.geobox(home.x * 8 + 4, home.y * 8 + 4)
+        frame = tile.frame
+        tram = features([[(0., 0.), (1., 1.)]], ["tram"], subtypes=["rail"])
+        tram.lonlat[:] = [(frame.lon0, frame.lat0), mapcells.CellKey(14, home.x + 6, home.y).center()[::-1]]
+        md = FakeMapData(tram, home)
+        seen = set()
+
+        def deck_cell(k):
+            seen.add(k)
+            return [] if k in local and k != missing else None
+
+        roadsys.clear_memory()
+        self.addCleanup(roadsys.clear_memory)
+        with tempfile.TemporaryDirectory() as tmp:
+            st = SimpleNamespace(md=md, dem=FakeDem(), grading=False, widths=None, airports=None, surface=None,
+                                 sea=None, lock=threading.Lock(), cache_dir=tmp, anchor=lambda *a: (None, None))
+            with patch.object(blockworker, "_s", st), patch.object(blockworker, "_roads_cell", deck_cell), \
+                    patch.object(roadsys, "CEIL", True), patch.object(revisit, "ON", True):
+                for missing in (home, None):
+                    seen.clear()
+                    with revisit.scope() as reads, patch.object(revisit, "store", wraps=revisit.store) as store:
+                        got = blockworker.roads_geo(1, frame.lat0, frame.lon0, 15, tile.gx, tile.gy, 15, tmp,
+                                                    "/fixture", False, .05, False, False, False, None, False)
+                    self.assertGreater(got["content"][1], 0)
+                    for part in ("content", "skin"):
+                        self.assertTrue(Path(tmp, Path(got[part][0]).name).is_file())
+                    self.assertLessEqual(seen, local)
+                    if missing:
+                        self.assertFalse(reads.complete)
+                        self.assertFalse({c.args[1] for c in store.call_args_list} & {"roadsg", "rskin"})
+                    else:
+                        self.assertEqual(seen, local)
+                        self.assertIn("rskin", [c.args[1] for c in store.call_args_list])
+
+                # Seat construction precedes the skin cache's own write scope. A
+                # stand-in here must still reach the tile caller and veto that write.
+                args = (1, frame.lat0, frame.lon0, 15, tile.gx, tile.gy, tmp, "/fixture", False, .05, 1/256,
+                        lambda: got["content"])
+                read_ends = roadsys.ends_for_box
+                def stand_in(*a):
+                    revisit.fault(lidar=True)
+                    return read_ends(*a)
+
+                with patch.object(roadsys, "ends_for_box", stand_in), revisit.scope() as reads, \
+                        patch.object(revisit, "store", wraps=revisit.store) as store:
+                    provisional = blockworker._geo_skin(*args, ckey="content")
+                    self.assertTrue(Path(tmp, Path(provisional[0]).name).is_file())
+                    self.assertGreater(reads.lidar, 0)
+                    store.assert_not_called()
+                    legacy = blockworker.roads_tile(1, frame.lat0, frame.lon0, 15, 0, 0, tmp, "/fixture",
+                                                    False, .05, q=1/256)
+                    self.assertTrue(Path(tmp, Path(legacy[0]).name).is_file())
+                    self.assertNotIn("roads", [c.args[1] for c in store.call_args_list])
+                with patch.object(revisit, "store", wraps=revisit.store) as store:
+                    retry = blockworker._geo_skin(*args, ckey="content")
+                    self.assertEqual(store.call_args.args[1], "rskin")
+                    direct = blockworker._geo_skin(*args, ckey="independent")
+                    self.assertEqual(retry, direct)
+                    self.assertEqual(store.call_count, 2)
+                    self.assertEqual(store.call_args_list[0].args[3], store.call_args_list[1].args[3])
+
+                # A fixed grid budget has no pending input. The second call can
+                # serve the skin made with that end omitted directly from disk.
+                with patch.object(deckseat.Seat, "_end_boxes", return_value=[(-1000., -1000., 1000., 1000.)]), \
+                        patch.object(revisit, "store", wraps=revisit.store) as store, revisit.scope() as reads:
+                    budget = blockworker._geo_skin(*args, ckey="budget")
+                    with patch.object(blockworker, "_geo_skin_build", side_effect=AssertionError("expected cache hit")):
+                        self.assertEqual(blockworker._geo_skin(*args, ckey="budget"), budget)
+                    self.assertTrue(reads.complete)
+                    self.assertEqual(store.call_count, 1)
+
+    def test_missing_local_band_is_retried_in_the_next_tile_build(self):
+        import mapcells
+        from tests.test_roads import FRAME
+        key = mapcells.cell_of(FRAME.lat0, FRAME.lon0)
+        local = {key, *key.neighbours()}
+        roadsys.clear_memory()
+        self.addCleanup(roadsys.clear_memory)
+        for missing in (True, False):
+            seen = set()
+            def cell(k):
+                seen.add(k)
+                return None if missing and k == key else []
+            with revisit.scope() as reads:
+                bands = deckseat.ContentBands(FRAME, cell)
+                self.assertFalse(bands.intersects([[0., 0.], [12000., 0.]]))
+            self.assertEqual(reads.complete, not missing)
+            self.assertEqual(bands.short, missing)
+            self.assertIn(key, seen)
+            self.assertLessEqual(seen, local)
+            self.assertEqual(bool(roadsys._ends_memo), not missing)
 
     def test_span_follows_remote_support_even_when_endpoints_clear(self):
         import furniture
@@ -169,6 +396,52 @@ class ContentTest(unittest.TestCase):
             self.assertEqual(busstationmesh.collision(self.bands.frame, (4., 4., 25., 25.), [st], elev, (4., 4., 0.)),
                              (None, []))
 
+
+class BudgetTest(unittest.TestCase):
+    def test_geotile_budget_including_wrapped_columns(self):
+        for west, east in ((15., 17.), (179., -179.)):
+            with self.subTest(west=west), revisit.scope() as reads:
+                self.assertEqual(deckseat.tiles_of_box(Plane(), (west, 0., east, 1.)), [])
+                self.assertTrue(reads.complete)
+
+    def test_exact_tile_keeps_the_sheared_deck_when_ground_is_offline(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        import blockworker
+        import cdae
+        import roadmesh
+        tile = geotiles.geobox(65536, 64004)
+        names = blockworker.geo_names(tile.key)
+        blob = cdae.encode(np.array([[0., 0., 1.], [0., 2., 1.], [2., 0., 1.]]), np.array([[0, 1, 2]]),
+                           material=roadmesh.DECK_TOP)
+        with tempfile.TemporaryDirectory() as out, patch.object(roadsys, "STRUCTURES", True), \
+                patch.object(roadsys, "CEIL", True):
+            Path(out, names["json"]).write_text(json.dumps({"deck": {"pos": [0., 0., 0.]}}))
+            Path(out, names["deck"]).write_bytes(blob)
+            def exact():
+                result = blockworker._geo_exact(1, tile.frame.lat0, tile.frame.lon0, tile.gx, tile.gy, out, "/fixture",
+                                                {"deck": {"pivot": 0.}}, 15, 1/256)
+                return Path(out, Path(result["deck"]).name).read_bytes()
+            with patch.object(blockworker, "_deck_handover", return_value=None):
+                expected = exact()
+            with patch.object(blockworker, "_deck_handover", side_effect=OSError("offline")), revisit.scope() as reads:
+                self.assertEqual(exact(), expected)
+                self.assertFalse(reads.complete)
+
+    def test_oversized_discovery_box_skips_the_end(self):
+        with revisit.scope() as reads:
+            ends = roadsys.ends_for_box(Plane(), self.fail, (-5., -5., 5., 5.))
+            self.assertIsNone(ends)
+            self.assertTrue(reads.complete)
+
+    def test_topology_budget_is_final(self):
+        frame = geotiles.frame(65536, 64004)
+        box = (-5., -5., 5., 5.)
+        with patch.object(roadsys, "MAX_ROUNDS", 0), revisit.scope() as reads:
+            result = roadsys.deck_tops(frame, box, SimpleNamespace(cell_fn=lambda key: []), None, box, ["deck"])
+        self.assertEqual(result[0], "budget")
+        self.assertTrue(reads.complete)
 
 class SeatReadTest(unittest.TestCase):
     @staticmethod
@@ -265,12 +538,13 @@ class SeatReadTest(unittest.TestCase):
                 patch.object(roadsys, "STRUCTURES", True), patch.object(roadsys, "_decks_view", lambda fr: view(None, fr, None)), \
                 patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])), \
                 patch.object(blockworker, "_tunnel_holes", side_effect=lambda a, f, e, k, x, y, idx, info, g: idx):
-            def build(cache, out):
+            def build(cache, out, reset=True):
                 state.cache_dir = str(Path(tmp, cache))
                 Path(state.cache_dir).mkdir(exist_ok=True)
                 folder = Path(tmp, out)
                 folder.mkdir()
-                roadsys.clear_memory()
+                if reset:
+                    roadsys.clear_memory()
                 seen.clear()
                 solved.clear()
                 planner = fast._ef.roadsys_seat_plan
@@ -297,7 +571,26 @@ class SeatReadTest(unittest.TestCase):
                 expected = build("reference", "normal")
             self.assertIn("id002", solved)
             blocked = True
-            cold = build("candidate", "cold")
+            tops = blockworker._seat_tops
+            def stand_in(*args):
+                got = tops(*args)
+                if got[0] != "ok":
+                    return got
+                revisit.fault(lidar=True)
+                return got[0], got[1] + [0., 0., -.055], got[2], got[3]
+
+            chunks = heightmap.ChunkCache()
+            state.anchor = lambda *args: (None, chunks)
+            with patch.object(blockworker, "_seat_tops", stand_in), revisit.scope() as reads, \
+                    patch.object(blockcache._writer, "write") as write:
+                provisional = build("candidate", "stand-in")
+            self.assertGreater(reads.lidar, 0)
+            write.assert_not_called()
+            self.assertEqual(provisional[2], 1)
+            self.assertNotEqual(provisional[:2], expected[:2])
+            self.assertFalse(chunks.chunks)
+            cold = build("candidate", "cold", reset=False)
+            state.anchor = lambda *args: (None, heightmap.ChunkCache())
             hot = build("candidate", "restored")
             self.assertEqual(cold[2], 1)
             self.assertEqual(hot[2], 0)

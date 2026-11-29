@@ -163,6 +163,10 @@ def cells_of(lat, lon, z=ZOOM):
     return [CellKey(z, cx, cy) for cx, cy in zip(xs.tolist(), ys.tolist())]
 
 
+class CellBudgetExceeded(ValueError):
+    """A spatial query exceeds its fixed map-cell budget."""
+
+
 def cells_for_bbox(lat0, lon0, lat1, lon1, z=ZOOM, max_cells=4096):
     """Every cell that intersects the lat/lon box (west lon0 to east lon1; lon1 < lon0 crosses the
     antimeridian), in row-major order (north to south, west to east), each once. Latitudes are
@@ -185,7 +189,7 @@ def cells_for_bbox(lat0, lon0, lat1, lon1, z=ZOOM, max_cells=4096):
     iy1 = max(iy0, min(n - 1, int(math.ceil(float(y1))) - 1))
     count = (ix1 - ix0 + 1) * (iy1 - iy0 + 1)
     if count > max_cells:
-        raise ValueError(f"{count} cells in the box (max {max_cells})")
+        raise CellBudgetExceeded(f"{count} cells in the box (max {max_cells})")
     return [CellKey(z, ix % n, iy) for iy in range(iy0, iy1 + 1) for ix in range(ix0, ix1 + 1)]
 
 

@@ -966,6 +966,8 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         tun = tunnel_profiles(aid, frame, elev, g)
         half = size * heightmap.SQUARE / 2
         seat = _seat_for(frame, _roads_cell, tun, elev, (cx - half, cy - half, cx + half, cy + half), q)
+        if seat is not None and seat.key is None:
+            chunks = None  # This build alone consumes the stand-in ground and seat.
         part_s["seat"] = time.perf_counter() - seat_start
     bc = None
     if not provisional and ter_name is not None:     # (the disk's copy of a graded block: blockcache.py)
@@ -1539,7 +1541,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                                                                        for la, lo in rs]] for sid, rs in res[2]]},
                          lambda path, extra: (path, int(extra.get("n", 0)),
                                               [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs])
-                                               for sid, rs in extra.get("pads", [])]), wh)
+                                               for sid, rs in extra.get("pads", [])]), wh,
+                         cacheable=seat is None or seat.key is not None)
 
 
 def _md_versions(buildings=False):
@@ -1612,7 +1615,8 @@ def _where_enu(lat, lon, x0, y0, x1, y1, **settings):
         return None
 
 
-def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of, result_of, where=None, files_of=None):
+def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of, result_of, where=None, files_of=None,
+                  cacheable=True):
     """A tile written to out_dir as name (a JSON pointing to its shapes in vfs_dir) from the revisit cache (key k), or
     built (build() -> its result) and kept there when complete (its revisit.scope clean). extra_of(result): JSON data
     kept with it; result_of(vfs path of name, that data): the result again on a hit. The session's names (vfs_dir, the
@@ -1631,7 +1635,7 @@ def _revisit_tile(kind, k, aid, tx, ty, out_dir, vfs_dir, name, build, extra_of,
     with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
         res = build()
     keep, until = f0.kept_until()      # (keep: nothing it read failed or was missing; until: an answer it read expires)
-    if res is not None and revisit.ON and keep:
+    if res is not None and revisit.ON and keep and cacheable:
         try:
             with open(os.path.join(out_dir, name), encoding="utf-8") as f:
                 text = f.read()
@@ -2359,6 +2363,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     P.guardrail_rows, P.garage_sound, P.wells = guardrail_rows, garage_sound, oil_wells
     P.barrier_mesh, P.barrier_chunks = barrier_mesh, barrier_chunks     # (PR #471's median barriers)
     P.bus_col = _station_collision(frame, box, elev, getattr(_s, "md", None)) if buildings else None
+    if bands and bands.short:
+        P.surface_short = True  # Later skins also consume the provisional rail and tram chunks.
     P.turbines = turbine_rows
     P.scene = _scene
     return P
@@ -2636,7 +2642,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     deck_key = ("profiled-deck-slab-v1",) if _profiled_deck_slabs() else ()
     if deckseat.active():
         import heightmap
-        deck_key += (("seat-content", deckseat.FORMAT, float(heightmap.SQUARE)),)
+        deck_key += (("local-seat-content", deckseat.FORMAT, float(heightmap.SQUARE)),)
     de = ()
     if de_junctions:
         import designs
@@ -3059,7 +3065,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
         for n_ in sorted(blobs):
             dg.update(n_.encode() + b"\0" + blobs[n_])
         res[1]["h"] = dg.hexdigest()[:16]
-        if f0.complete:
+        if f0.complete and (seat is None or seat.key is not None):
             revisit.store(_s.cache_dir, "rskin", k, blobs, {"h": res[1]["h"]})
     except Exception as ex:          # (not kept rather than no skin)
         log.debug("revisit: skin of geotile %s not kept: %s: %s", tile.key, type(ex).__name__, ex)
@@ -3267,13 +3273,17 @@ def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None
             blob = fast._ef.cdae_shear(f.read(), float(e["pos"][2]), float(s[0]), float(s[1]), float(s[2]), piv)
         import roadsys
         import deckseat
+        import mapcells
         if what == "deck" and roadsys.STRUCTURES and zoom is not None and q:
             try:
                 blob = _deck_handover(blob, e["pos"], tile, frame, piv, aid, lat, lon, zoom, q, follow) or blob
             except Exception as ex:     # (the sheared deck as it was rather than none: logged, counted)
                 log.warning("deck hand-over: geotile %s anchor %s: %s: %s", tile.key, aid, type(ex).__name__, ex)
                 roadsys.HANDOVER_STATS["zone_errors"] += 1
-                if deckseat.active():
+                if isinstance(ex, OSError):
+                    import revisit
+                    revisit.fault()
+                elif deckseat.active() and not isinstance(ex, mapcells.CellBudgetExceeded):
                     raise
         name = f"rx_{aid}_{tile.key}_{what}.cdae"
         _write_bytes(os.path.join(out_dir, name), blob)
@@ -3317,12 +3327,7 @@ def _seat_for(frame, cell_fn, tunnels, elev, box, q):
             return roadsmod._block_ground_cut(tunnels, cell_fn, frame, la, lo, before, end_box)
         return pre, cut
 
-    import revisit
-    with revisit.scope() as reads:
-        seat = deckseat.Seat(frame, cell_fn, ground_for, q, _seat_tops, box)
-    if reads.n or reads.lidar:
-        raise deckseat.InputsUnavailable(f"incomplete deck seat inputs for {box}")
-    return seat
+    return deckseat.Seat(frame, cell_fn, ground_for, q, _seat_tops, box)
 
 
 def _anchor_drawn(aid, lat, lon, zoom, box):
@@ -3364,7 +3369,6 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
     a shape it does not take). follow: a list (old tops, new tops) is appended to, the drivable tops' up faces (k, 3, 3)
     in the anchor's world before and after (_skin_follow: the road drawn over them follows the rebuilt slab)."""
     import cdae
-    import deckseat
     import fast
     import geotiles
     import roadmesh as roadmeshmod
@@ -3406,8 +3410,6 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
     # the decks' ground ends, then (roads.MOUTH_HANDOVER) the underwater boxes' mouths: the floor slab's ends
     box = (x0, y0, x1, y1)
     deck_ends = roadsys.ends_for_box(fr, cell_fn, box) if tops[0] is not None else None
-    if tops[0] is not None and deck_ends is None and deckseat.active():
-        raise deckseat.InputsUnavailable("exact deck ends unavailable")
     mouth_ends = roadsmod.mouth_ends(tunnels, cell_fn, fr, box) if tops[1] is not None else None
     got = None
     W0, T0, M0 = W, T, M
@@ -3545,8 +3547,6 @@ def _handover_zone(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, box
     gy1 = min(max(b[3] for b in boxes), y1 + roadsys.HANDOVER_BACK_M)
     i0, j0 = int(np.floor(gx0 / s)), int(np.floor(gy0 / s))
     nx, ny = int(np.floor(gx1 / s)) - i0 + 2, int(np.floor(gy1 / s)) - j0 + 2
-    if nx * ny > HANDOVER_GRID_MAX and ref is None and deckseat.active():
-        raise deckseat.InputsUnavailable("exact deck exceeds the hand-over grid budget")
     if nx <= 1 or ny <= 1 or nx * ny > HANDOVER_GRID_MAX:
         return None
     zg = np.full((ny, nx), np.nan)

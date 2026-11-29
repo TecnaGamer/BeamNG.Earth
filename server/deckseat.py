@@ -2,8 +2,11 @@
 import functools
 import hashlib
 import os
+from itertools import chain
 
 import numpy as np
+
+import revisit
 
 ON = os.environ.get("BNE_DECK_SEAT", "on") != "off"
 FORMAT = 4
@@ -15,10 +18,6 @@ MAX_SOUP_TRIANGLES = 2_000_000
 def active():
     import roadsys
     return ON and roadsys.CEIL
-
-
-class InputsUnavailable(RuntimeError):
-    """The requested build needs a deck or ground input that could not be read."""
 
 
 def tile_elev(frame, sample, zoom, g, ground):
@@ -34,7 +33,7 @@ def tile_elev(frame, sample, zoom, g, ground):
 
 
 def tiles_of_box(frame, box):
-    """The geotiles (gx, gy) under the frame box, sorted."""
+    """The geotiles (gx, gy) under the frame box, sorted. Empty if the end exceeds the tile budget."""
     import geotiles
     x0, y0, x1, y1 = box
     la, lo, _u = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), np.zeros(4))
@@ -42,16 +41,17 @@ def tiles_of_box(frame, box):
     gxs, gys = [int(t[0]) for t in ts], [int(t[1]) for t in ts]
     west, east = min(gxs), max(gxs)
     width = 1 << geotiles.Z
-    xs = range(west, east + 1)
+    columns = [range(west, east + 1)]
     if east - west > width // 2:
-        xs = (*range(west + 1), *range(east, width))
-    if len(xs) * (max(gys) - min(gys) + 1) > 512:
-        raise InputsUnavailable("deck end spans too many geotiles")
-    return [(gx, gy) for gx in xs for gy in range(min(gys), max(gys) + 1)]
+        columns = [range(west + 1), range(east, width)]
+    rows = range(min(gys), max(gys) + 1)
+    if sum(map(len, columns)) * len(rows) > 512:
+        return []
+    return [(gx, gy) for gx in chain.from_iterable(columns) for gy in rows]
 
 
 class Seat:
-    """Plans for one job. Finish reading its inputs before publishing any of its plans."""
+    """Plans for one job. A snapshot built with stand-in inputs has no final cache key."""
 
     def __init__(self, frame, cell_fn, ground_for, q, tops_for, box):
         import heightmap
@@ -59,28 +59,31 @@ class Seat:
         self.q, self.s = float(q), float(heightmap.SQUARE)
         inputs = hashlib.sha256(repr((FORMAT, frame.lat0, frame.lon0, getattr(frame, "h0", 0.), self.q, self.s)).encode())
         self._raises, tops = {}, {}
-        for b in self._end_boxes(box):
-            nodes, hits = self._make(b, ground_for, tops_for, inputs)
-            for node, (target, before) in nodes.items():
-                delta = target - before
-                if delta > self._raises.get(node, 0.0):
-                    self._raises[node] = delta
-            for node, z in hits.items():
-                tops.setdefault(node, z)
+        with revisit.scope() as reads:
+            for b in self._end_boxes(box):
+                try:
+                    nodes, hits = self._make(b, ground_for, tops_for, inputs)
+                except OSError:  # An unavailable top or ground sample affects this end only.
+                    revisit.fault()
+                    continue
+                for node, (target, before) in nodes.items():
+                    delta = target - before
+                    if delta > self._raises.get(node, 0.0):
+                        self._raises[node] = delta
+                for node, z in hits.items():
+                    tops.setdefault(node, z)
         self._tops = [(i, j, tops[i, j]) for i, j in sorted(tops)]
         self._raise_extent = None
         if self._raises:
             indices = np.asarray(list(self._raises))
             self._raise_extent = ((indices.min(axis=0) - 1) * self.s, (indices.max(axis=0) + 1) * self.s)
-        self.key = ("deckseat", FORMAT, inputs.hexdigest())
+        self.key = ("deckseat", FORMAT, inputs.hexdigest()) if reads.complete else None
 
     def _end_boxes(self, box):
         """The canonical boxes of the hand-over ends round the frame box (their own, snapped out to the lattice)."""
         import roadsys
         ends = roadsys.ends_for_box(self.frame, self.cell_fn, box)
-        if ends is None:
-            raise InputsUnavailable("deck ends unavailable")
-        if not ends.count():
+        if ends is None or not ends.count():
             return []
         s = self.s
         out = set()
@@ -92,16 +95,17 @@ class Seat:
                 out.add(snapped)
         return sorted(out)
 
-    def _tile(self, tops_for, gx, gy, box, features):
+    def _tile(self, tops_for, gx, gy, box, features, nv, nt):
         """Read the faces needed by this end in the drawing tile's frame."""
         import geotiles
         got = tops_for(gx, gy, self.frame, box, features)
         if got[0] == "short":
-            raise InputsUnavailable(f"drawn deck tops unavailable for {(gx, gy)}")
-        if got[0] == "none" or not len(got[2]):
+            revisit.fault()
+            return "short", None, None, got[-1]
+        if got[0] in ("none", "budget") or not len(got[2]):
             return got[0], None, None, got[-1]
-        if len(got[1]) > MAX_SOUP_VERTICES or len(got[2]) > MAX_SOUP_TRIANGLES:
-            raise InputsUnavailable("deck tile exceeds the geometry budget")
+        if nv + len(got[1]) > MAX_SOUP_VERTICES or nt + len(got[2]) > MAX_SOUP_TRIANGLES:
+            return "budget", None, None, got[-1]
         xyz = np.asarray(got[1], np.float64)
         tf = geotiles.geobox(gx, gy).frame
         la, lo, h = tf.enu_to_geodetic(xyz[:, 0], xyz[:, 1], xyz[:, 2])
@@ -112,29 +116,32 @@ class Seat:
         import fast
         import heightmap
         import roadsys
-        sources = {}
-        ends = roadsys.ends_for_box(self.frame, self.cell_fn, b, sources)
-        if ends is None:
-            raise InputsUnavailable(f"deck ends unavailable for {b}")
         inputs.update(repr(b).encode())
-        inputs.update(ends.ceil([], []).input())
         s, q = self.s, self.q
         i0, j0 = int(np.floor(b[0] / s)), int(np.floor(b[1] / s))
         nx, ny = int(np.floor(b[2] / s)) - i0 + 2, int(np.floor(b[3] / s)) - j0 + 2
         if nx * ny > MAX_GRID_NODES:
-            raise InputsUnavailable(f"deck end grid exceeds {MAX_GRID_NODES} nodes")
+            return {}, {}
+        tiles = tiles_of_box(self.frame, b)
+        if not tiles:
+            return {}, {}
+        sources = {}
+        ends = roadsys.ends_for_box(self.frame, self.cell_fn, b, sources)
+        if ends is None:
+            return {}, {}
+        inputs.update(ends.ceil([], []).input())
         P, T = [], []
         nv = nt = 0
         features = sorted({fid for x, y in ends.points() if b[0] <= x <= b[2] and b[1] <= y <= b[3]
                            for fid in sources.get((x, y), ())})
         inputs.update(repr(features).encode())
-        for gx, gy in tiles_of_box(self.frame, b):
-            status, points, tris, chain = self._tile(tops_for, gx, gy, b, features)
+        for gx, gy in tiles:
+            status, points, tris, chain = self._tile(tops_for, gx, gy, b, features, nv, nt)
             inputs.update(repr((gx, gy, status, chain)).encode())
+            if status in ("short", "budget"):
+                return {}, {}
             if points is not None:
                 nt += len(tris)
-                if nv + len(points) > MAX_SOUP_VERTICES or nt > MAX_SOUP_TRIANGLES:
-                    raise InputsUnavailable("deck end exceeds the geometry budget")
                 P.append(points)
                 T.append(tris + nv)
                 nv += len(points)
@@ -210,42 +217,46 @@ class Seat:
 
 
 class ContentBands:
-    """Conservative footprints for anchor-free content. Test a complete source run before tiling it.
-
-    The snapped end boxes enclose every possible raised node. A square on either side can
-    interpolate that node. Keep the neighbouring cell's boxes for spans with remote supports.
-    """
+    """One content geotile's deck bands in the fixed frame of its parent road cell."""
 
     def __init__(self, frame, cell_fn):
-        import geotiles
-        import roadsys
-        import heightmap
-        self.frame = frame
+        self.frame, self.cell_fn = frame, cell_fn
+        self.short = False
 
-        @functools.lru_cache(maxsize=64)
-        def boxes(key):
-            origin = geotiles.frame(key.x, key.y, key.z)
-            ends = roadsys.ends_of_cell(origin, cell_fn, key)
-            if ends is None:
-                raise InputsUnavailable(f"deck ends unavailable for {key}")
-            return origin, ends.boxes(2.0 * heightmap.SQUARE)
-        self.boxes = boxes
+    @functools.cached_property
+    def boxes(self):
+        import geotiles
+        import heightmap
+        import mapcells
+        import roadsys
+        # A z17 geotile lies wholly in its centre's z14 cell. Its 3 x 3 includes
+        # the neighbouring abutments that can reach it, even on a cell boundary.
+        key = mapcells.cell_of(self.frame.lat0, self.frame.lon0)
+        origin = geotiles.frame(key.x, key.y, key.z)
+        with revisit.scope() as reads:
+            ends = roadsys.ends_of_cell(origin, self.cell_fn, key)
+        self.short = not reads.complete
+        boxes = [] if ends is None else ends.boxes(2.0 * heightmap.SQUARE)
+        if not boxes:
+            return origin, []
+        # A long bridge in these cells may also carry its far endpoint. Only
+        # seat squares in the local discovery region can affect this content.
+        x0, y0, x1, y1 = roadsys.end_region(origin, key)
+        return origin, [b for b in boxes
+                        if b[2] >= x0 and b[0] <= x1 and b[3] >= y0 and b[1] <= y1]
 
     def candidates(self, xy, pad):
-        """Compare the footprint and each band's boxes in the map cell's fixed frame."""
+        """Intersect whole units against the local bands, regardless of the length of the unit."""
         import geotiles
-        import mapcells
-        lo, hi = xy.min(axis=0), xy.max(axis=0)
-        for key in mapcells.cells_for_frame_box(self.frame, (*lo, *hi), pad, max_cells=128):
-            frame, boxes = self.boxes(key)
-            if not boxes:
-                continue
-            points = geotiles.world_xy_map(self.frame, frame, xy)
-            x0, y0 = points.min(axis=0) - pad
-            x1, y1 = points.max(axis=0) + pad
-            for a, b, c, d in boxes:
-                if c >= x0 and d >= y0 and a <= x1 and b <= y1:
-                    yield points, (a - pad, b - pad, c + pad, d + pad)
+        frame, boxes = self.boxes
+        if not boxes:
+            return
+        points = geotiles.world_xy_map(self.frame, frame, xy)
+        x0, y0 = points.min(axis=0) - pad
+        x1, y1 = points.max(axis=0) + pad
+        for a, b, c, d in boxes:
+            if c >= x0 and d >= y0 and a <= x1 and b <= y1:
+                yield points, (a - pad, b - pad, c + pad, d + pad)
 
     def intersects(self, points, pad=0.0, filled=False):
         """True for a source line crossing an end box, or a filled unit whose bounds overlap it."""
