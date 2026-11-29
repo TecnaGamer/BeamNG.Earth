@@ -1,4 +1,4 @@
--- BeamNG.Earth v1.4 M4 in-game probes (docs/V1_4_SPEC.md 3.5 "Prerequisite probes", section 7):
+-- BeamNG.Earth v1.4 M4 in-game probes (docs/SPECS.md 3.5 "Prerequisite probes", section 7):
 --   P2 (extended)  512² re-import into the live 1024² block and back: first and steady-state import
 --                  ms with and without the layer map, reloadCollision ms, the collidable extent by
 --                  castRayStatic ([c-512, c+510] after the switch, [c-1024, c+1022] after the way

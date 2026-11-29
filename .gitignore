@@ -20,6 +20,8 @@ docs/research/*.jsonl
 
 # agent worktrees
 .claude/
+.freebuff/
+
 !/.claude/
 /.claude/*
 !/.claude/skills/

@@ -1,6 +1,6 @@
 """Protocol 4 agreement between the server (earthd.py) and the mod (core.lua, farfield.lua,
 lattice.lua, follow.lua, ...), checked from both sides against one table, the data file server/protocol_table.json
-(docs/V1_3_SPEC.md E over docs/V1_2_DESIGN.md §7 as amended by §12; server/README.md documents the same table):
+(docs/SPECS.md E over docs/SPECS.md §7 as amended by §12; server/README.md documents the same table):
 
   - every message the mod builds (net.send constructors in core.lua) has exactly the table's
     fields, and every field the server reads exists in the table;
@@ -10,17 +10,17 @@ lattice.lua, follow.lua, ...), checked from both sides against one table, the da
     reads (msg.X / tr.X in its Lua) is in the table;
   - the constants both sides must share (protocol/format, lattice, quantum, terrain-follow rule,
     tile grid, material name and file, paths), and the material loading order in the mod;
-  - the tile layouts (docs/V1_4_SPEC.md §3.1 M1): FORMAT 3 (32 cells) and 4 (64 cells) on both
+  - the tile layouts (docs/SPECS.md §3.1 M1): FORMAT 3 (32 cells) and 4 (64 cells) on both
     sides, hello.cells and far_tile.tex with FORMAT 4 only, crossover.defaultErr (under luajit) and
     the exact level for both cell counts, the governor kind of every texture size;
-  - the terrain block sizes (docs/V1_4_SPEC.md §3.5 M4): both follow tables by the block's width (2 km
+  - the terrain block sizes (docs/SPECS.md §3.5 M4): both follow tables by the block's width (2 km
     and 1 km, with the fast mode) and the staleness distances on both sides, hello.blockSize and
     squareSize always, the mod accepting both, terrain.size the session's, the mod's layer / flat maps
     per size, setBlockSize first in hello;
-  - the horizon (docs/V1_4_SPEC.md §3.6 M1h): hello.horizon and status.radius with --horizon only, the
+  - the horizon (docs/SPECS.md §3.6 M1h): hello.horizon and status.radius with --horizon only, the
     mod's visibleDistance margin and the sky's planet radius against the server's (horizon.lua), the
     mod reacting to both (core.lua);
-  - protocol 4 (docs/V1_3_SPEC.md E): hello.nearVisual values; a textured far_tile's material
+  - protocol 4 (docs/SPECS.md E): hello.nearVisual values; a textured far_tile's material
     name (bngEarthSat_<anchorId>_<key, '-' as 'm'>) is the one inside its .cdae (the mod's
     Material maps onto it by mapTo), its texture is a DXT1 DDS with a full mip chain next to the
     shape (same stem), UV0 spans the footprint with v flipped as the engine stores it (row 0 of
@@ -415,7 +415,7 @@ class CacheAgreementTest(unittest.TestCase):
 
 class HorizonAgreementTest(unittest.TestCase):
     def test_horizon_constants_and_mod(self):
-        """M1h (docs/V1_4_SPEC.md §3.6): the sky's planet radius is the tiles' sphere, the mod's
+        """M1h (docs/SPECS.md §3.6): the sky's planet radius is the tiles' sphere, the mod's
         visibleDistance margin is the server's (radius + 10 %), and core.lua reads hello.horizon first
         thing after the block size and status.radius on every status; horizon.lua re-applies
         LevelInfo with postApply (in-game: without it the engine keeps the level's value)."""
@@ -477,7 +477,7 @@ class ConstantsTest(unittest.TestCase):
         self.assertLess(2 * heightmap.half_extent(ff.TERRAIN_BLOCK) - heightmap.valid(ff.TERRAIN_BLOCK), ff.BASE)
 
     def test_exact_level(self):
-        """The mod's exactMiss metric (farfield.lua, V1_4_SPEC 3.0 M0): the exact level is the finest
+        """The mod's exactMiss metric (farfield.lua, SPECS.md 3.0 M0): the exact level is the finest
         mesh level, whose vertices are the far field's 2 m lattice (every second physics sample), and the lookup
         reaches the coarsest
         level. (M1: the 64-cell layout makes L-1 exact; the mod's setExactLevel(-1) from hello.cells.)"""
@@ -540,7 +540,7 @@ class ConstantsTest(unittest.TestCase):
         self.assertEqual(earthd.READY_STEPS, F["READY_STEPS"])
 
     def test_follow_tables_per_block_size(self):
-        """M4 (docs/V1_4_SPEC.md §3.5): the server's predicted follow rule per block width is the mod's
+        """M4 (docs/SPECS.md §3.5): the server's predicted follow rule per block width is the mod's
         table (flat *_1024 (2 km) / *_512 (1 km) constants) on both sides, including the 1 km fast mode; each
         table keeps the player EDGE_MARGIN inside the collidable edge; the default stays 1024 samples."""
         F = modsim.FOLLOW
@@ -1037,7 +1037,7 @@ class MeshImageryMessagesTest(ServerMessagesTest):
 
 
 class MeshImagery64MessagesTest(MeshImageryMessagesTest):
-    """The same with --cells 64 (docs/V1_4_SPEC.md §3.1 M1): FORMAT 4, hello.cells, far_tile.tex."""
+    """The same with --cells 64 (docs/SPECS.md §3.1 M1): FORMAT 4, hello.cells, far_tile.tex."""
     cells = 64
 
 
@@ -1049,7 +1049,7 @@ class MeshImagery64Block2kmMessagesTest(MeshImagery64MessagesTest):
 
 
 class MeshImagery64HorizonMessagesTest(MeshImagery64MessagesTest):
-    """The same with --horizon (docs/V1_4_SPEC.md §3.6 M1h): hello.horizon, status.radius, tiles up to
+    """The same with --horizon (docs/SPECS.md §3.6 M1h): hello.horizon, status.radius, tiles up to
     L10 with the coarse textures."""
     horizon = True
 

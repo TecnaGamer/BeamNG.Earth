@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""BeamNG.Earth companion server (protocol 4). See docs/V1_3_SPEC.md, docs/V1_2_DESIGN.md
-(and V1_1_SPEC.md).
+"""BeamNG.Earth companion server (protocol 4). See docs/SPECS.md, docs/SPECS.md
+(and SPECS.md).
 
     python3 server/earthd.py [--port 47613] [--user-dir DIR] [--cache-dir DIR] [--far-format cdae|dae]
                              [--imagery usgs,eox2016|off] [--near-visual mesh|terrain]
@@ -15,16 +15,16 @@ dynamic-LOD tile field (down to 64 m tiles on the physics lattice in mesh mode) 
 satellite textures, streamed as swap groups, and writes them into
 <user-dir>/temp/beamngEarth/<sessionId>/.
 
-Tile layout (docs/V1_4_SPEC.md §3.1, M1): --cells 64 (the default in mesh mode since probe P8
+Tile layout (docs/SPECS.md §3.1, M1): --cells 64 (the default in mesh mode since probe P8
 passed) makes every tile 64 x 64 cells, FORMAT 4, with the exact level L-1, hello.cells and
 far_tile.tex; --cells 32 (and terrain mode) is the v1.3.1 layout, FORMAT 3.
 
-Terrain block (docs/V1_4_SPEC.md §3.5, M4): --block 512 (mesh mode only; the default there since the
+Terrain block (docs/SPECS.md §3.5, M4): --block 512 (mesh mode only; the default there since the
 in-game probes P2, P7 and P11 passed; Server() keeps 1024) makes the physics block 512² (collidable [c-512, c+510]) on
 a 128 m centre grid, sends hello.blockSize and terrain.size 512, and predicts the mod's 512 follow
 table (FOLLOW_RULES, with its fast mode above 150 m/s) for the prefetch.
 
-Horizon (docs/V1_4_SPEC.md §3.6 "Radius", M1h): --horizon (mesh mode only; off by default until the
+Horizon (docs/SPECS.md §3.6 "Radius", M1h): --horizon (mesh mode only; off by default until the
 in-game probe P12 passes) replaces the 80 km square by a disc out to the line-of-sight horizon: the
 eye's height above sea level from the pose (camera z in the anchor frame, whose h0 is sea level),
 zmax from a coarse DEM pass per anchor (farfield.horizon_grid, in its own worker), RADIUS =
@@ -525,7 +525,7 @@ TERRAIN_STUCK_S = 90.0      # s: a terrain request still building this long is l
 HM_KEEP_COMMITTED = 3       # the current terrain and the last two
 HM_KEEP_SENT = 2            # terrains handed to the mod but maybe not committed yet
 # Generated far-tile files kept per server, by layout: a 64-cell tile is ~3.7x the bytes (348 KB)
-# and a pose needs ~300 tiles instead of ~811 (docs/V1_4_SPEC.md §3.1).
+# and a pose needs ~300 tiles instead of ~811 (docs/SPECS.md §3.1).
 TILE_CACHE = {32: 6000, 64: 2500}
 TILE_EVICT_SLACK = 0.05         # a full far-tile cache is evicted this far under its cap at once (Server._tile_done)
 HM_THREADS = 4
@@ -831,7 +831,7 @@ class FollowRule:
         return fast._ef.follow_mode(self, (vx, vy))
 
 
-# By the block's width in metres (heightmap.grid): docs/V1_4_SPEC.md §3.5 (M4): the 1 km block (collidable
+# By the block's width in metres (heightmap.grid): docs/SPECS.md §3.5 (M4): the 1 km block (collidable
 # [c-512, c+510] at 2 m, c+511 at 1 m) on a 128 m grid: prepare at 128 m, lead 5 s (was 2: 2026-10-15, fewer moves),
 # reach 510 - 250 = 260 m; fast mode above 150 m/s: lead 3 s, reach 510 - 90 = 420 m, prepare test 0.75 s ahead; the
 # prefetch starts 28 m before the prepare distance. 2 km: the v1.3.1 block.
@@ -907,7 +907,7 @@ IMAGERY_PREFETCH_SPARE = int(os.environ.get("BNGE_PREFETCH_SPARE", "0"))
 PREFETCH_SPARE_AGAIN_S = 5.0
 PREFETCH_SPARE_PER_PASS = 40    # (at most this many of them a pass of the loop: its time on the event loop)
 PREFETCHED_MAX = 8192       # tiles remembered as prefetched (a connection's record starts again past this)
-# status.backlog (docs/V1_4_SPEC.md §3.0, §4): every status message carries the number of desired
+# status.backlog (docs/SPECS.md §3.0, §4): every status message carries the number of desired
 # tiles of the current anchor not shown yet. Status messages only go out on events (v1.3.1); with
 # --status-interval S > 0 the last status is also re-sent from on_pose at most every S seconds
 # while the backlog changed, so tools/drive.py can sample it (M0 harness runs use 1).
@@ -943,7 +943,7 @@ MAP_RETEX_BOOST = 4         # the 3D map open: RETEX_INFLIGHT and RETEX_RATE tim
 RETEX_INFLIGHT = 2         # (2: the 3D map's quick textures sharpen as their photos come, 2026-11-07)
 RETEX_REPEAT = 3
 SNOW_HIST_MAX = 64          # snow generations whose fields are kept (Server._snow_since; older: made again)
-# Shown in the mod's UI (V1_3_SPEC §C), after the imagery credits.
+# Shown in the mod's UI (SPECS.md §C), after the imagery credits.
 ELEVATION_CREDIT = "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen"
 
 log = logging.getLogger("earthd")
@@ -1070,7 +1070,7 @@ def predict_centre(px, py, vx, vy, lead, reach=FOLLOW_REACH, grid=heightmap.GRID
 
 
 def predict_request(px, py, vx, vy, cx, cy, rule=FOLLOW_RULES[2048.0], at=None):
-    """The centre the mod will ask for (V1_1_SPEC 4 prefetch): where a player moving
+    """The centre the mod will ask for (SPECS.md 4 prefetch): where a player moving
     straight at (vx, vy) leaves the FOLLOW_PREPARE box around the block centre, then the
     mod's own target rule there. (Spec 4 suggests snap256(p + v*6 s); predicting the mod's
     exact request instead avoids builds that are never asked for.) rule: the block size's
@@ -9501,7 +9501,7 @@ class Connection:
             task.cancel()
 
     def backlog(self):
-        """status.backlog: desired tiles of the current anchor that are not shown yet (V1_4_SPEC §4)."""
+        """status.backlog: desired tiles of the current anchor that are not shown yet (SPECS.md §4)."""
         return self._far().backlog(self.active)
 
     def status(self, text):
@@ -13272,13 +13272,13 @@ def main():
                          "mesh layout with the physics block drawn as the near ground (aerial photo base colour, "
                          "surface detail textures)")
     ap.add_argument("--cells", type=int, choices=farfield.CELL_COUNTS, default=None,
-                    help="tile cells per edge: 64 = docs/V1_4_SPEC.md M1 (FORMAT 4, exact level L-1; the "
+                    help="tile cells per edge: 64 = docs/SPECS.md M1 (FORMAT 4, exact level L-1; the "
                          "default in mesh mode), 32 = the v1.3.1 layout (FORMAT 3; terrain mode always)")
     ap.add_argument("--block", type=int, choices=BLOCK_SIZES, default=None,
                     help="terrain block samples per edge (heightmap.SQUARE apart, 1 m): 1024 = 1 km on a 128 m grid "
                          "(the default), 2048 = 2 km on a 256 m grid (mesh mode only)")
     ap.add_argument("--horizon", action=argparse.BooleanOptionalAction, default=None,
-                    help="docs/V1_4_SPEC.md M1h: the far field out to the line-of-sight horizon (a disc up to "
+                    help="docs/SPECS.md M1h: the far field out to the line-of-sight horizon (a disc up to "
                          "1500 km from the eye's height above sea level and the terrain in sight, L10 tiles, "
                          "per-tile horizon cull; hello.horizon, status.radius; mesh mode only; on by default in "
                          "mesh mode since 2026-10-11, --no-horizon for the fixed far radius)")

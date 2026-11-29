@@ -1,7 +1,7 @@
 """The Python model of the mod (modsim.py) against the mod's own Lua, under luajit:
   - governor.lua, follow.lua and rebase.lua on a deterministic pseudo-random schedule
     (lua/modsim_trace.lua), the tables they start with (the 1 km block, 1024 x 1 m), then (M4,
-    docs/V1_4_SPEC.md §3.5) the 2 km ones after configure(1024, 2.0) (an old server's v1.3.1 block) and the
+    docs/SPECS.md §3.5) the 2 km ones after configure(1024, 2.0) (an old server's v1.3.1 block) and the
     1 km ones again after configure(1024, 1.0): fast mode, the commit-time re-check, the stale-anchor rule;
   - farfield.lua (with the offline engine stubs of mod/tests/stubs.lua and the real governor) on a
     scripted far-field session built with the server's own selection and swap grouping

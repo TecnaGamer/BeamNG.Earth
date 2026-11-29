@@ -1,5 +1,5 @@
 -- luajit mod/tests/test_horizon.lua
--- beamngEarth/horizon.lua (docs/V1_4_SPEC.md 3.6 M1h): the visibleDistance target (+10 %, the
+-- beamngEarth/horizon.lua (docs/SPECS.md 3.6 M1h): the visibleDistance target (+10 %, the
 -- minimum, the hysteresis), LevelInfo with postApply, and the sky's planet radius applied and
 -- restored (stubbed scene objects).
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')

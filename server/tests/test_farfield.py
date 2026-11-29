@@ -174,7 +174,7 @@ class SelectionTest(unittest.TestCase):
         self.assertIn((1, 3, 0), prev)
         tiles, prev = ff.select(-450.0, 0.0, forced, prev)
         self.assertNotIn((1, 3, 0), prev)
-        self.assertGreaterEqual(ff.HYSTERESIS, 0.25)            # V1_3_SPEC §D: band >= 25 %
+        self.assertGreaterEqual(ff.HYSTERESIS, 0.25)            # SPECS.md §D: band >= 25 %
 
     def test_hold(self):
         forced = [ff.Block(0.0, 0.0).bbox]
@@ -255,7 +255,7 @@ class SelectionTest(unittest.TestCase):
 
 
 class LayoutTest(unittest.TestCase):
-    """docs/V1_4_SPEC.md §3.1 (M1): the layout object; nothing reads a module setting."""
+    """docs/SPECS.md §3.1 (M1): the layout object; nothing reads a module setting."""
 
     def test_layouts(self):
         v, m = ff.V131, ff.Layout(64)

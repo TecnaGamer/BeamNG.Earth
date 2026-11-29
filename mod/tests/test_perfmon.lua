@@ -1,4 +1,4 @@
--- luajit mod/tests/test_perfmon.lua  (perfmon.lua: frame statistics; V1_4_SPEC 3.0 harness tags)
+-- luajit mod/tests/test_perfmon.lua  (perfmon.lua: frame statistics; SPECS.md 3.0 harness tags)
 -- A frame interval after tagHarness() (the MCP work of a test harness) is counted apart and left
 -- out of every other statistic.
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')

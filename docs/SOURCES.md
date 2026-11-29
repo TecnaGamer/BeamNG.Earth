@@ -28,7 +28,7 @@ route; everywhere else they are used as listed. The source names remain the iden
 cached files and `NO_PROXY`. Signed URLs, requests with an Authorization header and proxied requests keep their
 original endpoint. Other providers still need their own IPv6 support.
 For the OpenStreetMap keys read by the server and weekly data builders, see the
-[OSM tag inventory](docs/OSM_TAGS.md) and [Taginfo project file](docs/taginfo.json).
+[OSM tag inventory](OSM_TAGS.md) and [Taginfo project file](taginfo.json).
 
 | Source | Address | What it builds | If it does not answer | Status line |
 |---|---|---|---|---|

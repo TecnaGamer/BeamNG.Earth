@@ -1,4 +1,4 @@
--- luajit mod/tests/test_governor.lua  (main-thread frame governor, V1_2_DESIGN 5.4, 5.7)
+-- luajit mod/tests/test_governor.lua  (main-thread frame governor, SPECS.md 5.4, 5.7)
 local T = dofile((arg[0]:match('^(.*)[/\\]') or '.') .. '/testlib.lua')
 local governor = require('beamngEarth/governor')
 
@@ -238,7 +238,7 @@ do
   T.check(u == 0 or s <= g.b + g:maxUnit() + 1e-9, 'motion counts against the frame cap')
 end
 
--- M1 (docs/V1_4_SPEC.md 3.1): textured 64-cell tiles carry their texture size (far_tile.tex), and the
+-- M1 (docs/SPECS.md 3.1): textured 64-cell tiles carry their texture size (far_tile.tex), and the
 -- unit kind follows it; priors scale today's cdaeTex by texture area until probe P8 measures them
 do
   T.check(governor.texKind(128) == 'cdaeTex128' and governor.texKind(256) == 'cdaeTex256'

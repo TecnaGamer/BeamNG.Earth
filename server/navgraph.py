@@ -204,7 +204,7 @@ def rough_road(feats, i):
 
 
 # Corridor-specific longitudinal rumble strip inventories are not available in OSM. This deliberately narrow
-# country/road heuristic uses the road agency guidance documented in docs/RUMBLE_STRIPS.md.
+# country/road heuristic uses the road agency guidance documented in docs/ROAD_GEOMETRY.md.
 RUMBLE_COUNTRIES = {"AU", "NZ", "US"}
 RUMBLE_RURAL_CLASSES = {"trunk", "primary", "secondary"}
 
@@ -881,7 +881,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             "trafficProfile": _traffic_profile(frame, density_lines, cx, cy), "mph": bool(mph)}
 
 
-# Adaptive traffic (PR #728 / #773, ProxyFirewall202; traffic.py, docs/ADAPTIVE_TRAFFIC.md): the graph carries a
+# Adaptive traffic (PR #728 / #773, ProxyFirewall202; traffic.py, docs/TRAFFIC.md): the graph carries a
 # population profile of its centre, from the drivable road length within traffic.SAMPLE_RADIUS_M (tracks and busways
 # left out: farm tracks are not traffic roads), the road nearest the centre (a divided one doubles it) and the nearest
 # populated place (settlements.py). The mod uses it only with its Adaptive traffic amount setting on.

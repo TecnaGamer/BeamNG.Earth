@@ -1,4 +1,4 @@
-"""Satellite imagery for the visual tiles (docs/V1_3_SPEC.md §A).
+"""Satellite imagery for the visual tiles (docs/SPECS.md §A).
 
 Sources (all Web-Mercator XYZ, 256 px tiles, no key; verified 2026-10-10):
   usgs     USGS The National Map ImageryOnly. Public domain. US only, z <= 16 (~1.9 m/px at 36 N).
@@ -294,7 +294,7 @@ DEFAULT_CHAIN = ("md6in", *imagery_regional.REGIONAL, *(("bcortho",) if os.envir
                  "naipusda", "naip", "usgs", "eox2016")
 # Names --imagery still accepts and leaves out: EOX's 2023 mosaic (CC BY-NC-SA 4.0, dropped 2026-11-23)
 RETIRED = ("eox2023",)
-# The line the mod shows (V1_3_SPEC §C), for the default chain: every source's own credit, EOX's in
+# The line the mod shows (SPECS.md §C), for the default chain: every source's own credit, EOX's in
 # its June 2026 wording (docs/research/2026-10-10-rate-limits.md: "EOxCloudless https://cloudless.eox.at
 # by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016 & 2017)").
 def _attribution(srcs):

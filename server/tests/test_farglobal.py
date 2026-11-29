@@ -1,4 +1,4 @@
-"""Global far tiles (geotiles phase 3b, docs/V1_4_SPEC.md 3.7 M6 on the geotiles grid; farfield.select_global,
+"""Global far tiles (geotiles phase 3b, docs/SPECS.md 3.7 M6 on the geotiles grid; farfield.select_global,
 earthfast farglobal.rs): far levels from 3 up as Web-Mercator tiles made in their own frames, the anchor's quadtree
 (L <= 2) in the refined finest ones, its nodes across that region's edge cut to each global tile (pieces).
 

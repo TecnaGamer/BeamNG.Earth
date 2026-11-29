@@ -6825,6 +6825,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(ecef_to_frame, m)?)?;
     m.add_function(wrap_pyfunction!(enu_rings, m)?)?;
     m.add_function(wrap_pyfunction!(simplify::simplify_rings, m)?)?;      // (670: mapgeom's rings, one call)
+    m.add_function(wrap_pyfunction!(simplify::simplify_indices, m)?)?;    // (671: sidewalks' open polyline)
+    m.add_function(wrap_pyfunction!(simplify::simplify_polyline, m)?)?;   // (671: roads' open polyline, heights too)
     m.add_function(wrap_pyfunction!(enu_bounds, m)?)?;
     // (500: enu_rings / enu_bounds, mapgeom's many-ring conversions)
     m.add_function(wrap_pyfunction!(subpoly::sub_polyline, m)?)?;
@@ -8032,6 +8034,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_mouth_aprons, m)?)?;
     // 669 (668 is dev's Earth Radio): shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal
     // hoods and t1k round 4's shared shell cuts at diverging lanes (tunnelchain.rs), on dev's 668
-    m.add("VERSION", 670)?;         // (670: simplify.rs, the polygon and building rings' Ramer-Douglas-Peucker)
+    m.add("VERSION", 671)?;         // (671: simplify.rs also the open polylines: sidewalks and roads)
     Ok(())
 }

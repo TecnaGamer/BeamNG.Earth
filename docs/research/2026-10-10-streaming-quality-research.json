@@ -102,7 +102,7 @@
    },
    {
     "claim": "The terrain block's sample grid is not world-locked. squareSize = 2048/1022 \u2248 2.00391 m and the centre moves in 256 m steps, which is 127.75 samples, a non-integer shift. Every re-import therefore samples the DEM at new positions, and the per-terrain zBase/maxHeight changes the 16-bit height quantisation. Both move the ground under the car slightly.",
-    "evidence": "docs/V1_1_SPEC.md \u00a71a ('squareSize s = 2048/1022 m (\u22482.00391)', 'block centre... multiple of 256 m', 'zBase/maxHeight are per terrain'). Arithmetic: 256/2.0039139 = 127.75.",
+    "evidence": "docs/SPECS.md \u00a71a ('squareSize s = 2048/1022 m (\u22482.00391)', 'block centre... multiple of 256 m', 'zBase/maxHeight are per terrain'). Arithmetic: 256/2.0039139 = 127.75.",
     "verified": true,
     "relevance": "This is the clipmap lesson applied to us. With exact 2 m spacing, 256 m shifts (exactly 128 samples) and a fixed per-anchor height quantum, the overlapping 75% of the block would be bit-identical after re-import. The 16-bit quantisation detail of TerrainBlock is inferred."
    }

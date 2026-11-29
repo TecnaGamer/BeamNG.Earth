@@ -10,8 +10,8 @@ The launcher, the installer and ``start.py`` print through this module, so a sta
      ○ game     waiting for BeamNG.drive
 
 ``✓`` done, ``•`` working (with a spinner while it lasts), ``○`` waiting, ``!`` attention, ``✗`` stopped. Colour is
-used only for that mark and the wordmark, so a redirected log stays readable, and it is switched off when the output
-is not a terminal, when ``NO_COLOR`` is set or when ``TERM=dumb``.
+used for the wordmark, progress marks and tagged server alerts, so redirected logs stay readable. It is switched off
+when the output is not a terminal, when ``NO_COLOR`` is set or when ``TERM=dumb``.
 """
 import os
 import sys
@@ -31,7 +31,7 @@ MARKS = {"ok": ("✓", GREEN), "busy": ("•", CYAN), "wait": ("○", DIM), "war
 # the same marks where the console's code page has no glyph for them (a Windows console on cp437 / cp1252)
 ASCII = {"ok": ("+", GREEN), "busy": ("*", CYAN), "wait": (".", DIM), "warn": ("!", YELLOW),
          "bad": ("x", RED), "info": ("-", DIM)}
-LABEL = 10          # the column the values start in
+LABEL = 14          # label column; two extra spaces separate it from the value
 SPIN = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 SPIN_ASCII = "|/-\\"
 
@@ -86,6 +86,10 @@ class Screen:
             return text
         return "".join(codes) + text + RESET
 
+    @staticmethod
+    def _label(label):
+        return f"{str(label).rstrip():<{LABEL}}  "
+
     def write(self, text=""):
         try:
             self.stream.write(text + "\n")
@@ -115,7 +119,7 @@ class Screen:
         text = str(value)
         if state == "wait":
             text = self._paint(text, DIM)
-        self.write("  " + self._paint(mark, colour) + " " + f"{label:<{LABEL}}" + text)
+        self.write("  " + self._paint(mark, colour) + " " + self._label(label) + text)
 
     def note(self, text=""):
         """A remark under the current step (indented, dim): one line, the detail that matters."""
@@ -155,11 +159,11 @@ class _Waiting:
         self.t0 = time.perf_counter()
         s = self.screen
         if s.stream.isatty():               # (a spinner only where a cursor can go back over the line)
-            s.write("  " + s._paint(s.marks["busy"][0], CYAN) + " " + f"{self.label:<{LABEL}}" + str(self.value))
+            s.write("  " + s._paint(s.marks["busy"][0], CYAN) + " " + s._label(self.label) + str(self.value))
             self.thread = threading.Thread(target=self._spin, name="spinner", daemon=True)
             self.thread.start()
         else:
-            s.write("  " + f"{self.label:<{LABEL}}" + str(self.value) + " ...")
+            s.write("  " + s._label(self.label) + str(self.value) + " ...")
         return self
 
     def _spin(self):
@@ -170,7 +174,7 @@ class _Waiting:
             frame = frames[i % len(frames)]
             i += 1
             try:
-                s.stream.write("\r  " + s._paint(frame, CYAN) + " " + f"{self.label:<{LABEL}}" + str(self.value))
+                s.stream.write("\r  " + s._paint(frame, CYAN) + " " + s._label(self.label) + str(self.value))
                 s.stream.flush()
             except (OSError, ValueError):
                 return
@@ -190,7 +194,7 @@ class _Waiting:
                 s.stream.write("\r")
             except (OSError, ValueError):
                 pass
-        s.write("  " + s._paint(mark, colour) + " " + f"{self.label:<{LABEL}}" + str(self.value)
+        s.write("  " + s._paint(mark, colour) + " " + s._label(self.label) + str(self.value)
                 + s._paint(tail, DIM))
 
     def __exit__(self, *exc):

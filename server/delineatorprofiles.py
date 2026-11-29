@@ -1,6 +1,6 @@
 """Roadside delineator deployment, separate from the country's model family.
 
-See docs/DELINEATOR_RESEARCH.md for sources, dates and modelling assumptions.
+See docs/ROAD_GEOMETRY.md for sources, dates and modelling assumptions.
 Spacing on equipped roads is not a national coverage percentage. Road class,
 width and mapped speed are proxies where traffic counts are unavailable.
 Unverified countries explicitly retain the v3 trial, rather than inheriting

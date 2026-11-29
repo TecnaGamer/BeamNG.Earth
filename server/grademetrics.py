@@ -1,4 +1,4 @@
-"""How good the graded roads' heights are: the numbers a change to grading is judged by (docs/VERTICAL_SOLVER_RFC.md,
+"""How good the graded roads' heights are: the numbers a change to grading is judged by (docs/ROAD_GEOMETRY.md,
 step 1; tools/grade_metrics.py runs them on real places).
 
 Everything here reads finished plans ([(fid, grading.Plan)], one planning region's frame) and changes nothing. Pure.

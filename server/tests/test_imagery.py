@@ -1,4 +1,4 @@
-"""server/imagery.py (docs/V1_3_SPEC.md §A): reprojection (a known lat/lon lands on the right
+"""server/imagery.py (docs/SPECS.md §A): reprojection (a known lat/lon lands on the right
 texel), the source chain with coverage detection (404 / blank tiles), the disk cache with
 remembered 404s (and their TTL), unreachable sources (netfetch circuit breakers), prefetch
 priorities, the tone curve and the DXT1 DDS with its mip chain. Synthetic tile servers behind a

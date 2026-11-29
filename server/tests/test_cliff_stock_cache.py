@@ -3,6 +3,8 @@ import os as _os, sys as _sys  # (server/ and the repo root, run from anywhere: 
 _sys.path[:0] = [p for p in (_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))),
                              _os.path.dirname(_os.path.dirname(_os.path.dirname(_os.path.abspath(__file__)))))
                  if p not in _sys.path]
+_sys.path.insert(0, _os.path.join(_os.path.dirname(_os.path.dirname(_os.path.dirname(
+    _os.path.abspath(__file__)))), "app"))   # app/: the launcher's modules
 import json
 import os
 from pathlib import Path

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""GE-side drive harness for speed-dependent in-game tests (docs/V1_4_SPEC.md 3.0, M0).
+"""GE-side drive harness for speed-dependent in-game tests (docs/SPECS.md 3.0, M0).
 
 tools/sim_drive.py stepped the car with MCP set_position (spawn.safeTeleport: a reset per step,
 velocity 0, slower than nominal, and its screenshots made > 50 ms frames by themselves). This one

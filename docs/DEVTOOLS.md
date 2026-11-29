@@ -174,7 +174,7 @@ level after a console teleport).
    far-field radius / horizon distance (M1h), drawn as ground circles.
 6. **Under-car probe**: a vertical line at the car: physics ground height vs visible tile height and
    the tile level under the car; turns red when the visible tile is not the exact level or differs by
-   > 5 cm (the `exactMiss` metric of V1_4_SPEC).
+   > 5 cm (the `exactMiss` metric of SPECS.md).
 
 ## Panels (imgui)
 - **Stats**: fps, frame ms p50/p95/max (last 5 s), sim ratio, governor budget and per-kind estimates,

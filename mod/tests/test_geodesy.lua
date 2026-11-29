@@ -97,7 +97,7 @@ do
   T.near(x, 50.5, 0.02, 'rebased point e ~ shifted'); T.near(y, -9.75, 0.02, 'rebased point n ~ shifted')
 end
 
--- rebase transform: p_new = R*p_old + t (V1_1_SPEC 1b)
+-- rebase transform: p_new = R*p_old + t (SPECS.md 1b)
 do
   local old = g.newAnchor(36.5785, -118.2923)
   for _, d in ipairs({ { 10000, 0 }, { 0, -10000 }, { 7071, 7071 }, { 2000, 500 }, { -25000, 3000 } }) do

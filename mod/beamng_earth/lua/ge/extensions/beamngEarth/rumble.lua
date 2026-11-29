@@ -1,6 +1,6 @@
 -- Approximate longitudinal audio-tactile line markings on selected Australasian and US highway corridors.
 -- OSM generally does not map these installations; server/navgraph.py marks only the road classes documented in
--- docs/RUMBLE_STRIPS.md. Internal lane separators on divided carriageways are never candidates.
+-- docs/ROAD_GEOMETRY.md. Internal lane separators on divided carriageways are never candidates.
 local M = {}
 
 M.ON = true

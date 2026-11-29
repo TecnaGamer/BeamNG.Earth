@@ -2,7 +2,7 @@
 
 How BeamNG.Earth is put together, and why each piece is where it is. Measurements and the long
 design record live in [CHANGELOG.md](../CHANGELOG.md), [docs/research/](research/) and the specs
-([V1_4_SPEC.md](V1_4_SPEC.md)).
+([SPECS.md](SPECS.md)).
 
 ## The three programs
 

@@ -1,4 +1,4 @@
--- BeamNG.Earth GE-side per-frame test driver (docs/V1_4_SPEC.md 3.0, M0). tools/drive.py sends this
+-- BeamNG.Earth GE-side per-frame test driver (docs/SPECS.md 3.0, M0). tools/drive.py sends this
 -- file through the game's MCP run_lua; there is no mod file. Loading the chunk defines the global
 -- BNGE_DRIVE (first uninstalling a driver that a dead harness left behind) and returns 'ok'. Then:
 --   BNGE_DRIVE.install(cfgJson)  -> JSON {ok = true, ...} or {error = text}

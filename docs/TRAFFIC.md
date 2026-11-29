@@ -1,4 +1,8 @@
-# Distant traffic lights (#565)
+# Traffic
+
+The local and distant traffic, the junctions and the AI routes they follow.
+
+## Distant traffic lights (#565)
 
 Moving headlights and taillights make distant roads and bridges look occupied without spawning vehicles. The setting
 **Distant traffic lights** is in BeamNG.Earth's graphics settings. It needs Roads and nighttime. By default it
@@ -174,3 +178,143 @@ respawn physical traffic; toggle roads and the setting; pause/resume; drive acro
 then check a genuine driving rebase, teleport and reconnect. Record screenshots, counts and errors. Eligibility
 counts do not establish occlusion-visible pixels; Lua timings do not measure full CPU/GPU cost. The current
 [integration note](research/2026-11-01-distant-traffic-pr.md) records the tested boundary and remaining checks.
+
+## Roundabouts, narrow streets and curved AI routes
+
+The streamed road graph now retains tighter curves on narrow streets, keeps recognised roundabout rings
+one-way, and gives incoming traffic lower priority than circulating traffic. The changes use geometry,
+road attributes and the existing driving-side setting, without location-specific rules.
+
+## Behaviour
+
+- Recognised rings inherit their mapped circulation. Where a direction is missing, it follows the other
+  mapped arcs, or the driving side if the whole ring is unmapped. Mainland-style traffic circulates
+  counter-clockwise; left-hand traffic circulates clockwise. Explicit mapped directions take precedence.
+- Incoming external arms have give-way signs, including at rural roundabouts. The stock AI's edge
+  drivability comparison gives the ring priority. No stop-sign controller or traffic light is installed
+  on the ring, and no unsupported yield signal action is used.
+- Roundabout rings and their immediate entry edges have a maximum driving target of 30 km/h, reduced
+  further by tighter curvature or a lower mapped limit.
+- Curve simplification uses a width-dependent tolerance of 0.1 to 0.6 m, and shorter graph edges on narrow
+  roads. Finite-chord distances retain hairpin reversals that the old infinite-line calculation erased.
+- Driving targets account for curvature using 2 m/s2 lateral acceleration and spread reductions along
+  each road with 2.5 m/s2 braking. Two-way carriageways under 5.5 m have a 30 km/h target cap. These are
+  driving targets, not new legal limits: mapped limits and the road-sign values remain authoritative.
+- Speed-limit changes within a source segment now have separate graph edges. Long roads crossing the
+  graph window remain present even when both original endpoints are outside it.
+- Reliable building-to-building measurements can produce local carriageways as narrow as 3 m, with
+  narrower sidewalks where necessary. The carriageway and sidewalks fit within the measured width.
+  Existing measurement-confidence checks and upper width bounds remain in place.
+
+## Validation on Windows, 2026-10-19
+
+142 Python tests passed across the traffic graph, roundabout detection, street furniture, widths,
+road generation, grading, junctions, sidewalks, parking, road meshes and surfaces. The new scenarios
+cover mixed geometry directions, mainland and left-hand circulation, mapped direction precedence,
+ring priority, rural give-way signs, through-road rejection, narrow building gaps, S-bends, hairpins,
+braking profiles, unchanged straight motorway limits and speed-limit transitions.
+
+The builder was also exercised offline on 12 cached source cells around Les Sables-d'Olonne, France,
+using cached land cover and building measurements. That sample produced 6,269 nodes and 6,537 edges,
+compared with 4,601 nodes and 4,871 edges using the previous graph builder on the same source inputs.
+The extra curve detail has a node/memory cost; this is not a claim of improved frame rate.
+
+A temporary candidate graph was loaded into the running BeamNG.Earth level through the game's MCP
+server. New nodes used heights interpolated from the active server's original graded/deck graph,
+so the existing world's physics and rendering were retained. The engine accepted a clipped graph
+of 1,179 nodes and 1,218 edges. Three stock traffic vehicles were observed over ten samples for about
+30 seconds; recorded movement was approximately 165, 251 and 156 m. The changed Lua module compiled
+in the game and its give-way sign resolved to an existing stock asset. The original graph and the
+initial traffic-off state were restored, keeping the original player vehicle.
+
+This is a runtime smoke test of the generated graph, not an end-to-end validation of a rebuilt world,
+every roundabout, collision-free driving or long-session performance. Ring recognition remains a
+geometric heuristic, and close encounters on shared narrow lanes still use BeamNG's stock AI.
+Longer multi-vehicle roundabout, UK, steep-street and dense-city tests remain necessary.
+
+Additional protocol checks found two existing failures in `AgreementTableTest`: the protocol test table
+does not include the existing `open_page` message and its `url` field. Both failures reproduce using
+the unmodified upstream `core.lua` and `earthd.py`; neither file is changed by this contribution.
+The protocol suite finished with 29 passes, these 2 failures and 1 skip because standalone LuaJIT
+was not installed. The source environment's `pip check` and `server/earthd.py --help` also passed.
+
+## Run the source version
+
+Use the normal source-install workflow in [QUICKSTART.md](QUICKSTART.md). Stop any running companion
+server before starting another one on the same port. Run `install.py` with a compatible Python,
+then `run_server.bat` on Windows or `run_server.sh` on Linux. Reload the BeamNG.Earth level after
+updating the mod so new street-furniture groups are loaded. A packaged executable from an earlier
+release keeps its bundled server and does not automatically use this checkout's changes.
+
+For the targeted Python checks, run from the repository root:
+
+```text
+python -m unittest discover -s server/tests -p test_european_traffic.py -v
+```
+
+The stock engine behaviour used for priority is documented in
+[the existing navgraph research](research/2026-10-10-navgraph-traffic-signals.md), section 4.4,
+and was checked against the installed game's `lua/vehicle/ai.lua` during this change.
+
+## Adaptive traffic and junction priority
+
+From ProxyFirewall202's PR #728 ("Adaptive Traffic Density and AI Safety Improvements") and the three commits on
+PR #773's head that did not come in with its merge (22ba0aee, c15f1ecf, 5e9988bf), ported onto dev on 2026-11-10.
+Both parts are off by default: neither has been checked in game yet.
+
+## Population target (setting "Adaptive traffic amount", off by default)
+
+`server/traffic.py` combines a smooth nearest-settlement curve with drivable-road length sampled inside a 750 m radius.
+The settlement catalogue is the bundled Natural Earth populated-place layer in `maplayers.js` (`server/settlements.py`,
+no network); its scalerank is only a coarse settlement-size proxy. Road density, built-up share and road class
+contribute to the target, while motorway mainlines and confirmed divided carriageways (a matched median) double it.
+Tracks and busways do not count as traffic roads. When the settlement catalogue or player coordinates are unavailable,
+the model falls back to the mapped road network.
+
+`navgraph.build` attaches the profile to every graph as `trafficProfile` (one vectorised numpy pass over the roads near
+the graph's centre, a few ms per graph, built every 400 m in the navgraph worker thread). The edges are unchanged.
+
+A road OpenStreetMap tags `smoothness=bad` or worse (`very_bad`, `horrible`, `very_horrible`, `impassable`) carries a
+rough-road flag on its graph edges (`navgraph.ROUGH_SMOOTHNESS`, the edge's 11th field); its speed target is unchanged.
+The speeding traffic (`speeding.lua`) keeps to the limit there instead of its habit over it (`navgraph.speedProfileAt`).
+
+In the game (`navgraph.lua`, `M.ADAPTIVE`, Settings > World > Adaptive traffic amount) the stock traffic's active
+amount (`gameplay_traffic.setActiveAmount`) moves toward the profile's target by one car at most every 5 s, never above
+the player's own amount (the ceiling found before it was touched, or the cars spawned). After a teleport the new
+place's amount is set at once instead of the old one. It waits while the pool is held for a teleport and while an
+occupied traffic car is protected; an amount changed by someone else (the radial menu, the game's UI) becomes the
+player's amount, a ceiling of 0 (traffic toggled off) is left alone, and switching the setting off puts the player's
+amount back. The check runs once a second. `beamngEarth_core.status().trafficAdaptive` shows the state.
+
+## Junction priority (BNE_PRIORITY_STOPS=on, off by default)
+
+At unsignalised junctions the roads are ranked trunk > primary > secondary > tertiary > unclassified > residential >
+living street. The road through the junction is its two highest-ranked arms (so a road whose class changes there does
+not stop); every lower arm coming in gets a stop sign, a stop line and an AI stop, in the country too, and the AI
+graph's approach edges carry the same order in their drivability (the stock AI gives way on the lower one; the road
+through comes in 2 m/s slower). Mapped signals take precedence; with no infrastructure data the hierarchy wins over
+guessed signals. Sweden keeps its own rules, Germany's junction kernel its junctions. Junctions with a link or a
+motorway (ramps and merges), and arms of service roads, driveways and tracks, are left as before.
+
+One fix from the PR is on for everyone: no stop sign stands on a one-way arm that only leaves a junction.
+
+## Left out, and why
+
+- **Per-driver speed deck** (15 slightly over the limit, 4 near it, 1 faster): dev's `speeding.lua` (2026-11-09) gives
+  every traffic car a habit from its country's profile through the same `ai.setSpeed`; two systems would fight.
+- **Spawn-speed impulse after respawns**: in dev since PR #773's merge (`navgraph.lua` launch, with a 0.4 s delay
+  instead of 0.12 s after a respawn once read 63,000 mph).
+- **Freeway lane preference at spawn** (`ai.laneChange` once by speed profile): the AI's later plan nodes come back in
+  its own lane (as `overtake.lua` found), so a one-time shift does not hold; dev's `overtake.lua` passes slower cars.
+- **650 m route halo for large blocks and the 1800 m server window**: the same as `HALO_M` / `FAST_HALO_M`, which are
+  off for their measured frame cost (87.9 / 84.5 fps against 92.8 / 88.2 without, 2026-11-06); the signal clipping to
+  the physical block only matters with a halo.
+- **Appended edge metadata** (legal speed, class, divided, built-up): only the speed deck and the lane preference read
+  it; it would add ~25 bytes to every edge of every graph the game decodes.
+
+## Validation
+
+`server/tests`: test_traffic, test_settlements, test_navgraph (the profile, priority stops in the graph),
+test_european_traffic (PriorityStops), test_furniture. `mod/tests/test_navgraph.lua`: the amount's steps against a
+stubbed `gameplay_traffic` (cap, toggled off, changed by the player, back off). Not yet in game: the stock pool's
+response to `setActiveAmount` while driving, and how the priority stops look and drive.

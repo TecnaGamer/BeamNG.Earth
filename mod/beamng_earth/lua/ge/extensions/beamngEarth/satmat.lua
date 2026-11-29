@@ -1,4 +1,4 @@
--- Per-tile satellite-imagery materials (docs/V1_3_SPEC.md C, E). Engine-only calls, but the
+-- Per-tile satellite-imagery materials (docs/SPECS.md C, E). Engine-only calls, but the
 -- bookkeeping runs under plain luajit with the stubs of mod/tests/stubs.lua.
 --
 -- A protocol-4 far tile carries `material` (the material name written into its .cdae), `texture`

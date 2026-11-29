@@ -1,10 +1,10 @@
--- Floating origin, rare (docs/V1_1_SPEC.md 1b): when the player is more than REBASE_DISTANCE
+-- Floating origin, rare (docs/SPECS.md 1b): when the player is more than REBASE_DISTANCE
 -- (default 10 km) from the anchor origin, the world moves into a new anchor's ENU frame with one
 -- exact rigid transform p_new = R*p_old + t (geodesy Anchor:transformTo).
 -- decide() is the pure prefetch/commit rule (testable under plain luajit);
 -- moveVehicles() is the engine side for vehicles.
 --
--- Block size (docs/V1_4_SPEC.md 3.5, M4): configure(size) picks STALE_DIST per block size (450 m for
+-- Block size (docs/SPECS.md 3.5, M4): configure(size) picks STALE_DIST per block size (450 m for
 -- 1024², 192 m for 512²) and, for 512², the stale-anchor rule: a prepared anchor whose terrain centre
 -- is farther than STALE_DIST from the player is still committed when the player is inside its valid
 -- area with >= KEEP_EDGE to every edge (terrain-follow then prepares at once); otherwise it is

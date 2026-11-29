@@ -1,4 +1,4 @@
-"""The default flags are exactly v1.3.1 (docs/V1_4_SPEC.md §3.0/§3.1: everything new sits behind a flag
+"""The default flags are exactly v1.3.1 (docs/SPECS.md §3.0/§3.1: everything new sits behind a flag
 until its in-game gate passes): the selection (tile keys and levels, refined nodes, hysteresis and
 HOLD_S), the switch distances, the DEM zooms, the tile geometry and the written .cdae / .dae bytes, the
 swap-group deltas and the heightmap of a default `earthd.Server`, compared with fixtures/v131_golden.json.

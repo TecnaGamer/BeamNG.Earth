@@ -1,7 +1,7 @@
 """Protocol 4 end-to-end against an in-process server with a synthetic DEM and synthetic
 imagery (no network): anchors, terrain-follow, far-field swap groups, rebase, in terrain
 near-visual mode with imagery off (the v1.2 behaviour) and in mesh mode with imagery, the mesh
-mode with both tile layouts (docs/V1_4_SPEC.md §3.1 M1: 32 cells = v1.3.1, FORMAT 3, the default;
+mode with both tile layouts (docs/SPECS.md §3.1 M1: 32 cells = v1.3.1, FORMAT 3, the default;
 64 cells = FORMAT 4 with hello.cells and far_tile.tex), with the 1 km terrain block (§3.5 M4; 1024² at 1 m
 since 2026-11-01: hello.blockSize / squareSize, terrain.size 1024 on a 128 m grid, the 1 km follow table's
 prefetch), and
@@ -736,7 +736,7 @@ class ServerTest(ServerHarness):
         self.hello(4)
 
     def test_status_backlog(self):
-        """status.backlog (V1_4_SPEC §4, M0) = desired - shown of the current anchor. Status goes out
+        """status.backlog (SPECS.md §4, M0) = desired - shown of the current anchor. Status goes out
         on events only by default (v1.3.1); --status-interval re-sends it while the backlog changes."""
         c, far = self.c, FarState()
         self.hello()
@@ -1029,7 +1029,7 @@ class MeshServerTest(ServerHarness):
 
 
 class MeshServer64Test(MeshServerTest):
-    """The same with --cells 64 (docs/V1_4_SPEC.md §3.1, M1): FORMAT 4, hello.cells, far_tile.tex,
+    """The same with --cells 64 (docs/SPECS.md §3.1, M1): FORMAT 4, hello.cells, far_tile.tex,
     tiles down to L-1 (the physics lattice), 8704 tris, 512 px from L2."""
     cells = 64
 
@@ -1044,7 +1044,7 @@ class MeshServer64Test(MeshServerTest):
     # (MeshServer64Block512Test ran this with --block 512 (M4); since 2026-11-01 the 1 km block, 1024² at 1 m, is
     # the default. The 2 km one, --block 2048: LayoutServerTest.test_block_sizes and test_protocol_agreement.)
     def test_block_1km_terrain_and_prefetch(self):
-        """The 1 km block (docs/V1_4_SPEC.md §3.5, M4): a 1024² physics block on a 128 m grid, and the prefetch
+        """The 1 km block (docs/SPECS.md §3.5, M4): a 1024² physics block on a 128 m grid, and the prefetch
         predicting the mod's 1 km follow table (with its fast mode)."""
         far, aid, _, _, _ = self.start()
         c, conn = self.c, self.conn()
@@ -1089,7 +1089,7 @@ class MeshServer64Test(MeshServerTest):
 
 
 class MeshServer64HorizonTest(ServerHarness):
-    """--horizon (docs/V1_4_SPEC.md §3.6, M1h) with 64 cells and imagery: hello.horizon; the 80 km disc
+    """--horizon (docs/SPECS.md §3.6, M1h) with 64 cells and imagery: hello.horizon; the 80 km disc
     until the anchor's zmax grid is built, then the disc to the line-of-sight horizon (the synthetic
     ground is 1200-1800 m everywhere: ~170 km from a 3 m eye) tiled exactly once with the cull; every
     status carries the radius; a climb to 10 km builds a bigger grid, re-sends the radius and brings
@@ -1187,7 +1187,7 @@ class MeshServer64HorizonTest(ServerHarness):
 
 
 class LayoutServerTest(unittest.TestCase):
-    """Server construction per layout; the default is exactly v1.3.1's (docs/V1_4_SPEC.md §3.1:
+    """Server construction per layout; the default is exactly v1.3.1's (docs/SPECS.md §3.1:
     --cells stays 32 until the in-game gate P8 passes)."""
 
     def make(self, **kw):
@@ -1230,7 +1230,7 @@ class LayoutServerTest(unittest.TestCase):
             self.make(cells=48)
 
     def test_block_sizes(self):
-        """The block (docs/V1_4_SPEC.md §3.5): 1024² at 1 m (1 km, on a 128 m grid; BLOCK_DEFAULT) in mesh and
+        """The block (docs/SPECS.md §3.5): 1024² at 1 m (1 km, on a 128 m grid; BLOCK_DEFAULT) in mesh and
         detail mode; 2048² (2 km, on a 256 m grid) with either cell count, terrain mode's only block."""
         self.assertEqual(earthd.BLOCK_DEFAULT, 1024)
         s = self.make()

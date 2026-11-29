@@ -1601,7 +1601,7 @@ Works with BeamNG.drive 0.40.3.
   car came within about 13 ft of any curb there. Now only a car actually over a sidewalk holds them.
 - **The status line says what a data source that is not answering affects**: for example "imagery.nationalmap.gov
   unreachable (detailed US aerial photos (NAIP); coarser photos meanwhile)" instead of the address alone. The new
-  [SOURCES.md](SOURCES.md) explains every source the game uses, what it is sent, and what you see while it is down.
+  [docs/SOURCES.md](docs/SOURCES.md) explains every source the game uses, what it is sent, and what you see while it is down.
 - **The map's GPS distance follows the game's units** (GitHub #327): km / m with metric units, mi / ft with imperial.
 - **Parked cars follow the game's 'parked vehicles' setting** (GitHub #320, #145): they came even with it off.
 - **Linux: hybrid-graphics laptops** start the game on the dedicated GPU, a Flatpak Steam's game starts directly,

@@ -1,287 +1,61 @@
 #!/usr/bin/env python3
-"""Start the BeamNG.Earth world server with the recommended options (Windows and Linux).
+"""Compatibility entry point for the BeamNG.Earth launcher.
 
-    python start.py                 start the server (leave the window open while you play)
-    python start.py --keep-mod      leave the game's copy of the mod as it is (by default a copy that differs
-                                    from this folder's, an older version, is replaced: one zip, one version)
-    python start.py -- --verbose    anything after -- goes to server/earthd.py as is
+    python start.py                 start the world server and BeamNG.drive
+    python start.py --no-game        start only the world server
+    python start.py --keep-mod       leave the installed mod copy as it is
+    python start.py -- --verbose    pass options to server/earthd.py
 
-It uses the Python in .venv (made by install.py) and the BeamNG.drive user folder install.py found.
+The app launcher owns game detection, server restarts, logging and the coloured
+console UI. Keep this file as a small alias so older shortcuts keep working.
 """
 
-import argparse
+import importlib
 import os
-import re
 import subprocess
 import sys
 
-import install
 
-ROOT = install.ROOT
-APP = os.path.join(ROOT, "app")             # the launcher's modules (apppaths, cliffstock, launcher)
+ROOT = os.path.dirname(os.path.abspath(__file__))
+APP = os.path.join(ROOT, "app")
 if APP not in sys.path:
     sys.path.insert(0, APP)
-EARTHD = os.path.join(ROOT, "server", "earthd.py")
-
-# The recommended options. Ones the server does not know (an older or newer server) are left out.
-RECOMMENDED = [
-    ("--deshadow", "full"),
-    ("--near-visual", "detail"),
-    ("--airports", "on"),
-    ("--sea", "on"),
-    ("--trees", "on"),
-    ("--buildings", "on"),
-    ("--gas-stations", "on"),
-]
-
-
-def server_flags(py):
-    """The switches server/earthd.py's parser takes.
-
-    Read from its source, not by running it: asking the server itself (``earthd.py --help``) started an interpreter,
-    imported numpy, DuckDB and a hundred modules and threw them away, some 0.7 s on every start and again on every
-    restart, to learn which of seven switches exist. An Earthd whose source cannot be read is asked as before.
-    """
-    try:
-        with open(EARTHD, encoding="utf-8", errors="replace") as f:
-            source = f.read()
-        flags = {m.group(1) for m in re.finditer(r'add_argument\(\s*"(--[A-Za-z0-9-]+)"', source)}
-        if flags:
-            return flags
-    except OSError:
-        pass
-    r = subprocess.run([py, EARTHD, "--help"], capture_output=True, text=True, errors="replace", cwd=ROOT)
-    if r.returncode != 0:
-        install.fail("the server does not start:\n" + (r.stderr or r.stdout).strip() +
-                     "\n  Run the installer again: python install.py")
-    return {m.group(1) for m in re.finditer(r"--[A-Za-z0-9-]+", r.stdout)}
-
-
-def has_flag(help_text, flag):
-    return flag in help_text
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Start the BeamNG.Earth world server with the recommended options.")
-    ap.add_argument("--update-mod", action="store_true", help="(the default now) copy the mod into the game when it differs")
-    ap.add_argument("--keep-mod", action="store_true", help="leave the game's copy of the mod as it is")
-    ap.add_argument("--user-dir", help="BeamNG.drive user folder (default: the one install.py found)")
-    ap.add_argument("--yes", "-y", action="store_true", help="with --update-mod: replace the installed mod without asking")
-    ap.add_argument("extra", nargs=argparse.REMAINDER, help="after --: more options for server/earthd.py")
-    args = ap.parse_args()
+    # Options accepted by the previous start.py. Mod updates are already the
+    # launcher's default, and it installs without prompting; consume these
+    # aliases while preserving server options after `--` verbatim.
+    args = []
+    server_args = False
+    for arg in sys.argv[1:]:
+        if not server_args and arg == "--":
+            server_args = True
+            args.append(arg)
+        elif not server_args and arg in ("--update-mod", "--yes", "-y"):
+            continue
+        else:
+            args.append(arg)
 
-    cfg = install.load_config()
-    user_dir = args.user_dir or cfg.get("user_dir")
-    if not user_dir:
-        found = install.candidate_user_dirs()
-        user_dir = found[0] if found else None
-    if not user_dir:
-        install.fail("no BeamNG.drive user folder known. Run the installer first: python install.py")
-
-    # a new version unzipped over (or next to) the old one: the game gets this folder's mod, the server this
-    # folder's packages, without running the installer again (2026-10-15: easy setup)
-    if not args.keep_mod:
-        install.install_mod(user_dir, True, dry_run=False)
-
+    # Preserve start.py's managed environment. Starting the launcher with the
+    # system Python can make server-only packages (notably truststore) appear
+    # missing even though install.py put them in .venv.
+    install = importlib.import_module("install")
     py = install.venv_python()
     if not os.path.isfile(py):
         install.fail("the server's Python environment (.venv) is missing. Run the installer first: python install.py")
     try:
-        with open(install.REQ_STAMP, encoding="utf-8") as f:
-            stamped = f.read().strip()
+        with open(install.REQ_STAMP, encoding="utf-8") as stamp_file:
+            stamped = stamp_file.read().strip()
     except OSError:
         stamped = None
     if stamped != install.requirements_hash():
         install.say("Python packages: checking the server's packages ...")
         install.setup_venv(dry_run=False)
 
-    flags = server_flags(py)
-    cmd = [py, EARTHD, "--user-dir", user_dir]
-    skipped = []
-    for flag, value in RECOMMENDED:
-        if has_flag(flags, flag):
-            cmd += [flag, value]
-        else:
-            skipped.append(flag)
-    extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
-    cmd += extra
-    # anonymous usage reports (server/telemetry.py), as the app's launcher: BNE_TELEMETRY=off turns them off
-    telemetry = os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no") \
-        and not os.environ.get("CI")        # (never the CI's or a test's servers: they are not players)
-    if telemetry and has_flag(flags, "--telemetry") and "--offline" not in extra and "--telemetry" not in extra:
-        cmd += ["--telemetry", "on"]
-
-    base_env = dict(os.environ)
-    pick = overture_pick(extra)     # (the map data's release: decided once, while the start goes on)
-    experimental = experimental_env(user_dir, dict(base_env))   # (for the lines below; run_restarting applies them)
-
-    install.say(f"BeamNG.Earth {install.version()}: starting the world server")
-    install.say(f"  BeamNG.drive user folder: {user_dir}")
-    if experimental:
-        install.say("  Experimental features on (the settings page): " + ", ".join(experimental))
-    install.say("  Telemetry: " + ("on: anonymous player count and data-source load, no location "
-                                    "(BNE_TELEMETRY=off turns it off)" if "--telemetry" in cmd else "off"))
-    if skipped:
-        install.say(f"  (this server version has no {', '.join(skipped)}; left out)")
-    install.say("  Leave this window open while you play; close it (or press Ctrl+C) to stop the server.")
-    install.say("  Now start BeamNG.drive and pick the 'BeamNG.Earth' level in Freeroam.")
-    log_path = server_log_path(rotate=False)
-    if log_path:
-        install.say(f"  Server log: {log_path}")
-    install.say("")
-    try:
-        sys.exit(run_restarting(cmd, user_dir, base_env, pick=pick))
-    except KeyboardInterrupt:
-        sys.exit(0)
-
-
-def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None):
-    """Run the server (run_logged), and again with the same options when it exits asking for it (srvrestart.EXIT_CODE:
-    the settings page's "Restart world server"), each time in an environment made anew from base_env with the settings
-    read again (server_env: the Experimental switches, the ground grid), at most srvrestart.MAX_RESTARTS in WINDOW_S
-    (the server is told its restarts so far and refuses one past it). Any other exit code is returned. pick: the map
-    data's release (overturepick.Pick), the same for every start of this run (server_env)."""
-    import time
-    import cliffstock
-    from launcher import game_install_dir
-    sr = _srvrestart()
-    run = run or (lambda c, path, e: run_logged(c, path, e))
-    limiter = limiter or sr.Limiter()
-    first = True
-    while True:
-        env, ids = server_env(user_dir, base_env, limiter.times, pick.release() if pick is not None else None)
-        if first and pick is not None:
-            install.say(f"  Map data: Overture {pick.release()} ({pick.why})")
-        # Use the same lazy game lookup and private cache as the app launcher.
-        # Complete conversion before the child starts, also on --keep-mod/restart.
-        if pick is not None and env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
-            env["BNGE_CACHE_DIR"] = pick.cache_dir
-        cliffstock.prepare_enabled(game_install_dir, user_dir, env=env, diagnostic=install.say)
-        if not first and ids:
-            install.say("  Experimental features on (the settings page): " + ", ".join(ids))
-        first = False
-        code = run(cmd, server_log_path(), env)
-        if not sr.wants_restart(code):
-            return code
-        if not limiter.allow(time.time()):
-            install.say(f"The world server exited asking to restart more than {sr.MAX_RESTARTS} times in "
-                        f"{sr.WINDOW_S / 60:g} minutes; it stays stopped. Start it again with this script.")
-            return code
-        install.say("")
-        install.say("Restarting the world server (asked from the game's settings page): the settings are read again")
-
-
-def _srvrestart():
-    here = os.path.join(ROOT, "server")
-    if here not in sys.path:
-        sys.path.insert(0, here)
-    import srvrestart
-    return srvrestart
-
-
-def overture_pick(extra):
-    """The map data's Overture release for this run (server/overturepick.py), started now in a thread of its own: the
-    first start takes it (waiting overturepick.PICK_S from now at most), every restart the same. None: the server's
-    own default."""
-    try:
-        here = os.path.join(ROOT, "server")
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import overturepick
-        import apppaths         # (earthd's rules: the last --cache-dir, relative to its folder ROOT, else the saved one)
-        saved = apppaths.app_settings().get("cacheDir")
-        default = saved if isinstance(saved, str) and saved else apppaths.default_cache_dir()
-        return overturepick.Pick(overturepick.cache_dir_of(extra, default, ROOT), offline="--offline" in extra)
-    except Exception:
-        return None
-
-
-def server_env(user_dir, base_env, times=(), overture_release=None):
-    """(the server's environment, the Experimental ids on): base_env with the settings page's start-time settings as
-    the app's launcher applies them (the Experimental switches, the ground grid, the Ground's source: a variable set by
-    hand wins), marked
-    as a server this script starts again when it asks (srvrestart.supervisor_env, from what was applied)."""
-    env = dict(base_env)
-    if overture_release:        # (the run's map data release: overture_pick)
-        env["BNGE_OVERTURE_RELEASE"] = overture_release
-    ids = experimental_env(user_dir, env)
-    try:
-        import experimental
-        sr = _srvrestart()
-        settings = experimental.read_settings(user_dir)
-        sr.apply_ground(env, settings)
-        sr.apply_ground_source(env, settings)     # (the Ground setting: the photos' BNE_GEN_GROUND=off)
-        sr.supervisor_env(env, settings, base_env=base_env, times=times)
-    except Exception:
-        pass                            # (no restart button then)
-    return env, ids
-
-
-def experimental_env(user_dir, env):
-    """The settings page's Experimental switches (server/experimental.py) into env before the server starts, as the
-    app's launcher does (launcher.experimental_env): its modules read them at import, in every process alike. Returns
-    the ids turned on ([] when the file cannot be read: the defaults)."""
-    try:
-        here = os.path.join(ROOT, "server")
-        if here not in sys.path:
-            sys.path.insert(0, here)
-        import experimental
-        return experimental.apply(env, user_dir)
-    except Exception:
-        return []
-
-
-def server_log_path(rotate=True):
-    """The server's log file: the launcher's (apppaths.data_dir()/logs/server.log, the downloaded app's), with the last
-    two runs kept beside it (rotate: moved aside now, for a run about to start); None when its folder cannot be made.
-    (Tann2019, 2026-11-05: a source run's log was only in its console window, which cannot be copied from easily.)"""
-    try:
-        import apppaths
-        path = os.path.join(apppaths.data_dir(), "logs", "server.log")
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-    except (ImportError, OSError):
-        return None
-    if not rotate:
-        return path
-    try:                                # (the launcher's keep_previous_log: server.log.1, .2)
-        if os.path.isfile(path) and os.path.getsize(path) > 0:
-            if os.path.isfile(path + ".1"):
-                os.replace(path + ".1", path + ".2")
-            os.replace(path, path + ".1")
-    except OSError:
-        pass                            # (still open somewhere: overwritten)
-    return path
-
-
-def run_logged(cmd, log_path, env=None):
-    """Run the server (in env, default this process's), its output shown here as before and written to log_path too;
-    its exit code."""
-    env = dict(os.environ if env is None else env)
-    if not log_path:
-        return subprocess.call(cmd, cwd=ROOT, env=env)
-    env["PYTHONUNBUFFERED"] = "1"       # (lines as they come, not in blocks through the pipe)
-    try:
-        log = open(log_path, "wb")
-    except OSError:
-        return subprocess.call(cmd, cwd=ROOT, env=env)
-    with log:
-        proc = subprocess.Popen(cmd, cwd=ROOT, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        out = getattr(sys.stdout, "buffer", None)
-        try:
-            for line in iter(proc.stdout.readline, b""):
-                log.write(line)
-                log.flush()
-                if out is not None:
-                    out.write(line)
-                    out.flush()
-        except KeyboardInterrupt:       # (Ctrl+C reaches the server too: it stops, its last lines still logged)
-            for line in proc.stdout:
-                log.write(line)
-            raise
-        finally:
-            proc.stdout.close()
-        return proc.wait()
+    cmd = [py, os.path.join(APP, "launcher.py"), *args]
+    return subprocess.call(cmd, cwd=ROOT)
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

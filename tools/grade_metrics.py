@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The graded roads' numbers on real places (docs/VERTICAL_SOLVER_RFC.md, step 1: the baseline any change to grading is
+"""The graded roads' numbers on real places (docs/ROAD_GEOMETRY.md, step 1: the baseline any change to grading is
 judged against). For each place it builds the road tiles round it as the game does (blockworker.roads_tile, which plans
 their cells), then measures every cell it planned (server/grademetrics.py): junction and seam steps, grades over their
 class's ceiling that the plans made, bumps, distance from the ground, clearance under decks, planning CPU.

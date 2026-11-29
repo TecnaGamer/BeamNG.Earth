@@ -52,7 +52,7 @@ class GeometryTest(unittest.TestCase):
             heightmap.sample_coords(0.5, 0.0)
 
     def test_block_size_parameter(self):
-        """The block size is a parameter (the server passes its Layout's block, docs/V1_4_SPEC.md
+        """The block size is a parameter (the server passes its Layout's block, docs/SPECS.md
         §3.1), not a module setting: a 2048² block (2 km) sits on the same lattice, centred the same way."""
         self.assertEqual(heightmap.half_extent(), heightmap.HALF)
         self.assertEqual(heightmap.half_extent(2048), 1024.0)
@@ -98,7 +98,7 @@ class GeometryTest(unittest.TestCase):
 
 class HeightmapTest(unittest.TestCase):
     """The block as the server writes it, parametrised over the layouts' block sizes
-    (docs/V1_4_SPEC.md §3.5, E11: (32 cells, 1024² = 1 km) here, (64 cells, 2048² = 2 km) in Heightmap2kmTest):
+    (docs/SPECS.md §3.5, E11: (32 cells, 1024² = 1 km) here, (64 cells, 2048² = 2 km) in Heightmap2kmTest):
     a move of the size's grid shares bit-identical samples, the q / zBase rules are the same."""
     layout = ff.Layout(32, 1024)
     ORIENT_C = (384.0, -256.0)          # a block centre with (0, 0) inside it

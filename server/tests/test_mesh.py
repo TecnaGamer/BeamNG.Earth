@@ -1,5 +1,5 @@
-"""Mesh near-visual mode (docs/V1_3_SPEC.md §B) and the textured tile shapes (§A), for both tile
-layouts (docs/V1_4_SPEC.md §3.1 M1: 32 cells, exact level L-2; 64 cells, exact level L-1; every
+"""Mesh near-visual mode (docs/SPECS.md §B) and the textured tile shapes (§A), for both tile
+layouts (docs/SPECS.md §3.1 M1: 32 cells, exact level L-2; 64 cells, exact level L-1; every
 class has a 64-cell subclass):
   - selection down to the exact level with the min-level radii and no block forcing: no gaps, no
     overlaps; with 64 cells the vertex spacing at a distance is v1.3.1's (never coarser);
@@ -98,7 +98,7 @@ class MeshSelectionTest(unittest.TestCase):
                     self.assertEqual(ff.tile_of(t.key), t)
                     self.assertEqual(t.bbox[0] % t.size, 0)
                     d = t.distance(px, py)
-                    # min-level radii (V1_3_SPEC §B): the exact level within 150 m, at most the next
+                    # min-level radii (SPECS.md §B): the exact level within 150 m, at most the next
                     # level within 400 m (32 cells: L-2, L-1; 64 cells: L-1, L0)
                     if d < radii[ex]:
                         self.assertEqual(t.level, ex, t)
@@ -419,7 +419,7 @@ class TexturedShapeTest(unittest.TestCase):
 
 
 
-# --- 64 cells (docs/V1_4_SPEC.md §3.1, M1) ---------------------------------------------------
+# --- 64 cells (docs/SPECS.md §3.1, M1) ---------------------------------------------------
 L64 = ff.Layout(64)
 
 

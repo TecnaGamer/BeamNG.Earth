@@ -46,8 +46,12 @@ import gameinstall
 FROZEN = getattr(sys, "frozen", False)
 APP = os.path.dirname(os.path.abspath(__file__))            # this folder: the launcher's own modules
 ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(APP)   # the project, app/ one level down
-if not FROZEN and APP not in sys.path:      # (python app/launcher.py already has it; a restart from elsewhere does not)
-    sys.path.insert(0, APP)
+if not FROZEN:
+    # `python app/launcher.py` puts app/ on sys.path, but root modules like
+    # install.py live one level up; add both so launcher imports work either way.
+    for _p in (APP, ROOT):
+        if _p not in sys.path:
+            sys.path.insert(0, _p)
 
 screen = console.screen
 IS_WIN = os.name == "nt"
@@ -133,9 +137,7 @@ def support_notice(multiplayer=False):
     if not multiplayer:
         screen.note(f"help, bugs and chat: {DISCORD}")
         return
-    screen.block("Multiplayer: ask BeamNG.Earth, not the BeamMP team",
-                 ["This app must run beside the game; a BeamMP problem here is almost always a BeamNG.Earth one.",
-                  f"Ask on the Discord ({DISCORD}); servers are in BeamMP's \"BeamNG.Earth\" tab."], state="warn")
+    screen.note(f"BeamMP servers: BeamNG.Earth tab  ·  support: {DISCORD}")
 
 
 def memory_notice(notice=None):
@@ -367,8 +369,6 @@ def experimental_env(user_dir, env):
     except Exception as e:      # (an unreadable file: the defaults)
         say(f"The experimental settings were not read ({type(e).__name__}: {e}); they stay off.")
         return []
-    if ids:
-        say("Experimental features on (the settings page): " + ", ".join(ids))
     return ids
 
 
@@ -570,9 +570,12 @@ def echo_lines(lines, state):
             state["tb"] = True
         if "client connected" in line and not state.get("connected"):
             state["connected"] = True
-            out.append("  Game          connected to the world server")
-        elif state.get("tb") or (record and any(k in line for k in ECHO_LEVELS)):
-            out.append("  server: " + (line[11:] if record else line))
+            out.append("  [INFO] Game connected to the world server")
+        elif state.get("tb"):
+            out.append("  [CRASH] " + line)
+        elif record and any(k in line for k in ECHO_LEVELS):
+            tag = "[CRASH]" if " CRITICAL " in line else "[ERROR]" if " ERROR " in line else "[WARN]"
+            out.append("  " + tag + " " + line[11:])
     return out
 
 
@@ -598,6 +601,12 @@ def echo_server_log(path, proc):
             while True:
                 lines = f.readlines()
                 for text in echo_lines(lines, state):
+                    if "[ERROR]" in text or "[CRASH]" in text:
+                        text = screen._paint(text, console.BOLD, console.RED)
+                    elif "[WARN]" in text:
+                        text = screen._paint(text, console.BOLD, console.YELLOW)
+                    elif "[INFO]" in text:
+                        text = screen._paint(text, console.BOLD, console.CYAN)
                     _out(text)
                 if not lines:
                     if proc.poll() is not None:
@@ -2737,7 +2746,7 @@ def run(args):
         # launch option from steam")
         own = steam_user_path(steam_launch_options())
         if own and not apppaths.same_dir(own, user_dir):
-            row("Game folder", f"{own}  (your Steam launch options' -userpath)")
+            row("Game folder : ", f"{own}  (your Steam launch options' -userpath)")
             user_dir = own
     steam_args = ({}, [], [])
     if not IS_WIN:
@@ -2751,7 +2760,7 @@ def run(args):
             os.environ.update(gpu_env)      # the server inherits them too (its own GPU work: earthfast's compute)
         if gpu_note:
             row("GPU", gpu_note)
-    row("Game folder", user_dir + ("  (the Windows build, Proton)" if build == "proton" else "")
+    row("Game folder : ", user_dir + ("  (the Windows build, Proton)" if build == "proton" else "")
         + (f"  (Steam compatibility tool: {tool})" if tool else ""))       # (which was read: GitHub #56)
     running = game_still_running()
     if getattr(args, "game_dir", None):

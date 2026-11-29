@@ -1,4 +1,4 @@
--- The "BeamNG.Earth" imgui window (docs/V1_SPEC.md "Mod UI (v1)", docs/V1_1_SPEC.md). Engine-only module.
+-- The "BeamNG.Earth" imgui window (docs/V1_SPEC.md "Mod UI (v1)", docs/SPECS.md). Engine-only module.
 -- Plain strings go through TextUnformatted: Text/TextWrapped treat their argument as a
 -- printf format (common/extensions/ui/imgui_luaintf.lua:291-310).
 -- Once the pause-menu settings page exists (settings.lua, docs/DEVTOOLS.md) the window is a compact

@@ -1,4 +1,4 @@
-"""Far-field demand: tiles added per second while driving (docs/V1_4_SPEC.md §2.1, milestone M0).
+"""Far-field demand: tiles added per second while driving (docs/SPECS.md §2.1, milestone M0).
 
 The [M] rows of table 2.1 come from the real farfield.select driven the way the server drives it
 (earthd.Connection.update_far): a pose every 0.25 s (4 Hz), the 25 % hysteresis on the previous
@@ -61,7 +61,7 @@ def layout_select(layout):
     return select
 
 
-# The v1.3.1 selection (32 cells, the server's default) and M1's (docs/V1_4_SPEC.md §3.1: --cells 64;
+# The v1.3.1 selection (32 cells, the server's default) and M1's (docs/SPECS.md §3.1: --cells 64;
 # M4 makes the block part of the layout 512, which does not change the selection).
 select_v131 = layout_select(ff.V131)
 select_m1 = layout_select(ff.Layout(64))

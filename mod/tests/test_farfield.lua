@@ -1,4 +1,4 @@
--- luajit mod/tests/test_farfield.lua  (far field, V1_2_DESIGN 2.3, 2.5, 2.8, 4.4, 5.4; V1_3_SPEC C-E)
+-- luajit mod/tests/test_farfield.lua  (far field, SPECS.md 2.3, 2.5, 2.8, 4.4, 5.4; SPECS.md C-E)
 -- Hidden preload, swap groups (no removal before the replacement is loaded), C2 crossover timing,
 -- C1 off-screen swaps, crossovers at any distance in view, the transition cap (near in-view groups
 -- wait for a slot), covered-L0 sink/hide and onBlockCommit, commit gating, governor budget (no
@@ -820,7 +820,7 @@ do
 end
 
 ------------------------------------------------------------------------------------------
--- ground under the player (V1_4_SPEC 3.0 M0, the exactMiss metric): key lookup from the exact
+-- ground under the player (SPECS.md 3.0 M0, the exactMiss metric): key lookup from the exact
 -- level up; a miss when no tile, a coarser one, or the exact tile still crossing over (> 1 cm off);
 -- a previous anchor's exact tile (looked up through the inverse rebase transform) counts as exact;
 -- terrain mode counts nothing; no player, no update

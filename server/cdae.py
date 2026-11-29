@@ -1,7 +1,7 @@
 """BeamNG binary shape (.cdae, TSShape v31) reader and writer.
 
 BeamNG compiles every Collada file it loads into a .cdae cache; a TSStatic also accepts a
-.cdae shapeName directly (probe P5, docs/V1_2_DESIGN.md §12), which loads ~5x faster than
+.cdae shapeName directly (probe P5, docs/SPECS.md §12), which loads ~5x faster than
 the DAE because there is no XML to parse. This module writes our far tiles in that format.
 
 File layout (decoded from engine-written files, see tests/fixtures/):

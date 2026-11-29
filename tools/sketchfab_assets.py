@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Read Sketchfab model metadata for human licensing review; never download assets.
 
-Authentication is read only from SKETCHFAB_API_TOKEN. See docs/SKETCHFAB_ASSETS.md.
+Authentication is read only from SKETCHFAB_API_TOKEN. See docs/CREDITS.md.
 """
 import argparse
 import datetime

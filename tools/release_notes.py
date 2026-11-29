@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A release's GitHub notes: its CHANGELOG.md section, then the launch steps (docs/LAUNCH_STEPS.md) at the end.
+"""A release's GitHub notes: its CHANGELOG.md section, then the launch steps (docs/QUICKSTART.md) at the end.
 
 The user, 2026-11-04: "Add this at the end to every future release change log" (the "How to launch BeamNG.Earth"
 section first written for 1.8.1-beta).
@@ -13,12 +13,12 @@ import re
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-LAUNCH = os.path.join(ROOT, "docs", "LAUNCH_STEPS.md")
+LAUNCH = os.path.join(ROOT, "docs", "QUICKSTART.md")
 CHANGELOG = os.path.join(ROOT, "CHANGELOG.md")
 
 
 def launch_steps(version):
-    """docs/LAUNCH_STEPS.md for `version`, without its leading HTML comment."""
+    """docs/QUICKSTART.md for `version`, without its leading HTML comment."""
     with open(LAUNCH, encoding="utf-8") as f:
         text = f.read()
     text = re.sub(r"\A\s*<!--.*?-->\s*", "", text, flags=re.S)

@@ -1,4 +1,4 @@
-//! The far field's global tiles (geotiles phase 3b, docs/V1_4_SPEC.md 3.7 M6 on the geotiles grid,
+//! The far field's global tiles (geotiles phase 3b, docs/SPECS.md 3.7 M6 on the geotiles grid,
 //! .claude/work/geotiles_plan.md): far levels L >= 3 as tiles of the Web-Mercator quadtree (key m<z>_<x>_<y>), each
 //! made once in its own frame (the ENU plane at its centre, the world convention: x, y of a place at h = 0, z at its
 //! height) and placed rigidly into any anchor's world by the mod (geotile.lua placement at the tile's pivot), so a

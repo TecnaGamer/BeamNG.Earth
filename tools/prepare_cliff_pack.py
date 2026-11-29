@@ -10,6 +10,9 @@ import json
 from pathlib import Path
 import shutil
 import sys
+APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app")  # the launcher's modules (modtextures, apppaths)
+if APP not in sys.path:
+    sys.path.insert(0, APP)
 
 import numpy as np
 from PIL import Image

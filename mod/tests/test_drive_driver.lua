@@ -1,4 +1,4 @@
--- luajit mod/tests/test_drive_driver.lua  (tools/drive_driver.lua, docs/V1_4_SPEC.md 3.0 M0)
+-- luajit mod/tests/test_drive_driver.lua  (tools/drive_driver.lua, docs/SPECS.md 3.0 M0)
 -- The GE-side per-frame driver under stubs: profile evaluation, the yaw quaternion (checked with
 -- BeamNG's quat * vec3), install (extension proxy sink, rebase wrapper, zero inputs), per-frame
 -- placement and velocity without resets, ground following and falls, frame flags (heavy, harness,

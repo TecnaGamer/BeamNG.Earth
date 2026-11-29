@@ -24,15 +24,14 @@ APP = ["launcher.py", "console.py", "filehash.py", "apppaths.py", "gameinstall.p
        "enginepatch_terfast.py", "enginepatch_terfast_code.py"]
 FILES = ["install.py", "start.py", *("app/" + f for f in APP),
          "scripts/run_server.bat", "scripts/run_server.sh", "README.md", "LICENSE", "docs/CREDITS.md", "docs/TELEMETRY.md",
-         "VERSION", "docs/QUICKSTART.md", "docs/MODERNIZATION.md", "docs/MODERNIZATION_VALIDATION.md",
-         "docs/SKETCHFAB_ASSETS.md", "docs/RELAUNCH_TROUBLESHOOTING.md", "docs/STABILITY_VALIDATION.md",
-         "docs/INITIAL_LOADING_VALIDATION.md",
-         "docs/CLASS_GRID_CACHE.md",
-         "docs/SUBSEA_TUNNEL_VALIDATION.md", "docs/licenses/Clarabel-LICENSE.txt",
-         "docs/PLATFORM_STATUS.md", "docs/RELEASE_1_7_4.md", "docs/RELEASE_1_8_1.md",
+         "VERSION", "docs/QUICKSTART.md",
+         "docs/CREDITS.md", "docs/QUICKSTART.md",
+
+         "docs/DIAGNOSTICS.md",
+ "docs/licenses/Clarabel-LICENSE.txt",
+
          "docs/research/2026-11-02-range-cache.md", "docs/research/2026-11-02-world-bundle.md",
-         "docs/research/2026-11-02-world-bundle.json", "docs/research/2026-11-02-release-1.8.1-world-bundle.json",
-         "beammp/MODERNIZATION.md"]
+         "docs/research/2026-11-02-world-bundle.json", "docs/research/2026-11-02-release-1.8.1-world-bundle.json"]
 TREES = ["mod/beamng_earth", "mod/texture_sources", "server"]     # (the DDS made from texture_sources at install)
 TOOLS = ["tools/reports.py", "tools/sketchfab_assets.py"]  # no stored credentials
 SKIP_DIRS = {"__pycache__", "tests", ".git", "backups", "probes", "research", ".venv", "dist"}

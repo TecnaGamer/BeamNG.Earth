@@ -1,6 +1,6 @@
 -- luajit mod/tests/test_core_stubbed.lua
 -- Drives beamngEarth/core.lua through a whole session against stubbed engine globals and a
--- fake luasocket (protocol 4, docs/V1_3_SPEC.md E over docs/V1_2_DESIGN.md 7): connect -> hello ->
+-- fake luasocket (protocol 4, docs/SPECS.md E over docs/SPECS.md 7): connect -> hello ->
 -- auto-teleport -> far tiles + swap groups -> gated terrain-follow in a governor heavy slot -> origin
 -- rebase (two-phase, camera shift) -> far_done swap -> a restarted server in mesh near-visual mode
 -- (terrain render disabled across imports) with satellite-textured tiles and the attribution line.
@@ -721,7 +721,7 @@ do
 end
 T.check(core.setFarBudget(3) == 3 and core.setFarBudget(10) == 4, 'far budget setter (governor target, 1-4 ms)')
 
--- M1 (docs/V1_4_SPEC.md 3.1): a FORMAT 4 server sends hello.cells; the mod reads formats 3 and 4
+-- M1 (docs/SPECS.md 3.1): a FORMAT 4 server sends hello.cells; the mod reads formats 3 and 4
 local infos = {}
 log = function(level, tag, text) if level == 'I' then infos[#infos + 1] = tostring(text) end end
 local function said(pat)
@@ -741,7 +741,7 @@ T.check(said('Format mismatch: server 5, mod 3/4'), 'an unknown format is report
 T.check(crossover.cells() == 32 and farfield.stats().exactLevel == -2, 'no hello.cells: back to 32 cells, L-2')
 log = stubLog
 
--- M4 (docs/V1_4_SPEC.md 3.5): hello.blockSize 512 switches the lattice, the follow table, the layer /
+-- M4 (docs/SPECS.md 3.5): hello.blockSize 512 switches the lattice, the follow table, the layer /
 -- flat maps and the rebase staleness rule before the resync; a 512² terrain is accepted and imported
 local lattice = require('beamngEarth/lattice')
 local rebase = require('beamngEarth/rebase')
@@ -800,7 +800,7 @@ frames(3)
 T.check(lattice.N == 1024 and follow.GRID == 256 and follow.REACH == 420 and rebase.STALE_DIST == 450,
   'no hello.blockSize: the 1024² block again')
 
--- M1h (docs/V1_4_SPEC.md 3.6): hello.horizon sets the sky's planet radius to the tiles' sphere;
+-- M1h (docs/SPECS.md 3.6): hello.horizon sets the sky's planet radius to the tiles' sphere;
 -- status.radius drives LevelInfo.visibleDistance (+10 %, hysteresis, 100 km minimum, postApply after
 -- every change); the level's values come back at level end and with a server without horizon
 local sky = S.newObject('ScatterSky')

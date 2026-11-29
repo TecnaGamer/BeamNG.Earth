@@ -18,6 +18,9 @@ from PIL import Image
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, ROOT)
 sys.path.insert(0, os.path.join(ROOT, "server"))
+APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app")  # the launcher's modules (modtextures, apppaths)
+if APP not in sys.path:
+    sys.path.insert(0, APP)
 import modtextures  # noqa: E402
 
 REL = "levels/beamng_earth/art/shapes/beamngEarth/bne_puddle_o.data"

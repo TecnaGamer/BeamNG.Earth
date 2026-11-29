@@ -1,4 +1,4 @@
-"""Near-field TerrainBlock heightmap (docs/V1_2_DESIGN.md §1, §12 P1).
+"""Near-field TerrainBlock heightmap (docs/SPECS.md §1, §12 P1).
 
 SIZE x SIZE samples at exactly s = SQUARE m (1024 x 1 m), on a world-locked lattice: the block centre (cx, cy)
 is a multiple of grid() in the anchor's ENU plane, the block position (SW corner) is (cx - HALF, cy - HALF, zBase),

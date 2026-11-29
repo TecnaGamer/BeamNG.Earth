@@ -1,4 +1,4 @@
-"""tools/m4_probes.py and probes/v14/m4_probes.lua offline (docs/V1_4_SPEC.md §3.5 M4, §7: P2, P7,
+"""tools/m4_probes.py and probes/v14/m4_probes.lua offline (docs/SPECS.md §3.5 M4, §7: P2, P7,
 P11): the preconditions, the 512² crop of the live heightmap (the same lattice samples as the 1024²
 block, so the same heights), maxHeight from the block's own samples, the Lua call quoting, and the
 pass criteria applied to the probe chunk's answers under luajit with a fake engine

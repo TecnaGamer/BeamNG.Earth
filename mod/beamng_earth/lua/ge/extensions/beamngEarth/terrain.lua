@@ -1,9 +1,9 @@
 -- The near, drivable ground: one runtime TerrainBlock, created once and re-imported whenever
--- it follows the player or the anchor changes (docs/V1_1_SPEC.md 1a). Engine-only module.
+-- it follows the player or the anchor changes (docs/SPECS.md 1a). Engine-only module.
 -- N = 1024 samples at squareSize exactly 2.0 m (world-locked lattice, lattice.lua and
--- docs/V1_2_DESIGN.md 1.2, 12): collidable area 2046 m x 2046 m; re-import ~42 ms warm (P7).
+-- docs/SPECS.md 1.2, 12): collidable area 2046 m x 2046 m; re-import ~42 ms warm (P7).
 --
--- Near visual 'mesh' (docs/V1_3_SPEC.md B, C): the block stays the collision surface but is not
+-- Near visual 'mesh' (docs/SPECS.md B, C): the block stays the collision surface but is not
 -- drawn (setRenderEnabled(false): a SceneObject method, exe strings "setRenderEnabled" /
 -- "isRenderEnabled", used by stock editor/particleEditor2.lua:227; a render-disabled TerrainBlock
 -- stays fully collidable, ARCHITECTURE.md TerrainBlock probes). Whether importMaps keeps the flag
@@ -14,7 +14,7 @@
 -- of terrainGenerator.lua:451-463 (addMaterial/updateMaterial, then importMaps with a
 -- material-name list and one layer map per material).
 --
--- Block size (docs/V1_4_SPEC.md 3.5, M4): configure(size) from the server's hello.blockSize picks
+-- Block size (docs/SPECS.md 3.5, M4): configure(size) from the server's hello.blockSize picks
 -- the 1024² or 512² layer map and flat heightmap (the layer map must match the heightmap size).
 
 local lattice = require('beamngEarth/lattice')

@@ -1,4 +1,4 @@
--- luajit mod/tests/test_imagery.lua  (V1_3_SPEC B-E, mod side)
+-- luajit mod/tests/test_imagery.lua  (SPECS.md B-E, mod side)
 -- Per-tile imagery materials (satmat.lua + farfield.lua): created once before the first tile that
 -- uses them, as a governor unit, shared by tiles with the same name, deleted only after the last
 -- tile object using them is deleted; protocol-3 tiles keep the static material. Mesh near-visual
@@ -160,7 +160,7 @@ do
   T.check(governor.PRIOR.material == 0.3 and governor.PRIOR.cdaeTex == 3.0, 'priors from the in-game measurements')
   T.check(gov.stats.maxFrameSpent <= governor.DEFAULT_TARGET_MS + gov:maxUnit() + 1e-9, 'within the frame budget')
 end
--- FORMAT 4 (docs/V1_4_SPEC.md 3.1 M1): far_tile.tex picks the unit kind; an untextured tile stays 'cdae'
+-- FORMAT 4 (docs/SPECS.md 3.1 M1): far_tile.tex picks the unit kind; an untextured tile stays 'cdae'
 do
   local gov = governor.new({ clock = clock })
   local kinds = {}

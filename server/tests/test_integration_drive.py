@@ -1,4 +1,4 @@
-"""Integration drive (protocol 4, docs/V1_3_SPEC.md over docs/V1_2_DESIGN.md): the REAL server
+"""Integration drive (protocol 4, docs/SPECS.md over docs/SPECS.md): the REAL server
 process (earthd.py) driven by a client that replays the mod frame by frame with the mod's exact
 rules (modsim.py: ports of core.lua updateWorld, follow.lua, rebase.lua, governor.lua,
 crossover.lua, farfield.lua and satmat.lua, every threshold read from the Lua files;
@@ -11,7 +11,7 @@ Three drives over the same route:
                     L-2 / L-1 tiles draw the ground near the player, every tile has its own texture
                     and material. Imagery comes from a deterministic offline source
                     (fake_imagery_earthd.py), so the drive needs no imagery network access;
-  MeshDrive64Test   the same with --cells 64 (docs/V1_4_SPEC.md §3.1, M1): FORMAT 4, 8704-tri tiles
+  MeshDrive64Test   the same with --cells 64 (docs/SPECS.md §3.1, M1): FORMAT 4, 8704-tri tiles
                     down to L-1 (the exact level), far_tile.tex and the textured kinds
                     cdaeTex128/256/512, with the cost model per kind and object count of §3.4.
 
@@ -33,7 +33,7 @@ tile objects, alpha = BNGE_DRIVE_ALPHA (0.0016, R3); the 256 px textured import 
 (default 6 for 64 cells, a planning value until P8), the texture part scaling with its area
 (BNGE_DRIVE_DDS_MS = 1.5 ms of it at 256 px: 128 px 4.9 ms, 512 px 10.5 ms).
 
-Asserted (design §9 acceptance and V1_3_SPEC acceptance, the parts checkable offline):
+Asserted (design §9 acceptance and SPECS.md acceptance, the parts checkable offline):
   (a) overlapping terrain samples are bit-identical across every terrain-follow commit: the two
       blocks' PNGs are decoded and their heights compared in world coordinates (float64, and as
       the engine computes them in float32);
@@ -66,7 +66,7 @@ Asserted (design §9 acceptance and V1_3_SPEC acceptance, the parts checkable of
       shown exact tile over the committed block equal every second heightmap sample (float64
       exactly, float32 as the engine adds them), with the TerrainBlock's diagonal pattern on that lattice; between
       the vertices the mesh height at random points under the player differs from the bilinear surface of
-      those samples by p99 <= 5 cm and at most |twist|/4 of its 2 m square (V1_4_SPEC Targets, E7; >= 200 points;
+      those samples by p99 <= 5 cm and at most |twist|/4 of its 2 m square (SPECS.md Targets, E7; >= 200 points;
       the deviation from the 1 m collision itself is reported); tiles within the exact radius are exact at
       the end;
   (g) materials do not leak (every Material is referenced by a tile object, a deleted
@@ -143,14 +143,14 @@ DDS256_MS = float(os.environ.get("BNGE_DRIVE_DDS_MS", "1.5"))
 COSTS_64 = {**COSTS, **{f"cdaeTex{px}": TEX256_64_MS + DDS256_MS * ((px / 256) ** 2 - 1) for px in (128, 256, 512)}}
 # a 64-cell .cdae is 348 KB textured (§3.1); a 32-cell one 94 KB (100 with margin), 90 untextured (§6.4)
 CDAE_MAX_KB = {(32, False): 90, (32, True): 100, (64, True): 360}
-# |mesh - bilinear collision| under the player (V1_4_SPEC Targets, E7): every point within |twist|/4 of
+# |mesh - bilinear collision| under the player (SPECS.md Targets, E7): every point within |twist|/4 of
 # its 2 m square, and p99 <= 5 cm. The 5 cm (and the 31 cm max) were measured on the v1.3 p_diag
 # block (145 m relief); where the route's own terrain has more twist than that (p99 of |twist|/4
 # over the same points above 5 cm) the bound is the terrain's, not the tiles': the deviation is
 # exactly the triangulation's |twist|/4 at a square centre, the same for any layout (the
 # centre-vertex option of §3.1 would cut it to |twist|/16).
 BILINEAR_P99_M, BILINEAR_MIN_POINTS, BILINEAR_PER_POSE = 0.05, 200, 4
-# per terrain block size (M4, docs/V1_4_SPEC.md §3.5 [I]: a 512² commit ~18 ms + reloadCollision 0.4; the
+# per terrain block size (M4, docs/SPECS.md §3.5 [I]: a 512² commit ~18 ms + reloadCollision 0.4; the
 # rebase loses the 1024² import's ~26 ms); BNGE_DRIVE_COMMIT_MS / BNGE_DRIVE_REBASE_MS override both
 # (by samples: 1024² is the 1 km block at 1 m since 2026-11-01; 2048², the 2 km one at 1 m, is unmeasured: 4x 1024²)
 COMMIT_MS = {2048: 4 * 44.0, 1024: 44.0, 512: 18.4}
@@ -162,7 +162,7 @@ TELEPORT_MS = 67.0
 SLOW_MS = 4.0                   # a frame this much over base counts as slow (§5.7 "p99 <= base + 4 ms")
 # 64 cells: one import unit is 5-10 ms by itself (§3.1 Risks), so the streaming-frame p99 rule is the
 # governor's own bound: the target budget plus one unit at its modelled cost (the in-game rule, p99 frame
-# <= 25 ms, docs/V1_4_SPEC.md §3.1, depends on the real unit costs: gate P8). Back-to-back import
+# <= 25 ms, docs/SPECS.md §3.1, depends on the real unit costs: gate P8). Back-to-back import
 # frames (each over base + 4 ms) are allowed up to 1 % of the steady streaming frames: the dt filter's
 # median of 3 rejects single ones, and M3b's adaptive budget replaces this rule.
 P99_FRAME_MS_64 = 25.0
@@ -483,7 +483,7 @@ class DriveBase(unittest.TestCase):
     server_args = ("--near-visual", "terrain", "--imagery", "off")
     launcher = "earthd.py"
     cells = 32
-    block = ff.TERRAIN_BLOCK    # M4 (docs/V1_4_SPEC.md §3.5): the server's --block (terrain mode: its 2 km block)
+    block = ff.TERRAIN_BLOCK    # M4 (docs/SPECS.md §3.5): the server's --block (terrain mode: its 2 km block)
     # simulated seconds per wall second: half of SPEEDUP since the blocks went to 1 m squares (2026-11-01: 4x the
     # samples of the 2 m blocks the follow tables' lead was tuned for, the server's builds that much slower; at 4 the
     # builds of a cold start or a rebase arrived past the commit distance)
@@ -1489,7 +1489,7 @@ class MeshDriveTest(DriveBase):
 @unittest.skipIf(os.environ.get("BNGE_SKIP_DRIVE") == "1", "BNGE_SKIP_DRIVE=1")
 @unittest.skipUnless("mesh64" in MODES, "BNGE_DRIVE_MODES")
 class MeshDrive64Test(DriveBase):
-    """docs/V1_4_SPEC.md §3.1 (M1): the mesh drive with --cells 64 (FORMAT 4, L-1 exact, 8704 tris,
+    """docs/SPECS.md §3.1 (M1): the mesh drive with --cells 64 (FORMAT 4, L-1 exact, 8704 tris,
     far_tile.tex) and the per-kind, per-object-count cost model. (Not a MeshDriveTest subclass:
     it would inherit that class's skip flag.)"""
     near_visual = "mesh"
@@ -1506,7 +1506,7 @@ class MeshDrive64Test(DriveBase):
 @unittest.skipUnless("mesh64b2048" in MODES, "BNGE_DRIVE_MODES")
 class MeshDrive64Block2048Test(DriveBase):
     """The 64-cell mesh drive with the other block size, --block 2048 (the 2 km block at 1 m since 2026-11-01; it
-    was docs/V1_4_SPEC.md §3.5 M4's --block 512, the 1 km block at 2 m, now the default): hello.blockSize /
+    was docs/SPECS.md §3.5 M4's --block 512, the 1 km block at 2 m, now the default): hello.blockSize /
     squareSize, the 2048² physics block on a 256 m grid with the mod's 2 km (_1024) follow table, assertion (a)
     for its blocks (overlapping samples bit-identical across every move), (f) against its heightmap, the player
     >= 150 m inside the block's collidable area at every frame."""
@@ -1557,7 +1557,7 @@ class _SlowServer(earthd.Server):
 @unittest.skipIf(os.environ.get("BNGE_SKIP_DRIVE") == "1", "BNGE_SKIP_DRIVE=1")
 @unittest.skipUnless("follow512" in MODES, "BNGE_DRIVE_MODES")
 class FollowDrive512Test(unittest.TestCase):
-    """docs/V1_4_SPEC.md §3.5 (M4) at speed: an in-process server with the 1 km block (1024² at 1 m since
+    """docs/SPECS.md §3.5 (M4) at speed: an in-process server with the 1 km block (1024² at 1 m since
     2026-11-01, M4's 512² at 2 m before; synthetic DEM, no
     far field) answers the mod's terrain-follow and rebase requests, in real time, while the client
     replays the mod's rules (modsim: follow.lua with the 1 km (_512) table, fast mode and re-check, measured

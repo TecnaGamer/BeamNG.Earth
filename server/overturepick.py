@@ -190,8 +190,8 @@ def check_stac(release, get):
         return False, f"not found ({e})"
     except (netfetch.FetchError, OSError) as e:
         raise Unreachable(f"{type(e).__name__}: {e}") from e
-    except (ValueError, AttributeError, TypeError) as e:     # (a captive portal's page: no answer, not a no)
-        raise Unreachable(f"STAC catalogue unreadable ({type(e).__name__})") from e
+    except (ValueError, AttributeError, TypeError, ImportError) as e:     # (a captive portal's page: no answer, not a no; also: missing deps)
+        raise Unreachable(f"STAC catalogue unreadable ({type(e).__name__}: {e})") from e
     if schema not in SUPPORTED_SCHEMAS:
         return False, f"schema {schema} (this build reads {', '.join(SUPPORTED_SCHEMAS)})"
     return True, schema
@@ -284,6 +284,7 @@ class Pick:
         self._chosen = None
         self._lock = threading.Lock()
         self._online, self._disk = [], []       # [(result or None, when it came)]
+        self._error = ""
         self._given = from_env(environ)
         self._thread = self._disk_thread = None
         self._error = ""
@@ -332,7 +333,8 @@ class Pick:
                         got = self._ready(self._disk_thread, self._disk)
                         if got is not None:
                             got = (got[0], got[1] + (f" ({self._error})" if self._error else ""))
-                    self._chosen, self.why = got or (RELEASE, "nothing ready in time; the build's own")
+                    err = f" ({self._error})" if self._error else ""
+                    self._chosen, self.why = got or (RELEASE, f"no answer in time; the build's own{err}")
             return self._chosen
 
 

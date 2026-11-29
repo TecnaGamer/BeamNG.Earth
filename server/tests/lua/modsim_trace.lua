@@ -1,7 +1,7 @@
 -- Trace of the mod's pure rule modules (governor.lua, follow.lua, rebase.lua) on a deterministic
 -- pseudo-random schedule, for server/tests/test_modsim.py, which runs the Python ports
 -- (server/tests/modsim.py) on the same schedule and compares line by line. 'F' lines: the tables the modules start
--- with (the 1 km block, 1024 x 1 m). 'M' lines (M4, docs/V1_4_SPEC.md 3.5), by the block's width: the same rules
+-- with (the 1 km block, 1024 x 1 m). 'M' lines (M4, docs/SPECS.md 3.5), by the block's width: the same rules
 -- after core.lua's setBlockSize(1024, 2.0) (the 2 km table, an old server's v1.3.1 block), then setBlockSize(1024,
 -- 1.0) (back to the 1 km follow table with its fast mode and commit-time re-check, the stale-anchor rule,
 -- centreNear / aheadLead of core.lua's rebaseHint).

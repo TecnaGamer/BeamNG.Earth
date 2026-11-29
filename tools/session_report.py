@@ -32,6 +32,9 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
+APP = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "app")  # the launcher's modules (modtextures, apppaths)
+if APP not in sys.path:
+    sys.path.insert(0, APP)
 import apppaths  # noqa: E402
 
 HISTORY = "session_history.jsonl"

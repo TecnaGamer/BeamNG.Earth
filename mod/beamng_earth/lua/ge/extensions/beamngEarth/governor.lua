@@ -1,4 +1,4 @@
--- Main-thread frame governor (docs/V1_2_DESIGN.md 5.4). Pure Lua, runs under plain luajit.
+-- Main-thread frame governor (docs/SPECS.md 5.4). Pure Lua, runs under plain luajit.
 --
 -- Why: the engine drives physics from a smoothed dt (clamp, median of 3, slow EMA; design 5.1).
 -- One isolated slow frame is rejected by the median (a hitch, its time is never simulated); runs of
@@ -24,7 +24,7 @@
 -- of the last 64 non-heavy frames.
 -- Unit cost estimates are an EMA per unit kind of the measured cost. (Design 5.4 also scales them by
 -- triangle count; every far tile of a session has the same grid, so one estimate per kind suffices.
--- 64-cell tiles (docs/V1_4_SPEC.md 3.1 M1, FORMAT 4) carry their texture size, and the kind is
+-- 64-cell tiles (docs/SPECS.md 3.1 M1, FORMAT 4) carry their texture size, and the kind is
 -- cdaeTex128/256/512 by that size: texKind.)
 
 local stopwatch = require('beamngEarth/stopwatch')
