@@ -381,6 +381,13 @@ impl Grid {
         Some((z, d))
     }
     fn xy(&self, i: i64, j: i64) -> P2 { [i as f64 * self.s, j as f64 * self.s] }
+    /// (666) The ground at a node before the cut: a node the abutment's seat raised (drop < 0) as it lay, any other
+    /// as it is (a dropped one after its drop, as zone has always judged it). zone makes its choices on this and builds
+    /// on node()'s, so a seat changes no end's or square's choice, only the height built on.
+    fn pre(&self, i: i64, j: i64) -> Option<f64> {
+        let (z, d) = self.node(i, j)?;
+        Some(if d < 0.0 { z + d } else { z })
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -548,10 +555,11 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
     // (3) per end: the mismatch at its hand-over nodes (end-side undropped corners of its H squares under its deck:
     // ground - deck top); active when their median is within END_TOL_M (else the deck is kept whole: a deck end high
     // over or buried under its ground is the profile's to fix, not a hand-over's)
-    // (661: decided on the ground before the cut, z + dr: a node the abutment's seat raised, dr < 0, counts as it lay,
+    // (666: decided on the ground before the cut, z + dr: a node the abutment's seat raised, dr < 0, counts as it lay,
     // so the seat changes no end's or square's choice, only the height built on; the seat follows the published top,
     // the faces here may lie 0.3 m under it, and its raised node had turned an end's square to a kept deck buried under
     // the ground, Birmingham 52.5115 N 1.8648 W)
+    // (the ground before the cut at a node: a seated one's as it lay; a dropped one's after its drop, as ever)
     let mut mism: BTreeMap<usize, BTreeMap<(i64, i64), (f64, f64)>> = BTreeMap::new();     // end -> node -> (lat, m)
     let mut mism_pre: BTreeMap<usize, BTreeMap<(i64, i64), f64>> = BTreeMap::new();        // end -> node -> |m| before the cut
     for (&(i, j), &(r, k, _)) in &raw {
@@ -562,7 +570,7 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
             if dr > 0.0 || !end_side(k, c.0, c.1) { continue; }
             if let Some(dz) = dk[&c] {
                 mism.entry(k).or_default().insert(c, (dot(sub(g.xy(c.0, c.1), ends.ends[k].p), n0), z - dz));
-                mism_pre.entry(k).or_default().insert(c, absf(z + dr - dz));
+                mism_pre.entry(k).or_default().insert(c, absf(g.pre(c.0, c.1).unwrap() - dz));
             }
         }
     }
@@ -575,14 +583,16 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
         let med = a[a.len() / 2];
         if med <= END_TOL_M {
             active.insert(k);
-            let mut zs: Vec<f64> = v.keys().map(|c| g.node(c.0, c.1).unwrap().0).collect();
+            let mut zs: Vec<f64> = v.keys().map(|c| g.pre(c.0, c.1).unwrap()).collect();
             zs.sort_by(|p, q| p.partial_cmp(q).unwrap());
             level.insert(k, zs[zs.len() / 2]);
         }
     }
-    // (the blend's samples: the hand-over nodes within the tolerance)
+    // (the blend's samples: the hand-over nodes within the tolerance before the cut, each with its mismatch after it:
+    // the blend fades a seated node's height out over BLEND_M, not within its square)
     for (k, v) in mism.iter_mut() {
-        v.retain(|_c, x| absf(x.1) <= END_TOL_M);
+        let mp = &mism_pre[k];
+        v.retain(|c, _x| mp[c] <= END_TOL_M);
         if active.contains(k) { for x in v.values() { st.max_mismatch_mm = st.max_mismatch_mm.max(absf(x.1) * 1000.0); } }
     }
     st.ends_kept = st.ends - active.len();
@@ -615,10 +625,10 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
                     let mut ok = want;
                     for &(a, b) in &cs {
                         if !ok { break; }
-                        let (z, dr) = g.node(a, b).unwrap();
+                        let (_z, dr) = g.node(a, b).unwrap();
                         match dk[&(a, b)] {
                             None => { if dr > 0.0 { ok = false; } }
-                            Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(z + dr - dz) > END_TOL_M { ok = false; } }
+                            Some(dz) => { if dr > 0.0 { zs.push(dz); } else if absf(g.pre(a, b).unwrap() - dz) > END_TOL_M { ok = false; } }
                         }
                     }
                     if ok && !zs.is_empty() {
@@ -675,8 +685,9 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
         let v: Vec<f64> = corners_of(i, j).iter().filter_map(|c| corner_z.get(c).cloned()).collect();
         (v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
     };
+    // (a square's ground before the cut: what its cleared approach squares' tops are judged by)
     let ground_rng = |i: i64, j: i64| -> (f64, f64) {
-        let v: Vec<f64> = corners_of(i, j).iter().map(|&(a, b)| g.node(a, b).unwrap().0).collect();
+        let v: Vec<f64> = corners_of(i, j).iter().map(|&(a, b)| g.pre(a, b).unwrap()).collect();
         (v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max))
     };
     let mut out = Soup::default();
@@ -1175,6 +1186,14 @@ mod tests {
         let (out, st) = zone(&soup, 1, &e, &seat(0.2, -0.2), 4.0);
         assert!(st.squares_h > 0, "{:?}", st);
         assert!(out.p.iter().any(|p| p[0] > 0.3 && p[0] < 1.8 && p[1].abs() < 3.0 && (p[2] - 10.0).abs() < 1e-9));
+        // its first squares' deck top cleared, judged by the ground before the cut (0.12 m over it; the seated ground
+        // 0.32 m over it had kept that top buried under the seat)
+        for t in &out.t {
+            for &v in t {
+                let p = out.p[v as usize];
+                assert!(!(p[0] > 0.31 && p[0] < 0.99 && p[1].abs() < 3.0 && (p[2] - 9.68).abs() < 1e-9), "{:?}", p);
+            }
+        }
         let (_o2, st2) = zone(&soup, 1, &e, &seat(0.2, 0.0), 4.0);
         assert_eq!(st2.squares_h, 0, "{:?}", st2);
     }

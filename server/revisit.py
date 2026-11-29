@@ -552,7 +552,7 @@ def keyed_env(k):
 # BNE_ROADSYS=surface 14 (M5 round 8): a kept deck end wholly or not at all, never on a link; the embankment in the plans'
 # ground itself (embankfield through plan_elev, BNE_ROADSYS_EMBANK=on), not in the plans' obs.
 ROADSYS_STRUCTURES_VERSION = 2
-# BNE_ROADSYS=surface 15 (earthfast 661): the abutment's seat, the ground under a deck's first lattice squares past a
+# BNE_ROADSYS=surface 15 (earthfast 666): the abutment's seat, the ground under a deck's first lattice squares past a
 # hand-over end at its top (native/roadsys ceil.rs seat_over; Russell Street's viaduct, Baltimore, 2026-11-28).
 ROADSYS_SURFACE_VERSION = 15
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,

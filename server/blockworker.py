@@ -3231,7 +3231,7 @@ def _anchor_drawn(aid, lat, lon, zoom, box):
 
     def pre(la, lo):            # (drawn before the road system's cut: the hand-over's lowering is pre - drawn)
         return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
-    pre.elev = elev             # (661: the ground the abutment's seat decides by, roadsys.ground_lowering's pre)
+    pre.elev = elev             # (666: the ground the abutment's seat decides by, roadsys.ground_lowering's pre)
     return frame, drawn, cell_fn, pre
 
 

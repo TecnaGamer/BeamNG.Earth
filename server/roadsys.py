@@ -120,7 +120,7 @@ SKEW_KERNEL = 627
 # under a deck at most at its soffit less 0.3 m (bridgerewrite/DESIGN.md G5; native/roadsys ceil.rs), every evaluator of
 # the physics ground (ground_cut through roads.block_arch_raise)
 CEIL = SURFACE
-CEIL_KERNEL = 661          # (661: ceil.rs seat_over, the abutment's seat under a deck's first squares)
+CEIL_KERNEL = 666          # (666: ceil.rs seat_over, the abutment's seat under a deck's first squares)
 DECKS_FN = None             # (frame) -> the road bridges' ChainView in frame (blockworker: its bridge chain store), or None
 WATER_FN = None             # water_fn(cell key) -> the water Features (set_water_fn: mapdata.MapData), None: none read
 
@@ -2058,13 +2058,13 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
     return c
 
 
-SEAT_MEMO_MAX = 64          # (661) ceilings' seat decisions kept per process (by ceiling and ground; each holds its
+SEAT_MEMO_MAX = 64          # (666) ceilings' seat decisions kept per process (by ceiling and ground; each holds its
                             # ceiling, so few: the ceilings' own memo keeps CEIL_CELLS_KEPT)
 _seat_memo = {}
 
 
 def _seat_ends(c, frame, pre):
-    """(661) The ends of ceiling c whose ground the abutment's seat raises (native/roadsys ceil.rs seat_decide: those
+    """(666) The ends of ceiling c whose ground the abutment's seat raises (native/roadsys ceil.rs seat_decide: those
     the hand-over rebuilds, its deck's top within END_TOL_M of the ground before the cut at seat_samples' points), from
     pre(la, lo), the ground before the cut (the caller's own evaluator's: every evaluator of a place reads the same
     ground there, so each decides alike). Kept per ceiling and pre; [] with no samples or no pre."""
@@ -2098,7 +2098,7 @@ def ground_cut(frame, cell_fn, la, lo, z, box=None, pre=None):
     ceilings' read box with the points': one ceiling per cell for the whole job instead of one per query's points
     (a road geotile's ~25 ground queries built ~7 ceilings, each its own read of the bridge chains: 0.5 s apiece,
     Baltimore 2026-11-26). A ceiling's value at a point is the same whichever box read it (ceil_of_cell), so the
-    ground is too (shown byte for byte with whole-cell boxes, wg1126). pre(la, lo) (661): the ground before the cut, from
+    ground is too (shown byte for byte with whole-cell boxes, wg1126). pre(la, lo) (666): the ground before the cut, from
     which each ceiling decides the ends whose ground the abutment's seat raises (_seat_ends); None: no seat."""
     z = np.asarray(z, np.float64)
     if not STRUCTURES or not z.size:

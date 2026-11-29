@@ -11304,7 +11304,7 @@ def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
     the tunnels from the map cells under it. z as it was when the cells are not at hand. BNE_ROADSYS=structures: then
     the ground under the decks' ground ends lowered (roadsys.handover_drop: every evaluator of the physics ground is
     one of this function's callers, so the blocks, the skins and the decks' hand-over agree node for node);
-    BNE_ROADSYS=surface: and nowhere over a deck's soffit less 0.3 m (roadsys.ground_cut). elev(la, lo) (661): the ground
+    BNE_ROADSYS=surface: and nowhere over a deck's soffit less 0.3 m (roadsys.ground_cut). elev(la, lo) (666): the ground
     z comes from, which the abutment's seat decides by (roadsys._seat_ends; None: no seat): every caller passes its own."""
     z = _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box)
     if roadsys.STRUCTURES:

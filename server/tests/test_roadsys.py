@@ -738,7 +738,7 @@ class StructuresTest(unittest.TestCase):
         i = src.index("def block_arch_raise(")
         self.assertIn("roadsys.ground_cut(frame, cell_fn, la, lo, z, box, elev)", src[i:i + 1700])
         bw = (HERE / "blockworker.py").read_text(encoding="utf-8")
-        # (661: every evaluator hands its own ground to the abutment's seat's decision, so they all decide alike)
+        # (666: every evaluator hands its own ground to the abutment's seat's decision, so they all decide alike)
         import re
         ed = (HERE / "earthd.py").read_text(encoding="utf-8")
         for text in (bw, ed):
@@ -1007,7 +1007,7 @@ class CeilTest(unittest.TestCase):
             importlib.reload(roadsys)
 
     def test_the_seat_raises_the_ground_only_at_the_ends_the_hand_over_rebuilds(self):
-        """(661) roadsys.ground_cut's abutment seat: each ceiling decides its ends from the caller's ground before the
+        """(666) roadsys.ground_cut's abutment seat: each ceiling decides its ends from the caller's ground before the
         cut (pre) at the ceiling's own sample points (_seat_ends); the ground under a deck's first squares raised to its
         top only at an end within END_TOL_M of it; no pre, no seat."""
         import roadsys

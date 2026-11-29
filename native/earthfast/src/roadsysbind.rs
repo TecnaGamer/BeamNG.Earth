@@ -603,7 +603,7 @@ impl RoadsysEnds {
 /// (630, M5, BNE_ROADSYS=surface) The ground under the decks round a place at most at their soffits less 0.3 m
 /// (native/roadsys ceil.rs), with these ends' drop: decks [(line (n, 3): x, y and the top's height per vertex, half
 /// width, the structure's drawn depth)], rails [line (n, 2)] (their beds keep their ground). ground(x, y, z): the
-/// physics ground from the ground z (the drop, then the ceiling; 661: then the abutment's seat of the ends `seat`, from
+/// physics ground from the ground z (the drop, then the ceiling; 666: then the abutment's seat of the ends `seat`, from
 /// seat_decide over seat_samples); input(): the whole input's bytes (`roadsys ceil`).
 #[pyclass(frozen)]
 pub struct RoadsysCeil { ceil: roadsys::ceil::Ceil, src: Vec<u8> }
@@ -622,9 +622,9 @@ impl RoadsysCeil {
             .map(|((&a, &b), &h)| if a.is_finite() && b.is_finite() && h.is_finite() { c.ground_seated(a, b, h, &active) } else { h }).collect::<Vec<f64>>());
         Ok(PyArray1::from_vec(py, out))
     }
-    /// (661) seat_samples: [(end, x, y, the deck's top)] where seat_decide reads the ground before the cut.
+    /// (666) seat_samples: [(end, x, y, the deck's top)] where seat_decide reads the ground before the cut.
     fn seat_samples(&self) -> Vec<(usize, f64, f64, f64)> { self.ceil.seat_samples() }
-    /// (661) seat_decide: the ends (sorted) whose ground the seat raises, from the ground before the cut at the samples.
+    /// (666) seat_decide: the ends (sorted) whose ground the seat raises, from the ground before the cut at the samples.
     fn seat_decide(&self, g: Vec<f64>) -> Vec<usize> { self.ceil.seat_decide(&g).into_iter().collect() }
     fn input<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> { PyBytes::new(py, &self.src) }
 }
