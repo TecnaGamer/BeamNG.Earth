@@ -178,7 +178,7 @@ def test_both_eval_sides_wait_for_the_lidar(tmp_path, monkeypatch):
 # ---- placement on both sides, terrain hits --------------------------------------------------------------------------------
 def test_a_two_lane_road_gets_a_truck_each_side_and_a_service_road_one():
     xy = np.array([[-40.0, 0.0], [40.0, 0.0]])
-    sides = ev.side_lines([(xy, []), (xy + (0, 50), [])], ["secondary", "service"])
+    sides, _of = ev.side_lines([(xy, []), (xy + (0, 50), [])], ["secondary", "service"])
     assert len(sides) == 3
     np.testing.assert_allclose(sides[0][0][:, 1], ev.SIDE_M["secondary"])
     np.testing.assert_allclose(sides[1][0][:, 1], -ev.SIDE_M["secondary"])
@@ -187,17 +187,17 @@ def test_a_two_lane_road_gets_a_truck_each_side_and_a_service_road_one():
     surf = ev.Surfaces(g)
     ground = lambda x, y: 0.0       # noqa: E731
     got = ev.vehicles_on_lines(sides[:2], surf, ev.TRUCK_EVERY_M, ground=ground, box=(-40, -40, 40, 40))
-    ys = sorted({round(float(b[1]), 2) for b, _a in got})
+    ys = sorted({round(float(b[1]), 2) for b, _a, _at in got})
     assert ys == [-ev.SIDE_M["secondary"], ev.SIDE_M["secondary"]], "both sides kept, not merged as one road's copies"
     twice = ev.vehicles_on_lines(sides[:1] * 2, surf, ev.TRUCK_EVERY_M, ground=ground, box=(-40, -40, 40, 40))
-    assert len(twice) == len([b for b, _a in got if b[1] > 0]), "(a copy of the same side: once)"
+    assert len(twice) == len([b for b, _a, _at in got if b[1] > 0]), "(a copy of the same side: once)"
 
 
 def test_a_truck_keeps_within_earths_carriageway():
     # (Compiegne: a 5.5 m secondary; its side 1.75 m out put a 2.55 m truck 0.28 m past the edge, into a track's fill
     # standing beside the road under the bridge's end)
     xy = np.array([[-40.0, 0.0], [40.0, 0.0]])
-    sides = ev.side_lines([(xy, []), (xy + (0, 50), []), (xy + (0, 100), [])], ["secondary"] * 3, [2.75, 4.0, None])
+    sides, _of = ev.side_lines([(xy, []), (xy + (0, 50), []), (xy + (0, 100), [])], ["secondary"] * 3, [2.75, 4.0, None])
     assert len(sides) == 6
     np.testing.assert_allclose(sides[0][0][:, 1], 2.75 - ev.TRUCK_LWH[1] / 2)
     np.testing.assert_allclose(sides[1][0][:, 1], -(2.75 - ev.TRUCK_LWH[1] / 2))

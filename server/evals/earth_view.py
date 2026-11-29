@@ -569,6 +569,127 @@ def line_name(r):
     return f"{r['kind']} {r['id']} ({r['cls']}, {r['level']})"
 
 
+DRIVE_REACH_M = 12.0                # m (a truck's length) along a line from a vehicle's middle, and from the map node where
+                                    # another line joins its own, the surface it drives on: within its length of their node a
+                                    # truck straddles both roads
+DRIVEN = (GROUND, MOVED, ROAD, DECK, RAIL)     # the classes a vehicle drives on (a ground road is painted on the terrain)
+
+
+class Driven:
+    """own(k, triangles, classes) -> bool per triangle for earth_checks.vehicle_hits: the surface vehicle k drives on there,
+    which is no hit (#145, the user: "make sure eval is not flagging truck on joining roads"). A triangle is driven when
+    each stretch of the map's lines whose carriageway (its half width, GROUND_CORRIDOR_M where not known) holds its middle
+    in plan, at its level (within LEVEL_M of the height a vehicle stands at on that line within TRUCK_EVERY_M; any level
+    where none stands: Kawazu's Nanadaru loop turns over itself, its own deck under the turn above in plan), is one the
+    vehicle drives on:
+    - its own line within DRIVE_REACH_M of where it stands (not the same road coming round again, a loop's upper turn);
+    - a line the map joins to its own at a node within DRIVE_REACH_M of the vehicle, within DRIVE_REACH_M of that node.
+    The ground is driven only where that stretch is on the ground (Earth paints the road there; under a bridge the road is
+    its deck). A triangle in no carriageway (a cut's slope, a wall) or also in another's (an overpass, a road beside) is
+    not driven: it still counts. lines: map_lines'; at: per vehicle where it stands (reference_vehicles')."""
+
+    def __init__(self, lines, at):
+        self.at = at
+        self.rows = {}
+        self.levels = {}            # (kind, line) -> (stations (n,), heights (n,)) of the vehicles standing on it
+        for a in at:
+            if a is not None:
+                kind, li, f, z = a
+                self.levels.setdefault((kind, li), []).append((f, z))
+        for kind in ("road", "rail"):
+            halves, nodes = lines.get(kind + "_half") or [], lines.get(kind + "_nodes") or []
+            rows = []
+            for n, (xy, ranges) in enumerate(lines.get(kind, [])):
+                xy = np.asarray(xy, np.float64)
+                s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+                half = halves[n] if n < len(halves) and halves[n] is not None else earth_checks.GROUND_CORRIDOR_M
+                at_nodes = [(c, f * float(s[-1])) for c, f in (nodes[n] if n < len(nodes) else [])]
+                rows.append((xy, s, ranges, float(half), at_nodes, xy.min(axis=0) - half, xy.max(axis=0) + half))
+                lv = sorted(self.levels.get((kind, n), []))
+                self.levels[(kind, n)] = (np.array([f * float(s[-1]) for f, _z in lv]), np.array([z for _f, z in lv]))
+            self.rows[kind] = rows
+
+    def _level(self, kind, m, st):
+        """The height a vehicle stands at on line m nearest arc length st, within TRUCK_EVERY_M; None where none does."""
+        ss, zs = self.levels.get((kind, m), (np.zeros(0), np.zeros(0)))
+        if not len(ss):
+            return None
+        j = int(np.argmin(np.abs(ss - st)))
+        return float(zs[j]) if abs(float(ss[j]) - st) <= TRUCK_EVERY_M else None
+
+    def _stretches(self, kind, p):
+        """[(line, arc length)] of the stretches of kind's lines whose carriageway holds p: each run of their segments it
+        lies within, at its nearest point."""
+        out = []
+        for m, (xy, s, _r, half, _n, lo, hi) in enumerate(self.rows[kind]):
+            if len(xy) < 2 or (p < lo).any() or (p > hi).any():
+                continue
+            a, b = xy[:-1], xy[1:]
+            ab = b - a
+            t = np.clip(((p - a) * ab).sum(1) / np.maximum((ab * ab).sum(1), 1e-12), 0.0, 1.0)
+            d = np.hypot(*(a + ab * t[:, None] - p).T)
+            inside = d <= half
+            k = 0
+            while k < len(d):
+                if not inside[k]:
+                    k += 1
+                    continue
+                e = k
+                while e + 1 < len(d) and inside[e + 1]:
+                    e += 1
+                j = k + int(np.argmin(d[k:e + 1]))
+                out.append((m, float(s[j] + t[j] * (s[j + 1] - s[j]))))
+                k = e + 1
+        return out
+
+    def __call__(self, k, T, C):
+        out = np.zeros(len(T), bool)
+        at = self.at[k] if k < len(self.at) else None
+        if at is None:
+            return out
+        kind, li, f, _z = at
+        rows = self.rows[kind]
+        sv = f * float(rows[li][1][-1])
+        here = {c for c, sn in rows[li][4] if abs(sn - sv) <= DRIVE_REACH_M}    # (the nodes of its line where it stands)
+        P = np.asarray(T, np.float64)[:, :, :2].mean(axis=1)
+        for t in range(len(T)):
+            c = int(C[t])
+            if c not in DRIVEN or (c == RAIL) != (kind == "rail"):
+                continue
+            zlo, zhi = float(np.min(T[t][:, 2])), float(np.max(T[t][:, 2]))
+            got = [(m, st) for m, st in self._stretches(kind, P[t])
+                   if (lv := self._level(kind, m, st)) is None or zlo - LEVEL_M <= lv <= zhi + LEVEL_M]
+            ok = bool(got)
+            for m, st in got:
+                xy, s, ranges, _h, nodes, _lo, _hi = rows[m]
+                if c in (GROUND, MOVED) and _kind(ranges, st / max(float(s[-1]), 1e-9), float(s[-1])) is not None:
+                    ok = False      # (a bridge's stretch: its road is the deck, the ground under it no surface of it)
+                elif m == li:
+                    ok = abs(st - sv) <= DRIVE_REACH_M
+                else:
+                    ok = any(cn in here and abs(st - sn) <= DRIVE_REACH_M for cn, sn in nodes)
+                if not ok:
+                    break
+            out[t] = ok
+        return out
+
+
+def joined_m(map_l, kind, a, b, p):
+    """m from p (x, y) to the nearest map node features a and b (ids) share, None where they share none (map_lines'
+    kind + "_nodes"): whether a road a vehicle hits is joined to its own, and how near (#145)."""
+    at = {}
+    for (xy, _r), fid, nodes in zip(map_l.get(kind, []), map_l.get(kind + "_id") or [], map_l.get(kind + "_nodes") or []):
+        if fid not in (a, b) or not nodes:
+            continue
+        xy = np.asarray(xy, np.float64)
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        for c, f in nodes:
+            q = (float(np.interp(f * s[-1], s, xy[:, 0])), float(np.interp(f * s[-1], s, xy[:, 1])))
+            at.setdefault(c, {}).setdefault(fid, q)
+    d = [math.hypot(q[0] - p[0], q[1] - p[1]) for c, by in at.items() if len(by) == 2 for q in (by[a],)]
+    return round(min(d), 1) if d else None
+
+
 def named_hits(hits, map_l, frame):
     """Each hit of earth_checks.hit_report named: where (lat, lon), what the vehicle stands on (the map's line under it) and,
     per class it strikes, the struck triangles' heights against its body and the map's line they belong to (the nearest of
@@ -587,12 +708,16 @@ def named_hits(hits, map_l, frame):
             if name != "ground":    # (a road or deck struck is another's than the one it stands on; ground may be its own's)
                 near = [r for r in near if not (h["on"] and r["id"] == h["on"]["id"])] or near
             s["line"] = near[0] if near else None
+            s["joined_m"] = (joined_m(map_l, kinds[0], h["on"]["id"], s["line"]["id"], (s["x"], s["y"]))
+                             if s["line"] and h["on"] and s["line"]["id"] != h["on"]["id"] else None)
             what = name if name != "ground" else "ground"
             parts.append(f"{what} at x {s['x']} y {s['y']} z {s['z_lo']}..{s['z_hi']} "
                          f"({h['hits'].get(name, 0)} m into it)"
                          + (f", {'graded by nearest' if name == 'ground' else 'of'} {line_name(s['line'])} "
                             f"{s['line']['d']} m off" if s["line"] else ", no map line within "
-                            f"{NAME_REACH_M:g} m"))
+                            f"{NAME_REACH_M:g} m")
+                         + (f", joined to its road at a map node {s['joined_m']} m away" if s["joined_m"] is not None
+                            else ""))
         out.append(f"    {h['kind']} at {h['lat']},{h['lon']} (x {h['x']} y {h['y']}) heading {h['heading']:g}, body "
                    f"{h['body_base']}..{h['body_top']}, on " + (line_name(h["on"]) if h["on"] else "no map line")
                    + ": hits " + "; ".join(parts))
@@ -863,7 +988,8 @@ def missing_on_lines(lines, surf, box, ground=None, bridges_only=False, top=Fals
 
 def vehicles_on_lines(lines, surf, every, top=False, ground=None, level=LEVEL_M, painted=True, box=None, probes=None,
                       half=None):
-    """[(base (3,), axis (3,))]: a vehicle every metres along each line of Earth's map, heading along it. lines: [(xy (k, 2),
+    """[(base (3,), axis (3,), (line, fraction))]: a vehicle every metres along each line of Earth's map, heading along it,
+    with the index in lines of the line it stands on and the fraction along it. lines: [(xy (k, 2),
     ranges)], ranges [(start, end, "bridge" | "tunnel")] fractions of the line (Earth's roads.level_ranges). Where it stands:
     - a ground stretch of a road (painted True): on the terrain, ground(x, y): Earth paints its ground roads into the terrain
       (surface.paint_roads), only their edges and markings are meshes;
@@ -933,8 +1059,8 @@ def vehicles_on_lines(lines, surf, every, top=False, ground=None, level=LEVEL_M,
                 slope = (zs[0] - z) / look if zs[0] is not None else (z - zs[1]) / look
             else:
                 slope = 0.0
-            chosen.append((probe, np.array([p[0], p[1], z]), np.array([t[0], t[1], slope])))
-    for probe, base, axis in sorted(chosen, key=lambda c: not c[0]):        # (the probes first)
+            chosen.append((probe, np.array([p[0], p[1], z]), np.array([t[0], t[1], slope]), (li, float(_f))))
+    for probe, base, axis, at in sorted(chosen, key=lambda c: not c[0]):        # (the probes first)
         if len(placed):
             near = _near(placed, pb, every, base, every * 0.75, level)
             if len(near):           # (the same one: along its heading within 0.75 every, across within DUP_ACROSS_M)
@@ -944,7 +1070,7 @@ def vehicles_on_lines(lines, surf, every, top=False, ground=None, level=LEVEL_M,
                 across = np.abs(d[:, 0] * h[:, 1] - d[:, 1] * h[:, 0])
                 if ((a_l <= every * 0.75) & (across <= DUP_ACROSS_M)).any():
                     continue
-        out.append((base, axis))
+        out.append((base, axis, at))
         placed = np.vstack([placed, base])
         a2 = np.asarray(axis[:2], np.float64)
         heads = np.vstack([heads, a2 / max(float(np.hypot(*a2)), 1e-9)])
@@ -956,8 +1082,8 @@ def side_lines(lines, classes, halves=None):
     """lines [(xy (k, 2), ranges)] each as its two sides (SIDE_M[class] from it, left and right), a narrow road's (no SIDE_M) as
     it is; the ranges the same fractions. halves: per line Earth's carriageway half width (m, None: not known): a side no
     farther out than a truck keeps within it (Compiegne's 5.5 m secondary: a truck 1.75 m out stood 0.28 m past its edge,
-    against the fill of a track's end beside it)."""
-    out = []
+    against the fill of a track's end beside it). Returns (sides, of): of[n] the index in lines of the line side n is of."""
+    out, of = [], []
     for k, ((xy, ranges), c) in enumerate(zip(lines, classes)):
         off = SIDE_M.get(str(c), 0.0)
         half = halves[k] if halves is not None and k < len(halves) else None
@@ -965,9 +1091,11 @@ def side_lines(lines, classes, halves=None):
             off = min(off, float(half) - TRUCK_LWH[1] / 2)
         if off <= 0 or len(xy) < 2:
             out.append((xy, ranges))
+            of.append(k)
             continue
         out += [(offset_line(xy, off), ranges), (offset_line(xy, -off), ranges)]
-    return out
+        of += [k, k]
+    return out, of
 
 
 def offset_line(xy, d):
@@ -988,7 +1116,9 @@ def reference_vehicles(tris, cls, limits=(), lines=None, ground=None):
     and the wagons along the railways. limits: [(line (k, 2) in the frame, m)], the roads' height limits: a truck near one is as
     high as it, a pickup under PICKUP_BELOW_M. lines: {"road": [(xy, ranges)], "rail": [...]} (map_lines: Earth's map), the
     vehicles along them (vehicles_on_lines), ground(x, y) the terrain's height; None: placed from the meshes alone
-    (place_vehicles: their headings guessed, wrong at junctions, deck ends and wide places)."""
+    (place_vehicles: their headings guessed, wrong at junctions, deck ends and wide places). Also returns per vehicle (the
+    trucks, then the wagons) where it stands on the map: ("road" | "rail", the line's index in lines[kind], the fraction
+    along it, its base's height), None when placed from the meshes."""
     up = face_normals(tris)[:, 2] * up_sign(tris, cls) >= UP_NZ if len(tris) else np.zeros(0, bool)
     road = ((cls == ROAD) | (cls == DECK)) & up
     rail = (cls == RAIL) & up
@@ -1009,20 +1139,23 @@ def reference_vehicles(tris, cls, limits=(), lines=None, ground=None):
         rs, ts = Surfaces(tris[road]), Surfaces(tris[rail])
         roads_, rails_ = lines.get("road", []), lines.get("rail", [])
         others = [(xy, r, False) for xy, r in roads_] + [(xy, r, True) for xy, r in rails_]
-        sides = side_lines(roads_, lines.get("road_cls", [None] * len(roads_)), lines.get("road_half"))
+        sides, of = side_lines(roads_, lines.get("road_cls", [None] * len(roads_)), lines.get("road_half"))
         probes = [crossings_under(xy, others) for xy, _r in sides]
-        trucks = vehicles_on_lines(sides, rs, TRUCK_EVERY_M, ground=ground, box=box, probes=probes, half=TRUCK_LWH[0] / 2)
-        wagons = vehicles_on_lines(lines.get("rail", []), ts, WAGON_EVERY_M, top=True, ground=ground, painted=False, box=box,
-                                   half=WAGON_LWH[0] / 2)
+        trucks = [(b, ax, ("road", of[li], f, float(b[2]))) for b, ax, (li, f) in
+                  vehicles_on_lines(sides, rs, TRUCK_EVERY_M, ground=ground, box=box, probes=probes, half=TRUCK_LWH[0] / 2)]
+        wagons = [(b, ax, ("rail", li, f, float(b[2]))) for b, ax, (li, f) in
+                  vehicles_on_lines(lines.get("rail", []), ts, WAGON_EVERY_M, top=True, ground=ground, painted=False, box=box,
+                                    half=WAGON_LWH[0] / 2)]
         decks = Surfaces(tris[(cls == DECK) & up])      # (a bridge's: only a deck counts, not a road's edges painted under it)
         tracks = Surfaces(tris[rail | ((cls == DECK) & up)])    # (a railway's: its track, or a deck it runs on)
         missing = (missing_on_lines(lines.get("road", []), decks, box, ground, bridges_only=True)
                    + missing_on_lines(lines.get("rail", []), tracks, box, ground, top=True))
     else:
-        trucks = place_vehicles(tris[road], TRUCK_EVERY_M, TRUCK_LWH)
-        wagons = place_vehicles(tris[rail], WAGON_EVERY_M, WAGON_LWH, top=True, neigh=RAIL_NEIGH_M)
+        trucks = [(b, ax, None) for b, ax in place_vehicles(tris[road], TRUCK_EVERY_M, TRUCK_LWH)]
+        wagons = [(b, ax, None) for b, ax in place_vehicles(tris[rail], WAGON_EVERY_M, WAGON_LWH, top=True,
+                                                             neigh=RAIL_NEIGH_M)]
     T = []
-    for base, axis in trucks:
+    for base, axis, _at in trucks:
         h = limit_at(limits, base[:2]) if limits else None
         if h is None:
             T.append(box_triangles(base, axis, *TRUCK_LWH))
@@ -1030,20 +1163,22 @@ def reference_vehicles(tris, cls, limits=(), lines=None, ground=None):
             T.append(box_triangles(base, axis, *PICKUP_LWH, h))
         else:
             T.append(box_triangles(base, axis, TRUCK_LWH[0], TRUCK_LWH[1], h))
-    W = [box_triangles(base, axis, *WAGON_LWH) for base, axis in wagons]
+    W = [box_triangles(base, axis, *WAGON_LWH) for base, axis, _at in wagons]
     T = np.concatenate(T) if T else np.zeros((0, 3, 3))
     W = np.concatenate(W) if W else np.zeros((0, 3, 3))
     M = [box_triangles((x, y, float(ground(x, y)) if ground is not None else 0.0), (1.0, 0.0, 0.0), *MISSING_POST)
          for x, y in missing]
     M = np.concatenate(M) if M else np.zeros((0, 3, 3))
     return (np.concatenate([T, W, M]),
-            np.array([TRUCK] * len(T) + [WAGON] * len(W) + [MISSING] * len(M), np.int8))
+            np.array([TRUCK] * len(T) + [WAGON] * len(W) + [MISSING] * len(M), np.int8),
+            [at for _b, _a, at in trucks] + [at for _b, _a, at in wagons])
 
 
 def map_lines(a, frame, box, log, margin=30.0):
     """({"road": [(xy (k, 2), ranges)], "rail": [...]}, limits): Earth's roads (not paths) and railways round box from its map
-    cells, each line in the frame with its bridge / tunnel ranges (roads.level_ranges), once per feature; and the roads'
-    height limits (height_limits). (None, []) when Earth's map data can't be read."""
+    cells, each line in the frame with its bridge / tunnel ranges (roads.level_ranges), once per feature, and per line its
+    feature id, class, carriageway half width (roads) and map nodes ("road_nodes": [(connector id, fraction along it)]); and
+    the roads' height limits (height_limits). (None, []) when Earth's map data can't be read."""
     try:
         bw = earth_state(a, log)
         md = getattr(bw._s, "md", None)
@@ -1053,7 +1188,8 @@ def map_lines(a, frame, box, log, margin=30.0):
         import roads
         xs, ys = np.array([box[0], box[2], box[0], box[2]]), np.array([box[1], box[1], box[3], box[3]])
         la, lo, _ = frame.enu_to_geodetic(xs, ys, 0.0)
-        out, seen = {"road": [], "rail": [], "road_cls": [], "road_id": [], "rail_id": [], "rail_cls": [], "road_half": []}, set()
+        out, seen = {"road": [], "rail": [], "road_cls": [], "road_id": [], "rail_id": [], "rail_cls": [], "road_half": [],
+                     "road_nodes": [], "rail_nodes": []}, set()
         for k in mapcells.cells_for_points(np.asarray(la, np.float64), np.asarray(lo, np.float64)):
             feats = md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
             if feats is None or not len(feats):
@@ -1061,6 +1197,7 @@ def map_lines(a, frame, box, log, margin=30.0):
             xy = feats.xy_in(frame)
             sub, cl = feats.attrs.get("subtype"), feats.attrs.get("class")
             specs = roads.road_specs(feats)     # (Earth's carriageway widths)
+            con = feats.rules.get("connectors")     # (the map's nodes: Overture's connectors, at fractions of each line)
             for i in range(len(feats)):
                 fid = str(feats.ids[i])          # (an Overture GERS id)
                 if fid in seen:
@@ -1078,10 +1215,12 @@ def map_lines(a, frame, box, log, margin=30.0):
                     ranges = [(float(s0), float(s1), str(kd)) for s0, s1, kd in roads.level_ranges(feats, i)]
                 except Exception:
                     ranges = []
+                nodes = [(str(con.value[r]), float(con.start[r])) for r in con.rows(i)] if con is not None else []
                 for r in rings:
                     out[kind].append((np.asarray(r, np.float64), ranges if len(rings) == 1 else []))
                     out[kind + "_cls"].append(str(cl[i]) if cl is not None else None)
                     out[kind + "_id"].append(fid)
+                    out[kind + "_nodes"].append(nodes if len(rings) == 1 else [])
                     if kind == "road":
                         out["road_half"].append(specs[i].width / 2 if specs[i] is not None else None)
         return out, height_limits(a, frame, box, log)
@@ -1726,11 +1865,12 @@ def main():
     if not a.no_vehicles:
         if limits:
             log(f"  height limits: " + ", ".join(f"{h:g} m" for h in sorted({h for _l, h in limits})))
-        vt, vc = reference_vehicles(tris, surface[1], limits, map_l, ground=lambda x, y: bilinear(z, x0, y0, x, y))
+        vt, vc, at = reference_vehicles(tris, surface[1], limits, map_l, ground=lambda x, y: bilinear(z, x0, y0, x, y))
         nv = int(np.isin(vc, (TRUCK, WAGON)).sum()) // 12
         nv_t = int((vc == TRUCK).sum()) // 12
         hb = np.isin(surface[1], HIT_BY)
-        hits = earth_checks.vehicle_hits(vt[:nv * 12], tris[hb])
+        own = Driven(map_l, at) if map_l is not None else None      # (the surface each one drives on: no hit, #145)
+        hits = earth_checks.vehicle_hits(vt[:nv * 12], tris[hb], classes=surface[1][hb], own=own)
         names = ["truck" if vc[12 * k] == TRUCK else "wagon" for k in range(nv)]    # (before the hits are marked HIT; not kinds:
         # the overview reads its tiles' meshes of those)
         vc = vc.copy()
@@ -1738,7 +1878,8 @@ def main():
         checks.update(vehicles=nv, vehicles_hit=int(hits.sum()))
         if hits.any():                  # (each one: where, what it cuts, how deep: the cases to analyse)
             checks["hits"] = earth_checks.hit_report(vt[:nv * 12], names, tris[hb], surface[1][hb], hits,
-                                                     {k: CLASS_NAME[k].split(" (")[0].split(",")[0] for k in HIT_BY})
+                                                     {k: CLASS_NAME[k].split(" (")[0].split(",")[0] for k in HIT_BY},
+                                                     own=own)
             for line in named_hits(checks["hits"], map_l, frame):
                 log(line)
         log(f"  reference vehicles: {nv} ({nv_t} trucks, {nv - nv_t} wagons), {int(hits.sum())} hitting Earth's geometry not "
