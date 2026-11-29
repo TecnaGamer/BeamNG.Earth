@@ -53,6 +53,11 @@ What changed in each release of BeamNG.Earth, newest first.
   wheel tracks, road markings fading under the snow, snowbanks along plowed roads that grow with each storm and go
   grey with dirt over the days after (never across junctions, crossings or bridges), sidewalks shovelled on main
   streets and some residential frontages and trampled or covered elsewhere, and white bridge decks.
+- **Local road state (Experimental, needs Winter).** The snow on road markings, bridge decks, sidewalks and
+  snowbanks is worked out for every stretch of road round you (about 250 m) by its own height and slope, so a mountain
+  road can be white above the snowline and bare below it in the same view. A change rolls through the area a few
+  stretches at a time instead of switching the whole map at once, and wet sidewalks and markings darken stretch by
+  stretch as well.
 - **Local snow (Experimental, needs Winter).** The snow on the ground is worked out for every area round you by
   height and slope, from that area's own weather and NOAA's daily satellite snow map: mountains are white above
   their real snowline (lower on slopes facing away from the sun once the snow starts melting), valleys and mild

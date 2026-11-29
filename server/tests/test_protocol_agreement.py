@@ -140,6 +140,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "swap_begin", "swap_end", "swap_abort",       # a generation swap (test_stale_revisit.StaleSwapTest)
                        "runtime_profiler", "runtime_profiler_pong",  # opt-in feed/probe (test_runtimeprofiler_server)
                        "update_status",                              # the player's "Update now" (test_selfupdate)
+                       "roadpatch",                                  # negotiated local road skins (test_roadstate)
                        "wet_packs",                                  # the wet look's packs ready later (test_terrainprefill)
                        "snow",                                       # winter's live state (BNE_WINTER: test_snowcover)
                        "catchup",                                    # the catch-up boost: a driving player behind (test_catchup)
@@ -257,7 +258,7 @@ def mod_sends():
 def mod_reads():
     """Fields the mod reads from server messages: msg.X / p.msg.X / tr.X (terrain) in its Lua."""
     out = set()
-    for name in ("core.lua", "farfield.lua", "lattice.lua", "weather.lua", "winter.lua", "credits.lua", "roads.lua", "mpsession.lua",
+    for name in ("core.lua", "farfield.lua", "lattice.lua", "weather.lua", "winter.lua", "roadstate.lua", "credits.lua", "roads.lua", "mpsession.lua",
                  "addons.lua", "api.lua", "reportsend.lua", "terrainfiles.lua", "liveaudio.lua", "ground.lua", "airtraffic.lua", *RADIO_LUA):
         text = code_only((LUA / name).read_text(encoding="utf-8"), "--")
         out |= set(re.findall(r"\bmsg\.(\w+)", text))

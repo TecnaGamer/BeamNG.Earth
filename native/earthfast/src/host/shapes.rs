@@ -170,12 +170,18 @@ pub(super) fn prepare_shapes(
                 }
             }
         }
-        if res.call_method1("get", ("skin",))?.is_truthy()? {
-            for (what, name) in names.call1((&k, aid))?.cast::<PyDict>()? {
+        let skin = res.call_method1("get", ("skin",))?;
+        if skin.is_truthy()? {
+            let variant = if skin.len()? > 1 {
+                skin.get_item(1)?.cast::<PyDict>().ok().and_then(|d| d.get_item("names").ok().flatten())
+            } else { None };
+            let local = variant.is_some();
+            let files = match variant { Some(files) => files, None => names.call1((&k, aid))? };
+            for (what, name) in files.cast::<PyDict>()? {
                 if !what.eq("json")? {
                     stage(&name)?;
                     // A swap may send the skin twice, with independent game holds.
-                    if res.call_method1("get", ("content",))?.is_truthy()? {
+                    if local || res.call_method1("get", ("content",))?.is_truthy()? {
                         stage(&name)?;
                     }
                 }

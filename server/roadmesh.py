@@ -3484,7 +3484,7 @@ def _tunnel_lamps(P, T, UV, M, nv, mid, u, z, hw, origin):
     return nv
 
 
-def write(path, mesh, close=True, collider=False):
+def write(path, mesh, close=True, collider=False, materials=None):
     """mesh: build's (positions, tris, uvs, materials, tri material) and, with a dirt or gravel strip in it, its fade
     uv: the second uv, in the vertex format that also carries a colour (white: the strips' materials leave vertColor
     off, and the others in the mesh ignore it or multiply by 1). collider: the drawn mesh is its own collider (the
@@ -3496,5 +3496,5 @@ def write(path, mesh, close=True, collider=False):
     over = np.array([overlay_material(m) for m in mats], bool) if len(mats) else np.zeros(0, bool)
     open_tris = over[np.asarray(M, np.int64)] if over.any() and M is not None else None
     import roadsurf3
-    return cdae.write(path, P, T, uvs=UV, uvs2=uvs2, material=mats, tri_materials=M, object_name="road", open_tris=open_tris,
+    return cdae.write(path, P, T, uvs=UV, uvs2=uvs2, material=mats if materials is None else materials, tri_materials=M, object_name="road", open_tris=open_tris,
                       colors=colors, close=close, split_drawn=SURFACE_V2 or roadsurf3.ON, unaligned=bool(collider))

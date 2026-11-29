@@ -417,7 +417,10 @@ NOT_SWITCHES = ("BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_
                 "BNE_AIRTRAFFIC_TEST",
                 # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by
                 # their tables as W2's, snowcover.key_parts with the S1 tables' own marker)
-                "BNE_LOCAL_WEATHER")
+                "BNE_LOCAL_WEATHER",
+                # (the local road state L1, roadstate.py, and its dev-only synthetic fields: a skin's winter part is
+                # in its own key, every level it read, snowroad.skin_key; nothing else reads them)
+                "BNE_ROAD_STATE", "BNE_RS_FIELD")
 
 
 # BNGE_* settings that change what is built (the road revamp's R1 audit, 2026-11-16): keyed like the build switches

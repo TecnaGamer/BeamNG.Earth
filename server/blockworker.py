@@ -13,6 +13,9 @@ far_geometry(...) (the far-tile workers, the same state) are its jobs. warm_q (a
 lon, [mapcells.CellKey]), the latest list replacing the earlier one.
 """
 from runtimeprofiler import step as profile_step
+from contextlib import ExitStack
+from pathlib import Path
+import tempfile
 import collections
 import json
 import math
@@ -2677,7 +2680,9 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
                               pole_profile=pole_profile, models_dir=os.path.dirname(scratch),
                               de_junctions=de_junctions, towns_on=towns_on, wear=wear)
         return ck, _skin_key(ck, lat, lon, zoom, sidewalks, lift, q, wear)
-    with revisit.stale(()):             # (this version's alone, whatever scope the caller is in)
+    with revisit.stale(()), ExitStack() as cleanup:
+        if isinstance(wear, dict) and wear.get("isolate_skin"):
+            scratch = cleanup.enter_context(tempfile.TemporaryDirectory(dir=os.path.dirname(scratch)))
         ck, sk = keys()
         if not (revisit.has(_s.cache_dir, "roadsg", ck) and revisit.has(_s.cache_dir, "rskin", sk)):
             try:
@@ -2951,7 +2956,7 @@ def _clip_mesh(mesh, origin, quad):
     return P2[used], remap[T2], UV2[used], mats, np.asarray(M)[src]
 
 
-def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, ckey=None, wear=None):
+def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, ckey=None, wear=None, input_dir=None):
     """_geo_skin_build, kept in the revisit cache (kind "rskin", since 2026-11-13: keyed by its content's key ckey, the
     anchor and the skin's own settings; teleport anchors are snapped, so a place visited again asks for the same
     skins): a revisit no longer drapes every tile again, and an older generation's skin is shown with the content and
@@ -2962,7 +2967,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     import geotiles
     import revisit
     if ckey is None or not revisit.ON or getattr(_s, "cache_dir", None) is None:
-        return _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear)
+        return _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear, input_dir=input_dir)
     tile = geotiles.geobox(gx, gy)
     names = geo_names(tile.key, aid)
     mine = [(f"{vfs_dir}/", "@V@/"), (f"rs_{aid}_", "rs_@A@_")]
@@ -2980,7 +2985,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
         _geo_stats["skin_hits"] += 1
         return f"{vfs_dir}/{names['json']}", {"lift": float(lift), "h": (extra or {}).get("h")}
     with revisit.scope() as f0:
-        res = _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear)
+        res = _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear, input_dir=input_dir)
     if res is None:
         return None
     try:
@@ -3031,7 +3036,7 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
                                (x0 - m, y0 - m, x1 + m, y1 + m), bridges)
 
 
-def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None):
+def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None, input_dir=None):
     """Anchor aid's skin of geotile (gx, gy): the draped road surfaces (the road mesh and plazas: roadmesh.build on the
     anchor's lattice and height quantum q, follow) and the sidewalks (curbs on the drawn ground, their lean collision
     mesh), from the content's skin inputs mapped into the anchor's world, cut exactly at the tile's quad there (its
@@ -3045,7 +3050,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     import sidewalks as sidewalksmod
     _stages, mark = _stage_clock()
     tile = geotiles.geobox(gx, gy)
-    inputs = _skin_inputs(tile.key, out_dir, content)
+    inputs = _skin_inputs(tile.key, input_dir or out_dir, content)
     mark("inputs")
     if inputs is None:
         return None
@@ -3074,7 +3079,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     snow_lines = None
     if snow is not None:
         snow_lines = _snow_lines(frame, bbox)
-        chunks = snowroad.remap_chunks(chunks, snow_lines)
+        chunks = snowroad.remap_chunks(chunks, snow_lines, snow)
         mark("snow")
     mesh = roadmeshmod.build(frame, chunks, elev, origin, lift, clip=bbox, follow=True, q=q, drawn=drawn,
                              context=ctx, clip_poly=quad)
@@ -3087,6 +3092,8 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     names = geo_names(tile.key, aid)
     data = {"v": roadsmod.VERSION, "key": tile.key, "anchorId": aid, "lift": round(float(lift), 3),
             "q": float(q) if q else 0.0}
+    if snow is not None and snowroad.rs_of(snow) is not None:
+        data["rs"] = snowroad.RS_VERSION        # (the local road state's level materials: the mod makes them first)
     if snow is not None:
         bm = snowroad.bank_mesh(snow, _snow_lines(frame, bbox, True), snowroad.crossing_cuts(chunks), bbox,
                                 lambda xy: roadmeshmod.drawn_ground(frame, drawn, xy, q), origin,
@@ -3100,8 +3107,14 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     # its pivot: the quad's centre at the median height of its road mesh (the mod moves a kept skin there at a rebase)
     pz = float(np.median(np.asarray(mesh[0], np.float64)[:, 2])) if mesh is not None and len(mesh[0]) else 0.0
     data["pivot"] = [round(float(quad[:, 0].mean()), 3), round(float(quad[:, 1].mean()), 3), round(pz, 3)]
+    local_materials = set()
+    def local_names(mats):
+        local_materials.update(m for m in mats if not m.startswith("bne_rs_"))
+        return [m if m.startswith("bne_rs_") else "bne_rs_local_" + m for m in mats]
+
+    local = isinstance(wear, dict) and wear.get("local_skin")
     if mesh is not None:
-        roadmeshmod.write(os.path.join(out_dir, names["road"]), mesh)
+        roadmeshmod.write(os.path.join(out_dir, names["road"]), mesh, materials=local_names(mesh[3]) if local else None)
         data["road"] = {"shape": f"{vfs_dir}/{names['road']}", "pos": list(origin)}
         # the puddles (roadwear.puddle_chunks): a mesh of their own, draped as the road's, which the mod draws only
         # while the ground is wet (roads.lua setPuddles)
@@ -3131,9 +3144,9 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
             P_, T_, UV_, M_ = b.arrays()
             wm = _clip_mesh((P_, T_, UV_, list(b.materials), M_), origin, quad)
             if wm is not None and snow is not None:
-                wm = snowroad.remap_walks(wm, snow_lines, origin)
+                wm = snowroad.remap_walks(wm, snow_lines, origin, snow)
             if wm is not None:
-                cdae.write(os.path.join(out_dir, names["walk"]), wm[0], wm[1], uvs=wm[2], material=wm[3],
+                cdae.write(os.path.join(out_dir, names["walk"]), wm[0], wm[1], uvs=wm[2], material=local_names(wm[3]) if local else wm[3],
                            tri_materials=wm[4], object_name="walk")
                 data["walk"] = {"shape": f"{vfs_dir}/{names['walk']}", "pos": list(origin)}
                 if sidewalksmod.V2 and np.any(wm[4] == sidewalksmod.BRICK):
@@ -3149,6 +3162,8 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
                     data["colliders"] = {"walk": boxes["walk"]}
                     if "walkcol" in data:
                         data["colliders"]["walkcol"] = boxes["walk"]
+    if local_materials:
+        data["localMaterials"] = sorted(local_materials)
     if inputs.get("cliff_strips"):
         import cliffscene
         try:
@@ -3491,9 +3506,18 @@ def _geo_near(gx, gy, lat, lon):
         return False
 
 
+def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
+    """Apply the exact deck in private, then stage the bytes and their immutable manifest."""
+    data = json.loads((Path(private) / names["json"]).read_bytes())
+    if follow and "road" in data:
+        _skin_follow(os.path.join(private, names["road"]), data["road"]["pos"], follow)
+    path, digest, files = staging._native.publish_skin(private, out_dir, vfs_dir, data, names, staging.replace)
+    return path, dict(info, h=digest, names=files)
+
+
 def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
               gas_stations, buried=0.0, lamp_region=None, country=None, content=True, skin=True, exact=None, pole_profile=None,
-              de_junctions=False, towns_on=False, wear=None):
+              de_junctions=False, towns_on=False, wear=None, deck_follow=None):
     """earthd.Server.build_roads_geo here (road-tile pool): geotile (gx, gy)'s content (content: built in its own
     frame, or from the revisit cache; gzoom its DEM zoom, the rules its own place's), anchor aid's skin (skin) and its
     parts' exact variants for that anchor (exact: {what: {pivot}}, or "auto": those of the content built here that its
@@ -3502,6 +3526,7 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
     watch = _stack_watch(f"road geotile {gx}_{gy}")
     chk = _abandon_check(out_dir, aid)      # (given up once a teleport leaves aid: pools.Abandoned)
     chk.__enter__()
+    workspace = ExitStack()
     try:
         out = {"content": None, "skin": None, "exact": {}, "stages": {}}
         t0 = time.perf_counter()
@@ -3524,14 +3549,23 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             if roadsys.SHADOW:      # (BNE_ROADSYS=shadow: the new road product built again in the background)
                 roadsys.enqueue(gx, gy, _s.md, _s.dem, _s.cache_dir, country)
         t1, c1 = time.perf_counter(), time.process_time()
+        isolated = isinstance(wear, dict) and (wear.get("isolate_skin") or wear.get("local_skin"))
+        private = workspace.enter_context(tempfile.TemporaryDirectory(prefix="bnge-rskin-")) if isolated and skin else out_dir
         if skin:
             import geotiles
             ckey = _geo_content_key(geotiles.geobox(gx, gy).key, gzoom, buildings, left_hand, mph, gas_stations, buried,
                                     lamp_region, country, pole_profile=pole_profile,
                                     models_dir=os.path.dirname(out_dir), de_junctions=de_junctions, towns_on=towns_on,
                                     wear=wear)
-            out["skin"] = _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, build_content,
-                                    ckey, wear)
+            import revisit
+            skin_wear = wear
+            if isolated and "display_snow" in wear:
+                # An intermediate presentation never enters the persistent cache.
+                if revisit.stale_only():
+                    raise revisit.StaleMiss("rskin")
+                skin_wear, ckey = dict(wear, snow=wear["display_snow"]), None
+            out["skin"] = _geo_skin(aid, lat, lon, zoom, gx, gy, private, vfs_dir, sidewalks, lift, q, build_content,
+                                    ckey, skin_wear, input_dir=out_dir)
             out["stages"]["skin"] = last_tile_stages()
         t2, c2 = time.perf_counter(), time.process_time()
         if exact == "auto":             # (a fresh content: the parts its anchor needs exact, roads.geo_exact_auto)
@@ -3539,10 +3573,10 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             import roads as roadsmod
             info = out["content"][2] if out["content"] is not None else {}
             exact = roadsmod.geo_exact_auto(geotiles.frame(gx, gy), geodesy.EnuFrame(lat, lon), info.get("parts"))
+        follow = []
         if exact:
-            follow = []
             out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q, follow)
-            if follow and skin and out.get("skin") is not None:
+            if not isolated and follow and skin and out.get("skin") is not None:
                 # (t1k: the road drawn over the deck follows its hand-over's rebuilt top: the skin written just now,
                 # its digest with the change, so a skin sent before is sent again)
                 import geotiles
@@ -3559,10 +3593,29 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
                         import hashlib
                         with open(os.path.join(out_dir, names["road"]), "rb") as f:
                             info["h"] = hashlib.sha1((info["h"] + "|").encode() + f.read()).hexdigest()[:16]
+        if isolated:
+            import geotiles
+            import roadsys
+            names = geo_names(geotiles.key(gx, gy), aid)
+            if roadsys.STRUCTURES:
+                if exact and "deck" in exact:
+                    out["deck_follow"] = None
+                    if follow:
+                        import io
+                        buf = io.BytesIO()
+                        np.savez(buf, old=follow[0][0], new=follow[0][1])
+                        basename = names["json"].replace(".json", "_follow.npz")
+                        out["deck_follow"], _ = staging._native.skin_blob(out_dir, basename, buf.getvalue(), staging.replace)
+                elif skin and deck_follow and not out["content"]:
+                    with np.load(Path(out_dir) / deck_follow, allow_pickle=False) as saved:
+                        follow = [(saved["old"], saved["new"])]
+            if out["skin"] is not None:
+                out["skin"] = _publish_skin(private, out_dir, vfs_dir, names, out["skin"][1], follow)
         out["time"] = {"content_s": t1 - t0, "content_cpu": c1 - c0, "skin_s": t2 - t1, "skin_cpu": c2 - c1,
                        "exact_s": time.perf_counter() - t2}
         return out
     finally:
+        workspace.close()
         chk.__exit__()
         watch.cancel()
 
