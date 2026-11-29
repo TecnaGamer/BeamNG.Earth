@@ -4871,7 +4871,7 @@ class Server:
 
         def tops_for(gx, gy):
             return deckseat.tops_future(gx, gy, country, lambda: deckseat.road_tile_inputs(
-                gx, gy, self.mapdata, self.dem.sample, blockworker._frame_grader, blockworker._fresh_bridges_view,
+                gx, gy, self.mapdata, self.dem.sample, blockworker._frame_grader, blockworker._seat_bridges,
                 blockworker.ground))
         return deckseat.Seat(frame, cell_fn, pre, unseated, q, tops_for)
 

@@ -88,11 +88,6 @@ def tops_future(gx, gy, country, inputs):
         f = _tops.get(key)
         if f is not None:
             return f
-    if os.environ.get("BNE_SEAT_NOTOPS"):          # (diagnosis only: no deck_faces call at all)
-        f = concurrent.futures.Future()
-        f.set_result(("short",))
-        return f
-
     def run():
         import roadsys
         t0 = time.thread_time()

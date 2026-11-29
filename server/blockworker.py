@@ -3284,31 +3284,22 @@ def _seat_country(lat, lon):
 
 def _seat_tops_for(country):
     """(666) deckseat.Seat's tops_for in this worker: each geotile road tile's drawn tops from its own build's inputs
-    (deckseat.road_tile_inputs with this process's map data, DEM, graders, bridge chains and ground)."""
+    (deckseat.road_tile_inputs with this process's map data, DEM, graders, bridge chains and ground). The chains are
+    the process's own (_bridges), as the road tile's: each solved once, whoever asks first; what the road tiles build
+    is the same whether the seat's calls ran before them or not (Birmingham's tiles byte for byte, 2026-11-29, once
+    init no longer kept an earlier state's frame graders)."""
     import deckseat
 
     def tops_for(gx, gy):
         return deckseat.tops_future(gx, gy, country, lambda: deckseat.road_tile_inputs(
-            gx, gy, _s.md, _s.dem.sample, _frame_grader,
-            (lambda f, e: _bridges(None, f, e)) if os.environ.get("BNE_SEAT_SHARED") else _fresh_bridges_view, ground))
+            gx, gy, _s.md, _s.dem.sample, _frame_grader, _seat_bridges, ground))
     return tops_for
 
 
-def _fresh_bridges_view(frame, elev):
-    """(666) A road tile's bridges view (as _bridges makes it) on a chain store of its own, made as this process's is
-    (_chain_store): the seat's drawn tops solve their chains there, leaving the process's shared solves alone (the road
-    tiles' own builds came out otherwise when the seat's calls had solved theirs first, on another thread), and come
-    out the same whatever ran before. The server's process too (_st)."""
-    import roads as roadsmod
-    ps = _st()
-    st_elev = _elev_stage1 if (_joint_built() and elev is not None) else elev
-    store = roadsmod.ChainStore(roadsmod.BridgeProfiles,
-                                lambda key: ps.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"),
-                                st_elev, _bridge_setup)
-    view = roadsmod.ChainView(store, frame)
-    if elev is not None and _joint_built():
-        view.elev = elev
-    return view
+def _seat_bridges(frame, elev):
+    """(666) A road tile's bridges view for the seat's drawn tops: the process's own chains (_bridges), in either
+    process (_chain_store: _st)."""
+    return _bridges(None, frame, elev)
 
 
 def _seat_for(frame, cell_fn, tunnels, elev, box, q, lat, lon):
