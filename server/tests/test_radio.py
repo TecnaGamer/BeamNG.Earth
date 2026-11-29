@@ -43,9 +43,11 @@ class Net:
         self.calls.append((url, 0))
         return netfetch.Response(302, b"", {"location": "https://relay.example/mount"})
 
-    def get(self, url, *, kind, max_bytes):
+    def get(self, url, *, kind, max_bytes, lane=None):
         self.calls.append((url, max_bytes))
         parts = urlsplit(url)
+        # The radio's Wikidata lookups keep to their own lane; the map search's 100 a day stay its own.
+        assert lane == ("radio" if parts.hostname == "query.wikidata.org" else None), (url, lane)
         if parts.hostname == RB:
             body = self.rb if "search" in parts.path else b'{"ok":true}'
         elif url == radio.cdn.SWITCH_URL:

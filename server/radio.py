@@ -375,7 +375,8 @@ class Directory:
                     line = f"Location: {location}\r\n" if location else ""
                     body = f"HTTP/1.1 {response.status} Mount\r\n{line}\r\n".encode()
                 else:
-                    body = self.net.get(req.url, kind="demand", max_bytes=req.cap).body
+                    body = self.net.get(req.url, kind="demand", max_bytes=req.cap,
+                                         lane="radio" if req.kind == "wd" else None).body
             if len(body) > req.cap:
                 raise ValueError("radio directory over its cap")
             guard()

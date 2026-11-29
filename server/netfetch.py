@@ -424,7 +424,10 @@ POLICIES.update({
     "us.api.iheart.com": _radio_policy(1 / 60, 10, 20, 8 << 20),
     "playerservices.streamtheworld.com": _radio_policy(0.5, 100, 150, 16 << 10),
 })
-POLICIES["query.wikidata.org"] = replace(POLICIES["query.wikidata.org"], daily_budget=150, daily_hard=250, max_bytes=4 << 20)
+# The radio's station lookups get their own lane and day's count ("query.wikidata.org#radio"): the map search's
+# Enter-only category searches keep their own 50/100 a day.
+POLICIES["query.wikidata.org#radio"] = replace(POLICIES["query.wikidata.org"], daily_budget=150, daily_hard=250,
+                                               max_bytes=4 << 20)
 
 POLICIES.update({f"{lang}.wikipedia.org": HostPolicy(rate=4.0, burst=8.0, max_conc=2, daily_budget=3000, daily_hard=5000,
                                                      cache_ttl=7 * DAY, miss_ttl=None, max_wait=3.0, timeout=6.0,
