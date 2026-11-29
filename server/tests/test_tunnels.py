@@ -146,6 +146,7 @@ class OpenUnderpass(unittest.TestCase):
 
 
 class LowArch(unittest.TestCase):
+    @mock.patch.object(roads, "MAPPED_RANGES", lambda: False)     # (the default mode's arch: t1k's clearance rule aside)
     def test_a_park_bridge_is_a_low_stone_arch(self):
         # 5 m of ground over a short 'tunnel' (Central Park's West Drive over the 86th Street Transverse): a tube that
         # fits under it (ground - TUNNEL_SOIL_M), of stone, straight between its portals; no lamps
@@ -270,6 +271,7 @@ class Sections(unittest.TestCase):
         _f, k = roads.tunnel_sections(s, g)
         self.assertTrue((k[(s > 204) & (s < 296)] == 2).all())
 
+    @mock.patch.object(roads, "MAPPED_RANGES", lambda: False)     # (the default mode's arch: t1k's clearance rule aside)
     def test_one_line_three_parts(self):
         from test_roads import features, FRAME, LON, M_LON
         f = features([[(-200, 0), (200, 0)]], ["residential"], flags=[(0, "is_tunnel")])
@@ -534,6 +536,37 @@ class KeepEdgesTest(unittest.TestCase):
         w_lo2, w_hi2 = widths([{**lo, "keep_edges": True}, hi])
         self.assertAlmostEqual(w_lo2, 8.0, places=6)
         self.assertAlmostEqual(w_hi2, w_hi, places=6)
+
+
+class TubeClearanceTest(unittest.TestCase):
+    """(t1k) A low tube clears its way (roads.tube_clearance: the mapped maxheight, else by class) by its floor going down
+    (roads.dip_floor), never by its vault going up."""
+
+    def test_the_clearance_a_way_needs(self):
+        sp = lambda cls: roads.Spec(7.0, "paved", False, cls, False)      # noqa: E731
+        self.assertEqual(roads.tube_clearance(sp("primary")), roads.CLEAR_MAJOR_M)
+        self.assertEqual(roads.tube_clearance(sp("residential")), roads.CLEAR_MINOR_M)
+        self.assertEqual(roads.tube_clearance(sp("cycleway")), roads.CLEAR_CYCLE_M)
+        self.assertEqual(roads.tube_clearance(sp("footway")), roads.CLEAR_FOOT_M)
+        self.assertEqual(roads.tube_clearance(sp("residential"), 3.2), 3.2, "the mapped maxheight")
+
+    def test_an_arch_tall_enough_for_its_edges(self):
+        road = roads.Spec(4.0, "paved", False, "unclassified", False)
+        h = roads.tube_height_for(road, 3.6)
+        self.assertAlmostEqual(roads.arch_edge_clear(h, 4.0), roads.CLEAR_MINOR_M, places=6)
+        self.assertEqual(roads.tube_height_for(road, 6.0), 6.0)
+
+    def test_the_floor_goes_down_within_its_limits_or_not_at_all(self):
+        s = np.arange(0.0, 201.0, 1.0)
+        floor = np.full(len(s), 10.0)
+        got = roads.dip_floor(s, floor, 90, 110, 1.0, (False, False))
+        self.assertIsNotNone(got)
+        self.assertEqual(float(got[0]), 10.0)
+        self.assertEqual(float(got[-1]), 10.0)
+        self.assertTrue(np.allclose(got[90:111], 9.0))
+        self.assertLessEqual(float(np.abs(np.diff(got)).max()), roads.DIP_GRADE_MAX + 1e-9)
+        self.assertIsNone(roads.dip_floor(s, floor, 5, 195, 1.0, (False, False)), "too near its portals")
+        self.assertIsNone(roads.dip_floor(s, floor, 90, 110, 1.0, (True, False)), "an end a joint")
 
 
 class ShallowFullTest(unittest.TestCase):

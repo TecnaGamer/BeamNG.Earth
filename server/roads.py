@@ -8461,8 +8461,15 @@ class BridgeProfiles:
                 rs = road_specs(feats)
                 names = feats.attrs.get("name")
                 placed = feats.attrs.get(lanesections.PROFILE)      # (the lane sections: lanesections.unplaced)
+                hrule = feats.rules.get("max_height_m") if MAPPED_RANGES() else None
                 for i in range(len(feats)):
                     fid = str(feats.ids[i])
+                    if bs[i] is not None and hrule is not None:
+                        # (t1k: the way's mapped height limit, the clear height its tube gives at least: tube_clearance)
+                        hs = [float(h) for h, _a, _b in hrule.for_feature(i) if np.isfinite(h) and h > 0]
+                        if hs:
+                            with self.lock:
+                                self.__dict__.setdefault("_maxh", {})[fid] = min(hs)
                     if bs[i] is not None:
                         lvls = self.levels_of(feats, i)
                         # (BNE_DECK_STRUCT=shadow, RS S2a: each part's grouping level and its source as a 7th field,
@@ -10699,6 +10706,7 @@ class TunnelProfiles(BridgeProfiles):
                     # bore beside the main bores is a member of their row, not a 3.4 m arch in it (the Burnley
                     # Tunnel's west portal: 1,600 lane cells short of clearance under its ramps' boxes))
                     low_h = MAJOR_LOW_H
+                room = math.inf             # (t1k: the tallest tube the ground and the roads over it leave room for)
                 if kd == 1:
                     c_ = cover[a:b + 1]
                     k0, k1 = int(len(c_) * 0.2), max(int(len(c_) * 0.8), int(len(c_) * 0.2) + 1)
@@ -10711,15 +10719,37 @@ class TunnelProfiles(BridgeProfiles):
                     if inner.any():
                         base = min(base, float(c_[inner].min()))
                     th = float(np.clip(base - TUNNEL_SOIL_M, low_h, roadmesh.TUNNEL_H))
+                    room = base - TUNNEL_SOIL_M
                 if BORE_FIT and s[b] - s[a] <= BORE_FIT_MAX_M:
                     # (the tube under a road or a railway crossing over it: no taller than the room under it allows; a
                     # section is one height, so only a short one: one road near the Gotthard tunnel's portal made all
                     # 17 km of it a low arch)
                     fit = self._bore_fit(xy[a:b + 1], s[a:b + 1], floor[a:b + 1], ground)
+                    if fit is not None:
+                        room = min(room, fit)
                     if fit is not None and fit < th:
                         th = float(max(fit, low_h))
                 if race_cap is not None:    # (no vault through a racetrack's surface: racedig.MIN_TUBE_H at least)
                     th = racedig.tube_height(th, race_cap, floor, a, b)
+                if MAPPED_RANGES() and not underwater and th < roadmesh.TUNNEL_H - 0.05:
+                    # (t1k: a low tube clears its way as the way needs, tube_clearance: the floor goes down for it
+                    # (dip_floor), never the vault up into what is over it; where the floor cannot go down within the
+                    # grade and curvature limits, the section is open road, as the default mode builds it)
+                    need = tube_height_for(pool[k][0], th, self.__dict__.get("_maxh", {}).get(str(k[0])))
+                    if need > th + 1e-6:
+                        if need > room + 1e-6:
+                            # (the floor under the thin cover's stretch, ARCH_SIZE_SKIP_M in from the mouths, lowered by
+                            # what the room lacks)
+                            s_ = s[a:b + 1]
+                            inner = np.flatnonzero((s_ >= s_[0] + ARCH_SIZE_SKIP_M) & (s_ <= s_[-1] - ARCH_SIZE_SKIP_M))
+                            ia, ib = (a + int(inner[0]), a + int(inner[-1])) if len(inner) else (a, b)
+                            dipped = dip_floor(s, floor, ia, ib, need - max(room, 0.0), pinned)
+                            if dipped is None:
+                                secs[n] = (a, b, 0)
+                                subs[n] = (0, None, None, None, None)
+                                continue
+                            floor = dipped
+                        th = need
                 ups = []
                 for near in (s[a:b + 1] <= s[a] + PORTAL_LOOK_M, s[a:b + 1] >= s[b] - PORTAL_LOOK_M):
                     cv = float(np.max(cover[a:b + 1][near])) if near.any() else th
@@ -11985,6 +12015,90 @@ WALL_DIAG_M = 1.45 * roadmesh.GRID_M  # the terrain lattice's diagonal (heightma
 # a major road's cutting is walled in concrete (Munich's McGraw-Graben, Mapillary 2026-10-21), a smaller road's in stone
 # (Central Park's transverses)
 CONCRETE_WALL_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"}
+DIP_GRADE_MAX = 0.05        # m/m: a dipped tube floor falls from its portal no steeper than this (TUNNEL_GRADE) ...
+DIP_CURV_MAX = 0.004        # 1/m: ... nor bends sharper than this (a smoothstep's end: 0.4 g at 70 mph)
+CLEAR_MAJOR_M = 4.5         # m a motor road's tube clears over its carriageway (tube_clearance) ...
+CLEAR_MINOR_M = 4.25        # ... a minor road's ...
+CLEAR_CYCLE_M = 2.5         # ... a cycleway's ...
+CLEAR_FOOT_M = 2.3          # ... a footway's (the way's mapped maxheight in place of all of these)
+MAJOR_CLEAR_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary",
+                       "secondary_link"}
+FOOT_CLASSES = {"footway", "path", "pedestrian", "steps", "bridleway", "corridor"}
+
+
+def tube_clearance(spec, maxheight=None):
+    """(t1k) m a tube must clear over the carriageway of road spec: the way's mapped height limit (maxheight) when it has
+    one, else CLEAR_MAJOR_M for a major road, CLEAR_CYCLE_M / CLEAR_FOOT_M for a cycleway / a footway, CLEAR_MINOR_M
+    for the rest."""
+    if maxheight is not None and np.isfinite(maxheight) and maxheight > 0:
+        return float(maxheight)
+    cls = getattr(spec, "cls", None)
+    if cls in MAJOR_CLEAR_CLASSES:
+        return CLEAR_MAJOR_M
+    if cls == "cycleway":
+        return CLEAR_CYCLE_M
+    if cls in FOOT_CLASSES:
+        return CLEAR_FOOT_M
+    return CLEAR_MINOR_M
+
+
+def arch_edge_clear(th, width):
+    """m a low arch th tall (roadmesh._tunnel_section low: a segmental vault rising LOW_RISE of th from its walls, the
+    walls roadmesh.TUNNEL_SHOULDER past the carriageway) clears over the edges of a carriageway width wide."""
+    import roadmesh
+    hw = width / 2 + roadmesh.TUNNEL_SHOULDER
+    rise = roadmesh.LOW_RISE * th
+    if rise <= 0:
+        return th
+    r = (hw * hw + rise * rise) / (2 * rise)
+    x = width / 2
+    return th - r + math.sqrt(max(r * r - x * x, 0.0))
+
+
+def tube_height_for(spec, th, maxheight=None):
+    """(t1k, MAPPED_RANGES) The tube height (floor to vault, under roadmesh.TUNNEL_H) that clears spec's carriageway by
+    tube_clearance over its edges: a major road's low tube is a flat-roofed box (roadmesh.tunnel: concrete), its height
+    the clearance; anyone else's a segmental arch, as tall as clears the edges (arch_edge_clear rises with th: bisection,
+    40 halvings). th itself where it clears already."""
+    import roadmesh
+    import portals
+    if spec is None:
+        return th
+    c = tube_clearance(spec, maxheight)
+    w = float(spec.width)
+    if spec.cls in CONCRETE_WALL_CLASSES and portals.ON:
+        return float(min(max(th, c), roadmesh.TUNNEL_H))
+    if arch_edge_clear(th, w) >= c:
+        return th
+    lo, hi = float(th), float(roadmesh.TUNNEL_H)
+    if arch_edge_clear(hi, w) < c:
+        return hi
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if arch_edge_clear(mid, w) >= c:
+            hi = mid
+        else:
+            lo = mid
+    return float(hi)
+
+
+def dip_floor(s, floor, a, b, depth, pinned):
+    """(t1k) floor (along arc s) with samples a..b (a covered section) depth lower, the floor easing down to it from the
+    part's ends by smoothsteps within DIP_GRADE_MAX and DIP_CURV_MAX, or None: it cannot (an end a joint inside the
+    tunnel, pinned; a section too near its portals for that depth). The portals keep their heights."""
+    s = np.asarray(s, np.float64)
+    if depth <= 0:
+        return floor
+    if pinned[0] or pinned[1] or len(s) < 3:
+        return None
+    r0, r1 = float(s[a] - s[0]), float(s[-1] - s[b])
+    need = max(1.5 * depth / DIP_GRADE_MAX, math.sqrt(6.0 * depth / DIP_CURV_MAX))
+    if r0 < need or r1 < need:
+        return None
+    u0 = np.clip((s - s[0]) / r0, 0.0, 1.0)
+    u1 = np.clip((s[-1] - s) / r1, 0.0, 1.0)
+    f = np.minimum(u0 * u0 * (3.0 - 2.0 * u0), u1 * u1 * (3.0 - 2.0 * u1))
+    return np.asarray(floor, np.float64) - depth * f
 WALL_EVEN_N = 2         # a wall's top as deep as its deepest within this many WALL_STEPs either side
 WALL_STEP_UP_M = 0.5     # m the graded ground climbs over the road where a wall's face goes (short of the core's edge)
 
