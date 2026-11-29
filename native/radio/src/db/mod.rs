@@ -6,4 +6,7 @@
 //! version.
 
 pub mod build;
-pub mod region;
+pub use crate::region;
+mod digest;
+
+pub use build::{build_db, BuildError, BuildInputs, RadioDb, RADIO_DB_FORMAT};

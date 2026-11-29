@@ -37,6 +37,8 @@ pub mod horizon;
 pub mod key;
 pub mod propagation;
 pub mod text;
+#[path = "db/region.rs"]
+pub mod region;
 pub mod tuner;
 pub mod urlrule;
 mod unicode;

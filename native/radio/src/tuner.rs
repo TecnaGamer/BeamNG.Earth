@@ -33,47 +33,7 @@ impl Band {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Region {
-    Americas,
-    World,
-    Japan,
-}
-
-#[derive(Clone, Copy)]
-struct Grid {
-    first: u32,
-    last: u32,
-    step: u32,
-}
-
-impl Region {
-    fn grid(self, service: Service) -> Grid {
-        let (first, last, step) = match (service, self) {
-            (Service::Fm, Self::Americas) => (87900, 107900, 200),
-            (Service::Fm, Self::World) => (87500, 108000, 100),
-            (Service::Fm, Self::Japan) => (76000, 95000, 100),
-            (Service::Am, Self::Americas) => (530, 1700, 10),
-            (Service::Am, _) => (531, 1602, 9),
-            (Service::Wb, _) => (162400, 162550, 25),
-        };
-        Grid { first, last, step }
-    }
-}
-
-impl Grid {
-    fn snap(self, khz: u32) -> u32 {
-        let offset = khz.clamp(self.first, self.last) - self.first;
-        self.first + (offset + (self.step - 1) / 2) / self.step * self.step
-    }
-
-    fn step(self, khz: u32, n: i32) -> u32 {
-        let channels = 1 + (self.last - self.first) / self.step;
-        let index = (self.snap(khz) - self.first) / self.step;
-        let next = (i64::from(index) + i64::from(n)).rem_euclid(i64::from(channels));
-        self.first + self.step * (next as u32)
-    }
-}
+pub use crate::region::Region;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Station {
