@@ -49,7 +49,14 @@ The map gives these; the solve must meet every one exactly (#119).
    - at different map levels, the clearance holds across the whole overlap;
    - at one level, they are one surface, with equal heights there.
 
-   **Not in the code yet.** Clearances are posed only where centre lines cross (#151), and overlaps at one level are not related. The eval's truck hits under roads lying along each other (the A23's busway, Bowker) and beside each other (Bowker, Birmingham) come from this (#153).
+   **Not in the code: as written, it contradicts the map** (measured on #155; the code is on branch `worker/c84f6867-roads-as-strips`). Clearances are still posed only where centre lines cross (#151), and overlaps at one level are not related. The eval's truck hits under roads lying along each other (the A23's busway, Bowker) and beside each other (Bowker, Birmingham) come from this (#153).
+   - **One surface at one level:** 25 of 30 drivability sites have a block with no answer. A structure the map ends inside the other road's strip has a ground part that overlaps, at one level, the road its deck clears a few metres away:
+     - the A5's motorway over a service road, 6 m apart;
+     - the A20's twin carriageways;
+     - the M1's rail deck over a track.
+   - **Clearance across every overlap of two levels:** 16 of 30. Twins side by side are each held over the other: parallel tracks, and twin carriageways whose bridges start at different places.
+   - **Clearance only where one line runs under the other's strip:** 6 of 30 (twin tracks 4 m apart), and +63.7 on the sites that solve.
+   - **Open (section 7, question 8):** what puts one line over another along a stretch, which width is judged, and whether one level means one surface.
 4. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
 
 ## 4. What is reconstructed
@@ -129,3 +136,7 @@ Each rule below reads a kind of map data; none is tied to a place.
 5. **A branch's grade where it leaves its road.** A path through a fork keeps its curve, but a branch leaving it is tied only by height, so its grade can jump there. Should a branch leave on its road's grade, as a ramp's taper does?
 6. **Roads crossing at one level with no node** ("grade"). With widths (section 3), their carriageways are one surface where they overlap, and a railway's level crossing is the same. But a road the map crosses over another's ground part, where the bridge range stops short, is 9 m under it in the solve (the A20). Is that the map's bridge read too short, or one surface?
 7. **Which width is a road's.** The solve's members carry a half width with the shoulder (`Member.half`), the build a carriageway (`road_half`). Overlaps (#155) are judged on the carriageway?
+8. **Roads as strips (#155), as measured in section 3.**
+   - For two lines lying along each other rather than crossing, what puts one over the other? The map's kinds (deck, ground, tunnel) also mark twins whose structures merely start at different places.
+   - Is a clearance judged on the vehicle's width (a carriageway, a train's envelope) or the structure's (with its shoulders)? Twin tracks 4 m apart touch with a rail bed's 2.0 m half, and miss with a train's 1.6 m.
+   - Is one level one surface where strips overlap, when every skew bridge the map ends inside the road it crosses contradicts it?
