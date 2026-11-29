@@ -571,6 +571,10 @@ impl RoadsysEnds {
     }
     /// [(x, y)] of each end's point (tests, probes).
     fn points(&self) -> Vec<(f64, f64)> { self.ends.ends.iter().map(|e| (e.p[0], e.p[1])).collect() }
+    /// (666) [bool] per point (x[i], y[i]): within some end's seat band (handover.rs in_seat_band).
+    fn seat_band(&self, x: Vec<f64>, y: Vec<f64>) -> Vec<bool> {
+        x.iter().zip(y.iter()).map(|(&a, &b)| self.ends.in_seat_band([a, b])).collect()
+    }
     fn boxes(&self, grow: f64) -> Vec<[f64; 4]> { self.ends.boxes(grow) }
     /// (630) The under-deck ceiling of decks round these ends (RoadsysCeil).
     fn ceil(&self, decks: Vec<(PyReadonlyArray2<'_, f64>, f64, f64)>, rails: Vec<PyReadonlyArray2<'_, f64>>) -> PyResult<RoadsysCeil> {

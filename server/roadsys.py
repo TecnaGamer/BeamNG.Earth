@@ -692,7 +692,6 @@ def clear_memory():
         _squares.clear()
         _short_sq.clear()
         _pins.clear()
-        _seat_memo.clear()
     with _ends_lock:
         _ceil_memo.clear()
         _ends_memo.clear()
@@ -2058,38 +2057,6 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
     return c
 
 
-SEAT_MEMO_MAX = 64          # (666) ceilings' seat decisions kept per process (by ceiling and ground; each holds its
-                            # ceiling, so few: the ceilings' own memo keeps CEIL_CELLS_KEPT)
-_seat_memo = {}
-
-
-def _seat_ends(c, frame, pre):
-    """(666) The ends of ceiling c whose ground the abutment's seat raises (native/roadsys ceil.rs seat_decide: those
-    the hand-over rebuilds, its deck's top within END_TOL_M of the ground before the cut at seat_samples' points), from
-    pre(la, lo), the ground before the cut (the caller's own evaluator's: every evaluator of a place reads the same
-    ground there, so each decides alike). Kept per ceiling and pre; [] with no samples or no pre."""
-    if pre is None:
-        return []
-    mk = (id(c), id(pre))           # (each evaluator's own ground: never another's decision; both held, no id reused)
-    with _memo_lock:
-        got = _seat_memo.get(mk)
-    if got is not None and got[0] is c and got[1] is pre:
-        return got[2]
-    sm = c.seat_samples()
-    out = []
-    if sm:
-        x = np.array([s[1] for s in sm], np.float64)
-        y = np.array([s[2] for s in sm], np.float64)
-        sla, slo, _u = frame.enu_to_geodetic(x, y, np.zeros(len(x)))
-        g = np.asarray(pre(np.asarray(sla, np.float64), np.asarray(slo, np.float64)), np.float64).ravel()
-        out = list(c.seat_decide([float(v) for v in g]))
-    with _memo_lock:
-        _seat_memo[mk] = (c, pre, out)
-        while len(_seat_memo) > SEAT_MEMO_MAX:
-            _seat_memo.pop(next(iter(_seat_memo)))
-    return out
-
-
 def ground_cut(frame, cell_fn, la, lo, z, box=None, pre=None):
     """The physics ground at the points (la, lo) from its ground z there (geodetic m), in frame: lowered under the first
     metres of the decks' ground ends (BNE_ROADSYS=structures: handover_drop) and, under surface, nowhere over a deck's
@@ -2099,7 +2066,7 @@ def ground_cut(frame, cell_fn, la, lo, z, box=None, pre=None):
     (a road geotile's ~25 ground queries built ~7 ceilings, each its own read of the bridge chains: 0.5 s apiece,
     Baltimore 2026-11-26). A ceiling's value at a point is the same whichever box read it (ceil_of_cell), so the
     ground is too (shown byte for byte with whole-cell boxes, wg1126). pre(la, lo) (666): the ground before the cut, from
-    which each ceiling decides the ends whose ground the abutment's seat raises (_seat_ends); None: no seat."""
+    and whose .seat (deckseat.Seat) raises the ground the hand-over's plan seats; None: no seat."""
     z = np.asarray(z, np.float64)
     if not STRUCTURES or not z.size:
         return z
@@ -2131,10 +2098,14 @@ def ground_cut(frame, cell_fn, la, lo, z, box=None, pre=None):
         if c is None:
             continue
         before = zf[idx]
-        after = c.ground(np.ascontiguousarray(e[idx]), np.ascontiguousarray(n[idx]), np.ascontiguousarray(before),
-                         _seat_ends(c, frame, pre) or None)
+        after = c.ground(np.ascontiguousarray(e[idx]), np.ascontiguousarray(n[idx]), np.ascontiguousarray(before))
         zf[idx] = after
         cut += int((after < before).sum())
+    # (666: the abutment's seat, the hand-over's own plan, deckseat.Seat: pre.seat, the caller's; the terrain block's
+    # applies it over its whole lattice after its calls are in, so its gen's pre has none)
+    seat = getattr(pre, "seat", None) if pre is not None else None
+    if seat is not None:
+        zf = zf + np.where(ok, seat.raise_at(e, n), 0.0)
     HANDOVER_STATS["points"] += int(la.size)
     CEIL_STATS["cut"] += cut
     return zf.reshape(shape)
@@ -2220,13 +2191,59 @@ def _deck_read(frame, cell_fn, box, style):
     return None
 
 
+TOPS_MEMO_MAX = 64          # (666) the seat's drawn tops kept per process (deck_tops)
+_tops_memo = {}             # cache_key -> deck_tops' result
+
+
 def deck_faces(frame, exact, bridges, cells, country=None):
+    """The road system's deck faces of a tile (_deck_faces)."""
+    return _deck_faces(frame, exact, bridges, cells, country, None)
+
+
+def deck_tops(frame, exact, bridges, cells, country, cache_key):
+    """(666) The drawn deck's tops of the tile box exact, as deck_faces draws them (its kernel's faces but its parapets'
+    strips and twins' medians, clipped to the tile's quad as its chunks are): ("ok", positions (n, 3), triangles (m,
+    3)) in frame, ("none",) no deck here, ("short",) a read short or the kernel failing. deck_faces' own call (its
+    inputs the road tile's: deckseat.road_tile_inputs, on a chain store of its own), kept by cache_key; never a road
+    tile's own result, nor handed to one (each comes out the same whatever ran before it)."""
+    import fast
+    with _memo_lock:
+        hit = _tops_memo.get(cache_key)
+    if hit is not None:
+        return hit
+    raw = {}
+    _deck_faces(frame, exact, bridges, cells, country, raw)
+    r = raw.get("raw", "short")
+    if r is None:
+        out = ("none",)
+    elif isinstance(r, str):
+        out = ("short",)
+    else:
+        V, T, K, quad = r
+        sel = ~np.isin(K, (K_STRIP, K_MEDIAN))
+        if not sel.any():
+            out = ("none",)
+        else:
+            uv = np.zeros((len(V), 2), np.float64)
+            xyz, _uv, clipped, _src = fast._ef.clip_tris_convex(np.ascontiguousarray(V), uv, np.ascontiguousarray(T[sel]),
+                                                                np.ascontiguousarray(quad), True)
+            out = ("ok", np.asarray(xyz, np.float64), np.asarray(clipped, np.int64))
+    with _memo_lock:
+        _tops_memo[cache_key] = out
+        while len(_tops_memo) > TOPS_MEMO_MAX:
+            _tops_memo.pop(next(iter(_tops_memo)))
+    return out
+
+
+def _deck_faces(frame, exact, bridges, cells, country, raw_out):
     """BNE_ROADSYS=surface: the decks of the tile box exact (x0, y0, x1, y1, in frame) from the road system's own
     faces (native/roadsys deck.rs) as roads.build_tile chunks: ([chunk], {map features drawn so}), or None (no deck
     here, or today's decks: a read short, the kernel failing). Chunks: per material the deck's top ("tri" chunks,
     "deck_z" today's heights flat across, "deck_depth" the structure's drawn depth: its slab's share, roadmesh.deck's
     faces; the first carries the parapet runs, "deck_runs"), the parapets' base strips ("rs_slab": the slab's top only) and the
     markings ("rs_mark")."""
+    if raw_out is not None:
+        raw_out["raw"] = "short"         # (666: deck_tops' until the kernel's faces are in)
     import fast
     import roadmesh
     import roads
@@ -2242,6 +2259,8 @@ def deck_faces(frame, exact, bridges, cells, country=None):
            bridges.parts(cells, (x0 - m, y0 - m, x1 + m, y1 + m))]
     got = [g for g in got if len(g[2]) >= 2 and np.isfinite(g[3]).all()]
     if not got:
+        if raw_out is not None:
+            raw_out["raw"] = None           # (no deck here)
         return None
     with _memo_lock:
         DECK_STATS["tiles"] += 1
@@ -2297,6 +2316,9 @@ def deck_faces(frame, exact, bridges, cells, country=None):
         log.warning("roadsys decks: %s: %s", type(ex).__name__, ex)
         return None
     t2 = time.perf_counter()
+    if raw_out is not None:
+        raw_out["raw"] = (np.asarray(V, np.float64), np.asarray(T, np.int64), np.asarray(K, np.int64),
+                          np.asarray(quad, np.float64))
     with _memo_lock:
         DECK_STATS["built"] += 1
         DECK_STATS["cells"] += ncells

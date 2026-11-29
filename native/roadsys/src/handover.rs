@@ -320,6 +320,17 @@ impl Ends {
         false
     }
 
+    /// (666) Is q within some end's seat band: past its end line (a lattice square short of it) and short of its drop
+    /// (a lattice square past it), within its half width + OWN_BAND_M + a lattice square: the squares a seat can raise
+    /// at any anchor's lattice (a geotile's content, built with no lattice, leaves its ground-placed items out there).
+    pub fn in_seat_band(&self, q: P2) -> bool {
+        let d0 = D0_SQUARES * self.s;
+        (0..self.ends.len()).any(|k| {
+            let (d, l) = self.local(k, q);
+            d >= -self.s && d < d0 + self.s && l <= self.ends[k].hw + OWN_BAND_M + self.s
+        })
+    }
+
     /// (666) Does q keep its ground for end k's seat: on another ground road's surface (its half width + CLEAR_M + a
     /// lattice square of its line), every road but end k's own approaches that carry its line on (leaving the end within
     /// 20 degrees of straight on over their first SEAT_DIR_M): a road joining at the end at an angle, a twin's lane
@@ -1319,6 +1330,8 @@ mod tests {
         let mut e2 = road_ends();
         e2.grounds.push(gnd2);
         assert!(e2.seat_keeps(0, [1.0, -1.0]) && !e2.seat_keeps(0, [1.0, 3.9]));
+        // the seat band: the deck's first squares past its end line, its width; not the approach farther back
+        assert!(e.in_seat_band([1.0, 0.2]) && e.in_seat_band([0.0, 4.5]) && !e.in_seat_band([-3.0, 0.2]) && !e.in_seat_band([6.0, 0.2]));
         // and the zone's own output is as it was; deciding by the plan's own tops it is the same again
         let (a, _) = zone(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0);
         let (b, _) = zone_tops(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0, &tops);

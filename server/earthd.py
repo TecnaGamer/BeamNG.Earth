@@ -3403,6 +3403,8 @@ class Server:
         def drawn(la, lo):      # the block's ground: raised over the low arches as the terrain is (_make_heightmap_here)
             return roadsmod.block_arch_raise(anchor.tunnels, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                              (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), elev)
+        elev.seat = self.seat_for(anchor, cell_fn, anchor.tunnels, elev, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8),
+                                  self.anchor_q(anchor))     # (666: the abutment's seat, as the terrain has it)
         cover = []                      # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
         marks = []                  # stall lines along parking aisles (parking.finish_markings adds the lot polygons')
         near_roads = []             # the ground carriageways near the tile (the median barriers': medians.tile_rows)
@@ -4754,14 +4756,31 @@ class Server:
             def gen(la, lo):        # the ground over the low arches raised over their vaults (roads.arch_raise)
                 return roadsmod.block_arch_raise(tun, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                                  (cx - half, cy - half, cx + half, cy + half), elev)
+            # (666: the abutment's seat: its road tiles' drawn tops asked now, on deckseat's pool beside this thread's
+            # own ground work; applied over the lattice once they are in, heights' post: gen itself is unseated)
+            seat = self.seat_for(anchor, cell_fn, tun, elev, (cx - half, cy - half, cx + half, cy + half), q)
+            if seat is not None:
+                seat.prefetch((cx - half, cy - half, cx + half, cy + half))
+        else:
+            seat = None
         l0_st = {}              # (a provisional block's L0 roads: its painted roads' corridors flattened, l0roads.py)
+
+        def seat_post(u, keep_):
+            t1 = time.perf_counter()
+            half_ = self.layout.block * heightmap.SQUARE / 2
+            u = seat.apply_grid(u, heightmap.lattice_index(cx, self.layout.block),
+                                heightmap.lattice_index(cy, self.layout.block), (cx - half_, cy - half_, cx + half_, cy + half_))
+            part_s["seat"] = time.perf_counter() - t1
+            return u
+
         def heights():
             info = heightmap.generate(anchor.frame, gen,
                                       os.path.join(self.out_dir, name), cx, cy, q=q,
                                       size=self.layout.block, keep=keep, chunks=None if provisional else anchor.chunks,
                                       ground_at=ground_at,
-                                      post=l0roads.post_for(anchor.frame, self.surface, cx, cy, self.layout.block, l0_st)
-                                      if provisional else None, disk=bc.disk if bc is not None else None)
+                                      post=(l0roads.post_for(anchor.frame, self.surface, cx, cy, self.layout.block, l0_st)
+                                            if provisional else seat_post if seat is not None else None),
+                                      disk=bc.disk if bc is not None else None)
             stages = {"heights": time.perf_counter() - t0, "grading": grade_s[0], "gradingCpu": grade_s[1],
                       "heightsCpu": time.thread_time() - c0, **part_s, **l0_st}
             return info, stages
@@ -4831,6 +4850,30 @@ class Server:
         except Exception:
             log.exception("tunnel floor at anchor %s", anchor.id)
             return None
+
+    def seat_for(self, anchor, cell_fn, tunnels, elev, box, q):
+        """(666) deckseat.Seat of a ground evaluator of anchor in its frame (elev its ground, tunnels its arches, box its
+        job's extent): the road tiles' drawn tops from their own builds' inputs with the server's own map data, DEM,
+        graders and bridge chains (deckseat.road_tile_inputs: the workers' very function), on deckseat's own pool, never
+        the event loop. None off BNE_ROADSYS=surface or without a height quantum."""
+        import deckseat
+        import roadsys
+        if not roadsys.CEIL or q is None or self.mapdata is None or not deckseat.ON:
+            return None
+        frame = anchor.frame
+
+        def pre(la, lo):
+            return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
+
+        def unseated(la, lo):
+            return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
+        country = self.country(anchor)
+
+        def tops_for(gx, gy):
+            return deckseat.tops_future(gx, gy, country, lambda: deckseat.road_tile_inputs(
+                gx, gy, self.mapdata, self.dem.sample, blockworker._frame_grader, blockworker._fresh_bridges_view,
+                blockworker.ground))
+        return deckseat.Seat(frame, cell_fn, pre, unseated, q, tops_for)
 
     def chain_view(self, anchor, kind, elev, g=None):
         """anchor's roads.ChainView of the server's bridge ("bridges") or tunnel ("tunnels") chains: one
