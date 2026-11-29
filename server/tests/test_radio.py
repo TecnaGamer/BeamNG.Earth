@@ -15,11 +15,13 @@ from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
 
-import dem
-import earthd
-import liveaudio
-import netfetch
-import radio
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import dem  # noqa: E402
+import earthd  # noqa: E402
+import liveaudio  # noqa: E402
+import netfetch  # noqa: E402
+import radio  # noqa: E402
 
 FIX = Path(__file__).resolve().parents[2] / "native/radio/tests/fixtures/sources"
 LL = (39.3, -76.6)
