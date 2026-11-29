@@ -189,6 +189,25 @@ def cells_for_bbox(lat0, lon0, lat1, lon1, z=ZOOM, max_cells=4096):
     return [CellKey(z, ix % n, iy) for iy in range(iy0, iy1 + 1) for ix in range(ix0, ix1 + 1)]
 
 
+def cells_for_coords(lat, lon, origin_lon, max_cells=4096):
+    """Cells under a local footprint, with west and east measured around its frame origin."""
+    lon = np.asarray(lon)
+    local = np.where(lon < origin_lon - 180., lon + 360., np.where(lon > origin_lon + 180., lon - 360., lon))
+    west, east = float(local.min()), float(local.max())
+    if west < -180.:
+        west += 360.
+    if east > 180.:
+        east -= 360.
+    return cells_for_bbox(float(np.min(lat)), west, float(np.max(lat)), east, max_cells=max_cells)
+
+
+def cells_for_frame_box(frame, box, pad=0., max_cells=4096):
+    x0, y0, x1, y1 = box
+    la, lo, _ = frame.enu_to_geodetic(np.array([x0 - pad, x1 + pad, x1 + pad, x0 - pad]),
+                                      np.array([y0 - pad, y0 - pad, y1 + pad, y1 + pad]), 0.)
+    return cells_for_coords(la, lo, frame.lon0, max_cells)
+
+
 def bbox_ranges(lat0, lon0, lat1, lon1, z=ZOOM):
     """cells_for_bbox of many boxes at once (arrays): per box its columns ix0..ix1 (wrapped mod 2**z) and rows
     iy0..iy1, the same cells (an empty row range where it has none). For small boxes only: a box of more than 4096

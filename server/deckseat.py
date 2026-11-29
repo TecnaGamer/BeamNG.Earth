@@ -6,7 +6,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_DECK_SEAT", "on") != "off"
-FORMAT = 2
+FORMAT = 3
 MAX_GRID_NODES = 400_000  # same limit as the exact deck hand-over
 MAX_SOUP_VERTICES = 1_000_000
 MAX_SOUP_TRIANGLES = 2_000_000
@@ -31,34 +31,6 @@ def tile_elev(frame, sample, zoom, g, ground):
         return g.apply(la, lo, z, grading.ROAD_LIFT) if g is not None else z
     elev.tag = ("tile", int(zoom), id(g))
     return elev
-
-
-def road_tile_inputs(gx, gy, mapdata, sample, grader_for, view_for, ground, cells_m=None):
-    """(tile, bridges, cells, cell keys) of geotile (gx, gy)'s road build, as it hands deck_faces its decks: the tile's
-    frame and box (geotiles.geobox), its grader (grader_for(frame)), its ground (tile_elev at the tile's DEM zoom),
-    its bridges view (view_for(frame, elev): the process's bridge chains in the tile's frame), its map cells
-    (roads.cells_of_tile, cells_m round it: roads.OVERLAP). Every input explicit: the worker and the server pass their
-    own state."""
-    import dem as demmod
-    import geotiles
-    import mapcells
-    import roads
-    tile = geotiles.geobox(gx, gy)
-    zoom = demmod.zoom_for(geotiles.centre(gx, gy)[0], 1.25, demmod.FINE_ZOOM)
-    g = grader_for(tile.frame)
-    elev = tile_elev(tile.frame, sample, zoom, g, ground)
-    bridges = view_for(tile.frame, elev)
-    keys = roads.cells_of_tile(tile.frame, tile, None, roads.OVERLAP if cells_m is None else cells_m)
-    cells = [cd.layers.get("roads") for cd in mapcells.load_cells(mapdata, keys, ("roads",))]
-    if any(cell is None for cell in cells):
-        raise InputsUnavailable(f"road input unavailable for geotile {(gx, gy)}")
-    return tile, bridges, cells, keys
-
-
-def roads_box(tile):
-    """The road tile's box as its build hands deck_faces it (roads.tile_bbox's x0, y0, x1, y1)."""
-    import roads
-    return roads.tile_bbox(tile, None)
 
 
 def tiles_of_box(frame, box):
@@ -86,11 +58,9 @@ class Seat:
         self.frame, self.cell_fn, self.box = frame, cell_fn, box
         self.q, self.s = float(q), float(heightmap.SQUARE)
         inputs = hashlib.sha256(repr((FORMAT, frame.lat0, frame.lon0, getattr(frame, "h0", 0.), self.q, self.s)).encode())
-        # Multiple ends can use one tile. Keep these tops only while constructing this snapshot.
-        tile_tops = functools.lru_cache(maxsize=64)(lambda gx, gy: self._tile(tops_for, gx, gy))
         self._raises, tops = {}, {}
         for b in self._end_boxes(box):
-            nodes, hits = self._make(b, ground_for, tile_tops, inputs)
+            nodes, hits = self._make(b, ground_for, tops_for, inputs)
             for node, (target, before) in nodes.items():
                 delta = target - before
                 if delta > self._raises.get(node, 0.0):
@@ -122,10 +92,10 @@ class Seat:
                 out.add(snapped)
         return sorted(out)
 
-    def _tile(self, tops_for, gx, gy):
-        """Project a required tile only once for all the ends using it."""
+    def _tile(self, tops_for, gx, gy, box, features):
+        """Read the faces needed by this end in the drawing tile's frame."""
         import geotiles
-        got = tops_for(gx, gy)
+        got = tops_for(gx, gy, self.frame, box, features)
         if got[0] == "short":
             raise InputsUnavailable(f"drawn deck tops unavailable for {(gx, gy)}")
         if got[0] == "none" or not len(got[2]):
@@ -138,11 +108,12 @@ class Seat:
         points = np.column_stack(self.frame.geodetic_to_enu(la, lo, h))
         return "ok", points, np.asarray(got[2], np.int64), got[-1]
 
-    def _make(self, b, ground_for, tile_tops, inputs):
+    def _make(self, b, ground_for, tops_for, inputs):
         import fast
         import heightmap
         import roadsys
-        ends = roadsys.ends_for_box(self.frame, self.cell_fn, b)
+        sources = {}
+        ends = roadsys.ends_for_box(self.frame, self.cell_fn, b, sources)
         if ends is None:
             raise InputsUnavailable(f"deck ends unavailable for {b}")
         inputs.update(repr(b).encode())
@@ -154,8 +125,11 @@ class Seat:
             raise InputsUnavailable(f"deck end grid exceeds {MAX_GRID_NODES} nodes")
         P, T = [], []
         nv = nt = 0
+        features = sorted({fid for x, y in ends.points() if b[0] <= x <= b[2] and b[1] <= y <= b[3]
+                           for fid in sources.get((x, y), ())})
+        inputs.update(repr(features).encode())
         for gx, gy in tiles_of_box(self.frame, b):
-            status, points, tris, chain = tile_tops(gx, gy)
+            status, points, tris, chain = self._tile(tops_for, gx, gy, b, features)
             inputs.update(repr((gx, gy, status, chain)).encode())
             if points is not None:
                 nt += len(tris)
@@ -242,30 +216,35 @@ class ContentBands:
     """
 
     def __init__(self, frame, cell_fn):
+        import geotiles
         import roadsys
         import heightmap
         self.frame = frame
 
         @functools.lru_cache(maxsize=64)
         def boxes(key):
-            ends = roadsys.ends_of_cell(frame, cell_fn, key)
+            origin = geotiles.frame(key.x, key.y, key.z)
+            ends = roadsys.ends_of_cell(origin, cell_fn, key)
             if ends is None:
                 raise InputsUnavailable(f"deck ends unavailable for {key}")
-            return ends.boxes(2.0 * heightmap.SQUARE)
+            return origin, ends.boxes(2.0 * heightmap.SQUARE)
         self.boxes = boxes
 
-    def candidates(self, lo, hi, pad):
+    def candidates(self, xy, pad):
+        """Compare the footprint and each band's boxes in the map cell's fixed frame."""
+        import geotiles
         import mapcells
-        x0, y0 = lo - pad
-        x1, y1 = hi + pad
-        la, lon, _ = self.frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), 0.0)
-        lon = (np.asarray(lon) - self.frame.lon0 + 180) % 360 - 180
-        west, east = (np.array([lon.min(), lon.max()]) + self.frame.lon0 + 180) % 360 - 180
-        keys = mapcells.cells_for_bbox(float(np.min(la)), west, float(np.max(la)), east, max_cells=128)
-        for key in keys:
-            for a, b, c, d in self.boxes(key):
+        lo, hi = xy.min(axis=0), xy.max(axis=0)
+        for key in mapcells.cells_for_frame_box(self.frame, (*lo, *hi), pad, max_cells=128):
+            frame, boxes = self.boxes(key)
+            if not boxes:
+                continue
+            points = geotiles.world_xy_map(self.frame, frame, xy)
+            x0, y0 = points.min(axis=0) - pad
+            x1, y1 = points.max(axis=0) + pad
+            for a, b, c, d in boxes:
                 if c >= x0 and d >= y0 and a <= x1 and b <= y1:
-                    yield (a - pad, b - pad, c + pad, d + pad)
+                    yield points, (a - pad, b - pad, c + pad, d + pad)
 
     def intersects(self, points, pad=0.0, filled=False):
         """True for a source line crossing an end box, or a filled unit whose bounds overlap it."""
@@ -276,10 +255,9 @@ class ContentBands:
         xy = np.atleast_2d(xy)[:, :2]
         if not np.isfinite(xy).all():
             return True
-        lo, hi = xy.min(axis=0), xy.max(axis=0)
         try:
-            for box in self.candidates(lo, hi, pad):
-                if filled or len(xy) == 1 or roads.clip_polyline(xy, *box):
+            for projected, box in self.candidates(xy, pad):
+                if filled or len(xy) == 1 or roads.clip_polyline(projected, *box):
                     return True
         except (ValueError, OverflowError):
             # An oversized or malformed footprint cannot be safely placed as a whole.
@@ -292,14 +270,50 @@ class ContentBands:
         if not len(xy):
             return np.zeros(0, bool)
         hit = ~np.isfinite(xy).all(axis=1)
-        good = xy[~hit]
+        finite = ~hit
+        good = xy[finite]
         if len(good):
             try:
-                for a, b, c, d in self.candidates(good.min(axis=0), good.max(axis=0), pad):
-                    hit |= (xy[:, 0] >= a) & (xy[:, 0] <= c) & (xy[:, 1] >= b) & (xy[:, 1] <= d)
+                for projected, (a, b, c, d) in self.candidates(good, pad):
+                    x, y = projected.T
+                    hit[finite] |= (x >= a) & (x <= c) & (y >= b) & (y <= d)
             except (ValueError, OverflowError):
-                hit[~hit] = [self.intersects(p, pad) for p in good]
+                hit[finite] = [self.intersects(p, pad) for p in good]
         return hit
+
+    def clear_wires(self, props, wires, context):
+        """Decide each physical span once, with every conductor and both supports present.
+
+        Owner tiles supply the same incident spans for a shared pole. Each retained
+        span keeps its supports. A rejected span with no other use loses both.
+        """
+        import fast
+        import furniture
+        spans, supports, members = {}, {}, {}
+        span_hits, edges = [], set()
+        for wire in context:
+            points, radius = wire if isinstance(wire, tuple) else (wire, furniture.WIRE_R)
+            span = spans.setdefault(points.span_id, len(spans))
+            if span == len(span_hits):
+                span_hits.append(False)
+            span_hits[span] = span_hits[span] or self.intersects(points, radius)
+            for site, pole, mounted in zip(points.support_ids, points.ends, points.mounted):
+                support = supports.setdefault(site, len(supports))
+                edges.add((span, support))
+                for row in (pole, mounted):
+                    if row is not None:
+                        members[support, tuple(row[:3])] = row[1:3]
+        member_hits = self.points(list(members.values()))
+        if not any(span_hits) and not member_hits.any():
+            return
+        drop_spans, drop_rows = fast._ef.wire_assembly_cull(
+            span_hits, sorted(edges), [support for support, _row in members], member_hits.tolist())
+        if props:
+            kept = {key for (_, key), drop in zip(members, drop_rows) if not drop}
+            gone = {key for (_, key), drop in zip(members, drop_rows) if drop} - kept
+            props[:] = [r for r in props if tuple(r[:3]) not in gone]
+        rejected = {key for key, at in spans.items() if drop_spans[at]}
+        wires[:] = [w for w in wires if (w[0] if isinstance(w, tuple) else w).span_id not in rejected]
 
     def rail_cells(self, cells):
         """Filter a rail feature before track, crossings and catenary are split among tiles."""

@@ -10901,8 +10901,9 @@ class ChainView:
             return getattr(st[0], name, None) if st else None
         raise AttributeError(name)
 
-    def _todo(self, cells_feats, box):
+    def _todo(self, cells_feats, box, features=None):
         """{store: [((fid, j), feats, i)]} of the parts in these cells that come near box (this frame)."""
+        import roadsys
         x0, y0, x1, y1 = box
         by, queued = {}, set()
         for feats in cells_feats:
@@ -10914,6 +10915,8 @@ class ChainView:
                 if bs[i] is None:
                     continue
                 fid = str(feats.ids[i])
+                if features is not None and roadsys.feature(fid) not in features:
+                    continue
                 for j, ring in _keyed(self.keys_of, self.parts_of, feats, i):
                     cand.append((fid, j, ring, i))
             if not cand:
@@ -10951,9 +10954,9 @@ class ChainView:
             out.append(hit[1])
         return out
 
-    def _parts(self, cells_feats, box, **kw):
+    def _parts(self, cells_feats, box, features=None, **kw):
         out = []
-        for _r, (st, todo) in sorted(self._todo(cells_feats, box).items()):
+        for _r, (st, todo) in sorted(self._todo(cells_feats, box, features).items()):
             if self.prefer is not None:
                 pst = self.prefer.store(st.region)
                 solved = [t for t in todo if pst._has(t[0])]    # (_has takes pst.lock itself: a Lock, not reentrant)
@@ -10962,8 +10965,8 @@ class ChainView:
             out += self._map(st, st.parts_todo(todo, **kw))
         return out
 
-    def parts(self, cells_feats, box):
-        return self._parts(cells_feats, box)
+    def parts(self, cells_feats, box, features=None):
+        return self._parts(cells_feats, box, features)
 
     def parts_with_ids(self, cells_feats, box):
         """Bridge parts with their stable (fid, part index), including when tiles ask for different spans."""
@@ -11319,9 +11322,7 @@ def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
 
 def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
     try:
-        x0, y0, x1, y1 = box
-        cla, clo, _ = frame.enu_to_geodetic(np.array([x0, x1]), np.array([y0, y1]), np.zeros(2))
-        keys = mapcells.cells_for_bbox(float(cla.min()), float(clo.min()), float(cla.max()), float(clo.max()))
+        keys = mapcells.cells_for_frame_box(frame, box)
         cells = []
         for key in keys:
             try:

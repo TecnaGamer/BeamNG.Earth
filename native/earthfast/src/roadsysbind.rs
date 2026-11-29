@@ -7,7 +7,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use roadsys::io::{Place, Seg, Style};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The segments of a read, deduplicated (one copy per segment: the one with the most points, ties by the smaller
 /// cell name, as roadshape.SegmentWindow chooses) and with each road split into lane sections taken either whole
@@ -194,12 +194,15 @@ fn opts_of(segs: &RoadsysSegments, cut: (f64, f64)) -> roadsys::net::Opts { road
 /// must be read, [delivered, full, program, profile] stroke counts, cpu s).
 #[pyfunction]
 /// field: the tile's profiles come from the profile squares (roadsys_build's field): no vertical component is read.
-#[pyo3(signature = (segs, bbox, cut = (4000.0, 2000.0), field = false))]
-pub fn roadsys_reads(py: Python<'_>, segs: PyRef<'_, RoadsysSegments>, bbox: [f64; 4], cut: (f64, f64), field: bool)
+/// features: limit the roots of the dependency walk to the named source features.
+#[pyo3(signature = (segs, bbox, cut = (4000.0, 2000.0), field = false, features = None))]
+pub fn roadsys_reads(py: Python<'_>, segs: PyRef<'_, RoadsysSegments>, bbox: [f64; 4], cut: (f64, f64), field: bool,
+                     features: Option<Vec<String>>)
                      -> (Vec<[f64; 4]>, Vec<String>, [usize; 4], f64) {
     let place = &segs.place;
     let o = opts_of(&segs, cut);
-    let r = py.detach(|| roadsys::product::reads_f(place, bbox, o, field));
+    let features = features.map(|v| v.into_iter().collect::<BTreeSet<_>>());
+    let r = py.detach(|| roadsys::product::reads_for_features(place, bbox, o, field, features.as_ref()));
     (r.boxes, r.fids, r.counts, r.cpu)
 }
 

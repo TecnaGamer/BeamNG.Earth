@@ -1108,6 +1108,10 @@ class CeilTest(unittest.TestCase):
 
             def geodetic_to_enu(self, la, lo, h):
                 return np.asarray(lo, np.float64) * 1e5, np.asarray(la, np.float64) * 1e5, np.zeros(np.shape(la))
+
+            def enu_to_geodetic(self, e, n, h):
+                return n / 1e5, e / 1e5, h
+
         key = mapcells.CellKey(mapcells.ZOOM, 1 << (mapcells.ZOOM - 1), (1 << (mapcells.ZOOM - 1)) - 1)
         la0, lo0, la1, lo1 = roadsys._cell_bounds(key)
         roadsys._ceil_memo.clear()
@@ -1116,6 +1120,7 @@ class CeilTest(unittest.TestCase):
                 importlib.reload(roadsys)
                 roadsys._ceil_memo.clear()
                 with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
+                        mock.patch.object(roadsys, "ends_for_box", lambda f, cf, b: e), \
                         mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
                         mock.patch.object(roadsys, "ceil_reach", lambda cf, keys: 50.0), \
                         mock.patch.object(roadsys, "_ceil_inputs", inputs):
@@ -1176,6 +1181,10 @@ class CeilTest(unittest.TestCase):
 
             def geodetic_to_enu(self, la, lo, h):
                 return np.asarray(lo, np.float64) * 1e5, np.asarray(la, np.float64) * 1e5, np.zeros(np.shape(la))
+
+            def enu_to_geodetic(self, e, n, h):
+                return n / 1e5, e / 1e5, h
+
         key = mapcells.CellKey(mapcells.ZOOM, 1 << (mapcells.ZOOM - 1), (1 << (mapcells.ZOOM - 1)) - 1)
         la0, lo0, la1, lo1 = roadsys._cell_bounds(key)
         roadsys._ceil_memo.clear()
@@ -1184,6 +1193,7 @@ class CeilTest(unittest.TestCase):
                 importlib.reload(roadsys)
                 roadsys._ceil_memo.clear()
                 with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
+                        mock.patch.object(roadsys, "ends_for_box", lambda f, cf, b: e), \
                         mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
                         mock.patch.object(roadsys, "ceil_reach", lambda cf, keys: 50.0), \
                         mock.patch.object(roadsys, "_ceil_inputs", inputs):

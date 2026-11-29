@@ -2346,7 +2346,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     P.chunks, P.ctx, P.walks, P.box, P.origin = chunks, ctx, walks, box, (x0, y0, 0.0)
     P.custom, P.custom_entries = _custom, _entries
     if bands:
-        racedig.clear_assemblies(props, wires, bands.points)
+        # Wired supports have already been decided with the unowned conductor context.
+        racedig.clear_assemblies(props, None, bands.points)
         if park:
             park = [r for r, hit in zip(park, bands.points([r[:2] for r in park], 2.5)) if not hit]
         if oil_wells:
@@ -3280,20 +3281,25 @@ def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None
     return out
 
 
-def _seat_tops(gx, gy):
-    """Use the road geotile's own DEM zoom, map reach, country and bridge chain store."""
+def _seat_tops(gx, gy, frame, end_box, features):
+    """Draw the selected end using the geotile's coordinates, clipping, ground and style."""
     import deckseat
     import geotiles
     import navgraph
     import roadsys
     st = _st()
+    tile = geotiles.geobox(gx, gy)
     la, lo = geotiles.centre(gx, gy)
-    mode = getattr(st, "regional_poles", "off")
-    country = navgraph.country_at(getattr(st.airports, "db", None), la, lo, mode != "off")
-    reach = 200 if mode in ("fr-varied", "europe") else None
-    tile, bridges, cells, _ = deckseat.road_tile_inputs(
-        gx, gy, st.md, st.dem.sample, _frame_grader, lambda f, e: _bridges(None, f, e), ground, reach)
-    return roadsys.deck_tops(tile.frame, deckseat.roads_box(tile), bridges, cells, country)
+    country = navgraph.country_at(getattr(st.airports, "db", None), la, lo,
+                                  getattr(st, "regional_poles", "off") != "off")
+    zoom = demmod.zoom_for(la, 1.25, demmod.FINE_ZOOM)
+    elev = deckseat.tile_elev(tile.frame, st.dem.sample, zoom, _frame_grader(tile.frame), ground)
+    bridges = _bridges(None, tile.frame, elev)
+    x0, y0, x1, y1 = end_box
+    la, lo, h = frame.enu_to_geodetic(np.array([x0, x1, x1, x0]), np.array([y0, y0, y1, y1]), 0.)
+    x, y, _ = tile.frame.geodetic_to_enu(la, lo, h)
+    local = (float(x.min()), float(y.min()), float(x.max()), float(y.max()))
+    return roadsys.deck_tops(tile.frame, tile.box, bridges, country, local, features)
 
 
 def _seat_for(frame, cell_fn, tunnels, elev, box, q):

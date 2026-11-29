@@ -40,7 +40,7 @@ class DeckSeatTest(unittest.TestCase):
 
     def build(self, delay=0., top=10.12, chain="profile", ground=10., status="ok"):
         owner = threading.get_ident()
-        def tops(gx, gy):
+        def tops(gx, gy, frame, end_box, features):
             self.assertEqual(threading.get_ident(), owner)
             self.assertEqual((gx, gy), (1, 2))
             time.sleep(delay)
@@ -126,7 +126,7 @@ class ContentTest(unittest.TestCase):
     def setUp(self):
         from tests.test_roads import FRAME
         self.bands = deckseat.ContentBands(FRAME, None)
-        self.bands.boxes = lambda cell: ((-2., -2., 2., 2.),)
+        self.bands.boxes = lambda cell: (FRAME, [(-2., -2., 2., 2.)])
 
     def test_full_track_crossing_band_between_vertices(self):
         from tests.test_roads import features
@@ -168,3 +168,241 @@ class ContentTest(unittest.TestCase):
                 patch.object(busstationmesh, 'zone', side_effect=AssertionError("rejected station")):
             self.assertEqual(busstationmesh.collision(self.bands.frame, (4., 4., 25., 25.), [st], elev, (4., 4., 0.)),
                              (None, []))
+
+
+class SeatReadTest(unittest.TestCase):
+    @staticmethod
+    def worker(md):
+        def sample(la, lo, zoom):
+            return np.full(np.shape(la), 10.)
+        return SimpleNamespace(md=md, surface=None, sea=None, widths=None, airports=None,
+                               dem=SimpleNamespace(sample=sample), regional_poles="europe",
+                               anchor=lambda *args: (None, heightmap.ChunkCache()))
+
+    def test_antimeridian_block_visits_both_local_columns(self):
+        import tempfile
+        from pathlib import Path
+        import blockworker
+        import mapcells
+
+        seen = set()
+        def cell(key, **kw):
+            seen.add(key)
+            return SimpleNamespace(layers={"roads": []})
+
+        state = self.worker(SimpleNamespace(cell=cell))
+        with tempfile.TemporaryDirectory() as tmp, patch.object(blockworker, "_s", state), \
+                patch.object(roadsys, "CEIL", True), patch.object(roadsys, "STRUCTURES", True), \
+                patch.object(roadsys, "_decks_view", return_value=None), \
+                patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])):
+            state.cache_dir = tmp
+            for lon in (179.9999, -179.9999):
+                seen.clear()
+                name = str(lon)
+                blockworker._build(1, 7., lon, 14, 1 / 256, 0., 0., heightmap.CHUNK * 2,
+                                   tmp, name + ".png", name + ".ter")
+                self.assertTrue(Path(tmp, name + ".ter").is_file())
+                self.assertEqual({k.x for k in seen}, {0, (1 << mapcells.ZOOM) - 1})
+                self.assertLessEqual(len(seen), 4)
+
+    def test_unavailable_neighbour_on_cold_and_cached_block(self):
+        import tempfile
+        from pathlib import Path
+        import blockworker
+        import geodesy
+        import mapcells
+        import roads
+        from tests.test_roads import features
+
+        # A short bridge in the eastern half of the first geotile of a road cell.
+        # The western neighbour is inside the geotile build window, outside the block.
+        tile = geotiles.geobox(65536, 64004)
+        lat, lon, _ = tile.frame.enu_to_geodetic(84., 0., 0.)
+        frame = geodesy.EnuFrame(lat, lon)
+        home = mapcells.cell_of(lat, lon)
+        west = mapcells.CellKey(home.z, home.x - 1, home.y)
+        self.assertIn(west, roads.cells_of_tile(tile.frame, tile, None, 200))
+        line = np.array([[-35., 0.], [0., 0.], [35., 0.], [70., 0.]])
+        # Its lane table also holds an unconnected ground road which extends far west.
+        other = np.array([[-600., 48.], [100., 48.]])
+        distant = line + [-150., -195.]
+        geometry = [line, other, distant]
+        road = features(geometry, ["primary", "secondary", "primary"],
+                        flags=[(0, "is_bridge", 1/3, 2/3), (2, "is_bridge", 1/3, 2/3)])
+        coordinates = [frame.enu_to_geodetic(*g.T, 0.) for g in geometry]
+        road.lonlat[:] = np.vstack([np.column_stack((lo, la)) for la, lo, _ in coordinates])
+        solved = []
+        empty = []
+        seen = []
+        blocked = False
+
+        def cell(key, layers, kind):
+            seen.append(key)
+            feats = None if blocked and key == west else road if key == home else empty
+            return SimpleNamespace(layers={"roads": feats})
+
+        state = self.worker(SimpleNamespace(cell=cell))
+
+        def view(_aid, fr, elev):
+            def solve(todo, part_ids=False, **kw):
+                out = []
+                for pid, feats, i in todo:
+                    solved.append(pid[0])
+                    la, lo, _ = coordinates[i]
+                    x, y, z = fr.geodetic_to_enu(la[1:3], lo[1:3], [10.12, 10.12])
+                    out.append((pid if part_ids else pid[0], roads.bridge_specs(feats)[i],
+                                np.column_stack((x, y)), z, lon))
+                return out
+            store = SimpleNamespace(region=(0, 0), frame=fr, parts_todo=solve, lock=threading.Lock())
+            cs = SimpleNamespace(cls=roads.BridgeProfiles, stores={store.region: store}, store_at=lambda *a: store,
+                                 cell_fn=lambda k: cell(k, ("roads",), "demand").layers["roads"],
+                                 elev=lambda la, lo: state.dem.sample(la, lo, 14))
+            return roads.ChainView(cs, fr)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(blockworker, "_s", state), \
+                patch.object(blockworker, "_frame_grader", return_value=None), \
+                patch.object(blockworker, "_bridges", view), patch.object(roadsys, "CEIL", True), \
+                patch.object(roadsys, "STRUCTURES", True), patch.object(roadsys, "_decks_view", lambda fr: view(None, fr, None)), \
+                patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])), \
+                patch.object(blockworker, "_tunnel_holes", side_effect=lambda a, f, e, k, x, y, idx, info, g: idx):
+            def build(cache, out):
+                state.cache_dir = str(Path(tmp, cache))
+                Path(state.cache_dir).mkdir(exist_ok=True)
+                folder = Path(tmp, out)
+                folder.mkdir()
+                roadsys.clear_memory()
+                seen.clear()
+                solved.clear()
+                planner = fast._ef.roadsys_seat_plan
+                sampled = []
+                def plan(*args):
+                    nodes, tops = planner(*args)
+                    sampled.extend(tops)
+                    return nodes, tops
+                with patch.object(fast._ef, "roadsys_seat_plan", plan), \
+                        patch.object(heightmap, "generate", wraps=heightmap.generate) as generate:
+                    blockworker._build(1, lat, lon, 14, 1 / 256, 0., 0., heightmap.CHUNK * 2,
+                                       str(folder), "hm.png", "hm.ter")
+                    self.assertTrue(sampled, "the planner sampled actual deck tops")
+                if blocked:
+                    self.assertNotIn(west, seen)
+                    self.assertEqual(set(solved), {"id000"})
+                return (folder / "hm.png").read_bytes(), (folder / "hm.ter").read_bytes(), generate.call_count
+
+            # Use the ordinary whole-geotile drawing call for the reference terrain.
+            draw = roadsys._deck_faces
+            def whole_tile(fr, exact, bridges, cells, country, raw, *scope):
+                return draw(fr, exact, bridges, [road], country, raw)
+            with patch.object(roadsys, "_deck_faces", whole_tile):
+                expected = build("reference", "normal")
+            self.assertIn("id002", solved)
+            blocked = True
+            cold = build("candidate", "cold")
+            hot = build("candidate", "restored")
+            self.assertEqual(cold[2], 1)
+            self.assertEqual(hot[2], 0)
+            self.assertEqual(cold[:2], expected[:2])
+            self.assertEqual(hot[:2], expected[:2])
+
+
+class WireSeatTest(unittest.TestCase):
+    def mapped_span(self, ax, bx, wire_xy, split=False, clear=False):
+        import furniture
+        import geodesy
+        import mappedpoles
+        import racedig
+        from tests.test_mapped_poles import infrastructure, pole, line
+
+        left = geotiles.geobox(65535, 64004)
+        right = geotiles.geobox(65536, 64004)
+        frame = geodesy.EnuFrame(left.frame.lat0, 0.)
+        f = infrastructure(frame, [pole("a", ax, 0.), pole("b", bx, 0.),
+                                   line([[ax, 0.], [bx, 0.]])])
+        rows, spans = [], []
+        for tile in ([right, left] if split else [None]):
+            fr = tile.frame if tile else frame
+            box = tile.box if tile else (-150., -100., 150., 100.)
+            bands = deckseat.ContentBands(fr, None)
+            def ends(origin, cell, key):
+                x, y, _ = origin.geodetic_to_enu(frame.lat0, frame.lon0, 0.)
+                return SimpleNamespace(boxes=lambda grow: [(x - 2., y - 2., x + 2., y + 2.)])
+            def elev(la, lo):
+                return np.zeros(np.shape(la))
+            elev.content_bands = bands
+            xy = np.array(wire_xy, float)
+            la, lo, _ = frame.enu_to_geodetic(*xy.T, 0.)
+            points = np.column_stack(fr.geodetic_to_enu(la, lo, 9.))
+            local, wires = [], []
+            with patch.object(roadsys, "ends_of_cell", ends), patch.object(furniture, "wire_lines", return_value=[points]):
+                mappedpoles.place(fr, box, [f], elev, local, wires, None, everywhere=True)
+                racedig.clear_assemblies(local, wires, bands.points)
+            rows.extend(local)
+            spans.extend(wires)
+        self.assertEqual((len(rows), len(spans)), (2, 1) if clear else (0, 0))
+
+    def test_polyline_crossing_between_outside_supports(self):
+        self.mapped_span(-40., 40., [(-40., 10.), (-15., 0.), (15., 0.), (40., 10.)])
+        self.mapped_span(-40., 40., [(-40., 0.), (0., 12.), (40., 0.)], clear=True)
+
+    def test_one_support_inside_drops_both(self):
+        self.mapped_span(-40., 0., [(-40., 10.), (0., 10.)])
+
+    def test_two_geotiles_decide_before_ownership(self):
+        self.mapped_span(-40., 40., [(-40., 0.), (40., 0.)], split=True)
+        self.mapped_span(-40., 40., [(-40., 10.), (40., 10.)], split=True, clear=True)
+
+    def test_transmission_span_and_both_towers_across_tiles(self):
+        import geodesy
+        import powerlines
+        from tests.test_mapped_poles import infrastructure, line
+
+        tiles = [geotiles.geobox(x, 64004) for x in (65535, 65536)]
+        frame = geodesy.EnuFrame(tiles[0].frame.lat0, 0.)
+        f = infrastructure(frame, [line([[-90., 0.], [110., 0.]], "power_line", voltage="110000")])
+        md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"infrastructure": f}))
+
+        def placed(fr, md, ll, clear, box):
+            return fr.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.)[:2]
+
+        for offset, expected in [(0., (0, 0)), (80., (2, len(powerlines.ARMS)))]:
+            la, lo, _ = frame.enu_to_geodetic(0., offset, 0.)
+
+            def ends(fr, cell, key):
+                x, y, _ = fr.geodetic_to_enu(la, lo, 0.)
+                return SimpleNamespace(boxes=lambda grow: [(x - 12., y - 12., x + 12., y + 12.)])
+
+            rows, wires = [], []
+            with patch.object(roadsys, "ends_of_cell", ends), patch.object(powerlines, "_placed", placed), \
+                    patch.object(powerlines, "_substations", return_value=[]), patch.object(powerlines, "YARDS_ON", False):
+                for tile in reversed(tiles):
+                    def elev(la, lo):
+                        return np.zeros(np.shape(la))
+                    elev.content_bands = deckseat.ContentBands(tile.frame, None)
+                    powerlines.tile_lines(tile.frame, tile, None, md, elev, rows, wires)
+            self.assertEqual((len(rows), len(wires)), expected)
+
+    def test_inferred_pole_shared_with_a_clear_span(self):
+        import furniture
+        from tests.test_furniture import road
+        from tests.test_roads import FRAME
+
+        spacing = furniture.POLE_SPACING
+        end = (furniture._h01("c", "pphase") + 2.) * spacing + 1.
+        source = road("c", "tertiary", False, x0=0., x1=end)
+        box = (-1., 0., end + 1., 100.)
+        plain = furniture.place([source], [], box, wires=[])
+        poles = [r for r in plain if r[0] == furniture.G_POLE]
+        self.assertEqual(len(poles), 3)
+        x = (poles[0][1] + poles[1][1]) / 2.
+        la, lo, _ = FRAME.enu_to_geodetic(x, poles[0][2], 0.)
+
+        def ends(fr, cell, key):
+            x, y, _ = fr.geodetic_to_enu(la, lo, 0.)
+            return SimpleNamespace(boxes=lambda grow: [(x - 1., y - 2., x + 1., y + 2.)])
+
+        wires = []
+        with patch.object(roadsys, "ends_of_cell", ends):
+            got = furniture.place([source], [], box, wires=wires, bands=deckseat.ContentBands(FRAME, None))
+        self.assertEqual([r for r in got if r[0] == furniture.G_POLE], poles[1:])
+        self.assertEqual(len(wires), len(furniture.WIRE_ARMS))
+        self.assertTrue(all(furniture.wire_ends(w) == tuple(poles[1:]) for w in wires))
