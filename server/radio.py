@@ -4,6 +4,7 @@ Directory refreshes run in a dedicated worker pool. Only directory endpoints lis
 remain inside the native catalogue and travel only to the synth. See native/radio/README.md
 for the weekly FCC pack and the switches used by the optional third-party directories.
 """
+import asyncio
 import datetime
 import hashlib
 import json
@@ -34,6 +35,7 @@ OFFICIAL = ("fcc", "wikidata", "icecast", "wb")
 THIRD_PARTY = ("radiogarden", "tunein", "iheart", "streamtheworld")
 BANDS = ("FM1", "FM2", "AM", "WB")
 REFRESH_SECONDS = 60
+COMMAND_WAIT_SECONDS = 3
 DAY = 86400
 MIB = 1 << 20
 CAP = {"rb": 8*MIB, "fcc": 8*MIB, "wd": 4*MIB, "yp": 32*MIB, "nwr": 4*MIB,
@@ -210,6 +212,20 @@ def fcc_tiles(raw, lat, lon, night, far_centre=None):
             nearby.append((d, tile, size, sha))
     for _, tile, size, sha in sorted(nearby)[:32]:
         yield Request("fcc", f"{FCC_BASE}/{built}/{tile}.txt", size, sha)
+
+
+_GENERATION = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})_([0-9]{16})_([0-9a-f]{64})\.raw")
+
+
+def newest_generation(folder, before=None, built=""):
+    # The cache manages the same 60-day retention as for shards. Walk one
+    # candidate at a time so neither file enumeration nor parsing fills memory.
+    try:
+        with os.scandir(folder) as files:
+            return max((f.name for f in files if f.name.startswith(built) and (before is None or f.name < before)
+                        and _GENERATION.fullmatch(f.name)), default=None)
+    except OSError:
+        return None
 
 
 def fixture_rows(lat, lon):
@@ -411,8 +427,10 @@ class Directory:
         return parsed
 
     def fcc_pack(self, req, centre, night, far_centre, guard, disk_only, budget, memo):
-        """Return rows from one verified manifest and keep its predecessor usable on failure."""
+        """Return the newest complete selection at this listener's exact coordinates."""
         folder = self.root / "fcc"
+        history = folder / (req.key + "_generations")
+        # Legacy pointers stay readable until the normal cache retention expires.
         index = folder / (req.key + "_v2.raw")
         region = (snap(*centre, 1), night, snap(*(far_centre or centre), 1) if night else None)
         local = folder / (req.key + "_" + digest(json.dumps(region).encode()) + ".raw")
@@ -427,6 +445,7 @@ class Directory:
                 if size > budget:
                     raise ValueError("too much FCC data in one refresh")
                 pack = []
+                parsed = {}
                 for tile in tiles:
                     guard()
                     shard = self.raw(tile, guard, cached_only)
@@ -434,28 +453,57 @@ class Directory:
                         return None
                     key = ("fcc", tile.key, tile.sha256)
                     am = "/am_" in tile.url
-                    if key not in memo:
-                        memo[key] = ef.radio_parse_fcc(shard, am)
-                    pack.append((key, am, memo[key]))
+                    rows = memo.get(key)
+                    if rows is None:
+                        rows = parsed[key] = ef.radio_parse_fcc(shard, am)
+                    pack.append((key, am, rows))
+                memo.update(parsed)
                 return size, digest(body), pack
             except (ValueError, RecursionError):
                 return None
 
-        old = self.read(local, req.cap, keep)
+        def remember(body):
+            # Order by publisher build, then publication order for corrections
+            # at the same dated URL. A digest tie-break keeps concurrent writes
+            # distinct even if two processes choose the same sequence number.
+            sha = digest(body)
+            built = json.loads(body)["built"]
+            latest = newest_generation(history, built=built)
+            seq = 0
+            if latest:
+                _, revision, latest_sha = _GENERATION.fullmatch(latest).groups()
+                if sha == latest_sha:
+                    self.save(history / latest, body)
+                    return
+                seq = int(revision) + 1
+            self.save(history / f"{built}_{seq:016d}_{sha}.raw", body)
+
+        def generation_body(name, days):
+            body = self.read(history / name, req.cap, days)
+            if body is not None and digest(body) == _GENERATION.fullmatch(name)[3]:
+                return body
+            return None
 
         def cached_pack():
-            # Another area's successful update may have advanced the shared index.
-            pack = assemble(old, True)
-            if pack is None:
-                shared = self.read(index, req.cap, keep)
-                if shared != old:
-                    pack = assemble(shared, True)
-            return pack
+            name = newest_generation(history)
+            while name:
+                guard()
+                pack = assemble(generation_body(name, keep), True)
+                if pack is not None:
+                    return pack
+                name = newest_generation(history, before=name)
+            for pointer in (index, local):
+                pack = assemble(self.read(pointer, req.cap, keep), True)
+                if pack is not None:
+                    return pack
+            return None
 
         if disk_only:
             return cached_pack(), False
 
-        body = self.read(index, req.cap, cache.RADIO_FRESH_DAYS["fcc"])
+        name = newest_generation(history)
+        days = cache.RADIO_FRESH_DAYS["fcc"]
+        body = generation_body(name, days) if name else self.read(index, req.cap, days)
         pack = assemble(body, False)
         if pack is None:
             guard()
@@ -467,14 +515,10 @@ class Directory:
                     pack = assemble(fresh, False)
                     if pack is not None:
                         guard()
-                        body = fresh
-                        self.save(index, body)
+                        remember(fresh)
             except OSError as e:
                 log.debug("radio FCC manifest: %r", e)
         if pack is not None:
-            if old != body:
-                guard()
-                self.save(local, body)
             return pack, False
         return cached_pack(), True
 
@@ -791,7 +835,8 @@ class RadioService:
                 cmd not in ("seek", "scan", "tune", "step", "band", "autostore") or len(self.commands) >= 16):
             return
         self.cmd_id = ident
-        self.commands.append((ident, cmd, number(msg.get("arg"), 1, -10000, 10000)))
+        self.commands.append((ident, cmd, number(msg.get("arg"), 1, -10000, 10000),
+                              self.clock() + COMMAND_WAIT_SECONDS))
 
     def list(self, msg):
         ident, band = msg.get("id"), msg.get("band")
@@ -834,6 +879,8 @@ class RadioService:
             self.tuner.set_db(db)
             self._restore()
             self.restore = None
+            if not self.ready:
+                self.ready_since = self.clock()
             self.ready = True
             self.db_error = None
 
@@ -865,11 +912,14 @@ class RadioService:
                 if epoch == self.epoch:
                     self.refresh_at = self.clock() + delay
                 self._swap_if_current(epoch, db)
-            except (OSError, ValueError, Cancelled) as e:
+            except (Exception, asyncio.CancelledError) as e:
                 if epoch == self.epoch:
                     self.db_error = "station directory unavailable"
                     self.refresh_at = self.clock() + 30
-                    log.debug("radio refresh: %r", e)
+                    if isinstance(e, (OSError, ValueError, Cancelled, asyncio.CancelledError)):
+                        log.debug("radio refresh: %r", e)
+                    else:
+                        log.exception("radio refresh failed")
 
         self.refresh_at = math.inf
         self.worker = loop.run_in_executor(DIRECTORY_POOL, self.directory.refresh, self.centre, self.sources, night,
@@ -927,19 +977,23 @@ class RadioService:
             self._database(self.pose[:2], utc, now)
             self._horizon(self.pose[:2], now)
         reply = {}
-        # Seek, scan and autostore measure reception at the current fix. Keep their
-        # order in the command queue while the destination catalogue is loading.
-        station_command = self.commands and self.commands[0][1] in ("seek", "scan", "autostore")
         dt = now - self.last_tick
-        if self.commands and (not station_command or self.ready):
-            ident, cmd, arg = self.commands.pop(0)
-            if station_command and pose is not None:
-                self.tuner.update(pose, dt, int(utc * 1000), ctl.get("tunnel", False),
-                                  self.profile, self.realism == "clean")
-                pose, dt, self.profile = None, 0, None
-            self.restore = None
-            reply = json.loads(self.tuner.command(cmd, arg))
+        for i, (ident, cmd, arg, deadline) in enumerate(self.commands):
+            station_command = cmd in ("seek", "scan", "autostore")
+            if station_command and (not self.ready or self.ready_since > deadline):
+                if not self.ready and self.db_error is None and now < deadline:
+                    continue  # later manual controls can run on the empty dial
+                reply["msg"] = "unavailable"
+            else:
+                if station_command and pose is not None:
+                    self.tuner.update(pose, dt, int(utc * 1000), ctl.get("tunnel", False),
+                                      self.profile, self.realism == "clean")
+                    pose, dt, self.profile = None, 0, None
+                self.restore = None
+                reply = json.loads(self.tuner.command(cmd, arg))
             reply["cmdId"] = ident
+            del self.commands[i]
+            break
         state, line, uuid = self.tuner.update(pose, dt, int(utc * 1000), ctl.get("tunnel", False),
                                               self.profile, self.realism == "clean")
         self.profile = None

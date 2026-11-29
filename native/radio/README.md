@@ -75,8 +75,10 @@ in facility/call order. Use the S7 FM/AM field layout illustrated in
 
 The reader intersects nearby shards with the 230 km listening area and includes AM out to 1,400 km at night.
 It verifies length and digest on downloads and disk reads. Shard cache keys include the expected digest.
-A listening area adopts a manifest after all its selected shards verify. A failed update keeps its previous
-verified pack. Manifest freshness is seven days. A cached pack can supply a stale answer for up to 60 days.
+A listener adopts a manifest after all its selected shards verify. On a failed update the server checks
+cached manifest generations newest first. It selects shards again at the current fix and nighttime AM
+centre. Same-date corrections have a publication sequence in the cache. Manifest freshness is seven days.
+A cached pack can supply a stale answer for up to 60 days.
 A missing pack leaves the other enabled sources available.
 
 ## Server controls and test mode
@@ -94,7 +96,10 @@ file stores station keys, URL hashes and expiry times. A 403, 404 or 410 suppres
 A 429 or 503 suppresses it for at least a minute. S6 handles failures among multiple alternate URLs internally.
 
 Wire frequencies use MHz on FM1, FM2 and WB, and kHz on AM. The numeric argument to the band command runs
-from 0 (FM1) through 3 (WB). A seek or step takes a signed direction. Weather and radio share the existing child
+from 0 (FM1) through 3 (WB). A seek or step takes a signed direction. Seek, scan and autostore wait up
+to three seconds for reception data. If the refresh fails or arrives too late, the acknowledgement carries
+the original `cmdId` and `msg="unavailable"`. Manual tune, step and band controls can run while an earlier
+command waits. Match acknowledgements by `cmdId`. Weather and radio share the existing child
 protocol documented in the weathersynth README. In particular, a child must advertise
 the radio object before the first radio snapshot.
 

@@ -130,6 +130,17 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 | adsbdb | `api.adsbdb.com` | Where each airline flight is going, only with Flight routes on; kept in memory only, never saved. | The flight numbers of the aircraft around you (not your position). | No routes in the labels. | optional |
 | EGM2008 gravity model (SourceForge) | `downloads.sourceforge.net` | Real gravity, which differs slightly from place to place (74 MB, downloaded once). | Nothing but the download. | Standard gravity is used. | optional |
 
+## Earth Radio
+
+| Source | Address | Use |
+|---|---|---|
+| Radio Browser and Wikidata | `*.api.radio-browser.info`, `query.wikidata.org` | Radio Browser receives a search centre rounded to one degree, or a country code. Wikidata receives a centre rounded to half a degree for nearby station records. |
+| FCC | `transition.fcc.gov`, `www.fcc.gov` | Upstream US AM and FM transmitter records. During play the server reads the project's weekly FCC pack from GitHub Pages. It can use an older verified pack when a shard is unavailable. |
+| Icecast | `dir.xiph.org` | Stream directory for matching stations to playable audio. |
+| National Weather Service | `www.weather.gov`, `api.weather.gov` | The weather-band catalogue uses the NOAA transmitter list from the website. The API policy covers forecasts and alerts. |
+| Radio Garden and iHeart | `radio.garden`, `us.api.iheart.com` | Optional station directories. Radio Garden supplies channels by place. iHeart supplies a US station list. |
+| TuneIn and StreamTheWorld | `opml.radiotime.com`, `playerservices.streamtheworld.com` | Optional stream lookups. TuneIn receives town or country searches. StreamTheWorld receives station mount names. |
+
 ## The app itself
 
 | Source | Address | What it does | If it does not answer | Status line |

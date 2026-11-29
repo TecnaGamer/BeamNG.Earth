@@ -577,6 +577,15 @@ ROLES = {
     "gibs.earthdata.nasa.gov": "the clouds seen from space; a clear sky from orbit meanwhile",
     "noaadata.apps.nsidc.org": "the satellites' snow map (Local snow); the snow from the weather alone meanwhile",
     "api.open-meteo.com": "live weather; the weather stays as it is meanwhile",
+    "transition.fcc.gov": "US radio transmitter records for the weekly FCC pack",
+    "www.fcc.gov": "US radio transmitter records for the weekly FCC pack",
+    "dir.xiph.org": "Icecast streams for radio stations",
+    "www.weather.gov": "NOAA Weather Radio transmitters",
+    "api.weather.gov": "National Weather Service forecasts and alerts",
+    "radio.garden": "local radio stations and channels from Radio Garden",
+    "opml.radiotime.com": "radio station matches from TuneIn",
+    "us.api.iheart.com": "US radio stations from iHeart",
+    "playerservices.streamtheworld.com": "stream addresses for identified radio stations",
     "api.adsb.lol": "live air traffic; the other aircraft sources stand in",
     "api.airplanes.live": "live air traffic (a stand-in source)",
     "opendata.adsb.fi": "live air traffic (a stand-in source)",
@@ -1004,6 +1013,102 @@ def default_ssl_context():
         return None
 
 
+# System DNS and platform certificate verification can block without a usable
+# socket. Bound the workers that may outlive their caller in those OS calls.
+_DIAL_SLOTS = threading.BoundedSemaphore(4)
+
+
+class _WindowDial:
+    """Own a new connection until setup finishes or the requester abandons it."""
+    def __init__(self, window, conn):
+        self.window, self.conn = window, conn
+        self.lock = threading.Lock()
+        self.done = threading.Event()
+        self.interrupt = self.error = None
+        self.abandoned = False
+
+    def _tcp(self, address, timeout, source_address):
+        self.window.remaining()
+        addresses = socket.getaddrinfo(*address, 0, socket.SOCK_STREAM)
+        error = OSError("getaddrinfo returned an empty list")
+        for family, kind, proto, _, addr in addresses:
+            try:
+                with self.lock:
+                    self.window.remaining()
+                    if self.abandoned:
+                        raise RequestCancelled
+                    self.interrupt = sock = socket.socket(family, kind, proto)
+                sock.settimeout(min(timeout, self.window.remaining()))
+                if source_address:
+                    sock.bind(source_address)
+                sock.connect(addr)
+                with self.lock:
+                    sock.settimeout(min(timeout, self.window.remaining()))
+                    # http.client now owns sock. TLS detaches it, so keep a
+                    # duplicate for shutdown throughout proxy CONNECT and TLS.
+                    self.interrupt = sock.dup()
+                return sock
+            except OSError as exc:
+                error = exc
+            with self.lock:
+                self._disarm()
+        self.window.remaining()
+        raise error
+
+    def _disarm(self):
+        if self.interrupt is not None:
+            try:
+                self.interrupt.close()
+            except OSError:
+                pass
+            self.interrupt = None
+
+    def _run(self):
+        original = self.conn._create_connection
+        try:
+            self.conn._create_connection = self._tcp
+            self.conn.connect()  # http.client owns proxy headers, SNI and TLS verification
+        except BaseException as exc:
+            self.error = exc
+        finally:
+            self.conn._create_connection = original
+            try:
+                with self.lock:
+                    self._disarm()
+                    discard = self.abandoned or self.error is not None
+                    self.done.set()
+                if discard:
+                    self.conn.close()
+            finally:
+                _DIAL_SLOTS.release()
+
+    def connect(self):
+        self.window.acquire(_DIAL_SLOTS)
+        try:
+            threading.Thread(target=self._run, daemon=True, name="fetch-connect").start()
+        except BaseException:
+            _DIAL_SLOTS.release()
+            raise
+        try:
+            while not self.done.wait(min(0.05, self.window.remaining())):
+                pass
+            self.window.remaining()
+        except BaseException:
+            with self.lock:
+                self.abandoned = True
+                if self.done.is_set() and self.error is None:
+                    self.conn.close()
+                elif self.interrupt is not None:
+                    try:
+                        self.interrupt.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    self._disarm()
+            raise
+        if self.error is not None:
+            raise self.error
+
+
 class HttpsTransport:
     """GET over persistent HTTP(S) connections shared by the threads (a fresh TLS handshake per tile roughly doubled
     the latency): a request takes an idle connection to its host (and proxy) or opens one, and gives it back once its
@@ -1194,10 +1299,19 @@ class HttpsTransport:
                         conn = http.client.HTTPSConnection(u.netloc, **kwargs)
                     else:
                         conn = http.client.HTTPConnection(u.netloc, timeout=connect_timeout)
+            if window is not None and conn.sock is None:
+                conn.timeout = connect_timeout
+                try:
+                    _WindowDial(window, conn).connect()
+                except (http.client.HTTPException, OSError):
+                    if not reused:
+                        raise
+                    fresh = True
+                    continue
+                conn.timeout = timeout
             cleanup = ExitStack()
             try:
-                if (window is not None and conn.sock is None) or (not reused and connect_timeout != timeout):
-                    # A pooled connection can have lost its socket to Connection: close.
+                if window is None and not reused and connect_timeout != timeout:
                     conn.timeout = connect_timeout
                     conn.connect()
                     conn.timeout = timeout
@@ -1872,17 +1986,16 @@ class Fetcher:
                                               h.name, retry_after=wait)
                     probe = probe or probe2
                 sem = self._acquire(h, url, kind)
-                gate, slot = shared_gate(h.name.split("#", 1)[0], p), None
-                try:
+                with ExitStack() as permits:
+                    permits.callback(sem.release)
+                    gate = shared_gate(h.name.split("#", 1)[0], p)
                     slot = self._gate_admit(h, gate, url, kind)
-                except BaseException:
-                    sem.release()       # (every way out without the request: the slot is this process's again)
-                    raise
-                try:
+                    permits.callback(SharedGate.release, slot)
                     self._count(h, "requests")
                     t0 = self.clock()
                     netstate.begin(h.name)  # (the loading line's "downloading" part, across the server's processes)
                     body = wire = None        # (wire: as it came, before _gunzip; what the counters count)
+                    permits.callback(lambda: netstate.end(len(wire) if wire else 0, h.name))
                     try:
                         _body_cap.n = max_bytes
                         _body_cap.method = "HEAD" if head else "GET"
@@ -1930,10 +2043,6 @@ class Fetcher:
                             self._rates.append((t0 + elapsed, len(wire) / elapsed / 1e6))
                     if NETLOG:
                         _netlog(url, hd, status, wire)
-                finally:
-                    netstate.end(len(wire) if wire else 0, h.name)
-                    SharedGate.release(slot)
-                    sem.release()
                 if head and status in (301, 302, 303, 307, 308):
                     self._count(h, "s3xx")
                     self._succeeded(h)

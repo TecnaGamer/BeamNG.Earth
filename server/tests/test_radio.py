@@ -137,7 +137,7 @@ class DirectoryTests(unittest.TestCase):
         before = refresh()
         self.assertIn(b"KVOD", before)
         files = self.dir.root / "fcc"
-        manifest, = files.glob("*_v2.raw")
+        manifest, = files.glob("*_generations/*.raw")
         old = manifest.read_bytes()
         expired = time.time() - 8 * radio.DAY
         os.utime(manifest, (expired, expired))
@@ -151,18 +151,20 @@ class DirectoryTests(unittest.TestCase):
             net.shard_errors[fm] = wrong
             self.assertEqual(refresh(), before)
             self.assertEqual(manifest.read_bytes(), old)
+            self.assertEqual(list(files.glob("*_generations/*.raw")), [manifest])
             self.assertFalse(list(files.glob("*" + radio.digest(expected) + ".raw")))
         # Another listener can verify its own shards and advance the shared index
         # while this area's update is broken. Its last good pack survives a restart.
         self.dir.refresh(LL, ("fcc",), False, threading.Event(), lambda db: None)
-        self.assertNotEqual(manifest.read_bytes(), old)
+        latest = max(files.glob("*_generations/*.raw"))
+        self.assertNotEqual(latest.read_bytes(), old)
         self.dir = radio.Directory(self.s, self.discovery, fixture=False)
         self.assertEqual(refresh(), before)
         net.shard_errors.clear()
         after = refresh()
         self.assertIn(b"KNEW", after)
         self.assertIn(b"KFIX", after)
-        self.assertNotEqual(manifest.read_bytes(), old)
+        self.assertEqual(manifest.read_bytes(), old)
         path, = files.glob("*" + radio.digest(expected) + ".raw")
         for wrong in (expected[:-1], b"x" * len(expected)):
             path.write_bytes(wrong)
@@ -178,6 +180,85 @@ class DirectoryTests(unittest.TestCase):
         for tiles in bad:
             with self.subTest(tiles=tiles), self.assertRaises(ValueError):
                 list(radio.fcc_tiles(json.dumps(dict(format=2, built="2026-11-29", tiles=tiles)), *LL, False))
+
+    def test_fcc_generations_across_a_cutoff_in_one_cell(self):
+        inside, outside = (44.1, -105), (44.3, -105)
+        self.assertEqual(radio.snap(*inside, 1), radio.snap(*outside, 1))
+        cutoff, local = "fm_12_07", "fm_13_07"
+        net = self.s.net
+        net.rb = radio.fixture_rows(*inside)
+        raw = net.shards[cutoff].replace(b"|N |39 |", b"|N |44 |")
+        net.shards = {cutoff: b"\n", local: raw}
+
+        def refresh(ll, cached=lambda db: None):
+            return self.dir.refresh(ll, ("fcc",), False, threading.Event(), cached)[0].dump()
+
+        self.assertIn(b"KVOD", refresh(inside))
+        manifest, = self.dir.root.glob("fcc/*_generations/*.raw")
+        for ll, selected in ((inside, True), (outside, False)):
+            names = [Path(tile.url).stem for tile in radio.fcc_tiles(manifest.read_bytes(), *ll, False)]
+            self.assertEqual(cutoff in names, selected)
+            self.assertIn(local, names)
+
+        def expire():
+            old = time.time() - 8 * radio.DAY
+            os.utime(max(manifest.parent.glob("*.raw")), (old, old))
+
+        # Two corrections share a build date. Both listeners can verify the
+        # middle generation. Only the outer listener can adopt the third.
+        net.shards[local] = raw.replace(b"KVOD", b"KMID")
+        expire()
+        middle = refresh(inside)
+        self.assertIn(b"KMID", middle)
+        net.shards[local] = raw.replace(b"KVOD", b"KNEW")
+        net.shards[cutoff] = b"\n\n"
+        net.shard_errors[cutoff] = b"xx"
+        expire()
+        newest = refresh(outside)
+        self.assertIn(b"KNEW", newest)
+        generations = sorted(manifest.parent.glob("*.raw"))
+        self.assertEqual(len(generations), 3)
+        # A copied cache can have file times opposite to publication order.
+        for i, path in enumerate(generations, 1):
+            stamp = time.time() - i * 3600
+            os.utime(path, (stamp, stamp))
+
+        self.dir = radio.Directory(self.s, self.discovery, fixture=False)
+        for ll, expected in ((inside, middle), (outside, newest)):
+            cached = []
+            self.assertEqual(refresh(ll, lambda db: cached.append(db.dump())), expected)
+            self.assertEqual(cached, [expected])
+        net.shard_errors.clear()
+        self.assertIn(b"KNEW", refresh(inside))
+
+    def test_fcc_night_selection_can_fall_back_to_a_legacy_pointer(self):
+        # At night the AM cutoff follows the far centre, even for the same fix.
+        inside, outside = (57.3, -105), (57.45, -105)
+        self.assertEqual(radio.snap(*inside, 1), radio.snap(*outside, 1))
+        tile = "am_12_07"
+        net = self.s.net
+        raw = net.shards[tile]
+        net.shards = {tile: raw}
+        req = next(r for r in radio.plan(*LL, ("fcc",), "US", RB) if r.kind == "fcc")
+
+        def load(far, disk_only=False):
+            pack, _ = self.dir.fcc_pack(req, inside, True, far, lambda: None, disk_only, 80 * radio.MIB, {})
+            return [key[-1] for key, am, parsed in pack[2]]
+
+        self.assertEqual(load(inside), [radio.digest(raw)])
+        folder = self.dir.root / "fcc"
+        generation, = folder.glob("*_generations/*.raw")
+        legacy = folder / (req.key + "_v2.raw")
+        generation.rename(legacy)  # the shared pointer on a round-1 installation
+        expired = time.time() - 8 * radio.DAY
+        os.utime(legacy, (expired, expired))
+        net.shards[tile] = raw.replace(b"KHOW", b"KNEW")
+        net.shard_errors[tile] = b"corrupt"
+        self.assertEqual(load(outside), [])
+        self.dir = radio.Directory(self.s, self.discovery, fixture=False)
+        self.assertEqual(load(inside, disk_only=True), [radio.digest(raw)])
+        self.assertEqual(load(inside), [radio.digest(raw)])
+        self.assertEqual(load(outside, disk_only=True), [])
 
     def test_refresh_interrupts_admission_and_slow_response(self):
         # Exercise Directory -> Fetcher -> HttpsTransport with an in-memory HTTP
@@ -510,6 +591,63 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(r.tuner.method_calls[1].args, ("autostore", 1))
         self.assertEqual(self.sent[-1]["cmdId"], 5)
         self.assertEqual(self.sent[-1]["presets"]["FM1"][:2], [101.1, 101.3])
+
+    async def test_manual_controls_pass_waiting_commands_and_refresh_failure_acks_each(self):
+        self.dispatch(dict(type="radio_setup", on=True))
+        r = self.c.radio
+        r.timer.cancel()
+        r.fix(dict(lat=LL[0], lon=LL[1]))
+        r.tick()
+        await r.worker
+        await asyncio.sleep(0)
+        self.assertTrue(r.ready)
+        r.fix(dict(lat=51, lon=9))
+        for i, (cmd, arg) in enumerate((("seek", 1), ("scan", 1), ("autostore", 1),
+                                        ("tune", 99.5), ("step", 1), ("band", 2)), 1):
+            self.dispatch(dict(type="radio_cmd", cmd=cmd, id=i, arg=arg))
+        with patch.object(r.directory, "refresh", side_effect=OSError("offline destination")):
+            r.tick()
+            self.assertEqual((self.sent[-1]["cmdId"], self.sent[-1]["freq"]), (4, 99.5))
+            r.tick()
+            self.assertEqual(self.sent[-1]["cmdId"], 5)
+            self.assertGreater(self.sent[-1]["freq"], 99.5)
+            r.tick()
+            self.assertEqual((self.sent[-1]["cmdId"], self.sent[-1]["band"]), (6, "AM"))
+            await asyncio.gather(r.worker, return_exceptions=True)
+            await asyncio.sleep(0)
+        self.assertTrue(r.db_error)
+        for ident in (1, 2, 3):
+            r.tick()
+            ack = self.sent[-1]
+            self.assertEqual((ack["cmdId"], ack["msg"], ack["band"]), (ident, "unavailable", "AM"))
+            self.assertNotIn("presets", ack)
+        r.tick()
+        self.assertEqual([s["cmdId"] for s in self.sent if "cmdId" in s], [4, 5, 6, 1, 2, 3])
+
+    async def test_reception_wait_expires_even_if_catalogue_arrives_before_next_tick(self):
+        self.dispatch(dict(type="radio_setup", on=True))
+        r = self.c.radio
+        r.timer.cancel()
+        r.clock = Mock(return_value=r.last_tick)
+        for ident, cmd in enumerate(("seek", "autostore"), 1):
+            self.dispatch(dict(type="radio_cmd", id=ident, cmd=cmd))
+        r.tick()  # no fix and no catalogue
+        self.assertNotIn("cmdId", self.sent[-1])
+        r.clock.return_value += radio.COMMAND_WAIT_SECONDS
+        r.tick()
+        self.assertEqual((self.sent[-1]["cmdId"], self.sent[-1]["msg"]), (1, "unavailable"))
+        r.clock.return_value += 1
+        r.fix(dict(lat=LL[0], lon=LL[1]))
+        self.dispatch(CTL)
+        r._database(LL, r.game_time, r.clock())
+        await r.worker
+        await asyncio.sleep(0)
+        self.assertTrue(r.ready)
+        r.tick()
+        self.assertTrue(r.ready)
+        self.assertEqual((self.sent[-1]["cmdId"], self.sent[-1]["msg"]), (2, "unavailable"))
+        self.assertNotIn("presets", self.sent[-1])
+        self.assertFalse(r.commands)
 
     async def test_delayed_synth_launch_allows_poses_and_reaps_cancelled_child(self):
         # A real connection has identity-based ownership in LiveAudio.
