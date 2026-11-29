@@ -6,13 +6,25 @@ pub const NAME_CAP: usize = 64;
 /// Maximum UTF-8 byte length of a cleaned stream title.
 pub const TITLE_CAP: usize = 128;
 
+/// Byte budget for cleaning. Numeric budgets retain the display-text ceiling.
+pub struct CleanLimit(usize);
+
+impl From<usize> for CleanLimit {
+    fn from(value: usize) -> Self {
+        Self(value.min(TITLE_CAP))
+    }
+}
+
+#[cfg(feature = "db")]
+pub(crate) const URL_LIMIT: CleanLimit = CleanLimit(crate::urlrule::MAX_URL_BYTES);
+
 /// Replace malformed UTF-8, fold line breaks to spaces, remove controls and
 /// Unicode format characters, trim, and NFC-normalize. Names and titles use
 /// the 64- and 128-byte caps above, cut at UTF-8 character boundaries.
 /// A bounded prefix of retained scalars supplies normalization lookahead,
 /// including combining marks at the cut.
-pub fn clean(input: impl AsRef<[u8]>, byte_cap: usize) -> String {
-    let cap = byte_cap.min(TITLE_CAP);
+pub fn clean(input: impl AsRef<[u8]>, byte_cap: impl Into<CleanLimit>) -> String {
+    let cap = byte_cap.into().0;
     if cap == 0 {
         return String::new();
     }
