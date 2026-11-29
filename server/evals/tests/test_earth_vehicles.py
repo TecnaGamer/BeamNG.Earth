@@ -31,7 +31,7 @@ def test_a_box_stands_on_its_base_along_its_axis():
 
 def test_trucks_along_a_road_every_truck_spacing_in_the_middle_heading_along_it():
     road = strip(0, 100, -3.5, 3.5)
-    t, c = ev.reference_vehicles(road, np.full(len(road), ev.ROAD, np.int8))
+    t, c, _at = ev.reference_vehicles(road, np.full(len(road), ev.ROAD, np.int8))
     b = boxes(t)
     assert (c == ev.TRUCK).all() and 4 <= len(b) <= 6
     mid = b.mean(axis=(1, 2))
@@ -45,7 +45,7 @@ def test_trucks_along_a_road_every_truck_spacing_in_the_middle_heading_along_it(
 def test_a_road_on_two_levels_gets_trucks_on_both():
     road = np.concatenate([strip(0, 40, -3.5, 3.5, 0.0), strip(14, 21, -20, 20, 7.0)[:, ::-1][:, :, [1, 0, 2]]])     # (x, y swapped: wound back up)
     cls = np.full(len(road), ev.ROAD, np.int8)
-    t, c = ev.reference_vehicles(road, cls)
+    t, c, _at = ev.reference_vehicles(road, cls)
     bottoms = boxes(t)[..., 2].min(axis=(1, 2))
     assert (np.isclose(bottoms, 0.0)).any() and (np.isclose(bottoms, 7.0)).any()
 
@@ -55,7 +55,7 @@ def test_wagons_on_the_rails_heads_and_none_on_a_rail_deck():
     deck = strip(0, 60, -3.0, 3.0, 0.0)[:, ::-1]
     tris = np.concatenate([rail, deck])
     cls = np.array([ev.RAIL] * len(rail) + [ev.DECK] * len(deck), np.int8)
-    t, c = ev.reference_vehicles(tris, cls)
+    t, c, _at = ev.reference_vehicles(tris, cls)
     assert (c == ev.WAGON).all() and len(boxes(t)) >= 2                      # (no truck on the track's deck)
     assert np.allclose(boxes(t)[..., 2].min(axis=(1, 2)), 0.5)
 
@@ -141,7 +141,7 @@ def test_trucks_follow_their_own_line_on_both_levels():
     lines = {"road": [(np.array([[-60.0, 0.0], [60.0, 0.0]]), []),                      # the road under: ground
                       (np.array([[0.0, -40.0], [0.0, 40.0]]), [(0.0, 1.0, "bridge")])],   # the deck over it
              "rail": []}
-    t, c = ev.reference_vehicles(tris, cls, lines=lines, ground=lambda x, y: 0.0)
+    t, c, _at = ev.reference_vehicles(tris, cls, lines=lines, ground=lambda x, y: 0.0)
     b = boxes(t[c == ev.TRUCK])
     mid, bottom = b.mean(axis=(1, 2)), b[..., 2].min(axis=(1, 2))
     under = np.abs(mid[:, 1]) < 1.0
@@ -172,11 +172,11 @@ def test_a_bridge_with_no_deck_drawn_gets_red_posts_and_a_ground_road_none():
     tris = np.concatenate([deck, road])
     cls = np.array([ev.DECK] * len(deck) + [ev.ROAD] * len(road), np.int8)
     bridge = {"road": [(np.array([[0.0, 0.0], [100.0, 0.0]]), [(0.0, 1.0, "bridge")])], "rail": []}
-    t, c = ev.reference_vehicles(tris, cls, lines=bridge, ground=lambda x, y: 0.0)
+    t, c, _at = ev.reference_vehicles(tris, cls, lines=bridge, ground=lambda x, y: 0.0)
     posts = boxes(t[c == ev.MISSING]).mean(axis=(1, 2))
     assert len(posts) == 6 and np.all((posts[:, 0] > 40) & (posts[:, 0] < 70))
     ground_road = {"road": [(np.array([[0.0, 0.0], [100.0, 0.0]]), [])], "rail": []}
-    t, c = ev.reference_vehicles(tris, cls, lines=ground_road, ground=lambda x, y: 0.0)
+    t, c, _at = ev.reference_vehicles(tris, cls, lines=ground_road, ground=lambda x, y: 0.0)
     assert not (c == ev.MISSING).any()                                                   # (painted into the terrain)
 
 
@@ -215,7 +215,7 @@ def test_a_wagon_stands_on_its_rails_heads_not_on_the_sleepers_or_ballast_betwee
     track = np.concatenate([rect(0, 80, -1.8, 1.8, 0.0), rect(0, 80, 0.7175, 0.7875, 0.28), rect(0, 80, -0.7875, -0.7175, 0.28)])
     wall = rect(0, 80, 1.4, 2.4, 0.28 + 0.42)                         # (the neighbour's deck wall's top: 0.42 over the heads)
     line = np.array([[0.0, 0.0], [80.0, 0.0]])
-    (base, axis), = ev.vehicles_on_lines([(line, [])], ev.Surfaces(track), 80.0, top=True, painted=False, half=ev.WAGON_LWH[0] / 2)
+    (base, axis, _at), = ev.vehicles_on_lines([(line, [])], ev.Surfaces(track), 80.0, top=True, painted=False, half=ev.WAGON_LWH[0] / 2)
     assert abs(base[2] - 0.28) < 0.01, base
     wagon = ev.box_triangles(base, axis, *ev.WAGON_LWH)
     assert not earth_checks.vehicle_hits(wagon, wall)[0]
@@ -229,7 +229,7 @@ def test_a_wagon_lies_along_its_chord_not_the_slope_of_the_3_m_round_it():
         a, b, c, d = (x, -1.8, z0), (x + 0.5, -1.8, z1), (x + 0.5, 1.8, z1), (x, 1.8, z0)
         quads += [(a, b, c), (a, c, d)]
     line = np.array([[0.0, 0.0], [80.0, 0.0]])
-    (base, axis), = ev.vehicles_on_lines([(line, [])], ev.Surfaces(np.array(quads, np.float64)), 80.0, top=True, painted=False,
+    (base, axis, _at), = ev.vehicles_on_lines([(line, [])], ev.Surfaces(np.array(quads, np.float64)), 80.0, top=True, painted=False,
                                          half=ev.WAGON_LWH[0] / 2)
     assert abs(axis[2]) < 0.02, axis
 
@@ -252,5 +252,73 @@ def test_a_truck_at_the_scenes_edge_lies_on_its_ramp_not_level():
         quads += [(a, b, c), (a, c, d)]
     got = ev.vehicles_on_lines([(np.array([[0.0, 0.0], [60.0, 0.0]]), [])], ev.Surfaces(np.array(quads)), 20.0,
                                painted=False)
-    edge = [axis for base, axis in got if abs(base[0] - 30.0) < 0.5]
+    edge = [axis for base, axis, _at in got if abs(base[0] - 30.0) < 0.5]
     assert edge and abs(edge[0][2] - 0.1) < 0.005, got
+
+
+# ---- the surface a truck drives on is no hit (#145) ----------------------------------------------------------------------
+def _ramp(nodes_b, rise=0.15):
+    """Road a along x on the ground with a map node "j" at x 0; road b leaving it there at 14 degrees, climbing rise a metre,
+    its surface a strip of quads 6 m wide (ROAD); b's own nodes nodes_b. (lines, b's triangles)."""
+    a = np.array([[-40.0, 0.0], [40.0, 0.0]])
+    u = np.array([1.0, 0.25]) / np.hypot(1.0, 0.25)
+    n = np.array([-u[1], u[0]])
+    b = np.array([[0.0, 0.0], 40.0 * u])
+    quads = []
+    for s in np.arange(0.0, 20.0, 1.0):
+        p0, p1 = s * u, (s + 1.0) * u
+        z0, z1 = rise * s, rise * (s + 1.0)
+        q = [(*(p0 - 3 * n), z0), (*(p1 - 3 * n), z1), (*(p1 + 3 * n), z1), (*(p0 + 3 * n), z0)]
+        quads += [(q[0], q[1], q[2]), (q[0], q[2], q[3])]
+    lines = {"road": [(a, []), (b, [])], "road_id": ["a", "b"], "road_cls": ["secondary"] * 2, "road_half": [3.0, 3.0],
+             "road_nodes": [[("j", 0.5)], nodes_b], "rail": []}
+    return lines, np.array(quads, np.float64)
+
+
+def _truck_hits(lines, tris, at, others=()):
+    """(hit, hit with the surface it drives on left out) of a truck at (4, 0) standing at at; others: where other vehicles
+    stand (the heights of the lines there)."""
+    import earth_checks
+    truck = ev.box_triangles((4.0, 0.0, 0.0), (1.0, 0.0, 0.0), *ev.TRUCK_LWH)
+    cls = np.full(len(tris), ev.ROAD, np.int8)
+    return (bool(earth_checks.vehicle_hits(truck, tris, classes=cls)[0]),
+            bool(earth_checks.vehicle_hits(truck, tris, classes=cls, own=ev.Driven(lines, [at, *others]))[0]))
+
+
+def test_a_road_joined_to_the_trucks_own_is_driven_not_hit():
+    # (#145, the user: "make sure eval is not flagging truck on joining roads". A truck on road a by the node where b leaves
+    # it: b's ramp, climbing off a at the junction, reaches into the 12 m box's body; the truck drives on b there, a step
+    # between them is drivability's to measure, not a clearance)
+    lines, tris = _ramp([("j", 0.0)])
+    assert _truck_hits(lines, tris, ("road", 0, 0.55, 0.0)) == (True, False)
+
+
+def test_a_road_the_map_does_not_join_is_still_hit():
+    # (the same ramp with no node of a's: another road over its carriageway)
+    lines, tris = _ramp([("k", 0.0)])
+    assert _truck_hits(lines, tris, ("road", 0, 0.55, 0.0)) == (True, True)
+
+
+def test_its_own_road_coming_round_again_is_still_hit():
+    # (a road looping over itself: its last leg passes 3 m over where the truck stands on its first, 160 m along it)
+    loop = np.array([[-40.0, 0.0], [40.0, 0.0], [40.0, 20.0], [4.0, 20.0], [4.0, -20.0]])
+    lines = {"road": [(loop, [])], "road_id": ["a"], "road_cls": ["secondary"], "road_half": [3.0], "road_nodes": [[]],
+             "rail": []}
+    deck = strip(2.0, 6.0, -6.0, 6.0, z=3.0)
+    assert _truck_hits(lines, deck, ("road", 0, 44.0 / 168.0, 0.0)) == (True, True)
+    # (the same deck over its own straight road, 3 m over where it stands: overhead, not its surface)
+    straight = {**lines, "road": [(np.array([[-40.0, 0.0], [40.0, 0.0]]), [])]}
+    assert _truck_hits(straight, deck, ("road", 0, 0.55, 0.0)) == (True, True)
+
+
+def test_its_own_road_at_its_level_is_driven_under_its_turn_above():
+    # (Kawazu's Nanadaru loop: the truck's own deck, 0.8 m up a sag into its rigid 12 m box, lies in plan under the same
+    # road's turn 6 m above, 160 m along it. That turn is at another level: the deck is the road where the truck stands)
+    loop = np.array([[-40.0, 0.0], [40.0, 0.0], [40.0, 20.0], [4.0, 20.0], [4.0, -20.0]])
+    lines = {"road": [(loop, [])], "road_id": ["a"], "road_cls": ["secondary"], "road_half": [3.0], "road_nodes": [[]],
+             "rail": []}
+    sag = strip(2.0, 6.0, -6.0, 6.0, z=0.8)
+    above = [("road", 0, 160.0 / 168.0, 6.0)]
+    assert _truck_hits(lines, sag, ("road", 0, 44.0 / 168.0, 0.0), above) == (True, False)
+    # (nobody standing on the turn above: its level not known, the deck could be its own: still a hit)
+    assert _truck_hits(lines, sag, ("road", 0, 44.0 / 168.0, 0.0)) == (True, True)

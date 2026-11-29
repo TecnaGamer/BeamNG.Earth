@@ -3,7 +3,8 @@ from Earth's grading, nor from where the viewer put things):
 
   vehicle_hits      a reference truck or wagon whose body (from BODY_BASE_M over its wheels to its roof) cuts a road deck, a
                     track, a tunnel tube or a road's ground: the clearance it doesn't have. Its own road or track is under
-                    its wheels, under the body, so it never counts.
+                    its wheels, under the body, so it never counts; nor does the surface it drives on there (own: its own
+                    road along it and the roads the map joins to it where it stands, earth_view.Driven, #145).
   penetrations      where two of the map's lines cross at different levels (one on a bridge or in a tunnel, the other not),
                     the meshes of one cutting through the other's: a deck through a track, a track through a road's ground,
                     a tube through the road over it. A surface resting on another (a track on its deck, a deck's end on its
@@ -136,9 +137,10 @@ def _inside_body(P, c):
     return ok
 
 
-def vehicle_hits(vt, others, base=BODY_BASE_M):
+def vehicle_hits(vt, others, base=BODY_BASE_M, classes=None, own=None):
     """Bool per vehicle (vt: their triangles, 12 each, box_triangles' order): its body cuts one of others (n, 3, 3) or holds
-    one's corner."""
+    one's corner, one that is not the surface it drives on: own(k, triangles, their classes) -> bool per triangle, the
+    surface vehicle k drives on there (None: every one counts); classes (n,) others' classes."""
     bodies = vehicle_bodies(vt, base)
     out = np.zeros(len(bodies), bool)
     if not len(others):
@@ -150,12 +152,14 @@ def vehicle_hits(vt, others, base=BODY_BASE_M):
         if not len(near):
             continue
         O = others[near]
-        if _inside_body(O.reshape(-1, 3), c).any():
-            out[k] = True
-            continue
+        hit = _inside_body(O.reshape(-1, 3), c).reshape(-1, 3).any(axis=1)
         bt = _body_triangles(c)
         i, j = np.meshgrid(np.arange(len(bt)), np.arange(len(O)), indexing="ij")
-        out[k] = bool(tri_tri_cross(bt[i.ravel()], O[j.ravel()]).any())
+        hit |= tri_tri_cross(bt[i.ravel()], O[j.ravel()]).reshape(len(bt), len(O)).any(axis=0)
+        if own is not None and hit.any():
+            s = np.flatnonzero(hit)
+            hit[s] &= ~own(k, O[s], classes[near[s]])
+        out[k] = bool(hit.any())
     return out
 
 
@@ -205,10 +209,11 @@ def _depth_in(O, c, n_long=9, n_wide=5):
     return float(pen.max()) if pen.size else 0.0
 
 
-def hit_report(vt, kinds, tris, cls, hit, names, base=BODY_BASE_M):
+def hit_report(vt, kinds, tris, cls, hit, names, base=BODY_BASE_M, own=None):
     """[{kind, x, y, z, heading, hits: {class name: how deep m}}] of the vehicles hit marks (vt: 12 triangles each, kinds: each
     one's name, tris / cls: the scene and its classes, names: class -> name): what each one cuts, and how far into its body
-    the deepest corner of it reaches (0 for an edge crossing alone). The cases an analysis starts from."""
+    the deepest corner of it reaches (0 for an edge crossing alone), the surface it drives on left out (own, vehicle_hits').
+    The cases an analysis starts from."""
     bodies = vehicle_bodies(vt, base)
     out = []
     for k in np.flatnonzero(hit):
@@ -219,10 +224,12 @@ def hit_report(vt, kinds, tris, cls, hit, names, base=BODY_BASE_M):
             if not len(O):
                 continue
             s = struck(vt[12 * k:12 * (k + 1)], O, base)
+            if own is not None and s.any():
+                s[s] &= ~own(k, O[s], np.full(int(s.sum()), cl))
             if not s.any():
                 continue
             name = names.get(cl, str(cl))
-            what[name] = round(_depth_in(O, c), 2)
+            what[name] = round(_depth_in(O[s], c), 2)
             P = O[s]
             parts[name] = {"n": int(s.sum()), "x": round(float(P[:, :, 0].mean()), 1), "y": round(float(P[:, :, 1].mean()), 1),
                            "z_lo": round(float(P[:, :, 2].min()), 2), "z_hi": round(float(P[:, :, 2].max()), 2)}
