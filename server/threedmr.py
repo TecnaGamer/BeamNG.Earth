@@ -57,7 +57,7 @@ import staging
 log = logging.getLogger("earthd.threedmr")
 
 STOREFRONT_EDITION = 2  # Offline pack generation with individual chain identities.
-STOREFRONT_VERSION = 70  # Shared by generated model filenames and tile revisit keys.
+STOREFRONT_VERSION = 71  # Shared by generated model filenames and tile revisit keys.
 
 _STOREFRONT_DATA_FILES = ("storefront_entrances.csv", "mall_exterior_access.csv", "storefront_totems.csv")
 

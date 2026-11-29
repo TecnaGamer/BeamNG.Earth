@@ -1,5 +1,5 @@
 """Hot-swappable, data-only storefronts from the player's BeamNG user folder."""
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from functools import lru_cache, wraps
 import hashlib
@@ -293,9 +293,19 @@ def _validate_staged(stage, names):
     try:
         worker.start()
         sent.close()
-        if not received.poll(_PACK_IMPORT_SECONDS):
-            raise ValueError("Storefront pack validation timed out")
-        ok, error = received.recv()
+        import v2host
+        import xproc
+
+        deadline = time.monotonic() + _PACK_IMPORT_SECONDS
+        with v2host.blocked():
+            while True:
+                xproc.check_cancel()
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise ValueError("Storefront pack validation timed out")
+                if received.poll(min(.04, remaining)):
+                    ok, error = received.recv()
+                    break
         if not ok:
             raise ValueError(error)
     finally:
@@ -315,31 +325,45 @@ def _import_lock(cache, digest, wait=95):
     # Leave the tiny lock file in place: unlinking it while another process waits can split the lock on Unix.
     lock = cache / ("pack_v2_" + digest + ".lock")
     deadline = time.monotonic() + wait
+    import v2host
+    import xproc
+
     with lock.open("a+b") as stream:
-        while True:
-            try:
-                if sys.platform == "win32":
-                    import msvcrt
-                    stream.seek(0)
-                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
-                else:
-                    import fcntl
-                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-                break
-            except OSError as error:
-                if time.monotonic() >= deadline:
-                    raise TimeoutError("Waiting for storefront pack import") from error
-                time.sleep(.04)
+        with ExitStack() as waiting:
+            yielded = False
+            while True:
+                xproc.check_cancel()
+                try:
+                    if sys.platform == "win32":
+                        import msvcrt
+                        stream.seek(0)
+                        msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                    else:
+                        import fcntl
+                        fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except OSError as error:
+                    if time.monotonic() >= deadline:
+                        raise TimeoutError("Waiting for storefront pack import") from error
+                    if not yielded:
+                        waiting.enter_context(v2host.blocked())
+                        yielded = True
+                    time.sleep(.04)
+        xproc.check_cancel()
         yield
 
 
 def _load(path, root):
+    import xproc
+
+    xproc.check_cancel()
     with path.open("rb") as stream, zipfile.ZipFile(stream) as archive:
         if os.fstat(stream.fileno()).st_size > _MAX_SIZE:
             raise ValueError("Pack exceeds 256 MiB")
         stream.seek(0)
         hasher = hashlib.sha256()
         for block in iter(lambda: stream.read(1 << 20), b""):
+            xproc.check_cancel()
             hasher.update(block)
         digest = hasher.hexdigest()
         cache = root / "threedmr_cache"
@@ -362,6 +386,7 @@ def _load(path, root):
                         stage = Path(tmp) / "assets"
                         stage.mkdir()
                         for f in files:
+                            xproc.check_cancel()
                             if f.filename != "pack.json":
                                 with archive.open(f) as src, (stage / f.filename).open("wb") as dst:
                                     shutil.copyfileobj(src, dst)
@@ -380,25 +405,50 @@ def snapshot(root):
     path = archive_path(root)
     if path is None:
         return None
+    def file_stamp():
+        st = path.stat()
+        return st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+
     with _lock:
-        previous, pack = _seen.get(root, (None, None))
+        previous, prior = _seen.get(root, (None, None))
         try:
-            st = path.stat()
-            stamp = st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size
+            stamp = file_stamp()
         except FileNotFoundError:
             _seen.pop(root, None)
             return None
         except OSError:
-            return pack
-        if previous != stamp:
-            try:
-                pack = _load(path, root)
-            except TimeoutError:
-                # This is not a malformed pack. Keep the prior revision and retry on the next lookup.
-                return pack
-            except (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError, OverflowError, EOFError, zlib.error, zipfile.BadZipFile) as error:
-                logging.getLogger("earthd.storefronts").warning("Could not load %s: %s", path, error)
-            _seen[root] = stamp, pack
+            return prior
+        if previous == stamp:
+            return prior
+
+    # Holding the process-wide lock here would park other scheduler threads without
+    # yielding their slots. Only the per-digest OS lock covers extraction/validation.
+    try:
+        pack = _load(path, root)
+    except TimeoutError:
+        # This is not a malformed pack. Keep the prior revision and retry on the next lookup.
+        with _lock:
+            return _seen.get(root, (None, None))[1]
+    except (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError, OverflowError, EOFError, zlib.error,
+            zipfile.BadZipFile) as error:
+        logging.getLogger("earthd.storefronts").warning("Could not load %s: %s", path, error)
+        with _lock:
+            pack = _seen.get(root, (None, None))[1]
+
+    with _lock:
+        try:
+            if file_stamp() != stamp:
+                return _seen.get(root, (None, None))[1]
+        except FileNotFoundError:
+            _seen.pop(root, None)
+            return None
+        except OSError:
+            return _seen.get(root, (None, None))[1]
+        # Another thread may have published the same input while we built/waited.
+        concurrent, current = _seen.get(root, (None, None))
+        if concurrent == stamp:
+            return current
+        _seen[root] = stamp, pack
         return pack
 
 

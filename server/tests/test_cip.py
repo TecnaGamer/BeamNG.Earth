@@ -206,6 +206,25 @@ class Archive(unittest.TestCase):
         self.assertEqual(mapdata.MapData._build(st, KEY, "landcover", "demand")["data"].tobytes(), lc["data"].tobytes())
         self.assertFalse(mapdata.MapData.has(st, KEY, "places"))
 
+    def test_old_places_section_does_not_invalidate_other_sections(self):
+        import mapdata
+        import netfetch
+        code = cip.code_inputs("2026-10-21.0")
+        del code["layer_versions"]["places"]
+        roads = mapdata.MapData.layer_name("roads")
+        places = mapdata.MapData.layer_name("places")
+        release, _ = self._build({KEY: {f"m:{roads}": sample_arrays(),
+                                       "m:places": sample_arrays(), "t:rail": b'{"ways": []}'}},
+                                 {"code": code, "data": {"rails": "r1"}})
+        r = cip.Reader(os.path.join(self.tmp, "cache", "mapdata", "raw"), netfetch.Fetcher(offline=True), release,
+                       base=os.path.join(self.tmp, "out"))
+        self.assertIsNotNone(cip.layer_arrays(r, KEY, roads))
+        self.assertTrue(r.has_section(KEY, f"m:{roads}"))
+        self.assertFalse(r.has_section(KEY, f"m:{places}"))
+        self.assertIsNone(cip.layer_arrays(r, KEY, places))
+        self.assertEqual(cip.side_json(r, "t:rail", KEY), {"ways": []})
+        self.assertEqual(r.data_builds(), {"rails": "r1"})
+
     def test_other_code_is_refused(self):
         import netfetch
         code = dict(cip.code_inputs("2026-10-21.0"), pipeline=-1)

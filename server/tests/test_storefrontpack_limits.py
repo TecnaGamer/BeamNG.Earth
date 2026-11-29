@@ -6,6 +6,7 @@ from pathlib import Path
 import struct
 import tempfile
 import time
+import threading
 import unittest
 from unittest.mock import patch
 import zipfile
@@ -102,6 +103,51 @@ class PackLimitsTest(unittest.TestCase):
                 ready.close()
                 results.close()
             self.assertEqual([worker.exitcode for worker in workers], [0, 0])
+
+    def test_contended_wait_yields_scheduler_slot_and_cancels(self):
+        from contextlib import contextmanager
+        import pools
+        import v2host
+        import xproc
+
+        yielded = threading.Event()
+        cancelled = threading.Event()
+        resumed = threading.Event()
+        outcomes = []
+
+        @contextmanager
+        def blocked():
+            yielded.set()
+            try:
+                yield
+            finally:
+                resumed.set()
+
+        def follower(cache):
+            xproc.set_thread_cancel(cancelled.is_set)
+            try:
+                with packs._import_lock(cache, "fixture", wait=2):
+                    outcomes.append("unexpected import")
+            except pools.Abandoned:
+                outcomes.append("cancelled")
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(v2host, "blocked", blocked):
+            cache = Path(tmp)
+            with packs._import_lock(cache, "fixture"):
+                thread = threading.Thread(target=follower, args=(cache,))
+                thread.start()
+                try:
+                    self.assertTrue(yielded.wait(2))
+                finally:
+                    cancelled.set()
+                    thread.join(3)
+                self.assertFalse(thread.is_alive())
+                self.assertTrue(resumed.is_set())
+                self.assertEqual(outcomes, ["cancelled"])
+            # A cancelled waiter didn't remove the shared file or retain the lock.
+            self.assertTrue((cache/"pack_v2_fixture.lock").is_file())
+            with packs._import_lock(cache, "fixture", wait=.2):
+                pass
 
     def test_live_decoder_applies_budget_before_expansion(self):
         with tempfile.TemporaryDirectory() as tmp:
