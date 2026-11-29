@@ -178,8 +178,9 @@ def measure(name, threads=1, approach=None, plans_format=None):
                       for fid, spec, xy, z, _lon in profiles.parts(cells, box)
                       for s in [_structure(surface, fid, spec, np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64), ground)]
                       if s is not None]
+        nodes = map_nodes(cells, site.frame)
         for st in structures:
-            _measure_structure(report, st, structures, ground)
+            _measure_structure(report, st, structures, ground, nodes)
     return {"site": name, **report.result()}
 
 
@@ -351,9 +352,42 @@ def _feature(fid):
     return re.split(r"[.#]", fid, maxsplit=1)[0]
 
 
-def _lead(st, start, structures, ground):
+def map_nodes(cells, frame):
+    """{feature id: [(connector id, x, y)]}: each road's map nodes (Overture's connectors, the cells' "connectors" rule)
+    where they lie along its line in frame, from every cell that has it."""
+    out = {}
+    for f in cells:
+        tab = f.rules.get("connectors") if f is not None and len(f) else None
+        if tab is None:
+            continue
+        for i in range(len(f)):
+            fid = str(f.ids[i])
+            rings = [r for part in f.parts(i) for r in part if len(r) >= 2]
+            if fid in out or not rings:
+                continue
+            e, n = mapgeom.enu_xy(f, frame, rings[0])
+            line = np.c_[np.asarray(e, np.float64), np.asarray(n, np.float64)]
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+            out[fid] = [(str(tab.value[r]), float(dnp.interp(float(tab.start[r]) * s[-1], s, line[:, 0])),
+                         float(dnp.interp(float(tab.start[r]) * s[-1], s, line[:, 1]))) for r in tab.rows(i)]
+    return out
+
+
+def _joined_at(a, b, end, nodes):
+    """Whether the map joins features a and b at a structure's end: a map node both hold, lying within JOIN_SAME_M of
+    end on each (a structure is built past its map end: S1 Rautenweg's deck ends 5.2 m past the node it meets the next
+    deck at, 2 m off that deck's start)."""
+    at_a = {c for c, x, y in nodes.get(a, ()) if math.hypot(x - end[0], y - end[1]) <= JOIN_SAME_M}
+    return any(c in at_a and math.hypot(x - end[0], y - end[1]) <= JOIN_SAME_M for c, x, y in nodes.get(b, ()))
+
+
+def _lead(st, start, structures, ground, nodes):
     """(xy, z) of LEAD_M before (start) or after st, ordered along the drive: on the nearest deck or tunnel that joins st
-    there and goes on outwards, else on the ground straight on."""
+    there and goes on outwards, else on the ground straight on. Another road's deck or tunnel joins st only where the map
+    joins the two roads (a map node of both at st's end: _joined_at, nodes from map_nodes), the same road's next part
+    where it lies (#143): a structure's end lying within JOIN_M of another's in plan, at any height, was taken for its
+    road going on. Paris's deck over the Porte Maillot went on into a tube 8 m under it, a spike no car drives, and
+    whether it did hung on a 4.8 m against a 5.1 m gap."""
     end = st.xy[0] if start else st.xy[-1]
     d = st.xy[0] - st.xy[1] if start else st.xy[-1] - st.xy[-2]
     out = d / dnp.hypot(*d)                                  # (outwards from st's end)
@@ -362,7 +396,10 @@ def _lead(st, start, structures, ground):
     for other in structures:
         if other is st:
             continue
-        reach = JOIN_SAME_M if _feature(other.fid) == feature else JOIN_M
+        same = _feature(other.fid) == feature
+        reach = JOIN_SAME_M if same else JOIN_M
+        if not same and not _joined_at(feature, _feature(other.fid), end, nodes):
+            continue
         for oxy, oz in ((other.xy, other.z), (other.xy[::-1], other.z[::-1])):     # (from its start, from its end)
             gap = float(dnp.hypot(*(oxy[0] - end)))
             ahead = dnp.matmul(oxy - end, out) > 0       # (not back over st: a fork's other deck, a deck past its map end)
@@ -384,9 +421,9 @@ def _every_metre(xy, z):
     return np.c_[dnp.interp(ss, s, xy[:, 0]), dnp.interp(ss, s, xy[:, 1])], dnp.interp(ss, s, z)
 
 
-def _measure_structure(report, st, structures, ground):
-    """A bridge deck or a tunnel floor on its profile, with LEAD_M of what joins it before and after."""
-    (bxy, bz), (axy, az) = _lead(st, True, structures, ground), _lead(st, False, structures, ground)
+def _measure_structure(report, st, structures, ground, nodes):
+    """A bridge deck or a tunnel floor on its profile, with LEAD_M of what joins it before and after (nodes: map_nodes)."""
+    (bxy, bz), (axy, az) = _lead(st, True, structures, ground, nodes), _lead(st, False, structures, ground, nodes)
     path, profile = _every_metre(np.concatenate([bxy, st.xy, axy]), np.concatenate([bz, st.z, az]))
     report.add({"part": st.fid, "class": st.spec.cls, "surface": st.surface}, path, profile, _inside(path), centre=True)
 
