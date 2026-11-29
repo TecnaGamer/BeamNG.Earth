@@ -13,6 +13,7 @@ type Obj<'py> = Bound<'py, PyAny>;
 #[pyclass(module = "earthfast")]
 pub(super) struct PreparedShapes {
     files: BTreeMap<String, Vec<usize>>,
+    serials: BTreeMap<usize, u64>,
     returned: Arc<Mutex<Vec<usize>>>,
 }
 
@@ -31,6 +32,7 @@ impl PreparedShapes {
     fn new(pool: &MatSlots) -> Self {
         Self {
             files: BTreeMap::new(),
+            serials: BTreeMap::new(),
             returned: pool.returned.clone(),
         }
     }
@@ -55,15 +57,12 @@ impl PreparedShapes {
         }
         Ok(())
     }
-}
 
-#[pymethods]
-impl PreparedShapes {
-    /// Called on the loop only after the tracker's epoch, digest and swap checks.
-    fn claim<'py>(
+    fn assign<'py>(
         &mut self,
         conn: &Obj<'py>,
         files: &Bound<'py, PyDict>,
+        reserve_serials: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let py = conn.py();
         let out = PyDict::new(py);
@@ -92,13 +91,24 @@ impl PreparedShapes {
                 // A hello can report a previously unknown hold after the worker reserved this path.
                 // Keep that game's hold and let this message use its ordinary shape file.
                 if pool.held(py, n)? {
-                    pool.published(py, n);
-                    nums.pop();
+                    if !reserve_serials {
+                        pool.published(py, n);
+                        nums.pop();
+                    }
                     continue;
                 }
-                // The original counter advanced for both the transient owner and the send.
-                serials.call_method0("__next__")?;
-                let serial = serials.call_method0("__next__")?;
+                let serial = match self.serials.remove(&n) {
+                    Some(serial) => serial,
+                    None => {
+                        // The original counter advanced for both the transient owner and the send.
+                        serials.call_method0("__next__")?;
+                        serials.call_method0("__next__")?.extract()?
+                    }
+                };
+                if reserve_serials {
+                    self.serials.insert(n, serial);
+                    continue;
+                }
                 holds.set_item(n, &serial)?;
                 pool.published(py, n);
                 nums.pop();
@@ -109,6 +119,21 @@ impl PreparedShapes {
             }
         }
         Ok(out)
+    }
+}
+
+#[pymethods]
+impl PreparedShapes {
+    /// Legacy swaps number content before the staged skin. Keep that wire order
+    /// while the build still owns the slots. An abort creates no game holds.
+    fn reserve_serials(&mut self, conn: &Obj<'_>, files: &Bound<'_, PyDict>) -> PyResult<()> {
+        self.assign(conn, files, true)?;
+        Ok(())
+    }
+
+    /// Called on the loop only when a message is sent.
+    fn claim<'py>(&mut self, conn: &Obj<'py>, files: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+        self.assign(conn, files, false)
     }
 }
 
@@ -170,12 +195,18 @@ pub(super) fn prepare_shapes(
                 }
             }
         }
-        if res.call_method1("get", ("skin",))?.is_truthy()? {
-            for (what, name) in names.call1((&k, aid))?.cast::<PyDict>()? {
+        let skin = res.call_method1("get", ("skin",))?;
+        if skin.is_truthy()? {
+            let variant = if skin.len()? > 1 {
+                skin.get_item(1)?.cast::<PyDict>().ok().and_then(|d| d.get_item("names").ok().flatten())
+            } else { None };
+            let local = variant.is_some();
+            let files = match variant { Some(files) => files, None => names.call1((&k, aid))? };
+            for (what, name) in files.cast::<PyDict>()? {
                 if !what.eq("json")? {
                     stage(&name)?;
                     // A swap may send the skin twice, with independent game holds.
-                    if res.call_method1("get", ("content",))?.is_truthy()? {
+                    if local || res.call_method1("get", ("content",))?.is_truthy()? {
                         stage(&name)?;
                     }
                 }

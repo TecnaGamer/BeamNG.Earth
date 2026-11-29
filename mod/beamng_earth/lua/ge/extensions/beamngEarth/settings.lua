@@ -243,6 +243,7 @@ M.SCHEMA = {
   expPuddlesV2 = { kind = 'bool', default = false, label = 'New puddles (server)' },
   expLeafCycle = { kind = 'bool', default = false, label = 'Leaf cycle' },
   expLocalSnow = { kind = 'bool', default = false, label = 'Local snow' },
+  expLocalRoadState = { kind = 'bool', default = false, label = 'Local road state' },
   -- in Germany: the German right-of-way signs and markings at junctions, 30-zone signs and traffic that gives way
   -- accordingly (server designs.py; the message german_junctions)
   germanJunctionSigns = { kind = 'bool', default = false, label = 'German junction signs' },
@@ -317,7 +318,7 @@ M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTe
   'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
   'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
-  'expLeafCycle', 'expLocalSnow' }
+  'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true,

@@ -1286,6 +1286,23 @@ if net.setUrgent then net.setUrgent(M._netq.urgent) end  -- (net.lua decodes the
 
 M._terrainFiles = require('beamngEarth/terrainfiles')
 
+function M._stopRoadState()
+  if M._roadsUpdate then roads.update, M._roadsUpdate = M._roadsUpdate, nil end
+  M._roadstate = nil
+end
+
+function M._startRoadState()
+  if M._roadstate then return end
+  local rs, update = require('beamngEarth/roadstate'), roads.update
+  M._roadstate, M._roadsUpdate = rs, update
+  roads.update = function(gov, anchorId, player, view, anchor, dtSim, dtReal)
+    update(gov, anchorId, player, view, anchor, dtSim, dtReal)
+    local ok, pending = pcall(rs.update, dtReal)
+    if not ok then log('E', 'beamngEarth', 'road state: ' .. tostring(pending))
+    elseif not pending then M._stopRoadState() end
+  end
+end
+
 local function onMessage(msg)
   local t = msg.type
   if t == '_connected' then
@@ -1312,6 +1329,7 @@ local function onMessage(msg)
       sessions = M._terrainFiles.sessions(roads.allHeldSessions()), slotSession = snapshotSession, slotsHeld = held, held = anchors, vegFlat = true,
       geoTiles = require('beamngEarth/geotile').Z,
       -- (geotiles: vegetation in the global tiles' frames: trees.lua)
+      roadPatch = 1,
       roadGeo = roads.ROAD_GEO,        -- (road tiles as geotiles too: roads.lua)
       swapGen = 1,                     -- (a generation swap's commit barrier: 'swap_begin', roads.swapCommit)
       farGeo = roads.FAR_GEO,          -- (and the far buildings, skyline and far bridges: roads.lua)
@@ -1328,6 +1346,8 @@ local function onMessage(msg)
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
     setStatus('Connected to companion server')
   elseif t == '_disconnected' then
+    st.roadPatch = nil
+    if M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
     -- (a generation swap: before its commit it is dropped at the next frame's step; from its commit on it is stepped
     -- to its end, committed or rolled back, and only then is the car let go: the new terrain was left under the old
     -- skins when the connection went in between)
@@ -1356,6 +1376,8 @@ local function onMessage(msg)
   elseif t == 'runtime_profiler' then
     require('beamngEarth/profiler').receive(msg.profile)
   elseif t == 'hello' then
+    st.roadPatch = msg.roadPatch == 1
+    if not st.roadPatch and M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
     M._cliffsAvailable = msg.cliffs and msg.cliffs.available == true or false
     M._cliffsDebug = msg.cliffs and msg.cliffs.debug == true or false     -- (server BNE_CLIFFS_DEBUG)
     require('beamngEarth/clifftalus').configure(msg.cliffs)
@@ -1685,6 +1707,12 @@ local function onMessage(msg)
     require('beamngEarth/liveaudio').onAudioState(msg) -- live weather sounds (server liveaudio.py): the synth's state
   elseif t == 'wet_packs' then
     terrain.setWetReady(msg.ready)        -- (the wet terrain packs now on disk: the wanted wet step from the next swap)
+  elseif t == 'roadpatch' then
+    -- the local road state (server roadstate.py, BNE_ROAD_STATE=local only): loaded with the first one
+    if st.roadPatch and msg.v == 1 then
+      M._startRoadState()
+      M._roadstate.onPatch(msg)
+    end
   elseif t == 'snowstate' then
     -- winter grip (server snow.py, BNE_WINTER only): winter.lua loads with the first one (nothing of it runs before)
     M._winter = M._winter or require('beamngEarth/winter')
@@ -3511,6 +3539,7 @@ local function onLevelStart()
   if st.inOurLevel then M._enginepatches.levelStart(os.time()) else M._enginepatches.levelEnd() end
   M._psum.epDone, M._psum.epAt = false, 0
   M._gcpace.reset()               -- (the level's load ran full collections of its own: estimate afresh)
+  if M._roadstate then M._roadstate.reset(); M._stopRoadState() end
   if not st.inOurLevel then return end
   -- the player's traffic / parked cars choice, before freeroam spawns them on a map without our roads yet
   navgraph.takeChoice(rawget(_G, 'freeroam_freeroam') and freeroam_freeroam.spawningOptionsHelper)
@@ -3717,6 +3746,7 @@ teleportTo = function(lat, lon, name, kind, heading)
     pcall(mpsession.onTeleport)      -- (BeamMP: the camera is ours to put at the target, commitTeleport)
     do local w = rawget(_G, 'beamngEarth_weather') if w and w.onTeleport then pcall(w.onTeleport) end end   -- (wet roads stay behind)
     do local wm = package.loaded['beamngEarth/winter'] if wm and wm.onTeleport then pcall(wm.onTeleport) end end   -- (the origin's road state too)
+    do local rsm = package.loaded['beamngEarth/roadstate'] if rsm then pcall(rsm.onTeleport) end end
     if kind ~= 'tool' then
       statusbar.reset()
       local ok, err = pcall(places.noteTeleport, lat, lon, name, kind)

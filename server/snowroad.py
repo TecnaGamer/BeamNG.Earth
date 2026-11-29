@@ -14,6 +14,12 @@ What it changes, all keyed by the snow state that made it:
 
 The skins' winter part is the wear argument's "snow" (earthd.Server.wear_arg: {"q": 1, "banks": [bin per class]}):
 roadwear.wear_key never reads it (the geotile content stays season-free), skin_key does.
+
+The local road state (L1, roadstate.py, BNE_ROAD_STATE=local): the winter part is the TILE's own, {"q": 2, "rs":
+its levels, "banks": its bank bins}, and the skin names fixed LEVEL materials instead of the per-class copies (rs_*:
+the paint shown 66 / 33 / 0 %, a deck's and a sidewalk's cover 1/3, 2/3, all, the banks by dirt; level 0 the stock
+material), which the mod makes once with their values (winterroad.lua loadLevels) and never writes: a tile is white
+where its own state is, whatever the next tile's.
 """
 import os
 
@@ -56,6 +62,37 @@ def _ef():
     return fast._ef
 
 
+RS_VERSION = 3              # the level materials' skins (bump with any change of what the levels draw)
+RS_LEVELS = 3
+
+
+def rs_mark_name(m, k):
+    return f"bne_rs_{m}_k{int(k)}"
+
+
+def rs_deck_name(k):
+    return f"bne_rs_deck_k{int(k)}"
+
+
+def rs_walk_name(k):
+    return f"bne_rs_walk_k{int(k)}"
+
+
+def rs_bank_name(d):
+    return f"bne_rs_bank_d{int(d)}"
+
+
+def rs_layout():
+    import roadstate
+    return roadstate.layout()
+
+
+def rs_of(snow):
+    """The levels of a winter part in the local road state's form, or None."""
+    rs = snow.get("rs") if isinstance(snow, dict) else None
+    return [int(v) for v in rs] if rs else None
+
+
 def snow_of(wear):
     """The wear argument's winter part ({"q", "banks"}) or None."""
     if not ON or not isinstance(wear, dict):
@@ -67,10 +104,15 @@ def snow_of(wear):
 
 
 def skin_key(wear):
-    """A skin's revisit key part: () with no winter on its roads (the key as it was)."""
+    """Local skins carry the complete hourly vector. Legacy bare skins keep their original key."""
     s = snow_of(wear)
     if s is None:
+        if ON and isinstance(wear, dict) and wear.get("local_skin"):
+            return (("snowroad-rs", RS_VERSION, (0,) * _ef().ROADSTATE_NL),)
         return ()
+    rs = rs_of(s)
+    if rs is not None:          # (the local road state: every level the skin reads)
+        return (("snowroad-rs", RS_VERSION, tuple(rs)),)
     return (("snowroad", VERSION, int(s["q"]), tuple(int(b) for b in s.get("banks", ())[:CLASSES])),)
 
 
@@ -216,9 +258,11 @@ def _chunk_mid(c):
     return a[len(a) // 2, :2] if len(a) % 2 else 0.5 * (a[len(a) // 2 - 1, :2] + a[len(a) // 2, :2])
 
 
-def remap_chunks(chunks, lines):
+def remap_chunks(chunks, lines, snow=None):
     """The skin's chunks with the paint and the deck asphalt on their winter copies per class (new dicts where
-    changed; the class of the nearest road; none found: P2)."""
+    changed; the class of the nearest road; none found: P2). snow in the local road state's form (rs): on the level
+    materials of the tile's levels for that class (level 0: the stock material kept)."""
+    rs = rs_of(snow)
     idx, mids = [], []
     for i, c in enumerate(chunks):
         m = c.get("m")
@@ -231,10 +275,18 @@ def remap_chunks(chunks, lines):
         return chunks
     _li, cls, _s = class_at(np.asarray(mids), lines)
     out = list(chunks)
+    lay = rs_layout() if rs is not None else None
     for i, k in zip(idx, np.asarray(cls).tolist()):
         c = dict(out[i])
         k = 2 if k == 255 else int(k)
-        c["m"] = mark_name("deck" if c["m"] in DECK_MATERIALS else c["m"], k)
+        if rs is not None:
+            deck = c["m"] in DECK_MATERIALS
+            lv = rs[(lay[1] if deck else lay[0]) + k]
+            if lv <= 0:
+                continue
+            c["m"] = rs_deck_name(lv) if deck else rs_mark_name(c["m"], lv)
+        else:
+            c["m"] = mark_name("deck" if c["m"] in DECK_MATERIALS else c["m"], k)
         out[i] = c
     return out
 
@@ -244,7 +296,7 @@ def crossing_cuts(chunks):
     lines, widths = [], []
     for c in chunks:
         m = c.get("m")
-        if m in CROSSING_MATERIALS or (isinstance(m, str) and m.startswith("bne_snow_crossing")):
+        if m in CROSSING_MATERIALS or (isinstance(m, str) and m.startswith(("bne_snow_crossing", "bne_rs_crossing_white_k"))):
             n = c.get("n")
             if n is None:
                 continue
@@ -286,14 +338,20 @@ def bank_mesh(snow, lines, cuts, bbox, ground, origin, decks=None):
             return None
     z = g + np.asarray(h, np.float64)
     P = np.c_[np.asarray(xy) - np.asarray(origin[:2], np.float64), z - float(origin[2])]
-    mats = [bank_name(c) for c in range(CLASSES)]
+    rs = rs_of(snow)
+    if rs is not None:          # (the local road state: the banks' colour by the tile's dirt bins)
+        lay = rs_layout()
+        mats = [rs_bank_name(rs[lay[4] + c]) for c in range(CLASSES)]
+    else:
+        mats = [bank_name(c) for c in range(CLASSES)]
     return P, np.asarray(tris, np.int64), np.asarray(uv, np.float64), mats, np.asarray(tcls, np.int64)
 
 
-def remap_walks(mesh, lines, origin):
+def remap_walks(mesh, lines, origin, snow=None):
     """A sidewalk mesh (P rel. origin, tris, uvs, materials, tri material) with its slabs (WALK_MATERIALS) on the
     winter copies by street kind: main streets (P0-P1) S0, residential (P2-P3) cleared or left by a draw per block
-    face (the street's feature and side), the rest S2."""
+    face (the street's feature and side), the rest S2. snow in the local road state's form: the slot's level
+    material (level 0: the slab as it was)."""
     P, T, UV, mats, M = mesh
     mats = list(mats)
     M = np.asarray(M, np.int64).copy()
@@ -307,12 +365,31 @@ def remap_walks(mesh, lines, origin):
     T = np.asarray(T, np.int64)
     cen = P[T[sel]].mean(axis=1)[:, :2] + np.asarray(origin[:2], np.float64)
     li, cls, side = class_at(cen, lines, WALK_EXTRA_M)
-    base = len(mats)
-    mats += [walk_name(s) for s in WALK_SLOTS]
+    rs = rs_of(snow)
+    if rs is not None:
+        lay = rs_layout()
+        levels = [rs[lay[2] + i] for i in range(len(WALK_SLOTS))]
+        if not any(levels):
+            return mesh
+        names = [rs_walk_name(lv) if lv > 0 else None for lv in levels]
+    else:
+        names = [walk_name(s) for s in WALK_SLOTS]
     fids = lines[6]
     li = np.asarray(li)
     slot = np.frombuffer(bytes(_ef().snowroad_walk_slots(
         bytes(np.asarray(cls, np.uint8)), [fids[i] if i >= 0 else "" for i in li.tolist()],
         np.asarray(side, np.int8).tolist())), np.uint8).astype(np.int64)
-    M[np.where(sel)[0]] = base + slot
+    if rs is None:              # (the per-class copies: every slot's, in WALK_SLOTS order, as before)
+        base = len(mats)
+        mats += names
+        M[np.where(sel)[0]] = base + slot
+        return P, T, UV, mats, M
+    # (the level materials: a slot at level 0 keeps the slab's own; one material entry a level used)
+    rows = np.where(sel)[0]
+    for i, nm in enumerate(names):
+        if nm is None:
+            continue
+        if nm not in mats:
+            mats.append(nm)
+        M[rows[slot == i]] = mats.index(nm)
     return P, T, UV, mats, M

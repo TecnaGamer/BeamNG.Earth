@@ -233,6 +233,8 @@ export const settingsSchema = [
         note: RESTART_NOTE },
       { id: "expLocalSnow", type: "bool", default: false, name: "Local snow", desc: "Experimental, needs Winter. The snow on the ground is worked out for every area round you by height and slope, from that area's own weather and the satellites' snow maps (NOAA IMS): white only where it really snowed or snow still lies, mountains white above their real snowline, valleys and mild places bare. Uses more weather downloads while it is on.",
         note: RESTART_NOTE },
+      { id: "expLocalRoadState", type: "bool", default: false, name: "Local road state", desc: "Experimental, needs Winter. The snow on the road markings, sidewalks, bridge decks and snowbanks is worked out for every stretch of road round you by its own height and slope, so a mountain road can be white above the snowline and bare below it. Changes roll through the area a little at a time instead of the whole map at once.",
+        note: RESTART_NOTE },
     ],
   },
   {
