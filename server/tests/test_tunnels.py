@@ -241,6 +241,8 @@ class ArchRaise(unittest.TestCase):
         z = np.array([10.0, 12.0, 12.0, 12.0, 12.0])
         out = roads.arch_raise([part], {"a": 4.0}, px, py, z)
         self.assertAlmostEqual(out[0], 9.98, msg="the mouth: flat at the floor (cut away)")
+        wet = roads.arch_raise([part], {"a": 4.0}, px, py, z, handover_parts={"a"})
+        self.assertAlmostEqual(wet[0], 10.0)
         self.assertAlmostEqual(out[1], 10.0 + 4.0 + roads.ARCH_SOIL_MIN)
         self.assertAlmostEqual(out[2], 10.0 + 4.0 + roads.ARCH_SOIL_MIN, msg="beside the vault too")
         self.assertEqual(out[3], 12.0, "away from it as it was")
@@ -377,6 +379,24 @@ class TwinTunnels(unittest.TestCase):
         self.assertAlmostEqual(float(mid[0, 2]), 10.0, places=6)
         self.assertEqual(roads.twin_tunnels(self.parts(gap=40.0)), [], "apart: two tubes")
         self.assertEqual(roads.twin_tunnels(self.parts(dz=5.0)), [], "one over the other: two tubes")
+
+    def test_underwater_twin_shoulders_follow_each_floor_between_axis_samples(self):
+        # The two floors bend in opposite directions, leaving the shared axis level.
+        sp = Spec(7.0, "paved", False, "motorway")
+        x = np.arange(0.0, 21.0, 2.0)
+        dz = np.maximum(0.0, 0.10 - np.abs(x - 6.0) * 0.025)
+        parts = [("a.0#0", sp, np.c_[x, x * 0], -dz, 0.0),
+                 ("b.0#0", sp, np.c_[x, x * 0 + 9.0][::-1], dz[::-1], 0.0)]
+        tunnels = types.SimpleNamespace(subsea={"a.0", "b.0"}, parts=lambda cells, box: parts)
+        with mock.patch.object(roads, "UNDERWATER_BOX", True):
+            chunks = roads._tunnel_chunks(tunnels, [], (-1.0, -20.0, 21.0, 20.0))
+        shell, = [c for c in chunks if c.get("tube_only")]
+        verts = roadmesh.tunnel([shell], (0.0, 0.0, 0.0))[0]
+        at = verts[np.isclose(verts[:, 0], 6.0, atol=0.05)]
+        for left, height in ((True, 0.10), (False, -0.10)):
+            shoulder = at[(at[:, 1] > 4.5) == left]
+            self.assertTrue(np.any(np.isclose(shoulder[:, 2], height, atol=0.002)))
+        self.assertAlmostEqual(float(at[:, 2].max()), roadmesh.TUNNEL_H, places=3)
 
     def test_own_sections_and_continuations_not_twins(self):
         # CA-1's northbound Tom Lantos bore: a 4 m low-arch section at its portal, then the 1.3 km tube, paired as
@@ -629,6 +649,24 @@ class LanesInBoxTest(unittest.TestCase):
         self.assertTrue(tp._lanes_in_box(comp, pool, uwf, zs, gap), "under the row's tube between the bores")
         self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {("svc", "g"): [np.array([[20.0, 60.0],
                                                                                        [80.0, 60.0]])]}))
+
+    def test_diverging_member_meets_the_shared_wall_at_floor_height(self):
+        tp = self._profiles(10.0)
+        comp, pool, uwf, zs = self._net(tp, 5.0)
+        k = ("second", 0)
+        sp, axis = pool[comp[0]]
+        second = axis + [0.0, 8.0]
+        pool[k] = (sp, second)
+        uwf[k] = zs[0].copy()
+        tp._tls.staged[k] = tp._tls.staged[comp[0]]
+        comp.append(k)
+        zs.append(uwf[k])
+        # Isolate the clearance check on the same shared tube in both cases.
+        shell = np.c_[axis + [0.0, 4.0], zs[0]]
+        with mock.patch.object(roads, "tube_groups", return_value=([], [(0, 1, shell, 15.0)])):
+            self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {}))
+            second[-1, 1] += 5.0
+            self.assertTrue(tp._lanes_in_box(comp, pool, uwf, zs, {}))
 
     def test_over_a_low_box_the_blocks_raise_the_ground_over_its_roof(self):
         # (arch_raise: ARCH_SOIL_MIN over a low box's roof, cut to its floor at its mouths: no lane under it)

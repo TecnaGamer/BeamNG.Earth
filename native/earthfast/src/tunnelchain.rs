@@ -1426,6 +1426,40 @@ pub fn tunnel_bore_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
     (label.into_pyarray(py), rows)
 }
 
+/// Height of the two shoulders relative to a shared tube's axis. The vault follows the
+/// mean floor and each shoulder meets the adjacent carriageway at its own grade.
+#[pyfunction]
+pub fn tunnel_twin_shoulders(shell: numpy::PyReadonlyArray2<'_, f64>, a: numpy::PyReadonlyArray2<'_, f64>,
+                             b: numpy::PyReadonlyArray2<'_, f64>, half: f64) -> PyResult<Vec<[f64; 2]>> {
+    let shell = shell.as_array();
+    let valid = |line: numpy::ndarray::ArrayView2<'_, f64>| line.ncols() == 3 && line.nrows() >= 2;
+    if !valid(shell) || !valid(a.as_array()) || !valid(b.as_array()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("expected three XYZ polylines"));
+    }
+    let mut sides = Vec::with_capacity(4 * shell.nrows());
+    for i in 0..shell.nrows() {
+        let (prev, next) = (i.saturating_sub(1), (i + 1).min(shell.nrows() - 1));
+        let dx = shell[[next, 0]] - shell[[prev, 0]];
+        let dy = shell[[next, 1]] - shell[[prev, 1]];
+        let scale = half / dx.dhypot(dy).max(1e-9);
+        for sign in [1.0, -1.0] {
+            sides.extend([shell[[i, 0]] - sign * dy * scale, shell[[i, 1]] + sign * dx * scale]);
+        }
+    }
+    let project = |line: numpy::ndarray::ArrayView2<'_, f64>| {
+        let points = match line.as_slice() {
+            Some(xyz) => std::borrow::Cow::Borrowed(xyz),
+            None => std::borrow::Cow::Owned(line.iter().copied().collect::<Vec<_>>()),
+        };
+        crate::polyproject::project(&points, 3, line.nrows(), &sides, 2, sides.len() / 2)
+    };
+    let (pa, pb) = (project(a.as_array()), project(b.as_array()));
+    Ok((0..shell.nrows()).map(|i| [2 * i, 2 * i + 1].map(|j| {
+        let p = if pa.dist[j] <= pb.dist[j] { &pa } else { &pb };
+        p.near[3 * j + 2] - shell[[i, 2]]
+    })).collect())
+}
+
 /// (667, BNE_ROADSYS=surface, t1k) The safety net that no public road's lane runs under one of our own underwater
 /// tubes without its clearance (roads.TunnelProfiles._lanes_in_box: the network built as without the box where one
 /// does). Each lane's whole carriageway is walked: along its line every `step` m (each segment's start, the lane's last
@@ -1436,8 +1470,8 @@ pub fn tunnel_bore_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
 /// (box_vault > 0: its inner half span) a full tube's vault: upright walls wall_h over the floor, a circular arc to
 /// box_top at its middle, past the inner half the wall itself. A ground road's lane (lane_ground) is taken at the ground
 /// the blocks build under it first (roads.arch_raise_part over every low box in order, box_raise > 0 its span: soil
-/// over the roof, or within mouth_m of an end that is a mouth (box_mouth: 1 its start, 2 its end) its floor less
-/// 2 cm). A sample fails under a box (a lane not one of its parts: box_mem, lane_part) where some height within its
+/// over the roof, or within mouth_m of a mouth at most its floor minus the mouth gap). In box_mouth, bits 1 and 2
+/// mark the start and end, and bit 4 selects the flush handover in place of the 2 cm gap. A sample fails under a box (a lane not one of its parts: box_mem, lane_part) where some height within its
 /// margin lies over floor_clear above the floor, under the roof by more than tol and less than the lane's clearance
 /// (lane_need) under it, or its height is unknown. Returns per lane its failing samples (any is a failure).
 /// Nearest segment by distance, ties to the first; no sums but along one segment: the same on any platform.
@@ -1446,7 +1480,7 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
                     lane_ground: &[i64], lane_part: &[i64], lane_margin: &[f64], box_xy: &[f64], box_z: &[f64],
                     box_top: &[f64], box_starts: &[usize], box_half: &[f64], box_raise: &[f64], box_mouth: &[i64],
                     box_vault: &[f64], box_mem: &[i64], box_mem_starts: &[usize], wall_h: f64, step: f64,
-                    floor_clear: f64, tol: f64, soil: f64, mouth_m: f64) -> Vec<i64> {
+                    floor_clear: f64, tol: f64, soil: f64, mouth_m: f64, wall_width: f64) -> Vec<i64> {
     let nl = lane_starts.len().saturating_sub(1);
     let nb = box_starts.len().saturating_sub(1);
     // each box line's arcs (its own vertices from its start)
@@ -1542,20 +1576,27 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
                 }
                 let mouth = (s <= mouth_m && box_mouth[b] & 1 != 0) || (s >= total - mouth_m && box_mouth[b] & 2 != 0);
                 if mouth {
-                    (lo, hi) = (lo.min(zf - 0.02), hi.min(zf - 0.02));
+                    let cut = if box_mouth[b] & 4 != 0 { zf } else { zf - 0.02 };
+                    (lo, hi) = (lo.min(cut), hi.min(cut));
                 } else {
                     (lo, hi) = (lo.max(roof + soil), hi.max(roof + soil));
                 }
             }
         }
         for b in 0..nb {
-            if member(b, part) {
-                continue;           // (a part on its own floor is in its own tube)
-            }
+            let own = member(b, part);
+            let shared = box_mem_starts[b + 1] - box_mem_starts[b] > 1;
+            if own && (!shared || wall_width <= 0.0) { continue; }
             let Some((d, zf, roof, _s, _total)) = under(b, p) else { continue };
             if d > box_half[b] {
                 continue;
             }
+            // A diverging member (or a joining bore) can cross the outer wall of the
+            // shared shell at floor level. Roof clearance alone misses this obstruction.
+            if shared && wall_width > 0.0 && !ground && d >= box_half[b] - wall_width && hi + need > zf && lo < roof - tol {
+                return true;
+            }
+            if own { continue; }
             if !(lo.is_finite() && hi.is_finite()) {
                 return true;            // (a lane whose height is not known under a roof: not verified)
             }
@@ -1606,6 +1647,9 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
 }
 
 #[pyfunction]
+#[pyo3(signature = (lane_xy, lane_z, lane_starts, lane_half, lane_need, lane_ground, lane_part, lane_margin,
+                    box_xy, box_z, box_top, box_starts, box_half, box_raise, box_mouth, box_vault, box_mem,
+                    box_mem_starts, wall_h, step, floor_clear, tol, soil, mouth_m, wall_width=0.0))]
 #[allow(clippy::too_many_arguments)]
 pub fn tunnel_lanes_in_box<'py>(py: Python<'py>, lane_xy: PyReadonlyArray1<'py, f64>, lane_z: PyReadonlyArray1<'py, f64>,
                                 lane_starts: PyReadonlyArray1<'py, i64>, lane_half: PyReadonlyArray1<'py, f64>,
@@ -1616,7 +1660,7 @@ pub fn tunnel_lanes_in_box<'py>(py: Python<'py>, lane_xy: PyReadonlyArray1<'py, 
                                 box_half: PyReadonlyArray1<'py, f64>, box_raise: PyReadonlyArray1<'py, f64>,
                                 box_mouth: PyReadonlyArray1<'py, i64>, box_vault: PyReadonlyArray1<'py, f64>,
                                 box_mem: PyReadonlyArray1<'py, i64>, box_mem_starts: PyReadonlyArray1<'py, i64>,
-                                wall_h: f64, step: f64, floor_clear: f64, tol: f64, soil: f64, mouth_m: f64)
+                                wall_h: f64, step: f64, floor_clear: f64, tol: f64, soil: f64, mouth_m: f64, wall_width: f64)
                                 -> Bound<'py, PyArray1<i64>> {
     let ls: Vec<usize> = lane_starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     let bs: Vec<usize> = box_starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
@@ -1626,7 +1670,7 @@ pub fn tunnel_lanes_in_box<'py>(py: Python<'py>, lane_xy: PyReadonlyArray1<'py, 
                  lane_margin.as_slice().unwrap(), box_xy.as_slice().unwrap(), box_z.as_slice().unwrap(),
                  box_top.as_slice().unwrap(), &bs, box_half.as_slice().unwrap(), box_raise.as_slice().unwrap(),
                  box_mouth.as_slice().unwrap(), box_vault.as_slice().unwrap(), box_mem.as_slice().unwrap(), &ms,
-                 wall_h, step.max(0.05), floor_clear, tol, soil, mouth_m).into_pyarray(py)
+                 wall_h, step.max(0.05), floor_clear, tol, soil, mouth_m, wall_width).into_pyarray(py)
 }
 
 #[cfg(test)]
@@ -1642,7 +1686,7 @@ mod lane_box_tests {
     fn go(lxy: &[f64], lz: &[f64], half: f64, ground: i64, margin: f64, top: &[f64], raise: f64, mouth: i64,
           vault: f64, bhalf: f64) -> i64 {
         lanes_in_box(lxy, lz, &[0, lz.len()], &[half], &[4.5], &[ground], &[-1], &[margin], &BXY, &BZ, top, &[0, 3],
-                     &[bhalf], &[raise], &[mouth], &[vault], &[0], &[0, 1], 4.6, 0.5, 0.5, 0.01, 0.6, 3.0)[0]
+                     &[bhalf], &[raise], &[mouth], &[vault], &[0], &[0, 1], 4.6, 0.5, 0.5, 0.01, 0.6, 3.0, 0.3)[0]
     }
     fn run(lxy: &[f64], lz: &[f64], half: f64) -> i64 {
         go(lxy, lz, half, 0, 0.0, &TOP, 0.0, 0, 0.0, 6.0)
@@ -1683,7 +1727,7 @@ mod lane_box_tests {
         // a lane of the box's own part (box_mem) is not under its own tube
         let n = lanes_in_box(&[10.0, 3.0, 40.0, 3.0], &[2.0, 2.0], &[0, 2], &[1.0], &[4.5], &[0], &[7], &[0.0], &BXY,
                              &BZ, &TOP, &[0, 3], &[6.0], &[0.0], &[0], &[0.0], &[3, 7], &[0, 2], 4.6, 0.5, 0.5, 0.01,
-                             0.6, 3.0);
+                             0.6, 3.0, 0.3);
         assert_eq!(n, vec![0]);
     }
 }

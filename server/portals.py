@@ -243,7 +243,11 @@ def fit(roads, tunnels, cells, chunks, parts):
             # a street level with its trough's walls: none). Over the mouth's own face ground it read nothing once
             # the face is read 5 m in, at the hill's face (Kilbotn, Laerdal: flat lintels, 2026-11-12)
             rise = float(g[i] - zf) - max(sides_h, 0.0)
-            st = int(fast._ef.portal_style(c.get("cls") in MAJOR or bool(c.get("concrete")), th, rise, sides_h))
+            args = ()
+            if cap is not None and roads.MAPPED_RANGES() and not c.get("uw_cover") and th >= roadmesh.TUNNEL_H - 0.05:
+                fast.require(668, "portal_style crossing clearance")
+                args = ((np.asarray(cap, np.float64), roads.TUNNEL_LOW_H, LINTEL_MIN),)
+            st = int(fast._ef.portal_style(c.get("cls") in MAJOR or bool(c.get("concrete")), th, rise, sides_h, *args))
             r2 = lambda v: [round(float(x), 2) for x in v]      # noqa: E731
             fits.append({"st": st, "fx": r2(en["fx"]), "fg": r2(face), "ws": list(WING_S),
                          "wl": r2(wl) if en["wing_ok"][0] else None, "wr": r2(wr) if en["wing_ok"][1] else None,

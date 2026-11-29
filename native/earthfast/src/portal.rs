@@ -450,7 +450,17 @@ pub fn tunnel_cover_mesh<'py>(py: Python<'py>, mid: PyReadonlyArray2<'py, f64>, 
 
 /// roads' portal look: `style`.
 #[pyfunction]
-pub fn portal_style(major: bool, th: f64, rise: f64, sides: f64) -> i64 { style(major, th, rise, sides) }
+#[pyo3(signature = (major, th, rise, sides, crossing=None))]
+pub fn portal_style(major: bool, th: f64, rise: f64, sides: f64,
+                    crossing: Option<(PyReadonlyArray1<'_, f64>, f64, f64)>) -> i64 {
+    if let Some((cap, min_height, lintel)) = crossing {
+        // A road over the opening leaves no room for a projecting hood.
+        if cap.as_array().iter().any(|&h| h >= min_height && h < th + lintel) {
+            return 1; // compact cut-and-cover headwall
+        }
+    }
+    style(major, th, rise, sides)
+}
 
 #[cfg(test)]
 mod tests {

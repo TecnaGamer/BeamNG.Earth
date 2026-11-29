@@ -5159,12 +5159,13 @@ fn tunnel_holes(py: Python<'_>, mut mask: numpy::PyReadwriteArray2<'_, bool>, u:
 
 /// roads.arch_raise for one low arch, into z (m,) in place at the points (px, py): over the vault (beside a segment of
 /// xy within hw) at least floor + th + soil, at its mouths (arc within mouth_m of an end flagged m0 / m1) at most
-/// floor - 0.02. The numpy version's sums.
+/// floor - mouth_gap (zero at a handover, otherwise 0.02 m).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
+#[pyo3(signature = (z, px, pyy, xy, zf, hw, th, soil, mouth_m, m0, m1, mouth_gap=0.02))]
 fn arch_raise_part(py: Python<'_>, mut z: numpy::PyReadwriteArray1<'_, f64>, px: PyReadonlyArray1<'_, f64>,
                    pyy: PyReadonlyArray1<'_, f64>, xy: PyReadonlyArray2<'_, f64>, zf: PyReadonlyArray1<'_, f64>, hw: f64,
-                   th: f64, soil: f64, mouth_m: f64, m0: bool, m1: bool) {
+                   th: f64, soil: f64, mouth_m: f64, m0: bool, m1: bool, mouth_gap: f64) {
     let (xv, fv) = (xy.as_array(), zf.as_array());
     let pxs = px.as_slice().expect("contiguous px");
     let pys = pyy.as_slice().expect("contiguous py");
@@ -5202,7 +5203,7 @@ fn arch_raise_part(py: Python<'_>, mut z: numpy::PyReadwriteArray1<'_, f64>, px:
                 let s = g[5] + t * (send - g[5]);
                 let floor = g[6] + t * (g[7] - g[6]);
                 let mouth = (s <= mouth_m && m0) || (s >= total - mouth_m && m1);
-                if mouth { *zi = zi.min(floor - 0.02); } else { *zi = zi.max(floor + th + soil); }
+                if mouth { *zi = zi.min(floor - mouth_gap); } else { *zi = zi.max(floor + th + soil); }
             }
         }
     });
@@ -6761,6 +6762,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_copy_groups, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_hold, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_bore_rows, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_twin_shoulders, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_row_kinds, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_candidates, m)?)?;
     m.add_function(wrap_pyfunction!(gradesep::gradesep_spans, m)?)?;
@@ -8021,6 +8023,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 667 (665-666 are taken by other branches): the tunnel kernels above (654, then 659 on their branch) on dev's 664,
     // and t1k's tunnel_lanes_in_box (tunnelchain.rs: the safety net, a road's lane inside an underwater box's clear space)
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_lanes_in_box, m)?)?;
-    m.add("VERSION", 667)?;
+    // 668: shared tube walls and shoulders, flush mouth terrain and crossing-constrained portal hoods.
+    m.add("VERSION", 668)?;
     Ok(())
 }

@@ -34,6 +34,14 @@ def _ridge(peak=40.0, slope=0.8, half=30.0):
 
 @unittest.skipUnless(portals.ON, "BNE_PORTALS=0")
 class Entrance(unittest.TestCase):
+    def test_only_an_overhead_crossing_shortens_a_projecting_hood(self):
+        args = (True, 6.8, 10.0, 0.0)
+        base = portals.fast._ef.portal_style(*args)
+        self.assertEqual(base, 0)
+        for samples, expected in (([0.0, np.nan], base), ([8.0, np.nan], base), ([5.0, np.nan], 1)):
+            crossing = (np.array(samples), roads.TUNNEL_LOW_H, portals.LINTEL_MIN)
+            self.assertEqual(portals.fast._ef.portal_style(*args, crossing), expected)
+
     def test_an_underwater_tube_s_cover_lies_under_thin_ground(self):
         # (t1k, Codex round 2) a solved underwater part's tube chunks carry "uw_cover" out of _tunnel_chunks, and
         # roadmesh.tunnel tops its cover (the tube's outside where the ground covers it under COVER_NEED)

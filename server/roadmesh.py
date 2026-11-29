@@ -3265,6 +3265,14 @@ def tunnel(chunks, origin, walls=()):
         for j, (off, h) in enumerate(sec):
             rows[j, :, :2] = mid + u * off
             rows[j, :, 2] = z + h
+        if c.get("shoulder_dz") is not None:
+            # The vault stays on the shared axis. Each shoulder lands on its own bore's slab.
+            from roadmarkings import arc
+            stations = arc(np.asarray(c["n"], np.float64))
+            offsets = np.asarray(c["shoulder_dz"], np.float64)
+            along = v * float(c["tl"])
+            rows[:2, :, 2] += dnp.interp(along, stations, offsets[:, 0])
+            rows[-2:, :, 2] += dnp.interp(along, stations, offsets[:, 1])
         rows -= origin
         # inward: towards the tube's axis (a point th / 2 over the floor's centre)
         axis = np.c_[mid, z + th / 2] - origin

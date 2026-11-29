@@ -10674,8 +10674,8 @@ class TunnelProfiles(BridgeProfiles):
         closed section of a solved underwater part (its half width, shoulder and LANE_BOX_WALL_M, between its ends; a
         box's flat, a full tube's vault over upright walls), and the one tube round a row of bores or a twin pair
         (tube_groups: the same rows and pairs as _tunnel_chunks, so a lane in the gap between two bores' own spans is
-        under that tube's roof). The lanes at their built heights: the network's parts on their solved floors (a part is
-        not checked against a roof over itself: on its own floor it is in its own tube); the ground roads of its cells
+        under that tube's roof). The lanes at their built heights: the network's parts on their solved floors (a part on its own
+        floor must also clear a shared tube's outer wall); the ground roads of its cells
         (TunnelProfiles' ground, the roads in no tunnel part) on the road stage (stage: the grading's roads alone, read
         point by point as every store reads it, _stage_ground) with the solved approaches (appr_rows) laid on them as
         the grading lays them (earthfast tunnel_approach_apply), and over a low box the ground the blocks build there
@@ -10719,7 +10719,8 @@ class TunnelProfiles(BridgeProfiles):
                 top.append(np.full(b - a + 1, th))
                 half.append(w2 + self.LANE_BOX_WALL_M)
                 raise_.append(w2 + ARCH_SIDE_M if low else 0.0)
-                mouth.append((1 if ms[0] else 0) | (2 if ms[1] else 0))
+                handover = MOUTH_HANDOVER and len(st) > 5 and st[5]
+                mouth.append(int(ms[0]) | (int(ms[1]) << 1) | (4 if handover else 0))
                 vault.append(0.0 if low else w2)        # (a full tube's vault: its walls at w2, roadmesh)
                 mem.append([pi])
         if not lines:
@@ -10781,7 +10782,7 @@ class TunnelProfiles(BridgeProfiles):
                     continue
                 glines.append((str(gk[0]), xy[int(inb[0]):int(inb[-1]) + 2], hw,
                                tube_clearance(types.SimpleNamespace(cls=cls))))
-        fast.require(667, "tunnel_lanes_in_box")
+        fast.require(668, "tunnel_lanes_in_box")
         cat = lambda arrs: np.ascontiguousarray(np.concatenate(arrs), np.float64)      # noqa: E731
         offs = lambda arrs: np.concatenate([[0], np.cumsum([len(a) for a in arrs])]).astype(np.int64)    # noqa: E731
 
@@ -10797,7 +10798,7 @@ class TunnelProfiles(BridgeProfiles):
                 np.ascontiguousarray(raise_, np.float64), np.ascontiguousarray(mouth, np.int64),
                 np.ascontiguousarray(vault, np.float64), np.ascontiguousarray([q for m_ in mem for q in m_], np.int64),
                 offs(mem), float(roadmesh.TUNNEL_WALL_H), float(self.LANE_STEP_M), float(self.LANE_FLOOR_CLEAR_M),
-                float(self.LANE_ROOF_TOL_M), float(ARCH_SOIL_MIN), float(LOW_HOLE_M)), np.int64)
+                float(self.LANE_ROOF_TOL_M), float(ARCH_SOIL_MIN), float(LOW_HOLE_M), self.LANE_BOX_WALL_M), np.int64)
 
         def heights(gl, step):
             """The ground roads gl densified every step m and their built heights there (NaN: not read)."""
@@ -10858,7 +10859,7 @@ class TunnelProfiles(BridgeProfiles):
         key = (str(next(k for k in comp if k in underwater_floors)[0]), lanes[bad[0]][0])
         if key not in seen:
             seen.add(key)
-            log.warning("tunnel network %s: the road %s runs under its tube's roof short of its clearance (%d samples):"
+            log.warning("tunnel network %s: the road %s intersects its tube or runs short of roof clearance (%d samples):"
                         " built as without the box", key[0], key[1], int(n[bad[0]]))
         return True
 
@@ -11781,7 +11782,7 @@ ARCH_SIDE_M = 1.0           # m beside a low arch's tube its soil is raised too
 ARCH_SOIL_MIN = 0.6         # m of ground kept over a low arch's vault (arch_raise)
 
 
-def arch_raise(parts, heights, px, py, z, mouths=None):
+def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
     """z (ground heights at the anchor-frame points px, py) raised over the low arches among parts (TunnelProfiles
     parts; heights: their tubes, TunnelProfiles.heights) to ARCH_SOIL_MIN over the vault, beside it too, but for
     their mouths (LOW_HOLE_M, cut there by tunnel_hole_mask): the ground dipping into a low tube near its mouths
@@ -11810,7 +11811,8 @@ def arch_raise(parts, heights, px, py, z, mouths=None):
             zk = np.ascontiguousarray(z[k])
             fast._ef.arch_raise_part(zk, np.ascontiguousarray(px[k]), np.ascontiguousarray(py[k]),
                                      np.ascontiguousarray(xy), np.ascontiguousarray(zf), float(hw), float(th),
-                                     float(ARCH_SOIL_MIN), float(LOW_HOLE_M), bool(m0), bool(m1))
+                                     float(ARCH_SOIL_MIN), float(LOW_HOLE_M), bool(m0), bool(m1),
+                                     *((0.0,) if handover_parts and str(fid).split("#")[0] in handover_parts else ()))
             z[k] = zk
     return z
 
@@ -12042,7 +12044,8 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
             return z
         e, n, _ = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
         return arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n),
-                          np.asarray(z, np.float64).ravel(), getattr(tunnels, "mouths", None)).reshape(np.shape(z))
+                          np.asarray(z, np.float64).ravel(), getattr(tunnels, "mouths", None),
+                          _subsea_of(tunnels) if MOUTH_HANDOVER else None).reshape(np.shape(z))
     except Exception as ex:         # no raise rather than no block (a network error quietly; a bug where it shows)
         (log.debug if isinstance(ex, OSError) else log.warning)("arch raise: %s: %s", type(ex).__name__, ex)
         import revisit
@@ -13249,8 +13252,11 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                          [({**TUNNEL, "tunnel": True, "tube_only": True, "row": True, "rec": parts[ref][0] in rec,
                             **({"uw_cover": True} if str(parts[ref][0]).split("#")[0] in subsea else {})}, width, line)],
                          parts[ref][1]))
+    twin_floors = {}
     for i, j, mid, width in twins:              # the tube round both, with the first's portals
         if len(mid) >= 2:
+            if str(parts[i][0]).split("#")[0] in subsea and str(parts[j][0]).split("#")[0] in subsea:
+                twin_floors[parts[i][0]] = tuple(np.ascontiguousarray(np.c_[parts[q][2], parts[q][3]]) for q in (i, j))
             jobs.append((parts[i][0], (mid[0, :2], mid[-1, :2]),
                          [({**TUNNEL, "tunnel": True, "tube_only": True, "rec": parts[i][0] in rec,
                             **({"uw_cover": True} if str(parts[i][0]).split("#")[0] in subsea else {})}, width, mid)],
@@ -13285,14 +13291,22 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 identity = hashlib.sha1(json.dumps([nodes, w, height], separators=(",", ":")).encode()).hexdigest()[:16]
                 guard = {"id": f"{fid}:{identity}", "r": w / 2 + roadmesh.TUNNEL_SHOULDER + 1.,
                          "h": height, "nodes": nodes}
+            fit_shoulders = look.get("tube_only") and fid in twin_floors
             for piece in clip_polyline(line, *exact):
                 # (UNDERWATER_BOX, t1g: side-by-side floors held at one floor and their row's tube kept to TWIN_FLOOR_ZTOL_M:
                 # each simplified to SIMPLIFY_Z_M on its own came 1-6 cm apart, lips between them and the tube's shoulders)
-                ztol = TWIN_FLOOR_ZTOL_M if (look.get("twin_floor") or look.get("row")) else SIMPLIFY_Z_M
-                for c in split(densify(simplify(piece, ztol=ztol))):
+                ztol = TWIN_FLOOR_ZTOL_M if fit_shoulders or look.get("twin_floor") or look.get("row") else SIMPLIFY_Z_M
+                # The shared axis can be straight through a change of grade in one bore.
+                # Sample its shoulders at ribbon spacing to keep that bore's grade.
+                spacing = roadmesh.DRAPE_STEP if fit_shoulders else MAX_SPACING
+                for c in split(densify(simplify(piece, ztol=ztol), spacing)):
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
+                        if fit_shoulders:
+                            fast.require(668, "tunnel_twin_shoulders")
+                            ch["shoulder_dz"] = fast._ef.tunnel_twin_shoulders(
+                                np.asarray(ch["n"], np.float64), *twin_floors[fid], ch["w"] / 2)
                         if look.get("tunnel") and look.get("deck") and look.get("twin_floor") and BOX_FLOOR_PAD_M:
                             # (t1k: an underwater floor's slab BOX_FLOOR_PAD_M wider each side than its carriageway: its
                             # edge stood 12 cm off the row tube's shoulders at Drogden, 40 crack points along the lanes.
