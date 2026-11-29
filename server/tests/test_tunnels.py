@@ -552,6 +552,7 @@ class LanesInBoxTest(unittest.TestCase):
         tp._gcls = {("svc", "g"): "service", ("walk", "g"): "footway", ("st", "g"): "residential"}
         tp._hw = {("svc", "g"): 1.75, ("walk", "g"): 1.0, ("st", "g"): 3.5}
         tp._ground = lambda xy: np.full(len(xy), ground_z)
+        tp._by_cell = lambda fn, pts: np.asarray(fn(pts), np.float64)     # (no frame here: one call)
         if built_z is not None:         # (a grading: the road stage's heights, the terrain under them raw)
             tp.ends = lambda la, lo: None
             tp.raw = lambda la, lo: None
@@ -644,6 +645,23 @@ class DipForCrossingsTest(unittest.TestCase):
         self.assertGreaterEqual(float((cover + floor - got)[205:296].min()) - roads.TUNNEL_SOIL_M, 4.5 - 1e-6,
                                 "lowered by the whole lack (5.0 m), not the room clamped at 0 (4.5 m)")
 
+
+class BoxCoverTest(unittest.TestCase):
+    """(t1k) An underwater box's cover top lies COVER_OVER_BOX over its flat roof (portals.cover over=): 0.3 m stood
+    over the ground beside Holland's mouths, where the ground lay 0.13 m over the roof."""
+
+    def test_the_box_cover_stays_under_thin_ground(self):
+        import portals
+        mid = np.c_[np.arange(0, 21, 2.0), np.zeros(11)]
+        left = np.c_[np.zeros(11), np.ones(11)]
+        z, ground = np.zeros(11), np.full(11, 5.13)
+        tops = {}
+        for ov in (portals.COVER_OVER, portals.COVER_OVER_BOX):
+            P = np.asarray(portals.cover(mid, left, z, ground, 4.7, 5.0, (False, False), 4.0, 4.0, None, rec=False,
+                                         over=ov)[0])
+            tops[ov] = float(P[:, 2].max())
+        self.assertAlmostEqual(tops[portals.COVER_OVER], 5.3)
+        self.assertLessEqual(tops[portals.COVER_OVER_BOX], 5.13, "under the ground over the roof")
 
 class TubeClearanceTest(unittest.TestCase):
     """(t1k) A low tube clears its way (roads.tube_clearance: the mapped maxheight, else by class) by its floor going down

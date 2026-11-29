@@ -45,6 +45,9 @@ SIDES_OFF = 3.0             # ... this far beside the tube's wall
 COVER_NEED = 1.0            # m of ground over the crown that covers a tube (less: its outside is built; the terrain's
                             # holes reach TUNNEL_HOLE_MARGIN over the vault, and a square's rise)
 COVER_OVER = 0.3            # m the cover's top lies over the crown
+COVER_OVER_BOX = 0.05       # (UNDERWATER_BOX, t1k) ... over a solved underwater box's flat roof: its top 0.3 m over it
+                            # stood 14-15 cm over the sidewalk's ground beside Holland's New Jersey mouths (ground
+                            # 0.13 m over the roof), 30 lips there; the ground over it 5 cm or more now hides it
 COVER_SIDE = 1.5            # m the cover's sides stand outside the tube's wall (past the terrain hole's edge)
 COVER_FOOT = 1.0            # m its sides reach under the floor
 COVER_EDGE_M = 0.5          # (T1) m past a record's cover's sides the ground its top follows is read (fit)
@@ -338,7 +341,7 @@ def structure(fitd, p, ul, out, sec, th, hw, uv_m, walls_near=(False, False), lo
                                 np.ascontiguousarray(fg, np.float64), ws, wl, wr, np.asarray(fitd["rz"], np.float64))
 
 
-def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, rec=True):
+def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, rec=True, over=COVER_OVER):
     """The tube's outside over its bare rows for roadmesh.tunnel (earthfast.tunnel_cover_mesh); sec: the tube's section
     (roadmesh._tunnel_section), the opening its end caps inside the hill leave clear; rec: a tube of the road system's
     record (its top follows the ground only then: a network on the legacy solve keeps its cover as before)."""
@@ -352,7 +355,7 @@ def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, rec=Tru
     return fast._ef.tunnel_cover_mesh(np.ascontiguousarray(mid, np.float64), np.ascontiguousarray(left, np.float64),
                                       np.ascontiguousarray(z, np.float64),
                                       np.ascontiguousarray(np.asarray(ground, np.float64) - dip),
-                                      float(hw + COVER_SIDE), float(th), COVER_OVER, COVER_NEED - dip, COVER_FOOT,
+                                      float(hw + COVER_SIDE), float(th), float(over), COVER_NEED - dip, COVER_FOOT,
                                       bool(caps[0]), bool(caps[1]), float(uv_m), float(soil_uv_m),
                                       np.ascontiguousarray(np.zeros((0, 2)) if sec is None else sec, np.float64),
                                       *((True,) if follow else ()))

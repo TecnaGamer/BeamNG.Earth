@@ -1217,6 +1217,25 @@ fn nearest_on(xy: &[f64], z: &[f64], i0: usize, i1: usize, p: [f64; 2]) -> Optio
     best
 }
 
+/// nearest_on over the segments cand (their first vertices' indices, ascending) alone: the same answer where the
+/// nearest of all is among them (strict comparison in order: ties to the first).
+fn nearest_in(xy: &[f64], z: &[f64], cand: &[usize], p: [f64; 2]) -> Option<(f64, [f64; 2], f64, usize, f64)> {
+    let mut best: Option<(f64, [f64; 2], f64, usize, f64)> = None;
+    for &k in cand {
+        let (a, b) = ([xy[2 * k], xy[2 * k + 1]], [xy[2 * k + 2], xy[2 * k + 3]]);
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let l2 = dx * dx + dy * dy;
+        let t0 = if l2 > 0.0 { ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / l2 } else { 0.0 };
+        let t = t0.clamp(0.0, 1.0);
+        let q = [a[0] + t * dx, a[1] + t * dy];
+        let d = ((q[0] - p[0]).powi(2) + (q[1] - p[1]).powi(2)).sqrt();
+        if best.is_none_or(|bst| d < bst.0) {
+            best = Some((d, q, z[k] + t * (z[k + 1] - z[k]), k, t0));
+        }
+    }
+    best
+}
+
 /// Arc positions along polyline i0..i1, and the samples' points at arcs `at` (linear past its ends along its end
 /// segments) with their left normals.
 fn arc_of(xy: &[f64], i0: usize, i1: usize) -> Vec<f64> {
@@ -1426,8 +1445,9 @@ pub fn tunnel_bore_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
 /// Nearest segment by distance, ties to the first; no sums but along one segment: the same on any platform.
 #[allow(clippy::too_many_arguments)]
 pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane_half: &[f64], lane_need: &[f64],
-                    lane_ground: &[i64], box_xy: &[f64], box_z: &[f64], box_top: &[f64], box_starts: &[usize],
-                    box_half: &[f64], box_raise: &[f64], box_mouth: &[i64], box_vault: &[f64], wall_h: f64,
+                    lane_ground: &[i64], lane_part: &[i64], box_xy: &[f64], box_z: &[f64], box_top: &[f64],
+                    box_starts: &[usize], box_half: &[f64], box_raise: &[f64], box_mouth: &[i64], box_vault: &[f64],
+                    box_part: &[i64], wall_h: f64,
                     step: f64, floor_clear: f64, tol: f64, soil: f64, mouth_m: f64) -> Vec<i64> {
     let nl = lane_starts.len().saturating_sub(1);
     let nb = box_starts.len().saturating_sub(1);
@@ -1453,13 +1473,39 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
         let h = box_half[b];
         bb.push([r[0] - h, r[1] - h, r[2] + h, r[3] + h]);
     }
-    let fails = |p: [f64; 2], z: f64, need: f64, ground: bool| -> bool {
+    // per box a grid of its segments (each in every cell its bounds and the roof's span meet), so a sample asks only
+    // the segments near it: the nearest of those within the span is the nearest of all (ties to the first, in order)
+    let gsz: Vec<f64> = (0..nb).map(|b| (2.0 * box_half[b]).max(4.0)).collect();
+    let cell = |b: usize, x: f64, y: f64| -> (i64, i64) {
+        (((x - bb[b][0]) / gsz[b]).floor() as i64, ((y - bb[b][1]) / gsz[b]).floor() as i64)
+    };
+    let mut grid: Vec<std::collections::HashMap<(i64, i64), Vec<usize>>> = Vec::with_capacity(nb);
+    for b in 0..nb {
+        let (i0, i1) = (box_starts[b], box_starts[b + 1]);
+        let mut g: std::collections::HashMap<(i64, i64), Vec<usize>> = std::collections::HashMap::new();
+        let h = box_half[b];
+        for k in i0..i1.saturating_sub(1) {
+            let (xa, ya, xb, yb) = (box_xy[2 * k], box_xy[2 * k + 1], box_xy[2 * k + 2], box_xy[2 * k + 3]);
+            let (c0, c1) = (cell(b, xa.min(xb) - h, ya.min(yb) - h), cell(b, xa.max(xb) + h, ya.max(yb) + h));
+            for cx in c0.0..=c1.0 {
+                for cy in c0.1..=c1.1 {
+                    g.entry((cx, cy)).or_default().push(k);       // (k ascending: lookups only, no order read)
+                }
+            }
+        }
+        grid.push(g);
+    }
+    let fails = |p: [f64; 2], z: f64, need: f64, ground: bool, part: i64| -> bool {
         for b in 0..nb {
+            if part >= 0 && box_part[b] == part {
+                continue;           // (a part on its own floor is in its own box)
+            }
             let (i0, i1) = (box_starts[b], box_starts[b + 1]);
             if i1 < i0 + 2 || p[0] < bb[b][0] || p[1] < bb[b][1] || p[0] > bb[b][2] || p[1] > bb[b][3] {
                 continue;
             }
-            let Some((d, _q, zf, k, t0)) = nearest_on(box_xy, box_z, i0, i1, p) else { continue };
+            let Some(cand) = grid[b].get(&cell(b, p[0], p[1])) else { continue };
+            let Some((d, _q, zf, k, t0)) = nearest_in(box_xy, box_z, cand, p) else { continue };
             if d > box_half[b] || (k == i0 && t0 < 0.0) || (k + 2 == i1 && t0 > 1.0) {
                 continue;
             }
@@ -1506,6 +1552,7 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
         let hw = lane_half[l].max(0.0);
         let need = lane_need[l];
         let ground = lane_ground[l] != 0;
+        let part = lane_part[l];
         let m_across = ((2.0 * hw / step).ceil() as usize).max(1);
         let mut n = 0i64;
         for k in i0..i1 - 1 {
@@ -1524,7 +1571,7 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
                 let z = lane_z[k] + t * (lane_z[k + 1] - lane_z[k]);
                 for q in 0..=m_across {
                     let off = -hw + 2.0 * hw * (q as f64 / m_across as f64);
-                    if fails([c[0] + off * nrm[0], c[1] + off * nrm[1]], z, need, ground) {
+                    if fails([c[0] + off * nrm[0], c[1] + off * nrm[1]], z, need, ground, part) {
                         n += 1;
                     }
                 }
@@ -1540,18 +1587,20 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
 pub fn tunnel_lanes_in_box<'py>(py: Python<'py>, lane_xy: PyReadonlyArray1<'py, f64>, lane_z: PyReadonlyArray1<'py, f64>,
                                 lane_starts: PyReadonlyArray1<'py, i64>, lane_half: PyReadonlyArray1<'py, f64>,
                                 lane_need: PyReadonlyArray1<'py, f64>, lane_ground: PyReadonlyArray1<'py, i64>,
-                                box_xy: PyReadonlyArray1<'py, f64>, box_z: PyReadonlyArray1<'py, f64>,
+                                lane_part: PyReadonlyArray1<'py, i64>, box_xy: PyReadonlyArray1<'py, f64>, box_z: PyReadonlyArray1<'py, f64>,
                                 box_top: PyReadonlyArray1<'py, f64>, box_starts: PyReadonlyArray1<'py, i64>,
                                 box_half: PyReadonlyArray1<'py, f64>, box_raise: PyReadonlyArray1<'py, f64>,
                                 box_mouth: PyReadonlyArray1<'py, i64>, box_vault: PyReadonlyArray1<'py, f64>,
-                                wall_h: f64, step: f64, floor_clear: f64, tol: f64, soil: f64,
+                                box_part: PyReadonlyArray1<'py, i64>, wall_h: f64, step: f64, floor_clear: f64, tol: f64, soil: f64,
                                 mouth_m: f64) -> Bound<'py, PyArray1<i64>> {
     let ls: Vec<usize> = lane_starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     let bs: Vec<usize> = box_starts.as_slice().unwrap().iter().map(|&v| v.max(0) as usize).collect();
     lanes_in_box(lane_xy.as_slice().unwrap(), lane_z.as_slice().unwrap(), &ls, lane_half.as_slice().unwrap(),
-                 lane_need.as_slice().unwrap(), lane_ground.as_slice().unwrap(), box_xy.as_slice().unwrap(),
+                 lane_need.as_slice().unwrap(), lane_ground.as_slice().unwrap(), lane_part.as_slice().unwrap(),
+                 box_xy.as_slice().unwrap(),
                  box_z.as_slice().unwrap(), box_top.as_slice().unwrap(), &bs, box_half.as_slice().unwrap(),
-                 box_raise.as_slice().unwrap(), box_mouth.as_slice().unwrap(), box_vault.as_slice().unwrap(), wall_h,
+                 box_raise.as_slice().unwrap(), box_mouth.as_slice().unwrap(), box_vault.as_slice().unwrap(),
+                 box_part.as_slice().unwrap(), wall_h,
                  step.max(0.05), floor_clear, tol, soil, mouth_m).into_pyarray(py)
 }
 
@@ -1565,8 +1614,8 @@ mod lane_box_tests {
     const TOP: [f64; 3] = [5.0, 5.0, 5.0];
 
     fn run(lxy: &[f64], lz: &[f64], half: f64) -> i64 {
-        lanes_in_box(lxy, lz, &[0, lz.len()], &[half], &[4.5], &[0], &BXY, &BZ, &TOP, &[0, 3], &[6.0], &[0.0], &[0],
-                     &[0.0], 4.6, 0.5, 0.5, 0.01, 0.6, 3.0)[0]
+        lanes_in_box(lxy, lz, &[0, lz.len()], &[half], &[4.5], &[0], &[-1], &BXY, &BZ, &TOP, &[0, 3], &[6.0], &[0.0], &[0],
+                     &[0.0], &[0], 4.6, 0.5, 0.5, 0.01, 0.6, 3.0)[0]
     }
 
     #[test]
@@ -1577,18 +1626,18 @@ mod lane_box_tests {
         assert_eq!(run(&[100.5, 0.0, 130.0, 0.0], &[2.0, 2.0], 1.0), 0, "past the box's end");
         assert_eq!(run(&[10.0, 10.0, 40.0, 10.0], &[2.0, 2.0], 1.0), 0, "beside the box");
         // an open section (top 0 at a vertex): nothing over the lane there
-        let n = lanes_in_box(&[10.0, 3.0, 40.0, 3.0], &[2.0, 2.0], &[0, 2], &[1.0], &[4.5], &[0], &BXY, &BZ,
-                             &[0.0, 0.0, 5.0], &[0, 3], &[6.0], &[0.0], &[0], &[0.0], 4.6, 0.5, 0.5, 0.01, 0.6, 3.0);
+        let n = lanes_in_box(&[10.0, 3.0, 40.0, 3.0], &[2.0, 2.0], &[0, 2], &[1.0], &[4.5], &[0], &[-1], &BXY, &BZ,
+                             &[0.0, 0.0, 5.0], &[0, 3], &[6.0], &[0.0], &[0], &[0.0], &[0], 4.6, 0.5, 0.5, 0.01, 0.6, 3.0);
         assert_eq!(n, vec![0]);
         // a ground road over a low box: the blocks' ground raised over its roof (none), cut to its floor at a mouth
-        let g = |lxy: &[f64], lz: &[f64]| lanes_in_box(lxy, lz, &[0, lz.len()], &[1.0], &[4.5], &[1], &BXY, &BZ, &TOP,
-                                                      &[0, 3], &[6.0], &[7.0], &[3], &[0.0], 4.6, 0.5, 0.5, 0.01, 0.6, 3.0)[0];
+        let g = |lxy: &[f64], lz: &[f64]| lanes_in_box(lxy, lz, &[0, lz.len()], &[1.0], &[4.5], &[1], &[-1], &BXY, &BZ, &TOP,
+                                                      &[0, 3], &[6.0], &[7.0], &[3], &[0.0], &[0], 4.6, 0.5, 0.5, 0.01, 0.6, 3.0)[0];
         assert_eq!(g(&[10.0, 3.0, 40.0, 3.0], &[2.0, 2.0]), 0);
         assert_eq!(g(&[10.0, 3.0, 40.0, 3.0], &[f64::NAN, f64::NAN]), 0, "raised: verified by the blocks' rule");
         // a full tube's vault (inner half 5, walls 4.6, crown 6.8): a lane 5.5 m over the floor beside its middle is
         // under it, one over its wall (4.8 m out) at 5.5 m is not
-        let v = |lxy: &[f64], lz: &[f64]| lanes_in_box(lxy, lz, &[0, lz.len()], &[0.2], &[4.5], &[0], &BXY, &BZ,
-                                                      &[6.8, 6.8, 6.8], &[0, 3], &[5.3], &[0.0], &[0], &[5.0], 4.6,
+        let v = |lxy: &[f64], lz: &[f64]| lanes_in_box(lxy, lz, &[0, lz.len()], &[0.2], &[4.5], &[0], &[-1], &BXY, &BZ,
+                                                      &[6.8, 6.8, 6.8], &[0, 3], &[5.3], &[0.0], &[0], &[5.0], &[0], 4.6,
                                                       0.5, 0.5, 0.01, 0.6, 3.0)[0];
         assert!(v(&[10.0, 1.0, 40.0, 1.0], &[5.5, 5.5]) > 0);
         assert_eq!(v(&[10.0, 4.8, 40.0, 4.8], &[5.5, 5.5]), 0);
