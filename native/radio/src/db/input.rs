@@ -137,33 +137,22 @@ impl Towns {
         Self { sorted, names }
     }
 
-    fn named(
-        &self,
-        name: &str,
-        state: &str,
-        centre: Site,
-        budget: &mut usize,
-    ) -> Result<Option<Site>, BuildError> {
-        let Some(ids) = self.names.get(&name.to_lowercase()) else {
-            return Ok(None);
-        };
-        charge(budget, ids.len())?;
-        Ok(ids
-            .iter()
+    fn named(&self, name: &str, state: &str, centre: Site) -> Option<Site> {
+        let ids = self.names.get(&name.to_lowercase())?;
+        // Too many towns with the same label to use it as location evidence.
+        if ids.len() > super::MAX_BUCKET {
+            return None;
+        }
+        ids.iter()
             .filter_map(|&i| self.sorted.get(i))
             .filter(|t| {
                 state.is_empty() || t.state.is_empty() || t.state.eq_ignore_ascii_case(state)
             })
             .min_by_key(|t| (t.site.distance_m(centre), Reverse(t.population), t.site))
-            .map(|t| t.site))
+            .map(|t| t.site)
     }
 
-    pub(super) fn near(
-        &self,
-        site: Site,
-        city: &str,
-        budget: &mut usize,
-    ) -> Result<Option<&LocalTown>, BuildError> {
+    pub(super) fn near(&self, site: Site, city: &str, budget: &mut usize) -> Option<&LocalTown> {
         // 0.23 degrees latitude covers 25 km, including at the date line.
         let lo = self
             .sorted
@@ -172,8 +161,8 @@ impl Towns {
             .sorted
             .partition_point(|t| t.site.lat <= site.lat + 230_000);
         let slice = self.sorted.get(lo..hi).unwrap_or_default();
-        charge(budget, slice.len())?;
-        Ok(slice
+        charge(budget, slice.len()).ok()?;
+        slice
             .iter()
             .map(|t| (t.site.distance_m(site), t))
             .filter(|(d, _)| *d <= 25_000)
@@ -185,7 +174,7 @@ impl Towns {
                     *t,
                 )
             })
-            .map(|(_, t)| t))
+            .map(|(_, t)| t)
     }
 }
 
@@ -468,13 +457,16 @@ fn licence(v: &fcc::Licence) -> Option<Row> {
         .map(|n| libm::round(n.clamp(-1000.0, 10000.0)) as i32);
     // One RF entry per facility. Prefer the full-time/day record when the
     // weekly table supplies multiple operating patterns for one AM station.
-    row.hours_rank = if v.hours.eq_ignore_ascii_case("N") {
-        2
-    } else if v.hours.eq_ignore_ascii_case("D") {
-        1
-    } else {
-        0
-    };
+    row.hours_rank =
+        if v.hours.eq_ignore_ascii_case("N") || v.hours.eq_ignore_ascii_case("Nighttime") {
+            2
+        } else if v.hours.eq_ignore_ascii_case("D") || v.hours.eq_ignore_ascii_case("Daytime") {
+            1
+        } else if v.hours.eq_ignore_ascii_case("Critical Hours") {
+            3
+        } else {
+            0
+        };
     Some(row)
 }
 
@@ -482,7 +474,6 @@ pub(super) fn collect(
     input: &BuildInputs<'_>,
     towns: &Towns,
     centre: Site,
-    budget: &mut usize,
 ) -> Result<Vec<Row>, BuildError> {
     let mut rows = Vec::new();
     // A directory label can contain an arbitrary brand in all caps. Look for
@@ -655,7 +646,7 @@ pub(super) fn collect(
         }
         r.set_channel(channel(v.frequency));
         r.city = clean(&v.city, NAME_CAP);
-        r.site = towns.named(&r.city, &clean(&v.state, NAME_CAP), centre, budget)?;
+        r.site = towns.named(&r.city, &clean(&v.state, NAME_CAP), centre);
         for (i, url) in v.streams.iter().take(MAX_URLS).enumerate() {
             r.url(url, 4 + i as u8);
         }
@@ -669,7 +660,7 @@ pub(super) fn collect(
         };
         let mut r = Row::new(key, Kind::Directory, &v.text);
         let hint = clean(&v.subtext, NAME_CAP);
-        if let Some(site) = towns.named(&hint, "", centre, budget)? {
+        if let Some(site) = towns.named(&hint, "", centre) {
             r.site = Some(site);
             r.city = hint;
         } else {
@@ -730,7 +721,13 @@ pub(super) fn collect(
     let mut unique = Vec::<Row>::new();
     for row in rows {
         if let Some(prev) = unique.last_mut().filter(|p| p.key == row.key) {
-            prev.fill(row);
+            // Conflicting directory observations of one key cannot lend their
+            // location/frequency to URLs from a different observation.
+            if row.kind != Kind::Directory
+                || (prev.site, prev.channel(), &prev.call) == (row.site, row.channel(), &row.call)
+            {
+                prev.fill(row);
+            }
         } else {
             unique.push(row);
         }

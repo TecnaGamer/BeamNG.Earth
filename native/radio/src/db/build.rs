@@ -19,9 +19,12 @@ pub const RADIO_DB_FORMAT: u32 = 1;
 pub const MAX_INPUT_ROWS: usize = 65_536;
 pub const MAX_STATIONS: usize = 1024;
 pub const MAX_URLS: usize = 4;
+/// Maximum physical transmitters on a tuned channel, nearest to the refresh centre first.
+pub const MAX_COCHANNEL: usize = 8;
+const MAX_BUCKET: usize = 64;
 const MAX_INPUT_TEXT: usize = 32 * 1024 * 1024;
 // Bound work even for adversarial directories with thousands of identical
-// names and frequencies. Reject the whole refresh on overflow.
+// names and frequencies. Each source has its own matching allowance.
 const MAX_COMPARISONS: usize = 2_000_000;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -104,51 +107,120 @@ impl Serialize for RadioDb {
 
 struct Group {
     tx: Row,
+    reach_m: u32,
     keys: Vec<StationKey>,
+}
+
+impl Group {
+    fn new(tx: Row) -> Self {
+        Self {
+            keys: vec![tx.key.clone()],
+            reach_m: Self::licensed_reach(&tx),
+            tx,
+        }
+    }
+
+    fn licensed_reach(tx: &Row) -> u32 {
+        let (Kind::Fcc, Some((svc, khz))) = (tx.kind, tx.channel()) else {
+            return 0;
+        };
+        // Without measured engineering fields use a conservative estimate
+        // for admitting directory URLs.
+        let (kw, height) = estimate(svc, 0);
+        metres(reach_km(
+            svc,
+            tx.watts.map_or(kw, |w| f64::from(w) / 1000.0),
+            tx.height.map_or(height, f64::from),
+            khz,
+        ))
+    }
+
+    fn merge(&mut self, row: Row) {
+        let update_reach = row.kind == Kind::Fcc;
+        self.keys.push(row.key.clone());
+        self.tx.fill(row);
+        if update_reach {
+            self.reach_m = Self::licensed_reach(&self.tx);
+        }
+    }
+}
+
+// Once an evidence bucket overflows, its members cannot be distinguished
+// within the work bound. Discard that evidence rather than select a prefix.
+#[derive(Default)]
+struct Bucket {
+    hits: BTreeSet<usize>,
+    crowded: bool,
+}
+
+impl Bucket {
+    fn add(&mut self, i: usize) {
+        if !self.crowded {
+            self.hits.insert(i);
+            if self.hits.len() > MAX_BUCKET {
+                self.hits.clear();
+                self.crowded = true;
+            }
+        }
+    }
 }
 
 #[derive(Default)]
 struct Index {
-    calls: BTreeMap<String, BTreeSet<usize>>,
-    names: BTreeMap<String, BTreeSet<usize>>,
-    channels: BTreeMap<(Service, u32), BTreeSet<usize>>,
-    urls: BTreeMap<String, BTreeSet<usize>>,
+    calls: BTreeMap<String, Bucket>,
+    names: BTreeMap<String, Bucket>,
+    towers: BTreeMap<((Service, u32), [i16; 3]), Bucket>,
+    urls: BTreeMap<String, Bucket>,
+    // Keep P963 provenance even if playback priority evicts a URL.
+    p963: BTreeMap<usize, BTreeSet<String>>,
+}
+
+enum Match {
+    Join(usize),
+    // The call locates a separate estimated entry. Never use this location
+    // as evidence in subsequent matching passes.
+    Separate(Option<Site>),
 }
 
 impl Index {
     fn add(&mut self, i: usize, row: &Row) {
         if !row.call.is_empty() {
-            self.calls.entry(row.call.clone()).or_default().insert(i);
+            self.calls.entry(row.call.clone()).or_default().add(i);
         }
         if !row.normal.is_empty() {
-            self.names.entry(row.normal.clone()).or_default().insert(i);
+            self.names.entry(row.normal.clone()).or_default().add(i);
         }
-        if let Some(ch) = row.channel() {
-            self.channels.entry(ch).or_default().insert(i);
+        if row.kind.physical() {
+            if let (Some(ch), Some(pos)) = (row.channel(), row.site.and_then(Site::position)) {
+                self.towers
+                    .entry((ch, pos.match_cell()))
+                    .or_default()
+                    .add(i);
+            }
         }
         for (_, url) in &row.urls {
-            self.urls.entry(url.clone()).or_default().insert(i);
+            self.urls.entry(url.clone()).or_default().add(i);
+            if row.kind == Kind::Wiki {
+                self.p963.entry(i).or_default().insert(url.clone());
+            }
         }
     }
 
-    fn find(
-        &self,
-        groups: &[Group],
-        row: &Row,
-        budget: &mut usize,
-    ) -> Result<Option<usize>, BuildError> {
+    // None signals that this source spent its matching allowance.
+    fn find(&self, groups: &[Group], row: &mut Row, budget: &mut usize) -> Option<Match> {
         if row.kind.physical() && !row.fallback_fcc() {
-            return Ok(None);
+            return Some(Match::Separate(None));
         }
+        charge(budget, 1).ok()?;
         let mut candidates = BTreeMap::<usize, u8>::new();
-        let mut evidence = |hits: Option<&BTreeSet<usize>>, score| -> Result<(), BuildError> {
-            if let Some(hits) = hits {
-                charge(budget, hits.len())?;
-                for &i in hits {
+        let mut evidence = |bucket: Option<&Bucket>, score| -> Option<()> {
+            if let Some(bucket) = bucket {
+                charge(budget, bucket.hits.len()).ok()?;
+                for &i in &bucket.hits {
                     *candidates.entry(i).or_default() |= score;
                 }
             }
-            Ok(())
+            Some(())
         };
         const FREQ: u8 = 1;
         const NAME: u8 = 2;
@@ -159,35 +231,69 @@ impl Index {
         for (_, url) in &row.urls {
             evidence(self.urls.get(url), URL)?;
         }
-        if let Some(ch) = row.channel() {
-            evidence(self.channels.get(&ch), FREQ)?;
+        if row.call.is_empty() {
+            if let (Some(ch), Some(pos)) = (row.channel(), row.site.and_then(Site::position)) {
+                let [x, y, z] = pos.match_cell();
+                let mut crowded = false;
+                for dx in -1..=1 {
+                    for dy in -1..=1 {
+                        for dz in -1..=1 {
+                            let bucket = self.towers.get(&(ch, [x + dx, y + dy, z + dz]));
+                            crowded |= bucket.is_some_and(|b| b.crowded);
+                            evidence(bucket, FREQ)?;
+                        }
+                    }
+                }
+                if crowded {
+                    candidates.retain(|_, score| *score != FREQ);
+                }
+            }
         }
 
         let mut best = None;
         let mut matched = None;
-        for (i, score) in candidates {
-            let Some(tx) = groups.get(i).map(|g| &g.tx) else {
-                continue;
-            };
+        let mut call_sites = Vec::new();
+        for (i, mut score) in candidates {
+            let Some(group) = groups.get(i) else { continue };
+            let tx = &group.tx;
             if tx.service.zip(row.service).is_some_and(|(a, b)| a != b)
                 || tx.khz.zip(row.khz).is_some_and(|(a, b)| a != b)
                 || (!row.call.is_empty() && !tx.call.is_empty() && row.call != tx.call)
             {
                 continue;
             }
-            // Distinct licensed facilities can simulcast on the same channel.
-            // Only reconcile an FCC call fallback with its facility record.
+            let same_channel = row.channel().is_some() && row.channel() == tx.channel();
+            if same_channel {
+                score |= FREQ;
+            }
             if row.kind.physical()
                 && tx.kind.physical()
-                && !(row.kind == Kind::Fcc
+                && !(row.fallback_fcc()
                     && tx.kind == Kind::Fcc
-                    && row.fallback_fcc()
                     && !tx.fallback_fcc()
-                    && score & (CALL | FREQ) == (CALL | FREQ))
+                    && score & CALL != 0
+                    && same_channel)
             {
                 continue;
             }
             let distance = tx.site.zip(row.site).map(|(a, b)| a.distance_m(b));
+            let mut only_p963 = false;
+            if tx.kind == Kind::Fcc && !row.kind.physical() {
+                if row.site.is_none() && score & CALL != 0 {
+                    call_sites.push(tx.site);
+                }
+                let in_reach = distance.is_some_and(|d| d <= group.reach_m);
+                if !(in_reach && (same_channel || row.kind == Kind::Wiki && score & CALL != 0)) {
+                    if !row
+                        .urls
+                        .iter()
+                        .any(|(_, u)| self.p963.get(&i).is_some_and(|links| links.contains(u)))
+                    {
+                        continue;
+                    }
+                    only_p963 = true;
+                }
+            }
             let max_m = if score & CALL != 0 {
                 300_000
             } else if score & (URL | NAME) != 0 {
@@ -201,18 +307,71 @@ impl Index {
             {
                 continue;
             }
-            // Without location require an unambiguous best identity. An exact
-            // tie between indistinguishable transmitters is not a match.
             let rank = (score, std::cmp::Reverse(distance.unwrap_or(u32::MAX)));
             if best.is_none_or(|b| rank > b) {
                 best = Some(rank);
-                matched = Some(i);
+                matched = Some((i, only_p963));
             } else if best == Some(rank) {
                 matched = None;
             }
         }
-        Ok(matched)
+        if let Some((i, only_p963)) = matched {
+            if only_p963 {
+                row.urls
+                    .retain(|(_, u)| self.p963.get(&i).is_some_and(|links| links.contains(u)));
+            }
+            Some(Match::Join(i))
+        } else {
+            Some(Match::Separate(match call_sites.as_slice() {
+                [site] => *site,
+                _ => None,
+            }))
+        }
     }
+}
+
+fn match_rows(mut pending: Vec<Row>, source_budget: usize) -> Vec<Group> {
+    let mut groups = Vec::<Group>::new();
+    let mut index = Index::default();
+    let mut budgets = BTreeMap::new();
+    loop {
+        let count = pending.len();
+        let mut unresolved = Vec::new();
+        for mut row in pending {
+            let budget = budgets.entry(row.key.source()).or_insert(source_budget);
+            let found = index.find(&groups, &mut row, budget).unwrap_or_else(|| {
+                *budget = 0;
+                Match::Separate(None)
+            });
+            match found {
+                Match::Join(i) => {
+                    if let Some(g) = groups.get_mut(i) {
+                        index.add(i, &row);
+                        g.merge(row);
+                    }
+                }
+                Match::Separate(_) if row.site.is_some() => {
+                    index.add(groups.len(), &row);
+                    groups.push(Group::new(row));
+                }
+                Match::Separate(estimated) if *budget > 0 || estimated.is_some() => {
+                    unresolved.push((row, estimated))
+                }
+                Match::Separate(_) => (),
+            }
+        }
+        if unresolved.is_empty() || unresolved.len() == count {
+            for (mut row, site) in unresolved {
+                if site.is_some() {
+                    row.site = site;
+                    groups.push(Group::new(row));
+                }
+            }
+            break;
+        }
+        pending = unresolved.into_iter().map(|(row, _)| row).collect();
+    }
+    groups
 }
 
 fn estimate(service: Service, population: u32) -> (f64, f64) {
@@ -241,15 +400,13 @@ fn candidate(
     centre: Site,
     region: Region,
     budget: &mut usize,
-) -> Result<Option<Candidate>, BuildError> {
-    let Group { tx, mut keys } = group;
-    let Some(site) = tx.site else { return Ok(None) };
-    let Some(position) = site.position() else {
-        return Ok(None);
-    };
+) -> Option<Candidate> {
+    let Group { tx, mut keys, .. } = group;
+    let site = tx.site?;
+    let position = site.position()?;
     let fixed = tx.kind.physical();
     if !fixed && tx.urls.is_empty() {
-        return Ok(None);
+        return None;
     }
     let service = tx.service.unwrap_or(Service::Fm);
     let grid = region.grid(service);
@@ -260,12 +417,10 @@ fn candidate(
     };
     keys.sort_unstable();
     keys.dedup();
-    let Some(key) = canonical(&keys).cloned() else {
-        return Ok(None);
-    };
+    let key = canonical(&keys)?.clone();
     keys.retain(|k| k != &key);
     keys.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
-    let town = towns.near(site, &tx.city, budget)?;
+    let town = towns.near(site, &tx.city, budget);
     let (kw, haat_m) = estimate(service, town.map_or(0, |t| t.population));
     let kw = tx.watts.map_or(kw, |w| f64::from(w) / 1000.0);
     let haat_m = tx.height.map_or(haat_m, f64::from);
@@ -275,7 +430,7 @@ fn candidate(
     let reach_m = metres(reach_km(service, kw, haat_m, khz));
     let distance_m = site.distance_m(centre);
     if distance_m > reach_m.saturating_add(REFRESH_MARGIN_M) {
-        return Ok(None);
+        return None;
     }
     let rf = tuner::Station {
         id: digest::prefix(key.as_str().as_bytes()),
@@ -286,7 +441,7 @@ fn candidate(
         haat_m,
         playable: !tx.urls.is_empty(),
     };
-    Ok(Some(Candidate {
+    Some(Candidate {
         station: Station {
             key,
             aliases: keys,
@@ -309,7 +464,7 @@ fn candidate(
         fixed,
         preferred,
         distance_m,
-    }))
+    })
 }
 
 const REFRESH_MARGIN_M: u32 = 25_000;
@@ -329,43 +484,16 @@ pub fn build_db(
 ) -> Result<RadioDb, BuildError> {
     let centre = Site::new(centre).ok_or(BuildError::InvalidCentre)?;
     input.check_limits()?;
-    let mut budget = MAX_COMPARISONS;
     let towns = Towns::new(input.towns);
-    let mut pending = collect(input, &towns, centre, &mut budget)?;
-    let mut groups = Vec::<Group>::new();
-    let mut index = Index::default();
-    loop {
-        let count = pending.len();
-        charge(&mut budget, count)?;
-        let mut unresolved = Vec::new();
-        for row in pending {
-            if let Some(i) = index.find(&groups, &row, &mut budget)? {
-                if let Some(g) = groups.get_mut(i) {
-                    index.add(i, &row);
-                    g.keys.push(row.key.clone());
-                    g.tx.fill(row);
-                }
-            } else if row.site.is_some() {
-                index.add(groups.len(), &row);
-                groups.push(Group {
-                    keys: vec![row.key.clone()],
-                    tx: row,
-                });
-            } else {
-                // A later directory may supply a name or URL that locates
-                // this row. Never place an unlocated stream at the listener.
-                unresolved.push(row);
-            }
-        }
-        if unresolved.is_empty() || unresolved.len() == count {
-            break;
-        }
-        pending = unresolved;
-    }
-    drop(index);
+    let pending = collect(input, &towns, centre)?;
+    let groups = match_rows(pending, MAX_COMPARISONS);
     let mut candidates = Vec::new();
+    // Town enrichment has independent allowances. Spending one directory's
+    // comparisons must never suppress licensed transmitters or other sources.
+    let mut budgets = BTreeMap::new();
     for g in groups {
-        if let Some(c) = candidate(g, &towns, centre, region, &mut budget)? {
+        let budget = budgets.entry(g.tx.key.source()).or_insert(MAX_COMPARISONS);
+        if let Some(c) = candidate(g, &towns, centre, region, budget) {
             candidates.push(c);
         }
     }
@@ -391,14 +519,22 @@ pub fn build_db(
         .collect();
     let mut stations = Vec::new();
     let mut unassigned = Vec::new();
+    let mut cochannel = BTreeMap::new();
     for c in candidates {
         let rf = &c.station.rf;
+        if c.fixed {
+            let count = cochannel.entry((rf.service, rf.khz)).or_insert(0);
+            if *count == MAX_COCHANNEL {
+                continue;
+            }
+            *count += 1;
+        }
         let reserved = c.preferred.is_some_and(|khz| {
             free.get_mut(&rf.service)
                 .is_some_and(|channels| channels.remove(&khz))
         });
         if c.fixed || reserved {
-            stations.push((c.distance_m, c.station));
+            stations.push(((!c.fixed, c.distance_m), c.station));
         } else {
             unassigned.push(c);
         }
@@ -422,7 +558,7 @@ pub fn build_db(
         }
         channels.remove(&khz);
         rf.khz = khz;
-        stations.push((c.distance_m, st));
+        stations.push(((true, c.distance_m), st));
     }
     stations.sort_unstable_by(|(d, a), (e, b)| (d, a.key.as_str()).cmp(&(e, b.key.as_str())));
     stations.truncate(limit.min(MAX_STATIONS));
@@ -430,4 +566,64 @@ pub fn build_db(
     Ok(RadioDb {
         stations: stations.into_iter().map(|(_, s)| s).collect(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sources::{fcc, radiogarden, rb, Band};
+
+    #[test]
+    fn exhausted_source_leaves_carriers_and_other_sources_available() {
+        let fcc = fcc::parse(
+            include_bytes!("../../tests/fixtures/sources/fmq.txt"),
+            Band::Fm,
+        )
+        .unwrap();
+        let first = &fcc[0];
+        let mut rb = rb::parse(include_bytes!("../../tests/fixtures/sources/rb.json")).unwrap();
+        for row in &mut rb {
+            row.name = "KVOD 88.1".into();
+            row.coordinates = Some(first.coordinates);
+        }
+        let place = radiogarden::Place {
+            id: "p".into(),
+            title: first.city.clone(),
+            coordinates: first.coordinates,
+            country: "US".into(),
+            size: None,
+        };
+        let channel = radiogarden::Channel {
+            id: "channel".into(),
+            title: "Local 88.1".into(),
+            website: None,
+        };
+        let garden = [GardenChannel {
+            place: &place,
+            channel: &channel,
+        }];
+        let input = BuildInputs {
+            fcc: &fcc,
+            rb: &rb,
+            garden: &garden,
+            ..Default::default()
+        };
+        let centre = Site::new(first.coordinates).unwrap();
+        let rows = collect(&input, &Towns::new(&[]), centre).unwrap();
+        let groups = match_rows(rows, 2);
+        let group = groups
+            .iter()
+            .find(|g| g.tx.call == "KVOD" && g.tx.kind == Kind::Fcc)
+            .unwrap();
+        assert!(group.keys.iter().any(|k| k.as_str() == "rg:channel"));
+        assert_eq!(
+            group
+                .keys
+                .iter()
+                .filter(|k| k.as_str().starts_with("rb:"))
+                .count(),
+            1
+        );
+        assert_eq!(groups.iter().filter(|g| g.tx.kind == Kind::Fcc).count(), 3);
+    }
 }

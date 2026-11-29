@@ -105,7 +105,7 @@ fn resampler_dc_passband_alias_rejection_and_chunk_continuity() {
     fn convert(hz: f64, chunk: usize) -> Vec<Stereo> {
         let mut r = Resampler::new(96_000);
         let input: Vec<_> = (0..9600)
-            .map(|i| [(2.0 * PI * hz * i as f64 / 96_000.0).cos() as f32; 2])
+            .map(|i| [libm::cos(2.0 * PI * hz * i as f64 / 96_000.0) as f32; 2])
             .collect();
         let mut out = Vec::new();
         for part in input.chunks(chunk) {

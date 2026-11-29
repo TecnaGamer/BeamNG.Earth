@@ -44,40 +44,48 @@ fn radio_browser_records_and_untrusted_urls() {
 #[test]
 fn fcc_fm_and_am_engineering_fields() {
     let fm = fcc::parse(fixture!("fmq.txt"), Band::Fm).unwrap();
-    assert_eq!(fm.len(), 1);
+    assert_eq!(fm.len(), 4);
     let station = &fm[0];
-    assert_eq!(station.call, "WTEST-FM");
-    assert_eq!(station.facility_id, Some(900001));
-    assert_eq!(station.frequency, Frequency::FmMhz(91.5));
-    assert_eq!(
-        (station.class.as_str(), station.status.as_str()),
-        ("B1", "LIC")
-    );
-    assert_eq!((station.power_kw, station.haat_m), (Some(6.0), Some(92.0)));
-    assert!((station.coordinates.lat - (39.0 + 18.5 / 60.0)).abs() < 1e-10);
-    assert!((station.coordinates.lon + 76.6).abs() < 1e-10);
+    assert_eq!(station.call, "KVOD");
+    assert_eq!(station.facility_id, Some(83535));
+    assert_eq!(station.frequency, Frequency::FmMhz(88.1));
+    assert_eq!((&*station.class, &*station.status), ("C3", "LIC"));
+    assert_eq!((station.power_kw, station.haat_m), (Some(4.4), Some(238.0)));
+    assert!((station.coordinates.lat - (39.0 + 43.0 / 60.0 + 58.0 / 3600.0)).abs() < 1e-10);
+    assert!((station.coordinates.lon + 105.0 + 14.0 / 60.0 + 10.0 / 3600.0).abs() < 1e-10);
+    assert_eq!(fm[3].class, "C1");
     let am = fcc::parse(fixture!("amq.txt"), Band::Am).unwrap();
-    assert_eq!(am[0].frequency, Frequency::AmKhz(770.0));
+    assert_eq!(am.len(), 4);
+    assert_eq!(am[3].call, "KDCO");
+    assert!((am[3].coordinates.lat - (39.0 + 41.0 / 60.0)).abs() < 1e-10);
+    assert_eq!(am[0].frequency, Frequency::AmKhz(560.0));
     assert_eq!(
         (am[0].facility_id, am[0].power_kw, am[0].haat_m),
-        (Some(900002), Some(0.5), None)
+        (Some(35088), Some(5.0), None)
     );
     assert_eq!(
         (&*am[0].call, &*am[0].hours, &*am[0].class, &*am[0].status),
-        ("WTEST", "N", "B", "STA")
+        ("KLZ", "Unlimited", "B", "LIC")
     );
+    assert_eq!(am[1].facility_id, am[2].facility_id);
+    assert_eq!(am[2].hours, "Nighttime");
     assert!(fcc::parse(fixture!("fmq.txt"), Band::Am)
         .unwrap()
         .is_empty());
     assert!(fcc::parse(b"|broken|", Band::Fm).unwrap().is_empty());
     assert!(fcc::parse(b"<html>Error</html>", Band::Am).is_err());
-    let f = std::str::from_utf8(fixture!("fmq.txt")).unwrap();
-    for broken in [
-        f.replace("|W|", "|EAST|"),
-        f.replace("|18|", "|600|"),
-        f.replace("|39|", "|90|"),
-    ] {
-        assert!(fcc::parse(broken.as_bytes(), Band::Fm).unwrap().is_empty());
+    assert!(fcc::parse(b"  \n", Band::Am).unwrap().is_empty());
+    let row = std::str::from_utf8(fixture!("fmq.txt"))
+        .unwrap()
+        .lines()
+        .next()
+        .unwrap();
+    for (i, value) in [(23, "EAST"), (21, "600"), (20, "90")] {
+        let mut fields: Vec<_> = row.split('|').collect();
+        fields[i] = value;
+        assert!(fcc::parse(fields.join("|").as_bytes(), Band::Fm)
+            .unwrap()
+            .is_empty());
     }
 }
 
@@ -133,15 +141,33 @@ fn icecast_flat_fields_and_entities() {
         (&*stations[0].genre, stations[0].bitrate_kbps),
         ("Folk", Some(128))
     );
-    let name = " &quot;&lt;Hi&gt;&apos;\u{2066}<!--comment-->&amp;\nRadio ";
+    let name = " &quot;&lt;Hi&gt;&#39;&#x1F4FB;\u{2066}<!--comment-->&amp;\nRadio ";
     let doc = format!("<directory><entry><server_name>{name}</server_name><listen_url>file:abc</listen_url></entry></directory>");
     assert_eq!(
         icecast::parse(doc.as_bytes()).unwrap()[0].server_name,
-        "\"<Hi>'& Radio"
+        "\"<Hi>'📻& Radio"
     );
+    for entity in [
+        "&#0;",
+        "&#xD800;",
+        "&#xFFFF;",
+        "&#xFFFE;",
+        "&#31;",
+        "&#x110000;",
+        "&#00000039;",
+        "&#x00000041;",
+        "&#;",
+        "&#x;",
+        "&#-1;",
+        "&#+39;",
+        "&#39",
+    ] {
+        let doc = format!("<directory><entry><x>{entity}</x></entry></directory>");
+        assert!(icecast::parse(doc.as_bytes()).is_err(), "{entity}");
+    }
     for bad in [
         "<!DOCTYPE directory SYSTEM 'file:foo'><directory/>",
-        "<directory><entry><unknown>&#65;</unknown></entry></directory>",
+        "<directory><entry><unknown>&#0;</unknown></entry></directory>",
         "<directory><entry><unknown>&other;</unknown></entry></directory>",
         "<directory><entry><x><y/></x></entry></directory>",
         "<directory><entry></directory>",
@@ -176,20 +202,21 @@ fn nwr_array_literals_constructors_and_sparse_writes() {
     assert_eq!(row.county_zones, ["MDC001", "MDC003"]);
     let good = std::str::from_utf8(fixture!("nwr.js")).unwrap();
     let escaped = good
+        .replace("var LAT =", "var LAT /* site */\n =")
         .replace("'Example Site'", r#""\x45ast\u202E\n\ud83d\udcfb""#)
         .replace("[0,1000]", "[,1000]")
         .replace("[0, 162400]", "[null, 162400]");
     assert_eq!(nwr::parse(escaped.as_bytes()).unwrap()[0].site, "East 📻");
     for bad in [
-        "LAT[4096]=1;",
+        "LAT[8192]=1;",
         "FREQ[1]=f();",
-        "var X=[2+3];",
-        "A[1]=process.exit();",
-        "var X=[['a']];",
-        "var X=new Array(9999999);",
-        "var X=['unterminated];",
-        r"var X=['\ude00'];",
-        r"var X=['\ud800\u0001'];",
+        "var SITE=[2+3];",
+        "SITE[1]=process.exit();",
+        "var SITE=[['a']];",
+        "var SITE=new Array(9999999);",
+        "var SITE=['unterminated];",
+        r"var SITE=['\ude00'];",
+        r"var SITE=['\ud800\u0001'];",
         "/*",
     ] {
         assert!(
@@ -336,6 +363,90 @@ fn streamtheworld_probe_status_and_location() {
 }
 
 #[test]
+fn radio_browser_accepts_long_ignored_strings_and_large_batches() {
+    let mut row = json!({"stationuuid":"12345678-aaaa-bbbb-cccc-000000000001",
+                         "name":"Test Radio","url":"https://audio.example/live"});
+    row["ignored"] = json!("x".repeat(16_385));
+    assert_eq!(
+        rb::parse(json!([row]).to_string().as_bytes())
+            .unwrap()
+            .len(),
+        1
+    );
+    row.as_object_mut().unwrap().remove("ignored");
+    for key in [
+        "tags",
+        "codec",
+        "votes",
+        "bitrate",
+        "country",
+        "countrycode",
+        "state",
+        "language",
+        "homepage",
+        "favicon",
+        "latitude",
+        "longitude",
+        "clickcount",
+        "clicktrend",
+        "lastcheckok",
+        "lastchangetime",
+        "hls",
+        "url_resolved",
+    ] {
+        row[key] = json!("");
+    }
+    let row = row.to_string();
+    let batch = format!("[{}]", vec![row; 16_384].join(","));
+    assert_eq!(rb::parse(batch.as_bytes()).unwrap().len(), 16_384);
+}
+
+#[test]
+fn noaa_ccl_extract_and_unknown_statements() {
+    let mut doc = br#"unknown(); var other = "a; LAT[9000]=3;";
+!ignored()
+LAT.push(42);
+"#
+    .to_vec();
+    doc.extend_from_slice(fixture!("CCL.js"));
+    let rows = nwr::parse(&doc).unwrap();
+    assert_eq!(rows.len(), 16);
+    assert_eq!(
+        (&*rows[0].call, &*rows[0].site, rows[0].power_kw),
+        ("KJY87", "Cold Bay", Some(0.005))
+    );
+}
+
+#[test]
+#[ignore = "uses the local read-only radio reference files"]
+fn local_directory_exports() {
+    let dir = std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+        .join("bnge-tests/radiofixtures");
+    use std::io::Read;
+    let read = |name, cap_mib| {
+        let mut data = Vec::new();
+        std::fs::File::open(dir.join(name))
+            .unwrap()
+            .take(cap_mib * 1024 * 1024 + 1)
+            .read_to_end(&mut data)
+            .unwrap();
+        data
+    };
+    let yp = icecast::parse(&read("yp.xml", 32_u64)).unwrap();
+    let ccl = nwr::parse(&read("CCL.js", 4)).unwrap();
+    let fm = fcc::parse(&read("fmq_list4.txt", 4), Band::Fm).unwrap();
+    let am = fcc::parse(&read("amq_list4.txt", 8), Band::Am).unwrap();
+    println!(
+        "Icecast {} stations, NOAA {} coverage rows, FCC {} FM and {} AM records",
+        yp.len(),
+        ccl.len(),
+        fm.len(),
+        am.len()
+    );
+    assert!(!yp.is_empty() && !ccl.is_empty() && !fm.is_empty() && !am.is_empty());
+}
+
+#[test]
 fn structural_limits_apply_to_ignored_fields_and_invalid_rows() {
     use ParseError::Limit;
     let nested = format!("{}0{}", "[".repeat(25), "]".repeat(25));
@@ -344,14 +455,12 @@ fn structural_limits_apply_to_ignored_fields_and_invalid_rows() {
         .collect::<Vec<_>>()
         .join(",");
     let many = format!("[{}null]", "null,".repeat(16_384));
-    for s in [
-        nested,
-        format!("[{{{fields}}}]"),
-        many,
-        format!("[\"{}\"]", "x".repeat(16_385)),
-    ] {
+    for s in [nested, format!("[{{{fields}}}]"), many] {
         assert_eq!(rb::parse(s.as_bytes()), Err(Limit));
     }
+    let tiny_maps = format!("[{}]", vec!["{}"; 8193].join(","));
+    let doc = format!("[{}]", vec![tiny_maps; 16].join(","));
+    assert_eq!(rb::parse(doc.as_bytes()), Err(Limit));
     assert_eq!(fcc::parse("|".repeat(70).as_bytes(), Band::Fm), Err(Limit));
     assert_eq!(
         fcc::parse("|bad\n".repeat(16_385).as_bytes(), Band::Am),
@@ -365,7 +474,7 @@ fn structural_limits_apply_to_ignored_fields_and_invalid_rows() {
         "</outline>".repeat(16)
     );
     assert_eq!(tunein::parse(deep.as_bytes()), Err(Limit));
-    assert_eq!(nwr::parse(b"SITE[4096]='x';"), Err(Limit));
+    assert_eq!(nwr::parse(b"SITE[8192]='x';"), Err(Limit));
     assert_eq!(streamtheworld::parse(&vec![0; 16 * 1024 + 1]), Err(Limit));
     assert_eq!(nws::parse_alerts(&vec![0; 512 * 1024 + 1]), Err(Limit));
 }

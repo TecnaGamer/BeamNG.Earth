@@ -17,7 +17,7 @@ fn strips_controls_bidi_and_other_format_characters() {
             '\u{e007f}',
         ])
     {
-        let want = if matches!(c, '\r' | '\n' | '\u{85}') {
+        let want = if matches!(c, '\t' | '\r' | '\n' | '\u{85}') {
             "a b"
         } else {
             "ab"

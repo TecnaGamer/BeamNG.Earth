@@ -10,7 +10,7 @@ use std::{fmt, str::FromStr};
 /// Declaration order is canonical-source precedence. At equal precedence
 /// prefer the lexically first key, so ingestion order cannot change a merge.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Hash)]
-enum Source {
+pub(crate) enum Source {
     FccFacility,
     FccCall,
     Wikidata,
@@ -102,6 +102,11 @@ impl FromStr for StationKey {
 }
 
 impl StationKey {
+    #[cfg(feature = "db")]
+    pub(crate) fn source(&self) -> Source {
+        self.source
+    }
+
     pub fn as_str(&self) -> &str {
         &self.wire
     }

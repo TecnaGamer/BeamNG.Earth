@@ -1,5 +1,5 @@
 //! Iterative UTF-8 XML subset for YP and OPML. No DTD, external resources,
-//! processing instructions, CDATA or numeric entities. Attributes must be quoted.
+//! processing instructions, or CDATA. Attributes must be quoted.
 use super::*;
 use std::borrow::Cow;
 
@@ -29,6 +29,21 @@ fn name<'a>(rest: &mut &'a str) -> Result<&'a str> {
     Ok(value)
 }
 
+fn xml_char(c: char) -> bool {
+    c >= ' ' && !matches!(c, '\u{fffe}' | '\u{ffff}') || space(c)
+}
+
+fn numeric_entity(entity: &str) -> Option<(char, &str)> {
+    let rest = entity.strip_prefix("&#")?;
+    let (radix, rest) = rest.strip_prefix('x').map_or((10, rest), |hex| (16, hex));
+    let (digits, tail) = rest.split_once(';')?;
+    if digits.is_empty() || digits.len() > 7 || !digits.chars().all(|c| c.is_digit(radix)) {
+        return None;
+    }
+    let c = char::from_u32(u32::from_str_radix(digits, radix).ok()?)?;
+    xml_char(c).then_some((c, tail))
+}
+
 fn decode(s: &str) -> Result<Cow<'_, str>> {
     if s.len() > MAX_FIELD_BYTES {
         return Err(ParseError::Limit);
@@ -50,6 +65,7 @@ fn decode(s: &str) -> Result<Cow<'_, str>> {
         ]
         .iter()
         .find_map(|(key, c)| entity.strip_prefix(key).map(|tail| (*c, tail)))
+        .or_else(|| numeric_entity(entity))
         .ok_or(ParseError::Malformed)?;
         out.push(c);
         rest = tail;
@@ -104,10 +120,7 @@ pub(super) fn walk<'a>(
     mut emit: impl FnMut(&[&'a str], Event<'a>) -> Result<()>,
 ) -> Result<()> {
     let doc = utf8(input, cap)?;
-    if doc
-        .chars()
-        .any(|c| c < ' ' && !space(c) || matches!(c, '\u{fffe}' | '\u{ffff}'))
-    {
+    if !doc.chars().all(xml_char) {
         return Err(ParseError::Malformed);
     }
     let mut rest = doc.strip_prefix('\u{feff}').unwrap_or(doc);

@@ -57,11 +57,15 @@ fn keys(st: &Station) -> Vec<&str> {
 }
 
 #[test]
-fn call_matches_a_licence_without_directory_coordinates_and_duplicates_merge() {
+fn frequency_and_location_match_a_licence_and_duplicates_merge() {
     let fcc = [licence(900001, "WTEST-FM", 91.5)];
-    let mut r = stream(9, "wtest-fm Live", None);
+    let mut r = stream(9, "wtest-fm 91.5 Live", Some(HERE));
     r.url_resolved = Some("https://relay.example/fm".into());
-    let rb = [r.clone(), r, stream(10, "The WTEST Service", Some(HERE))];
+    let rb = [
+        r.clone(),
+        r,
+        stream(10, "The WTEST Service 91.5", Some(HERE)),
+    ];
     let db = built(&BuildInputs {
         fcc: &fcc,
         rb: &rb,
@@ -96,6 +100,167 @@ fn call_matches_a_licence_without_directory_coordinates_and_duplicates_merge() {
 }
 
 #[test]
+fn directory_label_naming_kvod_stays_on_an_unlicensed_channel() {
+    let fcc = fcc::parse(include_bytes!("fixtures/sources/fmq.txt"), Band::Fm).unwrap();
+    let kvod = &fcc[0];
+    let rb = [stream(1, "KVOD Live", None)];
+    let db = build_db(
+        &BuildInputs {
+            fcc: std::slice::from_ref(kvod),
+            rb: &rb,
+            ..Default::default()
+        },
+        kvod.coordinates,
+        Region::Americas,
+        MAX_STATIONS,
+    )
+    .unwrap();
+    let [licensed, directory] = db.stations.as_slice() else {
+        panic!("expected two entries")
+    };
+    assert_eq!(licensed.key.as_str(), "fcc:83535");
+    assert!(licensed.urls.is_empty() && licensed.aliases.is_empty() && !licensed.rf.playable);
+    assert_eq!(
+        directory.key.as_str(),
+        "rb:12345678-aaaa-bbbb-cccc-000000000001"
+    );
+    assert_eq!(directory.urls, ["https://audio.example/1"]);
+    assert_ne!(directory.rf.khz, licensed.rf.khz);
+}
+
+#[test]
+fn only_the_p963_url_can_attach_without_location_and_frequency() {
+    let fcc = [licence(1, "WTEST", 91.5)];
+    let wd = wikidata::parse(include_bytes!("fixtures/sources/wikidata.json")).unwrap();
+    let mut row = stream(1, "WTEST Live", None);
+    row.url = wd[0].stream.clone();
+    row.url_resolved = Some("https://other.example/live".into());
+    let db = built(&BuildInputs {
+        fcc: &fcc,
+        wikidata: &wd,
+        rb: &[row],
+        ..Default::default()
+    });
+    assert_eq!(db.stations.len(), 1);
+    assert_eq!(db.stations[0].urls, ["https://relay.example/wtest"]);
+    assert!(keys(&db.stations[0]).contains(&"rb:12345678-aaaa-bbbb-cccc-000000000001"));
+}
+
+#[test]
+fn duplicate_directory_key_cannot_lend_evidence_to_another_url() {
+    let fcc = [licence(1, "WTEST", 91.5)];
+    let good = stream(1, "WTEST 91.5", Some(HERE));
+    let mut bad = stream(1, "WTEST", None);
+    bad.url_resolved = Some("https://other.example/live".into());
+    let db = built(&BuildInputs {
+        fcc: &fcc,
+        rb: &[bad, good],
+        ..Default::default()
+    });
+    assert_eq!(db.stations.len(), 1);
+    assert_eq!(db.stations[0].urls, ["https://audio.example/1"]);
+}
+
+#[test]
+fn frequency_index_finds_a_nearby_tower_across_the_date_line() {
+    let mut tx = licence(1, "KLOCAL", 91.5);
+    tx.coordinates = Coordinates {
+        lat: 65.,
+        lon: 179.9,
+    };
+    let centre = Coordinates {
+        lat: 65.,
+        lon: -179.9,
+    };
+    let db = build_db(
+        &BuildInputs {
+            fcc: &[tx],
+            rb: &[stream(1, "Local 91.5", Some(centre))],
+            ..Default::default()
+        },
+        centre,
+        Region::Americas,
+        MAX_STATIONS,
+    )
+    .unwrap();
+    assert_eq!(db.stations.len(), 1);
+    assert_eq!(db.stations[0].urls, ["https://audio.example/1"]);
+}
+
+#[test]
+fn matching_call_and_frequency_outside_licensed_reach_stay_separate() {
+    let mut tx = licence(1, "WTEST", 91.5);
+    tx.power_kw = Some(0.001);
+    tx.haat_m = Some(10.0);
+    let rb = [stream(
+        1,
+        "WTEST 91.5",
+        Some(Coordinates {
+            lat: HERE.lat + 0.2,
+            ..HERE
+        }),
+    )];
+    let db = built(&BuildInputs {
+        fcc: &[tx],
+        rb: &rb,
+        ..Default::default()
+    });
+    assert_eq!(db.stations.len(), 2);
+    assert!(db.stations[0].urls.is_empty());
+}
+
+#[test]
+fn same_frequency_directory_rows_preserve_the_licensed_catalogue() {
+    let fcc = [licence(1, "WLOCAL", 91.5)];
+    let rb: Vec<_> = (1..=2048)
+        .map(|id| stream(id, &format!("Brand {id} 97.1"), Some(HERE)))
+        .collect();
+    let db = built(&BuildInputs {
+        fcc: &fcc,
+        rb: &rb,
+        ..Default::default()
+    });
+    assert_eq!(
+        db.stations.len(),
+        Region::Americas.grid(Service::Fm).channels() as usize
+    );
+    assert_eq!(db.stations[0].key.as_str(), "fcc:1");
+    assert!(db.stations[0].urls.is_empty());
+}
+
+#[test]
+fn dense_frequency_buckets_preserve_nearest_carriers_and_decline_ambiguous_matches() {
+    let mut fcc: Vec<_> = (1..=96)
+        .map(|id| {
+            let mut row = licence(id, &format!("K{id}"), 97.1);
+            row.coordinates.lat += f64::from(96 - id) * 0.00001;
+            row
+        })
+        .collect();
+    let rb = [stream(1, "97.1 Music", Some(HERE))];
+    let run = |fcc: &[_]| {
+        built(&BuildInputs {
+            fcc,
+            rb: &rb,
+            ..Default::default()
+        })
+    };
+    let db = run(&fcc);
+    assert_eq!(db.stations.len(), MAX_COCHANNEL + 1);
+    let carriers = &db.stations[..MAX_COCHANNEL];
+    assert!(carriers
+        .iter()
+        .all(|s| s.rf.khz == 97100 && s.urls.is_empty()));
+    assert_eq!(carriers[0].key.as_str(), "fcc:89");
+    assert_eq!(carriers[MAX_COCHANNEL - 1].key.as_str(), "fcc:96");
+    fcc.reverse();
+    assert_eq!(
+        serde_json::to_vec(&db).unwrap(),
+        serde_json::to_vec(&run(&fcc)).unwrap()
+    );
+}
+
+#[test]
 fn frequency_and_distance_choose_the_local_tower_and_calls_disambiguate_bands() {
     let local = licence(1, "WLOCAL", 91.5);
     let mut remote = licence(2, "WDIST", 91.5);
@@ -108,7 +273,7 @@ fn frequency_and_distance_choose_the_local_tower_and_calls_disambiguate_bands() 
     let streams = [
         from_tags,
         stream(1, "91,5 River Radio", Some(HERE)),
-        stream(2, "WLOCAL AM 770", None),
+        stream(2, "WLOCAL AM 770", Some(HERE)),
         stream(3, "91.5 No known site", None),
     ];
     let db = built(&BuildInputs {
@@ -130,7 +295,7 @@ fn frequency_and_distance_choose_the_local_tower_and_calls_disambiguate_bands() 
 }
 
 #[test]
-fn brand_only_stream_joins_by_name_and_a_conflicting_call_keeps_its_own_channel() {
+fn brand_only_stream_cannot_attach_to_a_licence_and_conflicting_call_stays_separate() {
     let fcc = [licence(1, "WTEST-FM", 91.5)];
     let rb = [
         stream(1, "WTEST Night Shift 91.5 FM", Some(HERE)),
@@ -144,17 +309,14 @@ fn brand_only_stream_joins_by_name_and_a_conflicting_call_keeps_its_own_channel(
         ..Default::default()
     });
     assert_eq!(db.stations.len(), 2);
-    assert!(keys(&db.stations[0]).contains(&"ice:fd544419c0d8bd4d"));
-    assert!(db.stations[0]
-        .urls
-        .iter()
-        .any(|s| s == "https://relay.example/b"));
+    assert_eq!(keys(&db.stations[0]).len(), 1);
+    assert_eq!(db.stations[0].urls, ["https://audio.example/1"]);
     assert_eq!(db.stations[1].call, "KSEP");
     assert_ne!(db.stations[1].rf.khz, 91500);
 }
 
 #[test]
-fn canonical_facility_fallback_wikidata_and_all_directory_aliases() {
+fn canonical_facility_fallback_and_wikidata_enrichment_require_evidence_for_each_alias() {
     let mut original = licence(900001, "WTEST-FM", 91.5);
     let mut fallback = original.clone();
     fallback.facility_id = None;
@@ -187,7 +349,7 @@ fn canonical_facility_fallback_wikidata_and_all_directory_aliases() {
         band: Band::Fm,
         probe: &probe,
     }];
-    let rb = [stream(1, "WTEST Night Shift", Some(HERE))];
+    let rb = [stream(1, "WTEST Night Shift 91.5", Some(HERE))];
     let town = [Town {
         name: "Mill Bay",
         state: "NY",
@@ -206,23 +368,28 @@ fn canonical_facility_fallback_wikidata_and_all_directory_aliases() {
         towns: &town,
         ..Default::default()
     });
-    let [s] = db.stations.as_slice() else {
-        panic!("directories did not resolve to one facility")
-    };
+    let s = &db.stations[0];
     assert_eq!(s.key.as_str(), "fcc:900001");
     assert_eq!(
         keys(s),
         [
             "fcc:WTEST-FM",
-            "ice:fd544419c0d8bd4d",
             "iheart:345",
             "rb:12345678-aaaa-bbbb-cccc-000000000001",
-            "rg:ch_1",
-            "stw:WTESTFMAAC",
-            "tunein:s123",
             "wd:Q7959306"
         ]
     );
+    // The other directories may merge under their own keys.
+    for key in [
+        "ice:fd544419c0d8bd4d",
+        "rg:ch_1",
+        "stw:WTESTFMAAC",
+        "tunein:s123",
+    ] {
+        assert!(db.stations[1..]
+            .iter()
+            .any(|entry| entry.key.as_str() == key || keys(entry).contains(&key)));
+    }
     assert_eq!(s.urls.len(), MAX_URLS);
     assert_eq!(s.name, "Example FM"); // Wikidata's label enriches the licence
     assert_eq!((s.rf.khz, s.rf.haat_m), (91500, 92.0));
@@ -265,9 +432,9 @@ fn tuner_receives_strong_silent_cochannel_and_seek_skips_it() {
         licence(4, "WNEXT", 97.5),
     ];
     let rb = [
-        stream(1, "WFIRST", None),
-        stream(3, "WLOW", None),
-        stream(4, "WNEXT", None),
+        stream(1, "WFIRST 97.1", Some(HERE)),
+        stream(3, "WLOW 97.3", Some(HERE)),
+        stream(4, "WNEXT 97.5", Some(HERE)),
     ];
     let db = built(&BuildInputs {
         fcc: &rows,
@@ -283,6 +450,7 @@ fn tuner_receives_strong_silent_cochannel_and_seek_skips_it() {
     let tick = || Tick {
         dt_s: 0.25,
         utc_seconds: 1_700_000_000,
+        utc_millis: 0,
         pose: Some(Pose {
             position: Position::new(HERE.lat, HERE.lon).unwrap(),
             speed_mps: 0.0,
@@ -446,8 +614,10 @@ fn invalid_stream_targets_and_unlocated_global_rows_cannot_create_local_stations
         mounts: &mounts,
         ..Default::default()
     });
+    assert!(db.stations[0].urls.is_empty());
+    assert_eq!(db.stations[1].key.as_str(), "stw:WTESTFM");
     assert_eq!(
-        db.stations[0].urls,
+        db.stations[1].urls,
         ["https://playerservices.streamtheworld.com/api/livestream-redirect/WTESTFM"]
     );
 }
@@ -570,7 +740,15 @@ fn reach_operating_status_and_count_caps_apply_before_serialization() {
     );
 
     let rows: Vec<_> = (1..=MAX_STATIONS as u32 + 5)
-        .map(|i| licence(i, &format!("K{i}"), 91.5))
+        .map(|i| {
+            let mut row = licence(i, &format!("K{i}"), 91.5);
+            row.frequency = if i % 2 == 0 {
+                Frequency::AmKhz(f64::from(530 + 10 * (i / 2 % 119)))
+            } else {
+                Frequency::FmMhz(87.9 + 0.2 * f64::from(i / 2 % 100))
+            };
+            row
+        })
         .collect();
     assert_eq!(
         build_db(

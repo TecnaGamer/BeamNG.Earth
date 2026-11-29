@@ -18,7 +18,7 @@ impl From<usize> for CleanLimit {
 #[cfg(feature = "db")]
 pub(crate) const URL_LIMIT: CleanLimit = CleanLimit(crate::urlrule::MAX_URL_BYTES);
 
-/// Replace malformed UTF-8, fold line breaks to spaces, remove controls and
+/// Replace malformed UTF-8, fold tabs and line breaks to spaces, remove controls and
 /// Unicode format characters, trim, and NFC-normalize. Names and titles use
 /// the 64- and 128-byte caps above, cut at UTF-8 character boundaries.
 /// A bounded prefix of retained scalars supplies normalization lookahead,
@@ -46,7 +46,7 @@ pub fn clean(input: impl AsRef<[u8]>, byte_cap: impl Into<CleanLimit>) -> String
                 continue;
             }
             let visible = match c {
-                '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' => ' ',
+                '\t' | '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' => ' ',
                 c if c.is_control() || is_format(c) => continue,
                 c => c,
             };

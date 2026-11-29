@@ -16,6 +16,23 @@ cargo test --locked --all-features       # no network: the TLS test writes a Cli
 cargo run --release --locked --features stream --example depsize   # the size the stream crates add (S0_DEPS.md)
 ```
 
+## Directory and tuner limits
+
+Request radio-browser pages of at most 5,000 rows. The parser also accepts cached
+batches of up to 16,384 rows within 8 MiB. NOAA CCL inputs can contain up to
+8,192 county coverage rows within 4 MiB.
+
+The catalogue keeps up to eight physical transmitters per service and frequency,
+ordered by distance to the refresh centre with station key as the tie-breaker.
+Frequency-only matching searches nearby physical transmitters within 60 km.
+Each directory has a two-million-comparison matching allowance. A call-only
+directory stream can use a unique facility's location for a separate estimated
+channel. Attaching its URL to the licensed entry requires matching frequency
+and location within reach, or the exact P963 URL from Wikidata for that facility.
+
+Supply the UTC second and its millisecond offset on each tuner tick. AM sky
+fading advances at quarter-second game-time boundaries.
+
 ## Dependencies (reviewed 2026-11-28)
 
 Every outside crate is pinned with `=` in `Cargo.toml` (the direct ones) or by the lock files (the rest): this

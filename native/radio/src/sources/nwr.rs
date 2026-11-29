@@ -3,8 +3,19 @@
 use super::*;
 use std::collections::BTreeMap;
 
-const MAX_TRANSMITTERS: usize = 4096;
+const MAX_COVERAGE_ROWS: usize = 8192;
 type Columns = BTreeMap<String, Vec<String>>;
+
+const CALLS: &[&str] = &["CALLSIGN", "CALL", "CALLSIGNS"];
+const FREQUENCIES: &[&str] = &["FREQ", "FREQUENCY", "FREQS"];
+const LATITUDES: &[&str] = &["LAT", "LATITUDE", "SITELAT"];
+const LONGITUDES: &[&str] = &["LON", "LONG", "LONGITUDE", "SITELON"];
+const SITES: &[&str] = &["SITENAME", "SITE", "SITELOC", "NAME"];
+const STATES: &[&str] = &["SITESTATE", "STATE", "ST"];
+const WATTS: &[&str] = &["WATTS", "PWR"];
+const POWER: &[&str] = &["POWER"];
+const STATUS: &[&str] = &["STATUS"];
+const ZONES: &[&str] = &["COUNTY_ZONES", "COUNTYZONE", "ZONES", "ZONE"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Transmitter {
@@ -168,7 +179,7 @@ impl<'a> Input<'a> {
             .starts_with(|c: char| c.is_ascii_digit() || matches!(c, '.' | '+' | '-'));
         let mut values = Vec::new();
         while !self.eat(close) {
-            if values.len() == MAX_TRANSMITTERS {
+            if values.len() == MAX_COVERAGE_ROWS {
                 return Err(ParseError::Limit);
             }
             if !constructor && self.eat(",") {
@@ -189,7 +200,7 @@ impl<'a> Input<'a> {
                 .pop()
                 .and_then(|s| s.parse::<usize>().ok())
                 .ok_or(ParseError::Malformed)?;
-            if length > MAX_TRANSMITTERS {
+            if length > MAX_COVERAGE_ROWS {
                 return Err(ParseError::Limit);
             }
             values.resize_with(length, String::new);
@@ -197,19 +208,81 @@ impl<'a> Input<'a> {
         Ok(values)
     }
 
+    fn column_key(&mut self) -> Option<String> {
+        let line = self.0.split([';', '\r', '\n']).next()?;
+        let mut prefix = Input(line);
+        let mut name = prefix.word().ok()?;
+        if matches!(name, "var" | "let" | "const") {
+            name = prefix.word().ok()?;
+        }
+        let name = name.to_ascii_uppercase();
+        let known = [
+            CALLS,
+            FREQUENCIES,
+            LATITUDES,
+            LONGITUDES,
+            SITES,
+            STATES,
+            WATTS,
+            POWER,
+            STATUS,
+            ZONES,
+        ]
+        .iter()
+        .any(|aliases| aliases.contains(&name.as_str()));
+        if !known {
+            return None;
+        }
+        self.0 = self.0.get(line.len() - prefix.0.len()..)?;
+        Some(name)
+    }
+
+    fn skip_statement(&mut self) {
+        // Ignore semicolons inside quoted metadata in unused columns.
+        let mut quote = None;
+        let mut escaped = false;
+        for (i, c) in self.0.char_indices() {
+            if matches!(c, '\r' | '\n') || c == ';' && quote.is_none() {
+                self.0 = self.0.get(i + 1..).unwrap_or_default();
+                return;
+            }
+            if escaped {
+                escaped = false;
+            } else if let Some(q) = quote {
+                if c == q {
+                    quote = None;
+                }
+                escaped = c == '\\';
+            } else if matches!(c, '\'' | '"' | '`') {
+                quote = Some(c);
+            }
+        }
+        self.0 = "";
+    }
+
     fn columns(mut self) -> Result<Columns> {
         let mut columns = Columns::new();
         self.space()?;
         while !self.0.is_empty() {
-            let mut key = self.word()?;
-            if matches!(key, "var" | "let" | "const") {
-                key = self.word()?;
-            }
-            let key = key.to_ascii_uppercase();
-            if columns.len() == MAX_FIELDS && !columns.contains_key(&key) {
-                return Err(ParseError::Limit);
-            }
+            let Some(key) = self.column_key() else {
+                self.skip_statement();
+                self.space()?;
+                continue;
+            };
+            let after_key = self.0;
             self.space()?;
+            if !self.0.starts_with(['[', '=']) {
+                // A reference or method on a known name is still an unknown
+                // statement. Leave the next line available to the parser.
+                let gap = after_key
+                    .get(..after_key.len() - self.0.len())
+                    .unwrap_or_default();
+                if !gap.contains(['\r', '\n']) {
+                    self.skip_statement();
+                    self.space()?;
+                }
+                continue;
+            }
             if self.eat("[") {
                 self.space()?;
                 let n = self
@@ -218,7 +291,7 @@ impl<'a> Input<'a> {
                     .unwrap_or(self.0.len());
                 let (index, rest) = self.0.split_at(n);
                 let index = index.parse::<usize>().map_err(|_| ParseError::Malformed)?;
-                if index >= MAX_TRANSMITTERS {
+                if index >= MAX_COVERAGE_ROWS {
                     return Err(ParseError::Limit);
                 }
                 self.0 = rest;
@@ -262,29 +335,29 @@ fn field(values: Option<&[String]>, index: usize) -> &str {
 }
 
 pub fn parse(input: &[u8]) -> Result<Vec<Transmitter>> {
-    let text = utf8(input, 2 * MIB)?;
+    let text = utf8(input, 4 * MIB)?;
     let cols = Input(text.trim_start_matches('\u{feff}')).columns()?;
     let col = |names: &[&str]| {
         names
             .iter()
             .find_map(|name| cols.get(*name).map(Vec::as_slice))
     };
-    let calls = col(&["CALLSIGN", "CALL", "CALLSIGNS"]).ok_or(ParseError::Malformed)?;
-    let freqs = col(&["FREQ", "FREQUENCY", "FREQS"]).ok_or(ParseError::Malformed)?;
-    let lats = col(&["LAT", "LATITUDE", "SITELAT"]).ok_or(ParseError::Malformed)?;
-    let lons = col(&["LON", "LONG", "LONGITUDE", "SITELON"]).ok_or(ParseError::Malformed)?;
+    let calls = col(CALLS).ok_or(ParseError::Malformed)?;
+    let freqs = col(FREQUENCIES).ok_or(ParseError::Malformed)?;
+    let lats = col(LATITUDES).ok_or(ParseError::Malformed)?;
+    let lons = col(LONGITUDES).ok_or(ParseError::Malformed)?;
     if [freqs.len(), lats.len(), lons.len()]
         .iter()
         .any(|&n| n != calls.len())
     {
         return Err(ParseError::Malformed);
     }
-    let sites = col(&["SITENAME", "SITE", "SITELOC", "NAME"]);
-    let states = col(&["SITESTATE", "STATE", "ST"]);
-    let watts = col(&["WATTS"]);
-    let powers = watts.or_else(|| col(&["PWR", "POWER"]));
-    let status = col(&["STATUS"]);
-    let zones = col(&["COUNTY_ZONES", "COUNTYZONE", "ZONES", "ZONE"]);
+    let sites = col(SITES);
+    let states = col(STATES);
+    let watts = col(WATTS);
+    let powers = watts.or_else(|| col(POWER));
+    let status = col(STATUS);
+    let zones = col(ZONES);
     let mut rows = Vec::new();
     for (i, (((call, freq), lat), lon)) in calls.iter().zip(freqs).zip(lats).zip(lons).enumerate() {
         let Some(call) = source_id("nwr", &call.trim().to_ascii_uppercase()) else {

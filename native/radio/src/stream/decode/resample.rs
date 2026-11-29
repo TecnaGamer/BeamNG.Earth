@@ -28,12 +28,12 @@ impl Resampler {
                 for (i, w) in row.iter_mut().enumerate() {
                     let x = i as f64 - (TAPS / 2 - 1) as f64 - frac;
                     let window = 0.42
-                        + 0.5 * (2.0 * PI * x / TAPS as f64).cos()
-                        + 0.08 * (4.0 * PI * x / TAPS as f64).cos();
+                        + 0.5 * libm::cos(2.0 * PI * x / TAPS as f64)
+                        + 0.08 * libm::cos(4.0 * PI * x / TAPS as f64);
                     let sinc = if x == 0.0 {
                         cutoff
                     } else {
-                        (PI * cutoff * x).sin() / (PI * x)
+                        libm::sin(PI * cutoff * x) / (PI * x)
                     };
                     *w = (window * sinc) as f32;
                 }

@@ -1,4 +1,5 @@
-//! radio-browser station search and byuuid responses.
+//! radio-browser station search and byuuid responses. Request pages of at most
+//! 5,000 rows. The parser also accepts larger cached batches within its caps.
 use super::*;
 use serde_json::Value;
 

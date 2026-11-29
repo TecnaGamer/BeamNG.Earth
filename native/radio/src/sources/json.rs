@@ -1,32 +1,36 @@
-//! Bound the JSON tree before serde_json allocates it. The scan counts encoded
-//! string bytes, commas and containers even in fields the source does not use.
+//! Bound the JSON tree before serde_json allocates it. The scan counts
+//! commas and containers even in fields the source does not use.
 //! serde_json then validates the full grammar at a known small maximum depth.
 use super::*;
 use serde_json::Value;
 
 pub(super) fn document(input: &[u8], cap: usize) -> Result<Value> {
     let mut containers = Vec::new();
-    let mut string_bytes = None;
+    let mut in_string = false;
     let mut escaped = false;
     let mut nodes = 0;
+    let mut objects = 0;
     for &b in bounded(input, cap)? {
-        if let Some(n) = &mut string_bytes {
+        if in_string {
             if !escaped && b == b'"' {
-                string_bytes = None;
+                in_string = false;
             } else {
-                *n += 1;
-                if *n > MAX_FIELD_BYTES {
-                    return Err(ParseError::Limit);
-                }
                 escaped = !escaped && b == b'\\';
             }
             continue;
         }
         match b {
-            b'"' => string_bytes = Some(0),
+            b'"' => in_string = true,
             b'[' | b'{' => {
                 if containers.len() >= 24 {
                     return Err(ParseError::Limit);
+                }
+                if b == b'{' {
+                    // Tiny maps have a high allocation cost per input byte.
+                    objects += 1;
+                    if objects > cap / 64 {
+                        return Err(ParseError::Limit);
+                    }
                 }
                 let max = if b == b'[' { MAX_ROWS } else { MAX_FIELDS };
                 containers.push((b, max));
@@ -48,7 +52,9 @@ pub(super) fn document(input: &[u8], cap: usize) -> Result<Value> {
             }
             _ => {}
         }
-        if nodes > 300_000 {
+        // One structural token per eight budgeted bytes allows a full
+        // radio-browser page while bounding tiny, densely nested values.
+        if nodes > cap / 8 {
             return Err(ParseError::Limit);
         }
     }

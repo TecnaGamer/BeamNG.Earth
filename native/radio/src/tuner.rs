@@ -57,6 +57,8 @@ pub struct Pose {
 pub struct Tick<'a> {
     pub dt_s: f64,
     pub utc_seconds: i64,
+    /// Milliseconds within this game UTC second (0–999).
+    pub utc_millis: u16,
     /// None means no new position fix. The previous fix expires after 3 s.
     pub pose: Option<Pose>,
     pub cover_fraction: f64,
@@ -98,28 +100,49 @@ pub struct Reception {
 
 #[derive(Clone, Copy)]
 struct Fading {
-    state: u64,
+    seed: u64,
+    step: Option<i64>,
     db: f64,
 }
 
 impl Fading {
     fn new(seed: u64) -> Self {
         Self {
-            state: seed,
+            seed,
+            step: None,
             db: 0.0,
         }
     }
-    fn uniform(&mut self) -> f64 {
-        self.state = self.state.wrapping_add(0x9e3779b97f4a7c15);
-        ((mix(self.state) >> 12) as f64 + 0.5) / (1_u64 << 52) as f64
+
+    fn gaussian(&self, step: i64) -> f64 {
+        let key = self.seed ^ mix(step as u64);
+        let uniform = |bits: u64| ((mix(bits) >> 12) as f64 + 0.5) / (1_u64 << 52) as f64;
+        sqrt(-2.0 * log(uniform(key))) * cos(std::f64::consts::TAU * uniform(!key))
     }
-    // Exact OU transition, stationary standard deviation 6 dB, correlation time 5 s.
-    fn advance(&mut self, dt: f64) -> f64 {
-        if dt > 0.0 {
-            let gaussian =
-                sqrt(-2.0 * log(self.uniform())) * cos(std::f64::consts::TAU * self.uniform());
-            self.db = exp(-dt / 5.0) * self.db + 6.0 * sqrt(-expm1(-2.0 * dt / 5.0)) * gaussian;
+
+    fn advance(&mut self, step: i64) -> f64 {
+        if self.step == Some(step) {
+            return self.db;
         }
+        // Reconstruct from the previous 64 s block on first tune, rewind or
+        // block change. Residual history there decays by at least exp(-64/5).
+        // The same absolute step gives the same bits on every receiver.
+        const BLOCK: i64 = 256;
+        let block = step.div_euclid(BLOCK);
+        let start = match self.step {
+            Some(old) if old < step && old.div_euclid(BLOCK) == block => old + 1,
+            _ => {
+                self.db = 0.0;
+                (block * BLOCK).saturating_sub(BLOCK)
+            }
+        };
+        // Exact quarter-second OU transition (5 s correlation time, 6 dB RMS).
+        let decay = exp(-0.25 / 5.0);
+        let sigma = 6.0 * sqrt(-expm1(-0.5 / 5.0));
+        for n in start..=step {
+            self.db = decay * self.db + sigma * self.gaussian(n);
+        }
+        self.step = Some(step);
         self.db
     }
 }
@@ -155,7 +178,7 @@ struct Signal {
 }
 
 impl Environment {
-    fn signal(&self, st: Station, fading: Option<(&mut Fading, f64)>) -> Signal {
+    fn signal(&self, st: Station, fading: Option<(&mut Fading, i64)>) -> Signal {
         let km = self.rx.distance_km(st.position);
         let mut night = 0.0;
         let field = match st.service {
@@ -163,8 +186,8 @@ impl Environment {
                 night = self.sun.path_night(self.rx, st.position);
                 let mut fade = 0.0;
                 if km > 150.0 && night > 0.2 && st.kw >= 0.5 {
-                    if let Some((sky, dt)) = fading {
-                        fade = sky.advance(dt) * night;
+                    if let Some((sky, step)) = fading {
+                        fade = sky.advance(step) * night;
                     }
                 }
                 am_field_dbu(st.kw, st.khz, km, night, fade)
@@ -649,6 +672,10 @@ impl Tuner {
     /// Updates only the tuned channel on ordinary ticks. A scan dwell boundary
     /// also walks the band's sorted channel groups. All work buffers are fixed size.
     pub fn tick(&mut self, input: Tick<'_>) -> Reception {
+        let step = input
+            .utc_seconds
+            .saturating_mul(4)
+            .saturating_add(i64::from(input.utc_millis.min(999) / 250));
         let (teleported, elapsed) = self.advance(input);
         let service = self.band.service();
         let mut out = Reception {
@@ -682,7 +709,7 @@ impl Tuner {
             .partition_point(|e| (e.station.service, e.station.khz) <= dial);
         let mut channel = Channel::default();
         for e in &mut self.entries[start..end] {
-            let s = env.signal(e.station, Some((&mut e.sky, elapsed)));
+            let s = env.signal(e.station, Some((&mut e.sky, step)));
             e.warming = s.playable && s.q > 0.0 && s.db > e.last_db;
             e.last_db = s.db;
             channel.add(s, self.locked);

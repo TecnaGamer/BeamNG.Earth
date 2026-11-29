@@ -35,6 +35,14 @@ impl Position {
         })
     }
 
+    // A 64 km cube in Earth-centred coordinates. Sites within 60 km
+    // always occupy the same or neighbouring cubes, even across the date line.
+    #[cfg(feature = "db")]
+    pub(crate) fn match_cell(self) -> [i16; 3] {
+        self.xyz
+            .map(|axis| libm::floor(axis * EARTH_KM / 64.0) as i16)
+    }
+
     pub fn distance_km(self, other: Self) -> f64 {
         // Chord length is well conditioned for the metre-scale teleport and terrain inputs.
         let [x, y, z] = self.xyz;
@@ -72,7 +80,8 @@ impl Sun {
         let seconds = 21.448 - t * (46.815 + t * (0.00059 - 0.001813 * t));
         let tilt = (23.0 + (26.0 + seconds / 60.0) / 60.0 + 0.00256 * cos(omega)).to_radians();
         let decl = asin(sin(tilt) * sin(lambda));
-        let y = tan(tilt / 2.0).powi(2);
+        let half_tan = tan(tilt / 2.0);
+        let y = half_tan * half_tan;
         let equation = y * sin(2.0 * l) - 2.0 * e * sin(m) + 4.0 * e * y * sin(m) * cos(2.0 * l)
             - 0.5 * y * y * sin(4.0 * l)
             - 1.25 * e * e * sin(2.0 * m);
@@ -162,7 +171,8 @@ pub fn am_sky_dbu(kw: f64, distance_km: f64, night: f64) -> f64 {
     {
         return NO_FIELD;
     }
-    let envelope = exp(-0.5 * (log(distance_km / 700.0) / 0.8).powi(2));
+    let log_distance = log(distance_km / 700.0) / 0.8;
+    let envelope = exp(-0.5 * log_distance * log_distance);
     let onset = ((distance_km - 120.0) / 250.0).min(1.0);
     (20.0 * log10(96.0 * sqrt(kw) * envelope * onset * night.min(1.0))).max(NO_FIELD)
 }

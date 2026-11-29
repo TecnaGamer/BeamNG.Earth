@@ -200,6 +200,7 @@ fn tick(km: f64, dt: f64) -> Tick<'static> {
     Tick {
         dt_s: dt,
         utc_seconds: NOON,
+        utc_millis: 0,
         pose: Some(Pose {
             position: at_km(km),
             speed_mps: 10.,
@@ -426,8 +427,9 @@ fn nighttime_ou_repeatable_per_seed_and_teleport_restarts_it() {
     let mut b = make(123);
     let mut c = make(124);
     assert_eq!(a.tick(tick(0., 0.)).q, 0.);
-    let night = |km, dt| Tick {
-        utc_seconds: MIDNIGHT,
+    let night = |km, dt, step: i64| Tick {
+        utc_seconds: MIDNIGHT + step / 4,
+        utc_millis: (step % 4 * 250) as u16,
         ..tick(km, dt)
     };
     b.tick(tick(0., 0.));
@@ -435,23 +437,49 @@ fn nighttime_ou_repeatable_per_seed_and_teleport_restarts_it() {
     let mut diverged = false;
     let mut varied = false;
     let mut prev = 0.;
-    for _ in 0..40 {
-        let r = a.tick(night(0., 0.25));
-        assert_eq!(r, b.tick(night(0., 0.25)));
-        diverged |= r.q != c.tick(night(0., 0.25)).q;
+    for step in 0..40 {
+        let r = a.tick(night(0., 0.25, step));
+        assert_eq!(r, b.tick(night(0., 0.25, step)));
+        diverged |= r.q != c.tick(night(0., 0.25, step)).q;
         varied |= prev > 0. && r.q != prev;
         assert_eq!(r.stereo, 0.);
         prev = r.q;
     }
     assert!(diverged && varied);
-    let jumped = a.tick(night(3., 0.25));
+    let jumped = a.tick(night(3., 0.25, 40));
     let mut fresh = make(123);
-    let clean = fresh.tick(night(3., 0.));
+    let clean = fresh.tick(night(3., 0., 40));
     assert!(jumped.teleported && jumped.burst && jumped.q > 0.);
     assert_eq!(jumped.q, clean.q);
-    for _ in 0..10 {
-        assert_eq!(a.tick(night(3., 0.25)), fresh.tick(night(3., 0.25)));
+    for step in 41..51 {
+        assert_eq!(
+            a.tick(night(3., 0.25, step)),
+            fresh.tick(night(3., 0.25, step))
+        );
     }
+}
+
+#[test]
+fn sky_fading_is_identical_at_30_and_60_ticks_per_game_second() {
+    let samples = |fps: i64| {
+        let mut tuner = tuner(&[station(65, Service::Am, 1000, 700., 40.)]);
+        tuner.set_band(Band::Am);
+        let mut quality = Vec::new();
+        for frame in 0..=70 * fps {
+            let rx = tuner.tick(Tick {
+                utc_seconds: MIDNIGHT + frame / fps,
+                utc_millis: (frame % fps * 1000 / fps) as u16,
+                ..tick(0., 1. / fps as f64)
+            });
+            if frame % (fps / 30) == 0 {
+                quality.push(rx.q);
+            }
+        }
+        quality
+    };
+    let slow = samples(30);
+    assert!(slow.windows(2).any(|p| p[0] != p[1]));
+    assert_eq!(slow, samples(60));
 }
 
 #[test]
@@ -585,4 +613,36 @@ fn leap_between_audible_transmitters_abandons_capture_hold() {
     assert!(jumped.teleported && jumped.burst);
     assert_eq!(jumped.primary, Some(2));
     assert_eq!(jumped.handoff_remaining_s, 0.);
+}
+
+#[cfg(feature = "db")]
+#[test]
+#[ignore = "local release timing for an eight-carrier night-time AM channel"]
+fn capped_channel_tick_timing() {
+    use radio::db::build::MAX_COCHANNEL;
+    use std::time::Instant;
+    let stations: Vec<_> = (0..MAX_COCHANNEL)
+        .map(|i| station(i as u64, Service::Am, 1000, 700. + i as f64, 40.))
+        .collect();
+    let mut t = tuner(&stations);
+    t.set_band(Band::Am);
+    let mut samples = Vec::new();
+    for step in 0..4096 {
+        let input = Tick {
+            utc_seconds: MIDNIGHT + step / 4,
+            utc_millis: (step % 4 * 250) as u16,
+            ..tick(0., 0.25)
+        };
+        let start = Instant::now();
+        std::hint::black_box(t.tick(input));
+        samples.push(start.elapsed());
+    }
+    samples.sort_unstable();
+    println!(
+        "{MAX_COCHANNEL} AM carriers over {} ticks, median {:?}, p99 {:?}, max {:?}",
+        samples.len(),
+        samples[samples.len() / 2],
+        samples[samples.len() * 99 / 100],
+        samples.last().unwrap()
+    );
 }

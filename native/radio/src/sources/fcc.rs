@@ -45,7 +45,8 @@ fn axis(fields: &[&str], negative: &str, positive: &str) -> Option<f64> {
     let deg = d.parse::<u16>().ok()?;
     let min = m.parse::<u8>().ok()?;
     let sec = s.parse::<f64>().ok()?;
-    if min >= 60 || !(0.0..60.0).contains(&sec) {
+    // The exports round seconds to tenths and can print 60.0.
+    if min >= 60 || !(0.0..=60.0).contains(&sec) {
         return None;
     }
     let value = f64::from(deg) + f64::from(min) / 60.0 + sec / 3600.0;
@@ -70,36 +71,21 @@ fn record(f: &[&str], band: Band) -> Option<Licence> {
     };
     let service_field = clean(get(3), NAME_CAP);
     if !(service_field == service
-        || band == Band::Fm && matches!(service_field.as_str(), "FL" | "FS" | "FX" | "FB"))
+        || band == Band::Fm && matches!(service_field.as_str(), "FA" | "FL" | "FS" | "FX" | "FB"))
     {
         return None;
     }
     let power = |i| quantity(get(i), &[("kW", 1.0), ("W", 0.001)]).filter(|&v| v >= 0.0);
     let height = |i| quantity(get(i), &[("m", 1.0)]);
-    // In the FM layout the class follows the channel. In AM the
-    // corresponding field carries the hours, followed by the class.
-    let class = match band {
-        Band::Fm
-            if matches!(
-                get(6),
-                "A" | "B" | "B1" | "C" | "C0" | "C1" | "C2" | "C3" | "D" | "L1" | "L2"
-            ) =>
-        {
-            get(6)
-        }
-        _ => get(7),
-    };
-    let facility_id = get(13)
-        .parse::<u32>()
-        .ok()
-        .or_else(|| get(8).parse().ok())
-        .filter(|&n| n > 0);
+    // list=4 starts with an empty field. Field 13 is the application file
+    // number. The facility ID follows the engineering fields in both layouts.
+    let facility_id = get(18).parse::<u32>().ok().filter(|&n| n > 0);
     Some(Licence {
         call,
         facility_id,
         frequency: Frequency::new(band, quantity(get(2), &[(unit, 1.0)])?)?,
         service: service_field,
-        class: clean(class, NAME_CAP),
+        class: clean(get(7), NAME_CAP),
         status: clean(get(9), NAME_CAP),
         city: clean(get(10), NAME_CAP),
         state: clean(get(11), NAME_CAP),
@@ -167,6 +153,8 @@ pub fn parse(input: &[u8], band: Band) -> Result<Vec<Licence>> {
             rows.push(row);
         }
     }
+    // The reference exports contain only pipe records. Until a nonblank
+    // empty-cell response is confirmed, surface unexpected text as malformed.
     if records == 0 && !input.trim_ascii().is_empty() {
         return Err(ParseError::Malformed);
     }

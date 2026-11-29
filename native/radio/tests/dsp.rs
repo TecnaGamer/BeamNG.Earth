@@ -24,7 +24,7 @@ fn wave(i: usize, hz: f64) -> f32 {
 fn power(frames: &[[f32; 2]]) -> f64 {
     frames
         .iter()
-        .map(|&[l, _]| f64::from(l).powi(2))
+        .map(|&[l, _]| f64::from(l) * f64::from(l))
         .sum::<f64>()
         / frames.len() as f64
 }
@@ -94,7 +94,8 @@ fn am_broadband_stopband_power_including_static() {
         let (mut pass, mut stop) = (0.0, 0.0);
         for bin in 1..=N / 2 {
             let hz = bin as f64 * RATE as f64 / N as f64;
-            let energy = amplitude(&block, hz).powi(2);
+            let amp = amplitude(&block, hz);
+            let energy = amp * amp;
             if hz <= 4500.0 {
                 pass += energy;
             }
