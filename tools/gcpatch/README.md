@@ -194,7 +194,7 @@ Engine facts found on the way: physics run 2 frames behind (dtSim of frame k = d
 more than 50 ms in a frame (a longer dtReal loses the rest).
 
 ## Windows: the launcher patches the running game (`enginepatch.py`)
-Windows has no LD_PRELOAD. The launcher (`enginepatch.py`, imported by `launcher.py` on Windows and under Wine)
+Windows has no LD_PRELOAD. The launcher (`enginepatch.py`, imported by `app/launcher.py` on Windows and under Wine)
 waits for `BeamNG.drive.x64.exe`, opens it with the documented debugging API (OpenProcess with VM read / write /
 operation rights) and:
 
@@ -300,7 +300,7 @@ Now:
   function, update the replacement if needed, and regenerate the header from the new executable.
 
 ## Install
-The Linux download (the AppImage) and `python3 launcher.py` start the game with this library already preloaded:
+The Linux download (the AppImage) and `python3 app/launcher.py` start the game with this library already preloaded:
 nothing to install. By hand, for a game started from Steam:
 ```sh
 tools/gcpatch/build.sh
@@ -321,5 +321,5 @@ It contains one line, such as `applied: grass kept across terrain block moves (B
 
 ## Turn off
 Remove the launch option (all patches), or add `BNGEARTH_GCPATCH_OFF=1` / `BNGEARTH_TEXKEEP_OFF=1` /
-`BNGEARTH_TERFAST_OFF=1` / `BNGEARTH_DTSMOOTH_OFF=1` in front of it (one patch). `python3 launcher.py --no-gcpatch` starts the game without the
+`BNGEARTH_TERFAST_OFF=1` / `BNGEARTH_DTSMOOTH_OFF=1` in front of it (one patch). `python3 app/launcher.py --no-gcpatch` starts the game without the
 library.

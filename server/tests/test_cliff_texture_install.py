@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))   # app/: the launcher's own modules
 import modtextures
 from tools.import_cliff_textures import texture_requirements
 

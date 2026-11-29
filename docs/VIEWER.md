@@ -189,7 +189,7 @@ the language from the country under the camera).
 
 ## Run
 
-1. Start earthd as usual (`run_server.bat` / `run_server.sh`, or `python3 server/earthd.py ...`).
+1. Start earthd as usual (`scripts/run_server.bat` / `scripts/run_server.sh`, or `python3 server/earthd.py ...`).
    The game does not need to run, and it may: the viewer is a separate connection.
 2. `run_viewer.bat` / `run_viewer.sh` (builds with cargo the first time), or:
 
@@ -203,7 +203,7 @@ the language from the country under the camera).
    teleports on load, and the last place is remembered. Press `/` to search.
 
 If earthd isn't running, the page says so and offers **Start the world server**. That button
-(`POST /api/earthd/start`, `src/launch.rs`) runs `run_server.bat` in a window of its own (Linux: a
+(`POST /api/earthd/start`, `src/launch.rs`) runs `scripts/run_server.bat` in a window of its own (Linux: a
 terminal when one is found, else the background with `earthd-viewer.log`; macOS: Terminal), and the
 page connects as soon as earthd answers. Closing that window stops the server. The button is only
 offered for an earthd on this computer, and the endpoint refuses requests from any other page

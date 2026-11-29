@@ -13078,10 +13078,11 @@ def prune_own_caches(cache_dir, started=None):
 
 
 def _app_modules():
-    """apppaths and bmplaunch: beside launcher.py, one folder up (the packaged app: in the bundle)."""
+    """apppaths and bmplaunch: app/, one folder up from server/ (the packaged app: in the bundle)."""
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    if root not in sys.path:
-        sys.path.append(root)
+    for folder in (os.path.join(root, "app"), root):
+        if folder not in sys.path:
+            sys.path.append(folder)
     import apppaths
     import bmplaunch
     return apppaths, bmplaunch

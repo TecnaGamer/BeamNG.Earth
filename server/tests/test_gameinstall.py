@@ -15,6 +15,7 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))   # app/: the launcher's own modules
 import apppaths  # noqa: E402
 import bmplaunch  # noqa: E402
 import gameinstall  # noqa: E402
@@ -500,7 +501,7 @@ class BeammpBesideEveryModeTest(Tmp):
 
 class CliTest(unittest.TestCase):
     def test_launch_flag(self):
-        src = (ROOT / "launcher.py").read_text(encoding="utf-8")
+        src = (ROOT / "app" / "launcher.py").read_text(encoding="utf-8")
         self.assertIn('"--launch", choices=["auto", "steam", "direct"]', src)
         self.assertIn('"--choose-game"', src)
 

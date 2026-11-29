@@ -85,7 +85,7 @@ def main():
         time.sleep(30)                          # (Steam finishing its own bookkeeping)
 
     log = open(os.path.join(a.out, "launcher.log"), "w")
-    subprocess.Popen([sys.executable, os.path.join(ROOT, "launcher.py"), "--no-terminal"], cwd=ROOT,
+    subprocess.Popen([sys.executable, os.path.join(ROOT, "app", "launcher.py"), "--no-terminal"], cwd=ROOT,
                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     if not wait_for(lambda: lua("return 1").strip() == "1", 600):
         say("- FAIL: the game's MCP server did not answer within 10 min (MCP off after the update? the game did "

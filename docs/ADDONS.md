@@ -587,7 +587,7 @@ A `companion` entry with `run` options is installed and run from the page:
 | `lan` | it serves the player's Wi-Fi too (a phone): the page shows the address to type there |
 
 Install copies the release's Python file (checked against GitHub's SHA-256) into `<data>/addons/<id>/`. **Start** runs
-it with BeamNG.Earth's own Python (`BeamNG.Earth --run-addon FILE ARGS`; the dev tree: `python3 launcher.py
+it with BeamNG.Earth's own Python (`BeamNG.Earth --run-addon FILE ARGS`; the dev tree: `python3 app/launcher.py
 --run-addon ...`), so players need no Python, with the companion feed's address in `BNE_FEED`; it ends with the server,
 and its output goes to `run.log` beside it. **Starts with BeamNG.Earth** starts it when the server starts. A companion
 entry without `run` is downloads only.

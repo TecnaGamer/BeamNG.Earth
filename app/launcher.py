@@ -40,10 +40,16 @@ import threading
 import time
 
 import apppaths
+import console
 import gameinstall
 
 FROZEN = getattr(sys, "frozen", False)
-ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
+APP = os.path.dirname(os.path.abspath(__file__))            # this folder: the launcher's own modules
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(APP)   # the project, app/ one level down
+if not FROZEN and APP not in sys.path:      # (python app/launcher.py already has it; a restart from elsewhere does not)
+    sys.path.insert(0, APP)
+
+screen = console.screen
 IS_WIN = os.name == "nt"
 APP_ID = "284160"
 GAME_EXE_LINUX = os.path.join("BinLinux", "BeamNG.drive.x64")
@@ -95,26 +101,27 @@ def ensure_ca_certs():
 
 
 def _out(text):
-    try:
-        print(text, flush=True)
-    except (OSError, ValueError):       # the terminal window already closed
-        pass
+    screen.write(text)
 
 
 def say(msg=""):
-    """A line of the launcher's own (indented under the title; the user, 2026-10-17: 'easier to read')."""
+    """A line of the launcher's own (indented under the report; the user, 2026-10-17: 'easier to read')."""
     _out(f"  {msg}" if msg else "")
 
 
-def row(label, value):
-    """A status line: label in a column, then its value."""
-    _out(f"  {label:<14}{value}")
+def row(label, value, state="ok"):
+    """A step of the report: the label in its column and what it came to (console.py)."""
+    screen.step(label.lower(), value, state)
 
 
 def title(text):
-    _out("")
-    _out(f"  {text}")
-    _out("  " + "-" * max(24, len(text)))
+    """The wordmark line (run() shows it once, with the version)."""
+    screen.banner(text.split()[-1] if text else "")
+
+
+def waiting(label, value=""):
+    """A spinner while the work goes on (console.waiting): use as ``with waiting("mod", "checking") as w:``."""
+    return screen.waiting(label, value)
 
 
 DISCORD = "https://discord.gg/tgf"
@@ -124,18 +131,11 @@ def support_notice(multiplayer=False):
     """Where to get help (the BeamMP team, 2026-10-27: players kept asking them about BeamNG.Earth): the Discord once at
     every start; once BeamMP is up, what it means for multiplayer (said once each: the user, 2026-10-27)."""
     if not multiplayer:
-        say("Join the TGForever Discord to chat, get help, report bugs or help develop")
-        say(f"the mod: {DISCORD}")
+        screen.note(f"help, bugs and chat: {DISCORD}")
         return
-    _out("")
-    _out("  " + "=" * 78)
-    _out("  BeamNG.Earth is not like a normal BeamNG mod: it needs this app running")
-    _out("  next to the game. If something is not working in multiplayer, it is almost")
-    _out("  certainly a BeamNG.Earth problem, not a BeamMP one: ask on the TGForever")
-    _out("  Discord above, and do NOT contact the BeamMP team or open BeamMP support")
-    _out("  tickets about it.")
-    _out("  BeamNG.Earth servers are in the \"BeamNG.Earth\" tab of BeamMP's server browser.")
-    _out("  " + "=" * 78)
+    screen.block("Multiplayer: ask BeamNG.Earth, not the BeamMP team",
+                 ["This app must run beside the game; a BeamMP problem here is almost always a BeamNG.Earth one.",
+                  f"Ask on the Discord ({DISCORD}); servers are in BeamMP's \"BeamNG.Earth\" tab."], state="warn")
 
 
 def memory_notice(notice=None):
@@ -152,24 +152,13 @@ def memory_notice(notice=None):
     if not notice:
         return False
     head, text = notice
-    _out("")
-    _out("  " + "=" * 78)
-    _out(f"  {head}:")
-    for line in textwrap.wrap(text, 76):
-        _out(f"  {line}")
-    _out("  " + "=" * 78)
+    screen.block(head, [text], state="warn")
     return True
 
 
 def problem(msg, hint=None):
     """Something that stops the start: set apart, with what to do about it."""
-    import textwrap
-    _out("")
-    _out("  Problem: " + "\n           ".join(textwrap.wrap(msg, 78)))
-    if hint:
-        for line in textwrap.wrap(hint, 78):
-            _out(f"           {line}")
-    _out("")
+    screen.block("Problem: " + msg, [hint] if hint else [], state="bad")
 
 
 # where the launcher keeps its files and remembered choices (app.json: cacheDir, gameDir), shared with the server's
@@ -2726,7 +2715,7 @@ def beammp_up(user_dir, build, args, launch=None):
 
 def run(args):
     import install
-    title(f"BeamNG.Earth {install.version()}")
+    screen.banner(install.version())
     support_notice()
     pick = overture_pick(args)          # (decided while the start goes on; every server of this session gets it)
     if update_at_start(args):           # the new copy runs now (in its own window)
@@ -2918,6 +2907,11 @@ def run(args):
             import bmplaunch
             bmplaunch.stop(beammp)
         stop_server(server)
+        try:                        # the digests this start proved (app/filehash.py): the next start does not read them
+            import filehash
+            filehash.save()
+        except Exception:
+            pass                    # (never in the way of stopping the server)
 
 
 if __name__ == "__main__":

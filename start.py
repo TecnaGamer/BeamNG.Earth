@@ -18,6 +18,9 @@ import sys
 import install
 
 ROOT = install.ROOT
+APP = os.path.join(ROOT, "app")             # the launcher's modules (apppaths, cliffstock, launcher)
+if APP not in sys.path:
+    sys.path.insert(0, APP)
 EARTHD = os.path.join(ROOT, "server", "earthd.py")
 
 # The recommended options. Ones the server does not know (an older or newer server) are left out.
@@ -33,15 +36,29 @@ RECOMMENDED = [
 
 
 def server_flags(py):
+    """The switches server/earthd.py's parser takes.
+
+    Read from its source, not by running it: asking the server itself (``earthd.py --help``) started an interpreter,
+    imported numpy, DuckDB and a hundred modules and threw them away, some 0.7 s on every start and again on every
+    restart, to learn which of seven switches exist. An Earthd whose source cannot be read is asked as before.
+    """
+    try:
+        with open(EARTHD, encoding="utf-8", errors="replace") as f:
+            source = f.read()
+        flags = {m.group(1) for m in re.finditer(r'add_argument\(\s*"(--[A-Za-z0-9-]+)"', source)}
+        if flags:
+            return flags
+    except OSError:
+        pass
     r = subprocess.run([py, EARTHD, "--help"], capture_output=True, text=True, errors="replace", cwd=ROOT)
     if r.returncode != 0:
         install.fail("the server does not start:\n" + (r.stderr or r.stdout).strip() +
                      "\n  Run the installer again: python install.py")
-    return r.stdout
+    return {m.group(1) for m in re.finditer(r"--[A-Za-z0-9-]+", r.stdout)}
 
 
 def has_flag(help_text, flag):
-    return re.search(re.escape(flag) + r"(?![\w-])", help_text) is not None
+    return flag in help_text
 
 
 def main():
@@ -78,11 +95,11 @@ def main():
         install.say("Python packages: checking the server's packages ...")
         install.setup_venv(dry_run=False)
 
-    help_text = server_flags(py)
+    flags = server_flags(py)
     cmd = [py, EARTHD, "--user-dir", user_dir]
     skipped = []
     for flag, value in RECOMMENDED:
-        if has_flag(help_text, flag):
+        if has_flag(flags, flag):
             cmd += [flag, value]
         else:
             skipped.append(flag)
@@ -91,7 +108,7 @@ def main():
     # anonymous usage reports (server/telemetry.py), as the app's launcher: BNE_TELEMETRY=off turns them off
     telemetry = os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no") \
         and not os.environ.get("CI")        # (never the CI's or a test's servers: they are not players)
-    if telemetry and has_flag(help_text, "--telemetry") and "--offline" not in extra and "--telemetry" not in extra:
+    if telemetry and has_flag(flags, "--telemetry") and "--offline" not in extra and "--telemetry" not in extra:
         cmd += ["--telemetry", "on"]
 
     base_env = dict(os.environ)

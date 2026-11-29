@@ -22,7 +22,7 @@ import zipfile
 log = logging.getLogger("addons")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-LAUNCHER = os.path.join(os.path.dirname(HERE), "launcher.py")
+LAUNCHER = os.path.join(os.path.dirname(HERE), "app", "launcher.py")
 STATE = "installed.json"
 LOG = "run.log"
 LOG_MAX = 4 << 20           # a run's log is cut back to its last part past this many bytes (at the next start)

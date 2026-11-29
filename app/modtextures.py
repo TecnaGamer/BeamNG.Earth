@@ -21,7 +21,10 @@ import os
 import sys
 import time
 
-ROOT = os.path.dirname(os.path.abspath(__file__))
+import filehash
+
+HERE = os.path.dirname(os.path.abspath(__file__))              # app/ (the bundle's root once packaged)
+ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(HERE)  # the project, app/ one level down
 SOURCES = os.path.join(ROOT, "mod", "texture_sources")
 MANIFEST = os.path.join(SOURCES, "textures.json")
 STAMP = ".bne_textures.json"
@@ -60,11 +63,8 @@ def manifest(path=MANIFEST):
 
 
 def _sha256_file(path):
-    h = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-    return h.hexdigest()
+    """The file's SHA-256 (app/filehash.py: an unchanged file is not read again from one start to the next)."""
+    return filehash.sha256_file(path)
 
 
 def plan(sources=SOURCES, entries=None, *, env=None):

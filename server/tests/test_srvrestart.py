@@ -26,6 +26,7 @@ HERE = Path(__file__).resolve().parent
 SERVER = HERE.parent
 ROOT = SERVER.parent
 sys.path.insert(0, str(SERVER))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))   # app/: the launcher's own modules
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 

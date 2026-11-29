@@ -8,6 +8,7 @@ from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, ".."))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "app"))   # app/: the launcher's own modules
 sys.path.insert(0, os.path.join(HERE, "..", ".."))
 import apppaths  # noqa: E402
 import earthd  # noqa: E402

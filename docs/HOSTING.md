@@ -9,8 +9,8 @@ who builds it, how it is cached, and what it costs. It is written for two groups
 You do not need any of this to play. The game works without the project's CDN: every dataset on it has a fallback
 to the original open sources, so the CDN only makes the world load faster and takes load off those sources.
 
-Related pages: [SOURCES.md](../SOURCES.md) (every host the client talks to, as players see it),
-[TELEMETRY.md](../TELEMETRY.md) (what the collector receives and keeps), [hosting/](../hosting/README.md) (the
+Related pages: [SOURCES.md](SOURCES.md) (every host the client talks to, as players see it),
+[TELEMETRY.md](TELEMETRY.md) (what the collector receives and keeps), [hosting/](../hosting/README.md) (the
 deploy script, service wrapper and unit files).
 
 ## Contents
@@ -402,7 +402,7 @@ small always-on Linux box behind a reverse proxy with TLS, at `https://earth.tgf
 | endpoint | what |
 |---|---|
 | `POST /announce`, `GET /servers` | the BeamMP server list shown in the game's BeamNG.Earth tab. A server can only list itself: the address is the one the request comes from. Kept in memory only. |
-| `POST /telemetry` | the anonymous usage and performance reports ([TELEMETRY.md](../TELEMETRY.md)), added to totals; individual reports are not kept |
+| `POST /telemetry` | the anonymous usage and performance reports ([TELEMETRY.md](TELEMETRY.md)), added to totals; individual reports are not kept |
 | `GET /players`, `/performance`, `/stats...` | the public statistics pages, built from those totals |
 | `POST /report` | player reports sent from the in-game reporter. **Private** and **rate-limited** (TELEMETRY.md, "Reports you send") |
 | `POST /aerial/request`, `GET /aerial/status` | the front door for [on-demand aerial builds](#the-on-demand-aerial-builder) |
@@ -578,7 +578,7 @@ with `{"lidarz": {"enabled": true}}` in the switch file once the place's blocks 
 ## Client settings (environment variables)
 
 These are read by the BeamNG.Earth server on the player's PC (`server/`). Set them in the environment that starts the
-launcher or `run_server.sh` / `run_server.bat`. With the launcher you can also pass them to the server alone as
+launcher or `scripts/run_server.sh` / `scripts/run_server.bat`. With the launcher you can also pass them to the server alone as
 `BNGE_SERVER_ENV="NAME=value NAME2=value2"`.
 
 ### The CDN
@@ -731,7 +731,7 @@ The collector and builder run on one small box; GitHub Actions minutes are free 
   are reviewed with extra care, because its jobs hold the bucket token: keep new code out of jobs with secrets, pin
   actions by SHA, and use only the standard library in upload jobs.
 - **The collector:** `native/serverlist`. Changes to what it receives or stores must update
-  [TELEMETRY.md](../TELEMETRY.md) first.
+  [TELEMETRY.md](TELEMETRY.md) first.
 - **Deployment files:** [hosting/](../hosting/README.md).
 
 Open an issue on GitHub or ask on Discord to suggest a change, report a broken file on the CDN, or propose a new

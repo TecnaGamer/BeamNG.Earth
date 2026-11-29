@@ -25,6 +25,7 @@ from unittest import mock
 HERE = Path(__file__).resolve().parent
 SERVER = HERE.parent
 sys.path.insert(0, str(SERVER))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))   # app/: the launcher's own modules
 sys.path.insert(0, str(SERVER.parent))
 import netfetch  # noqa: E402
 import overturepick as op  # noqa: E402

@@ -111,7 +111,7 @@ class NpyGuardTest(unittest.TestCase):
 
     def test_self_check(self):
         """launcher.py --check-numpy (the release build's check): ok here, in a fresh process."""
-        r = subprocess.run([sys.executable, os.path.join(ROOT, "launcher.py"), "--check-numpy"], capture_output=True,
+        r = subprocess.run([sys.executable, os.path.join(ROOT, "app", "launcher.py"), "--check-numpy"], capture_output=True,
                            text=True, env={k: v for k, v in os.environ.items() if k != npyguard.ENV}, cwd=ROOT)
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertTrue(r.stdout.startswith("ok: "), r.stdout)

@@ -1,7 +1,8 @@
 @echo off
 rem BeamNG.Earth: start the world server with the recommended options.
 rem Double-click this file, then start BeamNG.drive. Keep this window open while you play.
-cd /d "%~dp0"
+cd /d "%~dp0.."
+rem (the project folder, one level up from scripts\)
 if exist ".venv\Scripts\python.exe" goto run
 echo The server is not installed yet. Running the installer first...
 where py >nul 2>nul
