@@ -3319,7 +3319,8 @@ def _up_faces(W, T, M, mats):
     if not len(t):
         return np.zeros((0, 3, 3))
     n = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-    return t[n[:, 2] > 0.45 * np.linalg.norm(n, axis=1)]
+    # (n_z over 0.45 of |n|, squared: elementwise only, no platform norm)
+    return t[(n[:, 2] > 0) & (n[:, 2] * n[:, 2] > 0.2025 * (n[:, 0] * n[:, 0] + n[:, 1] * n[:, 1] + n[:, 2] * n[:, 2]))]
 
 
 SKIN_RIDE_M = 0.08          # m over a deck's top a vertex of the road drawn on it lies at most (DECK_SKIN, the markings')
