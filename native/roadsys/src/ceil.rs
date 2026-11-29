@@ -452,9 +452,21 @@ impl Ceil {
 
     /// ground() with the abutment's seat of the ends `active` (seat_decide's).
     pub fn ground_seated(&self, x: f64, y: f64, z: f64, active: &BTreeSet<usize>) -> f64 {
-        let z = z - self.ends.drop_at(x, y);
+        let dr = self.ends.drop_at(x, y);
+        let z = z - dr;
         let c = self.ceil_under(x, y, z);
-        self.seat_over(x, y, if c < z { c } else { z }, active)
+        let g = if c < z { c } else { z };
+        // (a dropped node is another end's hand-over, its deck's there: no seat; a seat's own squares are undropped)
+        if dr > 0.0 { return g; }
+        let st = self.seat_over(x, y, g, active);
+        // (and under every deck's ceiling there still: a seat beside a neighbour's end, past that neighbour's own first
+        // squares, would fill its clearance in again; the seating deck's own ceiling is none within D0 of its end;
+        // Codex review of the seat)
+        if st > g {
+            let c2 = self.ceil_under(x, y, st);
+            if c2 < st { return if c2 > g { c2 } else { g }; }
+        }
+        st
     }
 
     /// The decks' boxes (x0, y0, x1, y1) grown by their half widths: where a ceiling may lie (probes).
@@ -679,6 +691,17 @@ mod tests {
         assert_eq!(sp.ground_seated(0.5, 2.0, 10.0, &so), sp.ground(0.5, 2.0, 10.0), "under the span: none");
         // before the deck line's first vertex (a skewed end's row beside the approach): no seat
         assert!(c.seat_top(0, [-0.5, 0.0]).is_none());
+        // overlapping staggered ends: a point in A's seat band over B, 4.5 m past B's own end (its ceiling there 0.3 m
+        // under its top): the seat keeps under B's ceiling, as without it
+        let br5 = vec![Part { pts: straight(0.0, 60.0, 0.0), hw: 5.0 }, Part { pts: vec![[-4.0, 6.0], [60.0, 6.0]], hw: 5.0 }];
+        let gr5 = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }, Part { pts: straight(60.0, 110.0, 0.0), hw: 5.0 },
+                       Part { pts: vec![[-50.0, 6.0], [-4.0, 6.0]], hw: 5.0 }, Part { pts: vec![[60.0, 6.0], [110.0, 6.0]], hw: 5.0 }];
+        let st = Ceil::new(Ends::new(&br5, gr5, &[], 1.0),
+                           &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 },
+                             Deck { pts: vec![[-4.0, 6.0], [60.0, 6.0]], h: vec![10.2; 2], hw: 5.0, depth: 1.2 }], &[]);
+        let so = st.seat_decide(&vec![10.0; st.seat_samples().len()]);
+        assert!(st.ground(0.5, 2.0, 10.0) < 10.0, "B's ceiling cuts there");
+        assert!(st.ground_seated(0.5, 2.0, 10.0, &so) <= st.ground(0.5, 2.0, 10.0) + 1e-12, "{}", st.ground_seated(0.5, 2.0, 10.0, &so));
         // the end's sides: at most 1:2 in from its half width (the drop's): under the 0.2 m 4.8 m off its line
         let side = RAMP * (c.ends.ends[0].hw - 4.8);
         assert!(side < 0.2 && (c.ground_seated(1.0, 4.8, 10.0, &on) - (10.0 + side)).abs() < 1e-9);

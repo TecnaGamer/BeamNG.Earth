@@ -630,7 +630,8 @@ impl RoadsysCeil {
 }
 
 fn zone_args(p: &PyReadonlyArray2<'_, f64>, uv: &PyReadonlyArray2<'_, f64>, t: &PyReadonlyArray2<'_, i64>, m: &PyReadonlyArray1<'_, i64>,
-             i0: i64, j0: i64, s: f64, z: &PyReadonlyArray2<'_, f64>, drop: &PyReadonlyArray2<'_, f64>, tile_uv: f64)
+             i0: i64, j0: i64, s: f64, z: &PyReadonlyArray2<'_, f64>, drop: &PyReadonlyArray2<'_, f64>, tile_uv: f64,
+             zpre: Option<&PyReadonlyArray2<'_, f64>>)
              -> PyResult<(roadsys::handover::Soup, roadsys::handover::Grid)> {
     let (pa, ua, ta, ma, za, da) = (p.as_array(), uv.as_array(), t.as_array(), m.as_slice()?, z.as_array(), drop.as_array());
     if pa.ncols() != 3 || ua.ncols() != 2 || ua.nrows() != pa.nrows() || ta.ncols() != 3 || ta.nrows() != ma.len()
@@ -647,19 +648,28 @@ fn zone_args(p: &PyReadonlyArray2<'_, f64>, uv: &PyReadonlyArray2<'_, f64>, t: &
         soup.m.push(ma[k] as u32);
     }
     let (ny, nx) = za.dim();
-    let mut g = roadsys::handover::Grid { i0, j0, nx, ny, s, z: Vec::with_capacity(nx * ny), drop: Vec::with_capacity(nx * ny) };
+    let mut g = roadsys::handover::Grid { i0, j0, nx, ny, s, z: Vec::with_capacity(nx * ny), drop: Vec::with_capacity(nx * ny),
+                                          pre: Vec::new() };
     for b in 0..ny { for a in 0..nx { g.z.push(za[[b, a]]); g.drop.push(da[[b, a]]); } }
+    // (666: the unseated lattice, quantised by the caller as the terrain is: Grid::pre's for a seated node)
+    if let Some(zp) = zpre {
+        let pa = zp.as_array();
+        if pa.dim() != za.dim() { return Err(PyValueError::new_err("roadsys_handover_zone: zpre's shape is not z's")); }
+        for b in 0..ny { for a in 0..nx { g.pre.push(pa[[b, a]]); } }
+    }
     Ok((soup, g))
 }
 
 /// (M3) roadsys_handover_zone's whole input as one file's bytes (native/roadsys handover.rs encode_input: the CLI's
 /// `roadsys handover IN` runs it again, on Linux and on Windows, for the byte comparison).
 #[pyfunction]
+#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, zpre=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn roadsys_handover_input<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                                    t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64, s: f64,
-                                   z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64) -> PyResult<Bound<'py, PyBytes>> {
-    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv)?;
+                                   z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64,
+                                   zpre: Option<PyReadonlyArray2<'py, f64>>) -> PyResult<Bound<'py, PyBytes>> {
+    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv, zpre.as_ref())?;
     let (b, gr, tu, sk) = &ends.src;
     Ok(PyBytes::new(py, &roadsys::handover::encode_input(b, gr, tu, &soup, top, &g, tile_uv, sk.as_ref())))
 }
@@ -669,12 +679,14 @@ pub fn roadsys_handover_input<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds
 /// from node (i0, j0) at square s, its quantised heights z and drops (ny, nx); tile_uv m per texture repeat of the
 /// zone's polygons. Returns (positions, uvs, triangles, materials, stats JSON).
 #[pyfunction]
+#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, zpre=None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                                   t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64, s: f64,
-                                  z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64)
+                                  z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64,
+                                  zpre: Option<PyReadonlyArray2<'py, f64>>)
                                   -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, String)> {
-    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv)?;
+    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv, zpre.as_ref())?;
     let e = &ends.ends;
     let (out, st) = py.detach(move || roadsys::handover::zone(&soup, top, e, &g, tile_uv));
     let np_ = out.p.len();

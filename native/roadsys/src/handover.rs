@@ -369,7 +369,10 @@ pub struct Soup { pub p: Vec<[f64; 3]>, pub uv: Vec<[f64; 2]>, pub t: Vec<[u32; 
 /// The terrain lattice round the ends: node (i0 + a, j0 + b) at (x, y) = ((i0 + a) s, (j0 + b) s), its quantised
 /// height z (with the drop) and its drop (row-major in b, a).
 #[derive(Clone, Debug, Default)]
-pub struct Grid { pub i0: i64, pub j0: i64, pub nx: usize, pub ny: usize, pub s: f64, pub z: Vec<f64>, pub drop: Vec<f64> }
+pub struct Grid { pub i0: i64, pub j0: i64, pub nx: usize, pub ny: usize, pub s: f64, pub z: Vec<f64>, pub drop: Vec<f64>,
+                  /// (666) the nodes' unseated heights, quantised as the terrain quantises them (empty: none given;
+                  /// NaN at a node: as z there): what Grid::pre reads a seated node by
+                  pub pre: Vec<f64> }
 
 impl Grid {
     fn node(&self, i: i64, j: i64) -> Option<(f64, f64)> {
@@ -386,6 +389,12 @@ impl Grid {
     /// on node()'s, so a seat changes no end's or square's choice, only the height built on.
     fn pre(&self, i: i64, j: i64) -> Option<f64> {
         let (z, d) = self.node(i, j)?;
+        if d < 0.0 && !self.pre.is_empty() {
+            // (the unseated lattice the caller quantised itself: the seated height less the lift, quantised again,
+            // could land in another bin than the unseated build's own; Codex review of the seat)
+            let k = (j - self.j0) as usize * self.nx + (i - self.i0) as usize;
+            if let Some(&v) = self.pre.get(k) { if v.is_finite() { return Some(v); } }
+        }
         Some(if d < 0.0 { z + d } else { z })
     }
 }
@@ -874,6 +883,11 @@ pub fn encode_input(bridges: &[Part], grounds: &[Part], tunnels: &[Vec<P2>], sou
         u(&mut b, k.noskew.len() as u32);
         for &x in &k.noskew { u(&mut b, x as u32); }
     }
+    // (666: the unseated lattice, when given: a trailing block, so inputs without one read as before)
+    if !g.pre.is_empty() {
+        b.extend_from_slice(b"RSHOPRE1");
+        for v in &g.pre { f(&mut b, *v); }
+    }
     b
 }
 
@@ -932,7 +946,7 @@ pub fn run_input(b: &[u8]) -> Result<(Vec<f64>, Soup, ZoneStats), String> {
     let top = r.u()?;
     let (i0, j0) = (r.i()?, r.i()?);
     let (nx, ny) = (r.u()? as usize, r.u()? as usize);
-    let mut g = Grid { i0, j0, nx, ny, s, z: Vec::new(), drop: Vec::new() };
+    let mut g = Grid { i0, j0, nx, ny, s, z: Vec::new(), drop: Vec::new(), pre: Vec::new() };
     for _ in 0..nx * ny { g.z.push(r.f()?); }
     for _ in 0..nx * ny { g.drop.push(r.f()?); }
     let tile_uv = r.f()?;
@@ -952,6 +966,10 @@ pub fn run_input(b: &[u8]) -> Result<(Vec<f64>, Soup, ZoneStats), String> {
         let nk = r.u()? as usize;
         for _ in 0..nk { k.noskew.push(r.u()? == 1); }
         sk = Some(k);
+    }
+    if r.i + 8 <= r.b.len() && &r.b[r.i..r.i + 8] == b"RSHOPRE1" {
+        r.i += 8;
+        for _ in 0..nx * ny { g.pre.push(r.f()?); }
     }
     let grounds = lists.pop().unwrap();
     let bridges = lists.pop().unwrap();
@@ -985,7 +1003,7 @@ mod tests {
     use super::*;
 
     fn flat_grid(i0: i64, j0: i64, n: usize, s: f64, z: f64, ends: &Ends) -> Grid {
-        let mut g = Grid { i0, j0, nx: n, ny: n, s, z: vec![0.0; n * n], drop: vec![0.0; n * n] };
+        let mut g = Grid { i0, j0, nx: n, ny: n, s, z: vec![0.0; n * n], drop: vec![0.0; n * n], pre: Vec::new() };
         for b in 0..n { for a in 0..n {
             let (x, y) = ((i0 + a as i64) as f64 * s, (j0 + b as i64) as f64 * s);
             let d = ends.drop_at(x, y);
@@ -1196,6 +1214,15 @@ mod tests {
         }
         let (_o2, st2) = zone(&soup, 1, &e, &seat(0.2, 0.0), 4.0);
         assert_eq!(st2.squares_h, 0, "{:?}", st2);
+        // the unseated lattice given decides, not z + drop (the seated height less an unquantised lift can land in
+        // another bin at the tolerance): seated 10.10, lift 0.11: z + drop 9.99, 0.31 over the top (kept); the
+        // unseated lattice 9.97, 0.29 over it (hands over)
+        let mut gq = seat(0.30, -0.11);
+        let (_o4, st4) = zone(&soup, 1, &e, &gq, 4.0);
+        assert_eq!(st4.squares_h, 0, "{:?}", st4);
+        gq.pre = gq.drop.iter().map(|&d| if d < 0.0 { 9.97 } else { f64::NAN }).collect();
+        let (_o3, st3) = zone(&soup, 1, &e, &gq, 4.0);
+        assert!(st3.squares_h > 0, "{:?}", st3);
     }
 
     #[test]

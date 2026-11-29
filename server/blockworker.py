@@ -3232,6 +3232,10 @@ def _anchor_drawn(aid, lat, lon, zoom, box):
     def pre(la, lo):            # (drawn before the road system's cut: the hand-over's lowering is pre - drawn)
         return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
     pre.elev = elev             # (666: the ground the abutment's seat decides by, roadsys.ground_lowering's pre)
+
+    def unseated(la, lo):       # (666: drawn as without the abutment's seat: the hand-over's choices are made on it)
+        return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
+    pre.unseated = unseated
     return frame, drawn, cell_fn, pre
 
 
@@ -3299,6 +3303,7 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
         return None
     zg = np.full((ny, nx), np.nan)
     dg = np.full((ny, nx), np.nan)
+    zp = None                   # (666: the unseated lattice where a node is seated, quantised as the terrain is)
     for b in boxes:
         a0, a1 = max(int(np.floor(b[0] / s)) - i0, 0), min(int(np.floor(b[2] / s)) + 1 - i0, nx - 1)
         b0, b1 = max(int(np.floor(b[1] / s)) - j0, 0), min(int(np.floor(b[3] / s)) + 1 - j0, ny - 1)
@@ -3317,15 +3322,24 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
             dr = roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])
         zg[b0:b1 + 1, a0:a1 + 1] = zq
         dg[b0:b1 + 1, a0:a1 + 1] = np.asarray(dr, np.float64).reshape(zq.shape)
+        if roadsys.CEIL and (np.asarray(dr, np.float64) < 0.0).any():
+            # (a seated node's height before the seat, through the terrain's own path and quantisation: the seated one
+            # less its unquantised lift could land in another bin at the hand-over's tolerance; Codex review)
+            _el2, u2 = heightmap.surface(fr, pre.unseated, xs, ys, {})
+            if zp is None:
+                zp = np.full((ny, nx), np.nan)
+            zp[b0:b1 + 1, a0:a1 + 1] = np.rint(np.asarray(u2, np.float64) * (1.0 / q)) * q
     top = names.index(roadmeshmod.DECK_TOP)
     if os.environ.get("BNGE_HANDOVER_DUMP"):    # (probes: the zone's whole input, for `roadsys handover` elsewhere)
         with open(os.path.join(os.environ["BNGE_HANDOVER_DUMP"], f"ho_{aid}_{tile.key}.rsho"), "wb") as f:
             f.write(fast._ef.roadsys_handover_input(
                 ends, np.ascontiguousarray(W), np.ascontiguousarray(UV), np.ascontiguousarray(T), np.ascontiguousarray(M),
-                top, i0, j0, s, np.ascontiguousarray(zg), np.ascontiguousarray(dg), float(roadmeshmod.DECK_TOP_TILE_M)))
+                top, i0, j0, s, np.ascontiguousarray(zg), np.ascontiguousarray(dg), float(roadmeshmod.DECK_TOP_TILE_M),
+                None if zp is None else np.ascontiguousarray(zp)))
     p2, uv2, t2, m2, stats = fast._ef.roadsys_handover_zone(
         ends, np.ascontiguousarray(W), np.ascontiguousarray(UV), np.ascontiguousarray(T), np.ascontiguousarray(M), top,
-        i0, j0, s, np.ascontiguousarray(zg), np.ascontiguousarray(dg), float(roadmeshmod.DECK_TOP_TILE_M))
+        i0, j0, s, np.ascontiguousarray(zg), np.ascontiguousarray(dg), float(roadmeshmod.DECK_TOP_TILE_M),
+        None if zp is None else np.ascontiguousarray(zp))
     import json
     st = json.loads(stats)
     roadsys.HANDOVER_STATS["zones"] += int(st.get("squares_h", 0) > 0)

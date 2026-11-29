@@ -747,6 +747,9 @@ class StructuresTest(unittest.TestCase):
                 while depth:
                     depth += {"(": 1, ")": -1}.get(text[k], 0)
                     k += 1
+                # (but the hand-over's unseated ground, drawn as without the seat on purpose: its choices are made on it)
+                if text.rfind("def unseated(la, lo):", 0, m.start()) > text.rfind("\n    def ", 0, m.start()) - 1:
+                    continue
                 self.assertTrue(text[m.end():k - 1].rstrip().endswith("elev"), text[m.start():k])
         for caller in ("def gen(la, lo):", "def drawn(la, lo):"):
             j = bw.index(caller)
