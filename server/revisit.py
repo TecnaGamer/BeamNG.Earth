@@ -629,7 +629,8 @@ ROADSYS_STRUCTURES_VERSION = 2
 # load beside the new one's meshes and blocks (Codex round 2).
 # 21: shared-wall clearance, twin shoulder grades, wet mouth terrain and crossing-constrained portal hoods.
 # 22: cut a shared shell at diverging lanes and retain the solved underwater network.
-ROADSYS_SURFACE_VERSION = 22
+# 23: split branch roof edges at shared boundaries and verify closed-lane coverage before accepting the cut.
+ROADSYS_SURFACE_VERSION = 23
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,
