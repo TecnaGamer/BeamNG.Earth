@@ -9876,6 +9876,7 @@ class TunnelProfiles(BridgeProfiles):
         self.caps = {}              # sub-part fid -> a low arch's stone top's depth at its start and end (None: the
                                     # full roadmesh.LOW_CAP_M), stopping short of a road over its mouth (_road_caps)
         self._hw = {}               # (fid, "g") -> half the carriageway of a ground road in `ground` (_load)
+        self._gcls = {}             # ... and its class (_lanes_in_box: a public road's lane)
         self.mouths = {}            # sub-part fid -> (its start is a portal, its end is one): not where a low arch
                                     # meets a full tunnel inside the hill (no hole, no portal face there)
         self._tls = threading.local()   # a thread's solved sections, kept with its parts (_commit) or dropped
@@ -10488,7 +10489,7 @@ class TunnelProfiles(BridgeProfiles):
         dry = [k for k in comp if k not in underwater_floors]
         pins = self._chain_pins(dry, pool, ground) if len(dry) == len(comp) else {}
         # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
-        uw_box = UNDERWATER_BOX and olds is not None
+        uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
         uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
@@ -10643,7 +10644,88 @@ class TunnelProfiles(BridgeProfiles):
                                    bool(underwater and uw_box and not (olds.get(k) is not None
                                                                        and np.asarray(olds[k], bool).all())))
             out.append(floor)
+        if uw_box and self._lanes_in_box(comp, pool, underwater_floors, out, ground):
+            # (t1k: a public road's lane inside the box's clear space, under its roof: the network as without the box)
+            self._tls.no_box = True
+            try:
+                return self._solve(comp, pool, ground)
+            finally:
+                self._tls.no_box = False
         return out
+
+    LANE_UNDER_MIN_M = 5.0      # m (1 m samples) of a road's lane inside a box's clear space that make it a lane under it
+    LANE_FLOOR_CLEAR_M = 0.5    # m over a box's floor a lane rides above it (on its floor it is in the box) ...
+    LANE_ROOF_TOL_M = 0.05      # ... and under its roof's underside by more than this (on its roof it is over it)
+
+    def _lanes_in_box(self, comp, pool, underwater_floors, zs, ground):
+        """(t1k, UNDERWATER_BOX) After the solve, the safety net that no public road's lane ends up under our own box
+        without its clearance: does one run LANE_UNDER_MIN_M inside the clear space of the network's solved underwater
+        parts (their closed sections, a part's half width and its shoulder of its line), over the floor and under the
+        roof (earthfast tunnel_lanes_in_box)? The network's parts on their solved floors (a part on its own floor is in
+        its box, not under it) and the ground roads of its cells (TunnelProfiles' ground, the roads in no tunnel part)
+        on the graded ground. Logged once per network and lane. The parts in the network's order, the ground roads by
+        key: the same answer in every process."""
+        import fast
+        import roadmesh
+        lines, half, bz, top = [], [], [], []
+        for k, z in zip(comp, zs):
+            if k not in underwater_floors or len(pool[k][1]) < 2 or pool[k][0] is None:
+                continue
+            st = self._tls.staged.get(k)
+            if st is None:
+                continue
+            t = np.zeros(len(pool[k][1]), np.float64)
+            for n, (a, b, kd) in enumerate(st[0]):
+                if kd and st[1].get(n) is not None and st[1][n][1] is not None:
+                    t[a:b + 1] = float(st[1][n][1])
+            if not (t > 0).any():
+                continue
+            lines.append(np.asarray(pool[k][1], np.float64)[:, :2])
+            half.append(float(pool[k][0].width) / 2 + roadmesh.TUNNEL_SHOULDER)
+            bz.append(np.asarray(z, np.float64))
+            top.append(t)
+        if not lines:
+            return False
+        allxy = np.concatenate(lines)
+        lo, hi = allxy.min(0) - max(half), allxy.max(0) + max(half)
+        lanes = []              # (name, xy, z)
+        for k, z in zip(comp, zs):
+            if len(pool[k][1]) < 2 or pool[k][0] is None or pool[k][0].cls in NON_PUBLIC_UNDER:
+                continue
+            xy = np.asarray(pool[k][1], np.float64)[:, :2]
+            z = np.asarray(z, np.float64)
+            if (xy.max(0) >= lo).all() and (xy.min(0) <= hi).all() and np.isfinite(z).all():
+                lanes.append((str(k[0]), xy, z))
+        for gk in sorted((g for g in (ground or {}) if len(g) == 2 and g[1] == "g"), key=str):
+            if self._gcls.get(gk) is None or self._gcls[gk] in NON_PUBLIC_UNDER:
+                continue
+            for ln in ground[gk]:
+                xy = np.asarray(ln, np.float64).reshape(-1, 2)
+                if len(xy) < 2 or not ((xy.max(0) >= lo).all() and (xy.min(0) <= hi).all()):
+                    continue
+                z = np.asarray(self._ground(xy), np.float64)
+                if np.isfinite(z).all():
+                    lanes.append((str(gk[0]), xy, z))
+        if not lanes:
+            return False
+        fast.require(667, "tunnel_lanes_in_box")
+        cat = lambda arrs: np.ascontiguousarray(np.concatenate(arrs), np.float64)
+        offs = lambda arrs: np.concatenate([[0], np.cumsum([len(a) for a in arrs])]).astype(np.int64)
+        n = np.asarray(fast._ef.tunnel_lanes_in_box(
+            cat([xy.ravel() for _, xy, _ in lanes]), cat([z for _, _, z in lanes]), offs([z for _, _, z in lanes]),
+            cat([xy.ravel() for xy in lines]), cat(bz), cat(top), offs(bz),
+            np.ascontiguousarray(half, np.float64), 1.0, float(self.LANE_FLOOR_CLEAR_M),
+            float(self.LANE_ROOF_TOL_M)), np.int64)
+        bad = [q for q in range(len(lanes)) if n[q] >= int(self.LANE_UNDER_MIN_M)]
+        if not bad:
+            return False
+        seen = self.__dict__.setdefault("_lane_under_logged", set())
+        key = (str(next(k for k in comp if k in underwater_floors)[0]), lanes[bad[0]][0])
+        if key not in seen:
+            seen.add(key)
+            log.info("tunnel network %s: the road %s runs %d m inside its box, under the roof: built as without the "
+                     "box", key[0], key[1], int(n[bad[0]]))
+        return True
 
     def _underwater_kinds(self, comp, pool, gfn, underwater_floors):
         """(BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) {part key: (its ground, its sections' kinds)} of a network's
@@ -10754,7 +10836,7 @@ class TunnelProfiles(BridgeProfiles):
         if str(key) in done:            # (the same half widths each time: once per cell)
             return
         import revisit
-        hw = {}
+        hw, cls = {}, {}
         with revisit.scope() as read:   # (the read and its specs: a spec rule's lookup that fell back counts too)
             feats = self.cell_fn(key)
             if feats is not None and len(feats):
@@ -10762,7 +10844,9 @@ class TunnelProfiles(BridgeProfiles):
                 for i in range(len(feats)):
                     if rs[i] is not None:
                         hw[(str(feats.ids[i]), "g")] = rs[i].width / 2
+                        cls[(str(feats.ids[i]), "g")] = rs[i].cls
         self._hw.update(hw)             # (this solve uses them either way)
+        self._gcls.update(cls)
         if read.complete:
             done.add(str(key))          # (only once made complete: a short one is made again by the next solve)
 
@@ -11888,6 +11972,9 @@ WALL_DIAG_M = 1.45 * roadmesh.GRID_M  # the terrain lattice's diagonal (heightma
 # a major road's cutting is walled in concrete (Munich's McGraw-Graben, Mapillary 2026-10-21), a smaller road's in stone
 # (Central Park's transverses)
 CONCRETE_WALL_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"}
+NON_PUBLIC_UNDER = {"footway", "path", "steps", "corridor", "bridleway", "cycleway", "pedestrian"}   # (_lanes_in_box)
+
+
 DIP_GRADE_MAX = 0.05        # m/m: a dipped tube floor falls from its portal no steeper than this (TUNNEL_GRADE) ...
 DIP_CURV_MAX = 0.004        # 1/m: ... nor bends sharper than this (a smoothstep's end: 0.4 g at 70 mph)
 CLEAR_MAJOR_M = 4.5         # m a motor road's tube clears over its carriageway (tube_clearance) ...

@@ -538,6 +538,39 @@ class KeepEdgesTest(unittest.TestCase):
         self.assertAlmostEqual(w_hi2, w_hi, places=6)
 
 
+class LanesInBoxTest(unittest.TestCase):
+    """(t1k) The safety net: a public road's lane inside an underwater box's clear space, over its floor and under its
+    roof (TunnelProfiles._lanes_in_box, earthfast tunnel_lanes_in_box), builds the network as without the box; one on
+    the box's floor, on its roof or a footway does not."""
+
+    def _profiles(self, ground_z):
+        import threading
+        tp = object.__new__(roads.TunnelProfiles)
+        tp._tls = threading.local()
+        tp._gcls = {("svc", "g"): "service", ("walk", "g"): "footway"}
+        tp._ground = lambda xy: np.full(len(xy), ground_z)
+        return tp
+
+    def _net(self, tp):
+        main = roads.Spec(7.0, "paved", False, "motorway", False)
+        bore = ("bore", 0)
+        pool = {bore: (main, np.array([[0.0, 0.0], [100.0, 0.0]]))}
+        tp._tls.staged = {bore: ([(0, 1, 1)], {0: (1, 5.0, None, None, None)}, True, {}, None, True)}
+        return [bore], pool, {bore: np.array([-5.0, -5.0])}, [np.array([-5.0, -5.0])]
+
+    def test_a_lane_under_the_roof_falls_back_one_over_it_or_on_foot_not(self):
+        for gz, want in ((-1.0, True), (0.5, False), (-4.9, False)):
+            tp = self._profiles(gz)
+            comp, pool, uwf, zs = self._net(tp)
+            ground = {("svc", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}
+            self.assertEqual(tp._lanes_in_box(comp, pool, uwf, zs, ground), want, gz)
+        tp = self._profiles(-1.0)
+        comp, pool, uwf, zs = self._net(tp)
+        self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {("walk", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}),
+                         "a footway is no public road's lane")
+        self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {("svc", "g"): [np.array([[105.0, 0.0], [140.0, 0.0]])]}),
+                         "a road going on from the box's end is no lane beside it")
+
 class TubeClearanceTest(unittest.TestCase):
     """(t1k) A low tube clears its way (roads.tube_clearance: the mapped maxheight, else by class) by its floor going down
     (roads.dip_floor), never by its vault going up."""
