@@ -207,26 +207,55 @@ def _fuse(ms):
     return out
 
 
+def _tangents(line):
+    """Unit direction of a line at each of its points (its neighbours' difference)."""
+    line = np.asarray(line, np.float64)[:, :2]
+    if len(line) < 2:
+        return np.zeros_like(line)
+    d = np.empty_like(line)
+    d[1:-1] = line[2:] - line[:-2]
+    d[0], d[-1] = line[1] - line[0], line[-1] - line[-2]
+    return d / np.maximum(np.hypot(*d.T), 1e-9)[:, None]
+
+
 def _cut(base, structures):
-    """base (a road on the ground, a track) without its stretches along its own way's structures: [pieces]. Along a
-    structure is along its middle: a road that only meets the structure's end (its approach) keeps all of its line,
-    its end where the structure's is (the structure's vertices within OVERLAP_M of its own ends are not read)."""
+    """base (a road on the ground, a track) without its stretches along its own way's structures: [pieces], each with
+    the map nodes on its own stretch. Along a structure is along its middle and its way (within THROUGH_COS of its
+    direction): a road that only meets the structure's end (its approach) keeps all of its line, its end where the
+    structure's is (the structure's vertices within OVERLAP_M of its own ends are not read), and a road its own deck
+    crosses over keeps its stretch under it (Pregerson's HOV connector, its level-2 deck over its own ground part: 4 m of
+    the ground cut out under it, the deck no longer crossing what was left, #142)."""
     line = _dense(base.line)
+    tb = _tangents(line)
     cov = np.zeros(len(line), bool)
     for s in structures:
         sl = _dense(s.line)
+        ts = _tangents(sl)
         if len(sl) >= 2:
             far = (np.hypot(*(sl - sl[0]).T) > OVERLAP_M) & (np.hypot(*(sl - sl[-1]).T) > OVERLAP_M)
-            sl = sl[far]
-        if len(sl):
-            cov |= near_line(line, sl)
+            sl, ts = sl[far], ts[far]
+        if not len(sl):
+            continue
+        near = np.flatnonzero(near_line(line, sl))
+        for k in near.tolist():
+            n = int(np.argmin(np.hypot(*(sl - line[k]).T)))
+            if abs(float(tb[k] @ ts[n])) >= THROUGH_COS:
+                cov[k] = True
     if not cov.any():
         return [base]
     if cov.all():
         return []
     key = base.key if isinstance(base.key, tuple) else (base.key,)
-    return [base._replace(key=key + ("cut", n), line=line[a:b + 1])
-            for n, (a, b) in enumerate(_runs(cov)) if b > a]
+    out = []
+    for n, (a, b) in enumerate(_runs(cov)):
+        if b <= a:
+            continue
+        piece = line[a:b + 1]
+        at = tuple((c, x, y) for c, x, y in (base.node_xy or ())
+                   if _gsh.proj(piece, _gsh.arclen(piece), np.array([x, y], np.float64))[1] <= OVERLAP_M)
+        out.append(base._replace(key=key + ("cut", n), line=piece, nodes=frozenset(c for c, _x, _y in at) or None,
+                                 node_xy=at or None) if base.node_xy else base._replace(key=key + ("cut", n), line=piece))
+    return out
 
 
 def one_way(members):
@@ -431,6 +460,22 @@ def open_ends(network, box=None):
     return {p: tuple(sorted(v)) for p, v in out.items()}
 
 
+def _level_changes(network, i, s, j):
+    """Whether member i's end at arc length s (within JOIN_M of it) is where its path goes on into a piece on the other
+    side of member j's level, or at it (_gsh._over against j not the same as i's)."""
+    e = _end(network.net, i, s)
+    if e is None or i not in network.at:
+        return False
+    p, k = network.at[i]
+    parts = network.paths[p].parts
+    _i, forward = parts[k]
+    n = k + 1 if (e == 1) == bool(forward) else k - 1
+    if not 0 <= n < len(parts):
+        return False
+    m = network.members
+    return _gsh._over(m[parts[n][0]], m[j]) != _gsh._over(m[i], m[j])
+
+
 def build(members, network=None, box=None):
     """The Network of members (one_way's of them): their Net (on the line network: the process's, or network), every
     member's joins and crossings, the members chained into paths, and its paths' open ends (box: the area the members
@@ -448,13 +493,33 @@ def build(members, network=None, box=None):
         for (a, fa), (b, _fb) in zip(path.parts, path.parts[1:]):
             inside.add((min(a, b), max(a, b)))
     joins, crossings = [], []
+    out = Network(members, net, paths, at, joins, crossings)
+    through = {}
+    for i, j, kind, si, sj, _q in rel:
+        if kind == "cross":
+            (pi, a), (pj, b) = out.path_s(i, si), out.path_s(j, sj)
+            through.setdefault((pi, pj), []).append((a, b))
+            through.setdefault((pj, pi), []).append((b, a))
     for i, j, kind, si, sj, q in rel:
         if kind == "join":
             if (i, j) in inside and _end(net, i, si) is not None and _end(net, j, sj) is not None:
                 continue
             joins.append((i, si, j, sj))
-        else:
-            crossings.append((i, si, j, sj, np.asarray(q, np.float64)))
-    out = Network(members, net, paths, at, joins, crossings)
+            continue
+        if kind == "touch":
+            # (an end on the other's line where its road, going on, crosses that line: the one contact, found from two
+            # pieces of the road. Montfort Drive's ground part ending 1.4 m short of the ramp deck its bridge crosses:
+            # the end held 6.35 m under the ramp and the bridge 6.35 m over it, at their one joint)
+            (pi, a), (pj, b) = out.path_s(i, si), out.path_s(j, sj)
+            if any(abs(a - x) <= _gsh.JOIN_M + _gsh.CROSS_END_M and abs(b - y) <= _gsh.JOIN_M + _gsh.CROSS_END_M
+                   for x, y in through.get((pi, pj), ())):
+                continue
+            # (an end where its road changes level against the other: it goes on there into a piece of its path on the
+            # other side of the other's level, or at it; the road has no one level at that point. Porte Maillot's
+            # primary leaving its tunnel onto a deck at its portal, 2.2 m beside a service road's own portal: held
+            # 6.35 m over the service road and 5.15 m under it at one point)
+            if _level_changes(out, i, si, j) or _level_changes(out, j, sj, i):
+                continue
+        crossings.append((i, si, j, sj, np.asarray(q, np.float64)))
     out.open_ends = open_ends(out, box)
     return out

@@ -5,7 +5,7 @@ import numpy as np
 import gradeshapes as _gsh
 import linenet
 from gradeshapes import Member
-from grade3d import network
+from grade3d import layers, network
 
 
 def _line(x0, y0, x1, y1, n=6):
@@ -224,9 +224,8 @@ def test_a_road_shorter_than_the_join_reach_joins_each_neighbour_at_its_own_end(
     got = {frozenset([(str(net.members[i].key), round(si, 1)), (str(net.members[j].key), round(sj, 1))])
            for i, si, j, sj in net.joins}
     assert got == {frozenset([("aisle", 0.0), ("passage", 0.0)]), frozenset([("aisle", 2.0), ("ring", 20.0)])}
-    # (and the passage's portal, opening onto the aisle 2 m from the ring, is not under the ring)
-    assert [_gsh._over(net.members[i], net.members[j]) for i, _si, j, _sj, _q in net.crossings
-            if _gsh._over(net.members[i], net.members[j]) is not None] == []
+    # (and the passage's portal, opening onto the aisle 2 m from the ring, is not held under the ring)
+    assert _cleared(net) == []
 
 
 def test_a_deck_landing_on_a_junction_is_not_over_the_road_leaving_the_next_one():
@@ -240,7 +239,7 @@ def test_a_deck_landing_on_a_junction_is_not_over_the_road_leaving_the_next_one(
     stub = mm("stub", [[0.0, 0.0], [1.5, 1.4]], "ground", 0.0, [("j1", 0.0, 0.0), ("j2", 1.5, 1.4)])
     road = mm("road", _line(1.5, 1.4, 20, 100), "ground", 0.0, [("j2", 1.5, 1.4), ("r1", 20.0, 100.0)])
     net = network.build([deck, street, stub, road])
-    assert [c for c in net.crossings if _gsh._over(net.members[c[0]], net.members[c[2]]) is not None] == []
+    assert _cleared(net) == []
 
 
 def test_a_deck_landing_on_a_roads_middle_is_not_over_a_road_leaving_it_beside():
@@ -254,7 +253,7 @@ def test_a_deck_landing_on_a_roads_middle_is_not_over_a_road_leaving_it_beside()
               [("r0", 0.0, -100.0), ("j1", 0.0, 0.0), ("j2", 0.0, 1.0), ("r1", 0.0, 100.0)])
     other = mm("other", _line(0, 1, 38, 3.5), "ground", 0.0, [("j2", 0.0, 1.0), ("o1", 38.0, 3.5)])
     net = network.build([deck, road, other])
-    assert [c for c in net.crossings if _gsh._over(net.members[c[0]], net.members[c[2]]) is not None] == []
+    assert _cleared(net) == []
 
 
 def test_two_roads_crossing_at_a_node_of_both_are_joined_there_whatever_their_levels():
@@ -273,6 +272,17 @@ def test_two_roads_crossing_at_a_node_of_both_are_joined_there_whatever_their_le
     assert net.joins == [] and len(net.crossings) == 1
 
 
+def _cleared(net):
+    """The network's contacts the layers give a clearance: [(upper's key, lower's key)]."""
+    reach = layers.Reach(net)
+    out = []
+    for i, si, j, sj, q in net.crossings:
+        got = layers.layer(net, i, si, j, sj, q, reach)
+        if got.upper is not None:
+            out.append(tuple(str(net.members[k].key) for k in ((i, j) if got.upper == "a" else (j, i))))
+    return out
+
+
 def _part(way, kind, line, level, nodes):
     return Member((way, kind, 0, 0), np.asarray(line, np.float64), kind, "primary", None, level, 4.0, None,
                   frozenset(c for c, _x, _y in nodes), node_xy=tuple(nodes))
@@ -287,8 +297,8 @@ def test_two_portals_side_by_side_are_no_separation():
           _part("s", "tunnel", _line(40, -100, 2.2, 0), -1.0, [("s0", 40, -100), ("s1", 2.2, 0)]),
           _part("s", "ground", _line(2.2, 0, 40, 100), 0.0, [("s1", 2.2, 0), ("s2", 40, 100)])]
     net = network.build(ms)
-    # (the two tunnels' portals by each other, both level -1: a contact with no order, no clearance)
-    assert [_gsh._over(net.members[i], net.members[j]) for i, _si, j, _sj, _q in net.crossings] == [None]
+    # (each portal is where its road changes level against the other: no contact, #142)
+    assert net.crossings == []
     assert net.joins == []
     assert sorted(sorted(p) for p in _paths(net)) == [sorted([str(ms[0].key), str(ms[1].key)]),
                                                      sorted([str(ms[2].key), str(ms[3].key)])]
@@ -316,10 +326,11 @@ def test_a_bridge_starting_just_before_a_deck_it_crosses_is_the_one_over_it():
 
 
 def test_a_road_looping_over_its_own_start_is_over_it_not_joined_to_it():
-    # (Pregerson's HOV connector: its ground part starts at (0, 0) and the same road's level-2 deck passes over that
+    # (Pregerson's HOV connector: its ground part starts by (0, 0) and the same road's level-2 deck passes over that
     # point. The ground part's start under the deck's middle was joined to the deck there: held at the ground's height
-    # and 6.35 m over it at once)
-    ms = [_part("h", "ground", _line(0, 0, 200, 0, 101), 0.0, [("h0", 0, 0), ("h1", 200, 0)]),
+    # and 6.35 m over it at once. Here it starts 5 m before, so that it passes under the deck: a start only touching the
+    # deck's line is no crossing, #142)
+    ms = [_part("h", "ground", _line(-5, 0, 200, 0, 103), 0.0, [("h0", -5, 0), ("h1", 200, 0)]),
           _part("h", "deck", np.array([[200.0, 0.0], [200.0, 100.0], [0.0, 100.0], [0.0, -100.0]]), 2.0,
                 [("h1", 200, 0), ("h2", 0, -100)])]
     net = network.build(ms)
