@@ -10709,17 +10709,18 @@ class TunnelProfiles(BridgeProfiles):
                     continue
                 th = float(sub[1])
                 subparts.append((f"{pid}#{n}", pool[k][0], xy_k[a:b + 1], z[a:b + 1], None))
-                sub_of.append((pi, th))
-                if k not in underwater_floors:
-                    continue
                 ms = sub[3] if sub[3] is not None else (False, False)
                 low = th < roadmesh.TUNNEL_H - 0.05
+                handover = MOUTH_HANDOVER and len(st) > 5 and st[5]
+                transition = LOW_HOLE_M if low and handover and k in underwater_floors else 0.
+                sub_of.append((pi, th, [transition * on for on in ms]))
+                if k not in underwater_floors:
+                    continue
                 lines.append(xy_k[a:b + 1])
                 bz.append(z[a:b + 1])
                 top.append(np.full(b - a + 1, th))
                 half.append(w2 + self.LANE_BOX_WALL_M)
                 raise_.append(w2 + ARCH_SIDE_M if low else 0.0)
-                handover = MOUTH_HANDOVER and len(st) > 5 and st[5]
                 mouth.append(int(ms[0]) | (int(ms[1]) << 1) | (4 if handover else 0))
                 vault.append(0.0 if low else w2)        # (a full tube's vault: its walls at w2, roadmesh)
                 mem.append([pi])
@@ -10730,17 +10731,25 @@ class TunnelProfiles(BridgeProfiles):
         shell_lanes = (_shell_lanes([(k, pool[k][0], pool[k][1], z, None) for k, z in zip(comp, zs)])
                        if rows or twins else None)
         grouped = set()
-        safe_shell = False
+        roofs = []
+        cut = False
         for members, line, width, ref in [(m_, l_, w_, max(m_, key=lambda q: (float(dnp.hypot(*np.diff(
                 np.asarray(subparts[q][2])[:, :2], axis=0).T).sum()), -q))) for m_, l_, w_ in rows] + \
                 [((i, j), m_, w_, i) for i, j, m_, w_ in twins]:
-            if not any(str(subparts[q][0]).split("#")[0] in subsea for q in members) or len(line) < 2:
+            grouped.update(members)
+            if len(line) < 2:
+                cut = True  # the grouped floors suppress their tubes even if the shared axis is empty
                 continue
             line = np.asarray(line, np.float64)
-            grouped.update(members)
-            for owner, shared, w, _, run in _shell_lines(subparts, members, line, width, ref, shell_lanes,
-                                                         lambda q: sub_of[q][1]):
-                safe_shell = True
+            if not any(str(subparts[q][0]).split("#")[0] in subsea for q in members):
+                roofs.append((line, width, sub_of[ref][1]))
+                continue
+            wet = str(subparts[ref][0]).split("#")[0] in subsea
+            runs = list(_shell_lines(subparts, members, line, width, ref, shell_lanes if wet else None,
+                                     lambda q: sub_of[q][1], lambda q: sub_of[q][2]))
+            cut |= not (len(runs) == 1 and runs[0][1] and runs[0][2] == width and np.array_equal(runs[0][4], line))
+            for owner, shared, w, _, run in runs:
+                roofs.append((run, w, sub_of[owner][1]))
                 if not shared:
                     continue  # each bore's own roof and terrain raise are already in the check
                 th = sub_of[owner][1]
@@ -10753,11 +10762,18 @@ class TunnelProfiles(BridgeProfiles):
                 mouth.append(0)
                 vault.append(0.0 if th < roadmesh.TUNNEL_H - 0.05 else w2)
                 mem.append(sorted({sub_of[q][0] for q in members}))
-        boxed_sections = {q for q, p in enumerate(subparts) if str(p[0]).split("#")[0] in subsea}
-        if grouped and not safe_shell and boxed_sections <= grouped:
-            log.warning("tunnel network %s: no safe shell remains: built as without the box",
-                        next(k for k in comp if k in underwater_floors)[0])
-            return True
+        if cut:
+            # Ungrouped sections still emit their own complete tube. Grouped floors have no
+            # such roof: use only the runs the mesh builder actually emits for them.
+            roofs.extend((np.c_[xy, z], spec.width, sub_of[q][1])
+                         for q, (_, spec, xy, z, _) in enumerate(subparts) if q not in grouped)
+            roof_arrays = _roof_arrays(roofs)
+            for q, (fid, _, xy, z, _) in enumerate(subparts):
+                pi, _, mouths = sub_of[q]
+                if not fast._ef.tunnel_roofs_cover(np.c_[xy, z], *roof_arrays, mouths, TWIN_DZ_M):
+                    log.warning("tunnel network %s: incomplete roof coverage on %s: built as without the box",
+                                comp[pi][0], fid)
+                    return True
         allxy = np.concatenate(lines)
         maxh = self.__dict__.get("_maxh", {})
         lanes = []      # (name, xy, z, half width, clearance, ground road, its part (-1: none), its heights' margin)
@@ -13243,25 +13259,35 @@ def _shell_lanes(parts):
             np.array([sp.width / 2 for sp, _ in lanes]), np.array([tube_clearance(sp) for sp, _ in lanes]))
 
 
-def _shell_lines(parts, members, line, width, ref, lanes, height):
+def _shell_lines(parts, members, line, width, ref, lanes, height, transitions):
     """Yield (section, is shared, width, original axis, safe run). Only the structure is split."""
     if lanes is None:
         yield ref, True, width, line, line
         return
-    fast.require(669, "tunnel_shell_runs")
-    wall = TunnelProfiles.LANE_BOX_WALL_M
-    kept = fast._ef.tunnel_shell_runs(line, *lanes, width / 2 + roadmesh.TUNNEL_SHOULDER, wall, height(ref))
-    for a, b in kept:
-        yield ref, True, width, line, line[a:b + 1]
-    if kept == [(0, len(line) - 1)]:
-        return
-    for q in members:
-        _, spec, xy, z, _ = parts[q]
-        branch = np.c_[xy, z]
-        runs = fast._ef.tunnel_shell_runs(branch, *lanes, spec.width / 2 + roadmesh.TUNNEL_SHOULDER,
-                                          wall, height(q), line, kept)
-        for a, b in runs:
-            yield q, False, spec.width, branch, branch[a:b + 1]
+    fast.require(669, "tunnel_shell_plan")
+    branches = [(np.c_[parts[q][2], parts[q][3]], parts[q][1].width, height(q)) for q in members]
+    for i, w, run in fast._ef.tunnel_shell_plan(line, width, height(ref), branches, *lanes,
+                                                roadmesh.TUNNEL_SHOULDER, TunnelProfiles.LANE_BOX_WALL_M):
+        run = np.asarray(run, np.float64)
+        if i is None:
+            yield ref, True, w, line, run
+            continue
+        q, branch = members[i], branches[i][0]
+        # A branch entirely on its original graded mouth band already has a
+        # transition. A second portal on that short piece cuts the same slab twice.
+        bands = transitions(q)
+        if any(band > 0 and np.array_equal(run[end], branch[end]) and _length(run) <= band
+               for end, band in zip((0, -1), bands)):
+            continue
+        yield q, False, w, branch, run
+
+
+def _roof_arrays(roofs):
+    """Pack emitted roof axes, inner half spans and minimum roof heights for the coverage check."""
+    return (np.concatenate([r for r, _, _ in roofs]) if roofs else np.empty((0, 3), np.float64),
+            np.r_[0, np.cumsum([len(r) for r, _, _ in roofs], dtype=np.int64)],
+            np.array([w / 2 + roadmesh.TUNNEL_SHOULDER for _, w, _ in roofs], np.float64),
+            np.array([h * roadmesh.TUNNEL_WALL_H / roadmesh.TUNNEL_H for _, _, h in roofs], np.float64))
 
 
 def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
@@ -13309,8 +13335,14 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
         wet = str(parts[ref][0]).split("#")[0] in subsea
         def height(q):
             return tunnels.height(parts[q][0]) if getattr(tunnels, "height", None) else roadmesh.TUNNEL_H
+        def transitions(q):
+            fid = parts[q][0]
+            mouth = getattr(tunnels, "mouth", None)
+            if MOUTH_HANDOVER and mouth and fid.split("#")[0] in subsea and height(q) < roadmesh.TUNNEL_H - 0.05:
+                return [LOW_HOLE_M * on for on in mouth(fid)]
+            return (0., 0.)
         for q, shared, w, original, run in _shell_lines(parts, members, line, width, ref,
-                                                        shell_lanes if wet else None, height):
+                                                        shell_lanes if wet else None, height, transitions):
             fid, spec = parts[q][:2]
             look = {**TUNNEL, "tunnel": True, "tube_only": True, "rec": fid in rec}
             if shared and row:
@@ -13427,7 +13459,8 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             m0, m1 = tunnels.mouth(fid) if getattr(tunnels, "mouth", None) is not None else (True, True)
                             isp = lambda p: bool((dnp.hypot(*(p - ends[0])) < 0.5 and m0) or      # noqa: E731
                                                  (dnp.hypot(*(p - ends[1])) < 0.5 and m1))
-                            ch["portal"] = [isp(c[0, :2]), isp(c[-1, :2])]
+                            ch["portal"] = [isp(c[at, :2]) and not stopped for at, stopped
+                                            in zip((0, -1), ch.get("shell_stop", (False, False)))]
                         out.append(ch)
     out.extend(rampmerges.chunks(layouts, exact, fixed=True))
     import portals                  # (the ground round each mouth: its headwall, wing walls and the tube's cover)

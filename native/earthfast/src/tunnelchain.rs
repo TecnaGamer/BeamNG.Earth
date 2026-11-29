@@ -1477,66 +1477,70 @@ pub fn tunnel_mouth_aprons(mut ground: numpy::PyReadwriteArray1<'_, f64>, base: 
     Ok(())
 }
 
-/// Safe inclusive vertex ranges of a shared tube. In the horizontal frame of
-/// each shell segment, clip each lane segment to the two outer wall strips.
-/// Project the lane's half width on both axes. At a typical parallel bore
-/// this adds no longitudinal reach, including at its real mouth.
-#[pyfunction]
-#[pyo3(signature = (shell, lanes, starts, widths, needs, inside, wall, height, parent=None, retained=None))]
-pub fn tunnel_shell_runs(shell: numpy::PyReadonlyArray2<'_, f64>, lanes: numpy::PyReadonlyArray2<'_, f64>,
-                         starts: PyReadonlyArray1<'_, i64>, widths: PyReadonlyArray1<'_, f64>,
-                         needs: PyReadonlyArray1<'_, f64>, inside: f64, wall: f64, height: f64,
-                         parent: Option<numpy::PyReadonlyArray2<'_, f64>>, retained: Option<Vec<(usize, usize)>>)
-                         -> PyResult<Vec<(usize, usize)>> {
-    let (sh, ln) = (shell.as_array(), lanes.as_array());
-    let (ss, hw, clearance) = (starts.as_slice()?, widths.as_slice()?, needs.as_slice()?);
-    if sh.ncols() != 3 || ln.ncols() != 3 || ss.len() != hw.len() + 1 || clearance.len() != hw.len()
-        || ss.first() != Some(&0) || ss.last() != Some(&(ln.nrows() as i64))
-        || ss.windows(2).any(|s| s[0] > s[1])
-        || ![inside, wall, height].iter().chain(hw).chain(clearance).all(|v| v.is_finite() && *v >= 0.0)
-        || !sh.iter().chain(ln.iter()).all(|v| v.is_finite()) {
-        return Err(pyo3::exceptions::PyValueError::new_err("invalid shared shell or carriageway geometry"));
+// Clip a segment parameter interval to lo <= start + t * delta <= hi.
+fn clip(range: &mut [f64; 2], start: f64, delta: f64, lo: f64, hi: f64) -> bool {
+    if delta == 0.0 { return start >= lo && start <= hi; }
+    let (a, b) = ((lo - start) / delta, (hi - start) / delta);
+    range[0] = range[0].max(a.min(b));
+    range[1] = range[1].min(a.max(b));
+    range[0] <= range[1]
+}
+
+type Xyz = [f64; 3];
+
+fn xyz_line(line: numpy::PyReadonlyArray2<'_, f64>) -> PyResult<Vec<Xyz>> {
+    let a = line.as_array();
+    if a.ncols() != 3 || a.nrows() < 2 || !a.iter().all(|x| x.is_finite()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("expected a finite XYZ polyline"));
     }
-    // A branch can resume in its own safe tube after a split. Project its
-    // stations onto the parent axis, including beyond the parent's ends.
-    // Never add an individual wall back inside a retained shared box.
-    let parent_stations = if let Some(parent) = parent {
-        let par = parent.as_array();
-        let retained = retained.unwrap_or_default();
-        if par.ncols() != 3 || par.nrows() < 2 || !par.iter().all(|v| v.is_finite())
-            || retained.iter().any(|&(a, b)| b >= par.nrows() || a >= b) {
-            return Err(pyo3::exceptions::PyValueError::new_err("invalid parent shell spans"));
+    Ok(a.rows().into_iter().map(|p| [p[0], p[1], p[2]]).collect())
+}
+
+// Subtract the retained station intervals from each branch edge, in its own travel
+// direction. Interpolate XYZ on that edge and share the original vertex across edges.
+fn outside_shared(branch: &[Xyz], stations: &[f64], kept: &[(f64, f64)]) -> Vec<Vec<Xyz>> {
+    let mut runs: Vec<Vec<Xyz>> = Vec::new();
+    let limit = branch.len().saturating_add(kept.len()).saturating_mul(4);
+    let mut emitted = 0usize;
+    let mut intervals = Vec::with_capacity(kept.len());
+    for (edge, at) in branch.windows(2).zip(stations.windows(2)) {
+        intervals.clear();
+        for &(lo, hi) in kept {
+            let mut t = [0., 1.];
+            if clip(&mut t, at[0], at[1] - at[0], lo, hi) && t[0] < t[1] {
+                intervals.push(t);
+            }
         }
-        let vertices: Vec<_> = par.iter().copied().collect();
-        let points: Vec<_> = sh.iter().copied().collect();
-        let proj = crate::polyproject::project(&vertices, 3, par.nrows(), &points, 3, sh.nrows());
-        let mut arc = vec![0.0; par.nrows()];
-        for i in 1..par.nrows() {
-            let dx = par[[i, 0]] - par[[i - 1, 0]];
-            let dy = par[[i, 1]] - par[[i - 1, 1]];
-            arc[i] = arc[i - 1] + (dx * dx + dy * dy).sqrt();
+        intervals.sort_unstable_by(|a, b| a[0].total_cmp(&b[0]));
+        let point = |t: f64| if t == 0. { edge[0] } else if t == 1. { edge[1] } else {
+            std::array::from_fn(|j| edge[0][j] + t * (edge[1][j] - edge[0][j]))
+        };
+        let mut cursor = 0.0_f64;
+        for &[lo, hi] in intervals.iter().chain(std::iter::once(&[1., 1.])) {
+            if cursor < lo {
+                emitted += 2;
+                if emitted > limit { return Vec::new(); } // leave unproven geometry to the network fallback
+                let a = point(cursor);
+                if let Some(r) = runs.last_mut().filter(|r| r.last() == Some(&a)) {
+                    r.push(point(lo));
+                } else {
+                    runs.push(vec![a, point(lo)]);
+                }
+            }
+            cursor = cursor.max(hi);
         }
-        let kept: Vec<_> = retained.into_iter().map(|(a, b)| (arc[a], arc[b])).collect();
-        Some((proj.station, kept))
-    } else {
-        None
-    };
-    // Intersect a parameter interval with the portion of a linear coordinate in [lo, hi].
-    let clip = |range: &mut [f64; 2], start: f64, delta: f64, lo: f64, hi: f64| {
-        if delta == 0.0 { return start >= lo && start <= hi; }
-        let (a, b) = ((lo - start) / delta, (hi - start) / delta);
-        range[0] = range[0].max(a.min(b));
-        range[1] = range[1].min(a.max(b));
-        range[0] <= range[1]
-    };
+    }
+    runs
+}
+
+/// In each shell segment's horizontal frame, intersect the carriageways with
+/// the two wall strips. The lane width adds no longitudinal reach for parallel bores.
+fn safe_shell_runs(sh: &[Xyz], ln: numpy::ndarray::ArrayView2<'_, f64>, ss: &[i64], hw: &[f64],
+                   clearance: &[f64], inside: f64, wall: f64, height: f64) -> Vec<(usize, usize)> {
     let mut runs: Vec<(usize, usize)> = Vec::new();
-    for i in 0..sh.nrows().saturating_sub(1) {
-        if let Some((at, kept)) = &parent_stations {
-            let (a, b) = (at[i], at[i + 1]);
-            if kept.iter().any(|&(start, end)| start < a.max(b) && end > a.min(b)) { continue; }
-        }
-        let (x, y, z) = (sh[[i, 0]], sh[[i, 1]], sh[[i, 2]]);
-        let (dx, dy, dz) = (sh[[i + 1, 0]] - x, sh[[i + 1, 1]] - y, sh[[i + 1, 2]] - z);
+    for i in 0..sh.len().saturating_sub(1) {
+        let [x, y, z] = sh[i];
+        let (dx, dy, dz) = (sh[i + 1][0] - x, sh[i + 1][1] - y, sh[i + 1][2] - z);
         let len = dx.dhypot(dy);
         if len == 0.0 { continue; }
         let (tx, ty) = (dx / len, dy / len);
@@ -1577,7 +1581,203 @@ pub fn tunnel_shell_runs(shell: numpy::PyReadonlyArray2<'_, f64>, lanes: numpy::
             }
         }
     }
+    runs
+}
+
+type ShellRun = (Option<usize>, f64, Vec<Xyz>);
+
+#[pyfunction]
+pub fn tunnel_shell_plan(shell: numpy::PyReadonlyArray2<'_, f64>, width: f64, height: f64,
+                         members: Vec<(numpy::PyReadonlyArray2<'_, f64>, f64, f64)>,
+                         lanes: numpy::PyReadonlyArray2<'_, f64>, starts: PyReadonlyArray1<'_, i64>,
+                         widths: PyReadonlyArray1<'_, f64>, needs: PyReadonlyArray1<'_, f64>,
+                         shoulder: f64, wall: f64) -> PyResult<Vec<ShellRun>> {
+    let parent = xyz_line(shell)?;
+    let ln = lanes.as_array();
+    let (ss, hw, clearance) = (starts.as_slice()?, widths.as_slice()?, needs.as_slice()?);
+    let valid = |x: f64| x.is_finite() && x >= 0.;
+    if ln.ncols() != 3 || !ln.iter().all(|v| v.is_finite()) || ss.len() != hw.len() + 1
+        || clearance.len() != hw.len() || ss.first() != Some(&0) || ss.last() != Some(&(ln.nrows() as i64))
+        || ss.windows(2).any(|s| s[0] > s[1]) || ![width, height, shoulder, wall].iter().chain(hw).chain(clearance)
+            .all(|&x| valid(x)) || members.is_empty() || members.iter().any(|(_, w, h)| !valid(*w) || !valid(*h)) {
+        return Err(pyo3::exceptions::PyValueError::new_err("invalid shared shell or carriageway geometry"));
+    }
+    let mut branches = Vec::with_capacity(members.len());
+    for (line, w, h) in members {
+        branches.push((xyz_line(line)?, w, h));
+    }
+    let safe = |axis: &[Xyz], w: f64, h: f64| safe_shell_runs(axis, ln, ss, hw, clearance, w/2. + shoulder, wall, h);
+    let last = parent.len()-1;
+    let kept = safe(&parent, width, height);
+    if kept == [(0, last)] { return Ok(vec![(None, width, parent)]); }
+
+    let mut arc = vec![0.; parent.len()];
+    for (i, edge) in parent.windows(2).enumerate() {
+        let (dx, dy) = (edge[1][0] - edge[0][0], edge[1][1] - edge[0][1]);
+        arc[i + 1] = arc[i] + (dx * dx + dy * dy).sqrt(); // match polyproject's station metric
+    }
+    let mut stations = Vec::with_capacity(branches.len());
+    let mut fitted = 0.0_f64;
+    for (branch, w, _) in &branches {
+        let proj = crate::polyproject::project(parent.as_flattened(), 3, parent.len(),
+                                               branch.as_flattened(), 3, branch.len());
+        if !proj.station.iter().chain(&proj.offset).all(|s| s.is_finite()) || !arc[last].is_finite() {
+            return Err(pyo3::exceptions::PyValueError::new_err("invalid projected branch stations"));
+        }
+        fitted = fitted.max(2. * proj.offset.iter().map(|v| v.abs()).fold(0., f64::max) + w);
+        stations.push(proj.station);
+    }
+
+    let mut runs = Vec::new();
+    let mut retained: Vec<_> = kept.iter().map(|&(a,b)| (arc[a],arc[b])).collect();
+    // In a packed row, the individual walls may all cross another member. Keep the
+    // median row width where safe. Fit just the missing roof to the outer lanes,
+    // provided the wider walls also clear every lane and fit in the combined bores.
+    let packed: f64 = branches.iter().map(|(_,w,_)| w + 2.*shoulder).sum();
+    if branches.len() >= 3 && width < fitted && fitted <= packed && safe(&parent, fitted, height) == [(0,last)] {
+        let mut gap = Vec::new();
+        let mut cursor = 0;
+        for &(a,b) in &kept {
+            let mut run = parent[a..=b].to_vec();
+            if a > 0 {
+                // Change width on a straight edge clear at both widths: coincident
+                // end planes across the whole roof, including the outside of a bend.
+                run[0] = std::array::from_fn(|k| (2.*parent[a][k] + parent[a+1][k])/3.);
+                gap.extend_from_slice(&parent[cursor..=a]);
+                gap.push(run[0]);
+                runs.push((None, fitted, std::mem::take(&mut gap)));
+            }
+            if b < last {
+                let join = std::array::from_fn(|k| (2.*parent[b][k] + parent[b-1][k])/3.);
+                run[b-a] = join;
+                gap.push(join);
+            }
+            cursor = b;
+            runs.push((None, width, run));
+        }
+        if cursor < last {
+            gap.extend_from_slice(&parent[cursor..]);
+            runs.push((None, fitted, gap));
+        }
+        retained = vec![(0., arc[last])];
+    } else {
+        runs.extend(kept.iter().map(|&(a,b)| (None, width, parent[a..=b].to_vec())));
+    }
+    for (i, ((branch,w,h), at)) in branches.iter().zip(stations).enumerate() {
+        for piece in outside_shared(branch, &at, &retained) {
+            for (a,b) in safe(&piece, *w, *h) {
+                runs.push((Some(i), *w, piece[a..=b].to_vec()));
+            }
+        }
+    }
     Ok(runs)
+}
+
+// A triangle in the horizontal footprint of a roof. Its vertices carry the floor
+// elevation. Clip a lane edge in barycentric coordinates so adjoining triangles
+// give adjoining station intervals even on a bend or grade.
+struct RoofTriangle {
+    p: Xyz,
+    u: Xyz,
+    v: Xyz,
+    det: f64,
+    bounds: [f64; 4],
+    height: f64,
+}
+
+impl RoofTriangle {
+    fn new(p: Xyz, b: Xyz, c: Xyz, height: f64) -> Self {
+        let u: Xyz = std::array::from_fn(|i| b[i] - p[i]);
+        let v: Xyz = std::array::from_fn(|i| c[i] - p[i]);
+        Self { p, u, v, det: u[0]*v[1] - u[1]*v[0], height,
+               bounds: [p[0].min(b[0]).min(c[0]), p[1].min(b[1]).min(c[1]),
+                        p[0].max(b[0]).max(c[0]), p[1].max(b[1]).max(c[1])] }
+    }
+
+    fn covers(&self, a: Xyz, b: Xyz, floor_tol: f64) -> Option<[f64; 2]> {
+        let bb = self.bounds;
+        if self.det == 0. || !self.det.is_finite() || a[0].min(b[0]) > bb[2] || a[0].max(b[0]) < bb[0]
+            || a[1].min(b[1]) > bb[3] || a[1].max(b[1]) < bb[1] { return None; }
+        let coords = |q: Xyz| {
+            let (x, y) = (q[0] - self.p[0], q[1] - self.p[1]);
+            let u = (x*self.v[1] - y*self.v[0]) / self.det;
+            let v = (self.u[0]*y - self.u[1]*x) / self.det;
+            [u, v, 1. - u - v, q[2] - self.p[2] - u*self.u[2] - v*self.v[2]]
+        };
+        let (a, b) = (coords(a), coords(b));
+        if !a.iter().chain(&b).all(|v| v.is_finite()) { return None; }
+        let mut t = [0., 1.];
+        for i in 0..3 {
+            if !clip(&mut t, a[i], b[i]-a[i], -1e-12, 1.+1e-12) { return None; }
+        }
+        clip(&mut t, a[3], b[3]-a[3], -floor_tol, floor_tol.min(self.height)).then_some(t)
+    }
+}
+
+#[pyfunction]
+pub fn tunnel_roofs_cover(lane: numpy::PyReadonlyArray2<'_, f64>, roofs: numpy::PyReadonlyArray2<'_, f64>,
+                          starts: PyReadonlyArray1<'_, i64>, widths: PyReadonlyArray1<'_, f64>,
+                          heights: PyReadonlyArray1<'_, f64>, mouths: [f64; 2], floor_tol: f64) -> PyResult<bool> {
+    let lane = xyz_line(lane)?;
+    let r = roofs.as_array();
+    let (ss, hw, h) = (starts.as_slice()?, widths.as_slice()?, heights.as_slice()?);
+    if r.ncols() != 3 || !r.iter().all(|v| v.is_finite()) || ss.len() != hw.len()+1 || hw.len() != h.len()
+        || ss.first() != Some(&0) || ss.last() != Some(&(r.nrows() as i64))
+        || ss.windows(2).any(|s| s[0] < 0 || s[1].saturating_sub(s[0]) < 2)
+        || !mouths.iter().chain([&floor_tol]).all(|x| x.is_finite() && *x >= 0.)
+        || !hw.iter().chain(h).all(|x| x.is_finite() && *x > 0.) {
+        return Err(pyo3::exceptions::PyValueError::new_err("invalid roof coverage geometry"));
+    }
+    let points: Vec<Xyz> = r.rows().into_iter().map(|p| [p[0], p[1], p[2]]).collect();
+    let mut triangles = Vec::new();
+    for (k, span) in ss.windows(2).enumerate() {
+        let axis = &points[span[0] as usize..span[1] as usize];
+        let mut prev = None;
+        for (i, &p) in axis.iter().enumerate() {
+            let tangent = |a: Xyz, b: Xyz| {
+                let (x, y) = (b[0]-a[0], b[1]-a[1]);
+                let d = x.dhypot(y);
+                if d == 0. { [0., 0.] } else { [x/d, y/d] }
+            };
+            let a = tangent(axis[i.saturating_sub(1)], p);
+            let b = tangent(p, axis[(i+1).min(axis.len()-1)]);
+            let (x, y) = (a[0]+b[0], a[1]+b[1]);
+            let d = x.dhypot(y);
+            if !(d > 0.) { return Ok(false); }
+            let (nx, ny) = (-y/d * hw[k], x/d * hw[k]);
+            let left = [p[0]+nx, p[1]+ny, p[2]];
+            let right = [p[0]-nx, p[1]-ny, p[2]];
+            if let Some((l, r)) = prev {
+                triangles.push(RoofTriangle::new(l, r, left, h[k]));
+                triangles.push(RoofTriangle::new(r, right, left, h[k]));
+            }
+            prev = Some((left, right));
+        }
+    }
+    let len = |e: &[Xyz]| (e[1][0]-e[0][0]).dhypot(e[1][1]-e[0][1]);
+    let total: f64 = lane.windows(2).map(len).sum();
+    if !(total > 0. && total.is_finite()) { return Ok(false); }
+    let mut station = 0.;
+    let mut covered = Vec::new();
+    for edge in lane.windows(2) {
+        let length = len(edge);
+        if length == 0. { continue; }
+        covered.clear();
+        // Only the graded band of a real mouth can take the place of its roof.
+        let start = ((mouths[0] - station) / length).clamp(0., 1.);
+        let end = ((total - mouths[1] - station) / length).clamp(0., 1.);
+        station += length;
+        if start >= end { continue; }
+        covered.extend(triangles.iter().filter_map(|r| r.covers(edge[0], edge[1], floor_tol)));
+        covered.sort_unstable_by(|a,b| a[0].total_cmp(&b[0]));
+        let mut cursor = start;
+        for &[a,b] in &covered {
+            if (a-cursor)*length > 1e-7 { break; }
+            cursor = cursor.max(b);
+        }
+        if (end-cursor)*length > 1e-7 { return Ok(false); }
+    }
+    Ok(true)
 }
 
 /// Height of the two shoulders relative to a shared tube's axis. The vault follows the
@@ -1858,6 +2058,16 @@ mod lane_box_tests {
     const TOP: [f64; 3] = [5.0, 5.0, 5.0];
 
     #[allow(clippy::too_many_arguments)]
+    #[test]
+    fn branch_resumes_at_the_shared_end_between_its_vertices() {
+        // The shared axis has a vertex at 60; the inclined branch has only 50 and 100.
+        let branch = [[50., 2., 5.], [100., 2., 10.]];
+        let runs = super::outside_shared(&branch, &[50., 100.], &[(0., 60.)]);
+        assert_eq!(runs, vec![vec![[60., 2., 6.], branch[1]]]);
+        let reversed = super::outside_shared(&[branch[1], branch[0]], &[100., 50.], &[(0., 60.), (75., 80.)]);
+        assert_eq!(reversed, vec![vec![branch[1], [80., 2., 8.]], vec![[75., 2., 7.5], [60., 2., 6.]]]);
+    }
+
     fn go(lxy: &[f64], lz: &[f64], half: f64, ground: i64, margin: f64, top: &[f64], raise: f64, mouth: i64,
           vault: f64, bhalf: f64) -> i64 {
         lanes_in_box(lxy, lz, &[0, lz.len()], &[half], &[4.5], &[ground], &[-1], &[margin], &BXY, &BZ, top, &[0, 3],

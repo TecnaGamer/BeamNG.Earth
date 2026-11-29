@@ -680,7 +680,7 @@ class LanesInBoxTest(unittest.TestCase):
             second[-1, 1] += 5.0
             with mock.patch.object(roads, "_shell_lines", return_value=[(0, True, 15., shell, shell)]):
                 self.assertTrue(tp._lanes_in_box(comp, pool, uwf, zs, {}))
-            self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {}))
+            self.assertTrue(tp._lanes_in_box(comp, pool, uwf, zs, {}), "the outside branch cannot clear both walls")
 
     def test_shared_box_ends_at_a_diverging_lane_and_the_next_box_survives(self):
         tp = self._profiles(10.0)
@@ -693,7 +693,8 @@ class LanesInBoxTest(unittest.TestCase):
         pool = {k: (sp, xy) for k, xy in zip(comp, paths)}
         tp._tls.staged = {k: ([(0, len(xy) - 1, 1)], {0: (1, 5.0, None, (True, False), None)},
                               True, {}, None, True) for k, xy in zip(comp, paths)}
-        self.assertFalse(tp._lanes_in_box(comp, pool, dict(zip(comp, zs)), zs, {}))
+        self.assertTrue(tp._lanes_in_box(comp, pool, dict(zip(comp, zs)), zs, {}),
+                        "the candidate has a gap on the ramp despite the surviving mainline and continuation")
         parts = [(tp._part_id(k) + "#0", sp, xy, z, 0.) for k, xy, z in zip(comp, paths, zs)]
         view = types.SimpleNamespace(parts=lambda cells, box: parts, subsea={tp._part_id(k) for k in comp},
                                      height=lambda fid: 5., mouth=lambda fid: (True, False))
@@ -711,6 +712,85 @@ class LanesInBoxTest(unittest.TestCase):
         self.assertEqual(sum(c["n"][-1][0] == 100. for c in floors if c.get("no_tube")), 2)
         self.assertTrue(any(c["n"][-1][0] == 170. and not c.get("no_tube") for c in floors))
         self.assertTrue(all(p[2] == -5. for c in floors for p in c["n"]))
+
+    def test_cut_roofs_cover_every_closed_lane_between_mismatched_vertices(self):
+        tp = self._profiles(10.)
+        sp = Spec(4., "paved", False, "residential")
+        comp = [(name, 0) for name in ("left", "right", "approach")]
+        paths = [np.array([[0., y], [50., y], [100., y]]) for y in (-4., 4.)]
+        paths.append(np.array([[85., 8.], [85., 12.]]))  # an open lane crosses the outer shared wall only
+        zs = [np.full(len(xy), -5.) for xy in paths]
+        pool = {k: (sp if i < 2 else Spec(0.2, "paved", False, "service"), paths[i])
+                for i, k in enumerate(comp)}
+        closed = ([(0, 2, 1)], {0: (1, 5., None, (False, False), None)}, True, {}, None, True)
+        tp._tls.staged = {comp[0]: closed, comp[1]: closed, comp[2]: ([(0, 1, 0)], {}, False, {}, None, False)}
+        floors = dict(zip(comp[:2], zs[:2]))
+        shell = np.array([[0., 0., -5.], [60., 0., -5.], [100., 0., -5.]])
+        parts = [(tp._part_id(k) + "#0", pool[k][0], xy, z, 0.) for k, xy, z in zip(comp, paths, zs)]
+        view = types.SimpleNamespace(parts=lambda *_: parts[:2], open_parts=lambda *_: parts[2:],
+                                     subsea={tp._part_id(k) for k in floors}, height=lambda _: 5.,
+                                     mouth=lambda _: (False, False))
+        with mock.patch.object(roads, "tube_groups", return_value=([], [(0, 1, shell, 16.)])):
+            self.assertFalse(tp._lanes_in_box(comp, pool, floors, zs, {}))
+            with mock.patch.object(roads, "UNDERWATER_BOX", True):
+                chunks = roads._tunnel_chunks(view, [], (-1., -20., 101., 20.))
+            emitted = [np.asarray(c["n"]) for c in chunks if c.get("tube_only")]
+            for y in (-4., 4.):
+                intervals = sorted((r[0, 0], r[-1, 0]) for r in emitted if r[0, 1] in (0., y))
+                self.assertEqual(intervals, [(0., 60.), (60., 100.)])
+            # A 1 cm gap between samples on just the right lane rejects the entire cut.
+            shells = roads._shell_lines
+            def gap(*args):
+                for owner, shared, w, original, run in shells(*args):
+                    if owner == 1 and not shared:
+                        run = run.copy()
+                        run[0, 0] += 0.01
+                    yield owner, shared, w, original, run
+            with mock.patch.object(roads, "_shell_lines", gap):
+                self.assertTrue(tp._lanes_in_box(comp, pool, floors, zs, {}))
+
+    def test_packed_row_closes_the_missing_span_when_individual_walls_do_not_fit(self):
+        x = np.array([0., 30., 60., 100.])
+        z = np.full(len(x), -5.)
+        shell = np.c_[x, 0. * x, z]
+        sp = Spec(6., "paved", False, "motorway")
+        parts = [(str(i), sp, np.c_[x, i * np.array([6., 6., 8., 8.])], z, None) for i in (-1, 0, 1)]
+        runs = list(roads._shell_lines(parts, (0, 1, 2), shell, 17.2, 1, roads._shell_lanes(parts),
+                                       lambda _: 5., lambda _: (0., 0.)))
+        self.assertEqual([(shared, w) for _, shared, w, _, _ in runs], [(True, 17.2), (True, 22.)])
+        np.testing.assert_array_equal(runs[0][-1][-1], runs[1][-1][0])
+        roofs = roads._roof_arrays([(r, w, 5.) for _, _, w, _, r in runs])
+        for _, _, xy, z, _ in parts:
+            self.assertTrue(roads.fast._ef.tunnel_roofs_cover(np.c_[xy, z], *roofs, [0., 0.], roads.TWIN_DZ_M))
+
+    def test_short_terminal_branch_uses_only_its_own_mouth_transition(self):
+        sp = Spec(4., "paved", False, "residential")
+        axis = np.array([[0., 0., -5.], [50., 0., -5.], [61., 0., -5.]])
+        shell = axis.copy()
+        shell[1, 0] = 60.
+        parts = [(str(i), sp, axis[:, :2] + [0., y], axis[:, 2], None) for i, y in enumerate((-4., 4.))]
+        crossing = ("open", Spec(.2, "paved", False, "service"), np.array([[60.5, 8.], [60.5, 12.]]),
+                    np.full(2, -5.), None)
+        runs = list(roads._shell_lines(parts, (0, 1), shell, 16., 0, roads._shell_lanes([*parts, crossing]),
+                                       lambda _: 5., lambda q: (0., 3.) if q == 0 else (3., 0.)))
+        self.assertEqual([(owner, shared, run[0, 0], run[-1, 0]) for owner, shared, _, _, run in runs],
+                         [(0, True, 0., 60.), (1, False, 60., 61.)])
+
+    def test_coverage_requires_the_lane_floor_and_an_actual_mouth_band(self):
+        lane = np.array([[0., 0., -5.], [50., 0., -5.]])
+        roof = lane.copy()
+        roof[0, 0] = 3.
+        packed = roads._roof_arrays([(roof, 7., 5.)])
+        cover = roads.fast._ef.tunnel_roofs_cover
+        self.assertTrue(cover(lane, *packed, [3., 0.], roads.TWIN_DZ_M))
+        self.assertFalse(cover(lane, *packed, [0., 3.], roads.TWIN_DZ_M))
+        self.assertFalse(cover(lane + [0., 0., -8.], *packed, [3., 0.], roads.TWIN_DZ_M))
+        r, _, w, h = packed
+        for invalid in ((r[:, :2], [0, 2], w), (r, [0, 3], w), (r, [0, 2], [np.nan])):
+            with self.assertRaises(ValueError):
+                cover(lane, invalid[0], np.array(invalid[1]), np.array(invalid[2]), h, [0., 0.], 2.)
+        with self.assertRaises(ValueError):
+            cover(lane * np.nan, *packed, [0., 0.], 2.)
 
     def test_over_a_low_box_the_blocks_raise_the_ground_over_its_roof(self):
         # (arch_raise: ARCH_SOIL_MIN over a low box's roof, cut to its floor at its mouths: no lane under it)
