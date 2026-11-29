@@ -19,17 +19,19 @@ import zipfile
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
-FILES = ["install.py", "modtextures.py", "cliffstock.py", "clifftextures.py", "start.py", "launcher.py", "bmplaunch.py", "apppaths.py", "gameinstall.py", "skypatch.py",
-         "enginepatch.py", "enginepatch_code.py", "enginepatch_terfast.py", "enginepatch_terfast_code.py", "run_server.bat", "run_server.sh", "README.md", "LICENSE", "CREDITS.md", "TELEMETRY.md",
-         "VERSION", "docs/QUICKSTART.md", "docs/MODERNIZATION.md", "docs/MODERNIZATION_VALIDATION.md",
-         "docs/SKETCHFAB_ASSETS.md", "docs/RELAUNCH_TROUBLESHOOTING.md", "docs/STABILITY_VALIDATION.md",
-         "docs/INITIAL_LOADING_VALIDATION.md",
-         "docs/CLASS_GRID_CACHE.md",
-         "docs/SUBSEA_TUNNEL_VALIDATION.md", "docs/licenses/Clarabel-LICENSE.txt",
-         "docs/PLATFORM_STATUS.md", "docs/RELEASE_1_7_4.md", "docs/RELEASE_1_8_1.md",
+APP = ["launcher.py", "console.py", "filehash.py", "apppaths.py", "gameinstall.py", "modtextures.py", "skypatch.py",
+       "bmplaunch.py", "cliffstock.py", "clifftextures.py", "enginepatch.py", "enginepatch_code.py",
+       "enginepatch_terfast.py", "enginepatch_terfast_code.py"]
+FILES = ["install.py", "start.py", *("app/" + f for f in APP),
+         "scripts/run_server.bat", "scripts/run_server.sh", "README.md", "LICENSE", "docs/CREDITS.md", "docs/TELEMETRY.md",
+         "VERSION", "docs/QUICKSTART.md",
+         "docs/CREDITS.md", "docs/QUICKSTART.md",
+
+         "docs/DIAGNOSTICS.md",
+ "docs/licenses/Clarabel-LICENSE.txt",
+
          "docs/research/2026-11-02-range-cache.md", "docs/research/2026-11-02-world-bundle.md",
-         "docs/research/2026-11-02-world-bundle.json", "docs/research/2026-11-02-release-1.8.1-world-bundle.json",
-         "beammp/MODERNIZATION.md"]
+         "docs/research/2026-11-02-world-bundle.json", "docs/research/2026-11-02-release-1.8.1-world-bundle.json"]
 TREES = ["mod/beamng_earth", "mod/texture_sources", "server"]     # (the DDS made from texture_sources at install)
 TOOLS = ["tools/reports.py", "tools/sketchfab_assets.py"]  # no stored credentials
 SKIP_DIRS = {"__pycache__", "tests", ".git", "backups", "probes", "research", ".venv", "dist"}
@@ -64,7 +66,7 @@ def collect():
 def made_at_install():
     """The mod's files (relative to mod/beamng_earth) made from mod/texture_sources at install (modtextures.py): never
     packed from the tree (a developer's leftover copy), the BeamMP client zip gets them made (beammp_zip)."""
-    sys.path.insert(0, ROOT)
+    sys.path.insert(0, os.path.join(ROOT, "app"))
     import modtextures
     return modtextures.generated(modtextures.manifest())
 
@@ -72,7 +74,7 @@ def made_at_install():
 def client_files():
     """The files of the mod as the game gets it (relative to mod/beamng_earth): the tree's and the DDS made at install
     (modtextures.py; the BeamMP client zip holds them made)."""
-    sys.path.insert(0, ROOT)
+    sys.path.insert(0, os.path.join(ROOT, "app"))
     import modtextures
     return sorted(set(tree_files("mod/beamng_earth")) | set(modtextures.manifest()))
 
@@ -108,7 +110,7 @@ def beammp_zip(out_dir, ver):
     import io
     import shutil
     import tempfile
-    sys.path.insert(0, ROOT)
+    sys.path.insert(0, os.path.join(ROOT, "app"))
     import modtextures
     # the textures the players' install makes from mod/texture_sources: the game loads this zip as it is (never a PNG:
     # its TextureCooker deadlocked the game, 2026-11-11), so they are made here (build/modtextures: kept by key)

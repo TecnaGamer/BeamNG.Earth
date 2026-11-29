@@ -1,4 +1,4 @@
--- BeamNG.Earth: the line-of-sight horizon (docs/V1_4_SPEC.md 3.6 "Radius", milestone M1h; the
+-- BeamNG.Earth: the line-of-sight horizon (docs/SPECS.md 3.6 "Radius", milestone M1h; the
 -- server's --horizon, announced by hello.horizon). The server's far field then reaches the real
 -- horizon (status.radius, 80 km to 1500 km), and core.lua uses this module to make the scene match:
 --   * LevelInfo.visibleDistance follows radius * VISIBLE_MARGIN, never below the mod's 100 km and

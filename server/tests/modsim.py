@@ -1,4 +1,4 @@
-"""Python model of the mod's runtime rules (protocol 4, docs/V1_3_SPEC.md over docs/V1_2_DESIGN.md),
+"""Python model of the mod's runtime rules (protocol 4, docs/SPECS.md over docs/SPECS.md),
 for the integration drive (test_integration_drive.py) and the protocol agreement test.
 
 Every threshold is read from the mod's Lua files (lua_consts), and the rules are line-by-line
@@ -759,7 +759,7 @@ class FarField:
 
     def __init__(self, costs, path_of, cost_scale=None):
         """cost_scale: None, or n -> factor applied to the cost of an import with n objects in the
-        scene (live + old + deleting; docs/V1_4_SPEC.md R3: c(n) = c(n0) (1 + alpha (n - n0)))."""
+        scene (live + old + deleting; docs/SPECS.md R3: c(n) = c(n0) (1 + alpha (n - n0)))."""
         self.costs, self.path_of = {**self.DEFAULT_COSTS, **costs}, path_of
         self.cost_scale = cost_scale
         self.cells = XO["CELLS"]          # crossover.setCells(hello.cells)

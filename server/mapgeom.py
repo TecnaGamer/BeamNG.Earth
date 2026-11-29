@@ -639,9 +639,38 @@ def simplify_ring(ring, tol):
     return p[keep] if keep.sum() >= 4 else p
 
 
+_SIMPLIFY = None            # earthfast's ring kernel, looked up once (None: not in this build)
+_SIMPLIFY_SEEN = False
+
+
+def _simplify_kernel():
+    """earthfast's simplify_rings (670: the same loop in Rust, a feature's rings in one call), or None in a build
+    without it (an older module: the Python loop below then)."""
+    global _SIMPLIFY, _SIMPLIFY_SEEN
+    if not _SIMPLIFY_SEEN:
+        _SIMPLIFY_SEEN = True
+        try:
+            import fast
+            _SIMPLIFY = getattr(fast._ef, "simplify_rings", None) if fast.AVAILABLE else None
+        except Exception:
+            _SIMPLIFY = None
+    return _SIMPLIFY
+
+
 def simplify_polygon_parts(parts, tol):
-    """Polygon parts with each ring simplify_ring'd at tol (the parts' own units). Pure."""
-    return [[simplify_ring(r, tol) for r in rings] for rings in parts]
+    """Polygon parts with each ring simplified at tol (the parts' own units).
+
+    The rings go in one native call (earthfast.simplify_rings) when the server's module carries the kernel: a ring is
+    then a few dozen to a few hundred f64 rows, and the crossing per ring cost more than the loop. A ring the kernel
+    does not take as it is (not a 2-D float64 array, empty) keeps the Python path, which gives the same rows.
+    """
+    rings = [r for part in parts for r in part]
+    fn = _simplify_kernel() if rings else None
+    if fn is None or not all(isinstance(r, np.ndarray) and r.ndim == 2 and r.dtype == np.float64
+                             and r.shape[0] > 0 and r.shape[1] >= 2 for r in rings):
+        return [[simplify_ring(r, tol) for r in p] for p in parts]
+    got = iter(fn(list(rings), float(tol)))
+    return [[next(got) for _ in p] for p in parts]
 
 
 def _reduce(ufunc, v, a, b):

@@ -1,4 +1,4 @@
--- The world-locked terrain lattice and height quantum (docs/V1_2_DESIGN.md 1.2-1.3, 12 "P1").
+-- The world-locked terrain lattice and height quantum (docs/SPECS.md 1.2-1.3, 12 "P1").
 -- Pure math, runs under plain luajit.
 --
 -- The TerrainBlock has N = 1024 samples at squareSize exactly 2.0 m. Sample (gx, gy) sits at
@@ -14,7 +14,7 @@
 -- maxHeight = Q * 65536 with zBase a multiple of Q: the same world height then maps to the same
 -- q16 in every block.
 --
--- Block size (docs/V1_4_SPEC.md 3.5, M4): the server's hello.blockSize picks 1024 (v1.3.1, the
+-- Block size (docs/SPECS.md 3.5, M4): the server's hello.blockSize picks 1024 (v1.3.1, the
 -- default) or 512 (collidable [c-512, c+510], centres on a 128 m grid, so the SW corner is still an
 -- even lattice index). configure(size) sets N, HALF, VALID_W, COVER_W and GRID for the session; one
 -- session per process, so nothing else changes them (the luajit tests call it in their setup).

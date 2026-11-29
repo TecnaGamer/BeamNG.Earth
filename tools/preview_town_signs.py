@@ -186,7 +186,7 @@ def main():
 <p>Tratex : source suédoise officielle. Transport et CCRIGE : reconstructions des dessins nationaux. Trafikk : interprétation des spécifications norvégiennes. D-DIN et DejaVu : substituts, sans prétendre reproduire exactement les alphabets nationaux.</p>
 <p>France et Monaco : Typoroute 2002 L1 100, numérisation L1 de Gwenaël Jouvin sous licence SIL OFL 1.1, avec crénage et trait d’union contextuel. Le TTF est conservé sans modification ; son auteur le présente comme une version de test.</p>
 <p>Les petites lignes administratives visibles dans Apercu-principal.png proviennent des photos de référence. Elles ne seront affichées en jeu que si ces données sont fournies. Les autres cartes utilisent seulement le nom de localité disponible.</p>
-<p>Les variantes bilingues, écussons locaux, informations administratives et silhouettes non vérifiées ne constituent pas une reproduction homologuée. Voir docs/TOWN_SIGNS.md et les sources dans le dépôt.</p><main>'''+cards+'</main></html>',encoding='utf-8')
+<p>Les variantes bilingues, écussons locaux, informations administratives et silhouettes non vérifiées ne constituent pas une reproduction homologuée. Voir docs/SIGNS.md et les sources dans le dépôt.</p><main>'''+cards+'</main></html>',encoding='utf-8')
     print(f'{len(manifest)} country meshes previewed in {out}')
 
 

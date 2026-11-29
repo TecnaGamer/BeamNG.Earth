@@ -1,4 +1,4 @@
--- luajit mod/tests/test_lattice.lua  (2.0 m world-locked lattice + height quantum, V1_2_DESIGN 1.2, 1.3, 12)
+-- luajit mod/tests/test_lattice.lua  (2.0 m world-locked lattice + height quantum, SPECS.md 1.2, 1.3, 12)
 local T = dofile((arg[0]:match('^(.*)[/\\]') or '.') .. '/testlib.lua')
 local L = require('beamngEarth/lattice')
 
@@ -57,7 +57,7 @@ for _, zb in ipairs({ 1088, 1152, 0 }) do
   T.near(zb + q16 * Q, Q * math.floor(u / Q + 0.5), 1e-9, 'quantised height independent of zBase ' .. zb)
 end
 
--- M4 (docs/V1_4_SPEC.md 3.5): the 512² block from hello.blockSize (configure), centres on a 128 m grid
+-- M4 (docs/SPECS.md 3.5): the 512² block from hello.blockSize (configure), centres on a 128 m grid
 local n, ok = L.configure(512, 2.0)
 T.check(n == 512 and ok and L.N == 512 and L.HALF == 512 and L.SQUARE == 2.0, '512: N = 512 at 2.0 m, HALF 512')
 T.check(L.VALID_W == 1022 and L.COVER_W == 1024 and L.GRID == 128 and L.L0 == 256, '512: collidable 1022 m, 128 m grid, L0 unchanged')

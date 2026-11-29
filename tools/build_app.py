@@ -163,8 +163,8 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(ROOT, 'VERSION')}{SEP}.",
            "--add-data", f"{os.path.join(ROOT, 'LICENSE')}{SEP}.",
            "--add-data", f"{os.path.join(ROOT, 'CREDITS.md')}{SEP}.",
-           "--add-data", f"{os.path.join(ROOT, 'docs', 'RELAUNCH_TROUBLESHOOTING.md')}{SEP}docs",
-           "--add-data", f"{os.path.join(ROOT, 'docs', 'STABILITY_VALIDATION.md')}{SEP}docs",
+           "--add-data", f"{os.path.join(ROOT, 'docs', 'QUICKSTART.md')}{SEP}docs",
+
            "--add-data", f"{os.path.join(server, 'bridges_us.npz')}{SEP}.",     # (bridgetypes.DB_PATH: beside the modules)
            "--add-data", f"{os.path.join(server, 'bridges_wd.npz')}{SEP}.",     # (bridgetypes.WD_PATH)
            "--add-data", f"{os.path.join(server, 'koppen_1991_2020_0p1.png')}{SEP}.",  # (climate.PATH)
@@ -241,7 +241,7 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
     # and the recorded rain / wind texture bank (`weathersynth texbank-pack`, the same job)
     if IS_WIN and os.path.isfile(TEX_BANK):
         cmd += ["--add-data", f"{TEX_BANK}{SEP}."]
-    cmd.append(os.path.join(ROOT, "launcher.py"))
+    cmd.append(os.path.join(ROOT, "app", "launcher.py"))
     subprocess.run(cmd, check=True, cwd=ROOT)
     return os.path.join(work, "dist")
 

@@ -1,4 +1,4 @@
-"""grademetrics: the graded roads' numbers (docs/VERTICAL_SOLVER_RFC.md step 1), on plans made by hand."""
+"""grademetrics: the graded roads' numbers (docs/ROAD_GEOMETRY.md step 1), on plans made by hand."""
 import os
 import sys
 import unittest

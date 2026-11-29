@@ -1,6 +1,6 @@
 # Distant traffic: integration and rendering checks
 
-The contract and code map are in [DISTANT_TRAFFIC.md](../DISTANT_TRAFFIC.md). This note records the checks
+The contract and code map are in [TRAFFIC.md](../TRAFFIC.md). This note records the checks
 performed for this contribution and their limits.
 
 ## Source and review

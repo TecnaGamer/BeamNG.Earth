@@ -27,7 +27,16 @@ import shutil
 import subprocess
 import sys
 
-import modtextures
+# the launcher's own modules (app/: paths, textures, patches) are one folder down; the server's are in server/
+APP = os.path.join(os.path.dirname(os.path.abspath(__file__)), "app")
+if APP not in sys.path:
+    sys.path.insert(0, APP)
+
+import console  # noqa: E402
+import filehash  # noqa: E402
+import modtextures  # noqa: E402
+
+screen = console.screen
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 MOD_SRC = os.path.join(ROOT, "mod", "beamng_earth")
@@ -42,12 +51,11 @@ IS_WIN = os.name == "nt"
 
 
 def say(msg=""):
-    print(msg, flush=True)
+    screen.write(msg)
 
 
 def fail(msg, code=1):
-    say("")
-    say("ERROR: " + msg)
+    screen.block("Problem: " + msg, [], state="bad")
     sys.exit(code)
 
 
@@ -230,18 +238,9 @@ GENERATED = ("lua/ge/extensions/beamngEarth/skypatch_flag.lua",)
 
 
 def tree_hash(path, skip=()):
-    h = hashlib.sha256()
-    for dirpath, dirnames, filenames in os.walk(path):
-        dirnames.sort()
-        for name in sorted(filenames):
-            full = os.path.join(dirpath, name)
-            rel = os.path.relpath(full, path).replace(os.sep, "/")
-            if rel in GENERATED or rel in skip:
-                continue
-            h.update(rel.encode())
-            with open(full, "rb") as f:
-                h.update(hashlib.sha256(f.read()).digest())
-    return h.hexdigest()
+    """The folder's fingerprint: its relative paths and each file's SHA-256 (app/filehash.py keeps the per-file ones
+    between starts, so an unchanged tree costs a walk instead of a read)."""
+    return filehash.tree_digest(path, set(skip) | set(GENERATED))
 
 
 def ensure_mod_active(user_dir):
@@ -625,7 +624,8 @@ def main():
     say("")
     user_dir = choose_user_dir(args)
     try:
-        install_mod(user_dir, args.yes, args.dry_run)
+        with screen.waiting("mod", "installing"):
+            install_mod(user_dir, args.yes, args.dry_run)
         if not args.dry_run:
             import cliffstock
             cliffstock.prepare_enabled(args.game_dir, user_dir, diagnostic=say)
@@ -636,8 +636,9 @@ def main():
     else:
         setup_venv(args.dry_run)
     save_config(user_dir, args.dry_run)
+    filehash.save()                         # the digests this start proved, for the next one
 
-    launcher = "run_server.bat (double-click it)" if IS_WIN else "./run_server.sh"
+    launcher = "scripts/run_server.bat (double-click it)" if IS_WIN else "scripts/run_server.sh"
     say("")
     say("Done. Next:")
     say(f"  1. Start the world server: {launcher}   (or: python start.py)")

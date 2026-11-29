@@ -1,7 +1,7 @@
 # Grade metrics baseline (2026-11-16)
 
 The numbers today's grading makes on real places: the reference that a change to the road heights is
-judged against. This is step 1 of the vertical solver RFC (docs/VERTICAL_SOLVER_RFC.md). Made by
+judged against. This is step 1 of the vertical solver RFC (docs/ROAD_GEOMETRY.md). Made by
 `tools/grade_metrics.py` (metrics: `server/grademetrics.py`); every place's full numbers, with
 the worst spots and their lat/lon, are in `2026-11-16-grade-metrics-baseline.json`.
 

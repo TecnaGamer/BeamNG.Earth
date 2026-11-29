@@ -11,7 +11,7 @@ transportation roads, map cell 14/8543/5784; underlying **OpenStreetMap
 contributors**, ODbL 1.0. The feature identifiers are retained in the JSON.
 Elevation inputs came from cached **Mapterhorn** terrain via the project's DEM,
 grading and bridge-profile solvers. These are derived solved heights, not raw
-survey data. See [project data credits](../../../CREDITS.md), including the
+survey data. See [project data credits](../../../docs/CREDITS.md), including the
 Mapterhorn underlying-source attribution, and retain this notice with the fixture.
 
 No raw map cells, imagery, credentials or gameplay capture are included. This

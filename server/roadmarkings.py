@@ -1,4 +1,4 @@
-"""Longitudinal paint dimensions from the project's ROAD_IMPROVEMENT_NOTES.md (metres).
+"""Longitudinal paint dimensions from the project's road-paint notes (metres).
 
 Dash geometry uses solid paint, so texture duty cycles cannot change the requested
 length/gap. Phase is measured on the source line before tile/junction clipping.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Far-tile build benchmark (docs/V1_4_SPEC.md §3.0, M0): build time per level, single worker,
+"""Far-tile build benchmark (docs/SPECS.md §3.0, M0): build time per level, single worker,
 cold (empty DEM and imagery caches, real downloads) and warm (the same tile again, caches full).
 Its numbers feed the worker-wait row of table 2.5 (a burst of 4 exact children at ~40 ms each [I]).
 Not a unit test (the name keeps it out of `unittest discover`): it needs the network unless
@@ -16,7 +16,7 @@ thread. A cold build gets a new Server with fresh cache directories, so no level
 one's DEM or imagery; the anchor's height quantum is surveyed once beforehand in a cache of its own
 (or given with --q). Output goes to a temporary user folder, never the game's.
 
-The layout comes from earthd.Server(cells=..., tex=(px,)) (docs/V1_4_SPEC.md §3.1, M1: the server's
+The layout comes from earthd.Server(cells=..., tex=(px,)) (docs/SPECS.md §3.1, M1: the server's
 Layout; nothing is patched in the process), so 32- and 64-cell builds can run side by side.
 """
 import argparse

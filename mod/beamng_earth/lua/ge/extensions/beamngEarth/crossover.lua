@@ -1,4 +1,4 @@
--- LOD swap transitions done with transforms only (docs/V1_2_DESIGN.md 2.5 C1/C2, 12 "P2"). Off by default since
+-- LOD swap transitions done with transforms only (docs/SPECS.md 2.5 C1/C2, 12 "P2"). Off by default since
 -- 2026-11-21 (CROSS = 0, COVER_SINK_S = 0): every swap is C1, never two LODs of the same ground drawn together.
 -- Pure math, runs under plain luajit.
 --
@@ -39,7 +39,7 @@ M.NEAR_POP_M = 5000        -- at the cap, an in-view group nearer than this wait
 M.ASPECT_MAX = 2.4         -- widest screen assumed by the frustum cone (21:9)
 M.CELLS = 32               -- far tile grid (cells per side) of a FORMAT 3 server (no hello.cells)
 
--- The connected server's tile grid: hello.cells (docs/V1_4_SPEC.md 3.1 M1: 64 with FORMAT 4), set by
+-- The connected server's tile grid: hello.cells (docs/SPECS.md 3.1 M1: 64 with FORMAT 4), set by
 -- core.lua on every hello; M.CELLS when the server sends none.
 local cells = M.CELLS
 

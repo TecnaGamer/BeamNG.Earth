@@ -320,8 +320,8 @@ for n in BASE_SIZES:
     Image.new("L", (n, n), 251).save(os.path.join(T, f"bngEarth_base_ao{suf}.png"), optimize=True)
     Image.new("L", (n, n), 175).save(os.path.join(T, f"bngEarth_base_h{suf}.png"), optimize=True)
 Image.new("L", (1024, 1024), 128).save(os.path.join(T, "bngEarth_flat_h_1024.png"), optimize=True)   # detail size
-# importMaps inputs, sized like the terrain block (N = 1024, docs/V1_1_SPEC.md 1a; and 512 for the
-# M4 block, docs/V1_4_SPEC.md 3.5; 2048 for the 2 km block at 1 m, --block 2048: the layer map must match the
+# importMaps inputs, sized like the terrain block (N = 1024, docs/SPECS.md 1a; and 512 for the
+# M4 block, docs/SPECS.md 3.5; 2048 for the 2 km block at 1 m, --block 2048: the layer map must match the
 # heightmap size): one all-white layer map (material 0 everywhere) and a flat 16-bit heightmap per size. The 1024 one
 # is also the wet streets' black macro colour map (terrain.lua WET_BLACK): it must stay all zero.
 for n in (2048, 1024, 512):

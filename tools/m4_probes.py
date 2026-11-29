@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""In-game probes for v1.4 M4, the 512² physics block (docs/V1_4_SPEC.md §3.5 "Prerequisite probes",
+"""In-game probes for v1.4 M4, the 512² physics block (docs/SPECS.md §3.5 "Prerequisite probes",
 §7): P2 (extended), P7 (a) and (b), P11. They decide whether `earthd.py --block 512` may become the
 default; nothing in the game changes for good (every terrain step ends by re-importing the live
 block's own heightmap at its own position, and reports the heights before / after).

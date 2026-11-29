@@ -1,4 +1,4 @@
--- luajit mod/tests/test_follow.lua  (terrain-follow math and rule, V1_1_SPEC 1a, V1_2_DESIGN 1.2, 2.3)
+-- luajit mod/tests/test_follow.lua  (terrain-follow math and rule, SPECS.md 1a, SPECS.md 1.2, 2.3)
 local T = dofile((arg[0]:match('^(.*)[/\\]') or '.') .. '/testlib.lua')
 local f = require('beamngEarth/follow')
 local lattice = require('beamngEarth/lattice')
@@ -87,7 +87,7 @@ tx = f.target(0, 0, 400, 0)
 T.check(tx == 256, '1024 at 400 m/s: still the 420 m reach (no fast mode)')
 
 ------------------------------------------------------------------------------------------
--- M4 (docs/V1_4_SPEC.md 3.5): the 512² table, its fast mode and the commit-time re-check
+-- M4 (docs/SPECS.md 3.5): the 512² table, its fast mode and the commit-time re-check
 lattice.configure(512, 2.0)
 T.check(f.configure() == 512, 'configure: the 512² block at 2 m')
 T.check(f.SIZE == 512 and f.HALF == 512 and f.GRID == 128 and f.PREPARE_DIST == 128 and f.COMMIT_DIST == 192

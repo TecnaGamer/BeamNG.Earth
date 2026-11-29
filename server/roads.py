@@ -7009,6 +7009,12 @@ def simplify(pts, tol=None, ztol=None):
         tol = roadsmooth.SIMPLIFY_M if roadsmooth.ON else SIMPLIFY_M
     if len(pts) < 3:
         return pts
+    _native = getattr(fast._ef, "simplify_polyline", None)
+    if _native is not None:
+        dense = np.ascontiguousarray(pts, np.float64)
+        if dense.ndim == 2:
+            out = _native(dense, float(tol), None if ztol is None else float(ztol))
+            return out.astype(pts.dtype, copy=False) if out.dtype != pts.dtype else out
     keep = np.zeros(len(pts), bool)
     keep[0] = keep[-1] = True
     stack = [(0, len(pts) - 1)]

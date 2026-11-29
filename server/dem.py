@@ -318,7 +318,7 @@ class Dem:
     disk = cachemod.NONE    # the server's cache.Cache (last use per file, the size cap); set by earthd
     ground_filter = True    # surface-model areas: buildings out, deeper zooms from that ground (see above)
 
-    # mem_tiles: decoded float32 512² tiles kept in memory (1 MB each; 512 per docs/V1_2_DESIGN.md §4.3).
+    # mem_tiles: decoded float32 512² tiles kept in memory (1 MB each; 512 per docs/SPECS.md §4.3).
     # fetcher: the server's netfetch.Fetcher (shared rate limits); None = a Fetcher of its own.
     def __init__(self, cache_dir, fetch_workers=16, mem_tiles=None, fetcher=None):
         self.cache_dir = cache_dir

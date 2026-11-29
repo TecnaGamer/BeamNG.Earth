@@ -1,4 +1,4 @@
-"""tools/drive.py and tools/drive_driver.lua offline (docs/V1_4_SPEC.md 3.0, M0): the profile rule
+"""tools/drive.py and tools/drive_driver.lua offline (docs/SPECS.md 3.0, M0): the profile rule
 of both sides, the nominal speed, the summary (frame classes, exactMiss with the 2 s rebase window,
 backlog slope, the 95 % speed rule), the driver's constants against the server's, and the driver
 run under luajit with stub engine calls, its poll JSON fed through summarize(). Nothing here talks

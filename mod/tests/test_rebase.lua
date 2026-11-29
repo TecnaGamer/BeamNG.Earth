@@ -1,4 +1,4 @@
--- luajit mod/tests/test_rebase.lua  (the pure origin-rebase prefetch/commit rule, V1_1_SPEC 1b)
+-- luajit mod/tests/test_rebase.lua  (the pure origin-rebase prefetch/commit rule, SPECS.md 1b)
 local T = dofile((arg[0]:match('^(.*)[/\\]') or '.') .. '/testlib.lua')
 local rebase = require('beamngEarth/rebase')
 local d = rebase.decide
@@ -33,7 +33,7 @@ T.check(d(3699, nil, nil, 0, 0) == nil and d(3700, nil, nil, 0, 0) == 'prefetch'
 T.check(d(4000, { purpose = 'rebase', ready = true }, 0, 0, 0) == 'commit', 'commit follows the distance')
 rebase.setDistance(10000)
 
--- M4 (docs/V1_4_SPEC.md 3.5): STALE_DIST per block size, and the stale-anchor rule (512² only)
+-- M4 (docs/SPECS.md 3.5): STALE_DIST per block size, and the stale-anchor rule (512² only)
 T.check(rebase.STALE_DIST == 450 and rebase.KEEP_EDGE == 0, '1024: STALE_DIST 450, stale anchors discarded (v1.3.1)')
 T.check(d(10050, { purpose = 'rebase', ready = true }, 451, 0, 0, 500) == 'discard', '1024: stale is discarded however far inside')
 T.check(rebase.configure(1024) == 1024 and rebase.STALE_DIST == 192 and rebase.KEEP_EDGE == 150, '512: STALE_DIST 192, keep edge 150 m')

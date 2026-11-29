@@ -428,7 +428,7 @@ Use emissive heads everywhere and real `PointLight`/`SpotLight` objects only for
 
 ### 8.5 Files to add (nothing existing changes except hooks in `core.lua`)
 `server/roads/{osm_graph,navwindow,signals,props}.py`, `mod/.../beamngEarth/{navgraph,signals,props,trafficguard}.lua`,
-a protocol section in a new `docs/V1_4_SPEC.md` (or the next spec), and probes in `probes/nav/`.
+a protocol section in a new `docs/SPECS.md` (or the next spec), and probes in `probes/nav/`.
 
 ### 8.6 Handy snippets
 Rules wrap and persistent table:

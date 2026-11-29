@@ -1,12 +1,12 @@
 -- Terrain-follow: the drivable TerrainBlock is re-centred under the player in the SAME anchor
--- frame (docs/V1_1_SPEC.md 1a, docs/V1_2_DESIGN.md 1.2, 2.3, 12). Pure math + the prepare/commit
+-- frame (docs/SPECS.md 1a, docs/SPECS.md 1.2, 2.3, 12). Pure math + the prepare/commit
 -- rule, so it runs under plain luajit.
 --
 -- The block has N = 1024 samples at squareSize 2.0 m (lattice.lua). Its collidable area is
 -- [cx-1024, cx+1022] x [cy-1024, cy+1022] (2046 m, probe P1); it sits on the 8 x 8 L0 far tiles of
 -- [cx-1024, cx+1024]^2. Its centre is always a multiple of 256 m.
 --
--- Block size (docs/V1_4_SPEC.md 3.5, M4): configure(size) from the server's hello.blockSize picks the
+-- Block size (docs/SPECS.md 3.5, M4): configure(size) from the server's hello.blockSize picks the
 -- table below and sets every active value (M.*) and derived local (REACH, ...). 512²: collidable
 -- [c-512, c+510], centres on a 128 m grid, prepare at 128 m, commit at 192 m (hard 320 m), the
 -- target 2 s ahead, the player kept >= 250 m inside the edges; fast mode above 150 m/s (target 3 s

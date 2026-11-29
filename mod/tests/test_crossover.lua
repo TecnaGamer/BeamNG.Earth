@@ -1,4 +1,4 @@
--- luajit mod/tests/test_crossover.lua  (C2 vertical crossover math + off-screen test, V1_2_DESIGN 2.5)
+-- luajit mod/tests/test_crossover.lua  (C2 vertical crossover math + off-screen test, SPECS.md 2.5)
 local T = dofile((arg[0]:match('^(.*)[/\\]') or '.') .. '/testlib.lua')
 local X = require('beamngEarth/crossover')
 
@@ -22,7 +22,7 @@ T.check(X.duration(true) == 0.5 and X.duration(false) == 0.25, 'crossover 0.5 s,
 T.check(X.MAX_GROUPS == 24 and X.MARGIN_DEG == 10 and X.NEAR_POP_M == 5000, 'cap 24, 10 deg margin, near 5 km')
 T.check(X.FAR_INSTANT_M == nil, 'no distance beyond which in-view swaps are instant (v1.3 D)')
 T.near(X.defaultErr(0), 2, 1e-12, 'fallback err L0 = cell / 4')
--- M1 (docs/V1_4_SPEC.md 3.1): the server's cells per tile edge (hello.cells, core.lua) set it
+-- M1 (docs/SPECS.md 3.1): the server's cells per tile edge (hello.cells, core.lua) set it
 T.check(X.cells() == 32, 'default: 32 cells (a FORMAT 3 server sends no hello.cells)')
 T.check(X.setCells(64) == 64 and X.cells() == 64, 'setCells(64)')
 T.near(X.defaultErr(0), 1, 1e-12, '64 cells: L0 fallback err = its 4 m cell / 4')

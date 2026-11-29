@@ -129,7 +129,7 @@ function Anchor:toFrame(other, e, n, u)
 end
 
 -- Rigid transform from `self`'s ENU frame into `other`'s: p_new = R*p_old + t, exact in doubles
--- (ENU_old -> ECEF -> ENU_new, docs/V1_1_SPEC.md 1b). With E = the ECEF->ENU rotation (rows e, n, u)
+-- (ENU_old -> ECEF -> ENU_new, docs/SPECS.md 1b). With E = the ECEF->ENU rotation (rows e, n, u)
 -- and O = the anchor origin in ECEF: R = E_new * E_old^T and t = E_new * (O_old - O_new).
 -- R is a rotation by ~d/R_earth (0.09 deg at 10 km), which must not be dropped: far tiles reach 80 km.
 local Transform = {}

@@ -1,4 +1,4 @@
--- luajit mod/tests/test_m4_probes.lua [--json]  (probes/v14/m4_probes.lua, docs/V1_4_SPEC.md 3.5 / 7)
+-- luajit mod/tests/test_m4_probes.lua [--json]  (probes/v14/m4_probes.lua, docs/SPECS.md 3.5 / 7)
 -- The M4 in-game probe chunk against a fake engine: a TerrainBlock model whose static collision is a
 -- snapshot taken at be:reloadCollision of the FIRST registered TerrainBlock (ARCHITECTURE.md: a second
 -- block does not collide), heights = ground(x, y) + (z - zBase0), the collidable extent

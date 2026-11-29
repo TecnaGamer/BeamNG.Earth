@@ -19,6 +19,7 @@ TERRAINS = LEVEL / "art" / "terrains"      # (heightmaps / layer maps / TerrainM
 FMT_BLOCK = {71: 8, 72: 8, 80: 8, 81: 8, 77: 16, 78: 16, 83: 16, 84: 16, 98: 16, 99: 16}
 FMT_NAME = {"BC4": 80, "BC5": 83, "BC7": 98, "BC7_SRGB": 99}
 sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))   # app/: the launcher's own modules
 sys.path.insert(0, str(ROOT / "tools"))
 import modtextures  # noqa: E402
 

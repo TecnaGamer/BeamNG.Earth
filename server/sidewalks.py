@@ -161,11 +161,15 @@ END_TAPER_M = 1.35
 
 
 def simplify(pts, tol=LEAN_TOL_M):
-    """Indices of the points (k, d) Douglas-Peucker keeps at tolerance tol (both ends always). Pure."""
+    """Indices of the points (k, d) Douglas-Peucker keeps at tolerance tol (both ends always). Pure (the loop is
+    simplify.rs's while the module is 671 or newer)."""
     pts = np.asarray(pts, np.float64)
     k = len(pts)
     if k <= 2:
         return np.arange(k)
+    _native = getattr(fast._ef, "simplify_indices", None)
+    if _native is not None and pts.ndim == 2:
+        return _native(np.ascontiguousarray(pts), float(tol))
     keep = np.zeros(k, bool)
     keep[0] = keep[-1] = True
     stack = [(0, k - 1)]

@@ -56,6 +56,6 @@ the scoring work; fixture decompression is outside those measurements.
 
 Source attribution: Overture Maps Foundation and OpenStreetMap contributors (ODbL 1.0), with
 additional building/place source licences recorded in the manifest's original provenance.
-Retain the project's [CREDITS.md](../../../CREDITS.md) and
+Retain the project's [CREDITS.md](../../../docs/CREDITS.md) and
 [OpenStreetMap attribution](https://www.openstreetmap.org/copyright). The places dataset also
 includes Meta/Microsoft data under CDLA Permissive 2.0; consult the recorded source provenance.

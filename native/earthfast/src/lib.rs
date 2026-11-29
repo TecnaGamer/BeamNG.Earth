@@ -6,6 +6,7 @@
 // reason; `cargo clippy` fails on a new one.
 #![deny(clippy::disallowed_methods, clippy::disallowed_types, clippy::iter_over_hash_type)]
 mod cliffcuts;
+mod simplify;
 mod powerplants;
 mod mapcells;
 mod cliffsurface;
@@ -6824,6 +6825,9 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(lonlat_to_ecef, m)?)?;
     m.add_function(wrap_pyfunction!(ecef_to_frame, m)?)?;
     m.add_function(wrap_pyfunction!(enu_rings, m)?)?;
+    m.add_function(wrap_pyfunction!(simplify::simplify_rings, m)?)?;      // (670: mapgeom's rings, one call)
+    m.add_function(wrap_pyfunction!(simplify::simplify_indices, m)?)?;    // (671: sidewalks' open polyline)
+    m.add_function(wrap_pyfunction!(simplify::simplify_polyline, m)?)?;   // (671: roads' open polyline, heights too)
     m.add_function(wrap_pyfunction!(enu_bounds, m)?)?;
     // (500: enu_rings / enu_bounds, mapgeom's many-ring conversions)
     m.add_function(wrap_pyfunction!(subpoly::sub_polyline, m)?)?;
@@ -8031,8 +8035,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_mouth_aprons, m)?)?;
     // 669 (668 is dev's Earth Radio): shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal
     // hoods and t1k round 4's shared shell cuts at diverging lanes (tunnelchain.rs), on dev's 668
-    // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
-    // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
+    // 671: simplify.rs also handles open polylines (sidewalks and roads).
+    // 672 adds roadstate.rs, the per-geotile local road state used by server/roadstate.py.
     roadstate::py::register(m)?;
     m.add("VERSION", 672)?;
     Ok(())

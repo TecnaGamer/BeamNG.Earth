@@ -1,9 +1,8 @@
 # earthd — BeamNG.Earth companion server (protocol 4)
 
-Implements the server side of [`docs/V1_3_SPEC.md`](../docs/V1_3_SPEC.md) §A, §B, §D, §E, §F over
-[`docs/V1_2_DESIGN.md`](../docs/V1_2_DESIGN.md) phases 1a, 1b, 1c (server bits), 2 and 3 (on top of
-[`docs/V1_1_SPEC.md`](../docs/V1_1_SPEC.md) and [`docs/V1_SPEC.md`](../docs/V1_SPEC.md) where later
-versions do not change them). It turns real-world elevation data into 1024² TerrainBlock heightmaps
+Implements the server side of [`docs/SPECS.md`](../docs/SPECS.md) §A, §B, §D, §E, §F over
+[`docs/SPECS.md`](../docs/SPECS.md) phases 1a, 1b, 1c (server bits), 2 and 3 (on top of
+[`docs/SPECS.md`](../docs/SPECS.md) where later versions do not change it). It turns real-world elevation data into 1024² TerrainBlock heightmaps
 on a world-locked 2 m lattice that follow the player (physics only in the default `mesh`
 near-visual mode), and a dynamic-LOD render-only tile field of binary `.cdae` tiles, each with its
 own satellite texture, streamed as swap groups, for the `beamng_earth` mod. In mesh mode the tiles
@@ -74,8 +73,8 @@ python3 server/earthd.py --port 47613 --user-dir ~/.local/share/BeamNG/BeamNG.dr
 | `--nice` | `10` | Niceness increment of the whole process (0 = leave as is) |
 | `--imagery` | the regional sources, NAIP, `usgs,eox2016` (the CDN switch adds `bngs2` before USGS and `bngs2fine` after it) | Satellite imagery source chain (first source with data wins, per source tile), or `off` for the v1.2 palette look (tiles without `material`) |
 | `--near-visual` | `mesh` | `mesh`: the ground near the player is drawn by L-2 (64 m) / L-1 (128 m) tiles and the TerrainBlock is physics only; `terrain`: the v1.2 look (the block is drawn, L0 tiles under it are covered) |
-| `--cells` | `32` | Tile cells per edge (docs/V1_4_SPEC.md §3.1, M1). `32`: the v1.3.1 layout, FORMAT 3. `64` (mesh mode only): 8704-tri tiles, FORMAT 4, exact level L-1 (128 m, the 2 m lattice), L0 within 400 m, `hello.cells`, `far_tile.tex`, tile cache 2500. The default stays 32 until the in-game probe P8 passes |
-| `--block` | `512` (mesh mode), `1024` (terrain mode) | Terrain block samples per edge (docs/V1_4_SPEC.md §3.5, M4). `1024`: the v1.3.1 block (256 m centre grid). `512` (mesh mode only): a 512² physics block, collidable [c−512, c+510], centres on a 128 m grid, `hello.blockSize: 512`, `terrain.size: 512`, the prefetch predicts the mod's 512 follow table (prepare at 128 m, lead 2 s, fast mode above 150 m/s: lead 3 s, prepare test 0.75 s ahead). The default in mesh mode since the in-game probes P2, P7 and P11 passed (`tools/m4_probes.py`, 2026-10-10); `Server()` keeps 1024 |
+| `--cells` | `32` | Tile cells per edge (docs/SPECS.md §3.1, M1). `32`: the v1.3.1 layout, FORMAT 3. `64` (mesh mode only): 8704-tri tiles, FORMAT 4, exact level L-1 (128 m, the 2 m lattice), L0 within 400 m, `hello.cells`, `far_tile.tex`, tile cache 2500. The default stays 32 until the in-game probe P8 passes |
+| `--block` | `512` (mesh mode), `1024` (terrain mode) | Terrain block samples per edge (docs/SPECS.md §3.5, M4). `1024`: the v1.3.1 block (256 m centre grid). `512` (mesh mode only): a 512² physics block, collidable [c−512, c+510], centres on a 128 m grid, `hello.blockSize: 512`, `terrain.size: 512`, the prefetch predicts the mod's 512 follow table (prepare at 128 m, lead 2 s, fast mode above 150 m/s: lead 3 s, prepare test 0.75 s ahead). The default in mesh mode since the in-game probes P2, P7 and P11 passed (`tools/m4_probes.py`, 2026-10-10); `Server()` keeps 1024 |
 | `--tex` | per layout | Texture edge (px) per level from the finest, the last value repeating. Default with 64 cells `256,256,256,512` (L-1, L0, L1 256 px; L2+ 512 px); with 32 cells from `--tex-near` / `--tex-far` |
 | `--tex-near` | `256` | 32 cells: texture edge (px) of the two finest levels (mesh: L-2, L-1; terrain: L0, L1) |
 | `--tex-far` | `256` | 32 cells: texture edge (px) of every other level |
@@ -84,7 +83,7 @@ python3 server/earthd.py --port 47613 --user-dir ~/.local/share/BeamNG/BeamNG.dr
 | `--colormatch` | `s2` when the imagery chain has USGS (since 2026-10-11), else `off` | Remove the colour steps between survey flights in the USGS tiles, e.g. at state lines (`colormatch.py`, the "seam feather"): `s2` = detected seams only, against Sentinel-2 (EOX) as the reference, each side moved half way and faded out over ~1.5 km; gain exactly 1 elsewhere. `off` = textures byte-identical to before |
 | `--retex-rate` | `5` | With `--colormatch` / `--deshadow`: a tile on screen whose texture was rendered before its region was ready is rendered again (under its next revision's name) once the region is, and the mod gets `far_retex`; at most this many starts per second, one at a time on the tile pool, nearest the player first. `0`: no live swap (the tile is re-rendered when it is sent again, e.g. after a teleport) |
 | `--near-radii` | `150,400` | Mesh mode: everything within 150 m of the player is the exact level, within 400 m at least the next one (32 cells: L-2, L-1; 64 cells: L-1, L0) |
-| `--horizon` / `--no-horizon` | on in mesh mode (off in terrain mode) | The far field out to the line-of-sight horizon (docs/V1_4_SPEC.md §3.6 "Radius", M1h; mesh mode only). The eye's height above sea level comes from the pose's camera z; per anchor a coarse DEM pass (z6 block maxima on 16 km cells, its own worker) gives each L6-L10 node its highest terrain; the selection is a disc of radius clamp(sqrt(2R'h_eye) + sqrt(2R'zmax_region), 80 km, 1500 km), R' = 6371 km / 0.87, with L10 (262 km) roots, and beyond 80 km every node past sqrt(2R'h_eye) + sqrt(2R'zmax_node) is dropped. 256 px textures at L8/L9, 128 px at L10. Sends `hello.horizon` and `status.radius`. Off until the in-game probe P12 (extended) passes |
+| `--horizon` / `--no-horizon` | on in mesh mode (off in terrain mode) | The far field out to the line-of-sight horizon (docs/SPECS.md §3.6 "Radius", M1h; mesh mode only). The eye's height above sea level comes from the pose's camera z; per anchor a coarse DEM pass (z6 block maxima on 16 km cells, its own worker) gives each L6-L10 node its highest terrain; the selection is a disc of radius clamp(sqrt(2R'h_eye) + sqrt(2R'zmax_region), 80 km, 1500 km), R' = 6371 km / 0.87, with L10 (262 km) roots, and beyond 80 km every node past sqrt(2R'h_eye) + sqrt(2R'zmax_node) is dropped. 256 px textures at L8/L9, 128 px at L10. Sends `hello.horizon` and `status.radius`. Off until the in-game probe P12 (extended) passes |
 | `--status-interval` | `0` | Re-send the last status with the current far-tile backlog every S s while it changes (0 = v1.3.1: on events only; `tools/drive.py` runs use 1) |
 | `--weather` | `on` | Real weather at the player from Open-Meteo.com (keyless, non-commercial; `weather` messages, see below). `off`: no requests, no message |
 | `--gravity` | `on` | Real gravity at the player (`gravity.py`: WGS84 normal + EGM2008 anomaly from `<cache-dir>/gravity/`; `gravity` messages, see below). Normal gravity while EGM2008 is not cached yet; it then downloads once (74 MB) in the background. `off`: no message (the mod falls back to normal gravity by latitude) |
@@ -143,16 +142,16 @@ back with `leaseSession`, `slotSession`, the complete `slotsHeld` snapshot and
 `held` anchor IDs (including its current anchor). An empty Lua array may encode
 as `{}`. The snapshot is validated before replacing the old connection; EOF does
 not release game-owned slots, anchors or adopted session folders. See
-[streaming reliability](../docs/STREAMING_RELIABILITY.md) for the wire contract,
+[streaming reliability](../docs/DIAGNOSTICS.md) for the wire contract,
 queue limits, legacy behavior and offline validation limits.
 
 Subsea tunnels require `hello.waterguard = 1` from the mod when server water is enabled. The server echoes the
 negotiated version, or requests a mod update and starts no world jobs until a compatible hello arrives. Without
 water, older clients remain supported. Tunnel road JSON may contain `waterguard` records with stable IDs,
 geodetic floor nodes, conservative radius and vault height; their exclusions must outlive the actual colliders.
-See [subsea validation](../docs/SUBSEA_TUNNEL_VALIDATION.md).
+The tunnel validation notes are in the CHANGELOG.
 
-Changes from protocol 3 (V1_3_SPEC §E): `hello.protocol = 4`; the server's `hello` gains
+Changes from protocol 3 (SPECS.md §E): `hello.protocol = 4`; the server's `hello` gains
 `nearVisual` and `attribution`; `far_tile` gains `material`, `texture`, `detail` (all three, or
 none when imagery is off or failed for that tile: then it is a v3-style tile with the static
 palette material); `far_tile.sink` is sent only in terrain mode; keys can have negative levels
@@ -189,7 +188,7 @@ receive no transform uploads and newly revealed actors refresh immediately. Loca
 by 6 km and major routes by 10 km. No vehicles, lights or collision. The route planner is Rust
 (`native/earthfast/src/traffic.rs`, bundled native 139 on this base); Python marshals shared road rules and height samples. At capacity
 the mod defers whole tiles by file descriptor and retries after ownership releases space, with bounded resync
-for descriptor overflow. [Distant traffic](../docs/DISTANT_TRAFFIC.md) maps the code, limits and lifecycle.
+for descriptor overflow. [Distant traffic](../docs/TRAFFIC.md) maps the code, limits and lifecycle.
 
 | Message | Notes |
 |---|---|
@@ -383,7 +382,7 @@ Format decoded from engine-written files (golden pairs in `tests/fixtures/`):
 - Version check: at startup the server reads the version word of the engine's own cached `.cdae`
   files under `<user-dir>/temp/temp/`; if it is not `0x007C001F` it falls back to DAE tiles.
 
-## Imagery (V1_3_SPEC §A, `server/imagery.py`)
+## Imagery (SPECS.md §A, `server/imagery.py`)
 
 | Source | URL (all Web-Mercator XYZ, 256 px, no key) | Zooms used | Licence |
 |---|---|---|---|
@@ -942,7 +941,7 @@ with imagery off (v1.2) in both `cdae` and `dae` formats, and mesh mode with syn
 cover at every step, hysteresis near the 150 m threshold, palette fallback when imagery fails). `test_e2e.py` and `test_integration_drive.py` start
 a real server and download real tiles, so they need network access; their DEM cache is
 `<tmp>/beamng-earth-test-cache`.
-`test_demand.py` (v1.4 M0, M1) reproduces table 2.1 of docs/V1_4_SPEC.md (tiles added per second along a
+`test_demand.py` (v1.4 M0, M1) reproduces table 2.1 of docs/SPECS.md (tiles added per second along a
 straight drive at 4 Hz poses with hysteresis and HOLD_S), the v1.3.1 and the 64-cell (M1) rows; hooks
 for the M3a / M5 rows. The layout-dependent tests (`test_farfield`, `test_mesh`, `test_server`,
 `test_protocol_agreement`, `test_integration_drive` mesh) run for both 32 and 64 cells.

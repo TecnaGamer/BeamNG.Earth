@@ -1,17 +1,17 @@
 -- BeamNG.Earth core: GE extension 'beamngEarth_core' (lua/ge/extensions/beamngEarth/core.lua).
 -- Ties together the server connection, the two world-moving mechanisms - terrain-follow (frequent,
 -- same anchor) and origin rebase (rare, new anchor) - the far field, the sky location and the UI.
--- Contract: docs/V1_3_SPEC.md (protocol 4) over docs/V1_2_DESIGN.md (its section 12 wins), over
--- docs/V1_1_SPEC.md and docs/V1_SPEC.md.
+-- Contract: docs/SPECS.md (protocol 4) over docs/SPECS.md (its section 12 wins), over
+-- docs/SPECS.md and docs/V1_SPEC.md.
 -- Every frame first opens the governor's frame (governor.lua): far-tile streaming gets a small,
 -- ramped per-frame budget, and the heavy operations (terrain commit, rebase, teleport) run in
 -- isolated heavy slots with no streaming in or around them.
 -- Near visual (server hello.nearVisual): 'mesh' = the far-tile system draws all the ground and the
 -- TerrainBlock is physics-only (render disabled, re-applied after every import); 'terrain' = v1.2.
--- Block size (server hello.blockSize, docs/V1_4_SPEC.md 3.5 M4; none = 1024, v1.3.1): 512 sets the
+-- Block size (server hello.blockSize, docs/SPECS.md 3.5 M4; none = 1024, v1.3.1): 512 sets the
 -- lattice, terrain-follow table, layer / flat maps and rebase staleness rule of the session
 -- (setBlockSize), before anything else reads them.
--- Horizon (server hello.horizon, docs/V1_4_SPEC.md 3.6 M1h; none = off, v1.3.1): LevelInfo.visibleDistance
+-- Horizon (server hello.horizon, docs/SPECS.md 3.6 M1h; none = off, v1.3.1): LevelInfo.visibleDistance
 -- follows the server's far-field radius (status.radius, +10 %) and the sky's planet radius is the
 -- tiles' (horizon.lua); the level's values come back when it ends.
 -- Robustness (docs/ROADMAP.md "Robustness: no server, lost server, lost internet" 1-3): the
@@ -123,7 +123,7 @@ function M.releaseVersion()
 end
 local lastHello = nil     -- the last server hello (scalars only; report.lua's hardware.json)
 local PROTOCOL = 4
--- Far-tile artefact formats the mod reads: 3 (v1.3.1, 32-cell tiles) and 4 (docs/V1_4_SPEC.md 3.1
+-- Far-tile artefact formats the mod reads: 3 (v1.3.1, 32-cell tiles) and 4 (docs/SPECS.md 3.1
 -- M1: 64-cell tiles down to L-1, hello.cells, far_tile.tex). hello.format = the newest (FORMAT).
 local FORMAT = 4
 local FORMATS = { 3, 4 }
@@ -146,7 +146,7 @@ local DEFAULT_LAT, DEFAULT_LON = 36.596718, -118.169991 -- Whitney Portal Road u
 local STUCK_S = 5
 local ERROR_HOLD_S = 10
 local ATTRIBUTION = 'Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen'
--- shown once satellite-textured tiles arrive (docs/V1_3_SPEC.md C; EOX's required wording; the server's hello.attribution
+-- shown once satellite-textured tiles arrive (docs/SPECS.md C; EOX's required wording; the server's hello.attribution
 -- replaces it with the sources it uses. EOX's 2023 mosaic, CC BY-NC-SA, left the chain 2026-11-23)
 local IMAGERY_ATTRIBUTION = 'Imagery: USGS The National Map; Map services and data available from U.S. Geological Survey, National Geospatial Program (public domain); '
   .. 'Contains modified Copernicus Sentinel data 2021 (ESA WorldCover Sentinel-2 composite, CC BY 4.0); '
@@ -297,7 +297,7 @@ local function startTeleport()
 end
 
 -- cx, cy: where the anchor's first terrain should be centred in the NEW frame
--- ((0,0) for a teleport, snap256(predicted) for a rebase; V1_1_SPEC 3).
+-- ((0,0) for a teleport, snap256(predicted) for a rebase; SPECS.md 3).
 -- place: { x, y } the player's spot in the new frame when it is not the origin (a teleport onto another BeamMP
 -- player's anchor, mpsession.adoptAnchor).
 local function requestAnchor(lat, lon, purpose, cx, cy, place)
@@ -370,7 +370,7 @@ local function isIdentity(xf)
     and math.abs(r[2]) + math.abs(r[3]) + math.abs(r[4]) + math.abs(r[6]) + math.abs(r[7]) + math.abs(r[8]) < 1e-12
 end
 
--- The terrain an anchor_ready carries (V1_1_SPEC 3), or nil + error.
+-- The terrain an anchor_ready carries (SPECS.md 3), or nil + error.
 local function anchorTerrain(msg)
   local tr = msg.terrain
   if type(tr) ~= 'table' then return nil, 'anchor_ready without terrain' end
@@ -838,7 +838,7 @@ local function moveVisible(probe)
   return d2(m.new) < d2(m.old)
 end
 
--- Origin rebase (V1_1_SPEC 1b), purpose 'rebase' or 'resync'.
+-- Origin rebase (SPECS.md 1b), purpose 'rebase' or 'resync'.
 --
 -- Timing. GE calls update() -> onUpdate "after input and before physics" and luaPreRender() ->
 -- onPreRender "right before the rendering, and after running the physics" (main.lua:819-824, 920),
@@ -941,7 +941,7 @@ function M.tryPreparedAnchor(p)
   p.ready, p.importAt = true, st.clock + M._anchorload.IMPORT_RETRY_S * 2 ^ (p.imports - 1)
 end
 
--- Terrain-follow commit (V1_1_SPEC 1a, V1_2_DESIGN 2.3), in a governor heavy slot, atomic in one
+-- Terrain-follow commit (SPECS.md 1a, SPECS.md 2.3), in a governor heavy slot, atomic in one
 -- frame: importMaps + setPosition + reloadCollision + the far tiles' cover change. Vehicles and
 -- camera stay where they are; far tiles only sink / hide / come back (no imports in this frame).
 local COMMIT_LOG = 20
@@ -3789,7 +3789,7 @@ end
 
 function M.toggleUI() ui.visible = not ui.visible end
 
--- The session's terrain block size (docs/V1_4_SPEC.md 3.5, M4): 1024 (v1.3.1) or 512, from the
+-- The session's terrain block size (docs/SPECS.md 3.5, M4): 1024 (v1.3.1) or 512, from the
 -- server's hello.blockSize. Sets the lattice, the terrain-follow table, the importMaps layer / flat
 -- maps and the rebase staleness rule together. Returns the size in use and whether `size` was valid.
 function M.setBlockSize(size, square)
@@ -3845,7 +3845,7 @@ function M.rawView() return rawView end
 
 function M.nearVisualMode() return nearVisual end
 
--- Horizon mode (docs/V1_4_SPEC.md 3.6 M1h), from the server's hello.horizon: the view distance follows
+-- Horizon mode (docs/SPECS.md 3.6 M1h), from the server's hello.horizon: the view distance follows
 -- the far-field radius (setFarRadius, from status.radius) and the sky uses the tiles' planet radius.
 -- Off restores both. Returns the mode in use.
 function M.setHorizon(on)

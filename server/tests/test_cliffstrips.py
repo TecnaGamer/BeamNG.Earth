@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 import numpy as np
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "app"))   # app/: the launcher's own modules
 import cliffstrips as cs
 from cliffstrip_reference import build_reference, _mask_cells, ReferenceProjector
 

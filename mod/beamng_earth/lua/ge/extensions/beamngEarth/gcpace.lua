@@ -41,10 +41,10 @@ M.PROVOKE = true
 M.RATIO = 1.33          -- the engine's (its constant)
 M.FULL_DROP = 0.8       -- the heap falling below this share of the last frame's: a full collection ran
 M.FULL_MIN_KB = 4096    -- ... by at least this much
-M.PACE_START = 0.5      -- share of the room over the live data (live .. T) the garbage takes before we step
-M.STEP_KB = 32          -- collectgarbage('step', n) granularity
-M.BUDGET_MS = 0.4       -- per frame at PACE_START, rising to MAX_MS when the room is used up
-M.MAX_MS = 2.0
+M.PACE_START = 0.35     -- share of the room over the live data (live .. T) the garbage takes before we step
+M.STEP_KB = 64          -- collectgarbage('step', n) granularity
+M.BUDGET_MS = 0.6       -- per frame at PACE_START, rising to MAX_MS when the room is used up
+M.MAX_MS = 2.5
 M.PROVOKE_AT = 0.8      -- or the heap this far up the room (base .. T): provoke when hidden
 M.BALLAST = 0.15        -- of the heap, held over the provoked collection (its allocation also lifts the engine's step
                         -- size for ~6 frames: 10-50 ms LuaGC frames after a 94 MB one on the Windows test PC)

@@ -1296,7 +1296,7 @@ end
 -- back on the new place's graph once it is in.
 local heldActive = nil
 
--- Adaptive traffic amount (PR #728 / #773, ProxyFirewall202; docs/ADAPTIVE_TRAFFIC.md): with the setting on (M.ADAPTIVE,
+-- Adaptive traffic amount (PR #728 / #773, ProxyFirewall202; docs/TRAFFIC.md): with the setting on (M.ADAPTIVE,
 -- settings adaptiveTraffic; off by default), the stock traffic's active amount follows the graph's trafficProfile.target
 -- (server traffic.py: the nearest populated place and the road length round the graph's centre, a divided road
 -- doubling it), never over the player's own amount (the ceiling before we touched it, or the cars spawned), moved one

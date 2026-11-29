@@ -20,4 +20,4 @@ Findings:
 - Frame cost of the setting alone (no extra geometry) was within ~1 ms in the earlier P12 runs; the
   cost of real distant tiles is measured with M1h.
 Consequences: M1h calls postApply after each change and caps the far field at 1500 km (eyes up to
-~40 km altitude); docs/V1_4_SPEC.md M1h.
+~40 km altitude); docs/SPECS.md M1h.

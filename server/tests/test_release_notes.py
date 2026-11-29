@@ -1,4 +1,4 @@
-"""tools/release_notes.py: a release's notes end with the launch steps (docs/LAUNCH_STEPS.md) for that version."""
+"""tools/release_notes.py: a release's notes end with the launch steps (docs/QUICKSTART.md) for that version."""
 import importlib.util
 import os
 import unittest

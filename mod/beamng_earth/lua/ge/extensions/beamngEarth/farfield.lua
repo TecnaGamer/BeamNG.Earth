@@ -1,4 +1,4 @@
--- Far field (protocol 4, docs/V1_3_SPEC.md B-E over docs/V1_2_DESIGN.md 2.3, 2.5, 2.7, 5.4, 6, 12):
+-- Far field (protocol 4, docs/SPECS.md B-E over docs/SPECS.md 2.3, 2.5, 2.7, 5.4, 6, 12):
 -- render-only TSStatic tiles from server-written .cdae (or .dae) files, kept as a dynamic-LOD
 -- quadtree by the server.
 --
@@ -11,7 +11,7 @@
 --     With `material` (protocol 4, satellite imagery) the tile's own Material (mapTo = material,
 --     colorMap = texture, detail map on UV1 if `detail`) is created first, as its own governor unit,
 --     and deleted with the last tile using it (satmat.lua). Without it (protocol 3 tiles,
---     `--imagery off`) the tile uses the static far-tile material. `tex` (FORMAT 4, docs/V1_4_SPEC.md
+--     `--imagery off`) the tile uses the static far-tile material. `tex` (FORMAT 4, docs/SPECS.md
 --     3.1 M1) is the texture's edge in px: the governor unit kind cdaeTex128/256/512 (governor.texKind).
 --   far_swap {anchorId, id, add = [keys], remove = [keys], dIn?, dOut?}
 --     One LOD change. It runs once every add is loaded, never earlier ("no removal before the
@@ -76,7 +76,7 @@
 -- of that anchor are ignored instead (the dropped tile may be what covered their area) and its
 -- tiles wait for far_done.
 --
--- Ground under the player (docs/V1_4_SPEC.md 3.0 M0, the `exactMiss` metric of 3.4): every update
+-- Ground under the player (docs/SPECS.md 3.0 M0, the `exactMiss` metric of 3.4): every update
 -- given the player's position finds the shown tile under it by key lookup (no loop over tiles) and
 -- counts the frame as an exact miss when, in mesh mode, that tile is not the exact level (the
 -- physics lattice: L-2 with 32-cell tiles; M1's 64 cells make it L-1: core.lua sets it from

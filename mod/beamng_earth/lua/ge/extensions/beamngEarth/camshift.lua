@@ -1,4 +1,4 @@
--- Carry the game camera across an origin rebase without any visible motion (docs/V1_1_SPEC.md 1b).
+-- Carry the game camera across an origin rebase without any visible motion (docs/SPECS.md 1b).
 --
 -- Why the orbit camera swung in front of the car (v1): core/cameraModes/orbit.lua keeps WORLD-space
 -- history - camLastPos2 (a point trailing the car at `relaxation` metres), camLastPosPerp,

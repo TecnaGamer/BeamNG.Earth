@@ -1,5 +1,5 @@
 """Render-only dynamic-LOD tiles: the far field, and in mesh mode the near ground too
-(docs/V1_2_DESIGN.md §2, §3, §6; docs/V1_3_SPEC.md §A, §B; V1_1_SPEC 2).
+(docs/SPECS.md §2, §3, §6; docs/SPECS.md §A, §B; SPECS.md 2).
 
 A quadtree in the current anchor's ENU plane. Tile (L, i, j) is 256*2^L m wide and covers
 [i*S, (i+1)*S) x [j*S, (j+1)*S); its key is "L_i_j" and depends on nothing else, so a terrain
@@ -22,7 +22,7 @@ Selection (select()):
   - everything intersecting the square of half-size RADIUS (80 km) around the player is kept.
 The selected tiles tile the radius square exactly once.
 
-Horizon mode (docs/V1_4_SPEC.md §3.6 "Radius", milestone M1h; earthd --horizon, off by default):
+Horizon mode (docs/SPECS.md §3.6 "Radius", milestone M1h; earthd --horizon, off by default):
 roots at HORIZON_MAX_LEVEL (L10, 262 km), a disc instead of the square (radius from the line-of-sight
 horizon, HorizonGrid.radius) and, beyond HORIZON_MIN (80 km), a per-node horizon cull (Horizon): a
 node whose nearest point is farther than sqrt(2R'h_eye) + sqrt(2R'zmax_node) is dropped with its
@@ -35,7 +35,7 @@ vertical crossover (§2.5 C2).
 
 Each tile is C x C cells plus a skirt on all 4 edges: a vertical curtain facing outwards,
 max(2 m, 0.02 S, 2.5 err + 1 m) deep, so neighbours at different levels and tiles moving during a
-crossover never show cracks. C is the layout's cell count (Layout, docs/V1_4_SPEC.md §3.1 M1):
+crossover never show cracks. C is the layout's cell count (Layout, docs/SPECS.md §3.1 M1):
 32 (v1.3.1, FORMAT 3, 2048 + 256 tris; the default) or 64 (FORMAT 4, 8192 + 512 tris, every level
 keeps its size so its vertex spacing halves, and the exact level is L-1). Vertex x, y are plane
 positions; z is the ENU z of the DEM surface point under it (curvature included). Tiles of level
@@ -77,7 +77,7 @@ import imagery
 BASE = 256.0            # L0 tile size
 MAX_LEVEL = 9           # L9 = 131 072 m
 RADIUS = 80000.0
-# Tile layouts by cell count (docs/V1_4_SPEC.md §3.1 M1; Layout below). Nothing reads these at call
+# Tile layouts by cell count (docs/SPECS.md §3.1 M1; Layout below). Nothing reads these at call
 # time through a module setting: a Layout picks its row, and the server makes one Layout.
 CELL_COUNTS = (32, 64)
 # K(L) for refining a node of level L >= 1; the last entry repeats for coarser levels.
@@ -142,7 +142,7 @@ MOD_SHAPES = ("levels", "beamng_earth", "art", "shapes", "beamngEarth")   # in m
 MOD_PALETTE = "far_palette.dds"     # (a DDS the game takes as it is, never a PNG it cooks: tools/mod_textures_dds.py)
 FORMATS = ("cdae", "dae")
 
-# --- horizon mode (M1h, docs/V1_4_SPEC.md §3.6 "Radius: the real line-of-sight horizon") ---------
+# --- horizon mode (M1h, docs/SPECS.md §3.6 "Radius: the real line-of-sight horizon") ---------
 # Heights are above sea level (the ellipsoid: the anchor frame's h0 is 0), never above the ground
 # under the player: the bulge drops a point by d²/2R' whatever the local ground.
 R_EARTH = 6371000.0             # m: the sphere the sky uses too (the mod sets ScatterSky.atmoPlanetRadius)
@@ -168,7 +168,7 @@ VISIBLE_MARGIN = 1.10           # the mod's LevelInfo.visibleDistance = radius *
 
 @dataclass(frozen=True)
 class Layout:
-    """The tile layout of a server (docs/V1_4_SPEC.md §3.1, M1): cells per tile edge (32: v1.3.1,
+    """The tile layout of a server (docs/SPECS.md §3.1, M1): cells per tile edge (32: v1.3.1,
     FORMAT 3; 64: FORMAT 4), the terrain block's samples per edge, the near-visual mode (mesh: tiles
     down to the exact level with the near radii; terrain: L0 floor, frozen at 32 cells) and the
     texture edge per level (from the mode's finest level, the last value repeating; None: the
@@ -502,7 +502,7 @@ def skirt_depth(size, err=0.0):
     return fast._ef.far_skirt_depth(size, err)
 
 
-# --- global far tiles (geotiles phase 3b: docs/V1_4_SPEC.md 3.7 M6 on the geotiles grid) ------------------------
+# --- global far tiles (geotiles phase 3b: docs/SPECS.md 3.7 M6 on the geotiles grid) ------------------------
 # Far levels L >= GLOBAL_MIN_LEVEL are tiles of the Web-Mercator quadtree (key m<z>_<x>_<y>; earthfast farglobal.rs),
 # their geometry in each tile's own frame (geotiles.frame: the ENU plane at its centre, the world convention), their
 # texture the finished imagery over the tile's Mercator square: made once, the same for every anchor, placed into the
