@@ -332,9 +332,10 @@ def audit_kind(what):
     return 8 if what.startswith("railcol") else 7 if what.startswith("rail") else 9
 
 
-def audit_input(path, quad, terrain, entries, lines):
+def audit_input(path, quad, terrain, entries, lines, near=None):
     """The audit's input blob (audit.rs): the tile quad, the physics terrain, every emitted mesh as
-    (kind, collides, [(flags, triangles)]) and the source map's lines."""
+    (kind, collides, [(flags, triangles)]) and the source map's lines; near: [(entry, kind, triangles)] the colliding
+    upward tops of the resident tiles round it (audit 9's NEAR section: the hand-over lip's only), or None."""
     import struct
     q = np.asarray(quad, dtype=float).reshape(4, 2)
     n = len(terrain.z)
@@ -358,13 +359,49 @@ def audit_input(path, quad, terrain, entries, lines):
             xy = np.asarray(road["xy"], dtype="<f8").reshape(-1, 2)
             f.write(struct.pack("<BdI", AUDIT_LEVELS.get(road["level"], 0), float(road["width"]), len(xy)))
             f.write(xy.tobytes())
+        if near:
+            f.write(b"NEAR")
+            f.write(struct.pack("<I", sum(len(t) for _e, _k, t in near)))
+            for e, kind, tri in near:
+                rows = np.zeros(len(tri), dtype=[("e", "<u4"), ("k", "u1"), ("p", "<f8", (9,))])
+                rows["e"], rows["k"] = int(e), int(kind)
+                rows["p"] = np.asarray(tri, dtype=float).reshape(-1, 9)
+                f.write(rows.tobytes())
 
 
-def audit(directory, quad, terrain, entries, lines, auditor):
+NEAR_PAD_M = 2.0        # m round a tile's quad the neighbour tiles' tops are handed to its audit (near_tops)
+
+
+def near_tops(quad, others):
+    """[(entry, kind, triangles)] of the colliding upward tops of others ([entries as audit_input takes them], the
+    other tiles of the build, one frame) within NEAR_PAD_M of quad's box: what a slab cut by this tile's edge goes on
+    as in the next (audit 9)."""
+    q = np.asarray(quad, dtype=float).reshape(4, 2)
+    lo, hi = q.min(0) - NEAR_PAD_M, q.max(0) + NEAR_PAD_M
+    out = []
+    e = 0
+    for entries in others:
+        for kind, collides, groups_ in entries:
+            if collides:
+                for _flags, tri in groups_:
+                    t = np.asarray(tri, dtype=float).reshape(-1, 3, 3)
+                    if not len(t):
+                        continue
+                    n = normal(t)
+                    keep = n[:, 2] > .45 * np.linalg.norm(n, axis=1)
+                    keep &= ((t[:, :, 0].max(1) >= lo[0]) & (t[:, :, 0].min(1) <= hi[0]) &
+                             (t[:, :, 1].max(1) >= lo[1]) & (t[:, :, 1].min(1) <= hi[1]))
+                    if keep.any():
+                        out.append((e, kind, t[keep]))
+            e += 1
+    return out
+
+
+def audit(directory, quad, terrain, entries, lines, auditor, near=None):
     if auditor is None:
         return {}
     src, out = directory / "audit.bin", directory / "audit.json"
-    audit_input(src, quad, terrain, entries, lines)
+    audit_input(src, quad, terrain, entries, lines, near)
     subprocess.run([str(auditor), "audit", str(src), str(out)], check=True)
     return read(out)
 
@@ -463,6 +500,7 @@ def areas_audit(directory, quad, tris, lines, polys, auditor):
 def measure(p, directory, scanner, auditor=None):
     frame = geodesy.EnuFrame(p["lat"],p["lon"])
     tiles = {}
+    held = []
     for tile in read(directory/"tiles.json"):
         key = tile["key"]
         ctx = read(directory/(key+".source.json"))
@@ -539,7 +577,8 @@ def measure(p, directory, scanner, auditor=None):
             metrics["visual_base_overlap_m2"]=sum(float(line.split()[4]) for line in scanned.splitlines()
                                                     if line.startswith("overlap "))
         metrics.update(lane_metrics(ctx["lines"],quad,terrain,tops,soffits,floors))
-        metrics.update(audit(directory, quad, terrain, entries, ctx["lines"], auditor))
+        # (the audit after every tile is read: a tile's hand-over lips see the neighbour tiles' tops, audit 9)
+        held.append((key, quad, terrain, entries, ctx["lines"]))
         metrics["source_faults"] = tile.get("source_faults",0)
         metrics["lidar_waits"] = tile.get("lidar_waits",0)
         area = None
@@ -550,10 +589,17 @@ def measure(p, directory, scanner, auditor=None):
             if area is not None:
                 for k in AREA_SUMS:
                     metrics["areas_"+k] = area[k]
-        tiles[key] = dict(metrics={k:round(float(v),6) for k,v in metrics.items()},
-                          seconds=tile["seconds"])
+        tiles[key] = dict(metrics=metrics, seconds=tile["seconds"])
         if area is not None:
             tiles[key]["areas"] = area
+    for n, (key, quad, terrain, entries, lines) in enumerate(held):
+        metrics = tiles[key]["metrics"]
+        got = audit(directory, quad, terrain, entries, lines, auditor,
+                    near_tops(quad, [h[3] for m, h in enumerate(held) if m != n]))
+        # (the keys set after the audit before win over its own, as they did)
+        metrics.update({k: v for k, v in got.items() if k not in ("source_faults", "lidar_waits")
+                        and not k.startswith("areas_")})
+        tiles[key]["metrics"] = {k: round(float(v), 6) for k, v in metrics.items()}
     if not tiles or not any(t["metrics"].get("lane_samples",0) for t in tiles.values()):
         raise ValueError("no source driving lanes inside selected tiles")
     return tiles

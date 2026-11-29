@@ -82,7 +82,19 @@ local function bankDef()
     materialTag0 = 'beamng' }
 end
 
+local function have(name)
+  local st = rawget(_G, 'scenetree')
+  return st and st.findObject and st.findObject(name) ~= nil
+end
+
 function M.paintName(m, c) return string.format('bne_snow_%s_p%d', m, c) end
+-- The local road state's level materials (server snowroad.py rs_*): fixed values, made once a level, never written.
+M.LEVELS = 3
+function M.levelPaintName(m, k) return string.format('bne_rs_%s_k%d', m, k) end
+function M.levelDeckName(k) return string.format('bne_rs_deck_k%d', k) end
+function M.levelWalkName(k) return string.format('bne_rs_walk_k%d', k) end
+function M.levelBankName(d) return string.format('bne_rs_bank_d%d', d) end
+M.localMode = false      -- (roadstate.lua: the skins name the level materials; the per-class copies are not written)
 function M.deckName(c) return string.format('bne_snow_deck_p%d', c) end
 function M.walkName(s) return 'bne_snow_walk_' .. s end
 function M.bankName(c) return string.format('bne_snowbank_p%d', c) end
@@ -101,6 +113,55 @@ function M.materials()
   end
   for _, s in ipairs(M.WALK_SLOTS) do add(M.walkName(s), walkDef()) end
   return out
+end
+
+-- Pure: every level material (loadJsonMaterialsFile's table): the paint shown (LEVELS - k) / LEVELS of the stock's
+-- opacity, a deck's and a sidewalk's snow layer at k / LEVELS, the banks by dirt bin; the darkening by instance colour
+-- on (instanceDiffuse: roadstate.lua's per-tile wet look).
+function M.levelMaterials()
+  local out = {}
+  local function add(name, def)
+    def.name, def.mapTo, def.class = name, name, 'Material'
+    if type(def.Stages) == 'table' and type(def.Stages[1]) == 'table' then def.Stages[1].instanceDiffuse = true end
+    out[name] = def
+  end
+  for k = 1, M.LEVELS do
+    local share = (M.LEVELS - k) / M.LEVELS
+    for m, p in pairs(M.PAINT) do
+      local d = p.def()
+      d.Stages[1].opacityFactor = math.floor(p.opacity * share * 1000 + 0.5) / 1000
+      add(M.levelPaintName(m, k), d)
+    end
+    local dk = deckDef()
+    dk.Stages[2].opacityFactor = math.floor(k / M.LEVELS * 1000 + 0.5) / 1000
+    add(M.levelDeckName(k), dk)
+    local wk = walkDef()
+    wk.Stages[2].opacityFactor = math.floor(k / M.LEVELS * 1000 + 0.5) / 1000
+    add(M.levelWalkName(k), wk)
+  end
+  for d = 0, #M.DIRT - 1 do
+    local b = bankDef()
+    b.Stages[1].baseColorFactor = M.DIRT[d + 1]
+    add(M.levelBankName(d), b)
+  end
+  return out
+end
+
+local levelsLoaded = false
+-- The level materials made (once a level; a level load drops them): true when they exist.
+function M.loadLevels()
+  if levelsLoaded and have(M.levelWalkName(1)) then return true end
+  local fs, rf, wf, lj = rawget(_G, 'FS'), rawget(_G, 'readFile'), rawget(_G, 'writeFile'), rawget(_G, 'loadJsonMaterialsFile')
+  local je = rawget(_G, 'jsonEncode')
+  if not (fs and rf and wf and lj and je) then return false end
+  fs:directoryCreate(M.ROOT)
+  local path = M.ROOT .. 'roadstate.materials.json'
+  local text = je(M.levelMaterials())
+  if rf(path) ~= text then wf(path, text) end
+  lj(path)
+  levelsLoaded = true
+  M.levelLoads = (M.levelLoads or 0) + 1
+  return true
 end
 
 local function q(v) return math.floor((tonumber(v) or 0) / M.STEP + 0.5) * M.STEP end
@@ -130,10 +191,6 @@ local loaded = false
 local written = {}            -- name|field|layer -> value
 M.writes = 0
 
-local function have(name)
-  local st = rawget(_G, 'scenetree')
-  return st and st.findObject and st.findObject(name) ~= nil
-end
 
 -- The materials made (once a level: a level load drops them): true when they exist.
 function M.load()
@@ -181,6 +238,7 @@ end
 local lastLook = nil
 function M.onState(msg)
   if type(msg) ~= 'table' or type(msg.look) ~= 'table' then return 0 end
+  if M.localMode then return 0 end        -- (the local road state: its skins use the level materials, never written)
   lastLook = msg.look
   return M.apply(msg.look)
 end
@@ -218,6 +276,7 @@ end
 
 function M.reset()
   loaded, written, lastLook = false, {}, nil
+  levelsLoaded = false
 end
 
 function M._written() return written end      -- (tests)

@@ -1126,6 +1126,11 @@ def tile_rows(frame, box, md, elev, roads=(), country=None, keys=None, clearance
         if not keys:
             return []
     places = _places(frame, md, keys)
+    bands = getattr(elev, "content_bands", None)
+    if bands:
+        # Each installation, including its perimeter fence, has one source polygon.
+        places = {kind: [row for row in rows if not bands.intersects(row[1], filled=True)]
+                  for kind, rows in places.items()}
     if not places:
         return []
     lat = float(frame.lat0)

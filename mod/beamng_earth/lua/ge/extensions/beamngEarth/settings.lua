@@ -31,8 +31,10 @@ local credits = require('beamngEarth/credits')
 local places = require('beamngEarth/places')
 
 M.FILE = '/settings/beamngEarth.json'
-M.VERSION = 3     -- 2: town signs on by default (a version-1 file's townSigns = false was the old default: on)
+M.VERSION = 4     -- 2: town signs on by default (a version-1 file's townSigns = false was the old default: on)
                   -- 3: road signs off by default, a real switch (a version-2 file's roadSigns = true was the hidden default)
+                  -- 4: the generated ground by default (groundSource; a version-3 file's expGenGround = false was the
+                  --    Experimental switch's default, not a choice of the photos: server srvrestart.GROUND_SOURCE_SINCE)
 M.BUTTON_ID = 'beamngEarth-settings' -- index.js: the pause tab's first page button (earthSettingsStore.js pageId)
 M.LEVEL_ID = 'beamng_earth'
 
@@ -80,6 +82,11 @@ M.SCHEMA = {
   -- Medium presets (512² samples a km, a quarter of the data at each block swap), '1' the stock maps' resolution. The
   -- server reads it when it starts (launcher.start_server: BNGE_GROUND_SQUARE), so it holds from the next start
   groundGrid = { kind = 'enum', default = '1', values = { '2', '1' }, label = 'Ground grid (m)' },   -- (least to most)
+  -- where the ground's colour comes from (the user, 2026-11-27: "Also I want to make generated ground default"; server
+  -- genground.py): 'generated' from 10 m satellite colour and the map, no 1 m photo downloads (the default; the
+  -- Experimental "Generated ground" before), 'photos' the 1 m aerial photos (BNE_GEN_GROUND=off). The server reads it
+  -- when it starts (launcher.start_server, srvrestart.apply_ground_source), so it holds from the next start
+  groundSource = { kind = 'enum', default = 'generated', values = { 'generated', 'photos' }, label = 'Ground' },
   -- the drawn terrain block's own sun shadows (terrain.lua setCastShadows; the user, 2026-11-16, "a visible border
   -- between the collision ground and the no collision ground. noticeable in mountain areas": the far tiles past its edge
   -- cast theirs, the block did not, so a ridge's shadow stopped at the block's edge and its shaded slopes were lit). Each
@@ -148,6 +155,12 @@ M.SCHEMA = {
   groundCoverDensity = { kind = 'enum', default = 'normal', values = { 'low', 'normal', 'high' }, label = 'Grass density' },
   -- the vegetation tiles' rocks and boulders (trees.lua groups rock, desert_rock; GitHub #5, after PR #321)
   rocks = { kind = 'bool', default = true, label = 'Rocks' },
+  -- power plants (plantstream.lua, plumes.lua; devo343's Earth Power Plants built in, 2026-11-27): the plants' steam
+  -- plumes, their generic buildings where the map has none, their aviation lights; plumeDetail: the plumes' per-frame
+  -- budget (the quality presets set it)
+  -- (on by default: the user, 2026-11-28, after the Deck A/B: +0.03 ms average, +0.5 ms p95 at medium detail)
+  powerPlants = { kind = 'bool', default = true, label = 'Power plants' },
+  plumeDetail = { kind = 'enum', default = 'high', values = { 'low', 'medium', 'high' }, label = 'Steam plume detail' },
   -- roads near the player (roads.lua; the server's --roads on)
   roads = { kind = 'bool', default = true, label = 'Roads' },
   -- exit, overhead and merge signs and Interstate mile markers along highways (roads.lua sign tiles; server
@@ -189,6 +202,9 @@ M.SCHEMA = {
   telemetryChoice = { kind = 'number', default = 0, min = 0, max = 1000, label = 'Telemetry choice made (version)' },
   -- what the map key opens (map3d.lua; the user, 2026-11-07: "keep the 2d map and let players choose between the 2")
   mapStyle = { kind = 'enum', default = '2d', values = { '2d', '3d' }, label = 'Map style' },
+  -- the 2D map pauses the game while it is open, as the game's own big map does (the user, 2026-11-28, report 5: "2d map
+  -- should pause the game"); never in a BeamMP session (it would stop every car on the player's screen: simhold.lua)
+  mapPause = { kind = 'bool', default = true, label = 'Pause the game while the map is open' },
   -- ordinary road signs (server roadsigns.py): one of the Experimental switches below since 2026-11-15 (off by default:
   -- the server's BNE_ROADSIGNS=on, set from this file when it starts; off again at once through the message road_signs)
   roadSigns = { kind = 'bool', default = false, label = 'Road signs' },
@@ -221,12 +237,13 @@ M.SCHEMA = {
   expSurfaceOverlay = { kind = 'bool', default = false, label = 'Road surface overlay' },
   expNewSidewalks = { kind = 'bool', default = false, label = 'New sidewalks' },
   expCanadaLidar = { kind = 'bool', default = false, label = 'Detailed Canadian lidar' },
-  expGenGround = { kind = 'bool', default = false, label = 'Generated ground' },
   expStaleRevisit = { kind = 'bool', default = false, label = 'Show the older world while rebuilding' },
   expWinter = { kind = 'bool', default = false, label = 'Winter' },
   expWetRoads = { kind = 'bool', default = false, label = 'Wet roads' },
   expPuddlesV2 = { kind = 'bool', default = false, label = 'New puddles (server)' },
   expLeafCycle = { kind = 'bool', default = false, label = 'Leaf cycle' },
+  expLocalSnow = { kind = 'bool', default = false, label = 'Local snow' },
+  expLocalRoadState = { kind = 'bool', default = false, label = 'Local road state' },
   -- in Germany: the German right-of-way signs and markings at junctions, 30-zone signs and traffic that gives way
   -- accordingly (server designs.py; the message german_junctions)
   germanJunctionSigns = { kind = 'bool', default = false, label = 'German junction signs' },
@@ -285,23 +302,23 @@ M.SCHEMA = {
   updateDismissed = { kind = 'string', default = '', maxLen = 40, label = 'Update notice dismissed (version)' },
   devNoticeSeen = { kind = 'string', default = '', maxLen = 40, label = 'Development build notice seen (version)' },
 }
-M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'buildingDistance', 'objectDetail',
+M.ORDER = { 'quality', 'naturalCliffs', 'cliffRoadCuts', 'cliffDetail', 'cliffTextures', 'terrainDetail', 'lodPx', 'groundPhoto', 'groundSource', 'groundGrid', 'terrainShadows', 'trees', 'treeDistance', 'buildingDistance', 'objectDetail',
   'grassDistance', 'nightLights', 'roadDetail', 'distantTraffic', 'distantTrafficWithoutTraffic', 'distantTrafficQuality', 'rebaseDistance',
   'viewDistanceMode', 'viewDistanceKm', 'hazeStrength', 'skyMode', 'clouds',
   'weatherMode', 'weatherPreset', 'weatherIntensity', 'weatherChange', 'weatherPrecip', 'rainVisibility', 'weatherStormLight',
   'weatherLightning', 'weatherStreaks', 'weatherWetLook', 'weatherWetGrip', 'weatherPuddleLook', 'weatherSoundSource', 'weatherThunderSound', 'weatherRainSound', 'weatherWindSound', 'realClouds',
-  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
+  'realFog', 'realWind', 'realPrecip', 'fogLimit', 'realGravity', 'lowFuelPrompt', 'groundCover', 'groundCoverDensity', 'rocks', 'powerPlants', 'plumeDetail', 'roads', 'highwaySigns', 'directionSigns', 'roadSigns', 'germanJunctionSigns', 'rumbleStrips', 'softDrag', 'deckGuard', 'townSigns', 'adaptiveTraffic', 'stationBuses', 'airTraffic', 'airTrafficRoutes', 'airTrafficRangeNm', 'airTrafficLabels', 'airTrafficContrails', 'airTrafficSounds', 'airTrafficVolume', 'airTrafficGround', 'airTrafficSizeBoost', 'airTrafficMaxModels', 'airTrafficMap', 'autodriveObstacles', 'autodriveOncomingPass', 'models3dmr',
   'dashboardSatellite',
   'hudVisible', 'statusBar', 'profilerMode', 'runtimeProfiler',
-  'placeNamesOnline', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'creditsVisible', 'beammpOnLaunch',
+  'placeNamesOnline', 'telemetry', 'telemetryPerf', 'telemetryNet', 'mapStyle', 'mapPause', 'creditsVisible', 'beammpOnLaunch',
   'creditsCorner', 'creditsSize', 'mainMenuTile', 'cacheCapGb', 'routeDownload', 'routeAvoidHighways', 'serverCores', 'serverPriority', 'teleportPriority', 'maxRamGb', 'devOutlineKm',
   'devMapKm',
   -- (the Experimental page's: server/experimental.py FEATURES, in its order; roadSigns is above)
   'expNlRoadSigns', 'expRoadRevamp', 'expSurfaceOverlay', 'expNewSidewalks', 'expEuScenery', 'expDropRails', 'expEntranceFlares', 'expPriorityStops', 'expRoadBumps', 'expRoughDirt',
   'expWearStrips', 'expGradeGuard', 'expTerrainBumps', 'expRoadFollow', 'expCliffWalls', 'expTunnelLids', 'expSubseaTunnels',
   'expAiTunnels', 'expRailCollide', 'expCatenary', 'expRailCrossings', 'expRailTunnels', 'expRailCurves', 'expWatertight',
-  'expCanadaLidar', 'expGenGround', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
-  'expLeafCycle' }
+  'expCanadaLidar', 'expStaleRevisit', 'expWinter', 'expWetRoads', 'expPuddlesV2',
+  'expLeafCycle', 'expLocalSnow', 'expLocalRoadState' }
 
 -- Stored but not on the settings page
 M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, qualityDetected = true, telemetryChoice = true,
@@ -314,28 +331,30 @@ M.HIDDEN = { welcomeSeen = true, updateDismissed = true, devNoticeSeen = true, q
 -- the first run (M.detectQuality).
 M.PRESET_KEYS = { 'trees', 'treeDistance', 'groundCover', 'groundCoverDensity', 'grassDistance', 'rocks', 'nightLights', 'distantTrafficQuality',
   'viewDistanceMode', 'viewDistanceKm', 'terrainDetail', 'buildingDistance', 'groundPhoto', 'objectDetail', 'roadDetail',
-  'groundGrid', 'terrainShadows', 'cliffDetail' }
+  'groundGrid', 'terrainShadows', 'cliffDetail', 'plumeDetail' }
+-- (plumeDetail: low on Low and on Medium, the Steam Deck's first-run pick (Handheld): 60 billow moves a frame, at most
+-- 8 plumes; plumes.lua's tiers)
 M.PRESETS = {
   low = { cliffDetail = 'low', trees = 'low', treeDistance = 'near', groundCover = false, groundCoverDensity = 'low', grassDistance = 'near',
     rocks = true, nightLights = 'few', viewDistanceMode = 'fixed', viewDistanceKm = 40, terrainDetail = 'low',
     buildingDistance = 'near', groundPhoto = '1024', objectDetail = 'game', distantTrafficQuality = 'low', roadDetail = 'off',
-    groundGrid = '2', terrainShadows = false },
+    groundGrid = '2', terrainShadows = false, plumeDetail = 'low' },
   medium = { cliffDetail = 'medium', trees = 'medium', treeDistance = 'medium', groundCover = true, groundCoverDensity = 'low',
     grassDistance = 'normal', rocks = true, nightLights = 'few', viewDistanceMode = 'horizon', viewDistanceKm = 100,
     terrainDetail = 'normal', buildingDistance = 'normal', groundPhoto = '2048', objectDetail = 'game', distantTrafficQuality = 'medium',
-    roadDetail = 'basic', groundGrid = '2', terrainShadows = false },
+    roadDetail = 'basic', groundGrid = '2', terrainShadows = false, plumeDetail = 'low' },
   high = { cliffDetail = 'normal', trees = 'normal', treeDistance = 'normal', groundCover = true, groundCoverDensity = 'normal',
     grassDistance = 'normal', rocks = true, nightLights = 'normal', viewDistanceMode = 'horizon', viewDistanceKm = 100,
     terrainDetail = 'normal', buildingDistance = 'normal', groundPhoto = '2048', objectDetail = 'game', distantTrafficQuality = 'high',
-    roadDetail = 'full', groundGrid = '1', terrainShadows = true },
+    roadDetail = 'full', groundGrid = '1', terrainShadows = true, plumeDetail = 'high' },
   ultra = { cliffDetail = 'high', trees = 'high', treeDistance = 'far', groundCover = true, groundCoverDensity = 'high', grassDistance = 'normal',
     rocks = true, nightLights = 'many', viewDistanceMode = 'horizon', viewDistanceKm = 100, terrainDetail = 'high',
     buildingDistance = 'far', groundPhoto = '2048', objectDetail = 'game', distantTrafficQuality = 'high', roadDetail = 'full',
-    groundGrid = '1', terrainShadows = true },
+    groundGrid = '1', terrainShadows = true, plumeDetail = 'high' },
   extreme = { cliffDetail = 'extreme', trees = 'extreme', treeDistance = 'max', groundCover = true, groundCoverDensity = 'high',
     grassDistance = 'far', rocks = true, nightLights = 'many', viewDistanceMode = 'horizon', viewDistanceKm = 100,
     terrainDetail = 'extreme', buildingDistance = 'max', groundPhoto = '4096', objectDetail = 'extreme', distantTrafficQuality = 'high',
-    roadDetail = 'full', groundGrid = '1', terrainShadows = true },
+    roadDetail = 'full', groundGrid = '1', terrainShadows = true, plumeDetail = 'high' },
 }
 M.PRESET_ORDER = { 'low', 'medium', 'high', 'ultra', 'extreme' }
 
@@ -393,8 +412,9 @@ values = defaults() -- until load(): the defaults (= today's behaviour)
 
 -- Settings no longer on the page, left in older files: ignored without a warning (gasStations: gas stations are
 -- always on since the user's 2026-10-25 "make gas station always enabled and remove the toggle"; framePacing: the
--- engine patch dtsmooth keeps game speed steady instead, 2026-11-11 "make consistent performance the default")
-M.RETIRED = { expPlRoadSigns = true, gasStations = true, framePacing = true }
+-- engine patch dtsmooth keeps game speed steady instead, 2026-11-11 "make consistent performance the default";
+-- expGenGround: the Experimental "Generated ground" is the default since 2026-11-27, the Graphics page's groundSource)
+M.RETIRED = { expPlRoadSigns = true, gasStations = true, framePacing = true, expGenGround = true }
 
 -- A valid value for key, or nil + error. Numbers are clamped to the range; strings that read as a
 -- number or boolean are accepted (the page sends what its controls hold).
@@ -443,6 +463,9 @@ function M.load(path)
     -- hidden switch's default, not as a choice; the server reads it so too, experimental.SINCE_VERSION)
     if (tonumber(data.version) or 1) < 3 then values.roadSigns = false end
     if data.expPlRoadSigns == true then values.roadSigns = true end
+    -- (the generated ground became the default with version 4, 2026-11-27: a file from before had the Experimental
+    -- switch's false as its default, not as a choice of the photos; the server reads it so too, srvrestart.ground_source)
+    if (tonumber(data.version) or 1) < 4 then values.groundSource = 'generated' end
   elseif ok and data ~= nil then
     warnings[#warnings + 1] = 'settings file is not an object'
   elseif not ok and data ~= nil then
@@ -762,6 +785,14 @@ M.APPLY = {
   groundCover = function(v) require('beamngEarth/groundcover').setEnabled(v) end,
   groundCoverDensity = function(v) require('beamngEarth/groundcover').setDensity(v) end,
   rocks = function(v) require('beamngEarth/trees').setGroupEnabled({ 'rock', 'desert_rock' }, v) end,
+  powerPlants = function(v)
+    local core = ext('beamngEarth_core')
+    if core and core.setPowerPlants then core.setPowerPlants(v == true) end
+  end,
+  plumeDetail = function(v)
+    local ok, pl = pcall(require, 'beamngEarth/plumes')
+    if ok and pl and pl.setQuality then pl.setQuality(v) end
+  end,
   highwaySigns = function(v)
     local core = ext('beamngEarth_core')
     if core and core.setHighwaySigns then core.setHighwaySigns(v) else require('beamngEarth/roads').setSignsEnabled(v) end
@@ -1122,7 +1153,7 @@ end
 -- that could not be read yet) comes back as "satp/z/x/y" (its file: mapTilePath('satp', ...)) and is still asked for:
 -- the server builds it again now and then, and the real one's own path makes the screens load it.
 M.MAP_ASK_S = 4
-M.MAP_TILES_DIR = '/temp/beamngEarth/maptiles/'
+M.MAP_TILES_DIR = '/temp/beamngEarth/maptiles2/'      -- (server maptiles.MAP_DIR: a new folder drops Sentinel-only finals)
 M.MAP_LAYERS = { sat = '.jpg', map = '.jpg', labels = '.png' }   -- server maptiles.LAYERS
 function M.mapTilePath(layer, z, x, y)
   local zxy = string.format('%d/%d/%d', z, x, y)
@@ -1244,6 +1275,23 @@ end
 -- The GPS's planned route for the map's line: { version, points = {{lat, lon}...}, dist, dur } or nil.
 function M.uiGpsRoute()
   return require('beamngEarth/gps').route()
+end
+
+-- The world map's power plant layer (server powerplants.py): ask (lat, lon, rKm -> { id } or { error }) and poll (id ->
+-- nil while waiting, else { items = {{id, lat, lon, name, fuel, mw, closed, closedYear, km}...}, error }).
+local plantAskId = 0
+function M.uiPlants(lat, lon, rKm)
+  local core = ext('beamngEarth_core')
+  if not core or not core.requestPlants then return { error = 'BeamNG.Earth is not loaded' } end
+  plantAskId = plantAskId + 1
+  if not core.requestPlants(plantAskId, tonumber(lat), tonumber(lon), tonumber(rKm)) then
+    return { error = 'Companion server not connected' }
+  end
+  return { id = plantAskId }
+end
+function M.uiPlantsResult(id)
+  local core = ext('beamngEarth_core')
+  return core and core.takePlants and core.takePlants(tonumber(id)) or nil
 end
 
 -- The station finder's map layers (finder.lua, server stationindex.py): ask (lat, lon, rKm, kinds {'fuel', 'ev'}, mode
@@ -1443,7 +1491,27 @@ local function mapInput(kind, a, b)
   if gh then gh.trigger(M.MAP_INPUT_EVENT, { kind = kind, a = a, b = b }) end
 end
 
+-- The game's pause while the 2D map is open (setting mapPause, on by default): only the pause we made is let go of at
+-- the close (a game the player had paused stays so), never in a BeamMP session. simhold is the mod's one pause door.
+local mapPaused = false
+function M.mapHold(on, hold)
+  hold = hold or require('beamngEarth/simhold')
+  if on then
+    if mapPaused or values.mapPause == false or hold.mpSession() or hold.paused() then return false end
+    hold.pause(true)
+    mapPaused = true
+    mapPolledAt = os.clock()      -- (armed here, not with the controls: the watchdog below frees the pause if the map vanishes)
+    return true
+  end
+  if not mapPaused then return false end
+  mapPaused = false
+  if hold.paused() and not hold.carHeld() then hold.pause(false) end
+  return true
+end
+function M.mapPausedByUs() return mapPaused end
+
 function M.mapControls(on)
+  pcall(M.mapHold, on)
   local bm = rawget(_G, 'freeroam_bigMapMode')
   local filter = rawget(_G, 'core_input_actionFilter')
   if on and not mapCtl and bm then
@@ -1673,16 +1741,17 @@ local function keepMapMenuActions()
 end
 
 -- Our map's hold on the controls let go (the map is not open any more, or its close never came: MAP_LOST_S).
+-- (also the map's own pause: it holds without the controls when the stock big map mode is missing)
 local function releaseMap(why)
-  if not mapCtl then return end
+  if not mapCtl and not mapPaused then return end
   log('W', 'beamngEarth', 'map controls given back: ' .. why)
   mapOpen = false
-  M.mapControls(false)
+  if mapCtl then M.mapControls(false) else M.mapHold(false) end
 end
 
 function M.onUpdate()
   if mapOpen then keepMapMenuActions() end
-  if mapCtl and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
+  if (mapCtl or mapPaused) and mapPolledAt and os.clock() - mapPolledAt > M.MAP_LOST_S then
     releaseMap(string.format('the map has not asked for %.0f s', os.clock() - mapPolledAt))
   end
   if feedbackQ then

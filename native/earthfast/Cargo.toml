@@ -13,6 +13,9 @@ crate-type = ["cdylib"]
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)
 roadsys = { path = "../roadsys" }
+# Earth Radio's station DB, propagation and tuner (native/radio, feature `db`: serde / serde_json, already in this lock),
+# included in every version 668 module.
+radio = { path = "../radio", default-features = false, features = ["db"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 numpy = "0.30"
 # GPU compute (gpu.rs): the per-pixel image work moved off the CPU when a GPU is there (Vulkan / DX12 / Metal)
@@ -80,6 +83,10 @@ intel_tex_2 = "=0.5.0"
 ispc_rt = "=2.0.4"
 num_cpus = "=1.17.0"
 
+[features]
+# Compatibility with builds that explicitly selected this feature before version 668.
+radio = []
+
 [lints.rust]
 # snow.rs builds alone (rustc --cfg snow_standalone, without its PyO3 calls) for the Linux / Windows determinism check
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(snow_standalone)"] }
@@ -96,6 +103,9 @@ inherits = "release"
 lto = false
 codegen-units = 16
 incremental = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 # SharedGate locks byte zero, like the workers using msvcrt.locking. Already in Cargo.lock.

@@ -51,6 +51,46 @@ class UpdateAtStart(unittest.TestCase):
         self.assertFalse(r)
         self.assertEqual((self.downloads, self.started), ([], []))
 
+    def test_an_appimage_replaced_in_place_is_started_again(self):
+        """Linux: the download replaced the running file: no staged copy to hand over to, the file itself starts."""
+        import selfupdate
+        started = []
+        with mock.patch.object(selfupdate, "packaged_path", lambda: "/d/My.AppImage"), \
+                mock.patch.dict(os.environ, {"BNE_APP_PATH": "/d/My.AppImage"}), \
+                mock.patch.object(launcher, "asset_is_appimage", lambda: True):
+            r = launcher.update_at_start(argparse.Namespace(no_update_check=False), ask=lambda q: "y",
+                                         popup=lambda text: True, packaged=True,
+                                         check=lambda current, net: {"current": "1.0.0", "latest": "1.1.0"},
+                                         download=lambda net, cur, p, prog: ("1.1.0", "/d/My.AppImage"),
+                                         start=lambda path: started.append(path) or True)
+        self.assertTrue(r)
+        self.assertEqual(started, ["/d/My.AppImage"])
+
+    def test_a_restarted_copy_does_not_update_again(self):
+        with mock.patch.dict(os.environ, {"BNE_UPDATER_RESTARTED": "1"}):
+            r, asked = self.go()
+        self.assertFalse(r)
+        self.assertEqual(asked, [])
+
+    def test_restart_uses_the_absolute_real_path(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        real = os.path.join(d, "My.AppImage")
+        Path(real).write_bytes(b"\x7fELF")
+        os.chmod(real, 0o755)
+        os.symlink(real, os.path.join(d, "link"))
+        proc = mock.Mock()
+        proc.wait.side_effect = __import__("subprocess").TimeoutExpired("x", 1)
+        with mock.patch("subprocess.Popen", return_value=proc) as popen:
+            self.assertTrue(launcher.start_replaced(os.path.join(d, "link")))
+        cmd = popen.call_args[0][0]
+        self.assertEqual(cmd[0], os.path.realpath(real))
+        self.assertTrue(os.path.isabs(cmd[0]))
+        self.assertEqual(popen.call_args[1]["env"]["BNE_UPDATER_RESTARTED"], "1")
+        with mock.patch("subprocess.Popen") as popen:
+            self.assertFalse(launcher.start_replaced("relative/My.AppImage"))
+        popen.assert_not_called()
+
     def test_up_to_date_or_offline_asks_nothing(self):
         r, asked = self.go(got=None)
         self.assertFalse(r)

@@ -13,11 +13,14 @@
 --   (1979) does, ~ depth^-0.06 (2 mm: +15 %, 70 mph);
 --   below it the tyre's dry contact shrinks as the water wedge's lift grows with v^2: grip x (1 - (v / vp)^2), never
 --   under F_MIN (a hydroplaning tyre keeps ~0.05-0.1 of its grip);
---   a film thinner than D_MIN (the texture and tread clear it) does nothing, the effect grows to full at D_FULL.
+--   a film thinner than D_MIN (the wet tyre tests' own water: the wet slot has it) does nothing, the effect grows to
+--   full at D_FULL.
 -- Nothing runs while the game side sends no water (dry, the weather Off, the setting off: the extension not loaded).
 local M = {}
 
-M.D_MIN_MM = 0.5          -- water under this: no effect (cleared by the road texture and the tread)
+M.D_MIN_MM = 1.0          -- water under this: no effect beyond the wet road's own grip (winter.lua's 'wet' slot is
+                          -- calibrated to tyre wet-braking tests, run in 1.0 +- 0.5 mm of water: UNECE R117 / EU 2020/740
+                          -- label test, ADAC; at 0.5 the film's loss counted that water twice: grip pass 2, 2026-11-27)
 M.D_FULL_MM = 3.0         -- the full effect from this depth (about a summer tyre's groove capacity)
 M.D_REF_MM = 20           -- Horne's speed at and beyond this depth
 M.F_MIN = 0.1             -- the share of grip left when fully hydroplaning
@@ -33,7 +36,35 @@ M.RIM = 0.86              -- the pool's rim radius in its cell (the atlas's mean
 M.REF_FULL = 15           -- wetlook PUDDLE_REF soaked: the alpha threshold at which a pool is full
 M.STRIDE = 8              -- a spot: x, y, z, ux, uy (along), a (half along), b (half across), atlas cell
 
+-- The rear tyres in the front ones' track (the user, 2026-11-27: yes): the leading tyre pushes the water aside and
+-- the trailing one, ~0.1 s later at highway speed, meets part of it come back; TRACK_CLEAR of the leader's depth is
+-- taken off [an assumption: the direction is the tyre makers' and NASA's "the rear tyres run in the path the front ones
+-- cleared", no measured share was found]. Behind by more than TRACK_MIN_M along the travel, within TRACK_W_M across.
+M.TRACK_CLEAR = 0.5
+M.TRACK_MIN_M = 1.0
+M.TRACK_W_M = 0.25
+-- Wet grip falls with speed (the user, 2026-11-27: yes). The IFI (ASTM E1960, PIARC 1995) friction-speed model, wet
+-- pavement friction F(S) = F60 exp((60 - S) / Sp) at slip speed S (km/h), Sp = 14.2 + 89.7 MPD (mean profile depth,
+-- mm): a typical dense asphalt's MPD 0.7 mm gives Sp 77 km/h (21.4 m/s); VTI rapport 980 measures the same fall from
+-- 40 to 80 km/h, steeper on smooth surfaces. The slot is calibrated at 30 mph (V0); above it a locked tyre's slip speed
+-- is the car's speed (the sliding coefficient), a braking or cornering tyre at its peak slips ~SLIP_SHARE of it (the
+-- static coefficient). On tyres whose contact is the wet asphalt type (WET_ID: winter's damp / wet / salted slots and
+-- the stock ASPHALT_WET), while the game side says the road is wet. The sliding factor stops at WET_SLIDE_MIN (the
+-- model's fits end near 90 km/h).
+M.WET_ID = 11
+M.WET_V0 = 13.42          -- (30 mph)
+M.WET_SP = 21.4
+M.WET_SLIP_SHARE = 0.15
+M.WET_SLIDE_MIN = 0.5
+
 local abs, floor, max, min, sqrt = math.abs, math.floor, math.max, math.min, math.sqrt
+local exp = math.exp
+
+-- Pure: the wet speed factors (static, sliding) at speed (m/s).
+function M.wetSpeedFactors(speed)
+  local dv = max(0, (tonumber(speed) or 0) - M.WET_V0)
+  return exp(-dv * M.WET_SLIP_SHARE / M.WET_SP), max(M.WET_SLIDE_MIN, exp(-dv / M.WET_SP))
+end
 
 -- Pure: the hydroplaning speed (m/s) in water depthMm deep, the tyre at pKpa (gauge).
 function M.onsetSpeed(depthMm, pKpa)
@@ -96,6 +127,7 @@ end
 
 local spots, nSpots, fillRef, film = {}, 0, 255, 0
 local active = false
+local wetOn = false
 local applied = {}          -- wheel index -> factor written (absent: stock)
 M.writes = 0
 M.last = {}                 -- wheel index -> { depth mm, factor } of the last frame (the probes)
@@ -110,17 +142,19 @@ local function tyrePressureKpa(wd)
 end
 
 -- Write wheel i's tread nodes at factor f (1: their own values).
-local function setWheel(i, wd, f)
+-- Write wheel i's tread nodes at factors fs (static) and fl (sliding) (1, 1: their own values).
+local function setWheel(i, wd, fs, fl)
+  fl = fl or fs
   local nodes = v and v.data and v.data.nodes
   if not nodes then return end
   for _, cid in pairs(wd.treadNodes) do
     local n = nodes[cid]
     local fc = n and n.frictionCoef
     if fc then
-      obj:setNodeFrictionSlidingCoefs(cid, fc * f, (n.slidingFrictionCoef or fc) * f)
+      obj:setNodeFrictionSlidingCoefs(cid, fc * fs, (n.slidingFrictionCoef or fc) * fl)
     end
   end
-  applied[i] = f < 1 and f or nil
+  applied[i] = (fs < 1 or fl < 1) and { fs, fl } or nil
   M.writes = M.writes + 1
 end
 
@@ -129,9 +163,14 @@ local function restoreAll()
   for i, f in pairs(applied) do
     local wd = wheels.wheels[i]
     -- (a tyre deflated since keeps the stock deflation's values)
-    if wd and wd.treadNodes and not wd.isTireDeflated and f then setWheel(i, wd, 1) end
+    if wd and wd.treadNodes and not wd.isTireDeflated and f then setWheel(i, wd, 1, 1) end
   end
   applied = {}
+end
+
+local function refreshActive()
+  active = (nSpots > 0 and fillRef < 255) or film > M.D_MIN_MM or wetOn
+  if not active then restoreAll() end
 end
 
 -- The game side: ref (the pools' alpha threshold, 255 none), filmMm, list (flat, STRIDE a spot, world coordinates).
@@ -139,27 +178,83 @@ function M.set(ref, filmMm, list)
   spots = type(list) == 'table' and list or {}
   nSpots = #spots - (#spots % M.STRIDE)
   fillRef, film = tonumber(ref) or 255, max(0, tonumber(filmMm) or 0)
-  active = (nSpots > 0 and fillRef < 255) or film > M.D_MIN_MM
-  if not active then restoreAll() end
+  refreshActive()
 end
 
+-- The game side (winter.lua absSync): the road is wet (damp, wet, salted wet): the wet speed loss on tyres whose
+-- contact is the wet asphalt type.
+function M.setWet(on)
+  wetOn = on == true
+  refreshActive()
+end
+
+-- Pure: the depth (mm) under tyres in the track of a tyre ahead of them: pts { x, y, depth } per tyre, (ux, uy) the
+-- direction of travel; a tyre behind another (along the travel by more than TRACK_MIN_M, across it within TRACK_W_M)
+-- meets the leader's depth less TRACK_CLEAR of it. Returns a new list of depths.
+function M.trackDepths(pts, ux, uy)
+  local out = {}
+  for i, p in ipairs(pts) do
+    local d = p[3]
+    for j, q in ipairs(pts) do
+      if j ~= i and q[3] > 0 then
+        local dx, dy = q[1] - p[1], q[2] - p[2]
+        local along = dx * ux + dy * uy
+        local across = abs(dx * uy - dy * ux)
+        if along > M.TRACK_MIN_M and across < M.TRACK_W_M then
+          d = max(0, d - M.TRACK_CLEAR * min(d, q[3]))
+        end
+      end
+    end
+    out[i] = d
+  end
+  return out
+end
+
+local pts, idx = {}, {}
 function M.updateGFX(dt)
   if not active or not (wheels and wheels.wheels) then return end
-  local pos = obj:getPosition()
-  local speed = obj:getVelocity():length()
+  local vel = obj:getVelocity()
+  local speed = vel:length()
   local n = fillRef < 255 and nSpots or 0
+  local water = n > 0 or film > M.D_MIN_MM
+  local pos = water and obj:getPosition() or nil
+  local k = 0
   for i = 0, (wheels.wheelCount or 0) - 1 do
     local wd = wheels.wheels[i]
     if wd and wd.treadNodes and wd.node1 and wd.node2 and not wd.isTireDeflated then
-      local p1, p2 = obj:getNodePosition(wd.node1), obj:getNodePosition(wd.node2)
-      local x = pos.x + (p1.x + p2.x) * 0.5
-      local y = pos.y + (p1.y + p2.y) * 0.5
-      local z = pos.z + (p1.z + p2.z) * 0.5 - (wd.radius or 0.3)
-      local d = M.waterAt(spots, n, fillRef, film, x, y, z)
-      local f = d > M.D_MIN_MM and M.quantise(M.gripFactor(speed, d, tyrePressureKpa(wd))) or 1
-      if f ~= (applied[i] or 1) then setWheel(i, wd, f) end
-      M.last[i] = { d, f }
+      k = k + 1
+      local pt = pts[k] or {}
+      pts[k] = pt
+      if water then       -- (the wet speed loss alone needs no positions: AI cars on a wet road)
+        local p1, p2 = obj:getNodePosition(wd.node1), obj:getNodePosition(wd.node2)
+        local x = pos.x + (p1.x + p2.x) * 0.5
+        local y = pos.y + (p1.y + p2.y) * 0.5
+        local z = pos.z + (p1.z + p2.z) * 0.5 - (wd.radius or 0.3)
+        pt[1], pt[2], pt[3] = x, y, M.waterAt(spots, n, fillRef, film, x, y, z)
+      else
+        pt[1], pt[2], pt[3] = 0, 0, 0
+      end
+      idx[k] = i
     end
+  end
+  for j = k + 1, #pts do pts[j] = nil end
+  local depths
+  if water and speed > 2 then
+    depths = M.trackDepths(pts, vel.x / speed, vel.y / speed)
+  end
+  for j = 1, k do
+    local i = idx[j]
+    local wd = wheels.wheels[i]
+    local d = depths and depths[j] or pts[j][3]
+    local f = d > M.D_MIN_MM and M.quantise(M.gripFactor(speed, d, tyrePressureKpa(wd))) or 1
+    local fs, fl = f, f
+    if wetOn and wd.contactMaterialID1 == M.WET_ID then
+      local ws, wl = M.wetSpeedFactors(speed)
+      fs, fl = M.quantise(f * ws), M.quantise(f * wl)
+    end
+    local a = applied[i]
+    if fs ~= (a and a[1] or 1) or fl ~= (a and a[2] or 1) then setWheel(i, wd, fs, fl) end
+    M.last[i] = { d, fs, fl }
   end
 end
 
@@ -170,10 +265,10 @@ end
 
 function M.status()
   local w = {}
-  for i, f in pairs(applied) do w[#w + 1] = i .. '=' .. f end
+  for i, f in pairs(applied) do w[#w + 1] = i .. '=' .. f[1] .. '/' .. f[2] end
   table.sort(w)
-  return string.format('active=%s spots=%d ref=%d film=%.2f writes=%d applied=%s', tostring(active),
-    nSpots / M.STRIDE, fillRef, film, M.writes, table.concat(w, ','))
+  return string.format('active=%s wet=%s spots=%d ref=%d film=%.2f writes=%d applied=%s', tostring(active),
+    tostring(wetOn), nSpots / M.STRIDE, fillRef, film, M.writes, table.concat(w, ','))
 end
 
 return M

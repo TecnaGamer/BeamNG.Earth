@@ -183,5 +183,63 @@ class NodeMemoFaultTest(RailProfileTest):
         self.assertTrue(np.isnan(railprofile._find(railprofile._EMPTY, "a", "ground", q)).all())
 
 
+def valley(xy):
+    """Flat ground at 10 m with a river valley 40 m deep at x = 3000, mid-tunnel: the tunnel dives for it from 2 km off,
+    farther than any node's window reaches."""
+    xy = np.asarray(xy, np.float64).reshape(-1, 2)
+    return 10.0 - 40.0 * np.exp(-((xy[:, 0] - 3000.0) / 60.0) ** 2)
+
+
+class RailTunnelWindowsTest(unittest.TestCase):
+    """A rail tunnel is laid once, whole, for every window (railprofile.tunnel_beds; Codex's review of 61fc2e899: each
+    lattice node laid its own window's view of a 3 km tunnel, the portal 700 m off seen by one node and not the next:
+    -8.3 m and -59.4 m at one point, a 20 % grade in the blend on a 2 % line)."""
+
+    def setUp(self):
+        railprofile._NODES.clear()
+        railprofile._TUNNELS.clear()
+        self.f = features([[(-300.0, 100.0), (6600.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                          flags=[(0, "is_tunnel", 300.0 / 6900.0, 6300.0 / 6900.0)])
+        self._cells = railways.cells_near
+        railways.cells_near = lambda frame, box, reach=0.0: [0]
+        self._on = railways.TUNNELS_ON
+        railways.TUNNELS_ON = True
+
+    def tearDown(self):
+        railways.cells_near = self._cells
+        railways.TUNNELS_ON = self._on
+
+    def beds(self, tx):
+        rails = railways.parts(FRAME, [self.f], roads.tile_bbox(tx, 0), clip=True)
+        got = railprofile.beds(FRAME, "t", lambda key: self.f, valley, rails)
+        return {(round(float(x), 2), round(float(y), 2)): float(z)
+                for (fid, _c, kind, xy), zs in zip(rails, got) if kind == "tunnel" for (x, y), z in zip(xy, zs)}
+
+    def test_every_window_lays_the_tunnel_alike(self):
+        tiles = [self.beds(tx) for tx in range(0, 24)]     # (the tunnel's windows)
+        for a, b in zip(tiles, tiles[1:]):
+            common = set(a) & set(b)
+            self.assertGreater(len(common), 100)
+            for k in common:
+                self.assertEqual(a[k], b[k], msg=str(k))
+        whole = {}
+        for t in tiles:
+            whole.update(t)
+        pts = sorted(whole)
+        x = np.array([p[0] for p in pts])
+        z = np.array([whole[p] for p in pts])
+        dx, dz = np.diff(x), np.diff(z)
+        ok = dx > 0.5
+        # (the keys' x to the centimetre: 1 % of a 2 m step)
+        self.assertLessEqual(float(np.abs(dz[ok] / dx[ok]).max()), railways.GRADE * 1.01, "the line's grade, every window")
+        g = valley(np.c_[x, np.full(len(x), 100.0)])
+        top = z + railways.TUNNEL_NEED_M - railways.TUNNEL_COVER_M
+        inner = (x > 500) & (x < x[-1] - 500)
+        self.assertTrue((top[inner] <= g[inner] - railways.TUNNEL_COVER_M + 1e-6).all(),
+                        "its cover under the ground, the river's valley too")
+        self.assertAlmostEqual(float(z[0]), 10.0, delta=0.05, msg="at the west portal's bed")
+        self.assertAlmostEqual(float(z[-1]), 10.0, delta=0.05, msg="at the east portal's bed")
+
+
 if __name__ == "__main__":
     unittest.main()

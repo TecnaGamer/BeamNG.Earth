@@ -542,6 +542,42 @@ check(W.getMode() == 'manual' and #toasts == nToasts + 1 and env.ground.x == 20,
 W.setMode('real')
 run(5)
 
+-- traffic wind (trafficwind.lua): a fog-only change from someone else pauses the weather with no wind broadcast, then the
+-- automatic switch to Off: the scaled traffic car gets the plain wind back without any spawn or reset
+do
+  local tw = require('beamngEarth/trafficwind')
+  local savedF, savedD, savedAll, savedObj = tw.FACTORS, tw.DEFAULT, getAllVehicles, getObjectByID
+  tw.FACTORS, tw.DEFAULT = { covet = 0.5 }, 1
+  local carWind = nil
+  local tcar = { partConfig = 'vehicles/simple_traffic/covet_base.pc' }
+  function tcar:getID() return 777 end
+  function tcar:getJBeamFilename() return 'simple_traffic' end
+  function tcar:queueLuaCommand(c) local x = c:match('obj:setWind%(([%-%d%.]+),') carWind = tonumber(x) end
+  getAllVehicles = function() return { tcar } end
+  getObjectByID = function(id) return id == 777 and tcar or nil end
+  env.cloudDir = env.cloudDir
+  tw.forget()
+  -- a wind of ours that is not weak, written again (the next 4 Hz write after a change), then the traffic holds it
+  env.ground = vec3(0, 0, 0)
+  run(W.LERP_S)
+  local gx = env.ground.x
+  check(math.sqrt(env.ground.x ^ 2 + env.ground.y ^ 2) > 0.5 and tw.active(), 'traffic wind: held while the weather drives a wind')
+  check(carWind ~= nil and math.abs(carWind - 0.5 * env.ground.x) < 0.01 or math.abs((carWind or 0)) < 1e-6 and env.ground.x == 0,
+    'traffic wind: the car has the scaled wind')
+  local plain = env.ground.x
+  env.fog = env.fog + 0.01
+  W.onEnvironmentChanged({ fogDensity = env.fog * 1000 + 7 })      -- fog only: no ground wind broadcast follows
+  check(not tw.active(), 'traffic wind: a fog-only change released the tracked cars')
+  check(carWind ~= nil and math.abs(carWind - env.ground.x) < 0.01, 'traffic wind: the plain wind back at once')
+  carWind = nil
+  run(W.MISSION_SETUP_S + 1)
+  check(W.getMode() == 'manual', 'traffic wind: the change switched the weather to Off')
+  check(carWind == nil or math.abs(carWind - env.ground.x) < 0.01, 'traffic wind: still the plain wind after Off, no spawn or reset')
+  tw.FACTORS, tw.DEFAULT, getAllVehicles, getObjectByID = savedF, savedD, savedAll, savedObj
+  W.setMode('real')
+  run(5)
+end
+
 -- missions: their own setup (just before 'started') is no change, nothing is written while they run,
 -- changes during them are theirs
 local nSaved = #saved

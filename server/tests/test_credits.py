@@ -15,6 +15,7 @@ import time
 import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 from PIL import Image
@@ -25,6 +26,7 @@ import credits  # noqa: E402
 import dem as demmod  # noqa: E402
 import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
+import genground  # noqa: E402
 import geodesy  # noqa: E402
 import imagery  # noqa: E402
 import standins  # noqa: E402
@@ -263,6 +265,7 @@ class ServerTileCreditsTest(unittest.TestCase):
         self.assertIn("img:eox2016", coarse.credits)
         self.assertNotIn("img:usgs", coarse.credits)
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' credits: BNE_GEN_GROUND=off)
     def test_palette_tile_has_no_imagery_credit(self):
         s, a = self.make(credits.Credits())
 
@@ -279,6 +282,7 @@ class ServerTileCreditsTest(unittest.TestCase):
         self.assertTrue(info.stale)
         self.assertEqual(info.credits, {"dem:mapterhorn"})      # no imagery: elevation only
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' credits: BNE_GEN_GROUND=off)
     def test_retexture_updates_the_sources(self):
         """--colormatch: a stale tile's texture rendered again takes the new render's sources (the
         corrected texture names the S2 references; the DEM part stays)."""
