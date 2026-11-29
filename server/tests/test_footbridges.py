@@ -47,6 +47,38 @@ class FootbridgeTest(unittest.TestCase):
         self.assertAlmostEqual(float(y.max() - y.min()), footbridges.WIDTH_DEFAULT_M + 2 * footbridges.PARAPET_T,
                                delta=0.1, msg="the path's width between its parapets")
 
+    def test_narrow_asphalt_footbridge_uses_its_width_and_has_an_open_collidable_railing(self):
+        f = bridge(line=((115., 128.), (145., 128.)))
+        f.attrs['osm_width'] = np.array([1.])
+        f.attrs['osm_surface'] = np.array(['asphalt'])
+        _, _, width, style = footbridges.parts(FRAME, [f], (0., 0., 256., 256.))[0]
+        self.assertEqual(width, 1.)
+        self.assertTrue(style.light)
+        mesh = railways.collision_mesh(railways.tile_mesh(FRAME, 0, 0, [f], valley))
+        vertices, tris, _, materials, mids = mesh
+        tread = vertices[np.unique(tris[mids == materials.index('bne_bridge_asphalt')])]
+        self.assertAlmostEqual(np.ptp(tread[:, 1]), 1., delta=.02)
+        rails = vertices[np.unique(tris[mids == materials.index(footbridges.RAIL_MATERIAL)])]
+        self.assertGreater(rails[:, 2].max() - tread[:, 2].max(), 1.)
+        self.assertNotIn('bne_barrier_metal', railways.RENDER_ONLY_LEAN)
+
+    def test_landings_ease_to_bank_crossfall_and_keep_the_middle(self):
+        x = np.arange(0., 21.)
+        xy = np.c_[x, np.full(len(x), 10.)]
+        grade = .02
+        ground = lambda xy: 10. + grade*xy[:, 0] + .06*(xy[:, 1]-10.)
+        z = np.linspace(10., 10.4, len(x))
+        left, right = xy + [0., .5], xy - [0., .5]
+        lz, rz = footbridges._landings(xy, left, right, x, z, ground, [])
+        np.testing.assert_allclose(lz[[0, -1]], ground(left[[0, -1]]))
+        np.testing.assert_allclose(rz[[0, -1]], ground(right[[0, -1]]))
+        np.testing.assert_array_equal(lz[3:-3], z[3:-3])
+        np.testing.assert_array_equal(rz[3:-3], z[3:-3])
+        road = [(np.array([[1., 0.], [1., 20.]]), 3., np.array([8., 8.]))]
+        lz, rz = footbridges._landings(xy, left, right, x, z, ground, road)
+        np.testing.assert_array_equal(lz[:3], z[:3])
+        np.testing.assert_array_equal(rz[:3], z[:3])
+
     def test_width_by_class_and_piers_under_a_long_one(self):
         parts = footbridges.parts(FRAME, [bridge("cycleway")], (0.0, 0.0, 256.0, 256.0))
         self.assertEqual(len(parts), 1)
