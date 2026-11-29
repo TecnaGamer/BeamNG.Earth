@@ -89,11 +89,16 @@ T.check(count(objs('x')) == 0 and count(objs('old')) == 3, '... and nothing chan
 -- ---- staged: the new skin beside the old one, unseen and without collision --------------------------------
 roads.swapBegin(7)
 T.check(roads.swapStaged(7), 'an empty swap is staged')
+roads.onSkin({anchorId=1, key=key, path=skinOf('discarded'), swap=7}, 1)
+run()
+roads.onSkin({anchorId=1, key=key, path=skinOf('queued'), swap=7}, 1)
 T.check(roads.onSkin({ type = 'roads_skin', anchorId = 1, key = key, path = skinOf('new'), swap = 7 }, 1),
   'the staged skin accepted')
 T.check(not roads.swapStaged(7), 'not staged while its parts are queued')
 run()
 T.check(roads.swapStaged(7), 'staged once every part is made')
+T.check(roads.swapStaged(7, 3) and roads.swapCount(7) == 3 and count(objs('discarded')) == 0
+  and count(objs('queued')) == 0, 'only the last of three staged generations survives')
 local new = objs('new')
 old = objs('old')
 T.check(count(new) == 3, 'the new parts are made')

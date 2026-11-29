@@ -1680,7 +1680,7 @@ local function phaseB(e, dt)
     S.storming = ok and on or false
     if not ok then log('W', 'beamngEarth', 'weather storm: ' .. tostring(on)) end
   end
-  local wetOn = M.wetLookEnabled()
+  local wetOn = M.WET_LOOK and mode ~= 'manual' and not S.mission
   local gripOn = M.WET_GRIP and mode ~= 'manual' and not S.mission
   local rainMmH = S.cur and S.cur.rainMmH or 0
   if M.PUDDLE_LOOK ~= wetlook.v2 then pcall(wetlook.setV2, M.PUDDLE_LOOK) end

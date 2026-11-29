@@ -1,5 +1,5 @@
 //! Temporary files stay on the game's filesystem, outside its watched user directory.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,7 +9,8 @@ use std::time::{Duration, SystemTime};
 
 use pyo3::exceptions::{PyFileNotFoundError, PyPermissionError};
 use pyo3::prelude::*;
-use pyo3::types::PyString;
+use pyo3::types::{PyDict, PyString};
+use sha2::{Digest, Sha256};
 
 static MADE: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(Default::default);
 static REMADE: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(Default::default);
@@ -201,7 +202,74 @@ fn staging_read_held<'py>(
     read.call0()
 }
 
+/// Publish the buffer used for the digest. Separate writers can race only
+/// to install identical bytes. Use the game's normal retry/warm path.
+#[pyfunction]
+fn skin_blob(py: Python<'_>, out: PathBuf, basename: &str, blob: &[u8], replace: &Bound<'_, PyAny>)
+    -> PyResult<(String, String)> {
+    let base = Path::new(basename);
+    let (stem, ext) = basename.rsplit_once('.').filter(|_| base.components().count() == 1)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "skin file name"))?;
+    let digest = py.detach(|| format!("{:x}", Sha256::digest(blob)));
+    let name = format!("{stem}_{digest}.{ext}");
+    let dest = out.join(&name);
+    if !dest.exists() {
+        let dir = directory(&dest).unwrap_or(out);
+        fs::create_dir_all(&dir)?;
+        let temp = loop {
+            let serial = SERIAL.fetch_add(1, Ordering::Relaxed);
+            let path = dir.join(format!("skin_{}_{serial}.tmp", std::process::id()));
+            match fs::File::create_new(&path) {
+                Ok(mut file) => {
+                    use std::io::Write;
+                    let result = py.detach(|| file.write_all(blob));
+                    drop(file);
+                    if let Err(error) = result {
+                        let _ = fs::remove_file(&path);
+                        return Err(error.into());
+                    }
+                    break path;
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if let Err(error) = replace.call1((&temp, &dest)) {
+            let _ = fs::remove_file(temp);
+            if !dest.is_file() { return Err(error); }
+        }
+    }
+    Ok((name, digest))
+}
+
+/// Only parts referenced by this private manifest exist in this version.
+#[pyfunction]
+fn publish_skin<'py>(py: Python<'py>, private: PathBuf, out: PathBuf, vfs: &str, data: &Bound<'py, PyDict>,
+                     names: BTreeMap<String, String>, replace: &Bound<'py, PyAny>)
+    -> PyResult<(String, String, BTreeMap<String, String>)> {
+    let mut files = BTreeMap::new();
+    for (what, name) in &names {
+        let Some(entry) = data.get_item(what)? else { continue };
+        let Ok(part) = entry.cast::<PyDict>() else { continue };
+        if !part.contains("shape")? { continue; }
+        let bytes = py.detach(|| fs::read(private.join(name)))?;
+        let (filename, _) = skin_blob(py, out.clone(), name, &bytes, replace)?;
+        part.set_item("shape", format!("{vfs}/{filename}"))?;
+        files.insert(what.clone(), filename);
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("separators", (",", ":"))?;
+    let json: String = py.import("json")?.call_method("dumps", (data,), Some(&kwargs))?.extract()?;
+    let basename = names.get("json").ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "skin manifest name"))?;
+    let (name, digest) = skin_blob(py, out, basename, json.as_bytes(), replace)?;
+    let path = format!("{vfs}/{name}");
+    files.insert("json".into(), name);
+    Ok((path, digest, files))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(skin_blob, m)?)?;
+    m.add_function(wrap_pyfunction!(publish_skin, m)?)?;
     m.add_function(wrap_pyfunction!(staging_dir, m)?)?;
     m.add_function(wrap_pyfunction!(staging_tmp, m)?)?;
     m.add_function(wrap_pyfunction!(staging_warm, m)?)?;

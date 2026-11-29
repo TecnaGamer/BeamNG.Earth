@@ -475,6 +475,20 @@ local function queueSort(a, b)
   return a > b
 end
 
+function M.copyDryFields(name, source, copy)
+  -- Old tiles may survive reconnect. When local ownership ends, the clone
+  -- follows the same global wet-look class as its source.
+  M.NAMES['bne_rs_local_' .. name] = M.classOf(name)
+  local o = orig[name]
+  if not o then return end
+  if o.ours.color and source:getField('baseColorFactor', 0) == o.ours.color then
+    copy:setField('baseColorFactor', 0, table.concat(o.color, ' '))
+  end
+  if o.ours.rough and source:getField('roughnessFactor', 0) == o.ours.rough then
+    copy:setField('roughnessFactor', 0, tostring(o.rough or 1))
+  end
+end
+
 local function writeOne(name, k)
   local m = scenetree.findObject(name)
   if not m then orig[name] = nil return end
@@ -501,15 +515,6 @@ local function writeOne(name, k)
   else
     -- (a field already holding this step's value is not set again: a material with nothing to change is not reloaded)
     local col, ro = M.wetValues(o.class, o.color, o.rough, k)
-    -- (the local road state, roadstate.lua: these classes are darkened per tile by their objects' instance colour)
-    if M.instanceClasses and M.instanceClasses[o.class] then
-      if o.ours.color and m:getField('baseColorFactor', 0) == o.ours.color then
-        m:setField('baseColorFactor', 0, string.format('%.4f %.4f %.4f %.4f', o.color[1], o.color[2], o.color[3], o.color[4] or 1))
-        changed = true
-      end
-      o.ours.color, o.ours.colorK = nil, nil
-      col = nil
-    end
     if col and not (o.ours.colorK == k and m:getField('baseColorFactor', 0) == o.ours.color) then
       m:setField('baseColorFactor', 0, col); o.ours.color = m:getField('baseColorFactor', 0); o.ours.colorK = k; changed = true
     end
@@ -542,11 +547,36 @@ local function startLevel(k)
   if #queue == 0 then queue = nil end
 end
 
--- Revisit the current level through the normal material-write queue even
--- when ownership changes at steady rain.
-function M.setInstanceClasses(classes)
-  if M.instanceClasses == classes then return end
-  M.instanceClasses = classes
+local ordinaryClass, ordinaryWrite = M.classOf, writeOne
+
+function M.setInstanceClasses(owns)
+  if M.instanceClasses == owns then return end
+  M.instanceClasses = owns
+  M.classOf, writeOne = ordinaryClass, ordinaryWrite
+  if owns then
+    M.classOf = function(name)
+      if not owns(name) then return ordinaryClass(name) end
+      local base = name:match('^bne_rs_local_(.+)$') or name
+      local cls = ordinaryClass(base)
+      if not cls then
+        cls = name:match('^bne_rs_deck_') and 'asphalt' or name:match('^bne_rs_walk_') and 'concrete'
+          or name:match('^bne_rs_line_') and 'marking'
+      end
+      if cls then
+        local key = 'roadstate_' .. cls
+        M.CLASSES[key] = M.CLASSES[key] or { 0, M.CLASSES[cls][2] }
+        return key
+      end
+    end
+    writeOne = function(name, k)
+      -- A retained alias may already carry a global tint after reconnect.
+      -- Release it through the ordinary queued writer before its first local step.
+      if owns(name) and orig[name] and orig[name].ours.color then ordinaryWrite(name, 0) end
+      ordinaryWrite(name, k)
+    end
+  end
+  classes = {}
+  for name, o in pairs(orig) do o.class = M.classOf(name) or o.class end
   if level > 0 then startLevel(level) end
 end
 

@@ -20,14 +20,14 @@ M.WRITES_PER_FRAME = 4    -- object writes a frame while a change rolls (the des
 M.FLAGS_PER_FRAME = 1     -- material flag writes (instanceDiffuse, flush, reload) a frame
 M.CHECK_S = 1             -- the tiles' wetness eased this often
 M.RESCAN_S = 30           -- materials loaded since (new tiles' sets) looked for this often
-M.FLAG_CLASSES = { asphalt = true, concrete = true, marking = true, soil = true }   -- (wetlook.lua's skin classes)
+
 
 local active = false
 local steps = M.STEPS
 local target = {}         -- gkey -> wetness 0..1 (the server's)
 local shown = {}          -- gkey -> wetness 0..1 (eased)
 local written = {}        -- gkey -> the step its objects have
-local due, pending = {}, {}  -- object ids in FIFO order, latest requested step per id
+local due, head, tail, pending = {}, 1, 0, {}  -- object ids in FIFO order, latest requested step per id
 local timer, rescan = 0, 0
 local originalFlags = {}  -- fields actually changed on this particular material instance
 local flagQ = nil         -- material names still to flag
@@ -53,8 +53,29 @@ end
 -- Pure: does a material need instanceDiffuse for the darkening (the level materials, wetlook's skin classes)?
 function M.needsFlag(name)
   name = tostring(name or '')
-  if name:find('^bne_rs_') then return true end
-  return M.FLAG_CLASSES[wetlook().classOf(name) or ''] == true
+  return name:find('^bne_rs_') ~= nil and not name:find('^bne_rs_bank_')
+end
+
+-- Clone only materials referenced by local road/walk meshes. Content meshes,
+-- including a garage made with bridge concrete, keep their original material.
+function M.loadSkinMaterials(names)
+  for _, name in ipairs(names) do
+    local alias = 'bne_rs_local_' .. name
+    if not scenetree.findObject(alias) then
+      local source = scenetree.findObject(name)
+      if source then
+        local m = createObject('Material')
+        m:assignFieldsFromObject(source)
+        m:setFilename(source:getFilename())
+        wetlook().copyDryFields(name, source, m)
+        m:setField('name', 0, alias)
+        m:setField('mapTo', 0, alias)
+        m:setField('instanceDiffuse', 0, '1')
+        m.canSave = false
+        m:registerObject(alias)
+      end
+    end
+  end
 end
 
 local function queueFlags()
@@ -98,8 +119,15 @@ local function paint(id, step)
 end
 
 local function queue(id, step)
-  if pending[id] == nil then due[#due + 1] = id end
+  if pending[id] == nil then tail = tail + 1; due[tail] = id end
   pending[id] = step
+end
+
+local function orderedKeys(values)
+  local keys = {}
+  for k in pairs(values) do keys[#keys + 1] = k end
+  table.sort(keys)
+  return keys
 end
 
 local function setStep(k, step)
@@ -121,7 +149,7 @@ function M.onPatch(msg)
     target[k] = math.max(0, math.min(1, (tonumber(v) or 0) / steps))
     seen[k] = true
   end
-  for k in pairs(target) do
+  for _, k in ipairs(orderedKeys(target)) do
     if not seen[k] then
       if (written[k] or 0) > 0 then setStep(k, 0) end
       target[k], shown[k], written[k] = nil, nil, nil
@@ -132,9 +160,9 @@ function M.onPatch(msg)
     local wr = require('beamngEarth/winterroad')
     wr.localMode = true
     pcall(wr.loadLevels)
-    wetlook().setInstanceClasses(M.FLAG_CLASSES)
+    wetlook().setInstanceClasses(M.needsFlag)
     local r = roads()
-    if r then r.onSkinPart = M.onSkinPart end
+    if r then r.onSkinPart = M.onSkinPart; r.refreshPartHook() end
     flagQ = nil
     queueFlags()
     timer = M.CHECK_S
@@ -159,7 +187,8 @@ local function check(dt)
   local wl = wetlook()
   local weather = rawget(_G, 'beamngEarth_weather')
   local enabled = weather and weather.wetLookEnabled and weather.wetLookEnabled()
-  for k, want in pairs(target) do
+  for _, k in ipairs(orderedKeys(target)) do
+    local want = target[k]
     local w = shown[k]
     if not enabled then w = 0
     elseif w == nil then w = want
@@ -172,7 +201,7 @@ end
 
 -- Every frame while loaded (core.lua).
 function M.update(dt)
-  if not active and #due == 0 and not flagQ then return false end
+  if not active and head > tail and not flagQ then return false end
   dt = tonumber(dt) or 0
   timer, rescan = timer + dt, rescan + dt
   if active and timer >= M.CHECK_S then
@@ -192,22 +221,25 @@ function M.update(dt)
     end
     if #flagQ == 0 then flagQ = nil end
   end
-  for _ = 1, math.min(#due, M.WRITES_PER_FRAME) do
-    local id = table.remove(due, 1)
+  for _ = 1, math.min(tail - head + 1, M.WRITES_PER_FRAME) do
+    local id = due[head]
+    due[head] = nil
+    head = head + 1
     pcall(paint, id, pending[id])
     pending[id] = nil
   end
-  return active or #due > 0 or flagQ ~= nil
+  if head > tail then head, tail = 1, 0 end
+  return active or head <= tail or flagQ ~= nil
 end
 
 -- A disconnect can leave the current level and its instances alive. Restore
 -- those through the very same frame budget. A level reset discards dead ids.
 function M.reset(keepObjects)
   if keepObjects then
-    for k, s in pairs(written) do if s > 0 then setStep(k, 0) end end
+    for _, k in ipairs(orderedKeys(written)) do if written[k] > 0 then setStep(k, 0) end end
     for id in pairs(pending) do pending[id] = 0 end
   else
-    due, pending = {}, {}
+    due, head, tail, pending = {}, 1, 0, {}
   end
   target, shown, written = {}, {}, {}
   flagQ, timer, rescan = nil, 0, 0
@@ -223,16 +255,16 @@ function M.reset(keepObjects)
     local wr = package.loaded['beamngEarth/winterroad']
     if wr then wr.localMode = false end
     local r = roads()
-    if r and r.onSkinPart == M.onSkinPart then r.onSkinPart = nil end
+    if r and r.onSkinPart == M.onSkinPart then r.onSkinPart = nil; r.refreshPartHook() end
   end
   active = false
-  return #due > 0 or flagQ ~= nil
+  return head <= tail or flagQ ~= nil
 end
 
 function M.debugLine()
   local n, wet = 0, 0
   for k in pairs(target) do n = n + 1; if (written[k] or 0) > 0 then wet = wet + 1 end end
-  return string.format('roadstate tiles=%d wet=%d due=%d writes=%d flags=%d/%s patches=%d field=%s', n, wet, #due,
+  return string.format('roadstate tiles=%d wet=%d due=%d writes=%d flags=%d/%s patches=%d field=%s', n, wet, tail - head + 1,
     M.writes, M.flagWrites, flagQ and tostring(#flagQ) or '0', M.patches, M.field)
 end
 

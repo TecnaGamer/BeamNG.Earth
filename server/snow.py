@@ -111,14 +111,18 @@ def hour_index(times, now):
 
 def regime_at(lat, lon):
     """The plow regime 0..4 from the climate (the Koppen-Geiger class at the point: snow.rs regime_of_koppen)."""
+    return regime_lookup(lat, lon)[0]
+
+
+def regime_lookup(lat, lon):
     import climate
     fast.require(NATIVE, "snow regime")
     try:
         k = climate.koppen_at(lat, lon)
     except Exception as e:      # (the climate map missing: a source install without it)
         log.warning("snow: no climate class at %.3f, %.3f (%s): regime M2", lat, lon, e)
-        return 2
-    return int(fast._ef.snow_regime(int(k)))
+        return 2, False
+    return int(fast._ef.snow_regime(int(k))), True
 
 
 def _mm(v01):
@@ -423,7 +427,7 @@ class Service:
                 Service._changed(self, s, old, None)
             for c in list(getattr(s, "connections", ()) or ()):
                 c.send({"type": "snow", "snow": {"mode": "real", "cover": 0, "depth": 0}})
-        if roads and getattr(s, "roadstate", None) is None and hasattr(s, "snow_roads_changed"):
+        if roads and hasattr(s, "snow_roads_changed") and self._global_road_clients(s):
             s.snow_roads_changed()
         return True
 
@@ -475,6 +479,12 @@ class Service:
                 log.error("snow field: no invalidation at all: %s: %s", type(e2).__name__, e2)
         return changed
 
+    @staticmethod
+    def _global_road_clients(server):
+        return getattr(server, "roadstate", None) is None or any(
+            getattr(c, "road_geo", False) and not getattr(c, "road_patch", False)
+            for c in getattr(server, "connections", ()))
+
     def _commit_roads(self, conn, look):
         """(event loop) W3's look of a new state: the bank bins kept for the hysteresis; when the road skins' winter
         part changes (snowroad.wear_snow: a first snowy state, a bank bin moving) the server sends the road tiles
@@ -485,7 +495,7 @@ class Service:
             part = snowroad.wear_snow(look)
             changed = part != self.road_snow
             self.road_snow = part
-        if getattr(conn.s, "roadstate", None) is not None:
+        if not self._global_road_clients(conn.s):
             return False                # (the local road state: each tile its own part, roadstate.RoadState)
         if changed and hasattr(conn.s, "snow_roads_changed"):
             conn.s.snow_roads_changed()
@@ -516,36 +526,42 @@ class Service:
                 self.reliefs.pop(next(iter(self.reliefs)))
         return int(z)
 
-    def forcing(self, lat, lon, now=None):
+    def forcing(self, lat, lon, now=None, paired=False):
         """(records, times, z_cell, cell lat, cell lon) at (lat, lon) for this UTC hour."""
         k = self.key(lat, lon, self.clock() if now is None else now)
+        local = getattr(self, "local_roads", False)
+        def window(hit):
+            if not local or paired:
+                return hit
+            recs, times, *rest = hit
+            return (recs[1:], times[1:], *rest)
+
         with self.lock:
             hit = self.cache.get(k)
             ev = None if hit is not None else self.inflight.get(k)
             if hit is None and ev is None:
                 self.inflight[k] = threading.Event()
         if hit is not None:
-            return hit
+            return window(hit)
         if ev is not None:
             ev.wait(2 * TIMEOUT_S)
             with self.lock:
                 hit = self.cache.get(k)
             if hit is not None:
-                return hit
+                return window(hit)
             raise IOError("snow: the shared fetch for this cell failed")
         try:
-            local = getattr(self, "local_roads", False)
             past, ahead = self.window
             # Pad the relative request by an hour at either end. Replay exactly
             # the captured UTC hour's window even if the HTTP call crosses it.
-            response = self.fetch(k[0], k[1], past + int(local), ahead + int(local))
+            response = self.fetch(k[0], k[1], past + 2 * int(local), ahead + int(local))
             recs, times, z_cell, _off = records(response)
             if not times:
                 raise IOError("snow: no hourly data")
             if local:
                 utc = k[2] * 3600
                 row = hour_index(times, utc)
-                start, end = row - past, row + ahead
+                start, end = row - past - 1, row + ahead
                 if not (times[row] <= utc < times[row] + 3600 and start >= 0 and end <= len(times)):
                     raise IOError("snow: incomplete forcing window for requested UTC hour")
                 times, recs = times[start:end], recs[start:end]
@@ -563,7 +579,7 @@ class Service:
         finally:
             with self.lock:
                 self.inflight.pop(k).set()
-        return hit
+        return window(hit)
 
     def get(self, lat, lon, z_site, prev_bin=-1, raw=None):
         """The snowstate message at (lat, lon) with the ground z_site m above sea level (raw: see message; it gets the

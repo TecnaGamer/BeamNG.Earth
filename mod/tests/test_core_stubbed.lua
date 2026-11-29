@@ -1176,6 +1176,7 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   local hello = { type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's5',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', memoryTier = 'emergency',
     memoryNote = 'This computer has 4 GB of memory.' }
+  local ordinaryUpdate = roadsMod.update
   hello.roadPatch = 1
   serverSend(hello)
   core.onUpdate(0.05, 0.05)
@@ -1184,11 +1185,13 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   serverSend({ type = 'roadpatch', v = 1, steps = 16, tiles = {} })
   core.onUpdate(0.05, 0.05)
   T.check(core._roadstate and core._roadstate.isActive(), 'capable hello accepts its roadpatch')
+  T.check(roadsMod.update ~= ordinaryUpdate, 'only a negotiated patch installs local frame work')
   hello.roadPatch = nil
   serverSend(hello)
   for _ = 1, 8 do core.onUpdate(0.05, 0.05) end
   T.check(core._roadstate == nil and not require('beamngEarth/winterroad').localMode,
     'off hello releases the local updater and winter materials')
+  T.check(roadsMod.update == ordinaryUpdate, 'off connection runs the original frame function')
   T.check(#toasts == 1, 'the same server session: not again')
   serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's6',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', memoryTier = 'lean', memoryNote = 'x' })

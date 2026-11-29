@@ -62,7 +62,7 @@ def _ef():
     return fast._ef
 
 
-RS_VERSION = 2              # the level materials' skins (bump with any change of what the levels draw)
+RS_VERSION = 3              # the level materials' skins (bump with any change of what the levels draw)
 RS_LEVELS = 3
 
 
@@ -104,9 +104,11 @@ def snow_of(wear):
 
 
 def skin_key(wear):
-    """A skin's revisit key part: () with no winter on its roads (the key as it was)."""
+    """Local skins carry the complete hourly vector. Legacy bare skins keep their original key."""
     s = snow_of(wear)
     if s is None:
+        if ON and isinstance(wear, dict) and wear.get("local_skin"):
+            return (("snowroad-rs", RS_VERSION, (0,) * _ef().ROADSTATE_NL),)
         return ()
     rs = rs_of(s)
     if rs is not None:          # (the local road state: every level the skin reads)

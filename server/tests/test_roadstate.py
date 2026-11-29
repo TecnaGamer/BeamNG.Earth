@@ -2,9 +2,13 @@
 materials and keys, the easing (one step, two tiles a tick, nearest first, an hourly change rolling), the snowline
 field, the per-tile reskin, the wear argument, and that nothing changes with the switch off."""
 import asyncio
+import hashlib
+import json
+import threading
+from pathlib import Path
 import os
 import tempfile
-from concurrent.futures import Future
+from concurrent.futures import Future, ThreadPoolExecutor
 import sys
 import types
 import unittest
@@ -88,6 +92,13 @@ class SkinsRs(unittest.TestCase):
             rs2[self.lay[3] + 1] = 1
             self.assertNotEqual(k, snowroad.skin_key({"snow": {"q": 2, "rs": rs2, "banks": [0] * 5}}),
                                 "every level in the key")
+
+    def test_bare_local_key_includes_zero_vector(self):
+        with mock.patch.object(snowroad, "ON", True):
+            zero = self.levels()
+            self.assertEqual(snowroad.skin_key({"local_skin": True}),
+                             (("snowroad-rs", snowroad.RS_VERSION, tuple(zero)),))
+            self.assertEqual(snowroad.skin_key({}), ())
 
     def test_level_crossings_keep_bank_openings(self):
         stock = [{"m": "crossing_white", "w": 3.0, "n": [[-60, -6, 0], [-60, 6, 0]]}]
@@ -212,6 +223,115 @@ class Tick(unittest.TestCase):
                          {k: (v["target"], v["wet"]) for k, v in other.tiles.items()})
         self.assertGreater(sum(t["shown"] != t["target"] for t in rs.tiles.values()), 0)
 
+    def test_cold_warm_and_cover_revisit_keys(self):
+        import blockworker
+        import earthd
+        def keys(rs):
+            server = types.SimpleNamespace(roadstate=rs)
+            return {k: blockworker._skin_key("content", self.LAT, self.LON, 15, True, 0, 1/32,
+                                             earthd.Server.wear_arg(server, k)) for k in rs.tiles}
+        with mock.patch.object(snowroad, "ON", True):
+            cold, pose = self.make()
+            self.apply(cold, {1: pose}, set(), self.UTC)
+            expected = keys(cold)
+            self.assertGreater(len(set(expected.values())), 1)
+            warm, _ = self.make()
+            self.apply(warm, {1: pose}, {1}, self.UTC - 3600)
+            self.apply(warm, {1: pose}, set(), self.UTC)
+            self.assertEqual(keys(warm), expected)
+            teleported, _ = self.make()
+            self.apply(teleported, {1: pose, 2: pose}, {1, 2}, self.UTC)
+            self.assertEqual(keys(teleported), expected)
+            self.assertNotEqual([t["shown"] for t in cold.tiles.values()], [t["shown"] for t in warm.tiles.values()])
+
+    def test_missing_halo_holds_complete_snow_and_wet(self):
+        rs, pose = self.make()
+        x, y = pose.tile
+        key = (x, y)
+        snowy = [3] * fast._ef.ROADSTATE_NL
+        a, b = ((0., 0.), 1, 0, 0), ((0., 1.), 1, 0, 0)
+        def sites(halo):
+            rs.sites = {k: b if k == (x+1, y) else a for k in halo}
+            return rs.sites
+        states = {a: (snowy, snowy, 16), b: (snowy, snowy, 16)}
+        with mock.patch("geotiles.tiles_near", return_value=[(*key, 0)]), \
+             mock.patch.object(rs, "_sites", side_effect=sites), mock.patch.object(rs, "_outputs", return_value=states):
+            self.apply(rs, {1: pose}, {1}, self.UTC)
+            prior = rs.tiles[key].copy()
+            self.assertEqual(prior["wet"], 16)
+            states.pop(b)
+            self.assertEqual(self.apply(rs, {1: pose}, set(), self.UTC+3600)[0], [])
+            self.assertEqual(rs.tiles[key], prior)
+            states[b] = ([0]*len(snowy), [0]*len(snowy), 0)
+            self.apply(rs, {1: pose}, set(), self.UTC+3601)
+            self.assertEqual(rs.tiles[key]["wet"], 1)
+
+    def test_grants_rotate_after_irregular_completion(self):
+        rs, pose = self.make()
+        x, y = pose.tile
+        keys = [(x+i*100, y) for i in range(3)]
+        poses = {i: pose._replace(x=i, tile=k) for i, k in enumerate(keys)}
+        site = ((0., 0.), 0, 0, 0)
+        target = [3] * fast._ef.ROADSTATE_NL
+        def sites(halo):
+            rs.sites = dict.fromkeys(halo, site)
+            return rs.sites
+        with mock.patch.object(rs, "_sites", side_effect=sites), \
+             mock.patch.object(rs, "_outputs", return_value={site: (target, target, 16)}), \
+             mock.patch("geotiles.tiles_near", side_effect=lambda f, i, y, r: [(*keys[i], 0)]):
+            granted = []
+            for interval in (0, 3, 9):
+                granted.extend(self.apply(rs, poses, set(), self.UTC + interval)[0])
+            self.assertEqual([granted.count(k) for k in keys], [2]*3)
+
+    def test_camera_and_held_skin_receive_their_own_patch(self):
+        import geotiles
+        rs, pose = self.make()
+        camera = (3000, 0)
+        held = (pose.tile[0]+50, pose.tile[1])
+        camtiles = {(gx, gy) for gx, gy, _ in geotiles.tiles_near(pose.frame, *camera, roadstate.PATCH_M)}
+        pose = types.SimpleNamespace(**dict(pose._asdict(), camera=camera))
+        _, patches, rs.tiles = rs.tick({1: pose}, set(), self.UTC, {1: {held}})
+        self.assertTrue(camtiles <= patches[1])
+        self.assertIn(held, patches[1])
+        self.assertTrue(patches[1] <= rs.tiles.keys())
+
+    def test_teleport_cover_next_to_a_held_skin(self):
+        rs, pose = self.make()
+        x, y = pose.tile
+        keys = [(x+i, y) for i in range(5)]
+        far = (x+100, y)
+        site = ((0., 0.), 0, 0, 0)
+        levels = [3]*fast._ef.ROADSTATE_NL
+        def sites(halo):
+            rs.sites = dict.fromkeys(halo, site)
+            return rs.sites
+        def near(frame, x, y, radius):
+            return [(*k, 0) for k in (keys[1:] if x == 0 else [far])]
+        with mock.patch.object(rs, "_sites", side_effect=sites), mock.patch("geotiles.tiles_near", side_effect=near), \
+             mock.patch.object(rs, "_outputs", return_value={site: (levels, levels, 16)}):
+            _, _, staged = rs.tick({1: pose, 2: pose._replace(x=1, tile=far)}, {1}, self.UTC, {2: {keys[0]}})
+            self.assertLessEqual(staged[keys[1]]["shown"][0], 1)
+            shown = [staged[k]["shown"][0] for k in keys]
+            self.assertTrue(all(abs(a-b) <= 1 for a,b in zip(shown, shown[1:])))
+            self.assertEqual(shown[-1], 3)
+
+    def test_wrapped_halo_from_either_side_and_together(self):
+        rs, pose = self.make()
+        west, east = (0, 40), (2**17-1, 40)
+        a, b = ((0., 0.), 0, 0, 0), ((0., 1.), 0, 0, 0)
+        def sites(halo):
+            rs.sites = {k: b if k == east else a for k in halo}
+            return rs.sites
+        dry = [0]*fast._ef.ROADSTATE_NL
+        with mock.patch.object(rs, "_sites", side_effect=sites), \
+             mock.patch.object(rs, "_outputs", return_value={a: (dry, dry, 16), b: (dry, dry, 0)}):
+            for requested in ([west], [east], [east, west]):
+                with mock.patch("geotiles.tiles_near", return_value=[(*k, 0) for k in requested]):
+                    self.apply(rs, {1: pose}, set(), self.UTC)
+                    self.assertEqual([rs.tiles[k]["wet"] for k in requested], [1 if k == west else 0 for k in requested])
+        self.assertNotIn((0, 2**17-1), rs._halo(((0, 0),)))
+
     def test_static_input_recovery(self):
         import revisit
         import roads
@@ -268,11 +388,15 @@ class Tick(unittest.TestCase):
         after = [1] * len(before)
         site = ((0, 0), 0, 0, 0)
         seconds = []
+        def static(keys):
+            rs.sites = dict.fromkeys(keys, site)
+            return rs.sites
         with mock.patch("geotiles.tiles_near", return_value=tiles), \
-             mock.patch.object(rs, "_sites", side_effect=lambda keys: dict.fromkeys(keys, site)), \
+             mock.patch.object(rs, "_sites", side_effect=static), \
              mock.patch.object(rs, "_outputs", return_value={site: (before, after, 0)}):
             for second in range(0, 1351, 15):
                 changed, _ = self.apply(rs, {1: pose}, set(), self.UTC + second)
+                self.assertTrue(all(t["target"] == after for t in rs.tiles.values()))
                 self.assertLessEqual(len(changed), 2)
                 seconds.extend([second]*len(changed))
             self.assertEqual(len(seconds), len(tiles))
@@ -317,6 +441,121 @@ class Tick(unittest.TestCase):
         asyncio.run(run())
 
 
+class SkinWorkers(unittest.TestCase):
+    """Use the production cache and file delivery path with a tiny mesh producer."""
+
+    def setUp(self):
+        import blockworker as bw
+        import geotiles
+        import revisit
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name)
+        self.saved = {}
+        self.gx, self.gy = geotiles.tile_of(40., 10.)
+        self.key = geotiles.key(self.gx, self.gy)
+        for patch in (
+            mock.patch.object(revisit, "ON", True),
+            mock.patch.object(snowroad, "ON", True),
+            mock.patch.object(bw, "_s", types.SimpleNamespace(cache_dir=self.tmp.name)),
+            mock.patch.object(bw, "_geo_content_key", return_value="content"),
+            mock.patch.object(revisit, "load", side_effect=lambda cache, kind, key: self.saved.get(key)),
+            mock.patch.object(revisit, "store", side_effect=lambda cache, kind, key, blobs, extra:
+                              self.saved.update({key: (blobs, extra)})),
+        ):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    @staticmethod
+    def wear(level):
+        levels = [level] * fast._ef.ROADSTATE_NL
+        return {"local_skin": True, "snow": {"q": 2, "rs": levels, "banks": [level]*5}}
+
+    def build(self, wear, **kwargs):
+        import blockworker
+        return blockworker.roads_geo(1, 40., 10., 15, self.gx, self.gy, 15, str(self.out), "/s", True, 0.,
+                                     False, False, False, 1/32, False, content=False, wear=wear, **kwargs)
+
+    def mesh(self, build_dir, vfs, blob):
+        import blockworker
+        names = blockworker.geo_names(self.key, 1)
+        path = vfs + "/" + names["json"]
+        data = {"anchorId": 1, "road": {"shape": vfs + "/" + names["road"], "pos": [0, 0, 0]}}
+        (Path(build_dir) / names["road"]).write_bytes(blob)
+        (Path(build_dir) / names["json"]).write_text(json.dumps(data), encoding="utf-8")
+        return path, {"lift": 0}
+
+    def read_skin(self, result):
+        path, info = result["skin"]
+        manifest = (self.out / Path(path).name).read_bytes()
+        name = Path(json.loads(manifest)["road"]["shape"]).name
+        return manifest, (self.out / name).read_bytes(), info
+
+    def test_racing_workers_publish_only_their_hashed_variant(self):
+        import blockworker
+        import roads
+        import staging
+        barrier = threading.Barrier(2)
+        def make(aid, lat, lon, zoom, gx, gy, where, vfs, sidewalks, lift, q, content, wear, **kw):
+            skin = self.mesh(where, vfs, bytes(wear["snow"]["rs"]))
+            barrier.wait(5)     # both distinct variants are on disk before either cache capture
+            return skin
+
+        with mock.patch.object(blockworker, "_geo_skin_build", side_effect=make), ThreadPoolExecutor(2) as pool:
+            jobs = [pool.submit(self.build, self.wear(k)) for k in (1, 2)]
+            results = [j.result() for j in jobs]
+        for k, result in enumerate(results, 1):
+            expected = bytes(self.wear(k)["snow"]["rs"])
+            manifest, road, info = self.read_skin(result)
+            self.assertEqual(road, expected)
+            ck = blockworker._skin_key("content", 40., 10., 15, True, 0., 1/32, self.wear(k))
+            blobs, _ = self.saved[ck]
+            self.assertIn(expected, blobs.values())
+            self.assertEqual(info["h"], hashlib.sha256(manifest).hexdigest())
+            self.assertIn(hashlib.sha256(road).hexdigest(), info["names"]["road"])
+            staged = staging.build_inline_paths(lambda: result, str(self.out), roads._geo_inline_paths)
+            self.assertIn(info["names"]["road"], staged.files[result["skin"][0]].text)
+        self.assertNotEqual(results[0]["skin"][0], results[1]["skin"][0])
+
+    def test_transitional_display_never_writes_a_persistent_variant(self):
+        import blockworker
+        def make(aid, lat, lon, zoom, gx, gy, where, vfs, sidewalks, lift, q, content, wear, **kw):
+            return self.mesh(where, vfs, bytes(wear["snow"]["rs"]))
+        wear = self.wear(3)
+        wear["display_snow"] = self.wear(1)["snow"]
+        with mock.patch.object(blockworker, "_geo_skin_build", side_effect=make):
+            self.assertEqual(self.read_skin(self.build(wear))[1], bytes([1]*fast._ef.ROADSTATE_NL))
+            self.assertFalse(self.saved)
+            del wear["display_snow"]
+            self.assertEqual(self.read_skin(self.build(wear))[1], bytes([3]*fast._ef.ROADSTATE_NL))
+            self.assertEqual(len(self.saved), 1)
+
+    def test_deck_follow_on_snow_only_miss_and_hit(self):
+        import blockworker
+        import cdae
+        import roadsys
+        from test_blockworker import SkinFollowTest
+        pos = np.array([[1., 0., 10.01], [2., 0., 10.01], [1., 1., 10.01]])
+        def make(aid, lat, lon, zoom, gx, gy, where, vfs, sidewalks, lift, q, content, wear, **kw):
+            blob = cdae.encode(pos, np.array([[0, 1, 2]]), uvs=np.zeros((3, 2)),
+                               material="line" + str(wear["snow"]["rs"][0]))
+            return self.mesh(where, vfs, blob)
+        def exact(*args):
+            args[-1].append((SkinFollowTest.square(0., 4., 10.), SkinFollowTest.square(0., 4., 9.97)))
+            return {"deck": "/s/deck.cdae"}
+        with mock.patch.object(roadsys, "STRUCTURES", True), mock.patch.object(blockworker, "_geo_exact", side_effect=exact), \
+             mock.patch.object(blockworker, "_geo_skin_build", side_effect=make) as builds:
+            first = self.build(self.wear(1), exact={"deck": {"pivot": 0}})
+            follow = first.get("deck_follow")
+            args = {"deck_follow": follow} if follow else {}
+            miss = self.build(self.wear(2), **args)
+            hit = self.build(self.wear(2), **args)
+            self.assertEqual(builds.call_count, 2)
+            for result in [first, miss, hit]:
+                mesh = next(m for m in cdae.decode(self.read_skin(result)[1])["meshes"] if m["type"] == 0)
+                np.testing.assert_allclose(cdae.mesh_arrays(mesh)["verts"][:, 2], 9.98, atol=1e-5)
+            self.assertEqual(self.read_skin(hit), self.read_skin(miss))
+
 class Integration(unittest.TestCase):
     def test_preset_and_leave(self):
         import snow
@@ -333,7 +572,7 @@ class Integration(unittest.TestCase):
         import snow
         utc = 1800000000
         def data(t):
-            return {"elevation": 2, "hourly": {"time": [t], "temperature_2m": [1], "precipitation": [0]}}
+            return {"elevation": 2, "hourly": {"time": [t-3600, t], "temperature_2m": [1, 1], "precipitation": [0, 0]}}
         svc = snow.Service(clock=mock.Mock(side_effect=AssertionError("read UTC twice")),
                            fetch=mock.Mock(side_effect=[data(utc-3600), data(utc), data(utc)]))
         svc.window = (0, 1)
@@ -352,12 +591,137 @@ class Integration(unittest.TestCase):
             times = list(range(start, start + 6 * 3600, 3600))
             return {"elevation": 0, "hourly": {"time": times, "temperature_2m": [t//3600 % 24 for t in times],
                                                 "precipitation": [0]*6}}
-        svc = snow.Service(fetch=mock.Mock(side_effect=[data(utc-3*3600), data(utc-2*3600)]))
+        svc = snow.Service(fetch=mock.Mock(side_effect=[data(utc-4*3600), data(utc-3*3600)]))
         svc.local_roads, svc.window = True, (2, 2)
         left = svc.forcing(0, 0, now=utc+3599)
         right = svc.forcing(1, 1, now=utc+3599)
         self.assertEqual(left[1], right[1])
         np.testing.assert_array_equal(left[0], right[0])
+
+    def test_landcover_lookup_completion_is_atomic(self):
+        import surface
+        md = mock.Mock()
+        s = surface.Surface(md)
+        self.addCleanup(s.close)
+        fixture = Tick()
+        rs, pose = fixture.make()
+        rs.surface = s
+        key = pose.tile
+        def finish(key):
+            md.has.return_value = True
+        md.has.return_value = False
+        md.cell.return_value.layers = {"landcover": types.SimpleNamespace(sample=lambda x, y: 50)}
+        with mock.patch.object(s, "_queue", side_effect=finish) as queue:
+            rs._sites([key])
+            self.assertNotIn(key, rs.sites, "the prefetch completed after the miss")
+            self.assertEqual(rs._sites([key])[key][-1], 1000)
+            rs.sites.clear()
+            md.cell.return_value.layers = {"landcover": None}
+            self.assertEqual(rs._sites([key])[key][-1], 0)
+            self.assertIn(key, rs.sites, "confirmed ocean")
+            rs.sites.clear()
+            md.cell.side_effect = OSError("unreadable raster")
+            rs._sites([key])
+            self.assertNotIn(key, rs.sites)
+            md.has.return_value = False
+            queue.reset_mock()
+            _, complete = s.classes(np.array([40.]), np.array([10.]), fetch=False, snapshot=True)
+            self.assertFalse(complete)
+            queue.assert_not_called()
+
+    def test_forcing_and_regime_revision_invalidate_every_band(self):
+        import snow
+        cell = (40., 10.)
+        recs, _, z = roadstate.synth_records("snowline", 2000)
+        now = Tick.UTC
+        times = [now - (len(recs)-1-i)*3600 for i in range(len(recs))]
+        svc = types.SimpleNamespace(forcing=mock.Mock(return_value=(recs, times, z, *cell)))
+        rs = roadstate.RoadState(svc, None, field="")
+        sites = {(1, 1): (cell, 80, 0, 0)}
+        rs.sites = sites
+        with mock.patch("climate.koppen_at", side_effect=OSError("map unavailable")):
+            self.assertFalse(rs._outputs(sites, now))
+            self.assertFalse(rs.keys)
+        with mock.patch("climate.koppen_at", return_value=1):
+            rs._outputs(sites, now)
+            self.assertEqual(rs.stats["evals"], 1)
+        sites[2, 2] = (cell, 90, 0, 0)
+        with mock.patch("climate.koppen_at", return_value=30):
+            rs._outputs(sites, now)
+            self.assertEqual(rs.stats["evals"], 3)
+            recs = recs.copy()
+            recs[-1, snow.F["F_PRECIP"]] += 100
+            svc.forcing.return_value = (recs, times, z, *cell)
+            rs._outputs(sites, now)
+            self.assertEqual(rs.stats["evals"], 5)
+            rs._outputs(sites, now)
+            self.assertEqual(rs.stats["evals"], 5)
+
+    def test_rollover_banks_from_outgoing_oldest_row(self):
+        import snow
+        recs, _, z = roadstate.synth_records("snowline", 100)
+        storm = np.repeat(recs[:1], 248, axis=0)
+        for col in ("F_T2M", "F_TD", "F_TSURF"):
+            storm[:, snow.F[col]] = -1200
+        storm[:, snow.F["F_PRECIP"]] = 0
+        storm[1, snow.F["F_PRECIP"]] = 10000
+        cell = (45., 0.)
+        start = Tick.UTC - 241*3600
+        def forcing(lat, lon, now=None, paired=False):
+            end = (now-start)//3600 + 6
+            begin = end - 246 - int(paired)
+            times = list(range(start+begin*3600, start+end*3600, 3600))
+            return storm[begin:end], times, z, lat, lon
+        rs = roadstate.RoadState(types.SimpleNamespace(forcing=forcing), None, field="")
+        site = (cell, 4, 0, 0)
+        rs.sites = {(0, 0): site}
+        with mock.patch("climate.koppen_at", return_value=30):
+            _, prior, _ = rs._outputs(rs.sites, Tick.UTC)[site]
+            delayed, current, _ = rs._outputs(rs.sites, Tick.UTC+3600)[site]
+        banks = slice(*roadstate.layout()[3:5])
+        self.assertTrue(any(prior[banks]))
+        self.assertEqual(delayed, prior)
+        self.assertFalse(any(current[banks]))
+
+    def test_staged_1_staged_2_replays_only_2(self):
+        import roads
+        tr, key = roads.GeoTracker(), (2, 3)
+        tr.aid = 1
+        tr.sent.add(key)
+        tr.skins.add(key)
+        tr.info[key] = {"h": "old"}
+        conn = types.SimpleNamespace(send=mock.Mock(), road_patch=True)
+        def finish(level, generation, content=False):
+            f = Future()
+            f.set_result({"skin": (f"skin{level}", {"h": level}),
+                          "content": ("tile", 0, {"h": "new"}, []) if content else None})
+            tr._built(conn, 1, key, f, content, True, None, generation)
+        tr.swap_begin(77)
+        tr.redo_all()
+        finish(1, 0, True)
+        tr.reskin({key})
+        finish(2, (0, 1))
+        self.assertEqual(tr.swap_end(True), 1)
+        msgs = [call.args[0] for call in conn.send.call_args_list if call.args[0]["type"] == "roads_skin"]
+        self.assertEqual([(m["path"], m.get("swap")) for m in msgs], [("skin1", 77), ("skin2", 77), ("skin2", None)])
+        self.assertEqual(tr.skin_h[key], 2)
+        tr.swap_begin(78, local=True)
+        tr.redo_all()
+        tr.reskin({key})
+        finish(2, (0, 1), True)
+        self.assertFalse(tr.redo or tr.building)
+        self.assertFalse(tr.swap_ready(), "rejected skin is still due at the commit barrier")
+        finish(3, (0, 2))
+        self.assertTrue(tr.swap_ready())
+        tr.swap_end(False)
+        tr.swap_begin(79, local=True)
+        tr.info[key] = {"h": "old"}
+        tr.deck_follow[key] = "old-deck"
+        tr.redo_all()
+        finish(3, (0, 2), True)
+        tr.swap_end(False)
+        self.assertEqual(tr.info[key]["h"], "old")
+        self.assertEqual(tr.deck_follow[key], "old-deck")
 
     def test_inflight_skin_generations(self):
         import roads
@@ -379,6 +743,37 @@ class Integration(unittest.TestCase):
         finish((0, 2))
         self.assertIn(key, tr.skins)
 
+    def test_mixed_clients_choose_their_own_geotile_skin(self):
+        import earthd
+        import roads
+        import geodesy
+        from test_stale_revisit import _Loop, _Conn
+        frame = geodesy.EnuFrame(40., 10.)
+        level = [2]*fast._ef.ROADSTATE_NL
+        part = {"q": 2, "banks": [2]*5, "rs": level}
+        legacy = {"q": 1, "banks": [1]*5}
+        state = mock.Mock()
+        state.skin_parts.return_value = (part, part, True)
+        state.wear_snow.return_value = part
+        server = types.SimpleNamespace(snow=types.SimpleNamespace(road_snow=legacy), connections=[], roadstate=state)
+        for capable in (True, False):
+            conn = _Conn()
+            conn.s, conn.road_patch, conn.road_geo = server, capable, True
+            conn.roads = roads.GeoTracker()
+            self.addCleanup(conn.roads.close)
+            server.connections.append(conn)
+            wears = []
+            def build(aid, x, y, content, skin, exact, **kwargs):
+                options = {"local_skin": kwargs["local_skin"]} if "local_skin" in kwargs else {}
+                wears.append(earthd.Server.wear_arg(server, (x, y), **options))
+                return {"content": ("tile", 0, {"h": "content"}, []), "skin": ("skin", {"h": "skin"})}
+            conn.roads.on_pose(conn, 1, 0, 0, _Loop(), build, frame=frame)
+            self.assertTrue(wears)
+            self.assertTrue(all(w["snow"] == (part if capable else legacy) for w in wears))
+        self.assertEqual(earthd.Server.snow_roads_changed(server), 1)
+        self.assertTrue(server.connections[0].roads.skins)
+        self.assertFalse(server.connections[1].roads.skins)
+
     def test_capability_dispatch(self):
         import earthd
         import geotiles
@@ -389,14 +784,20 @@ class Integration(unittest.TestCase):
             s.geo_tiles = True
             s.roadstate = mock.Mock()
             try:
-                with mock.patch.object(s, "roads_geo_ok", return_value=True):
+                import buildings
+                import bldhz
+                with mock.patch.object(s, "roads_geo_ok", return_value=True), mock.patch.object(s, "far_geo_ok", return_value=True), \
+                     mock.patch.object(buildings, "PACK_ON", True), mock.patch.object(bldhz, "on", return_value=True):
                     for cap, expect in [({}, False), ({"roadPatch": True}, False), ({"roadPatch": 1}, True)]:
                         w = _Writer()
                         c = earthd.Connection(s, None, w)
                         c.dispatch({"type": "hello", "protocol": earthd.PROTOCOL, "format": 4,
-                                    "geoTiles": geotiles.Z, "roadGeo": roads.ROAD_GEO, **cap})
+                                    "geoTiles": geotiles.Z, "roadGeo": roads.ROAD_GEO, "farGeo": buildings.FAR_GEO,
+                                    "farPack": buildings.FAR_PACK, "farHz": bldhz.PROTO, **cap})
                         hello = next(m for m in w.msgs if m["type"] == "hello")
-                        self.assertEqual(isinstance(c.roads, roads.GeoTracker), expect)
+                        self.assertIsInstance(c.roads, roads.GeoTracker)
+                        self.assertTrue(c.road_geo and c.far_geo and c.far_pack and c.far_hz)
+                        self.assertEqual(c.road_patch, expect)
                         self.assertEqual(hello.get("roadPatch"), 1 if expect else None)
             finally:
                 s.hm_pool.shutdown()

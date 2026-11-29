@@ -1286,6 +1286,23 @@ if net.setUrgent then net.setUrgent(M._netq.urgent) end  -- (net.lua decodes the
 
 M._terrainFiles = require('beamngEarth/terrainfiles')
 
+function M._stopRoadState()
+  if M._roadsUpdate then roads.update, M._roadsUpdate = M._roadsUpdate, nil end
+  M._roadstate = nil
+end
+
+function M._startRoadState()
+  if M._roadstate then return end
+  local rs, update = require('beamngEarth/roadstate'), roads.update
+  M._roadstate, M._roadsUpdate = rs, update
+  roads.update = function(gov, anchorId, player, view, anchor, dtSim, dtReal)
+    update(gov, anchorId, player, view, anchor, dtSim, dtReal)
+    local ok, pending = pcall(rs.update, dtReal)
+    if not ok then log('E', 'beamngEarth', 'road state: ' .. tostring(pending))
+    elseif not pending then M._stopRoadState() end
+  end
+end
+
 local function onMessage(msg)
   local t = msg.type
   if t == '_connected' then
@@ -1330,7 +1347,7 @@ local function onMessage(msg)
     setStatus('Connected to companion server')
   elseif t == '_disconnected' then
     st.roadPatch = nil
-    if M._roadstate and not M._roadstate.reset(true) then M._roadstate = nil end
+    if M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
     -- (a generation swap: before its commit it is dropped at the next frame's step; from its commit on it is stepped
     -- to its end, committed or rolled back, and only then is the car let go: the new terrain was left under the old
     -- skins when the connection went in between)
@@ -1360,7 +1377,7 @@ local function onMessage(msg)
     require('beamngEarth/profiler').receive(msg.profile)
   elseif t == 'hello' then
     st.roadPatch = msg.roadPatch == 1
-    if not st.roadPatch and M._roadstate and not M._roadstate.reset(true) then M._roadstate = nil end
+    if not st.roadPatch and M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
     M._cliffsAvailable = msg.cliffs and msg.cliffs.available == true or false
     M._cliffsDebug = msg.cliffs and msg.cliffs.debug == true or false     -- (server BNE_CLIFFS_DEBUG)
     require('beamngEarth/clifftalus').configure(msg.cliffs)
@@ -1693,7 +1710,7 @@ local function onMessage(msg)
   elseif t == 'roadpatch' then
     -- the local road state (server roadstate.py, BNE_ROAD_STATE=local only): loaded with the first one
     if st.roadPatch and msg.v == 1 then
-      M._roadstate = require('beamngEarth/roadstate')
+      M._startRoadState()
       M._roadstate.onPatch(msg)
     end
   elseif t == 'snowstate' then
@@ -3396,14 +3413,6 @@ local function onUpdate(dtReal, dtSim)
       if not ok then log('E', 'beamngEarth', 'speeding: ' .. tostring(err)) end
     end
     t = mark('speeding', t)
-    do                               -- (the local road state: loaded by its first roadpatch only)
-      local rsm = M._roadstate
-      if rsm then
-        local ok, err = pcall(rsm.update, dtReal)
-        if not ok then log('E', 'beamngEarth', 'road state: ' .. tostring(err))
-        elseif not err then M._roadstate = nil end
-      end
-    end
     do                               -- (road grip: its once-a-second check; loaded by a snowstate or a wet road shown)
       local wm = M._winter or package.loaded['beamngEarth/winter']
       if wm then
@@ -3530,7 +3539,7 @@ local function onLevelStart()
   if st.inOurLevel then M._enginepatches.levelStart(os.time()) else M._enginepatches.levelEnd() end
   M._psum.epDone, M._psum.epAt = false, 0
   M._gcpace.reset()               -- (the level's load ran full collections of its own: estimate afresh)
-  if M._roadstate then M._roadstate.reset(); M._roadstate = nil end
+  if M._roadstate then M._roadstate.reset(); M._stopRoadState() end
   if not st.inOurLevel then return end
   -- the player's traffic / parked cars choice, before freeroam spawns them on a map without our roads yet
   navgraph.takeChoice(rawget(_G, 'freeroam_freeroam') and freeroam_freeroam.spawningOptionsHelper)

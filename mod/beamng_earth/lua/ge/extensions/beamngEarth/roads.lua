@@ -1257,6 +1257,23 @@ function M.onSkin(msg, currentAnchor)
   local stage = msg.swap ~= nil and swapState ~= nil and swapState.gen == msg.swap
   if msg.swap ~= nil and not stage then release(); return false end     -- (a swap given up meanwhile: not wanted)
   if stage then
+    if swapState.tiles[t] then
+      -- Replace only the hidden candidate. Keep the original live skin and
+      -- its slots for commit or undo, even if part creation was half finished.
+      local keep = {}
+      for _, p in ipairs(swapState.parts) do
+        if p.t == t then
+          deleteQ[#deleteQ + 1] = p.id
+          swapState.made = swapState.made - 1
+          swapState.expect = swapState.expect - 1
+        else keep[#keep + 1] = p end
+      end
+      swapState.parts = keep
+      for _, w in ipairs(M.SKIN_WHATS) do
+        t[w] = nil
+        if t.slots[w] then slotDrop(t.slots[w]); t.slots[w] = nil end
+      end
+    end
     swapState.skins = swapState.skins + 1
     if not swapState.tiles[t] then
       swapState.tiles[t] = { skin = t.skin, walk = t.colliders.walk, walkcol = t.colliders.walkcol,
@@ -1278,7 +1295,10 @@ function M.onSkin(msg, currentAnchor)
   t.objs, t.queued = {}, 0
   local function purge(list)
     local keep = {}
-    for _, q in ipairs(list) do if not (q.tile == t and q.skin) then keep[#keep + 1] = q end end
+    for _, q in ipairs(list) do
+      if not (q.tile == t and q.skin) then keep[#keep + 1] = q
+      elseif stage and q.stage == msg.swap then swapState.expect = swapState.expect - 1 end
+    end
     return keep
   end
   walkQ, parked, held, createQ = purge(walkQ), purge(parked), purge(held), purge(createQ)
@@ -1290,6 +1310,10 @@ function M.onSkin(msg, currentAnchor)
     pivot = { tonumber(pv[1]) or t.cx or 0, tonumber(pv[2]) or t.cy or 0, tonumber(pv[3]) or 0 }, q = tonumber(data.q) or 0 }
   local road = type(data.road) == 'table' and data.road.shape and type(data.road.pos) == 'table' and data.road
   M.loadWalkMaterials(data.walk)
+  if data.localMaterials then
+    loadMaterials()
+    require('beamngEarth/roadstate').loadSkinMaterials(data.localMaterials)
+  end
   -- (the local road state's skins name its level materials: made before any of their parts, winterroad.lua)
   if data.rs then pcall(function() require('beamngEarth/winterroad').loadLevels() end) end
   local leanWalk = type(data.walkcol) == 'table' and data.walkcol.shape ~= nil
@@ -1473,6 +1497,14 @@ M.puddlesShown = false
 M.puddleFlips = 0
 -- (roadstate.lua) the object ids of geotile gkey's skin parts named in whats (its new and its old skin's: the old one
 -- shows until the new one is made); {} for a tile the mod does not have.
+function M.refreshPartHook()
+  if not M.onSkinPart then M.partMade = M.onKeepupPart; return end
+  M.partMade = function(what, tile, skin, id)
+    if M.onKeepupPart then M.onKeepupPart(what, tile) end
+    if skin then M.onSkinPart(tile, what, id) end
+  end
+end
+
 function M.skinObjects(gkey, whats)
   local t = tiles[geoKey(gkey)]
   local out = {}
@@ -2895,7 +2927,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       local ok, id = pcall(createChunk, q.chunk)
       if ok then t.objs[#t.objs + 1] = id else lastError = tostring(id) end
       if ok then M._contentObjs[id] = 'roads'; M._contentNote('roads', objectBox(id)) end
-      if ok and M.onKeepupPart then M.onKeepupPart('road', t) end
+      if ok and M.partMade then M.partMade('road', t, q.skin, id) end
       t.queued = t.queued - 1
       local ms = now() - t0
       gov:charge('roadChunk', ms)
@@ -2998,8 +3030,7 @@ function M.update(gov, currentAnchor, player, view, a, dtSim, dtReal)
       end
       -- (a deck or road surface: its far bridge piece hides this frame, flushFar)
       if ok and t.geo and (q.what == 'deck' or q.what == 'road') then M._markBridge(t.gkey) end
-      if ok and M.onKeepupPart then M.onKeepupPart(q.what, t) end     -- (keepup.lua: a debug recorder)
-      if ok and q.skin and M.onSkinPart then M.onSkinPart(t, q.what, id) end   -- (roadstate.lua: the tile's wet step)
+      if ok and M.partMade then M.partMade(q.what, t, q.skin, id) end     -- (keepup.lua: a debug recorder)
       if ok then
         if not isRoad then t.cq = t.cq or {}; t.cq[q.what] = q end
         if isRoad or staged then t[q.what] = id else       -- (a staged collider: registered at the swap's commit)

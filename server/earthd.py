@@ -3160,7 +3160,7 @@ class Server:
             ex = self._stale_exec = ThreadPoolExecutor(Server.STALE_JOBS, thread_name_prefix="stale-behind")
         return ex
 
-    def stale_prebuild(self, anchor, gx, gy, low=True):
+    def stale_prebuild(self, anchor, gx, gy, low=True, local_skin=True):
         """Worker thread: the current generation's content and skin of road geotile (gx, gy) for anchor built into the
         revisit cache in a road process (blockworker.prebuild_geo_skin; low: behind the live tiles), the game sent
         nothing. -> are both there now?"""
@@ -3172,10 +3172,10 @@ class Server:
             "/temp/beamngEarth/stale_scratch", self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
             self.buildings, lh, mph, self.anchor_q(anchor), self.gas_stations, buried, lamps, country,
             Server.pole_profile(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self),
-            Server.wear_arg(self, (gx, gy))), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
+            Server.wear_arg(self, (gx, gy), local_skin=local_skin)), ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, anchor.id))
         return bool(got and got.get("content") and got.get("skin"))
 
-    def build_roads_geo(self, aid, gx, gy, content=True, skin=True, exact=None):
+    def build_roads_geo(self, aid, gx, gy, content=True, skin=True, exact=None, local_skin=True, deck_follow=None):
         """blockworker.roads_geo in a road process: geotile (gx, gy)'s content (once: kept by the mod across
         rebases), anchor aid's skin and exact variants. Its gas station pads kept for the ground's painters. None
         when the anchor is gone. Worker threads (roads.GeoTracker)."""
@@ -3192,7 +3192,8 @@ class Server:
             self.vfs_dir, self.sidewalks, DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
             self.buildings, lh, mph, self.anchor_q(anchor) if skin else None, self.gas_stations, buried, lamps,
             country, content, skin, exact, Server.pole_profile(self), designsmod.enabled(self.dej_on),
-            Server.towns_enabled(self), Server.wear_arg(self, (gx, gy)))
+            Server.towns_enabled(self), Server.wear_arg(self, (gx, gy), local_skin=local_skin, delivery=True),
+            *((deck_follow,) if deck_follow else ()))
         t0, waited = time.perf_counter(), []
         try:
             res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, waited, abandon=lambda: Server.is_abandoned(self, aid)
@@ -3867,7 +3868,7 @@ class Server:
         Called as Server.wear_tier(self) (the tests' servers are namespaces)."""
         return roadwear.tier_of(getattr(self, "road_wear", None))
 
-    def wear_arg(self, tile=None):
+    def wear_arg(self, tile=None, local_skin=True, delivery=False):
         """The road tiles' wear argument (roadwear.py): the tier and the season mode of the imagery (the fallen leaves:
         roadwear.fall_of). Called as Server.wear_arg(self). tile: the road geotile (gx, gy) a skin is built for (the
         local road state, roadstate.py: its own winter part; without a tile, none)."""
@@ -3875,10 +3876,16 @@ class Server:
         out = {"tier": Server.wear_tier(self), "season": getattr(im, "season_mode", None) or "off"}
         # (winter W3: the road skins' winter part, snowroad.skin_key; roadwear.wear_key never reads it)
         rstate = getattr(self, "roadstate", None)
-        if rstate is not None:          # (the local road state: the tile's own levels, never the server's one state)
-            part = rstate.wear_snow(*tile) if tile is not None else None
-            if part:
-                out["snow"] = part
+        if rstate is not None and tile is not None:
+            out["isolate_skin"] = True
+        if rstate is not None and local_skin:
+            if tile is not None:
+                part, shown, complete = rstate.skin_parts(*tile)
+                out["local_skin"] = True
+                if part:
+                    out["snow"] = part
+                if not complete or (delivery and shown != part):
+                    out["display_snow"] = shown
             return out
         svc = getattr(self, "snow", None)
         rs = getattr(svc, "road_snow", None) if svc is not None else None
@@ -5275,6 +5282,8 @@ class Server:
         got a new tracker: every tile's content again, the builds running dropped, eight times in 13 min."""
         n = 0
         for c in list(getattr(self, "connections", ()) or ()):
+            if getattr(c, "road_patch", False):
+                continue
             reskin = getattr(getattr(c, "roads", None), "reskin", None)
             if not callable(reskin):
                 continue
@@ -9941,11 +9950,11 @@ class Connection:
             self.swap_gen = msg.get("swapGen") == 1
             road_geo = geo and msg.get("roadGeo") == roadsmod.ROAD_GEO and self.s.roads_geo_ok()
             if getattr(self.s, "roadstate", None) is not None:
-                # Geotile skin filenames are shared. Clients without level materials
-                # use the separate anchor-road stream, even alongside a capable mod.
-                road_geo = road_geo and type(msg.get("roadPatch")) is int and msg["roadPatch"] == 1
-                self.road_patch = road_geo
-                if road_geo:
+                old_patch = getattr(self, "road_patch", False)
+                self.road_patch = road_geo and type(msg.get("roadPatch")) is int and msg["roadPatch"] == 1
+                if self.road_geo and road_geo and self.road_patch != old_patch:
+                    self.roads.reskin()
+                if self.road_patch:
                     m["roadPatch"] = 1
                 else:
                     self.s.roadstate.drop_connection(self)
@@ -11481,7 +11490,8 @@ class Connection:
                 if k in done or k in flying or later.get(k, 0.0) > now:
                     continue
                 fut = flying[k] = loop.run_in_executor(s.stale_exec(), s.stale_prebuild, anchor, k[0], k[1],
-                                                       why is None)
+                                                       why is None, *((getattr(self, "road_patch", False),)
+                                                       if getattr(s, "roadstate", None) is not None else ()))
                 fut.add_done_callback(lambda f, kk=k: finish(kk, f))
             if why is None and (not settled or flying or not all(k in done for _d, k in keys)):
                 continue
@@ -11601,7 +11611,10 @@ class Connection:
             self.swap_token = token
             anchor.stale = ()
             if hasattr(tr, "swap_begin"):
-                tr.swap_begin(token)
+                if getattr(self, "road_patch", False):
+                    tr.swap_begin(token, local=True)
+                else:
+                    tr.swap_begin(token)
             self.send({"type": "swap_begin", "anchorId": anchor.id, "gen": token})
             # 3. what changed, staged
             blocks = 0
@@ -11612,12 +11625,15 @@ class Connection:
                                **self.terrain_msg(key, info)})
             if getattr(tr, "geo", False) and hasattr(tr, "redo_all"):
                 tr.redo_all()
-                while tr.redo or tr.building:
+                local_swap = getattr(self, "road_patch", False)
+                while tr.redo or tr.building or (local_swap and not tr.swap_ready()):
                     if time.monotonic() > deadline:
                         raise TimeoutError("the road tiles of this version were not all built in time")
                     if self.closing or s.is_abandoned(anchor.id) or anchor.id != self.active:
                         raise RuntimeError("the anchor was left")
                     await asyncio.sleep(0.25)
+                if local_swap:
+                    tr.seal_swap()
             staged = getattr(tr, "swap_staged", 0)
             # 4. the mod's commit
             # (skins: how many it staged: the mod commits only with every one of them made, roads.lua swapStaged)

@@ -99,8 +99,7 @@ pub struct KeyOut {
     pub bin: i64,
 }
 
-/// Replay the same forcing window on a cold or warm visit. Both sides of the UTC
-/// hour boundary come from this replay, including the bank and paint hysteresis.
+/// Replay one window from its canonical seed, including bank and paint hysteresis.
 fn replay(f: &[i32], upto: usize, site: Site, regime: i64) -> (KeyOut, KeyOut) {
     let hours: Vec<_> = f.chunks_exact(NF).map(|row| snow::downscale(row, &site)).collect();
     let depth = f.get(snow::F_DEPTH).copied().filter(|d| *d != MISSING).unwrap_or(0);
@@ -174,9 +173,11 @@ fn find(tiles: &[(i64, i64)], sorted: &[usize], t: (i64, i64)) -> Option<usize> 
     sorted.binary_search_by_key(&t, |&i| tiles[i]).ok().map(|p| sorted[p])
 }
 
+const WORLD: i64 = 1 << 17; // road geotile zoom
+
 fn neighbours(tiles: &[(i64, i64)], sorted: &[usize], i: usize) -> Vec<usize> {
     let (x, y) = tiles[i];
-    [(x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)].iter().filter_map(|&t| find(tiles, sorted, t)).collect()
+    [((x - 1).rem_euclid(WORLD), y), ((x + 1).rem_euclid(WORLD), y), (x, y - 1), (x, y + 1)].iter().filter_map(|&t| find(tiles, sorted, t)).collect()
 }
 
 /// The lower Lipschitz envelope of each component over the tiles' 4-neighbour grid: out[i] = min over the tiles j
@@ -207,14 +208,19 @@ pub fn smooth(tiles: &[(i64, i64)], v: &[Vec<i64>]) -> Vec<Vec<i64>> {
 
 type HourlyLevels = (Vec<i64>, Vec<i64>, i64);
 
-/// Apply the delay from the UTC hour boundary, including for newly seen
-/// sites. Synthetic forcing is fixed; its moving wet edge repeats each hour.
-fn raw_target(tile: (i64, i64), state: Option<&HourlyLevels>, second: i64, delay_max: i64,
-              edge_offset: Option<i64>) -> Vec<i64> {
-    let Some((prev, current, wet)) = state else { return vec![0; NL + 1] };
-    let mut levels = if second < delay_s(tile.0, tile.1, delay_max) { prev } else { current }.clone();
-    levels.push(edge_offset.map_or(*wet, |x| edge_wet(x, second - 64)));
-    levels
+/// Two independently smoothed hourly vectors and the distance to missing input.
+fn targets(halo: &[(i64, i64)], states: &[HourlyLevels], sites: &[usize], centres: &[usize],
+           offsets: Option<&[i64]>, second: i64) -> Vec<Vec<i64>> {
+    let raw: Vec<_> = sites.iter().enumerate().map(|(i, &k)| {
+        let Some((previous, current, wet)) = states.get(k) else { return vec![0; 2 * NL + 2] };
+        let mut row = current.clone();
+        row.extend(previous);
+        row.push(offsets.map_or(*wet, |x| edge_wet(x[i], second - 64)));
+        row.push(WET_STEPS);
+        row
+    }).collect();
+    let smoothed = smooth(halo, &raw);
+    centres.iter().map(|&i| smoothed[i].clone()).collect()
 }
 
 /// One easing tick: each tile whose levels are not its target's (and that is ready: its delay passed) steps every
@@ -223,71 +229,78 @@ fn raw_target(tile: (i64, i64), state: Option<&HourlyLevels>, second: i64, delay
 /// max_changes tiles (urgent tiles first and outside the count: a tile under teleport cover). Returns the tiles
 /// changed, in order; shown is updated in place.
 pub fn ease(tiles: &[(i64, i64)], shown: &mut [Vec<i64>], target: &[Vec<i64>], ready: &[bool], urgent: &[bool],
-            players: &[(i64, i64)], max_changes: usize, tick: usize) -> Vec<usize> {
+            players: &[(i64, i64)], max_changes: usize, cursor: usize) -> (Vec<usize>, usize) {
     let sorted = index_of(tiles);
-    let mut order: Vec<usize> = (0..tiles.len()).collect();
+    let mut changed = Vec::new();
     let mut players = players.to_vec();
     players.sort_unstable();
     players.dedup();
     let n = players.len().max(1);
     // Within each footprint, nearest first. Interleave the footprints, with a
-    // UTC-based rotation so a pair of moving players cannot monopolise both slots.
+    // grant-based rotation so a pair of moving players cannot monopolise both slots.
     let mut groups = vec![Vec::new(); n];
-    for &i in &order {
-        if shown[i] == target[i] || (!urgent[i] && !ready[i]) { continue; }
+    for i in 0..tiles.len() {
+        if shown[i] == target[i] || urgent[i] || !ready[i] { continue; }
         let (distance, owner) = players.iter().enumerate().map(|(j, &(x, y))| {
-            let (dx, dy) = (tiles[i].0 - x, tiles[i].1 - y);
+            let dx = (tiles[i].0 - x).rem_euclid(WORLD);
+            let (dx, dy) = (dx.min(WORLD - dx), tiles[i].1 - y);
             (dx * dx + dy * dy, j)
         }).min().unwrap_or((0, 0));
-        groups[owner].push((!urgent[i], distance, tiles[i], i));
+        groups[owner].push((distance, tiles[i], i));
     }
-    let mut ranked = Vec::new();
-    for (owner, mut group) in groups.into_iter().enumerate() {
-        group.sort_unstable();
-        for (rank, (ordinary, _, _, i)) in group.into_iter().enumerate() {
-            ranked.push((ordinary, rank, (owner + n - tick % n) % n, i));
+    for group in &mut groups {
+        group.sort_unstable_by(|a, b| b.cmp(a)); // nearest first when popped
+    }
+    // Compute the urgent region as a batch. Both bounds extend the fixed
+    // ordinary boundary inward, so adjacent covered tiles can jump together.
+    if urgent.iter().any(|&u| u) {
+        let bounds: Vec<_> = shown.iter().zip(urgent).map(|(v, &u)| {
+            v.iter().flat_map(|&s| if u { [WET_STEPS, WET_STEPS] } else { [s, -s] }).collect()
+        }).collect();
+        let bounds = smooth(tiles, &bounds);
+        for i in 0..tiles.len() {
+            if !urgent[i] { continue; }
+            let next: Vec<_> = target[i].iter().enumerate().map(|(c, &v)| {
+                v.min(bounds[i][2*c]).max(-bounds[i][2*c+1])
+            }).collect();
+            if next != shown[i] { shown[i] = next; changed.push(i); }
         }
     }
-    ranked.sort_unstable();
-    order = ranked.into_iter().map(|(_, _, _, i)| i).collect();
-    let mut changed = Vec::new();
-    let mut counted = 0usize;
-    for &i in &order {
-        let is_urgent = urgent.get(i).copied().unwrap_or(false);
-        if !is_urgent && (counted >= max_changes || !ready.get(i).copied().unwrap_or(false)) {
-            continue;
-        }
-        if shown[i] == target[i] {
-            continue;
-        }
-        if is_urgent {
-            shown[i] = target[i].clone();
-            changed.push(i);
-            continue;
-        }
-        let nb = neighbours(tiles, &sorted, i);
-        let mut next = shown[i].clone();
-        for c in 0..next.len().min(target[i].len()) {
-            let cur = shown[i][c];
-            let want = cur + (target[i][c] - cur).signum();
-            if want == cur {
-                continue;
+    let mut next_cursor = cursor;
+    let mut owner = cursor % n;
+    let mut skipped = 0;
+    let mut grants = 0;
+    while grants < max_changes && skipped < n {
+        skipped += 1;
+        while let Some((_, _, i)) = groups[owner].pop() {
+            let nb = neighbours(tiles, &sorted, i);
+            let mut next = shown[i].clone();
+            for c in 0..next.len().min(target[i].len()) {
+                let cur = shown[i][c];
+                let want = cur + (target[i][c] - cur).signum();
+                if want == cur {
+                    continue;
+                }
+                let ok = nb.iter().all(|&j| {
+                    let w = shown[j].get(c).copied().unwrap_or(want);
+                    (want - w).abs() <= 1 || (want - w).abs() < (cur - w).abs()
+                });
+                if ok {
+                    next[c] = want;
+                }
             }
-            let ok = nb.iter().all(|&j| {
-                let w = shown[j].get(c).copied().unwrap_or(want);
-                (want - w).abs() <= 1 || (want - w).abs() < (cur - w).abs()
-            });
-            if ok {
-                next[c] = want;
+            if next != shown[i] {
+                shown[i] = next;
+                changed.push(i);
+                grants += 1;
+                skipped = 0;
+                next_cursor = (owner + 1) % n;
+                break;
             }
         }
-        if next != shown[i] {
-            shown[i] = next;
-            changed.push(i);
-            counted += 1;
-        }
+        owner = (owner + 1) % n;
     }
-    changed
+    (changed, next_cursor)
 }
 
 /// The dev-only synthetic fields (the design's section 9 test fields, BNE_RS_FIELD): deterministic forcings like the
@@ -345,15 +358,20 @@ pub mod py {
     /// Previous and current levels of each site, and the current wetness.
     #[pyfunction]
     pub fn roadstate_eval(py: Python<'_>, forcing: PyReadonlyArray2<'_, i32>, upto: usize, z_cell: i32, lat_e2: i32, regime: i64,
-                          keys: Vec<(i32, i32, i32)>) -> PyResult<Vec<(Vec<i64>, Vec<i64>, i64)>> {
+                          keys: Vec<(i32, i32, i32)>, paired: bool) -> PyResult<Vec<(Vec<i64>, Vec<i64>, i64)>> {
         let a = forcing.as_array();
-        if a.ncols() != NF || upto >= a.nrows() {
+        if a.ncols() != NF || upto >= a.nrows() || (paired && upto == 0) {
             return Err(PyValueError::new_err("roadstate_eval: missing forcing row or columns"));
         }
         let f: Vec<i32> = a.iter().copied().collect();
         Ok(py.detach(|| keys.iter().map(|&(band, aspect, built)| {
             let site = Site { z: band * BAND_M + BAND_M / 2, z_cell, lat_e2, built, forest: false, aspect };
-            let (previous, current) = replay(&f, upto, site, regime);
+            let (previous, current) = if paired {
+                // The union has one extra historical row. Each replay gets
+                // its own initial state and exactly its own forecast horizon.
+                (replay(&f[..f.len()-NF], upto-1, site, regime).1,
+                 replay(&f[NF..], upto-1, site, regime).1)
+            } else { replay(&f, upto, site, regime) };
             (previous.levels.to_vec(), current.levels.to_vec(), current.wet)
         }).collect()))
     }
@@ -369,7 +387,7 @@ pub mod py {
             for dx in -radius..=radius {
                 let dy = radius - dx.abs();
                 for yy in y - dy..=y + dy {
-                    if (0..end).contains(&(x + dx)) && (0..end).contains(&yy) { halo.insert((x + dx, yy)); }
+                    if (0..end).contains(&yy) { halo.insert(((x + dx).rem_euclid(end), yy)); }
                 }
             }
         }
@@ -379,20 +397,14 @@ pub mod py {
     /// Resolve the full halo, then project only the requested centres.
     #[pyfunction]
     pub fn roadstate_targets(py: Python<'_>, halo: Vec<(i64, i64)>, states: Vec<HourlyLevels>, sites: Vec<usize>,
-                             second: i64, delay_max: i64, centres: Vec<usize>, offsets: Option<Vec<i64>>)
+                             second: i64, centres: Vec<usize>, offsets: Option<Vec<i64>>)
                              -> PyResult<Vec<Vec<i64>>> {
         if sites.len() != halo.len() || offsets.as_ref().is_some_and(|v| v.len() != halo.len())
             || states.iter().any(|(p, c, _)| p.len() != NL || c.len() != NL)
             || centres.iter().any(|&i| i >= halo.len()) {
             return Err(PyValueError::new_err("roadstate_targets: inconsistent tile or level arrays"));
         }
-        Ok(py.detach(|| {
-            let raw = halo.iter().enumerate().map(|(i, &tile)| {
-                raw_target(tile, states.get(sites[i]), second, delay_max, offsets.as_ref().map(|v| v[i]))
-            }).collect::<Vec<_>>();
-            let smoothed = smooth(&halo, &raw);
-            centres.iter().map(|&i| smoothed[i].clone()).collect()
-        }))
+        Ok(py.detach(|| targets(&halo, &states, &sites, &centres, offsets.as_deref(), second)))
     }
 
     /// (band, aspect) of a tile from its DEM heights (site_key).
@@ -414,15 +426,16 @@ pub mod py {
     #[pyfunction]
     #[allow(clippy::too_many_arguments)]
     pub fn roadstate_ease(tiles: Vec<(i64, i64)>, shown: Vec<Vec<i64>>, target: Vec<Vec<i64>>, ready: Vec<bool>,
-                          urgent: Vec<bool>, players: Vec<(i64, i64)>, max_changes: usize, tick: usize)
-                          -> PyResult<(Vec<Vec<i64>>, Vec<usize>)> {
+                          urgent: Vec<bool>, players: Vec<(i64, i64)>, max_changes: usize, cursor: usize)
+                          -> PyResult<(Vec<Vec<i64>>, Vec<usize>, usize)> {
         let n = tiles.len();
-        if shown.len() != n || target.len() != n || ready.len() != n || urgent.len() != n {
+        if shown.len() != n || target.len() != n || ready.len() != n || urgent.len() != n
+            || shown.iter().zip(&target).any(|(a, b)| a.len() != b.len()) {
             return Err(PyValueError::new_err("roadstate_ease: one shown, target, ready and urgent a tile"));
         }
         let mut s = shown;
-        let ch = ease(&tiles, &mut s, &target, &ready, &urgent, &players, max_changes, tick);
-        Ok((s, ch))
+        let (ch, cursor) = ease(&tiles, &mut s, &target, &ready, &urgent, &players, max_changes, cursor);
+        Ok((s, ch, cursor))
     }
 
     #[pyfunction]
@@ -596,7 +609,7 @@ mod tests {
         let mut ticks = 0;
         while shown != target {
             let before = shown.clone();
-            let ch = ease(&t, &mut shown, &target, &ready, &urgent, &[(103, 203)], 2, 0);
+            let (ch, _) = ease(&t, &mut shown, &target, &ready, &urgent, &[(103, 203)], 2, 0);
             assert!(ch.len() <= 2, "at most 2 tiles a tick");
             for &i in &ch {
                 for c in 0..2 {
@@ -617,7 +630,7 @@ mod tests {
         }
         // (the first ones are the player's)
         let mut s2 = vec![vec![0, 0]; n];
-        let ch = ease(&t, &mut s2, &target, &ready, &urgent, &[(103, 203)], 1, 0);
+        let (ch, _) = ease(&t, &mut s2, &target, &ready, &urgent, &[(103, 203)], 1, 0);
         assert_eq!(t[ch[0]], (103, 203));
     }
 
@@ -630,28 +643,29 @@ mod tests {
         let mut urgent = vec![false; n];
         urgent[4] = true;
         let ready = vec![false; n];
-        let ch = ease(&t, &mut shown, &target, &ready, &urgent, &[(101, 201)], 0, 0);
+        let (ch, _) = ease(&t, &mut shown, &target, &ready, &urgent, &[(101, 201)], 0, 0);
         assert_eq!(ch, vec![4]);
-        assert_eq!(shown[4], vec![3]);
+        assert_eq!(shown[4], vec![1]);
         assert!(shown.iter().enumerate().all(|(i, s)| i == 4 || s[0] == 0), "not ready: waits");
     }
 
     #[test]
-    fn delay_uses_utc_boundary_on_cold_and_warm_visits() {
-        let tile = (123, 456);
-        let d = delay_s(tile.0, tile.1, 1200);
-        let state = (vec![1; NL], vec![3; NL], 7);
-        assert!(d > 0);
-        assert_eq!(raw_target(tile, Some(&state), d-1, 1200, None)[0], 1);
-        assert_eq!(raw_target(tile, Some(&state), d, 1200, None)[0], 3);
-        assert_eq!(raw_target(tile, None, d, 1200, None), vec![0; NL+1]);
+    fn canonical_and_previous_are_independently_smoothed_across_dateline() {
+        let halo = [(0, 2), (WORLD-1, 2)];
+        let state = [(vec![3; NL], vec![0; NL], 16), (vec![0; NL], vec![3; NL], 0)];
+        let out = targets(&halo, &state, &[0, 1], &[0, 1], None, 0);
+        assert_eq!((out[0][NL], out[1][0], out[0][2*NL]), (1, 1, 1));
+        let mut shown = vec![vec![0]; 2];
+        let (grants, _) = ease(&[(WORLD-1, 2), (4, 2)], &mut shown, &vec![vec![2];2],
+                               &[true;2], &[false;2], &[(0,2)], 1, 0);
+        assert_eq!(grants, [0]);
     }
 
     #[test]
     fn rolling_budget_rotates_between_players_independent_of_pose_order() {
         let tiles = [(1, 1), (101, 101), (201, 201)];
         let choose = |players: &[(i64, i64)], tick| ease(&tiles, &mut vec![vec![0]; 3], &vec![vec![3]; 3],
-            &[true; 3], &[false; 3], players, 2, tick);
+            &[true; 3], &[false; 3], players, 2, tick).0;
         let reversed = [tiles[2], tiles[1], tiles[0]];
         for tick in 0..3 {
             assert_eq!(choose(&tiles, tick), choose(&reversed, tick));

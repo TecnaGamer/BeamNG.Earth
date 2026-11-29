@@ -38,14 +38,14 @@ local function obj(name)
 end
 local tiles = { g17_1_1 = { road = obj('r1'), walk = obj('w1') }, g17_2_1 = { road = obj('r2'), walk = obj('w2') } }
 for _, t in pairs(tiles) do objs[#objs + 1] = t.road; objs[#objs + 1] = t.walk end
-local roadsStub = { skinObjects = function(k, whats)
+local roadsStub = { refreshPartHook = function() end, skinObjects = function(k, whats)
   local t, out = tiles[k], {}
   if t then for _, w in ipairs(whats) do if t[w] then out[#out + 1] = t[w]:getID() end end end
   return out
 end }
 package.loaded['beamngEarth/roads'] = roadsStub
 -- materials the flag pass finds
-for _, n in ipairs({ 'sidewalk1', 'line_white', 'bne_rs_walk_k1', 'bne_bld_brick', 'tree_bark' }) do
+for _, n in ipairs({ 'sidewalk1', 'line_white', 'bne_bridge_concrete', 'bne_rs_walk_k1', 'bne_rs_deck_k1', 'bne_rs_line_white_k1', 'bne_bld_brick', 'tree_bark' }) do
   local m = S.newObject('Material'); m:registerObject(n)
 end
 
@@ -58,11 +58,11 @@ local wetOn = true
 _G.beamngEarth_weather = { wetLookEnabled = function() return wetOn end }
 local RS = require('beamngEarth/roadstate')
 T.check(RS.update(0.016) == false, 'not active before a patch: nothing per frame')
-T.check(RS.needsFlag('sidewalk1') and RS.needsFlag('bne_rs_deck_k2') and not RS.needsFlag('bne_bld_brick')
-  and not RS.needsFlag('tree_bark'), 'flags: the skins\' classes and the level materials')
+T.check(not RS.needsFlag('sidewalk1') and RS.needsFlag('bne_rs_deck_k2') and not RS.needsFlag('bne_bld_brick')
+  and not RS.needsFlag('tree_bark') and not RS.needsFlag('bne_bridge_concrete'), 'flags: the skins\' classes and the level materials')
 
 -- Start with wetlook already owning a dark colour on a loaded sidewalk.
-local tinted = scenetree.findObject('sidewalk1')
+local tinted = scenetree.findObject('bne_bridge_concrete')
 tinted:setField('baseColorFactor', 0, '0.8 0.8 0.8 1')
 tinted:setField('roughnessFactor', 0, '0.9')
 W._setOwn(1)
@@ -75,8 +75,21 @@ T.check(RS.isActive() and require('beamngEarth/winterroad').localMode == true an
 T.check(S.calls.loadJsonMaterialsFile ~= nil, 'the level materials loaded')
 
 for _ = 1, 20 do W.update(0.016, 4, true, true) end
-T.check(tonumber(tinted.fields.baseColorFactor:match('^%S+')) == 0.8 and tonumber(tinted.fields.roughnessFactor) < 0.9,
-  'ownership handoff restores the original colour while preserving wet roughness')
+T.check(tonumber(tinted.fields.baseColorFactor:match('^%S+')) < 0.8 and tonumber(tinted.fields.roughnessFactor) < 0.9,
+  'a garage made of bridge concrete keeps its global wet tint and roughness')
+local create = createObject
+function createObject(cls)
+  local o = create(cls)
+  function o:assignFieldsFromObject(src) for k,v in pairs(src.fields) do self.fields[k] = v end end
+  function o:setFilename(f) self.filename = f end
+  return o
+end
+function tinted:getFilename() return '/test/garage.materials.json' end
+if RS.loadSkinMaterials then RS.loadSkinMaterials({'bne_bridge_concrete'}) end
+local alias = scenetree.findObject('bne_rs_local_bne_bridge_concrete')
+T.check(alias and tonumber(alias.fields.baseColorFactor:match('^%S+')) == 0.8 and alias.fields.instanceDiffuse == '1',
+  'local mesh gets the dry base, independent of the garage')
+createObject = create
 -- the flags: one material a frame, never again
 local r0 = S.calls.reload_Material or 0
 RS.update(0.016)
@@ -84,7 +97,7 @@ T.check((S.calls.reload_Material or 0) - r0 == 1, 'one flag write a frame')
 for _ = 1, 10 do RS.update(0.016) end
 local r1 = S.calls.reload_Material or 0
 T.check(r1 - r0 == 3, 'the three that need it flagged (' .. (r1 - r0) .. ')')
-T.check(scenetree.findObject('sidewalk1').fields.instanceDiffuse == '1'
+T.check(scenetree.findObject('bne_rs_walk_k1').fields.instanceDiffuse == '1' and tinted.fields.instanceDiffuse == nil
   and scenetree.findObject('bne_bld_brick').fields.instanceDiffuse == nil, 'the skins\' materials only')
 
 -- the wet tile darkened at once (a first value), the dry one untouched; at most WRITES_PER_FRAME a frame
@@ -121,7 +134,7 @@ T.check(nw.fields.instanceColor == RS.colorOf(16), 'replacement receives the til
 RS.onSkinPart({ gkey = 'g17_2_1' }, 'bank', nw:getID())
 -- wetlook: those classes' colour not written while the tiles have it
 do
-  local m = S.newObject('Material'); m:registerObject('sidewalk_concrete')
+  local m = S.newObject('Material'); m:registerObject('bne_rs_local_sidewalk_concrete')
   m:setField('baseColorFactor', 0, '0.8 0.8 0.8 1'); m:setField('roughnessFactor', 0, '0.9')
   local b = S.newObject('Material'); b:registerObject('bne_bld_roof_flat')
   b:setField('baseColorFactor', 0, '0.8 0.8 0.8 1'); b:setField('roughnessFactor', 0, '0.9')
@@ -141,9 +154,9 @@ RS.update(0.016)
 T.check(tiles.g17_2_1.road.fields.instanceColor == RS.colorOf(0), 'Wet look off restores neutral with wet grip')
 wetOn = true
 -- A new same-name object needs its own successful flag, even at steady weather.
-scenetree.findObject('sidewalk1'):delete()
+scenetree.findObject('bne_rs_walk_k1'):delete()
 local replacement = S.newObject('Material')
-replacement:registerObject('sidewalk1')
+replacement:registerObject('bne_rs_walk_k1')
 local setField = replacement.setField
 replacement.setField = function() error('still loading') end
 RS.update(RS.RESCAN_S)
@@ -198,5 +211,32 @@ for _ = 1, 5 do
 end
 T.check(tiles.g17_7_1.road.fields.instanceColor == RS.colorOf(0), 'surviving instance restored on reconnect')
 T.check(RS.update(0.016) == false, 'off server has no remaining updater work')
+T.check(W.classOf('bne_rs_local_bne_bridge_concrete') == W.classOf('bne_bridge_concrete'),
+  'after reconnect a surviving clone has its original wet-look class')
+
+-- Record the actual object writes. A ten-tile burst must have one stable
+-- prefix per frame, with no array shift for a dequeue.
+do
+  local patch, order = {}, {}
+  for i = 10, 1, -1 do
+    local k = string.format('g17_%02d_9', i)
+    local o = obj(k)
+    o.updateInstanceRenderData = function() order[#order+1] = k end
+    tiles[k], patch[k] = {road=o}, 16
+  end
+  RS.onPatch({steps=16, tiles=patch})
+  local remove, shifts = table.remove, 0
+  table.remove = function(t, i)
+    if i == 1 then shifts = shifts + 1 end
+    return remove(t, i)
+  end
+  for frame = 1, 3 do
+    RS.update(frame == 1 and RS.CHECK_S or 0)
+    T.check(#order == math.min(frame*4, 10), 'FIFO frame ' .. frame)
+  end
+  table.remove = remove
+  for i,k in ipairs(order) do T.check(k == string.format('g17_%02d_9', i), 'sorted FIFO write ' .. i) end
+  T.check(shifts == 0, 'dequeues never shift the backlog')
+end
 
 T.done('test_roadstate')

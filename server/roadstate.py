@@ -4,6 +4,7 @@ is mutable. Workers share it across capable connections.
 """
 from functools import lru_cache
 from typing import NamedTuple
+import hashlib
 import logging
 import math
 import os
@@ -63,6 +64,7 @@ class Pose(NamedTuple):
     y: float
     tile: tuple
     latlon: tuple
+    camera: tuple = None
 
 
 class RoadState:
@@ -82,23 +84,27 @@ class RoadState:
         self.players, self.sent = {}, {}  # event loop only
         self.teleports = set()
         self.task = None
+        self.cursor = 0              # next player in the delivery budget
         self.last = -math.inf
         self.stats = {"ticks": 0, "changes": 0, "reskins": 0, "evals": 0, "patches": 0}
         self.svc.local_roads = True
         self.svc.synth_reference = self.reference
 
-    def wear_snow(self, gx, gy):
-        """The wear argument's winter part of tile (gx, gy): {"q": 2, "rs": levels, "banks": the bank bins} from its
-        shown levels, or None (bare, or not known yet: drawn as with winter off)."""
-        with self.lock:
-            t = self.tiles.get((int(gx), int(gy)))
-            shown = None if t is None else t["shown"]
-        if shown is None:
+    @staticmethod
+    def _snow(levels):
+        if not levels or not any(levels):
             return None
         lay = layout()
-        if all(v == 0 for v in shown[:lay[4]]):
-            return None
-        return {"q": 2, "rs": [int(v) for v in shown], "banks": [int(v) for v in shown[lay[3]:lay[3] + 5]]}
+        return {"q": 2, "rs": list(levels), "banks": levels[lay[3]:lay[4]]}
+
+    def skin_parts(self, gx, gy):
+        """Snapshot the authoritative key and the version scheduled for display together."""
+        with self.lock:
+            tile = self.tiles.get((gx, gy), {})
+        return self._snow(tile.get("target")), self._snow(tile.get("shown")), bool(tile)
+
+    def wear_snow(self, gx, gy):
+        return self.skin_parts(gx, gy)[0]
 
     @staticmethod
     def _held(client):
@@ -107,7 +113,7 @@ class RoadState:
             return set()
         # The camera, a staged swap or an in-flight job can keep a skin
         # outside its player's wet patch. Its levels must still advance.
-        return tracker.skins | tracker.building | tracker.reskinning
+        return tracker.skins | tracker.building | tracker.reskinning | tracker.swap_required
 
     def on_pose(self, conn, frame, x, y, z, aid=None):
         import geotiles
@@ -122,7 +128,7 @@ class RoadState:
             conn.road_cover_aid = None
         if jumped or (old and weather.distance_m(*old.latlon, lat, lon) > snow.NEW_PLACE_M):
             self.teleports.add(conn)
-        self.players[conn] = Pose(frame, x, y, geotiles.tile_of(lat, lon), (lat, lon))
+        self.players[conn] = Pose(frame, x, y, geotiles.tile_of(lat, lon), (lat, lon), getattr(conn, "view_at", None))
         if old is None:
             self._send(conn, ())
         elif old.frame is not frame:
@@ -168,7 +174,7 @@ class RoadState:
     def _send(self, conn, patch):
         import geotiles
         with self.lock:
-            cur = {geotiles.key(*k): self.tiles[k]["wet"] for k in sorted(patch)}
+            cur = {geotiles.key(*k): self.tiles[k]["wet"] for k in sorted(patch) if k in self.tiles}
         if self.sent.get(conn) != cur:
             conn.send({"type": "roadpatch", "v": VERSION, "steps": int(_ef().ROADSTATE_WET_STEPS),
                        "tiles": cur, "field": self.field or ""})
@@ -206,7 +212,7 @@ class RoadState:
                 heights = self._heights(np.concatenate((lat, lat + dla, lat - dla, lat, lat)),
                                         np.concatenate((lon, lon, lon, lon + dlo, lon - dlo))).reshape(5, -1).T
                 if self.surface is not None:
-                    classes, complete = self.surface.classes(lat, lon)
+                    classes, complete = self.surface.classes(lat, lon, snapshot=True)
                     built = (classes == roads.URBAN_CLASS) * 1000
                 else:
                     built, complete = [0] * len(batch), True
@@ -227,12 +233,15 @@ class RoadState:
         if self.clock() < self.fail_at.get((cell, hour), -math.inf):
             return None
         try:
-            recs, times, z, lat, lon = self.svc.forcing(*cell, now=utc)
+            recs, times, z, lat, lon = self.svc.forcing(*cell, now=utc, paired=True)
         except Exception as e:
             self.fail_at[cell, hour] = self.clock() + RETRY_S
             log.info("road state forcing at %s: %s", cell, e)
             return None
-        return recs, snow.hour_index(times, utc), z, round(lat * 100), snow.regime_at(lat, lon), hour, True
+        regime, complete = snow.regime_lookup(lat, lon)
+        digest = hashlib.sha256(recs.astype("<i4", copy=False).tobytes()).digest()
+        upto = snow.hour_index(times, utc)
+        return recs, upto, z, round(lat * 100), regime, (hour, upto, digest, z, round(lat * 100), regime), complete
 
     def _outputs(self, sites, utc):
         by_cell = {}
@@ -245,6 +254,8 @@ class RoadState:
             if forcing is None:
                 continue
             recs, upto, z, lat, regime, token, complete = forcing
+            if not complete:
+                continue
             due = []
             for key in sorted(by_cell[cell]):
                 site = (cell, *key)
@@ -254,7 +265,7 @@ class RoadState:
                 else:
                     due.append(key)
             if due:
-                results = _ef().roadstate_eval(recs, upto, z, lat, regime, due)
+                results = _ef().roadstate_eval(recs, upto, z, lat, regime, due, not self.field)
                 self.stats["evals"] += len(due)
                 for key, result in zip(due, results):
                     site = (cell, *key)
@@ -286,6 +297,9 @@ class RoadState:
         ef = _ef()
         patches = {c: {(gx, gy) for gx, gy, _ in geotiles.tiles_near(p.frame, p.x, p.y, PATCH_M)}
                    for c, p in poses.items()}
+        for c, p in poses.items():
+            if p.camera is not None:
+                patches[c].update((gx, gy) for gx, gy, _ in geotiles.tiles_near(p.frame, *p.camera, PATCH_M))
         near = set().union(*held.values(), *patches.values())
         order = tuple(sorted(near))
         halo = self._halo(order)
@@ -296,22 +310,33 @@ class RoadState:
         index = {site: i for i, site in enumerate(outputs)}
         positions = {k: i for i, k in enumerate(halo)}
         offsets = [self._edge_offset(k, sites[k][0]) for k in halo] if self.field == "edge" else None
-        smooth = ef.roadstate_targets(halo, list(outputs.values()), [index.get(sites[k], len(index)) for k in halo],
-                                      sec, 0 if self.field else DELAY_MAX_S, [positions[k] for k in order], offsets)
+        smooth = ef.roadstate_targets(halo, list(outputs.values()), [index.get(self.sites.get(k), len(index)) for k in halo],
+                                      sec, [positions[k] for k in order], offsets)
         ordinary = set().union(*(p for c, p in patches.items() if c not in cover))
         players = sorted({p.tile for p in poses.values()})
         with self.lock:
-            shown = [self.tiles.get(k, {}).get("shown", zero) for k in order]
-        targets = [row[:-1] for row in smooth]
+            old = self.tiles.copy()
+        shown = [old.get(k, {}).get("shown", zero) for k in order]
         ordinary.update(set().union(*(keys for c, keys in held.items() if c not in cover)))
         covered = set().union(*(patches[c] for c in cover if c in patches)) - ordinary
-        urgent = [k in covered and sites[k] in outputs for k in order]
-        new, changed = ef.roadstate_ease(order, shown, targets, [True] * len(order), urgent, players,
-                                         SWAPS_PER_TICK, int(utc))
-        staged = {k: {"shown": levels, "target": target, "wet": row[-1]}
-                  for k, levels, target, row in zip(order, new, targets, smooth)}
+        n = len(zero)
+        valid = [row[-1] == ef.ROADSTATE_WET_STEPS for row in smooth]
+        urgent = [k in covered and ok for k, ok in zip(order, valid)]
+        # The hourly key always uses the current canonical vector. The clock,
+        # cover and budget only select the presentation to deliver.
+        delivery = [row[:n] if u or self.field or sec >= ef.roadstate_delay_s(*k, DELAY_MAX_S)
+                    else row[n:2*n] for k, u, row in zip(order, urgent, smooth)]
+        new, changed, self.cursor = ef.roadstate_ease(order, shown, delivery, valid, urgent, players,
+                                                      SWAPS_PER_TICK, self.cursor)
+        staged = {k: {"shown": levels, "target": row[:n], "wet": row[-2]}
+                  for k, levels, row, ok in zip(order, new, smooth, valid) if ok}
+        for k, ok in zip(order, valid):
+            if not ok and k in old:
+                staged[k] = old[k]
         self.stats["ticks"] += 1
         self.stats["changes"] += len(changed)
+        for c, patch in patches.items():
+            patch.update(held.get(c, ()))
         return [order[i] for i in changed], patches, staged
 
     def drop_connection(self, conn):
