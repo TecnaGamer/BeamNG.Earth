@@ -27,6 +27,10 @@ radio = { path = "../radio", optional = true, default-features = false, features
 [features]
 audio = ["dep:cpal"]
 radio = ["audio", "dep:radio"]
+# Tests and measurements only, never in a release build: the radio's offline fixture transport (files from memory, a
+# fixed-address resolver) behind `live-serve --radio-fixture DIR` and `radio-probe --fixture DIR`. Without it both
+# flags are refused (tools/build_weathersynth.py --check runs the packaged binary to make sure).
+radio-fixture = ["radio", "radio/fixture"]
 
 [profile.release]
 # Keep panic unwinding so the radio decoder can contain a packet panic within its slot.

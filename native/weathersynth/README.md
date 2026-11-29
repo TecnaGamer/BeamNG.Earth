@@ -22,6 +22,12 @@ Earth Radio (`--features radio`; it turns on `audio`) adds `native/radio`'s stre
 the release builds use `--features audio,radio` (tools/build_weathersynth.py). It builds exactly like `audio` on every
 target below, ring under zig / mingw included. No new crate came in with S6.
 
+`--features radio-fixture` (tests and measurements only, **never in a release build**) adds the radio's offline
+fixture stations: files served from memory and a resolver that answers every name with one address, behind
+`live-serve --radio-fixture` and `radio-probe --fixture`. Without it both flags are refused before anything opens;
+`tools/build_weathersynth.py --check` and the CI job run the packaged binary to make sure. Tests:
+`cargo test --release --locked --features audio,radio,radio-fixture`.
+
 ### Normal and CI builds (no vendor folder)
 
 ```
@@ -74,8 +80,8 @@ Sizes with the radio (S6, 2026-11-29; zig builds of this tree, the same commands
 
 | Target | `audio` | `audio,radio` | Change |
 |---|---|---|---|
-| Linux, glibc 2.35 (newest symbol GLIBC_2.34; NEEDED unchanged: libasound.so.2, libm, libc, ld-linux) | 2,306,864 B | 5,092,456 B | +2.79 MB |
-| Windows gnu | 2,922,496 B | 6,078,976 B | +3.16 MB |
+| Linux, glibc 2.35 (newest symbol GLIBC_2.34; NEEDED unchanged: libasound.so.2, libm, libc, ld-linux) | 2,306,864 B | 5,017,704 B | +2.71 MB |
+| Windows gnu | 2,922,496 B | 6,015,488 B | +3.09 MB |
 
 New Windows imports, both from ring's getrandom: `bcrypt.dll` (`BCryptGenRandom`) and `ADVAPI32.dll`
 (`SystemFunction036`, its fallback). Nothing else is new: no WinRT activation, no network DLL beyond WS2_32.
@@ -156,7 +162,9 @@ A build without the `radio` feature ignores them; they are never read as weather
   DNS (every address public) before any connect.
 - **Slots** (at most 3, one thread each, normal priority): `radio::stream::station` opens the URLs in order (sniff,
   pls / m3u, HLS with TS demux, ICY titles cleaned), decodes into the slot's 2 s ring. A failed slot is retried after
-  2, 5, 15, 30 and 60 s with the next URL first, then stays failed until its key or URLs change.
+  2, 5, 15, 30 and 60 s with the next URL first, then stays failed until its key or URLs change; a minute of healthy
+  playback gives the retries back. HLS has no lifetime request cap: the open's traversal is bounded (48 requests),
+  playback by a rolling 120 fetches a minute (a two-hour simulated live session is a test).
 - **The mix:** the worker's `Mixer` sums the voices at their gains (each ramped over 150 ms: the handoff crossfade with
   both decoders running; a warm voice decodes at gain 0), runs the receiver (`radio::dsp`: FM blend, hiss, AM band,
   heterodyne, soft mute, tone), then scales by music x vol, the fade and the ducks. A stream underrun ramps that voice
@@ -171,10 +179,14 @@ A build without the `radio` feature ignores them; they are never read as weather
 - **State line:** `"radio": {"on", "slots": [{slot, key, st (connecting / buffering / playing / rebuffering / failed /
   closed), codec, sr, ch, buf (s), url, hls, tries, reason}], "rt": {key: ICY title}, "underruns", "contended", "lines",
   "badLines", "dropped"}`. Reasons are fixed words (`http 404`, `refused nonpublic`, `timeout`, `not audio`, ...).
-- **`--radio-fixture DIR`** (tests, BNE_RADIO_TEST=fixture): every station is served offline from DIR's files, read
+- **Output never blocks the loop:** the state line goes to a writer thread through a one-line slot (the newest replaces
+  an unsent one) and log lines through a bounded queue (outlet.rs), so a parent that stops reading stdout or stderr
+  cannot hold up the heartbeat fade, the slot closes or the EOF exit (tested with a stalled reader).
+- **`--radio-fixture DIR`** (feature `radio-fixture`; tests, BNE_RADIO_TEST=fixture): every station is served offline from DIR's files, read
   once at start. A URL's path names the file (`http://fixture.example/tone.mp3`); audio files loop as a live stream
   with an ICY title, playlists and segments are served once. URLs still pass urlrule.
-- **`weathersynth radio-probe [--seconds N] [--gap S] (--fixture DIR [--loop] | URL ...)`**: each station through the
+- **`weathersynth radio-probe [--seconds N] [--gap S] (--fixture DIR [--loop] | URL ...)`** (`--fixture` needs
+  `radio-fixture`): each station through the
   same path (urlrule, client or fixture, decoder, receiver, the mixer pulled in real time) with no device. One JSON line
   per station (state, codec, first audio, underruns, the process CPU share on Linux), then a summary.
 
@@ -387,16 +399,19 @@ Commands:
   (`outbus::Limiter2`) holds both, then a soft clip and a resampler per channel. A device with one channel gets the
   mean, more than two get left, right and the mean. With the radio silent the output is bit-identical to the mono bus
   before S6 (`the_weather_only_bus_is_bit_identical_to_the_mono_bus`, at 44.1 / 48 / 96 kHz, 1 / 2 / 6 channels).
+- **The error callback writes nothing:** a stream error moves into a tried slot (no allocation, no stderr lock on
+  cpal's thread); the control loop logs it before it reopens the device (`the_error_callback_never_writes`).
 - **No WinRT classes.** windows-core's registration-free WinRT fallback would search for `<Namespace>.dll`; it is
   linked but never reached.
 
 ## Checks
 
-- `cargo test --release --locked --features audio,radio`: the ISO 9613-1 table, the N-wave spectrum, output-only
+- `cargo test --release --locked --features audio,radio,radio-fixture`: the ISO 9613-1 table, the N-wave spectrum, output-only
   streams, the audio ring, the JSON line reader, the thunder bus (hint / final / late / kind change), the live mix,
   and the radio: the line's validation, the weather-only bus bit for bit, the radio and the weather under one limiter,
   no allocation in the radio mix, the music volume, the hung-game fade and slot close, the slot lifecycle and a
-  handoff crossfade without a click (clickcheck.rs) on the fixture transport, retries.
+  handoff crossfade without a click (clickcheck.rs) on the fixture transport, retries and their reset, one title per
+  station, a stalled stdout reader.
 - `weathersynth storm-dump` against `tools/storm_dump.lua`, run under LuaJIT on the weather branch's storm.lua. The
   strike lattice must match byte for byte.
 - `weathersynth live-bench` and `thunder-bench`: the live engine's CPU cost, with no device.

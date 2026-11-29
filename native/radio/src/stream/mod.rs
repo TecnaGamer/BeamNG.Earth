@@ -3,10 +3,11 @@
 //!
 //! Per slot thread: resolve and check ([`crate::urlrule`]), connect to the checked address, TLS with SNI set to the
 //! host name (rustls, ring, webpki-roots; never a skip-verify option), GET, redirects by hand (each hop checked
-//! again), sniff, playlist or HLS, decode into the slot's PCM ring ([`station`], S6). [`fixture`] serves the same
-//! path from files in memory for offline tests and measurements.
+//! again), sniff, playlist or HLS, decode into the slot's PCM ring ([`station`], S6). `fixture` (feature `fixture`,
+//! never in a release build) serves the same path from files in memory for offline tests and measurements.
 
 pub mod decode;
+#[cfg(any(test, feature = "fixture"))]
 pub mod fixture;
 pub mod hls;
 pub mod http;

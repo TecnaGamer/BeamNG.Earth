@@ -11,6 +11,10 @@
 //!   without end. With `Icy-MetaData: 1` (the stream client always asks) a `StreamTitle='<name>'` block follows
 //!   every [`ICY_INTERVAL`] audio bytes. Other files (playlists, HLS segments), and audio when not looped, are served
 //!   once with their length, keep-alive.
+//! - For long simulated sessions (tests): a virtual clock that waits advance at once, and a live HLS playlist made
+//!   from the clock (a sliding window of segments that all serve one file).
+//!
+//! Feature `fixture` only: never in a release build.
 //!
 //! [`Attempt::get`]: super::http::Attempt::get
 
@@ -20,8 +24,9 @@ use std::collections::BTreeMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::Path;
-use std::sync::Arc;
-use std::time::Instant;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 pub const MAX_FILES: usize = 256;
 pub const MAX_FILE_BYTES: u64 = 16 * 1024 * 1024;
@@ -55,9 +60,19 @@ fn content_type(name: &str) -> &'static str {
     }
 }
 
+struct Live {
+    name: String,
+    segment: Arc<[u8]>,
+    target_s: u64,
+}
+
 struct Files {
     files: BTreeMap<String, Arc<[u8]>>,
     looped: bool,
+    /// a virtual clock: its start and how far waits have moved it
+    clock: Option<(Instant, Mutex<Duration>)>,
+    live: Option<Live>,
+    requests: AtomicU64,
 }
 
 #[derive(Clone)]
@@ -93,7 +108,29 @@ impl FixtureTransport {
             .take(MAX_FILES)
             .map(|(n, b)| (n, Arc::from(b)))
             .collect();
-        Self(Arc::new(Files { files, looped }))
+        Self(Arc::new(Files { files, looped, clock: None, live: None, requests: AtomicU64::new(0) }))
+    }
+
+    /// A simulated session: a virtual clock (every wait returns at once and moves it), and `name` a live HLS media
+    /// playlist of the clock's last five `target_s` segments, `lseg<sequence>.aac`, each serving `segment`.
+    pub fn simulated_live_hls(name: &str, segment: Vec<u8>, target_s: u64) -> Self {
+        Self(Arc::new(Files {
+            files: BTreeMap::new(),
+            looped: false,
+            clock: Some((Instant::now(), Mutex::new(Duration::ZERO))),
+            live: Some(Live { name: name.to_owned(), segment: Arc::from(segment), target_s: target_s.max(1) }),
+            requests: AtomicU64::new(0),
+        }))
+    }
+
+    /// The virtual time passed (zero without a virtual clock).
+    pub fn elapsed(&self) -> Duration {
+        self.0.clock.as_ref().map_or(Duration::ZERO, |(_, d)| *d.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// The requests answered so far.
+    pub fn requests(&self) -> u64 {
+        self.0.requests.load(Ordering::Relaxed)
     }
 
     /// The file names, sorted.
@@ -117,6 +154,46 @@ impl Transport for FixtureTransport {
     type Connection = FixtureConnection;
     fn connect(&self, _: CheckedAddr, _: Instant) -> io::Result<FixtureConnection> {
         Ok(FixtureConnection { files: self.0.clone(), reply: None })
+    }
+    fn now(&self) -> Instant {
+        match &self.0.clock {
+            Some((start, d)) => *start + *d.lock().unwrap_or_else(|e| e.into_inner()),
+            None => Instant::now(),
+        }
+    }
+    fn wait_until(&self, until: Instant) {
+        match &self.0.clock {
+            Some((start, d)) => {
+                let mut d = d.lock().unwrap_or_else(|e| e.into_inner());
+                *d = (*d).max(until.saturating_duration_since(*start));
+            }
+            None => std::thread::sleep(until.saturating_duration_since(Instant::now())),
+        }
+    }
+}
+
+impl Files {
+    fn now_s(&self) -> u64 {
+        self.clock.as_ref().map_or(0, |(_, d)| d.lock().unwrap_or_else(|e| e.into_inner()).as_secs())
+    }
+
+    /// The live playlist or one of its segments.
+    fn live(&self, name: &str) -> Option<(Arc<[u8]>, &'static str)> {
+        let live = self.live.as_ref()?;
+        if name == live.name {
+            let newest = self.now_s() / live.target_s;
+            let first = newest.saturating_sub(4);
+            let mut m = format!(
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MEDIA-SEQUENCE:{first}\n",
+                live.target_s
+            );
+            for k in first..=newest {
+                m.push_str(&format!("#EXTINF:{}.0,\nlseg{k}.aac\n", live.target_s));
+            }
+            return Some((Arc::from(m.into_bytes()), "application/vnd.apple.mpegurl"));
+        }
+        let k: u64 = name.strip_prefix("lseg")?.strip_suffix(".aac")?.parse().ok()?;
+        (k <= self.now_s() / live.target_s).then(|| (live.segment.clone(), "audio/aac"))
     }
 }
 
@@ -164,6 +241,19 @@ impl Connection for FixtureConnection {
         let path = target.split('?').next().unwrap_or("");
         let name = path.strip_prefix('/').unwrap_or("");
         let icy_asked = text.contains("\r\nIcy-MetaData: 1\r\n");
+        self.files.requests.fetch_add(1, Ordering::Relaxed);
+        if let Some((body, ctype)) = valid_name(name).then(|| self.files.live(name)).flatten() {
+            self.reply = Some(Reply {
+                head: format!("HTTP/1.1 200 OK\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n\r\n", body.len())
+                    .into_bytes(),
+                body,
+                at: 0,
+                looped: false,
+                meta: None,
+                part: Part::Head(0),
+            });
+            return Ok(());
+        }
         let found = valid_name(name).then(|| self.files.files.get(name)).flatten();
         self.reply = Some(match found {
             None => Reply {

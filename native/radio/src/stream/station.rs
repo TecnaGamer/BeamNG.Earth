@@ -17,15 +17,21 @@ use super::limits::invalid;
 use super::slot::SlotWorker;
 use super::{hls, icy, playlist, sniff, ts};
 use crate::urlrule::{Resolver, StreamUrl, UrlError};
+use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// URLs tried per open (the voice line's cap).
 pub const MAX_URLS: usize = 4;
-/// Requests one open may make: redirects, playlists, and for HLS every reload and segment (keep-alive keeps the
-/// dials low; the per-slot HLS dial budget and the byte-rate limits still apply). About an hour of 6 s segments.
-pub const STATION_REQUESTS: u32 = 1500;
+/// Requests one open may make before audio plays: redirects, playlists and playlist entries, the HLS master and
+/// media playlists (each nested open shares it).
+pub const OPEN_REQUESTS: u32 = 48;
+/// During HLS playback: every reload or segment fetch may use this many requests (redirects, a replayed idle
+/// connection), and at most HLS_REQUESTS_PER_MIN fetches start in any rolling minute (more wait; a 1 s target duration
+/// needs about 60 segments and 120 reloads a minute at most). No lifetime cap: a healthy live stream plays for hours.
+pub const HLS_FETCH_REQUESTS: u32 = 8;
+pub const HLS_REQUESTS_PER_MIN: usize = 120;
 /// Audio bytes read before the sniffer decides (more after a leading ID3 tag, up to the sniffer's 64 KiB).
 pub const PREFIX_BYTES: usize = 8 * 1024;
 /// The HLS variant floor (bit/s): the lowest variant at or above it, else the highest below.
@@ -167,7 +173,7 @@ where
     T::Connection: Send,
     R: Resolver + Send + Sync,
 {
-    let mut attempt = match worker.http_attempt_with(transport, resolver, STATION_REQUESTS) {
+    let mut attempt = match worker.http_attempt_with(transport, resolver, OPEN_REQUESTS) {
         Ok(a) => a,
         Err(e) => {
             let r = classify(&e);
@@ -337,6 +343,7 @@ where
         segment: Vec::new(),
         pos: 0,
         skipped: 0,
+        recent: VecDeque::with_capacity(HLS_REQUESTS_PER_MIN),
     }))
 }
 
@@ -458,6 +465,29 @@ struct HlsReader<'a, T: Transport, R> {
     segment: Vec<u8>,
     pos: usize,
     skipped: u32,
+    /// the start times of the fetches in the last minute (the rolling rate)
+    recent: VecDeque<Instant>,
+}
+
+impl<T: Transport, R: Resolver> HlsReader<'_, T, R> {
+    /// Before each reload or segment fetch: wait while HLS_REQUESTS_PER_MIN fetches started in the last minute, then
+    /// give this fetch its requests.
+    fn pace(&mut self) -> io::Result<()> {
+        let minute = Duration::from_secs(60);
+        loop {
+            let now = self.attempt.now();
+            while self.recent.front().is_some_and(|t| now.saturating_duration_since(*t) >= minute) {
+                self.recent.pop_front();
+            }
+            if self.recent.len() < HLS_REQUESTS_PER_MIN {
+                self.recent.push_back(now);
+                self.attempt.ensure_requests(HLS_FETCH_REQUESTS);
+                return Ok(());
+            }
+            let oldest = self.recent[0];
+            self.attempt.pause((oldest + minute).saturating_duration_since(now).max(Duration::from_millis(10)))?;
+        }
+    }
 }
 
 fn reload_wait(target: Duration) -> Duration {
@@ -492,6 +522,7 @@ impl<T: Transport, R: Resolver> Read for HlsReader<'_, T, R> {
             match next {
                 Some((uri, duration, mark)) => {
                     self.last = Some(mark);
+                    self.pace()?;
                     let fetched = self.media_url.join(&uri).map_err(io::Error::other).and_then(|url| {
                         let kind = BodyKind::Segment {
                             duration,
@@ -516,6 +547,7 @@ impl<T: Transport, R: Resolver> Read for HlsReader<'_, T, R> {
                 }
                 None => {
                     self.attempt.pause(reload_wait(self.media.target_duration))?;
+                    self.pace()?;
                     let body = self.attempt.get(&self.media_url, BodyKind::M3u8)?.into_bytes()?;
                     match hls::parse(&body, self.depth).map_err(hls_error)? {
                         hls::Playlist::Media(m) => self.media = m,
@@ -532,6 +564,7 @@ mod tests {
     use super::*;
     use crate::stream::fixture::{FixtureResolver, FixtureTransport};
     use crate::stream::slot::{Slot, State};
+    use std::time::Instant;
 
     fn url(s: &str) -> StreamUrl {
         StreamUrl::parse(s).unwrap()
@@ -607,7 +640,8 @@ mod tests {
         assert_eq!(rep.url, Some(0));
         assert!(!rep.hls);
         assert_eq!(st, State::Failed(Failure::EndOfStream), "played to the end");
-        assert!(frames > 44_100 * 4, "{frames} frames of 4.8 s");
+        // (drained faster than real time, a rebuffer at the end can drop the last ring of under 1.5 s: S4's rule)
+        assert!(frames > 44_100 * 3, "{frames} frames of 4.8 s");
     }
 
     #[test]
@@ -662,7 +696,7 @@ mod tests {
         );
         assert_eq!(r, Ok(()));
         assert!(rep.hls && rep.url == Some(0));
-        assert!(frames > 44_100 * 4, "three 1.6 s segments: {frames}");
+        assert!(frames > 44_100 * 3, "three 1.6 s segments (less a final rebuffer): {frames}");
     }
 
     #[test]
@@ -670,6 +704,51 @@ mod tests {
         let media = b"#EXTM3U\n#EXT-X-TARGETDURATION:2\n#EXT-X-KEY:METHOD=AES-128,URI=\"k\"\n#EXTINF:1.6,\nseg.aac\n".to_vec();
         let (r, rep, _, _) = run(vec![("enc.m3u8", media)], &["http://s7.fixture.example/enc.m3u8"]);
         assert_eq!((r, rep.reason), (Err(Failure::Connection), Some(Reason::Hls)));
+    }
+
+    #[test]
+    fn a_two_hour_live_hls_session_keeps_playing() {
+        // a healthy live HLS station (6 s target, a five-segment window) on a virtual clock: two hours of reloads and
+        // segments, far more requests than the open's budget, never a failure, the rolling rate kept
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        // (a short segment: the first 10 ADTS frames, 0.46 s, keeps the decoding cheap)
+        let mut cut = 0;
+        for _ in 0..10 {
+            cut += crate::stream::sniff::adts(&AAC[cut..]).unwrap().len;
+        }
+        let fx = FixtureTransport::simulated_live_hls("live.m3u8", AAC[..cut].to_vec(), 6);
+        let mut slot = Slot::default();
+        let worker = slot.connect();
+        let tap = slot.tap().unwrap();
+        let report = std::sync::Arc::new(Mutex::new(Report::default()));
+        let (fx2, r2) = (fx.clone(), report.clone());
+        let h = std::thread::spawn(move || {
+            play(worker, &[url("http://hls.fixture.example/live.m3u8")], fx2, FixtureResolver, &r2)
+        });
+        let t0 = Instant::now();
+        let mut block = vec![[0.0f32; 2]; 8192];
+        let mut frames = 0usize;
+        let mut minute = (Duration::ZERO, 0u64);
+        let mut busiest = 0u64;
+        while fx.elapsed() < Duration::from_secs(2 * 3600) {
+            assert!(t0.elapsed() < Duration::from_secs(120), "slow: {:?} simulated", fx.elapsed());
+            assert!(!h.is_finished(), "the stream ended at {:?}: {:?}", fx.elapsed(), lock(&report));
+            if let Some(n) = tap.try_pull(&mut block) {
+                frames += n;
+            }
+            let e = fx.elapsed();
+            if e >= minute.0 + Duration::from_secs(60) {
+                busiest = busiest.max(fx.requests() - minute.1);
+                minute = (e, fx.requests());
+            }
+            std::thread::yield_now();
+        }
+        assert!(fx.requests() > 3 * OPEN_REQUESTS as u64 && fx.requests() > 1500, "{} requests", fx.requests());
+        assert!(busiest <= HLS_REQUESTS_PER_MIN as u64 + 2, "{busiest} requests in a minute");
+        assert!(frames > 44_100 * 60 * 5, "{frames} frames (1200 segments of 0.46 s)");
+        assert!(lock(&report).hls);
+        slot.stop();
+        assert_eq!(h.join().unwrap(), Err(Failure::Cancelled));
     }
 
     #[test]

@@ -49,6 +49,18 @@ def max_glibc(path):
     return max(vs) if vs else None
 
 
+def check_no_fixture(exe):
+    """The packaged binary is built without `radio-fixture` (test-only offline stations: files from memory and a
+    resolver that answers every name with one address): both of its flags must be refused before anything opens."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        for cmd in ([exe, "radio-probe", "--fixture", d], [exe, "live-serve", "--radio-fixture", d]):
+            r = subprocess.run(cmd, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+            if r.returncode == 0 or "radio-fixture" not in (r.stdout + r.stderr):
+                sys.exit(f"{exe} accepted {cmd[1]} {cmd[2]}: the packaged build must not have the radio-fixture feature")
+    print("checked: the fixture flags are refused (no radio-fixture feature)")
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="check the built binary (Linux: GLIBC <= 2.35, libasound.so.2)")
@@ -81,6 +93,8 @@ def main():
     if not IS_WIN:
         os.chmod(dst, 0o755)
     print(f"built {dst} ({os.path.getsize(dst) / 1e6:.1f} MB)")
+    if a.check:
+        check_no_fixture(dst)
     if a.check and not IS_WIN:
         g = max_glibc(dst)
         if g is None or g > LINUX_GLIBC:

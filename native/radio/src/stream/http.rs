@@ -135,6 +135,15 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         }
         self.idle.push_back(wire);
     }
+    /// The transport's clock (HLS pacing).
+    pub(super) fn now(&self) -> Instant {
+        self.transport.now()
+    }
+    /// Raise the request budget to at least `n` (each HLS fetch during playback: the open's budget bounds the
+    /// traversal, the station's rolling request rate bounds the playback).
+    pub(super) fn ensure_requests(&mut self, n: u32) {
+        self.budget.0 = self.budget.0.max(n);
+    }
     /// Wait on the transport's clock (an HLS reload), waking early on stop.
     pub(super) fn pause(&self, span: Duration) -> io::Result<()> {
         self.wait_until(self.transport.now() + span)

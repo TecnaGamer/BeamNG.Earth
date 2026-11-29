@@ -220,6 +220,8 @@ pub struct Output {
     pub error: Arc<AtomicBool>,
     /// the device's own xruns (cpal BufferUnderrun: recovered by cpal, an audible gap)
     pub xruns: Arc<AtomicU64>,
+    /// what the stream error was (set with `error`; the control thread takes and logs it)
+    pub error_what: Arc<Mutex<Option<StreamTrouble>>>,
     /// the priorities the worker and the callback thread got (prio.rs; NOT_RAISED: none)
     pub worker_prio: Arc<AtomicI32>,
     pub callback_prio: Arc<AtomicI32>,
@@ -242,6 +244,24 @@ impl Drop for Output {
     }
 }
 
+/// A stream error as the error callback saw it (moved, never formatted there).
+#[derive(Debug)]
+pub enum StreamTrouble {
+    DeviceGone,
+    Invalidated,
+    Backend(String),
+}
+
+impl std::fmt::Display for StreamTrouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StreamTrouble::DeviceGone => f.write_str("the device is no longer available"),
+            StreamTrouble::Invalidated => f.write_str("the stream configuration is no longer valid"),
+            StreamTrouble::Backend(d) => write!(f, "{d}"),
+        }
+    }
+}
+
 /// The callback's shared state (all lock-free).
 #[derive(Clone)]
 struct Cb {
@@ -250,6 +270,7 @@ struct Cb {
     frames: Arc<AtomicU32>,
     error: Arc<AtomicBool>,
     xruns: Arc<AtomicU64>,
+    error_what: Arc<Mutex<Option<StreamTrouble>>>,
     channels: usize,
     /// the callback thread's priority (raised once, on its first call: Linux; cpal's WASAPI thread is TIME_CRITICAL)
     prio: Arc<AtomicI32>,
@@ -282,15 +303,24 @@ fn build(
     cb: &Cb,
 ) -> Result<cpal::Stream, String> {
     let err_fn = {
-        let (e2, x2) = (cb.error.clone(), cb.xruns.clone());
+        let (e2, x2, t2) = (cb.error.clone(), cb.xruns.clone(), cb.error_what.clone());
         move |err: cpal::StreamError| match err {
             cpal::StreamError::BufferUnderrun => {
                 x2.fetch_add(1, Ordering::Relaxed);
             }
             other => {
-                // (once per stream: cpal's ALSA thread repeats a POLLERR on every poll until the stream is dropped)
+                // (once per stream: cpal's ALSA thread repeats a POLLERR on every poll until the stream is dropped.
+                // Nothing is written here: the error moves into a tried slot, no allocation, and the control thread
+                // logs it before it reopens the device)
                 if !e2.swap(true, Ordering::Relaxed) {
-                    eprintln!("audio stream error: {other}");
+                    if let Ok(mut w) = t2.try_lock() {
+                        *w = Some(match other {
+                            cpal::StreamError::DeviceNotAvailable => StreamTrouble::DeviceGone,
+                            cpal::StreamError::StreamInvalidated => StreamTrouble::Invalidated,
+                            cpal::StreamError::BackendSpecific { err } => StreamTrouble::Backend(err.description),
+                            cpal::StreamError::BufferUnderrun => StreamTrouble::Invalidated,
+                        });
+                    }
                 }
             }
         }
@@ -365,6 +395,7 @@ pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32, extra: O
         frames: Arc::new(AtomicU32::new(0)),
         error: Arc::new(AtomicBool::new(false)),
         xruns: Arc::new(AtomicU64::new(0)),
+        error_what: Arc::new(Mutex::new(None)),
         channels: channels as usize,
         prio: Arc::new(AtomicI32::new(crate::prio::NOT_RAISED)),
         prio_tried: Arc::new(AtomicBool::new(false)),
@@ -373,7 +404,7 @@ pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32, extra: O
     let (stream, fixed_frames) = match build(&device, &config, fmt, &cb) {
         Ok(s) => (s, Some(fixed)),
         Err(e) => {
-            eprintln!("audio: a {fixed}-frame buffer was refused ({e}); the device's default buffer instead");
+            elog!("audio: a {fixed}-frame buffer was refused ({e}); the device's default buffer instead");
             config.buffer_size = cpal::BufferSize::Default;
             (build(&device, &config, fmt, &cb)?, None)
         }
@@ -430,6 +461,7 @@ pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32, extra: O
         limited,
         error: cb.error,
         xruns: cb.xruns,
+        error_what: cb.error_what,
         worker_prio,
         callback_prio: cb.prio,
     })
@@ -621,6 +653,15 @@ mod tests {
     }
 
     #[test]
+    fn the_error_callback_never_writes() {
+        // (cpal's error callback runs on its audio thread: no stdout / stderr write anywhere in this file)
+        let src = include_str!("audio.rs");
+        for w in [["eprint", "ln!"].concat(), ["print", "ln!"].concat(), ["eprint", "!("].concat()] {
+            assert!(!src.contains(&w), "audio.rs writes with {w}");
+        }
+    }
+
+    #[test]
     fn fill_target_grows_and_caps() {
         assert_eq!(super::fill_target(1024, 0, 11025), 3072, "ALSA 1024: the callback and the 2048-frame margin");
         assert_eq!(super::fill_target(256, 0, 11025), 2304, "a small callback: the margin still");
@@ -740,23 +781,30 @@ mod tests {
     #[cfg(feature = "radio")]
     #[test]
     fn the_radio_mix_never_allocates() {
-        // the worker's radio path (the mixer's tried locks, the slot pulls, the receiver, the gains) and the stereo
-        // bus, with a real slot decoding a looped tone (its decoder thread allocates; this thread must not)
+        // the worker's radio path (the mixer's tried locks, the slot pull, the receiver, the gains and ducks) and the
+        // stereo bus, with a real slot decoding a looped tone on its own thread (which allocates; this one must not)
         use super::BusSource;
-        use crate::radiolive::{tests as rt, Mixer, RadioLive};
-        let _g = rt::SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-        let mut r = RadioLive::new(rt::fixture(), 11);
-        let j = crate::proto::parse(
-            r#"{"on":true,"voices":[{"slot":0,"key":"rg:alloc","urls":["http://alloc.fixture.example/a.mp3"],"gain":1}],"rf":{"band":"FM","present":true,"q":0.6,"stereo":1},"ducks":[{"flash":0,"t0":0.5,"depth":-6}]}"#,
-        )
-        .unwrap();
-        r.apply(crate::radiolive::parse(&j).unwrap(), std::time::Instant::now());
+        use crate::radiolive::{shared_with_tap, Mixer};
+        use radio::stream::slot::{Slot, State};
+        let mut slot = Slot::default();
+        let worker = slot.connect();
+        let tap = slot.tap().unwrap();
+        struct Looped(&'static [u8], usize);
+        impl std::io::Read for Looped {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = out.len().min(self.0.len() - self.1);
+                out[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+                self.1 = (self.1 + n) % self.0.len();
+                Ok(n)
+            }
+        }
+        let dec = std::thread::spawn(move || worker.run(Looped(include_bytes!("../../radio/tests/fixtures/tone.mp3"), 0)));
         let t = std::time::Instant::now();
-        while !r.state_json().contains("\"st\":\"playing\"") {
-            assert!(t.elapsed().as_secs() < 10, "{}", r.state_json());
+        while slot.status().state != State::Playing {
+            assert!(t.elapsed().as_secs() < 10);
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
-        let mut m = Mixer::new(r.shared().clone(), 11);
+        let mut m = Mixer::new(shared_with_tap(tap), 11);
         let mut out = vec![[0.0f32; 2]; 512];
         let src = vec![0.1f32; 512];
         let mut sb = super::StereoBus::new(48000.0);
@@ -770,7 +818,7 @@ mod tests {
             }
         };
         // (warm-up: the resamplers' queues reach their steady size)
-        for _ in 0..200 {
+        for _ in 0..100 {
             pass(&mut m, &mut sb, &mut frame);
         }
         let before = ALLOCS.with(|c| c.get());
@@ -779,7 +827,8 @@ mod tests {
         }
         assert_eq!(ALLOCS.with(|c| c.get()), before, "the radio mix or the stereo bus allocated");
         assert!(frame.iter().any(|v| v.abs() > 0.01));
-        r.stop_all(std::time::Instant::now());
+        slot.stop();
+        let _ = dec.join();
     }
 
     #[test]

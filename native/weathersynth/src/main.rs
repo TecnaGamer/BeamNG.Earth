@@ -34,6 +34,9 @@
 //!   weathersynth rainb-live-calibrate                 its level tables (printed as Rust, pasted into rainb_live.rs)
 //!   weathersynth click-check [--segments S] [--skip S] FILE.wav ...   jumps, HF spikes, block level steps (clickcheck.rs)
 
+#[macro_use]
+#[cfg_attr(not(feature = "audio"), allow(dead_code, unused_macros))]
+mod outlet;  // (first: its elog! macro is used by the modules below)
 mod analyze;
 #[cfg(feature = "audio")]
 mod audio;

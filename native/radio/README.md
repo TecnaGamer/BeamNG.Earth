@@ -24,9 +24,12 @@ HLS (master, media, segments from the live edge; TS demuxed to ADTS, packed audi
 fMP4 refused), ICY metadata removed (titles cleaned into the `Report`), and the decoder into the slot's ring. A URL
 that never reaches the decoder moves on to the next; reasons are a fixed vocabulary (`Reason`), never peer text.
 `stream::slot::Tap` is the audio worker's handle on one connect generation: `try_pull` / `try_status` only try the
-PCM lock and never allocate. `stream::fixture` serves the same path offline from files read into memory once (tests,
-`radio-probe --fixture`, `live-serve --radio-fixture`): a name grammar, no disk access after the start, and a
-resolver that answers one public address that is never dialled.
+PCM lock and never allocate. `stream::fixture` (feature `fixture`, never in a release build) serves the same path offline from files read into
+memory once (tests, `radio-probe --fixture`, `live-serve --radio-fixture`): a name grammar, no disk access after the
+start, a resolver that answers one public address that is never dialled, and for long simulations a virtual clock
+with a live HLS playlist. Request budgets: an open's traversal (redirects, playlists, entries, the HLS master and
+media playlists) has 48 requests; HLS playback has no lifetime cap, only a rolling 120 fetches a minute with up to 8
+requests each.
 
 ## Directory and tuner limits
 

@@ -35,6 +35,7 @@ use radio::dsp::{Controls as Rf, Receiver};
 use radio::key::StationKey;
 use radio::propagation::Service;
 use radio::stream::decode::{Codec, Failure, OUTPUT_RATE};
+#[cfg(feature = "radio-fixture")]
 use radio::stream::fixture::{FixtureResolver, FixtureTransport};
 use radio::stream::http::TcpTransport;
 use radio::stream::slot::{Slot, State, Tap};
@@ -62,6 +63,9 @@ pub const LEVEL_SMOOTH_S: f64 = 0.05;
 /// A failed slot (its voice still wanted) is opened again after these waits, the next URL first; then it stays failed
 /// until its key or URLs change.
 pub const RETRY_S: [f64; 5] = [2.0, 5.0, 15.0, 30.0, 60.0];
+/// A slot playing this long without a failure has its retries back (a healthy station is never given up on for
+/// failures hours apart).
+pub const HEALTHY_S: f64 = 60.0;
 pub const BLOCK: usize = 512;
 const FS: f32 = OUTPUT_RATE as f32;
 const SPINS: usize = 64;
@@ -372,12 +376,15 @@ impl BusSource for Mixer {
 
 // ---------------------------------------------------------------- the main loop's side
 
-/// Where the slots connect: the network (urlrule's system resolver, TCP + rustls) or the offline fixture files.
+/// Where the slots connect: the network (urlrule's system resolver, TCP + rustls), or (feature `radio-fixture`,
+/// never in a release build) the offline fixture files.
 #[derive(Clone)]
 pub enum Net {
     System,
+    #[cfg(feature = "radio-fixture")]
     Fixture(FixtureTransport),
 }
+
 
 impl Net {
     fn spawn(&self, name: String, worker: radio::stream::slot::SlotWorker, urls: Vec<StreamUrl>, report: Arc<Mutex<Report>>) {
@@ -391,12 +398,13 @@ impl Net {
                         Err(Failure::Connection)
                     }
                 },
+                #[cfg(feature = "radio-fixture")]
                 Net::Fixture(fx) => station::play(worker, &urls, fx, FixtureResolver, &report),
             };
         });
         // (no thread: the worker was dropped with the closure, the slot reads Failed(Cancelled) and is retried)
         if let Err(e) = r {
-            eprintln!("live-serve: radio: no slot thread: {e}");
+            elog!("live-serve: radio: no slot thread: {e}");
         }
     }
 }
@@ -412,6 +420,8 @@ struct SlotCtl {
     /// closed by a hang or a long quiet: reopened by the next good line
     parked: bool,
     connects: u64,
+    /// when the main loop first saw it playing since its last failure or open
+    playing_since: Option<Instant>,
 }
 
 pub struct RadioLive {
@@ -479,8 +489,9 @@ impl RadioLive {
         s.retry_at = None;
         s.parked = false;
         s.connects += 1;
+        s.playing_since = None;
         let _ = now;
-        eprintln!("live-serve: radio: slot {i} opens {:?} ({} URLs, try {})", want.key.as_str(), urls.len(), s.tries + 1);
+        elog!("live-serve: radio: slot {i} opens {:?} ({} URLs, try {})", want.key.as_str(), urls.len(), s.tries + 1);
         self.net.spawn(format!("radio-slot{i}"), worker, urls, s.report.clone());
     }
 
@@ -541,18 +552,29 @@ impl RadioLive {
                     s.slot.stop();
                     s.parked = true;
                     changed = true;
-                    eprintln!("live-serve: radio: slot {i} closed ({})", if since > HANG_CLOSE_S { "no radio line" } else { "quiet" });
+                    elog!("live-serve: radio: slot {i} closed ({})", if since > HANG_CLOSE_S { "no radio line" } else { "quiet" });
                 }
                 continue;
             }
             if s.parked {
                 continue;
             }
-            if let State::Failed(f) = s.slot.status().state {
+            let state = s.slot.status().state;
+            match state {
+                State::Playing | State::Rebuffering => {
+                    let since = *s.playing_since.get_or_insert(now);
+                    if s.tries > 0 && secs(since, now) >= HEALTHY_S && state == State::Playing {
+                        elog!("live-serve: radio: slot {i} healthy for {HEALTHY_S:.0} s; its retries are back");
+                        s.tries = 0;
+                    }
+                }
+                _ => s.playing_since = None,
+            }
+            if let State::Failed(f) = state {
                 match s.retry_at {
                     None if s.tries < RETRY_S.len() => {
                         let why = lock(&s.report).reason.map(|r| r.word()).unwrap_or_else(|| failure_word(f));
-                        eprintln!("live-serve: radio: slot {i} failed ({why}); again in {:.0} s", RETRY_S[s.tries]);
+                        elog!("live-serve: radio: slot {i} failed ({why}); again in {:.0} s", RETRY_S[s.tries]);
                         s.retry_at = Some(now + Duration::from_secs_f64(RETRY_S[s.tries]));
                     }
                     Some(t) if now >= t => {
@@ -635,7 +657,8 @@ impl RadioLive {
     /// The state line's `radio` part (a JSON object). Keys are ASCII (validated); titles are cleaned and quoted.
     pub fn state_json(&self) -> String {
         let mut slots = Vec::new();
-        let mut rt = Vec::new();
+        // (one title per key: two slots can carry the same station, e.g. a voice and its warm twin; the lowest slot's)
+        let mut rt: std::collections::BTreeMap<&str, String> = std::collections::BTreeMap::new();
         for (i, s) in self.slots.iter().enumerate() {
             let Some(want) = &s.want else { continue };
             let status = s.slot.status();
@@ -676,7 +699,7 @@ impl RadioLive {
             e.push('}');
             slots.push(e);
             if let Some(t) = &report.title {
-                rt.push(format!("{}:{}", crate::proto::quote(want.key.as_str()), crate::proto::quote(t)));
+                rt.entry(want.key.as_str()).or_insert_with(|| t.clone());
             }
         }
         let ld = |a: &AtomicU64| a.load(Ordering::Relaxed);
@@ -684,7 +707,7 @@ impl RadioLive {
             "{{\"on\":{},\"slots\":[{}],\"rt\":{{{}}},\"underruns\":{},\"contended\":{},\"lines\":{},\"badLines\":{},\"dropped\":{}}}",
             self.is_on(),
             slots.join(","),
-            rt.join(","),
+            rt.iter().map(|(k, t)| format!("{}:{}", crate::proto::quote(k), crate::proto::quote(t))).collect::<Vec<_>>().join(","),
             ld(&self.shared.underruns),
             ld(&self.shared.contended),
             self.lines,
@@ -705,6 +728,26 @@ fn failure_word(f: Failure) -> String {
         Failure::DecoderPanic => "decoder panic".into(),
         Failure::Cancelled => "cancelled".into(),
     }
+}
+
+/// (tests) A worker's shared state playing one tap at full gain and quality.
+#[cfg(test)]
+pub(crate) fn shared_with_tap(tap: Tap) -> Arc<Shared> {
+    let shared = Arc::new(Shared::default());
+    {
+        let mut st = lock(&shared.mix);
+        st.taps[0] = Some(tap);
+        st.ctl = Ctl {
+            level: 1.0,
+            env_target: 1.0,
+            fade_s: QUIET_FADE_S as f32,
+            gains: [1.0, 0.0, 0.0],
+            rf: Rf { band: Service::Fm, present: true, q: 0.6, stereo: 1.0, ..Rf::default() },
+            ducks: [Some(Duck { from: 0.0, t0: 0.5, depth_db: -6.0 }), None, None, None, None, None, None, None],
+        };
+    }
+    shared.wanted.store(true, Ordering::Release);
+    shared
 }
 
 // ---------------------------------------------------------------- radio-probe
@@ -730,6 +773,12 @@ pub fn probe(args: &[String]) -> Result<(), String> {
     let gap: f64 = get("--gap").map(|s| s.parse().map_err(|_| "bad --gap")).transpose()?.unwrap_or(3.1);
     let looped = args.iter().any(|a| a == "--loop");
     let (net, targets): (Net, Vec<(String, String)>) = match get("--fixture") {
+        #[cfg(not(feature = "radio-fixture"))]
+        Some(_) => {
+            let _ = looped;
+            return Err(crate::serve::NO_FIXTURE.into());
+        }
+        #[cfg(feature = "radio-fixture")]
         Some(dir) => {
             let fx = FixtureTransport::load(std::path::Path::new(&dir), looped).map_err(|e| format!("--fixture {dir}: {e}"))?;
             let names: Vec<(String, String)> = fx
@@ -924,12 +973,16 @@ pub(crate) mod tests {
         parse(j.get("radio").unwrap()).unwrap()
     }
 
+    #[cfg(feature = "radio-fixture")]
     pub(crate) const MP3: &[u8] = include_bytes!("../../radio/tests/fixtures/tone.mp3");
+    #[cfg(feature = "radio-fixture")]
     pub(crate) const OGG: &[u8] = include_bytes!("../../radio/tests/fixtures/tone.ogg");
 
+    #[cfg(feature = "radio-fixture")]
     // (the stream client's slot permits (3) and host spacing are process-wide: tests that open slots run one at a time)
     pub(crate) static SERIAL: Mutex<()> = Mutex::new(());
 
+    #[cfg(feature = "radio-fixture")]
     pub(crate) fn fixture() -> Net {
         Net::Fixture(FixtureTransport::from_files(
             [("a.mp3".to_string(), MP3.to_vec()), ("b.ogg".to_string(), OGG.to_vec())],
@@ -977,7 +1030,7 @@ pub(crate) mod tests {
         assert!(parse(&crate::proto::parse("[1]").unwrap()).is_err());
     }
 
-    fn on_line(voices: &str, extra: &str) -> RadioLine {
+    pub(crate) fn on_line(voices: &str, extra: &str) -> RadioLine {
         line(&format!(
             r#"{{"radio":{{"on":true,"music":1,"vol":1,"voices":[{voices}],"rf":{{"band":"FM","present":true,"q":1,"stereo":1}}{extra}}}}}"#
         ))
@@ -1027,6 +1080,7 @@ pub(crate) mod tests {
         assert_eq!(r.shared().blocks.load(Ordering::Relaxed), 0);
     }
 
+    #[cfg(feature = "radio-fixture")]
     #[test]
     fn a_hung_game_fades_the_radio_then_closes_and_reopens_the_slots() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1062,6 +1116,7 @@ pub(crate) mod tests {
         assert_eq!(r.slots[0].slot.status().state, State::Idle);
     }
 
+    #[cfg(feature = "radio-fixture")]
     fn wait_playing(r: &RadioLive, slots: &[usize]) {
         let t = Instant::now();
         while !slots.iter().all(|&i| r.slots[i].slot.status().state == State::Playing) {
@@ -1070,6 +1125,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "radio-fixture")]
     fn render_on(m: &mut Mixer, s: f64, out: &mut Vec<[f32; 2]>) {
         let mut b = vec![[0.0f32; 2]; BLOCK];
         for _ in 0..((s * FS as f64) as usize).div_ceil(BLOCK) {
@@ -1078,6 +1134,7 @@ pub(crate) mod tests {
         }
     }
 
+    #[cfg(feature = "radio-fixture")]
     #[test]
     fn slot_lifecycle_and_a_handoff_crossfade_without_a_click() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -1131,6 +1188,51 @@ pub(crate) mod tests {
         assert!(!r.shared().wanted.load(Ordering::Relaxed));
     }
 
+    #[cfg(feature = "radio-fixture")]
+    #[test]
+    fn two_slots_with_one_station_give_one_title() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = RadioLive::new(fixture(), 6);
+        let t0 = Instant::now();
+        let v = r#"{"slot":0,"key":"rg:twin","urls":["http://h9.fixture.example/a.mp3"],"gain":1},
+                   {"slot":2,"key":"rg:twin","urls":["http://h10.fixture.example/b.ogg"],"gain":0,"warm":true}"#;
+        r.apply(on_line(v, ""), t0);
+        let t = Instant::now();
+        while !(r.state_json().contains("a.mp3") && lock(&r.slots[2].report).title.is_some()) {
+            assert!(t.elapsed() < Duration::from_secs(10), "{}", r.state_json());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let s = r.state_json();
+        let j = crate::proto::parse(&s).unwrap();
+        match j.get("rt") {
+            Some(Json::Obj(kv)) => assert_eq!(kv, &vec![("rg:twin".to_string(), Json::Str("a.mp3".into()))], "{s}"),
+            other => panic!("{other:?}"),
+        }
+        r.stop_all(t0 + Duration::from_secs(1));
+    }
+
+    #[cfg(feature = "radio-fixture")]
+    #[test]
+    fn retries_come_back_after_a_minute_of_healthy_playback() {
+        let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        let mut r = RadioLive::new(fixture(), 4);
+        let t0 = Instant::now();
+        let v = r#"{"slot":0,"key":"rg:healthy","urls":["http://h7.fixture.example/a.mp3"],"gain":1}"#;
+        r.apply(on_line(v, ""), t0);
+        wait_playing(&r, &[0]);
+        r.slots[0].tries = 4; // (as after four failures in a row)
+        r.tick(t0 + Duration::from_secs(1));
+        assert_eq!(r.slots[0].tries, 4);
+        r.apply(on_line(v, ""), t0 + Duration::from_secs(59));
+        r.tick(t0 + Duration::from_secs(59));
+        assert_eq!(r.slots[0].tries, 4, "not yet: 58 s");
+        r.apply(on_line(v, ""), t0 + Duration::from_secs(62));
+        r.tick(t0 + Duration::from_secs(62));
+        assert_eq!(r.slots[0].tries, 0, "a minute of healthy audio gives the retries back");
+        r.stop_all(t0 + Duration::from_secs(63));
+    }
+
+    #[cfg(feature = "radio-fixture")]
     #[test]
     fn a_failed_slot_is_retried_with_the_next_url_then_given_up() {
         let _g = SERIAL.lock().unwrap_or_else(|e| e.into_inner());

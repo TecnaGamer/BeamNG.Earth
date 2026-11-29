@@ -25,6 +25,10 @@ db = ["dep:serde", "dep:serde_json"]
 # The stream client and decoder (weathersynth live-serve): HTTP/1.1 over rustls (the ring provider, webpki-roots'
 # Mozilla roots), our own playlist / HLS / TS readers, symphonia for MP3, AAC (ADTS), Ogg Vorbis and FLAC.
 stream = ["dep:rustls", "dep:ring", "dep:webpki-roots", "dep:symphonia"]
+# Test and measurement only: stream::fixture, an offline transport that serves files from memory and resolves every
+# name to one fixed address. Never in a release build (weathersynth's `radio-fixture`; tools/build_weathersynth.py
+# checks the packaged binary refuses the fixture flags).
+fixture = ["stream"]
 
 [dependencies]
 # Deterministic maths (propagation, horizon, tuner): the same pinned crate earthfast's dm.rs and weathersynth use.
