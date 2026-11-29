@@ -3355,6 +3355,7 @@ def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None
         if what == "deck" and result is not None:
             import hashlib
             result["exact_deck_hash"] = hashlib.sha256(blob).hexdigest()
+            result["exact_deck_pose"] = (e["pos"], piv)
         name = f"rx_{aid}_{tile.key}_{what}.cdae"
         _write_bytes(os.path.join(out_dir, name), blob)
         out[what] = f"{vfs_dir}/{name}"
@@ -3833,7 +3834,8 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
         if exact:
             import revisit
             with revisit.scope() as exact_reads:
-                out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q, follow, result=out)
+                out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q, follow,
+                                          result=out if isolated else None)
             if exact_reads.n or exact_reads.lidar:
                 out["exact_short"] = True
             if not isolated and follow and skin and out.get("skin") is not None:

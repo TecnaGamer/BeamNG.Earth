@@ -430,6 +430,7 @@ dependencies = [
  "intel_tex_2",
  "ispc_rt",
  "laz",
+ "libc",
  "libm",
  "num_cpus",
  "numpy",

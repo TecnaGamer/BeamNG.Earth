@@ -37,9 +37,22 @@ impl PreparedShapes {
         }
     }
 
-    fn stage(&mut self, s: &Obj<'_>, pool: &MatSlots, filename: String) -> PyResult<()> {
+    fn stage(
+        &mut self,
+        s: &Obj<'_>,
+        pool: &MatSlots,
+        filename: String,
+        aliases: Option<&BTreeMap<String, String>>,
+    ) -> PyResult<()> {
         let dir = s.getattr("out_dir")?.extract::<PathBuf>()?;
-        let src = dir.join(&filename);
+        let source = match aliases {
+            Some(files) => match files.get(&filename) {
+                Some(safe) => safe,
+                None => return Ok(()),
+            },
+            None => &filename,
+        };
+        let src = dir.join(source);
         if !src.exists() {
             return Ok(());
         }
@@ -91,10 +104,10 @@ impl PreparedShapes {
                 // A hello can report a previously unknown hold after the worker reserved this path.
                 // Keep that game's hold and let this message use its ordinary shape file.
                 if pool.held(py, n)? {
-                    if !reserve_serials {
-                        pool.published(py, n);
-                        nums.pop();
-                    }
+                    // The legacy message would already have chosen its ordinary file.
+                    // Releasing the conflicting hold later cannot grant this candidate the slot.
+                    pool.published(py, n);
+                    nums.pop();
                     continue;
                 }
                 let serial = match self.serials.remove(&n) {
@@ -155,7 +168,10 @@ pub(super) fn prepare_shapes(
     }
     let x = key.get_item(0)?;
     let y = key.get_item(1)?;
-    let mut stage = |name: &Obj<'_>| placed.stage(s, &pool, name.extract()?);
+    let aliases = if kind == "roads" && geo {
+        res.call_method1("get", ("_swap_aliases",))?.extract::<Option<BTreeMap<String, String>>>()?
+    } else { None };
+    let mut stage = |name: &Obj<'_>| placed.stage(s, &pool, name.extract()?, aliases.as_ref());
     if kind != "roads" {
         if geo && res.len()? > 4 {
             let shapes = res.get_item(4)?;
@@ -165,7 +181,7 @@ pub(super) fn prepare_shapes(
                 }
             }
         } else if !geo && matches!(kind, "bldfar" | "bldsky" | "brfar" | "bldpack") {
-            placed.stage(s, &pool, format!("{kind}_{aid}_{x}_{y}.cdae"))?;
+            placed.stage(s, &pool, format!("{kind}_{aid}_{x}_{y}.cdae"), None)?;
         }
     } else if !geo {
         for (_, name) in py
@@ -226,7 +242,7 @@ pub(super) fn prepare_shape_files(
     let mut prepared = PreparedShapes::new(&pool);
     if s.getattr("far_format")?.eq("cdae")? {
         for (_, name) in files {
-            prepared.stage(s, &pool, name.extract()?)?;
+            prepared.stage(s, &pool, name.extract()?, None)?;
         }
     }
     Ok(prepared)

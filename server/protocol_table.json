@@ -1096,7 +1096,7 @@
    "fields": {
     "anchorId": {"type": "int"},
     "gen": {"type": "int"},
-    "skins": {"type": "int"}
+    "skins": {"type": "int", "doc": "Total staged deliveries, including roads_stage_deck."}
    }
   },
   "swap_abort": {
@@ -1346,6 +1346,18 @@
     "data": {"type": "dict", "optional": true},
     "slots": {"type": "dict", "optional": true},
     "swap": {"type": "int", "optional": true}
+   }
+  },
+  "roads_stage_deck": {
+   "doc": "Install a hidden exact deck with this generation. It counts toward swap_end.skins.",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "key": {"type": "str"},
+    "swap": {"type": "int"},
+    "path": {"type": "str"},
+    "h": {"type": "str", "optional": true},
+    "pos": {"type": "list", "optional": true},
+    "pivot": {"type": "num", "optional": true}
    }
   },
   "roads_exact": {

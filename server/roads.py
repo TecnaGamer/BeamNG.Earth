@@ -16661,42 +16661,73 @@ _geo_writers = weakref.WeakValueDictionary()
 _geo_writers_lock = threading.Lock()
 
 
-def _geo_publish(directory, key, snapshot, job, *args):
+class SwapManifestLimit(ValueError):
+    """The same road publication cannot succeed on a retry."""
+
+
+def _geo_publish(server, key, snapshot, build, *args):
+    directory = server.out_dir
     with _geo_writers_lock:
         tile = (directory, key)
         lock = _geo_writers.get(tile)
         if lock is None:
             lock = _geo_writers[tile] = threading.Lock()
     with lock:
-        pre = job(*args)
-        if snapshot and pre.res is not None:
-            _geo_swap_files(pre, directory, key, args[0])
+        if snapshot:
+            res = build(*args)
+            pre = staging.Inlined(res, None)
+            if res:
+                try:
+                    _geo_swap_files(pre, server, key)
+                except OverflowError as e:
+                    raise SwapManifestLimit(str(e)) from e
+        else:
+            pre = staging.build_inline_paths(build, directory, _geo_inline_paths, *args)
+        if hasattr(server, "matslots"):
+            pre.prepared = staging._native.prepare_shapes(server, "roads", True, args[0], key, pre.res)
         return pre
 
 
-def _geo_swap_files(pre, directory, key, aid):
-    """Capture worker-owned files while their mutable names still identify this build."""
-    import blockworker
+def _geo_swap_files(pre, server, key):
+    """Capture inline text and slot sources from the same checked session handles."""
     import geotiles
+    import protocol
     gkey = geotiles.key(*key)
     prefix = f"rg_{gkey}_ref"
-    snapshots = {}
-    for field, anchor in (("content", None), ("skin", aid)):
+    snapshots, aliases = {}, {}
+
+    def capture(path, manifest):
+        if os.path.dirname(path) != server.vfs_dir:
+            raise ValueError("road publication is outside the session")
+        return staging._native.road_swap_snapshot(server.out_dir, path, prefix, manifest, manifest, staging.replace)
+
+    def inline(text):
+        if text is None:
+            return None
+        if "\\u" in text:
+            text = json.dumps(json.loads(text), separators=(",", ":"), ensure_ascii=False)
+        return protocol.RawJson(text)
+
+    for field in ("content", "skin"):
         item = pre.res.get(field)
         if not item:
             continue
         path = item[0]
-        if os.path.basename(path) != blockworker.geo_names(gkey, anchor)["json"]:
-            continue  # Includes skins already published under an immutable name.
-        inline = pre.files.get(path) is not None
-        safe, slots = staging._native.road_swap_snapshot(directory, path, prefix, True, inline, staging.replace)
+        if "/" not in path:
+            # An opaque build result does not identify a session file to inline.
+            pre.files[path] = None
+            continue
+        safe, slots, original, rewritten, files = capture(path, True)
+        pre.files[path] = inline(original)
         if safe != path:
-            data = staging.inline_raw(directory, safe) if inline else None
-            snapshots[path] = (safe, slots, data)
+            snapshots[path] = (safe, slots, inline(rewritten))
+        aliases.update(files)
     for path in (pre.res.get("exact") or {}).values():
-        safe, _ = staging._native.road_swap_snapshot(directory, path, prefix, False, False, staging.replace)
+        safe, _, _, _, files = capture(path, False)
         snapshots[path] = (safe, None, None)
+        aliases.update(files)
     pre.res["_swap_files"] = snapshots
+    pre.res["_swap_aliases"] = aliases
 
 
 def _geo_shape_message(conn, message, pool, files, snapshots):
@@ -16757,6 +16788,9 @@ class GeoTracker:
         self.swap, self.swap_held, self.swap_staged = None, {}, 0      # (swap_begin)
         self.swap_versions = {}
         self.swap_prior = {}
+        self.swap_acquired = {}
+        self.swap_decks = {}
+        self.swap_error = None
         self.swap_epoch = 0
         self.swap_abort_redo = set()
         self.swap_deferred_content = set()
@@ -16812,7 +16846,8 @@ class GeoTracker:
         self.swap_versions.clear()
         self.swap_prior.clear()
         self.swap_deferred_content.clear()
-        self.swap_abort_redo.clear()
+        self.swap_abort_redo = (self.info.keys() - self.sent) | self.redo
+        self.swap_error = None
 
     def skin_version(self, key):
         return (self.skin_gen, getattr(self, "tile_gen", {}).get(key, 0))
@@ -16824,8 +16859,14 @@ class GeoTracker:
 
     def seal_swap(self):
         # No starts between the final count and the client acknowledgement.
+        if self.swap_sealed:
+            return
         self.swap_sealed = True
         self.swap_deferred = set()
+        for conn, message in self.swap_decks.values():
+            conn.send(message)
+            # Older clients ignore this message and cannot meet the final count.
+            self.swap_staged += 1
 
     def _remember_swap_tile(self, key, aid):
         if key not in self.swap_prior:
@@ -16839,6 +16880,9 @@ class GeoTracker:
         held, self.swap, self.swap_held = self.swap_held, None, {}
         versions, self.swap_versions = self.swap_versions, {}
         prior, self.swap_prior = self.swap_prior, {}
+        acquired, self.swap_acquired = self.swap_acquired, {}
+        self.swap_decks.clear()
+        self.swap_error = None
         content_due, self.swap_deferred_content = self.swap_deferred_content, set()
         if not ok:
             content_due.update(self.swap_abort_redo)
@@ -16861,6 +16905,9 @@ class GeoTracker:
                         table.pop(item, None)
                     else:
                         table[item] = old
+            for key, (conn, aid) in acquired.items():
+                self.retry.pop(key, None)
+                self._drop_tile(conn, aid, key)
             self.skins.difference_update(versions)
             self.reskin(deferred)
             self.again(content_due)
@@ -16957,8 +17004,7 @@ class GeoTracker:
                 frame=None, tree=None):
         """tree: the car's time-to-reach tree (reach.Tree; None: the straight corridor and distance order): the tiles
         along the roads it is likely to take wanted ahead, all of them built in the order of their time to reach."""
-        import geotiles
-        if frame is None or self.swap_sealed:
+        if frame is None or self.swap_sealed or self.swap_error:
             return
         if aid != self.aid:
             for f in self.futs.values():
@@ -16981,6 +17027,12 @@ class GeoTracker:
         now = self.clock()
 
         def start(k, content, skin, make):
+            if (self.swap is not None and skin and getattr(conn, "road_patch", False)
+                    and (k in self.swap_held or k in self.swap_prior or k in self.swap_acquired)):
+                # A different writer can replace this tile's skin inputs between jobs.
+                # Rebuild the candidate as a unit under its publication lock.
+                content, make = True, "auto"
+                self.redo.add(k)
             tile_build = build
             if getattr(getattr(conn, "s", None), "roadstate", None) is not None:
                 tile_build = functools.partial(build, local_skin=getattr(conn, "road_patch", False),
@@ -16991,11 +17043,14 @@ class GeoTracker:
             self.started[k] = now
             # (the content's and the skin's files read in the worker, not on the event loop)
             directory = getattr(getattr(conn, "s", None), "out_dir", None)
-            job = functools.partial(staging.build_inline_paths, tile_build, directory, _geo_inline_paths)
-            if hasattr(getattr(conn, "s", None), "matslots"):
-                job = functools.partial(staging.prepare_shapes, conn.s, "roads", True, aid, k, job)
             if directory:
-                job = functools.partial(_geo_publish, directory, k, self.swap is not None, job)
+                snapshot = self.swap is not None and (getattr(conn, "road_patch", False)
+                                                       or getattr(conn.s, "roadstate", None) is not None)
+                job = functools.partial(_geo_publish, conn.s, k, snapshot, tile_build)
+            else:
+                job = functools.partial(staging.build_inline_paths, tile_build, directory, _geo_inline_paths)
+                if hasattr(getattr(conn, "s", None), "matslots"):
+                    job = functools.partial(staging.prepare_shapes, conn.s, "roads", True, aid, k, job)
             g0, epoch = self.skin_version(k), self.swap_epoch
             fut = self.futs[k] = loop.run_in_executor(self.pool, job, aid, k[0], k[1], content, skin, make)
             fut.add_done_callback(lambda f, kk=k, a=aid, c=content, sk=skin, m=make, g=g0, e=epoch:
@@ -17010,37 +17065,42 @@ class GeoTracker:
                                 "a first visit on a slow or busy machine can take this long; a road process that hangs is restarted by itself after a few minutes (clearing the cache does not help)", k, aid, now - t0, len(self.building), len(self.sent))
                     _stuck_dump(f"road geotile {k} of anchor {aid} not ready after {now - t0:.0f} s")
 
-        def drop_tile(k):
-            self.swap_required.discard(k)
-            self.swap_abort_redo.discard(k)
-            self.swap_versions.pop(k, None)
-            self.swap_prior.pop(k, None)
-            if self.swap is not None:
-                self.swap_held.pop(k, None)
-            self.sent.discard(k)
-            self.skins.discard(k)
-            if hasattr(self, "tile_gen"):
-                self.tile_gen.pop(k, None)
-            self.skin_h.pop(k, None)
-            self.deck_follow.pop(k, None)
-            self.reskinning.discard(k)
-            self.redo.discard(k)
-            self.info.pop(k, None)
-            self.shown.pop(k, None)
-            self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
-            conn.send({"type": "roads_drop", "anchorId": aid, "key": geotiles.key(*k)})
-            gone = getattr(getattr(conn, "s", None), "geo_dropped", None)
-            if callable(gone):              # (its session files: deleted once no game has it, GitHub #599)
-                gone("roads", k, geotiles.key(*k))
-
         fast.require(588, "road_geo")
         velocity = (float(vel[0]), float(vel[1])) if vel else (0., 0.)
         fast._ef.road_geo(self, conn, aid, frame, (x, y), velocity, tuple(view) if view else None, foci, tree,
-                          ground_busy, now, start, stuck, drop_tile)
+                          ground_busy, now, start, stuck, functools.partial(self._drop_tile, conn, aid))
+
+    def _drop_tile(self, conn, aid, k):
+        import geotiles
+        self.swap_acquired.pop(k, None)
+        self.swap_decks.pop(k, None)
+        self.swap_required.discard(k)
+        self.swap_abort_redo.discard(k)
+        self.swap_versions.pop(k, None)
+        self.swap_prior.pop(k, None)
+        if self.swap is not None:
+            self.swap_held.pop(k, None)
+        self.sent.discard(k)
+        self.skins.discard(k)
+        if hasattr(self, "tile_gen"):
+            self.tile_gen.pop(k, None)
+        self.skin_h.pop(k, None)
+        self.deck_follow.pop(k, None)
+        self.reskinning.discard(k)
+        self.redo.discard(k)
+        self.info.pop(k, None)
+        self.shown.pop(k, None)
+        self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
+        conn.send({"type": "roads_drop", "anchorId": aid, "key": geotiles.key(*k)})
+        gone = getattr(getattr(conn, "s", None), "geo_dropped", None)
+        if callable(gone):              # (its session files: deleted once no game has it, GitHub #599)
+            gone("roads", k, geotiles.key(*k))
 
     def _built(self, conn, aid, key, fut, content, skin, make, gen=None, epoch=None):
         import geotiles
-        discarded = (epoch is not None and epoch != self.swap_epoch) or fut in self.invalidated_jobs
+        left = (epoch is not None and self.swap is not None and getattr(conn, "road_patch", False)
+                and skin and key not in self.swap_required and key not in self.info)
+        discarded = left or (epoch is not None and epoch != self.swap_epoch) or fut in self.invalidated_jobs
         self.invalidated_jobs.discard(fut)
         if self.futs.get(key) is fut:
             self.building.discard(key)
@@ -17058,6 +17118,8 @@ class GeoTracker:
             return
         s = getattr(conn, "s", None)
         local_swap = self.swap is not None and getattr(conn, "road_patch", False)
+        managed = getattr(conn, "road_patch", False) or getattr(s, "roadstate", None) is not None
+        stage_deck = self.swap is not None and managed
         global_gen, tile_gen = gen if isinstance(gen, tuple) else (gen, 0)
         obsolete_skin = gen is not None and (
             tile_gen != self.skin_version(key)[1]
@@ -17067,6 +17129,9 @@ class GeoTracker:
             return
         try:
             res = fut.result()
+        except SwapManifestLimit as e:
+            self.swap_error = str(e)
+            return
         except Exception as e:
             kind = f"{type(e).__name__}: {e}"[:200]
             fails = self.fails[key] = self.fails.get(key, 0) + 1
@@ -17126,7 +17191,7 @@ class GeoTracker:
             # A separate exact job cannot supersede the rest of a pending tile. Rebuild it as a unit.
             self.redo.add(key)
             return
-        if c is not None and (again or replacing or key in self.info):
+        if c is not None and (again or replacing):
             self.redo.discard(key)
             self.stats["redo"] += 1
             # Compare with the client's base, even after a different candidate was held.
@@ -17137,7 +17202,7 @@ class GeoTracker:
                 self.stats["redo_same"] += 1
                 self.info[key] = c[2]
                 self.sent.add(key)
-                if self.swap_held.pop(key, None) is not None:
+                if self.swap_held.pop(key, None) is not None or key in self.swap_decks:
                     prior = self.swap_prior[key]
                     self.shown[key] = (prior.shown or {}).copy()
                     self.need[(key, aid)] = prior.need or {}
@@ -17151,7 +17216,21 @@ class GeoTracker:
                     same_deck = (res.get("exact_deck_hash") is not None
                                  and res["exact_deck_hash"] == previous.get("exact_deck_hash")
                                  and (self.shown.get(key) or {}).get("deck") == aid)
-                    ex = {w: path for w, path in ex.items() if w == "deck" and not same_deck}
+                    ex = {w: path for w, path in ex.items() if managed and w == "deck" and not same_deck}
+        if stage_deck and content:
+            self.swap_decks.pop(key, None)
+        if stage_deck and "deck" in ex:
+            path = ex["deck"]
+            safe = (snapshots or {}).get(path, (path,))[0]
+            staged = {"type": "roads_stage_deck", "anchorId": aid, "key": gkey, "swap": self.swap, "path": safe}
+            if c:
+                if replacing and c[2].get("h") is not None:
+                    staged["h"] = c[2]["h"]
+                if res.get("exact_deck_pose"):
+                    staged["pos"], staged["pivot"] = res["exact_deck_pose"]
+            self.swap_decks[key] = (conn, staged)
+            if c is not None and replacing:
+                ex = dict(ex, deck=safe)
         held_content = replacing and c is not None
         if c is not None:
             path, n, info = c[0], c[1], c[2]
@@ -17171,15 +17250,22 @@ class GeoTracker:
                 import blockworker
                 names = blockworker.geo_names(gkey)
                 parts = info.get("parts", {})
-                files = {w: name for w, name in names.items() if w in parts and w not in ex}
-                files.update({f"x:{w}": os.path.basename(p) for w, p in ex.items()})
+                files = {w: name for w, name in names.items()
+                         if w not in ex and (w in parts if managed else w not in ("json", "inputs"))}
+                files.update({f"x:{w}": os.path.basename(p) for w, p in ex.items()
+                              if w != "deck" or not (stage_deck and held_content)})
             if self.swap is not None and not held_content:
                 # A first tile must exist for the client to stage its skin. Rebuild it on rollback.
-                self.swap_abort_redo.add(key)
+                self.swap_acquired[key] = (conn, aid)
             if held_content:
                 if not local_swap and pre and pre.prepared is not None:
                     pre.prepared.reserve_serials(conn, files)
-                self.swap_held[key] = (conn, m, pool, files, snapshots)
+                if not managed and pool is not None and (not pre or pre.prepared is None):
+                    m = _geo_shape_message(conn, m, pool, files, None)
+                    pool_at_commit = None
+                else:
+                    pool_at_commit = pool
+                self.swap_held[key] = (conn, m, pool_at_commit, files, snapshots)
                 self.swap_versions.pop(key, None)
             else:
                 conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
@@ -17262,14 +17348,16 @@ class GeoTracker:
             mk, _base = self.exact_need(key)
             self.need[(key, aid)] = mk
         elif ex:
-            m = {"type": "roads_exact", "anchorId": aid, "key": gkey, "parts": dict(ex)}
-            files = {w: os.path.basename(p) for w, p in ex.items()}
-            if replacing:
-                if not local_swap and pre and pre.prepared is not None:
-                    pre.prepared.reserve_serials(conn, files)
-                self.swap_held[key] = (conn, m, pool, files, snapshots)
-            else:
-                conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
+            parts = {w: path for w, path in ex.items() if not (stage_deck and w == "deck")}
+            if parts:
+                m = {"type": "roads_exact", "anchorId": aid, "key": gkey, "parts": parts}
+                files = {w: os.path.basename(p) for w, p in parts.items()}
+                if replacing:
+                    if not local_swap and pre and pre.prepared is not None:
+                        pre.prepared.reserve_serials(conn, files)
+                    self.swap_held[key] = (conn, m, pool, files, snapshots)
+                else:
+                    conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
         if make and c is None:
             self.need[(key, aid)] = {w: v for w, v in (self.need.get((key, aid)) or {}).items() if w not in ex}
 

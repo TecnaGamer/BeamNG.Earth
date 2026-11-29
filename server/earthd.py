@@ -974,6 +974,7 @@ class Anchor:
     stale_missing: set = field(default_factory=set)    # road geotiles the older version lacks (built behind, held)
     stale_why: str = None                          # what ends the stale mode early (a block the older version lacks)
     stale_fresh: set = field(default_factory=set)  # block keys the swap builds as this version's while still stale
+    stale_terminal: str = None                     # a publication exceeds a hard limit for this generation
     stale_held: bool = False                       # a swap was given up: the older version stays for this anchor
     swap_gate: object = None                       # an asyncio.Event while a swap runs: block requests wait for it
     ramp: bool = False                             # a teleport's: its far field coarse first (FIRST_RAMP)
@@ -2220,7 +2221,8 @@ class Server:
         attr = GEO_TRACKERS.get(kind)
         for c in list(self.connections):
             t = getattr(c, attr, None) if attr else None
-            if t is not None and getattr(t, "geo", False) and (k in t.sent or k in t.building):
+            if t is not None and getattr(t, "geo", False) and (k in t.sent or k in t.building
+                    or (kind == "roads" and k in getattr(t, "info", ()))):
                 return True
         return False
 
@@ -3148,6 +3150,8 @@ class Server:
         anchor.stale_why = f"block ({cx:.0f}, {cy:.0f}) is not in the older version"
         end = time.monotonic() + Server.STALE_SWAP_WAIT_S
         while getattr(anchor, "stale", ()):
+            if getattr(anchor, "stale_terminal", None):
+                raise RuntimeError(anchor.stale_terminal)
             if gone is not None and gone():
                 raise poolsmod.Abandoned()
             if time.monotonic() > end:
@@ -3205,7 +3209,7 @@ class Server:
         t0, waited = time.perf_counter(), []
         try:
             res = poolsmod.result_running(fut, ROAD_TILE_TIMEOUT_S, waited, abandon=lambda: Server.is_abandoned(self, aid)
-                                          or Server.geo_left_behind(self, aid, gx, gy) or Server.geo_unwanted(self, aid, gx, gy),
+                                          or Server.geo_cancel_queued(self, aid, gx, gy),
                                           pool=pool, what=f"road geotile {gx}_{gy}")
             took = time.perf_counter() - t0
             if took > ROAD_GEO_SLOW_S:      # (nyc_speed.py's road lead: queue against build)
@@ -4134,7 +4138,8 @@ class Server:
             # anchors; an anchor's road tiles only while it is the tracker's)
             if anchor is not None and roads is not None and (geo or roads.aid == aid):
                 k_ = str(key)
-                again = {t for t in roads.sent if any(str(c) == k_ for c in self.fuel_cells(aid, anchor.frame, t, geo))}
+                candidates = roads.sent | roads.building if geo else roads.sent
+                again = {t for t in candidates if any(str(c) == k_ for c in self.fuel_cells(aid, anchor.frame, t, geo))}
                 if again:
                     log.info("osm fuel: cell %s brought %d stations: road tiles %s again", k, len(rows), sorted(again))
                     roads.again(again)
@@ -4616,6 +4621,13 @@ class Server:
             if now - getattr(c, "chain_wanted_at", {}).get((cx, cy), -1e9) <= reachmod.UNWANTED_GRACE_S:
                 return False
         return True
+
+    def geo_cancel_queued(self, aid, gx, gy):
+        key = (gx, gy)
+        if any(getattr(c, "active", None) == aid and key in getattr(getattr(c, "roads", None), "swap_required", ())
+               for c in list(getattr(self, "connections", ()))):
+            return False
+        return Server.geo_left_behind(self, aid, gx, gy) or Server.geo_unwanted(self, aid, gx, gy)
 
     def geo_left_behind(self, aid, gx, gy):
         """left_behind of road geotile (gx, gy)'s middle in anchor aid's frame (half its size of margin)."""
@@ -11567,6 +11579,8 @@ class Connection:
             # (the older version stays, whole; never released by a timeout. Tried again as a full swap: later, and
             # only so often unless a block the older version lacks waits for it, Server.stale_wait_swap)
             anchor.stale_held = True
+            if getattr(anchor, "stale_terminal", None):
+                break
             fails += 1
             retry_at = time.monotonic() + min(120.0, Server.STALE_RETRY_S * fails)
             why = None
@@ -11603,8 +11617,8 @@ class Connection:
              and holds back the content of tiles the mod already has;
           3. the changed blocks sent as terrain_refresh {swap: gen} (held by the mod), every geotile sent asked for
              again (redo_all: only what changed is sent);
-          4. 'swap_end' {gen, skins}; the mod answers 'swap_done' {gen, ok} once every staged skin is made, it has
-             committed them and the terrain together in one frame with the car held, and the collision of both is in
+          4. 'swap_end' {gen, skins}; the mod answers 'swap_done' {gen, ok} once every staged skin and exact deck
+             is made, it has committed them with the terrain in one frame with the car held, and their collision is in
              effect (swapgen.lua); ok false when anything of it failed: it has put the old ground back then;
           5. then the held content (a tile each, replaced as any tile), the trees and the signs again.
         Any failure (a block that cannot be built, the tracker or the mod not done in time, ok false): 'swap_abort',
@@ -11686,16 +11700,19 @@ class Connection:
                 tr.redo_all()
                 local_swap = getattr(self, "road_patch", False)
                 while tr.redo or tr.building or (local_swap and not tr.swap_ready()):
+                    if tr.swap_error:
+                        raise roadsmod.SwapManifestLimit(tr.swap_error)
                     if time.monotonic() > deadline:
                         raise TimeoutError("the road tiles of this version were not all built in time")
                     if self.closing or s.is_abandoned(anchor.id) or anchor.id != self.active:
                         raise RuntimeError("the anchor was left")
                     await asyncio.sleep(0.25)
-                if local_swap:
-                    tr.seal_swap()
+                if tr.swap_error:
+                    raise roadsmod.SwapManifestLimit(tr.swap_error)
+                tr.seal_swap()
             staged = getattr(tr, "swap_staged", 0)
             # 4. the mod's commit
-            # (skins: how many it staged: the mod commits only with every one of them made, roads.lua swapStaged)
+            # The count includes staged exact decks. Lua verifies each object before committing.
             self.send({"type": "swap_end", "anchorId": anchor.id, "gen": token, "skins": int(staged)})
             ok = await asyncio.wait_for(self.swap_done, self.SWAP_COMMIT_S)
             if not ok:
@@ -11703,6 +11720,8 @@ class Connection:
         except (Exception, asyncio.CancelledError) as e:
             log.warning("anchor %d: the swap to the current version was given up (%s: %s): the older version stays, "
                         "whole", anchor.id, type(e).__name__, e)
+            if isinstance(e, roadsmod.SwapManifestLimit):
+                anchor.stale_terminal = str(e)
             self.send({"type": "swap_abort", "anchorId": anchor.id, "gen": token})
             if hasattr(tr, "swap_end"):
                 tr.swap_end(False)

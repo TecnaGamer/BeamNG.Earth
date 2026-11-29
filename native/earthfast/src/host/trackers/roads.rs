@@ -389,6 +389,13 @@ pub(super) fn road_geo(
     };
     // A rejected staged skin may be outside this pose's ordinary footprint.
     let required = set(tr, "swap_required")?;
+    if !required.is_empty() {
+        // An unseen first send ceases to be mandatory once no focus or deck guard wants it.
+        let keep = wanted.call_method1("union", (&deck,))?
+            .call_method1("union", (dict(tr, "info")?.keys(),))?
+            .call_method1("union", (&sent,))?;
+        required.call_method1("intersection_update", (keep,))?;
+    }
     let eligible = if required.is_empty() { eligible } else {
         eligible.call_method1("union", (required.call_method1("difference", (&skins,))?,))?.cast_into()?
     };

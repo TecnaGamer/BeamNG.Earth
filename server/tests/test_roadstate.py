@@ -570,6 +570,17 @@ class SkinWorkers(unittest.TestCase):
             self.assertEqual(self.read_skin(self.build(wear))[1], bytes([3]*fast._ef.ROADSTATE_NL))
             self.assertEqual(len(self.saved), 1)
 
+    def test_off_exact_skips_deck_digest(self):
+        import blockworker, geotiles
+        names = blockworker.geo_names(self.key)
+        (self.out / names["json"]).write_text(json.dumps({"deck": {"pos": [0, 0, 0]}}))
+        (self.out / names["deck"]).write_bytes(b"fixture")
+        with mock.patch.object(fast._ef, "cdae_shear", return_value=b"sheared"), \
+             mock.patch("roadsys.STRUCTURES", False):
+            result = self.build(None, exact={"deck": {"pivot": 0}}, skin=False)
+        self.assertIn("deck", result["exact"])
+        self.assertNotIn("exact_deck_hash", result)
+
     def test_stale_only_missing_seat_never_builds_live_skin(self):
         import blockworker
         import revisit
@@ -710,10 +721,140 @@ class SwapDelivery(unittest.TestCase):
                 self.tr.shown[self.key] = {"deck": 1}
                 self.finish("A", "new", deck_hash="new-hash")
                 self.assertEqual([m["type"] for m in self.messages()], ["roads_skin"])
+                self.tr.seal_swap()
+                self.assertEqual([(m["path"], m["swap"]) for m in self.messages() if m["type"] == "roads_stage_deck"],
+                                 [("exact-new", 77)])
                 self.tr.swap_end(commit)
-                exact = [m["parts"] for m in self.messages() if m["type"] == "roads_exact"]
-                self.assertEqual(exact, [{"deck": "exact-new"}] if commit else [])
+                self.assertFalse(any(m["type"] == "roads_exact" for m in self.messages()))
                 self.assertEqual(self.tr.deck_follow[self.key], "follow-new" if commit else "follow-A")
+
+    def test_abort_drops_only_newly_delivered_tiles(self):
+        import geodesy, geotiles, roads
+        from test_stale_revisit import _Loop
+        self.begin()
+        old = self.key
+        self.key = geotiles.tile_of(40., 10.)
+        self.finish("B", "new")
+        self.tr.again([self.key])
+        self.finish("C", "newer")
+        self.tr.swap_end(False)
+        self.assertEqual([m["key"] for m in self.messages() if m["type"] == "roads_drop"],
+                         [geotiles.key(*self.key)])
+        self.assertIn(old, self.tr.info)
+        for table in (self.tr.sent, self.tr.info, self.tr.shown, self.tr.skins, self.tr.deck_follow):
+            self.assertNotIn(self.key, table)
+        miss = mock.Mock(return_value=None)
+        frame = geodesy.EnuFrame(40., 10.)
+        with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+            self.tr.on_pose(self.conn, 1, 0, 0, _Loop(), miss, frame=frame)
+        self.assertEqual(miss.call_args.args[1:5], (*self.key, True, True))
+        self.assertNotIn(self.key, self.tr.info)
+
+    def test_abort_restores_pending_content(self):
+        self.tr.sent.add(self.key)
+        self.tr.info[self.key] = {"h": "A"}
+        self.tr.again([self.key])
+        self.tr.swap_begin(77, local=True)
+        self.tr.redo_all()
+        self.finish("B", "new")
+        self.tr.swap_end(False)
+        self.assertEqual(self.tr.info[self.key]["h"], "A")
+        self.assertTrue(self.key not in self.tr.sent or self.key in self.tr.redo)
+        self.assertFalse(any(m["type"] == "roads_drop" for m in self.messages()))
+
+    def test_retried_skin_uses_its_own_content(self):
+        import blockworker, geodesy, geotiles, pickle, roads
+        from test_stale_revisit import _Loop
+        self.key = geotiles.tile_of(40., 10.)
+        self.begin()
+        frame = geodesy.EnuFrame(40., 10.)
+        self.tr.frame = frame
+        asks = []
+        other = roads.GeoTracker()
+        self.addCleanup(other.close)
+        with tempfile.TemporaryDirectory() as folder:
+            self.conn.s = types.SimpleNamespace(out_dir=folder)
+            def build(version, aid, gx, gy, content, skin, exact):
+                name = geotiles.key(gx, gy)
+                path = Path(folder, blockworker.geo_names(name)["inputs"])
+                if content:
+                    tmp = path.with_suffix(".new")
+                    tmp.write_bytes(pickle.dumps({"h": version}))
+                    tmp.replace(path)
+                inputs = blockworker._skin_inputs(name, folder, lambda: self.fail("missing inputs"))
+                asks.append((version, content))
+                return {"content": ("tile-" + version, 1, {"h": version}, []) if content else None,
+                        "skin": ("skin-" + inputs["h"], {"h": inputs["h"], "complete": len(asks) > 1})}
+            with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+                self.tr.on_pose(self.conn, 1, 0, 0, _Loop(), lambda *a: build("B", *a), frame=frame)
+                self.assertFalse(self.tr.swap_ready())
+                peer = types.SimpleNamespace(s=self.conn.s, send=mock.Mock())
+                other.on_pose(peer, 1, 0, 0, _Loop(), lambda *a: build("C", *a), frame=frame)
+                self.tr.retry.clear()
+                self.tr.on_pose(self.conn, 1, 0, 0, _Loop(), lambda *a: build("B", *a), frame=frame)
+            self.tr.swap_end(True)
+        self.assertEqual(self.messages()[-1]["path"], "skin-B")
+        self.assertEqual(asks, [("B", True), ("C", True), ("B", True)])
+
+    def test_fuel_update_rejects_older_rebuild(self):
+        import earthd
+        self.tr.sent.add(self.key)
+        self.tr.info[self.key] = {"h": "A"}
+        self.tr.again([self.key])
+        job = self.tr.futs[self.key] = Future()
+        self.tr.building.add(self.key)
+        server = types.SimpleNamespace(osm_fuel_wait={"cell": [(self.conn, 1)]}, osm_fuel_done=set(),
+                            anchors={1: types.SimpleNamespace(frame=None)}, fuel_cells=lambda *args: ["cell"])
+        self.conn.roads = self.tr
+        f = Future()
+        f.set_result(([1], True))
+        earthd.Server._osm_fuel_got(server, "cell", "cell", f)
+        job.set_result({"content": ("stale", 1, {"h": "stale"}, [])})
+        self.tr._built(self.conn, 1, self.key, job, True, True, None)
+        self.assertEqual(self.messages(), [])
+        self.assertNotIn(self.key, self.tr.sent)
+
+    def test_invalidated_tile_protects_session_files(self):
+        import earthd
+        self.conn.roads = self.tr
+        self.tr.sent.add(self.key)
+        self.tr.info[self.key] = {"h": "owned"}
+        self.tr.again([self.key])
+        self.assertTrue(earthd.Server.geo_held(types.SimpleNamespace(connections=[self.conn]), "roads", self.key))
+
+    def test_queue_pressure_preserves_required_build(self):
+        import earthd, geodesy
+        self.conn.active, self.conn.roads = 1, self.tr
+        anchor = types.SimpleNamespace(lat=40., lon=10., zooms=[15], frame=geodesy.EnuFrame(40., 10.))
+        server = types.SimpleNamespace(connections=[self.conn], anchors={1: anchor}, mapdata=object(),
+                    road_pool=mock.Mock(), geo_rules=lambda *_: (False, False, 0, None, None, 15),
+                    out_dir="unused", vfs_dir="/s", sidewalks=False, near_visual="off", buildings=False,
+                    gas_stations=False, dej_on=False, towns_on=False)
+        def queued(fut, timeout, waited, *, abandon, **kwargs):
+            if abandon():
+                raise earthd.poolsmod.Abandoned()
+            return {"stages": {}}
+        self.tr.swap_required.add(self.key)
+        with mock.patch.object(earthd.Server, "left_behind", return_value=True), \
+             mock.patch.object(earthd.poolsmod, "result_running", queued):
+            self.assertIsNotNone(earthd.Server.build_roads_geo(server, 1, *self.key, skin=False))
+            self.tr.swap_required.clear()
+            self.assertIsNone(earthd.Server.build_roads_geo(server, 1, *self.key, skin=False))
+
+    def test_left_footprint_releases_unseen_requirement(self):
+        import geodesy, geotiles, roads
+        frame = geodesy.EnuFrame(40., 10.)
+        self.key = geotiles.tile_of(40., 10.)
+        self.tr.building.add(self.key)
+        self.tr.swap_begin(77, local=True)
+        self.tr.building.clear()  # obsolete callback retired
+        owned = (self.key[0]+1, self.key[1])
+        self.tr.info[owned] = {"h": "A"}
+        self.tr.swap_required.add(owned)
+        self.tr.pool = mock.Mock()
+        with mock.patch.object(roads, "BUILD_PER_POSE", 0):
+            self.tr.on_pose(self.conn, 1, 15000, 0, mock.Mock(now=lambda: 0), None, frame=frame)
+        self.assertEqual(self.tr.swap_required, {owned})
 
     def test_verified_deck_bytes_keep_the_existing_collider(self):
         self.begin()
@@ -752,7 +893,7 @@ class SwapDelivery(unittest.TestCase):
         self.tr.again([self.key])
         self.assertTrue(self.tr.swap_ready())
         self.tr.swap_end(True)
-        self.assertEqual([m["path"] for m in self.messages()], ["skin-B", "tile-B", "skin-B"])
+        self.assertEqual([m["path"] for m in self.messages()], ["skin-B", "exact-B", "tile-B", "skin-B"])
         self.assertTrue(self.key not in self.tr.sent or self.key in self.tr.redo)
 
     def test_legacy_retry_replaces_short_deck_and_replay(self):
@@ -761,16 +902,19 @@ class SwapDelivery(unittest.TestCase):
         def pool(conn, files):
             claims.append(dict(files))
             return {}
-        self.conn.s = types.SimpleNamespace(pool_shapes=pool)
+        self.conn.s = types.SimpleNamespace(pool_shapes=pool, roadstate=object())
         self.finish("B", "short", short=True)
         self.finish("B", "clean")
         self.assertEqual([m["type"] for m in self.messages()], ["roads_skin", "roads_skin"])
         self.assertFalse(any("exact" in p for files in claims for p in files.values()))
+        self.tr.seal_swap()
+        self.assertEqual([(m["path"], m["swap"]) for m in self.messages() if m["type"] == "roads_stage_deck"],
+                         [("exact-clean", 77)])
         self.tr.swap_end(True)
-        tile, skin = self.messages()[2:]
+        tile, skin = self.messages()[3:]
         self.assertEqual(tile["exact"], {"deck": "exact-clean"})
         self.assertEqual(skin["path"], "skin-clean")
-        self.assertEqual([f["x:deck"] for f in claims if "x:deck" in f], ["exact-clean"])
+        self.assertFalse(any("x:deck" in f for f in claims))
 
     def test_held_files_survive_another_publication(self):
         import blockworker
@@ -827,11 +971,11 @@ class SwapDelivery(unittest.TestCase):
                 self.conn.send.reset_mock()
                 occupied = set()
                 self.conn.slot_holds = {}
-                self.conn.s = types.SimpleNamespace(out_dir=folder, vfs_dir="/s", far_format="cdae",
+                self.conn.s = types.SimpleNamespace(out_dir=folder, vfs_dir="/s", far_format="cdae", roadstate=object(),
                                                     slot_serial=itertools.count(1),
                                                     matslots=matslots.MatSlots("abcd", held=occupied.__contains__))
                 root = Path(folder)
-                def build(*args):
+                def build(*args, **kwargs):
                     (root / names["json"]).write_text(json.dumps({"deck": {"shape": deck}}), encoding="utf-8")
                     (root / names["deck"]).write_bytes(b"held")
                     return {"content": (path, 1, {"h": "B", "parts": {"deck": {}}}, []),
@@ -853,6 +997,108 @@ class SwapDelivery(unittest.TestCase):
                     self.assertEqual((tile["path"], tile["data"]["deck"]["shape"]), (path, deck))
                     shape = tile["slots"]["deck"][0]
                 self.assertEqual((root / Path(shape).name).read_bytes(), b"held")
+
+
+class SwapFiles(unittest.TestCase):
+    def setUp(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.root = Path(d.name)
+
+    def capture(self, name, manifest=False, prefix="rg_g17_2_3_ref"):
+        import staging
+        return fast._ef.road_swap_snapshot(self.root, "/s/" + name, prefix, manifest, False, staging.replace)[0]
+
+    def test_worker_only_delivers_manifests_from_session_files(self):
+        import geodesy, roads
+        from test_stale_revisit import _Loop, _Conn
+        source = self.root / "source.json"
+        source.write_text('{"fixture":true}')
+        (self.root / "alias.json").symlink_to(source)
+        for path in ("/s/alias.json", "/other/source.json"):
+            with self.subTest(path=path), mock.patch.object(roads, "BUILD_PER_POSE", 1):
+                tr, conn = roads.GeoTracker(), _Conn()
+                self.addCleanup(tr.close)
+                conn.s = types.SimpleNamespace(out_dir=str(self.root), vfs_dir="/s")
+                conn.road_patch = True
+                tr.swap_begin(77, local=True)
+                tr.on_pose(conn, 1, 0, 0, _Loop(),
+                           lambda *args: {"content": (path, 1, {"h": "fixture"}, [])},
+                           frame=geodesy.EnuFrame(40., 10.))
+                self.assertEqual(conn.msgs, [])
+                self.assertTrue(tr.fails)
+
+    def test_regular_source_and_existing_snapshot(self):
+        (self.root / "regular.cdae").write_bytes(b"original")
+        (self.root / "alias.cdae").symlink_to(self.root / "regular.cdae")
+        with self.subTest(source=True), self.assertRaises(OSError):
+            self.capture("alias.cdae")
+        dest = self.root / Path(self.capture("regular.cdae")).name
+        for linked in (True, False):
+            dest.unlink()
+            if linked:
+                dest.symlink_to(self.root / "regular.cdae")
+            else:
+                dest.write_bytes(b"different")
+            with self.subTest(linked=linked), self.assertRaises(OSError):
+                self.capture("regular.cdae")
+
+    def test_manifest_source_and_destination_are_regular_files(self):
+        path = self.root / "tile.json"
+        path.write_text('{"deck":{}}')
+        (self.root / "alias.json").symlink_to(path)
+        with self.subTest(source=True), self.assertRaises(OSError):
+            self.capture("alias.json", True)
+        dest = self.root / Path(self.capture(path.name, True)).name
+        dest.unlink()
+        dest.symlink_to(path)
+        with self.subTest(destination=True), self.assertRaises(OSError):
+            self.capture(path.name, True)
+
+    def test_manifest_structure_limit(self):
+        path = self.root / "tile.json"
+        path.write_bytes(b'{"data":[' + b"0," * 1_000_000 + b'0]}')
+        with self.assertRaisesRegex(OverflowError, "manifest"):
+            self.capture(path.name, True)
+
+    def test_manifest_rejects_malformed_managed_reference(self):
+        path = self.root / "tile.json"
+        path.write_text(json.dumps({"deck": {"shape": "/s/nested/shape.cdae"}}))
+        with self.assertRaises((ValueError, OSError)):
+            self.capture(path.name, True)
+        path.write_text(json.dumps({"deck": {"shape": "/art/shapes/stock.dae"}}))
+        self.assertEqual((self.root / Path(self.capture(path.name, True)).name).read_bytes(), path.read_bytes())
+
+    def test_shared_town_faces(self):
+        path = self.root / "tile.json"
+        (self.root / "town.dds").write_bytes(b"texture")
+        (self.root / "town.dae").write_bytes(b"shape")
+        path.write_text(json.dumps({"townsigns": {"face": {"shape": "/s/town.dae", "texture": "/s/town.dds"}}}))
+        faces = []
+        for tile in ("2_3", "2_4"):
+            safe = self.capture(path.name, True, "rg_g17_" + tile + "_ref")
+            faces.append(json.loads((self.root / Path(safe).name).read_bytes())["townsigns"])
+        self.assertEqual(*faces)
+        import earthd
+        retired = earthd.Server.geo_files(types.SimpleNamespace(out_dir=self.root), "roads", "g17_2_3")
+        for file in retired:
+            Path(file).unlink()
+        for ref in faces[0]["face"].values():
+            self.assertTrue((self.root / Path(ref).name).is_file())
+
+    def test_manifest_limit(self):
+        path = self.root / "tile.json"
+        with path.open("wb") as f:
+            f.write(b"{}")
+            for _ in range(63):
+                f.write(b" " * (1 << 20))
+            f.write(b" " * ((1 << 20) - 2))
+        self.assertEqual((self.root / Path(self.capture(path.name, True)).name).stat().st_size, 64 << 20)
+        with path.open("ab") as f:
+            f.write(b" ")
+        with self.assertRaisesRegex((OSError, OverflowError), "manifest") as error:
+            self.capture(path.name, True)
+        self.assertIsInstance(error.exception, OverflowError)
 
 
 class Integration(unittest.TestCase):
@@ -1096,9 +1342,14 @@ class Integration(unittest.TestCase):
                     tr._built(conn, 1, key, f, True, True, "auto", 0)
                     self.assertEqual(tr.swap_ready(), not short)
                 self.assertEqual([c.args[0]["type"] for c in conn.send.call_args_list], ["roads_skin"])
+                tr.seal_swap()
+                staged = conn.send.call_args_list[-1].args[0]
+                self.assertEqual((staged["type"], staged["path"], staged["swap"]),
+                                 ("roads_stage_deck", "exact", 77))
+                self.assertEqual(tr.swap_staged, 2)
                 self.assertEqual(tr.swap_end(commit), 0)
                 messages = [c.args[0]["type"] for c in conn.send.call_args_list]
-                self.assertEqual(messages, ["roads_skin", "roads_exact"] if commit else ["roads_skin"])
+                self.assertEqual(messages, ["roads_skin", "roads_stage_deck"])
                 self.assertEqual(tr.info[key], {"h": "same"})
                 self.assertEqual(tr.shown[key], {"deck": int(commit)})
                 self.assertEqual(tr.deck_follow[key], "new-follow" if commit else "old-follow")

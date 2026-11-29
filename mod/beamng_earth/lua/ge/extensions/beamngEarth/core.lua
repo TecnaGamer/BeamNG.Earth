@@ -1683,6 +1683,8 @@ local function onMessage(msg)
     if st.swap and st.swap.gen == msg.gen and not M._swapLive() then
       st.swap.cancel = 'given up by the server'
     end
+  elseif t == 'roads_stage_deck' then
+    roads.onStageDeck(msg, st.anchorId)
   elseif t == 'roads_exact' then          -- ... its tall parts' exact variants for this anchor
     roads.onExact(msg, st.anchorId)
   elseif t == 'roads_drop' then

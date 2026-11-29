@@ -267,80 +267,297 @@ fn publish_skin<'py>(py: Python<'py>, private: PathBuf, out: PathBuf, vfs: &str,
     Ok((path, digest, files))
 }
 
-/// Assets referenced without a usable slot must survive later writes to the same session name.
-/// Hash and copy from one open file: the regular publisher replaces files atomically.
-fn snapshot_asset(out: &Path, source: &str, prefix: &str) -> io::Result<String> {
-    use std::io::{Seek, Write};
-    let mut file = fs::File::open(out.join(source))?;
-    let mut hash = Sha256::new();
-    io::copy(&mut file, &mut hash)?;
-    let ext = Path::new(source).extension().and_then(|s| s.to_str()).unwrap_or("bin");
-    let name = format!("{prefix}_{:x}.{ext}", hash.finalize());
-    let dest = out.join(&name);
-    if dest.is_file() {
-        return Ok(name);
-    }
-    file.rewind()?;
-    let dir = directory(&dest).unwrap_or_else(|| out.to_owned());
-    fs::create_dir_all(&dir)?;
-    let (temp, mut copy) = loop {
-        let n = SERIAL.fetch_add(1, Ordering::Relaxed);
-        let temp = dir.join(format!("road_{}_{n}.tmp", std::process::id()));
-        match fs::File::create_new(&temp) {
-            Ok(f) => break (temp, f),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(e) => return Err(e),
-        }
-    };
-    let result = io::copy(&mut file, &mut copy).and_then(|_| copy.flush());
-    drop(copy);
-    let result = result.and_then(|_| fs::rename(&temp, &dest));
-    if let Err(e) = result {
-        let _ = fs::remove_file(temp);
-        if !dest.is_file() {
-            return Err(e);
-        }
-    }
-    Ok(name)
+// A session handle pins the parent during every operation. A name is exactly one
+// normal component on both platforms. Never traverse a producer's link.
+struct Session {
+    // On Windows this handle denies rename/delete for the operation lifetime.
+    #[cfg_attr(windows, allow(dead_code))]
+    directory_handle: fs::File,
+    #[cfg(windows)]
+    path: PathBuf,
 }
 
 fn basename(name: &str) -> bool {
-    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !name.contains(['/', '\\', ':', '\0'])
+        && Path::new(name).components().count() == 1
+}
+
+impl Session {
+    fn open(path: &Path) -> io::Result<Self> {
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::*;
+            opts.custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE);
+        }
+        let dir = opts.open(path)?;
+        if !dir.metadata()?.is_dir() || Self::reparse(&dir)? {
+            return Err(io::Error::other("invalid road session directory"));
+        }
+        Ok(Self {
+            directory_handle: dir,
+            #[cfg(windows)]
+            path: fs::canonicalize(path)?,
+        })
+    }
+
+    fn reparse(_file: &fs::File) -> io::Result<bool> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+            return Ok(_file.metadata()?.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0);
+        }
+        #[cfg(unix)]
+        {
+            Ok(false)
+        }
+    }
+
+    fn file(&self, name: &str, create: bool) -> io::Result<fs::File> {
+        if !basename(name) {
+            return Err(io::Error::other("invalid road session filename"));
+        }
+        #[cfg(unix)]
+        let file = {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let name = std::ffi::CString::new(name)?;
+            let flags = if create {
+                libc::O_CREAT | libc::O_EXCL | libc::O_WRONLY
+            } else {
+                libc::O_RDONLY
+            };
+            // No slash, no final link, and a FIFO cannot block the metadata check.
+            let fd = unsafe {
+                libc::openat(
+                    self.directory_handle.as_raw_fd(),
+                    name.as_ptr(),
+                    flags | libc::O_CLOEXEC | libc::O_NOFOLLOW | libc::O_NONBLOCK,
+                    0o600 as libc::c_uint,
+                )
+            };
+            if fd < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            unsafe { fs::File::from_raw_fd(fd) }
+        };
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+            // Verbatim absolute paths disable Win32 DOS device-name and dot normalization.
+            fs::OpenOptions::new()
+                .read(!create)
+                .write(create)
+                .create_new(create)
+                .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(self.path.join(name))?
+        };
+        if !file.metadata()?.is_file() || Self::reparse(&file)? {
+            return Err(io::Error::other("not a regular road session file"));
+        }
+        Ok(file)
+    }
+
+    fn install(&self, temp: &str, dest: &str) -> io::Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let fd = self.directory_handle.as_raw_fd();
+            let (src, dst) = (std::ffi::CString::new(temp)?, std::ffi::CString::new(dest)?);
+            if unsafe { libc::renameat(fd, src.as_ptr(), fd, dst.as_ptr()) } != 0 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        }
+        #[cfg(windows)]
+        {
+            fs::rename(self.path.join(temp), self.path.join(dest))
+        }
+    }
+
+    fn remove_temp(&self, temp: &str) {
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            if let Ok(name) = std::ffi::CString::new(temp) {
+                unsafe {
+                    libc::unlinkat(self.directory_handle.as_raw_fd(), name.as_ptr(), 0);
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let _ = fs::remove_file(self.path.join(temp));
+        }
+    }
+
+    fn publish(&self, mut source: impl io::Read, prefix: &str, ext: &str) -> io::Result<String> {
+        use std::io::Write;
+        let (temp, mut file) = loop {
+            let n = SERIAL.fetch_add(1, Ordering::Relaxed);
+            let name = format!("road_{}_{n}.tmp", std::process::id());
+            match self.file(&name, true) {
+                Ok(f) => break (name, f),
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e),
+            }
+        };
+        let result = (|| {
+            let mut hash = Sha256::new();
+            let mut buf = [0u8; 32768];
+            loop {
+                let n = source.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                file.write_all(&buf[..n])?;
+                hash.update(&buf[..n]);
+            }
+            file.flush()?;
+            drop(file);
+            let digest = hash.finalize();
+            let name = format!("{prefix}_{digest:x}.{ext}");
+            let verify = || -> io::Result<()> {
+                let mut existing = self.file(&name, false)?;
+                let mut hash = Sha256::new();
+                io::copy(&mut existing, &mut hash)?;
+                if hash.finalize() != digest {
+                    return Err(io::Error::other("incorrect road snapshot digest"));
+                }
+                Ok(())
+            };
+            if let Err(e) = verify() {
+                if e.kind() != io::ErrorKind::NotFound {
+                    return Err(e);
+                }
+                if let Err(install_error) = self.install(&temp, &name) {
+                    // Another writer may already have published the same shared town face.
+                    verify().map_err(|_| install_error)?;
+                }
+            }
+            Ok(name)
+        })();
+        self.remove_temp(&temp);
+        result
+    }
+
+    fn asset(&self, name: &str, prefix: &str) -> io::Result<String> {
+        let mut file = self.file(name, false)?;
+        if prefix != "town_face" {
+            if let Some(expected) = skin_digest(name) {
+                let mut hash = Sha256::new();
+                io::copy(&mut file, &mut hash)?;
+                if format!("{:x}", hash.finalize()) != expected {
+                    return Err(io::Error::other("incorrect immutable skin digest"));
+                }
+                return Ok(name.to_owned());
+            }
+        }
+        self.publish(file, prefix, name.rsplit_once('.').map_or("bin", |(_, ext)| ext))
+    }
+}
+
+// publish_skin already gave these files immutable names. Verify and reuse them.
+fn skin_digest(name: &str) -> Option<&str> {
+    let stem = name.strip_prefix("rs_")?.rsplit_once('.')?.0;
+    let digest = stem.rsplit_once('_')?.1;
+    (digest.len() == 64 && digest.bytes().all(|b| b.is_ascii_hexdigit())).then_some(digest)
+}
+
+const MANIFEST_MAX: usize = 64 << 20;
+
+fn manifest_limit() -> io::Error {
+    io::Error::other("road manifest too large")
+}
+
+// Bound the parsed tree's fan-out as well as the source and output byte buffers.
+// Punctuation inside strings is data. serde_json also enforces its nesting limit.
+fn check_structure(bytes: &[u8]) -> io::Result<()> {
+    let (mut string, mut escape, mut nodes) = (false, false, 0);
+    for &b in bytes {
+        if escape {
+            escape = false;
+        } else if string && b == b'\\' {
+            escape = true;
+        } else if b == b'"' {
+            string = !string;
+        } else if !string && matches!(b, b'{' | b'[' | b',' | b':') {
+            nodes += 1;
+            if nodes > 1_000_000 {
+                return Err(manifest_limit());
+            }
+        }
+    }
+    Ok(())
+}
+
+struct BoundedJson(Vec<u8>);
+impl io::Write for BoundedJson {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() > MANIFEST_MAX - self.0.len() {
+            return Err(manifest_limit());
+        }
+        self.0.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 struct RoadManifest<'a> {
-    out: &'a Path,
+    session: &'a Session,
     vfs: &'a str,
     prefix: &'a str,
-    assets: BTreeMap<String, String>,
-    // The original inline bytes remain usable if every mutable reference has a slot at send.
+    assets: BTreeMap<(bool, String), String>,
     slots: Option<BTreeSet<String>>,
 }
 
 impl RoadManifest<'_> {
-    fn capture(&mut self, value: &mut serde_json::Value, part: Option<&str>) -> io::Result<()> {
+    fn capture(&mut self, value: &mut serde_json::Value, part: Option<&str>, shared: bool) -> io::Result<()> {
         match value {
             serde_json::Value::Object(obj) => {
                 for (field, v) in obj {
-                    if let Some(name) = v.as_str().and_then(|p| p.strip_prefix(self.vfs))
-                        .filter(|n| basename(n) && matches!(field.as_str(), "shape" | "texture"))
-                    {
-                        if !self.assets.contains_key(name) {
-                            let safe = snapshot_asset(self.out, name, self.prefix)?;
-                            self.assets.insert(name.to_owned(), format!("{}{safe}", self.vfs));
-                        }
-                        *v = self.assets[name].clone().into();
-                        match (part, field.as_str(), &mut self.slots) {
-                            (Some(w), "shape", Some(slots)) => { slots.insert(w.to_owned()); }
-                            _ => self.slots = None,
+                    if let Some(path) = v.as_str().filter(|_| matches!(field.as_str(), "shape" | "texture")) {
+                        let normal = path.replace('\\', "/");
+                        if let Some(name) = normal.strip_prefix(self.vfs) {
+                            if !basename(name) || path != normal {
+                                return Err(io::Error::other("invalid managed road reference"));
+                            }
+                            let key = (shared, name.to_owned());
+                            if !self.assets.contains_key(&key) {
+                                let prefix = if shared { "town_face" } else { self.prefix };
+                                let safe = self.session.asset(name, prefix)?;
+                                self.assets.insert(key.clone(), format!("{}{safe}", self.vfs));
+                            }
+                            *v = self.assets[&key].clone().into();
+                            match (part, field.as_str(), &mut self.slots) {
+                                (Some(w), "shape", Some(slots)) => {
+                                    slots.insert(w.to_owned());
+                                }
+                                _ => self.slots = None,
+                            }
                         }
                     } else {
-                        self.capture(v, None)?;
+                        self.capture(v, None, shared)?;
                     }
                 }
             }
             serde_json::Value::Array(items) => {
-                for v in items { self.capture(v, None)?; }
+                for v in items {
+                    self.capture(v, None, shared)?;
+                }
             }
             _ => (),
         }
@@ -348,46 +565,120 @@ impl RoadManifest<'_> {
     }
 }
 
-/// A managed road manifest (or exact shape) and its immutable fallback. Runs under the tile
-/// publication lock, before the future can hand its files to a tracker. Slot claims stay on the loop.
+// source and rewritten inline text come from the same checked handles as the digest.
+// The slot preparer receives only verified immutable copies.
+type RoadSnapshot = (
+    String,
+    Option<BTreeSet<String>>,
+    Option<String>,
+    Option<String>,
+    BTreeMap<String, String>,
+);
+
 #[pyfunction]
-fn road_swap_snapshot(py: Python<'_>, out: PathBuf, path: &str, prefix: &str, manifest: bool, inline: bool,
-                      replace: &Bound<'_, PyAny>) -> PyResult<(String, Option<BTreeSet<String>>)> {
+fn road_swap_snapshot(
+    py: Python<'_>,
+    out: PathBuf,
+    path: &str,
+    prefix: &str,
+    manifest: bool,
+    inline: bool,
+    _replace: &Bound<'_, PyAny>,
+) -> PyResult<RoadSnapshot> {
     use std::io::Read;
-    let (vfs, name) = path.rsplit_once('/').filter(|(_, n)| basename(n) && basename(prefix))
+    let (vfs, name) = path
+        .rsplit_once('/')
+        .filter(|(_, n)| basename(n) && basename(prefix))
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "road session path"))?;
-    if !manifest {
-        let safe = py.detach(|| snapshot_asset(&out, name, prefix))?;
-        return Ok((format!("{vfs}/{safe}"), None));
-    }
-    let (bytes, slots) = py.detach(|| -> io::Result<_> {
-        // These are server-generated documents. Bound allocations even on a damaged session file.
-        const MAX: u64 = 64 << 20;
+    py.detach(|| -> io::Result<_> {
+        let session = Session::open(&out)?;
+        if !manifest {
+            let safe = session.asset(name, prefix)?;
+            return Ok((
+                format!("{vfs}/{safe}"),
+                None,
+                None,
+                None,
+                BTreeMap::from([(name.into(), safe)]),
+            ));
+        }
         let mut bytes = Vec::new();
-        fs::File::open(out.join(name))?.take(MAX + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX { return Err(io::Error::other("road manifest too large")); }
+        session
+            .file(name, false)?
+            .take(MANIFEST_MAX as u64 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > MANIFEST_MAX {
+            return Err(manifest_limit());
+        }
+        let immutable = skin_digest(name);
+        if immutable.is_some_and(|expected| format!("{:x}", Sha256::digest(&bytes)) != expected) {
+            return Err(io::Error::other("incorrect immutable manifest digest"));
+        }
+        check_structure(&bytes)?;
+        let inline_text = |bytes: &[u8]| -> io::Result<Option<String>> {
+            if !inline || bytes.len() > (1 << 20) {
+                return Ok(None);
+            }
+            Ok(Some(
+                std::str::from_utf8(bytes).map_err(io::Error::other)?.trim().to_owned(),
+            ))
+        };
+        let original = inline_text(&bytes)?;
         let mut doc: serde_json::Value = serde_json::from_slice(&bytes)?;
-        let fields = doc.as_object_mut().ok_or_else(|| io::Error::other("expected road manifest"))?;
+        let fields = doc
+            .as_object_mut()
+            .ok_or_else(|| io::Error::other("expected road manifest"))?;
         let dir = format!("{vfs}/");
         let mut capture = RoadManifest {
-            out: &out, vfs: &dir, prefix, assets: BTreeMap::new(), slots: Some(BTreeSet::new()),
+            session: &session,
+            vfs: &dir,
+            prefix,
+            assets: BTreeMap::new(),
+            slots: Some(BTreeSet::new()),
         };
         for (what, entry) in fields {
-            capture.capture(entry, Some(what))?;
+            capture.capture(entry, Some(what), what == "townsigns")?;
         }
-        if !capture.assets.is_empty() {
-            bytes = serde_json::to_vec(&doc)?;
+        if original.is_some() && capture.slots.as_ref().is_some_and(|s| s.is_empty()) {
+            return Ok((path.to_owned(), capture.slots, original, None, BTreeMap::new()));
         }
-        Ok((bytes, capture.slots))
-    })?;
-    if inline && slots.as_ref().is_some_and(|s| s.is_empty()) {
-        return Ok((path.to_owned(), slots));
-    }
-    let (safe, _) = skin_blob(py, out, name, &bytes, replace)?;
-    Ok((format!("{vfs}/{safe}"), slots))
+        let rewritten = capture.assets.iter().any(|((_, src), dst)| src != &dst[dir.len()..]);
+        if rewritten {
+            bytes.clear();
+            let mut bounded = BoundedJson(bytes);
+            serde_json::to_writer(&mut bounded, &doc)?;
+            bytes = bounded.0;
+        }
+        let safe = if immutable.is_some() && !rewritten {
+            name.to_owned()
+        } else {
+            session.publish(bytes.as_slice(), prefix, "json")?
+        };
+        let aliases = capture
+            .assets
+            .into_iter()
+            .filter(|((shared, _), _)| !shared)
+            .map(|((_, source), dest)| (source, dest[dir.len()..].to_owned()))
+            .collect();
+        Ok((
+            format!("{vfs}/{safe}"),
+            capture.slots,
+            original,
+            inline_text(&bytes)?,
+            aliases,
+        ))
+    })
+    .map_err(|e| {
+        if e.to_string() == "road manifest too large" {
+            pyo3::exceptions::PyOverflowError::new_err(e.to_string())
+        } else {
+            e.into()
+        }
+    })
 }
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("ROAD_SWAP_SNAPSHOT_VERSION", 2)?;
     m.add_function(wrap_pyfunction!(road_swap_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(skin_blob, m)?)?;
     m.add_function(wrap_pyfunction!(publish_skin, m)?)?;

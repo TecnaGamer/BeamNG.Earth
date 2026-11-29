@@ -136,6 +136,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "audio_state",                                # live weather sounds: a weathersynth child (test_liveaudio)
                        "tunnel_floor",                               # a tunnel at the spot: needs map data
                        "roads_skin", "roads_exact",                  # road geotiles (test_roadgeo)
+                       "roads_stage_deck",                           # changed swap collider (test_roadstate.SwapDelivery)
                        "terrain_refresh",                            # a provisional first block: --grading (map data)
                        "swap_begin", "swap_end", "swap_abort",       # a generation swap (test_stale_revisit.StaleSwapTest)
                        "runtime_profiler", "runtime_profiler_pong",  # opt-in feed/probe (test_runtimeprofiler_server)

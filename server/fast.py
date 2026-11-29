@@ -61,6 +61,10 @@ def require(version, what):
                             f"{'none was loaded' if have is None else f'version {have} was'}: rebuild it with "
                             "python3 tools/build_native.py, or use a release build")
 
+    if version >= 673 and (not callable(getattr(_ef, "road_swap_snapshot", None))
+                           or getattr(_ef, "ROAD_SWAP_SNAPSHOT_VERSION", 0) < 2):
+        raise NativeMissing(f"{what} needs road_swap_snapshot in earthfast {version}. Rebuild the native module.")
+
 
 class _Missing:
     """In place of the module when it is missing or too old: every function raises NativeMissing when called (so that
