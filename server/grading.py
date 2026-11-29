@@ -6004,6 +6004,13 @@ class _Planner:
                 if keep is not None:
                     d[keep] = 0.0
                 out = out + d
+        if plans:
+            # (the solve is the decision: under a road's carriageway the ground is that road's solved surface, #154)
+            lanes = lane_surface(e, n, pack, lift)
+            if lanes is not None:
+                surf, share = lanes
+                on = share > 0
+                out[on] = share[on] * surf[on] + (1.0 - share[on]) * out[on]
         return out.reshape(shape)
 
     def _over_tunnel_ground(self, keys, e, n, base, lift, tfeat=None):
@@ -7245,6 +7252,119 @@ class PlanPack:
             return self.a, self.b, self.za, self.zb, self.h, self.rh, self.rid, self.rk, self.ab, self.cut, self.ba, \
                 self.bb, self.st, self.lk, self.abd
         return got
+
+
+LANE_CELL_M = 16.0      # m: the grid lane_surface pairs points and segments on
+LANE_CHUNK = 1 << 18    # points lane_surface takes at a time (its point-segment pairs: ~200 MB at Porte Maillot's density)
+LANE_UNDER_M = 2.45     # m: surfaces further apart than this where carriageways overlap are two levels (the least headroom
+                        # a road under another has: a car park aisle's 2.3 m and its margin, docs/solver_design_constraints.md)
+
+
+def lane_surface(px, py, pack, lift=0.0):
+    """(surface (n,), share (n,)) of the roads at the points, or None (#154: the solve is the decision, the build only
+    realises it). Under a road plan's carriageway (road_half each side) the ground is its solved line, tilted by its
+    bank, plus lift: share 1. Over its shoulder (to its core's half width, round past its ends as the grading's core)
+    the share falls to 0, the grading round it taking over. A covered tube's section (PLAN_TUNNEL) and what is no road
+    (a railway's bed) hold nothing.
+    Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
+    its level (within LANE_UNDER_M): those the solve has not made one surface yet (#155), the surface going from one to
+    the other across the overlap (each weighted by how deep in its core the point lies, so it is continuous at every
+    core's edge). A road at another level gives way there: one terrain cannot hold two levels, and the solve has not
+    held them apart across the overlap yet (#155). Pure."""
+    px = np.asarray(px, np.float64).ravel()
+    py = np.asarray(py, np.float64).ravel()
+    segs = _lane_segments(pack, px, py)
+    if segs is None:
+        return None
+    surf, share = np.full(len(px), np.nan), np.zeros(len(px))
+    for k in range(0, len(px), LANE_CHUNK):
+        got = _lane_pick(px[k:k + LANE_CHUNK], py[k:k + LANE_CHUNK], segs, lift)
+        if got is not None:
+            surf[k:k + LANE_CHUNK], share[k:k + LANE_CHUNK] = got
+    return surf, share
+
+
+def _lane_segments(pack, px, py):
+    """The road segments of the pack near the points, as lane_surface reads them: (a, b, za, zb, h, rh, rid, ba, bb),
+    or None."""
+    px = np.asarray(px, np.float64)
+    py = np.asarray(py, np.float64)
+    if not len(px) or not pack.n or not (np.isfinite(px) & np.isfinite(py)).any():
+        return None
+    got = pack.near(float(np.nanmin(px)), float(np.nanmin(py)), float(np.nanmax(px)), float(np.nanmax(py)))
+    if got is None:
+        return None
+    a, b, za, zb, h, rh, rid, rk, _ab, _cut, ba, bb, st, _lk, _abd = got
+    rk, st, rh, h = np.asarray(rk), np.asarray(st).astype(np.int64), np.asarray(rh, np.float64), np.asarray(h, np.float64)
+    use = (rk >= 0) & ((st & PLAN_TUNNEL) == 0) & np.isfinite(za) & np.isfinite(zb) & (rh > 0)
+    if not use.any():
+        return None
+    return (np.asarray(a, np.float64)[use], np.asarray(b, np.float64)[use], np.asarray(za, np.float64)[use],
+            np.asarray(zb, np.float64)[use], np.maximum(h[use], rh[use]), rh[use], np.asarray(rid)[use],
+            np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]))
+
+
+def _lane_pairs(px, py, a, b, reach):
+    """(point, segment) index pairs of the points and the segments whose box (grown by reach) shares a LANE_CELL_M cell."""
+    lo = np.floor((np.minimum(a, b) - reach[:, None]) / LANE_CELL_M).astype(np.int64)
+    hi = np.floor((np.maximum(a, b) + reach[:, None]) / LANE_CELL_M).astype(np.int64)
+    nx, ny = hi[:, 0] - lo[:, 0] + 1, hi[:, 1] - lo[:, 1] + 1
+    per = nx * ny
+    seg = np.repeat(np.arange(len(a)), per)
+    k = np.arange(len(seg)) - np.repeat(np.cumsum(per) - per, per)
+    key = (lo[seg, 0] + k % nx[seg]) * 1000003 + (lo[seg, 1] + k // nx[seg])
+    order = np.argsort(key, kind="stable")
+    key, seg = key[order], seg[order]
+    pi = np.flatnonzero(np.isfinite(px) & np.isfinite(py))
+    kp = np.floor(px[pi] / LANE_CELL_M).astype(np.int64) * 1000003 + np.floor(py[pi] / LANE_CELL_M).astype(np.int64)
+    first, m = np.searchsorted(key, kp, "left"), np.searchsorted(key, kp, "right")
+    m = m - first
+    tot = int(m.sum())
+    starts = np.repeat(first, m) + np.arange(tot) - np.repeat(np.cumsum(m) - m, m)
+    return np.repeat(pi, m), seg[starts]
+
+
+def _lane_pick(px, py, segs, lift):
+    """lane_surface's (surface, share) at the points from _lane_segments' segs."""
+    px = np.asarray(px, np.float64)
+    py = np.asarray(py, np.float64)
+    a, b, za, zb, h, rh, rid, ba, bb = segs
+    P, S = _lane_pairs(px, py, a, b, h)
+    if not len(P):
+        return None
+    abx, aby = b[S, 0] - a[S, 0], b[S, 1] - a[S, 1]
+    ln = np.sqrt(np.maximum(abx * abx + aby * aby, 1e-12))
+    qx, qy = px[P] - a[S, 0], py[P] - a[S, 1]
+    tc = np.clip((qx * abx + qy * aby) / (ln * ln), 0.0, 1.0)
+    d = np.hypot(qx - tc * abx, qy - tc * aby)
+    on = d <= h[S]
+    if not on.any():
+        return None
+    P, S, tc, d, qx, qy, abx, aby, ln = P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on], ln[on]
+    off = np.clip((qy * abx - qx * aby) / ln, -rh[S], rh[S])      # (m to the segment's left, as gradebins' bank)
+    z = za[S] + tc * (zb[S] - za[S]) + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
+    # (each road once per point: its nearest segment; a road's pieces share its rid)
+    r = rid[S]
+    order = np.lexsort((d, r, P))
+    P, z, d, S, r = P[order], z[order], d[order], S[order], r[order]
+    first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
+    P, z, S, deep = P[first], z[first], S[first], h[S[first]] - d[first]
+    best = np.full(len(px), -np.inf)
+    np.maximum.at(best, P, deep)
+    win = deep >= best[P]
+    level = np.full(len(px), np.nan)
+    level[P[win]] = z[win]
+    keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the deepest road's level; a road at another gives way)
+    P, z, S, deep = P[keep], z[keep], S[keep], deep[keep]
+    w = np.maximum(deep, 1e-6)
+    num = np.bincount(P, weights=w * z, minlength=len(px))
+    den = np.bincount(P, weights=w, minlength=len(px))
+    share = np.zeros(len(px))
+    np.maximum.at(share, P, np.clip(deep / np.maximum(h[S] - rh[S], 1e-6), 0.0, 1.0))
+    surf = np.full(len(px), np.nan)
+    ok = den > 0
+    surf[ok] = num[ok] / den[ok]
+    return surf, share
 
 
 def grade_points(px, py, base, plans, lift=0.0, batter=None):

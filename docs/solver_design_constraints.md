@@ -8,6 +8,15 @@ Where a rule was decided is given in brackets: an issue number, or the user's ow
 
 A drivable world: every block of road has heights, and none of them contradicts the map. A block with no answer leaves its roads with no heights, so the game shows no roads there. That is a failure, not an acceptable outcome. The user: "you're responsible to give me a driveable world" (#135).
 
+**The solve is the decision; the build only realises it.** The user: "the solver is the decision" (#154). Every height a car or a train drives on is the solve's:
+- a road on the ground: its solved line, tilted by its bank, across its whole carriageway;
+- a deck, a tunnel's floor: their solved profiles;
+- a track: its solved bed.
+
+The build decides no height. It grades the terrain between roads only: the slopes from a road's edge to the ground or to the next road's edge. Where the build cannot show what the solve gave, the fault is in the solve's model, not a case for the build to settle. Example: two surfaces at different heights overlapping in plan (#155).
+
+#153 measured how far the build was from this: 84 % of the drivability points were added by the build on top of solved lines that were fine, and 11 % were in the solved lines.
+
 ## 2. Process rules
 
 These apply to every change.
@@ -36,7 +45,12 @@ The map gives these; the solve must meet every one exactly (#119).
 2. **Clearances.** Where two roads cross at different levels, the upper clears the lower by at least its headroom plus the upper's structure (`gradeshapes.clearance_need`):
    - The headroom is the lower road's mapped `maxheight` where it has one. A car park aisle (`service=parking_aisle`, Overture's subclass `parking_aisle`) without a sign has a car's 2.3 m (the user, #135: car parks are signed 2.0–2.3 m). Otherwise 4.0 m for a road and 6.0 m for a track. Each gets a 0.15 m margin on top.
    - The structure is a deck's depth by its span, a rail deck's 1.68 m, or a tunnel's 1.0 m cover.
-3. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
+3. **Roads have width.** The solve's objects are carriageways of their real width, not centre lines (#155, the user). Where two carriageways overlap in plan:
+   - at different map levels, the clearance holds across the whole overlap;
+   - at one level, they are one surface, with equal heights there.
+
+   **Not in the code yet.** Clearances are posed only where centre lines cross (#151), and overlaps at one level are not related. The eval's truck hits under roads lying along each other (the A23's busway, Bowker) and beside each other (Bowker, Birmingham) come from this (#153).
+4. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
 
 ## 4. What is reconstructed
 
@@ -47,6 +61,18 @@ The map gives these; the solve must meet every one exactly (#119).
 - Stacked samples cost nothing: where two lines cross at two levels, the heightmap has one height and does not say whose.
 
 **Away from structures a road lies on the ground.** The user: "earthworks are to meet non ground layers" (#119).
+
+### How the build realises the solve
+
+- **Under a road's carriageway the ground is its solved surface** (`grading.lane_surface`, #154). That is its solved line, tilted by its bank, out to its carriageway's half width, whatever the grading round it did there. Over the shoulder (to the core's half width, round past its ends as the grading's core) the grading takes over.
+- **Where carriageways overlap**, each point is the road's whose core it lies deepest in. That splits the overlap at its middle, whichever road is higher.
+  - Roads at that road's level (within the least headroom, a car park aisle's 2.3 m and its margin) are one surface the solve has not made one yet (#155). The ground goes from one to the other across the overlap, so it has no ledge.
+  - A road at another level gives way: one terrain cannot hold two levels. The step where they meet is the solve's, since it has not held them apart across the overlap (#155).
+  - Measured (#154): against main's 933.1, letting the higher surface win instead scored 836.7, and this rule 827.7.
+- **Not realised yet: decisions the build still takes after the solve.**
+  - It rebuilds decks' and tunnels' profiles: depths, abutments, leads (`roads.BridgeProfiles`, `TunnelProfiles`).
+  - It chooses bridge or tunnel where a road on the ground crosses over a tube (`decks.find`: the cover left, `MOUTH_M`).
+  - It still infers underpasses (`gradesep`).
 
 ## 5. How the map is read
 
@@ -99,3 +125,7 @@ Each rule below reads a kind of map data; none is tied to a place.
 1. **A link's vertical curve.** A motorway link is driven at its motorway's 130 km/h, a 665 m curve. Is that the law for links, or do links get their own driving speed? (Pregerson, #133.) Links at their own law or at 80 km/h do not alone solve Pregerson's block (#135).
 2. **`tunnel=building_passage`.** It is a road through a building at street level, which Overture gives as a plain tunnel. Read the OSM value per way through the tag join, so a passage is ground? Bowker's block now solves without it.
 3. **Solving the blocks ahead** of the car within the preload distance (section 6).
+4. **Who chooses bridge or tunnel** where a road on the ground crosses over a tube. Today `decks.find` does, after the solve, by the cover left and the mouth's distance. By the invariant (section 1) it is the solve's choice. Does the map say it (a ground road over a tunnel is the tunnel's lid), or does the solve choose by its own heights?
+5. **A branch's grade where it leaves its road.** A path through a fork keeps its curve, but a branch leaving it is tied only by height, so its grade can jump there. Should a branch leave on its road's grade, as a ramp's taper does?
+6. **Roads crossing at one level with no node** ("grade"). With widths (section 3), their carriageways are one surface where they overlap, and a railway's level crossing is the same. But a road the map crosses over another's ground part, where the bridge range stops short, is 9 m under it in the solve (the A20). Is that the map's bridge read too short, or one surface?
+7. **Which width is a road's.** The solve's members carry a half width with the shoulder (`Member.half`), the build a carriageway (`road_half`). Overlaps (#155) are judged on the carriageway?
