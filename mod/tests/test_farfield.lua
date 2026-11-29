@@ -96,6 +96,10 @@ spawnCost = 1.5
 T.check(farfield._pending(kids[4]) and not farfield._pending(kids[4]).loaded, 'one add still loading')
 T.check(visible(obj('1_0_8')) and obj(kids[1]) == nil, 'no removal before every replacement is loaded')
 local parent = obj('1_0_8')
+-- a spawn over SLOW_WAIT_MS makes the next import wait a few frames (bounded), not stall
+step(free, camNorth, farfield.SLOW_WAIT_FRAMES - 2)
+T.check(not farfield._pending(kids[4]).loaded, 'a 1 s spawn: the next import waits')
+step(free, camNorth)
 step(free, camNorth) -- last add loads, then the group starts (same frame: loads come after starts, so next)
 step(free, camNorth)
 T.check(obj(kids[1]) ~= nil, 'group started once all adds were loaded')

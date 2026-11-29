@@ -112,6 +112,10 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
+  slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until
+  a second after the server wrote it (the game sometimes refused a file that new), and after a slow far-field object the
+  next one waits a few frames. Slow objects are now named in the performance log.
 - Real weather wind: reduced the chance of the game's simple traffic cars being blown sideways much harder than the
   cars they imitate (the same wind moved a simple Covet about three times as far, a simple Midsize ten times as far
   as the real car). The wind our weather sets is now scaled for those cars, per model, so they stay in their lane

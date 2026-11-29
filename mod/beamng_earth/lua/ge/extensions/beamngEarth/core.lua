@@ -2767,6 +2767,8 @@ local function noteHitch(frameMs)
       for i = 1, math.min(6, #arr) do h.engine[arr[i][1]] = math.floor(arr[i][2] * 10 + 0.5) / 10 end
     end
   end
+  local okU, unit = pcall(farfield.takeSlowUnit)
+  if okU and unit then h.unit = unit end                    -- (a slow far unit's name: perflog.lua)
   hitches[#hitches + 1] = h
   if #hitches > M.HITCH_KEEP then table.remove(hitches, 1) end
   return h
@@ -3326,8 +3328,11 @@ local function onUpdate(dtReal, dtSim)
     do
       local m0, r0 = trees.made, trees.removed
       -- (within what the governor's frame cap leaves, TREES_MIN_MS at least: governor.lua roomLeft)
-      local treeMs = (gov.blocked or gov:isHeavyFrame()) and 0
-        or (gov.loading and trees.LOADING_FRAME_MS or trees.FRAME_MS)
+      -- (12 ms only in a real cover; a plain stop gets the middle STOP_FRAME_MS, FRAME_MS after a frame over 16 ms)
+      local treeMs = trees.FRAME_MS
+      if cover then treeMs = trees.LOADING_FRAME_MS
+      elseif gov.loading and not (gov.w1 and gov.w1 > trees.STOP_SLOW_FRAME_MS) then treeMs = trees.STOP_FRAME_MS end
+      if gov.blocked or gov:isHeavyFrame() then treeMs = 0 end
       if treeMs > 0 and M._cover.GOV then treeMs = math.min(treeMs, math.max(M._cover.TREES_MIN_MS, gov:roomLeft())) end
       local tt0 = hitchClock()
       trees.update(st.anchorId, st.player, M.viewAway(), treeMs, cover or (not gov.farCap and gov.loading))

@@ -132,6 +132,11 @@ M.SHAPE_ITEMS_PER_FRAME = 4000
 M.FRAME_MS = 4.0          -- (2.5 for an evening, 2026-10-29: no steadier game time, and the trees, poles and
                           -- signs fell 2,000+ items behind at 70-120 mph, their collision late)
 M.LOADING_FRAME_MS = 12.0
+-- A plain stop (the car under 1 m/s for 3 s, no cover): a backlog of tiles took 8-10 ms of tree passes every few seconds
+-- at 12 ms (48 fps on a 7900 XTX); this middle budget instead, and FRAME_MS when the frame before ran past
+-- STOP_SLOW_FRAME_MS (core.lua). The 12 ms stay for the real covers: a teleport, the level's start, the loading screen.
+M.STOP_FRAME_MS = 6.0
+M.STOP_SLOW_FRAME_MS = 16.0
 -- ... and NEAR_URGENT_MS (0: off) in a pass whose nearest tile with work left is within NEAR_URGENT_M of the car (or
 -- the camera): a warm 110 mph Manhattan drive had trees, lamps and furniture within 50 m of the car still waiting in
 -- pending passes (keep-up measure 2026-11-13, tools/keepup.py)
@@ -1759,7 +1764,7 @@ end
 -- frame budget below it); POOL_SPARE without one (no governor: tools, tests).
 function M.spareWanted(frameMs)
   if frameMs == nil then return M.POOL_SPARE end
-  return frameMs >= M.LOADING_FRAME_MS and math.max(M.POOL_SPARE, M.POOL_SPARE_CALM) or M.POOL_SPARE_DRIVE
+  return frameMs >= M.STOP_FRAME_MS and math.max(M.POOL_SPARE, M.POOL_SPARE_CALM) or M.POOL_SPARE_DRIVE
 end
 
 -- Wait for solid ground and the supporting cliff, including after rebases.

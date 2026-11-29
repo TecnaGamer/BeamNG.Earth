@@ -1589,14 +1589,26 @@ end
 -- drive, 2026-11-05, with nothing saying which)
 M.SLOW_UNIT_MS = 30
 M.SLOW_UNIT_LOGS = 20
+M.SLOW_UNIT_ALWAYS_MS = 500   -- ... but one this slow is always logged (a 5.3 s createObject, 2026-11-28)
+-- createObject / material creation are synchronous and engine-side, sometimes 30-210 ms (once 5.3 s); the governor
+-- charges a unit after it ran, so the frame after a slow one waits SLOW_WAIT_FRAMES before the next import unit
+-- (bounded: a few frames, never a stall; the slow unit's frame is already lost).
+M.SLOW_WAIT_MS = 50
+M.SLOW_WAIT_FRAMES = 4   -- (3 frames skipped)
 local slowLogged = 0
+local slowWait = 0
+local slowLast = nil
 local function slowUnit(kind, ms, what)
+  if ms >= M.SLOW_WAIT_MS then slowWait = M.SLOW_WAIT_FRAMES end
   if ms < M.SLOW_UNIT_MS then return end
   counters.slowUnits = (counters.slowUnits or 0) + 1
-  if slowLogged >= M.SLOW_UNIT_LOGS then return end
+  slowLast = string.format('far %s %.0f ms: %s', kind, ms, what)
+  if slowLogged >= M.SLOW_UNIT_LOGS and ms < M.SLOW_UNIT_ALWAYS_MS then return end
   slowLogged = slowLogged + 1
   log('W', 'beamngEarth', string.format('far field: one %s took %.1f ms (%s)', kind, ms, what))
 end
+-- The last slow unit since the previous call (nil: none), for the perf hitch line (core noteHitch).
+function M.takeSlowUnit() local s = slowLast; slowLast = nil; return s end
 
 function M.update(gov, dt, cam, player)
   clock = clock + min(max(dt or 0, 0), M.MAX_DT)
@@ -1689,7 +1701,8 @@ function M.update(gov, dt, cam, player)
   --    own imagery material gets the Material first, as a separate unit (satmat.lua); a re-sent key
   --    or a sibling sharing the name re-uses it for free.
   local imported = false
-  while true do
+  if slowWait > 0 then slowWait = slowWait - 1 end
+  while slowWait == 0 do
     local inst = peekImport(cam)
     if not inst then break end
     if inst.material and not inst.mat and not inst.matFailed then
