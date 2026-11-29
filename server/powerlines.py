@@ -493,15 +493,9 @@ def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance):
     fast.require(496, "power_line_layout")
     ends = np.zeros((0, 7))
     bands = getattr(elev, "content_bands", None)
-    context = None
-    if bands is not None and (lines or poles):
-        # Include both voltage classes when a span can meet a band. The same yard
-        # gantry may serve both, even when the other span is owned by another tile.
-        ll = np.concatenate([ring for _, ring in lines + poles])
-        e, n, _ = frame.geodetic_to_enu(ll[:, 1], ll[:, 0], 0.)
-        bounds = [(e.min(), n.min()), (e.max(), n.max())]
-        if bands.intersects(bounds, pad=FEED_REACH_M + CLEAR_SEARCH_M, filled=True):
-            context = []
+    # Decide each span with both voltage classes' conductors and supports. An
+    # unrelated line can make a tile-wide envelope exceed an individual span's budget.
+    context = [] if bands is not None and (lines or poles) else None
     for group, h, arms, clear_m, wire_r, these in ((G_PYLON, PYLON_H, ARMS, TOWER_ROAD_CLEAR_M, WIRE_R, lines),
                                                   (G_POLE, POLE_H, POLE_ARMS, POLE_ROAD_CLEAR_M, POLE_WIRE_R, poles)):
         got = _lay(frame, md, elev, subs, these, group, h, arms, clear_m, wire_r, (x0, y0, x1, y1), props, wires,

@@ -182,7 +182,8 @@ class ContentTest(unittest.TestCase):
     def setUp(self):
         from tests.test_roads import FRAME
         self.bands = deckseat.ContentBands(FRAME, None)
-        self.bands.boxes = FRAME, [(-2., -2., 2., 2.)]
+        self.bands.nearby = True
+        self.bands.window = lambda xy, pad: (FRAME, [(-2., -2., 2., 2.)])
 
     def test_full_track_crossing_band_between_vertices(self):
         from tests.test_roads import features
@@ -254,12 +255,13 @@ class ContentTest(unittest.TestCase):
 
     def test_remote_end_of_local_geometry_does_not_cull_a_tram(self):
         frame = geotiles.frame(4826, 6157, 14)
-        remote = (11996., -4., 12004., 4.)
-        local = (-4., -4., 4., 4.)
-        run = [(-120., 0.), (12120., 0.)]
-        for boxes, hit in (([remote], False), ([remote, local], True)):
-            with patch.object(roadsys, "ends_of_cell", return_value=SimpleNamespace(boxes=lambda pad: boxes)):
-                self.assertEqual(deckseat.ContentBands(frame, None).intersects(run, 16.), hit)
+        bands = deckseat.ContentBands(frame, lambda k: [])
+        bands.nearby = True
+        # An over-budget whole feature takes its ordinary geometry from both ends.
+        for reverse in (False, True):
+            run = [(-120., 0.), (12120., 0.)]
+            with patch.object(roadsys, "_ends_from", side_effect=AssertionError("remote end read")):
+                self.assertFalse(bands.intersects(run[::-1] if reverse else run, 16.))
 
     def test_road_geotile_writes_a_long_tram_with_offline_cells(self):
         import tempfile
@@ -361,7 +363,7 @@ class ContentTest(unittest.TestCase):
             self.assertEqual(bands.short, missing)
             self.assertIn(key, seen)
             self.assertLessEqual(seen, local)
-            self.assertEqual(bool(roadsys._ends_memo), not missing)
+            self.assertFalse(bands._windows)
 
     def test_span_follows_remote_support_even_when_endpoints_clear(self):
         import furniture
@@ -428,6 +430,12 @@ class BudgetTest(unittest.TestCase):
             with patch.object(blockworker, "_deck_handover", side_effect=OSError("offline")), revisit.scope() as reads:
                 self.assertEqual(exact(), expected)
                 self.assertFalse(reads.complete)
+
+            with patch.object(blockworker, "_deck_handover", side_effect=ValueError("invalid triangles")):
+                self.assertEqual(exact(), expected)
+            import pools
+            with patch.object(blockworker, "_deck_handover", side_effect=pools.Abandoned), self.assertRaises(pools.Abandoned):
+                exact()
 
     def test_oversized_discovery_box_skips_the_end(self):
         with revisit.scope() as reads:
@@ -631,10 +639,10 @@ class DeckBoundaryTest(unittest.TestCase):
             return road
         west = continuation(last)
         cells = {self.east: east, self.west: west}
-        seen = set()
+        seen = []
 
         def cell(k):
-            seen.add(k)
+            seen.append(k)
             return cells.get(k, [])
 
         exact = (80., -12., 112., 12.)
@@ -668,7 +676,7 @@ class DeckBoundaryTest(unittest.TestCase):
             self.assertEqual((reference[0], result[0]), ("ok", "ok"))
             self.assertGreater(len(result[2]), 0)
             np.testing.assert_array_equal(result[1][result[2]], reference[1][reference[2]])
-            self.assertEqual(seen, {self.east, *self.east.neighbours()})
+            self.assertCountEqual(seen, [self.east, self.west])
 
             # Shorten the remote stroke. Another long chain keeps its square edge but
             # must change the digest. Removing that stroke lets the waterway skew the end.
@@ -781,7 +789,8 @@ class WireSeatTest(unittest.TestCase):
             la, lo, _ = frame.enu_to_geodetic(*xy.T, 0.)
             points = np.column_stack(fr.geodetic_to_enu(la, lo, 9.))
             local, wires = [], []
-            with patch.object(roadsys, "ends_of_cell", ends), patch.object(furniture, "wire_lines", return_value=[points]):
+            with patch.object(deckseat.ContentBands, "nearby", True), patch.object(deckseat.ContentBands, "window",
+                    lambda bands, xy, pad: (bands.frame, ends(bands.frame, None, None).boxes(pad))), patch.object(furniture, "wire_lines", return_value=[points]):
                 mappedpoles.place(fr, box, [f], elev, local, wires, None, everywhere=True)
                 racedig.clear_assemblies(local, wires, bands.points)
             rows.extend(local)
@@ -824,7 +833,8 @@ class WireSeatTest(unittest.TestCase):
                 return SimpleNamespace(boxes=lambda grow: [(x - 12., y - 12., x + 12., y + 12.)])
 
             rows, wires = [], []
-            with patch.object(roadsys, "ends_of_cell", ends), patch.object(powerlines, "_placed", placed), \
+            with patch.object(deckseat.ContentBands, "nearby", True), patch.object(deckseat.ContentBands, "window",
+                    lambda bands, xy, pad: (bands.frame, ends(bands.frame, None, None).boxes(pad))), patch.object(powerlines, "_placed", placed), \
                     patch.object(powerlines, "_substations", return_value=[]), patch.object(powerlines, "YARDS_ON", False):
                 for tile in reversed(tiles):
                     def elev(la, lo):
@@ -853,8 +863,450 @@ class WireSeatTest(unittest.TestCase):
             return SimpleNamespace(boxes=lambda grow: [(x - 1., y - 2., x + 1., y + 2.)])
 
         wires = []
-        with patch.object(roadsys, "ends_of_cell", ends):
+        with patch.object(deckseat.ContentBands, "nearby", True), patch.object(deckseat.ContentBands, "window",
+                    lambda bands, xy, pad: (bands.frame, ends(bands.frame, None, None).boxes(pad))):
             got = furniture.place([source], [], box, wires=wires, bands=deckseat.ContentBands(FRAME, None))
         self.assertEqual([r for r in got if r[0] == furniture.G_POLE], poles[1:])
         self.assertEqual(len(wires), len(furniture.WIRE_ARMS))
         self.assertTrue(all(furniture.wire_ends(w) == tuple(poles[1:]) for w in wires))
+
+
+class ReviewTest(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from pathlib import Path
+        from tests.test_blockworker import FakeMapData, FakeDem
+        import blockworker
+        import mapcells
+
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.tile = geotiles.geobox(65539, 64004)
+        self.frame = self.tile.frame
+        self.home = mapcells.cell_of(self.frame.lat0, self.frame.lon0)
+        self.state = SimpleNamespace(md=FakeMapData([], self.home), dem=FakeDem(), grading=False, widths=None,
+                                     airports=None, surface=None, sea=None, lock=threading.Lock(),
+                                     cache_dir=str(self.root / "cache"), anchor=lambda *a: (None, None))
+        self.enterContext(patch.object(blockworker, "_s", self.state))
+        self.enterContext(patch.object(roadsys, "CEIL", True))
+        self.enterContext(patch.object(revisit, "ON", True))
+        self.enterContext(patch.object(revisit, "CACHE_DIR", self.state.cache_dir))
+        roadsys.clear_memory()
+        self.addCleanup(roadsys.clear_memory)
+
+    def layer(self, line, cls="standard_gauge", **kw):
+        from tests.test_roads import features
+        f = features([line], [cls], subtypes=["rail" if cls in ("standard_gauge", "tram") else "road"], **kw)
+        la, lo, _ = self.frame.enu_to_geodetic(*np.asarray(line, float).T, 0.)
+        f.lonlat[:] = np.column_stack((lo, la))
+        return f
+
+    def tile_build(self, folder="session", **kw):
+        import blockworker
+        out = self.root / folder
+        out.mkdir(exist_ok=True)
+        return blockworker.roads_geo(1, self.frame.lat0, self.frame.lon0, 15, self.tile.gx, self.tile.gy, 15,
+                                     str(out), "/fixture", False, .05, False, False, False, None, False, **kw)
+
+    def test_equal_count_fallback_never_shares_road_facts(self):
+        import roads
+        def road(width):
+            f = self.layer([(-40., 0.), (40., 0.)], "primary", widths=[(0, width, 0., 1.)])
+            f._bnge_cell = (str(self.home), "roads", "{}")
+            return f
+        fallback, real = road(6.), road(15.)
+        fallback._bnge_fallback = 1.
+        calls = []
+        def cell(k):
+            calls.append(k)
+            if len(calls) == 1:
+                revisit.fault()
+                return fallback
+            return real
+
+        roads.clear_facts_memory()
+        self.addCleanup(roads.clear_facts_memory)
+        cc = roadsys._Cells(cell_fn=cell)
+        with patch.object(revisit, "store", wraps=revisit.store) as store, revisit.scope() as reads:
+            first = cc.table(self.home)
+            self.assertFalse(reads.complete)
+            self.assertFalse(cc.rows or roads._FACTS_MEM)
+            self.assertNotIn("cellfacts", [c.args[1] for c in store.call_args_list])
+            self.assertEqual(calls, [self.home])
+        retry = cc.table(self.home)
+        self.assertNotEqual(first["nums"], retry["nums"])
+        roads.clear_facts_memory()
+        with patch.object(revisit, "CACHE_DIR", str(self.root / "cold")):
+            direct = roadsys._Cells(cell_fn=lambda k: road(15.)).table(self.home)
+        self.assertEqual(retry["nums"], direct["nums"])
+        self.assertEqual(retry["ids"], direct["ids"])
+
+    def test_live_terrain_retries_seat_only_lidar(self):
+        import asyncio
+        from collections import OrderedDict
+        import blockworker
+        import earthd
+        server = earthd.Server.__new__(earthd.Server)
+        server.hm, server.hm_inflight, server.hm_removing = OrderedDict(), {}, {}
+        server.hm_pool, server.block_pools = None, None
+        server.roads_rebuild, server.roads_need = set(), {}
+        server.evict_heightmaps = lambda **kw: None
+        anchor = SimpleNamespace(id=1)
+        calls = []
+        import roadz
+        provider = roadz.RoadZ.__new__(roadz.RoadZ)
+        provider._lock = threading.Lock()
+        provider._off = {("gapans", "lidar", str(self.home)): None}
+        provider._dropped = {str(self.home)}
+        provider.lidar_sources = lambda k: ["lidar"]
+        path = self.root / "lidar-fixture"
+        provider._path = lambda *a, **kw: str(path)
+        provider.lines = lambda *a, **kw: SimpleNamespace(gaps=[])
+        def discover(*a):
+            result = provider.gap_answers([self.home])
+            self.assertEqual(result[self.home], None if len(calls) == 1 else [])
+            return None
+        def make(*args):
+            calls.append(1)
+            with revisit.scope():
+                info = blockworker._build(1, self.frame.lat0, self.frame.lon0, 15, 1/256, 0, 0,
+                                          2 * heightmap.CHUNK, str(self.root), "block.png", "block.ter")
+            return dict(info, zoom=15, seconds=0.)
+        server.make_heightmap = make
+        async def requests():
+            first = await server.terrain(anchor, 0, 0)
+            self.assertFalse(first["seatComplete"])
+            self.assertEqual(server.roads_need[(1, 0, 0)], "seat")
+            path.touch()
+            second = await server.terrain(anchor, 0, 0)
+            self.assertNotIn("seatComplete", second)
+            self.assertFalse(server.roads_rebuild)
+            self.assertIs(await server.terrain(anchor, 0, 0), second)
+        with patch.object(roadsys, "ends_for_box", discover), \
+                patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])):
+            asyncio.run(requests())
+        self.assertEqual(len(calls), 2)
+
+    def test_skin_only_fault_leaves_live_tracker_due(self):
+        import blockworker
+        import roads
+        from unittest.mock import Mock
+        self.state.md.feats = self.layer([(-40., 0.), (40., 0.)], "tram")
+        key = self.tile.gx, self.tile.gy
+        tracker = roads.GeoTracker()
+        tracker.aid, tracker.frame = 1, self.frame
+        conn = SimpleNamespace(send=Mock())
+        def deliver(result):
+            fut = concurrent.futures.Future()
+            fut.set_result(result)
+            tracker._built(conn, 1, key, fut, bool(result["content"]), True, None)
+        original = blockworker._geo_skin_build
+        def skin(*args, **kw):
+            revisit.fault(lidar=True)
+            return original(*args, **kw)
+        with patch.object(blockworker, "_roads_cell", return_value=[]), patch.object(blockworker, "_geo_skin_build", skin):
+            first = self.tile_build()
+        self.assertFalse(first["skin"][1]["complete"])
+        deliver(first)
+        self.assertIn(key, tracker.sent)
+        self.assertNotIn(key, tracker.redo | tracker.skins)
+        self.assertIn(key, tracker.retry)
+        with patch.object(blockworker, "_roads_cell", return_value=[]):
+            deliver(self.tile_build(content=False))
+        self.assertIn(key, tracker.skins)
+        self.assertEqual([c.args[0]["type"] for c in conn.send.call_args_list], ["roads_tile", "roads_skin", "roads_skin"])
+
+    def test_clean_pack_after_provisional_rail_collider(self):
+        import blockworker
+        self.state.md.feats = self.layer([(-75., 0.), (75., 0.)])
+        bridge = self.layer([(0., -40.), (0., 0.), (0., 40.)], "primary", flags=[(0, "is_bridge", 0.5, 1.)])
+        names = blockworker.geo_names(self.tile.key)
+        with patch.object(blockworker, "_roads_cell", return_value=None):
+            first = self.tile_build(skin=False)
+        self.assertIn("railcol", first["content"][2]["parts"])
+        self.assertTrue((self.root / "session" / names["railcol"]).exists())
+        def clean_pack(folder, overlap=False):
+            owner = threading.get_ident()
+            def cell(k):
+                if threading.get_ident() != owner:
+                    return None
+                return bridge if k == self.home else []
+            write = blockworker._write_geo_content
+            def serialize(*args):
+                result = write(*args)
+                if overlap and threading.get_ident() == owner:
+                    # Publish a provisional collider and pickle after clean serialization
+                    # and before its pack collection. Both jobs target the same session.
+                    with concurrent.futures.ThreadPoolExecutor(1) as pool:
+                        other = pool.submit(self.tile_build, folder, skin=False).result()
+                    self.assertIn("railcol", other["content"][2]["parts"])
+                return result
+            with patch.object(blockworker, "_roads_cell", cell), patch.object(blockworker, "_write_geo_content", serialize), \
+                    patch.object(revisit, "store", wraps=revisit.store) as store:
+                result = self.tile_build(folder, skin=False)
+            self.assertNotIn("railcol", result["content"][2]["parts"])
+            key, = [c.args[2] for c in store.call_args_list if c.args[1] == "roadsg"]
+            pack = revisit.load(self.state.cache_dir, "roadsg", key)
+            self.assertIsNotNone(pack)
+            self.assertNotIn(names["railcol"], pack[0])
+            return pack
+        retry = clean_pack("session", overlap=True)
+        self.state.cache_dir = str(self.root / "cold")
+        roadsys.clear_memory()
+        self.assertEqual(retry, clean_pack("direct"))
+
+    def test_content_snapshot_fault_survives_real_band_read(self):
+        import blockworker
+        import pickle
+        import mapgeom
+        from tests.test_blockworker import FakeMapData
+        real = self.layer([(-40., 0.), (40., 0.)], "tram")
+        ordinary = self.state.md = FakeMapData(real, self.home)
+        empty = mapgeom.empty("roads")
+        calls = []
+        def cell(key, layers, kind):
+            if "roads" in layers and key == self.home:
+                calls.append(key)
+                if len(calls) == 1:
+                    revisit.fault()
+                    return SimpleNamespace(layers={"roads": mapgeom.take(real, np.array([False]))})
+            if key != self.home and "roads" in layers:
+                return SimpleNamespace(layers={"roads": empty})
+            return FakeMapData.cell(ordinary, key, layers, kind)
+        band_layers = []
+        def band_cell(k):
+            f = ordinary.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+            if k == self.home:
+                band_layers.append(f)
+            return f
+        with patch.object(ordinary, "cell", cell), patch.object(blockworker, "_roads_cell", band_cell):
+            got = self.tile_build(skin=False)
+            self.assertIs(band_layers[0], real)
+            path = self.root / "session" / blockworker.geo_names(self.tile.key)["inputs"]
+            with path.open("rb") as f:
+                self.assertTrue(pickle.load(f)["surface_short"])
+            with revisit.scope() as reads:
+                short = blockworker._skin_inputs(self.tile.key, str(path.parent), lambda: got["content"])
+            self.assertFalse(reads.complete)
+            with patch.object(revisit, "store", wraps=revisit.store) as store:
+                sk = blockworker._geo_skin(1, self.frame.lat0, self.frame.lon0, 15, self.tile.gx, self.tile.gy,
+                                           str(path.parent), "/fixture", False, .05, None, lambda: got["content"], "key")
+                self.assertFalse(sk[1]["complete"])
+                self.assertNotIn("rskin", [c.args[1] for c in store.call_args_list])
+            with revisit.scope() as reads:
+                clean = blockworker._skin_inputs(self.tile.key, str(path.parent), lambda: self.tile_build(skin=False))
+            self.assertTrue(reads.complete)
+            self.assertGreater(len(clean["chunks"]), len(short["chunks"]))
+            self.assertFalse(clean.get("surface_short"))
+
+    def test_mapdata_neighbour_rail_exception_builds_provisional_skin(self):
+        import blockworker
+        import mapcells
+        import mapdata
+        import railways
+        import roads
+        self.tile = geotiles.geobox(65537, 40204)
+        self.frame = self.tile.frame
+        home = mapcells.cell_of(self.frame.lat0, self.frame.lon0)
+        reach = set(roads.cells_of_tile(self.frame, self.tile, None, railways.REACH_M))
+        ordinary = set(roads.cells_of_tile(self.frame, self.tile, None))
+        self.assertTrue(reach - ordinary)
+        missing = min(reach - ordinary)
+        f = self.layer([(-55., 0.), (55., 0.)], "tram")
+        seen = []
+        unavailable = True
+        def cell(_md, key, layers, kind):
+            seen.append(key)
+            if key == missing and unavailable:
+                raise OSError("rail map unavailable")
+            return SimpleNamespace(layers={"roads": f if key == home else None})
+        md = self.state.md = mapdata.MapData.__new__(mapdata.MapData)
+        with patch.object(md, "warm", return_value=0), patch.object(md, "versions", return_value={}), \
+                patch.object(md, "cells", lambda keys, layers, kind: [md.cell(k, layers, kind) for k in keys]), \
+                patch.object(mapdata.MapData, "cell", cell), patch.object(blockworker, "_roads_cell", return_value=[]), \
+                patch.object(revisit, "store", wraps=revisit.store) as store:
+            got = self.tile_build()
+            self.assertIn(missing, seen)
+            self.assertFalse(got["content"][2]["complete"])
+            self.assertFalse(got["skin"][1]["complete"])
+            self.assertFalse({c.args[1] for c in store.call_args_list} & {"roadsg", "rskin"})
+            unavailable = False
+            retry = self.tile_build()
+            self.assertNotIn("complete", retry["content"][2])
+            self.assertNotIn("complete", retry["skin"][1])
+            self.assertEqual({c.args[1] for c in store.call_args_list} & {"roadsg", "rskin"}, {"roadsg", "rskin"})
+
+    def test_collider_triangles_change_content_hash(self):
+        import blockworker
+        import railways
+        self.state.md.feats = self.layer([(-75., 0.), (75., 0.)])
+        collide = railways.collision_mesh
+        def flipped(mesh):
+            result = collide(mesh)
+            if result is None:
+                return None
+            pts, triangles, uv, mats, material = result
+            return pts, triangles[:, ::-1].copy(), uv, mats, material
+        with patch.object(blockworker, "_roads_cell", return_value=[]), patch.object(revisit, "ON", False):
+            first = self.tile_build(skin=False)["content"][2]
+            with patch.object(railways, "collision_mesh", flipped):
+                second = self.tile_build(skin=False)["content"][2]
+        for field in ("pivot", "relief"):
+            self.assertEqual(first["parts"]["railcol"][field], second["parts"]["railcol"][field])
+        self.assertNotEqual(first["h"], second["h"])
+
+    def test_z14_boundary_guardrail_and_wire_supports(self):
+        import guardrails
+        import mappedpoles
+        import mapcells
+        from tests.test_mapped_poles import infrastructure, pole, line
+        from tests.test_guardrails import GuardrailForestTest
+
+        west, east = [geotiles.geobox(x, 64004) for x in (65535, 65536)]
+        self.frame = geotiles.WorldFrame(west.frame.lat0, 0.)
+        owner = mapcells.cell_of(self.frame.lat0, -.001)
+        bridge = self.layer([(-150., -35.), (-150., 0.), (-150., 35.)], "primary",
+                            flags=[(0, "is_bridge", .5, 1.)])
+        rows = GuardrailForestTest()
+        rows.frame = self.frame
+        fence = rows.features("guard_rail", xy=[[-220., 0.], [110., 0.]])
+        poles = infrastructure(self.frame, [pole("a", -190., 0.), pole("b", 35., 0.),
+                                           line([[-190., 0.], [35., 0.]])])
+        for short in (False, True):
+            modules, support_ids = [], []
+            for tile in (east, west):
+                def elev(la, lo):
+                    return np.zeros(np.shape(la))
+                elev.content_bands = deckseat.ContentBands(tile.frame, lambda k: bridge if short and k == owner else [])
+                if short:
+                    unit = geotiles.world_xy_map(self.frame, tile.frame, np.array([[-220., 0.], [110., 0.]]))
+                    self.assertEqual(elev.content_bands.window(unit, 3.), elev.content_bands.window(unit[::-1], 3.))
+                modules.append(guardrails._mapped_forest_rows(tile.frame, lambda k: fence, tile.box, elev))
+                props, spans = [], []
+                mappedpoles.place(tile.frame, tile.box, [poles], elev, props, spans, None, everywhere=True)
+                support_ids.extend(tuple(w.support_ids) for w in spans)
+                self.assertEqual(len(props), 0 if short else 1)
+            self.assertEqual([bool(r) for r in modules], [not short, not short])
+            self.assertEqual(len(set(support_ids)), 0 if short else 1)
+            if support_ids:
+                self.assertEqual(len(set(support_ids[0])), 2)
+
+    def test_skew_match_crossing_boundary_and_ordinary_warm_submissions(self):
+        import blockworker
+        import gradesep
+        import mapcells
+        from unittest.mock import Mock
+        self.tile = geotiles.geobox(65535, 64004)
+        self.frame = self.tile.frame
+        west = mapcells.cell_of(self.frame.lat0, -.001)
+        east = mapcells.cell_of(self.frame.lat0, .001)
+        boundary = geotiles.WorldFrame(self.frame.lat0, 0.)
+        read = set()
+        def cell(k):
+            read.add(k)
+            return []
+        self.state.md.warm = Mock()
+        self.state.md.first = west
+        self.state.md.feats = self.layer([(-45., 0.), (45., 0.)], "tram")
+        with patch.object(roadsys, "SKEW", True), patch.object(gradesep, "ON", True), \
+                patch.object(blockworker, "_roads_cell", cell):
+            self.tile_build(skin=False)
+            warm = {k for k, layer in self.state.md.warm.call_args.args[0] if layer == "roads"}
+            self.assertEqual(len(warm), 30)  # dev's two ordinary z14 cells and two gradesep rings
+            self.assertEqual(read, {west, *west.neighbours()})
+            read.clear()
+            with revisit.scope() as reads:
+                self.assertEqual(roadsys.tile_skews(boundary, cell, (-10., -10., 10., 10.),
+                                                     [(-2., -2., 2., 2.)]), [])
+            self.assertEqual(read, {east, west})
+            self.assertTrue(reads.complete)
+
+    def test_exact_budget_is_independent_of_an_unrelated_end(self):
+        import blockworker
+        from tests.test_roadsys import _ends, _deck
+        def ends(ys):
+            return _ends([([[0.3, y], [60., y]], 4.) for y in ys],
+                         [([[-40., y], [0.3, y]], 4.) for y in ys])
+        local, both = ends([.2]), ends([.2, 300.2])
+        p, uv, t, m = _deck(-5., 40., 4.45, .03)
+        box = (-5., -6., 40., 306.)
+        def run(es, extent):
+            def drawn(la, lo):
+                x, y, _ = self.frame.geodetic_to_enu(la, lo, 0.)
+                return -es.drops(x.ravel(), y.ravel()).reshape(x.shape)
+            with patch.object(roadsys, "handover_drop", side_effect=lambda fr, fn, la, lo: -drawn(la, lo)):
+                return blockworker._handover_zone(es, p, uv, t, m, 1, self.frame, drawn, None, None, None, extent,
+                                                  1/64, 1, self.tile)
+        with patch.object(roadsys, "CEIL", False), patch.object(heightmap, "SQUARE", 1.), \
+                patch.object(blockworker, "HANDOVER_GRID_MAX", 2000):
+            direct = run(local, box)
+            together = run(both, box)
+            edge = run(both, (box[0], -4., box[2], 4.))
+            self.assertIsNotNone(direct)
+            for expected, other, clipped in zip(direct, together, edge):
+                np.testing.assert_array_equal(expected, other)
+                np.testing.assert_array_equal(expected, clipped)
+
+    def test_end_groups_require_671(self):
+        import blockworker
+        with patch.object(fast._ef, "VERSION", 670), self.assertRaisesRegex(fast.NativeMissing, "roadsys_end_groups"):
+            blockworker._end_groups([(0., 0., 8., 8.)], 1.)
+
+    def test_overlapping_group_extends_beyond_the_shape(self):
+        import blockworker
+        # The first shape sees one end. Its neighbour sees the whole connected chain.
+        boxes = [(0., 0., 8., 8.), (8., 0., 16., 8.), (16., 0., 24., 8.)]
+        def resolve(box):
+            return SimpleNamespace(boxes=lambda grow: [b for b in boxes if b[0] <= box[2] and box[0] <= b[2]])
+        def run(box):
+            return blockworker._handover_zone(resolve(box), None, None, None, None, 1, self.frame, None, None,
+                                              None, None, box, 1/64, 1, self.tile, resolve=resolve)
+        with patch.object(heightmap, "SQUARE", 1.), patch.object(blockworker, "HANDOVER_GRID_MAX", 210), \
+                patch.object(fast._ef, "roadsys_handover_zone") as kernel:
+            self.assertIsNone(run((0., 0., 2., 2.)))
+            self.assertIsNone(run((0., 0., 24., 8.)))
+            kernel.assert_not_called()
+
+    def test_multipart_rail_keeps_the_gap_between_parts(self):
+        bands = deckseat.ContentBands(self.frame, None)
+        bands.window = lambda xy, pad: (self.frame, [(-2., -2., 2., 2.)])
+        points = [(-40., 0.), (-20., 0.), (20., 0.), (40., 0.)]
+        self.assertTrue(bands.intersects(points))
+        self.assertFalse(bands.intersects(points, part_starts=[2]))
+
+    def test_over_budget_span_keeps_both_supports(self):
+        import furniture
+        import racedig
+        bands = deckseat.ContentBands(self.frame, None)
+        bands.nearby = True
+        def window(xy, pad):
+            return self.frame, None if np.ptp(xy[:, 0]) > 2_000 else [(-5., -5., 5., 5.)]
+        bands.window = window
+        a, b = ["pole", 0., 0., 0., 0.], ["pole", 3000., 0., 0., 0.]
+        spans = furniture.with_ends([np.array([[0., 0., 8.], [3000., 0., 8.]])], a, b, support_ids=("a", "b"))
+        rows, owned = [a, b], list(spans)
+        bands.clear_wires(rows, owned, spans)
+        racedig.clear_assemblies(rows, None, bands.points, keep=bands.kept_supports)
+        self.assertEqual(rows, [a, b])
+        self.assertEqual(len(owned), 1)
+
+    def test_orphan_fault_allows_clean_chunk_hits_and_vetoes_store(self):
+        import blockworker
+        chunk_cache = heightmap.ChunkCache()
+        self.state.anchor = lambda *a: (None, chunk_cache)
+        self.state.md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"roads": []}))
+        def discovery(*a):
+            thread = threading.Thread(target=revisit.fault)
+            thread.start()
+            thread.join()
+            return None
+        # Keep the disk cold for both runs and reuse the actual unseated memory chunks.
+        with patch.object(roadsys, "ends_for_box", discovery), \
+                patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])), \
+                patch.object(blockcache._writer, "write") as store:
+            for _ in range(2):
+                info = blockworker._build(1, self.frame.lat0, self.frame.lon0, 15, 1/256, 0., 0.,
+                                          2 * heightmap.CHUNK, str(self.root), "block.png", "block.ter")
+                self.assertNotIn("seatComplete", info)
+            self.assertTrue(chunk_cache.chunks)
+            self.assertEqual(info["stages"]["newShare"], 0.)
+            store.assert_not_called()

@@ -784,7 +784,7 @@ class StructuresTest(unittest.TestCase):
             self.assertIn("block_arch_raise(", bw[j:j + 400])
         j = bw.index("def _deck_handover(")
         # (to the end of _handover_zone, which _deck_handover calls: t1k's skin follow sits between them)
-        z = bw.index("def _handover_zone(")
+        z = bw.index("def _handover_group(")
         body = bw[j:bw.index("\ndef ", z + 1) if "\ndef " in bw[z + 1:] else len(bw)]
         self.assertIn("heightmap.surface(fr, drawn, xs, ys, keep)", body)
         self.assertIn('roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])', body)

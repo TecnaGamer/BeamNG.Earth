@@ -28,6 +28,7 @@ import hashlib
 import os
 import threading
 import time
+import weakref
 from collections import OrderedDict, namedtuple
 
 import numpy as np
@@ -736,8 +737,15 @@ FACTS_SHORT_S = 10.0        # s a cell's facts made short of something (a fault)
 FACTS_LOG = bool(os.environ.get("BNGE_FACTS_LOG"))
 
 
+def _fact_cell(state):
+    """Only a final layer may consume or publish facts shared across decoded copies."""
+    if "_bnge_fallback" in state or state.get("_lidar_rule"):
+        return None
+    return state.get("_bnge_cell")
+
+
 def _facts_key(feats, kind, extra):
-    cid = feats.__dict__.get("_bnge_cell")
+    cid = _fact_cell(feats.__dict__)
     import revisit
     if cid is None or not revisit.ON or revisit.CACHE_DIR is None:
         return None
@@ -769,7 +777,7 @@ def _facts_load(feats, kind, extra):
 # (bakepack.py), in place of the code hash; the plans' key holds it too (plancache.plans_format). Bump it whenever a
 # change makes other facts (level ranges, specs, lane flow, grade separations or their inputs' rules), or players keep
 # the old ones; tests/test_bake_formats.py fails until it is bumped.
-FACTS_FORMAT = 32     # 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
+FACTS_FORMAT = 33     # 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
 
 
 def _facts_baked(feats, kind, extra):
@@ -777,7 +785,7 @@ def _facts_baked(feats, kind, extra):
     import revisit
     if MAPPED_RANGES():             # (the shared and baked facts are the lengthened ranges': none here)
         return None
-    cid = feats.__dict__.get("_bnge_cell")
+    cid = _fact_cell(feats.__dict__)
     if cid is None or revisit.CACHE_DIR is None:
         return None
     import bakepack
@@ -815,10 +823,9 @@ FACTS_WAIT_S = 3.0          # s a process waits for another making a cell's fact
 
 
 def _run_facts_path(st):
-    """This server run's file of a layer's level ranges (beside its road plans: plancache.RUN_ENV), shared by its
-    processes, the lidar rule's too (a session's answer for the cell: roadz decides it once, on disk), or None."""
+    """The file shared by this run's processes for a final layer's level ranges."""
     import revisit
-    cid = st.get("_bnge_cell")
+    cid = _fact_cell(st)
     run = os.environ.get("BNGE_PLAN_RUN")
     if cid is None or not run or revisit.CACHE_DIR is None or not revisit.ON:
         return None
@@ -853,7 +860,7 @@ def _run_facts_store(path, data):
 def _ranges_mem_key(st):
     """_FACTS_MEM's key of a layer's level ranges: its cell id and the lidar's switch and provider (the same all along
     in a server; tests change them)."""
-    cid = st.get("_bnge_cell")
+    cid = _fact_cell(st)
     if cid is None:
         return None
     import roadz
@@ -927,7 +934,7 @@ def _cell_ranges(feats, load_only=False):
                                       "lvl": [lvl_m[i] for i in range(len(feats))], "rule": bool(got.get("rule")),
                                       "until": None}
             return
-    f0 = revisit.thread_faults()
+    f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
     t0 = time.perf_counter()
     try:
         fast.require(664, "range_snapshot / range_todo")
@@ -945,25 +952,23 @@ def _cell_ranges(feats, load_only=False):
             import xproc
             xproc.release(run_path + ".lock")
         raise
-    if RANGE_OWNERS and revisit.thread_faults() != f0:     # (the layer's ranges made short: said on it before they
+    clean = revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0
+    if RANGE_OWNERS and not clean:     # (the layer's ranges made short: said on it before they
         st["_ranges_short_until"] = time.monotonic() + FACTS_SHORT_S    # are said done: a reader seeing done sees it)
     st["_ranges_state"] = "done"
     if FACTS_LOG:                       # (BNGE_FACTS_LOG: which process made which cell's facts, how long)
         log.info("cell facts %s made in %.2f s (pid %d)%s", st.get("_bnge_cell"), time.perf_counter() - t0, os.getpid(),
                  "" if revisit.thread_faults() == f0 else " short")
-    clean = revisit.thread_faults() == f0
     mk = _ranges_mem_key(st)
-    if mk is not None:                  # (the lidar rule's too: a cell's answer stays the same for the session)
+    if clean and mk is not None:
         with _FACTS_LOCK:
-            # (made short of something (a neighbour not downloaded yet: a first visit): kept FACTS_SHORT_S, not made
-            # again for every reload meanwhile, one cell 14 times in a process down Manhattan, 2026-11-02)
             _FACTS_MEM[mk] = {"raw": raw, "lvl": lvl, "rule": bool(st.get("_lidar_rule")),
-                              "until": None if clean else time.monotonic() + FACTS_SHORT_S}
+                              "until": None}
             while len(_FACTS_MEM) > FACTS_MEM_KEPT:
                 _FACTS_MEM.popitem(last=False)
     # (the stored form only where something keeps it: every feature's lists again, ~1 % of a cold build's samples
     # with nothing kept)
-    keep_run = clean and run_path is not None
+    keep_run = clean and not st.get("_lidar_rule") and run_path is not None
     keep_facts = clean and not st.get("_lidar_rule") and _facts_key(feats, "ranges", None) is not None
     data = None
     if keep_run or keep_facts:
@@ -2320,7 +2325,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
         extra = (widths is not None, bool(left_hand)) + ((franceroads.VERSION,) if franceroads.ON else ()) + (
             ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
             (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats)
-        cid = feats.__dict__.get("_bnge_cell")
+        cid = _fact_cell(feats.__dict__)
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
         # specs with its parking widths were ~0.37 s of each of its road tiles after every reload, 2026-11-02)
         mk = None if cid is None else (cid, "specs", extra) if urban_fn is None else \
@@ -2336,11 +2341,12 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
             got = _specs_from(_facts_load(feats, "specs", extra), len(feats))
         if got is None:
             import revisit
-            f0 = revisit.thread_faults()
+            f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
             towns = [] if widths is None and urban_fn is not None else None
             got = (_road_specs(feats, urban_fn, left_hand, towns) if widths is None else
                    _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths))
-            clean = revisit.thread_faults() == f0
+            clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0
+                     and not feats.__dict__.get("_lidar_rule"))
             if urban_fn is None and clean and _facts_key(feats, "specs", extra) is not None:
                 # (their stored form only where it is kept)
                 _facts_store(feats, "specs", extra, _specs_json(got))
@@ -4380,7 +4386,10 @@ def _cell_memo(feats, name, make):
             return got
     import revisit
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
-    got = st[name] = make()
+    got = make()
+    if revisit.thread_faults() != f0:
+        return got
+    st[name] = got
     if revisit.thread_lidar_faults() != l0:
         st[name + "@rule"] = True       # (on the lidar rule: not shared with another copy, read as short: above)
     elif mk is not None and revisit.thread_faults() == f0:
@@ -16646,6 +16655,22 @@ def _stuck_dump(what):
     _th.Thread(target=stackdump.dump, args=(what,), name="stuck dump", daemon=True).start()
 
 
+# Multiple connections or successive anchors can build the same session filenames.
+# Keep their build, inline JSON and shape-slot preparation together.
+_geo_writers = weakref.WeakValueDictionary()
+_geo_writers_lock = threading.Lock()
+
+
+def _geo_publish(directory, key, job, *args):
+    with _geo_writers_lock:
+        tile = (directory, key)
+        lock = _geo_writers.get(tile)
+        if lock is None:
+            lock = _geo_writers[tile] = threading.Lock()
+    with lock:
+        return job(*args)
+
+
 class GeoTracker:
     """Per connection: the road geotiles the mod has. Content is sent once for the connection (kept by the mod across
     anchors, sent: its keys), skins per anchor (skins), exact variants per anchor (shown: the variant's anchor per
@@ -16803,10 +16828,12 @@ class GeoTracker:
             self.building.add(k)
             self.started[k] = now
             # (the content's and the skin's files read in the worker, not on the event loop)
-            job = functools.partial(staging.build_inline_paths, build,
-                                    getattr(getattr(conn, "s", None), "out_dir", None), _geo_inline_paths)
+            directory = getattr(getattr(conn, "s", None), "out_dir", None)
+            job = functools.partial(staging.build_inline_paths, build, directory, _geo_inline_paths)
             if hasattr(getattr(conn, "s", None), "matslots"):
                 job = functools.partial(staging.prepare_shapes, conn.s, "roads", True, aid, k, job)
+            if directory:
+                job = functools.partial(_geo_publish, directory, k, job)
             fut = self.futs[k] = loop.run_in_executor(self.pool, job, aid, k[0], k[1], content, skin, make)
             fut.add_done_callback(lambda f, kk=k, a=aid, c=content, sk=skin, m=make, g=self.skin_gen:
                                   self._built(conn, a, kk, f, c, sk, m, g))
@@ -16889,11 +16916,14 @@ class GeoTracker:
         if again and c is not None:
             self.redo.discard(key)
             self.stats["redo"] += 1
-            h0 = (self.info.get(key) or {}).get("h")
+            previous = self.info.get(key) or {}
+            h0 = previous.get("h")
             if h0 is not None and h0 == (c[2] or {}).get("h") and key in self.sent:
                 # (the same content as the one the mod has: nothing sent, its exact variants stand)
                 self.stats["redo_same"] += 1
-                c, ex = None, {}
+                c = None
+                if not previous.get("exact_short"):
+                    ex = {}
         if c is not None:
             path, n, info = c[0], c[1], c[2]
             self.sent.add(key)
@@ -16910,7 +16940,7 @@ class GeoTracker:
             if pool is not None:
                 import blockworker
                 names = blockworker.geo_names(gkey)
-                files = {w: n_ for w, n_ in names.items() if w not in ("json", "inputs") and w not in ex}
+                files = {w: names[w] for w in info.get("parts", {}) if w in names and w not in ex}
                 files.update({f"x:{w}": os.path.basename(p) for w, p in ex.items()})
                 slots = pool(conn, files)
                 if slots:
@@ -16920,8 +16950,18 @@ class GeoTracker:
                 held_content = True
             else:
                 conn.send(m)
+        original_content = res.get("content")
+        if original_content and (original_content[2] or {}).get("complete") is False:
+            self.redo.add(key)
+            self.retry[key] = time.monotonic() + TILE_RETRY_S
         if aid != self.aid:             # (an old anchor's skin and variants: the new anchor's come on their own)
             return
+        if res.get("exact_short"):
+            self.redo.add(key)
+            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            self.info[key] = dict(self.info.get(key) or {}, exact_short=True)
+        elif ex and key in self.info:
+            self.info[key].pop("exact_short", None)
         sk = sk0 = res.get("skin")
         if skin and sk is not None:
             h1 = (sk[1] or {}).get("h") if len(sk) > 1 else None
@@ -16952,6 +16992,10 @@ class GeoTracker:
             if self.swap is not None:
                 self.swap_staged += 1
             conn.send(skin_msg(sk[0], self.swap))
+        if skin and sk0 and len(sk0) > 1 and (sk0[1] or {}).get("complete") is False:
+            self.skins.discard(key)
+            self.reskinning.add(key)
+            self.retry[key] = time.monotonic() + TILE_RETRY_S
         if held_content and skin and sk0 is not None:
             # (the mod makes a tile anew for new content, its skin gone with the old one, roads.lua onGeoTile: this
             # version's skin again right after the held content; the same skin the swap committed, or the one the mod

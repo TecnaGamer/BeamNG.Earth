@@ -405,6 +405,44 @@ impl Ends {
 
 // ------------------------------------------------------------------------------------------------------------- zone
 
+/// Components of end windows which can affect the same lattice square. Return indices
+/// into the caller's boxes. Invalid windows contribute no geometry.
+pub fn end_groups(boxes: &[[f64; 4]], square: f64) -> Vec<Vec<usize>> {
+    if !square.is_finite() || square <= 0.0 { return Vec::new(); }
+    let mut order: Vec<_> = (0..boxes.len()).filter(|&i| {
+        let b = boxes[i];
+        b.iter().all(|v| v.is_finite()) && b[0] <= b[2] && b[1] <= b[3]
+    }).collect();
+    order.sort_by(|&i, &j| boxes[i][0].total_cmp(&boxes[j][0]).then(i.cmp(&j)));
+
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while i != parent[i] {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    let mut parent: Vec<_> = (0..boxes.len()).collect();
+    let mut active: Vec<usize> = Vec::new();
+    for &i in &order {
+        let b = boxes[i];
+        active.retain(|&j| boxes[j][2] + square >= b[0]);
+        for &j in &active {
+            if boxes[j][3] + square >= b[1] && b[3] + square >= boxes[j][1] {
+                let a = root(&mut parent, i);
+                let c = root(&mut parent, j);
+                parent[a.max(c)] = a.min(c);
+            }
+        }
+        active.push(i);
+    }
+    let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+    for i in order {
+        groups.entry(root(&mut parent, i)).or_default().push(i);
+    }
+    groups.into_values().collect()
+}
+
 /// A triangle soup (the deck's shape, every material): vertex positions and texture coordinates, triangles CCW seen
 /// from outside, a material per triangle.
 #[derive(Clone, Debug, Default)]
@@ -1127,6 +1165,14 @@ pub fn run_input(b: &[u8]) -> Result<(Vec<f64>, Soup, ZoneStats), String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn connected_end_windows() {
+        let boxes = [[8., 0., 12., 2.], [0., 0., 3., 2.], [4., 3., 7., 5.],
+                     [0., 9., 12., 10.], [f64::NAN, 0., 0., 0.]];
+        assert_eq!(end_groups(&boxes, 1.), vec![vec![1, 2, 0], vec![3]]);
+        assert!(end_groups(&boxes, 0.).is_empty());
+    }
 
     #[test]
     fn a_junction_at_a_short_approachs_far_end_is_the_ends_own() {

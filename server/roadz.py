@@ -1853,6 +1853,22 @@ class RoadZ:
             with self._lock:
                 got = self._off.get(mk, ...)
             if got is not ...:
+                if got is None:
+                    # Seated terrain and skins are retried within this session. Once the cell's
+                    # measurement arrives, even a tier without a late process can use it.
+                    import deckseat
+                    if deckseat.active():
+                        path = self._path(src, key, network=False)
+                        if path and os.path.isfile(path):
+                            try:
+                                lines = self.lines(src, key, cdn_only=True)
+                            except OSError:
+                                lines = None
+                            if lines is not None:
+                                got = list(getattr(lines, "gaps", ()))
+                                with self._lock:
+                                    self._off[mk] = got
+                                    self._dropped.discard(str(key))
                 if got is None:             # (each build that takes the rule from it is not kept either)
                     import revisit
                     revisit.fault(lidar=True)   # (the session's answer: roads._FACTS_MEM keeps the facts made on it)

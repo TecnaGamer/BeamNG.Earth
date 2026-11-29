@@ -692,6 +692,12 @@ fn zone_args(p: &PyReadonlyArray2<'_, f64>, uv: &PyReadonlyArray2<'_, f64>, t: &
     Ok((soup, g))
 }
 
+/// (671) End windows that share a hand-over grid.
+#[pyfunction]
+fn roadsys_end_groups(py: Python<'_>, boxes: Vec<[f64; 4]>, square: f64) -> Vec<Vec<usize>> {
+    py.detach(|| roadsys::handover::end_groups(&boxes, square))
+}
+
 /// (M3) roadsys_handover_zone's whole input as one file's bytes (native/roadsys handover.rs encode_input: the CLI's
 /// `roadsys handover IN` runs it again, on Linux and on Windows, for the byte comparison).
 #[pyfunction]
@@ -907,6 +913,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_audit, m)?)?;
     m.add_class::<RoadsysEnds>()?;
     m.add_class::<RoadsysCeil>()?;
+    m.add_function(wrap_pyfunction!(roadsys_end_groups, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_handover_zone, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_seat_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_handover_input, m)?)?;

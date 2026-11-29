@@ -134,7 +134,7 @@ def clear_props(props, wires, lines, ground=None):
     return clear_assemblies(props, wires, lambda xy: near(xy, lines, PROP_CLEAR_M), ground)
 
 
-def clear_assemblies(props, wires, hits, ground=None):
+def clear_assemblies(props, wires, hits, ground=None, keep=()):
     """Drop complete support assemblies and every span attached to a rejected support."""
     dropped = 0
     culled = []
@@ -150,6 +150,8 @@ def clear_assemblies(props, wires, hits, ground=None):
         if had:                     # (an assembly as one: a pole's arm, a post's lens go or stay with it)
             import furniture
             inside = furniture.assembly_drop(inside, props)
+            if keep:
+                inside &= np.asarray([tuple(r[:3]) not in keep for r in props])
         if inside.any():
             keep = [r for r, bad in zip(props, inside) if not bad]
             culled = [r for r, bad in zip(props, inside) if bad]

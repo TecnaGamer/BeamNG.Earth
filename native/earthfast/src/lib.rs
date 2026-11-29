@@ -8035,6 +8035,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // hoods and t1k round 4's shared shell cuts at diverging lanes (tunnelchain.rs), on dev's 668
     // 670: deck seat kernels: seat_plan / zone_tops, wire_assembly_cull, the roadsys_reads feature selector,
     // roadsys_decks skew_query and roadsys_ceil_covered_box
-    m.add("VERSION", 670)?;
+    m.add("VERSION", 671)?;
     Ok(())
 }

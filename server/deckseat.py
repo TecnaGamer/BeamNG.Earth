@@ -9,7 +9,7 @@ import numpy as np
 import revisit
 
 ON = os.environ.get("BNE_DECK_SEAT", "on") != "off"
-FORMAT = 4
+FORMAT = 5
 MAX_GRID_NODES = 400_000  # same limit as the exact deck hand-over
 MAX_SOUP_VERTICES = 1_000_000
 MAX_SOUP_TRIANGLES = 2_000_000
@@ -77,7 +77,8 @@ class Seat:
         if self._raises:
             indices = np.asarray(list(self._raises))
             self._raise_extent = ((indices.min(axis=0) - 1) * self.s, (indices.max(axis=0) + 1) * self.s)
-        self.key = ("deckseat", FORMAT, inputs.hexdigest()) if reads.complete else None
+        self.cacheable = reads.complete
+        self.key = ("deckseat", FORMAT, inputs.hexdigest()) if reads.inputs_complete else None
 
     def _end_boxes(self, box):
         """The canonical boxes of the hand-over ends round the frame box (their own, snapped out to the lattice)."""
@@ -222,43 +223,102 @@ class ContentBands:
     def __init__(self, frame, cell_fn):
         self.frame, self.cell_fn = frame, cell_fn
         self.short = False
+        self._windows = {}
+        self.kept_supports = set()
 
     @functools.cached_property
-    def boxes(self):
+    def layers(self):
+        import mapcells
+        import pools
+        import roadsys
+        home = mapcells.cell_of(self.frame.lat0, self.frame.lon0)
+        layers = {}
+        with revisit.scope() as reads:
+            for key in sorted([home, *home.neighbours()]):
+                try:
+                    layer = roadsys._road_layer(self.cell_fn, key, layers)
+                except pools.Abandoned:
+                    raise
+                except Exception:
+                    layer = None
+                if layer is None:
+                    revisit.fault()
+                layers[key] = layer
+        self.short = not reads.inputs_complete
+        return layers
+
+    @functools.cached_property
+    def nearby(self):
+        import roads
+        for layer in self.layers.values():
+            if layer is None or not len(layer):
+                continue
+            has = layer.__dict__.get("_has_seat_bridge")
+            if has is None:
+                has = bool((roads._tag_flat(layer)[2] == 1).any())
+                layer._has_seat_bridge = has
+            if has:
+                return True
+        return False
+
+    def __bool__(self):
+        return self.nearby
+
+    def window(self, xy, pad):
+        """Resolve a unit in a fixed frame using only cells shared by all tiles drawing it.
+
+        The padded footprint must fit two adjacent z14 columns and rows. Longer indivisible
+        source units keep their ordinary geometry in every tile.
+        """
         import geotiles
         import heightmap
         import mapcells
         import roadsys
-        # A z17 geotile lies wholly in its centre's z14 cell. Its 3 x 3 includes
-        # the neighbouring abutments that can reach it, even on a cell boundary.
-        key = mapcells.cell_of(self.frame.lat0, self.frame.lon0)
-        origin = geotiles.frame(key.x, key.y, key.z)
-        with revisit.scope() as reads:
-            ends = roadsys.ends_of_cell(origin, self.cell_fn, key)
-        self.short = not reads.complete
-        boxes = [] if ends is None else ends.boxes(2.0 * heightmap.SQUARE)
-        if not boxes:
-            return origin, []
-        # A long bridge in these cells may also carry its far endpoint. Only
-        # seat squares in the local discovery region can affect this content.
-        x0, y0, x1, y1 = roadsys.end_region(origin, key)
-        return origin, [b for b in boxes
-                        if b[2] >= x0 and b[0] <= x1 and b[3] >= y0 and b[1] <= y1]
+        if not self.nearby:
+            return self.frame, ()
+        la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
+        # The minimum source cell is invariant under reversed lines and rotated rings.
+        xs, ys = mapcells.cells_xy(np.round(la, 10), np.round(lo, 10))
+        x = int(xs.min())
+        owner = mapcells.CellKey(mapcells.ZOOM, x, int(ys[xs == x].min()))
+        frame = geotiles.frame(owner.x, owner.y, owner.z)
+        points = np.round(geotiles.world_xy_map(self.frame, frame, xy), 6)
+        box = (*points.min(axis=0), *points.max(axis=0))
+        try:
+            keys = tuple(sorted(mapcells.cells_for_frame_box(frame, box, pad + roadsys.END_CONTEXT_M, max_cells=4)))
+        except mapcells.CellBudgetExceeded:
+            return frame, None
+        if len({k.x for k in keys}) > 2 or len({k.y for k in keys}) > 2:
+            return frame, None
+        # A support can be supplied as context by another span owner. Consult its own window
+        # even there. The compact footprint limit applies before any such demand read.
+        cache_key = owner, keys
+        if cache_key not in self._windows:
+            regions = [roadsys.end_region(frame, k) for k in keys]
+            if not regions:
+                return frame, ()
+            region = (*np.min(np.asarray(regions)[:, :2], axis=0), *np.max(np.asarray(regions)[:, 2:], axis=0))
+            with revisit.scope() as reads:
+                ends = roadsys._ends_from(frame, self.cell_fn, keys, region, snapshot=dict(self.layers))
+            self.short |= not reads.inputs_complete
+            if len(self._windows) >= 64:
+                self._windows.pop(next(iter(self._windows)))
+            self._windows[cache_key] = ends.boxes(2.0 * heightmap.SQUARE) if ends is not None else ()
+        return frame, self._windows[cache_key]
 
     def candidates(self, xy, pad):
-        """Intersect whole units against the local bands, regardless of the length of the unit."""
         import geotiles
-        frame, boxes = self.boxes
+        frame, boxes = self.window(xy, pad)
         if not boxes:
             return
-        points = geotiles.world_xy_map(self.frame, frame, xy)
+        points = np.round(geotiles.world_xy_map(self.frame, frame, xy), 6)
         x0, y0 = points.min(axis=0) - pad
         x1, y1 = points.max(axis=0) + pad
         for a, b, c, d in boxes:
             if c >= x0 and d >= y0 and a <= x1 and b <= y1:
                 yield points, (a - pad, b - pad, c + pad, d + pad)
 
-    def intersects(self, points, pad=0.0, filled=False):
+    def intersects(self, points, pad=0.0, filled=False, part_starts=()):
         """True for a source line crossing an end box, or a filled unit whose bounds overlap it."""
         import roads
         xy = np.asarray(points, np.float64)
@@ -269,8 +329,15 @@ class ContentBands:
             return True
         try:
             for projected, box in self.candidates(xy, pad):
-                if filled or len(xy) == 1 or roads.clip_polyline(projected, *box):
+                if filled:
                     return True
+                for line in np.split(projected, part_starts) if len(part_starts) else (projected,):
+                    if len(line) == 1:
+                        x, y = line[0]
+                        if box[0] <= x <= box[2] and box[1] <= y <= box[3]:
+                            return True
+                    elif roads.clip_polyline(line, *box):
+                        return True
         except (ValueError, OverflowError):
             # An oversized or malformed footprint cannot be safely placed as a whole.
             return True
@@ -282,15 +349,9 @@ class ContentBands:
         if not len(xy):
             return np.zeros(0, bool)
         hit = ~np.isfinite(xy).all(axis=1)
-        finite = ~hit
-        good = xy[finite]
-        if len(good):
-            try:
-                for projected, (a, b, c, d) in self.candidates(good, pad):
-                    x, y = projected.T
-                    hit[finite] |= (x >= a) & (x <= c) & (y >= b) & (y <= d)
-            except (ValueError, OverflowError):
-                hit[finite] = [self.intersects(p, pad) for p in good]
+        if self.nearby:
+            for i in np.flatnonzero(~hit):
+                hit[i] = self.intersects(xy[i], pad)
         return hit
 
     def clear_wires(self, props, wires, context):
@@ -301,20 +362,32 @@ class ContentBands:
         """
         import fast
         import furniture
-        spans, supports, members = {}, {}, {}
-        span_hits, edges = [], set()
+        conductors = {}
         for wire in context:
             points, radius = wire if isinstance(wire, tuple) else (wire, furniture.WIRE_R)
-            span = spans.setdefault(points.span_id, len(spans))
-            if span == len(span_hits):
-                span_hits.append(False)
-            span_hits[span] = span_hits[span] or self.intersects(points, radius)
-            for site, pole, mounted in zip(points.support_ids, points.ends, points.mounted):
+            conductors.setdefault(points.span_id, []).append((points, radius))
+        spans, supports, members = {}, {}, {}
+        span_hits, edges = [], set()
+        for identity, wires_of_span in conductors.items():
+            lines, rows = [], {}
+            for points, radius in wires_of_span:
+                lines.append(np.asarray(points)[:, :2])
+                for site, pole, mounted in zip(points.support_ids, points.ends, points.mounted):
+                    for row in (pole, mounted):
+                        if row is not None:
+                            rows[site, tuple(row[:3])] = row[1:3]
+            footprint = np.concatenate(lines + [np.asarray([p]) for p in rows.values()])
+            if len(footprint) and np.isfinite(footprint).all() and self.window(footprint, max(r for _, r in wires_of_span))[1] is None:
+                # The whole over-budget span, its poles and mounted fixtures keep
+                # their ordinary geometry, including at a remote support's owner.
+                self.kept_supports.update(key for site, key in rows)
+                continue
+            span = spans[identity] = len(spans)
+            span_hits.append(any(self.intersects(points, r) for points, r in wires_of_span))
+            for (site, key), xy in rows.items():
                 support = supports.setdefault(site, len(supports))
                 edges.add((span, support))
-                for row in (pole, mounted):
-                    if row is not None:
-                        members[support, tuple(row[:3])] = row[1:3]
+                members[support, key] = xy
         member_hits = self.points(list(members.values()))
         if not any(span_hits) and not member_hits.any():
             return
@@ -324,7 +397,7 @@ class ContentBands:
         if props:
             kept = {key for (_, key), drop in zip(members, drop_rows) if not drop}
             gone = {key for (_, key), drop in zip(members, drop_rows) if drop} - kept
-            props[:] = [r for r in props if tuple(r[:3]) not in gone]
+            props[:] = [r for r in props if tuple(r[:3]) not in gone or tuple(r[:3]) in self.kept_supports]
         rejected = {key for key, at in spans.items() if drop_spans[at]}
         wires[:] = [w for w in wires if (w[0] if isinstance(w, tuple) else w).span_id not in rejected]
 
@@ -336,12 +409,11 @@ class ContentBands:
             if f is not None and len(f) and "subtype" in f.attrs:
                 keep = np.ones(len(f), bool)
                 for i in np.flatnonzero(np.asarray(f.attrs["subtype"]) == "rail"):
-                    for part in f.parts(i):
-                        if part:
-                            xy = np.column_stack(mapgeom.enu_xy(f, self.frame, np.asarray(part[0], np.float64)))
-                            if self.intersects(xy, 16.0):
-                                keep[i] = False
-                                break
+                    lines = [part[0] for part in f.parts(i) if part and len(part[0])]
+                    if lines:
+                        ll = np.concatenate(lines)
+                        xy = np.column_stack(mapgeom.enu_xy(f, self.frame, ll))
+                        keep[i] = not self.intersects(xy, 16.0, part_starts=np.cumsum([len(line) for line in lines[:-1]]))
                 f = mapgeom.take(f, keep)
             out.append(f)
         return out

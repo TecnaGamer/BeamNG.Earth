@@ -550,6 +550,8 @@ class Build:
 
     def _short(self, info, keep, g, ks):
         """Why the build may not be kept (None: it may)."""
+        if self.seat is not None and not getattr(self.seat, "cacheable", True):
+            return "seat build overlapped an unavailable input"
         if not self.scope.complete:
             return "something it read failed or was missing" + (f" ({self.scope.why_not()})" if revisit.SITES else "")
         if info.get("surfaceComplete") is False or info.get("roadsComplete") is False:

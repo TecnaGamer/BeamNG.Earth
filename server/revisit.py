@@ -74,8 +74,12 @@ class Build:
         self.until = None
 
     @property
+    def inputs_complete(self):
+        return self.n == 0 and self.lidar == 0 and self.until is None
+
+    @property
     def complete(self):
-        return self.n == 0 and self.lidar == 0 and _orphans[0] == self.orphans0 and self.until is None
+        return self.inputs_complete and _orphans[0] == self.orphans0
 
     def kept_until(self):
         """(keep, until): keep when nothing it read failed or was missing; until (unix s, or None) the time the first
