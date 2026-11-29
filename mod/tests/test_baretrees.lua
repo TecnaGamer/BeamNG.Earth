@@ -539,109 +539,216 @@ do
 end
 
 
--- The copy folders earlier versions and game builds left are removed once a session, a few files a check, never the
--- two in use (nor any other folder under shapes/)
+-- The VFS returns full virtual paths. Count calls and record listings to check both scope and scheduling.
 do
-  local keep = { bare_v1_aaaaaaaa_b = true, tint_v2_bbbbbbbb_b = true }
-  local st = B.staleFolders({ 'tint_v1_111f3743_b', 'bare_v1_aaaaaaaa_b', 'tint_v2_bbbbbbbb_b', 'tint_v2_cccccccc_old',
-    'bare_v1_dddddddd_old', 'cliff_talus_v4', 's_trafficlight_boom_left_v1.dae', 'tint_vx' }, keep)
-  T.check(table.concat(st, ',') == 'bare_v1_dddddddd_old,tint_v1_111f3743_b,tint_v2_cccccccc_old',
-    'stale: the old version, other builds and signatures; kept: the two in use and anything else ' .. table.concat(st, ','))
-
-  B._reset()
-  local files = {}
-  local shape = ECA .. 'trees_oak/tree_oak_large_a'
-  files[shape .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. fix('m_oak_leaves_distant') .. 'TAIL'
-  files[B.TEX .. 'bne_twig_oak_b.color.dds'] = 'dds'
-  local removedDirs = {}
-  local function under(base)
-    local out, seen = {}, {}
-    for p in pairs(files) do
-      if p:sub(1, #base) == base then
-        local rest = p:sub(#base + 1)
-        out[#out + 1] = { p, rest }
-      end
-    end
-    return out
-  end
-  FS = {
-    fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end,
-    removeFile = function(_, p) files[p] = nil; return true end,
-    directoryRemove = function(_, d) removedDirs[#removedDirs + 1] = d end,
-    findFiles = function(_, base, pat, depth, wantFiles, wantDirs)
-      local out, seen = {}, {}
-      for _, e in ipairs(under(base)) do
-        if wantDirs then
-          local d = e[2]:match('^([^/]+)/')
-          if d and not seen[d] then seen[d] = true; out[#out + 1] = base .. d end
-        elseif wantFiles then out[#out + 1] = e[1] end
-      end
-      table.sort(out)
-      return out
-    end,
-  }
-  readFile = function(p) return files[p] end
-  writeFile = function(p, d) files[p] = d; return true end
-  jsonEncode = function() return '{}' end
-  loadJsonMaterialsFile = function() end
-  local stockMats = { oak_leaves_01 = { name = 'oak_leaves_01', Stages = { { baseColorFactor = { 1, 1, 1, 1 } } } } }
-  jsonReadFile = function(p) return p == ECA .. 'trees_oak/main.materials.json' and stockMats or nil end
-  package.loaded['beamngEarth/trees'] = { applySeason = function() end }
+  local source, mirror = B.SHAPES, '/temp' .. B.SHAPES
+  local stock = { oak = { oak_leaves_01 = { Stages = { {} } } } }
   beamng_versionb = '0.40.6.0'
-  B.set({ mode = 'real' }, 'winter')
-  B.setLat(46.1)
-  local r
-  for i = 1, 400 do
-    local x = (i * 0.6180339887) % 1
-    if not B.isBare('oak', false, x, 1) then r = x; break end
+  jsonReadFile = function(p) return p == ECA .. 'trees_oak/main.materials.json' and stock.oak or nil end
+  local v1 = 'tint_v1_111f3743_0.40.6.0/'
+  local v2 = 'tint_v2_1234abba_42345/'
+  local bare = 'bare_v1_dddddddd_x/'
+  local marker, twigs = 'tints.materials.json', 'twigs.materials.json'
+  local plain, tint = 'tree_oak_large_a.cdae', 'tree_oak_large_a_f2.cdae'
+  local imp, normal = tint .. '.imposter.dds', tint .. '.imposter_normals.dds'
+  local liveBare = 'bare_v1_' .. B.signature() .. '_' .. beamng_versionb .. '/'
+  local liveTint = B.tintDir(B.canonJson(B.tintMaterials(B.leafTints(), stock)), beamng_versionb):sub(#source + 1)
+
+  local function fixture()
+    B._reset()
+    local f = { dirs = {}, calls = 0, deletes = 0, listed = {} }
+    function f:add(dir, ...)
+      self.dirs[dir] = self.dirs[dir] or {}
+      for _, name in ipairs({...}) do self.dirs[dir][name] = 'file' end
+      local parent, name = dir:match('^(.*/)([^/]+)/$')
+      if self.dirs[parent] then self.dirs[parent][name] = 'dir' end
+    end
+    f:add(source)
+    f:add(mirror)
+    FS = {
+      directoryExists = function(_, dir) return f.dirs[dir] ~= nil end,
+      fileExists = function(_, path)
+        local dir, name = path:match('^(.*/)([^/]+)$')
+        return f.dirs[dir] ~= nil and f.dirs[dir][name] == 'file'
+      end,
+      findFiles = function(_, dir, pattern, depth, files, dirs)
+        assert(depth == 0 and pattern == '*' and files)
+        f.listed[dir] = true
+        local paths = {}
+        for name, kind in pairs(assert(f.dirs[dir])) do
+          if kind == 'file' or dirs then
+            -- Include directory results both with and without a trailing slash.
+            local slash = kind == 'dir' and dir == mirror and '/' or ''
+            paths[#paths + 1] = dir:lower() .. name .. slash
+          end
+        end
+        table.sort(paths)
+        return paths
+      end,
+      removeFile = function(_, path)
+        local dir, name = path:match('^(.*/)([^/]+)$')
+        assert(f.dirs[dir][name] == 'file')
+        f.dirs[dir][name] = nil
+        f.deletes = f.deletes + 1
+        return 0
+      end,
+      directoryRemove = function(_, dir)
+        assert(next(f.dirs[dir]) == nil)
+        local parent, name = dir:match('^(.*/)([^/]+)/$')
+        f.dirs[parent][name] = nil
+        f.dirs[dir] = nil
+        return true
+      end,
+    }
+    for method, impl in pairs(FS) do
+      FS[method] = function(...)
+        f.calls = f.calls + 1
+        if f.intercept then
+          local handled, result = f.intercept(method, ...)
+          if handled then return result end
+        end
+        return impl(...)
+      end
+    end
+    function f:step()
+      local calls, deletes = self.calls, self.deletes
+      B.cleanStep()
+      assert(self.deletes - deletes <= B.CLEAN_PER_STEP)
+      assert(self.calls - calls <= B.CLEAN_PER_STEP + 5)
+    end
+    function f:finish()
+      for _ = 1, 150 do self:step() end
+      local calls = self.calls
+      B.restore()
+      self:step()
+      T.check(self.calls == calls, 'the sweep stays finished across a level change')
+    end
+    return f
   end
-  local w4 = B.map(shape, r)
-  local tintDir = w4:match('^(.*/)')
-  local bareDir = B.status().root
-  files[bareDir .. 'tree_oak_large_b.cdae'] = 'x'
-  files['/temp' .. w4 .. '.imposter.dds'] = 'dds'
-  local S = B.SHAPES
-  local stale = { S .. 'tint_v1_111f3743_0.40.6.0/', S .. 'tint_v2_cccccccc_0.40.5.0/', S .. 'bare_v1_dddddddd_0.40.5.0/' }
-  local n = 0
-  for _, d in ipairs(stale) do
-    for i = 1, 30 do
-      files[d .. 'tree_' .. i .. '.cdae'] = 'x'
-      files['/temp' .. d .. 'tree_' .. i .. '.cdae.imposter.dds'] = 'x'
-      n = n + 2
+
+  local f = fixture()
+  f:add(source .. v1, marker, plain, tint)
+  f:add(mirror .. v1, imp, normal, plain .. '.imposter.dds')
+  f:add(source .. bare, twigs, 's_poplar_large_01.cdae')
+  f:add(mirror .. bare) -- A source marker cannot authorize an empty mirror.
+  f:add(source .. v2, tint) -- A matching imposter cannot authorize a source without its marker.
+  f:add(mirror .. v2, imp)
+  for _, base in ipairs({ source, mirror }) do
+    f:add(base .. liveBare, base == source and twigs or plain .. '.imposter.dds')
+    f:add(base .. liveTint, base == source and marker or imp)
+  end
+
+  local mixed = {}
+  local function keepMixed(base, folder, ...)
+    local dir = base .. folder
+    f:add(dir, ...)
+    mixed[dir] = {...}
+    return dir
+  end
+  local unknown = { 'oak.cdae', 'tree_oak_backup_a.cdae', 'tree_oak_large_a_f5.cdae', '.hidden',
+    twigs, 's_poplar_large_01_w4.cdae', imp }
+  for i, name in ipairs(unknown) do
+    keepMixed(source, string.format('tint_v1_%08x_x/', i), marker, tint, name)
+  end
+  keepMixed(source, 'tint_v2_aaaaaaa1_x/', marker, tint, plain)
+  for i, name in ipairs({ plain, marker, imp .. '.bak', 'garage.cdae.imposter.dds' }) do
+    keepMixed(mirror, string.format('tint_v1_%08x_x/', i), imp, name)
+  end
+  local nested = keepMixed(source, 'bare_v1_aaaaaaaa_x/', twigs, plain)
+  f:add(nested .. 'tree_oak_large_b.cdae/', plain)
+  local malformed = { 'tint_v1_111f3743_backup', v1:sub(1, -2) .. '_backup', 'tint_v1_111f374_x',
+    'tint_v1_111f37430_x', 'tint_v1_111F3743_x', 'tint_v1_111f3743_0..40', 'tint_v3_111f3743_x', 'cliff_talus_v4' }
+  for _, name in ipairs(malformed) do f:add(source .. name .. '/', marker, tint) end
+  f:finish()
+  T.check(not f.dirs[source .. v1] and not f.dirs[mirror .. v1] and not f.dirs[source .. bare]
+    and not f.dirs[mirror .. v2], 'owned historical copies and baked imposters removed from both roots')
+  T.check(f.dirs[mirror .. bare] and f.dirs[source .. v2][tint], 'each root supplies its own ownership evidence')
+  for dir, names in pairs(mixed) do
+    for _, name in ipairs(names) do T.check(f.dirs[dir][name] == 'file', 'mixed folder kept intact: ' .. dir .. name) end
+  end
+  T.check(f.dirs[nested .. 'tree_oak_large_b.cdae/'][plain] and not f.listed[nested .. 'tree_oak_large_b.cdae/'],
+    'a nested directory with a generated file name is never entered')
+  for _, base in ipairs({ source, mirror }) do
+    T.check(not f.listed[base .. liveTint] and not f.listed[base .. liveBare], 'live folders never entered under ' .. base)
+  end
+  for _, name in ipairs(malformed) do T.check(not f.listed[source .. name .. '/'], 'ignored folder ' .. name) end
+
+  -- A different path with the same basename is not evidence for this directory.
+  f = fixture()
+  f:add(source .. v1, marker, plain)
+  f.intercept = function(method, _, dir, _, _, _, dirs)
+    if method == 'findFiles' and dir == source .. v1 and not dirs then
+      return true, {dir:lower() .. marker, '/elsewhere/' .. plain}
     end
   end
-  files[S .. 'cliff_talus_v4/rock.cdae'] = 'x'
-  files[S .. 's_trafficlight_boom_left_v1.dae'] = 'x'
-  local function count(prefix)
-    local c = 0
-    for p in pairs(files) do if p:sub(1, #prefix) == prefix then c = c + 1 end end
-    return c
+  f:finish()
+  T.check(f.deletes == 0, 'inconsistent listings of equal size leave the folder intact')
+
+  -- With no current tint signature, v2 in either root could be live.
+  local readStock = jsonReadFile
+  jsonReadFile = function() end
+  f = fixture()
+  f:add(source .. v2, marker, tint)
+  f:add(mirror .. v2, imp)
+  f:finish()
+  T.check(not f.listed[source .. v2] and not f.listed[mirror .. v2], 'unknown live signature protects tint v2')
+  jsonReadFile = readStock
+
+  -- A large cache needs several season checks. Insert a file after deletion starts, while the marker remains.
+  local function many(f)
+    local dir = source .. v2
+    f:add(dir, marker)
+    for _, shape in ipairs({ 'tree_oak_large_a', 'tree_aspen_small_a', 'tree_beech_small_c' }) do
+      for _, kind in ipairs({ 'f', 'w', 's' }) do
+        for step = 1, 4 do f:add(dir, shape .. '_' .. kind .. step .. '.cdae') end
+      end
+    end
+    return dir
   end
-  local before = count(S) + count('/temp' .. S)
-  B.cleanStep()
-  T.check(count(S) + count('/temp' .. S) == before, 'the first step lists the folders only')
-  local steps, maxStep = 0, 0
-  for _ = 1, 200 do
-    local c0 = count(S) + count('/temp' .. S)
-    B.cleanStep()
-    steps = steps + 1
-    maxStep = math.max(maxStep, c0 - (count(S) + count('/temp' .. S)))
+  f = fixture()
+  local large = many(f)
+  for _ = 1, 10 do f:step(); if f.deletes > 0 then break end end
+  local first = f.deletes
+  T.check(first > 0 and first <= B.CLEAN_PER_STEP and f.dirs[large][marker], 'bounded first batch keeps the marker')
+  f:add(large, '.late')
+  f:finish()
+  T.check(f.deletes == first and f.dirs[large]['.late'], 'new unknown file prevents all further deletions')
+  f = fixture()
+  many(f)
+  f:finish()
+  T.check(f.deletes == 37 and not f.dirs[large], 'a large clean cache finishes over multiple checks')
+
+  f = fixture()
+  f:add(mirror .. bare, plain .. '.imposter.dds')
+  for _ = 1, 10 do f:step(); if f.deletes == 1 then break end end
+  assert(f.deletes == 1 and f.dirs[mirror .. bare])
+  f:add(mirror .. bare, '.late')
+  f:finish()
+  T.check(f.dirs[mirror .. bare]['.late'], 'fresh listing catches a file added to an emptied cache')
+
+  for _, method in ipairs({ 'directoryExists', 'findFiles', 'fileExists', 'removeFile', 'directoryRemove' }) do
+    f = fixture()
+    f:add(source .. v1, marker, plain)
+    f:add(mirror .. v1, imp)
+    local failedAt
+    f.intercept = function(op)
+      if op == method then failedAt = f.calls; error('fixture failure') end
+    end
+    f:finish()
+    T.check(failedAt and f.calls == failedAt and f.dirs[mirror .. v1][imp], 'VFS exception ends the session: ' .. method)
   end
-  local left = 0
-  for _, d in ipairs(stale) do left = left + count(d) + count('/temp' .. d) end
-  T.check(left == 0 and count(S) + count('/temp' .. S) == before - n, 'every stale copy and imposter removed')
-  T.check(maxStep <= B.CLEAN_PER_STEP, 'at most CLEAN_PER_STEP files a check (' .. maxStep .. ')')
-  T.check(files[w4] and files['/temp' .. w4 .. '.imposter.dds'] and files[bareDir .. 'tree_oak_large_b.cdae']
-    and files[tintDir .. 'tints.materials.json'], 'the folders in use untouched')
-  T.check(files[S .. 'cliff_talus_v4/rock.cdae'] and files[S .. 's_trafficlight_boom_left_v1.dae'],
-    'other shapes untouched')
-  T.check(#removedDirs == 6, 'the emptied folders removed (' .. #removedDirs .. ')')
-  files[S .. 'tint_v1_111f3743_0.40.6.0/late.cdae'] = 'x'
-  B.cleanStep()
-  T.check(files[S .. 'tint_v1_111f3743_0.40.6.0/late.cdae'] ~= nil, 'once a session: done until the next')
-  B.restore()
+  for _, failure in ipairs({ {'findFiles', nil}, {'removeFile', -1}, {'directoryRemove', false} }) do
+    f = fixture()
+    f:add(source .. v1, marker, plain)
+    f:add(mirror .. v1, imp)
+    local failedAt
+    f.intercept = function(op)
+      if op == failure[1] then failedAt = f.calls; return true, failure[2] end
+    end
+    f:finish()
+    T.check(failedAt and f.calls == failedAt and f.dirs[mirror .. v1][imp], 'VFS error result ends the session: ' .. failure[1])
+  end
   B._reset()
-  package.loaded['beamngEarth/trees'] = nil
 end
 
 T.done('test_baretrees')
