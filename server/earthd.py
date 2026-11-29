@@ -9592,6 +9592,8 @@ class Connection:
             self.closing = True
             self.route_dl_version += 1          # (a running route_download stops: no one to show its bar to)
             self.s.connections.discard(self)
+            if getattr(self.s, "roadstate", None) is not None:
+                self.s.roadstate.drop_connection(self)
             if self.radio is not None:
                 self.radio.stop()
             self.s.liveaudio.on_close(self)     # (the live weather sounds stop with their game)
@@ -9938,6 +9940,15 @@ class Connection:
             # (the commit barrier of a generation swap, roads.lua swapCommit: without it no older version is shown)
             self.swap_gen = msg.get("swapGen") == 1
             road_geo = geo and msg.get("roadGeo") == roadsmod.ROAD_GEO and self.s.roads_geo_ok()
+            if getattr(self.s, "roadstate", None) is not None:
+                # Geotile skin filenames are shared. Clients without level materials
+                # use the separate anchor-road stream, even alongside a capable mod.
+                road_geo = road_geo and type(msg.get("roadPatch")) is int and msg["roadPatch"] == 1
+                self.road_patch = road_geo
+                if road_geo:
+                    m["roadPatch"] = 1
+                else:
+                    self.s.roadstate.drop_connection(self)
             if road_geo != self.road_geo:
                 self.road_geo = road_geo
                 self.roads.close()
@@ -11044,6 +11055,8 @@ class Connection:
         if self.first_ramp is None and not any(getattr(c, "first_ramp", None) is not None for c in self.s.connections
                                                if c is not self) and not self.s.anchors_preparing:
             self.s.coarse_keys.clear()      # (no coarse cover under way: every global tile at its own size)
+        if getattr(self, "road_patch", False) and anchor.ramp:
+            self.road_cover_aid = aid
         anchor.ramp = False                 # (once: another connection's commit of it, a reconnect, builds as usual)
         self.update_far()
 
@@ -11196,7 +11209,7 @@ class Connection:
         if self.s.snow is not None:         # (BNE_WINTER only)
             self.snow.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0), aid)
         rstate = getattr(self.s, "roadstate", None)
-        if rstate is not None:              # (BNE_ROAD_STATE=local only)
+        if rstate is not None and getattr(self, "road_patch", False):
             rstate.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0), aid)
         self.ground_ahead(aid, x, y, vx, vy)
         self.deck_spans(aid, x, y)
@@ -12677,7 +12690,7 @@ async def main_async(args, restart=None):
         log.info("road surface state %s (winter %s, wet roads %s)", snowmod.MODE, snowmod.WINTER, snowmod.WET_ROADS)
         import roadstate as roadstatemod
         if roadstatemod.enabled():      # (the local road state L1: the road skins' snow and wet look per road geotile)
-            server.roadstate = roadstatemod.RoadState(server.snow, server.dem)
+            server.roadstate = roadstatemod.RoadState(server.snow, server.dem, surface=server.surface)
             log.info("local road state on (field %s)", roadstatemod.FIELD or "real")
     if late_pool is not None:
         server.start_late(late_pool)

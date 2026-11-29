@@ -303,9 +303,9 @@ class Service:
         self.road_snow = None        # W3: the road skins' winter part (snowroad.wear_snow; Server.wear_arg)
         self.ice = -1
         # the local road state's dev-only synthetic field (roadstate.FIELD, BNE_RS_FIELD with BNE_ROAD_STATE=local):
-        # this place's forcing from it, at the ground of the place's first state (synth_ref m; a new place: again)
+        # this place's forcing from it, at the ground of the forcing cell's centre
         self.synth = None
-        self.synth_ref = None
+        self.synth_reference = None      # cell-centre DEM sampler installed by RoadState
         if self.winter and self.mode not in PRESETS:
             try:
                 import roadstate
@@ -404,9 +404,6 @@ class Service:
             return False
         with self.lock:
             site = self.site
-            if self.synth is not None and (site is None or weather.distance_m(site[0], site[1], lat, lon)
-                                           > NEW_PLACE_M):
-                self.synth_ref = None       # (the synthetic field's place: this one's ground at its first state)
             if self.table is None and self.road_snow is None:
                 self.site = None
                 return False
@@ -426,7 +423,7 @@ class Service:
                 Service._changed(self, s, old, None)
             for c in list(getattr(s, "connections", ()) or ()):
                 c.send({"type": "snow", "snow": {"mode": "real", "cover": 0, "depth": 0}})
-        if roads and hasattr(s, "snow_roads_changed"):
+        if roads and getattr(s, "roadstate", None) is None and hasattr(s, "snow_roads_changed"):
             s.snow_roads_changed()
         return True
 
@@ -519,9 +516,9 @@ class Service:
                 self.reliefs.pop(next(iter(self.reliefs)))
         return int(z)
 
-    def forcing(self, lat, lon):
+    def forcing(self, lat, lon, now=None):
         """(records, times, z_cell, cell lat, cell lon) at (lat, lon) for this UTC hour."""
-        k = self.key(lat, lon, self.clock())
+        k = self.key(lat, lon, self.clock() if now is None else now)
         with self.lock:
             hit = self.cache.get(k)
             ev = None if hit is not None else self.inflight.get(k)
@@ -537,9 +534,26 @@ class Service:
                 return hit
             raise IOError("snow: the shared fetch for this cell failed")
         try:
-            recs, times, z_cell, _off = records(self.fetch(k[0], k[1], *self.window))
+            local = getattr(self, "local_roads", False)
+            past, ahead = self.window
+            # Pad the relative request by an hour at either end. Replay exactly
+            # the captured UTC hour's window even if the HTTP call crosses it.
+            response = self.fetch(k[0], k[1], past + int(local), ahead + int(local))
+            recs, times, z_cell, _off = records(response)
             if not times:
                 raise IOError("snow: no hourly data")
+            if local:
+                utc = k[2] * 3600
+                row = hour_index(times, utc)
+                start, end = row - past, row + ahead
+                if not (times[row] <= utc < times[row] + 3600 and start >= 0 and end <= len(times)):
+                    raise IOError("snow: incomplete forcing window for requested UTC hour")
+                times, recs = times[start:end], recs[start:end]
+                if any(b - a != 3600 for a, b in zip(times, times[1:])) or np.any(
+                        recs[:, [F["F_T2M"], F["F_PRECIP"]]] == MISSING):
+                    raise IOError("snow: missing hourly temperature or precipitation")
+                if not isinstance(response.get("elevation"), (int, float)) or not math.isfinite(response["elevation"]):
+                    raise IOError("snow: missing forcing elevation")
             hit = (recs, times, z_cell, k[0], k[1])
             self.fetches += 1
             with self.lock:
@@ -572,13 +586,12 @@ class Service:
 
     def _synth_message(self, lat, lon, z_site, prev_bin, raw):
         """The snowstate of the synthetic field (roadstate.synth_records) at a site: the field's forcing at the
-        place's reference ground (synth_ref, set by the place's first state), the site at its own height, so the
+        forcing cell's reference ground, the site at its own height, so the
         point state, W2's band table and the tiles' keys all see the same snowline."""
         import roadstate
-        with self.lock:
-            if self.synth_ref is None:
-                self.synth_ref = int(round(z_site))
-            z_ref = self.synth_ref
+        z_ref, complete = self.synth_reference(weather.cell(lat, lon))
+        if not complete:
+            raise IOError("snow: synthetic reference DEM is provisional")
         recs, regime, z_cell = roadstate.synth_records(self.synth, z_ref)
         msg = message(recs, recs.shape[0] - 1, 0, lat, lon, z_site, z_cell, regime, prev_bin, src=self.synth, raw=raw,
                       winter=self.winter, prev_banks=self.bank_bins)

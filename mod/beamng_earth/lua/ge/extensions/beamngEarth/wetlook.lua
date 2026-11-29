@@ -502,7 +502,14 @@ local function writeOne(name, k)
     -- (a field already holding this step's value is not set again: a material with nothing to change is not reloaded)
     local col, ro = M.wetValues(o.class, o.color, o.rough, k)
     -- (the local road state, roadstate.lua: these classes are darkened per tile by their objects' instance colour)
-    if M.instanceClasses and M.instanceClasses[o.class] then col = nil end
+    if M.instanceClasses and M.instanceClasses[o.class] then
+      if o.ours.color and m:getField('baseColorFactor', 0) == o.ours.color then
+        m:setField('baseColorFactor', 0, string.format('%.4f %.4f %.4f %.4f', o.color[1], o.color[2], o.color[3], o.color[4] or 1))
+        changed = true
+      end
+      o.ours.color, o.ours.colorK = nil, nil
+      col = nil
+    end
     if col and not (o.ours.colorK == k and m:getField('baseColorFactor', 0) == o.ours.color) then
       m:setField('baseColorFactor', 0, col); o.ours.color = m:getField('baseColorFactor', 0); o.ours.colorK = k; changed = true
     end
@@ -533,6 +540,14 @@ local function startLevel(k)
   end
   table.sort(queue, queueSort)
   if #queue == 0 then queue = nil end
+end
+
+-- Revisit the current level through the normal material-write queue even
+-- when ownership changes at steady rain.
+function M.setInstanceClasses(classes)
+  if M.instanceClasses == classes then return end
+  M.instanceClasses = classes
+  if level > 0 then startLevel(level) end
 end
 
 -- W1's road condition under the car ('dry', 'wet', 'packed' ...), or nil without a road surface state: winter.lua's

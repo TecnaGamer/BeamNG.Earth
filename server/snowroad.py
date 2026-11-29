@@ -62,7 +62,7 @@ def _ef():
     return fast._ef
 
 
-RS_VERSION = 1              # the level materials' skins (bump with any change of what the levels draw)
+RS_VERSION = 2              # the level materials' skins (bump with any change of what the levels draw)
 RS_LEVELS = 3
 
 
@@ -294,7 +294,7 @@ def crossing_cuts(chunks):
     lines, widths = [], []
     for c in chunks:
         m = c.get("m")
-        if m in CROSSING_MATERIALS or (isinstance(m, str) and m.startswith("bne_snow_crossing")):
+        if m in CROSSING_MATERIALS or (isinstance(m, str) and m.startswith(("bne_snow_crossing", "bne_rs_crossing_white_k"))):
             n = c.get("n")
             if n is None:
                 continue

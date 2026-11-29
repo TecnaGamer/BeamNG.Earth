@@ -6,7 +6,7 @@
 --            changes is skinned again, at most 2 a second, rolling through the area
 --   wet      each tile's road and sidewalk objects are darkened by their instance colour (instanceDiffuse on their
 --            materials, set once: L0 probe M2), each tile easing toward its own wetness (the server's 'roadpatch': per
---            tile its 1/16 step; the wetter of it and the rain shown, wetlook.lua's own model), at most WRITES_PER_FRAME
+--            tile its 1/16 step, gated by the Wet look setting), at most WRITES_PER_FRAME
 --            object writes a frame, none while nothing changes; wetlook.lua then writes only the roughness of those
 --            materials (the gloss of the car's own place), not their colour
 -- Loaded with the first roadpatch (nothing of it exists with the switch off); core.lua calls update every frame while
@@ -27,10 +27,11 @@ local steps = M.STEPS
 local target = {}         -- gkey -> wetness 0..1 (the server's)
 local shown = {}          -- gkey -> wetness 0..1 (eased)
 local written = {}        -- gkey -> the step its objects have
-local due, dueSet = {}, {}
+local due, pending = {}, {}  -- object ids in FIFO order, latest requested step per id
 local timer, rescan = 0, 0
+local originalFlags = {}  -- fields actually changed on this particular material instance
 local flagQ = nil         -- material names still to flag
-local flagged = {}        -- name -> true (flagged, or not ours to flag)
+
 M.writes, M.flagWrites, M.patches, M.field = 0, 0, 0, ''
 
 local function wetlook() return package.loaded['beamngEarth/wetlook'] or require('beamngEarth/wetlook') end
@@ -57,25 +58,33 @@ function M.needsFlag(name)
 end
 
 local function queueFlags()
+  if flagQ then return end
   local list = (scenetree and scenetree.findClassObjects and scenetree.findClassObjects('Material')) or {}
-  local q = flagQ or {}
+  local q = {}
   for _, nm in ipairs(list) do
-    if not flagged[nm] then
-      flagged[nm] = true
-      if M.needsFlag(nm) then q[#q + 1] = nm end
-    end
+    if M.needsFlag(nm) then q[#q + 1] = nm end
   end
   flagQ = #q > 0 and q or nil
 end
 
 local function flagOne(name)
   local m = scenetree.findObject(name)
-  if not m then return end
-  if tostring(m:getField('instanceDiffuse', 0)) == '1' then return end
-  m:setField('instanceDiffuse', 0, '1')
+  if not m then originalFlags[name] = nil; return end
+  local value = tostring(m:getField('instanceDiffuse', 0) or '')
+  local id = m:getID()
+  if not active then
+    local original = originalFlags[name]
+    originalFlags[name] = nil
+    if not original or original.id ~= id or value ~= '1' then return end
+    m:setField('instanceDiffuse', 0, original.value)
+  else
+    if value == '1' or value == 'true' then return end
+    m:setField('instanceDiffuse', 0, '1')
+    originalFlags[name] = { id = id, value = value }
+  end
   m:flush()
   m:reload()
-  M.flagWrites = M.flagWrites + 1
+  if tostring(m:getField('instanceDiffuse', 0)) == '1' then M.flagWrites = M.flagWrites + 1 end
 end
 
 local function paint(id, step)
@@ -86,6 +95,17 @@ local function paint(id, step)
   if o.updateInstanceRenderData then o:updateInstanceRenderData() end
   M.writes = M.writes + 1
   return true
+end
+
+local function queue(id, step)
+  if pending[id] == nil then due[#due + 1] = id end
+  pending[id] = step
+end
+
+local function setStep(k, step)
+  local r = roads()
+  for _, id in ipairs(r and r.skinObjects(k, M.PARTS) or {}) do queue(id, step) end
+  written[k] = step
 end
 
 -- The server's patch: per tile key its wetness step. The first turns the module on: the level materials made, the
@@ -101,26 +121,32 @@ function M.onPatch(msg)
     target[k] = math.max(0, math.min(1, (tonumber(v) or 0) / steps))
     seen[k] = true
   end
-  for k in pairs(target) do if not seen[k] then target[k], shown[k] = nil, nil end end
+  for k in pairs(target) do
+    if not seen[k] then
+      if (written[k] or 0) > 0 then setStep(k, 0) end
+      target[k], shown[k], written[k] = nil, nil, nil
+    end
+  end
   if not active then
     active = true
     local wr = require('beamngEarth/winterroad')
     wr.localMode = true
     pcall(wr.loadLevels)
-    wetlook().instanceClasses = M.FLAG_CLASSES
+    wetlook().setInstanceClasses(M.FLAG_CLASSES)
     local r = roads()
     if r then r.onSkinPart = M.onSkinPart end
+    flagQ = nil
     queueFlags()
     timer = M.CHECK_S
   end
   return true
 end
 
--- roads.lua: a skin's part made (t its tile): darkened at once to its tile's step (a new part never shows dry).
+-- Queue newly created parts alongside ordinary changes. Only update spends the frame budget.
 function M.onSkinPart(t, what, id)
   if not active or not t or not t.gkey or (what ~= 'road' and what ~= 'walk') then return end
   local s = written[tostring(t.gkey)]
-  if s and s > 0 then pcall(paint, id, s) end
+  if s and s > 0 then queue(id, s) end
 end
 
 -- A teleport: the tiles' wetness is the destination's at once (the next patch), not eased from the origin's.
@@ -131,31 +157,30 @@ end
 
 local function check(dt)
   local wl = wetlook()
-  local own = wl.wetness and wl.wetness() or 0      -- (the rain shown: the whole scene until the weather field, L3)
-  for k, tw in pairs(target) do
-    local want = math.max(tw, own)
+  local weather = rawget(_G, 'beamngEarth_weather')
+  local enabled = weather and weather.wetLookEnabled and weather.wetLookEnabled()
+  for k, want in pairs(target) do
     local w = shown[k]
-    if w == nil then w = want else w = wl.roadStep(w, want, dt) end
+    if not enabled then w = 0
+    elseif w == nil then w = want
+    else w = wl.roadStep(w, want, dt) end
     shown[k] = w
     local s = M.stepOf(w)
-    if s ~= (written[k] or 0) and not dueSet[k] then
-      dueSet[k] = true
-      due[#due + 1] = k
-    end
+    if s ~= (written[k] or 0) then setStep(k, s) end
   end
 end
 
 -- Every frame while loaded (core.lua).
 function M.update(dt)
-  if not active then return false end
+  if not active and #due == 0 and not flagQ then return false end
   dt = tonumber(dt) or 0
   timer, rescan = timer + dt, rescan + dt
-  if timer >= M.CHECK_S then
+  if active and timer >= M.CHECK_S then
     local d = timer
     timer = 0
     check(d)
   end
-  if rescan >= M.RESCAN_S then
+  if active and rescan >= M.RESCAN_S then
     rescan = 0
     queueFlags()
   end
@@ -167,40 +192,41 @@ function M.update(dt)
     end
     if #flagQ == 0 then flagQ = nil end
   end
-  if #due > 0 then
-    local r = roads()
-    local n = 0
-    while n < M.WRITES_PER_FRAME and #due > 0 do
-      local k = due[1]
-      local s = M.stepOf(shown[k] or 0)
-      local ids = r and r.skinObjects and r.skinObjects(k, M.PARTS) or {}
-      -- (a tile's objects in one frame; one that would pass the cap waits for the next frame, unless it is the first)
-      if n > 0 and n + #ids > M.WRITES_PER_FRAME then break end
-      table.remove(due, 1)
-      dueSet[k] = nil
-      for _, id in ipairs(ids) do
-        local ok, did = pcall(paint, id, s)
-        if ok and did then n = n + 1 end
-      end
-      written[k] = s
-    end
+  for _ = 1, math.min(#due, M.WRITES_PER_FRAME) do
+    local id = table.remove(due, 1)
+    pcall(paint, id, pending[id])
+    pending[id] = nil
   end
-  return true
+  return active or #due > 0 or flagQ ~= nil
 end
 
--- The level goes: the next level's objects and materials are new.
-function M.reset()
-  target, shown, written, due, dueSet, flagged = {}, {}, {}, {}, {}, {}
+-- A disconnect can leave the current level and its instances alive. Restore
+-- those through the very same frame budget. A level reset discards dead ids.
+function M.reset(keepObjects)
+  if keepObjects then
+    for k, s in pairs(written) do if s > 0 then setStep(k, 0) end end
+    for id in pairs(pending) do pending[id] = 0 end
+  else
+    due, pending = {}, {}
+  end
+  target, shown, written = {}, {}, {}
   flagQ, timer, rescan = nil, 0, 0
+  if keepObjects and next(originalFlags) then
+    flagQ = {}
+    for name in pairs(originalFlags) do flagQ[#flagQ + 1] = name end
+  else
+    originalFlags = {}
+  end
   if active then
     local wl = package.loaded['beamngEarth/wetlook']
-    if wl then wl.instanceClasses = nil end
+    if wl then wl.setInstanceClasses(nil) end
     local wr = package.loaded['beamngEarth/winterroad']
     if wr then wr.localMode = false end
     local r = roads()
     if r and r.onSkinPart == M.onSkinPart then r.onSkinPart = nil end
   end
   active = false
+  return #due > 0 or flagQ ~= nil
 end
 
 function M.debugLine()

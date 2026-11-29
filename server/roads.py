@@ -16682,10 +16682,10 @@ class GeoTracker:
             self.skins = set()
             self.skin_gen += 1
             return
-        due = self.skins & set(keys)
+        due = (self.skins | self.building | self.reskinning) & set(keys)
         if not due:
             return
-        self.reskinning |= due
+        self.reskinning |= self.skins & due
         self.skins -= due
         gens = self.__dict__.setdefault("tile_gen", {})
         for k in due:
@@ -16791,6 +16791,7 @@ class GeoTracker:
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
             self.need = {}
+            self.__dict__.pop("tile_gen", None)
             self.reskinning = set()
             self.stats["anchors"] += 1
         if self.pool is None:
@@ -16824,6 +16825,8 @@ class GeoTracker:
         def drop_tile(k):
             self.sent.discard(k)
             self.skins.discard(k)
+            if hasattr(self, "tile_gen"):
+                self.tile_gen.pop(k, None)
             self.skin_h.pop(k, None)
             self.reskinning.discard(k)
             self.redo.discard(k)
@@ -16924,6 +16927,11 @@ class GeoTracker:
         if aid != self.aid:             # (an old anchor's skin and variants: the new anchor's come on their own)
             return
         sk = sk0 = res.get("skin")
+        # Drop only the obsolete local skin. The same job's content and exact
+        # variants remain valid. A held swap must not replay the obsolete skin.
+        tile_gen = getattr(self, "tile_gen", {}).get(key, 0)
+        if gen is not None and tile_gen != (gen[1] if isinstance(gen, tuple) else 0):
+            sk = sk0 = None
         if skin and sk is not None:
             h1 = (sk[1] or {}).get("h") if len(sk) > 1 else None
             if again and h1 is not None and self.skin_h.get(key) == h1 and key in self.skins:
@@ -16946,10 +16954,7 @@ class GeoTracker:
                     m["slots"] = slots
             return m
         if skin and sk is not None:
-            tg = getattr(self, "tile_gen", None)
-            cur = getattr(self, "skin_gen", 0) if not tg else (getattr(self, "skin_gen", 0), tg.get(key, 0))
-            if gen is None or gen == cur or (isinstance(gen, int) and not isinstance(cur, int)
-                                             and gen == cur[0] and cur[1] == 0):
+            if gen is None or (gen[0] if isinstance(gen, tuple) else gen) == getattr(self, "skin_gen", 0):
                 self.skins.add(key)         # (else started before a reskin: made with the old inputs, still due)
                 getattr(self, "reskinning", set()).discard(key)
             self.stats["skins"] += 1

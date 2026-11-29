@@ -99,18 +99,33 @@ pub struct KeyOut {
     pub bin: i64,
 }
 
-/// The state of one key (band index, aspect -1/0/1, built-up permille) from a cell's forcing: the W1 kernel at the
-/// band's centre, W3's look, the levels. prev: the key's last levels (empty: none), prev_bin its depth bin (-1).
-#[allow(clippy::too_many_arguments)]
-pub fn eval_key(f: &[i32], upto: usize, z_cell: i32, lat_e2: i32, regime: i64, band: i32, aspect: i32, built: i32,
-                prev: &[i64], prev_bin: i64) -> KeyOut {
-    let site = Site { z: band * BAND_M + BAND_M / 2, z_cell, lat_e2, built: built.clamp(0, 1000), forest: false,
-                      aspect: aspect.signum() };
-    let regime = regime.clamp(0, 4);
-    let (g, roads, _bands, _lake) = snow::state(f, upto, &site, regime, prev_bin);
-    let prev_banks: Vec<i64> = if prev.len() == NL { prev[P_BANK..P_BANK + CLASSES].to_vec() } else { vec![-1; CLASSES] };
-    let look = snowroad::look(&roads, g[0], g[9], g[5], g[6] != 0, g[10], regime, &prev_banks);
-    KeyOut { levels: levels_of(&look, prev), wet: wet16(&roads), bin: g[8] }
+/// Replay the same forcing window on a cold or warm visit. Both sides of the UTC
+/// hour boundary come from this replay, including the bank and paint hysteresis.
+fn replay(f: &[i32], upto: usize, site: Site, regime: i64) -> (KeyOut, KeyOut) {
+    let hours: Vec<_> = f.chunks_exact(NF).map(|row| snow::downscale(row, &site)).collect();
+    let depth = f.get(snow::F_DEPTH).copied().filter(|d| *d != MISSING).unwrap_or(0);
+    let mut ground = snow::Ground::seed(depth as i64, (site.z - site.z_cell) as i64);
+    let mut roads = [snow::Road::default(); 2 * CLASSES];
+    let mut current = KeyOut { levels: [0; NL], wet: 0, bin: -1 };
+    let mut previous = current;
+    for (i, h) in hours.iter().enumerate().take(upto.saturating_add(1)) {
+        previous = current;
+        ground.step(h, false, snow::radiation_index(site.aspect, site.lat_e2, h.month));
+        let ahead = hours[i + 1..].iter().take(6).any(|future| future.snow > 0);
+        let rows: [RoadOut; 2 * CLASSES] = std::array::from_fn(|k| {
+            let class = k % CLASSES;
+            let bridge = k >= CLASSES;
+            roads[k].step(h, class, bridge, regime, ahead);
+            let veh = snow::AADT[class] * snow::DAY_CURVE[h.hour as usize] / 1000;
+            roads[k].out(snow::pavement(h, veh, bridge))
+        });
+        let prev = if i == 0 { &[][..] } else { &previous.levels[..] };
+        let d = ground.depth();
+        let look = snowroad::look(&rows, d, snow::cover(d), ground.age as i64, ground.crust, h.t, regime,
+                                  prev.get(P_BANK..P_DIRT).unwrap_or(&[]));
+        current = KeyOut { levels: levels_of(&look, prev), wet: wet16(&rows), bin: snow::depth_bin(d, previous.bin) };
+    }
+    (previous, current)
 }
 
 /// A tile's state key parts from the DEM at its centre and four points `step_m` north, south, east and west (m):
@@ -173,39 +188,68 @@ pub fn smooth(tiles: &[(i64, i64)], v: &[Vec<i64>]) -> Vec<Vec<i64>> {
     let mut out: Vec<Vec<i64>> = v.to_vec();
     loop {
         let mut changed = false;
-        let prev = out.clone();
-        for i in 0..tiles.len() {
-            for c in 0..out[i].len() {
-                for &j in &nb[i] {
-                    if let Some(&w) = prev[j].get(c) {
-                        if w + 1 < out[i][c] {
-                            out[i][c] = w + 1;
-                            changed = true;
-                        }
+        // Gauss-Seidel sweeps propagate a minimum along a whole row or column.
+        // Values only decrease; the fixed point is unique even for disjoint patches.
+        for &i in sorted.iter().chain(sorted.iter().rev()) {
+            for &j in &nb[i] {
+                for c in 0..out[i].len().min(out[j].len()) {
+                    let ceiling = out[j][c] + 1;
+                    if out[i][c] > ceiling {
+                        out[i][c] = ceiling;
+                        changed = true;
                     }
                 }
             }
         }
-        if !changed {
-            return out;
-        }
+        if !changed { return out; }
     }
+}
+
+type HourlyLevels = (Vec<i64>, Vec<i64>, i64);
+
+/// Apply the delay from the UTC hour boundary, including for newly seen
+/// sites. Synthetic forcing is fixed; its moving wet edge repeats each hour.
+fn raw_target(tile: (i64, i64), state: Option<&HourlyLevels>, second: i64, delay_max: i64,
+              edge_offset: Option<i64>) -> Vec<i64> {
+    let Some((prev, current, wet)) = state else { return vec![0; NL + 1] };
+    let mut levels = if second < delay_s(tile.0, tile.1, delay_max) { prev } else { current }.clone();
+    levels.push(edge_offset.map_or(*wet, |x| edge_wet(x, second - 64)));
+    levels
 }
 
 /// One easing tick: each tile whose levels are not its target's (and that is ready: its delay passed) steps every
 /// component one level toward the target, unless that step would leave it more than one level from a neighbour's
 /// shown level where it was not already; nearest the player first (squared tile distance, then the index), at most
-/// max_changes tiles (urgent tiles first and outside the count: a tile shown for the first time). Returns the tiles
+/// max_changes tiles (urgent tiles first and outside the count: a tile under teleport cover). Returns the tiles
 /// changed, in order; shown is updated in place.
 pub fn ease(tiles: &[(i64, i64)], shown: &mut [Vec<i64>], target: &[Vec<i64>], ready: &[bool], urgent: &[bool],
-            player: (i64, i64), max_changes: usize) -> Vec<usize> {
+            players: &[(i64, i64)], max_changes: usize, tick: usize) -> Vec<usize> {
     let sorted = index_of(tiles);
     let mut order: Vec<usize> = (0..tiles.len()).collect();
-    let d2 = |i: usize| {
-        let (dx, dy) = (tiles[i].0 - player.0, tiles[i].1 - player.1);
-        dx * dx + dy * dy
-    };
-    order.sort_by_key(|&i| (!urgent.get(i).copied().unwrap_or(false), d2(i), tiles[i]));
+    let mut players = players.to_vec();
+    players.sort_unstable();
+    players.dedup();
+    let n = players.len().max(1);
+    // Within each footprint, nearest first. Interleave the footprints, with a
+    // UTC-based rotation so a pair of moving players cannot monopolise both slots.
+    let mut groups = vec![Vec::new(); n];
+    for &i in &order {
+        if shown[i] == target[i] || (!urgent[i] && !ready[i]) { continue; }
+        let (distance, owner) = players.iter().enumerate().map(|(j, &(x, y))| {
+            let (dx, dy) = (tiles[i].0 - x, tiles[i].1 - y);
+            (dx * dx + dy * dy, j)
+        }).min().unwrap_or((0, 0));
+        groups[owner].push((!urgent[i], distance, tiles[i], i));
+    }
+    let mut ranked = Vec::new();
+    for (owner, mut group) in groups.into_iter().enumerate() {
+        group.sort_unstable();
+        for (rank, (ordinary, _, _, i)) in group.into_iter().enumerate() {
+            ranked.push((ordinary, rank, (owner + n - tick % n) % n, i));
+        }
+    }
+    ranked.sort_unstable();
+    order = ranked.into_iter().map(|(_, _, _, i)| i).collect();
     let mut changed = Vec::new();
     let mut counted = 0usize;
     for &i in &order {
@@ -298,29 +342,57 @@ pub mod py {
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
 
-    /// The state of every key of one forcing cell (eval_key): forcing [n x NF] int32, the current row, the cell's
-    /// elevation, latitude x 100, the regime; keys [(band, aspect, built)], prev [levels (NL) + [depth bin]] per key
-    /// (empty: none). -> per key: levels (NL), wetness (WET_STEPS), depth bin.
+    /// Previous and current levels of each site, and the current wetness.
     #[pyfunction]
-    #[allow(clippy::too_many_arguments)]
-    pub fn roadstate_eval(forcing: PyReadonlyArray2<'_, i32>, upto: usize, z_cell: i32, lat_e2: i32, regime: i64,
-                          keys: Vec<(i32, i32, i32)>, prev: Vec<Vec<i64>>) -> PyResult<Vec<Vec<i64>>> {
+    pub fn roadstate_eval(py: Python<'_>, forcing: PyReadonlyArray2<'_, i32>, upto: usize, z_cell: i32, lat_e2: i32, regime: i64,
+                          keys: Vec<(i32, i32, i32)>) -> PyResult<Vec<(Vec<i64>, Vec<i64>, i64)>> {
         let a = forcing.as_array();
-        if a.ncols() != NF {
-            return Err(PyValueError::new_err(format!("roadstate_eval: forcing needs {NF} columns, has {}", a.ncols())));
-        }
-        if prev.len() != keys.len() {
-            return Err(PyValueError::new_err("roadstate_eval: one prev a key"));
+        if a.ncols() != NF || upto >= a.nrows() {
+            return Err(PyValueError::new_err("roadstate_eval: missing forcing row or columns"));
         }
         let f: Vec<i32> = a.iter().copied().collect();
-        Ok(keys.iter().zip(&prev).map(|(&(band, aspect, built), p)| {
-            let (lv, bin) = if p.len() == NL + 1 { (&p[..NL], p[NL]) } else { (&p[..0], -1) };
-            let o = eval_key(&f, upto, z_cell, lat_e2, regime, band, aspect, built, lv, bin);
-            let mut v = o.levels.to_vec();
-            v.push(o.wet);
-            v.push(o.bin);
-            v
-        }).collect())
+        Ok(py.detach(|| keys.iter().map(|&(band, aspect, built)| {
+            let site = Site { z: band * BAND_M + BAND_M / 2, z_cell, lat_e2, built, forest: false, aspect };
+            let (previous, current) = replay(&f, upto, site, regime);
+            (previous.levels.to_vec(), current.levels.to_vec(), current.wet)
+        }).collect()))
+    }
+
+    /// Outside this Manhattan halo even a completely dry tile cannot lower the
+    /// centre by one step. Sampling its full support makes the envelope local.
+    #[pyfunction]
+    pub fn roadstate_halo(tiles: Vec<(i64, i64)>, zoom: u32) -> Vec<(i64, i64)> {
+        let mut halo = std::collections::BTreeSet::new();
+        let radius = WET_STEPS - 1;
+        let end = 1i64 << zoom.min(32);
+        for (x, y) in tiles {
+            for dx in -radius..=radius {
+                let dy = radius - dx.abs();
+                for yy in y - dy..=y + dy {
+                    if (0..end).contains(&(x + dx)) && (0..end).contains(&yy) { halo.insert((x + dx, yy)); }
+                }
+            }
+        }
+        halo.into_iter().collect()
+    }
+
+    /// Resolve the full halo, then project only the requested centres.
+    #[pyfunction]
+    pub fn roadstate_targets(py: Python<'_>, halo: Vec<(i64, i64)>, states: Vec<HourlyLevels>, sites: Vec<usize>,
+                             second: i64, delay_max: i64, centres: Vec<usize>, offsets: Option<Vec<i64>>)
+                             -> PyResult<Vec<Vec<i64>>> {
+        if sites.len() != halo.len() || offsets.as_ref().is_some_and(|v| v.len() != halo.len())
+            || states.iter().any(|(p, c, _)| p.len() != NL || c.len() != NL)
+            || centres.iter().any(|&i| i >= halo.len()) {
+            return Err(PyValueError::new_err("roadstate_targets: inconsistent tile or level arrays"));
+        }
+        Ok(py.detach(|| {
+            let raw = halo.iter().enumerate().map(|(i, &tile)| {
+                raw_target(tile, states.get(sites[i]), second, delay_max, offsets.as_ref().map(|v| v[i]))
+            }).collect::<Vec<_>>();
+            let smoothed = smooth(&halo, &raw);
+            centres.iter().map(|&i| smoothed[i].clone()).collect()
+        }))
     }
 
     /// (band, aspect) of a tile from its DEM heights (site_key).
@@ -342,14 +414,14 @@ pub mod py {
     #[pyfunction]
     #[allow(clippy::too_many_arguments)]
     pub fn roadstate_ease(tiles: Vec<(i64, i64)>, shown: Vec<Vec<i64>>, target: Vec<Vec<i64>>, ready: Vec<bool>,
-                          urgent: Vec<bool>, player: (i64, i64), max_changes: usize)
+                          urgent: Vec<bool>, players: Vec<(i64, i64)>, max_changes: usize, tick: usize)
                           -> PyResult<(Vec<Vec<i64>>, Vec<usize>)> {
         let n = tiles.len();
         if shown.len() != n || target.len() != n || ready.len() != n || urgent.len() != n {
             return Err(PyValueError::new_err("roadstate_ease: one shown, target, ready and urgent a tile"));
         }
         let mut s = shown;
-        let ch = ease(&tiles, &mut s, &target, &ready, &urgent, player, max_changes);
+        let ch = ease(&tiles, &mut s, &target, &ready, &urgent, &players, max_changes, tick);
         Ok((s, ch))
     }
 
@@ -376,6 +448,8 @@ pub mod py {
     pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m.add_function(wrap_pyfunction!(roadstate_eval, m)?)?;
         m.add_function(wrap_pyfunction!(roadstate_site, m)?)?;
+        m.add_function(wrap_pyfunction!(roadstate_targets, m)?)?;
+        m.add_function(wrap_pyfunction!(roadstate_halo, m)?)?;
         m.add_function(wrap_pyfunction!(roadstate_smooth, m)?)?;
         m.add_function(wrap_pyfunction!(roadstate_ease, m)?)?;
         m.add_function(wrap_pyfunction!(roadstate_delay_s, m)?)?;
@@ -408,6 +482,10 @@ mod tests {
         assert_eq!(quant(0, &e, 3, 83), 0);
     }
 
+    fn test_site(z_cell: i32, band: i32) -> Site {
+        Site { z: band * BAND_M + BAND_M / 2, z_cell, lat_e2: 4650, ..Site::default() }
+    }
+
     fn forcing_snowline(z: i32) -> (Vec<i32>, usize, i32) {
         let (f, _r, zc) = synth("snowline", z).unwrap();
         let n = f.len() / NF;
@@ -419,8 +497,9 @@ mod tests {
         let z = 2000;
         let (f, upto, zc) = forcing_snowline(z);
         let band = |dz: i32| (z + dz).div_euclid(BAND_M);
-        let above = eval_key(&f, upto, zc, 4650, 2, band(300), 0, 0, &[], -1);
-        let below = eval_key(&f, upto, zc, 4650, 2, band(-250), 0, 0, &[], -1);
+        let at = |band| test_site(zc, band);
+        let above = replay(&f, upto, at(band(300)), 2).1;
+        let below = replay(&f, upto, at(band(-250)), 2).1;
         // (above: the residential paint gone under the snow, sidewalks covered; below: bare skins, a wet road)
         assert!(above.levels[P_PAINT + 3] >= 2, "{:?}", above);
         assert!(above.levels[P_WALK + 3] >= 2, "{:?}", above);
@@ -428,8 +507,7 @@ mod tests {
         assert!(bare(&below.levels), "{:?}", below);
         assert!(below.wet >= 10, "{:?}", below);
         // the same key twice: the same result (pure); with its own levels as prev: stable
-        let again = eval_key(&f, upto, zc, 4650, 2, band(300), 0, 0, &above.levels, above.bin);
-        assert_eq!(again.levels, above.levels);
+        assert_eq!(replay(&f, upto - 1, at(band(300)), 2).1, replay(&f, upto, at(band(300)), 2).0);
     }
 
     #[test]
@@ -438,7 +516,7 @@ mod tests {
         let (f, upto, zc) = forcing_snowline(z);
         let mut last = -1;
         for dz in (-300..=500).step_by(25) {
-            let o = eval_key(&f, upto, zc, 4650, 2, (z + dz).div_euclid(BAND_M), 0, 0, &[], -1);
+            let o = replay(&f, upto, test_site(zc, (z + dz).div_euclid(BAND_M)), 2).1;
             let s: i64 = o.levels[P_PAINT..P_BANK].iter().sum();
             assert!(s >= last, "more snow higher up: {dz} m {s} < {last}");
             last = s;
@@ -518,7 +596,7 @@ mod tests {
         let mut ticks = 0;
         while shown != target {
             let before = shown.clone();
-            let ch = ease(&t, &mut shown, &target, &ready, &urgent, (103, 203), 2);
+            let ch = ease(&t, &mut shown, &target, &ready, &urgent, &[(103, 203)], 2, 0);
             assert!(ch.len() <= 2, "at most 2 tiles a tick");
             for &i in &ch {
                 for c in 0..2 {
@@ -539,7 +617,7 @@ mod tests {
         }
         // (the first ones are the player's)
         let mut s2 = vec![vec![0, 0]; n];
-        let ch = ease(&t, &mut s2, &target, &ready, &urgent, (103, 203), 1);
+        let ch = ease(&t, &mut s2, &target, &ready, &urgent, &[(103, 203)], 1, 0);
         assert_eq!(t[ch[0]], (103, 203));
     }
 
@@ -552,10 +630,33 @@ mod tests {
         let mut urgent = vec![false; n];
         urgent[4] = true;
         let ready = vec![false; n];
-        let ch = ease(&t, &mut shown, &target, &ready, &urgent, (101, 201), 0);
+        let ch = ease(&t, &mut shown, &target, &ready, &urgent, &[(101, 201)], 0, 0);
         assert_eq!(ch, vec![4]);
         assert_eq!(shown[4], vec![3]);
         assert!(shown.iter().enumerate().all(|(i, s)| i == 4 || s[0] == 0), "not ready: waits");
+    }
+
+    #[test]
+    fn delay_uses_utc_boundary_on_cold_and_warm_visits() {
+        let tile = (123, 456);
+        let d = delay_s(tile.0, tile.1, 1200);
+        let state = (vec![1; NL], vec![3; NL], 7);
+        assert!(d > 0);
+        assert_eq!(raw_target(tile, Some(&state), d-1, 1200, None)[0], 1);
+        assert_eq!(raw_target(tile, Some(&state), d, 1200, None)[0], 3);
+        assert_eq!(raw_target(tile, None, d, 1200, None), vec![0; NL+1]);
+    }
+
+    #[test]
+    fn rolling_budget_rotates_between_players_independent_of_pose_order() {
+        let tiles = [(1, 1), (101, 101), (201, 201)];
+        let choose = |players: &[(i64, i64)], tick| ease(&tiles, &mut vec![vec![0]; 3], &vec![vec![3]; 3],
+            &[true; 3], &[false; 3], players, 2, tick);
+        let reversed = [tiles[2], tiles[1], tiles[0]];
+        for tick in 0..3 {
+            assert_eq!(choose(&tiles, tick), choose(&reversed, tick));
+            assert_eq!(choose(&tiles, tick), vec![tick, (tick + 1) % 3]);
+        }
     }
 
     #[test]

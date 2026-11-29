@@ -1658,6 +1658,9 @@ local function wetInputs()
   return ctx
 end
 M._wetInputs = wetInputs     -- (tests)
+function M.wetLookEnabled()
+  return M.WET_LOOK and mode ~= 'manual' and not S.mission
+end
 local function phaseB(e, dt)
   local rain = (M.rainNow or 0) * (S.shelter or 1)
   if (M.STREAKS and rain > 0) or streaks.shown() then
@@ -1677,7 +1680,7 @@ local function phaseB(e, dt)
     S.storming = ok and on or false
     if not ok then log('W', 'beamngEarth', 'weather storm: ' .. tostring(on)) end
   end
-  local wetOn = M.WET_LOOK and mode ~= 'manual' and not S.mission
+  local wetOn = M.wetLookEnabled()
   local gripOn = M.WET_GRIP and mode ~= 'manual' and not S.mission
   local rainMmH = S.cur and S.cur.rainMmH or 0
   if M.PUDDLE_LOOK ~= wetlook.v2 then pcall(wetlook.setV2, M.PUDDLE_LOOK) end

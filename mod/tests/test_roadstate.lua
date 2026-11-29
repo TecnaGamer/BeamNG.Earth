@@ -1,7 +1,7 @@
 -- luajit mod/tests/test_roadstate.lua  (the local road state L1, roadstate.lua and winterroad.lua's level materials):
 -- nothing loaded without a roadpatch; the level materials made once with fixed values (no writes); per tile the
 -- instance colour eased toward its own wetness, at most WRITES_PER_FRAME object writes a frame, none while nothing
--- changes; a new skin part darkened at once; the material flags one a frame; wetlook.lua leaves those classes' colour
+-- changes; new skin parts sharing the frame budget; the material flags one a frame; wetlook.lua leaves those classes' colour
 -- to the tiles.
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')
 local T = dofile(dir .. '/testlib.lua')
@@ -54,16 +54,29 @@ _G.writeFile = function() return true end
 _G.jsonEncode = function() return '{}' end
 FS.directoryCreate = function() end
 local W = require('beamngEarth/wetlook')
+local wetOn = true
+_G.beamngEarth_weather = { wetLookEnabled = function() return wetOn end }
 local RS = require('beamngEarth/roadstate')
 T.check(RS.update(0.016) == false, 'not active before a patch: nothing per frame')
 T.check(RS.needsFlag('sidewalk1') and RS.needsFlag('bne_rs_deck_k2') and not RS.needsFlag('bne_bld_brick')
   and not RS.needsFlag('tree_bark'), 'flags: the skins\' classes and the level materials')
 
+-- Start with wetlook already owning a dark colour on a loaded sidewalk.
+local tinted = scenetree.findObject('sidewalk1')
+tinted:setField('baseColorFactor', 0, '0.8 0.8 0.8 1')
+tinted:setField('roughnessFactor', 0, '0.9')
+W._setOwn(1)
+W.update(W.CHECK_S, 4, true, true)
+for _ = 1, 20 do W.update(0.016, 4, true, true) end
+T.check(tinted.fields.baseColorFactor ~= '0.8 0.8 0.8 1', 'scene had already tinted the material')
 RS.onPatch({ type = 'roadpatch', v = 1, steps = 16, tiles = { g17_1_1 = 16, g17_2_1 = 0 } })
 T.check(RS.isActive() and require('beamngEarth/winterroad').localMode == true and W.instanceClasses ~= nil
   and roadsStub.onSkinPart ~= nil, 'the first patch: on, the level materials\' mode, wetlook leaves the colour')
 T.check(S.calls.loadJsonMaterialsFile ~= nil, 'the level materials loaded')
 
+for _ = 1, 20 do W.update(0.016, 4, true, true) end
+T.check(tonumber(tinted.fields.baseColorFactor:match('^%S+')) == 0.8 and tonumber(tinted.fields.roughnessFactor) < 0.9,
+  'ownership handoff restores the original colour while preserving wet roughness')
 -- the flags: one material a frame, never again
 local r0 = S.calls.reload_Material or 0
 RS.update(0.016)
@@ -98,10 +111,13 @@ RS.onPatch({ type = 'roadpatch', v = 1, steps = 16, tiles = { g17_1_1 = 0, g17_2
 for _ = 1, 300 do RS.update(RS.CHECK_S); RS.update(0.016) end
 T.check(tiles.g17_1_1.road.fields.instanceColor ~= RS.colorOf(16) and tiles.g17_2_1.road.fields.instanceColor
   == RS.colorOf(16), 'one tile drying, its neighbour wet: local')
--- a new skin part of the wet tile: darkened as it is made
+-- A new skin part of the wet tile joins the update queue.
 local nw = obj('w2b')
 RS.onSkinPart({ gkey = 'g17_2_1' }, 'walk', nw:getID())
-T.check(nw.fields.instanceColor == RS.colorOf(16), 'a new part: the tile\'s step at once')
+T.check(nw.fields.instanceColor == nil, 'callback queues its write')
+tiles.g17_2_1.walk = nw
+RS.update(0.016)
+T.check(nw.fields.instanceColor == RS.colorOf(16), 'replacement receives the tile step in update')
 RS.onSkinPart({ gkey = 'g17_2_1' }, 'bank', nw:getID())
 -- wetlook: those classes' colour not written while the tiles have it
 do
@@ -117,6 +133,26 @@ do
     'a skin class: gloss only, the colour is the tile\'s instance colour')
   T.check(b.fields.baseColorFactor ~= '0.8 0.8 0.8 1', 'roofs: as before (not per tile in L1)')
 end
+-- Wet grip may keep the rain integrator saturated while mesh visuals are disabled.
+wetOn = false
+W._setOwn(1)
+RS.update(RS.CHECK_S)
+RS.update(0.016)
+T.check(tiles.g17_2_1.road.fields.instanceColor == RS.colorOf(0), 'Wet look off restores neutral with wet grip')
+wetOn = true
+-- A new same-name object needs its own successful flag, even at steady weather.
+scenetree.findObject('sidewalk1'):delete()
+local replacement = S.newObject('Material')
+replacement:registerObject('sidewalk1')
+local setField = replacement.setField
+replacement.setField = function() error('still loading') end
+RS.update(RS.RESCAN_S)
+for i = 1, 20 do RS.update(0.016) end
+T.check(replacement.fields.instanceDiffuse == nil, 'a transient material write failure')
+replacement.setField = setField
+RS.update(RS.RESCAN_S)
+for i = 1, 20 do RS.update(0.016) end
+T.check(replacement.fields.instanceDiffuse == '1', 'rescan repairs a replacement material')
 -- winterroad in the local mode: no per-class writes
 do
   local R = require('beamngEarth/winterroad')
@@ -128,17 +164,39 @@ do
   RS.onTeleport()
   RS.onPatch({ type = 'roadpatch', v = 1, steps = 16, tiles = { g17_5_1 = 16, g17_6_1 = 16, g17_7_1 = 16 } })
   local per = {}
+  local fresh = obj('callback-in-burst')
   for i = 1, 4 do
     local u = S.calls.updateInstanceRenderData or 0
+    if i == 2 then RS.onSkinPart({ gkey = 'g17_6_1' }, 'walk', fresh:getID()) end
     RS.update(i == 1 and RS.CHECK_S or 0.016)       -- (the check, then frames)
     per[i] = (S.calls.updateInstanceRenderData or 0) - u
   end
-  T.check(per[1] == 4 and per[2] == 2 and per[3] == 0, 'at most WRITES_PER_FRAME objects a frame (' .. table.concat(per, ',') .. ')')
+  local sum = 0
+  for _, n in ipairs(per) do sum = sum + n; T.check(n <= 4, 'frame cap includes callback and patch removal') end
+  T.check(sum >= 7 and fresh.fields.instanceColor == RS.colorOf(16), 'all burst writes drain')
 end
--- the level goes: off, its hooks gone
-RS.reset()
+-- A callback burst alone used to evade the cap even with an empty tile queue.
+local burst = {}
+local w0 = RS.writes
+for i = 1, 6 do
+  burst[i] = obj('burst' .. i)
+  RS.onSkinPart({ gkey = 'g17_7_1' }, 'walk', burst[i]:getID())
+end
+T.check(RS.writes == w0, 'callbacks never spend a separate frame budget')
+RS.update(0.016)
+T.check(RS.writes - w0 == 4, 'first four callback writes')
+RS.update(0.016)
+T.check(RS.writes - w0 == 6, 'remaining callback writes')
+-- Disconnect while the level stays loaded. Cleanup is budgeted as well.
+RS.reset(true)
 T.check(not RS.isActive() and W.instanceClasses == nil and roadsStub.onSkinPart == nil
-  and require('beamngEarth/winterroad').localMode == false, 'reset: off')
-T.check(RS.update(0.016) == false, 'reset: nothing per frame')
+  and require('beamngEarth/winterroad').localMode == false, 'disconnect releases colour and winter ownership')
+for _ = 1, 5 do
+  local u = RS.writes
+  RS.update(0.016)
+  T.check(RS.writes - u <= 4, 'disconnect cleanup cap')
+end
+T.check(tiles.g17_7_1.road.fields.instanceColor == RS.colorOf(0), 'surviving instance restored on reconnect')
+T.check(RS.update(0.016) == false, 'off server has no remaining updater work')
 
 T.done('test_roadstate')
