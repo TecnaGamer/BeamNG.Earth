@@ -930,33 +930,16 @@ def _cell_ranges(feats, load_only=False):
     f0 = revisit.thread_faults()
     t0 = time.perf_counter()
     try:
-        raw = [list(r) for r in _raw_all(feats)]
-        # (most roads have no range, no end near a bridge's and no lidar answer: their level ranges are [] whatever the
-        # rules do; the rest made at once, earthfast.LevelLayer.rules: one Python call chain per feature was ~1 s of
-        # CPU a cell on first visits, Fells Point 2026-11-06)
+        fast.require(664, "range_snapshot / range_todo")
+        raw = fast._ef.range_snapshot(_raw_all(feats), len(feats))
         near = _near_bridge_ends(feats)
         answers = _lidar_answers(feats) if LIDAR_GAPS_ON else {}
         lvl_memo = st.setdefault("_level_ranges", {})
-        todo, ruled = [], False
-        # (the pre-check and the answered rows as plain Python once: a numpy scalar and an id's str per feature were
-        # ~0.5 % of a cold build's samples)
-        near_l = near.tolist() if near is not None else None
-        answered = set()
-        if answers:
-            ids = feats.ids.tolist() if hasattr(feats.ids, "tolist") else list(feats.ids)
-            answered = {i for i, fid in enumerate(ids) if answers.get(str(fid))}
-        for i in range(len(feats)):
-            if (near_l is not None and not raw[i] and not near_l[i] and i not in lvl_memo
-                    and i not in answered):
-                lvl_memo[i] = []
-            else:
-                ruled = True
-                if i not in lvl_memo:
-                    todo.append(i)
+        todo, ruled = fast._ef.range_todo(raw, near, feats.ids if answers else None, answers, lvl_memo)
         _level_many(feats, todo)
         if ruled and st.get("_lidar_rule"):
             revisit.fault(lidar=True)       # (as level_ranges: built on the rule for want of the lidar)
-        lvl = [list(lvl_memo[i]) for i in range(len(feats))]
+        lvl = fast._ef.range_snapshot(lvl_memo, len(feats))
     except BaseException:
         if mine:
             import xproc
@@ -2022,100 +2005,22 @@ def _map_surface_value(feats, i):
     return _rule_value(feats.rules.get("surface"), i)
 
 
-def _osm_text(v):
-    """An OpenStreetMap text column's element as a value, or None ("", "nan" and "none" in any case: no value)."""
-    v = str(v).strip()
-    return v if v and v.lower() not in ("nan", "none") else None
-
-
-def _surface_look(cls, v):
-    """What a surface value is drawn as, for comparing two of them: 'rock' / 'grass' (the ground's own materials,
-    terrain_surface) or surface_kind's paved / cobble / gravel / dirt."""
-    t = surface_token(v)
-    if t in ROCKISH:
-        return "rock"
-    if t in GRASSY:
-        return "grass"
-    return surface_kind(cls, v)
-
-
-UNPAVED_LOOKS = frozenset({"gravel", "dirt", "grass", "rock"})
-
-
-def _overlap(s, e, ranges):
-    """Length of [s, e] inside the union of the disjoint ranges [(a, b)]."""
-    return sum(max(0.0, min(e, b) - max(s, a)) for a, b in ranges)
-
-
 def merged_surface(cls, osm, own, rules):
-    """The surface value of a segment Overture merged from several OpenStreetMap ways: osm, the surface of the one way
-    its tags were joined from (src_record; own: that way's ranges on the segment, fractions of its length), unless the
-    rest of the segment, by Overture's surface rules ([(value, start, end)]), is mostly of another look (_surface_look):
-    then that look's value covering the most of the rest. Every look weighed by its share of the segment: the joined
-    way's by its own ranges, Overture's rules by their length outside them (a generic "unpaved" as the joined way's
-    look when that is unpaved too); a tie keeps osm. Pure."""
-    share, best = {}, {}
-    mine = _surface_look(cls, osm)
-    share[mine] = sum(b - a for a, b in own)
-    for v, s, e in rules:
-        v = _osm_text(v)
-        if v is None or v.lower() == "unknown":     # (Overture's "unknown": no surface known there)
-            continue
-        w = (e - s) - _overlap(s, e, own)
-        if w <= 0.0:
-            continue
-        # Overture's generic "unpaved" (its list has no grass, ground or compacted: OSM's are folded into it) says
-        # nothing against an unpaved joined way: it counts as that way's look, never against it
-        look = mine if mine in UNPAVED_LOOKS and surface_token(v) == "unpaved" else _surface_look(cls, v)
-        share[look] = share.get(look, 0.0) + w
-        if w > best.get(look, (None, 0.0))[1]:
-            best[look] = (v, w)
-    top = max(share, key=lambda k: (share[k], k == mine))
-    return osm if top == mine or share[top] <= share[mine] else best[top][0]
+    """Surface of a merged segment, weighted by rule lengths outside the joined way."""
+    fast.require(664, "merged_surface")
+    return _surface_rules().merged_surface(cls, osm, own, rules, ROCKISH, GRASSY)
 
 
 def osm_surface_column(feats):
-    """feats' osm_surface column (osmtags.join: the surface of each road's own OpenStreetMap way) with the segments
-    Overture merged from several ways corrected, kept on feats; the column itself where none needs it.
-
-    Overture merges the ways between two junctions into one segment ("src_ways", overture.way_sources) and osmtags.join
-    reads the tags of one of them, the way covering most of it (src_record). Its surface held for the whole segment, and
-    Overture's own surface rules, which have each way's surface along it, were never read: Sulzburg's Herrenweg, a
-    gravel track (w50822567, w1563039711), merged with the grass track before it (w50822566, 35 % of the segment), was
-    drawn as a grass track with grass growing on it (2026-11-20). A segment whose ways are mostly of another look than
-    the joined way now takes that look (merged_surface). One look per segment still: the segment is not split."""
+    """Joined OSM surfaces corrected for merged ways. Keep the original column when every value agrees."""
     st = getattr(feats, "__dict__", None)
-    st = st if isinstance(st, dict) else {}     # (a stand-in class's mappingproxy: nothing kept)
-    if "_osm_surface_col" in st:
-        return st["_osm_surface_col"]
-    col = feats.attrs.get("osm_surface")
-    ways, table = feats.rules.get("src_ways"), feats.rules.get("surface")
-    recs, classes = feats.attrs.get("src_record"), feats.attrs.get("class")
-    out = col
-    if (col is not None and recs is not None and ways is not None and len(ways.feature) and table is not None
-            and len(table.feature)):
-        vals = None
-        for i in np.unique(np.asarray(ways.feature, np.int64)).tolist():
-            if i >= len(col):
-                continue
-            osm = _osm_text(col[i])
-            if osm is None:
-                continue
-            rec = str(recs[i])
-            own = [(float(s), float(e)) for w, s, e in ways.for_feature(i) if str(w) == rec]
-            rules = [(v, float(s), float(e)) for v, s, e in table.for_feature(i)]
-            if not own or not rules:
-                continue
-            cls = str(classes[i]) if classes is not None else "unknown"
-            v = merged_surface(cls, osm, own, rules)
-            if v != osm:
-                if vals is None:
-                    vals = [str(x) for x in col.tolist()]
-                vals[i] = v
-        if vals is not None:
-            out = mapgeom.text_column(vals)
-    st["_osm_surface_col"] = out
-    return out
+    st = st if isinstance(st, dict) else {}
+    if "_osm_surface_col" not in st:
+        fast.require(664, "osm_surface_column")
+        st["_osm_surface_col"] = _surface_rules().osm_surface_column(
+            feats.attrs.get("osm_surface"), feats.attrs.get("src_record"), feats.attrs.get("class"),
+            feats.rules.get("src_ways"), feats.rules.get("surface"), ROCKISH, GRASSY)
+    return st["_osm_surface_col"]
 
 
 # Untagged minor roads in country where the mapped ones are gravel (2026-11-03: Estonia's unclassified roads and
@@ -2152,23 +2057,12 @@ def _regional_rows(feats):
     got = feats.__dict__.get("_regional_rows")
     if got is not None:
         return got
-    cls_a = feats.attrs.get("class")
-    names = feats.attrs.get("name")
-    ids, cl, un, idx, keys = [], [], [], [], []
-    if cls_a is not None:
-        vals = _map_surface_values(feats)
-        fids = feats.ids
-        for i, c in enumerate(cls_a.tolist() if hasattr(cls_a, "tolist") else list(cls_a)):
-            c = str(c)
-            if c not in REGIONAL_CLASSES or vals[i] is None:
-                continue
-            ids.append(str(fids[i]))
-            cl.append(c)
-            un.append(surface_kind(c, vals[i]) in ("gravel", "dirt"))
-            idx.append(i)
-            nm = "" if names is None or names[i] is None else str(names[i]).strip()
-            keys.append("n:" + nm if nm and nm not in ("None", "nan") else "i:" + str(fids[i]))
-    lens = _lengths_all(feats)[np.asarray(idx, np.int64)] if idx else np.zeros(0)
+    fast.require(664, "regional_rows")
+    classes = feats.attrs.get("class")
+    vals = _map_surface_values(feats) if classes is not None else None
+    ids, cl, idx, un, keys = _surface_rules().regional_rows(
+        feats.ids, classes, feats.attrs.get("name"), vals, REGIONAL_CLASSES)
+    lens = _lengths_all(feats)[idx] if len(idx) else np.zeros(0)
     got = feats.__dict__["_regional_rows"] = (ids, cl, np.nan_to_num(np.asarray(lens, np.float64)), un, keys)
     return got
 
@@ -2188,30 +2082,9 @@ def regional_unpaved(feats):
             layers += [f for f in hook() if f is not None and len(f)]
         except Exception as e:          # (this cell alone)
             log.debug("regional surface: neighbours: %s: %s", type(e).__name__, e)
-    seen, tot, unp, roads_t, roads_u = set(), {}, {}, {}, {}
-    for f in layers:
-        ids, cl, lens, un, keys = _regional_rows(f)
-        for fid, c, ln, u, k in zip(ids, cl, lens.tolist(), un, keys):
-            if fid in seen:
-                continue
-            seen.add(fid)
-            tot[c] = tot.get(c, 0.0) + ln
-            roads_t.setdefault(c, set()).add(k)
-            if u:
-                unp[c] = unp.get(c, 0.0) + ln
-                roads_u.setdefault(c, set()).add(k)
-    pool_t, pool_u = sum(tot.values()), sum(unp.values())
-    pool_ru = set().union(*roads_u.values()) if roads_u else set()
-    pooled = (pool_t >= REGIONAL_POOL_MIN_M and pool_u >= REGIONAL_SHARE * pool_t
-              and len(pool_ru) >= REGIONAL_MIN_ROADS)
-
-    def own(c):         # (mostly unpaved on too few roads to tell: the minor classes' together)
-        if unp.get(c, 0.0) < REGIONAL_SHARE * tot[c]:
-            return False
-        return len(roads_u.get(c, ())) >= REGIONAL_MIN_ROADS or pooled
-    got = frozenset(c for c in REGIONAL_CLASSES
-                    if (own(c) if tot.get(c, 0.0) >= REGIONAL_MIN_M and len(roads_t.get(c, ())) >= REGIONAL_MIN_ROADS
-                        else pooled))
+    fast.require(664, "regional_unpaved")
+    got = frozenset(fast._ef.regional_unpaved([_regional_rows(f) for f in layers], list(REGIONAL_CLASSES),
+                                              REGIONAL_SHARE, REGIONAL_MIN_M, REGIONAL_POOL_MIN_M, REGIONAL_MIN_ROADS))
     feats.__dict__["_regional_unpaved"] = got
     return got
 
@@ -10114,7 +9987,7 @@ class TunnelProfiles(BridgeProfiles):
         {each copy's key: its piece's key}. extra: (key, value) of a copy no cell may give (the asked part's own),
         placed among them but never a representative over a cell's copy."""
         import fast
-        fast.require(659, "tunnel_copy_groups")
+        fast.require(667, "tunnel_copy_groups")
         cands = [(k, v, (1,) + r) for k, v, r in self._cell_cands(cells)]
         if extra is not None:
             cands.append((extra[0], extra[1], (0, 0, 0, 0)))
@@ -10656,7 +10529,7 @@ class TunnelProfiles(BridgeProfiles):
                     # (Revamped: never open for want of cover inside the mapped tunnel, the record's rule: the dry
                     # stretches to the water a box under the ground, earthfast tunnel_underwater_kinds)
                     import fast
-                    fast.require(659, "tunnel_underwater_kinds")
+                    fast.require(667, "tunnel_underwater_kinds")
                     kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                         np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                         float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
@@ -10782,7 +10655,7 @@ class TunnelProfiles(BridgeProfiles):
         if len(keys) < 2:
             return {}
         import fast
-        fast.require(659, "tunnel_row_kinds")
+        fast.require(667, "tunnel_row_kinds")
         xys, ss, gs, ks = [], [], [], []
         for k in keys:
             xy = np.asarray(pool[k][1], np.float64)
@@ -10794,7 +10667,7 @@ class TunnelProfiles(BridgeProfiles):
             level = np.asarray(level, np.float64)
             lz = self.frame.geodetic_to_enu(la, lo, np.where(np.isfinite(level), level, 0.))[2]
             cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
-            fast.require(659, "tunnel_underwater_kinds")
+            fast.require(667, "tunnel_underwater_kinds")
             kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
                 np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
                 float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
@@ -11563,7 +11436,7 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
         band = bool(low and UNDERWATER_BOX and not MOUTH_HANDOVER and subsea and k_ < n_own
                     and str(_fid).split("#")[0] in subsea)
         if band:
-            fast.require(659, "tunnel_holes band")
+            fast.require(667, "tunnel_holes band")
         fast._ef.tunnel_holes(mask, u, float(x0), float(y0), float(square), np.ascontiguousarray(xy),
                               np.ascontiguousarray(z), float(hw), float(th), bool(low), bool(m0), bool(m1),
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
@@ -13015,7 +12888,7 @@ def bore_rows(parts, subsea):
     idx = [n for n, p in enumerate(parts) if str(p[0]).split("#")[0] in subsea and len(p[2]) >= 2]
     if len(idx) < 3:
         return []
-    fast.require(659, "tunnel_bore_rows")
+    fast.require(667, "tunnel_bore_rows")
     roads_ = {}
     road = np.asarray([roads_.setdefault(_tunnel_road(parts[n][0]), len(roads_)) for n in idx], np.int64)
     xy = [np.asarray(parts[n][2], np.float64)[:, :2] for n in idx]
@@ -13400,7 +13273,7 @@ def _deck_look(spec):
     """A bridge deck's look: the concrete of a `surface=concrete` street (it stays concrete over the bridge) or of a
     motorway's or trunk road's (DECK_CONCRETE_CLASSES), else asphalt — and asphalt for rock/grass surfaces, whose ground mask cannot be painted on a deck at all."""
     if not terrain_surface(spec) and spec.kind == "paved" and spec.surf == "concrete":
-        return CONCRETE
+        return DECK_CONCRETE_STREET
     if DECK_CONCRETE_ON and spec.kind == "paved" and spec.cls in DECK_CONCRETE_CLASSES:
         return DECK_CONCRETE
     return DECK
@@ -13842,6 +13715,13 @@ DECK_CONCRETE_TILE_M = 7.3
 DECK_CONCRETE_ON = False        # (off: the user, 2026-10-31, "the concrete texture does not look very good ... imperfections
                                 # show up a lot more; switch back to asphalt for now")
 DECK_CONCRETE = {"m": "bne_highway_concrete", "tl": DECK_CONCRETE_TILE_M, "p": 20}
+# A deck of a `surface=concrete` street: the gridmap's plain concrete (CONCRETE's) as a road deck's own material
+# (tunnel.materials.json bne_deck_concrete): its colour brought down to a road's weathered concrete, its second layer
+# (a breakup over the mesh's second uv, which decks have none of) and vertex colours left out. As CONCRETE (white,
+# 0.78 mean, dark specks) the deck faces read as snow with footprints under a low sun: Russell Street's viaduct in
+# Baltimore, OSM surface=concrete (the user's report, 2026-11-28: "this bridge texture is ugly and ive never seen a
+# road look like this").
+DECK_CONCRETE_STREET = {"m": "bne_deck_concrete", "tl": 11.0, "p": 20}
 
 
 def _travel(spec):
@@ -16362,6 +16242,18 @@ class GeoTracker:
         self.redo = set()       # (gx, gy) sent, to be asked for again (redo_all): sent again only where they changed
         self.swap, self.swap_held, self.swap_staged = None, [], 0      # (swap_begin)
         self.skin_h = {}        # (gx, gy) -> the digest of the skin sent (blockworker._geo_skin's "h")
+        self.skin_gen = 0       # (reskin) bumped when every skin is due again: a skin started before is not counted
+        self.reskinning = set()     # (gx, gy) whose skin reskin asked for again: done for progress() meanwhile
+
+    def reskin(self):
+        """The skins' inputs changed, not the content (earthd Server.snow_roads_changed: the road skins' winter part):
+        every skin sent is built and sent again, nearest first as any tile; the content (buildings, bridges, props,
+        season-free) stays as the mod has it, and the mod swaps a skin in place, its old parts kept until the new ones
+        are made (roads.lua onSkin). Before (2026-11-28, Baltimore) a new tracker sent every tile's content again and
+        dropped the builds running. A skin building now (made with the old inputs) is sent but stays due."""
+        self.reskinning |= self.skins
+        self.skins = set()
+        self.skin_gen += 1
 
     def redo_all(self):
         """Every geotile sent is asked for again, content and skin (earthd Connection.stale_swap: they were an
@@ -16396,7 +16288,10 @@ class GeoTracker:
         retry. near_m: only those within it of the car (the catch-up boost: the ground under the car, not SEND_M's
         far edge, where a tile is always on its way while driving)."""
         fast.require(551, "tracker_progress")
-        return fast._ef.tracker_progress(self.car, self.sent, None, self.retry, self.skins,
+        # (a skin reskin asked for again counts as there: the mod shows the old one until it comes; no catch-up boost
+        # or loading line for a winter look change)
+        skins = self.skins | self.reskinning if self.reskinning else self.skins
+        return fast._ef.tracker_progress(self.car, self.sent, None, self.retry, skins,
                                          getattr(self, "car_m", None), near_m)
 
     def ready_tiles(self, frame, x, y, r):
@@ -16405,7 +16300,15 @@ class GeoTracker:
         Before (2026-10-29) the signs waited until every road geotile round the car was in, which while driving it
         seldom was: signs came only once the car slowed down or stopped, one tile at a time, right next to it."""
         fast.require(551, "road_ready")
-        return fast._ef.road_ready(self, frame, (x, y), r, TILE)
+        held = self.reskinning
+        if not held:
+            return fast._ef.road_ready(self, frame, (x, y), r, TILE)
+        skins = self.skins                  # (a skin reskin asked for again: the mod has its old one, still ready)
+        self.skins = skins | held
+        try:
+            return fast._ef.road_ready(self, frame, (x, y), r, TILE)
+        finally:
+            self.skins = skins
 
     def again(self, keys):
         """The sent geotiles among keys built again (content and this anchor's skin) at the next pose and sent again
@@ -16452,6 +16355,7 @@ class GeoTracker:
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
             self.need = {}
+            self.reskinning = set()
             self.stats["anchors"] += 1
         if self.pool is None:
             from runtimeprofiler import TileJobs
@@ -16468,8 +16372,8 @@ class GeoTracker:
             if hasattr(getattr(conn, "s", None), "matslots"):
                 job = functools.partial(staging.prepare_shapes, conn.s, "roads", True, aid, k, job)
             fut = self.futs[k] = loop.run_in_executor(self.pool, job, aid, k[0], k[1], content, skin, make)
-            fut.add_done_callback(lambda f, kk=k, a=aid, c=content, sk=skin, m=make:
-                                  self._built(conn, a, kk, f, c, sk, m))
+            fut.add_done_callback(lambda f, kk=k, a=aid, c=content, sk=skin, m=make, g=self.skin_gen:
+                                  self._built(conn, a, kk, f, c, sk, m, g))
 
         def stuck():
             for k in list(self.building):    # (a snapshot: a tile's done callback or a start can change it meanwhile)
@@ -16484,6 +16388,7 @@ class GeoTracker:
             self.sent.discard(k)
             self.skins.discard(k)
             self.skin_h.pop(k, None)
+            self.reskinning.discard(k)
             self.redo.discard(k)
             self.info.pop(k, None)
             self.shown.pop(k, None)
@@ -16498,7 +16403,7 @@ class GeoTracker:
         fast._ef.road_geo(self, conn, aid, frame, (x, y), velocity, tuple(view) if view else None, foci, tree,
                           ground_busy, now, start, stuck, drop_tile)
 
-    def _built(self, conn, aid, key, fut, content, skin, make):
+    def _built(self, conn, aid, key, fut, content, skin, make, gen=None):
         import geotiles
         if self.futs.get(key) is fut:
             self.building.discard(key)
@@ -16604,7 +16509,9 @@ class GeoTracker:
                     m["slots"] = slots
             return m
         if skin and sk is not None:
-            self.skins.add(key)
+            if gen is None or gen == getattr(self, "skin_gen", 0):
+                self.skins.add(key)         # (else started before a reskin: made with the old inputs, still due)
+                getattr(self, "reskinning", set()).discard(key)
             self.stats["skins"] += 1
             if self.swap is not None:
                 self.swap_staged += 1

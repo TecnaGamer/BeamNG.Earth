@@ -207,7 +207,7 @@ def _one_profile(owner, chains, active, ends, ground, mid=None):
                                 float(c["s"][1] - c["s"][0])]))
     if not free:
         return None
-    fast.require(659, "tunnel_approach_lines")
+    fast.require(667, "tunnel_approach_lines")
     flat, offs = fast._ef.tunnel_approach_lines(
         np.ascontiguousarray(np.asarray([f[2] for f in free], np.float64).reshape(-1)),
         np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
@@ -305,7 +305,7 @@ def _one_solve(owner, chains, active, ends, ext, mid):
     and them)}); a free end without one pinned. None: not solved so. chains' "portal" is not changed."""
     local = {i: j for j, i in enumerate(active)}
     portal = {i: np.asarray(chains[i]["portal"], np.float64).copy() for i in active}
-    fast.require(659, "tunnel_profile_bounds")
+    fast.require(667, "tunnel_profile_bounds")
     prm = np.asarray([COVER, BOX_NEED_M, GRADE, APPROACH_CUT_M, .2, APPROACH_W, APPROACH_W_END, APPROACH_END_M, 1.,
                       APPROACH_W_BOX], np.float64)
     targets, weights, lowers, uppers, params, xys, ss, spans, holds, olds = [], [], [], [], [], [], [], [], [], []
@@ -372,7 +372,7 @@ def _one_solve(owner, chains, active, ends, ext, mid):
     if len(active) >= 2:
         # (side-by-side bores at one floor inside the tunnel, the lower: holds is 0 on every approach's samples. The
         # held floors' approaches are then solved once more below, each to its own portal as held)
-        fast.require(659, "tunnel_twin_hold")
+        fast.require(667, "tunnel_twin_hold")
         # (... and once more while that moves anything: a bore whose portal lies further out than its neighbour's runs
         # beside the neighbour's approach for its first metres, and takes that approach's fall to its held portal: the
         # Elbtunnel's west bores stepped 0.2 m in 8 m where their neighbours' tunnels began)
@@ -464,7 +464,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
     mid = {}
     import roads
     if roads.UNDERWATER_BOX and ONE_PROFILE and len(chains) >= 2:
-        fast.require(659, "tunnel_mid_joins")
+        fast.require(667, "tunnel_mid_joins")
         got = np.asarray(fast._ef.tunnel_mid_joins(
             np.ascontiguousarray(np.concatenate([c["xy"].reshape(-1) for c in chains]), np.float64),
             np.r_[0, np.cumsum([len(c["s"]) for c in chains])].astype(np.int64),

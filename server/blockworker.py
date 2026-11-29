@@ -3697,6 +3697,7 @@ def _us_square_looks(frame):
     def looks(rings):
         import buildings
         import plazas
+        brick = plazas.brick_region(frame.lat0, frame.lon0)      # (an old brick town: unread / muted red = brick)
         xys = []
         for ring in rings:
             e, n, _ = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
@@ -3730,7 +3731,8 @@ def _us_square_looks(frame):
                     _us_looks_kept.clear()
                 for j, k in enumerate(todo):     # (an unread square is not kept: a later build may find its photo)
                     if cols is not None and j < len(cols) and np.all(np.isfinite(cols[j])):
-                        _us_looks_kept[keys[k]] = plazas.is_brick_red(cols[j])
+                        _us_looks_kept[keys[k]] = plazas.is_brick_red(cols[j]) or (
+                            brick and plazas.weak_brick(cols[j]))
             # (an unread square: the cell's read squares' majority, none read: plazas.us_looks' rule)
             votes = [_us_looks_kept[keys[k]] for k in ks if keys[k] in _us_looks_kept]
             default = (sum(votes) * 2 >= len(votes)) if votes else plazas.US_UNREAD_BRICK
@@ -4484,7 +4486,7 @@ def _base_veg():
 
 
 def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cache, fuel_pads=None, out_px=None,
-               quick=False, trees=False, canopy=False, allow_none=False):
+               quick=False, trees=False, canopy=False, allow_none=False, pack=True):
     """earthd.Server.write_base here, for a server without its imagery analyses (a small machine): the block's base
     photo from the imagery tiles on disk, its building footprints filled and its cliffs as rock, written to path
     (PNG) and packed into the game's terrain texture cache (cache: terraincache.base_entry's arguments but the rgb).
@@ -4495,7 +4497,8 @@ def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cach
     the roads are painted in: earthd.BASE_PX). quick: earthd.Server.write_quick_base's stand-in (imagery alone
     at px, then enlarged). With the generated ground on, the packed copy fades its forest
     floor out through the mips (earthd.Server.write_base); canopy: its canopy version (or None) returned too, a
-    fourth element."""
+    fourth element. pack=False: no packed copy here (the server's process encodes it on its GPU, the one device:
+    earthd Server._base_pack); the canopy version is returned then too."""
     _take_pads(fuel_pads)
     import imagery as imagerymod
     import roads as roadsmod
@@ -4539,8 +4542,9 @@ def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cach
         with open(tmp, "wb") as f:
             f.write(terraincache.stored_photo(rgb))
         staging.replace(tmp, path)
-        user_dir, base_vfs, ao_vfs, ao_value = cache
-        terraincache.base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value)
+        if pack:
+            user_dir, base_vfs, ao_vfs, ao_value = cache
+            terraincache.base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value)
         return rgb, used, pending
     import fast
     import surface as surfacemod
@@ -4592,11 +4596,13 @@ def base_photo(lat, lon, x0, y0, size, px, tex, buildings, rock_zoom, path, cach
         f.write(terraincache.stored_photo(rgb))
     staging.replace(tmp, path)
     user_dir, base_vfs, ao_vfs, ao_value = cache
-    if can is not None:         # (the forest floor faded out through the mips, as the far tiles')
+    if not pack:
+        pass
+    elif can is not None:         # (the forest floor faded out through the mips, as the far tiles')
         terraincache.base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value, (can, size / rgb.shape[0]))
     else:
         terraincache.base_entry(user_dir, base_vfs, ao_vfs, rgb, ao_value)
-    if canopy:
+    if canopy or not pack:
         return rgb, used, pending, can
     return rgb, used, pending
 

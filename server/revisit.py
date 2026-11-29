@@ -414,7 +414,10 @@ NOT_SWITCHES = ("BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_
                 # (the trees' leaf cycle, leafcycle.py: a field of the anchor's message only, the mod's trees by it)
                 "BNE_LEAF_CYCLE",
                 # (the live air traffic's test switch, airtraffic.TEST_ON: a hello flag for the mod, nothing built)
-                "BNE_AIRTRAFFIC_TEST")
+                "BNE_AIRTRAFFIC_TEST",
+                # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by
+                # their tables as W2's, snowcover.key_parts with the S1 tables' own marker)
+                "BNE_LOCAL_WEATHER")
 
 
 # BNGE_* settings that change what is built (the road revamp's R1 audit, 2026-11-16): keyed like the build switches
@@ -452,6 +455,10 @@ def switch_on(name, log=None):
         log.warning("%s=%r is not a recognised value (on: %s; off: %s): read as off", name, os.environ.get(name),
                     "/".join(ON_VALUES), "/".join(v_ for v_ in OFF_VALUES if v_))
     return False
+# Switches keyed only when off, and then as "off" whatever its spelling ("OFF", " 0 ", "false"): BNE_GEN_GROUND
+# (genground.py, its OFF_VALUES the same): the generated ground is the default since 2026-11-27, so unset and every
+# other value ("on", "1", "enabled") are the default's keys, and the settings page's Aerial photos one namespace.
+KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
@@ -460,6 +467,8 @@ def keyed_env(k):
         return switch_on(k)
     if k in UNKEYED_VALUES:
         return os.environ.get(k, "").strip().lower() not in UNKEYED_VALUES[k]
+    if k in KEYED_ONLY_OFF:
+        return os.environ.get(k, "").strip().lower() in KEYED_ONLY_OFF[k]
     return (k.startswith("BNE_") and k not in NOT_SWITCHES) or k in OUTPUT_ENV
 
 
@@ -625,6 +634,8 @@ def keyed_value(k, v):
     SWITCH_VERSIONS version after it when it has one."""
     if k in ON_ONLY:            # (keyed only when on: one spelling for every on value)
         v = "on"
+    if k in KEYED_ONLY_OFF:
+        v = "off"                       # (keyed only when off: one spelling, KEYED_ONLY_OFF)
     # The surface generation includes the supporting deck and its parapet outline.
     n = 8 if (k, v) == ("BNE_ROADSURF_V3", "surface") else SWITCH_VERSIONS.get(k)
     if k == "BNE_ROADSYS" and v.strip().lower() == "structures":
@@ -741,9 +752,7 @@ _switches = []
 # skins; switches_key itself; the stale generations) still holds them. A switch is listed only with both proofs
 # (tests/test_plan_neutral.py): no function the planning and the cell facts can reach reads it or anything it sets
 # (the static guard), and the portcheck corpus's plans and facts byte-identical with it on (build.py, plancmp, factcmp).
-# A change that makes one of these reach the plans or facts must take it off this list in the same commit. (Not listed
-# though the planning never reads it: BNE_GEN_GROUND, whose gated code drives the photo pipeline that feeds planning
-# inputs; tests/test_plan_neutral.py NOT_LISTED says why for each.)
+# A change that makes one of these reach the plans or facts must take it off this list in the same commit.
 PLAN_NEUTRAL = {
     "BNE_ROADSIGNS": "roadsigns.ON: the sign tiles' road signs (signstream), never the roads layer, plans or facts",
     "BNE_NL_ROADSIGNS": "roadsigns.NL_ON: the Dutch sign system in the sign tiles (roadsigns.system), as above",
@@ -755,6 +764,14 @@ PLAN_NEUTRAL = {
     "BNE_PRIORITY_STOPS": "furniture.PRIORITY_STOPS: stop signs / AI right of way at junctions (props, AI graph)",
     "BNE_CLIFF_WALLS": "roads.CLIFF_WALLS_ON: rock faces for tall rural cuts' walls (road tiles' retaining_walls)",
     "BNE_DROP_RAILS": "droprails.enabled: guard rails on a drop's side of rural roads (road tiles' props)",
+    # (the Graphics page's Ground, "Aerial photos": its other values are the default's keys anyway, KEYED_ONLY_OFF; the
+    # portcheck corpus, 2026-11-27: build.py --online over all 8 places (laramie, fells_point, manhattan_penn,
+    # vienna_s1_rautenweg, stelvio, phoenix_i10, zermatt, tromso) on a filled copy of the corpus cache with no roadsurf
+    # store, unset against BNE_GEN_GROUND=off, and unset again as the control: plancmp 116 plans and factcmp 1243 facts
+    # identical both ways)
+    "BNE_GEN_GROUND": "genground.ON off (the 1 m photos): the base photos, far textures and roofs only; its photo "
+                      "pipeline state never reaches the planning (test_plan_neutral GATED_WRITES_OK / GATED_CALLS_OK), "
+                      "roadsurf's verdicts from photos on the disk are keyed per cell (cell_tags) and never archived",
 }
 PLAN_KINDS = ("plans", "cellfacts")     # the format-keyed kinds whose markers hold plans_switches_key
 

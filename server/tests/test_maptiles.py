@@ -745,7 +745,7 @@ class MapTilesMessageTest(unittest.TestCase):
         self.assertEqual(sorted(m["tiles"][0][4] for m in got), ["labels", "map", "sat"])
         self.assertTrue(all(m["tiles"][0][3] is True for m in got))
         for layer in ("sat", "map", "labels"):
-            self.assertTrue(os.path.exists(maptiles.tile_path(os.path.join(root, "maptiles"), layer, 12, 1170, 1566)))
+            self.assertTrue(os.path.exists(maptiles.tile_path(os.path.join(root, maptiles.MAP_DIR), layer, 12, 1170, 1566)))
 
 
 @unittest.skipUnless(shutil.which("node"), "node not installed")
@@ -773,6 +773,55 @@ class PruneTest(unittest.TestCase):
             self.assertEqual([os.path.exists(p) for p in paths], [False] * 6 + [True] * 4)
             self.assertFalse(os.path.exists(os.path.join(root, "0")))        # emptied folders gone
             self.assertEqual(maptiles.prune(root, keep=4, gap_s=0), 0)
+
+class MapImageryTest(unittest.TestCase):
+    """Report 4 of 2026-11-28 ("map never or takes a very long time to render high quality photos"): with the generated
+    ground on the server's imagery chain is Sentinel-2 alone; the map's own keeps the whole chain."""
+
+    def server(self, tmp, names):
+        import netfetch
+        net = netfetch.Fetcher(offline=True)
+        im = imagery.Imagery(os.path.join(tmp, "imagery"), list(names), fetcher=net)
+        net.register_chain("imagery", [s_.url for s_ in im.chain])
+        return type("S", (), {"imagery": im, "cache_dir": tmp, "tone": 0, "net": net})(), net
+
+    def test_the_map_keeps_the_whole_chain(self):
+        import earthd
+        full = ("md6in", "usgs", "bngs2", "eox2016")
+        with tempfile.TemporaryDirectory() as tmp:
+            server, net = self.server(tmp, ("bngs2", "eox2016"))
+            args = type("A", (), {"map_chain": full})()
+            im = earthd.map_imagery(server, args)
+            self.assertIsNot(im, server.imagery)
+            self.assertEqual([s_.name for s_ in im.chain], list(full))
+            self.assertEqual([s_.name for s_ in server.imagery.chain], ["bngs2", "eox2016"], "the ground's is unchanged")
+            same = type("A", (), {"map_chain": ("bngs2", "eox2016")})()
+            self.assertIs(earthd.map_imagery(server, same), server.imagery, "no generated ground: one imagery")
+            self.assertIs(earthd.map_imagery(server, type("A", (), {})()), server.imagery, "no chain: the server's")
+
+    def test_upgrade_does_not_reuse_sentinel_only_finals(self):
+        """A "sat" tile made with the Sentinel-only chain was written as final in the old folder; the tiles now go to
+        MAP_DIR (the mod's settings.MAP_TILES_DIR, the map's TILE_DIR), so it is never shown as ready or kept, and
+        the old folder is removed."""
+        with tempfile.TemporaryDirectory() as base:
+            old = maptiles.tile_path(os.path.join(base, "maptiles"), "sat", 17, 5, 6)
+            os.makedirs(os.path.dirname(old))
+            with open(old, "wb") as f:
+                f.write(b"sentinel-only blur")
+            new_root = os.path.join(base, maptiles.MAP_DIR)
+            self.assertNotEqual(os.path.basename(new_root), "maptiles")
+            self.assertFalse(os.path.exists(maptiles.tile_path(new_root, "sat", 17, 5, 6)), "not ready in the new folder")
+            self.assertEqual(maptiles.remove_old_dirs(base, gap_s=0), 1)
+            self.assertFalse(os.path.exists(old))
+            self.assertFalse(os.path.exists(os.path.join(base, "maptiles")))
+            self.assertEqual(maptiles.remove_old_dirs(base, gap_s=0), 0, "nothing left: quiet")
+        for path in (os.path.join(os.path.dirname(__file__), "..", "..", "mod", "beamng_earth", "lua", "ge", "extensions",
+                                  "beamngEarth", "settings.lua"),
+                     os.path.join(os.path.dirname(__file__), "..", "..", "mod", "beamng_earth", "ui", "ui-vue", "mods",
+                                  "beamngEarth", "EarthMap.vue")):
+            with open(path, encoding="utf-8") as f:
+                self.assertIn("/temp/beamngEarth/%s/" % maptiles.MAP_DIR, f.read(), "the mod looks where the server writes")
+
 
 if __name__ == "__main__":
     unittest.main()

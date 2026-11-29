@@ -251,6 +251,25 @@ def resolve_colormatch(mode, chain):
     return "s2" if "usgs" in names else "off"
 
 
+def map_imagery(server, args):
+    """The imagery the world map's "sat" tiles are read from: the server's own, except with the generated ground on
+    (its chain is Sentinel-2 alone, genground.chain: no 1 m photo for the ground), where the map would draw Sentinel's
+    10 m pixels enlarged 16 times at z18 (the user, 2026-11-28, report 4: "map never or takes a very long time to
+    render high quality photos"; the report's chain was bngs2, bngs2fine, eox2016). The map gets an Imagery of the
+    whole chain the user chose (args.map_chain), sharing the imagery cache's files and the network's limits; it
+    fetches what the map shows, on demand, and nothing else."""
+    full = tuple(getattr(args, "map_chain", None) or ())
+    have = tuple(s_.name for s_ in server.imagery.chain)
+    if not full or full == have:
+        return server.imagery
+    im = imagerymod.Imagery(os.path.join(server.cache_dir, "imagery"), list(full), tone=server.tone, fetcher=server.net,
+                            leaf_on=server.imagery.leaf_on, season_mode=server.imagery.season_mode)
+    # (its own registration replaced the server's failover chain: put that back, as coarse_imagery does)
+    server.net.register_chain("imagery", [s_.url for s_ in server.imagery.chain])
+    log.info("map imagery: the whole chain (%s), the ground's is %s", ",".join(full), ",".join(have))
+    return im
+
+
 def resolve_horizon(horizon, near_visual):
     """--horizon / --no-horizon, else on in mesh mode (the owner's choice, 2026-10-11) and off in
     terrain mode. Server() keeps horizon=False (test_v131_default / test_cli_default)."""
@@ -449,7 +468,9 @@ def base_ao_vfs(px):
 # takes the modules that call revisit.key / load / store, and this one calls them as revisitmod), so a change here to how
 # a block's photo is made (write_base, write_quick_base's overlap, _base_in's arguments, BASE_SHIFT_M) bumps it, or a
 # place visited before keeps the photo the older code made. blockworker.base_photo and genground.py are in the code key.
-BASE_PHOTO_VERSION = 2
+# 3 (2026-11-27, earthfast 650): the packed copy's mips in integers (bc7.mips: the far textures' chain, no longer the
+# float one; within one sRGB step, other bytes), so a kept photo of the float chain is never shown beside new ones
+BASE_PHOTO_VERSION = 3
 BASE_AO = 251                   # its flat value (tools/make_level_assets.py)
 GRAPHICS_SCALE = (0.5, 3.0)     # the 'graphics' message's scales are clamped to this (Connection.set_graphics)
 # Screen-space LOD (the mod's lodPx setting, the 'graphics' message; Connection.view): tau is clamped to LOD_PX_MAX; the
@@ -484,6 +505,13 @@ WHERE_PLACE_RETRY_S, WHERE_PLACE_TRIES = 5.0, 60
 PLACES_FOLLOWUPS, PLACES_TRIES = 4, 24
 # the modding API's towns (Connection.towns): the radius and count when the request names none (placenames caps both)
 TOWNS_RADIUS_DEFAULT_M, TOWNS_LIMIT_DEFAULT = 20000.0, 50
+# The modding API's ground heights (api.groundHeight 1.13, the mod's ground.lua; the 2026-11-27 AWS Tornado study):
+# at most this many points a request; each read from the DEM at the zoom whose pixels are about its distance from the
+# origin / GROUND_FAR_PX_DIV (the far tiles' own scale), at least GROUND_FAR_PX_MIN m.
+GROUND_POINTS_MAX = 512
+GROUND_FAR_PX_DIV, GROUND_FAR_PX_MIN = 48.0, 16.0
+GROUND_COORD_MAX = 2.0e7        # m from the origin: past half the earth's circumference a coordinate is nonsense
+GROUND_TASKS = 4                # ground requests running at once per connection (the ui_pool is shared)
 
 HM_CACHE = 48               # heightmaps kept, the protected ones with them (6 before 2026-10-30: a fast player's
                             # prefetched chain (PREFETCH_CHAIN) was evicted before the mod asked for it and built again;
@@ -825,6 +853,7 @@ ANCHOR_CENTRE_MAX = 21000.0
 # A superseded anchor's files are deleted this long after the new anchor's far_done: the mod
 # still shows (and deletes, time-sliced) old tiles after far_done, and the engine watches
 # loaded files (ge/main.lua onFileChanged), so a shape must not vanish under a live TSStatic.
+FAR_MISSING_MAX = 256       # keys taken from one far_missing message (Connection.far_missing)
 PRUNE_DELAY = 30.0
 # A tile the server swapped out (retired) keeps its files this long: the mod shows it until the swap
 # has run there, and with an import backlog (in-game 2026-10-10, ball drive at ~38 m/s: ~1000 swap
@@ -912,6 +941,7 @@ RETEX_RATE = 8.0
 MAP_RETEX_BOOST = 4         # the 3D map open: RETEX_INFLIGHT and RETEX_RATE times this (retexture: in workers)
 RETEX_INFLIGHT = 2         # (2: the 3D map's quick textures sharpen as their photos come, 2026-11-07)
 RETEX_REPEAT = 3
+SNOW_HIST_MAX = 64          # snow generations whose fields are kept (Server._snow_since; older: made again)
 # Shown in the mod's UI (V1_3_SPEC §C), after the imagery credits.
 ELEVATION_CREDIT = "Elevation: Mapterhorn (https://mapterhorn.com/attribution), AWS Terrain Tiles / Mapzen"
 
@@ -1165,6 +1195,14 @@ TURBINE_Z = 15             # about 1 km cells at mid-latitudes; existing far-con
 TURBINE_SEND_M = 4000.0
 TURBINE_DROP_M = 5000.0
 TURBINE_PER_POSE = 2       # bounded batches: only populated cells request terrain elevations
+# Power plants (powerplants.py; the mod's plantstream.lua / plumes.lua, hello.plantGeo with the "Power plants" setting
+# on): geotiles of PLANT_Z (~10-20 km) within PLANT_SEND_M of the view carry each plant's plume sources, stand-ins for
+# its mapped towers and its generic kit; the plumes read from far away (a nuclear plant's from 40 km and more)
+PLANT_GEO = 1
+PLANT_Z = 11
+PLANT_SEND_M = float(os.environ.get("BNE_PLANT_SEND_M", "40000"))
+PLANT_DROP_M = PLANT_SEND_M + 8000.0
+PLANT_PER_POSE = 2
 
 
 class _SentLog(deque):
@@ -1217,8 +1255,15 @@ class Server:
         # the squares' layer textures as PNG (the terrain packing reads no DDS: terraintex.py), then every ground
         # material's packed textures in the game's terrain cache (terrainprefill.py: the game packs a missing one on its
         # main thread, ~3 s a texture, mid-drive), off the start's path, one paced thread
-        threading.Thread(target=self._ground_textures, args=(user_dir, os.environ.get("BNGEARTH_GAME_DIR")),
-                         name="terraintex", daemon=True).start()
+        # (the wet look's packs at the ground photo size in use first: the mod keeps the terrain dry until they are
+        # on disk, the 'wet_packs' message / hello.wetPacks; the 2026-11-28 lag hunt: the game packing them itself at
+        # the first damp and wet steps froze it 12.4 s on a Steam Deck)
+        self.wet_ready = {}                 # ground photo size -> the paved layers ready (None: all, no gate)
+        self.wet_version = 0                # (bumped at each change: a connection that missed one gets it at a pose)
+        self.wet_lock = threading.Lock()
+        self.ground_dirs = (user_dir, os.environ.get("BNGEARTH_GAME_DIR"))
+        self.base_px = BASE_PX
+        threading.Thread(target=self._ground_textures, args=self.ground_dirs, name="terraintex", daemon=True).start()
         self.out_dir = os.path.join(root, self.sid)
         self.cdae_dir = os.path.join(user_dir, *CDAE_ROOT, self.sid.lower())
         self.vfs_dir = f"/temp/beamngEarth/{self.sid}"
@@ -1310,6 +1355,9 @@ class Server:
         self.retex_rate = retex_rate
         self.retex_inflight = RETEX_INFLIGHT
         self.retex_todo = set()
+        self.snow_gen = 0               # snow state changes so far (snow_changed) and their (fields, uniform) ...
+        self.snow_hist = {}
+        self.tile_gen = {}              # ... far tile renders in flight -> the snow generation they were submitted at
         self.retex_busy = 0
         self._retex_next = 0.0
         self._retex_timer = None
@@ -1854,11 +1902,45 @@ class Server:
                 out |= c.sessions
         return out
 
-    @staticmethod
-    def _ground_textures(user_dir, game_dir):
-        """(a thread) terraintex.ensure, then terrainprefill.prefill: the squares' PNGs exist before their packs."""
+    def _ground_textures(self, user_dir, game_dir):
+        """(a thread) the wet look's packs at the photo size in use (terrainprefill.prefill only_wet: level files only),
+        then terraintex.ensure and the rest: the squares' PNGs exist before their packs."""
+        px = getattr(self, "base_px", BASE_PX)
+        terrainprefill.prefill(user_dir, game_dir, active_px=px, on_wet_ready=self.wet_packs_ready, only_wet=True)
         terraintexmod.ensure(user_dir, game_dir)
-        terrainprefill.prefill(user_dir, game_dir)
+        terrainprefill.prefill(user_dir, game_dir, active_px=getattr(self, "base_px", px))
+
+    def wet_packs_ready(self, px, layers=None):
+        """(any thread) The wet look's packs of ground photo size px are done: layers = the paved layers whose packs
+        are all on disk (the others stay dry in the mod), None = no gate (no prefill: the game packs them as before).
+        Every connection is told: at once through the loop when there is one, else (or if that is missed) at its next
+        pose (Connection.wet_packs_due)."""
+        lock = getattr(self, "wet_lock", None)
+        if lock is None:
+            return
+        val = None if layers is None else sorted(layers)
+        with lock:
+            if self.wet_ready.get(int(px), False) == val:
+                return
+            self.wet_ready[int(px)] = val
+            self.wet_version += 1
+        log.info("terrain prefill: the wet look's packs at %d px ready (%s)", px,
+                 "no gate" if val is None else ", ".join(val) or "no paved layer verified: they stay dry")
+        loop = getattr(self, "loop", None)
+        if loop is not None and not loop.is_closed():
+            loop.call_soon_threadsafe(self._send_wet_ready)
+
+    def wet_packs_msg(self):
+        """(version, the 'wet_packs' message) of the readiness now: ready = {photo size: [layers] or "all"}."""
+        with self.wet_lock:
+            ready = {str(px): ("all" if v is None else list(v)) for px, v in sorted(self.wet_ready.items())}
+            return self.wet_version, {"type": "wet_packs", "ready": ready}
+
+    def _send_wet_ready(self):
+        for c in list(getattr(self, "connections", ()) or ()):
+            due = getattr(c, "wet_packs_due", None)
+            if callable(due):
+                due()
 
     def check_user_dir(self, conn, game_path):
         """The game's own user folder (hello.userPath) against the one this server writes into: a game whose user
@@ -2424,6 +2506,45 @@ class Server:
                 return None
         pivot = float(np.mean([r["z"] for r in rows])) if rows else 0.0
         data = {"key": key, "sid": self.sid, "frame": [clat, clon], "pivot": pivot, "turbines": rows}
+        tmp = staging.tmp_for(path)
+        with open(tmp, "w", encoding="utf-8") as target:
+            json.dump(data, target, separators=(",", ":"))
+        staging.replace(tmp, path)
+        result = (f"{self.vfs_dir}/{filename}", len(rows), (clat, clon), pivot)
+        if len(memo) >= 4096:
+            memo.clear()
+        memo[key] = result
+        return result
+
+    def build_plants_geo(self, gx, gy):
+        """The power plants of geotile (gx, gy) at PLANT_Z (powerplants.geotile_rows: plume sources, stand-ins for the
+        mapped towers, the generic kit of a plant nothing of which is mapped), their ground from the DEM at a coarse
+        zoom (a plant's point and its mapped structures'; the kit's pieces reach 60 m under it). An empty tile does no
+        DEM work."""
+        import geotiles
+        import powerplants
+        memo = self.__dict__.setdefault("_plants_geo_done", {})
+        key = geotiles.key(gx, gy, PLANT_Z)
+        filename = "plants_" + key + ".json"
+        path = os.path.join(self.out_dir, filename)
+        cached = memo.get(key)
+        if cached is not None and os.path.exists(path):
+            return cached
+        clat, clon, south, west, north, east = geotiles.info(gx, gy, PLANT_Z)
+        frame = geotiles.frame(gx, gy, PLANT_Z)
+        plants = powerplants.stream_plants(south, west, north, east,
+                                           owns=lambda la, lo: geotiles.tile_of(la, lo, PLANT_Z) == (gx, gy))
+        rows = []
+        if plants:
+            zoom = demmod.zoom_for(clat, 30.0, demmod.FINE_ZOOM)
+
+            def elev(la, lo):
+                return self.ground(frame, la, lo, self.dem.sample(la, lo, zoom))
+            rows = powerplants.geotile_rows(frame, plants, elev)
+            if rows is None:                    # (heights not there yet: asked again, never kept partial)
+                return None
+        pivot = float(np.mean([r["z"] for r in rows])) if rows else 0.0
+        data = {"key": key, "sid": self.sid, "frame": [clat, clon], "pivot": pivot, "plants": rows}
         tmp = staging.tmp_for(path)
         with open(tmp, "w", encoding="utf-8") as target:
             json.dump(data, target, separators=(",", ":"))
@@ -3877,6 +3998,10 @@ class Server:
         if px not in BASE_SIZES or px == self.base_px:
             return False
         self.base_px = px
+        if getattr(self, "wet_lock", None) is not None and px not in self.wet_ready:
+            # (the wet look's packs at this size, off the event loop; the mod keeps the terrain dry until then)
+            threading.Thread(target=terrainprefill.prefill, args=self.ground_dirs, daemon=True, name="wetpacks",
+                             kwargs=dict(active_px=px, on_wet_ready=self.wet_packs_ready, only_wet=True)).start()
         if self.near_visual == "detail":
             self.base_stale.update(k for k in self.hm if k[0] in self.anchors)
         log.info("ground photo %d px (settings)", px)
@@ -4977,38 +5102,173 @@ class Server:
         return snowcovermod.spec_for_square(anchor.frame, cx - size / 2 - BASE_SHIFT_M, cy - size / 2 - BASE_SHIFT_M,
                                             size)
 
-    def snow_changed(self):
-        """(event loop) The snow state changed (W1's state, a preset set live: snow_mode): every far tile with a
-        texture re-rendered at the live retexture's pace, nearest a player first (each takes its new spec: far_snow),
-        every block's photo at its next base refresh (base_stale). A committed block's snow layer follows with its next
-        build (its .ter is the engine's). Returns the far tiles queued."""
-        n = 0
+    def snow_changed(self, fields=None, cells=None):
+        """(event loop) The snow state changed (W1's state, a preset set live: snow_mode): the far tiles with a texture
+        whose snow look changed marked stale and re-rendered at the live retexture's pace, nearest a player first (each
+        takes its new spec: far_snow), the blocks' photos whose look changed at their next base refresh (base_stale).
+        A committed block's snow layer follows with its next build (its .ter is the engine's). Returns the far tiles
+        marked.
+        fields: (old, new) snowcover Fields of a W1 state change (snow.Service: the shared table before and after,
+        None for no snow; or the local weather snow field's before and after a ring's update); a texture changes only
+        where its look does (_snow_tile_changed: the tables round its square; the road shares only under texels fine
+        enough for the roads, _snow_roads_of). None (a mode set live): every texture. Only tiles some connection shows
+        or holds are queued (the others are stale: rendered again when sent).
+        cells: the snow field's cells (snowfield.py (ci, cj)) whose tables changed, a pre-filter: a texture farther than
+        a cell's pad from all of them (snowcover.FIELD_PAD_CELLS) cannot have changed, its look not compared (S-7: a
+        ring of ~1,000 cells' tables, one valley's change).
+        Each change is a new snow generation (snow_gen, its fields kept in snow_hist): a render submitted before it,
+        a first build too, is checked when it is in (_tile_done, _snow_since) and made again where its look changed.
+        Stelvio, 2026-11-28: a road share moving in one plow class re-rendered all 1,403 far tiles, twice in two
+        minutes."""
+        hint = None
+        if cells is not None and fields is not None:
+            import snowfield
+            pad = (snowcovermod.FIELD_PAD_CELLS + 1) * snowfield.CELL_DEG
+            boxes = [snowfield.cell_box(ci, cj) for ci, cj in cells]
+
+            def hint(box):          # (a texture's box within a pad of a changed cell)
+                s_, w_, n_, e_ = box
+                return any(s_ <= b[2] + pad and n_ >= b[0] - pad and w_ <= b[3] + pad and e_ >= b[1] - pad
+                           for b in boxes)
+
+        uni = snowcovermod.uniform_changes(*fields) if fields is not None else None
+        gen = self.snow_gen = getattr(self, "snow_gen", 0) + 1
+        hist = getattr(self, "snow_hist", None)
+        if hist is None:
+            hist = self.snow_hist = {}
+        hist[gen] = (fields, uni)
+        for g in [g for g in hist if g <= gen - SNOW_HIST_MAX]:
+            del hist[g]
+        n = queued = 0
+        viewers = getattr(self, "_retex_viewers", None)
         for ck, info in list(self.tiles.items()):
             if getattr(info, "material", None) is None or getattr(info, "texture", None) is None:
                 continue
+            if hint is not None:
+                try:
+                    tile = info.tile if getattr(info, "tile", None) is not None else farfield.tile_of(ck[1])
+                    if not hint(Server._snow_tile_box(self, ck, tile)):
+                        continue
+                except Exception:       # (no box for it: compared as dev's change)
+                    pass
+            if not Server._snow_tile_changed(self, fields, uni, ck, getattr(info, "tile", None), info):
+                continue
             info.stale = True
-            self.retex_request(ck, pump=False)
             n += 1
-        if n:
+            if callable(viewers) and not viewers(ck):
+                continue                # (nobody shows it: re-rendered when sent again)
+            self.retex_request(ck, pump=False)
+            queued += 1
+        if queued:
             self._retex_pump()
+        blocks = 0
         if self.near_visual == "detail":
-            self.base_stale.update(k for k in self.hm if k[0] in self.anchors)
+            for k in self.hm:
+                if k[0] in self.anchors and k not in self.base_stale and \
+                        (hint is None or Server._snow_block_near(self, hint, k)) and \
+                        Server._snow_block_changed(self, fields, uni, k):
+                    self.base_stale.add(k)
+                    blocks += 1
         self.snow_changes = getattr(self, "snow_changes", 0) + 1
-        log.info("snow state changed (%s): %d far tiles to texture again, %d block photos", snowcovermod.MODE, n,
-                 len(self.base_stale))
+        log.info("snow state changed (%s): %d far tiles to texture again (%d shown), %d block photos",
+                 snowcovermod.MODE, n, queued, blocks)
         return n
 
+    def _snow_tile_changed(self, fields, uni, ck, tile, info):
+        """Does far tile ck's snow look differ between a change's (old, new) fields (None: every texture changes; uni:
+        snowcover.uniform_changes of them)? Called as Server._snow_tile_changed(self, ...)."""
+        if fields is None:
+            return True
+        try:
+            if tile is None:
+                tile = farfield.tile_of(ck[1])
+            roads = Server._snow_roads_of(self, tile, info)
+            if uni is not None:
+                return uni[0] if roads else uni[1]
+            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_tile_box(self, ck, tile), roads)
+        except Exception as e:          # (no frame for it: as before, made again)
+            log.debug("snow change: %s: %s", type(e).__name__, e)
+            return True
+
+    def _snow_block_near(self, hint, key):
+        """snow_changed's cells pre-filter for a block's photo (True when no box: compared as usual)."""
+        try:
+            return hint(Server._snow_block_box(self, key))
+        except Exception:
+            return True
+
+    def _snow_block_changed(self, fields, uni, key):
+        """Does block key's photo look differ between a change's fields (its texels always fine enough for roads)?"""
+        if fields is None:
+            return True
+        if uni is not None:
+            return uni[0]
+        try:
+            return snowcovermod.look_changes(fields[0], fields[1], Server._snow_block_box(self, key), True)
+        except Exception as e:
+            log.debug("snow change: %s: %s", type(e).__name__, e)
+            return True
+
+    def _note_snow_gen(self, ck):
+        """A far tile render of ck submitted now: the snow generation it reads (or a later one), for _tile_done."""
+        gens = getattr(self, "tile_gen", None)
+        if gens is None:
+            gens = self.tile_gen = {}
+        gens[ck] = getattr(self, "snow_gen", 0)
+
+    def _snow_since(self, gen0, ck, info):
+        """Did far tile ck's snow look change after snow generation gen0 (its render's, submitted then: it read that
+        state or a later one)? A generation no longer kept counts as a change."""
+        hist = getattr(self, "snow_hist", None) or {}
+        for g in range(int(gen0) + 1, int(getattr(self, "snow_gen", 0)) + 1):
+            h = hist.get(g)
+            if h is None or Server._snow_tile_changed(self, h[0], h[1], ck, getattr(info, "tile", None), info):
+                return True
+        return False
+
+    def _snow_roads_of(self, tile, info):
+        """Can the road shares change a far tile's snow (snow_masks: its texels fine enough for the roads' plow classes,
+        at the size it has or may be rendered at)? Called as Server._snow_roads_of(self, ...)."""
+        try:
+            if isinstance(tile, farfield.GTile):
+                return False
+            node = tile.base if isinstance(tile, farfield.Piece) else tile
+            if callable(getattr(self, "map_on", None)) and self.map_on():
+                return True             # (the 3D map's textures as fine as the screen: any)
+            px = max(int(getattr(info, "tex_px", 0) or 0), int(self.tex_size(node.level)))
+            return bool(surfacemod.far_photo_roads(node.size, px))
+        except Exception:
+            return True
+
+    def _snow_tile_box(self, ck, tile):
+        """(south, west, north, east) of a far tile's texture square (tile_where), for snowcover.look_changes."""
+        anchor = self.anchors.get(ck[0])
+        if anchor is None:
+            anchor = next(iter(self.anchors.values()))
+        return snowcovermod.box_of(*self.tile_where(anchor, tile))
+
+    def _snow_block_box(self, key):
+        """(south, west, north, east) of block key's base photo square (base_snow's)."""
+        anchor = self.anchors[key[0]]
+        size = self.layout.block * heightmap.SQUARE
+        return snowcovermod.box_of(anchor.frame, key[1] - size / 2 - BASE_SHIFT_M, key[2] - size / 2 - BASE_SHIFT_M,
+                                   size)
+
     def snow_roads_changed(self):
-        """(event loop) Winter W3: the road skins' winter part changed (snow.Service._commit_roads: a first snowy state,
-        a bank bin moving): every connection's road tiles sent again (their skins rebuilt under the new key)."""
+        """(event loop) Winter W3: the road skins' winter part changed (snow.Service._commit_roads: snow on the roads
+        or none any more, a bank bin moving): every connection's road geotile SKINS built and sent again under the new
+        key (roads.GeoTracker.reskin; the mod swaps each in place, its old parts shown until the new ones are made).
+        The content (buildings, bridges, props) never reads the winter part (roadwear.wear_key): not sent again, and
+        the anchor road tiles (roads.Tracker) do not read it either. Before (Baltimore, 2026-11-28) every connection
+        got a new tracker: every tile's content again, the builds running dropped, eight times in 13 min."""
         n = 0
         for c in list(getattr(self, "connections", ()) or ()):
-            if getattr(c, "roads", None) is None:
+            reskin = getattr(getattr(c, "roads", None), "reskin", None)
+            if not callable(reskin):
                 continue
-            c.roads.close()
-            c.roads = road_tracker(c)
+            reskin()
             n += 1
-        log.info("snowy roads changed: road tiles again for %d connections", n)
+        log.info("snowy roads changed: road skins again for %d connections", n)
         return n
 
     def snow_masks(self, anchor, tile, px, snow):
@@ -5202,7 +5462,8 @@ class Server:
                "season_mode": im.season_mode, "snow": Server.base_snow(self, anchor, cx, cy)}
         if fin:
             tex["fin"] = fin
-        Server._record_pack(self, name)        # (the block process writes its pack)
+        Server._record_pack(self, name)        # (the block process writes its pack, or this one: pack_here)
+        pack_here = bc7.gpu_ok()        # (this process's GPU, the server's one device: the block process has none)
         try:
             got = pool.submit(blockworker.base_photo, anchor.lat, anchor.lon, cx - size / 2 - BASE_SHIFT_M,
                               cy - size / 2 - BASE_SHIFT_M, size,
@@ -5210,7 +5471,7 @@ class Server:
                               os.path.join(self.out_dir, name),
                               (self.user_dir, f"{self.vfs_dir}/{name}", base_ao_vfs(self.base_px), BASE_AO),
                               fuel_pads=self.block_fuel_pads(anchor, cx, cy, size), out_px=self.base_px,
-                              allow_none=Server._none_ok(self, key),
+                              allow_none=Server._none_ok(self, key), pack=not pack_here,
                               **({"trees": getattr(self, "veg", None) is not None, "canopy": canopy_out is not None}
                                  if genground.ON else {})).result()
         except Exception as e:
@@ -5222,6 +5483,8 @@ class Server:
         if got is None:
             return None
         rgb, _, pending = got[:3]
+        if pack_here:
+            Server._base_pack(self, name, rgb, got[3] if len(got) > 3 else None, size)
         if canopy_out is not None:      # (its canopy version: the revisit cache's, _base_keep)
             canopy_out.append(got[3] if len(got) > 3 else None)
         self._base_kept(anchor, cx, cy, pending)
@@ -5573,21 +5836,38 @@ class Server:
         tex = {"chain": [s_.name for s_ in im.chain], "tone": self.tone, "leaf_on": im.leaf_on,
                "season_mode": im.season_mode}
         t0 = time.perf_counter()
-        Server._record_pack(self, name)        # (the block process writes its pack)
+        Server._record_pack(self, name)        # (the block process writes its pack, or this one: pack_here)
+        pack_here = bc7.gpu_ok()        # (this process's GPU, the server's one device: _base_in)
         try:
             got = (pool or self.block_pools[lane][0]).submit(
                 blockworker.base_photo, anchor.lat, anchor.lon, cx - size / 2 - BASE_SHIFT_M,
                 cy - size / 2 - BASE_SHIFT_M, size, QUICK_BASE_PX, tex, False, anchor.zooms[0],
                 os.path.join(self.out_dir, name), (self.user_dir, f"{self.vfs_dir}/{name}", base_ao_vfs(self.base_px),
-                                                   BASE_AO), out_px=self.base_px, quick=True).result()
+                                                   BASE_AO), out_px=self.base_px, quick=True,
+                pack=not pack_here).result()
         except Exception as e:
             log.info("quick base photo %s in the block process: %s", key, e)
             return None
         if got is None:
             log.info("quick base photo %s: not in the block process (an imagery tile not on disk)", key)
             return None
+        if pack_here:
+            Server._base_pack(self, name, got[0], None, size)
         log.info("quick base photo %s in the block process in %.2f s", key, time.perf_counter() - t0)
         return name
+
+    def _base_pack(self, name, rgb, canopy, size):
+        """The packed copy (terraincache.base_entry) of base photo `name`, which a block process rendered and wrote
+        without one (blockworker.base_photo pack=False): encoded here on this process's GPU, the server's one device
+        (fast.gpu_owner; on a Steam Deck driving, bc7.dds then encodes it on the CPU here). canopy: its canopy version
+        (the generated ground's mip fade) or None. Raises as base_entry does but for OSError (logged: as write_base)."""
+        args = (self.user_dir, f"{self.vfs_dir}/{name}", base_ao_vfs(self.base_px), rgb, BASE_AO)
+        if canopy is not None:
+            args += ((canopy, size / np.shape(rgb)[0]),)
+        try:
+            terraincache.base_entry(*args)
+        except OSError as e:
+            log.info("terrain cache for %s: %s", name, e)
 
     def write_ground_base(self, anchor, cx, cy, info):
         """L0 ground: a block's stand-in photo from its own ground layers (l0roads.ground_photo: the materials' colours,
@@ -7369,6 +7649,7 @@ class Server:
             prev = self.tiles[ck]           # --colormatch: its texture is rendered again
         fut = self.tile_inflight.get(ck)
         if fut is None:
+            Server._note_snow_gen(self, ck)         # (the snow state it reads: _tile_done checks it)
             fut = self.tile_inflight[ck] = loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev)
             fut.add_done_callback(lambda f: self._tile_done(ck, f))
         if not shield:
@@ -7446,7 +7727,13 @@ class Server:
 
     def _tile_done(self, ck, fut):
         self.tile_inflight.pop(ck, None)
+        gens = getattr(self, "tile_gen", None)
+        gen0 = gens.pop(ck, None) if gens is not None else None
+        moved = gen0 is not None and gen0 != getattr(self, "snow_gen", 0)
         if fut.cancelled() or fut.exception() is not None:
+            prev = self.tiles.get(ck)
+            if moved and prev is not None and prev.stale:   # (its last texture, marked stale meanwhile: queued now)
+                self.retex_request(ck)
             return
         before = self.tiles.get(ck)
         info = self.tiles[ck] = fut.result()
@@ -7472,6 +7759,12 @@ class Server:
                 self._cm_settle(ck, rk, st, pump=False)
         if before is not None and info is not before:     # a re-render: stale at once again, or not
             info.retex_repeat = (0 if recovered else before.retex_repeat) + 1 if info.stale else 0
+        if moved and info.material is not None and info.texture is not None and not info.stale and \
+                Server._snow_since(self, gen0, ck, info):
+            # (submitted before a snow change that changes its look, a first build too: it may have read the old
+            # state; stale before the far stream sends it, which then asks for its re-render: farstate.rs)
+            info.stale, info.retex_repeat = True, 0
+            self.retex_request(ck, pump=False)
         if info.stale:
             self._retex_pump()
         if self.matslots.short():
@@ -7519,6 +7812,7 @@ class Server:
                 renewed = await loop.run_in_executor(self.tile_pool, self._write_reslot, ck, info)
             except (OSError, ValueError) as exc:
                 log.warning("tile %s of anchor %d: material name not renewed (%s)", ck[1], ck[0], exc)
+                Server._note_snow_gen(self, ck)
                 built = matslotsmod.rebuild_renewal(self, ck, anchor, tile, loop)
                 await built
                 self._tile_done(ck, built)
@@ -7704,6 +7998,7 @@ class Server:
             anchor = self.anchors.get(ck[0]) or self.anchors.get(viewers[0].active if viewers else None)
             if anchor is None:
                 continue
+            Server._note_snow_gen(self, ck)         # (the snow state it reads: _tile_done checks it)
             fut = self.tile_inflight[ck] = self.loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev)
             fut.add_done_callback(lambda f, ck=ck: self._tile_done(ck, f))
             fut.add_done_callback(self._retex_done)
@@ -8111,6 +8406,8 @@ class Connection:
         self.turbine_geo = False               # separate capability; no road/building radius increase
         self.turbines = vegetationmod.Tracker(TURBINE_SEND_M, TURBINE_DROP_M, TURBINE_PER_POSE, "turbines",
                                               geo=True, z=TURBINE_Z)
+        self.plant_geo = False                  # the power plants' geotiles (hello.plantGeo: the setting on)
+        self.plants = vegetationmod.Tracker(PLANT_SEND_M, PLANT_DROP_M, PLANT_PER_POSE, "plants", geo=True, z=PLANT_Z)
         self.nav = navgraphmod.Tracker()        # the AI road graph around the player (--traffic on)
         self.traffic_visuals = False            # negotiated visual routes, requested only at night with traffic on
         self.traffic_on = False
@@ -8178,7 +8475,9 @@ class Connection:
                 want.append((layer, z, x, y))
         files = self.s.map_files
         if files is None:
-            files = self.s.map_files = maptilesmod.TileFiles(mt, os.path.join(self.s.root, "maptiles"))
+            files = self.s.map_files = maptilesmod.TileFiles(mt, os.path.join(self.s.root, maptilesmod.MAP_DIR))
+            threading.Thread(target=maptilesmod.remove_old_dirs, args=(self.s.root,), daemon=True,
+                             name="map-old-tiles").start()
         loop, send = self.loop, self.send
 
         def ready(key, ok):                     # (a worker thread) the connection that asked last hears of it
@@ -8418,9 +8717,14 @@ class Connection:
             self.send({"type": "update_status", "state": "error", "text": f"{type(e).__name__}: {e}"[:200]})
             return
         log.info("update now: %s downloaded to %s", version, path)
-        self.send({"type": "update_status", "state": "ready", "version": version,
-                   "text": f"BeamNG.Earth {version} is downloaded. Close the game: the next time you start "
-                           f"BeamNG.Earth it starts {os.path.basename(path)}."})
+        mine = selfupdate.packaged_path()
+        if mine and os.path.realpath(mine) == os.path.realpath(path):    # (Linux: the AppImage itself was replaced)
+            text = (f"BeamNG.Earth {version} is installed in {os.path.basename(path)}. Close the game and start "
+                    f"BeamNG.Earth again to use it.")
+        else:
+            text = (f"BeamNG.Earth {version} is downloaded. Close the game: the next time you start "
+                    f"BeamNG.Earth it starts {os.path.basename(path)}.")
+        self.send({"type": "update_status", "state": "ready", "version": version, "text": text})
 
     async def addons_list(self, refresh=False):
         """The Add-ons page's list: 'addons' {addons: [card...], error?} (addons.Addons.cards)."""
@@ -8877,6 +9181,67 @@ class Connection:
             return
         self.send({"type": "towns_result", "id": rid, "towns": rows, "complete": complete})
 
+    async def ground(self, msg):
+        """The modding API's ground heights {"id", "anchorId", "pts": [x, y, ...]} (game coordinates of that anchor's
+        frame) -> ground_result {"id", "anchorId", "z": [m or false, ...], "error"?}: the land's height there in the
+        same frame (false for a point with no elevation or a bad coordinate: not finite, or GROUND_COORD_MAX or more
+        from the origin), from the DEM at a zoom set by the point's distance from the origin alone, so a point's
+        height does not depend on which far tiles happen to be loaded. The mod's ground.lua asks for the 16 m lattice
+        corners a mod's getTerrainHeight / getSurfaceHeightBelow / api.groundHeight needs past the terrain block.
+        At most GROUND_TASKS of these run at once per connection (the rest wait here, not in the shared pool)."""
+        rid, aid = msg.get("id"), msg.get("anchorId")
+        pts = msg.get("pts")
+        if not isinstance(pts, list) or len(pts) % 2 or len(pts) > 2 * GROUND_POINTS_MAX:
+            self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [],
+                       "error": "bad request" if not isinstance(pts, list) else "bad points"})
+            return
+        anchor = self.s.anchors.get(aid) if isinstance(aid, int) else None
+        if anchor is None or self.s.dem is None:
+            self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [],
+                       "error": "no such anchor" if anchor is None else "no elevation data"})
+            return
+        vals = []
+        for v in pts:                   # (a bad coordinate spoils its own point only)
+            f = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) else math.nan
+            vals.append(f if math.isfinite(f) and abs(f) < GROUND_COORD_MAX else math.nan)
+        sem = getattr(self, "_ground_sem", None)
+        if sem is None:
+            sem = self._ground_sem = asyncio.Semaphore(GROUND_TASKS)
+        async with sem:
+            try:
+                z = await asyncio.get_running_loop().run_in_executor(self.s.ui_pool, self._ground_heights, anchor,
+                                                                     vals[0::2], vals[1::2])
+            except Exception as e:      # a damaged DEM tile, offline for an uncached one: none, and why
+                log.info("ground heights: %s: %s", type(e).__name__, e)
+                self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": [], "error": type(e).__name__})
+                return
+        self.send({"type": "ground_result", "id": rid, "anchorId": aid, "z": z})
+
+    def _ground_heights(self, anchor, xs, ys):
+        """(ground) z in anchor's frame at the plane points (xs, ys; NaN: a bad one): [m or False]. The DEM zoom is
+        the one whose pixels are about the point's distance from the origin / GROUND_FAR_PX_DIV (at least
+        GROUND_FAR_PX_MIN m, no finer than the anchor's terrain zoom): the far tiles' own scale. Blocking."""
+        xs, ys = np.asarray(xs, np.float64), np.asarray(ys, np.float64)
+        good = np.isfinite(xs) & np.isfinite(ys)
+        out = [False] * len(xs)
+        if not good.any():
+            return out
+        gx, gy = xs[good], ys[good]
+        lat, lon, _ = anchor.frame.enu_to_geodetic(gx, gy, 0.0)
+        lat, lon = np.atleast_1d(np.asarray(lat, np.float64)), np.atleast_1d(np.asarray(lon, np.float64))
+        zooms = np.array([min(anchor.hm_zoom, demmod.zoom_for(
+            float(la), max(GROUND_FAR_PX_MIN, math.hypot(x, y) / GROUND_FAR_PX_DIV))) for la, x, y in zip(lat, gx, gy)],
+            np.int64)
+        h = np.full(len(gx), np.nan)
+        for zoom in sorted(set(zooms.tolist())):
+            m = zooms == zoom
+            h[m] = np.asarray(self.s.dem.sample(lat[m], lon[m], int(zoom)), np.float64)
+        _, _, z = anchor.frame.geodetic_to_enu(lat, lon, np.where(np.isfinite(h), h, 0.0))
+        z = np.atleast_1d(np.asarray(z, np.float64))
+        for k, idx in enumerate(np.flatnonzero(good)):      # (false, not null: JSON arrays keep it in place)
+            out[int(idx)] = round(float(z[k]), 2) if math.isfinite(h[k]) else False
+        return out
+
     async def _where_place_later(self, out, lat, lon, seq):
         """where()'s place parts for a region not on disk yet: fetched as a background job (netfetch "background":
         never ahead of the world's own downloads), asked again every WHERE_PLACE_RETRY_S while Overture's hosts are
@@ -8956,6 +9321,24 @@ class Connection:
             except Exception as e:      # a bad ask, an unreadable cell: an empty answer that says why
                 out["error"] = f"{type(e).__name__}: {e}"[:200]
                 log.debug("stations: %s", out["error"])
+        self.send(out)
+
+    async def plants_query(self, msg):
+        """The map's power plant layer {"id", "lat", "lon", "r_km"} -> plants_result {"id", "items": [{"id", "lat",
+        "lon", "name", "fuel", "mw", "closed", "closedYear", "km"}], "error"?} (powerplants.map_items: the bundled
+        index, no network)."""
+        out = {"type": "plants_result", "id": msg.get("id"), "items": []}
+        try:
+            import powerplants
+            if not powerplants.available():
+                out["error"] = "no power plant data"
+            else:
+                out["items"] = await asyncio.get_running_loop().run_in_executor(
+                    self.s.search_pool, powerplants.map_items, float(msg["lat"]), float(msg["lon"]),
+                    float(msg.get("r_km") or 50.0))
+        except Exception as e:      # a bad ask: an empty answer that says why
+            out["error"] = f"{type(e).__name__}: {e}"[:200]
+            log.debug("plants: %s", out["error"])
         self.send(out)
 
     async def debug_map(self, msg):
@@ -9201,8 +9584,8 @@ class Connection:
                 self.s.slots_let_go(list(self.slot_holds))
             self.slot_holds = {}
             for tr in (self.roads, self.signs, self.veg, self.bldfar, self.bldsky, self.brfar, getattr(self, "bldpack", None),
-                       getattr(self, "bldhz", None), getattr(self, "turbines", None), self.nav,
-                       self.distant_traffic, self.distant_traffic_far):
+                       getattr(self, "bldhz", None), getattr(self, "turbines", None), getattr(self, "plants", None),
+                       self.nav, self.distant_traffic, self.distant_traffic_far):
                 if tr is not None:
                     tr.close()
             self.s.drop_claims(self)
@@ -9294,7 +9677,7 @@ class Connection:
         self.signs.close()
         self.signs = signstream.Tracker()
         for tr in (self.veg, self.bldfar, self.bldsky, self.brfar, getattr(self, "bldpack", None), getattr(self, "bldhz", None),
-                   getattr(self, "turbines", None),
+                   getattr(self, "turbines", None), getattr(self, "plants", None),
                    self.distant_traffic, self.distant_traffic_far):
             if tr is not None:
                 tr.forget()
@@ -9306,6 +9689,23 @@ class Connection:
         self.desired = {}
         self.refined, self.node_changed = set(), {}
         log.info("world reset: the mod's level started again, every tile sent anew")
+
+    def far_missing(self, msg):
+        """far_missing {anchorId, keys}: the adds of far_swap groups the mod never had (neither loading nor shown there
+        when the group was due; farfield.lua groupReady). The group waits for them, its old tiles still shown, instead of
+        opening a hole to the sky where they should be (the user's report #1, 2026-11-28, the Stelvio: 536 such adds in
+        one session's game log, each a hole until the place was selected again). They are forgotten as shown here, so
+        the next regroup sends each again. Keys of another anchor, or no longer shown, change nothing."""
+        aid, keys = msg.get("anchorId"), msg.get("keys")
+        if aid is None or aid != self.active or not isinstance(keys, (list, tuple)):
+            return
+        keys = [str(k) for k in keys[:FAR_MISSING_MAX]]
+        n = self._far().forget_shown(aid, keys)
+        if n:
+            log.warning("far tiles the mod never had, sent again: %d of %d (%s%s)", n, len(keys),
+                        ", ".join(keys[:6]), " ..." if len(keys) > 6 else "")
+            self._regroup()
+            self.wake.set()
 
     def build_far_geo(self, kind):
         """The far geotile tracker's build(gx, gy) of kind (Server.build_far_geo)."""
@@ -9436,6 +9836,11 @@ class Connection:
                 m["terrainFiles"] = 1
             if airtrafficmod.TEST_ON:           # (BNE_AIRTRAFFIC_TEST=on: test runs see the aircraft without the page)
                 m["airTrafficTest"] = True
+            if getattr(self.s, "wet_lock", None) is not None:
+                # (the paved layers whose wet terrain packs are ready, per photo size: the mod keeps the others dry; a
+                # server without the key: no wait, as before)
+                self.wet_sent, wm = Server.wet_packs_msg(self.s)
+                m["wetPacks"] = wm["ready"]
             import budget
             from cliffsettings import SETTINGS as cliff_settings
             from cliffsettings import available as cliffs_available
@@ -9539,6 +9944,10 @@ class Connection:
             self.turbine_geo = msg.get("turbineGeo") == TURBINE_GEO
             if self.turbine_geo:
                 m["turbineGeo"] = TURBINE_GEO
+            import powerplants
+            self.plant_geo = msg.get("plantGeo") == PLANT_GEO and powerplants.available()
+            if self.plant_geo:
+                m["plantGeo"] = PLANT_GEO
             # ... and the far field's levels from 3 up as global tiles when it places those (hello.globalFar:
             # farfield.lua's GLOBAL_FAR; geotiles phase 3b, --global-far): built once, kept across rebases
             self.ready_set = msg.get("readySet") == 1      # (the mod takes 'terrain_ready_set': follow.preferReady)
@@ -9627,6 +10036,17 @@ class Connection:
             self.preload_place(msg)
         elif kind == "stations":                # the station finder: the map's layers, Nearest (stationindex.py)
             self.spawn(self.stations(msg))
+        elif kind == "plants":                  # the map's power plant layer (powerplants.py)
+            self.spawn(self.plants_query(msg))
+        elif kind == "plant_geo":               # the "Power plants" setting turned on / off in play
+            import powerplants
+            on = bool(msg.get("on")) and powerplants.available()
+            if on != self.plant_geo:
+                self.plant_geo = on
+                if not on:              # (the mod drops its plants itself; what was sent is forgotten)
+                    self.plants.close()
+                    self.plants = vegetationmod.Tracker(PLANT_SEND_M, PLANT_DROP_M, PLANT_PER_POSE, "plants", geo=True,
+                                                        z=PLANT_Z)
         elif kind == "route":                   # the GPS: the whole road route (routing.py)
             self.spawn(self.route(msg))
         elif kind == "where":                   # the status bar's street, town and country (geocode.py)
@@ -9637,6 +10057,8 @@ class Connection:
             self.spawn(self.places(msg))
         elif kind == "towns":                   # the modding API's towns round a point (placenames.py; api.towns)
             self.spawn(self.towns(msg))
+        elif kind == "ground":                  # the modding API's ground heights past the block (ground.lua)
+            self.spawn(self.ground(msg))
         elif kind == "map_focus":              # the 3D map flying: where the view will end (map3d.flyHint)
             self.on_map_focus(msg)
         elif kind == "random_place":            # the level select's "Random location" (randomplace.py)
@@ -9723,6 +10145,8 @@ class Connection:
         elif kind == "world_reset":             # the mod's level started again after another one (the level took
             self.release_legacy_terrain()
             self.forget_world()                 # every tile): all sent again
+        elif kind == "far_missing":             # far tiles a far_swap named that the mod never had: sent again
+            self.far_missing(msg)
         elif kind == "roads_reset":             # the mod dropped its roads (settings): send them all again
             self.roads.close()
             self.roads = road_tracker(self)
@@ -10720,10 +11144,22 @@ class Connection:
         fast.require(557, "connection_pose")
         fast._ef.connection_pose(self, msg, globals())
 
+    def wet_packs_due(self):
+        """(event loop) The wet packs' readiness to this connection when it changed since what it was sent (hello,
+        the last 'wet_packs'): a change the loop could not deliver (before Server.loop was set, a send lost) comes at the
+        next pose (Codex round 2 on b6ac08398: otherwise the terrain stayed dry for the whole connection)."""
+        if getattr(self.s, "wet_lock", None) is None:
+            return
+        if getattr(self, "wet_sent", None) == self.s.wet_version:
+            return
+        self.wet_sent, msg = Server.wet_packs_msg(self.s)
+        self.send(msg)
+
     def _pose_ground(self, aid, x, y, vx, vy, msg):
+        self.wet_packs_due()
         self.gravity.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
         if self.s.snow is not None:         # (BNE_WINTER only)
-            self.snow.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0))
+            self.snow.on_pose(self, self.s.anchors[aid].frame, x, y, _num(msg, "z", 0.0), aid)
         self.ground_ahead(aid, x, y, vx, vy)
         self.deck_spans(aid, x, y)
         if self.s.sea is not None:
@@ -12192,9 +12628,14 @@ async def main_async(args, restart=None):
     server.make_fast_pool = make_fast_pool
     if snowmod.ON:      # (BNE_WINTER / BNE_WET_ROADS: from the weather's source, or a winter preset, no network)
         # (the band table cut to each forcing cell's real relief in our DEM: snow.cell_relief)
+        field = None
+        if snowmod.WINTER and snowcovermod.ON:
+            import snowfield
+            if snowfield.ON:        # (local weather S1, the Experimental "Local snow": the photos' snow by cell)
+                field = snowfield.make(server.dem, net, args.cache_dir)
         server.snow = snowmod.Service(fetch=lambda lat, lon, past, ahead: weathermod.fetch_hourly(lat, lon, past, ahead,
                                                                                                  net=net),
-                                      relief=lambda lat, lon: snowmod.cell_relief(server.dem, lat, lon))
+                                      relief=lambda lat, lon: snowmod.cell_relief(server.dem, lat, lon), field=field)
         log.info("road surface state %s (winter %s, wet roads %s)", snowmod.MODE, snowmod.WINTER, snowmod.WET_ROADS)
     if late_pool is not None:
         server.start_late(late_pool)
@@ -12211,6 +12652,7 @@ async def main_async(args, restart=None):
     server.global_far = args.global_far == "on"
     server.lod_px = args.lod_px
     loop = asyncio.get_running_loop()
+    server.loop = loop          # (before any connection: the threads' notices, the wet packs' readiness, have a loop)
 
     def areas_changed():            # (any thread) every connection gets the saved areas' progress
         def send():
@@ -12363,7 +12805,7 @@ async def main_async(args, restart=None):
     map_srv = None
     if getattr(args, "map_tiles", "on") == "on" and server.imagery is not None:
         try:                        # the world map's tiles, 127.0.0.1 only (a failure only loses the map)
-            server.map_tiles = maptilesmod.MapTiles(server.imagery)
+            server.map_tiles = maptilesmod.MapTiles(map_imagery(server, args))
             map_srv, server.map_port = await server.map_tiles.start(getattr(args, "map_port", 0))
             log.info("map tiles on http://127.0.0.1:%d/tiles/{z}/{x}/{y}.jpg", server.map_port)
         except OSError as e:
@@ -12754,6 +13196,9 @@ def main():
     # 26.2-devel, 2026-11-07). Its implicit layer's own off switch; this process and its workers only, not the game)
     if sys.platform.startswith("linux"):
         os.environ.setdefault("DISABLE_GAMESCOPE_WSI", "1")
+    # (one GPU device in the server, this process's: the block, far-tile and road processes started from here inherit
+    # BNGE_GPU_OWNER and keep their CPU paths; this process encodes their photos' packed copies, _base_pack)
+    fast.gpu_owner()
     # (this run's id, inherited by its worker processes: roadz keeps one lidar decision per map cell and run in it)
     os.environ.setdefault("BNGE_ROADZ_SESSION", f"{os.getpid()}.{int(time.time())}")
     home = os.path.expanduser("~")
@@ -12980,6 +13425,7 @@ def run(ap, args):
             args.imagery = cdnmod.chain(args.imagery, netfetch.Fetcher(offline=args.offline), args.cache_dir)
         except Exception as e:
             log.warning("cdn: %s: %s", type(e).__name__, e)
+        args.map_chain = tuple(args.imagery)        # (the world map's photos keep the whole chain: map_imagery)
         if genground.ON:            # (the generated ground: Sentinel-2 alone, no 1 m photo fetched anywhere)
             args.imagery = genground.chain(args.imagery)
             log.info("generated ground on: imagery chain %s", ",".join(args.imagery))

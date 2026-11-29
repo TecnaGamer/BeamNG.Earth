@@ -7424,7 +7424,7 @@ class _Planner:
         if not idx:
             return plans
         import fast
-        fast.require(659, "tunnel_approach_apply")
+        fast.require(667, "tunnel_approach_apply")
         xy = [np.asarray(plans[i][1].xy, np.float64)[:, :2] for i in idx]
         starts = np.r_[0, np.cumsum([len(v) for v in xy])].astype(np.int64)
         z, moved, mouth = fast._ef.tunnel_approach_apply(
@@ -8298,7 +8298,9 @@ class PlanStore:
         if len(rx) and (rx == rx[0]).all() and (ry == ry[0]).all():
             return [(self.planner((int(rx[0]), int(ry[0]))), None)]
         out = []
-        for a, b in sorted({(int(a), int(b)) for a, b in zip(rx, ry)}):
+        # (the regions in (rx, ry) order, as sorted tuples: np.unique's rows, not a Python set of a block's million
+        # points, ~0.3 s a block across a region edge)
+        for a, b in np.unique(np.stack([rx, ry], axis=1), axis=0).tolist():
             out.append((self.planner((a, b)), np.flatnonzero((rx == a) & (ry == b))))
         return out
 

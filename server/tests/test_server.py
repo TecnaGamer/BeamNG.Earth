@@ -32,6 +32,7 @@ import protocol  # noqa: E402
 import farpvs  # noqa: E402
 import revisitpack  # noqa: E402
 import farfield as ff  # noqa: E402
+import genground  # noqa: E402
 import geodesy  # noqa: E402
 import heightmap  # noqa: E402
 import imagery  # noqa: E402
@@ -924,6 +925,7 @@ class MeshServerTest(ServerHarness):
         quiet = self.c.drain(0.6)
         self.assertFalse([m for m in quiet if m["type"].startswith("far_")], quiet[:3])
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' failures: BNE_GEN_GROUND=off)
     def test_imagery_failure_allocates_fallback_material_for_retexture(self):
         """Under temporary network trouble (online mode), tiles receive a pooled material and fallback
         texture so they can be retextured in-place via far_retex once the host recovers (ROADMAP)."""
@@ -945,6 +947,7 @@ class MeshServerTest(ServerHarness):
         self.assertTrue(shape["materials"][0]["name"].startswith("bngEarthFar_"))
         self.assertNotEqual(shape["meshes"][0]["tverts2"][0], 0)
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' failures: BNE_GEN_GROUND=off)
     def test_offline_imagery_failure_falls_back_to_palette(self):
         """In offline mode, tiles keep the shared palette material (bnge_far_palette) with no per-tile
         material slot."""
@@ -966,6 +969,7 @@ class MeshServerTest(ServerHarness):
         self.assertEqual(shape["materials"][0]["name"], ff.MATERIAL)
         self.assertEqual(shape["meshes"][0]["tverts2"][0], 0)
 
+    @mock.patch.object(genground, "ON", False)      # (the 1 m photos' failures: BNE_GEN_GROUND=off)
     def test_temporary_full_breaker_outage_allocates_material_and_recovers_via_retex(self):
         """When all breakers are open during a full temporary outage (Fetcher.offline is True,
         but offline_flag is False), tiles still receive fallback material and recover in-place via

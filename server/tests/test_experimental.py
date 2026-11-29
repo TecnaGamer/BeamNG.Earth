@@ -116,8 +116,11 @@ class ChoiceTest(unittest.TestCase):
                 self.assertRegex(lua, r"\n  " + sid + r" = \{ kind = 'bool', default = false,")
                 self.assertIn(f"'{sid}'", order)
                 self.assertRegex(js, r'\{ id: "' + sid + r'", type: "bool", default: false,')
-        self.assertRegex(lua, r"M\.VERSION = 3\b")
+        # (3: road signs a real switch; 4: the generated ground the default, srvrestart.GROUND_SOURCE_SINCE)
+        self.assertRegex(lua, r"M\.VERSION = 4\b")
         self.assertEqual(experimental.SINCE_VERSION["roadSigns"], 3)
+        import srvrestart
+        self.assertEqual(srvrestart.GROUND_SOURCE_SINCE, 4)
 
 
 class KeysTest(unittest.TestCase):
@@ -143,7 +146,7 @@ class KeysTest(unittest.TestCase):
                 if all(k in revisit.NOT_SWITCHES for k in env):
                     # (an older version shown while this one builds: what is kept is this version's either way)
                     # (winter: a live snowstate message only, snow.py; W2's snow is keyed by its specs, snowcover.key_parts)
-                    self.assertIn(sid, ("expStaleRevisit", "expWinter", "expWetRoads", "expLeafCycle"))
+                    self.assertIn(sid, ("expStaleRevisit", "expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow"))
                     self.assertEqual(got, base, "not a key")
                 else:
                     self.assertNotEqual(got, base)

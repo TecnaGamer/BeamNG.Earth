@@ -11,6 +11,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -68,11 +69,15 @@ class ArchiveFetcher:
             i["name"]: {"md5": i["md5sum"], "size": i["size"], "mirrors": {SRC: f'"{SRC}-etag"', MTD: f'"{MTD}-etag"'}}
             for i in items if i["name"] != "planet.pmtiles"}}
         self.calls = []
+        self.lanes = []                     # (host, lane, kind) of the requests made on a lane
         self.served = []                    # hosts that answered with data (not a 412 / 404 / failure)
         self.lock = threading.Lock()
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, lane=None):
         host = netfetch.host_of(url)
+        if lane is not None:
+            with self.lock:
+                self.lanes.append((host, lane, kind))
         res = self._get(url, kind, headers, host)
         if res.status in (200, 206) and host in (SRC, MTD, ENDPOINT) and url != demmod.COVERAGE_URL:
             with self.lock:
@@ -284,6 +289,47 @@ class RealArchiveTest(_Base):
         self.assertNotIn(ENDPOINT, f2.hosts(), "a prefetch never falls back to the endpoint")
         self.assertEqual(d2._download(demmod.MAPTERHORN, *k), self.ep[k], "a demand load: the endpoint, last")
         self.assertIn(ENDPOINT, f2.hosts())
+
+    def test_a_pre_download_falls_back_to_the_endpoint(self):
+        """GitHub #1573: a saved area's tile in an archive that cannot be read was deferred (as a prefetch's guess),
+        so every such tile of a route waited out the area's tries and failed, pass after pass, while live play loaded
+        it from the endpoint. A pre-download is the player's own ask: the endpoint once the archives are out (no
+        archive read answered for PREDOWNLOAD_ARCHIVE_GRACE_S, or both mirrors' circuits open), on a lane of its own
+        (its own day); a brief failure of both is waited out (Deferred); a prefetch still never asks the endpoint."""
+        k = (16, 18530, 24623)
+        f = self.fetcher()
+        f.mirror[SRC]["fail"] = f.mirror[MTD]["fail"] = True
+        d = self.dem(f, "pd")
+        self.assertFalse(d.has(*k))
+        with self.assertRaises(netfetch.Deferred):
+            d._download(demmod.MAPTERHORN, *k, kind="prefetch")
+        with self.assertRaises(netfetch.Deferred):
+            d.predownload(*k)
+        self.assertNotIn(ENDPOINT, f.hosts(), "a brief failure: waited out, never the endpoint")
+        with mock.patch.object(demmod, "PREDOWNLOAD_ARCHIVE_GRACE_S", 0.0):
+            self.assertTrue(d.predownload(*k))
+        self.assertTrue(d.has(*k))
+        self.assertEqual(self.raw("pd", k), self.ep[k])
+        self.assertIn((ENDPOINT, "predownload"), {(c[0], c[3]) for c in f.calls}, "asked as a pre-download")
+        self.assertEqual(f.lanes, [(ENDPOINT, demmod.PREDOWNLOAD_LANE, "predownload")], "on its own lane")
+        self.assertIn(f"{ENDPOINT}#{demmod.PREDOWNLOAD_LANE}", netfetch.POLICIES)
+        self.assertLess(netfetch.POLICIES[f"{ENDPOINT}#{demmod.PREDOWNLOAD_LANE}"].daily_budget,
+                        netfetch.POLICIES[ENDPOINT].daily_budget)
+        # both mirrors' circuits open: the endpoint at once
+        k3 = (16, 18531, 24623)
+        h = self.fetcher()
+        h.mirror[SRC]["fail"] = h.mirror[MTD]["fail"] = True
+        h.available = lambda host: host not in (SRC, MTD)
+        d3 = self.dem(h, "pd3")
+        self.assertTrue(d3.predownload(*k3))
+        self.assertEqual(self.raw("pd3", k3), self.ep[k3])
+        # the archives readable: never the endpoint
+        k2 = (16, 18531, 24623)
+        g = self.fetcher()
+        d2 = self.dem(g, "pd2")
+        self.assertTrue(d2.predownload(*k2))
+        self.assertEqual(self.raw("pd2", k2), self.ep[k2])
+        self.assertNotIn(ENDPOINT, g.hosts())
 
     def test_no_binding_no_archive(self):
         f = self.fetcher()

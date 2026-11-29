@@ -69,6 +69,7 @@
     "farPack": {"type": "int", "optional": true, "doc": "far building packs past buildings.PACK_INNER_M (hello.farPack)"},
     "farHz": {"type": "int", "optional": true, "doc": "the horizon ring's tall buildings (bldhz.PROTO)"},
     "turbineGeo": {"type": "int", "optional": true, "doc": "mapped turbine landmarks reuse the geotile tracker, independently of buildings/roads"},
+    "plantGeo": {"type": "int", "optional": true, "doc": "power plant geotiles (plantstream.lua PROTOCOL; only with the Power plants setting on)"},
     "globalFar": {"type": "int", "optional": true, "doc": "... and the far field from level 3 up as global tiles (farfield.lua GLOBAL_FAR: select_global)"},
     "readySet": {"type": "int", "optional": true, "doc": "it takes a built block near its target (follow.preferReady: 'terrain_ready_set')"},
     "userPath": {"type": "str", "optional": true, "doc": "the game's own user folder (FS:getUserPath: Server.check_user_dir, GitHub #770)"},
@@ -249,6 +250,13 @@
    "doc": "BeamMP shared generation (peerwork.py, mpsession.lua): our world server serves our group; the players on our anchor ({id, host, port, code, weight} each). (Commented out 2026-10-27: shared world building is off.) roads (roads.py; additive): the mod removed its roads (switched off and on again): send them again",
    "fields": {}
   },
+  "far_missing": {
+   "doc": "the far_swap adds the mod never had when their group was due (farfield.lua groupReady; additive, 2026-11-28): forgotten as shown, sent again (earthd Connection.far_missing)",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "keys": {"type": ["list", "dict"]}
+   }
+  },
   "world_reset": {
    "doc": "the mod's level started again after another level in the same game: forget what was sent",
    "fields": {}
@@ -345,6 +353,21 @@
     "lat": {"type": "num", "optional": true},
     "lon": {"type": "num", "optional": true},
     "full": {"type": "bool", "optional": true, "doc": "the map's search box"}
+   }
+  },
+  "plants": {
+   "doc": "the world map's power plant layer (settings.uiPlants; powerplants.map_items)",
+   "fields": {
+    "id": {"type": "int"},
+    "lat": {"type": "num"},
+    "lon": {"type": "num"},
+    "r_km": {"type": "num"}
+   }
+  },
+  "plant_geo": {
+   "doc": "the Power plants setting turned on / off in play (core.setPowerPlants)",
+   "fields": {
+    "on": {"type": "bool"}
    }
   },
   "stations": {
@@ -465,6 +488,14 @@
     "lon": {"type": "num"},
     "radius": {"type": "num", "optional": true},
     "limit": {"type": "num", "optional": true}
+   }
+  },
+  "ground": {
+   "doc": "the modding API's ground heights past the terrain block (api.groundHeight 1.13, ground.lua's 16 m lattice corners; earthd ground: the DEM at a zoom set by each point's distance from the origin; a bad coordinate false for that point only)",
+   "fields": {
+    "id": {"type": "int"},
+    "anchorId": {"type": "int"},
+    "pts": {"type": "list", "doc": "[x, y, ...] in that anchor's frame, at most GROUND_POINTS_MAX points"}
    }
   },
   "map_focus": {
@@ -609,6 +640,13 @@
     "results": {"type": "list"},
     "error": {"type": "str", "optional": true},
     "text": {"type": "str", "optional": true, "doc": "geocode.py"}
+   }
+  },
+  "plants_result": {
+   "fields": {
+    "id": {"type": "int"},
+    "items": {"type": "list"},
+    "error": {"type": "str", "optional": true, "doc": "powerplants.py"}
    }
   },
   "stations_result": {
@@ -782,6 +820,15 @@
     "error": {"type": "str", "optional": true}
    }
   },
+  "ground_result": {
+   "doc": "... the modding API's ground heights: z in the same frame for each point (false: no elevation there; not null, which a JSON array may not keep in place)",
+   "fields": {
+    "id": {"type": "int"},
+    "anchorId": {"type": "int"},
+    "z": {"type": "list"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
   "towns_result": {
    "doc": "... the modding API's towns (placenames.labels rows [name, lat, lon, class, population, dist m], the largest first)",
    "fields": {
@@ -865,6 +912,7 @@
     "farPack": {"type": "int", "optional": true, "doc": "... and the far buildings past PACK_INNER_M as packs (hello.farPack)"},
     "farHz": {"type": "int", "optional": true, "doc": "... and the horizon ring (hello.farHz, BNE_BLDHZ_DIR)"},
     "turbineGeo": {"type": "int", "optional": true, "doc": "mapped turbine geotiles (zoom 15; native stock shapes)"},
+    "plantGeo": {"type": "int", "optional": true, "doc": "power plant geotiles (zoom 11, earthd PLANT_GEO: build_plants_geo)"},
     "globalFar": {"type": "int", "optional": true, "doc": "far levels >= 3 as global tiles (hello.globalFar, --global-far)"},
     "deshadow": {"type": "str", "optional": true, "doc": "--deshadow lambert|full only (the settings page shows it)"},
     "colormatch": {"type": "str", "optional": true, "doc": "--colormatch s2 only (likewise)"},
@@ -873,7 +921,8 @@
     "mapPort": {"type": "int", "optional": true, "doc": "the world map's tile endpoint on 127.0.0.1 (maptiles.py)"},
     "prewarm": {"type": "str", "optional": true, "doc": "the shape listing our shapes' materials (prewarm.py; with map data)"},
     "imageryCredits": {"type": "list", "optional": true, "doc": "the world map's credits for its view: [[credit, w, s, e, n] or [credit]] per imagery source, and the rest (weather, elevation); with imagery on only"},
-    "otherCredits": {"type": "str", "optional": true}
+    "otherCredits": {"type": "str", "optional": true},
+    "wetPacks": {"type": "dict", "optional": true, "doc": "the wet look's terrain packs ready per ground photo size: {size: [paved layers] or \"all\"} (terrainprefill; the mod keeps the others dry until they are; absent: no gate)"}
    }
   },
   "catchup": {
@@ -1043,6 +1092,12 @@
     "utcOffsetS": {"type": "int", "optional": true},
     "tz": {"type": "str", "optional": true},
     "credit": {"type": "str"}
+   }
+  },
+  "wet_packs": {
+   "doc": "the wet look's terrain packs now ready (earthd.wet_packs_msg; at a change, or at the next pose when one was missed): terrain.lua setWetReady",
+   "fields": {
+    "ready": {"type": "dict", "doc": "{ground photo size: [paved layers] or \"all\"}"}
    }
   },
   "gravity": {
@@ -1260,6 +1315,24 @@
     "data": {"type": "dict", "optional": true},
     "frame": {"type": "list"},
     "pivot": {"type": "num"}
+   }
+  },
+  "plants_tile": {
+   "doc": "the power plants of a geotile (earthd build_plants_geo; plantstream.lua): plume sources, stand-ins, the generic kit",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "key": {"type": "str"},
+    "path": {"type": "str"},
+    "n": {"type": "int"},
+    "data": {"type": "dict", "optional": true},
+    "frame": {"type": "list"},
+    "pivot": {"type": "num"}
+   }
+  },
+  "plants_drop": {
+   "fields": {
+    "anchorId": {"type": "int"},
+    "key": {"type": "str"}
    }
   },
   "turbines_drop": {

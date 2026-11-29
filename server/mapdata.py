@@ -133,6 +133,9 @@ VERSION = 2                     # pipeline version: bump when what a cell's laye
 # roads (plans, cell facts, road tiles, the decoded roads' cache); the old files, with their own week's tags, are
 # fetched again once.
 LAYER_VERSIONS = {"roads": 10}
+# The decoded layers that carry the stamp of the file they were read from (MapData.layer_stamp_of): what genground's sun
+# fits kept on disk are made from (the stamp of the layer read, not of the file now: a layer kept in memory may be older)
+STAMPED_LAYERS = ("buildings", "canopy")
 
 
 def dem_identity():
@@ -162,6 +165,25 @@ DEFAULT_CACHE = os.path.expanduser("~/.cache/beamng-earth")
 # A request that the limiter or a policy refused for a non-demand kind (prefetch() returns False)
 DEFERRED = (netfetch.Deferred, netfetch.PolicyDenied, netfetch.BudgetExceeded, netfetch.HostUnavailable,
             netfetch.RateLimited)
+
+
+# The refusals that pass (the limiter's spare tokens, a rate limit, a daily budget): a pre-download (areas.py) waits and
+# asks the same source again; any other failure of a source that has a fallback (its host down or its circuit open, a
+# policy that never allows it) goes on to the fallback as live play's loads do. GitHub #1573: a pre-download raised a
+# circuit open on Overture's tiles instead of reading the parquet files, so a saved area failed every cell, pass after
+# pass, while live play loaded the same cells from the fallback.
+PASSING = (netfetch.Deferred, netfetch.RateLimited, netfetch.BudgetExceeded)
+
+
+def refusal_raises(e, kind):
+    """Does a source's failure e end a read of this kind (raised to its caller) instead of going on to the source's
+    fallback? Live play (demand, urgent): never. A pre-download: a refusal that passes only (PASSING). A prefetch or a
+    background read: any refusal (DEFERRED), the read is not made now."""
+    if kind in ("demand", "urgent"):
+        return False
+    if kind == "predownload":
+        return isinstance(e, PASSING)
+    return isinstance(e, DEFERRED)
 
 
 def executor_closed(e):
@@ -521,6 +543,8 @@ class MapData:
         regionaldata.configure(cache_dir, self.fetcher)     # (PR #505's regional scenery data, fetched on demand)
         import nbiskew                  # (the US bridge inventory's skews: roadshape's deck ends, BNE_DECK_SKEW)
         nbiskew.configure(cache_dir, self.fetcher)
+        import powerplants              # (the power plants' weekly index on the tile host: the map layer, the plant
+        powerplants.configure(cache_dir, self.fetcher)  # stream; the building tiles keep the bundled one)
         import roadsys                  # (the waterways a deck end crosses: the road system's deck-end skew)
         roadsys.set_water_fn(lambda key: self.cell(key, layers=("water",), kind="demand").layers.get("water"))
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)
@@ -716,6 +740,38 @@ class MapData:
         if MIRROR_MB <= 0:
             return None
         return self._mirror_dir(self.path(_key(key), "roads")) + "." + name
+
+    def layer_stamp(self, key, layer):
+        """The stamp now of cell key's layer file (its size, time and inode: a file written again is a new inode,
+        replace_cached; a CIP cell's build), or None (not there, unreadable): what a product made from the decoded layer
+        is kept by (genground's sun fits on disk, FIT_KIND; the decoded layers of STAMPED_LAYERS carry the stamp they
+        were read with, layer_stamp_of)."""
+        key = _key(key)
+        try:
+            st = os.stat(self.path(key, layer))
+            return f"{st.st_size} {st.st_mtime_ns} {st.st_ino}"
+        except OSError:
+            pass
+        try:
+            r = getattr(self, "cip", None)
+            if r is not None and r.has_section(key, f"m:{self.layer_name(layer)}"):
+                return f"cip {r.build} {key}"
+        except (OSError, ValueError):
+            pass
+        return None
+
+    @staticmethod
+    def layer_stamp_of(obj):
+        """The stamp (layer_stamp) of the file a decoded layer of STAMPED_LAYERS was read from, or None (not one of
+        them, a stand-in, its file changed while it was read)."""
+        return getattr(obj, "__dict__", {}).get("_bnge_stamp") if obj is not None else None
+
+    def layer_stamp_read(self, key, layer, obj):
+        """layer_stamp_of(obj), or for obj None (a raster file's "missing" marker: no data there, decoded to None) the
+        stamp of the marker file this process last decoded and kept for the cell (_none_stamps)."""
+        if obj is not None:
+            return MapData.layer_stamp_of(obj)
+        return self.__dict__.get("_none_stamps", {}).get((str(_key(key)), layer))
 
     def roads_stamp(self, cell):
         """The stamp now of cell's (its string) roads layer file (its size and time), or None (not there)."""
@@ -1192,7 +1248,7 @@ class MapData:
                 try:
                     feats, sources = self.pmtiles.query(layer, key, kind)
                 except Exception as e:      # (any: the parquet files have the same layer, slower)
-                    if isinstance(e, DEFERRED) and kind not in ("demand", "urgent"):
+                    if refusal_raises(e, kind):
                         if osm is not None:
                             osm.cancel()
                         raise               # (a prefetch the hosts had no room for: as the parquet path's)
@@ -1202,8 +1258,10 @@ class MapData:
                                 type(e).__name__, e)
             if fell is not None:
                 # what is built from the parquet cell is not kept (revisit) and the cell is stored with the parquet
-                # ones (layer_arrays): the two sources never share a file or a cache key
-                revisit.fault()
+                # ones (layer_arrays): the two sources never share a file or a cache key. (A pre-download builds
+                # nothing: its fault, in a thread no build's scope covers, would fault every build running now)
+                if kind != "predownload":
+                    revisit.fault()
                 got = self._load(self.path(key, layer, parquet=True))
                 if got is not None:
                     if osm is not None:
@@ -1246,8 +1304,8 @@ class MapData:
         bnwt.PMT, else "parquet"), (None, None) when they cannot say (the source itself then: the same content)."""
         try:
             return self.bnwt.query(layer, key, kind, source)
-        except DEFERRED:
-            if kind not in ("demand", "urgent"):
+        except DEFERRED as e:
+            if refusal_raises(e, kind):
                 raise                       # (a prefetch the hosts had no room for: as the parquet path's)
         except bnwt.Unavailable as e:
             log.debug("mapdata %s %s: no prebaked tile (%s): from the parquet files", key, layer, e)
@@ -1287,7 +1345,7 @@ class MapData:
         except osmtagshards.NotInUse:
             return False                # (none published, or off)
         except Exception as e:
-            if (isinstance(e, DEFERRED) and kind not in ("demand", "urgent")) or executor_closed(e):
+            if refusal_raises(e, kind) or executor_closed(e):
                 raise
             shards.down(e)
             return False
@@ -1328,11 +1386,11 @@ class MapData:
                 if getattr(self, "osmtags", None) is None:
                     self.osmtags = osmtags.OsmTags(self.raw_dir, self.fetcher)
             return self.osmtags.cell(key.bounds(), kind)
-        except DEFERRED:
+        except DEFERRED as e:
             # a prefetch the host had no room for: the cell is not built now (MapData.prefetch: False) rather than cached
             # for good without its tags (a player's start cell in Baltimore kept the roads' guesses, 2026-10-23); on
             # demand the roads go on without them, as below
-            if kind not in ("demand", "urgent"):
+            if refusal_raises(e, kind):
                 raise
             log.warning("mapdata: OSM road tags of %s: the host is busy (%s); the roads go on without them", key, kind)
             return _NoTags(({}, []))
@@ -1343,6 +1401,46 @@ class MapData:
             return _NoTags(({}, []))
 
     # --- the OSM road tags joined at the decode (roads 10: the layer file is Overture's alone) ------------------------
+    def osm_tags_on_disk(self, key):
+        """Is road cell key's OSM tag tile of the run's shards on disk (no network)? True when the run reads no shards
+        (off, none published for it: the Layercake file, read by the decode itself), False while that is not known."""
+        import osmtagshards
+        key = _key(key)
+        sh = self._osm_shards()
+        if sh is None or key.z != mapcells.ZOOM:
+            return True
+        built = sh.build_in_use(network=False)
+        if built is None:
+            return False
+        if not built:
+            return True
+        try:
+            return sh.on_disk(built, key)
+        except (OSError, KeyError, TypeError) as e:     # (a manifest of another layout: fetched again)
+            log.debug("osmtags on disk %s: %s: %s", key, type(e).__name__, e)
+            return False
+
+    def osm_tags_predownload(self, key):
+        """A saved area's road cell's OSM tag tile (the run's weekly shards: on disk for the roads' decode, offline too)
+        fetched at "predownload" (areas.py "osmtags": its own step, as France's measured buildings). Raises its
+        source's errors, and RuntimeError when the run's shards cannot be read now (the area counts the cell short
+        and asks again later: GitHub #1573 review, a tag host down left the cell done without its tags). Nothing when
+        the run reads no shards."""
+        import osmtagshards
+        key = _key(key)
+        sh = self._osm_shards()
+        if sh is None or key.z != mapcells.ZOOM:
+            return
+        built = sh.build_in_use(network=True)
+        if not built:
+            return
+        try:
+            sh.tile(key, "predownload")
+        except osmtagshards.NotInUse:
+            # (a build in use for the run, its shards unreachable a moment ago: no FetchError made here, it would
+            # fault every live build of the process from the areas thread)
+            raise RuntimeError(f"OpenStreetMap road tags ({sh.LABEL}) not reachable now") from None
+
     def _osm_warm(self, key, kind):
         """Pool thread (_build): cell key's tag shard tile read into memory and onto disk while Overture's cell is
         fetched (the decode's join then waits on nothing); nothing raised: the join asks again."""
@@ -1817,6 +1915,7 @@ class MapData:
         k = (str(key), layer)
         try:
             t0 = time.perf_counter()
+            st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None
             arrays, hit = self.layer_arrays(key, layer, kind)
             t1 = time.perf_counter()
             fallback = isinstance(arrays, StandIn)
@@ -1878,6 +1977,21 @@ class MapData:
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(self.versions(), sort_keys=True))
             else:
                 f = None if "missing" in arrays else _raster_from(arrays)
+            if layer in STAMPED_LAYERS and not fallback:
+                # (the file it was decoded from, unchanged across the read: layer_stamp_of; or the file this process
+                # built and wrote just now, under the cell's cross-process lock: layer_arrays' last branch, hit False)
+                st1 = self.layer_stamp(key, layer)
+                st = st1 if st1 is not None and (st1 == st0 or (st0 is None and not hit)) else None
+                if f is not None:
+                    if st is not None:
+                        f.__dict__["_bnge_stamp"] = st
+                elif remember:                      # (a "missing" marker: kept with the entry, layer_stamp_read)
+                    with self._mem_lock:
+                        ns = self.__dict__.setdefault("_none_stamps", {})
+                        if st is not None:
+                            ns[k] = st
+                        else:
+                            ns.pop(k, None)
             nb = _nbytes(arrays)
             if layer == "roads" and f is not None:     # (the joined tags' columns: not in the file since roads 10)
                 nb += sum(getattr(v, "nbytes", 0) for c, v in f.attrs.items() if f"attr.{c}" not in arrays)
@@ -2174,11 +2288,11 @@ class MapData:
 
     def predownload(self, key, layer):
         """A saved area's cell layer (areas.py): built from its sources at netfetch "predownload" and stored, unless it
-        is on disk; not loaded or mirrored (the session's cells keep the mirror). True when built now. Raises the
-        sources' netfetch errors."""
+        is on disk; not loaded or mirrored (the session's cells keep the mirror). True when built now, False when on
+        disk, "fallback" when the source failed and its fallback's cell is stored (or was: the parquet files' for a
+        layer from Overture's tiles, as live play's loads keep it; the area asks for the tiles' cell again later).
+        Raises the sources' netfetch errors. (France's measured buildings are a step of their own: areas.py "bdtopo".)"""
         key = _key(key)
-        if layer == "buildings" and getattr(self, "bdtopo", None) is not None and self.bdtopo.wanted(key):
-            self.bdtopo.load(key, "predownload")    # (a saved area: France's measured buildings with it)
         path = self.path(key, layer)
         if os.path.exists(path):
             return False
@@ -2192,11 +2306,11 @@ class MapData:
                 dest = path
                 if arrays.pop("_fallback", None) is not None:
                     dest = self.path(key, layer, parquet=True)      # (as layer_arrays: with the parquet cells)
-                    if os.path.exists(dest):
-                        return False
+                    if not os.path.exists(dest):
+                        self._store(dest, arrays)
+                    return "fallback"
                 self._store(dest, arrays)
-                if dest == path:
-                    self._stand_in_drop(path)       # (the tiles' file: read before any kept fallback)
+                self._stand_in_drop(path)           # (the tiles' file: read before any kept fallback)
             finally:
                 if mine:
                     xproc.release(path + ".lock")

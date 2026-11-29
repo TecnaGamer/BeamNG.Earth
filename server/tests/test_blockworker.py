@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -486,6 +487,10 @@ class BasePhotoTest(unittest.TestCase):
                 "/temp/x/worker.png", "/levels/x/ao.png") + ".dds")))
 
 
+import genground  # noqa: E402
+
+
+@mock.patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class BaseRoutingTest(unittest.TestCase):
     """earthd: the base photo goes to the other lane's block process when the server has no imagery analyses, or the
     player waits for its block (URGENT_ELSEWHERE); else (or a tile missing on disk) it is rendered in the server."""

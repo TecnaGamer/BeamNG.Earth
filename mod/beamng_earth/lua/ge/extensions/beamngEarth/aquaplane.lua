@@ -14,7 +14,7 @@ M.NEAR_M = 30             -- puddles within NEAR_M + LOOK_S x speed of the car
 M.LOOK_S = 1.5
 M.MAX_SPOTS = 96          -- the nearest this many
 M.FILM_TAU_S = 60         -- the film follows the rain shown with this time constant
-M.FILM_SEND_MIN = 0.3     -- mm: a thinner film is sent as none (the vehicle side ignores under 0.5)
+M.FILM_SEND_MIN = 0.3     -- mm: a thinner film is sent as none (the vehicle side ignores under 1.0)
 -- The water film over the road texture in rain (Gallaway et al. 1979, FHWA-RD-79-31): WD = 3.38e-3 T^-0.11 L^0.43
 -- I^0.59 S^-0.42 - T (inches), texture T 0.02 in (0.5 mm), drainage path L 24 ft (two lanes from the crown), cross
 -- slope S 2 %, I the rain (in/h): 5 mm/h 0.5 mm, 10 mm/h 1.0 mm, 25 mm/h 2.1 mm, 50 mm/h 3.5 mm.

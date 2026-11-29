@@ -101,7 +101,7 @@ local m = byName()
 T.check(m.ASPHALT_OLD and m.ASPHALT_OLD.staticFrictionCoefficient == 0.27 and m.ASPHALT_OLD.collisiontype == 22,
   'terrain roads: packed snow (SNOW particles)')
 T.check(m.GROUNDMODEL_ASPHALT_OLD and m.GROUNDMODEL_ASPHALT_OLD ~= m.ASPHALT_OLD, 'its alias set too, its own copy')
-T.check(m.ASPHALT and m.ASPHALT.staticFrictionCoefficient == 0.15 and m.ASPHALT.collisiontype == 21, 'decks: black ice')
+T.check(m.ASPHALT and m.ASPHALT.staticFrictionCoefficient == 0.18 and m.ASPHALT.collisiontype == 21, 'decks: black ice')
 T.check(m.GRID and m.GROUNDMODEL_ASPHALT1, 'the deck aliases')
 T.check(m.CONCRETE == nil and m.CONCRETE2 == nil, 'tunnel concrete (aliases of ASPHALT) keeps its grip')
 T.check(asphStock.staticFrictionCoefficient == 0.96 and asphStock.collisiontype == 10, 'the stock cdata is never written')
@@ -283,5 +283,96 @@ W.onHello()
 for _ = 1, 70 do W.update(1.0) end
 T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.80 and speeding.winter == W, 'stale: the shown wet stays')
 W.reset()
+
+-- Baltimore, 2026-11-28 ("the entire road randomly switches from wet to dry while driving"): an hour after rain the
+-- kernel's busy classes are dry (P0-P2) and the side streets wet (P3-P4); the slots and the readout followed the class
+-- under the car, so every turn onto another kind of street switched the whole terrain road (one layer). A wet film is
+-- now the wettest class's on every class; snow and ice stay per class.
+do
+  local dryR, wetR = { 'dry', 0, 5, 'dry', 0, 0, 1 }, { 'wet', 0.4, 5, 'wet', 0, 0, 1 }
+  local list = { dryR, dryR, dryR, wetR, wetR }
+  T.check(W.stableRow(list, 0) == wetR and W.stableRow(list, 2) == wetR and W.stableRow(list, 4) == wetR,
+    'a wet film: the wettest class\'s on every class')
+  local packed = { 'packed', 40, -5, 'loose', 80, 0, 0.9 }
+  local mixed = { wetR, dryR, dryR, packed, packed }
+  T.check(W.stableRow(mixed, 3) == packed and W.stableRow(mixed, 1) == wetR and W.stableRow(mixed, 0) == wetR,
+    'snow stays its class\'s own; a wet film the wettest film\'s')
+  T.check(W.stableRow(nil, 2) == nil and W.stableRow({}, 2) == nil, 'no rows: none')
+  local st = { type = 'snowstate', v = 1, lat = 39.28, lon = -76.59, roads = list, bridges = list,
+    ground = { 0, 0, 0, 0, 0, 0, 0 } }
+  local p0 = W.place()
+  W._setClass(0)
+  W.onState(st)
+  T.check(W.place() == p0 + 1, 'a first state: a new place')
+  local f0, r0 = byName().ASPHALT_OLD.staticFrictionCoefficient, W.readout()
+  for _, c in ipairs({ 3, 1, 4, 0 }) do
+    W._setClass(c)
+    W.apply()
+    T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.80 and byName().ASPHALT.staticFrictionCoefficient == 0.80
+      and W.readout() == r0, 'class P' .. c .. ': the same wet road and readout')
+  end
+  T.check(f0 == 0.80 and r0 == 'Wet road, 5\194\176C', 'wet on the main road too (' .. tostring(r0) .. ')')
+  W.onState({ type = 'snowstate', v = 1, lat = 39.29, lon = -76.60, roads = list, bridges = list, ground = st.ground })
+  T.check(W.place() == p0 + 1, 'the next hour\'s state of the place: the same place')
+  W.onState({ type = 'snowstate', v = 1, lat = 35.46, lon = -118.77, roads = list, bridges = list, ground = st.ground })
+  T.check(W.place() == p0 + 2, 'a teleport\'s state: a new place')
+  -- Codex on 17fb1d0e: a teleport drops the origin's state at once (the grip, the readout), and the first state after
+  -- it is a new place however near (a 5-25 km teleport refetches without crossing PLACE_M)
+  W.onTeleport()
+  local gms = core_environment.groundModels
+  T.check(select(1, W._state()) == nil and byName().ASPHALT_OLD == gms.ASPHALT_OLD.cdata and W.readout() == '',
+    'a teleport: the origin\'s wet road off the grip and the readout')
+  W.onState({ type = 'snowstate', v = 1, lat = 35.55, lon = -118.77, roads = list, bridges = list, ground = st.ground })
+  T.check(W.place() == p0 + 3 and byName().ASPHALT_OLD.staticFrictionCoefficient == 0.80,
+    'the destination\'s state, 10 km on: a new place, its own road')
+  W.setShown('wet')
+  W.onTeleport()
+  T.check(byName().ASPHALT_OLD.staticFrictionCoefficient == 0.80, 'a teleport under the shown rain: wet from it')
+  W.setShown(nil)
+  W.reset()
+end
+-- every vehicle's grip helpers: the ABS fix on snow and ice, the wet speed loss on wet roads
+local function flags(c, d) return { W.vehicleFlags({ c, 30, -5, c, 30, 0, 1 }, d and { d, 30, -5, d, 30, 0, 1 }, nil) } end
+T.check(flags('packed')[1] and not flags('packed')[2], 'packed snow: the ABS fix, not wet')
+T.check(flags('ice')[1] and flags('frost')[1] and flags('slush')[1], 'ice, frost, slush: the ABS fix')
+T.check(not flags('wet')[1] and flags('wet')[2] and flags('damp')[2] and flags('salt_wet')[2], 'wet roads: the wet loss')
+T.check(not flags('dry')[1] and not flags('dry')[2], 'dry: neither')
+T.check(flags('dry', 'black_ice')[1], 'a dry road with an icy deck: the ABS fix')
+T.check(W.vehicleFlags({ 'dry', 0, -5, 'dry', 0, 0, 1 }, nil, { 50, 2, 6, 0, 0, 10, 5 }), 'snow on the open ground: the fix')
+local cmd = W.vehicleCommand(true, false)
+T.check(cmd:find("extensions.load('beamngEarth_absFix')", 1, true) and cmd:find('absFix.set(true)', 1, true)
+  and cmd:find('setWet(false)', 1, true), 'the command: both flags')
+-- the sync: every own vehicle once at a change, again after VEH_RESEND_S, nothing while dry and never sent
+local vsent = {}
+local function car(id) return { getID = function() return id end, queueLuaCommand = function(_, c) vsent[#vsent + 1] = { id, c } end } end
+local cars = { car(1), car(2) }
+_G.getAllVehicles = function() return cars end
+T.check(W.syncVehicles(0) == 0 and #vsent == 0, 'dry and nothing sent: no loop')
+W.force('packed')
+T.check(#vsent == 2 and vsent[1][2]:find('absFix.set(true)', 1, true), 'packed snow: both cars told')
+local k = #vsent
+W.update(1.0)
+T.check(#vsent == k, 'unchanged within the resend time: nothing')
+for _ = 1, 11 do W.update(1.0) end
+T.check(#vsent == k + 2, 'after 10 s: again (a reloaded car)')
+cars[3] = car(3)
+W.update(1.0)
+T.check(vsent[#vsent][1] == 3, 'a new car: told at once')
+W.force('wet')
+T.check(vsent[#vsent][2]:find('absFix.set(false)', 1, true) and vsent[#vsent][2]:find('setWet(true)', 1, true),
+  'wet: the fix off, the wet loss on')
+_G.MPVehicleGE = { isOwn = function(id) return id ~= 2 end }
+W.force('ice')
+local told2 = false
+for i = #vsent - 1, #vsent do if vsent[i][1] == 2 then told2 = true end end
+T.check(not told2, "BeamMP: another player's car is not told")
+_G.MPVehicleGE = nil
+W.reset()
+T.check(vsent[#vsent][2]:find('absFix.set(false)', 1, true) and vsent[#vsent][2]:find('setWet(false)', 1, true),
+  'reset: everything off')
+k = #vsent
+W.syncVehicles(100)
+T.check(#vsent == k, 'all told off: idle')
+_G.getAllVehicles = nil
 
 T.done('test_winter')
