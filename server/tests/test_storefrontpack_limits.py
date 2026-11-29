@@ -1,11 +1,14 @@
 """Small valid assets exercise the limits without allocating large models."""
 import io
 import json
+from multiprocessing import get_context
 from pathlib import Path
 import struct
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+import zipfile
 
 from PIL import Image
 from test_threedmr import _textured_glb
@@ -26,6 +29,24 @@ def _sample(two_materials=False, two_instances=False):
     return (struct.pack("<4sII", b"glTF", 2, 28 + len(data) + len(payload))
             + struct.pack("<I4s", len(data), b"JSON") + data
             + struct.pack("<I4s", len(payload), b"BIN\0") + payload)
+
+
+def _import_same_archive(archive, root, start, ready, results):
+    import os
+    from unittest.mock import patch
+
+    original = packs._validate_staged
+    def record_validation(stage, files):
+        # A file per validator keeps counting valid even if two processes enter concurrently.
+        (root/f"validator-{os.getpid()}").touch()
+        time.sleep(.3)
+        original(stage, files)
+
+    ready.put(True)
+    if not start.wait(20):
+        raise RuntimeError("test start not signalled")
+    with patch.object(packs, "_validate_staged", side_effect=record_validation):
+        results.put(packs._load(archive, root).digest)
 
 
 class PackLimitsTest(unittest.TestCase):
@@ -50,6 +71,37 @@ class PackLimitsTest(unittest.TestCase):
             stage = Path(tmp)
             (stage/"sample.glb").write_bytes(_sample())
             packs._validate_staged(stage, ["sample.glb"])
+
+    def test_simultaneous_cold_import_validates_only_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root/"pack.zip"
+            with zipfile.ZipFile(archive, "w") as z:
+                z.writestr("sample.glb", _sample())
+                z.writestr("pack.json", json.dumps({"version": 1, "chains": {}, "sites": []}))
+            ctx = get_context("spawn")
+            start, ready, results = ctx.Event(), ctx.Queue(), ctx.Queue()
+            workers = [ctx.Process(target=_import_same_archive, args=(archive, root, start, ready, results))
+                       for _ in range(2)]
+            try:
+                for worker in workers:
+                    worker.start()
+                self.assertTrue(ready.get(timeout=20))
+                self.assertTrue(ready.get(timeout=20))
+                start.set()
+                self.assertEqual(results.get(timeout=30), results.get(timeout=30))
+                self.assertEqual(len(list(root.glob("validator-*"))), 1)
+                self.assertEqual(len(list((root/"threedmr_cache").glob("pack_v2_*/sample.glb"))), 1)
+            finally:
+                for worker in workers:
+                    if worker.pid is not None:
+                        worker.join(timeout=5)
+                        if worker.is_alive():
+                            worker.terminate()
+                            worker.join(timeout=5)
+                ready.close()
+                results.close()
+            self.assertEqual([worker.exitcode for worker in workers], [0, 0])
 
     def test_live_decoder_applies_budget_before_expansion(self):
         with tempfile.TemporaryDirectory() as tmp:

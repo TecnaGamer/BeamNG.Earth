@@ -1,4 +1,5 @@
 import itertools
+import re
 from xml.etree import ElementTree
 
 import numpy as np
@@ -43,6 +44,34 @@ NAMES.update({
 NAMES = {normalized_name(key): name for key, name in NAMES.items() if name in active_names}
 
 
+
+# A branch number must be explicitly marked. A department can carry a bare
+# number, but only for chains known to operate that department.
+_STORE_NUMBER = re.compile(r"^(?P<base>.+?) (?:store\s*#?\s*|#\s*)[0-9]{1,8}$")
+_DEPARTMENT = re.compile(
+    r"^(?P<base>.+?) (?P<dept>pharmacy|photo center|vision center|optical|auto care center)"
+    r"(?: (?:store\s*#?\s*|#\s*)?[0-9]{1,8})?$"
+)
+_DEPARTMENT_CHAINS = {
+    "pharmacy": {"Walmart", "CVS", "Walgreens", "Kroger", "Publix", "Costco", "Sam's Club"},
+    "photo center": {"Walmart", "CVS", "Walgreens"},
+    "vision center": {"Walmart"},
+    "optical": {"Costco", "Target", "Sam's Club"},
+    "auto care center": {"Walmart"},
+}
+
+
+def qualified_chain(label):
+    # Keep the chain base an exact known alias; neither a prefix nor a substring
+    # of the business name is sufficient to reclassify an independent merchant.
+    if match := _DEPARTMENT.fullmatch(label):
+        source = NAMES.get(match["base"])
+        if source in _DEPARTMENT_CHAINS[match["dept"]]:
+            return source
+    if match := _STORE_NUMBER.fullmatch(label):
+        return NAMES.get(match["base"])
+
+
 def chain(value, cinema=False):
     label = normalized_name(value)
     from storefrontpack import active
@@ -55,7 +84,7 @@ def chain(value, cinema=False):
                 return NAMES.get(prefix)
     if label == "burlington coat factory" or label.startswith("burlington coat factory "):
         return NAMES.get("burlington")
-    return NAMES.get(label)
+    return NAMES.get(label) or qualified_chain(label)
 
 
 def brand(tags):
@@ -160,6 +189,9 @@ def business(tags):
     if known:
         return known
     label = " ".join((tags.get("name") or "").split())
+    # A typed department can use a different taxonomy than its parent chain.
+    if family_owner := qualified_chain(normalized_name(label)):
+        return family_owner
     if chain(label):
         return None
     family = category_family({tags.get("shop"), tags.get("amenity")})

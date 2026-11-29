@@ -359,6 +359,47 @@ class StreamedStoresTest(unittest.TestCase):
         self.assertEqual(business({"shop":"supermarket", "brand":"Walmart",
                                    "name":"Walmart Branch Name"}), "Walmart")
 
+    def test_untagged_chain_departments_and_store_numbers_never_print_raw_names(self):
+        from build_stores import directory_rows
+        from store_match import business, chain
+        from storeidentity import identity_for
+        from streamedstores import exterior_frontages, suite_directory
+
+        specimens = [
+            ("Walmart Pharmacy", "Walmart"),
+            ("Walmart Supercenter Store # 208", "Walmart"),
+            ("CVS Pharmacy #123", "CVS"),
+            ("Costco Optical 24", "Costco"),
+            ("Target Market Pharmacy", None),
+            ("East Walmart Road Pharmacy", None),
+            ("Publix-inspired Pharmacy", None),
+            ("Independent Tea", None),
+        ]
+        names = [name for name, _ in specimens]
+        for name, owner in specimens:
+            with self.subTest(name=name):
+                self.assertEqual(chain(name), owner)
+                sign = business({"shop": "pharmacy", "name": name})
+                self.assertEqual(sign if isinstance(sign, str) else sign.name, owner or name)
+
+        ring = np.array([[0., 0.], [150., 0.], [150., 20.], [0., 20.]])
+        scale = np.array([111320., 111132.])
+        attrs = dict(name=names, confidence=[.99]*len(names), basic_category=["pharmacy"]*len(names),
+                     street_address=["101 Oak Dr Suite "+letter for letter in "ABCDEFGH"])
+        features = SimpleNamespace(attrs=attrs, ids=np.arange(len(names)))
+        points = np.column_stack((np.arange(10., 150., 18.), np.full(len(names), -1.)))/scale
+        indexes = np.arange(len(names))
+        frontages = exterior_frontages([(features, indexes, points)], ring/scale, ring, "", ())
+        signs = [row[0] for row in sorted(frontages, key=lambda row: row[1].mean(0)[0])]
+        self.assertEqual([sign if isinstance(sign, str) else sign.name for sign in signs],
+                         [owner or name for name, owner in specimens])
+
+        center = points[-1]
+        suite_points = center + (points-center)*.25
+        rows = directory_rows(suite_directory([(features, indexes, suite_points)], center, names[-1]))
+        self.assertEqual(rows, [(letter, identity_for(owner).label if owner else name)
+                                for letter, (name, owner) in zip("ABCDEFGH", specimens)])
+
     def test_business_confidence_cutoff(self):
         from streamedstores import qualifies_business
         for score in (None, float("nan"), .74, .75, 1.01):

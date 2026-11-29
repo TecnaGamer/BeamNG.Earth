@@ -48,5 +48,15 @@ class StorefrontExportBytes(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--manifest", type=Path)
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
-        print("STOREFRONT_SHA256=" + json.dumps(digest_fixture(Path(tmp)), sort_keys=True))
+        manifest = json.dumps(digest_fixture(Path(tmp)), sort_keys=True)
+    if args.manifest:
+        args.manifest.parent.mkdir(parents=True, exist_ok=True)
+        args.manifest.write_text(manifest + "\n", encoding="utf-8")
+    else:
+        print("STOREFRONT_SHA256=" + manifest)

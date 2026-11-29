@@ -1,4 +1,5 @@
 """Hot-swappable, data-only storefronts from the player's BeamNG user folder."""
+from contextlib import contextmanager
 from contextvars import ContextVar
 from functools import lru_cache, wraps
 import hashlib
@@ -11,8 +12,10 @@ from pathlib import Path
 import re
 import shutil
 import struct
+import sys
 import tempfile
 import threading
+import time
 import zipfile
 import zlib
 
@@ -306,6 +309,30 @@ def _validate_staged(stage, names):
             worker.close()
 
 
+@contextmanager
+def _import_lock(cache, digest, wait=95):
+    """One cold extraction/validation per digest. Closing the descriptor also releases the lock on process exit."""
+    # Leave the tiny lock file in place: unlinking it while another process waits can split the lock on Unix.
+    lock = cache / ("pack_v2_" + digest + ".lock")
+    deadline = time.monotonic() + wait
+    with lock.open("a+b") as stream:
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+                    stream.seek(0)
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("Waiting for storefront pack import") from error
+                time.sleep(.04)
+        yield
+
+
 def _load(path, root):
     with path.open("rb") as stream, zipfile.ZipFile(stream) as archive:
         if os.fstat(stream.fileno()).st_size > _MAX_SIZE:
@@ -328,20 +355,19 @@ def _load(path, root):
         data = json.loads(archive.read("pack.json"))
         if not dest.is_dir():
             cache.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=cache) as tmp:
-                stage = Path(tmp) / "assets"
-                stage.mkdir()
-                for f in files:
-                    if f.filename != "pack.json":
-                        with archive.open(f) as src, (stage / f.filename).open("wb") as dst:
-                            shutil.copyfileobj(src, dst)
-                _validate_staged(stage, [f.filename for f in files if f.filename != "pack.json"])
-                Pack(digest, stage, data)
-                try:
-                    stage.rename(dest)
-                except OSError:
-                    if not dest.is_dir():
-                        raise
+            with _import_lock(cache, digest):
+                # A different tile/server process may have atomically published while we waited.
+                if not dest.is_dir():
+                    with tempfile.TemporaryDirectory(dir=cache) as tmp:
+                        stage = Path(tmp) / "assets"
+                        stage.mkdir()
+                        for f in files:
+                            if f.filename != "pack.json":
+                                with archive.open(f) as src, (stage / f.filename).open("wb") as dst:
+                                    shutil.copyfileobj(src, dst)
+                        _validate_staged(stage, [f.filename for f in files if f.filename != "pack.json"])
+                        Pack(digest, stage, data)
+                        stage.rename(dest)
     return Pack(digest, dest, data)
 
 
@@ -367,6 +393,9 @@ def snapshot(root):
         if previous != stamp:
             try:
                 pack = _load(path, root)
+            except TimeoutError:
+                # This is not a malformed pack. Keep the prior revision and retry on the next lookup.
+                return pack
             except (OSError, ValueError, KeyError, TypeError, RuntimeError, SyntaxError, OverflowError, EOFError, zlib.error, zipfile.BadZipFile) as error:
                 logging.getLogger("earthd.storefronts").warning("Could not load %s: %s", path, error)
             _seen[root] = stamp, pack
