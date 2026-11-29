@@ -5,7 +5,7 @@ import numpy as np
 
 import gradeshapes as gsh
 import linenet
-from gradeshapes import Member
+from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import layers, network
 
 
@@ -15,7 +15,7 @@ def _line(x0, y0, x1, y1, n=11):
 
 def _m(key, line, kind="ground", level=0.0, cls="secondary"):
     return Member(key, np.asarray(line, np.float64), kind, "rail" if kind.startswith("rail") else cls, 50, level, 4.0,
-                  None, None)
+                  None, None, lane=TRAIN_HALF_M if kind.startswith("rail") else 4.0)
 
 
 def setup_function(_f):
@@ -98,7 +98,7 @@ def test_a_path_coming_back_to_its_own_node_is_joined_there():
 
 def _noded(key, line, kind, level, nodes, cls="service"):
     return Member(key, np.asarray(line, np.float64), kind, cls, None, level, 3.0, None,
-                  frozenset(c for c, _x, _y in nodes), node_xy=tuple(nodes))
+                  frozenset(c for c, _x, _y in nodes), node_xy=tuple(nodes), lane=3.0)
 
 
 def test_two_roads_joined_through_a_third_too_near_their_crossing_are_joined_there():

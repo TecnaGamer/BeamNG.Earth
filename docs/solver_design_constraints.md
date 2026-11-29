@@ -45,18 +45,12 @@ The map gives these; the solve must meet every one exactly (#119).
 2. **Clearances.** Where two roads cross at different levels, the upper clears the lower by at least its headroom plus the upper's structure (`gradeshapes.clearance_need`):
    - The headroom is the lower road's mapped `maxheight` where it has one. A car park aisle (`service=parking_aisle`, Overture's subclass `parking_aisle`) without a sign has a car's 2.3 m (the user, #135: car parks are signed 2.0–2.3 m). Otherwise 4.0 m for a road and 6.0 m for a track. Each gets a 0.15 m margin on top.
    - The structure is a deck's depth by its span, a rail deck's 1.68 m, or a tunnel's 1.0 m cover.
-3. **Roads have width.** The solve's objects are carriageways of their real width, not centre lines (#155, the user). Where two carriageways overlap in plan:
-   - at different map levels, the clearance holds across the whole overlap;
-   - at one level, they are one surface, with equal heights there.
-
-   **Not in the code: as written, it contradicts the map** (measured on #155; the code is on branch `worker/c84f6867-roads-as-strips`). Clearances are still posed only where centre lines cross (#151), and overlaps at one level are not related. The eval's truck hits under roads lying along each other (the A23's busway, Bowker) and beside each other (Bowker, Birmingham) come from this (#153).
-   - **One surface at one level:** 25 of 30 drivability sites have a block with no answer. A structure the map ends inside the other road's strip has a ground part that overlaps, at one level, the road its deck clears a few metres away:
-     - the A5's motorway over a service road, 6 m apart;
-     - the A20's twin carriageways;
-     - the M1's rail deck over a track.
-   - **Clearance across every overlap of two levels:** 16 of 30. Twins side by side are each held over the other: parallel tracks, and twin carriageways whose bridges start at different places.
-   - **Clearance only where one line runs under the other's strip:** 6 of 30 (twin tracks 4 m apart), and +63.7 on the sites that solve.
-   - **Open (section 7, question 8):** what puts one line over another along a stretch, which width is judged, and whether one level means one surface.
+3. **Roads are volumes.** The user (#155): "the proper way would be to have a volume width as the road tall 4 mt and check on intersection where the volume is violated that the intersection clear the given max height + deck height (so it creates a correct passable tunnel for car under that max height)".
+   - **The volume:** as wide as what drives on it (`Member.lane`: a road's carriageway, a track's train, 3.15 m), and as tall as its headroom (rule 2).
+   - **What is over what:** the map's levels (rule 2's order; the user: "if they are not on the same level"). Barcelona's trench is a road at `layer=-1` with its side streets at 0 and a bridge at 1.
+   - **Where two volumes at two levels intersect in plan,** the upper clears the lower by its headroom and its structure, across the whole intersection (`samples.volumes`), not only where centre lines cross. As at a crossing, none where the map joins the two places too near to part them ("joined", "merge", "open").
+   - **Two roads at one level get no constraint.** A rule of equal heights wherever two strips overlap at one level, tried first, was not the user's and contradicted the map: 25 of 30 drivability sites had a block with no answer, every portal or bridge end the map draws inside the other road's shoulders (the A5's underpass, 9 m from the motorway's line) was asked to be at its height (#155).
+   - **Widths with shoulders** held twin tracks 3.4 m apart over each other wherever one was on its own bridge (Compiègne, 16 of 30 sites with no answer). A train's 3.15 m misses its twin.
 4. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
 
 ## 4. What is reconstructed
@@ -73,8 +67,8 @@ The map gives these; the solve must meet every one exactly (#119).
 
 - **Under a road's carriageway the ground is its solved surface** (`grading.lane_surface`, #154). That is its solved line, tilted by its bank, out to its carriageway's half width, whatever the grading round it did there. Over the shoulder (to the core's half width, round past its ends as the grading's core) the grading takes over.
 - **Where carriageways overlap**, each point is the road's whose core it lies deepest in. That splits the overlap at its middle, whichever road is higher.
-  - Roads at that road's level (within the least headroom, a car park aisle's 2.3 m and its margin) are one surface the solve has not made one yet (#155). The ground goes from one to the other across the overlap, so it has no ledge.
-  - A road at another level gives way: one terrain cannot hold two levels. The step where they meet is the solve's, since it has not held them apart across the overlap (#155).
+  - Roads at that road's level (within the least headroom, a car park aisle's 2.3 m and its margin) blend: the ground goes from one to the other across the overlap, so it has no ledge. The solve leaves roads at one level free of each other (section 3).
+  - A road at another level gives way: one terrain cannot hold two levels. Where their volumes intersect the solve holds them apart (section 3); the step is where they meet.
   - Measured (#154): against main's 933.1, letting the higher surface win instead scored 836.7, and this rule 827.7.
 - **Not realised yet: decisions the build still takes after the solve.**
   - It rebuilds decks' and tunnels' profiles: depths, abutments, leads (`roads.BridgeProfiles`, `TunnelProfiles`).
@@ -134,9 +128,4 @@ Each rule below reads a kind of map data; none is tied to a place.
 3. **Solving the blocks ahead** of the car within the preload distance (section 6).
 4. **Who chooses bridge or tunnel** where a road on the ground crosses over a tube. Today `decks.find` does, after the solve, by the cover left and the mouth's distance. By the invariant (section 1) it is the solve's choice. Does the map say it (a ground road over a tunnel is the tunnel's lid), or does the solve choose by its own heights?
 5. **A branch's grade where it leaves its road.** A path through a fork keeps its curve, but a branch leaving it is tied only by height, so its grade can jump there. Should a branch leave on its road's grade, as a ramp's taper does?
-6. **Roads crossing at one level with no node** ("grade"). With widths (section 3), their carriageways are one surface where they overlap, and a railway's level crossing is the same. But a road the map crosses over another's ground part, where the bridge range stops short, is 9 m under it in the solve (the A20). Is that the map's bridge read too short, or one surface?
-7. **Which width is a road's.** The solve's members carry a half width with the shoulder (`Member.half`), the build a carriageway (`road_half`). Overlaps (#155) are judged on the carriageway?
-8. **Roads as strips (#155), as measured in section 3.**
-   - For two lines lying along each other rather than crossing, what puts one over the other? The map's kinds (deck, ground, tunnel) also mark twins whose structures merely start at different places.
-   - Is a clearance judged on the vehicle's width (a carriageway, a train's envelope) or the structure's (with its shoulders)? Twin tracks 4 m apart touch with a rail bed's 2.0 m half, and miss with a train's 1.6 m.
-   - Is one level one surface where strips overlap, when every skew bridge the map ends inside the road it crosses contradicts it?
+6. **Roads crossing at one level with no node** ("grade"). The map says nothing of their heights there, and the solve leaves them free (section 3). The build blends their surfaces where their carriageways overlap (section 4). A road the map crosses over another's ground part, where the bridge range stops short, is 9 m under it in the solve (the A20): is the map's bridge read too short there?

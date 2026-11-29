@@ -6,7 +6,7 @@ import geodesy
 import grading
 import linenet
 import railways
-from gradeshapes import Member
+from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import ground, laws, layers, network, outputs, problem, samples, solve
 
 
@@ -16,13 +16,13 @@ def _line(x0, y0, x1, y1, n=11):
 
 def _m(key, line, kind="ground", level=0.0, cls="secondary"):
     return Member(key, np.asarray(line, np.float64), kind, "rail" if kind.startswith("rail") else cls, None, level,
-                  4.0, None, None)
+                  4.0, None, None, lane=TRAIN_HALF_M if kind.startswith("rail") else 4.0)
 
 
 def _rail(way, line, kind="rail"):
     line = np.asarray(line, np.float64)
     return Member(("rail", kind, way) + tuple(np.round(line[[0, -1]].ravel())), line, kind, "rail", None,
-                  1.0 if kind == "rail_deck" else 0.0, 2.0, None, None)
+                  1.0 if kind == "rail_deck" else 0.0, 2.0, None, None, lane=TRAIN_HALF_M)
 
 
 class _Planner:

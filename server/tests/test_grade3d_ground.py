@@ -8,7 +8,7 @@ from grade3d import ground, network, samples
 
 
 def _m(key, line):
-    return Member(key, np.asarray(line, np.float64), "ground", "secondary", 50, 0.0, 4.0, None, None)
+    return Member(key, np.asarray(line, np.float64), "ground", "secondary", 50, 0.0, 4.0, None, None, lane=4.0)
 
 
 def setup_function(_f):

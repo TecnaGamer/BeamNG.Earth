@@ -4,7 +4,7 @@ lines are stacked."""
 import numpy as np
 
 import linenet
-from gradeshapes import Member
+from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import laws, layers, network, samples
 
 
@@ -14,7 +14,7 @@ def _line(x0, y0, x1, y1, n=11):
 
 def _m(key, line, kind="ground", cls="secondary", kmh=None, level=0.0, half=4.0):
     return Member(key, np.asarray(line, np.float64), kind, "rail" if kind.startswith("rail") else cls, kmh, level,
-                  half, None, None)
+                  half, None, None, lane=TRAIN_HALF_M if kind.startswith("rail") else half)
 
 
 def setup_function(_f):

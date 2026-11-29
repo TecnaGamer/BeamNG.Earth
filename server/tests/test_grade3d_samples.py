@@ -3,7 +3,7 @@ samples."""
 import numpy as np
 
 import linenet
-from gradeshapes import Member
+from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import layers, network, samples
 
 
@@ -13,7 +13,7 @@ def _line(x0, y0, x1, y1, n=6):
 
 def _m(key, line, kind="ground", level=0.0):
     return Member(key, np.asarray(line, np.float64), kind, "rail" if kind.startswith("rail") else "secondary", 50,
-                  level, 4.0, None, None)
+                  level, 4.0, None, None, lane=TRAIN_HALF_M if kind.startswith("rail") else 4.0)
 
 
 def setup_function(_f):
