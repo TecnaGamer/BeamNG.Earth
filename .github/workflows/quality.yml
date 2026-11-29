@@ -31,9 +31,45 @@ jobs:
           python-version: "3.12"
       - name: Test the Rust kernels
         # The shipped extension resolves Python symbols in its host. A standalone test binary needs libpython.
+        # (--features radio: Earth Radio's native/radio linked in, feature db; it adds no kernel and no test until S10,
+        # so the tests are the shipped module's)
         run: |
           export RUSTFLAGS="-L native=$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))') -C link-arg=-lpython3.12 -C link-arg=-lstdc++"
-          cargo test --locked --manifest-path native/earthfast/Cargo.toml --lib
+          cargo test --locked --manifest-path native/earthfast/Cargo.toml --lib --features radio
+
+  # Earth Radio's crate (native/radio) and weathersynth's radio feature (rustls with ring, webpki-roots, symphonia) on
+  # both platforms: ring's C and assembly under gcc and MSVC (release.yml's toolchains). No network in any of these
+  # tests (the TLS test writes a ClientHello into memory). The release builds stay `--features audio`.
+  radio:
+    name: radio crate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: ALSA headers (cpal)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libasound2-dev
+      - name: Test the radio crate (every feature)
+        shell: bash
+        run: |
+          cargo fetch --locked --manifest-path native/radio/Cargo.toml --target ${{ matrix.target }}
+          cargo test --locked --manifest-path native/radio/Cargo.toml --all-features --target ${{ matrix.target }}
+      - name: weathersynth with the radio feature
+        shell: bash
+        working-directory: native/weathersynth
+        run: |
+          cargo fetch --locked --target ${{ matrix.target }}
+          cargo build --release --locked --features radio --target ${{ matrix.target }}
 
   regression:
     strategy:

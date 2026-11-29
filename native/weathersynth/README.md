@@ -16,6 +16,12 @@ The live audio output (`--features audio`) adds cpal 0.17.3 with default feature
 shared mode on Windows (windows 0.62.2). Every crate in that set was read before it came in (2026-11-25), and
 `Cargo.lock` pins each one's crates.io checksum. Any fetch therefore gets those exact sources or fails.
 
+Earth Radio (`--features radio`, off by default; it turns on `audio`) adds `native/radio`'s stream feature: rustls
+0.23.46 with ring 0.17.14, webpki-roots 1.0.11 and symphonia 0.6.1 (MP3, AAC, Ogg Vorbis, FLAC only). These crates
+were reviewed on 2026-11-28 (`native/radio/README.md`) and are pinned the same way. Since S0 the feature only links
+the crate: live-serve neither reads radio lines nor opens a connection, and the release builds (`--features audio`)
+do not include it. It builds exactly like `audio` on every target below, ring under zig / mingw included.
+
 ### Normal and CI builds (no vendor folder)
 
 ```

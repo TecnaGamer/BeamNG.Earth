@@ -152,6 +152,9 @@ mod propassembly;
 mod waytags;
 mod pmtiles;
 mod airtraffic;
+// Earth Radio (native/radio): the Python wrappers come in S10 with the VERSION bump; off-by-default feature until then
+#[cfg(feature = "radio")]
+mod radio;
 mod underdeck;
 mod deckground;
 mod railseam;

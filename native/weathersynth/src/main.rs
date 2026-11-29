@@ -58,6 +58,8 @@ mod outbus;
 mod prio;
 #[cfg_attr(not(feature = "audio"), allow(dead_code))]
 mod proto;
+#[cfg(feature = "radio")]
+mod radiolive;
 mod rain;
 mod rainb;
 mod rainb_live;
