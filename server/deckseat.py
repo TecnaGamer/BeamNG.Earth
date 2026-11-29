@@ -6,7 +6,7 @@ import os
 import numpy as np
 
 ON = os.environ.get("BNE_DECK_SEAT", "on") != "off"
-FORMAT = 3
+FORMAT = 4
 MAX_GRID_NODES = 400_000  # same limit as the exact deck hand-over
 MAX_SOUP_VERTICES = 1_000_000
 MAX_SOUP_TRIANGLES = 2_000_000
@@ -306,6 +306,7 @@ class ContentBands:
         member_hits = self.points(list(members.values()))
         if not any(span_hits) and not member_hits.any():
             return
+        fast.require(670, "wire_assembly_cull")
         drop_spans, drop_rows = fast._ef.wire_assembly_cull(
             span_hits, sorted(edges), [support for support, _row in members], member_hits.tolist())
         if props:

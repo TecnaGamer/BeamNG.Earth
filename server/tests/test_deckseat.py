@@ -305,6 +305,156 @@ class SeatReadTest(unittest.TestCase):
             self.assertEqual(hot[:2], expected[:2])
 
 
+class DeckBoundaryTest(unittest.TestCase):
+    def setUp(self):
+        import mapcells
+        self.frame = geotiles.WorldFrame(4.2, 0.)  # the boundary between two map columns
+        self.east = mapcells.cell_of(self.frame.lat0, .001)
+        self.west = mapcells.cell_of(self.frame.lat0, -.001)
+        roadsys.clear_memory()
+        self.addCleanup(roadsys.clear_memory)
+
+    def ll(self, line):
+        la, lo, _ = self.frame.enu_to_geodetic(*np.asarray(line, np.float64).T, 0.)
+        return np.column_stack((lo, la))
+
+    def test_selected_top_uses_the_drawing_ends_chain_and_crossing(self):
+        import roads
+        import roadshape
+        import roadsurf3
+        from tests.test_roads import features
+
+        # The end at x=93 leads west onto two other strokes. The first 93 m can skew
+        # along the waterway. The last stroke across the cell edge makes it a viaduct.
+        main = [(61., 0.), (125., 0.)]
+        middle = [(.25, 0.), (60.75, 0.)]
+        last = [(-45., 0.), (-.25, 0.)]
+        east = features([main, middle], ["primary", "secondary"], ids=["main", "middle"],
+                        flags=[(0, "is_bridge", 0., .5), (1, "is_bridge", 0., 1.)])
+        east.lonlat[:] = np.vstack([self.ll(main), self.ll(middle)])
+        def continuation(line):
+            road = features([line], ["secondary"], ids=["last"], flags=[(0, "is_bridge", 0., 1.)])
+            road.lonlat[:] = self.ll(line)
+            return road
+        west = continuation(last)
+        cells = {self.east: east, self.west: west}
+        seen = set()
+
+        def cell(k):
+            seen.add(k)
+            return cells.get(k, [])
+
+        exact = (80., -12., 112., 12.)
+        box = (90., -8., 99., 8.)
+        line = np.array([[61., 0.], [93., 0.]])
+        bridges = SimpleNamespace(cell_fn=cell, _ground=lambda xy: np.full(len(xy), 10.),
+                                  parts=lambda *_a, **_kw: [("main", roads.bridge_specs(east)[0], line,
+                                                             np.full(2, 10.2), 0.)])
+        crossing = [self.ll([(64., -24.), (88., 24.)])]
+
+        def tops(selected):
+            roadsys.clear_memory()
+            seen.clear()
+            if selected:
+                return roadsys.deck_tops(self.frame, exact, bridges, None, box, ["main"])
+            # Same clipped-top extraction with the production drawing read and profile selection.
+            draw = roadsys._deck_faces
+            with patch.object(roadsys, "_deck_faces", lambda f, ex, br, _, co, raw, *sel:
+                              draw(f, ex, br, list(cells.values()), co, raw)):
+                return roadsys.deck_tops(self.frame, exact, bridges, None, box, ["main"])
+
+        with patch.object(roadsys, "SKEW", True), patch.object(roadsys, "XSEC", False), \
+                patch.object(roadsurf3, "ON", False), \
+                patch.object(roadshape, "nbi_record", return_value=None), \
+                patch.object(roadsys, "_waterways_ll", lambda k: crossing if k == self.east else []):
+            read = roadsys._deck_read(self.frame, cell, box, roadsys._style_of(None, 0.), exact, ["main"])
+            self.assertEqual(read[2], [self.east])
+            self.assertEqual(read[3], {"main"})
+            reference = tops(False)
+            result = tops(True)
+            self.assertEqual((reference[0], result[0]), ("ok", "ok"))
+            self.assertGreater(len(result[2]), 0)
+            np.testing.assert_array_equal(result[1][result[2]], reference[1][reference[2]])
+            self.assertEqual(seen, {self.east, *self.east.neighbours()})
+
+            # Shorten the remote stroke. Another long chain keeps its square edge but
+            # must change the digest. Removing that stroke lets the waterway skew the end.
+            cells[self.west] = continuation([(-33., 0.), (-.25, 0.)])
+            changed = tops(True)
+            np.testing.assert_array_equal(changed[1][changed[2]], result[1][result[2]])
+            self.assertNotEqual(changed[-1], result[-1])
+            del cells[self.west]
+            skew = tops(True)
+            self.assertFalse(np.array_equal(skew[1][skew[2]], result[1][result[2]]))
+            drawn_skew = tops(False)
+            np.testing.assert_array_equal(skew[1][skew[2]], drawn_skew[1][drawn_skew[2]])
+            crossing.clear()
+            square = tops(True)
+            np.testing.assert_array_equal(square[1][square[2]], result[1][result[2]])
+            self.assertNotEqual(square[-1], skew[-1])
+            cells[self.west] = None
+            self.assertEqual(tops(True)[0], "short")
+
+    def test_full_width_discovery_across_cell_boundary(self):
+        import mapcells
+        import revisit
+        import roads
+        import structures
+        from tests.test_roads import features
+
+        box = (65., -1., 66., 1.)
+        self.assertNotIn(self.west, mapcells.cells_for_frame_box(self.frame, box, 60.))
+        line = np.array([[-5., -50.], [-5., 50.]])
+        deck = features([line], ["primary"], flags=[(0, "is_bridge", 0., 1.)])
+        deck.lonlat[:] = self.ll(line)
+        spec = SimpleNamespace(width=30.)
+        cells = {self.west: deck}
+        seen = set()
+        def cell(k):
+            seen.add(k)
+            return cells.get(k, [])
+
+        # ChainView's centreline query includes NEAR_M beyond the requested profile box.
+        def published(feats, reg):
+            if any(f is deck for f in feats) and reg[0] - roads.NEAR_M <= line[0, 0]:
+                return [(("id000", 0), spec, line, np.full(2, 10.), 0.)]
+            return []
+        view = SimpleNamespace(parts_published=published, depth_of_part=lambda k: 1.)
+        ends = fast._ef.RoadsysEnds([], [], [], 1.)
+        with patch.object(roadsys, "ends_for_box", return_value=ends), \
+                patch.object(roadsys, "_decks_view", return_value=view), patch.object(roadsys, "XSEC", False), \
+                patch.object(roads, "bridge_specs", return_value=[spec]):
+            c = roadsys.ceil_of_cell(self.frame, cell, self.east, box)
+            self.assertEqual(c.count(), 1)
+            self.assertEqual(seen, {self.east, self.west})
+            self.assertIs(roadsys.ceil_of_cell(self.frame, cell, self.east, box), c)
+            roadsys.clear_memory()
+            cells[self.west] = None
+            for _ in range(2):
+                with revisit.scope() as read:
+                    self.assertEqual(roadsys.ceil_of_cell(self.frame, cell, self.east, box).count(), 0)
+                self.assertFalse(read.complete)
+            cells[self.west] = deck
+            with patch.object(roadsys, "CEIL_SHORT_TTL_S", 0.):
+                self.assertEqual(roadsys.ceil_of_cell(self.frame, cell, self.east, box).count(), 1)
+            spec.width = 2 * structures.HALF_MAX_M
+            self.assertGreaterEqual(roadsys.CEIL_DISCOVERY_PAD_M,
+                                    roadsys.ceil_reach(cell, [self.west]) + roads.NEAR_M)
+            roadsys.clear_memory()
+            cells.clear()
+            seen.clear()
+            self.assertEqual(roadsys.ceil_of_cell(self.frame, cell, self.east, box).count(), 0)
+            self.assertEqual(seen, {self.east, self.west})
+
+    def test_old_binary_fails_before_selected_read(self):
+        with patch.object(fast._ef, "VERSION", 669), \
+                patch.object(fast._ef, "roadsys_reads", side_effect=TypeError("unexpected keyword features")) as read:
+            with self.assertRaisesRegex(fast.NativeMissing, "roadsys_reads"):
+                roadsys.deck_tops(self.frame, (0., 0., 1., 1.), SimpleNamespace(cell_fn=lambda k: []),
+                                  None, (0., 0., 1., 1.), ["deck"])
+            read.assert_not_called()
+
+
 class WireSeatTest(unittest.TestCase):
     def mapped_span(self, ax, bx, wire_xy, split=False, clear=False):
         import furniture
@@ -346,6 +496,10 @@ class WireSeatTest(unittest.TestCase):
 
     def test_one_support_inside_drops_both(self):
         self.mapped_span(-40., 0., [(-40., 10.), (0., 10.)])
+
+    def test_old_binary_fails_at_wire_cull(self):
+        with patch.object(fast._ef, "VERSION", 669), self.assertRaisesRegex(fast.NativeMissing, "wire_assembly_cull"):
+            self.mapped_span(-40., 0., [(-40., 10.), (0., 10.)])
 
     def test_two_geotiles_decide_before_ownership(self):
         self.mapped_span(-40., 40., [(-40., 0.), (40., 0.)], split=True)

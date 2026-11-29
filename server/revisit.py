@@ -555,7 +555,8 @@ ROADSYS_STRUCTURES_VERSION = 2
 # BNE_ROADSYS=surface 15 (earthfast 666): the abutment's seat, the ground under a deck's first lattice squares past a
 # hand-over end at its top (native/roadsys ceil.rs seat_over; Russell Street's viaduct, Baltimore, 2026-11-28).
 # Surface 17 scopes the terrain ceiling and the drawn deck inputs to their contributing geometry.
-ROADSYS_SURFACE_VERSION = 17
+# Surface 18 uses canonical end-cell skews and discovers wide decks across cell boundaries.
+ROADSYS_SURFACE_VERSION = 18
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,

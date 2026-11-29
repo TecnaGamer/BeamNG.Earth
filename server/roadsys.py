@@ -99,6 +99,7 @@ import threading
 import time
 
 import numpy as np
+import structures
 
 log = logging.getLogger("earthd.roadsys")
 
@@ -1691,19 +1692,27 @@ def _ends_from(frame, cell_fn, keys, reg, sources=None):
     return fast._ef.RoadsysEnds(br, gr, tu, float(heightmap.SQUARE))
 
 
-def tile_skews(frame, cell_fn, box):
-    """(627) [(x, y, dx, dy)] in frame of the skewed structure ends within the frame box (the hand-over's decisions,
-    ends_of_cell of the cells under it: one decision per end whoever asks), sorted; None when a cell cannot be read."""
+def tile_skews(frame, cell_fn, box, match_boxes=None, inputs=None):
+    """The drawing kernel's end lines, each from the 3 x 3 around its owner. Only read cells in matching distance
+    of a structure end. Record each consulted neighbourhood's replay digest for a seat. None on a short read."""
     import mapcells
     x0, y0, x1, y1 = box
-    keys = mapcells.cells_for_frame_box(frame, box)
     out = set()
-    for k in sorted(keys, key=str):
+    for k in sorted(_cells_of_boxes(frame, [box] if match_boxes is None else match_boxes), key=str):
         ends = ends_of_cell(frame, cell_fn, k)
         if ends is None:
             return None
-        for x, y, dx, dy in ends.skews():
-            if x0 <= x <= x1 and y0 <= y <= y1:
+        if inputs is not None:
+            inputs.append((str(k), ends.input_digest()))
+        rows = [r for r in ends.skews() if x0 <= r[0] <= x1 and y0 <= r[1] <= y1]
+        if rows:
+            rows = np.asarray(rows)
+            x, y = rows[:, 0], rows[:, 1]
+            la, lo, _ = frame.enu_to_geodetic(x, y, 0.)
+            ok = (np.abs(la) <= mapcells.MAX_LAT) & np.isfinite(lo)
+            for owner, (x, y, dx, dy) in zip(mapcells.cells_of(la[ok], lo[ok]), rows[ok]):
+                if owner != k:
+                    continue
                 out.add((round(float(x), 6), round(float(y), 6), float(dx), float(dy)))
     return sorted(out)
 
@@ -1866,6 +1875,14 @@ CEIL_CELLS_KEPT = 256           # RoadsysCeil kept per process (per frame, centr
 CEIL_SNAP_M = 64.0
 CEIL_EASE_M = 21.5          # handover.rs FULL_M + (8.3 - DROP_M) / RAMP, + COVER_M
 CEIL_XY_TOL_M = 10.0        # m a part's solved line may lie off its mapped ring (the deck builder's own ends)
+
+
+def _ceil_map_reach(half_width):
+    """Full centreline discovery distance, including the margin that ChainView adds to its query."""
+    return CEIL_EASE_M + 3.74 * half_width + CEIL_XY_TOL_M
+
+
+CEIL_DISCOVERY_PAD_M = _ceil_map_reach(structures.HALF_MAX_M)
 CEIL_SHORT_TTL_S = SHORT_TTL_S  # s a ceiling made from a short read answers again (each use faulted: never kept) before
                                 # it is read again (rebuilt on every query, the corpus' first visits took 18 s -> 35 min)
 _ceil_memo = {}
@@ -1923,7 +1940,7 @@ def _ceil_inputs(frame, cell_fn, keys, reg, view):
         if len(xy) < 2 or len(z) != len(xy) or not np.isfinite(z).all() or spec is None:
             continue
         _la, _lo, h = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], z)
-        hw = max(float(spec.width) / 2, xs.get(feature(key[0]), 0.0))
+        hw = _ceil_half_width(spec, xs.get(feature(key[0]), 0.0))
         depth = view.depth_of_part(key)
         decks.append((np.ascontiguousarray(np.c_[xy[:, :2], np.asarray(h, np.float64)], np.float64), hw,
                       float(roads.DECK_FULL_DEPTH if depth is None else depth)))
@@ -1974,6 +1991,39 @@ def _rails_in(feats, frame):
     return got
 
 
+def _ceil_half_width(spec, cross_section):
+    """Use the structure width limit for both the ceiling footprint and its discovery bound."""
+    return min(structures.HALF_MAX_M, max(float(spec.width) / 2, cross_section))
+
+
+def _ceil_discovery(frame, cell_fn, box):
+    """Read widths out to the maximum reach. When that would open extra cells, first locate the ground that
+    mapped decks can cover. Each part whose solved deck can cover a point is within HALF_MAX_M + XY_TOL of it."""
+    import fast
+    import mapcells
+    import mapgeom
+    import roads
+    keys = mapcells.cells_for_frame_box(frame, box, CEIL_DISCOVERY_PAD_M)
+    pad = structures.HALF_MAX_M + CEIL_XY_TOL_M
+    direct = mapcells.cells_for_frame_box(frame, box, pad)
+    if keys == direct:
+        return keys, box
+    bounds = []
+    for k in direct:
+        feats = cell_fn(k)
+        if feats is None:
+            raise OSError(f"ceiling footprint inputs unavailable for {k}")
+        if len(feats):
+            rings = [ring for i, spec in enumerate(roads.bridge_specs(feats)) if spec is not None
+                     for ring in roads.bridge_parts(feats, i)]
+            if rings:
+                bounds.extend(mapgeom.enu_bounds(feats, frame, rings).tolist())
+    covered = fast._ef.roadsys_ceil_covered_box(box, bounds, pad)
+    if covered is None:
+        return keys, box
+    return mapcells.cells_for_frame_box(frame, covered, CEIL_DISCOVERY_PAD_M), covered
+
+
 def ceil_reach(cell_fn, keys):
     """m round a ceiling's box its decks are read (CEIL_EASE_M + 3.74 x the widest bridge's half width in cells keys
     as _ceil_inputs takes it: its spec's or its cross-section's; + CEIL_XY_TOL_M, less roads.NEAR_M), a function of the
@@ -1982,13 +2032,15 @@ def ceil_reach(cell_fn, keys):
     hw = 0.0
     for k in keys:
         feats = cell_fn(k)
-        if feats is None or not len(feats):
+        if feats is None:
+            raise OSError(f"ceiling width inputs unavailable for {k}")
+        if not len(feats):
             continue
         xs = _xsec_extents(cell_fn, k) if XSEC else {}
         for i, sp in enumerate(roads.bridge_specs(feats)):
             if sp is not None:
-                hw = max(hw, float(sp.width) / 2, float(xs.get(feature(str(feats.ids[i])), 0.0)))
-    return max(0.0, CEIL_EASE_M + 3.74 * hw + CEIL_XY_TOL_M - float(roads.NEAR_M))
+                hw = max(hw, _ceil_half_width(sp, xs.get(feature(str(feats.ids[i])), 0.0)))
+    return max(0.0, _ceil_map_reach(hw) - float(roads.NEAR_M))
 
 
 def _snap_box(e, n):
@@ -2025,7 +2077,6 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
         else:
             # Only the job's ground and the ends that reach it. The rest of this cell's
             # neighbours can be cold even when every road serving the job is resident.
-            keys = mapcells.cells_for_frame_box(frame, box, 60.)
             ends = ends_for_box(frame, cell_fn, box)
         if ends is None:
             return None
@@ -2034,12 +2085,19 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
             return ends.ceil([], [])
         import fast
         fast.require(CEIL_KERNEL, "the ground under the decks")
+        if box is not None:
+            fast.require(670, "roadsys_ceil_covered_box")
         la0, lo0, la1, lo1 = _cell_bounds(key)
         bx, by, _ = frame.geodetic_to_enu(np.array([la0, la0, la1, la1]), np.array([lo0, lo1, lo0, lo1]), np.zeros(4))
-        reg = (float(np.min(bx)) - 60.0, float(np.min(by)) - 60.0, float(np.max(bx)) + 60.0, float(np.max(by)) + 60.0)
+        bounds = (float(np.min(bx)), float(np.min(by)), float(np.max(bx)), float(np.max(by)))
         try:
-            if box is not None:         # (the decks near the points asked: their chains alone solved)
-                r = ceil_reach(cell_fn, keys)
+            if box is not None:
+                inside = (max(bounds[0], box[0]), max(bounds[1], box[1]), min(bounds[2], box[2]), min(bounds[3], box[3]))
+                keys, box = _ceil_discovery(frame, cell_fn, inside)
+            r = ceil_reach(cell_fn, keys)
+            pad = max(60., r)
+            reg = (bounds[0] - pad, bounds[1] - pad, bounds[2] + pad, bounds[3] + pad)
+            if box is not None:
                 reg = (max(reg[0], box[0] - r), max(reg[1], box[1] - r), min(reg[2], box[2] + r), min(reg[3], box[3] + r))
             if reg[0] > reg[2] or reg[1] > reg[3]:
                 got = ([], [])
@@ -2279,6 +2337,8 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     with _memo_lock:
         DECK_STATS["tiles"] += 1
     t0 = time.perf_counter()
+    if features is not None:
+        fast.require(670, "roadsys_reads(features=)")
     try:
         _la, _lo, _u = frame.enu_to_geodetic(np.array([(x0 + x1) / 2]), np.array([(y0 + y1) / 2]), 0.0)
         read = _deck_read(frame, cell_fn, exact if end_box is None else end_box,
@@ -2301,32 +2361,9 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         if not got:
             raw_out["raw"] = None
             return None
-    skews = []
-    if SKEW:
-        # (627: the hand-over's skewed ends round the tile, its own frame: the faces' end rows along the same lines)
-        if end_box is None:
-            skews = tile_skews(frame, cell_fn, (x0 - DECK_KEEP_M, y0 - DECK_KEEP_M, x1 + DECK_KEEP_M, y1 + DECK_KEEP_M))
-        else:
-            # The topology read already covers the chosen strokes and their approaches.
-            # Apply the drawing tile's skew bounds to ends in those same cells.
-            region = (x0 - DECK_KEEP_M, y0 - DECK_KEEP_M, x1 + DECK_KEEP_M, y1 + DECK_KEEP_M)
-            ends = _ends_from(frame, cell_fn, keys, (region[0] - 60., region[1] - 60.,
-                                                     region[2] + 60., region[3] + 60.))
-            skews = None if ends is None else sorted({(round(x, 6), round(y, 6), dx, dy)
-                                                      for x, y, dx, dy in ends.skews()
-                                                      if region[0] <= x <= region[2] and region[1] <= y <= region[3]})
-        if skews is None:
-            with _memo_lock:
-                DECK_STATS["short"] += 1
-            return None
     lines = [(feature(fid), np.ascontiguousarray(np.c_[xy[:, :2], z], np.float64)) for fid, _sp, xy, z in got]
-    if raw_out is not None:
-        import hashlib
-        chains = hashlib.sha256(repr((tuple(map(str, keys)), sorted(dependencies), skews)).encode())
-        for fid, shape, digest in sorted((fid, line.shape, hashlib.sha256(line).digest()) for fid, line in lines):
-            chains.update(repr((fid, shape)).encode())
-            chains.update(digest)
-        raw_out["chains"] = chains.hexdigest()
+    skew_inputs = [] if raw_out is not None else None
+    region = (x0 - DECK_KEEP_M, y0 - DECK_KEEP_M, x1 + DECK_KEEP_M, y1 + DECK_KEEP_M)
     quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
     gb = (x0 - DECK_GROUND_M, y0 - DECK_GROUND_M, x1 + DECK_GROUND_M, y1 + DECK_GROUND_M)
@@ -2337,13 +2374,21 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         e = np.clip(np.asarray(e, np.float64), gb[0], gb[2])
         n = np.clip(np.asarray(n, np.float64), gb[1], gb[3])
         return np.asarray(bridges._ground(np.column_stack((e, n))), np.float64)
+    if SKEW:
+        fast.require(670, "roadsys_decks(skew_query=)")
     try:
         kw = {"dump": os.path.join(DECK_INPUTS, f"decks_{float(frame.lat0):.6f}_{float(frame.lon0):.6f}.rsdk")} if DECK_INPUTS else {}
-        if skews:
-            fast.require(SKEW_KERNEL, "roadsys_decks(skews=)")
-            kw["skews"] = skews
+        if SKEW:
+            kw["skew_query"] = lambda boxes: tile_skews(frame, cell_fn, region, boxes, skew_inputs)
         (V, T, K, F, D, feats, runs, MV, MT, MC, fallback, js) = fast._ef.roadsys_decks(
             segs, quad, ground, lines, CUT, [list(map(float, b)) for b in boxes], **kw)
+    except OSError as ex:
+        import revisit
+        revisit.fault()
+        log.debug("roadsys decks: %s", ex)
+        with _memo_lock:
+            DECK_STATS["short"] += 1
+        return None
     except Exception as ex:
         with _memo_lock:
             DECK_STATS["errors"] += 1
@@ -2351,6 +2396,12 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
         return None
     t2 = time.perf_counter()
     if raw_out is not None:
+        import hashlib
+        chains = hashlib.sha256(repr((tuple(map(str, keys)), sorted(dependencies), skew_inputs)).encode())
+        for fid, shape, digest in sorted((fid, line.shape, hashlib.sha256(line).digest()) for fid, line in lines):
+            chains.update(repr((fid, shape)).encode())
+            chains.update(digest)
+        raw_out["chains"] = chains.hexdigest()
         raw_out["raw"] = (np.asarray(V, np.float64), np.asarray(T, np.int64), np.asarray(K, np.int64),
                           np.asarray(quad, np.float64))
     with _memo_lock:

@@ -3,7 +3,7 @@
 //! then builds the tile's shadow product (roadsys_build); tools/widecorpus/checks.py's audit (roadsys_audit) runs the
 //! same M0 checks the CLI does. All maths in native/roadsys (no platform maths, no FMA, BTreeMap only).
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use roadsys::io::{Place, Seg, Style};
@@ -527,6 +527,7 @@ fn lines2(name: &str, v: &[(PyReadonlyArray2<'_, f64>, f64)]) -> PyResult<Vec<ro
 #[pyclass(frozen)]
 #[allow(clippy::type_complexity)]
 pub struct RoadsysEnds { ends: roadsys::handover::Ends,
+                         input_digest: std::sync::OnceLock<[u8; 32]>,
                          src: (Vec<roadsys::handover::Part>, Vec<roadsys::handover::Part>, Vec<Vec<[f64; 2]>>, Option<roadsys::handover::SkewIn>) }
 
 #[pymethods]
@@ -565,7 +566,16 @@ impl RoadsysEnds {
             }
         };
         let ends = roadsys::handover::Ends::build(&b, g.clone(), &t, s, sk.as_ref());
-        Ok(RoadsysEnds { ends, src: (b, g, t, sk) })
+        Ok(RoadsysEnds { ends, src: (b, g, t, sk), input_digest: Default::default() })
+    }
+    /// SHA-256 of the hand-over's replay inputs, including crossings, inventory and square-end flags.
+    fn input_digest<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        use sha2::{Digest, Sha256};
+        let digest = self.input_digest.get_or_init(|| {
+            let (b, g, t, sk) = &self.src;
+            Sha256::digest(roadsys::ceil::encode_input(b, g, t, self.ends.s, sk.as_ref(), &[], &[])).into()
+        });
+        PyBytes::new(py, digest)
     }
     fn count(&self) -> usize { self.ends.ends.len() }
     /// (627) [(x, y, dx, dy)] of the skewed ends: the end's point and its end line (unit, to the left of the way in).
@@ -737,11 +747,12 @@ pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>
 #[pyfunction]
 /// dump: a file to write the build's whole input to (deck::encode_input), for `roadsys decks` on another platform.
 /// skews (627): [(x, y, dx, dy)] the skewed structure ends (RoadsysEnds.skews in the tile's frame): their end rows.
-#[pyo3(signature = (segs, quad, ground, lines, cut = (4000.0, 2000.0), boxes = None, dump = None, skews = None))]
+/// skew_query (670): resolve the match boxes of the laid-out structure ends in their owning map cells.
+#[pyo3(signature = (segs, quad, ground, lines, cut = (4000.0, 2000.0), boxes = None, dump = None, skews = None, skew_query = None))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, quad: [[f64; 2]; 4], ground: Bound<'py, PyAny>,
                           lines: Vec<(String, PyReadonlyArray2<'py, f64>)>, cut: (f64, f64), boxes: Option<Vec<[f64; 4]>>,
-                          dump: Option<String>, skews: Option<Vec<(f64, f64, f64, f64)>>)
+                          dump: Option<String>, skews: Option<Vec<[f64; 4]>>, skew_query: Option<Py<PyAny>>)
                           -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>,
                                        Bound<'py, PyArray1<f64>>, Vec<String>, Vec<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, bool, i64)>,
                                        Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, Vec<String>, String)> {
@@ -774,9 +785,21 @@ pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, qu
         })
     };
     let op = opts_of(&segs, cut);
-    let sk: Vec<[f64; 4]> = skews.unwrap_or_default().into_iter().map(|(a, b, c, d)| [a, b, c, d]).collect();
-    if sk.iter().any(|q| q.iter().any(|v| !v.is_finite())) { return Err(PyValueError::new_err("roadsys_decks: skews must be finite")); }
-    let o = py.detach(|| roadsys::deck::build_skewed(place, quad, &g_of, &dl, op, &sk));
+    let mut sk = skews.unwrap_or_default();
+    let o = py.detach(|| {
+        let sk = &mut sk;
+        roadsys::deck::build_with_skews(place, quad, &g_of, &dl, op, move |net| {
+            if let Some(query) = skew_query {
+                let boxes = roadsys::deck::skew_boxes(net, &quad);
+                let rows: Option<Vec<[f64; 4]>> = Python::attach(|py| query.call1(py, (boxes,))?.extract(py))?;
+                *sk = rows.ok_or_else(|| PyOSError::new_err("deck skew inputs unavailable"))?;
+            }
+            if sk.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(PyValueError::new_err("roadsys_decks: skews must be finite"));
+            }
+            Ok(sk.as_slice())
+        })
+    })?;
     if let Some(e) = err.lock().unwrap().take() { return Err(e); }
     if let Some(path) = dump {
         let b = roadsys::deck::encode_input_skewed(place, quad, cut, &asked.lock().unwrap(), &dl, op.areas, &sk);
@@ -795,6 +818,11 @@ pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, qu
         PyArray1::from_vec(py, o.depth.clone()), o.feats.clone(), runs,
         PyArray2::from_owned_array(py, a3(&o.mv)), PyArray2::from_owned_array(py, t3(&o.mt)),
         PyArray1::from_vec(py, o.mc.iter().map(|&k| k as i64).collect()), o.fallback.clone(), o.json.clone()))
+}
+
+#[pyfunction]
+pub fn roadsys_ceil_covered_box(query: [f64; 4], bounds: Vec<[f64; 4]>, pad: f64) -> Option<[f64; 4]> {
+    roadsys::ceil::covered_box(query, &bounds, pad)
 }
 
 /// (610, BNE_ROADSYS_XSEC) the half extent (m from its mapped line) of one segment's carriageway with its
@@ -838,6 +866,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_ramp_dz, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_floor_points, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_xsec_half_extent, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_ceil_covered_box, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_clear, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_audit, m)?)?;
     m.add_class::<RoadsysEnds>()?;

@@ -1083,11 +1083,11 @@ class CeilTest(unittest.TestCase):
                 mock.patch.object(roadsys, "_ceil_inputs", inputs):
             for _ in range(3):
                 with revisit.scope() as b:
-                    roadsys.ceil_of_cell(F(), None, key)
+                    roadsys.ceil_of_cell(F(), lambda k: [], key)
                 self.assertFalse(b.complete, "every use of a short ceiling is short")
             self.assertEqual(len(calls), 1)
             with mock.patch.object(roadsys, "CEIL_SHORT_TTL_S", -1.0):
-                roadsys.ceil_of_cell(F(), None, key)
+                roadsys.ceil_of_cell(F(), lambda k: [], key)
             self.assertEqual(len(calls), 2, "read again once its time is up")
         roadsys._ceil_memo.clear()
 
