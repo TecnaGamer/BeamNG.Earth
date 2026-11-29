@@ -1,2 +1,318 @@
-//! One station's connection, buffers and state machine (connecting, buffering, playing, stalled, failed), backoff and
-//! drift control (+-0.1 % resample ratio around a 1.5 s fill) (slice S4).
+//! One live connection attempt. The slot thread owns the reader and decoder.
+//! The synth worker pulls 44.1 kHz stereo into its own block. The PCM mutex
+//! only protects queue copies and status. No I/O or DSP runs under it.
+
+use super::decode::{self, AudioInfo, Failure, Stereo, OUTPUT_RATE};
+use std::collections::VecDeque;
+use std::io::Read;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+
+pub const PREBUFFER_FRAMES: usize = OUTPUT_RATE as usize * 3 / 2;
+pub const PCM_CAPACITY: usize = OUTPUT_RATE as usize * 2;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum State {
+    #[default]
+    Idle,
+    Connecting,
+    /// Input connected. Waiting for the first 1.5 seconds.
+    Prebuffering,
+    Playing,
+    /// The worker ran out of PCM. Wait for a fresh 1.5 seconds.
+    Rebuffering,
+    Failed(Failure),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Status {
+    pub state: State,
+    pub audio: Option<AudioInfo>,
+    pub buffered_frames: usize,
+}
+
+struct Buffer {
+    state: State,
+    audio: Option<AudioInfo>,
+    pcm: VecDeque<Stereo>,
+    eof: bool,
+}
+
+struct Shared {
+    buffer: Mutex<Buffer>,
+    space: Condvar,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Buffer> {
+        self.buffer.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Mixer handle. Each connect gets a fresh queue so a late read from an old
+/// URL cannot publish PCM or failure status into a replacement attempt.
+#[derive(Default)]
+pub struct Slot {
+    shared: Option<Arc<Shared>>,
+}
+
+impl Slot {
+    pub fn connect(&mut self) -> SlotWorker {
+        self.stop();
+        let shared = Arc::new(Shared {
+            buffer: Mutex::new(Buffer {
+                state: State::Connecting,
+                audio: None,
+                pcm: VecDeque::with_capacity(PCM_CAPACITY),
+                eof: false,
+            }),
+            space: Condvar::new(),
+        });
+        self.shared = Some(Arc::clone(&shared));
+        SlotWorker { shared }
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(shared) = self.shared.take() {
+            shared.lock().state = State::Idle;
+            shared.space.notify_one();
+        }
+    }
+
+    pub fn status(&self) -> Status {
+        self.shared.as_ref().map_or_else(Status::default, |s| {
+            let b = s.lock();
+            Status {
+                state: b.state,
+                audio: b.audio,
+                buffered_frames: b.pcm.len(),
+            }
+        })
+    }
+
+    /// Copy available audio, zero-fill the remainder, and return the number
+    /// copied. The receiver mixer can use this boundary to fade to RF noise.
+    pub fn pull(&self, output: &mut [Stereo]) -> usize {
+        let mut count = 0;
+        if let Some(shared) = &self.shared {
+            let mut b = shared.lock();
+            if b.state == State::Playing {
+                count = output.len().min(b.pcm.len());
+                for (dst, frame) in output.iter_mut().zip(b.pcm.drain(..count)) {
+                    *dst = frame;
+                }
+                if b.eof && b.pcm.is_empty() {
+                    b.state = State::Failed(Failure::EndOfStream);
+                } else if count < output.len() {
+                    b.state = State::Rebuffering;
+                }
+                if count > 0 {
+                    shared.space.notify_one();
+                }
+            }
+        }
+        output[count..].fill([0.0; 2]);
+        count
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// The connection owner moves this handle onto its slot thread. Use
+/// `fail` for connection setup errors and `run` once audio bytes are ready.
+pub struct SlotWorker {
+    shared: Arc<Shared>,
+}
+
+impl SlotWorker {
+    pub fn fail(self, reason: Failure) {
+        self.finish(reason);
+    }
+
+    /// Pull from the checked stream body, after ICY removal or TS demuxing.
+    /// The reader must enforce transport deadlines. A pending read can take
+    /// until that deadline to notice cancellation. A PCM wait wakes on stop.
+    /// Clean EOF returns Ok and lets already playable PCM drain.
+    pub fn run(self, source: impl Read + Send) -> Result<(), Failure> {
+        {
+            let mut b = self.shared.lock();
+            if b.state == State::Idle {
+                return Err(Failure::Cancelled);
+            }
+            b.state = State::Prebuffering;
+        }
+        let result = decode::run(source, &self);
+        self.finish(result.err().unwrap_or(Failure::EndOfStream));
+        result
+    }
+
+    fn finish(&self, reason: Failure) {
+        let mut b = self.shared.lock();
+        if b.state == State::Idle {
+            return;
+        }
+        if reason == Failure::EndOfStream && b.state == State::Playing && !b.pcm.is_empty() {
+            b.eof = true;
+        } else {
+            b.pcm.clear();
+            b.state = State::Failed(reason);
+        }
+    }
+
+    pub(super) fn cancelled(&self) -> bool {
+        self.shared.lock().state == State::Idle
+    }
+
+    pub(super) fn rate_correction(&self, audio: AudioInfo) -> Result<f64, Failure> {
+        let mut b = self.shared.lock();
+        if b.state == State::Idle {
+            return Err(Failure::Cancelled);
+        }
+        b.audio = Some(audio);
+        Ok(if b.state == State::Playing {
+            correction(b.pcm.len())
+        } else {
+            1.0
+        })
+    }
+
+    fn writable_buffer(&self) -> Result<MutexGuard<'_, Buffer>, Failure> {
+        let b = self
+            .shared
+            .space
+            .wait_while(self.shared.lock(), |b| {
+                b.state != State::Idle && b.pcm.len() == PCM_CAPACITY
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        if b.state == State::Idle {
+            Err(Failure::Cancelled)
+        } else {
+            Ok(b)
+        }
+    }
+
+    pub(super) fn wait_for_space(&self) -> Result<(), Failure> {
+        self.writable_buffer().map(drop)
+    }
+
+    pub(super) fn write(&self, mut frames: &[Stereo]) -> Result<(), Failure> {
+        while !frames.is_empty() {
+            let mut b = self.writable_buffer()?;
+            let count = frames.len().min(PCM_CAPACITY - b.pcm.len());
+            let (batch, rest) = frames.split_at(count);
+            b.pcm.extend(batch.iter().copied());
+            if b.pcm.len() >= PREBUFFER_FRAMES {
+                b.state = State::Playing;
+            }
+            frames = rest;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for SlotWorker {
+    fn drop(&mut self) {
+        // The owner can abandon an attempt before it has opened a reader.
+        let mut b = self.shared.lock();
+        if !b.eof && !matches!(b.state, State::Idle | State::Failed(_)) {
+            b.state = State::Failed(Failure::Cancelled);
+            b.pcm.clear();
+        }
+    }
+}
+
+// A 100 ms surplus increases the input step by 500 ppm. This leaves
+// headroom for packet bursts, and caps the pitch adjustment at 0.1%.
+pub(super) fn correction(fill: usize) -> f64 {
+    let error_seconds = (fill as f64 - PREBUFFER_FRAMES as f64) / f64::from(OUTPUT_RATE);
+    1.0 + (error_seconds * 0.005).clamp(-0.001, 0.001)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{thread, time::Duration};
+
+    #[test]
+    fn thresholds_silence_and_recovery() {
+        let mut slot = Slot::default();
+        assert_eq!(slot.status().state, State::Idle);
+        let w = slot.connect();
+        assert_eq!(slot.status().state, State::Connecting);
+        w.shared.lock().state = State::Prebuffering;
+        let bulk = vec![[0.5, -0.5]; PREBUFFER_FRAMES - 1];
+        for waiting in [State::Prebuffering, State::Rebuffering] {
+            w.write(&bulk).unwrap();
+            assert_eq!(slot.status().state, waiting);
+            let mut probe = [[1.0; 2]; 4];
+            assert_eq!(slot.pull(&mut probe), 0);
+            assert_eq!(probe, [[0.0; 2]; 4]);
+            w.write(&[[0.25; 2]]).unwrap();
+            assert_eq!(slot.status().state, State::Playing);
+            let mut block = vec![[2.0; 2]; PREBUFFER_FRAMES + 1];
+            assert_eq!(slot.pull(&mut block), PREBUFFER_FRAMES);
+            assert_eq!(&block[..bulk.len()], &bulk[..]);
+            assert_eq!(&block[bulk.len()..], &[[0.25; 2], [0.0; 2]]);
+            assert_eq!(slot.status().state, State::Rebuffering);
+        }
+        w.fail(Failure::Connection);
+        assert_eq!(slot.status().state, State::Failed(Failure::Connection));
+        slot.stop();
+        assert_eq!(slot.status(), Status::default());
+    }
+
+    #[test]
+    fn full_ring_backpressure_preserves_order_and_retune_cancels_waiter() {
+        let mut slot = Slot::default();
+        let w = slot.connect();
+        let mut input = vec![[0.5; 2]; PCM_CAPACITY];
+        input[0] = [1.0; 2];
+        w.write(&input).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let producer = thread::spawn(move || {
+            w.write(&[[0.25; 2]]).unwrap();
+            tx.send(()).unwrap();
+            w.write(&[[0.125; 2]])
+        });
+        assert_eq!(slot.status().buffered_frames, PCM_CAPACITY);
+        let mut first = [[0.0; 2]; 1];
+        assert_eq!(slot.pull(&mut first), 1);
+        assert_eq!(first, [[1.0; 2]]);
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(slot.status().buffered_frames, PCM_CAPACITY);
+        let fresh = slot.connect();
+        assert_eq!(producer.join().unwrap(), Err(Failure::Cancelled));
+        assert_eq!(slot.status().buffered_frames, 0);
+        assert_eq!(slot.status().state, State::Connecting);
+        drop(fresh);
+        assert_eq!(slot.status().state, State::Failed(Failure::Cancelled));
+    }
+
+    #[test]
+    fn clean_eof_drains_once_and_decoder_errors_drop_queued_audio() {
+        let mut slot = Slot::default();
+        let frames = vec![[0.25; 2]; PREBUFFER_FRAMES];
+        let w = slot.connect();
+        w.write(&frames).unwrap();
+        w.finish(Failure::EndOfStream);
+        drop(w);
+        assert_eq!(slot.status().state, State::Playing);
+        let mut block = vec![[0.0; 2]; frames.len()];
+        assert_eq!(slot.pull(&mut block), frames.len());
+        assert_eq!(block, frames);
+        assert_eq!(slot.status().state, State::Failed(Failure::EndOfStream));
+        let w = slot.connect();
+        w.write(&frames).unwrap();
+        w.fail(Failure::InvalidAudio);
+        assert_eq!(slot.status().buffered_frames, 0);
+        assert_eq!(slot.status().state, State::Failed(Failure::InvalidAudio));
+        assert_eq!(
+            Failure::InvalidAudio.bad_url_for(),
+            Some(Duration::from_secs(3600))
+        );
+        assert_eq!(Failure::Connection.bad_url_for(), None);
+    }
+}
