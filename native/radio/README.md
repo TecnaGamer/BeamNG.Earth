@@ -28,8 +28,11 @@ PCM lock and never allocate. `stream::fixture` (feature `fixture`, never in a re
 memory once (tests, `radio-probe --fixture`, `live-serve --radio-fixture`): a name grammar, no disk access after the
 start, a resolver that answers one public address that is never dialled, and for long simulations a virtual clock
 with a live HLS playlist. Request budgets: an open's traversal (redirects, playlists, entries, the HLS master and
-media playlists) has 48 requests; HLS playback has no lifetime cap, only a rolling 120 fetches a minute with up to 8
-requests each.
+media playlists) has 48 requests; HLS playback has no lifetime cap, each fetch up to 8 wire requests. Every wire
+request (redirect hops and idle-connection replays included) is charged to its checked destination host's rolling
+minute, shared by all slots and kept across reopens (limits.rs): 60 a minute outside HLS playback, for HLS a ceiling
+from the stream's cadence (`station::hls_ceiling`: 2 x (segments + reloads a minute) + 30, e.g. 510 for 0.5 s
+segments, 90 for 6 s), never above 600. A full budget waits within the request's deadline, never fails a stream.
 
 ## Directory and tuner limits
 

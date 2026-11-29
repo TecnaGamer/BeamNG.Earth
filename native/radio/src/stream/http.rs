@@ -82,6 +82,8 @@ pub struct Attempt<'g, T: Transport = TcpTransport, R = SystemResolver> {
     budget: RequestBudget,
     rate: Rate,
     last_response: Option<Arc<ResponseUrls>>,
+    /// the rolling wire requests a minute this attempt may bring a destination host to (shared over all slots)
+    request_ceiling: usize,
 }
 impl Attempt<'static, TcpTransport, SystemResolver> {
     pub fn new(request_quota: u32) -> io::Result<Self> {
@@ -110,6 +112,7 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
             budget: RequestBudget(request_quota),
             rate,
             last_response: None,
+            request_ceiling: OPEN_REQUESTS_PER_MIN,
         })
     }
     pub fn requests_left(&self) -> u32 {
@@ -135,14 +138,27 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         }
         self.idle.push_back(wire);
     }
-    /// The transport's clock (HLS pacing).
-    pub(super) fn now(&self) -> Instant {
-        self.transport.now()
+    /// Set the request budget to `n` (each HLS fetch during playback gets its own: the open's budget bounds the
+    /// traversal, the shared per-host rolling rate bounds the playback).
+    pub(super) fn budget_fetch(&mut self, n: u32) {
+        self.budget.0 = n;
     }
-    /// Raise the request budget to at least `n` (each HLS fetch during playback: the open's budget bounds the
-    /// traversal, the station's rolling request rate bounds the playback).
-    pub(super) fn ensure_requests(&mut self, n: u32) {
-        self.budget.0 = self.budget.0.max(n);
+    /// The rolling per-host ceiling for this attempt's wire requests (HLS: from the stream's cadence).
+    pub(super) fn set_request_ceiling(&mut self, n: usize) {
+        self.request_ceiling = n;
+    }
+    /// Charge one wire request to the destination host's shared rolling budget, waiting (on the transport's clock,
+    /// within the request's deadline, waking on stop) while it is full.
+    fn charge_wire(&self, url: &StreamUrl, end: Option<Instant>) -> io::Result<()> {
+        loop {
+            let now = self.transport.now();
+            let wait = self.slot.limits().charge_request(url.host(), now, self.request_ceiling);
+            let Some(t) = wait else { return Ok(()) };
+            if let Some(end) = end {
+                before(t, end)?;
+            }
+            self.wait_until(t)?;
+        }
     }
     /// Wait on the transport's clock (an HLS reload), waking early on stop.
     pub(super) fn pause(&self, span: Duration) -> io::Result<()> {
@@ -284,6 +300,7 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
             url.request_target(),
             url.authority()
         );
+        self.charge_wire(url, end)?;
         let write_end = self.deadline(CONNECT, end);
         self.slot.cancel.check()?;
         let result = wire

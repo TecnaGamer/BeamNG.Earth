@@ -164,7 +164,8 @@ A build without the `radio` feature ignores them; they are never read as weather
   pls / m3u, HLS with TS demux, ICY titles cleaned), decodes into the slot's 2 s ring. A failed slot is retried after
   2, 5, 15, 30 and 60 s with the next URL first, then stays failed until its key or URLs change; a minute of healthy
   playback gives the retries back. HLS has no lifetime request cap: the open's traversal is bounded (48 requests),
-  playback by a rolling 120 fetches a minute (a two-hour simulated live session is a test).
+  playback by a per-host rolling budget of wire requests shared by all slots, its ceiling from the stream's cadence
+  (native/radio README; tests: a two-hour simulated session, and 0.5 s segments played without a miss).
 - **The mix:** the worker's `Mixer` sums the voices at their gains (each ramped over 150 ms: the handoff crossfade with
   both decoders running; a warm voice decodes at gain 0), runs the receiver (`radio::dsp`: FM blend, hiss, AM band,
   heterodyne, soft mute, tone), then scales by music x vol, the fade and the ducks. A stream underrun ramps that voice

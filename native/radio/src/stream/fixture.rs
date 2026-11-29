@@ -64,6 +64,7 @@ struct Live {
     name: String,
     segment: Arc<[u8]>,
     target_s: u64,
+    segment_ms: u64,
 }
 
 struct Files {
@@ -112,13 +113,19 @@ impl FixtureTransport {
     }
 
     /// A simulated session: a virtual clock (every wait returns at once and moves it), and `name` a live HLS media
-    /// playlist of the clock's last five `target_s` segments, `lseg<sequence>.aac`, each serving `segment`.
-    pub fn simulated_live_hls(name: &str, segment: Vec<u8>, target_s: u64) -> Self {
+    /// playlist (target duration `target_s`) of the clock's last ten segments of `segment_ms` each,
+    /// `lseg<sequence>.aac`, each serving `segment`.
+    pub fn simulated_live_hls(name: &str, segment: Vec<u8>, target_s: u64, segment_ms: u64) -> Self {
         Self(Arc::new(Files {
             files: BTreeMap::new(),
             looped: false,
             clock: Some((Instant::now(), Mutex::new(Duration::ZERO))),
-            live: Some(Live { name: name.to_owned(), segment: Arc::from(segment), target_s: target_s.max(1) }),
+            live: Some(Live {
+                name: name.to_owned(),
+                segment: Arc::from(segment),
+                target_s: target_s.max(1),
+                segment_ms: segment_ms.clamp(1, target_s.max(1) * 1000),
+            }),
             requests: AtomicU64::new(0),
         }))
     }
@@ -173,27 +180,29 @@ impl Transport for FixtureTransport {
 }
 
 impl Files {
-    fn now_s(&self) -> u64 {
-        self.clock.as_ref().map_or(0, |(_, d)| d.lock().unwrap_or_else(|e| e.into_inner()).as_secs())
+    fn now_ms(&self) -> u64 {
+        self.clock.as_ref().map_or(0, |(_, d)| d.lock().unwrap_or_else(|e| e.into_inner()).as_millis() as u64)
     }
 
     /// The live playlist or one of its segments.
     fn live(&self, name: &str) -> Option<(Arc<[u8]>, &'static str)> {
         let live = self.live.as_ref()?;
         if name == live.name {
-            let newest = self.now_s() / live.target_s;
-            let first = newest.saturating_sub(4);
+            let newest = self.now_ms() / live.segment_ms;
+            let first = newest.saturating_sub(9);
             let mut m = format!(
                 "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{}\n#EXT-X-MEDIA-SEQUENCE:{first}\n",
                 live.target_s
             );
             for k in first..=newest {
-                m.push_str(&format!("#EXTINF:{}.0,\nlseg{k}.aac\n", live.target_s));
+                m.push_str(&format!("#EXTINF:{:.3},\nlseg{k}.aac\n", live.segment_ms as f64 / 1000.0));
             }
             return Some((Arc::from(m.into_bytes()), "application/vnd.apple.mpegurl"));
         }
         let k: u64 = name.strip_prefix("lseg")?.strip_suffix(".aac")?.parse().ok()?;
-        (k <= self.now_s() / live.target_s).then(|| (live.segment.clone(), "audio/aac"))
+        // (a segment that left the window is gone: a reader that fell behind misses it)
+        let newest = self.now_ms() / live.segment_ms;
+        (k <= newest && k + 9 >= newest).then(|| (live.segment.clone(), "audio/aac"))
     }
 }
 
