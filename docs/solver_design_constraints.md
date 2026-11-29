@@ -29,8 +29,10 @@ These apply to every change.
 The map gives these; the solve must meet every one exactly (#119).
 
 1. **Joins.** Roads the map joins meet at one height. A join is a map node both roads share, at that node's place (#119), never two lines merely lying near each other.
-   - The node's place is read from where the lines meet: the end of one on the other nearest the node, within 6 m (`NODE_M`). The node positions come from the map's connector fractions, which can place one node metres apart on two short ways (#135).
-   - Any node of both counts, not only the one nearest the end. Example: Barcelona's bus depot, where an aisle meets a ramp loop at its second-to-last node, 0.45 m from its end.
+   - Joins come from the node graph alone (#142): two roads meet at every map node they share, and nowhere else. Geometry only places the meeting on each line. Two parts of one way meet end to end (one road going on), and a road with no known nodes (a busway the OpenStreetMap import adds) meets where a point of its line lies on the other's within 5 cm.
+   - The node's place is where the lines meet within 6 m (`NODE_M`) of where each places it: an end of one on the other there, else the lines' nearest approach. The node positions come from the map's connector fractions, which can place one node metres apart on two short ways (#135). A node of both whose lines do not come within 2.5 m by it is no join, and is logged.
+   - A contact within 6 m of a join along both lines is that join, drawn (Perth: two streets leaving one node drawn 2 m apart, crossing 2.8 m on).
+   - Every other contact is a crossing: the lines crossing in plan, or an end lying on the other's line (a touch). A touch is dropped where the same road, going on, crosses that line there (one contact found from two pieces), or where the road changes level against the other at that end (Porte Maillot's two portals side by side).
 2. **Clearances.** Where two roads cross at different levels, the upper clears the lower by at least its headroom plus the upper's structure (`gradeshapes.clearance_need`):
    - The headroom is the lower road's mapped `maxheight` where it has one. A car park aisle (`service=parking_aisle`, Overture's subclass `parking_aisle`) without a sign has a car's 2.3 m (the user, #135: car parks are signed 2.0–2.3 m). Otherwise 4.0 m for a road and 6.0 m for a track. Each gets a 0.15 m margin on top.
    - The structure is a deck's depth by its span, a rail deck's 1.68 m, or a tunnel's 1.0 m cover.

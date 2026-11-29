@@ -46,8 +46,6 @@ from collections import OrderedDict, namedtuple
 
 import numpy as np
 
-import dmath
-
 import dnp
 import findground
 import gradelaw
@@ -63,11 +61,7 @@ JOIN_M = 2.5                # m: two parts' ends (or an end and another's line) 
 NODE_M = 6.0                # m: a map node of both this near where they meet is that meeting (_mapped_at)
 NODE_EPS_M = 0.05           # m: two lines' points this close are one map node (a road whose nodes are not known: both
 #                             drawn from OpenStreetMap's coordinates of it, which agree to a centimetre)
-CROSS_END_M = 2.0           # m: a crossing this near either part's end is a joint, not a separation
-MERGE_DEG = 40.0            # deg: a deck's end on another deck's line at another level meets it only along it (a ramp's
-                            # merge or diverge, its gore's taper: Vienna's A23 at 29 deg, Gravelly Hill's links at 6) and
-                            # only if they do not cross; across it, it is over or under it (the High Five's level-1 links
-                            # ending under its level-4 flyovers at 55-89 deg)
+CROSS_END_M = 2.0           # m: a crossing this near either part's end is found as that end's contact
 STRUCTURES = ("deck", "rail_deck", "tunnel")
 # the game's decks (roads.py: MIN_BRIDGE_HEADROOM_M, BRIDGE_HEADROOM_MARGIN_M, deck_depth; grading sets them from there):
 # the vehicle height under the girders, its margin, and the deck's depth by its span (slab + girders)
@@ -567,189 +561,96 @@ def one_part(members):
     return [m for n, m in enumerate(members) if n not in drop] if drop else members
 
 
-def _end_meets(net, e, se, o, so, crossed):
-    """Whether member e's end (at arc length se) on member o's line (at so) is where they meet. Two parts of one map
-    road meet where they lie (a road going on). Two roads meet only where the map joins them, a node of both at that
-    place (_mapped_at), at any levels: a T, a ramp onto its road, a deck's end on the road it lands on; and between
-    two structures at different levels only end to end, or a deck merging along another deck (MERGE_DEG) that it does
-    not also cross. Not where they only lie near each other: two structures at different levels touching in plan (a
-    deck's or a tunnel's end over or under another's end or middle: a separation, not a joint, its clearance kept: in
-    Barcelona a level-2 service deck's ends lay on a level-1 one's ends in plan, taken for joints at both: 13 such in
-    one 14-deck system, most of its relaxed solve's shortfall); a deck's end over a road on the ground (four link
-    decks over the S1 at Breitenleer, no node of it, pulled down onto the motorway and it up to them; Wien
-    Hauptbahnhof's rail decks ending 0.5 m off the line of the busway they bridge, the busway held at the tracks'
-    height and 5.83 m under them at once); a road on the ground ending under a deck's middle (or over a tunnel's):
-    the High Five's secondary leaving its level-1 link's end 0.1 m off the line of a level-4 flyover 20 m over it,
-    taken for that flyover's end on it, ran a 290 m embankment down from the flyover's height along the street, and
-    the street under the next flyover met its deck. Two decks of one map road meet only end to end, never one's end
-    on the other's middle: a road passing
-    over itself (Kawazu's Nanadaru loop, a spiral of one road at levels 1 to 3, its level-2 deck ending right over
-    its level-1 deck on its heading where the level-3 one goes on) was taken for a merge, held at the deck under it
-    there and 8.35 m over it on the level-3 deck's start: the loop infeasible. A road's own lane sections meeting end
-    to end are a road going on, whatever levels the map gave them and whether or not their node sets share a node
-    (one carriageway's sections were tagged level 1 and 2 in Shanghai's Yan'an elevated road): taken for a
-    separation, their clearance contradicted their joint (12.7 m round a loop of four), an infeasible system left
-    as it was. crossed: e and o cross each other (a
-    road cannot meet the one it passes over or under a few metres on: Gravelly Hill's level-1 M6 deck under its
-    level-3 one at 29 deg, its end 5 m past their crossing)."""
-    me, mo = net.m[e], net.m[o]
-    one = _road_of(me) == _road_of(mo)
-    if _over(me, mo) is None:
-        return one or _mapped_at(net, e, se, o)
-    # (at two levels, two parts of one road meet end to end, as two decks of it do, never one's end on the other's
-    # middle: Pregerson's HOV connector loops over its own start on its level-2 deck; its ground part's start, under
-    # the deck's middle, was joined to the deck there, the deck held at the ground 12.7 m under it)
-    mapped = (one and min(so, net.L[o] - so) <= JOIN_M) or _mapped_at(net, e, se, o)
-    if mo.kind not in STRUCTURES or me.kind not in STRUCTURES or min(so, net.L[o] - so) <= JOIN_M:
-        return mapped
-    if me.kind == mo.kind == "deck" and not crossed and not one and mapped:
-        c = abs(float(dnp.dot(_tangent(net.lines[e], net.s[e], se), _tangent(net.lines[o], net.s[o], so))))
-        return c >= dmath.cos(math.radians(MERGE_DEG))
-    return False
+_NODES_APART = set()       # (each map node of two members whose lines do not meet by it, logged once a process)
 
 
-def _own_node(m, p):
-    """Member m's map node nearest point p, within NODE_M; None."""
-    if not m.node_xy:
-        return None
-    d, c = min((math.hypot(x - p[0], y - p[1]), c) for c, x, y in m.node_xy)
-    return c if d <= NODE_M else None
+def _meet(net, i, j, si0, sj0):
+    """(s on i, s on j, gap m): where lines i and j come nearest each other within NODE_M of arc length si0 on i and
+    sj0 on j: each one's points there (its vertices, and its point at that arc length) projected onto the other."""
+    best = None
+    for a, b, a0, b0, flip in ((i, j, si0, sj0, False), (j, i, sj0, si0, True)):
+        sa = net.s[a]
+        cand = [(float(sa[k]), net.lines[a][k]) for k in np.flatnonzero(np.abs(sa - a0) <= NODE_M).tolist()]
+        cand.append((float(a0), at_s(net.lines[a], sa, a0)))
+        for s_a, p in cand:
+            s_b, d = proj(net.lines[b], net.s[b], np.asarray(p, np.float64)[:2])
+            if abs(float(s_b) - b0) > NODE_M:
+                continue
+            if best is None or float(d) < best[2]:
+                best = (float(s_b), s_a, float(d)) if flip else (s_a, float(s_b), float(d))
+    return best
 
 
-def _goes_on(net, a, p):
-    """The other members member a's road goes on into at point p: a part of its own way with an end within JOIN_M of
-    p, or a road the map joins it to there (a's own node there one of theirs, lying there: at its end or on its middle,
-    a T)."""
-    w = way_of(net.m[a])
-    node = _own_node(net.m[a], p)
-    out = []
-    for c in net.near(a, JOIN_M):
-        lc = net.lines[c]
-        if len(lc) < 2:
-            continue
-        if way_of(net.m[c]) == w:
-            if min(math.hypot(*(lc[0] - p)), math.hypot(*(lc[-1] - p))) <= JOIN_M:
-                out.append(c)
-        elif node is not None and any(n == node and math.hypot(x - p[0], y - p[1]) <= NODE_M
-                                      for n, x, y in (net.m[c].node_xy or ())):
-            out.append(c)
-    return out
-
-
-def _node_of_both_at(mi, mj, q):
-    """Whether a map node of both members lies at point q (within JOIN_M on each: their nodes are placed along their
-    lines, _cell_nodes)."""
-    if not mi.node_xy or not mj.node_xy:
-        return False
-    at_i = {c for c, x, y in mi.node_xy if math.hypot(x - q[0], y - q[1]) <= JOIN_M}
-    return any(c in at_i and math.hypot(x - q[0], y - q[1]) <= JOIN_M for c, x, y in mj.node_xy)
-
-
-def _node_ends(net, i, j, ends):
-    """{k}: the ends (_pair_geometry's, by index) that a map node of both members marks as their meeting: of the ends
-    within NODE_M of a node of both on both lines (each node where it lies along each member: Member.node_xy, placed
-    from the map's connector fractions, metres apart on two short ways), the nearest that node. The node is the join;
-    the end's own place is where the lines meet. Barcelona's bus depot: a ground aisle meets a floor's ramp loop at its
-    second-to-last node, 0.45 m from its end, its last node joining two others: the end's own node the nearest
-    (_mapped_at), the meeting was missed and a 4.65 m clearance held across it (#135). Each node one end, the nearest:
-    a 2 m aisle between two roads it meets at its two nodes (Suedtiroler Platz) is not joined to either at both."""
-    mi, mj = net.m[i], net.m[j]
-    if not ends or not mi.node_xy or not mj.node_xy:
-        return set()
-    on_j = {}
-    for c, x, y in mj.node_xy:
-        on_j.setdefault(c, []).append((x, y))
-    out = set()
-    for c, x, y in mi.node_xy:
-        for xj, yj in on_j.get(c, ()):
-            si = float(proj(net.lines[i], net.s[i], np.array([x, y], np.float64))[0])
-            sj = float(proj(net.lines[j], net.s[j], np.array([xj, yj], np.float64))[0])
-            best = None
-            for k, (swap, se, so, _q) in enumerate(ends):
-                d = max(abs((so if swap else se) - si), abs((se if swap else so) - sj))
-                if d <= NODE_M and (best is None or d < best[0]):
-                    best = (d, k)
-            if best is not None:
-                out.add(best[1])
-    return out
-
-
-def _cross_through(a, b, tol=0.01):
-    """Plan crossings of polylines a and b through both, not where either only touches the other with an end of its
-    line: [q]."""
-    out = []
-    for _i, _j, _ta, _tb, h in _seg_hits(a, b):
-        h = np.asarray(h, np.float64)
-        if min(math.hypot(*(h - a[0])), math.hypot(*(h - a[-1])), math.hypot(*(h - b[0])),
-               math.hypot(*(h - b[-1]))) > tol:
-            out.append(h)
-    return out
-
-
-def _turns_beside(net, e, se, o, so):
-    """Whether member e's end (at arc length se) lying by member o's line (at so), not joined to it, is where one of
-    the two roads changes level beside the other: it goes on there (_goes_on: into a part of its own way, or a road the
-    map joins it to there) on the other side of the other's level or at it (a tunnel's portal where its road rises onto
-    a deck: under the other, then over it), and e's and o's lines do not cross through each other there (_cross_through:
-    a line only ending on the other is no crossing). No height is clear of the other at such
-    a point: it is no separation. Porte Maillot's primary left its tunnel straight onto a level-1 part, its portal 2.2 m
-    from a service road's own portal beside it; each of its two ends by the service road was a separation of its own,
-    the one point held 6.35 m over the service road and 5.15 m under it: its block had no answer. Suedtiroler Platz's
-    building passage opened onto a 2 m aisle into a car park's ring 2 m from its portal, Kawazu's deck landed on a
-    junction 2 m from the next one along a stub: the passage held 5.15 m under the ring, the deck 5.05 m over the road
-    leaving the next junction, joined to both through 2 m of road. Where e's and o's own lines cross, the contact is
-    kept (the map's contradiction, reported)."""
-    up = _over(net.m[e], net.m[o])
-    if up is None:
-        return False
-    flips = []
-    for a, sa, b, first in ((e, se, o, True), (o, so, e, False)):
-        if JOIN_M < sa < net.L[a] - JOIN_M:
-            continue
-        p = net.lines[a][0] if sa <= net.L[a] - sa else net.lines[a][-1]
-        for c in _goes_on(net, a, p):
-            u2 = _over(net.m[c], net.m[b]) if first else _over(net.m[b], net.m[c])
-            if u2 != up:
-                flips.append(p)
-                break
-    if not flips:
-        return False
-    q = flips[0]
-    # (a crossing there of what either goes on into is that pair's contact, found with it: Montfort Drive's bridge
-    # starting 1.4 m before LBJ's ramp deck crosses it, the ramp through the bridge, the street's ground part ending
-    # short of the ramp: the ground part held 6.35 m under the ramp and the bridge 6.35 m over it, at their one joint)
-    return not any(math.hypot(*(h - q)) <= NODE_M for h in _cross_through(net.lines[e], net.lines[o]))
-
-
-def _mapped_at(net, e, se, o):
-    """Whether the map joins members e and o where e's end (at arc length se) lies: a map node of both there (within
-    NODE_M), not one of both somewhere else. Suedtiroler Platz's primary ended on the middle of the Guertel's tunnel
-    under it, 1.8 m off its line; the two share a node, the tunnel's portal 100 m away, and were taken for joined there:
-    the square held at the tube's height and 5.15 m over it at once. Where both members' nodes are placed (node_xy), e's
-    node there (the nearest to it, within NODE_M) a node of o's lying there; where one's are not known (a busway the
-    OpenStreetMap import adds has no node ids), a point of e's line there within NODE_EPS_M of a point of o's (one map
-    node is one place)."""
-    me, mo = net.m[e], net.m[o]
-    q = np.array([np.interp(se, net.s[e], net.lines[e][:, 0]), np.interp(se, net.s[e], net.lines[e][:, 1])])
-    if me.node_xy and mo.node_xy:
-        # (e's own node there: the one of its nodes nearest the place, not any within NODE_M. Suedtiroler Platz's
-        # 2 m parking aisle between a building passage and the car park's ring had both its ends within NODE_M of both
-        # its nodes: each end was joined to both, the passage's end held at the ring's height and 5.15 m under it)
-        d, c = min((math.hypot(x - q[0], y - q[1]), c) for c, x, y in me.node_xy)
-        if d > NODE_M:
-            return False
-        return any(co == c and math.hypot(x - q[0], y - q[1]) <= NODE_M for co, x, y in mo.node_xy)
+def _coincide(net, e, se, o):
+    """Whether a point of member e's line by its end at se lies on a point of member o's line (within NODE_EPS_M: one
+    map node is one place): a join for a member whose map nodes are not known (a busway the OpenStreetMap import adds
+    has no node ids)."""
+    q = at_s(net.lines[e], net.s[e], se)
     le, lo = np.asarray(net.lines[e], np.float64)[:, :2], np.asarray(net.lines[o], np.float64)[:, :2]
-    pe = le[np.hypot(*(le - q).T) <= NODE_M]
-    po = lo[np.hypot(*(lo - q).T) <= NODE_M + NODE_EPS_M]
+    pe = le[np.hypot(*(le - q[:2]).T) <= NODE_M]
+    po = lo[np.hypot(*(lo - q[:2]).T) <= NODE_M + NODE_EPS_M]
     if not len(pe) or not len(po):
         return False
     return bool((np.hypot(pe[:, None, 0] - po[None, :, 0], pe[:, None, 1] - po[None, :, 1]) <= NODE_EPS_M).any())
 
 
+def _joins(net, i, j, ends):
+    """[(s on i, s on j)]: where the map's node graph joins members i and j, at any levels:
+    - at each map node both hold (Member.nodes), where their lines meet by it (_meet, within NODE_M of where each
+      places it: Member.node_xy, placed from the map's connector fractions, metres apart on two short ways);
+    - two parts of one way (its ground, deck and tunnel pieces, its lane sections) end to end: one road going on;
+    - a member whose nodes are not known (no node_xy) where an end's point lies on the other's (_coincide).
+    Nothing else: two lines lying near each other are not joined. A node of both whose lines do not meet by it is no
+    join, and is logged (the map's two ways and their node disagree)."""
+    mi, mj = net.m[i], net.m[j]
+    out = []
+    if mi.node_xy and mj.node_xy:
+        on_j = {}
+        for c, x, y in mj.node_xy:
+            on_j.setdefault(c, []).append((x, y))
+        for c, x, y in mi.node_xy:
+            for xj, yj in on_j.get(c, ()):
+                si0 = float(proj(net.lines[i], net.s[i], np.array([x, y], np.float64))[0])
+                sj0 = float(proj(net.lines[j], net.s[j], np.array([xj, yj], np.float64))[0])
+                # (where an end of either lies on the other by the node, there: Perth's two short ways place their
+                # node 3.3 m apart, the nearest approach of their lines beside the end where they meet)
+                by_end = [(max(abs(a - si0), abs(b - sj0)), a, b) for a, b in
+                          (((so, se) if swap else (se, so)) for swap, se, so, _q in ends)
+                          if abs(a - si0) <= NODE_M and abs(b - sj0) <= NODE_M]
+                if by_end:
+                    _d, a, b = min(by_end)
+                    out.append((a, b))
+                    continue
+                got = _meet(net, i, j, si0, sj0)
+                if got is None or got[2] > JOIN_M:
+                    key = (repr(mi.key), repr(mj.key), c)
+                    if key not in _NODES_APART and len(_NODES_APART) < 4096:
+                        _NODES_APART.add(key)
+                        log.warning("gradeshapes: map node %s of %s and %s, where their lines are %s apart: not "
+                                    "joined", c, mi.key, mj.key, "more than %.0f m" % NODE_M if got is None
+                                    else "%.1f m" % got[2])
+                    continue
+                out.append((got[0], got[1]))
+    else:
+        for swap, se, so, _q in ends:
+            e, o = (j, i) if swap else (i, j)
+            if _coincide(net, e, se, o):
+                out.append((so, se) if swap else (se, so))
+    if _road_of(mi) == _road_of(mj):
+        for swap, se, so, _q in ends:
+            o = i if swap else j
+            if min(so, net.L[o] - so) <= JOIN_M:
+                out.append((so, se) if swap else (se, so))
+    uniq = []
+    for si, sj in out:
+        if not any(abs(si - a) < 1.0 and abs(sj - b) < 1.0 for a, b in uniq):
+            uniq.append((si, sj))
+    return uniq
+
+
+
 def _pair_relations(net, i, j):
-    """Member i's joints and crossings with member j: [("join"|"cross", s on i, s on j, q)]. An end on the other's
-    line is a joint, or (_end_meets) between structures at different levels a crossing at that end."""
+    """Member i's joints and crossings with member j: [("join"|"cross", s on i, s on j, q)] (_pair_from)."""
     return _pair_from(net, i, j, *_pair_geometry(net, i, j))
 
 
@@ -774,50 +675,56 @@ def _pair_geometry(net, i, j):
     return hits, ends
 
 
-def _pair_from(net, i, j, hits, ends):
-    """_pair_relations from the pair's geometry (_pair_geometry's): what each contact is. An end a map node of both
-    marks (_node_ends) is a joint."""
+def _end_crossings(net, e, se, o):
+    """[(s on e, s on o, q)]: where member e's line, within CROSS_END_M + JOIN_M of its end at se, crosses member o's
+    line through (the crossings so near an end that _pair_geometry's hits leave them to the end's contact); not where
+    either line only touches the other with an end."""
+    s, L = net.s[e], float(net.L[e])
+    reach = CROSS_END_M + JOIN_M
+    k = np.flatnonzero((s >= se - reach) & (s <= se + reach))
+    if not len(k):
+        k = np.array([0 if se <= L / 2 else len(s) - 1])
+    lo, hi = max(0, int(k.min()) - 1), min(len(s) - 1, int(k.max()) + 1)
     out = []
-    marked = _node_ends(net, i, j, ends)
-    for k, (swap, se, so, q) in enumerate(ends):
+    for a_i, b_j, ta, tb, q in _seg_hits(net.lines[e][lo:hi + 1], net.lines[o]):
+        sa = float(s[lo + a_i] + ta * (s[lo + a_i + 1] - s[lo + a_i]))
+        sb = float(net.s[o][b_j] + tb * (net.s[o][b_j + 1] - net.s[o][b_j]))
+        if min(sa, L - sa) > NODE_EPS_M and min(sb, float(net.L[o]) - sb) > NODE_EPS_M:
+            out.append((sa, sb, np.asarray(q, np.float64)))
+    return out
+
+
+def _pair_from(net, i, j, hits, ends):
+    """_pair_relations from the pair's geometry (_pair_geometry's): the joins of the map's node graph (_joins), and the
+    contacts that are no join, each away from a join (NODE_M along both):
+    - "cross": the two lines cross through each other in plan (hits; by an end, _end_crossings);
+    - "touch": an end lies on the other's line (within JOIN_M), the two carriageways over each other there, the lines
+      not crossing (Suedtiroler Platz's street ending 1.8 m off the line of the tube under it). The network keeps it
+      unless its road crosses the same road there (network.build: one contact found from two pieces of one road).
+    Which is over, and whether a contact gets a clearance, is the layers' (grade3d.layers): near a join, the network's
+    Reach. #142: the joins read from the node graph, not from where lines lie near each other, checked against the
+    node nearest an end."""
+    joins = _joins(net, i, j, ends)
+    out = [(j, "join", si, sj, at_s(net.lines[i], net.s[i], si)[:2]) for si, sj in joins]
+
+    # (a contact within NODE_M of a join along both is that join, drawn: two lines placed from one map node metres
+    # apart cross each other by it. Perth: two streets from one node, drawn 2 m apart there, crossing 2.8 m on)
+    def taken(si, sj):
+        return (any(abs(si - a) <= NODE_M and abs(sj - b) <= NODE_M for a, b in joins)
+                or any(r_[1] != "join" and abs(r_[2] - si) < 1.0 and abs(r_[3] - sj) < 1.0 for r_ in out))
+
+    near = []
+    for swap, se, so, _q in ends:
         e, o = (j, i) if swap else (i, j)
-        if k in marked or _end_meets(net, e, se, o, so, bool(hits)):
-            kind = "join"
-        elif _turns_beside(net, e, se, o, so):
-            continue
-        else:
-            kind = "cross"
-        out.append((j, kind, so if swap else se, se if swap else so, q))
-    # (one joint found from both its parts' ends once)
-    uniq = []
-    for r_ in out:
-        if not any(u[0] == r_[0] and u[1] == r_[1] and abs(u[2] - r_[2]) < 1.0 and abs(u[3] - r_[3]) < 1.0
-                   for u in uniq):
-            uniq.append(r_)
-    out[:] = uniq
-    up = _over(net.m[i], net.m[j])
-    for si, sj, q in hits:
-        if any(r_[0] == j and r_[1] in ("cross", "join") and abs(r_[2] - si) < 1.0 for r_ in out):
-            continue                        # (on a vertex: found on both its segments)
-        if _node_of_both_at(net.m[i], net.m[j], q):
-            # (the map joins them where they cross: one height, whatever their layers. A car park's floors mapped as
-            # layers 1 and 2, no bridge, each crossing the aisles of the floor under it at a node of both (Barcelona's
-            # bus depot by Carrer de Santander): held 6.35 m over the aisle they meet, the block had no answer)
-            out.append((j, "join", si, sj, q))
-            continue
-        if up is not None and net.m[i].kind in STRUCTURES and net.m[j].kind in STRUCTURES:
-            # (a crossing nearer a joint of the same two structures than the clearance takes at their grade, along both
-            # to it, is that joint: one stretch of road meeting itself at a shallow angle, not one over the other, which
-            # the joint holds at one height and the clearance at several metres apart: _stacked's rule. Only between
-            # two structures: both heights are the shape's, the joint an equation. A deck's end on a road on the
-            # ground is no equation (the road's own height is read, the deck's end weighs where it meets it), and a
-            # deck that crosses that road a metre or two before its end is over it)
-            u, d = (i, j) if up == "i" else (j, i)
-            need = clearance_need(net, u, d, q)
-            g = max(deck_grade(net.m[i]), deck_grade(net.m[j]))
-            if any(r_[0] == j and r_[1] == "join" and abs(r_[2] - si) + abs(r_[3] - sj) < need / g for r_ in out):
-                continue
-        out.append((j, "cross", si, sj, q))
+        for se_, so_, q in _end_crossings(net, e, se, o):
+            near.append(((so_, se_) if swap else (se_, so_)) + (q,))
+    for si, sj, q in list(hits) + near:
+        if not taken(si, sj):
+            out.append((j, "cross", si, sj, q))
+    for swap, se, so, q in ends:
+        si, sj = (so, se) if swap else (se, so)
+        if not taken(si, sj):
+            out.append((j, "touch", si, sj, q))
     return [r_[1:] for r_ in out]
 
 
