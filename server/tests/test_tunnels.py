@@ -559,20 +559,22 @@ class LanesInBoxTest(unittest.TestCase):
             tp._raw_ground = lambda xy: np.full(len(xy), ground_z)
         return tp
 
-    def _net(self, tp):
+    def _net(self, tp, th):
         main = roads.Spec(7.0, "paved", False, "motorway", False)
         bore = ("bore", 0)
         pool = {bore: (main, np.array([[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]]))}
-        tp._tls.staged = {bore: ([(0, 2, 1)], {0: (1, 5.0, None, None, None)}, True, {}, None, True)}
+        tp._tls.staged = {bore: ([(0, 2, 2 if th > 6 else 1)], {0: (1, th, None, (True, True), None)}, True, {}, None,
+                                 True)}
         return [bore], pool, {bore: np.array([-5.0, -5.0, -5.0])}, [np.array([-5.0, -5.0, -5.0])]
 
-    def _check(self, tp, ground):
-        comp, pool, uwf, zs = self._net(tp)
+    def _check(self, tp, ground, th=roadmesh.TUNNEL_H):
+        # (a full tube by default, its roof 1.8 m: the blocks raise no ground over it)
+        comp, pool, uwf, zs = self._net(tp, th)
         return tp._lanes_in_box(comp, pool, uwf, zs, ground)
 
     def test_a_lane_under_the_roof_falls_back_one_over_it_or_on_foot_not(self):
         beside = {("svc", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}
-        for gz, want in ((-1.0, True), (0.5, False), (-4.9, False)):
+        for gz, want in ((-1.0, True), (2.0, False), (-4.9, False)):
             self.assertEqual(self._check(self._profiles(gz), beside), want, gz)
         tp = self._profiles(-1.0)
         self.assertFalse(self._check(tp, {("walk", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}),
@@ -596,8 +598,13 @@ class LanesInBoxTest(unittest.TestCase):
     def test_the_built_height_not_the_raw_terrain(self):
         # (the raw terrain over the roof, the road stage's cut taking the street under it)
         street = {("svc", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}
-        self.assertFalse(self._check(self._profiles(0.5), street), "on the raw terrain: over the roof")
-        self.assertTrue(self._check(self._profiles(0.5, built_z=-1.0), street), "as built: under it")
+        self.assertFalse(self._check(self._profiles(2.0), street), "on the raw terrain: over the roof")
+        self.assertTrue(self._check(self._profiles(2.0, built_z=-1.0), street), "as built: under it")
+
+    def test_over_a_low_box_the_blocks_raise_the_ground_over_its_roof(self):
+        # (arch_raise: ARCH_SOIL_MIN over a low box's roof, cut to its floor at its mouths: no lane under it)
+        street = {("svc", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}
+        self.assertFalse(self._check(self._profiles(-1.0), street, th=5.0))
 
 
 class DipForCrossingsTest(unittest.TestCase):
