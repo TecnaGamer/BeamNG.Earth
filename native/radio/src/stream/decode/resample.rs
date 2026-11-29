@@ -81,7 +81,7 @@ impl Resampler {
                 frame[0] += s[0] * w;
                 frame[1] += s[1] * w;
             }
-            self.output.push(frame);
+            self.output.push(frame.map(|s| s.clamp(-1.0, 1.0)));
         }
         self.history.drain(..input.len());
         &self.output

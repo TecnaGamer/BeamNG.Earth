@@ -133,7 +133,10 @@ impl<R: Read> Read for Pages<'_, R> {
                 Ok(true) => (),
                 Ok(false) => return Ok(0),
                 Err(e) => {
-                    let reason = *self.window.failure.get_or_init(|| Failure::from(e));
+                    let reason = *self
+                        .window
+                        .failure
+                        .get_or_init(|| self.window.input_error(e));
                     return Err(io::Error::other(reason));
                 }
             }

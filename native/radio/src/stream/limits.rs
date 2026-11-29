@@ -1,7 +1,9 @@
 //! Resource limits for a station attempt and for all live radio slots together.
 use std::collections::{HashMap, VecDeque};
 use std::io;
-use std::sync::{LazyLock, Mutex};
+use std::net::{Shutdown, TcpStream};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use super::playlist::{MAX_M3U8_BYTES, MAX_PLAYLIST_BYTES};
@@ -106,43 +108,122 @@ struct Host {
 }
 #[derive(Default)]
 pub(super) struct Limits {
-    slots: usize,
-    connects: VecDeque<Instant>,
+    slots: Vec<Arc<AtomicBool>>,
+    connects: VecDeque<(Instant, Arc<()>)>,
     hosts: HashMap<String, Host>,
     bad_urls: HashMap<String, Instant>,
 }
 pub(super) static GLOBAL: LazyLock<Mutex<Limits>> = LazyLock::new(Default::default);
 
-pub(super) struct Slot<'a>(&'a Mutex<Limits>);
+/// One tuning generation. Stop invalidates its permits even during DNS or connect,
+/// before there is a connected socket to shut down.
+#[derive(Default)]
+pub(super) struct Cancel {
+    slot_id: Arc<()>,
+    stopped: Arc<AtomicBool>,
+    sockets: Mutex<Vec<Weak<TcpStream>>>,
+}
+impl Cancel {
+    pub(super) fn for_slot(slot_id: Arc<()>) -> Self {
+        Self {
+            slot_id,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped.load(Ordering::Acquire)
+    }
+    pub(super) fn check(&self) -> io::Result<()> {
+        if self.stopped() {
+            Err(io::Error::new(
+                io::ErrorKind::ConnectionAborted,
+                "radio slot stopped",
+            ))
+        } else {
+            Ok(())
+        }
+    }
+    pub(super) fn watch(&self, socket: Option<TcpStream>) -> io::Result<Option<Arc<TcpStream>>> {
+        let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+        self.check()?;
+        let socket = socket.map(Arc::new);
+        if let Some(socket) = &socket {
+            sockets.retain(|s| s.strong_count() != 0);
+            sockets.push(Arc::downgrade(socket));
+        }
+        Ok(socket)
+    }
+    pub(super) fn stop(&self) {
+        self.stopped.store(true, Ordering::Release);
+        let mut sockets = self.sockets.lock().unwrap_or_else(|e| e.into_inner());
+        for socket in sockets.drain(..).filter_map(|s| s.upgrade()) {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+}
+
+pub(super) struct Slot<'a> {
+    shared: &'a Mutex<Limits>,
+    pub(super) cancel: Arc<Cancel>,
+}
 impl<'a> Slot<'a> {
-    pub(super) fn acquire(shared: &'a Mutex<Limits>) -> io::Result<Self> {
-        let mut limits = shared
-            .lock()
-            .map_err(|_| io::Error::other("radio limits unavailable"))?;
-        if limits.slots >= 3 {
+    pub(super) fn acquire(shared: &'a Mutex<Limits>, cancel: Arc<Cancel>) -> io::Result<Self> {
+        let mut limits = shared.lock().unwrap_or_else(|e| e.into_inner());
+        cancel.check()?;
+        limits.slots.retain(|s| !s.load(Ordering::Acquire));
+        if limits.slots.len() >= 3 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "radio slots busy",
             ));
         }
-        limits.slots += 1;
-        Ok(Self(shared))
+        limits.slots.push(cancel.stopped.clone());
+        Ok(Self { shared, cancel })
     }
     pub(super) fn limits(&self) -> std::sync::MutexGuard<'_, Limits> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.shared.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        self.limits().slots -= 1;
+        let mut limits = self.limits();
+        if let Some(i) = limits
+            .slots
+            .iter()
+            .position(|s| Arc::ptr_eq(s, &self.cancel.stopped))
+        {
+            limits.slots.swap_remove(i);
+        }
     }
 }
 
 impl Limits {
     /// Atomically reserve a dial, or return the earliest normal host-spacing retry.
-    pub(super) fn reserve(&mut self, host: &str, now: Instant) -> io::Result<Option<Instant>> {
+    pub(super) fn reserve(
+        &mut self,
+        host: &str,
+        now: Instant,
+        cancel: &Cancel,
+        hls: bool,
+    ) -> io::Result<Option<Instant>> {
+        cancel.check()?;
         self.connects
-            .retain(|t| now.saturating_duration_since(*t) < MINUTE);
+            .retain(|(t, _)| now.saturating_duration_since(*t) < MINUTE);
+        // Six of the twenty rolling-minute dials leave room for two other slots.
+        if hls
+            && self
+                .connects
+                .iter()
+                .filter(|(_, s)| Arc::ptr_eq(s, &cancel.slot_id))
+                .count()
+                >= 6
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "HLS slot connect budget",
+            ));
+        }
         self.hosts
             .retain(|_, h| h.next.is_some_and(|t| t + MAX_BACKOFF > now));
         if self.connects.len() >= 20 {
@@ -165,7 +246,7 @@ impl Limits {
             return Ok(Some(next));
         }
         h.next = Some(now + HOST_SPACING);
-        self.connects.push_back(now);
+        self.connects.push_back((now, cancel.slot_id.clone()));
         Ok(None)
     }
     pub(super) fn failed(&mut self, host: &str, now: Instant) {
@@ -190,57 +271,73 @@ impl Limits {
         }
         Ok(())
     }
-    pub(super) fn mark_bad(&mut self, url: &StreamUrl, now: Instant) {
+    pub(super) fn mark_bad(&mut self, requested: &StreamUrl, final_url: &StreamUrl, now: Instant) {
+        let requested = requested.to_string();
+        let final_url = final_url.to_string();
         self.bad_urls.retain(|_, until| *until > now);
-        // Bound decoder-failure memory independently of directory size.
-        if self.bad_urls.len() >= 1200 {
-            if let Some(oldest) = self
+        self.bad_urls.remove(&requested);
+        self.bad_urls.remove(&final_url);
+        let needed = 1 + usize::from(requested != final_url);
+        while self.bad_urls.len() + needed > 1200 {
+            let oldest = self
                 .bad_urls
                 .iter()
                 .min_by_key(|(_, t)| **t)
-                .map(|(k, _)| k.clone())
-            {
-                self.bad_urls.remove(&oldest);
-            }
+                .map(|(k, _)| k.clone());
+            let Some(oldest) = oldest else { break };
+            self.bad_urls.remove(&oldest);
         }
-        self.bad_urls.insert(url.to_string(), now + BAD_URL_TTL);
+        let until = now + BAD_URL_TTL;
+        if requested != final_url {
+            self.bad_urls.insert(final_url, until);
+        }
+        self.bad_urls.insert(requested, until);
     }
 }
 
-/// Token bucket in byte-nanoseconds. One second of burst credit covers packet
-/// boundaries. Idle time cannot build up a larger burst.
+/// Token bucket in byte-nanoseconds. Eight seconds at the base rate covers fast-start bursts.
 pub(super) struct Rate {
     credit: u64,
     updated: Instant,
+    per_sec: u64,
 }
 impl Rate {
     const SCALE: u64 = 1_000_000_000;
-    const FULL: u64 = BYTES_PER_SEC as u64 * Self::SCALE;
+    const FULL: u64 = 8 * BYTES_PER_SEC as u64 * Self::SCALE;
     pub(super) fn new(now: Instant) -> Self {
         Self {
             credit: Self::FULL,
             updated: now,
+            per_sec: BYTES_PER_SEC as u64,
         }
+    }
+    pub(super) fn set_flac(&mut self, flac: bool, now: Instant) {
+        self.refill(now);
+        self.per_sec = (if flac {
+            3 * BYTES_PER_SEC
+        } else {
+            BYTES_PER_SEC
+        }) as u64;
     }
     fn refill(&mut self, now: Instant) {
         let elapsed = now
             .saturating_duration_since(self.updated)
             .as_nanos()
-            .min(Self::SCALE as u128) as u64;
-        self.credit = (self.credit + elapsed * BYTES_PER_SEC as u64).min(Self::FULL);
+            .min(8 * Self::SCALE as u128) as u64;
+        self.credit = (self.credit + elapsed * self.per_sec).min(Self::FULL);
         self.updated = now;
     }
     pub(super) fn wait_for(&mut self, bytes: usize, now: Instant) -> Duration {
         self.refill(now);
         let needed = (bytes as u64 * Self::SCALE).saturating_sub(self.credit);
-        Duration::from_nanos(needed.div_ceil(BYTES_PER_SEC as u64))
+        Duration::from_nanos(needed.div_ceil(self.per_sec))
     }
     pub(super) fn charge(&mut self, bytes: usize, now: Instant) -> io::Result<()> {
         self.refill(now);
         self.credit = self
             .credit
             .checked_sub(bytes as u64 * Self::SCALE)
-            .ok_or_else(|| invalid("stream exceeds 64 KiB/s"))?;
+            .ok_or_else(|| invalid("stream exceeds average byte rate"))?;
         Ok(())
     }
 }

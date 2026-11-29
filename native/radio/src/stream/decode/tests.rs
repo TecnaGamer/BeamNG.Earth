@@ -339,3 +339,121 @@ fn ogg_relay_headers_can_precede_a_late_live_page() {
     assert_eq!(slot.connect().run(tone.as_slice()), Ok(()));
     assert_eq!(slot.status().state, State::Playing);
 }
+
+#[test]
+fn review_mid_frame_eof_drains_playable_pcm() {
+    let fixtures: &[(&str, &[u8])] = &[
+        ("mp3", include_bytes!("../../../tests/fixtures/tone.mp3")),
+        ("aac", include_bytes!("../../../tests/fixtures/tone.aac")),
+        ("ogg", include_bytes!("../../../tests/fixtures/tone.ogg")),
+        ("flac", include_bytes!("../../../tests/fixtures/tone.flac")),
+    ];
+    for &(name, data) in fixtures {
+        for percent in [37, 51, 63, 77, 91] {
+            let mut slot = Slot::default();
+            let result = slot.connect().run(&data[..data.len() * percent / 100]);
+            assert!(
+                matches!(result, Ok(()) | Err(Failure::EndOfStream)),
+                "{name} {percent}%: {result:?}"
+            );
+            let buffered = slot.status().buffered_frames;
+            if buffered > 0 {
+                assert_eq!(slot.status().state, State::Playing);
+                assert_eq!(slot.pull(&mut vec![[0.0; 2]; buffered]), buffered);
+            }
+            assert_eq!(
+                slot.status().state,
+                State::Failed(Failure::EndOfStream),
+                "{name} {percent}%"
+            );
+        }
+    }
+}
+
+fn random(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn review_resampler_fuzz_counts_and_bounds() {
+    let mut state = 0x9e37_79b9_7f4a_7c15;
+    for rate in [
+        8000, 11025, 12000, 16000, 22050, 24000, 32000, 37800, 44056, 44100, 47250, 48000, 50000,
+        64000, 88200, 96000, 8001, 95999,
+    ] {
+        let mut r = Resampler::new(rate);
+        let (mut count, mut ideal) = (0, 0.0);
+        for _ in 0..64 {
+            let len = 1 + (random(&mut state) % 256) as usize;
+            let correction = 0.999 + (random(&mut state) % 2001) as f64 * 1e-6;
+            let input: Vec<_> = (0..len)
+                .map(|_| {
+                    if random(&mut state) & 1 == 0 {
+                        [1.0, -1.0]
+                    } else {
+                        [-1.0, 1.0]
+                    }
+                })
+                .collect();
+            let frames = r.process(&input, correction);
+            assert!(frames.iter().flatten().all(|s| (-1.0..=1.0).contains(s)));
+            count += frames.len();
+            ideal += len as f64 * f64::from(OUTPUT_RATE) / f64::from(rate) / correction;
+        }
+        count += r.finish(1.0).len();
+        assert!((count as f64 - ideal).abs() < 3.0, "{rate}");
+    }
+}
+
+#[test]
+fn review_resampler_count_drift_table() {
+    for fixed in [true, false] {
+        let mut state = 0x9e37_79b9_7f4a_7c15;
+        for rate in [8000, 22050, 44100, 48000, 96000] {
+            let mut r = Resampler::new(rate);
+            let (mut count, mut ideal) = (0, 0.0);
+            for _ in 0..20_000 {
+                let len = 1 + (random(&mut state) % 256) as usize;
+                let correction = if fixed {
+                    1.0
+                } else {
+                    0.999 + (random(&mut state) % 2001) as f64 * 1e-6
+                };
+                count += r.schedule(len, correction).0;
+                ideal += len as f64 * f64::from(OUTPUT_RATE) / f64::from(rate) / correction;
+            }
+            count += r.finish(1.0).len();
+            assert!(
+                (count as f64 - ideal).abs() < 3.0,
+                "{rate} {fixed}: {count} vs {ideal}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mid_frame_eof_after_prebuffer_drains_the_complete_tone() {
+    let tone = include_bytes!("../../../tests/fixtures/tone.aac");
+    let mut clean = Slot::default();
+    clean.connect().run(tone.as_slice()).unwrap();
+    let frames = clean.status().buffered_frames;
+    assert!(frames >= PREBUFFER_FRAMES);
+    let mut expected = vec![[0.0; 2]; frames];
+    assert_eq!(clean.pull(&mut expected), frames);
+
+    let mut truncated = Slot::default();
+    let body = tone.as_slice().chain(&tone[..12]);
+    let result = truncated.connect().run(body);
+    assert!(matches!(result, Ok(()) | Err(Failure::EndOfStream)));
+    assert_eq!(truncated.status().buffered_frames, frames);
+    let mut actual = vec![[0.0; 2]; frames];
+    assert_eq!(truncated.pull(&mut actual), frames);
+    assert_eq!(actual, expected);
+    assert_eq!(
+        truncated.status().state,
+        State::Failed(Failure::EndOfStream)
+    );
+}

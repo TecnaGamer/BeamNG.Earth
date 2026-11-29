@@ -3,8 +3,13 @@
 //! only protects queue copies and status. No I/O or DSP runs under it.
 
 use super::decode::{self, AudioInfo, Failure, Stereo, OUTPUT_RATE};
+use super::{
+    http::{Attempt, TcpTransport, Transport},
+    limits::{Cancel, GLOBAL},
+};
+use crate::urlrule::{Resolver, SystemResolver};
 use std::collections::VecDeque;
-use std::io::Read;
+use std::io::{self, Read};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 pub const PREBUFFER_FRAMES: usize = OUTPUT_RATE as usize * 3 / 2;
@@ -40,6 +45,7 @@ struct Buffer {
 struct Shared {
     buffer: Mutex<Buffer>,
     space: Condvar,
+    cancel: Arc<Cancel>,
 }
 
 impl Shared {
@@ -52,6 +58,8 @@ impl Shared {
 /// URL cannot publish PCM or failure status into a replacement attempt.
 #[derive(Default)]
 pub struct Slot {
+    // A reconnection gets a fresh cancellation flag but shares the rolling dial budget.
+    slot_id: Arc<()>,
     shared: Option<Arc<Shared>>,
 }
 
@@ -66,6 +74,7 @@ impl Slot {
                 eof: false,
             }),
             space: Condvar::new(),
+            cancel: Arc::new(Cancel::for_slot(self.slot_id.clone())),
         });
         self.shared = Some(Arc::clone(&shared));
         SlotWorker { shared }
@@ -73,6 +82,7 @@ impl Slot {
 
     pub fn stop(&mut self) {
         if let Some(shared) = self.shared.take() {
+            shared.cancel.stop();
             shared.lock().state = State::Idle;
             shared.space.notify_one();
         }
@@ -128,6 +138,26 @@ pub struct SlotWorker {
 }
 
 impl SlotWorker {
+    /// Open this generation's HTTP client. Stop or retune interrupts all its requests.
+    pub fn http_attempt(&self, request_quota: u32) -> io::Result<Attempt<'static>> {
+        self.http_attempt_with(TcpTransport::new()?, SystemResolver, request_quota)
+    }
+
+    pub fn http_attempt_with<T: Transport, R: Resolver>(
+        &self,
+        transport: T,
+        resolver: R,
+        request_quota: u32,
+    ) -> io::Result<Attempt<'static, T, R>> {
+        Attempt::with_limits(
+            transport,
+            resolver,
+            request_quota,
+            &GLOBAL,
+            self.shared.cancel.clone(),
+        )
+    }
+
     pub fn fail(self, reason: Failure) {
         self.finish(reason);
     }
@@ -163,7 +193,7 @@ impl SlotWorker {
     }
 
     pub(super) fn cancelled(&self) -> bool {
-        self.shared.lock().state == State::Idle
+        self.shared.cancel.stopped()
     }
 
     pub(super) fn rate_correction(&self, audio: AudioInfo) -> Result<f64, Failure> {
@@ -314,5 +344,45 @@ mod tests {
             Some(Duration::from_secs(3600))
         );
         assert_eq!(Failure::Connection.bad_url_for(), None);
+    }
+    #[test]
+    fn review_stress_producer_consumer_stop_no_deadlock() {
+        let mut slot = Slot::default();
+        use std::sync::mpsc;
+        let mut st = 0x2545_f491_4f6c_dd1du64;
+        for _ in 0..32 {
+            let w = slot.connect();
+            w.shared.lock().state = State::Prebuffering;
+            let (tx, rx) = mpsc::channel();
+            let h = thread::spawn(move || {
+                let block = vec![[0.1f32; 2]; 997];
+                let r = loop {
+                    if let Err(e) = w.write(&block) {
+                        break e;
+                    }
+                };
+                tx.send(r).unwrap();
+            });
+            let mut buf = vec![[0.0; 2]; 512];
+            let n = 50 + (st % 400) as usize;
+            st ^= st << 13;
+            st ^= st >> 7;
+            st ^= st << 17;
+            for _ in 0..n {
+                slot.pull(&mut buf);
+                let _ = slot.status();
+            }
+            // retune or stop
+            if st & 1 == 0 {
+                slot.stop();
+            } else {
+                let _fresh = slot.connect();
+            }
+            let r = rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("producer did not wake");
+            assert_eq!(r, Failure::Cancelled);
+            h.join().unwrap();
+        }
     }
 }

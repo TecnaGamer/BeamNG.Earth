@@ -6,11 +6,15 @@ use rustls::{pki_types::ServerName, ClientConfig, ClientConnection, RootCertStor
 use std::{
     io::{self, Read, Write},
     net::TcpStream,
-    sync::Arc,
+    sync::{Arc, LazyLock},
     time::Instant,
 };
 
 pub trait Connection {
+    /// Duplicate the connected socket so stopping a slot can interrupt TLS and I/O.
+    fn shutdown_socket(&self) -> io::Result<Option<TcpStream>> {
+        Ok(None)
+    }
     fn start_tls(&mut self, target: &CheckedTarget, deadline: Instant) -> io::Result<()>;
     fn write_request(&mut self, bytes: &[u8], deadline: Instant) -> io::Result<()>;
     fn read(&mut self, bytes: &mut [u8], deadline: Instant) -> io::Result<usize>;
@@ -30,16 +34,19 @@ pub trait Transport {
 pub struct TcpTransport(Arc<ClientConfig>);
 impl TcpTransport {
     pub fn new() -> io::Result<Self> {
-        let roots = RootCertStore {
-            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-        };
-        let config =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
-                .with_safe_default_protocol_versions()
-                .map_err(io::Error::other)?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
-        Ok(Self(Arc::new(config)))
+        static CONFIG: LazyLock<Result<Arc<ClientConfig>, rustls::Error>> = LazyLock::new(|| {
+            let roots = RootCertStore {
+                roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+            };
+            let config = ClientConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            Ok(Arc::new(config))
+        });
+        CONFIG.clone().map(Self).map_err(io::Error::other)
     }
     pub(super) fn handshake(
         &self,
@@ -106,6 +113,9 @@ impl Transport for TcpTransport {
     }
 }
 impl Connection for TcpConnection {
+    fn shutdown_socket(&self) -> io::Result<Option<TcpStream>> {
+        self.socket.tcp.try_clone().map(Some)
+    }
     fn start_tls(&mut self, target: &CheckedTarget, deadline: Instant) -> io::Result<()> {
         self.socket.deadline = deadline;
         let tls = self.transport.handshake(target, &mut self.socket)?;
@@ -129,5 +139,18 @@ impl Connection for TcpConnection {
         } else {
             self.socket.read(out)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn independent_transports_share_the_tls_config() -> io::Result<()> {
+        let a = TcpTransport::new()?;
+        let b = TcpTransport::new()?;
+        assert!(Arc::ptr_eq(&a.0, &b.0));
+        Ok(())
     }
 }

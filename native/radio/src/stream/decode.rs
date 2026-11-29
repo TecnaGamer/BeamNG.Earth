@@ -15,7 +15,7 @@ use resample::{Resampler, CHUNK};
 use super::slot::SlotWorker;
 use std::io::{self, Read};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use symphonia::core::audio::{ChannelLabel, Channels, Position};
@@ -108,14 +108,36 @@ impl From<Error> for Failure {
 #[derive(Default)]
 struct ReadWindow {
     remaining: AtomicUsize,
+    eof_seen: AtomicBool,
     failure: OnceLock<Failure>,
 }
 
 impl ReadWindow {
+    fn input_error(&self, err: io::Error) -> Failure {
+        if err.kind() == io::ErrorKind::UnexpectedEof && self.eof_seen.load(Relaxed) {
+            Failure::EndOfStream
+        } else {
+            err.into()
+        }
+    }
+
+    fn format_error(&self, err: Error) -> Failure {
+        match err {
+            Error::IoError(e) => self.input_error(e),
+            e => e.into(),
+        }
+    }
+
     fn operation<T>(&self, f: impl FnOnce() -> Result<T, Failure>) -> Result<T, Failure> {
         self.remaining.store(READ_BUDGET, Relaxed);
         let result = catch_unwind(AssertUnwindSafe(f)).map_err(|_| Failure::DecoderPanic)?;
-        self.failure.get().copied().map_or(result, Err)
+        match self.failure.get().copied() {
+            // A page read ahead of the current packet may have hit EOF. Let
+            // the demuxer return complete packets it already buffered.
+            Some(Failure::EndOfStream) => result.map_err(|_| Failure::EndOfStream),
+            Some(failure) => Err(failure),
+            None => result,
+        }
     }
 }
 
@@ -145,12 +167,18 @@ impl<'a, R: Read> Input<'a, R> {
         if size == 0 {
             return Err(Failure::Limit);
         }
-        let n = self
+        let result = self
             .source
             .get_mut()
             .unwrap_or_else(|e| e.into_inner())
-            .read(&mut buf[..size])
-            .map_err(|e| Failure::Input(e.kind()))?;
+            .read(&mut buf[..size]);
+        if self.worker.cancelled() {
+            return Err(Failure::Cancelled);
+        }
+        let n = result.map_err(|e| Failure::Input(e.kind()))?;
+        if n == 0 {
+            self.window.eof_seen.store(true, Relaxed);
+        }
         if n > size {
             return Err(Failure::InvalidAudio);
         }
@@ -175,6 +203,7 @@ impl<R: Read> Read for Input<'_, R> {
 }
 
 struct Packets<'a> {
+    window: &'a ReadWindow,
     format: Box<dyn FormatReader + 'a>,
     audio: TrackDecoder,
 }
@@ -199,9 +228,11 @@ impl<'a> Packets<'a> {
         use symphonia::default::formats::{AdtsReader, FlacReader, MpaReader, OggReader};
         let mut input = input;
         let mut prefix = [0; 4];
-        input.read_exact(&mut prefix)?;
-        let is_ogg = &prefix == b"OggS";
         let window = input.window;
+        input
+            .read_exact(&mut prefix)
+            .map_err(|e| window.input_error(e))?;
+        let is_ogg = &prefix == b"OggS";
         let body = io::Cursor::new(prefix).chain(input);
         let source: Box<dyn MediaSource + 'a> = if is_ogg {
             Box::new(ReadOnlySource::new(vorbis::Pages::new(body, window)))
@@ -215,7 +246,9 @@ impl<'a> Packets<'a> {
             },
         );
         let format: Box<dyn FormatReader + 'a> = if is_ogg {
-            Box::new(OggReader::try_new(ring, Default::default())?)
+            Box::new(
+                OggReader::try_new(ring, Default::default()).map_err(|e| window.format_error(e))?,
+            )
         } else {
             static PROBE: OnceLock<Probe> = OnceLock::new();
             let probe = PROBE.get_or_init(|| {
@@ -231,10 +264,16 @@ impl<'a> Packets<'a> {
             let metadata = MetadataOptions::default()
                 .limit_tag_bytes(Limit::Maximum(0))
                 .limit_visual_bytes(Limit::Maximum(0));
-            probe.probe(&Hint::new(), ring, Default::default(), metadata)?
+            probe
+                .probe(&Hint::new(), ring, Default::default(), metadata)
+                .map_err(|e| window.format_error(e))?
         };
         let audio = TrackDecoder::new(format.as_ref())?;
-        Ok(Self { format, audio })
+        Ok(Self {
+            window,
+            format,
+            audio,
+        })
     }
 
     fn next(&mut self, samples: &mut Vec<f32>) -> Result<Option<(AudioInfo, Mix)>, Failure> {
@@ -250,7 +289,7 @@ impl<'a> Packets<'a> {
                     self.audio = TrackDecoder::new(self.format.as_ref())?;
                     continue;
                 }
-                Err(e) => return Err(e.into()),
+                Err(e) => return Err(self.window.format_error(e)),
             };
             if packet.track_id != self.audio.track {
                 continue;
@@ -258,7 +297,11 @@ impl<'a> Packets<'a> {
             if packet.data.len() > READ_BUDGET {
                 return Err(Failure::Limit);
             }
-            let buf = self.audio.decoder.decode(&packet)?;
+            let buf = self
+                .audio
+                .decoder
+                .decode(&packet)
+                .map_err(|e| self.window.format_error(e))?;
             let spec = buf.spec();
             let channels = spec.channels().count();
             if !valid_rate(spec.rate())
@@ -411,10 +454,13 @@ pub(super) fn run(source: impl Read + Send, worker: &SlotWorker) -> Result<(), F
     let mut samples = Vec::new();
     let mut resampler: Option<Resampler> = None;
     let mut correction = 1.0;
-    loop {
+    let result = loop {
         worker.wait_for_space()?;
-        let Some((info, mix)) = window.operation(|| packets.next(&mut samples))? else {
-            break;
+        let (info, mix) = match window.operation(|| packets.next(&mut samples)) {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break Ok(()),
+            Err(Failure::EndOfStream) => break Err(Failure::EndOfStream),
+            Err(e) => return Err(e),
         };
         if resampler
             .as_ref()
@@ -435,11 +481,11 @@ pub(super) fn run(source: impl Read + Send, worker: &SlotWorker) -> Result<(), F
             }
             worker.write(r.process(&stereo[..n], correction))?;
         }
-    }
+    };
     if let Some(mut r) = resampler {
         worker.write(r.finish(correction))?;
     }
-    Ok(())
+    result
 }
 
 #[cfg(test)]

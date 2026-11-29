@@ -47,6 +47,7 @@ struct Events {
     connect_time: Cell<Duration>,
     tls_time: Cell<Duration>,
     write_time: Cell<Duration>,
+    cancel_during_wait: RefCell<Option<Arc<Cancel>>>,
 }
 impl Script {
     fn new(replies: impl IntoIterator<Item = Reply>) -> Self {
@@ -61,6 +62,7 @@ impl Script {
             connect_time: Default::default(),
             tls_time: Default::default(),
             write_time: Default::default(),
+            cancel_during_wait: Default::default(),
         }))
     }
     fn advance(&self, duration: Duration, deadline: Instant) -> io::Result<()> {
@@ -69,7 +71,7 @@ impl Script {
         before(end, deadline).map(|_| ())
     }
     fn attempt<'a>(&self, limits: &'a Mutex<Limits>, quota: u32) -> Attempt<'a, Self, Self> {
-        Attempt::with_limits(self.clone(), self.clone(), quota, limits).unwrap()
+        Attempt::with_limits(self.clone(), self.clone(), quota, limits, Arc::default()).unwrap()
     }
 }
 impl Resolver for Script {
@@ -97,6 +99,9 @@ impl Transport for Script {
     }
     fn wait_until(&self, t: Instant) {
         self.0.now.set(t);
+        if let Some(cancel) = self.0.cancel_during_wait.take() {
+            cancel.stop();
+        }
     }
     fn connect(&self, addr: CheckedAddr, end: Instant) -> io::Result<Memory> {
         self.0.dials.borrow_mut().push(addr);
@@ -571,7 +576,7 @@ fn slowloris_cannot_extend_headers_body_chunk_lines_or_trailers() {
 
 #[test]
 fn read_rate_caps_direct_audio_and_paces_hls_across_requests() {
-    let s = Script::new([ok(&vec![0; BYTES_PER_SEC + 1])]);
+    let s = Script::new([ok(&vec![0; BYTES_PER_SEC * 8 + 1])]);
     assert!(fetch(&s, BodyKind::Stream).is_err());
     let block = vec![0; BYTES_PER_SEC];
     let s = Script::new([parts(&[
@@ -588,11 +593,11 @@ fn read_rate_caps_direct_audio_and_paces_hls_across_requests() {
         target_duration: sec(1),
     };
     assert!(fetch(&Script::new([ok(&vec![0; BYTES_PER_SEC + 1])]), kind).is_err());
-    let s = Script::new([ok(&block), ok(&block)]);
+    let s = Script::new((0..9).map(|_| ok(&block)));
     let limits = Mutex::default();
-    let mut a = s.attempt(&limits, 2);
+    let mut a = s.attempt(&limits, 9);
     let start = s.now();
-    for _ in 0..2 {
+    for _ in 0..9 {
         assert_eq!(
             a.get(&url(), kind).unwrap().into_bytes().unwrap().len(),
             BYTES_PER_SEC
@@ -637,7 +642,7 @@ fn global_slots_spacing_and_rolling_connect_limit_span_attempts() {
     let mut a = s.attempt(&limits, 100);
     let mut b = s.attempt(&limits, 100);
     let c = s.attempt(&limits, 100);
-    assert!(Attempt::with_limits(s.clone(), s.clone(), 100, &limits).is_err());
+    assert!(Attempt::with_limits(s.clone(), s.clone(), 100, &limits, Arc::default()).is_err());
     drop(c);
     let start = s.now();
     for _ in 0..10 {
@@ -847,4 +852,337 @@ fn sniffed_playlist_counts_prefix_and_finishes_the_original_get() {
         }
         assert_eq!(s.0.requests.borrow().len(), 1);
     }
+}
+
+#[test]
+fn review_cross_host_hls_reuses_wires_for_ten_minutes() {
+    let s = Script::new((0..150).flat_map(|_| [ok(b"#EXTM3U"), ok(b"ts")]));
+    let limits = Mutex::default();
+    let mut a = s.attempt(&limits, 300);
+    let playlist = StreamUrl::parse("https://a.example/live.m3u8").unwrap();
+    let segment = StreamUrl::parse("https://cdn.example/seg.ts").unwrap();
+    let kind = BodyKind::Segment {
+        duration: sec(4),
+        target_duration: sec(4),
+    };
+    let start = s.now();
+    for _ in 0..150 {
+        assert_eq!(
+            a.get(&playlist, BodyKind::M3u8)
+                .unwrap()
+                .into_bytes()
+                .unwrap(),
+            b"#EXTM3U"
+        );
+        assert_eq!(a.get(&segment, kind).unwrap().into_bytes().unwrap(), b"ts");
+        s.wait_until(s.now() + sec(4));
+    }
+    assert_eq!(s.now() - start, sec(600));
+    assert_eq!(s.0.dials.borrow().len(), 2);
+    assert_eq!(s.0.queries.borrow().len(), 300);
+}
+
+#[test]
+fn hls_dials_leave_budget_for_other_slots_and_expire_after_a_minute() {
+    let s = Script::new((0..10).map(|_| plain("HTTP/1.0 200 OK\r\n\r\nx")));
+    let limits = Mutex::default();
+    let slot_id = Arc::new(());
+    let reconnect = || {
+        Attempt::with_limits(
+            s.clone(),
+            s.clone(),
+            9,
+            &limits,
+            Arc::new(Cancel::for_slot(slot_id.clone())),
+        )
+        .unwrap()
+    };
+    let mut a = reconnect();
+    let start = s.now();
+    for _ in 0..6 {
+        a.get(&url(), BodyKind::M3u8).unwrap().into_bytes().unwrap();
+    }
+    assert_eq!(
+        a.get(&url(), BodyKind::M3u8).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    a.slot.cancel.stop();
+    drop(a);
+    let mut a = reconnect();
+    assert_eq!(
+        a.get(&url(), BodyKind::M3u8).err().unwrap().kind(),
+        io::ErrorKind::WouldBlock
+    );
+    let mut b = s.attempt(&limits, 1);
+    let mut c = s.attempt(&limits, 1);
+    for other in [&mut b, &mut c] {
+        assert_eq!(
+            other
+                .get(&url(), BodyKind::M3u8)
+                .unwrap()
+                .into_bytes()
+                .unwrap(),
+            b"x"
+        );
+    }
+    s.wait_until(start + sec(60));
+    assert_eq!(
+        a.get(&url(), BodyKind::M3u8).unwrap().into_bytes().unwrap(),
+        b"x"
+    );
+    assert_eq!(s.0.dials.borrow().len(), 9);
+}
+
+#[test]
+fn idle_wires_evict_the_least_recently_used_origin() {
+    let s = Script::new((0..8).map(|_| ok(b"x")));
+    let limits = Mutex::default();
+    let mut a = s.attempt(&limits, 8);
+    for host in ["a", "b", "c", "d", "a", "e", "a", "b"] {
+        let url = StreamUrl::parse(&format!("https://{host}.example/file")).unwrap();
+        a.get(&url, BodyKind::Playlist)
+            .unwrap()
+            .into_bytes()
+            .unwrap();
+    }
+    assert_eq!(
+        *s.0.names.borrow(),
+        [
+            "a.example",
+            "b.example",
+            "c.example",
+            "d.example",
+            "e.example",
+            "b.example"
+        ]
+    );
+}
+
+#[test]
+fn review_fast_start_burst_is_accepted() {
+    let burst = vec![0; 96 * 1024];
+    for kib in [16, 32, 40] {
+        let tick = vec![0; kib * 1024];
+        let mut pieces: Vec<(Duration, &[u8])> =
+            vec![(ZERO, b"ICY 200 OK\r\n\r\n"), (ZERO, &burst)];
+        pieces.extend(std::iter::repeat_n((sec(1), tick.as_slice()), 10));
+        assert_eq!(
+            fetch(&Script::new([parts(&pieces)]), BodyKind::Stream)
+                .unwrap()
+                .len(),
+            burst.len() + 10 * tick.len()
+        );
+    }
+}
+
+#[test]
+fn sniffed_codec_sets_sustained_rate_even_with_misleading_mime() {
+    for (prefix, kib, accepted) in [
+        (b"fLaC".as_slice(), 192, true),
+        (b"fLaC", 224, false),
+        (b"ID3", 64, true),
+        (b"ID3", 96, false),
+    ] {
+        let mime = if prefix == b"fLaC" {
+            "audio/mpeg"
+        } else {
+            "audio/flac"
+        };
+        let header = format!("HTTP/1.0 200 OK\r\nContent-Type: {mime}\r\n\r\n");
+        let tick = vec![0; kib * 1024];
+        let mut pieces = vec![
+            (ZERO, header.as_bytes()),
+            (ZERO, &prefix[..1]),
+            (ZERO, &prefix[1..]),
+        ];
+        pieces.extend(std::iter::repeat_n((sec(1), tick.as_slice()), 20));
+        let result = fetch(&Script::new([parts(&pieces)]), BodyKind::Stream);
+        if accepted {
+            assert_eq!(result.unwrap().len(), 20 * tick.len() + prefix.len());
+        } else {
+            assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
+        }
+    }
+}
+
+#[test]
+fn decoder_failure_bans_requested_and_tokenized_redirect_urls() {
+    let s = Script::new([redirect("https://cdn.example/live?token=old"), ok(b"x")]);
+    let limits = Mutex::default();
+    let mut a = s.attempt(&limits, 2);
+    let r = a.get(&url(), BodyKind::Stream).unwrap();
+    let requested = r.requested_url().clone();
+    let final_url = r.url().clone();
+    assert_eq!(requested, url());
+    assert_ne!(final_url, requested);
+    drop(r);
+    a.mark_decoder_failure(&final_url);
+    let mut b = s.attempt(&limits, 2);
+    for banned in [requested, final_url] {
+        assert_eq!(
+            b.get(&banned, BodyKind::Stream).err().unwrap().to_string(),
+            "recent decoder failure"
+        );
+    }
+    assert_eq!(s.0.queries.borrow().len(), 2);
+}
+
+#[test]
+fn rapid_retune_releases_permit_while_old_get_is_stalled() {
+    use crate::stream::slot::Slot as MixerSlot;
+    use std::{sync::mpsc, thread};
+
+    struct StalledDns(mpsc::Sender<()>, mpsc::Receiver<()>);
+    impl Resolver for StalledDns {
+        fn resolve(
+            &self,
+            _: &str,
+            _: Instant,
+            report: &mut dyn FnMut(IpAddr),
+        ) -> Result<(), UrlError> {
+            self.0.send(()).unwrap();
+            self.1.recv_timeout(sec(3)).unwrap();
+            report("8.8.8.8".parse().unwrap());
+            Ok(())
+        }
+    }
+    let mut slot = MixerSlot::default();
+    let other = Script::new([]);
+    let _a = Attempt::with_transport(other.clone(), other.clone(), 1).unwrap();
+    let _b = Attempt::with_transport(other.clone(), other, 1).unwrap();
+    let mut blocked = Vec::new();
+    for i in 0..8 {
+        let worker = slot.connect();
+        let (ready, started) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let script = Script::new([]);
+            let mut a = worker
+                .http_attempt_with(script.clone(), StalledDns(ready, wait), 2)
+                .unwrap();
+            let url = StreamUrl::parse(&format!("https://station{i}.example/live")).unwrap();
+            let error = a.get(&url, BodyKind::Stream).err().unwrap();
+            assert_eq!(error.kind(), io::ErrorKind::ConnectionAborted);
+            assert!(script.0.dials.borrow().is_empty());
+        });
+        started.recv_timeout(sec(2)).unwrap();
+        blocked.push((release, handle));
+    }
+    slot.stop();
+    for (release, handle) in blocked {
+        release.send(()).unwrap();
+        handle.join().unwrap();
+    }
+}
+
+fn xs(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
+#[test]
+fn review_fuzz_head_and_framing_no_panic() {
+    let seeds: [&[u8]; 6] = [
+        b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;x=y\r\nhello\r\n0\r\nX: y\r\n\r\n",
+        b"ICY 200 OK\r\nicy-metaint: 16\r\n\r\n0123456789abcdef",
+        b"HTTP/1.0 302 Found\r\nLocation: /x\r\nConnection: keep-alive\r\nContent-Length: 0\r\n\r\n",
+        b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nFFFFFFFFFFFFFFFFFFFF\r\n",
+        b"HTTP/1.1 200 OK\r\n\r\nabc",
+    ];
+    let alphabet = b"\r\n :;0123456789abcdefABCDEF\t\x00\x7fHTTP/1.ICYchunked-Length";
+    let mut st = 0x1234_5678_9abc_def1u64;
+    let mut parsed = 0u64;
+    for _ in 0..200_000 {
+        let mut b = seeds[(xs(&mut st) % 6) as usize].to_vec();
+        let edits = xs(&mut st) % 6;
+        for _ in 0..edits {
+            let pos = if b.is_empty() {
+                0
+            } else {
+                (xs(&mut st) as usize) % b.len()
+            };
+            match xs(&mut st) % 4 {
+                0 => {
+                    if !b.is_empty() {
+                        b[pos] = alphabet[(xs(&mut st) as usize) % alphabet.len()];
+                    }
+                }
+                1 => b.insert(pos, alphabet[(xs(&mut st) as usize) % alphabet.len()]),
+                2 => {
+                    if !b.is_empty() {
+                        b.remove(pos);
+                    }
+                }
+                _ => {
+                    let n = (xs(&mut st) % 64) as usize;
+                    b.splice(pos..pos, std::iter::repeat_n(b'a', n));
+                }
+            }
+        }
+        let mut input = std::io::BufReader::with_capacity(7, Cursor::new(b));
+        if let Ok(h) = framing::head(&mut input) {
+            parsed += 1;
+            let mut f = if h.chunked {
+                Framing::Chunk {
+                    left: 0,
+                    needs_crlf: false,
+                }
+            } else if let Some(n) = h.length {
+                Framing::Length(n)
+            } else {
+                Framing::Eof
+            };
+            let mut out = [0u8; 13];
+            for _ in 0..64 {
+                match f.read(&mut input, &mut out, Some(1000)) {
+                    Ok((_, true)) | Err(_) => break,
+                    Ok((0, false)) if matches!(f, Framing::Eof) => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    assert!(parsed > 0 && parsed < 200_000);
+}
+
+#[test]
+fn cancellation_interrupts_host_spacing_before_another_dial() {
+    let limits = Mutex::default();
+    let s = Script::new([plain("HTTP/1.0 200 OK\r\n\r\nx")]);
+    let mut a = s.attempt(&limits, 2);
+    a.get(&url(), BodyKind::M3u8).unwrap().into_bytes().unwrap();
+    let start = s.now();
+    s.0.cancel_during_wait.replace(Some(a.slot.cancel.clone()));
+    assert_eq!(
+        a.get(&url(), BodyKind::M3u8).err().unwrap().kind(),
+        io::ErrorKind::ConnectionAborted
+    );
+    assert!(s.now() - start < sec(2));
+    assert_eq!(s.0.dials.borrow().len(), 1);
+}
+
+#[test]
+fn flac_sniff_spans_icy_metadata_and_audio_reads() {
+    let mut probe = RateProbe::new(Some(2));
+    assert_eq!(probe.flac(b"f"), None);
+    assert_eq!(probe.flac(b"L\x01StreamTitle='x';"), None);
+    assert_eq!(probe.flac(b"aC"), Some(true));
+}
+
+#[test]
+fn poisoned_limits_still_enforce_the_slot_cap() {
+    let limits = Mutex::default();
+    let _ = std::panic::catch_unwind(|| {
+        let _guard = limits.lock().unwrap();
+        panic!("synthetic limits poison");
+    });
+    let s = Script::new([]);
+    let attempts: Vec<_> = (0..3).map(|_| s.attempt(&limits, 1)).collect();
+    let fourth = Attempt::with_limits(s.clone(), s.clone(), 1, &limits, Arc::default());
+    assert_eq!(fourth.err().unwrap().kind(), io::ErrorKind::WouldBlock);
+    drop(attempts);
+    let _replacement = s.attempt(&limits, 1);
 }

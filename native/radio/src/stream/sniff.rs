@@ -3,7 +3,7 @@
 //! common radio SBR encoding, but genuine LC at these rates looks identical.
 //! Use the AudioSpecificConfig when one is supplied separately.
 
-const SNIFF_BYTES: usize = 64 * 1024;
+pub(super) const SNIFF_BYTES: usize = 64 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Format {

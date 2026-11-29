@@ -1,5 +1,5 @@
-//! One blocking station attempt owns its request quota, rate meter and one
-//! reusable connection. Use the same attempt for playlist entries, media
+//! One blocking station attempt owns its request quota, rate meter and up to
+//! four reusable connections. Use the same attempt for playlist entries, media
 //! reloads and segments. Resolve relative references against [`Response::url`].
 mod framing;
 mod transport;
@@ -8,10 +8,12 @@ use framing::Framing;
 
 pub use super::limits::BodyKind;
 use super::limits::*;
+use super::{icy, sniff};
 use crate::urlrule::{CheckedAddr, CheckedTarget, Resolver, StreamUrl, SystemResolver, UrlError};
+use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, Read};
-use std::net::IpAddr;
-use std::sync::Mutex;
+use std::net::{IpAddr, TcpStream};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 pub use transport::{Connection, TcpTransport, Transport};
 
@@ -22,10 +24,14 @@ struct Input<C> {
     conn: C,
     deadline: Instant,
     received: u64,
+    cancel: Arc<Cancel>,
 }
 impl<C: Connection> Read for Input<C> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let n = self.conn.read(out, self.deadline)?;
+        self.cancel.check()?;
+        let result = self.conn.read(out, self.deadline);
+        self.cancel.check()?;
+        let n = result?;
         if n > out.len() {
             return Err(invalid("invalid transport byte count"));
         }
@@ -37,13 +43,13 @@ struct Wire<C> {
     input: BufReader<Input<C>>,
     origin: StreamUrl,
     addr: CheckedAddr,
+    _shutdown_socket: Option<Arc<TcpStream>>,
 }
 impl<C: Connection> Wire<C> {
-    fn matches(&self, target: &CheckedTarget) -> bool {
-        self.origin.host() == target.url().host()
-            && self.origin.port() == target.url().port()
-            && self.origin.tls() == target.url().tls()
-            && target.addrs().contains(&self.addr)
+    fn same_origin(&self, url: &StreamUrl) -> bool {
+        self.origin.host() == url.host()
+            && self.origin.port() == url.port()
+            && self.origin.tls() == url.tls()
     }
     fn position(&self) -> u64 {
         self.input
@@ -71,10 +77,11 @@ impl<R: Resolver> Resolver for TimedResolver<'_, R> {
 pub struct Attempt<'g, T: Transport = TcpTransport, R = SystemResolver> {
     transport: T,
     resolver: R,
-    idle: Option<Wire<T::Connection>>,
+    idle: VecDeque<Wire<T::Connection>>,
     slot: Slot<'g>,
     budget: RequestBudget,
     rate: Rate,
+    last_response: Option<Arc<ResponseUrls>>,
 }
 impl Attempt<'static, TcpTransport, SystemResolver> {
     pub fn new(request_quota: u32) -> io::Result<Self> {
@@ -83,40 +90,68 @@ impl Attempt<'static, TcpTransport, SystemResolver> {
 }
 impl<T: Transport, R: Resolver> Attempt<'static, T, R> {
     pub fn with_transport(transport: T, resolver: R, request_quota: u32) -> io::Result<Self> {
-        Self::with_limits(transport, resolver, request_quota, &GLOBAL)
+        Self::with_limits(transport, resolver, request_quota, &GLOBAL, Arc::default())
     }
 }
 impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
-    fn with_limits(
+    pub(super) fn with_limits(
         transport: T,
         resolver: R,
         request_quota: u32,
         limits: &'g Mutex<Limits>,
+        cancel: Arc<Cancel>,
     ) -> io::Result<Self> {
         let rate = Rate::new(transport.now());
         Ok(Self {
             transport,
             resolver,
-            slot: Slot::acquire(limits)?,
-            idle: None,
+            slot: Slot::acquire(limits, cancel)?,
+            idle: VecDeque::new(),
             budget: RequestBudget(request_quota),
             rate,
+            last_response: None,
         })
     }
     pub fn requests_left(&self) -> u32 {
         self.budget.0
     }
 
-    /// S4 calls this after a decoder error or panic, using the final response URL.
+    /// Mark the failed response after S4 has dropped its reader. Either URL
+    /// identifies the last response. A separately reported URL bans itself.
     pub fn mark_decoder_failure(&mut self, url: &StreamUrl) {
-        self.idle = None;
-        self.slot.limits().mark_bad(url, self.transport.now());
+        self.idle.clear();
+        let (requested, final_url) = self
+            .last_response
+            .as_deref()
+            .filter(|urls| url == &urls.requested || url == &urls.final_url)
+            .map_or((url, url), |urls| (&urls.requested, &urls.final_url));
+        self.slot
+            .limits()
+            .mark_bad(requested, final_url, self.transport.now());
+    }
+    fn park(&mut self, wire: Wire<T::Connection>) {
+        if self.idle.len() == 4 {
+            self.idle.pop_front();
+        }
+        self.idle.push_back(wire);
+    }
+    fn wait_until(&self, until: Instant) -> io::Result<()> {
+        loop {
+            self.slot.cancel.check()?;
+            let now = self.transport.now();
+            if now >= until {
+                return Ok(());
+            }
+            self.transport
+                .wait_until(until.min(now + Duration::from_millis(50)));
+        }
     }
     fn deadline(&self, span: Duration, end: Option<Instant>) -> Instant {
         let local = self.transport.now() + span;
         end.map_or(local, |t| t.min(local))
     }
     fn dns(&self, end: Option<Instant>) -> io::Result<TimedResolver<'_, R>> {
+        self.slot.cancel.check()?;
         let left = end.map(|t| before(self.transport.now(), t)).transpose()?;
         Ok(TimedResolver(
             &self.resolver,
@@ -127,6 +162,7 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         &self,
         target: &CheckedTarget,
         end: Option<Instant>,
+        hls: bool,
     ) -> io::Result<Wire<T::Connection>> {
         let host = target.url().host();
         let deadline = self.deadline(CONNECT, end);
@@ -135,12 +171,17 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
             loop {
                 let now = self.transport.now();
                 before(now, deadline)?;
-                let wait = self.slot.limits().reserve(host, now)?;
+                let wait = self
+                    .slot
+                    .limits()
+                    .reserve(host, now, &self.slot.cancel, hls)?;
                 let Some(next) = wait else { break };
                 before(next, deadline)?;
-                self.transport.wait_until(next);
+                self.wait_until(next)?;
             }
-            let mut conn = match self.transport.connect(addr, deadline) {
+            let connected = self.transport.connect(addr, deadline);
+            self.slot.cancel.check()?;
+            let mut conn = match connected {
                 Ok(c) => c,
                 Err(e) => {
                     error = e;
@@ -148,9 +189,12 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
                 }
             };
             before(self.transport.now(), deadline)?;
+            let shutdown_socket = self.slot.cancel.watch(conn.shutdown_socket()?)?;
             if target.url().tls() {
                 let tls_end = self.deadline(TLS, end);
-                conn.start_tls(target, tls_end)?;
+                let result = conn.start_tls(target, tls_end);
+                self.slot.cancel.check()?;
+                result?;
                 before(self.transport.now(), tls_end)?;
             }
             let input = BufReader::with_capacity(
@@ -158,12 +202,14 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
                 Input {
                     conn,
                     received: 0,
+                    cancel: self.slot.cancel.clone(),
                     deadline,
                 },
             );
             return Ok(Wire {
                 input,
                 origin: target.url().clone(),
+                _shutdown_socket: shutdown_socket,
                 addr,
             });
         }
@@ -173,8 +219,16 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         &mut self,
         target: &CheckedTarget,
         end: Option<Instant>,
+        hls: bool,
     ) -> io::Result<(Wire<T::Connection>, framing::Head)> {
-        let mut wire = match self.idle.take().filter(|w| w.matches(target)) {
+        self.slot.cancel.check()?;
+        let idle = self
+            .idle
+            .iter()
+            .position(|w| w.same_origin(target.url()))
+            .and_then(|i| self.idle.remove(i))
+            .filter(|w| target.addrs().contains(&w.addr));
+        let mut wire = match idle {
             Some(mut idle) => {
                 let received = idle.input.get_ref().received;
                 match self.request(&mut idle, target.url(), end) {
@@ -192,15 +246,16 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
                 }
                 // The peer closed the idle socket before the next response.
                 // A single replay of this GET costs another request and DNS check.
+                self.slot.cancel.check()?;
                 drop(idle);
                 self.budget.charge()?;
                 let fresh = target
                     .url()
                     .check(&self.dns(end)?)
                     .map_err(io::Error::other)?;
-                self.dial(&fresh, end)?
+                self.dial(&fresh, end, hls)?
             }
-            None => self.dial(target, end)?,
+            None => self.dial(target, end, hls)?,
         };
         let head = self.request(&mut wire, target.url(), end)?;
         Ok((wire, head))
@@ -217,10 +272,14 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
             url.authority()
         );
         let write_end = self.deadline(CONNECT, end);
-        wire.input
+        self.slot.cancel.check()?;
+        let result = wire
+            .input
             .get_mut()
             .conn
-            .write_request(request.as_bytes(), write_end)?;
+            .write_request(request.as_bytes(), write_end);
+        self.slot.cancel.check()?;
+        result?;
         before(self.transport.now(), write_end)?;
         let first = self.deadline(FIRST_BYTE, end);
         wire.input.get_mut().deadline = first;
@@ -235,18 +294,21 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         Ok(head)
     }
     pub fn get(&mut self, url: &StreamUrl, kind: BodyKind) -> io::Result<Response<'_, 'g, T, R>> {
+        self.slot.cancel.check()?;
+        let hls = matches!(kind, BodyKind::M3u8 | BodyKind::Segment { .. });
         let end = kind.end(self.transport.now())?;
         self.budget.charge()?;
         self.slot.limits().check_url(url, self.transport.now())?;
         let mut target = url.check(&self.dns(end)?).map_err(io::Error::other)?;
         loop {
-            let (wire, head) = self.exchange(&target, end).inspect_err(|e| {
-                if e.kind() != io::ErrorKind::WouldBlock {
+            let (wire, head) = self.exchange(&target, end, hls).inspect_err(|e| {
+                if !self.slot.cancel.stopped() && e.kind() != io::ErrorKind::WouldBlock {
                     self.slot
                         .limits()
                         .failed(target.url().host(), self.transport.now());
                 }
             })?;
+            self.slot.cancel.check()?;
             if matches!(head.status, 301 | 302 | 303 | 307 | 308) {
                 let location = head
                     .location
@@ -260,7 +322,7 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
                     .limits()
                     .check_url(target.url(), self.transport.now())?;
                 if head.persistent && head.length == Some(0) && wire.input.buffer().is_empty() {
-                    self.idle = Some(wire);
+                    self.park(wire);
                 }
                 continue;
             }
@@ -277,8 +339,15 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
             if head.length.zip(cap).is_some_and(|(n, max)| n > max as u64) {
                 return Err(invalid("declared body exceeds limit"));
             }
+            self.rate.set_flac(false, self.transport.now());
+            let urls = Arc::new(ResponseUrls {
+                requested: url.clone(),
+                final_url: target.url().clone(),
+            });
+            self.last_response = Some(urls.clone());
             return Ok(Response {
-                url: target.url().clone(),
+                urls,
+                rate_probe: matches!(kind, BodyKind::Stream).then(|| RateProbe::new(head.icy)),
                 content_type: head.content_type,
                 icy_metaint: head.icy,
                 attempt: self,
@@ -306,10 +375,56 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
     }
 }
 
+/// Keep only the audio prefix, across HTTP reads and ICY metadata boundaries.
+struct RateProbe {
+    prefix: Vec<u8>,
+    icy: Option<icy::Icy>,
+}
+impl RateProbe {
+    fn new(interval: Option<usize>) -> Self {
+        Self {
+            prefix: Vec::new(),
+            icy: interval.and_then(|n| icy::Icy::new(n).ok()),
+        }
+    }
+    fn flac(&mut self, bytes: &[u8]) -> Option<bool> {
+        let mut append = |audio: &[u8]| {
+            self.prefix
+                .extend(audio.iter().take(sniff::SNIFF_BYTES - self.prefix.len()));
+        };
+        if let Some(icy) = &mut self.icy {
+            for event in icy.events(bytes) {
+                if let icy::Event::Audio(audio) = event {
+                    append(audio);
+                }
+            }
+        } else {
+            append(bytes);
+        }
+        let magic = self.prefix.get(..4)?;
+        // Native FLAC is identifiable in four bytes. An ID3 tag or Ogg
+        // lacing can push the codec signature farther into the sniff window.
+        if (magic.starts_with(b"ID3") || magic == b"OggS") && self.prefix.len() < sniff::SNIFF_BYTES
+        {
+            return None;
+        }
+        Some(matches!(
+            sniff::sniff(&self.prefix),
+            sniff::Format::Flac | sniff::Format::OggFlac
+        ))
+    }
+}
+
+struct ResponseUrls {
+    requested: StreamUrl,
+    final_url: StreamUrl,
+}
+
 /// Read incrementally. Only a completely consumed, delimited response can
 /// return its socket to the attempt. Dropping a partial response closes it.
 pub struct Response<'a, 'g, T: Transport, R> {
-    url: StreamUrl,
+    urls: Arc<ResponseUrls>,
+    rate_probe: Option<RateProbe>,
     pub content_type: Option<String>,
     pub icy_metaint: Option<usize>,
     attempt: &'a mut Attempt<'g, T, R>,
@@ -325,9 +440,13 @@ pub struct Response<'a, 'g, T: Transport, R> {
     failed: bool,
 }
 impl<T: Transport, R: Resolver> Response<'_, '_, T, R> {
+    pub fn requested_url(&self) -> &StreamUrl {
+        &self.urls.requested
+    }
+
     /// Final URL after redirects. Join S2 playlist and segment references here.
     pub fn url(&self) -> &StreamUrl {
-        &self.url
+        &self.urls.final_url
     }
 
     /// Finish a live response identified as a playlist by the S2 sniffer.
@@ -358,6 +477,7 @@ impl<T: Transport, R: Resolver> Response<'_, '_, T, R> {
             return Err(invalid("playlist exceeds limit"));
         }
         self.cap_left = Some(left);
+        self.rate_probe = None;
         self.collect_bytes(prefix, cap)
     }
 
@@ -388,6 +508,7 @@ impl<T: Transport, R: Resolver> Response<'_, '_, T, R> {
         }
     }
     fn read_body(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.attempt.slot.cancel.check()?;
         let start = self.attempt.transport.now();
         let deadline = self.attempt.deadline(self.stall_left, self.end);
         let Some(wire) = self.wire.as_mut() else {
@@ -409,6 +530,13 @@ impl<T: Transport, R: Resolver> Response<'_, '_, T, R> {
                 .ok_or_else(|| invalid("body exceeds limit"))?;
         }
         let now = self.attempt.transport.now();
+        if let Some(probe) = &mut self.rate_probe {
+            let bytes = out.get(..n).ok_or_else(|| invalid("invalid body length"))?;
+            if let Some(flac) = probe.flac(bytes) {
+                self.attempt.rate.set_flac(flac, now);
+                self.rate_probe = None;
+            }
+        }
         self.stall_left = before(now, deadline)?;
         // Ignore application pauses. One trickled byte cannot renew the stall deadline.
         self.progress += n;
@@ -426,7 +554,7 @@ impl<T: Transport, R: Resolver> Response<'_, '_, T, R> {
                 if let Some(end) = self.end {
                     before(next, end)?;
                 }
-                self.attempt.transport.wait_until(next);
+                self.attempt.wait_until(next)?;
             }
         }
         if matches!(self.kind, BodyKind::Stream | BodyKind::Segment { .. }) {
@@ -445,17 +573,20 @@ impl<T: Transport, R: Resolver> Response<'_, '_, T, R> {
             self.attempt
                 .slot
                 .limits()
-                .success(self.url.host(), self.attempt.transport.now());
+                .success(self.urls.final_url.host(), self.attempt.transport.now());
         }
         if done {
             let finished = self.wire.take();
             if self.persistent {
-                self.attempt.idle = finished.filter(|w| w.input.buffer().is_empty());
+                if let Some(w) = finished.filter(|w| w.input.buffer().is_empty()) {
+                    self.attempt.park(w);
+                }
             }
         }
         Ok(n)
     }
 }
+
 impl<T: Transport, R: Resolver> Read for Response<'_, '_, T, R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         if self.failed {
@@ -468,10 +599,12 @@ impl<T: Transport, R: Resolver> Read for Response<'_, '_, T, R> {
         if result.is_err() {
             self.failed = true;
             self.wire = None;
-            self.attempt
-                .slot
-                .limits()
-                .failed(self.url.host(), self.attempt.transport.now());
+            if !self.attempt.slot.cancel.stopped() {
+                self.attempt
+                    .slot
+                    .limits()
+                    .failed(self.urls.final_url.host(), self.attempt.transport.now());
+            }
         }
         result
     }
