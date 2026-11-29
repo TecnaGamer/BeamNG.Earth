@@ -1635,7 +1635,11 @@ def _ends_from(frame, cell_fn, keys, reg):
             import revisit
             revisit.fault()
             return None
-        if feats is None or not len(feats):
+        if feats is None:
+            import revisit
+            revisit.fault()
+            return None
+        if not len(feats):
             continue
         xs = _xsec_extents(cell_fn, k) if XSEC else {}
         for kind, fid, j, ll, hw in _end_rows(feats):
@@ -1779,9 +1783,11 @@ def ends_of_cell(frame, cell_fn, key):
     la0, lo0, la1, lo1 = _cell_bounds(key)
     bx, by, _ = frame.geodetic_to_enu(np.array([la0, la0, la1, la1]), np.array([lo0, lo1, lo0, lo1]), np.zeros(4))
     reg = (float(np.min(bx)) - 60.0, float(np.min(by)) - 60.0, float(np.max(bx)) + 60.0, float(np.max(by)) + 60.0)
-    got = _ends_from(frame, cell_fn, keys, reg)
-    if got is None:
-        return None
+    import revisit
+    with revisit.scope() as reads:
+        got = _ends_from(frame, cell_fn, keys, reg)
+    if got is None or reads.n or reads.lidar:
+        return got  # A stand-in is usable by provisional callers only, and must be read again.
     with _ends_lock:
         HANDOVER_STATS["ends_built"] += 1
         _ends_memo[mk] = got
@@ -2191,26 +2197,14 @@ def _deck_read(frame, cell_fn, box, style):
     return None
 
 
-TOPS_MEMO_MAX = 64          # (666) the seat's drawn tops kept per process (deck_tops)
-_tops_memo = {}             # cache_key -> deck_tops' result
-
-
 def deck_faces(frame, exact, bridges, cells, country=None):
     """The road system's deck faces of a tile (_deck_faces)."""
     return _deck_faces(frame, exact, bridges, cells, country, None)
 
 
-def deck_tops(frame, exact, bridges, cells, country, cache_key):
-    """(666) The drawn deck's tops of the tile box exact, as deck_faces draws them (its kernel's faces but its parapets'
-    strips and twins' medians, clipped to the tile's quad as its chunks are): ("ok", positions (n, 3), triangles (m,
-    3)) in frame, ("none",) no deck here, ("short",) a read short or the kernel failing. deck_faces' own call (its
-    inputs the road tile's: deckseat.road_tile_inputs, on a chain store of its own), kept by cache_key; never a road
-    tile's own result, nor handed to one (each comes out the same whatever ran before it)."""
+def deck_tops(frame, exact, bridges, cells, country):
+    """Clipped drawn tops and their bridge profile signature for the calling build."""
     import fast
-    with _memo_lock:
-        hit = _tops_memo.get(cache_key)
-    if hit is not None:
-        return hit
     raw = {}
     _deck_faces(frame, exact, bridges, cells, country, raw)
     r = raw.get("raw", "short")
@@ -2219,7 +2213,8 @@ def deck_tops(frame, exact, bridges, cells, country, cache_key):
     elif isinstance(r, str):
         out = ("short",)
     else:
-        V, T, K, quad = r
+        V, T, K, bounds = r
+        quad = getattr(exact, "quad", bounds)
         sel = ~np.isin(K, (K_STRIP, K_MEDIAN))
         if not sel.any():
             out = ("none",)
@@ -2228,11 +2223,7 @@ def deck_tops(frame, exact, bridges, cells, country, cache_key):
             xyz, _uv, clipped, _src = fast._ef.clip_tris_convex(np.ascontiguousarray(V), uv, np.ascontiguousarray(T[sel]),
                                                                 np.ascontiguousarray(quad), True)
             out = ("ok", np.asarray(xyz, np.float64), np.asarray(clipped, np.int64))
-    with _memo_lock:
-        _tops_memo[cache_key] = out
-        while len(_tops_memo) > TOPS_MEMO_MAX:
-            _tops_memo.pop(next(iter(_tops_memo)))
-    return out
+    return (*out, raw.get("chains", ""))
 
 
 def _deck_faces(frame, exact, bridges, cells, country, raw_out):
@@ -2286,6 +2277,13 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out):
                 DECK_STATS["short"] += 1
             return None
     lines = [(feature(fid), np.ascontiguousarray(np.c_[xy[:, :2], z], np.float64)) for fid, _sp, xy, z in got]
+    if raw_out is not None:
+        import hashlib
+        chains = hashlib.sha256()
+        for fid, line in lines:
+            chains.update(repr((fid, line.shape)).encode())
+            chains.update(line)
+        raw_out["chains"] = chains.hexdigest()
     spec_of, depth_of = {}, {}
     dd = getattr(bridges, "depth_of", None)
     for fid, sp, _xy, _z in sorted(got, key=lambda g: str(g[0])):
@@ -2325,6 +2323,8 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out):
         DECK_STATS["read_s"] += t1 - t0
         DECK_STATS["kernel_s"] += t2 - t1
         DECK_STATS["fallback"] += len(fallback)
+    if raw_out is not None:
+        return None  # The seat consumes only the native top faces, without assembling the road mesh.
     if len(fallback):
         log.debug("roadsys decks: today's decks for %s (no deck heights near the tile)", fallback)
     covered = sorted({feats[i] for i in set(np.asarray(F, np.int64).tolist()) if i >= 0} - set(fallback))

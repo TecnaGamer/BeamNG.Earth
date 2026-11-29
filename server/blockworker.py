@@ -87,6 +87,7 @@ class _MainState:
     sea = _get("sea")
     airports = _get("airports")
     lids = _get("lids")
+    regional_poles = _get("regional_poles")
     surface = _get("surface")
     cache_dir = _get("cache_dir")
     plan_store = _get("plan_store")     # (the server's anchors' store, made and set up by Server.grader_for)
@@ -406,7 +407,7 @@ def _memattr_loop(every_s, extra_roots=None, exclude=()):
 
 
 def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_level=logging.INFO, airports=False,
-         sea=False, nice=0, roads_in_ground=None, gas_stations=False):
+         sea=False, nice=0, roads_in_ground=None, gas_stations=False, regional_poles="off"):
     """nice: this worker's niceness on top of the server's (earthd NICE_*): the terrain blocks' workers keep the
     server's own, the road tiles' and the far field's run below them, so the ground under the car wins the server's
     few cores (2026-10-19: at 180 mph the next block waited 6 s behind the road tiles ahead and a ball fell off the
@@ -433,6 +434,7 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     sampler.maybe_start(f".{os.getpid()}")      # BNGE_SAMPLE: this worker's own sampling profile (debugging)
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
+    _s.regional_poles = regional_poles
     with _geo_lock:
         # (the geotile frames' graders are views of the state's plan store: a state made again (a test harness's next
         # place, tools/widecorpus build.py) never reads the last one's plans through a frame it saw)
@@ -905,7 +907,7 @@ def stale_probe(aid, lat, lon, hm_zoom, q, cx, cy, size, gens, fuel_pads=None):
         bc = blockcache.begin(_s.cache_dir, geodesy.EnuFrame(lat, lon), hm_zoom, cx, cy, size, q,
                               blockcache.settings(g is not None, getattr(_s, "md", None), _s.widths, _s.surface,
                                                   getattr(_s, "sea", None), _s.airports, getattr(_s, "lids", None)),
-                              getattr(_s, "md", None), _s.surface, heightmap.ChunkCache())
+                              getattr(_s, "md", None), _s.surface, heightmap.ChunkCache(), probe=True)
         if bc is None:
             return None
         ws = _s.surface is not None
@@ -940,24 +942,6 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     keep = {}
     grade_s = [0.0]
     part_s = {"dem": 0.0, "sea": 0.0, "tunnels": 0.0}  # (the rest of "heights": the stages' log, 2026-10-30)
-    bc = None
-    if not provisional and ter_name is not None:     # (the disk's copy of a graded block: blockcache.py)
-        t1 = time.perf_counter()
-        bc = blockcache.begin(_s.cache_dir, frame, hm_zoom, cx, cy, size, q,
-                              blockcache.settings(g is not None, getattr(_s, "md", None), _s.widths, _s.surface,
-                                                  getattr(_s, "sea", None), _s.airports, getattr(_s, "lids", None)),
-                              getattr(_s, "md", None), _s.surface, chunks)
-        got = bc.hit(out_dir, name, ter_name, tuple(ground_at), _s.surface is not None) if bc is not None else None
-        if bc is None:
-            import revisit
-            if revisit.stale_only():        # (an older version's block alone was asked for: none to be had)
-                raise revisit.StaleMiss("block")
-        if got is not None:
-            got["stages"] = {"heights": 0.0, "anchor": anchor_s, "blockCache": time.perf_counter() - t1,
-                             "newShare": 0.0}
-            got["started"], got["finished"] = started, time.time()
-            return got
-
     def elev(la, lo):
         xproc.check_cancel()        # (a chunk of the block's grid at a time: given up once a teleport leaves aid)
         t1 = time.perf_counter()
@@ -975,6 +959,31 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         z = g.apply(la, lo, z, gradingmod.ROAD_LIFT)
         grade_s[0] += time.perf_counter() - t1
         return z
+    import deckseat
+    seat = tun = None
+    if ter_name is not None and getattr(_s, "md", None) is not None and not provisional and deckseat.active():
+        seat_start = time.perf_counter()
+        tun = tunnel_profiles(aid, frame, elev, g)
+        half = size * heightmap.SQUARE / 2
+        seat = _seat_for(frame, _roads_cell, tun, elev, (cx - half, cy - half, cx + half, cy + half), q)
+        part_s["seat"] = time.perf_counter() - seat_start
+    bc = None
+    if not provisional and ter_name is not None:     # (the disk's copy of a graded block: blockcache.py)
+        t1 = time.perf_counter()
+        bc = blockcache.begin(_s.cache_dir, frame, hm_zoom, cx, cy, size, q,
+                              blockcache.settings(g is not None, getattr(_s, "md", None), _s.widths, _s.surface,
+                                                  getattr(_s, "sea", None), _s.airports, getattr(_s, "lids", None)),
+                              getattr(_s, "md", None), _s.surface, chunks, seat)
+        got = bc.hit(out_dir, name, ter_name, tuple(ground_at), _s.surface is not None) if bc is not None else None
+        if bc is None:
+            import revisit
+            if revisit.stale_only():        # (an older version's block alone was asked for: none to be had)
+                raise revisit.StaleMiss("block")
+        if got is not None:
+            got["stages"] = {"heights": 0.0, "anchor": anchor_s, "blockCache": time.perf_counter() - t1,
+                             "newShare": 0.0}
+            got["started"], got["finished"] = started, time.time()
+            return got
     import roads as roadsmod
     t1 = time.perf_counter()
     plan_ahead(g, frame, cx, cy, size * heightmap.SQUARE / 2)
@@ -982,10 +991,10 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
         sea_ahead(frame, cx, cy, size * heightmap.SQUARE / 2)
     plan_s = time.perf_counter() - t1
     gen = elev
-    seat = None
     if ter_name is not None and getattr(_s, "md", None) is not None and not provisional:
         t1 = time.perf_counter()
-        tun = tunnel_profiles(aid, frame, elev, g)
+        if tun is None:
+            tun = tunnel_profiles(aid, frame, elev, g)
         part_s["tunnels"] += time.perf_counter() - t1
         half = size * heightmap.SQUARE / 2
         cell_fn = lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")   # noqa: E731
@@ -997,18 +1006,13 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
                                           elev)
             part_s["arch"] = part_s.get("arch", 0.0) + time.perf_counter() - t1
             return z
-        # (666: the abutment's seat: its road tiles' drawn tops asked now, beside the block's own ground; applied over
-        # the whole lattice once they are in, in node order, heights' post: gen itself is unseated)
-        seat = _seat_for(frame, cell_fn, tun, elev, (cx - half, cy - half, cx + half, cy + half), q, lat, lon)
-        if seat is not None:
-            seat.prefetch((cx - half, cy - half, cx + half, cy + half))
     l0_st = {}                  # (a provisional block's L0 roads: its painted roads' corridors flattened, l0roads.py)
     def seat_post(u, keep_):
         t1 = time.perf_counter()
         half_ = size * heightmap.SQUARE / 2
         u = seat.apply_grid(u, heightmap.lattice_index(cx, size), heightmap.lattice_index(cy, size),
                             (cx - half_, cy - half_, cx + half_, cy + half_))
-        part_s["seat"] = time.perf_counter() - t1
+        part_s["seat"] += time.perf_counter() - t1
         return u
 
     def heights():
@@ -1512,7 +1516,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
     if de_junctions:
         import designs
         de = designs.cache_parts(True, geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty)))
-    k = revisit.key("roads", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(sidewalks), float(lift),
+    seat = _tile_seat(aid, lat, lon, zoom, (tx, ty), q)
+    k = revisit.key("roads", *(() if seat is None else (seat.key,)), *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(sidewalks), float(lift),
                     bool(buildings), bool(left_hand), bool(mph), None if q is None else float(q), bool(gas_stations),
                     _md_versions(bool(buildings)), float(buried), lamp_region, country, *cliff_settings.cache_parts,
                     pole_profile, threedmr.FEATURE_VERSION, threedmr.local_signature(os.path.dirname(out_dir)),
@@ -1529,7 +1534,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
     return _revisit_tile("roads", k, aid, tx, ty, out_dir, vfs_dir, f"roads_{aid}_{tx}_{ty}.json",
                          lambda: _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, buildings,
                                              left_hand, mph, q, gas_stations, buried, lamp_region, country, pole_profile,
-                                             de_junctions=de_junctions, towns_on=towns_on, wear=wear),
+                                             de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat),
                          lambda res: {"n": int(res[1]), "pads": [[sid, [[np.asarray(la).tolist(), np.asarray(lo).tolist()]
                                                                        for la, lo in rs]] for sid, rs in res[2]]},
                          lambda path, extra: (path, int(extra.get("n", 0)),
@@ -1800,7 +1805,7 @@ def _dem_warm(frame, box, zoom):
 @profile_step('Road tile assembly')
 def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                 q, rkey, centre, skin_margin=0.0, walks_raw=None, cache_dir=None, out_dir=None, vfs_dir=None, pole_profile=None,
-                de_junctions=False, towns_on=False, wear=None):
+                de_junctions=False, towns_on=False, wear=None, seat=None):
     """A road tile's parts in frame: tile (tx, ty) of an anchor, or a geotiles.GeoBox (its own frame, no anchor in
     it). g: the frame's grading.Grader view (None: no grading); q: the height quantum the sidewalks' curbs are put on
     (None: the ground as it is: a geotile's content); rkey: the railways' ground cache key; centre (lat, lon): the
@@ -1837,6 +1842,8 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
 
     import deckseat         # (the physics ground, lifted under roads: the very function the seat's inputs use)
     elev = deckseat.tile_elev(frame, _s.dem.sample, zoom, g, ground)
+    bands = deckseat.ContentBands(frame, _roads_cell) if hasattr(tile, "box") and deckseat.active() else None
+    elev.content_bands = bands
     P.elev = elev
     bridges = _bridges(None, frame, elev)
     tunnels = tunnel_profiles(None, frame, elev, g)
@@ -1899,6 +1906,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         _bridge_fps = buildingsmod.bridge_footprints(     # (each laid onto its mapped bridge, baked there)
             frame, tx, ty, cache_dir,
             cell_fn=lambda key: _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads"))
+        if bands:
+            items = [item for item in items if not bands.intersects(item[0].ring + np.asarray(box[:2]), filled=True)]
+            bridge_ids = {model for _, _, model in _bridge_fps}
+            _custom = [c for c in _custom if c["id"] in bridge_ids or not bands.intersects(c["xy"])]
         _custom = buildingsmod.place_bridge_models(_custom, _bridge_fps)
         if any(m in {c["id"] for c in _custom} for _fp, _c, m in _bridge_fps):
             try:            # (the tile that bakes the model: where the mapped bridge meets the roads)
@@ -1925,8 +1936,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     def drawn(la, lo):          # the block's ground: raised over the low arches as the terrain is (_make_heightmap)
         return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo),
                                          (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), elev)
-    elev.seat = _seat_for(frame, cell_fn, tunnels, elev, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8), q,
-                          float(frame.lat0), float(frame.lon0))      # (666: the abutment's seat, as the terrain has it)
+    elev.seat = seat
     P.drawn = drawn
     cover = []                          # the ground carriageways for the decks' parapets (roadmesh.deck ground=)
     marks = []                          # stall lines along parking aisles (parking.finish_markings adds the lot polygons')
@@ -1992,21 +2002,24 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     P.town_faces = town_faces
     mark("build_tile")
     import railways
+    rail_cells = bands.rail_cells(cells) if bands else cells
+    rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(frame, tx, ty, railways.REACH_M)]
+    if bands:
+        rcells = bands.rail_cells(rcells)
     rail_rec = rail_early = None    # (BNE_RAIL_ROAD_FIT: one record of the level crossings, the track made first from it,
     if railways.RAIL_ROAD_FIT:      # the decks here for the parts it drew)
-        _rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(frame, tx, ty, railways.REACH_M)]
         _rground = railways.point_ground(frame, elev, rkey)
         _rfar = railways.point_ground(frame, lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
                                       ("raw",) + tuple(rkey))
         _rbed = getattr(getattr(_s, "plan_store", None), "elev", None)
-        rail_rec = railways.crossing_records(frame, tx, ty, _rcells, _rground, far_ground=_rfar, load=cell_fn,
+        rail_rec = railways.crossing_records(frame, tx, ty, rcells, _rground, far_ground=_rfar, load=cell_fn,
                                              bed_elev=_rbed)
         rail_early_props = []
-        rail_early = railways.tile_mesh(frame, tx, ty, _rcells, _rground, far_ground=_rfar, return_decks=True,
+        rail_early = railways.tile_mesh(frame, tx, ty, rcells, _rground, far_ground=_rfar, return_decks=True,
                                         load=cell_fn, bed_elev=_rbed, furniture=rail_early_props,
                                         under=((lambda xy: buildingsmod._under_bridges(_bridge_fps, xy))
                                                if _bridge_fps else None), records=rail_rec)
-    chunks += railsmod.tile_chunks(frame, tx, ty, cells, country, urban,      # railway and tram tracks on the ground
+    chunks += railsmod.tile_chunks(frame, tx, ty, rail_cells, country, urban,      # railway and tram tracks on the ground
                                    records=rail_rec)
     mark("rails")
     if _s.airports is not None:         # runway markings, drawn by the road mesh like the lane lines
@@ -2021,7 +2034,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         props[:] = furniture.off_buildings(props, rings)     # (no street tree in a house)
         if natural.TREES:               # (nor a made-up one by a mapped tree, natural.py)
             props[:] = natural.off_mapped(props, frame, tx, ty, _s.md, (furniture.G_STREET_TREE,))
-        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR"))
+        props.extend(buildingsmod.doors(items, lines, x0, y0, drives, infer_fences=frontage_country != "FR", bands=bands))
         props.extend(buildingsmod.toll_booth_rows(items, x0, y0))
         drives.extend(buildingsmod.garage_drives(items, lines, x0, y0))
         chunks += drives
@@ -2035,7 +2048,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         paving, spots = streetfront.finish(frame, tx, ty, _s.md, frontage_walks, rings, items, near_roads,
                                            mapped_drives, drives, lambda x, y: roadmeshmod.drawn_ground(
                                                frame, drawn, np.c_[x, y], q), frontage_country, left_hand,
-                                           redrape=walks_raw is None, props=props, grass=front_grass)
+                                           redrape=walks_raw is None, props=props, grass=front_grass, bands=bands)
         chunks += paving
         if city:        # (the sidewalks widened to the city's buildings: their slabs, raised, with collision)
             try:
@@ -2160,8 +2173,6 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             source_elev=lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
             settings=cliff_settings, defer_strips=hasattr(tile, "box"))
         mark("cliffs")
-    import railways
-    rcells = [cell_fn(k) for k in roadsmod.cells_of_tile(frame, tx, ty, railways.REACH_M)]
     rground = railways.point_ground(frame, elev, rkey)
     fra_kits = None                 # (the US: the FRA inventory's gates and lamps, else the road classes')
     if getattr(_s, "fra", None) is not None:
@@ -2223,8 +2234,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         # high-voltage towers and conductors, on the ground as the DEM has it: graded heights at towers up to a span
         # past the tile planned the grading of 12 more map cells per road tile (16 cells planned, 40 roads cells read
         # for one Szeged tile against 1.6.3's 4 and 16; the grading only moves ground near roads, which towers keep off)
-        powerlines.tile_lines(frame, tx, ty, _s.md, lambda la, lo: ground(frame, la, lo, _s.dem.sample(la, lo, zoom)),
-                              props, wires, clearance=clearance[0] if clearance else None)
+        def tower_ground(la, lo):
+            return ground(frame, la, lo, _s.dem.sample(la, lo, zoom))
+        tower_ground.content_bands = bands
+        powerlines.tile_lines(frame, tx, ty, _s.md, tower_ground, props, wires, clearance=clearance[0] if clearance else None)
         mappedpoles.tile_poles(frame, tx, ty, _s.md, elev, props, wires, pole_profile, urban,
                                clearance=clearance[0] if clearance else None)
         import fences
@@ -2332,8 +2345,14 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     P.signs = signs
     P.chunks, P.ctx, P.walks, P.box, P.origin = chunks, ctx, walks, box, (x0, y0, 0.0)
     P.custom, P.custom_entries = _custom, _entries
-    if props and hasattr(tile, "box"):
-        props = _seat_band_rows(frame, cell_fn, box, elev, props)
+    if bands:
+        racedig.clear_assemblies(props, wires, bands.points)
+        if park:
+            park = [r for r, hit in zip(park, bands.points([r[:2] for r in park], 2.5)) if not hit]
+        if oil_wells:
+            oil_wells = [r for r, hit in zip(oil_wells, bands.points([r[:2] for r in oil_wells])) if not hit]
+        if turbine_rows:
+            turbine_rows = [r for r, hit in zip(turbine_rows, bands.points([(r["x"], r["y"]) for r in turbine_rows])) if not hit]
     P.bld, P.props, P.wires, P.park, P.fuel, P.fuel_pads = bld, props, wires, park, fuel, fuel_pads
     P.fuel_tried = fuel_tried
     P.guardrail_rows, P.garage_sound, P.wells = guardrail_rows, garage_sound, oil_wells
@@ -2345,7 +2364,7 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
 
 
 def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
-                gas_stations, buried=0.0, lamp_region=None, country=None, pole_profile=None, de_junctions=False, towns_on=False, wear=None):
+                gas_stations, buried=0.0, lamp_region=None, country=None, pole_profile=None, de_junctions=False, towns_on=False, wear=None, seat=None):
     """An anchor's road tile (tx, ty) built and written (the anchor tiles: --geo-tiles off, an older mod)."""
     import roadmesh as roadmeshmod
     import roads as roadsmod
@@ -2355,7 +2374,7 @@ def _roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, 
     P = _tile_parts(mark, frame, (tx, ty), zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
                     country, q, (aid, lat, lon), (lat, lon),
                     pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=out_dir, vfs_dir=vfs_dir,
-                    de_junctions=de_junctions, towns_on=towns_on, wear=wear)
+                    de_junctions=de_junctions, towns_on=towns_on, wear=wear, seat=seat)
     mesh = roadmeshmod.build(frame, P.chunks, P.elev, P.origin, lift, clip=P.box, follow=True, q=q, drawn=P.drawn,
                              context=P.ctx)
     mark("mesh")
@@ -2612,7 +2631,11 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     tile = geotiles.geobox(gx, gy, z)
     # The stale-generation lookup reuses these same parts with an older code ID. Superseded slab
     # collision must never fill in while the repaired tile is loading. Its skin key also includes this key.
+    import deckseat
     deck_key = ("profiled-deck-slab-v1",) if _profiled_deck_slabs() else ()
+    if deckseat.active():
+        import heightmap
+        deck_key += (("seat-content", deckseat.FORMAT, float(heightmap.SQUARE)),)
     de = ()
     if de_junctions:
         import designs
@@ -2669,7 +2692,24 @@ def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations,
     return k if revisit.has(_s.cache_dir, "roadsg", k) else None
 
 
-def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None):
+def _tile_seat(aid, lat, lon, zoom, tile, q):
+    """Snapshot the anchor lattice used to drape a road skin, including its overlap."""
+    import deckseat
+    import geotiles
+    if q is None or not deckseat.active() or getattr(_s, "md", None) is None:
+        return None
+    if hasattr(tile, "gx"):
+        xy = geotiles.quad(geodesy.EnuFrame(lat, lon), tile.gx, tile.gy)
+        x0, y0 = np.min(xy, axis=0)
+        x1, y1 = np.max(xy, axis=0)
+    else:
+        x0, y0, x1, y1 = roadsmod_tile_bbox(*tile)
+    box = (x0 - 8, y0 - 8, x1 + 8, y1 + 8)
+    frame, _, cell_fn, pre = _anchor_drawn(aid, lat, lon, zoom, box)
+    return _seat_for(frame, cell_fn, pre.tunnels, pre.elev, box, q)
+
+
+def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
     """The revisit key of an anchor's skin of the geotile whose content has key ckey (_geo_skin); winter's roads
     (snowroad.skin_key of the wear's "snow": nothing without it) last."""
     import revisit
@@ -2677,7 +2717,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None):
     import snowroad
     return revisit.key("rskin", ckey, *revisit.frame_parts(lat, lon), int(zoom), bool(sidewalks),
                        float(lift), None if q is None else float(q), ("rules", _ground_rules()),
-                       float(heightmapmod.SQUARE), *snowroad.skin_key(wear))
+                       float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
 
 def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings, left_hand,
@@ -2695,7 +2735,8 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
         ck = _geo_content_key(tile_key, gzoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
                               pole_profile=pole_profile, models_dir=os.path.dirname(scratch),
                               de_junctions=de_junctions, towns_on=towns_on, wear=wear)
-        return ck, _skin_key(ck, lat, lon, zoom, sidewalks, lift, q, wear)
+        seat = _tile_seat(aid, lat, lon, zoom, geotiles.geobox(gx, gy), q)
+        return ck, _skin_key(ck, lat, lon, zoom, sidewalks, lift, q, wear, seat)
     with revisit.stale(()):             # (this version's alone, whatever scope the caller is in)
         ck, sk = keys()
         if not (revisit.has(_s.cache_dir, "roadsg", ck) and revisit.has(_s.cache_dir, "rskin", sk)):
@@ -2980,12 +3021,13 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     import json
     import geotiles
     import revisit
-    if ckey is None or not revisit.ON or getattr(_s, "cache_dir", None) is None:
-        return _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear)
     tile = geotiles.geobox(gx, gy)
+    seat = _tile_seat(aid, lat, lon, zoom, tile, q)
+    if ckey is None or not revisit.ON or getattr(_s, "cache_dir", None) is None:
+        return _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear, seat)
     names = geo_names(tile.key, aid)
     mine = [(f"{vfs_dir}/", "@V@/"), (f"rs_{aid}_", "rs_@A@_")]
-    k = _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear)
+    k = _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear, seat)
     got = revisit.load(_s.cache_dir, "rskin", k)
     if got is not None:
         blobs, extra = got
@@ -2999,7 +3041,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
         _geo_stats["skin_hits"] += 1
         return f"{vfs_dir}/{names['json']}", {"lift": float(lift), "h": (extra or {}).get("h")}
     with revisit.scope() as f0:
-        res = _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear)
+        res = _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear, seat)
     if res is None:
         return None
     try:
@@ -3050,7 +3092,7 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
                                (x0 - m, y0 - m, x1 + m, y1 + m), bridges)
 
 
-def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None):
+def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q, content, wear=None, seat=None):
     """Anchor aid's skin of geotile (gx, gy): the draped road surfaces (the road mesh and plazas: roadmesh.build on the
     anchor's lattice and height quantum q, follow) and the sidewalks (curbs on the drawn ground, their lean collision
     mesh), from the content's skin inputs mapped into the anchor's world, cut exactly at the tile's quad there (its
@@ -3085,7 +3127,7 @@ def _geo_skin_build(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, li
     def drawn(la, lo):
         return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo),
                                          (qx0 - 8, qy0 - 8, qx1 + 8, qy1 + 8), elev)
-    elev.seat = _seat_for(frame, cell_fn, tunnels, elev, (qx0 - 8, qy0 - 8, qx1 + 8, qy1 + 8), q, lat, lon)
+    elev.seat = seat
     chunks = _map_chunks(tile.frame, frame, inputs.get("chunks") or [])
     ctx = _map_chunks(tile.frame, frame, inputs.get("ctx") or [])
     mark("map")
@@ -3222,12 +3264,15 @@ def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None
         with open(src, "rb") as f:
             blob = fast._ef.cdae_shear(f.read(), float(e["pos"][2]), float(s[0]), float(s[1]), float(s[2]), piv)
         import roadsys
+        import deckseat
         if what == "deck" and roadsys.STRUCTURES and zoom is not None and q:
             try:
                 blob = _deck_handover(blob, e["pos"], tile, frame, piv, aid, lat, lon, zoom, q) or blob
             except Exception as ex:     # (the sheared deck as it was rather than none: logged, counted)
                 log.warning("deck hand-over: geotile %s anchor %s: %s: %s", tile.key, aid, type(ex).__name__, ex)
                 roadsys.HANDOVER_STATS["zone_errors"] += 1
+                if deckseat.active():
+                    raise
         name = f"rx_{aid}_{tile.key}_{what}.cdae"
         _write_bytes(os.path.join(out_dir, name), blob)
         out[what] = f"{vfs_dir}/{name}"
@@ -3235,89 +3280,43 @@ def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None
     return out
 
 
-SEAT_ROW_TOL_M = 0.05          # (666) a Forest row this near its ground is placed on it (else on a deck, a wall ...)
-SEAT_STATS = {"rows_left_out": 0}
-
-
-def _seat_band_rows(frame, cell_fn, box, elev, rows):
-    """(666) A geotile's content rows but the ground-placed ones (z within SEAT_ROW_TOL_M of elev there) inside a deck
-    end's seat band (RoadsysEnds.seat_band: the squares an abutment's seat can raise at any anchor's lattice): its
-    content is built with no anchor lattice, so an item placed on its ground there would stand up to END_TOL_M under or
-    over the seated ground. Deck-attached rows stay. Off BNE_ROADSYS=surface: rows as they are."""
-    import roadsys
-    if not roadsys.CEIL or not rows:
-        return rows
-    try:
-        ends = roadsys.ends_for_box(frame, cell_fn, (box[0] - 8, box[1] - 8, box[2] + 8, box[3] + 8))
-    except Exception as ex:
-        log.warning("deck seat: content's ends: %s: %s", type(ex).__name__, ex)
-        return rows
-    if ends is None or not ends.count():
-        return rows
-    xy = np.array([[float(r[1]), float(r[2])] for r in rows], np.float64)
-    inside = np.asarray(ends.seat_band(xy[:, 0].tolist(), xy[:, 1].tolist()), bool)
-    if not inside.any():
-        return rows
-    idx = np.flatnonzero(inside)
-    la, lo, _u = frame.enu_to_geodetic(xy[idx, 0], xy[idx, 1], np.zeros(len(idx)))
-    gz = np.asarray(elev(np.asarray(la, np.float64), np.asarray(lo, np.float64)), np.float64).ravel()
-    _x, _y, gu = frame.geodetic_to_enu(la, lo, gz)
-    drop = set(int(i) for i, zz in zip(idx, np.ravel(gu)) if abs(float(rows[i][3]) - float(zz)) <= SEAT_ROW_TOL_M)
-    if drop:
-        SEAT_STATS["rows_left_out"] += len(drop)
-        log.debug("deck seat: %d ground-placed content rows left out of deck ends' seat bands", len(drop))
-    return [r for i, r in enumerate(rows) if i not in drop]
-
-
-_seat_countries = {}
-
-
-def _seat_country(lat, lon):
-    """(666) The anchor's country as its road tiles get it (navgraph.country_at at the anchor: Server.country's)."""
+def _seat_tops(gx, gy):
+    """Use the road geotile's own DEM zoom, map reach, country and bridge chain store."""
+    import deckseat
+    import geotiles
     import navgraph
-    k = (round(float(lat), 7), round(float(lon), 7))
-    v = _seat_countries.get(k, "")
-    if v == "":
-        v = _seat_countries[k] = navgraph.country_at(_s.airports, float(lat), float(lon), True)
-    return v
-
-
-def _seat_tops_for(country):
-    """(666) deckseat.Seat's tops_for in this worker: each geotile road tile's drawn tops from its own build's inputs
-    (deckseat.road_tile_inputs with this process's map data, DEM, graders, bridge chains and ground). The chains are
-    the process's own (_bridges), as the road tile's: each solved once, whoever asks first; what the road tiles build
-    is the same whether the seat's calls ran before them or not (Birmingham's tiles byte for byte, 2026-11-29, once
-    init no longer kept an earlier state's frame graders)."""
-    import deckseat
-
-    def tops_for(gx, gy):
-        return deckseat.tops_future(gx, gy, country, lambda: deckseat.road_tile_inputs(
-            gx, gy, _s.md, _s.dem.sample, _frame_grader, _seat_bridges, ground))
-    return tops_for
-
-
-def _seat_bridges(frame, elev):
-    """(666) A road tile's bridges view for the seat's drawn tops: the process's own chains (_bridges), in either
-    process (_chain_store: _st)."""
-    return _bridges(None, frame, elev)
-
-
-def _seat_for(frame, cell_fn, tunnels, elev, box, q, lat, lon):
-    """(666) deckseat.Seat of a ground evaluator in frame (elev its ground, tunnels its arches, box its job's extent): pre
-    the ground before the road system's cut, unseated its drawn ground without the seat. None off BNE_ROADSYS=surface,
-    without a height quantum (a geotile's content: no anchor lattice) or map data."""
-    import roads as roadsmod
     import roadsys
+    st = _st()
+    la, lo = geotiles.centre(gx, gy)
+    mode = getattr(st, "regional_poles", "off")
+    country = navgraph.country_at(getattr(st.airports, "db", None), la, lo, mode != "off")
+    reach = 200 if mode in ("fr-varied", "europe") else None
+    tile, bridges, cells, _ = deckseat.road_tile_inputs(
+        gx, gy, st.md, st.dem.sample, _frame_grader, lambda f, e: _bridges(None, f, e), ground, reach)
+    return roadsys.deck_tops(tile.frame, deckseat.roads_box(tile), bridges, cells, country)
+
+
+def _seat_for(frame, cell_fn, tunnels, elev, box, q):
     import deckseat
-    if not roadsys.CEIL or q is None or getattr(_s, "md", None) is None or not deckseat.ON:
+    import roads as roadsmod
+    if q is None or not deckseat.active():
         return None
 
-    def pre(la, lo):
-        return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
+    def ground_for(end_box):
+        def pre(la, lo):
+            return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), end_box)
 
-    def unseated(la, lo):
-        return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
-    return deckseat.Seat(frame, cell_fn, pre, unseated, q, _seat_tops_for(_seat_country(lat, lon)))
+        def cut(la, lo, before):
+            import roadsys
+            return roadsys.ground_cut(frame, cell_fn, la, lo, before, end_box)
+        return pre, cut
+
+    import revisit
+    with revisit.scope() as reads:
+        seat = deckseat.Seat(frame, cell_fn, ground_for, q, _seat_tops, box)
+    if reads.n or reads.lidar:
+        raise deckseat.InputsUnavailable(f"incomplete deck seat inputs for {box}")
+    return seat
 
 
 def _anchor_drawn(aid, lat, lon, zoom, box):
@@ -3339,6 +3338,7 @@ def _anchor_drawn(aid, lat, lon, zoom, box):
 
     def pre(la, lo):            # (drawn before the road system's cut: the hand-over's lowering is pre - drawn)
         return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
+    pre.tunnels = tunnels
     pre.elev = elev             # (666: the ground the abutment's seat decides by, roadsys.ground_lowering's pre)
 
     def unseated(la, lo):       # (666: drawn as without the abutment's seat: the hand-over's choices are made on it)
@@ -3395,6 +3395,9 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
     x1, y1 = float(W[:, 0].max()), float(W[:, 1].max())
     fr, drawn, cell_fn, pre = _anchor_drawn(aid, lat, lon, zoom, (x0 - 60.0, y0 - 60.0, x1 + 60.0, y1 + 60.0))
     ends = roadsys.ends_for_box(fr, cell_fn, (x0, y0, x1, y1))
+    import deckseat
+    if ends is None and deckseat.active():
+        raise deckseat.InputsUnavailable("exact deck ends unavailable")
     if ends is None or not ends.count():
         return None
     s = float(heightmap.SQUARE)
@@ -3407,6 +3410,8 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
     gy1 = min(max(b[3] for b in boxes), y1 + roadsys.HANDOVER_BACK_M)
     i0, j0 = int(np.floor(gx0 / s)), int(np.floor(gy0 / s))
     nx, ny = int(np.floor(gx1 / s)) - i0 + 2, int(np.floor(gy1 / s)) - j0 + 2
+    if nx * ny > HANDOVER_GRID_MAX and deckseat.active():
+        raise deckseat.InputsUnavailable("exact deck exceeds the hand-over grid budget")
     if nx <= 1 or ny <= 1 or nx * ny > HANDOVER_GRID_MAX:
         return None
     zg = np.full((ny, nx), np.nan)
@@ -3415,9 +3420,8 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q):
     seat = None                 # (666: the seat's plan, the terrain's: deckseat.Seat)
     rais = {}
     if roadsys.CEIL:
-        import deckseat
         if deckseat.ON:
-            seat = deckseat.Seat(fr, cell_fn, pre, pre.unseated, q, _seat_tops_for(_seat_country(lat, lon)))
+            seat = _seat_for(fr, cell_fn, pre.tunnels, pre.elev, (gx0, gy0, gx1, gy1), q)
             rais = seat.raises((gx0, gy0, gx1, gy1))
     for b in boxes:
         a0, a1 = max(int(np.floor(b[0] / s)) - i0, 0), min(int(np.floor(b[2] / s)) + 1 - i0, nx - 1)

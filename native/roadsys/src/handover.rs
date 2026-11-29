@@ -392,13 +392,12 @@ impl Ends {
         best
     }
 
-    /// The ends' boxes (x0, y0, x1, y1) grown by m: where a zone may reach.
+    /// The same oriented search window used by the zone, with room for its lattice corners.
     pub fn boxes(&self, grow: f64) -> Vec<[f64; 4]> {
-        self.ends.iter().map(|e| {
-            let back = BACK_M + e.hw * (1.0 + absf(e.sk)) + 2.0 * self.s + grow;
-            let mut b = e.bb;
-            b = [b[0].min(e.p[0] - back), b[1].min(e.p[1] - back), b[2].max(e.p[0] + back), b[3].max(e.p[1] + back)];
-            [b[0] - grow, b[1] - grow, b[2] + grow, b[3] + grow]
+        self.ends.iter().filter_map(|e| {
+            let t = unit(sub(*e.path.get(1)?, e.p))?;
+            let (bb, _, _, _) = zone_bounds(e, self.s, t, [-t[1], t[0]]);
+            Some([bb[0] - grow, bb[1] - grow, bb[2] + grow, bb[3] + grow])
         }).collect()
     }
 }
@@ -538,6 +537,16 @@ pub fn seat_plan(soup: &Soup, top: u32, ends: &Ends, g: &Grid) -> (Vec<((i64, i6
     plan
 }
 
+fn zone_bounds(e: &End, s: f64, t0: P2, n0: P2) -> ([f64; 4], f64, f64, f64) {
+    let lat = e.hw + 2.0 * s;
+    let skx = absf(e.sk) * lat;      // (627: a skewed end's line reaches this far along either way)
+    let far = D0_SQUARES * s + BLEND_M + 2.0 * s + skx;
+    let back = BACK_M + skx;
+    let corners = [add(e.p, add(scale(t0, -back), scale(n0, lat))), add(e.p, add(scale(t0, -back), scale(n0, -lat))),
+               add(e.p, add(scale(t0, far), scale(n0, lat))), add(e.p, add(scale(t0, far), scale(n0, -lat)))];
+    (bbox(&corners, s), lat, back, far)
+}
+
 fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: Option<&mut (Vec<((i64, i64), f64)>, Tops)>,
              tops: Option<&Tops>) -> (Soup, ZoneStats) {
     let mut st = ZoneStats { ends: ends.ends.len(), ..Default::default() };
@@ -552,17 +561,12 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
     let mut raw: BTreeMap<(i64, i64), (Raw, usize, f64)> = BTreeMap::new();
     for (k, e) in ends.ends.iter().enumerate() {
         let Some((t0, n0)) = frames[k] else { continue };
-        let lat = e.hw + 2.0 * s;
-        let skx = absf(e.sk) * lat;          // (627: a skewed end's line reaches this far along either way)
-        let far = d0 + BLEND_M + 2.0 * s + skx;
-        let back = BACK_M + skx;
-        let corners = [add(e.p, add(scale(t0, -back), scale(n0, lat))), add(e.p, add(scale(t0, -back), scale(n0, -lat))),
-                       add(e.p, add(scale(t0, far), scale(n0, lat))), add(e.p, add(scale(t0, far), scale(n0, -lat)))];
-        let bb = bbox(&corners, s);
+        let (bb, lat, back, far) = zone_bounds(e, s, t0, n0);
         let (i0, i1) = ((bb[0] / s).floor() as i64, (bb[2] / s).floor() as i64);
         let (j0, j1) = ((bb[1] / s).floor() as i64, (bb[3] / s).floor() as i64);
-        for j in j0..=j1 {
-            for i in i0..=i1 {
+        // A square must have all four nodes in the supplied grid. Remote ends cannot contribute.
+        for j in j0.max(g.j0)..=j1.min(g.j0.saturating_add(g.ny as i64).saturating_sub(2)) {
+            for i in i0.max(g.i0)..=i1.min(g.i0.saturating_add(g.nx as i64).saturating_sub(2)) {
                 let cs = corners_of(i, j);
                 let mut known = true;
                 let mut any_in = false;
@@ -593,6 +597,10 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
         d < d0 && l <= ends.ends[k].hw
     };
     // (2) the deck's top near each node: the hit nearest the node's own ground (before the drop)
+    let bins = |i, j| g.xy(i, j).map(|v| (v / 4.0).floor() as i64);
+    let grid_min = bins(g.i0, g.j0);
+    let grid_max = bins(g.i0.saturating_add(g.nx.saturating_sub(1) as i64),
+                        g.j0.saturating_add(g.ny.saturating_sub(1) as i64));
     let mut top_grid: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
     for k in 0..soup.t.len() {
         if soup.m[k] != top { continue; }
@@ -603,8 +611,13 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
         let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         for v in &pts { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
         let (a0, a1, b0, b1) = ((x0 / 4.0).floor() as i64, (x1 / 4.0).floor() as i64, (y0 / 4.0).floor() as i64, (y1 / 4.0).floor() as i64);
-        if (a1 - a0 + 1) * (b1 - b0 + 1) > 40000 { continue; }
-        for a in a0..=a1 { for b in b0..=b1 { top_grid.entry((a, b)).or_default().push(k); } }
+        if (a1 as i128 - a0 as i128 + 1).saturating_mul(b1 as i128 - b0 as i128 + 1) > 40000 { continue; }
+        // Only lattice nodes in this job query this index.
+        for a in a0.max(grid_min[0])..=a1.min(grid_max[0]) {
+            for b in b0.max(grid_min[1])..=b1.min(grid_max[1]) {
+                top_grid.entry((a, b)).or_default().push(k);
+            }
+        }
     }
     let deck_at = |x: f64, y: f64, near: f64| -> Option<f64> {
         let mut best: Option<f64> = None;
@@ -1340,6 +1353,22 @@ mod tests {
         let off: Tops = tops.iter().map(|(&k, v)| (k, v.map(|z| z + 1.5))).collect();
         let (_c, sc) = zone_tops(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0, &off);
         assert_eq!(sc.squares_h, 0, "{:?}", sc);
+    }
+
+    #[test]
+    fn the_end_box_contains_the_entire_plan() {
+        let mut ends = road_ends();
+        let soup = deck_soup(0.3, 40.0, 4.45, 10.12);
+        for skew in [0.0, -0.75, 0.75] {
+            ends.ends[0].sk = skew;
+            let full = flat_grid(-80, -80, 161, 1.0, 10.0, &ends);
+            let expected = seat_plan(&soup, 1, &ends, &full);
+            assert!(!expected.0.is_empty());
+            let [x0, y0, x1, y1] = ends.boxes(2.0)[0];
+            let side = (x1.ceil() - x0.floor()).max(y1.ceil() - y0.floor()) as usize + 2;
+            let local = flat_grid(x0.floor() as i64, y0.floor() as i64, side, 1.0, 10.0, &ends);
+            assert_eq!(expected, seat_plan(&soup, 1, &ends, &local));
+        }
     }
 
     #[test]

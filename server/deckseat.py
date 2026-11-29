@@ -1,37 +1,24 @@
-"""(666) The abutment's seat: the deck ends' hand-over decides where the ground under a deck's first squares is raised
-to its drawn top (native/roadsys handover.rs seat_plan, the zone's own classification on the unseated lattice), and
-every reader of the physics ground applies that one plan.
-
-One plan per hand-over end, made on the end's own canonical box (roadsys ends' boxes, snapped to the lattice) from the
-drawn deck's tops of the road tiles (geotiles) under it, the very deck_faces call each road tile makes (same frame,
-box, cells, bridges view, country: road_tile_inputs, every input explicit, so the workers and the server pass their
-own state into the same function), and the unseated lattice there quantised as the terrain is. The terrain block
-applies it in a final pass over its lattice after every call is in (Seat.apply_grid, in node order); the other readers
-(the road tiles' and skins' ground) add its raise point by point on the terrain's own triangulation (Seat.raise_at);
-the zone decides by the plan's own tops (roadsys_handover_zone tops=). A call that fails or does not finish in WAIT_S:
-no seat for that end (logged, counted). The drawn tops' calls run on this module's own small pool (never the asyncio
-loop), started as soon as a block's hand-over ends are known (Seat.prefetch), cached per process by the road tile's
-inputs (roadsys.deck_faces cache_key), so a road tile built in the same process reuses its result."""
-import concurrent.futures
-import logging
+"""A build's immutable snapshot of the drawn deck tops and the terrain lattice at its abutments."""
+import functools
+import hashlib
 import os
-import threading
-import time
 
 import numpy as np
 
-log = logging.getLogger("deckseat")
+ON = os.environ.get("BNE_DECK_SEAT", "on") != "off"
+FORMAT = 2
+MAX_GRID_NODES = 400_000  # same limit as the exact deck hand-over
+MAX_SOUP_VERTICES = 1_000_000
+MAX_SOUP_TRIANGLES = 2_000_000
 
-ON = os.environ.get("BNE_DECK_SEAT", "on") != "off"      # (the seat at all: off, none anywhere)
-WAIT_S = float(os.environ.get("BNE_SEAT_WAIT_S", "30"))     # s a plan waits for its road tiles' drawn tops
-THREADS = 2                 # the drawn tops' calls at once per process
-PLANS_MAX = 256             # plans kept per process
-STATS = {"tops": 0, "tops_cpu_s": 0.0, "tops_failed": 0, "plans": 0, "plans_failed": 0, "timeouts": 0, "nodes": 0}
 
-_lock = threading.Lock()
-_pool = None
-_tops = {}                  # tops key -> Future of roadsys.deck_tops' result
-_plans = {}                 # (frame key, box) -> {(i, j): (target u, unseated u)}, {(i, j): top} or None (no seat)
+def active():
+    import roadsys
+    return ON and roadsys.CEIL
+
+
+class InputsUnavailable(RuntimeError):
+    """The requested build needs a deck or ground input that could not be read."""
 
 
 def tile_elev(frame, sample, zoom, g, ground):
@@ -63,58 +50,15 @@ def road_tile_inputs(gx, gy, mapdata, sample, grader_for, view_for, ground, cell
     bridges = view_for(tile.frame, elev)
     keys = roads.cells_of_tile(tile.frame, tile, None, roads.OVERLAP if cells_m is None else cells_m)
     cells = [cd.layers.get("roads") for cd in mapcells.load_cells(mapdata, keys, ("roads",))]
+    if any(cell is None for cell in cells):
+        raise InputsUnavailable(f"road input unavailable for geotile {(gx, gy)}")
     return tile, bridges, cells, keys
-
-
-def tops_key(gx, gy, country, cells_m=None):
-    """The road tile's deck_faces cache key (roadsys.deck_faces cache_key): its geotile, country and cells' reach."""
-    return ("deckseat", int(gx), int(gy), country, cells_m)
-
-
-def _pool_get():
-    global _pool
-    with _lock:
-        if _pool is None:
-            _pool = concurrent.futures.ThreadPoolExecutor(max_workers=THREADS, thread_name_prefix="deckseat")
-        return _pool
-
-
-def tops_future(gx, gy, country, inputs):
-    """The Future of geotile (gx, gy)'s drawn deck tops (roadsys.deck_tops: ("ok", xyz, tris) in the tile's frame,
-    ("none",) no deck there, ("short",) a read short): its deck_faces call started once per process. inputs():
-    road_tile_inputs' (tile, bridges, cells, keys)."""
-    key = tops_key(gx, gy, country)
-    with _lock:
-        f = _tops.get(key)
-        if f is not None:
-            return f
-    def run():
-        import roadsys
-        t0 = time.thread_time()
-        try:
-            tile, bridges, cells, _keys = inputs()
-            got = roadsys.deck_tops(tile.frame, roads_box(tile), bridges, cells, country, key)
-        except Exception as ex:
-            log.warning("deck seat: tops of %s, %s: %s: %s", gx, gy, type(ex).__name__, ex)
-            got = ("short",)
-        with _lock:
-            STATS["tops"] += 1
-            STATS["tops_cpu_s"] += time.thread_time() - t0
-            STATS["tops_failed"] += got[0] == "short"
-        return got
-    f = _pool_get().submit(run)
-    with _lock:
-        _tops.setdefault(key, f)
-        while len(_tops) > 512:
-            _tops.pop(next(iter(_tops)))
-        return _tops[key]
 
 
 def roads_box(tile):
     """The road tile's box as its build hands deck_faces it (roads.tile_bbox's x0, y0, x1, y1)."""
     import roads
-    x0, y0, x1, y1 = roads.tile_bbox(tile, None)
-    return (x0, y0, x1, y1)
+    return roads.tile_bbox(tile, None)
 
 
 def tiles_of_box(frame, box):
@@ -124,152 +68,143 @@ def tiles_of_box(frame, box):
     la, lo, _u = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), np.zeros(4))
     ts = [geotiles.tile_of(float(a), float(b)) for a, b in zip(np.ravel(la), np.ravel(lo))]
     gxs, gys = [int(t[0]) for t in ts], [int(t[1]) for t in ts]
-    return [(gx, gy) for gx in range(min(gxs), max(gxs) + 1) for gy in range(min(gys), max(gys) + 1)]
+    west, east = min(gxs), max(gxs)
+    width = 1 << geotiles.Z
+    xs = range(west, east + 1)
+    if east - west > width // 2:
+        xs = (*range(west + 1), *range(east, width))
+    if len(xs) * (max(gys) - min(gys) + 1) > 512:
+        raise InputsUnavailable("deck end spans too many geotiles")
+    return [(gx, gy) for gx in xs for gy in range(min(gys), max(gys) + 1)]
 
 
 class Seat:
-    """One frame's seat: frame, cell_fn (the map's roads layer), pre(la, lo) the ground before the road system's cut,
-    unseated(la, lo) the drawn ground without the seat (drop and ceilings), q the terrain's height quantum, tops_for(gx,
-    gy) the Future of a road tile's drawn tops (tops_future with the process's own inputs)."""
+    """Plans for one job. Finish reading its inputs before publishing any of its plans."""
 
-    def __init__(self, frame, cell_fn, pre, unseated, q, tops_for):
+    def __init__(self, frame, cell_fn, ground_for, q, tops_for, box):
         import heightmap
-        import roadsys
-        self.frame, self.cell_fn, self.pre, self.unseated, self.q, self.tops_for = frame, cell_fn, pre, unseated, q, tops_for
-        self.s = float(heightmap.SQUARE)
-        self.fk = roadsys._frame_key(frame)
+        self.frame, self.cell_fn, self.box = frame, cell_fn, box
+        self.q, self.s = float(q), float(heightmap.SQUARE)
+        inputs = hashlib.sha256(repr((FORMAT, frame.lat0, frame.lon0, getattr(frame, "h0", 0.), self.q, self.s)).encode())
+        # Multiple ends can use one tile. Keep these tops only while constructing this snapshot.
+        tile_tops = functools.lru_cache(maxsize=64)(lambda gx, gy: self._tile(tops_for, gx, gy))
+        self._raises, tops = {}, {}
+        for b in self._end_boxes(box):
+            nodes, hits = self._make(b, ground_for, tile_tops, inputs)
+            for node, (target, before) in nodes.items():
+                delta = target - before
+                if delta > self._raises.get(node, 0.0):
+                    self._raises[node] = delta
+            for node, z in hits.items():
+                tops.setdefault(node, z)
+        self._tops = [(i, j, tops[i, j]) for i, j in sorted(tops)]
+        self._raise_extent = None
+        if self._raises:
+            indices = np.asarray(list(self._raises))
+            self._raise_extent = ((indices.min(axis=0) - 1) * self.s, (indices.max(axis=0) + 1) * self.s)
+        self.key = ("deckseat", FORMAT, inputs.hexdigest())
 
     def _end_boxes(self, box):
         """The canonical boxes of the hand-over ends round the frame box (their own, snapped out to the lattice)."""
         import roadsys
         ends = roadsys.ends_for_box(self.frame, self.cell_fn, box)
-        if ends is None or not ends.count():
+        if ends is None:
+            raise InputsUnavailable("deck ends unavailable")
+        if not ends.count():
             return []
         s = self.s
         out = set()
         for b in ends.boxes(2.0 * s):
-            if b[2] < box[0] or b[0] > box[2] or b[3] < box[1] or b[1] > box[3]:
-                continue
-            out.add((float(np.floor(b[0] / s) * s), float(np.floor(b[1] / s) * s),
-                     float(np.ceil(b[2] / s) * s), float(np.ceil(b[3] / s) * s)))
+            snapped = (float(np.floor(b[0] / s) * s), float(np.floor(b[1] / s) * s),
+                       float(np.ceil(b[2] / s) * s), float(np.ceil(b[3] / s) * s))
+            if (snapped[2] + s >= box[0] and snapped[0] - s <= box[2] and
+                    snapped[3] + s >= box[1] and snapped[1] - s <= box[3]):
+                out.add(snapped)
         return sorted(out)
 
-    def prefetch(self, box):
-        """Start the drawn tops' calls of every road tile under the hand-over ends round the box (no wait)."""
-        try:
-            for b in self._end_boxes(box):
-                for gx, gy in tiles_of_box(self.frame, b):
-                    self.tops_for(gx, gy)
-        except Exception as ex:
-            log.warning("deck seat: prefetch: %s: %s", type(ex).__name__, ex)
-
-    def _plan(self, b, deadline):
-        key = (self.fk, b)
-        with _lock:
-            if key in _plans:
-                return _plans[key]
-        plan = None
-        try:
-            plan = self._make(b, deadline)
-        except Exception as ex:
-            log.warning("deck seat: plan %s: %s: %s", b, type(ex).__name__, ex)
-        with _lock:
-            STATS["plans"] += 1
-            STATS["plans_failed"] += plan is None
-            STATS["nodes"] += 0 if plan is None else len(plan[0])
-            _plans[key] = plan
-            while len(_plans) > PLANS_MAX:
-                _plans.pop(next(iter(_plans)))
-        return plan
-
-    def _make(self, b, deadline):
-        import fast
+    def _tile(self, tops_for, gx, gy):
+        """Project a required tile only once for all the ends using it."""
         import geotiles
+        got = tops_for(gx, gy)
+        if got[0] == "short":
+            raise InputsUnavailable(f"drawn deck tops unavailable for {(gx, gy)}")
+        if got[0] == "none" or not len(got[2]):
+            return got[0], None, None, got[-1]
+        if len(got[1]) > MAX_SOUP_VERTICES or len(got[2]) > MAX_SOUP_TRIANGLES:
+            raise InputsUnavailable("deck tile exceeds the geometry budget")
+        xyz = np.asarray(got[1], np.float64)
+        tf = geotiles.geobox(gx, gy).frame
+        la, lo, h = tf.enu_to_geodetic(xyz[:, 0], xyz[:, 1], xyz[:, 2])
+        points = np.column_stack(self.frame.geodetic_to_enu(la, lo, h))
+        return "ok", points, np.asarray(got[2], np.int64), got[-1]
+
+    def _make(self, b, ground_for, tile_tops, inputs):
+        import fast
         import heightmap
         import roadsys
         ends = roadsys.ends_for_box(self.frame, self.cell_fn, b)
-        if ends is None or not ends.count():
-            return {}, {}
+        if ends is None:
+            raise InputsUnavailable(f"deck ends unavailable for {b}")
+        inputs.update(repr(b).encode())
+        inputs.update(ends.ceil([], []).input())
         s, q = self.s, self.q
         i0, j0 = int(np.floor(b[0] / s)), int(np.floor(b[1] / s))
         nx, ny = int(np.floor(b[2] / s)) - i0 + 2, int(np.floor(b[3] / s)) - j0 + 2
-        xs, ys = heightmap.lattice_coords(i0, nx), heightmap.lattice_coords(j0, ny)
-        keep = {}
-        el, u = heightmap.surface(self.frame, self.unseated, xs, ys, keep)
-        u = np.asarray(u, np.float64)
-        zq = np.rint(u * (1.0 / q)) * q
-        dg = np.asarray(self.pre(np.asarray(keep["lat"], np.float64), np.asarray(keep["lon"], np.float64)),
-                        np.float64).reshape(u.shape) - np.asarray(el, np.float64).reshape(u.shape)
+        if nx * ny > MAX_GRID_NODES:
+            raise InputsUnavailable(f"deck end grid exceeds {MAX_GRID_NODES} nodes")
         P, T = [], []
-        nv = 0
+        nv = nt = 0
         for gx, gy in tiles_of_box(self.frame, b):
-            f = self.tops_for(gx, gy)
-            try:
-                got = f.result(timeout=max(0.0, deadline - time.monotonic()))
-            except concurrent.futures.TimeoutError:
-                with _lock:
-                    STATS["timeouts"] += 1
-                log.warning("deck seat: tops of %s, %s not in after %.0f s: no seat round %s", gx, gy, WAIT_S, b)
-                return None
-            if got[0] == "short":
-                log.info("deck seat: tops of %s, %s short: no seat round %s", gx, gy, b)
-                return None
-            if got[0] != "ok":
-                continue
-            xyz, tris = np.asarray(got[1], np.float64), np.asarray(got[2], np.int64)
-            if not len(tris):
-                continue
-            tf = geotiles.geobox(gx, gy).frame
-            la, lo, h = tf.enu_to_geodetic(xyz[:, 0], xyz[:, 1], xyz[:, 2])
-            x, y, z = self.frame.geodetic_to_enu(la, lo, h)
-            P.append(np.column_stack((np.ravel(x), np.ravel(y), np.ravel(z))))
-            T.append(tris + nv)
-            nv += len(xyz)
+            status, points, tris, chain = tile_tops(gx, gy)
+            inputs.update(repr((gx, gy, status, chain)).encode())
+            if points is not None:
+                nt += len(tris)
+                if nv + len(points) > MAX_SOUP_VERTICES or nt > MAX_SOUP_TRIANGLES:
+                    raise InputsUnavailable("deck end exceeds the geometry budget")
+                P.append(points)
+                T.append(tris + nv)
+                nv += len(points)
         if not P:
             return {}, {}
         P, T = np.ascontiguousarray(np.vstack(P)), np.ascontiguousarray(np.vstack(T))
+        xs, ys = heightmap.lattice_coords(i0, nx), heightmap.lattice_coords(j0, ny)
+        pre, cut = ground_for(b)
+        samples = {}
+
+        def unseated(la, lo):
+            before = pre(la, lo)
+            samples["pre"] = before
+            return cut(la, lo, before)
+
+        el, u = heightmap.surface(self.frame, unseated, xs, ys)
+        u = np.asarray(u, np.float64)
+        zq = np.rint(u * (1.0 / q)) * q
+        dg = np.asarray(samples["pre"], np.float64) - np.asarray(el, np.float64)
+        for array in (P, T, u, zq, dg):
+            inputs.update(repr(array.shape).encode())
+            inputs.update(np.ascontiguousarray(array))
         M = np.zeros(len(T), np.int64)
         plan, tops = fast._ef.roadsys_seat_plan(ends, P, T, M, 0, i0, j0, s, np.ascontiguousarray(zq),
                                                  np.ascontiguousarray(dg))
         nodes = {(int(i), int(j)): (float(t), float(u[j - j0, i - i0])) for i, j, t in plan}
         return nodes, {(int(i), int(j)): float(t) for i, j, t in tops}
 
-    def plans(self, box):
-        """The plans of the hand-over ends round the box, in their boxes' order ([] none; a failed one left out)."""
-        deadline = time.monotonic() + WAIT_S
-        out = []
-        for b in self._end_boxes(box):
-            p = self._plan(b, deadline)
-            if p is not None:
-                out.append(p)
-        return out
-
     def raises(self, box):
         """{(i, j): raise m} of the lattice nodes round the box the seat raises (the highest where plans meet)."""
-        r = {}
-        for nodes, _tops in self.plans(box):
-            for k, (t, uu) in nodes.items():
-                d = t - uu
-                if d > 0.0 and d > r.get(k, 0.0):
-                    r[k] = d
-        return r
+        return self._raises
 
     def tops(self, box):
-        """[(i, j, top or NaN)] of the plans round the box (the zone's tops=), in node order."""
-        t = {}
-        for _nodes, tops in self.plans(box):
-            for k, v in tops.items():
-                t.setdefault(k, v)
-        return [(i, j, t[(i, j)]) for i, j in sorted(t)]
+        """The snapshot's deck top samples in global lattice order."""
+        return self._tops
 
     def apply_grid(self, u, i0, j0, box):
         """The terrain's final pass: u ([j, i] from lattice node (i0, j0)) raised at every planned node in it."""
         r = self.raises(box)
         ny, nx = u.shape
-        for (i, j) in sorted(r):
+        for (i, j), delta in r.items():
             a, b = i - i0, j - j0
             if 0 <= a < nx and 0 <= b < ny:
-                u[b, a] += r[(i, j)]
+                u[b, a] += delta
         return u
 
     def raise_at(self, e, n):
@@ -278,6 +213,10 @@ class Seat:
         e, n = np.asarray(e, np.float64), np.asarray(n, np.float64)
         out = np.zeros(e.shape)
         ok = np.isfinite(e) & np.isfinite(n)
+        extent = getattr(self, "_raise_extent", None)
+        if extent is not None:
+            (x0, y0), (x1, y1) = extent
+            ok &= (e >= x0) & (e <= x1) & (n >= y0) & (n <= y1)
         if not ok.any():
             return out
         s = self.s
@@ -285,21 +224,97 @@ class Seat:
         r = self.raises(box)
         if not r:
             return out
-        ii = np.array([k[0] for k in r]); jj = np.array([k[1] for k in r])
-        ia, ja = int(ii.min()), int(jj.min())
-        R = np.zeros((int(jj.max()) - ja + 2, int(ii.max()) - ia + 2))
-        for (i, j), d in r.items():
-            R[j - ja, i - ia] = d
-        fx, fy = e / s, n / s
-        i = np.floor(fx).astype(np.int64); j = np.floor(fy).astype(np.int64)
-        uu, vv = fx - i, fy - j
-        a_, b_ = i - ia, j - ja
-        inside = ok & (a_ >= 0) & (a_ < R.shape[1] - 1) & (b_ >= 0) & (b_ < R.shape[0] - 1)
-        if not inside.any():
-            return out
-        a_, b_, uu, vv = a_[inside], b_[inside], uu[inside], vv[inside]
-        A, B, C, D = R[b_, a_], R[b_, a_ + 1], R[b_ + 1, a_], R[b_ + 1, a_ + 1]
-        even = np.where(vv > uu, A + vv * (C - A) + uu * (D - C), A + uu * (B - A) + vv * (D - B))
-        odd = np.where(uu + vv <= 1.0, A + uu * (B - A) + vv * (C - A), D + (1.0 - uu) * (C - D) + (1.0 - vv) * (B - D))
-        out[inside] = np.where(((i[inside] + j[inside]) % 2) == 1, odd, even)
+        import fast
+        xy = np.column_stack((e[ok], n[ok]))
+
+        def nodes(points):
+            return np.fromiter((r.get((int(i), int(j)), 0.0) for i, j in points / s), np.float64, len(points))
+
+        out[ok] = fast._ef.cliff_terrain_sample(xy, s, nodes)
+        return out
+
+
+class ContentBands:
+    """Conservative footprints for anchor-free content. Test a complete source run before tiling it.
+
+    The snapped end boxes enclose every possible raised node. A square on either side can
+    interpolate that node. Keep the neighbouring cell's boxes for spans with remote supports.
+    """
+
+    def __init__(self, frame, cell_fn):
+        import roadsys
+        import heightmap
+        self.frame = frame
+
+        @functools.lru_cache(maxsize=64)
+        def boxes(key):
+            ends = roadsys.ends_of_cell(frame, cell_fn, key)
+            if ends is None:
+                raise InputsUnavailable(f"deck ends unavailable for {key}")
+            return ends.boxes(2.0 * heightmap.SQUARE)
+        self.boxes = boxes
+
+    def candidates(self, lo, hi, pad):
+        import mapcells
+        x0, y0 = lo - pad
+        x1, y1 = hi + pad
+        la, lon, _ = self.frame.enu_to_geodetic(np.array([x0, x0, x1, x1]), np.array([y0, y1, y0, y1]), 0.0)
+        lon = (np.asarray(lon) - self.frame.lon0 + 180) % 360 - 180
+        west, east = (np.array([lon.min(), lon.max()]) + self.frame.lon0 + 180) % 360 - 180
+        keys = mapcells.cells_for_bbox(float(np.min(la)), west, float(np.max(la)), east, max_cells=128)
+        for key in keys:
+            for a, b, c, d in self.boxes(key):
+                if c >= x0 and d >= y0 and a <= x1 and b <= y1:
+                    yield (a - pad, b - pad, c + pad, d + pad)
+
+    def intersects(self, points, pad=0.0, filled=False):
+        """True for a source line crossing an end box, or a filled unit whose bounds overlap it."""
+        import roads
+        xy = np.asarray(points, np.float64)
+        if not xy.size:
+            return False
+        xy = np.atleast_2d(xy)[:, :2]
+        if not np.isfinite(xy).all():
+            return True
+        lo, hi = xy.min(axis=0), xy.max(axis=0)
+        try:
+            for box in self.candidates(lo, hi, pad):
+                if filled or len(xy) == 1 or roads.clip_polyline(xy, *box):
+                    return True
+        except (ValueError, OverflowError):
+            # An oversized or malformed footprint cannot be safely placed as a whole.
+            return True
+        return False
+
+    def points(self, xy, pad=0.0):
+        """One verdict per support, also for the end of a span owned by another tile."""
+        xy = np.asarray(xy, np.float64).reshape(-1, 2)
+        if not len(xy):
+            return np.zeros(0, bool)
+        hit = ~np.isfinite(xy).all(axis=1)
+        good = xy[~hit]
+        if len(good):
+            try:
+                for a, b, c, d in self.candidates(good.min(axis=0), good.max(axis=0), pad):
+                    hit |= (xy[:, 0] >= a) & (xy[:, 0] <= c) & (xy[:, 1] >= b) & (xy[:, 1] <= d)
+            except (ValueError, OverflowError):
+                hit[~hit] = [self.intersects(p, pad) for p in good]
+        return hit
+
+    def rail_cells(self, cells):
+        """Filter a rail feature before track, crossings and catenary are split among tiles."""
+        import mapgeom
+        out = []
+        for f in cells:
+            if f is not None and len(f) and "subtype" in f.attrs:
+                keep = np.ones(len(f), bool)
+                for i in np.flatnonzero(np.asarray(f.attrs["subtype"]) == "rail"):
+                    for part in f.parts(i):
+                        if part:
+                            xy = np.column_stack(mapgeom.enu_xy(f, self.frame, np.asarray(part[0], np.float64)))
+                            if self.intersects(xy, 16.0):
+                                keep[i] = False
+                                break
+                f = mapgeom.take(f, keep)
+            out.append(f)
         return out

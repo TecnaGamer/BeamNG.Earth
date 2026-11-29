@@ -15152,7 +15152,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                      signals=signals, buried=buried, region=lamp_region, country=country,
                                      priority=priority, ground=ground, development=development,
                                      pole_profile=pole_profile, pole_frame=frame, sign_obstacles=sign_obstacles,
-                                     defer_gore=detailed_signs, mapped_poles=mapped_poles, mapped_lamps=mapped_lamps,
+                                     bands=getattr(elev, "content_bands", None), defer_gore=detailed_signs, mapped_poles=mapped_poles, mapped_lamps=mapped_lamps,
                                      obstacles=rail_beds,
                                      de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl,
                                      lighting={fid: str(f.attrs["osm_lit"][i]).strip().lower()
@@ -15176,6 +15176,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     import poleprofiles
     # (signs is a list in France with PR #505's European street details on even without the regional kit, for the
     # island markers below: the kit's own town and direction signs only with the kit)
+    bands = getattr(elev, "content_bands", None)
     if signs is not None and props is not None and poleprofiles.kit_enabled(pole_profile):
         import townsigns
         import osmtags
@@ -15236,7 +15237,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                                            ground=ground, urban=urban_fn, way_ids=way_ids,
                                                            context_roads=sign_context,
                                                            sign_obstacles=sign_obstacles, decks=sign_decks,
-                                                           local_directions=detailed_signs,
+                                                           local_directions=detailed_signs, bands=bands,
                                                            street_names={fid:str(f.attrs.get('name',['']*len(f))[i]or'')
                                                                          for fid,(f,i,sp)in seen.items()})
         if sign_mesh is not None:
@@ -15248,13 +15249,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             import signmesh
 
             for point, into in islands.splitter_heads(isl, runs_near, roads, own_box):
+                if bands and bands.intersects(point, .5):
+                    continue
                 la, lo, _ = frame.enu_to_geodetic(*point, 0.)
                 if europewalks.country_for(float(lo), float(la)) != "FR":
                     continue
                 z = (np.asarray(ground(*point)).item() if ground is not None
                      else frame.geodetic_to_enu(la, lo, elev(la, lo))[2])
                 if sign_mesh is None:
-                    sign_mesh = signmesh.Mesh((x0, y0, 0.))
+                    sign_mesh = signmesh.Mesh((x0, y0, 0.), bands)
                     signs.append((sign_mesh, sign_records))
                 sign_mesh.island_marker((*point, z), into)
                 sign_records.append({"kind": "island_keep_right", "xy": point.tolist(), "into": into.tolist()})
@@ -15274,9 +15277,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                                                   guardrails=guardrail_rows, obstacles=sign_obstacles),
                                                      rail_beds))
                 props.extend(furniture.off_rail_beds(delineators.motorway_verges(
-                    roads, own_box, country_at, guardrail_rows, [*sign_decks, *extra_pavement]), rail_beds))
+                    roads, own_box, country_at, guardrail_rows, [*sign_decks, *extra_pavement], bands=bands), rail_beds))
             if signs is not None:
-                mesh = sign_mesh if sign_mesh is not None else signmesh.Mesh((x0, y0, 0.))
+                mesh = sign_mesh if sign_mesh is not None else signmesh.Mesh((x0, y0, 0.), bands)
                 added = frlocaldirections.add(
                     frame, roads, own_box, poleprofiles.kit_selector(pole_profile, frame), mesh,
                     way_ids=way_ids, ground=ground, obstacles=sign_obstacles, decks=[*sign_decks, *extra_pavement],
@@ -15315,7 +15318,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         props[:] = townentry.clear_around(props, town_rows + [r[:8] for r in meshed or ()])
         props.extend(s for s in town_rows if x0 <= s[1] < x1 and y0 <= s[2] < y1)
         if meshed:
-            kit_town_boards(meshed, roads, own_box, signs, props, ground, left_hand, sign_records)
+            kit_town_boards(meshed, roads, own_box, signs, props, ground, left_hand, sign_records, bands)
             if sign_mesh is None and signs:     # (the deferred roadside signs, finish_roadside, add to the same mesh)
                 sign_mesh, sign_records = signs[0]
     aisles = {fid for fid, (f, i, sp) in seen.items()
@@ -15346,7 +15349,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     return roadmarkings.paint(chunks)
 
 
-def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False, records=None):
+def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False, records=None, bands=None):
     """Town signs townentry placed (its town_signs rows, KIT_BOARDS countries) drawn as PR #505's regional kit draws
     its own (exencendre, Discord 2026-11-09: "combine that placement with my sign model and lettering"): one board a
     sign (signmesh.Mesh.town, the measured EB10 face toward the traffic entering, the EB20 on its back; townlayout's
@@ -15369,6 +15372,8 @@ def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False
         p = np.array([r[1], r[2], r[3]], np.float64)
         # (townentry's spot: SIGN_OFF_M past the edge, the face's middle; the board's near edge 0.7 m past it)
         p[:2] += side * max(0.0, 0.7 + plan.width / 2 - townentry.SIGN_OFF_M)
+        if bands and bands.intersects(p[:2], plan.width / 2 + .01):
+            continue
         if any(furniture._seg_dist_min(p[:2], ln) < hw + .55 + plan.width / 2 for hw, ln in lines):
             continue                            # (another carriageway beside it: no board over its lanes)
         if ground is not None:
@@ -15376,7 +15381,7 @@ def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False
             if len(z) and np.isfinite(z[0]):
                 p[2] = float(z[0])
         if not signs:
-            signs.append((signmesh.Mesh((box[0], box[1], 0.0)), [] if records is None else records))
+            signs.append((signmesh.Mesh((box[0], box[1], 0.0), bands), [] if records is None else records))
         mesh, records = signs[0]
         w = mesh.town(p, into, name, "", "both")
         for k in ((-1, 1) if w > 2.4 else (0,)):

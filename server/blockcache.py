@@ -317,9 +317,10 @@ class _AltDisk:
 class Build:
     """One graded block's cache handle: begin() makes it before the block is built."""
 
-    def __init__(self, cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks):
+    def __init__(self, cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat=None, probe=False):
         self.cache_dir, self.dir = cache_dir, folder(cache_dir)
         self.frame, self.hm_zoom, self.cx, self.cy, self.size, self.q = frame, hm_zoom, cx, cy, size, q
+        self.seat, self.probe = seat, probe
         self.setting, self.md, self.surface, self.chunks = setting, md, surface, chunks
         self.cells = heightmap.block_chunks(cx, cy, size)
         self.scope = revisit.begin()        # (this block's own faults: revisit.scope; ended by finish)
@@ -354,7 +355,8 @@ class Build:
                  for i, b in enumerate(boxes[:-1])]
         bpad = (surf.pad_digest(*boxes[-1]) if surf is not None else b"", tags[-1])
         self.chunk_keys = {k: _h(base, "heights", int(k[0]), int(k[1]), cpads[i]) for i, k in enumerate(ks)}
-        self.block_key = _h(base, "block", repr(float(self.cx)), repr(float(self.cy)), int(self.size), repr(float(self.q)),
+        seat_key = () if self.seat is None else (self.seat.key,)
+        self.block_key = _h(base, *seat_key, "block", repr(float(self.cx)), repr(float(self.cy)), int(self.size), repr(float(self.q)),
                             bpad, tuple(self.chunk_keys[k] for k in ks))
         return base, (tuple(cpads), bpad)
 
@@ -404,7 +406,12 @@ class Build:
         parts = {n: v for n, v in self.parts.items() if n not in ("code", "plans", "versions")}
         # (the surface's pad switches come on with a session's first pads, as the pads do: not the place's either)
         parts["settings"] = tuple(self.setting)[:9] if isinstance(self.setting, tuple) else self.setting
-        h = _h("bnge-block-latest", *sorted(parts.items()), repr(float(self.cx)), repr(float(self.cy)), int(self.size),
+        # This is a location index. A probe can read the note without building any tops.
+        # Its full seat signature is checked in stale_hit before the recorded block is served.
+        import deckseat
+        seat_format = (("deckseat", deckseat.FORMAT),) if self.seat is not None or (
+            self.probe and self.md is not None and deckseat.active()) else ()
+        h = _h("bnge-block-latest", *seat_format, *sorted(parts.items()), repr(float(self.cx)), repr(float(self.cy)), int(self.size),
                repr(float(self.q))).hex()
         if os.environ.get("BNGE_BLOCK_NOTE_LOG"):       # (debugging: what a place's note is keyed by)
             log.info("block note %s: %r", h[:12], (sorted(parts.items()), self.cx, self.cy, self.size, self.q))
@@ -415,6 +422,8 @@ class Build:
         ks = [k for _, _, k in self.cells]
         rec = {"code": self.parts["code"], "plans": self.parts["plans"], "block": self.block_key.hex(),
                "chunks": [self.chunk_keys[k].hex() for k in ks]}
+        if self.seat is not None:
+            rec["seat"] = self.seat.key
         path = self._latest_path()
         tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
         try:
@@ -452,6 +461,8 @@ class Build:
         rec = self.latest()
         if rec is None or rec["code"] != gen["block"] or rec["plans"] != gen["plans"]:
             return None
+        if not self.probe and rec.get("seat") != (list(self.seat.key) if self.seat is not None else None):
+            return None
         try:
             ks = [k for _, _, k in self.cells]
             chunk_keys = {k: bytes.fromhex(h) for k, h in zip(ks, rec["chunks"])}
@@ -476,6 +487,10 @@ class Build:
         u = heightmap.chunk_grid(self.cx, self.cy, self.size, chunks, disk)
         if u is None:
             return None
+        if self.seat is not None:
+            # Disk and memory chunks hold the pre-seat grid, just as on a cold build.
+            u = self.seat.apply_grid(u.copy(), heightmap.lattice_index(self.cx, self.size),
+                                     heightmap.lattice_index(self.cy, self.size), self.seat.box)
         return idx, holes, meta, u
 
     def _write(self, got, out_dir, name, ter_name, ground_at):
@@ -563,14 +578,14 @@ def _plans_format():
     return plancache.plans_format()
 
 
-def begin(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks):
+def begin(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat=None, probe=False):
     """A Build for a graded block (cx, cy) of the anchor frame, or None (the cache off, the block off the chunk grid, no
     native kernels, its keys not to be had)."""
     if not _on() or cache_dir is None or chunks is None or heightmap.block_chunks(cx, cy, size) is None:
         return None
     try:
         fast.require(NATIVE, "terrain block cache")
-        return Build(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks)
+        return Build(cache_dir, frame, hm_zoom, cx, cy, size, q, setting, md, surface, chunks, seat, probe)
     except Exception as e:
         log.debug("block cache: block (%s, %s) uncached: %s: %s", cx, cy, type(e).__name__, e)
         return None

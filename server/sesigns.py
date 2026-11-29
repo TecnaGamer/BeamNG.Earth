@@ -817,4 +817,8 @@ def tile_rows(frame, ways, near_roads, nodes, box, elev, country):
     signs = signs + zebra_signs(near_roads, (nodes or {}).get("zebras", ())) + moose_signs(near_roads) \
         + oneway_signs(near_roads) + living_signs(near_roads)
     x0, y0, x1, y1 = box
-    return [_row(s.group, s.p, s.facing, frame, elev) for s in signs if x0 <= s.p[0] < x1 and y0 <= s.p[1] < y1]
+    signs = [s for s in signs if x0 <= s.p[0] < x1 and y0 <= s.p[1] < y1]
+    bands = getattr(elev, "content_bands", None)
+    if bands:
+        signs = [s for s, hit in zip(signs, bands.points([s.p for s in signs])) if not hit]
+    return [_row(s.group, s.p, s.facing, frame, elev) for s in signs]

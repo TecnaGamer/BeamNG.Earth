@@ -302,6 +302,17 @@ def collision(frame, box, stations, elev, origin):
     sample = lambda xy: ground(frame, elev, xy)
     for st in stations:
         if st.confident():
+            bands = getattr(elev, "content_bands", None)
+            if bands:
+                # The complete walk field encloses the platforms, kerbs, bollards and kiosk.
+                # Roof columns can also lie on the canopy perimeter.
+                x, y, field = walk_field(st)
+                footprints = [c["ring"] for c in st.canopies]
+                if field.size:
+                    ny, nx = field.shape
+                    footprints.append([(x, y), (x + nx - 1, y + ny - 1)])
+                if any(bands.intersects(ring, 2.0, filled=True) for ring in footprints):
+                    continue
             zone(frame, elev, st, m, tactile=False)
             _native.bus_collision_columns(m, [c["ring"] for c in st.canopies], _paths(st), st.mouths, _walls(st), sample)
             for p in bollard_points(st):

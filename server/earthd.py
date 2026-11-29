@@ -2981,7 +2981,7 @@ class Server:
                                                  blockcachemod.settings(g is not None, self.mapdata, self.road_widths,
                                                                         self.surface, self.sea, self.airports,
                                                                         getattr(self, "lids", None)),
-                                                 self.mapdata, self.surface, heightmap.ChunkCache())
+                                                 self.mapdata, self.surface, heightmap.ChunkCache(), probe=True)
                         ws = self.surface is not None
                         if bc is not None and not bc.latest_is_current() \
                                 and bc._read(bc.block_key, None, bc.disk, ws) is None:
@@ -4706,22 +4706,6 @@ class Server:
         keep = {}
         g = None if provisional else self.grader_for(anchor)
         c0 = time.thread_time()
-        bc = None
-        if not provisional:     # (the disk's copy of a graded block: blockcache.py)
-            t1 = time.perf_counter()
-            bc = blockcachemod.begin(self.cache_dir, anchor.frame, anchor.hm_zoom, cx, cy, self.layout.block, q,
-                                     blockcachemod.settings(g is not None, self.mapdata, self.road_widths, self.surface,
-                                                            self.sea, self.airports, getattr(self, "lids", None)),
-                                     self.mapdata, self.surface, anchor.chunks)
-            got = (bc.hit(self.out_dir, name, ter_name,
-                          ground_at, self.surface is not None) if bc is not None else None)
-            if bc is None and revisitmod.stale_only():      # (an older version's block alone was asked for)
-                raise revisitmod.StaleMiss("block")
-            if got is not None:
-                got["stages"] = {"heights": time.perf_counter() - t0, "blockCache": time.perf_counter() - t1,
-                                 "newShare": 0.0}
-                return self._finish_heightmap(anchor, cx, cy, got, t0, base, urgent=True, ground=ground)
-
         grade_s = [0.0, 0.0]            # wall, this thread's CPU (the rest: waiting for map data, the interpreter)
         part_s = {"dem": 0.0, "sea": 0.0, "tunnels": 0.0}  # (the rest of "heights": the stages' log, 2026-10-30)
 
@@ -4741,6 +4725,29 @@ class Server:
             grade_s[0] += time.perf_counter() - t1
             grade_s[1] += time.thread_time() - c1
             return z
+        import deckseat
+        seat = tun = None
+        if self.mapdata is not None and not provisional and deckseat.active():
+            seat_start = time.perf_counter()
+            tun = self.tunnels_of(anchor, elev, g)
+            half = self.layout.block * heightmap.SQUARE / 2
+            seat = self.seat_for(anchor, blockworker._roads_cell, tun, elev, (cx - half, cy - half, cx + half, cy + half), q)
+            part_s["seat"] = time.perf_counter() - seat_start
+        bc = None
+        if not provisional:     # (the disk's copy of a graded block: blockcache.py)
+            t1 = time.perf_counter()
+            bc = blockcachemod.begin(self.cache_dir, anchor.frame, anchor.hm_zoom, cx, cy, self.layout.block, q,
+                                     blockcachemod.settings(g is not None, self.mapdata, self.road_widths, self.surface,
+                                                            self.sea, self.airports, getattr(self, "lids", None)),
+                                     self.mapdata, self.surface, anchor.chunks, seat)
+            got = (bc.hit(self.out_dir, name, ter_name,
+                          ground_at, self.surface is not None) if bc is not None else None)
+            if bc is None and revisitmod.stale_only():      # (an older version's block alone was asked for)
+                raise revisitmod.StaleMiss("block")
+            if got is not None:
+                got["stages"] = {"heights": time.perf_counter() - t0, "blockCache": time.perf_counter() - t1,
+                                 "newShare": 0.0}
+                return self._finish_heightmap(anchor, cx, cy, got, t0, base, urgent=True, ground=ground)
         gen = elev
         if not provisional:
             blockworker.plan_ahead(g, anchor.frame, cx, cy, self.layout.block * heightmap.SQUARE / 2)
@@ -4748,7 +4755,8 @@ class Server:
             # (made here when not yet: an anchor's first block was built before any road tile made them, without
             # its arches' raise and flat mouths, 2026-10-17)
             t1 = time.perf_counter()
-            tun = self.tunnels_of(anchor, elev, g)
+            if tun is None:
+                tun = self.tunnels_of(anchor, elev, g)
             part_s["tunnels"] += time.perf_counter() - t1
             half = self.layout.block * heightmap.SQUARE / 2
             cell_fn = lambda key: self.mapdata.cell(key, layers=("roads",), kind="demand").layers.get("roads")  # noqa: E731
@@ -4756,13 +4764,6 @@ class Server:
             def gen(la, lo):        # the ground over the low arches raised over their vaults (roads.arch_raise)
                 return roadsmod.block_arch_raise(tun, cell_fn, anchor.frame, la, lo, elev(la, lo),
                                                  (cx - half, cy - half, cx + half, cy + half), elev)
-            # (666: the abutment's seat: its road tiles' drawn tops asked now, on deckseat's pool beside this thread's
-            # own ground work; applied over the lattice once they are in, heights' post: gen itself is unseated)
-            seat = self.seat_for(anchor, cell_fn, tun, elev, (cx - half, cy - half, cx + half, cy + half), q)
-            if seat is not None:
-                seat.prefetch((cx - half, cy - half, cx + half, cy + half))
-        else:
-            seat = None
         l0_st = {}              # (a provisional block's L0 roads: its painted roads' corridors flattened, l0roads.py)
 
         def seat_post(u, keep_):
@@ -4770,7 +4771,7 @@ class Server:
             half_ = self.layout.block * heightmap.SQUARE / 2
             u = seat.apply_grid(u, heightmap.lattice_index(cx, self.layout.block),
                                 heightmap.lattice_index(cy, self.layout.block), (cx - half_, cy - half_, cx + half_, cy + half_))
-            part_s["seat"] = time.perf_counter() - t1
+            part_s["seat"] += time.perf_counter() - t1
             return u
 
         def heights():
@@ -4852,28 +4853,9 @@ class Server:
             return None
 
     def seat_for(self, anchor, cell_fn, tunnels, elev, box, q):
-        """(666) deckseat.Seat of a ground evaluator of anchor in its frame (elev its ground, tunnels its arches, box its
-        job's extent): the road tiles' drawn tops from their own builds' inputs with the server's own map data, DEM,
-        graders and bridge chains (deckseat.road_tile_inputs: the workers' very function), on deckseat's own pool, never
-        the event loop. None off BNE_ROADSYS=surface or without a height quantum."""
-        import deckseat
-        import roadsys
-        if not roadsys.CEIL or q is None or self.mapdata is None or not deckseat.ON:
+        if self.mapdata is None:
             return None
-        frame = anchor.frame
-
-        def pre(la, lo):
-            return roadsmod._block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
-
-        def unseated(la, lo):
-            return roadsmod.block_arch_raise(tunnels, cell_fn, frame, la, lo, elev(la, lo), box)
-        country = self.country(anchor)
-
-        def tops_for(gx, gy):
-            return deckseat.tops_future(gx, gy, country, lambda: deckseat.road_tile_inputs(
-                gx, gy, self.mapdata, self.dem.sample, blockworker._frame_grader, blockworker._seat_bridges,
-                blockworker.ground))
-        return deckseat.Seat(frame, cell_fn, pre, unseated, q, tops_for)
+        return blockworker._seat_for(anchor.frame, cell_fn, tunnels, elev, box, q)
 
     def chain_view(self, anchor, kind, elev, g=None):
         """anchor's roads.ChainView of the server's bridge ("bridges") or tunnel ("tunnels") chains: one
@@ -12268,7 +12250,8 @@ async def main_async(args, restart=None):
                           args.road_widths == "on" and args.roads == "on", args.surface == "on",
                           warm_q.path if isinstance(warm_q, v2host.WarmBoard) else warm_q,
                           logging.getLogger().level, args.airports == "on", args.sea == "on", 0,
-                          roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on")), warm_q))
+                          roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on",
+                          args.regional_poles)), warm_q))
         if args.near_visual == "detail" and photo_process():
             # requested blocks' photos and stand-ins in a process of their own (Server._base_process / _stand_in)
             photo_pool = poolsmod.RespawningPool(
@@ -12304,7 +12287,8 @@ async def main_async(args, restart=None):
             hung_s=ROAD_TILE_TIMEOUT_S + ROAD_HUNG_EXTRA_S,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
-                      args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND),
+                      args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
+                      False, args.regional_poles),
             **poolsmod.tasks_per_child_kw(budget.tasks_per_child() if compact else 0))
     make_fast_pool = None
     if road_pool is not None:
@@ -12313,7 +12297,8 @@ async def main_async(args, restart=None):
                 "fast pre-cache", n, mp_context=ctx, initializer=blockworker.init,
                 initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                           args.surface == "on", None, logging.getLogger().level,
-                          args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND))
+                          args.airports == "on", args.sea == "on", NICE_ROADS, roadsmod.ROADS_IN_GROUND,
+                          False, args.regional_poles))
     far_bld_pool = None
     if road_pool is not None and args.buildings == "on" and not compact:     # (compact: in the road processes)
         far_bld_pool = poolsmod.RespawningPool(   # far building tiles (blockworker.far_buildings_tile)
@@ -12328,7 +12313,8 @@ async def main_async(args, restart=None):
             "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
-                      args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND))
+                      args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
+                      False, args.regional_poles))
     log.info("startup: preparing world folders and services")
     server = Server(args.user_dir, args.cache_dir, max(args.workers, getattr(args, "far_max", args.workers)), kfun, args.hysteresis,
                     args.far_radius, fmt,

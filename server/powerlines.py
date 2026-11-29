@@ -577,7 +577,7 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
             row = tower_row(group, round(h * s, 2), x, y, zz, yaw)
             if clearance is None or clearance.clear(row):
                 props.append(row)
-        if YARDS_ON:
+        if YARDS_ON or getattr(elev, "content_bands", None):
             wires.extend(span_wires(wp, wo, sup, group, h, wire_r))
         else:
             wires.extend((np.asarray(wp[a:b]), wire_r) for a, b in zip(wo[:-1], wo[1:]))
@@ -656,6 +656,9 @@ def _yards(frame, elev, subs, ends, box, props):
         got, fence = fast._ef.substation_yard(rp, ro, kits, parts, YARD_GAP, anchors, 0, list(ANCHOR_AT),
                                               YARD_MAX_KITS, FENCE_LEN, [x0, y0, x1, y1])
         rows += [(groups[int(g)], x, y, yaw, PARTS[groups[int(g)]], gz) for g, x, y, yaw, gz in got]
+        bands = getattr(elev, "content_bands", None)
+        if bands and any(bands.intersects(ring, FENCE_LEN) for ring in rings):
+            continue
         rows += [("sub_fence", x, y, yaw, 1.76, np.nan) for x, y, yaw in fence]
     if not rows:
         return
