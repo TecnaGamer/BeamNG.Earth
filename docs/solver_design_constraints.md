@@ -68,6 +68,7 @@ Each rule below reads a kind of map data; none is tied to a place.
 - **Each piece of a road is cut by its ranges** (ground, deck, tunnel) and holds only the map nodes on its own stretch (#133).
 - **Two pieces of one road at different levels meet end to end only,** never one's end on the other's middle (#133). Examples: a loop ramp over its own start (Pregerson); a spiral (Kawazu).
 - **A link's ground part is a link,** like its deck and tunnel (#133).
+- **A piece at another level is never a copy of another piece,** however near it lies (#148). Copies are one piece read from two map cells: same road, kind and level. Example: Kawazu's level-2 turn lies along its level-3 turn from end to end, and was dropped as its copy.
 
 ### Crossings
 

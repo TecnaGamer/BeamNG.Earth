@@ -104,6 +104,14 @@ def test_a_deck_read_from_two_cells_with_its_line_cut_differently_is_one_deck():
     assert ix.one_road([c, a])[0].key == ix.one_road([a, c])[0].key == a.key, "(the first by key, whatever their order)"
 
 
+def test_a_part_at_another_level_of_its_road_is_no_copy_of_it():
+    """#148, Kawazu's Nanadaru loop: one road's helix, its level-2 turn lying along its level-3 turn 1-6 m apart from end
+    to end, was taken for that turn's copy and dropped."""
+    top = Member(("r1", "deck", 100, 0), _line(0, 0, 200, 0, 40), "deck", "trunk", 40, 3, 4.0, None)
+    mid = Member(("r1", "deck", 70, 2), _line(20, 2, 120, 2, 20), "deck", "trunk", 40, 2, 4.0, None)
+    assert len(ix.one_road([top, mid])) == 2
+
+
 def test_the_maps_levels_order_two_structures_of_one_kind_and_a_track_as_a_road():
     def mem(kind, level, cls="rail"):
         return Member(f"{kind}{level}", _line(0, 0, 10, 0, 3), kind, cls, None, level, 2.0, None)
