@@ -176,6 +176,8 @@ local block = nil       -- committed terrain block { cx, cy, x0, y0, x1, y1, flo
 local anchorId = nil    -- current (committed) anchor
 local session = nil     -- server session of the current anchor (switchAnchor; nil = not told)
 local doneReceived = false
+local rebaseFill = false -- replacing the old anchor, through far_done and the last required swap
+local slowWait = 0       -- frames left in this anchor's import cooldown
 local missingAsked = {} -- key -> clock when far_missing asked for it again (current anchor; groupReady)
 local missingOut = nil  -- keys to ask for (takeMissing: core.lua sends far_missing), nil when none
 local seqN = 0          -- arrival counter of far_tile messages
@@ -1374,6 +1376,7 @@ function M.switchAnchor(newAnchorId, keepOld, blk, newSession, newAnchor)
 end
 
 switchAnchor = function(newAnchorId, keepOld, blk, newSession, newAnchor)
+  slowWait, rebaseFill = 0, keepOld
   finishAll()
   dropAllSpares()
   ensureMaterial()
@@ -1589,16 +1592,26 @@ end
 -- drive, 2026-11-05, with nothing saying which)
 M.SLOW_UNIT_MS = 30
 M.SLOW_UNIT_LOGS = 20
+M.SLOW_UNIT_ALWAYS_MS = 500   -- ... but one this slow is always logged (a 5.3 s createObject, 2026-11-28)
+-- createObject / material creation are synchronous and engine-side, sometimes 30-210 ms (once 5.3 s); the governor
+-- charges an import after it runs. Space out further imports unless a cover or rebase needs the tile.
+M.SLOW_WAIT_MS = 50
+M.SLOW_WAIT_FRAMES = 4   -- (3 frames skipped)
 local slowLogged = 0
+local slowLast = nil
 local function slowUnit(kind, ms, what)
+  if ms >= M.SLOW_WAIT_MS and (kind == 'spawn' or kind == 'material') then slowWait = M.SLOW_WAIT_FRAMES end
   if ms < M.SLOW_UNIT_MS then return end
   counters.slowUnits = (counters.slowUnits or 0) + 1
-  if slowLogged >= M.SLOW_UNIT_LOGS then return end
+  slowLast = string.format('far %s %.0f ms: %s', kind, ms, what)
+  if slowLogged >= M.SLOW_UNIT_LOGS and ms < M.SLOW_UNIT_ALWAYS_MS then return end
   slowLogged = slowLogged + 1
   log('W', 'beamngEarth', string.format('far field: one %s took %.1f ms (%s)', kind, ms, what))
 end
+-- The last slow unit since the previous call (nil: none), for the perf hitch line (core noteHitch).
+function M.takeSlowUnit() local s = slowLast; slowLast = nil; return s end
 
-function M.update(gov, dt, cam, player)
+function M.update(gov, dt, cam, player, urgentImports)
   clock = clock + min(max(dt or 0, 0), M.MAX_DT)
   local now = gov.clock
   local units = 0
@@ -1689,9 +1702,10 @@ function M.update(gov, dt, cam, player)
   --    own imagery material gets the Material first, as a separate unit (satmat.lua); a re-sent key
   --    or a sibling sharing the name re-uses it for free.
   local imported = false
-  while true do
-    local inst = peekImport(cam)
-    if not inst then break end
+  if slowWait > 0 then slowWait = slowWait - 1 end
+  while slowWait == 0 or urgentImports or rebaseFill do
+    local inst, main = peekImport(cam)
+    if not inst or (slowWait > 0 and not main) then break end
     if inst.material and not inst.mat and not inst.matFailed then
       if not satmat.exists(inst.material) then
         if not gov:try('material', 'far') then break end
@@ -1751,9 +1765,10 @@ function M.update(gov, dt, cam, player)
 
   -- 5. after a rebase: once far_done came and everything received is shown, the previous anchor's
   --    tiles go (progressively, through the delete queue)
-  if doneReceived and oldCount > 0 and #groups == 0 and pendingMainCount() == 0 then
+  if rebaseFill and doneReceived and #groups == 0 and pendingMainCount() == 0 then
     for _, inst in pairs(old) do doom(inst, false) end
     old, oldCount, oldFrames = {}, 0, {}
+    rebaseFill = false
   end
 
   -- 6. deletes; then the materials no object uses any more (never before their last object).
@@ -1837,6 +1852,7 @@ function M.forget()
   mainQ, mH, mT, preQ, pH, pT, nQueued = {}, 1, 0, {}, 1, 0, 0
   groups, activeGroups, removals, rH, rT = {}, 0, {}, 1, 0
   anchorId, doneReceived, block, session = nil, false, nil, nil
+  slowWait, rebaseFill = 0, false
   missingAsked, missingOut, standIns = {}, nil, {}
   matOf, doomedAnchor, doomedSession, doomedFolder = {}, {}, {}, {}
   spares, spareQ, sH, sT, nSpares = {}, {}, 1, 0, 0

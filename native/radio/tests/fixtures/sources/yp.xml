@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<directory>
+  <entry><server_name>Post &amp; Beam</server_name><listen_url>https://relay.example/a?x=1&amp;y=2</listen_url><genre>Folk</genre><server_type>audio/mpeg</server_type><bitrate>128</bitrate></entry>
+  <entry><server_name>Night Shift</server_name><listen_url>https://relay.example/b</listen_url><genre/></entry>
+</directory>

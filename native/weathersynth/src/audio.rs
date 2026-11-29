@@ -80,6 +80,92 @@ impl Ring {
     }
 }
 
+/// A second source on the output bus (the radio, radiolive.rs): stereo at the engine rate, rendered by the worker
+/// once per engine block. It must not allocate, block or wait (the radio only tries its locks).
+pub trait BusSource: Send {
+    /// Render one block heard at UTC `t_out` into `out` (its contents on entry are undefined). false: silent, `out`
+    /// unused, and the bus runs exactly its weather-only path (the same bits as before the stereo bus).
+    fn render(&mut self, out: &mut [[f32; 2]], t_out: f64) -> bool;
+}
+
+/// Makes the worker's source each time a device opens (a reopen starts its state afresh).
+pub type SourceFactory = Arc<dyn Fn() -> Box<dyn BusSource> + Send + Sync>;
+
+/// The output bus after the mix (outbus.rs), stereo since the radio (S6): the weather (mono) in both channels plus
+/// the radio's two, one linked limiter, a soft clip and a resampler per channel. The two resamplers get the same
+/// number of samples, so they always yield together.
+pub struct StereoBus {
+    lim: crate::outbus::Limiter2,
+    clip: [crate::outbus::SoftClip; 2],
+    rs: [crate::outbus::Resampler; 2],
+    blk: [Vec<f64>; 2],
+}
+
+impl StereoBus {
+    pub fn new(fs_out: f64) -> StereoBus {
+        use crate::outbus::{Limiter2, Resampler, SoftClip};
+        StereoBus {
+            lim: Limiter2::new(ENGINE_FS),
+            clip: [SoftClip::new(), SoftClip::new()],
+            rs: [Resampler::new(ENGINE_FS, fs_out), Resampler::new(ENGINE_FS, fs_out)],
+            blk: [Vec::with_capacity(512), Vec::with_capacity(512)],
+        }
+    }
+
+    /// One engine block: the weather (mono) and the radio (None: silent) summed, limited, clipped, queued.
+    pub fn push(&mut self, weather: &[f32], radio: Option<&[[f32; 2]]>) {
+        let [bl, br] = &mut self.blk;
+        bl.clear();
+        br.clear();
+        for (k, w) in weather.iter().enumerate() {
+            let w = *w as f64;
+            let x = match radio.and_then(|r| r.get(k)) {
+                Some([l, r]) => [w + *l as f64, w + *r as f64],
+                None => [w, w],
+            };
+            let [l, r] = self.lim.tick(x);
+            bl.push(self.clip[0].tick(l));
+            br.push(self.clip[1].tick(r));
+        }
+        self.rs[0].push(bl);
+        self.rs[1].push(br);
+    }
+
+    /// The next frame at the device rate, or None until another block is pushed.
+    pub fn pull(&mut self) -> Option<[f64; 2]> {
+        let l = self.rs[0].pull();
+        let r = self.rs[1].pull();
+        debug_assert_eq!(l.is_some(), r.is_some(), "the resamplers run in lockstep");
+        Some([l?, r?])
+    }
+
+    /// Engine samples queued in the resamplers (their part of the latency).
+    pub fn pending(&self) -> f64 {
+        self.rs[0].pending()
+    }
+
+    pub fn limited(&self) -> u64 {
+        self.lim.engaged
+    }
+}
+
+/// One device frame from a bus frame: one channel gets the mean, two get left and right, more get left, right and
+/// the mean in the rest (equal channels: every one the same sample, as the mono bus wrote).
+pub fn frame_out(v: [f64; 2], ch: usize, frame: &mut Vec<f32>) {
+    let mid = ((v[0] + v[1]) * 0.5) as f32;
+    match ch {
+        0 => {}
+        1 => frame.push(mid),
+        _ => {
+            frame.push(v[0] as f32);
+            frame.push(v[1] as f32);
+            for _ in 2..ch {
+                frame.push(mid);
+            }
+        }
+    }
+}
+
 /// What the worker plays from, set by the caller: the rain's controls and the thunders' master gain (the game's
 /// master x UI volume, the muffle, 0 when quiet), both followed smoothly.
 #[derive(Clone, Copy, Debug)]
@@ -134,6 +220,8 @@ pub struct Output {
     pub error: Arc<AtomicBool>,
     /// the device's own xruns (cpal BufferUnderrun: recovered by cpal, an audible gap)
     pub xruns: Arc<AtomicU64>,
+    /// what the stream error was (set with `error`; the control thread takes and logs it)
+    pub error_what: Arc<Mutex<Option<StreamTrouble>>>,
     /// the priorities the worker and the callback thread got (prio.rs; NOT_RAISED: none)
     pub worker_prio: Arc<AtomicI32>,
     pub callback_prio: Arc<AtomicI32>,
@@ -156,6 +244,24 @@ impl Drop for Output {
     }
 }
 
+/// A stream error as the error callback saw it (moved, never formatted there).
+#[derive(Debug)]
+pub enum StreamTrouble {
+    DeviceGone,
+    Invalidated,
+    Backend(String),
+}
+
+impl std::fmt::Display for StreamTrouble {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StreamTrouble::DeviceGone => f.write_str("the device is no longer available"),
+            StreamTrouble::Invalidated => f.write_str("the stream configuration is no longer valid"),
+            StreamTrouble::Backend(d) => write!(f, "{d}"),
+        }
+    }
+}
+
 /// The callback's shared state (all lock-free).
 #[derive(Clone)]
 struct Cb {
@@ -164,6 +270,7 @@ struct Cb {
     frames: Arc<AtomicU32>,
     error: Arc<AtomicBool>,
     xruns: Arc<AtomicU64>,
+    error_what: Arc<Mutex<Option<StreamTrouble>>>,
     channels: usize,
     /// the callback thread's priority (raised once, on its first call: Linux; cpal's WASAPI thread is TIME_CRITICAL)
     prio: Arc<AtomicI32>,
@@ -196,15 +303,24 @@ fn build(
     cb: &Cb,
 ) -> Result<cpal::Stream, String> {
     let err_fn = {
-        let (e2, x2) = (cb.error.clone(), cb.xruns.clone());
+        let (e2, x2, t2) = (cb.error.clone(), cb.xruns.clone(), cb.error_what.clone());
         move |err: cpal::StreamError| match err {
             cpal::StreamError::BufferUnderrun => {
                 x2.fetch_add(1, Ordering::Relaxed);
             }
             other => {
-                // (once per stream: cpal's ALSA thread repeats a POLLERR on every poll until the stream is dropped)
+                // (once per stream: cpal's ALSA thread repeats a POLLERR on every poll until the stream is dropped.
+                // Nothing is written here: the error moves into a tried slot, no allocation, and the control thread
+                // logs it before it reopens the device)
                 if !e2.swap(true, Ordering::Relaxed) {
-                    eprintln!("audio stream error: {other}");
+                    if let Ok(mut w) = t2.try_lock() {
+                        *w = Some(match other {
+                            cpal::StreamError::DeviceNotAvailable => StreamTrouble::DeviceGone,
+                            cpal::StreamError::StreamInvalidated => StreamTrouble::Invalidated,
+                            cpal::StreamError::BackendSpecific { err } => StreamTrouble::Backend(err.description),
+                            cpal::StreamError::BufferUnderrun => StreamTrouble::Invalidated,
+                        });
+                    }
                 }
             }
         }
@@ -257,7 +373,7 @@ fn build(
 /// Open the default output device (shared mode) with a small fixed buffer (buffer_frames, 0: DEFAULT_BUFFER_FRAMES,
 /// clamped to the device's range; the device's default if it refuses) and start the worker: the live rain plus the
 /// bus's thunders. The callback copies only.
-pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32) -> Result<Output, String> {
+pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32, extra: Option<SourceFactory>) -> Result<Output, String> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("no default output device")?;
     let device_name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "?".into());
@@ -279,6 +395,7 @@ pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32) -> Resul
         frames: Arc::new(AtomicU32::new(0)),
         error: Arc::new(AtomicBool::new(false)),
         xruns: Arc::new(AtomicU64::new(0)),
+        error_what: Arc::new(Mutex::new(None)),
         channels: channels as usize,
         prio: Arc::new(AtomicI32::new(crate::prio::NOT_RAISED)),
         prio_tried: Arc::new(AtomicBool::new(false)),
@@ -287,7 +404,7 @@ pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32) -> Resul
     let (stream, fixed_frames) = match build(&device, &config, fmt, &cb) {
         Ok(s) => (s, Some(fixed)),
         Err(e) => {
-            eprintln!("audio: a {fixed}-frame buffer was refused ({e}); the device's default buffer instead");
+            elog!("audio: a {fixed}-frame buffer was refused ({e}); the device's default buffer instead");
             config.buffer_size = cpal::BufferSize::Default;
             (build(&device, &config, fmt, &cb)?, None)
         }
@@ -312,6 +429,7 @@ pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32) -> Resul
         guess_frames: fixed,
         limited: limited.clone(),
         prio: worker_prio.clone(),
+        extra,
     };
     let worker = std::thread::Builder::new().name("weather-synth".into()).spawn(move || w.run()).map_err(|e| e.to_string())?;
     // the ring filled to its first target before the device starts pulling, at most 0.5 s
@@ -343,6 +461,7 @@ pub fn open(seed: u64, initial: Mix, bus: Arc<Bus>, buffer_frames: u32) -> Resul
         limited,
         error: cb.error,
         xruns: cb.xruns,
+        error_what: cb.error_what,
         worker_prio,
         callback_prio: cb.prio,
     })
@@ -386,15 +505,16 @@ struct Worker {
     guess_frames: u32,
     limited: Arc<AtomicU64>,
     prio: Arc<AtomicI32>,
+    extra: Option<SourceFactory>,
 }
 
 impl Worker {
     /// Renders 512-sample blocks at the engine rate: the rain (under the bus's scheduled strike ducks), then the thunders
-    /// due by the time the block will be heard, then the output bus (outbus.rs: the 2 ms look-ahead limiter at
-    /// -1.5 dBTP, the ADAA soft clip, the clamp), then the windowed-sinc resampler to the device rate; duplicates to
-    /// every channel and keeps the ring at its target in callback-sized pieces, sleeping about half a callback between.
+    /// due by the time the block will be heard, then the radio (a BusSource, stereo), then the output bus (StereoBus,
+    /// outbus.rs: the 2 ms look-ahead limiter at -1.5 dBTP linked over both channels, the ADAA soft clip, the clamp,
+    /// the windowed-sinc resampler to the device rate); maps to the device's channels and keeps the ring at its target
+    /// in callback-sized pieces, sleeping about half a callback between.
     fn run(self) {
-        use crate::outbus::{Limiter, Resampler, SoftClip};
         // above the game's threads where the system allows it (prio.rs): a starved worker is an underrun
         self.prio.store(crate::prio::raise_current_thread(), Ordering::Relaxed);
         let (sr, ch) = (self.sr, self.ch as usize);
@@ -405,10 +525,9 @@ impl Worker {
             .and_then(|p| crate::texbuild::Bank::load(&p).ok())
             .map(|b| crate::livetex::LiveTex::new(Arc::new(b), self.seed));
         let mut src = vec![0.0f32; 512];
-        let mut blk = vec![0.0f64; 512];
-        let mut lim = Limiter::new(ENGINE_FS);
-        let mut clip = SoftClip::new();
-        let mut rs = Resampler::new(ENGINE_FS, sr as f64);
+        let mut sb = StereoBus::new(sr as f64);
+        let mut extra = self.extra.as_ref().map(|f| f());
+        let mut rad = vec![[0.0f32; 2]; 512];
         let mut frame: Vec<f32> = Vec::with_capacity(8192);
         let mut thunder_gain = 0.0f32;
         let mut duck_prev = 1.0f64;
@@ -475,13 +594,13 @@ impl Worker {
             frame.clear();
             let frames = (target as usize - filled_frames).min(cbf as usize).max(32);
             while frame.len() < frames * ch {
-                let v = match rs.pull() {
-                    Some(v) => v as f32,
+                let v = match sb.pull() {
+                    Some(v) => v,
                     None => {
                         // one engine block: the UTC time it will be heard (now + what is queued ahead of it, the
                         // resampler's and the limiter's delay, the device's latency)
                         let queued = (self.ring.filled() + frame.len()) as f64 / (sr as f64 * ch as f64)
-                            + rs.pending() / ENGINE_FS
+                            + sb.pending() / ENGINE_FS
                             + crate::outbus::LIM_LOOK_S;
                         let t_out = utc_now() + queued + self.dev_lat.load(Ordering::Relaxed) as f64 * 1e-6;
                         for v in src.iter_mut() {
@@ -501,17 +620,14 @@ impl Worker {
                         self.bus.start_due(t_out);
                         thunder_gain += (want_thunder - thunder_gain) * 0.2;
                         self.bus.mix(&mut src, thunder_gain);
-                        for (b, v) in blk.iter_mut().zip(&src) {
-                            *b = clip.tick(lim.tick(*v as f64));
-                        }
-                        self.limited.store(lim.engaged, Ordering::Relaxed);
-                        rs.push(&blk);
+                        // the radio (stereo, on the same UTC clock: its ducks) or nothing: the weather-only bus
+                        let heard = extra.as_mut().is_some_and(|x| x.render(&mut rad, t_out));
+                        sb.push(&src, heard.then_some(&rad[..]));
+                        self.limited.store(sb.limited(), Ordering::Relaxed);
                         continue;
                     }
                 };
-                for _ in 0..ch {
-                    frame.push(v);
-                }
+                frame_out(v, ch, &mut frame);
             }
             let mut off = 0;
             while off < frame.len() && !self.stop.load(Ordering::Relaxed) {
@@ -534,6 +650,15 @@ mod tests {
         assert!(!src.contains(&forbidden), "audio.rs must never build an input stream");
         let forbidden_raw = ["build_", "input_", "stream_raw"].concat();
         assert!(!src.contains(&forbidden_raw));
+    }
+
+    #[test]
+    fn the_error_callback_never_writes() {
+        // (cpal's error callback runs on its audio thread: no stdout / stderr write anywhere in this file)
+        let src = include_str!("audio.rs");
+        for w in [["eprint", "ln!"].concat(), ["print", "ln!"].concat(), ["eprint", "!("].concat()] {
+            assert!(!src.contains(&w), "audio.rs writes with {w}");
+        }
     }
 
     #[test]
@@ -584,6 +709,126 @@ mod tests {
         }
         assert_eq!(ALLOCS.with(|c| c.get()), before, "pop_into / copy_converted / the priority raise allocated");
         assert!(r.underruns.load(std::sync::atomic::Ordering::Relaxed) > 0);
+    }
+
+    #[test]
+    fn the_weather_only_bus_is_bit_identical_to_the_mono_bus() {
+        // the bus before S6 (mono: limiter, soft clip, resampler, the sample copied to every channel) against the
+        // stereo bus with no radio, for loud and quiet weather, at the device rates and channel counts seen
+        use crate::outbus::{Limiter, Resampler, SoftClip};
+        for (sr, ch) in [(48000.0, 2usize), (44100.0, 1), (48000.0, 6), (96000.0, 2), (44100.0, 2)] {
+            let (mut lim, mut clip, mut rs) = (Limiter::new(super::ENGINE_FS), SoftClip::new(), Resampler::new(super::ENGINE_FS, sr));
+            let mut sb = super::StereoBus::new(sr);
+            let mut r = crate::rng::Rng::new(9, "bus");
+            let (mut old, mut new) = (Vec::new(), Vec::new());
+            let mut blk = vec![0.0f64; 512];
+            for b in 0..300 {
+                let gain = if b % 60 < 12 { 3.0 } else { 0.3 };
+                let src: Vec<f32> = (0..512).map(|_| (r.range(-1.0, 1.0) * gain) as f32).collect();
+                for (o, v) in blk.iter_mut().zip(&src) {
+                    *o = clip.tick(lim.tick(*v as f64));
+                }
+                rs.push(&blk);
+                while let Some(v) = rs.pull() {
+                    for _ in 0..ch {
+                        old.push(v as f32);
+                    }
+                }
+                sb.push(&src, None);
+                while let Some(v) = sb.pull() {
+                    super::frame_out(v, ch, &mut new);
+                }
+            }
+            assert_eq!(old.len(), new.len(), "{sr} x{ch}");
+            assert!(old.iter().zip(&new).all(|(a, b)| a.to_bits() == b.to_bits()), "{sr} x{ch}: not the same bits");
+            assert_eq!(lim.engaged, sb.limited());
+            assert!(lim.engaged > 0, "the loud blocks reached the limiter");
+        }
+    }
+
+    #[test]
+    fn the_radio_and_the_weather_share_the_limiter_and_never_clip() {
+        // full-scale weather plus a full-scale (and louder) stereo radio: the linked limiter holds both channels under
+        // its ceiling, the soft clip and the clamp never act, and the stereo image survives
+        let ceil = crate::m::undb(crate::outbus::LIM_CEIL_DB);
+        let mut sb = super::StereoBus::new(48000.0);
+        let mut peak = [0.0f64; 2];
+        let mut diff = 0.0f64;
+        let mut frames = 0;
+        for b in 0..200 {
+            let src: Vec<f32> = (0..512).map(|k| 0.9 * crate::m::sin((b * 512 + k) as f64 * 0.031) as f32).collect();
+            let radio: Vec<[f32; 2]> = (0..512)
+                .map(|k| {
+                    let t = (b * 512 + k) as f64;
+                    [1.5 * crate::m::sin(t * 0.05) as f32, -1.2 * crate::m::sin(t * 0.021) as f32]
+                })
+                .collect();
+            sb.push(&src, Some(&radio));
+            while let Some(v) = sb.pull() {
+                frames += 1;
+                if frames > 2000 {
+                    peak = [peak[0].max(v[0].abs()), peak[1].max(v[1].abs())];
+                    diff = diff.max((v[0] - v[1]).abs());
+                }
+            }
+        }
+        assert!(peak[0] <= ceil * 1.02 && peak[1] <= ceil * 1.02, "{peak:?} over the ceiling {ceil}");
+        assert!(peak[0] > 0.5 * ceil && peak[1] > 0.5 * ceil);
+        assert!(diff > 0.1, "left and right stayed apart");
+        assert!(sb.limited() > 0);
+    }
+
+    #[cfg(feature = "radio")]
+    #[test]
+    fn the_radio_mix_never_allocates() {
+        // the worker's radio path (the mixer's tried locks, the slot pull, the receiver, the gains and ducks) and the
+        // stereo bus, with a real slot decoding a looped tone on its own thread (which allocates; this one must not)
+        use super::BusSource;
+        use crate::radiolive::{shared_with_tap, Mixer};
+        use radio::stream::slot::{Slot, State};
+        let mut slot = Slot::default();
+        let worker = slot.connect();
+        let tap = slot.tap().unwrap();
+        struct Looped(&'static [u8], usize);
+        impl std::io::Read for Looped {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                let n = out.len().min(self.0.len() - self.1);
+                out[..n].copy_from_slice(&self.0[self.1..self.1 + n]);
+                self.1 = (self.1 + n) % self.0.len();
+                Ok(n)
+            }
+        }
+        let dec = std::thread::spawn(move || worker.run(Looped(include_bytes!("../../radio/tests/fixtures/tone.mp3"), 0)));
+        let t = std::time::Instant::now();
+        while slot.status().state != State::Playing {
+            assert!(t.elapsed().as_secs() < 10);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let mut m = Mixer::new(shared_with_tap(tap), 11);
+        let mut out = vec![[0.0f32; 2]; 512];
+        let src = vec![0.1f32; 512];
+        let mut sb = super::StereoBus::new(48000.0);
+        let mut frame: Vec<f32> = Vec::with_capacity(8192);
+        let mut pass = |m: &mut Mixer, sb: &mut super::StereoBus, frame: &mut Vec<f32>| {
+            assert!(m.render(&mut out, 0.25));
+            sb.push(&src, Some(&out));
+            frame.clear();
+            while let Some(v) = sb.pull() {
+                super::frame_out(v, 2, frame);
+            }
+        };
+        // (warm-up: the resamplers' queues reach their steady size)
+        for _ in 0..100 {
+            pass(&mut m, &mut sb, &mut frame);
+        }
+        let before = ALLOCS.with(|c| c.get());
+        for _ in 0..50 {
+            pass(&mut m, &mut sb, &mut frame);
+        }
+        assert_eq!(ALLOCS.with(|c| c.get()), before, "the radio mix or the stereo bus allocated");
+        assert!(frame.iter().any(|v| v.abs() > 0.01));
+        slot.stop();
+        let _ = dec.join();
     }
 
     #[test]

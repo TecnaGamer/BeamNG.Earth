@@ -153,6 +153,7 @@ mod propassembly;
 mod waytags;
 mod pmtiles;
 mod airtraffic;
+mod radio;
 mod underdeck;
 mod deckground;
 mod railseam;
@@ -8005,6 +8006,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // roadnet::levelkinds range_snapshot / range_todo (roads._cell_ranges), roadnet::cachecols::road_cache_items
     // (roadlayercache.decode) and gsrows::gradesep_styles (gradesep._layer_rows); the native train of 2026-11-28
     // carries 662 (rail tunnels, far swaps) and 663 (power plants) with it: 664 has every kernel of the three
+    radio::register(m)?;
     // 654 (the tunnel branch's kernels; 645-653 are taken by other branches): tunnel plan T1 round 5, legacy per tunnel:
     // RoadsysSquare.tunnel_lines (each tunnel range on a pin line's stroke, in place of tunnel_pins' nearest one) and
     // roadsys_pins_legacy (square.rs legacy_weights); tunnel_underwater_kinds (tunnelchain.rs: an underwater tunnel's
@@ -8025,7 +8027,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_lanes_in_box, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_shell_runs, m)?)?;
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_mouth_aprons, m)?)?;
-    // 668: shared tube walls and shoulders, flush mouth terrain and crossing-constrained portal hoods.
-    m.add("VERSION", 668)?;
+    // 669 (668 is dev's Earth Radio): shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal
+    // hoods and t1k round 4's shared shell cuts at diverging lanes (tunnelchain.rs), on dev's 668
+    m.add("VERSION", 669)?;
     Ok(())
 }

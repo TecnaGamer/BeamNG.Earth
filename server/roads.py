@@ -10801,7 +10801,7 @@ class TunnelProfiles(BridgeProfiles):
                     continue
                 glines.append((str(gk[0]), xy[int(inb[0]):int(inb[-1]) + 2], hw,
                                tube_clearance(types.SimpleNamespace(cls=cls))))
-        fast.require(668, "tunnel_lanes_in_box")
+        fast.require(669, "tunnel_lanes_in_box")
         cat = lambda arrs: np.ascontiguousarray(np.concatenate(arrs), np.float64)      # noqa: E731
         offs = lambda arrs: np.concatenate([[0], np.cumsum([len(a) for a in arrs])]).astype(np.int64)    # noqa: E731
 
@@ -11838,7 +11838,7 @@ def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
                                      *((0.0,) if handover else ()))
             z[k] = zk
     if aprons:
-        fast.require(668, "tunnel_mouth_aprons")
+        fast.require(669, "tunnel_mouth_aprons")
         fast._ef.tunnel_mouth_aprons(z, base, px, py, np.asarray(aprons, np.float64), float(LOW_HOLE_M))
     return z
 
@@ -13248,7 +13248,7 @@ def _shell_lines(parts, members, line, width, ref, lanes, height):
     if lanes is None:
         yield ref, True, width, line, line
         return
-    fast.require(668, "tunnel_shell_runs")
+    fast.require(669, "tunnel_shell_runs")
     wall = TunnelProfiles.LANE_BOX_WALL_M
     kept = fast._ef.tunnel_shell_runs(line, *lanes, width / 2 + roadmesh.TUNNEL_SHOULDER, wall, height(ref))
     for a, b in kept:
@@ -13378,7 +13378,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             ch["shell_stop"] = [bool(cut and dnp.hypot(*(c[at, :2] - line[at, :2])) < 1e-3)
                                                 for cut, at in zip(look["_cut_ends"], (0, -1))]
                         if fit_shoulders:
-                            fast.require(668, "tunnel_twin_shoulders")
+                            fast.require(669, "tunnel_twin_shoulders")
                             ch["shoulder_dz"] = fast._ef.tunnel_twin_shoulders(
                                 np.asarray(ch["n"], np.float64), *twin_floors[fid], ch["w"] / 2)
                         if look.get("tunnel") and look.get("deck") and look.get("twin_floor") and BOX_FLOOR_PAD_M:

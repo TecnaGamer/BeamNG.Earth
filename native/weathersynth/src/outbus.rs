@@ -12,7 +12,9 @@ pub const CLIP_KNEE: f64 = 0.9;
 
 /// The look-ahead limiter: delays the signal by the look-ahead and applies a gain that is at most ceiling / the
 /// oversampled peak at every sample it reaches (a sliding minimum over the look-ahead, averaged over it: a smooth
-/// attack that is down in time), released exponentially.
+/// attack that is down in time), released exponentially. (The live bus runs [`Limiter2`] since S6; this mono one is its
+/// reference in the tests.)
+#[cfg_attr(not(test), allow(dead_code))]
 pub struct Limiter {
     look: usize,
     ceil: f64,
@@ -36,6 +38,7 @@ fn cr(p0: f64, p1: f64, p2: f64, p3: f64, t: f64) -> f64 {
     0.5 * (2.0 * p1 + (p2 - p0) * t + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2 + (3.0 * p1 - p0 - 3.0 * p2 + p3) * t2 * t)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl Limiter {
     pub fn new(fs: f64) -> Limiter {
         let look = ((LIM_LOOK_S * fs) as usize).max(2);
@@ -88,6 +91,81 @@ impl Limiter {
         self.delay[self.di] = x;
         self.di = (self.di + 1) % self.look;
         out * self.g
+    }
+}
+
+/// The stereo bus's limiter (the radio, S6): [`Limiter`] with both channels delayed and one gain from the louder
+/// channel's oversampled peak (linked: the image does not shift). With the same signal in both channels it gives
+/// exactly the mono limiter's samples (the weather-only output is bit-identical: tests here and in audio.rs).
+pub struct Limiter2 {
+    look: usize,
+    ceil: f64,
+    rel: f64,
+    hist: [[f64; 3]; 2],
+    delay: Vec<[f64; 2]>,
+    di: usize,
+    gt: Vec<f64>,
+    gi: usize,
+    sum: f64,
+    mins: Vec<f64>,
+    mi: usize,
+    g: f64,
+    pub engaged: u64,
+    was_on: bool,
+}
+
+impl Limiter2 {
+    pub fn new(fs: f64) -> Limiter2 {
+        let look = ((LIM_LOOK_S * fs) as usize).max(2);
+        Limiter2 {
+            look,
+            ceil: m::undb(LIM_CEIL_DB),
+            rel: m::exp(-1.0 / (LIM_RELEASE_S * fs)),
+            hist: [[0.0; 3]; 2],
+            delay: vec![[0.0; 2]; look],
+            di: 0,
+            gt: vec![1.0; look + 1],
+            gi: 0,
+            sum: look as f64,
+            mins: vec![1.0; look],
+            mi: 0,
+            g: 1.0,
+            engaged: 0,
+            was_on: false,
+        }
+    }
+
+    /// One frame in, the frame `look` earlier out, both channels at the same gain.
+    pub fn tick(&mut self, x: [f64; 2]) -> [f64; 2] {
+        let mut pk = 0.0f64;
+        for c in 0..2 {
+            let [p0, p1, p2] = self.hist[c];
+            let p3 = x[c];
+            let mut p = p2.abs().max(p3.abs());
+            for t in [0.25, 0.5, 0.75] {
+                p = p.max(cr(p0, p1, p2, p3, t).abs());
+            }
+            self.hist[c] = [p1, p2, p3];
+            pk = if c == 0 { p } else { pk.max(p) };
+        }
+        let target = if pk > self.ceil { self.ceil / pk } else { 1.0 };
+        self.gt[self.gi] = target;
+        self.gi = (self.gi + 1) % self.gt.len();
+        let mn = self.gt.iter().fold(1.0f64, |a, v| a.min(*v));
+        self.sum += mn - self.mins[self.mi];
+        self.mins[self.mi] = mn;
+        self.mi = (self.mi + 1) % self.look;
+        let avg = (self.sum / self.look as f64).min(1.0);
+        self.g = if avg < self.g { avg } else { avg + (self.g - avg) * self.rel };
+        let on = self.g < 0.999;
+        if on && !self.was_on {
+            self.engaged += 1;
+        }
+        self.was_on = on;
+        let out = self.delay[self.di];
+        self.delay[self.di] = x;
+        self.di = (self.di + 1) % self.look;
+        [out[0] * self.g, out[1] * self.g]
     }
 }
 
@@ -242,6 +320,30 @@ mod tests {
         for i in 1000..2000 {
             assert!((y[i + d] - x[i]).abs() < 1e-12);
         }
+    }
+
+    #[test]
+    fn the_linked_limiter_is_the_mono_one_for_equal_channels_and_holds_both() {
+        let fs = 44100.0;
+        let (mut mono, mut st) = (Limiter::new(fs), Limiter2::new(fs));
+        let mut r = crate::rng::Rng::new(5, "limiter2");
+        for i in 0..44100 {
+            let loud = if (9000..12000).contains(&i) { 2.5 } else { 0.4 };
+            let x = r.range(-1.0, 1.0) * loud;
+            let y = mono.tick(x);
+            let [a, b] = st.tick([x, x]);
+            assert!(a.to_bits() == y.to_bits() && b.to_bits() == y.to_bits(), "sample {i}");
+        }
+        assert_eq!(mono.engaged, st.engaged);
+        // a loud right channel limits both (linked) and never passes the ceiling
+        let ceil = m::undb(LIM_CEIL_DB);
+        let mut st = Limiter2::new(fs);
+        let mut peak = [0.0f64; 2];
+        for i in 0..20000 {
+            let [a, b] = st.tick([0.3 * m::sin(i as f64 * 0.05), 1.7 * m::sin(i as f64 * 0.07)]);
+            peak = [peak[0].max(a.abs()), peak[1].max(b.abs())];
+        }
+        assert!(peak[1] <= ceil * 1.001 && peak[0] < 0.3, "{peak:?}");
     }
 
     #[test]

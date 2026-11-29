@@ -255,7 +255,7 @@ def fit(roads, tunnels, cells, chunks, parts):
             rise = float(g[i] - zf) - max(sides_h, 0.0)
             args = ()
             if cap is not None and roads.MAPPED_RANGES() and not c.get("uw_cover") and th >= roadmesh.TUNNEL_H - 0.05:
-                fast.require(668, "portal_style crossing clearance")
+                fast.require(669, "portal_style crossing clearance")
                 args = ((np.asarray(cap, np.float64), roads.TUNNEL_LOW_H, LINTEL_MIN),)
             st = int(fast._ef.portal_style(c.get("cls") in MAJOR or bool(c.get("concrete")), th, rise, sides_h, *args))
             r2 = lambda v: [round(float(x), 2) for x in v]      # noqa: E731

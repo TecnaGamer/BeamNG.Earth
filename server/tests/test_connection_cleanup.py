@@ -36,6 +36,7 @@ class ConnectionCleanupTest(unittest.IsolatedAsyncioTestCase):
         c.writer = SimpleNamespace(drain=mock.AsyncMock(), close=mock.Mock())
         c.peer = ("in-memory-probe", 0)
         c.active = None
+        c.radio = None                          # (Earth Radio: off for this probe)
         c.wake = ObservedEvent()
         c.inflight = {}
         c.dirty = False

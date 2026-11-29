@@ -275,6 +275,13 @@ end
 -- Queue the material's switch to `texture` (far_retex, or a re-sent tile's newer revision). Returns
 -- false when there is no such material (a tile whose material is not created yet takes the texture
 -- from its own record when it is) or when `texture` is older than the one it shows or will show.
+-- A texture the server wrote less than RETEX_MIN_AGE_S ago is not assigned yet: the engine logged "Failed to create
+-- resource: /TEMP/.../FAR_..._R1.DDS" when colorMap was set ~0.2 s after the server hardlinked the file (FS:fileExists
+-- already true, nothing failed on our side, the tile stayed blurry); no engine call tells whether the assign took, so
+-- the switch waits instead (the age counts from the last request for that material).
+M.RETEX_MIN_AGE_S = 1.0
+M._now = function() return (os.clockhp or os.clock)() end
+local retexAt = {}
 function M.requestRetex(name, texture)
   local e = mats[name]
   if not e or type(texture) ~= 'string' or texture == '' then return false end
@@ -286,11 +293,16 @@ function M.requestRetex(name, texture)
     retexQ[rqT] = name
   end
   retexWant[name] = texture
+  retexAt[name] = M._now()
   return true
 end
 
--- Texture switches waiting.
-function M.hasRetex() return rqH <= rqT end
+-- Texture switches waiting and old enough (the queue's head decides: requests come in order).
+function M.hasRetex()
+  if rqH > rqT then return false end
+  local at = retexAt[retexQ[rqH]]
+  return at == nil or M._now() - at >= M.RETEX_MIN_AGE_S
+end
 
 -- Run the next texture switch (a governor unit 'retex'): colorMap + flush + reload. Returns true if a
 -- material was switched, false if the entry was stale (material deleted meanwhile, already on that
@@ -302,7 +314,7 @@ function M.retexNext()
   rqH = rqH + 1
   if rqH > rqT then retexQ, rqH, rqT = {}, 1, 0 end
   local want = retexWant[name]
-  retexWant[name] = nil
+  retexWant[name], retexAt[name] = nil, nil
   local e = mats[name]
   if not e or not want or want == e.texture then return false end
   -- the material took a later revision meanwhile (re-sent while unused: ref points it at the file at
@@ -366,7 +378,7 @@ function M.clearAll()
     if m then m:delete() end
   end
   mats, delQ, queued, nMats = {}, {}, {}, 0
-  retexQ, rqH, rqT, retexWant = {}, 1, 0, {}
+  retexQ, rqH, rqT, retexWant, retexAt = {}, 1, 0, {}, {}
   detailChecked = false
   srgbOf, nSrgb = {}, 0
 end

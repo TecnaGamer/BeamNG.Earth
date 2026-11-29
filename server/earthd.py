@@ -187,6 +187,7 @@ import fast  # noqa: E402
 import protocol  # noqa: E402
 msgs = protocol.ef  # noqa: E402  (made in Rust: far_tile, far_swap, far_remove, far_done, status, load_progress)
 import weather as weathermod  # noqa: E402
+import radio as radiomod  # noqa: E402
 import airtraffic as airtrafficmod  # noqa: E402
 import snow as snowmod  # noqa: E402
 import liveaudio as liveaudiomod  # noqa: E402
@@ -1566,6 +1567,7 @@ class Server:
         self.weather = weather
         # Live air traffic (airtraffic.py): asked by the mod only while the player turned it on; the answers shared by
         # every connection per cell and slot, the routes in memory only
+        self.radio_directory = None   # created on the first consenting connection
         self.airtraffic = airtrafficmod.Service(net=self.net)
         self.airroutes = airtrafficmod.Routes(net=self.net)
         # Winter W1 (snow.py): a snowmod.Service when BNE_WINTER is set (main), else None: no snowstate at all
@@ -8334,6 +8336,7 @@ class Connection:
         self.s = server
         self.waterguard_ok = getattr(server, "sea", None) is None
         self.reader, self.writer = reader, writer
+        self.radio = None
         self.loop = asyncio.get_running_loop()
         self.peer = writer.get_extra_info("peername")
         self.tasks = set()
@@ -9581,6 +9584,8 @@ class Connection:
             self.closing = True
             self.route_dl_version += 1          # (a running route_download stops: no one to show its bar to)
             self.s.connections.discard(self)
+            if self.radio is not None:
+                self.radio.stop()
             self.s.liveaudio.on_close(self)     # (the live weather sounds stop with their game)
             if not self.s.stream_leases.detach(self):
                 self.s.slots_let_go(list(self.slot_holds))
@@ -9836,6 +9841,8 @@ class Connection:
                  "nearVisual": self.s.near_visual, "attribution": self.s.attribution()}
             if getattr(self, "terrain_files", False):
                 m["terrainFiles"] = 1
+            if radiomod.TEST in ("on", "fixture"):
+                m["radioTest"] = radiomod.TEST
             if airtrafficmod.TEST_ON:           # (BNE_AIRTRAFFIC_TEST=on: test runs see the aircraft without the page)
                 m["airTrafficTest"] = True
             if getattr(self.s, "wet_lock", None) is not None:
@@ -10018,10 +10025,28 @@ class Connection:
             if sched is not None:       # (BNE_V2_HOST: the CPU target follows the game's frame time)
                 sched.note_frame(msg.get("frameMs"), msg.get("frameMaxMs"), bool(msg.get("guardHold")))
             self.on_pose(msg)
+            if self.radio is not None and self.radio.on:
+                self.radio.fix(msg)
         elif kind == "map_tiles":               # the in-game map's tiles, as files (the UI cannot fetch http)
             self.spawn(self.map_tiles(msg))
         elif kind == "geocode":                 # the map's search box: addresses and places (geocode.py)
             self.spawn(self.geocode(msg))
+        elif kind == "radio_setup":
+            if self.radio is None and msg.get("on") is True:
+                if self.s.radio_directory is None:
+                    self.s.radio_directory = radiomod.Directory(self.s)
+                self.radio = radiomod.RadioService(self, self.s.radio_directory)
+            if self.radio is not None:
+                self.radio.setup(msg)
+        elif kind == "radio_ctl":
+            if self.radio is not None:
+                self.radio.control(msg)
+        elif kind == "radio_cmd":
+            if self.radio is not None:
+                self.radio.command(msg)
+        elif kind == "radio_list":
+            if self.radio is not None:
+                self.radio.list(msg)
         elif kind == "air_traffic":             # live air traffic (airtraffic.py): the player's switch is on
             self.spawn(self.air_traffic(msg))
         elif kind == "debug_map":
