@@ -681,31 +681,39 @@ pub fn roadsys_handover_input<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds
 /// (666) The abutment's seat as the hand-over decides it (handover.rs seat_plan): on the UNSEATED lattice (z, drop:
 /// the anchor's terrain lattice from node (i0, j0) at square s, quantised as the terrain is, and its lowering) and the
 /// drawn deck (positions (n, 3), triangles (m, 3), their materials (m,), the top's material), the lattice nodes the
-/// terrain is raised at and the heights it is raised to: [(i, j, z)] in node order.
+/// terrain is raised at and the heights it is raised to: [(i, j, z)] in node order; and the drawn tops it decided by
+/// at every node it read ([(i, j, top or NaN)]: roadsys_handover_zone's tops=, so the mesh decides by them).
 #[pyfunction]
 #[allow(clippy::too_many_arguments)]
 pub fn roadsys_seat_plan<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>,
                               t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64,
-                              s: f64, z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>) -> PyResult<Vec<(i64, i64, f64)>> {
+                              s: f64, z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>)
+                              -> PyResult<(Vec<(i64, i64, f64)>, Vec<(i64, i64, f64)>)> {
     let n = p.as_array().nrows();
     let uv = numpy::PyArray2::<f64>::zeros(py, [n, 2], false).readonly();
     let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, 1.0, None)?;
     let e = &ends.ends;
-    let plan = py.detach(move || roadsys::handover::seat_plan(&soup, top, e, &g));
-    Ok(plan.into_iter().map(|((i, j), zz)| (i, j, zz)).collect())
+    let (plan, tops) = py.detach(move || roadsys::handover::seat_plan(&soup, top, e, &g));
+    Ok((plan.into_iter().map(|((i, j), zz)| (i, j, zz)).collect(),
+        tops.into_iter().map(|((i, j), zz)| (i, j, zz.unwrap_or(f64::NAN))).collect()))
 }
 
 #[pyfunction]
-#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, zpre=None))]
+#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, zpre=None, tops=None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                                   t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64, s: f64,
                                   z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64,
-                                  zpre: Option<PyReadonlyArray2<'py, f64>>)
+                                  zpre: Option<PyReadonlyArray2<'py, f64>>, tops: Option<Vec<(i64, i64, f64)>>)
                                   -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, String)> {
     let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv, zpre.as_ref())?;
     let e = &ends.ends;
-    let (out, st) = py.detach(move || roadsys::handover::zone(&soup, top, e, &g, tile_uv));
+    // (666: the seat plan's own tops: the mesh decides by them, roadsys_seat_plan's)
+    let tm: Option<roadsys::handover::Tops> = tops.map(|v| v.into_iter().map(|(i, j, zz)| ((i, j), if zz.is_finite() { Some(zz) } else { None })).collect());
+    let (out, st) = py.detach(move || match &tm {
+        Some(tm) => roadsys::handover::zone_tops(&soup, top, e, &g, tile_uv, tm),
+        None => roadsys::handover::zone(&soup, top, e, &g, tile_uv),
+    });
     let np_ = out.p.len();
     let mut pp = numpy::ndarray::Array2::<f64>::zeros((np_, 3));
     let mut uu = numpy::ndarray::Array2::<f64>::zeros((np_, 2));

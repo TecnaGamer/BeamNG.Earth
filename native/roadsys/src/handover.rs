@@ -33,6 +33,8 @@ pub const TAPER_M: f64 = 3.0;        // ... then fading out over this (only the 
 pub const PAST_EDGE_M: f64 = 0.15;   // the drop's half width: the part's half width + this (inside the slab: +0.45)
 pub const JOIN_M: f64 = 1.0;         // deck / ground parts' ends this near meet (roads.DECK_JOIN_M)
 pub const CLEAR_M: f64 = 0.5;        // a ground road's own surface: its half width + this keeps its ground
+pub const SEAT_DIR_M: f64 = 2.0;     // (666) an approach's way out of its end, over its first this many m
+pub const SEAT_COS: f64 = 0.94;     // (666) ... within 20 degrees of straight on: it carries the deck's line on
 pub const BACK_M: f64 = 30.0;        // m before the end line the deck's ground-level parts are cleared
 pub const BLEND_M: f64 = 6.0;        // m past the hand-over the end's mismatch fades out over (quintic)
 pub const END_TOL_M: f64 = 0.30;     // an end hands over when its deck meets its ground this near (the median at its
@@ -318,6 +320,37 @@ impl Ends {
         false
     }
 
+    /// (666) Does q keep its ground for end k's seat: on another ground road's surface (its half width + CLEAR_M + a
+    /// lattice square of its line), every road but end k's own approaches that carry its line on (leaving the end within
+    /// 20 degrees of straight on over their first SEAT_DIR_M): a road joining at the end at an angle, a twin's lane
+    /// still on the ground behind its own end line (Brasilia, Tokyo, Sydney: 12-16 cm steps on their lanes).
+    pub fn seat_keeps(&self, k: usize, q: P2) -> bool {
+        let e = &self.ends[k];
+        let way = match unit(sub(e.path[1.min(e.path.len() - 1)], e.path[0])) { Some(t) => t, None => return true };
+        let carries = |gi: usize| -> bool {
+            let g = &self.grounds[gi];
+            let n = g.pts.len();
+            if n < 2 { return false; }
+            let first = dist(g.pts[0], e.p) <= dist(g.pts[n - 1], e.p);
+            let at = |i: usize| if first { g.pts[i] } else { g.pts[n - 1 - i] };
+            let p0 = at(0);
+            let mut qq = at(1);
+            for i in 1..n { qq = at(i); if dist(qq, p0) >= SEAT_DIR_M { break; } }
+            unit(sub(qq, p0)).map_or(false, |t| dot(t, way) <= -SEAT_COS)
+        };
+        for (gi, g) in self.grounds.iter().enumerate() {
+            if e.approach.contains(&gi) && carries(gi) { continue; }
+            for w in g.pts.windows(2) {
+                let ab = sub(w[1], w[0]);
+                let l2 = dot(ab, ab);
+                if l2 <= 0.0 { continue; }
+                let u = clampf(dot(sub(q, w[0]), ab) / l2, 0.0, 1.0);
+                if dist(q, add(w[0], scale(ab, u))) <= g.hw + CLEAR_M + self.s { return true; }
+            }
+        }
+        false
+    }
+
     /// Is q on one of end k's approaches (within its half width + APPROACH_BAND_M of its line: the slab past an end
     /// is the road's width and its parapets', a square's centre half a square off)?
     pub fn near_approach(&self, k: usize, q: P2) -> bool {
@@ -472,21 +505,30 @@ fn ray_tri(p: &[[f64; 3]; 3], x: f64, y: f64) -> Option<f64> {
 /// The deck rebuilt over the lattice squares round the ground ends (see the module notes). `top`: the material of the
 /// deck's drivable top; `tile_uv`: m per texture repeat of the polygons (world xy / it).
 pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup, ZoneStats) {
-    zone_with(soup, top, ends, g, tile_uv, None)
+    zone_with(soup, top, ends, g, tile_uv, None, None)
+}
+
+/// The drawn deck's top over the lattice nodes as zone reads it (node -> the top nearest its ground before the cut, or
+/// None): seat_plan's, handed to zone_tops so the mesh decides by the very values the seat was decided by.
+pub type Tops = BTreeMap<(i64, i64), Option<f64>>;
+
+/// (666) zone() deciding by `tops` (seat_plan's) wherever they hold a node: the seat's own decision, bit for bit.
+pub fn zone_tops(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, tops: &Tops) -> (Soup, ZoneStats) {
+    zone_with(soup, top, ends, g, tile_uv, None, Some(tops))
 }
 
 /// (666) The abutment's seat, decided by the zone itself: on the unseated lattice g (no node seated) and the drawn
 /// deck `soup`, the undropped corners of the squares the zone rebuilds or clears (its U and Z squares, active ends
 /// only) whose drawn top lies over their ground by END_TOL_M at most, each with that top (lattice node, its height),
 /// in node order. The terrain raised there to these heights is the ground the zone then builds on: one decision.
-pub fn seat_plan(soup: &Soup, top: u32, ends: &Ends, g: &Grid) -> Vec<((i64, i64), f64)> {
-    let mut plan = Vec::new();
-    let _ = zone_with(soup, top, ends, g, 1.0, Some(&mut plan));
+pub fn seat_plan(soup: &Soup, top: u32, ends: &Ends, g: &Grid) -> (Vec<((i64, i64), f64)>, Tops) {
+    let mut plan = (Vec::new(), Tops::new());
+    let _ = zone_with(soup, top, ends, g, 1.0, Some(&mut plan), None);
     plan
 }
 
-fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: Option<&mut Vec<((i64, i64), f64)>>)
-             -> (Soup, ZoneStats) {
+fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: Option<&mut (Vec<((i64, i64), f64)>, Tops)>,
+             tops: Option<&Tops>) -> (Soup, ZoneStats) {
     let mut st = ZoneStats { ends: ends.ends.len(), ..Default::default() };
     let s = g.s;
     let d0 = D0_SQUARES * s;
@@ -571,6 +613,7 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
     for &(i, j) in raw.keys() {
         for c in corners_of(i, j) {
             if dk.contains_key(&c) { continue; }
+            if let Some(v) = tops.and_then(|t| t.get(&c)) { dk.insert(c, *v); continue; }
             let (z, dr) = g.node(c.0, c.1).unwrap();
             let q = g.xy(c.0, c.1);
             dk.insert(c, deck_at(q[0], q[1], z + dr));
@@ -677,10 +720,11 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
                 if dr > 0.0 || !end_side(k, cn.0, cn.1) { continue; }
                 let Some(dz) = dk[&cn] else { continue };
                 let pz = g.pre(cn.0, cn.1).unwrap();
-                if dz > pz && dz - pz <= END_TOL_M { t.insert(cn, dz); }
+                if dz > pz && dz - pz <= END_TOL_M && !ends.seat_keeps(k, g.xy(cn.0, cn.1)) { t.insert(cn, dz); }
             }
         }
-        out.extend(t);
+        out.0.extend(t);
+        out.1 = dk.clone();
         return (Soup::default(), st);
     }
     // squares kept whole (their deck as it was) whose corner a zone square shares: there the zone takes the deck's
@@ -1263,17 +1307,26 @@ mod tests {
         // 1.5 m over it: the end kept whole, nothing raised
         let e = road_ends();
         let g = flat_grid(-45, -20, 90, 1.0, 10.0, &e);
-        let p = seat_plan(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g);
+        let (p, tops) = seat_plan(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g);
         assert!(!p.is_empty());
         assert!(p.iter().all(|&((i, _j), z)| (z - 10.12).abs() < 1e-9 && (i as f64) >= -1.0 && (i as f64) <= 2.0), "{:?}", p);
         let mut q = p.clone();
         q.sort_by(|a, b| a.0.cmp(&b.0));
         assert_eq!(p, q, "in node order");
-        assert!(seat_plan(&deck_soup(0.3, 40.0, 4.45, 11.5), 1, &e, &g).is_empty());
-        // and the zone's own output is as it was
+        assert!(seat_plan(&deck_soup(0.3, 40.0, 4.45, 11.5), 1, &e, &g).0.is_empty());
+        // a road joining at the end square to the deck keeps its ground there
+        let gnd2 = Part { pts: vec![[0.3, 0.2], [0.3, -30.0]], hw: 2.0 };
+        let mut e2 = road_ends();
+        e2.grounds.push(gnd2);
+        assert!(e2.seat_keeps(0, [1.0, -1.0]) && !e2.seat_keeps(0, [1.0, 3.9]));
+        // and the zone's own output is as it was; deciding by the plan's own tops it is the same again
         let (a, _) = zone(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0);
-        let (b, _) = zone_with(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0, None);
+        let (b, _) = zone_tops(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0, &tops);
         assert_eq!(a.p, b.p);
+        // tops 1.5 m higher (another reading of the deck): the zone decides by them, not by its soup (kept whole)
+        let off: Tops = tops.iter().map(|(&k, v)| (k, v.map(|z| z + 1.5))).collect();
+        let (_c, sc) = zone_tops(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0, &off);
+        assert_eq!(sc.squares_h, 0, "{:?}", sc);
     }
 
     #[test]
