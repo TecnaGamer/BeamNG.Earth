@@ -267,7 +267,128 @@ fn publish_skin<'py>(py: Python<'py>, private: PathBuf, out: PathBuf, vfs: &str,
     Ok((path, digest, files))
 }
 
+/// Assets referenced without a usable slot must survive later writes to the same session name.
+/// Hash and copy from one open file: the regular publisher replaces files atomically.
+fn snapshot_asset(out: &Path, source: &str, prefix: &str) -> io::Result<String> {
+    use std::io::{Seek, Write};
+    let mut file = fs::File::open(out.join(source))?;
+    let mut hash = Sha256::new();
+    io::copy(&mut file, &mut hash)?;
+    let ext = Path::new(source).extension().and_then(|s| s.to_str()).unwrap_or("bin");
+    let name = format!("{prefix}_{:x}.{ext}", hash.finalize());
+    let dest = out.join(&name);
+    if dest.is_file() {
+        return Ok(name);
+    }
+    file.rewind()?;
+    let dir = directory(&dest).unwrap_or_else(|| out.to_owned());
+    fs::create_dir_all(&dir)?;
+    let (temp, mut copy) = loop {
+        let n = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!("road_{}_{n}.tmp", std::process::id()));
+        match fs::File::create_new(&temp) {
+            Ok(f) => break (temp, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    };
+    let result = io::copy(&mut file, &mut copy).and_then(|_| copy.flush());
+    drop(copy);
+    let result = result.and_then(|_| fs::rename(&temp, &dest));
+    if let Err(e) = result {
+        let _ = fs::remove_file(temp);
+        if !dest.is_file() {
+            return Err(e);
+        }
+    }
+    Ok(name)
+}
+
+fn basename(name: &str) -> bool {
+    !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':', '\0'])
+}
+
+struct RoadManifest<'a> {
+    out: &'a Path,
+    vfs: &'a str,
+    prefix: &'a str,
+    assets: BTreeMap<String, String>,
+    // The original inline bytes remain usable if every mutable reference has a slot at send.
+    slots: Option<BTreeSet<String>>,
+}
+
+impl RoadManifest<'_> {
+    fn capture(&mut self, value: &mut serde_json::Value, part: Option<&str>) -> io::Result<()> {
+        match value {
+            serde_json::Value::Object(obj) => {
+                for (field, v) in obj {
+                    if let Some(name) = v.as_str().and_then(|p| p.strip_prefix(self.vfs))
+                        .filter(|n| basename(n) && matches!(field.as_str(), "shape" | "texture"))
+                    {
+                        if !self.assets.contains_key(name) {
+                            let safe = snapshot_asset(self.out, name, self.prefix)?;
+                            self.assets.insert(name.to_owned(), format!("{}{safe}", self.vfs));
+                        }
+                        *v = self.assets[name].clone().into();
+                        match (part, field.as_str(), &mut self.slots) {
+                            (Some(w), "shape", Some(slots)) => { slots.insert(w.to_owned()); }
+                            _ => self.slots = None,
+                        }
+                    } else {
+                        self.capture(v, None)?;
+                    }
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for v in items { self.capture(v, None)?; }
+            }
+            _ => (),
+        }
+        Ok(())
+    }
+}
+
+/// A managed road manifest (or exact shape) and its immutable fallback. Runs under the tile
+/// publication lock, before the future can hand its files to a tracker. Slot claims stay on the loop.
+#[pyfunction]
+fn road_swap_snapshot(py: Python<'_>, out: PathBuf, path: &str, prefix: &str, manifest: bool, inline: bool,
+                      replace: &Bound<'_, PyAny>) -> PyResult<(String, Option<BTreeSet<String>>)> {
+    use std::io::Read;
+    let (vfs, name) = path.rsplit_once('/').filter(|(_, n)| basename(n) && basename(prefix))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "road session path"))?;
+    if !manifest {
+        let safe = py.detach(|| snapshot_asset(&out, name, prefix))?;
+        return Ok((format!("{vfs}/{safe}"), None));
+    }
+    let (bytes, slots) = py.detach(|| -> io::Result<_> {
+        // These are server-generated documents. Bound allocations even on a damaged session file.
+        const MAX: u64 = 64 << 20;
+        let mut bytes = Vec::new();
+        fs::File::open(out.join(name))?.take(MAX + 1).read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > MAX { return Err(io::Error::other("road manifest too large")); }
+        let mut doc: serde_json::Value = serde_json::from_slice(&bytes)?;
+        let fields = doc.as_object_mut().ok_or_else(|| io::Error::other("expected road manifest"))?;
+        let dir = format!("{vfs}/");
+        let mut capture = RoadManifest {
+            out: &out, vfs: &dir, prefix, assets: BTreeMap::new(), slots: Some(BTreeSet::new()),
+        };
+        for (what, entry) in fields {
+            capture.capture(entry, Some(what))?;
+        }
+        if !capture.assets.is_empty() {
+            bytes = serde_json::to_vec(&doc)?;
+        }
+        Ok((bytes, capture.slots))
+    })?;
+    if inline && slots.as_ref().is_some_and(|s| s.is_empty()) {
+        return Ok((path.to_owned(), slots));
+    }
+    let (safe, _) = skin_blob(py, out, name, &bytes, replace)?;
+    Ok((format!("{vfs}/{safe}"), slots))
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_function(wrap_pyfunction!(road_swap_snapshot, m)?)?;
     m.add_function(wrap_pyfunction!(skin_blob, m)?)?;
     m.add_function(wrap_pyfunction!(publish_skin, m)?)?;
     m.add_function(wrap_pyfunction!(staging_dir, m)?)?;

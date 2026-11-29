@@ -3903,6 +3903,8 @@ class Server:
                 out["local_skin"] = True
                 if part:
                     out["snow"] = part
+                if not complete:
+                    out["road_state_complete"] = False
                 if not complete or (delivery and shown != part):
                     out["display_snow"] = shown
             return out

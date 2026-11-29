@@ -570,6 +570,42 @@ class SkinWorkers(unittest.TestCase):
             self.assertEqual(self.read_skin(self.build(wear))[1], bytes([3]*fast._ef.ROADSTATE_NL))
             self.assertEqual(len(self.saved), 1)
 
+    def test_stale_only_missing_seat_never_builds_live_skin(self):
+        import blockworker
+        import revisit
+        seat = types.SimpleNamespace(key=None, cacheable=False)
+        with mock.patch.object(blockworker, "_tile_seat", return_value=seat), \
+             mock.patch.object(blockworker, "_geo_skin_build", return_value=None) as live, \
+             revisit.stale(({"id": "older", "code": "old"},), only=True):
+            with self.assertRaisesRegex(revisit.StaleMiss, "rskin"):
+                self.build(self.wear(1))
+            live.assert_not_called()
+
+    def test_barrier_requires_local_snapshot_but_accepts_delayed_display(self):
+        import blockworker
+        import earthd
+        import roads
+        state = types.SimpleNamespace(skin_parts=mock.Mock())
+        server = types.SimpleNamespace(roadstate=state)
+        key = self.gx, self.gy
+        tr = roads.GeoTracker()
+        tr.aid = 1
+        tr.sent.add(key)
+        tr.swap_begin(8, local=True)
+        conn = types.SimpleNamespace(road_patch=True, send=mock.Mock())
+        def mesh(aid, lat, lon, zoom, gx, gy, where, vfs, *args, **kwargs):
+            return self.mesh(where, vfs, b"shape")
+        with mock.patch.object(blockworker, "_geo_skin_build", side_effect=mesh):
+            for complete, target in [(False, None), (True, self.wear(3)["snow"])]:
+                state.skin_parts.return_value = target, None, complete
+                wear = earthd.Server.wear_arg(server, key, delivery=True)
+                f = Future()
+                f.set_result(self.build(wear))
+                tr._built(conn, 1, key, f, False, True, None, 0)
+                self.assertEqual(tr.swap_ready(), complete)
+                self.assertEqual(conn.send.call_count, int(complete))
+                self.assertFalse(self.saved)
+
     def test_deck_follow_on_snow_only_miss_and_hit(self):
         import blockworker
         import cdae
@@ -580,7 +616,7 @@ class SkinWorkers(unittest.TestCase):
             blob = cdae.encode(pos, np.array([[0, 1, 2]]), uvs=np.zeros((3, 2)),
                                material="line" + str(wear["snow"]["rs"][0]))
             return self.mesh(where, vfs, blob)
-        def exact(*args):
+        def exact(*args, **kwargs):
             args[-1].append((SkinFollowTest.square(0., 4., 10.), SkinFollowTest.square(0., 4., 9.97)))
             return {"deck": "/s/deck.cdae"}
         with mock.patch.object(roadsys, "STRUCTURES", True), mock.patch.object(blockworker, "_geo_exact", side_effect=exact), \
@@ -595,6 +631,229 @@ class SkinWorkers(unittest.TestCase):
                 mesh = next(m for m in cdae.decode(self.read_skin(result)[1])["meshes"] if m["type"] == 0)
                 np.testing.assert_allclose(cdae.mesh_arrays(mesh)["verts"][:, 2], 9.98, atol=1e-5)
             self.assertEqual(self.read_skin(hit), self.read_skin(miss))
+
+class SwapDelivery(unittest.TestCase):
+    key = (2, 3)
+
+    def setUp(self):
+        import roads
+        self.tr = roads.GeoTracker()
+        self.addCleanup(self.tr.close)
+        self.tr.aid = 1
+        self.conn = types.SimpleNamespace(road_patch=True, send=mock.Mock())
+
+    def begin(self, local=True):
+        self.tr.sent.add(self.key)
+        self.tr.skins.add(self.key)
+        self.tr.info[self.key] = {"h": "A"}
+        self.tr.deck_follow[self.key] = "follow-A"
+        self.conn.road_patch = local
+        self.tr.swap_begin(77, local=local)
+        self.tr.redo_all()
+
+    def finish(self, base, version, short=False, deck_hash=None):
+        f = Future()
+        f.set_result({"content": ("tile-" + base, 1, {"h": base}, []),
+                      "exact": {"deck": "exact-" + version}, "exact_short": short,
+                      "deck_follow": "follow-" + version, "exact_deck_hash": deck_hash,
+                      "skin": ("skin-" + version, {"h": version})})
+        self.tr._built(self.conn, 1, self.key, f, True, True, "auto", 0)
+
+    def messages(self):
+        return [c.args[0] for c in self.conn.send.call_args_list]
+
+    def boundary(self, abort):
+        import geodesy
+        from test_stale_revisit import _Loop
+        pool = mock.Mock(return_value={})
+        self.conn.s = types.SimpleNamespace(pool_shapes=pool)
+        loop = mock.Mock()
+        loop.now.return_value = 10
+        loop.run_in_executor.side_effect = lambda *args: Future()
+        frame = geodesy.EnuFrame(40., 10.)
+        def build(aid, x, y, content, skin, exact):
+            return {"content": ("tile", 1, {"h": "survivor"}, []), "skin": ("skin", {"h": "live"})}
+        if abort:
+            self.tr.swap_begin(77, local=True)
+        self.tr.on_pose(self.conn, 1, 0, 0, loop, build, frame=frame)
+        jobs = dict(self.tr.futs)
+        self.assertTrue(jobs)
+        if abort:
+            self.tr.swap_end(False)
+        else:
+            self.tr.swap_begin(77, local=True)
+            self.tr.redo_all()
+        for f in jobs.values():
+            f.set_result({"stale": not abort, "content": ("wrong", 1, {"h": "wrong"}, []),
+                          "skin": ("wrong", {"h": "wrong"})})
+        self.assertEqual(self.messages(), [])
+        pool.assert_not_called()
+        self.assertFalse(self.tr.sent or self.tr.skins or self.tr.building)
+        if not abort:
+            self.assertFalse(self.tr.swap_ready())
+        self.tr.on_pose(self.conn, 1, 0, 0, _Loop(), build, frame=frame)
+        self.assertTrue(jobs.keys() <= self.tr.sent)
+        self.assertTrue(all(self.tr.info[k]["h"] == "survivor" for k in jobs))
+
+    def test_job_dispatched_before_begin(self):
+        self.boundary(False)
+
+    def test_job_dispatched_before_abort(self):
+        self.boundary(True)
+
+    def test_same_base_rebuilt_deck(self):
+        for commit in (False, True):
+            with self.subTest(commit=commit):
+                self.conn.send.reset_mock()
+                self.begin()
+                self.tr.info[self.key]["exact_deck_hash"] = "old-hash"
+                self.tr.shown[self.key] = {"deck": 1}
+                self.finish("A", "new", deck_hash="new-hash")
+                self.assertEqual([m["type"] for m in self.messages()], ["roads_skin"])
+                self.tr.swap_end(commit)
+                exact = [m["parts"] for m in self.messages() if m["type"] == "roads_exact"]
+                self.assertEqual(exact, [{"deck": "exact-new"}] if commit else [])
+                self.assertEqual(self.tr.deck_follow[self.key], "follow-new" if commit else "follow-A")
+
+    def test_verified_deck_bytes_keep_the_existing_collider(self):
+        self.begin()
+        self.tr.info[self.key]["exact_deck_hash"] = "deck"
+        self.tr.shown[self.key] = {"deck": 1}
+        f = Future()
+        f.set_result({"content": ("tile", 1, {"h": "A"}, []), "exact": {"deck": "exact"},
+                      "exact_deck_hash": "deck", "skin": ("skin", {"h": "skin"})})
+        self.tr._built(self.conn, 1, self.key, f, True, True, "auto", 0)
+        self.tr.swap_end(True)
+        self.assertEqual([m["type"] for m in self.messages()], ["roads_skin"])
+        self.assertEqual(self.tr.info[self.key]["exact_deck_hash"], "deck")
+
+    def test_invalidation_replaces_candidate(self):
+        for commit in (False, True):
+            with self.subTest(commit=commit):
+                self.conn.send.reset_mock()
+                self.begin()
+                self.finish("B", "B")
+                self.tr.again([self.key])
+                self.finish("C", "C")
+                self.assertFalse([m for m in self.messages() if m["type"] == "roads_tile"])
+                self.tr.swap_end(commit)
+                tiles = [m["h"] for m in self.messages() if m["type"] == "roads_tile"]
+                self.assertEqual(tiles, ["C"] if commit else [])
+                self.assertEqual(self.tr.info[self.key]["h"], "C" if commit else "A")
+                if commit:
+                    self.assertEqual(self.messages()[-1]["path"], "skin-C")
+                else:
+                    self.assertTrue(self.key not in self.tr.sent or self.key in self.tr.redo)
+
+    def test_sealed_invalidation_runs_after_ack(self):
+        self.begin()
+        self.finish("B", "B")
+        self.tr.seal_swap()
+        self.tr.again([self.key])
+        self.assertTrue(self.tr.swap_ready())
+        self.tr.swap_end(True)
+        self.assertEqual([m["path"] for m in self.messages()], ["skin-B", "tile-B", "skin-B"])
+        self.assertTrue(self.key not in self.tr.sent or self.key in self.tr.redo)
+
+    def test_legacy_retry_replaces_short_deck_and_replay(self):
+        self.begin(local=False)
+        claims = []
+        def pool(conn, files):
+            claims.append(dict(files))
+            return {}
+        self.conn.s = types.SimpleNamespace(pool_shapes=pool)
+        self.finish("B", "short", short=True)
+        self.finish("B", "clean")
+        self.assertEqual([m["type"] for m in self.messages()], ["roads_skin", "roads_skin"])
+        self.assertFalse(any("exact" in p for files in claims for p in files.values()))
+        self.tr.swap_end(True)
+        tile, skin = self.messages()[2:]
+        self.assertEqual(tile["exact"], {"deck": "exact-clean"})
+        self.assertEqual(skin["path"], "skin-clean")
+        self.assertEqual([f["x:deck"] for f in claims if "x:deck" in f], ["exact-clean"])
+
+    def test_held_files_survive_another_publication(self):
+        import blockworker
+        import geodesy
+        import geotiles
+        import staging
+        from test_stale_revisit import _Loop
+        frame = geodesy.EnuFrame(40., 10.)
+        key = geotiles.tile_of(40., 10.)
+        self.key = key
+        self.begin()
+        with tempfile.TemporaryDirectory() as folder:
+            self.conn.s = types.SimpleNamespace(out_dir=folder, vfs_dir="/s")
+            root = Path(folder)
+            def build(aid, gx, gy, content, skin, exact):
+                names = blockworker.geo_names(geotiles.key(gx, gy))
+                info = {"h": "B", "parts": {"deck": {}}}
+                exact = f"rx_{aid}_{geotiles.key(gx, gy)}_deck.cdae"
+                manifest = {"deck": {"shape": "/s/" + names["deck"]}, "padding": "x"*staging.INLINE_MAX}
+                (root / names["json"]).write_text(json.dumps(manifest), encoding="utf-8")
+                (root / names["deck"]).write_bytes(b"base B")
+                (root / exact).write_bytes(b"exact B")
+                return {"content": ("/s/" + names["json"], 1, info, []), "exact": {"deck": "/s/" + exact},
+                        "skin": ("skin", {"h": "skin"})}
+            self.tr.on_pose(self.conn, 1, 0, 0, _Loop(), build, frame=frame)
+            names = blockworker.geo_names(geotiles.key(*key))
+            (root / names["json"]).write_text('{"replacement":true}', encoding="utf-8")
+            (root / names["deck"]).write_bytes(b"base C")
+            (root / f"rx_1_{geotiles.key(*key)}_deck.cdae").write_bytes(b"exact C")
+            self.tr.swap_end(True)
+            tile = next(m for m in self.messages() if m["type"] == "roads_tile" and m["key"] == geotiles.key(*key))
+            self.assertNotIn("data", tile)
+            manifest = json.loads((root / Path(tile["path"]).name).read_bytes())
+            self.assertIn("deck", manifest)
+            self.assertEqual((root / Path(manifest["deck"]["shape"]).name).read_bytes(), b"base B")
+            self.assertEqual((root / Path(tile["exact"]["deck"]).name).read_bytes(), b"exact B")
+
+    def test_inline_manifest_uses_fallback_only_if_slot_claim_fails(self):
+        import blockworker
+        import geodesy
+        import geotiles
+        import itertools
+        import matslots
+        import roads
+        from test_stale_revisit import _Loop
+        frame = geodesy.EnuFrame(40., 10.)
+        self.key = geotiles.tile_of(40., 10.)
+        names = blockworker.geo_names(geotiles.key(*self.key))
+        path = "/s/" + names["json"]
+        deck = "/s/" + names["deck"]
+        for conflict in (False, True):
+            with self.subTest(conflict=conflict), tempfile.TemporaryDirectory() as folder:
+                self.begin(local=False)
+                self.conn.send.reset_mock()
+                occupied = set()
+                self.conn.slot_holds = {}
+                self.conn.s = types.SimpleNamespace(out_dir=folder, vfs_dir="/s", far_format="cdae",
+                                                    slot_serial=itertools.count(1),
+                                                    matslots=matslots.MatSlots("abcd", held=occupied.__contains__))
+                root = Path(folder)
+                def build(*args):
+                    (root / names["json"]).write_text(json.dumps({"deck": {"shape": deck}}), encoding="utf-8")
+                    (root / names["deck"]).write_bytes(b"held")
+                    return {"content": (path, 1, {"h": "B", "parts": {"deck": {}}}, []),
+                            "skin": ("skin", {"h": "skin"})}
+                with mock.patch.object(roads, "BUILD_PER_POSE", 1):
+                    self.tr.on_pose(self.conn, 1, 0, 0, _Loop(), build, frame=frame)
+                if conflict:
+                    occupied.update(int(p.stem.split("_")[1]) for p in root.glob("slot_*.cdae"))
+                self.assertFalse(self.conn.slot_holds)
+                # The real publisher replaces files atomically, including the base linked to a slot.
+                (root / "next.cdae").write_bytes(b"replacement")
+                (root / "next.cdae").replace(root / names["deck"])
+                self.tr.swap_end(True)
+                tile = next(m for m in self.messages() if m["type"] == "roads_tile")
+                if conflict:
+                    self.assertNotIn("slots", tile)
+                    shape = tile["data"]["deck"]["shape"]
+                else:
+                    self.assertEqual((tile["path"], tile["data"]["deck"]["shape"]), (path, deck))
+                    shape = tile["slots"]["deck"][0]
+                self.assertEqual((root / Path(shape).name).read_bytes(), b"held")
+
 
 class Integration(unittest.TestCase):
     def test_preset_and_leave(self):

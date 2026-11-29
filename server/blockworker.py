@@ -3071,14 +3071,16 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
     import revisit
     tile = geotiles.geobox(gx, gy)
     seat = _tile_seat(aid, lat, lon, zoom, tile, q)
-    use_cache = ckey is not None and revisit.ON and getattr(_s, "cache_dir", None) is not None
+    use_cache = (ckey is not None and revisit.ON and getattr(_s, "cache_dir", None) is not None
+                 and (seat is None or seat.key is not None))
     names = geo_names(tile.key, aid)
     mine = [(f"{vfs_dir}/", "@V@/"), (f"rs_{aid}_", "rs_@A@_")]
     got = None
     if use_cache:
         k = _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear, seat)
-        if seat is None or seat.key is not None:
-            got = revisit.load(_s.cache_dir, "rskin", k)
+        got = revisit.load(_s.cache_dir, "rskin", k)
+    elif revisit.stale_only():
+        raise revisit.StaleMiss("rskin")
     if got is not None:
         blobs, extra = got
         back = [(b, a) for a, b in reversed(mine)]
@@ -3310,7 +3312,7 @@ def geo_stats():
     return dict(_geo_stats)
 
 
-def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None, follow=None):
+def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None, follow=None, result=None):
     """Exact variants of geotile (gx, gy)'s parts for anchor aid (parts: {what: {pivot}}): each shape's vertices moved
     by s (z - pivot) (earthfast.cdae_shear; s = R^T c of geotiles.placement at the pivot), so the mod's rigid
     placement there lands them where the exact world map does. {what: vfs path of rx_<aid>_<key>_<what>.cdae}.
@@ -3350,6 +3352,9 @@ def _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, parts, zoom=None, q=None
                 if isinstance(ex, OSError):
                     import revisit
                     revisit.fault()
+        if what == "deck" and result is not None:
+            import hashlib
+            result["exact_deck_hash"] = hashlib.sha256(blob).hexdigest()
         name = f"rx_{aid}_{tile.key}_{what}.cdae"
         _write_bytes(os.path.join(out_dir, name), blob)
         out[what] = f"{vfs_dir}/{name}"
@@ -3815,6 +3820,8 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
                 skin_wear, ckey = dict(wear, snow=wear["display_snow"]), None
             out["skin"] = _geo_skin(aid, lat, lon, zoom, gx, gy, private, vfs_dir, sidewalks, lift, q, build_content,
                                     ckey, skin_wear, input_dir=out_dir)
+            if out["skin"] is not None and isolated and wear.get("road_state_complete") is False:
+                out["skin"][1]["complete"] = False
             out["stages"]["skin"] = last_tile_stages()
         t2, c2 = time.perf_counter(), time.process_time()
         if exact == "auto":             # (a fresh content: the parts its anchor needs exact, roads.geo_exact_auto)
@@ -3826,7 +3833,7 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
         if exact:
             import revisit
             with revisit.scope() as exact_reads:
-                out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q, follow)
+                out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q, follow, result=out)
             if exact_reads.n or exact_reads.lidar:
                 out["exact_short"] = True
             if not isolated and follow and skin and out.get("skin") is not None:
