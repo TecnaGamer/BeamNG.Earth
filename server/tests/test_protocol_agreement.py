@@ -479,7 +479,7 @@ class ConstantsTest(unittest.TestCase):
         self.assertIn("local k = l .. '_' .. floor(x / s) .. '_' .. floor(y / s)", lua_function(far, "shownAt"))
         self.assertEqual(ff.Tile(-2, 3, -1).key, "-2_3_-1")
         core = (LUA / "core.lua").read_text(encoding="utf-8")
-        self.assertIn("farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player)", core)
+        self.assertIn("farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)", core)
 
     @unittest.skipIf(shutil.which("luajit") is None, "luajit not installed")
     def test_default_err_and_exact_level_in_lua(self):
