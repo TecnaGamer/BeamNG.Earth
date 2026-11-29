@@ -616,3 +616,22 @@ fn ts_malformed_packets_tables_pes_and_frames() {
         assert_eq!(ts::demux_adts(&segment), Err(err));
     }
 }
+
+#[test]
+fn ts_elementary_audio_decodes_through_the_slot() {
+    use radio::stream::{decode::Codec, slot::Slot};
+    let mut segment = tables();
+    for (i, chunk) in pes(include_bytes!("fixtures/tone.aac"))
+        .chunks(184)
+        .enumerate()
+    {
+        segment.extend(packet(AUDIO, (i % 16) as u8, i == 0, chunk));
+    }
+    let elementary = ts::demux_adts(&segment).unwrap();
+    let mut slot = Slot::default();
+    slot.connect().run(elementary.as_slice()).unwrap();
+    assert_eq!(slot.status().audio.unwrap().codec, Codec::Aac);
+    let mut pcm = [[0.0; 2]; 8192];
+    assert_eq!(slot.pull(&mut pcm), pcm.len());
+    assert!(pcm.iter().any(|frame| frame[0] > 0.05));
+}
