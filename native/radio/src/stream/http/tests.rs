@@ -1186,3 +1186,28 @@ fn poisoned_limits_still_enforce_the_slot_cap() {
     drop(attempts);
     let _replacement = s.attempt(&limits, 1);
 }
+
+#[test]
+fn every_wire_request_is_charged_to_the_host_across_slots_and_reopens() {
+    // redirect hops on one reused socket (no dial, so no dial spacing) each count, and a second attempt on the same
+    // limits (another slot, or this one reopened) shares the host's rolling minute
+    let s = Script::new([redirect("/b"), redirect("/c"), ok(b"x"), ok(b"y"), ok(b"z")]);
+    let limits = Mutex::default();
+    let t0 = s.now();
+    let mut a = s.attempt(&limits, 100);
+    a.set_request_ceiling(3);
+    assert_eq!(a.get(&url(), BodyKind::M3u8).unwrap().into_bytes().unwrap(), b"x");
+    assert_eq!(s.0.dials.borrow().len(), 1, "the hops reused the socket");
+    assert!(s.now() < t0 + sec(60), "three requests: within the ceiling, no wait");
+    drop(a);
+    let mut b = s.attempt(&limits, 100);
+    b.set_request_ceiling(3);
+    assert_eq!(b.get(&url(), BodyKind::M3u8).unwrap().into_bytes().unwrap(), b"y");
+    assert!(s.now() >= t0 + sec(60), "the fourth waited for the first to leave the minute");
+    // a request whose deadline comes before the budget frees is refused, not sent
+    let mut c = s.attempt(&limits, 100);
+    c.set_request_ceiling(1);
+    let seg = BodyKind::Segment { duration: sec(1), target_duration: sec(1) };
+    assert_eq!(c.get(&url(), seg).err().map(|e| e.kind()), Some(io::ErrorKind::TimedOut));
+    assert_eq!(s.0.requests.borrow().len(), 4, "the refused one was never written");
+}

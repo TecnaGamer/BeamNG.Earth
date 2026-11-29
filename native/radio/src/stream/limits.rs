@@ -27,6 +27,11 @@ const MINUTE: Duration = Duration::from_secs(60);
 // failures from long-lived slots whose original host record has expired.
 const MAX_HOSTS: usize = 256;
 const BAD_URL_TTL: Duration = Duration::from_secs(3600);
+/// Every wire request (each GET, redirect hops and idle-connection replays included) to one checked destination host,
+/// over all slots and kept across reopens, in any rolling minute: the ceiling a caller asks for, never above this.
+pub const MAX_REQUESTS_PER_MIN: usize = 600;
+/// The ceiling outside HLS playback (station opens, playlists): per destination host.
+pub const OPEN_REQUESTS_PER_MIN: usize = 60;
 
 pub(super) fn invalid(msg: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, msg)
@@ -112,6 +117,9 @@ pub(super) struct Limits {
     connects: VecDeque<(Instant, Arc<()>)>,
     hosts: HashMap<String, Host>,
     bad_urls: HashMap<String, Instant>,
+    /// the start times of the wire requests in the last minute, per destination host (each at most
+    /// MAX_REQUESTS_PER_MIN long, at most MAX_HOSTS hosts)
+    requests: HashMap<String, VecDeque<Instant>>,
 }
 pub(super) static GLOBAL: LazyLock<Mutex<Limits>> = LazyLock::new(Default::default);
 
@@ -249,6 +257,28 @@ impl Limits {
         self.connects.push_back((now, cancel.slot_id.clone()));
         Ok(None)
     }
+    /// Charge one wire request to `host` under the rolling `ceiling` (clamped to 1..=MAX_REQUESTS_PER_MIN), or return
+    /// when to try again (nothing charged).
+    pub(super) fn charge_request(&mut self, host: &str, now: Instant, ceiling: usize) -> Option<Instant> {
+        let ceiling = ceiling.clamp(1, MAX_REQUESTS_PER_MIN);
+        let fresh = |t: &Instant| now.saturating_duration_since(*t) < MINUTE;
+        if !self.requests.contains_key(host) && self.requests.len() >= MAX_HOSTS {
+            self.requests.retain(|_, q| q.back().is_some_and(fresh));
+            if self.requests.len() >= MAX_HOSTS {
+                return Some(now + Duration::from_secs(1));
+            }
+        }
+        let q = self.requests.entry(host.to_owned()).or_default();
+        while q.front().is_some_and(|t| !fresh(t)) {
+            q.pop_front();
+        }
+        if q.len() >= ceiling {
+            // (the count drops under the ceiling when the entry `ceiling` from the newest leaves the minute)
+            return Some(q[q.len() - ceiling] + MINUTE);
+        }
+        q.push_back(now);
+        None
+    }
     pub(super) fn failed(&mut self, host: &str, now: Instant) {
         // A long-running stream may outlive its original spacing record.
         if self.hosts.len() >= MAX_HOSTS && !self.hosts.contains_key(host) {
@@ -339,5 +369,29 @@ impl Rate {
             .checked_sub(bytes as u64 * Self::SCALE)
             .ok_or_else(|| invalid("stream exceeds average byte rate"))?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod request_rate_tests {
+    use super::*;
+
+    #[test]
+    fn the_rolling_request_budget_is_per_host_shared_and_bounded() {
+        let mut l = Limits::default();
+        let t0 = Instant::now();
+        for k in 0..10 {
+            assert_eq!(l.charge_request("a.example", t0 + Duration::from_millis(k), 10), None);
+        }
+        // the 11th waits until the first leaves the minute; another host is not affected
+        assert_eq!(l.charge_request("a.example", t0 + Duration::from_secs(1), 10), Some(t0 + MINUTE));
+        assert_eq!(l.charge_request("b.example", t0 + Duration::from_secs(1), 10), None);
+        assert_eq!(l.charge_request("a.example", t0 + MINUTE, 10), None);
+        // a caller asking more than the hard ceiling gets the hard ceiling
+        for k in 0..MAX_REQUESTS_PER_MIN {
+            assert_eq!(l.charge_request("c.example", t0 + Duration::from_micros(k as u64), 10_000), None);
+        }
+        assert!(l.charge_request("c.example", t0 + Duration::from_secs(2), 10_000).is_some());
+        assert!(l.requests.values().all(|q| q.len() <= MAX_REQUESTS_PER_MIN));
     }
 }

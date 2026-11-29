@@ -17,15 +17,20 @@ libm = "=0.2.16"
 # (libc 0.2.190 like earthfast's); build paths, including the offline vendor/ from tools/vendor_reviewed.py, in
 # README.md.
 cpal = { version = "=0.17.3", optional = true }
-# Earth Radio (feature `radio`, off by default; R1_PLAN.md): the stream client and decoder of native/radio (feature
-# `stream`: rustls with ring, webpki-roots, symphonia), a crate of this repo. S0 (2026-11-28) links it only: nothing
-# in live-serve calls it yet. Its crates were read before they came in (native/radio/README.md); Cargo.lock pins each
-# one's crates.io checksum.
+# Earth Radio (feature `radio`; R1_PLAN.md): the stream client, decoder and receiver of native/radio (feature
+# `stream`: rustls with ring, webpki-roots, symphonia), a crate of this repo, played by live-serve (radiolive.rs, S6)
+# into the same output stream as the weather. The release builds use `--features audio,radio`
+# (tools/build_weathersynth.py); live-serve opens nothing until the server sends a radio line. Its crates were read
+# before they came in (native/radio/README.md); Cargo.lock pins each one's crates.io checksum.
 radio = { path = "../radio", optional = true, default-features = false, features = ["stream"] }
 
 [features]
 audio = ["dep:cpal"]
 radio = ["audio", "dep:radio"]
+# Tests and measurements only, never in a release build: the radio's offline fixture transport (files from memory, a
+# fixed-address resolver) behind `live-serve --radio-fixture DIR` and `radio-probe --fixture DIR`. Without it both
+# flags are refused (tools/build_weathersynth.py --check runs the packaged binary to make sure).
+radio-fixture = ["radio", "radio/fixture"]
 
 [profile.release]
 # Keep panic unwinding so the radio decoder can contain a packet panic within its slot.

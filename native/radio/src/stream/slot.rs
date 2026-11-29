@@ -102,26 +102,76 @@ impl Slot {
     /// Copy available audio, zero-fill the remainder, and return the number
     /// copied. The receiver mixer can use this boundary to fade to RF noise.
     pub fn pull(&self, output: &mut [Stereo]) -> usize {
-        let mut count = 0;
-        if let Some(shared) = &self.shared {
-            let mut b = shared.lock();
-            if b.state == State::Playing {
-                count = output.len().min(b.pcm.len());
-                for (dst, frame) in output.iter_mut().zip(b.pcm.drain(..count)) {
-                    *dst = frame;
-                }
-                if b.eof && b.pcm.is_empty() {
-                    b.state = State::Failed(Failure::EndOfStream);
-                } else if count < output.len() {
-                    b.state = State::Rebuffering;
-                }
-                if count > 0 {
-                    shared.space.notify_one();
-                }
-            }
-        }
+        let count = match &self.shared {
+            Some(shared) => pull_locked(shared, &mut shared.lock(), output),
+            None => 0,
+        };
         output[count..].fill([0.0; 2]);
         count
+    }
+
+    /// The synth worker's handle on this connect generation (None while idle). A later connect or stop leaves an
+    /// old tap pulling silence: it can never read the next generation's audio.
+    pub fn tap(&self) -> Option<Tap> {
+        self.shared.clone().map(Tap)
+    }
+}
+
+fn pull_locked(shared: &Shared, b: &mut Buffer, output: &mut [Stereo]) -> usize {
+    let mut count = 0;
+    if b.state == State::Playing {
+        count = output.len().min(b.pcm.len());
+        for (dst, frame) in output.iter_mut().zip(b.pcm.drain(..count)) {
+            *dst = frame;
+        }
+        if b.eof && b.pcm.is_empty() {
+            b.state = State::Failed(Failure::EndOfStream);
+        } else if count < output.len() {
+            b.state = State::Rebuffering;
+        }
+        if count > 0 {
+            shared.space.notify_one();
+        }
+    }
+    count
+}
+
+/// The audio worker's side of one connect generation (weathersynth radiolive, S6). It never waits: the PCM mutex is
+/// only tried, and a contended pull reports `None` with the output left untouched (the caller plays silence for that
+/// block). Pulling copies out of the preallocated queue and allocates nothing.
+#[derive(Clone)]
+pub struct Tap(Arc<Shared>);
+
+impl Tap {
+    fn try_buffer(&self) -> Option<MutexGuard<'_, Buffer>> {
+        match self.0.buffer.try_lock() {
+            Ok(b) => Some(b),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    /// As [`Slot::pull`], or None when the slot thread holds the queue (nothing copied, `output` untouched).
+    pub fn try_pull(&self, output: &mut [Stereo]) -> Option<usize> {
+        let mut b = self.try_buffer()?;
+        let count = pull_locked(&self.0, &mut b, output);
+        drop(b);
+        output[count..].fill([0.0; 2]);
+        Some(count)
+    }
+
+    /// As [`Slot::status`], or None on contention.
+    pub fn try_status(&self) -> Option<Status> {
+        self.try_buffer().map(|b| Status {
+            state: b.state,
+            audio: b.audio,
+            buffered_frames: b.pcm.len(),
+        })
+    }
+
+    /// Does this tap belong to the slot's current generation?
+    pub fn is_current(&self, slot: &Slot) -> bool {
+        slot.shared.as_ref().is_some_and(|s| Arc::ptr_eq(s, &self.0))
     }
 }
 
@@ -319,6 +369,33 @@ mod tests {
         assert_eq!(slot.status().state, State::Connecting);
         drop(fresh);
         assert_eq!(slot.status().state, State::Failed(Failure::Cancelled));
+    }
+
+    #[test]
+    fn tap_pulls_without_waiting_and_a_stale_tap_stays_silent() {
+        let mut slot = Slot::default();
+        assert!(slot.tap().is_none());
+        let w = slot.connect();
+        let tap = slot.tap().unwrap();
+        assert!(tap.is_current(&slot));
+        w.write(&vec![[0.5, -0.5]; PREBUFFER_FRAMES]).unwrap();
+        let mut out = [[9.0; 2]; 4];
+        {
+            // the slot thread holds the queue: the tap does not wait and leaves the output alone
+            let _held = w.shared.lock();
+            assert_eq!(tap.try_pull(&mut out), None);
+            assert_eq!(tap.try_status(), None);
+            assert_eq!(out, [[9.0; 2]; 4]);
+        }
+        assert_eq!(tap.try_pull(&mut out), Some(4));
+        assert_eq!(out, [[0.5, -0.5]; 4]);
+        assert_eq!(tap.try_status().unwrap().state, State::Playing);
+        // a retune: the old tap belongs to a stopped generation and pulls silence
+        let _fresh = slot.connect();
+        assert!(!tap.is_current(&slot));
+        assert_eq!(tap.try_pull(&mut out), Some(0));
+        assert_eq!(out, [[0.0; 2]; 4]);
+        drop(w);
     }
 
     #[test]

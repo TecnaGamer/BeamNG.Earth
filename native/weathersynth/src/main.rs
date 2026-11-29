@@ -11,7 +11,10 @@
 //!   weathersynth analyze FILE.wav ...               a table describing each file
 //!   weathersynth live-bench [--seconds S] [--block N] [--wav F]   the live rain engine timed (prototype)
 //!   weathersynth thunder-bench [--micro M]           live thunder render times by distance
-//!   weathersynth live-serve [--thunder grains|procedural|files:DIR]   the live weather sounds (serve.rs)
+//!   weathersynth live-serve [--thunder grains|procedural|files:DIR] [--radio-fixture DIR]   the live weather sounds
+//!                                                    and Earth Radio (serve.rs, radiolive.rs)
+//!   weathersynth radio-probe [--seconds N] [--gap S] (--fixture DIR [--loop] | URL ...)   stations through the whole
+//!                                                    radio path, no device: state, underruns, CPU (radiolive.rs)
 //!   weathersynth grainbank-pack [--manifest M] [--out BIN]   assets/grains (manifest + grains/*.ogg) into one i16 .bin
 //!   weathersynth grains-render --bank BIN --class C --seed N [--dist M] [--live] --out F.wav   one grain-bank strike
 //!   weathersynth grains-set --bank BIN --out DIR [--seeds A,B] [--ogg]   bne_thunder_<class>1/2 from the grain bank
@@ -31,6 +34,9 @@
 //!   weathersynth rainb-live-calibrate                 its level tables (printed as Rust, pasted into rainb_live.rs)
 //!   weathersynth click-check [--segments S] [--skip S] FILE.wav ...   jumps, HF spikes, block level steps (clickcheck.rs)
 
+#[macro_use]
+#[cfg_attr(not(feature = "audio"), allow(dead_code, unused_macros))]
+mod outlet;  // (first: its elog! macro is used by the modules below)
 mod analyze;
 #[cfg(feature = "audio")]
 mod audio;
@@ -302,7 +308,7 @@ fn run() -> Result<(), String> {
                 (r.parse().unwrap_or(5.0), f("--shelter", 1.0), f("--cabin", 0.0))
             });
             let c0 = live::Controls { rain_mm_h: 0.0, shelter: 1.0, cabin: 0.0, volume: 0.5, muted: false };
-            let out = audio::open(1, audio::Mix { rain: c0, thunder: 0.0, rain_rec: false, rain_vol: None, roof_near: 0.0, enclosed: true }, std::sync::Arc::new(thunderlive::Bus::new()), 0)?;
+            let out = audio::open(1, audio::Mix { rain: c0, thunder: 0.0, rain_rec: false, rain_vol: None, roof_near: 0.0, enclosed: true }, std::sync::Arc::new(thunderlive::Bus::new()), 0, None)?;
             println!("device={} rate={} channels={}", out.device_name, out.sample_rate, out.channels);
             let t0 = std::time::Instant::now();
             let mut last = -1i64;
@@ -328,6 +334,10 @@ fn run() -> Result<(), String> {
             }
         }
         "live-serve" => serve::run(&args)?,
+        #[cfg(feature = "radio")]
+        "radio-probe" => radiolive::probe(&args)?,
+        #[cfg(not(feature = "radio"))]
+        "radio-probe" => return Err("weathersynth was built without the radio feature".into()),
         "methodb-check" => {
             // the Rust port of method B against the Python reference's stages (dump_b_stages.py)
             let dir = arg(&args, "--ref").ok_or("--ref")?;

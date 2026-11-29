@@ -16,6 +16,24 @@ cargo test --locked --all-features       # no network: the TLS test writes a Cli
 cargo run --release --locked --features stream --example depsize   # the size the stream crates add (S0_DEPS.md)
 ```
 
+## Station opens (S6)
+
+`stream::station::play` runs one station open on its slot thread for weathersynth's live process: the voice's URLs in
+order (at most 4), each through `Attempt::get` (urlrule on every hop), then sniff, pls / m3u (each entry checked),
+HLS (master, media, segments from the live edge; TS demuxed to ADTS, packed audio's ID3 tag dropped; encrypted or
+fMP4 refused), ICY metadata removed (titles cleaned into the `Report`), and the decoder into the slot's ring. A URL
+that never reaches the decoder moves on to the next; reasons are a fixed vocabulary (`Reason`), never peer text.
+`stream::slot::Tap` is the audio worker's handle on one connect generation: `try_pull` / `try_status` only try the
+PCM lock and never allocate. `stream::fixture` (feature `fixture`, never in a release build) serves the same path offline from files read into
+memory once (tests, `radio-probe --fixture`, `live-serve --radio-fixture`): a name grammar, no disk access after the
+start, a resolver that answers one public address that is never dialled, and for long simulations a virtual clock
+with a live HLS playlist. Request budgets: an open's traversal (redirects, playlists, entries, the HLS master and
+media playlists) has 48 requests; HLS playback has no lifetime cap, each fetch up to 8 wire requests. Every wire
+request (redirect hops and idle-connection replays included) is charged to its checked destination host's rolling
+minute, shared by all slots and kept across reopens (limits.rs): 60 a minute outside HLS playback, for HLS a ceiling
+from the stream's cadence (`station::hls_ceiling`: 2 x (segments + reloads a minute) + 30, e.g. 510 for 0.5 s
+segments, 90 for 6 s), never above 600. A full budget waits within the request's deadline, never fails a stream.
+
 ## Directory and tuner limits
 
 Request radio-browser pages of at most 5,000 rows. The parser also accepts cached
