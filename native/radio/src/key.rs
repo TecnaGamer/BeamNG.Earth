@@ -112,6 +112,13 @@ impl fmt::Display for StationKey {
     }
 }
 
+#[cfg(feature = "db")]
+impl serde::Serialize for StationKey {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 /// FCC facility, FCC call fallback, Wikidata, radio-browser, Icecast, NOAA,
 /// Radio Garden, TuneIn, iHeart, StreamTheWorld; ASCII lexical ties.
 pub fn canonical<'a>(aliases: impl IntoIterator<Item = &'a StationKey>) -> Option<&'a StationKey> {
