@@ -960,4 +960,75 @@ do
     'cliff refresh cannot show a prefetched tile before its server swap')
 end
 
+-- Swap starts and removals can be slow on successive frames. Charge each reveal to
+-- the governor, then allow imports again as soon as the governor has room.
+do
+  farfield.switchAnchor(71, false, false)
+  local first, second, required = tile(71, 0, 0, 16), tile(71, 0, 1, 16), tile(71, 0, 2, 16)
+  farfield.onTile(first); farfield.onTile(second); step()
+  for _, msg in ipairs({ first, second }) do
+    local o = S.objects[farfield._pending(msg.key).id]
+    function o:setHidden(hidden)
+      self.hidden = hidden
+      now = now + farfield.SLOW_WAIT_MS
+    end
+  end
+  farfield.onTile(required)
+  farfield.onSwap(swap(71, 1, { required.key }))
+  -- Only the reveal fits on the first two frames.
+  local revealsOnly = setmetatable({ try = function(_, kind) return kind == 'reveal' end }, { __index = free })
+  for _, msg in ipairs({ first, second }) do
+    farfield.onSwap(swap(71, msg.key, { msg.key }))
+    step(revealsOnly)
+    T.check((farfield.takeSlowUnit() or ''):find('swap group start', 1, true), 'slow swap start recorded')
+  end
+  step()
+  T.check(farfield._pending(required.key).loaded, 'required import runs in the first frame after repeated slow reveals')
+  step()
+  farfield.onRemove({ anchorId = 71, key = first.key })
+  local nextTile = tile(71, 0, 3, 16)
+  farfield.onTile(nextTile); step()
+  T.check((farfield.takeSlowUnit() or ''):find('removal', 1, true) and farfield._pending(nextTile.key).loaded,
+    'slow removal leaves the import eligible')
+end
+
+do
+  local function slowMaterial(a)
+    local msg = tile(a, 0, 0, 18)
+    msg.material, msg.texture = 'bngEarthFar_pace' .. a, '/temp/beamngEarth/t/pace.dds'
+    farfield.onTile(msg)
+    spawnCost = farfield.SLOW_WAIT_MS + 1
+    local start = now
+    step(setmetatable({ try = function() return now == start end }, { __index = free }))
+    spawnCost = 1.5
+    T.check((farfield.takeSlowUnit() or ''):find('material', 1, true) and not farfield._pending(msg.key).loaded,
+      'slow material arms cooldown before its spawn')
+    return msg
+  end
+  farfield.switchAnchor(72, false, false)
+  local msg = slowMaterial(72)
+  local pre = tile(72, 0, 1, 18, { state = 'prefetch' })
+  farfield.onTile(pre)
+  step()
+  T.check(not farfield._pending(msg.key).loaded, 'ordinary spawn waits after a slow material import')
+  farfield.update(free, DT, nil, nil, true)
+  T.check(farfield._pending(msg.key).loaded and not farfield._pending(pre.key).loaded,
+    'teleport cover bypasses cooldown only for the required import')
+  farfield.switchAnchor(73, false, false)
+  local fresh = tile(73, 0, 0, 19)
+  farfield.onTile(fresh); step()
+  T.check(farfield._pending(fresh.key).loaded, 'new anchor starts with no import cooldown')
+  farfield.onSwap(swap(73, 1, { fresh.key })); step()
+  farfield.switchAnchor(74, true, false)
+  msg = slowMaterial(74)
+  farfield.onSwap(swap(74, 1, { msg.key }))
+  farfield.onDone({ anchorId = 74 })
+  step()
+  T.check(farfield._pending(msg.key).loaded, 'rebase replacement bypasses cooldown after far_done')
+  step(free, camSouth) -- off-screen swap finishes the rebase fill in this frame
+  local later = tile(74, 0, 2, 18)
+  farfield.onTile(later); step()
+  T.check(not farfield._pending(later.key).loaded, 'ordinary imports respect the remaining cooldown after the rebase')
+end
+
 T.done('test_farfield')

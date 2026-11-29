@@ -3318,7 +3318,8 @@ local function onUpdate(dtReal, dtSim)
       if c and pl and pl.active() then pl.update(dtReal, c.x, c.y, c.z) end
     end
     t = mark('roads', t)
-    farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player)
+    local rebasePending = st.rebasing ~= nil or (st.pending ~= nil and st.pending.purpose ~= 'teleport')
+    farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)
     t = mark('far', t)
     sea.update(st.anchorId, st.player)
     -- the trees' own Lua time a frame (trees.lua FRAME_MS), more while the world loads, none in a heavy frame or the
@@ -3335,7 +3336,7 @@ local function onUpdate(dtReal, dtSim)
       if gov.blocked or gov:isHeavyFrame() then treeMs = 0 end
       if treeMs > 0 and M._cover.GOV then treeMs = math.min(treeMs, math.max(M._cover.TREES_MIN_MS, gov:roomLeft())) end
       local tt0 = hitchClock()
-      trees.update(st.anchorId, st.player, M.viewAway(), treeMs, cover or (not gov.farCap and gov.loading))
+      trees.update(st.anchorId, st.player, M.viewAway(), treeMs, cover or (not gov.farCap and gov.loading), cover)
       gov:noteOther(hitchClock() - tt0)
       if trees.made ~= m0 or trees.removed ~= r0 then           -- (a slow frame's context: perfsummary.lua)
         M._psum.mod.note('trees')
