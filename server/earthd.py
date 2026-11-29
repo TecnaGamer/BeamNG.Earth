@@ -4976,6 +4976,8 @@ class Server:
                     t.raw = lambda la, lo: self.ground(None, la, lo, self.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))
                     if g is not None:
                         t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)
+                        t.stage = lambda la, lo: gradingmod.roads_ground_points(  # noqa: E731
+                            g, la, lo, t.raw(la, lo))   # (the safety net's road stage, as the grading's store reads it)
                 cls = roadsmod.TunnelProfiles
             cs = stores[kind] = roadsmod.ChainStore(cls, cell_fn, elev, setup)
         return roadsmod.ChainView(cs, anchor.frame)

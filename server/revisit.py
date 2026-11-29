@@ -622,7 +622,12 @@ ROADSYS_STRUCTURES_VERSION = 2
 # solve's approach into the next as its ground, so a portal's height hung on which cells were planned first); the map's
 # tunnel ranges as mapped (roads.tunnel_parts: no portal carried on past an underpass's end); an approach's core widened
 # at its mouth whether its line moved or not (grading._approach_plans); audit 9.
-ROADSYS_SURFACE_VERSION = 19
+# BNE_ROADSYS=surface 20 (t1k, earthfast 667): a low dry tube's floor dipped for its clearance under every crossing
+# (roads.TunnelProfiles._dip_for, or open road); an underwater network built as without its box where a public road's
+# lane runs under a roof short of its clearance (_lanes_in_box, earthfast tunnel_lanes_in_box); an underwater row's bores
+# one clear height; an underwater tube's cover COVER_OVER_BOX over its crown: a plan graded round the old solve must not
+# load beside the new one's meshes and blocks (Codex round 2).
+ROADSYS_SURFACE_VERSION = 20
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,

@@ -3968,6 +3968,8 @@ def tunnel_profiles(aid, frame, elev, g=None):
         t.raw = lambda la, lo: ground(None, la, lo, _s.dem.sample(la, lo, gradingmod.PROFILE_ZOOM))  # noqa: E731
         if g is not None:
             t.ends = lambda la, lo: g.apply(la, lo, t.raw(la, lo), gradingmod.ROAD_LIFT, roads_only=True)    # noqa: E731
+            # (the safety net's road stage: point by point, as the grading's own store reads it)
+            t.stage = lambda la, lo: gradingmod.roads_ground_points(g, la, lo, t.raw(la, lo))    # noqa: E731
     return roadsmod.ChainView(_chain_store("tunnels", roadsmod.TunnelProfiles, elev, setup), frame)
 
 

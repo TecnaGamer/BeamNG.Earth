@@ -9862,6 +9862,7 @@ class TunnelProfiles(BridgeProfiles):
     open = None
     water = None    # water(lat, lon) -> (depth, surface level): required for supported underwater profiles
     raw = None      # raw(lat, lon) -> the ground without the roads' grading (the cover over a tunnel is read on it)
+    stage = None    # (t1k) stage(lat, lon) -> the road stage's ground point by point (grading.roads_ground_points)
     ends = None     # ends(lat, lon) -> the graded ground (its portals' floor), else the profiles' elev. Both at one DEM
                     # zoom (grading.PROFILE_ZOOM) in every process: the terrain blocks and the road tiles are built in
                     # different processes at different zooms, and cut 97th Street's arch 15 m apart: its west mouth
@@ -10662,29 +10663,38 @@ class TunnelProfiles(BridgeProfiles):
     LANE_STEP_M = 0.5           # m between the samples along and across a lane's carriageway
     LANE_BOX_WALL_M = 0.3       # m the roof spans past a box's shoulders (its walls)
 
+    LANE_READ_STEP_M = 2.0      # m between a ground road's first reads on the road stage ...
+    LANE_GRADE_SLACK = 0.05     # ... its heights between them known to (its steepest read grade + this) x half the gap
+
     def _lanes_in_box(self, comp, pool, underwater_floors, zs, ground, appr_rows=()):
-        """(t1k, UNDERWATER_BOX) After the solve, the safety net that no public road's lane ends up under our own box
+        """(t1k, UNDERWATER_BOX) After the solve, the safety net that no public road's lane ends up under our own tube
         without its clearance (earthfast tunnel_lanes_in_box): does any sample of a public road's carriageway (along it
-        and across it to its edges, LANE_STEP_M apart) lie under the roof of one of the network's solved underwater parts
-        (their closed sections; the roof spanning the part's half width, its shoulder and LANE_BOX_WALL_M, between the
-        part's ends: a box's flat, a full tube's its vault over upright walls), over LANE_FLOOR_CLEAR_M above its floor and under the roof by less than the road's clearance
-        (tube_clearance)? The lanes at their built heights: the network's parts on their solved floors (a part on its
-        own floor is in its box, not under it); the ground roads of its cells (TunnelProfiles' ground, the roads in no
-        tunnel part) on the roads' own grading (the road stage, _ends_ground: no tunnel planned for it) with the
-        solved approaches (appr_rows) laid on them as the grading lays them (earthfast tunnel_approach_apply), and over
-        a low box the ground the blocks build there (arch_raise: ARCH_SOIL_MIN over its roof, cut to its floor within
-        LOW_HOLE_M of a mouth). A lane whose height cannot be read is not verified: a failure where it comes under a
-        roof that no raise decides (a revisit fault: the answer is not kept). Logged once per network and lane. The
-        parts in the network's order, the ground roads by key: the same answer in every process."""
+        and across it to its edges, LANE_STEP_M apart) lie under one of the network's roofs over LANE_FLOOR_CLEAR_M above
+        its floor and less than the road's clearance (tube_clearance) under it? The roofs as the meshes build them: each
+        closed section of a solved underwater part (its half width, shoulder and LANE_BOX_WALL_M, between its ends; a
+        box's flat, a full tube's vault over upright walls), and the one tube round a row of bores or a twin pair
+        (tube_groups: the same rows and pairs as _tunnel_chunks, so a lane in the gap between two bores' own spans is
+        under that tube's roof). The lanes at their built heights: the network's parts on their solved floors (a part is
+        not checked against a roof over itself: on its own floor it is in its own tube); the ground roads of its cells
+        (TunnelProfiles' ground, the roads in no tunnel part) on the road stage (stage: the grading's roads alone, read
+        point by point as every store reads it, _stage_ground) with the solved approaches (appr_rows) laid on them as
+        the grading lays them (earthfast tunnel_approach_apply), and over a low box the ground the blocks build there
+        (arch_raise, in the kernel). A ground road is read first every LANE_READ_STEP_M, its heights between the reads
+        known to its read grade's bound (LANE_GRADE_SLACK); a road whose bound comes within the test is read again every
+        LANE_STEP_M and tested exactly. A lane whose height cannot be read is not verified: a failure where it comes
+        under a roof that no raise decides (a revisit fault: the answer is not kept). Logged once per network and lane.
+        The parts in the network's order, the ground roads by key: the same answer in every process."""
         import types
         import fast
         import grading
         import roadmesh
-        # (per closed section of each solved underwater part: its line, floor, clear height, the roof's span, the blocks'
-        # arch_raise span over a low one (0 over a full tube: no raise) and its mouths)
-        lines, half, bz, top, raise_, mouth, vault, bpart = [], [], [], [], [], [], [], []
+        # (per closed section of each solved underwater part, and per tube round a row or a pair: its line, floor,
+        # clear height, the roof's span, the blocks' arch_raise span over a low section (0: none), its mouths, a full
+        # tube's vault span and the parts it covers)
+        lines, half, bz, top, raise_, mouth, vault, mem = [], [], [], [], [], [], [], []
+        subparts, sub_of = [], []            # (tube_groups' input: every closed section of the network's parts)
         for pi, (k, z) in enumerate(zip(comp, zs)):
-            if k not in underwater_floors or len(pool[k][1]) < 2 or pool[k][0] is None:
+            if len(pool[k][1]) < 2 or pool[k][0] is None:
                 continue
             st = self._tls.staged.get(k)
             if st is None:
@@ -10692,26 +10702,49 @@ class TunnelProfiles(BridgeProfiles):
             xy_k = np.asarray(pool[k][1], np.float64)[:, :2]
             z = np.asarray(z, np.float64)
             w2 = float(pool[k][0].width) / 2 + roadmesh.TUNNEL_SHOULDER
+            pid = self._part_id(k)
             for n, (a, b, kd) in enumerate(st[0]):
                 sub = st[1].get(n)
-                if not kd or sub is None or sub[1] is None or b - a < 1:
+                if not kd or sub is None or sub[1] is None or b - a < 1 or not np.isfinite(z[a:b + 1]).all():
                     continue
                 th = float(sub[1])
+                subparts.append((f"{pid}#{n}", pool[k][0], xy_k[a:b + 1], z[a:b + 1], None))
+                sub_of.append((pi, th))
+                if k not in underwater_floors:
+                    continue
                 ms = sub[3] if sub[3] is not None else (False, False)
+                low = th < roadmesh.TUNNEL_H - 0.05
                 lines.append(xy_k[a:b + 1])
                 bz.append(z[a:b + 1])
                 top.append(np.full(b - a + 1, th))
                 half.append(w2 + self.LANE_BOX_WALL_M)
-                low = th < roadmesh.TUNNEL_H - 0.05
                 raise_.append(w2 + ARCH_SIDE_M if low else 0.0)
                 mouth.append((1 if ms[0] else 0) | (2 if ms[1] else 0))
                 vault.append(0.0 if low else w2)        # (a full tube's vault: its walls at w2, roadmesh)
-                bpart.append(pi)
+                mem.append([pi])
         if not lines:
             return False
+        subsea = {self._part_id(k) for k in comp if k in underwater_floors}
+        rows, twins = tube_groups(subparts, subsea, set())
+        for members, line, width, ref in [(m_, l_, w_, max(m_, key=lambda q: (float(dnp.hypot(*np.diff(
+                np.asarray(subparts[q][2])[:, :2], axis=0).T).sum()), -q))) for m_, l_, w_ in rows] + \
+                [((i, j), m_, w_, i) for i, j, m_, w_ in twins]:
+            if not any(str(subparts[q][0]).split("#")[0] in subsea for q in members) or len(line) < 2:
+                continue
+            line = np.asarray(line, np.float64)
+            th = sub_of[ref][1]
+            w2 = float(width) / 2 + roadmesh.TUNNEL_SHOULDER
+            lines.append(np.ascontiguousarray(line[:, :2]))
+            bz.append(np.ascontiguousarray(line[:, 2]))
+            top.append(np.full(len(line), th))
+            half.append(w2 + self.LANE_BOX_WALL_M)
+            raise_.append(0.0)                  # (the blocks raise the ground over each bore, not the tube round them)
+            mouth.append(0)
+            vault.append(0.0 if th < roadmesh.TUNNEL_H - 0.05 else w2)
+            mem.append(sorted({sub_of[q][0] for q in members}))
         allxy = np.concatenate(lines)
         maxh = self.__dict__.get("_maxh", {})
-        lanes = []              # (name, xy, z, half width, clearance, ground road, its part: a part's own box skipped)
+        lanes = []      # (name, xy, z, half width, clearance, ground road, its part (-1: none), its heights' margin)
         for pi, (k, z) in enumerate(zip(comp, zs)):
             sp = pool[k][0]
             if len(pool[k][1]) < 2 or sp is None or sp.cls in NON_PUBLIC_UNDER:
@@ -10723,12 +10756,11 @@ class TunnelProfiles(BridgeProfiles):
             if not np.isfinite(z).all():
                 continue            # (a part the solve left without a floor is not built: no lane of ours)
             if (xy.max(0) >= lo).all() and (xy.min(0) <= hi).all():
-                lanes.append((str(k[0]), xy, z, hw, tube_clearance(sp, maxh.get(str(k[0]))), 0, pi))
-        # (the ground roads: each line's stretch whose segments' bounds meet the boxes' (a long segment passes over a
-        # box with no vertex in it), read on the road stage's grading, never the full grading (self.elev: it plans the
-        # cells it is read in, and the tunnels in them: 0.2-3.7 million revisit faults a tile at Holland, 2026-11-28))
-        # (only near a full tube's sections: over a low box the blocks' raise decides whatever the road's own height,
-        # so the ground there is not read at all)
+                lanes.append((str(k[0]), xy, z, hw, tube_clearance(sp, maxh.get(str(k[0]))), 0, pi, 0.0))
+        # (the ground roads: each line's stretch whose segments' bounds meet the full tubes' (a long segment passes
+        # over a tube with no vertex in it; over a low box the blocks' raise decides whatever the road's height), read
+        # on the road stage, never the full grading (self.elev: it plans the cells it is read in, and the tunnels in
+        # them: 0.2-3.7 million revisit faults a tile at Holland, 2026-11-28))
         full = [q for q in range(len(lines)) if raise_[q] <= 0]
         fxy = np.concatenate([lines[q] for q in full]) if full else None
         fhalf = max(half[q] for q in full) if full else 0.0
@@ -10760,31 +10792,25 @@ class TunnelProfiles(BridgeProfiles):
                 np.ascontiguousarray([ln[4] for ln in ls], np.float64),
                 np.ascontiguousarray([ln[5] for ln in ls], np.int64),
                 np.ascontiguousarray([ln[6] for ln in ls], np.int64),
+                np.ascontiguousarray([ln[7] for ln in ls], np.float64),
                 cat([xy.ravel() for xy in lines]), cat(bz), cat(top), offs(bz), np.ascontiguousarray(half, np.float64),
                 np.ascontiguousarray(raise_, np.float64), np.ascontiguousarray(mouth, np.int64),
-                np.ascontiguousarray(vault, np.float64), np.ascontiguousarray(bpart, np.int64),
-                float(roadmesh.TUNNEL_WALL_H), float(self.LANE_STEP_M), float(self.LANE_FLOOR_CLEAR_M), float(self.LANE_ROOF_TOL_M),
-                float(ARCH_SOIL_MIN), float(LOW_HOLE_M)), np.int64)
-        if glines:
-            # (first with no heights: only a ground road with a sample under a roof no raise decides is read)
-            pre = check([(nm, xy, np.full(len(xy), np.nan), hw, need, 1, -1) for nm, xy, hw, need in glines])
-            # (those read every LANE_STEP_M: the road stage's own profile between the map's vertices, not a line
-            # between two of them: a road climbing 3.5 m from a box's side over a tube's mouth, Dartford)
-            glines = [(nm, densify(xy, float(self.LANE_STEP_M)), hw, need)
-                      for (nm, xy, hw, need), c in zip(glines, pre) if c > 0]
-        if glines:
-            pts = np.concatenate([xy for _, xy, _, _ in glines])
-            # (no grading in this process (ends unset): no road stage either, the roads lie on the raw ground)
-            zfn = self._ends_ground if self.ends is not None else (
-                self._raw_ground if self.raw is not None else self._ground)
+                np.ascontiguousarray(vault, np.float64), np.ascontiguousarray([q for m_ in mem for q in m_], np.int64),
+                offs(mem), float(roadmesh.TUNNEL_WALL_H), float(self.LANE_STEP_M), float(self.LANE_FLOOR_CLEAR_M),
+                float(self.LANE_ROOF_TOL_M), float(ARCH_SOIL_MIN), float(LOW_HOLE_M)), np.int64)
+
+        def heights(gl, step):
+            """The ground roads gl densified every step m and their built heights there (NaN: not read)."""
+            gl = [(nm, densify(xy, float(step)), hw, need) for nm, xy, hw, need in gl]
+            pts = np.concatenate([xy for _, xy, _, _ in gl])
             try:
-                gz = self._by_cell(zfn, pts)
+                gz = self._stage_ground(pts)
             except Exception as ex:     # (not read: not verified; the answer not kept)
                 log.debug("tunnel lanes: the road stage's ground: %s: %s", type(ex).__name__, ex)
                 import revisit
                 revisit.fault()
                 gz = np.full(len(pts), np.nan)
-            starts = np.r_[0, np.cumsum([len(xy) for _, xy, _, _ in glines])].astype(np.int64)
+            starts = np.r_[0, np.cumsum([len(xy) for _, xy, _, _ in gl])].astype(np.int64)
             if appr_rows and np.isfinite(gz).all():
                 # (the approaches as the grading lays them on the road plans (_Planner._approach_plans), in the plans'
                 # datum: the road's surface less ROAD_LIFT)
@@ -10800,8 +10826,28 @@ class TunnelProfiles(BridgeProfiles):
                     np.r_[0, np.cumsum([len(a) for a in ax])].astype(np.int64), float(grading.APPROACH_JOIN_M),
                     float(grading.APPROACH_COS), float(grading.APPROACH_BLEND_M), float(grading.APPROACH_WIDE_M))[0],
                     np.float64) + grading.ROAD_LIFT
-            for q, (name, xy, hw, need) in enumerate(glines):
-                lanes.append((name, xy, gz[starts[q]:starts[q + 1]], hw, need, 1, -1))
+            return [(nm, xy, gz[starts[q]:starts[q + 1]], hw, need) for q, (nm, xy, hw, need) in enumerate(gl)]
+
+        def margin(xy, z):
+            """m the heights between reads may lie off the line between them: the steepest read grade and
+            LANE_GRADE_SLACK over half the longest gap (inf: a height not read)."""
+            if len(xy) < 2 or not np.isfinite(z).all():
+                return math.inf
+            d = dnp.hypot(*np.diff(xy, axis=0).T)
+            g = np.abs(np.diff(z)) / np.maximum(d, 1e-9)
+            return float(0.5 * float(d.max()) * (float(g.max()) + self.LANE_GRADE_SLACK))
+        if glines:
+            # (first with no heights: only a ground road with a sample under a roof no raise decides is read)
+            pre = check([(nm, xy, np.full(len(xy), np.nan), hw, need, 1, -1, 0.0) for nm, xy, hw, need in glines])
+            glines = [g_ for g_, c in zip(glines, pre) if c > 0]
+        if glines:
+            coarse = heights(glines, self.LANE_READ_STEP_M)
+            near = check([(nm, xy, z, hw, need, 1, -1, margin(xy, z)) for nm, xy, z, hw, need in coarse])
+            # (clear by its bound: as read; within it: read every LANE_STEP_M and tested exactly)
+            exact = heights([g_ for g_, c in zip(glines, near) if c > 0], self.LANE_STEP_M) \
+                if (near > 0).any() else []
+            for nm, xy, z, hw, need in exact:
+                lanes.append((nm, xy, z, hw, need, 1, -1, 0.0))
         if not lanes:
             return False
         n = check(lanes)
@@ -10812,24 +10858,20 @@ class TunnelProfiles(BridgeProfiles):
         key = (str(next(k for k in comp if k in underwater_floors)[0]), lanes[bad[0]][0])
         if key not in seen:
             seen.add(key)
-            log.warning("tunnel network %s: the road %s runs under its box's roof short of its clearance (%d samples): "
-                     "built as without the box", key[0], key[1], int(n[bad[0]]))
+            log.warning("tunnel network %s: the road %s runs under its tube's roof short of its clearance (%d samples):"
+                        " built as without the box", key[0], key[1], int(n[bad[0]]))
         return True
 
-    def _by_cell(self, fn, pts):
-        """fn's heights at the points pts (k, 2), asked one map cell's points at a time (the cells in key order): a
-        ground function reads (and plans) the cells of the box its points span, and one call for a long tube's roads
-        took in every cell of the box round them. The same heights per point as asking each alone."""
-        import mapcells
-        pts = np.asarray(pts, np.float64)
-        la, lo, _ = self.frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
-        la, lo = np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel()
-        keys = [str(mapcells.cell_of(float(a), float(o))) for a, o in zip(la, lo)]
-        out = np.full(len(pts), np.nan)
-        for key in sorted(set(keys)):
-            m = np.flatnonzero(np.asarray([k == key for k in keys]))
-            out[m] = np.asarray(fn(pts[m]), np.float64).reshape(-1)
-        return out
+    def _stage_ground(self, xy):
+        """m: the road stage's ground at the anchor-frame points xy (k, 2) (stage: grading.roads_ground_points, the
+        grading's roads alone, each point read on its own, as the grading, the blocks' and the tiles' stores all read
+        it: the same heights in every store); no grading in this process (stage unset): the raw ground (no road stage
+        either), else the profiles' own."""
+        xy = np.asarray(xy, np.float64)
+        if self.stage is None:
+            return np.asarray(self._raw_ground(xy) if self.raw is not None else self._ground(xy), np.float64)
+        la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        return np.asarray(self.frame.geodetic_to_enu(la, lo, np.asarray(self.stage(la, lo), np.float64))[2], np.float64)
 
     def _underwater_kinds(self, comp, pool, gfn, underwater_floors):
         """(BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) {part key: (its ground, its sections' kinds)} of a network's
@@ -13148,6 +13190,21 @@ def bore_rows(parts, subsea):
             for members, line, width in rows]
 
 
+def tube_groups(parts, subsea, rec):
+    """(rows, twins) of the tunnel parts ([(fid, spec, xy, z, lon)]) that one tube is built round: rows of three or more
+    side-by-side solved underwater bores (bore_rows: [(members, line (k, 3), width)]) and of the rest the pairs side by
+    side (twin_tunnels: [(i, j, midline (k, 3), width)], indices into parts). The meshes' (_tunnel_chunks) and the
+    clearance safety net's (TunnelProfiles._lanes_in_box) one rule. Pure."""
+    rows = bore_rows(parts, subsea) if subsea else []
+    in_row = {n for members, _l, _w in rows for n in members}
+    if in_row:
+        rest = [n for n in range(len(parts)) if n not in in_row]
+        twins = [(rest[i], rest[j], mid, w) for i, j, mid, w in twin_tunnels([parts[n] for n in rest], rec)]
+    else:
+        twins = twin_tunnels(parts, rec)
+    return rows, twins
+
+
 def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     """The chunks of the tunnels crossing the tile box `exact`: the road surface ("deck", "tunnel": the tube is
     built around it, roadmesh.tunnel) and its lines, every one "fixed" at the floor's heights; a surface chunk
@@ -13181,13 +13238,8 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     subsea = _subsea_of(tunnels) or ()
     # (UNDERWATER_BOX, t1g: rows of three or more side-by-side solved underwater bores, one tube round each row; the
     # rest paired as before)
-    rows = bore_rows(parts, subsea) if subsea else []
+    rows, twins = tube_groups(parts, subsea, rec)
     in_row = {n for members, _l, _w in rows for n in members}
-    if in_row:
-        rest = [n for n in range(len(parts)) if n not in in_row]
-        twins = [(rest[i], rest[j], mid, w) for i, j, mid, w in twin_tunnels([parts[n] for n in rest], rec)]
-    else:
-        twins = twin_tunnels(parts, rec)
     twinned = {k for i, j, _, _ in twins for k in (i, j)} | in_row
     jobs = []                                   # (fid, its ends, [(look, width, line)])
     for members, line, width in rows:           # the tube round the row, with its longest member's portals
@@ -13195,13 +13247,13 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
             ref = max(members, key=lambda n: (float(dnp.hypot(*np.diff(np.asarray(parts[n][2])[:, :2], axis=0).T).sum()), -n))
             jobs.append((parts[ref][0], (line[0, :2], line[-1, :2]),
                          [({**TUNNEL, "tunnel": True, "tube_only": True, "row": True, "rec": parts[ref][0] in rec,
-                            **({"box": True} if str(parts[ref][0]).split("#")[0] in subsea else {})}, width, line)],
+                            **({"uw_cover": True} if str(parts[ref][0]).split("#")[0] in subsea else {})}, width, line)],
                          parts[ref][1]))
     for i, j, mid, width in twins:              # the tube round both, with the first's portals
         if len(mid) >= 2:
             jobs.append((parts[i][0], (mid[0, :2], mid[-1, :2]),
                          [({**TUNNEL, "tunnel": True, "tube_only": True, "rec": parts[i][0] in rec,
-                            **({"box": True} if str(parts[i][0]).split("#")[0] in subsea else {})}, width, mid)],
+                            **({"uw_cover": True} if str(parts[i][0]).split("#")[0] in subsea else {})}, width, mid)],
                          parts[i][1]))
     for n, (fid, spec, xy, z, lon) in enumerate(parts):
         pts = np.c_[xy, z]
@@ -13209,7 +13261,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
         # terrain paint (rock/grass). That paint lies on the hill/seabed above the bore, never inside it.
         look = _deck_look(spec)
         lines = [] if look is None else [({**look, "deck": True, "tunnel": True, "no_tube": n in twinned, "rec": fid in rec,
-                                           **({"twin_floor": True, "box": True} if str(fid).split("#")[0] in subsea
+                                           **({"twin_floor": True, "uw_cover": True} if str(fid).split("#")[0] in subsea
                                               else {})},
                                           spec.width, pts)]
         for look, w, line in rampmerges.trim(fid, extras(spec, pts, lon, defer_dashes=True), layouts):
@@ -13268,7 +13320,9 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             ch["tunnel_len"] = round(length, 1)             # (the whole sub-part's: sound_boxes)
                             if spec.cls in CONCRETE_WALL_CLASSES:
                                 ch["concrete"] = True   # (a major road's low arch: concrete, as its cutting's walls)
-                            for flag in ("no_tube", "tube_only", "rec", "twin_floor", "row"):
+                            # (uw_cover: a solved underwater part's tube, its cover's top COVER_OVER_BOX over the
+                            # crown, roadmesh.tunnel -> portals.cover)
+                            for flag in ("no_tube", "tube_only", "rec", "twin_floor", "row", "uw_cover"):
                                 if look.get(flag):
                                     ch[flag] = True
                             if getattr(tunnels, "height", None) is not None:

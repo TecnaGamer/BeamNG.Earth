@@ -2,6 +2,7 @@
 terrain block's holes at the portals."""
 import math
 import sys
+import types
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -552,11 +553,10 @@ class LanesInBoxTest(unittest.TestCase):
         tp._gcls = {("svc", "g"): "service", ("walk", "g"): "footway", ("st", "g"): "residential"}
         tp._hw = {("svc", "g"): 1.75, ("walk", "g"): 1.0, ("st", "g"): 3.5}
         tp._ground = lambda xy: np.full(len(xy), ground_z)
-        tp._by_cell = lambda fn, pts: np.asarray(fn(pts), np.float64)     # (no frame here: one call)
         if built_z is not None:         # (a grading: the road stage's heights, the terrain under them raw)
-            tp.ends = lambda la, lo: None
+            tp.stage = lambda la, lo: None
             tp.raw = lambda la, lo: None
-            tp._ends_ground = lambda xy: np.full(len(xy), built_z)
+            tp._stage_ground = lambda xy: np.full(len(xy), built_z)
             tp._raw_ground = lambda xy: np.full(len(xy), ground_z)
         return tp
 
@@ -602,10 +602,110 @@ class LanesInBoxTest(unittest.TestCase):
         self.assertFalse(self._check(self._profiles(2.0), street), "on the raw terrain: over the roof")
         self.assertTrue(self._check(self._profiles(2.0, built_z=-1.0), street), "as built: under it")
 
+    def test_a_lane_between_a_row_s_bores_is_under_the_tube_round_them(self):
+        # (t1k, Codex round 2: the meshes build one tube round a row of three side-by-side underwater bores, tube_groups;
+        # a lane in the gap between two bores' own spans (10.3 m apart: 0.3 m, the row's widest) lies under that tube's
+        # roof, and the net checks it there)
+        tp = self._profiles(-2.0)               # (3 m over the floors, the row tube's vault 3.5 m over it there)
+        main = roads.Spec(7.0, "paved", False, "motorway", False)
+        x = np.arange(0.0, 101.0, 10.0)
+        comp, pool, uwf, zs = [], {}, {}, []
+        for j, y in enumerate((0.0, 10.3, 20.6)):
+            k = (f"bore{j}", 0)
+            comp.append(k)
+            pool[k] = (main, np.c_[x, np.full(len(x), y)])
+            uwf[k] = np.full(len(x), -5.0)
+            zs.append(np.full(len(x), -5.0))
+        tp._tls.staged = {k: ([(0, len(x) - 1, 2)], {0: (2, roadmesh.TUNNEL_H, None, (True, True), None)}, True, {},
+                              None, True) for k in comp}
+        own = 3.5 + roadmesh.TUNNEL_SHOULDER + roads.TunnelProfiles.LANE_BOX_WALL_M
+        self.assertLess(own, 5.07)                  # (the lane's edges 5.07 m and 5.23 m off the first bore's line)
+        self.assertLess(5.23, 10.3 - own)
+        gap = {("svc", "g"): [np.array([[20.0, 5.15], [80.0, 5.15]])]}
+        tp._hw[("svc", "g")] = 0.08
+        self.assertEqual(len(roads.tube_groups([(f"bore{j}.0#0", main, pool[k][1], zs[j], None)
+                                                for j, k in enumerate(comp)],
+                                               {f"bore{j}.0" for j in range(3)}, set())[0]), 1, "one row")
+        self.assertTrue(tp._lanes_in_box(comp, pool, uwf, zs, gap), "under the row's tube between the bores")
+        self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {("svc", "g"): [np.array([[20.0, 60.0],
+                                                                                       [80.0, 60.0]])]}))
+
     def test_over_a_low_box_the_blocks_raise_the_ground_over_its_roof(self):
         # (arch_raise: ARCH_SOIL_MIN over a low box's roof, cut to its floor at its mouths: no lane under it)
         street = {("svc", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}
         self.assertFalse(self._check(self._profiles(-1.0), street, th=5.0))
+
+
+class RoadStageSamplerTest(unittest.TestCase):
+    """(t1k, Codex round 2) The tunnels' stores read the road stage point by point (grading.roads_ground_points): a
+    point's height the same whatever other points it is asked with, and on either side of a planning region's edge."""
+
+    def test_the_same_heights_alone_or_together_across_a_region_edge(self):
+        class Planner:
+            def __init__(self, off):
+                self.off = off
+
+            def apply(self, la, lo, base, lift, roads_only=False):
+                # (a batch's plans are every cell its points reach: here the height moves with the batch's size)
+                return np.asarray(base, np.float64) + self.off + 0.01 * len(base)
+
+        class Store:
+            planners = {0: Planner(1.0), 1: Planner(2.0)}
+
+            def planners_of(self, la, lo):
+                return [(self.planners[int(float(np.asarray(lo).ravel()[0]) > 0.0)], None)]
+
+        g = types.SimpleNamespace(store=Store())
+        la = np.array([10.0, 10.0, 10.0, 10.0])
+        lo = np.array([-0.002, -0.001, 0.001, 0.002])
+        base = np.array([5.0, 6.0, 7.0, 8.0])
+        together = grading.roads_ground_points(g, la, lo, base)
+        alone = np.array([grading.roads_ground_points(g, la[q:q + 1], lo[q:q + 1], base[q:q + 1])[0] for q in range(4)])
+        np.testing.assert_array_equal(together, alone)
+        np.testing.assert_array_equal(together, base + np.array([1.0, 1.0, 2.0, 2.0]) + 0.01)
+
+    def test_the_stores_reach_one_fallback_decision(self):
+        # (the grading's store reads the road stage through its planner (_roads_ground), a block's or a tile's through
+        # the grader over the store (TunnelProfiles.stage): both roads_ground_points, so a lane across a region's edge
+        # gets the same heights, asked in any grouping, and the same verdict whichever store solved the network)
+        import threading
+        from test_roads import FRAME, LON
+
+        class Planner:
+            def __init__(self, off, store=None):
+                self.off, self.store = off, store
+
+            def apply(self, la, lo, base, lift, roads_only=False):
+                return np.asarray(base, np.float64) + self.off - 0.01 * len(base)
+
+        class Store:
+            def __init__(self):
+                self.p = {0: Planner(-4.0, self), 1: Planner(-3.5, self)}
+
+            def planners_of(self, la, lo):
+                return [(self.p[int(float(np.asarray(lo).ravel()[0]) > LON)], None)]
+
+        store = Store()
+        grader = types.SimpleNamespace(store=store)     # (the blocks' and the tiles' g: the grader over the store)
+        raw = lambda la, lo: np.full(np.shape(la), 3.0)      # noqa: E731
+        stages = {"grading": lambda la, lo: grading.roads_ground_points(store.p[0], la, lo, raw(la, lo)),
+                  "block": lambda la, lo: grading.roads_ground_points(grader, la, lo, raw(la, lo))}
+        xy = np.c_[np.linspace(-40.0, 40.0, 81), np.full(81, 3.0)]
+        got, verdicts = {}, {}
+        for name, stage in stages.items():
+            tp = object.__new__(roads.TunnelProfiles)
+            tp.frame, tp.stage, tp.raw = FRAME, stage, raw
+            got[name] = (tp._stage_ground(xy), np.concatenate([tp._stage_ground(xy[:30]), tp._stage_ground(xy[30:])]))
+            tp._tls = threading.local()
+            tp._gcls, tp._hw = {("svc", "g"): "service"}, {("svc", "g"): 1.75}
+            comp, pool, uwf, zs = LanesInBoxTest()._net(tp, roadmesh.TUNNEL_H)
+            pool[comp[0]] = (pool[comp[0]][0], np.array([[-50.0, 0.0], [0.0, 0.0], [50.0, 0.0]]))
+            verdicts[name] = tp._lanes_in_box(comp, pool, uwf, zs, {("svc", "g"): [xy]})
+        np.testing.assert_array_equal(got["grading"][0], got["grading"][1])
+        np.testing.assert_array_equal(got["grading"][0], got["block"][0])
+        np.testing.assert_array_equal(got["block"][0], got["block"][1])
+        self.assertEqual(verdicts["grading"], verdicts["block"])
+        self.assertTrue(verdicts["grading"], "the lane east of the edge (0.5 m higher) is under the roof too")
 
 
 class DipForCrossingsTest(unittest.TestCase):

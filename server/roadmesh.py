@@ -3312,7 +3312,7 @@ def tunnel(chunks, origin, walls=()):
             nv = _add_blocks(P, T, UV, M, nv, portals.cover(mid - np.asarray(origin, np.float64)[:2], u, z - origin[2],
                                                              gr - origin[2], hw, th, (False, False), CONCRETE_UV_M,
                                                              SOIL_UV_M, sec, rec=bool(c.get("rec")),
-                                                             over=portals.COVER_OVER_BOX if c.get("box")
+                                                             over=portals.COVER_OVER_BOX if c.get("uw_cover")
                                                              else portals.COVER_OVER), 0)
         pups = c.get("portal_up") or (None, None)
         caps = c.get("cap_m") or (None, None)       # (a road over the mouth: its stone top shorter, TunnelProfiles.caps)

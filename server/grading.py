@@ -1690,6 +1690,26 @@ GRADE_RANK_BUILT = 100      # added to a built (paved / cobble) road's class ran
 GRADE_RANK_NONE = -1        # a plan that is no road (a railway's bed): gives way to none, holds none
 
 
+def roads_ground_points(g, la, lo, base):
+    """base (the ground at the points la, lo) graded by the roads' plans alone, each point read on its own by the
+    planner of its region (g: a _Planner, a PlanStore's, or a Grader over the store): the one road-stage sampler of
+    the tunnels' stores (the grading's _roads_ground, the blocks' and the tiles' TunnelProfiles.stage), so a point's
+    height is the same whichever store asks and whatever other points it asks with (a batch takes in the plans of every
+    cell its points' box reaches, Codex round 2)."""
+    la = np.asarray(la, np.float64)
+    lo = np.asarray(lo, np.float64)
+    base = np.asarray(base, np.float64)
+    if base.size == 0:
+        return base
+    store = getattr(g, "store", None)
+    la_, lo_, b = la.ravel(), lo.ravel(), base.ravel()
+    out = np.array(b, np.float64, copy=True)
+    for q in range(len(b)):
+        pl = g if store is None else store.planners_of(la_[q:q + 1], lo_[q:q + 1])[0][0]
+        out[q] = pl.apply(la_[q:q + 1], lo_[q:q + 1], b[q:q + 1], ROAD_LIFT, roads_only=True)[0]
+    return out.reshape(base.shape)
+
+
 def grade_rank(spec):
     """A road's rank in grade_points' blend: a built surface first, then its class (road_rank). Pure."""
     return (GRADE_RANK_BUILT if spec.kind in roadsmod.BUILT else 0) + road_rank(spec)
@@ -7232,12 +7252,7 @@ class _Planner:
         base = np.asarray(base, np.float64)
         if base.size == 0:
             return base
-        la_, lo_, b = la.ravel(), lo.ravel(), base.ravel()
-        out = np.array(b, np.float64, copy=True)
-        for q in range(len(b)):
-            pl = self if self.store is None else self.store.planners_of(la_[q:q + 1], lo_[q:q + 1])[0][0]
-            out[q] = pl.apply(la_[q:q + 1], lo_[q:q + 1], b[q:q + 1], ROAD_LIFT, roads_only=True)[0]
-        return out.reshape(base.shape)
+        return roads_ground_points(self, la, lo, base)
 
     def _tunnel_chains(self):
         """The tunnel networks of this process's plans (a roads.ChainStore of roads.TunnelProfiles, one for the
@@ -7260,6 +7275,7 @@ class _Planner:
 
         def setup(t):
             t.wet, t.water, t.raw, t.ends = wet, water, raw, ends
+            t.stage = ends          # (the road stage point by point: roads_ground_points, as the other stores)
         cs = roadsmod.ChainStore(roadsmod.TunnelProfiles,
                                  lambda k: md.cell(k, layers=("roads",), kind="demand").layers.get("roads"), ends, setup)
         with holder.lock:

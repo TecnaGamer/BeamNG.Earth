@@ -742,7 +742,9 @@ class StructuresTest(unittest.TestCase):
             j = bw.index(caller)
             self.assertIn("block_arch_raise(", bw[j:j + 400])
         j = bw.index("def _deck_handover(")
-        body = bw[j:j + 6000]
+        # (to the end of _handover_zone, which _deck_handover calls: t1k's skin follow sits between them)
+        z = bw.index("def _handover_zone(")
+        body = bw[j:bw.index("\ndef ", z + 1) if "\ndef " in bw[z + 1:] else len(bw)]
         self.assertIn("heightmap.surface(fr, drawn, xs, ys, keep)", body)
         self.assertIn('roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])', body)
         # (M5: under surface the lattice's lowering is the drop and the ceiling together, from the same ground before)
@@ -864,6 +866,22 @@ class SurfaceTest(unittest.TestCase):
             self.assertFalse(roadsys.SURFACE)
         importlib.reload(roadsys)
         self.assertFalse(roadsys.SURFACE)
+
+    def test_the_surface_version_moves_the_surface_keys_alone(self):
+        # (t1k, Codex round 2: the round's solve changes a surface network's sections, so a plan made at 19 misses)
+        self.assertGreaterEqual(revisit.ROADSYS_SURFACE_VERSION, 20)
+        keys = {}
+        for ver in (19, revisit.ROADSYS_SURFACE_VERSION):
+            with mock.patch.object(revisit, "ROADSYS_SURFACE_VERSION", ver):
+                for env in ({"BNE_ROADSYS": "surface"}, {}):
+                    with mock.patch.dict(os.environ, env):
+                        if not env:
+                            os.environ.pop("BNE_ROADSYS", None)
+                        revisit._switches.clear()
+                        keys[(ver, bool(env))] = revisit.switches_key()
+        revisit._switches.clear()
+        self.assertNotEqual(keys[(19, True)], keys[(revisit.ROADSYS_SURFACE_VERSION, True)], "a 19 surface plan misses")
+        self.assertEqual(keys[(19, False)], keys[(revisit.ROADSYS_SURFACE_VERSION, False)], "the default's key stays")
 
     def test_keyed_apart_from_structures(self):
         st = revisit.keyed_value("BNE_ROADSYS", "structures")

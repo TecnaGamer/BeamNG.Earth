@@ -45,9 +45,10 @@ SIDES_OFF = 3.0             # ... this far beside the tube's wall
 COVER_NEED = 1.0            # m of ground over the crown that covers a tube (less: its outside is built; the terrain's
                             # holes reach TUNNEL_HOLE_MARGIN over the vault, and a square's rise)
 COVER_OVER = 0.3            # m the cover's top lies over the crown
-COVER_OVER_BOX = 0.05       # (UNDERWATER_BOX, t1k) ... over a solved underwater box's flat roof: its top 0.3 m over it
-                            # stood 14-15 cm over the sidewalk's ground beside Holland's New Jersey mouths (ground
-                            # 0.13 m over the roof), 30 lips there; the ground over it 5 cm or more now hides it
+COVER_OVER_BOX = 0.05       # (UNDERWATER_BOX, t1k) ... over a solved underwater part's tube (its chunks' "uw_cover"):
+                            # its top 0.3 m over the crown stood 14-15 cm over the sidewalk's ground beside Holland's
+                            # New Jersey mouths (ground 0.13 m over the crown), 30 lips there; the ground over it 5 cm
+                            # or more now hides it
 COVER_SIDE = 1.5            # m the cover's sides stand outside the tube's wall (past the terrain hole's edge)
 COVER_FOOT = 1.0            # m its sides reach under the floor
 COVER_EDGE_M = 0.5          # (T1) m past a record's cover's sides the ground its top follows is read (fit)
