@@ -1,5 +1,6 @@
 """Tunnels (2026-10-17, the user: "tunnels through terrain need to be added"): the floor profile, the tube mesh and the
 terrain block's holes at the portals."""
+import math
 import sys
 import unittest
 from unittest import mock
@@ -539,37 +540,103 @@ class KeepEdgesTest(unittest.TestCase):
 
 
 class LanesInBoxTest(unittest.TestCase):
-    """(t1k) The safety net: a public road's lane inside an underwater box's clear space, over its floor and under its
-    roof (TunnelProfiles._lanes_in_box, earthfast tunnel_lanes_in_box), builds the network as without the box; one on
-    the box's floor, on its roof or a footway does not."""
+    """(t1k) The safety net: any sample of a public road's carriageway under an underwater box's roof, over its floor
+    and short of the road's clearance (TunnelProfiles._lanes_in_box, earthfast tunnel_lanes_in_box), builds the network
+    as without the box; one on the box's floor, on its roof, past its end or a footway does not. The ground roads at
+    their built heights (the road stage's grading, not the raw terrain)."""
 
-    def _profiles(self, ground_z):
+    def _profiles(self, ground_z, built_z=None):
         import threading
         tp = object.__new__(roads.TunnelProfiles)
         tp._tls = threading.local()
-        tp._gcls = {("svc", "g"): "service", ("walk", "g"): "footway"}
+        tp._gcls = {("svc", "g"): "service", ("walk", "g"): "footway", ("st", "g"): "residential"}
+        tp._hw = {("svc", "g"): 1.75, ("walk", "g"): 1.0, ("st", "g"): 3.5}
         tp._ground = lambda xy: np.full(len(xy), ground_z)
+        if built_z is not None:         # (a grading: the road stage's heights, the terrain under them raw)
+            tp.ends = lambda la, lo: None
+            tp.raw = lambda la, lo: None
+            tp._ends_ground = lambda xy: np.full(len(xy), built_z)
+            tp._raw_ground = lambda xy: np.full(len(xy), ground_z)
         return tp
 
     def _net(self, tp):
         main = roads.Spec(7.0, "paved", False, "motorway", False)
         bore = ("bore", 0)
-        pool = {bore: (main, np.array([[0.0, 0.0], [100.0, 0.0]]))}
-        tp._tls.staged = {bore: ([(0, 1, 1)], {0: (1, 5.0, None, None, None)}, True, {}, None, True)}
-        return [bore], pool, {bore: np.array([-5.0, -5.0])}, [np.array([-5.0, -5.0])]
+        pool = {bore: (main, np.array([[0.0, 0.0], [50.0, 0.0], [100.0, 0.0]]))}
+        tp._tls.staged = {bore: ([(0, 2, 1)], {0: (1, 5.0, None, None, None)}, True, {}, None, True)}
+        return [bore], pool, {bore: np.array([-5.0, -5.0, -5.0])}, [np.array([-5.0, -5.0, -5.0])]
+
+    def _check(self, tp, ground):
+        comp, pool, uwf, zs = self._net(tp)
+        return tp._lanes_in_box(comp, pool, uwf, zs, ground)
 
     def test_a_lane_under_the_roof_falls_back_one_over_it_or_on_foot_not(self):
+        beside = {("svc", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}
         for gz, want in ((-1.0, True), (0.5, False), (-4.9, False)):
-            tp = self._profiles(gz)
-            comp, pool, uwf, zs = self._net(tp)
-            ground = {("svc", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}
-            self.assertEqual(tp._lanes_in_box(comp, pool, uwf, zs, ground), want, gz)
+            self.assertEqual(self._check(self._profiles(gz), beside), want, gz)
         tp = self._profiles(-1.0)
-        comp, pool, uwf, zs = self._net(tp)
-        self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {("walk", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}),
+        self.assertFalse(self._check(tp, {("walk", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}),
                          "a footway is no public road's lane")
-        self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {("svc", "g"): [np.array([[105.0, 0.0], [140.0, 0.0]])]}),
-                         "a road going on from the box's end is no lane beside it")
+        self.assertFalse(self._check(tp, {("svc", "g"): [np.array([[106.0, 0.0], [140.0, 0.0]])]}),
+                         "a road going on from the box's end, past its roof, is no lane under it")
+
+    def test_a_skew_crossing_clipping_the_box_s_corner(self):
+        # (a service road at 45 degrees over the box's far corner: under 3 m of its centre line under the roof)
+        tp = self._profiles(-1.0)
+        self.assertTrue(self._check(tp, {("svc", "g"): [np.array([[93.0, 10.0], [108.0, -5.0]])]}))
+
+    def test_an_edge_only_intrusion(self):
+        # (a 7 m street beside the box: its centre line 7 m off, outside the roof's 5 m span, its edge 3.5 m off)
+        half = 3.5 + 1.2 + roads.TunnelProfiles.LANE_BOX_WALL_M
+        self.assertGreater(7.0, half)
+        self.assertTrue(self._check(self._profiles(-1.0), {("st", "g"): [np.array([[10.0, 7.0], [60.0, 7.0]])]}))
+        self.assertFalse(self._check(self._profiles(-1.0), {("st", "g"): [np.array([[10.0, 9.0], [60.0, 9.0]])]}),
+                         "its edge 5.5 m off: outside")
+
+    def test_the_built_height_not_the_raw_terrain(self):
+        # (the raw terrain over the roof, the road stage's cut taking the street under it)
+        street = {("svc", "g"): [np.array([[10.0, 3.0], [60.0, 3.0]])]}
+        self.assertFalse(self._check(self._profiles(0.5), street), "on the raw terrain: over the roof")
+        self.assertTrue(self._check(self._profiles(0.5, built_z=-1.0), street), "as built: under it")
+
+
+class DipForCrossingsTest(unittest.TestCase):
+    """(t1k) A low tube's floor goes down by what every road crossing over it lacks, wholly under each crossing (a
+    crossing in the dip's eased stretch near a mouth too), and the final floor and vault are checked against each:
+    else the section is open road (TunnelProfiles._dip_for)."""
+
+    def _tp(self, road_z):
+        tp = object.__new__(roads.TunnelProfiles)
+        tp._ground = lambda pts: np.full(len(pts), road_z)
+        return tp
+
+    def test_a_crossing_in_the_eased_stretch_gets_the_whole_dip(self):
+        s = np.arange(0.0, 241.0, 1.0)
+        xy = np.c_[s, np.zeros(len(s))]
+        floor = np.full(len(s), 0.0)
+        cover = np.full(len(s), 20.0)
+        a, b = 80, 160                       # (the section; the crossing 2 m inside its start: ARCH_SIZE_SKIP_M)
+        ground = {("x", "g"): [np.array([[82.0, -20.0], [82.0, 20.0]])]}
+        need = 4.5
+        tp = self._tp(4.0)                   # (the road over it 4 m over the floor: 1.2 m short for a 4.5 m tube)
+        got = tp._dip_for(s, floor, cover, a, b, 1, need, math.inf, (False, False), xy, ground)
+        self.assertIsNotNone(got)
+        self.assertLessEqual(float(np.interp(82.0, s, got)) + need + roads.BORE_FIT_M, 4.0 + 1e-6,
+                             "the vault under the crossing by BORE_FIT_M")
+        # (a crossing the floor cannot go down for, the section's start a joint: open road)
+        self.assertIsNone(tp._dip_for(s, floor, cover, a, b, 1, need, math.inf, (True, False), xy, ground))
+
+    def test_the_cover_s_room_below_zero_is_lowered_by_all_of_it(self):
+        s = np.arange(0.0, 501.0, 1.0)
+        xy = np.c_[s, np.zeros(len(s))]
+        floor = np.zeros(len(s))
+        cover = np.full(len(s), 0.5)
+        tp = self._tp(100.0)
+        got = tp._dip_for(s, floor, cover, 200, 300, 1, 4.5, 0.5 - roads.TUNNEL_SOIL_M, (False, False), xy, {})
+        self.assertIsNotNone(got)
+        self.assertGreaterEqual(float((cover + floor - got)[205:296].min()) - roads.TUNNEL_SOIL_M, 4.5 - 1e-6,
+                                "lowered by the whole lack (5.0 m), not the room clamped at 0 (4.5 m)")
+
 
 class TubeClearanceTest(unittest.TestCase):
     """(t1k) A low tube clears its way (roads.tube_clearance: the mapped maxheight, else by class) by its floor going down
