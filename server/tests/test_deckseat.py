@@ -1,5 +1,7 @@
 """Deck plans use the requested box's complete inputs in the calling worker."""
 import concurrent.futures
+from pathlib import Path
+import sys
 import threading
 import time
 import unittest
@@ -8,6 +10,7 @@ from unittest.mock import patch
 
 import numpy as np
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import blockcache
 import deckseat
 import fast

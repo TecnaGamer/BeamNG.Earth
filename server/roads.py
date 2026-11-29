@@ -737,10 +737,14 @@ FACTS_SHORT_S = 10.0        # s a cell's facts made short of something (a fault)
 FACTS_LOG = bool(os.environ.get("BNGE_FACTS_LOG"))
 
 
-def _fact_cell(state):
-    """Only a final layer may consume or publish facts shared across decoded copies."""
-    if "_bnge_fallback" in state or state.get("_lidar_rule"):
+def _fact_cell(state, *, run_ranges=False):
+    """A shared facts ID. Only run-local ranges can reuse a fixed missing-lidar decision."""
+    if "_bnge_fallback" in state:
         return None
+    if state.get("_lidar_rule"):
+        import deckseat
+        if not run_ranges or deckseat.active():  # Seated terrain retries when the measurement arrives.
+            return None
     return state.get("_bnge_cell")
 
 
@@ -825,7 +829,7 @@ FACTS_WAIT_S = 3.0          # s a process waits for another making a cell's fact
 def _run_facts_path(st):
     """The file shared by this run's processes for a final layer's level ranges."""
     import revisit
-    cid = _fact_cell(st)
+    cid = _fact_cell(st, run_ranges=True)
     run = os.environ.get("BNGE_PLAN_RUN")
     if cid is None or not run or revisit.CACHE_DIR is None or not revisit.ON:
         return None
@@ -857,14 +861,14 @@ def _run_facts_store(path, data):
         log.debug("cell facts %s not kept for the run: %s", path, e)
 
 
-def _ranges_mem_key(st):
+def _ranges_mem_key(st, kind="ranges"):
     """_FACTS_MEM's key of a layer's level ranges: its cell id and the lidar's switch and provider (the same all along
     in a server; tests change them)."""
-    cid = _fact_cell(st)
+    cid = _fact_cell(st, run_ranges=kind == "ranges")
     if cid is None:
         return None
     import roadz
-    return (cid, "ranges", bool(LIDAR_GAPS_ON), id(getattr(roadz, "PROVIDER", None)))
+    return (cid, kind, bool(LIDAR_GAPS_ON), id(getattr(roadz, "PROVIDER", None)))
 
 
 def _cell_ranges(feats, load_only=False):
@@ -933,6 +937,8 @@ def _cell_ranges(feats, load_only=False):
                     _FACTS_MEM[mk] = {"raw": [raw_m[i] for i in range(len(feats))],
                                       "lvl": [lvl_m[i] for i in range(len(feats))], "rule": bool(got.get("rule")),
                                       "until": None}
+                    while len(_FACTS_MEM) > FACTS_MEM_KEPT:
+                        _FACTS_MEM.popitem(last=False)
             return
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
     t0 = time.perf_counter()
@@ -960,22 +966,23 @@ def _cell_ranges(feats, load_only=False):
         log.info("cell facts %s made in %.2f s (pid %d)%s", st.get("_bnge_cell"), time.perf_counter() - t0, os.getpid(),
                  "" if revisit.thread_faults() == f0 else " short")
     mk = _ranges_mem_key(st)
-    if clean and mk is not None:
+    rule = bool(st.get("_lidar_rule"))
+    keep_session = mk is not None and (clean or (rule and revisit.thread_faults() == f0))
+    if keep_session:
         with _FACTS_LOCK:
-            _FACTS_MEM[mk] = {"raw": raw, "lvl": lvl, "rule": bool(st.get("_lidar_rule")),
-                              "until": None}
+            _FACTS_MEM[mk] = {"raw": raw, "lvl": lvl, "rule": rule, "until": None}
             while len(_FACTS_MEM) > FACTS_MEM_KEPT:
                 _FACTS_MEM.popitem(last=False)
     # (the stored form only where something keeps it: every feature's lists again, ~1 % of a cold build's samples
     # with nothing kept)
-    keep_run = clean and not st.get("_lidar_rule") and run_path is not None
-    keep_facts = clean and not st.get("_lidar_rule") and _facts_key(feats, "ranges", None) is not None
+    keep_run = keep_session and run_path is not None
+    keep_facts = clean and not rule and _facts_key(feats, "ranges", None) is not None
     data = None
     if keep_run or keep_facts:
         data = {"raw": [[[float(a), float(b), k] for a, b, k in r] for r in raw],
                 "lvl": [[[float(a), float(b), k] for a, b, k in r] for r in lvl]}
     if keep_run:
-        _run_facts_store(run_path, dict(data, rule=bool(st.get("_lidar_rule"))))
+        _run_facts_store(run_path, dict(data, rule=rule))
     if mine:
         import xproc
         xproc.release(run_path + ".lock")
@@ -4376,8 +4383,7 @@ def _cell_memo(feats, name, make):
             import revisit              # (made on the lidar rule: whatever reads it is not kept either)
             revisit.fault(lidar=True)
         return got
-    mk = _ranges_mem_key(st)
-    mk = None if mk is None else mk[:1] + (name,) + mk[2:]
+    mk = _ranges_mem_key(st, name)
     if mk is not None:
         with _FACTS_LOCK:
             got = _FACTS_MEM.get(mk)
