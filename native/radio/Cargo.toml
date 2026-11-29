@@ -3,7 +3,7 @@ name = "radio"
 version = "0.1.0"
 edition = "2021"
 description = "BeamNG.Earth's Earth Radio (R1): station keys, the stream URL rule, propagation, horizon, tuner and receiver DSP; the station DB (feature db, earthfast) and the stream client and decoder (feature stream, weathersynth live-serve)"
-license = "MIT"
+license = "MIT AND Unicode-3.0"
 publish = false
 
 # A library linked into earthfast (feature `db`) and weathersynth (feature `stream`), a path dependency like roadsys.

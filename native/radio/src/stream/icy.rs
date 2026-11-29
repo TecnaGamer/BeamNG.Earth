@@ -125,28 +125,9 @@ fn title_field(block: &[u8]) -> Option<String> {
             )
         };
         if key.trim_ascii().eq_ignore_ascii_case(b"StreamTitle") {
-            return Some(clean(value));
+            return Some(crate::text::clean(value, crate::text::TITLE_CAP));
         }
         fields = rest.trim_ascii_start();
     }
     None
-}
-
-fn clean(value: &[u8]) -> String {
-    // TODO(S1): use crate::text::clean for the shared 128-character title policy.
-    String::from_utf8_lossy(value)
-        .chars()
-        .filter_map(|c| match c {
-            '\r' | '\n' | '\u{2028}' | '\u{2029}' => Some(' '),
-            c if c.is_control() => None,
-            '\u{ad}'
-            | '\u{61c}'
-            | '\u{200b}'..='\u{200f}'
-            | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}'
-            | '\u{feff}' => None,
-            c => Some(c),
-        })
-        .take(128)
-        .collect()
 }

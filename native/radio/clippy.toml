@@ -1,0 +1,10 @@
+# Station connections use TcpStream::connect_timeout with a socket address from CheckedAddr.
+# Each of these standard library APIs can resolve a hostname.
+disallowed-methods = [
+    "std::net::TcpStream::connect",
+    "std::net::ToSocketAddrs::to_socket_addrs",
+    "std::net::TcpListener::bind",
+    "std::net::UdpSocket::bind",
+    "std::net::UdpSocket::connect",
+    "std::net::UdpSocket::send_to",
+]

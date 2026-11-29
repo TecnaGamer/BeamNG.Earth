@@ -3,6 +3,7 @@
 
 use playlist::Format::{M3u, M3u8, Pls};
 use radio::stream::{hls, icy, playlist, sniff, ts};
+use std::time::Duration;
 
 #[test]
 fn playlist_candidates_keep_their_original_meaning() {
@@ -113,10 +114,10 @@ fn hls_live_edge_refresh_gaps_discontinuity_and_endlist() {
     assert_eq!(
         (
             live.media_sequence,
-            live.target_duration_secs,
-            live.segments[0].duration_secs
+            live.target_duration,
+            live.segments[0].duration
         ),
-        (7, 6, 5.5)
+        (7, Duration::from_secs(6), Duration::from_millis(5500))
     );
     let c = &live.segments[2];
     assert_eq!(
@@ -159,6 +160,51 @@ fn hls_live_edge_refresh_gaps_discontinuity_and_endlist() {
 }
 
 #[test]
+fn hls_sequence_reset_resumes_at_the_live_edge_and_resets_once() {
+    let old = media("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:100\n#EXTINF:1,\nz");
+    let fresh = media("#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\na\n#EXTINF:1,\nb\n#EXT-X-GAP\n#EXTINF:1,\nc\n#EXTINF:1,\nd\n#EXTINF:1,\ne");
+    let resumed = &fresh.segments[3]; // The first of the last three was marked as a gap.
+    assert_eq!(
+        fresh.next(old.segments.last()),
+        hls::Next::Play {
+            segment: resumed,
+            missed: 0,
+            reset_decoder: true,
+        }
+    );
+    assert_eq!(
+        fresh.next(Some(resumed)),
+        hls::Next::Play {
+            segment: &fresh.segments[4],
+            missed: 0,
+            reset_decoder: false,
+        }
+    );
+    assert_eq!(fresh.next(fresh.segments.last()), hls::Next::Reload);
+}
+
+#[test]
+fn hls_durations_have_a_sixty_second_ceiling() {
+    let m = media("#EXTM3U\n#EXT-X-TARGETDURATION:60\n#EXTINF:60.0,\na");
+    assert_eq!(m.target_duration, Duration::from_secs(60));
+    assert_eq!(m.segments[0].duration, Duration::from_secs(60));
+    for target in ["61", "4294967295", "18446744073709551616"] {
+        let body = format!("#EXTM3U\n#EXT-X-TARGETDURATION:{target}\n#EXTINF:1,\na");
+        assert_eq!(
+            hls::parse(body.as_bytes(), 0),
+            Err(hls::Error::Malformed("target duration"))
+        );
+    }
+    for seconds in ["60.000000001", "1e100", "inf", "-1"] {
+        let body = format!("#EXTM3U\n#EXT-X-TARGETDURATION:60\n#EXTINF:{seconds},\na");
+        assert_eq!(
+            hls::parse(body.as_bytes(), 0),
+            Err(hls::Error::Malformed("segment duration"))
+        );
+    }
+}
+
+#[test]
 fn hls_refuses_unsupported_tags_even_after_sixty_four_entries() {
     let body = format!(
         "#EXTM3U\n#EXT-X-TARGETDURATION:4\n{}",
@@ -173,6 +219,7 @@ fn hls_refuses_unsupported_tags_even_after_sixty_four_entries() {
     let ended = media(&format!("{body}#EXT-X-ENDLIST"));
     assert_eq!(ended.segments.len(), 64);
     assert_eq!(ended.segments.last().unwrap().sequence, 63);
+    assert_eq!(ended.next(live.segments.last()), hls::Next::End);
     for (tag, err) in [
         (
             "#EXT-X-KEY:METHOD=AES-128,URI=\"local\"",
@@ -369,13 +416,31 @@ fn icy_limits_cleaning_and_truncation() {
     let s = format!("StreamTitle='{}';", "é".repeat(150));
     assert_eq!(
         icy::parse_title(s.as_bytes()).unwrap().unwrap(),
-        "é".repeat(128)
+        "é".repeat(64)
     );
     let mut p = icy::Icy::new(1).unwrap();
     assert_eq!(p.events(b"a\xff").count(), 1);
     assert_eq!(p.finish(), Err(icy::Error::TruncatedBlock));
     assert_eq!(p.events(&[0; 4080]).count(), 0);
     assert!(p.finish().is_ok());
+}
+
+#[test]
+fn icy_titles_strip_format_characters_and_cap_nfc_text_in_bytes() {
+    for (value, expected) in [
+        (
+            "A\u{E0041}\u{E0042}B\u{FFF9}C\u{180E}D".to_owned(),
+            "ABCD".to_owned(),
+        ),
+        ("例".repeat(200), "例".repeat(42)),
+        (
+            format!("{}e\u{301}x", "例".repeat(42)),
+            format!("{}é", "例".repeat(42)),
+        ),
+    ] {
+        let field = format!("StreamTitle='{value}';");
+        assert_eq!(icy::parse_title(field.as_bytes()).unwrap(), Some(expected));
+    }
 }
 
 // Program 3 uses PMT PID 0x123. The PAT also lists a network PID. The PMT

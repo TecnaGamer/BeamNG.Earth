@@ -310,6 +310,7 @@ fn idna_normalizes_before_policy_dns_http_and_tls() {
         ("XN--BCHER-KVA.Example", "xn--bcher-kva.example"),
         ("例え.テスト", "xn--r8jz45g.xn--zckzah"),
         ("مثال.example", "xn--mgbh0fb.example"),
+        ("ΑΣ.example", "xn--mxa0b.example"),
         ("faß.example", "xn--fa-hia.example"),
     ] {
         let mock = Mock::new(&[PUBLIC]);

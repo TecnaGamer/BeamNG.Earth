@@ -1,8 +1,13 @@
 //! A bounded HLS snapshot. All URI strings, including audio renditions and segments,
 //! still require the caller's URL checks. No relative reference is resolved here.
+//! Target and segment durations above 60 seconds are refused so reload and
+//! segment-fetch deadlines stay bounded.
 
 use super::playlist::{self, MAX_ENTRIES, MAX_M3U8_BYTES};
 use std::collections::BTreeMap;
+use std::time::Duration;
+
+const MAX_DURATION: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Error {
@@ -90,7 +95,7 @@ fn is_aac(codec: &str) -> bool {
 #[derive(Debug, PartialEq)]
 pub struct Media {
     pub media_sequence: u64,
-    pub target_duration_secs: u32,
+    pub target_duration: Duration,
     pub end_list: bool,
     pub segments: Vec<Segment>,
 }
@@ -98,7 +103,7 @@ pub struct Media {
 #[derive(Debug, PartialEq)]
 pub struct Segment {
     pub uri: String,
-    pub duration_secs: f64,
+    pub duration: Duration,
     pub sequence: u64,
     pub discontinuity_sequence: u64,
     pub discontinuity: bool,
@@ -119,7 +124,13 @@ pub enum Next<'a> {
 impl Media {
     /// Pass the last successfully played segment, even if it belonged to an older
     /// snapshot. Expired and explicitly unavailable segments are counted as missed.
+    /// If a live stream resets its sequence, resume at the live edge with a fresh decoder.
     pub fn next(&self, last: Option<&Segment>) -> Next<'_> {
+        let sequence_reset = !self.end_list
+            && last
+                .zip(self.segments.last())
+                .is_some_and(|(prev, newest)| prev.sequence > newest.sequence);
+        let last = last.filter(|_| !sequence_reset);
         let start = if last.is_none() && !self.end_list {
             self.segments.len().saturating_sub(3)
         } else {
@@ -130,7 +141,8 @@ impl Media {
                 continue;
             }
             let missed = last.map_or(0, |prev| segment.sequence - prev.sequence - 1);
-            let reset_decoder = segment.discontinuity
+            let reset_decoder = sequence_reset
+                || segment.discontinuity
                 || missed > 0
                 || last.is_some_and(|prev| {
                     prev.discontinuity_sequence != segment.discontinuity_sequence
@@ -336,7 +348,7 @@ fn parse_media<'a>(
     let mut media = Media {
         media_sequence: 0,
         segments: Vec::new(),
-        target_duration_secs: 0,
+        target_duration: Duration::ZERO,
         end_list,
     };
     let mut duration = None;
@@ -348,10 +360,11 @@ fn parse_media<'a>(
         let (name, value) = tag(line);
         match name {
             "#EXT-X-TARGETDURATION" => {
-                media.target_duration_secs = value
-                    .parse()
+                media.target_duration = value
+                    .parse::<u64>()
                     .ok()
-                    .filter(|&n| n > 0)
+                    .filter(|n| (1..=MAX_DURATION.as_secs()).contains(n))
+                    .map(Duration::from_secs)
                     .ok_or(Error::Malformed("target duration"))?;
             }
             "#EXT-X-MEDIA-SEQUENCE" => {
@@ -381,17 +394,18 @@ fn parse_media<'a>(
                 if duration.is_some() {
                     return Err(Error::Malformed("missing segment URI"));
                 }
-                let seconds = value
+                let segment_duration = value
                     .split(',')
                     .next()
                     .and_then(|v| v.parse::<f64>().ok())
-                    .filter(|&n| n.is_finite() && n >= 0.0 && n <= u32::MAX as f64)
+                    .filter(|n| (0.0..=MAX_DURATION.as_secs_f64()).contains(n))
+                    .and_then(|n| Duration::try_from_secs_f64(n).ok())
                     .ok_or(Error::Malformed("segment duration"))?;
-                duration = Some(seconds);
+                duration = Some(segment_duration);
             }
             _ if line.starts_with('#') => {}
             _ => {
-                let duration_secs = duration
+                let duration = duration
                     .take()
                     .ok_or(Error::Malformed("URI without EXTINF"))?;
                 let sequence = media
@@ -401,7 +415,7 @@ fn parse_media<'a>(
                 if segment_count >= skip && media.segments.len() < MAX_ENTRIES {
                     media.segments.push(Segment {
                         uri: line.to_owned(),
-                        duration_secs,
+                        duration,
                         sequence,
                         discontinuity_sequence,
                         discontinuity,
@@ -417,7 +431,7 @@ fn parse_media<'a>(
     if duration.is_some() {
         return Err(Error::Malformed("missing segment URI"));
     }
-    if media.target_duration_secs == 0 {
+    if media.target_duration.is_zero() {
         return Err(Error::Malformed("missing target duration"));
     }
     Ok(media)

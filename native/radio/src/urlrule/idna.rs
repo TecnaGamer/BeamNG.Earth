@@ -133,7 +133,8 @@ struct Label {
 }
 
 fn label(raw: &str) -> Option<Label> {
-    let lower = nfc(&raw.to_lowercase());
+    // IDNA maps each scalar independently, including word-final capital sigma.
+    let lower = nfc(&raw.chars().flat_map(char::to_lowercase).collect::<String>());
     let ace = lower.strip_prefix("xn--");
     let decoded;
     let u = if let Some(payload) = ace {

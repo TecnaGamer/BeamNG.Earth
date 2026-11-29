@@ -1,10 +1,10 @@
 //! Validated ASCII station identifiers (at most 64 bytes) for directory joins
 //! and R2 exchange. Decimal FCC facility IDs have a `CALL-FM` / `CALL-AM`
 //! fallback. Wikidata uses Q and digits, radio-browser a lowercase UUID,
-//! Icecast 16 hex digits, and NOAA an uppercase alphanumeric call.
+//! Icecast 16 lowercase hex digits, and NOAA an uppercase alphanumeric call.
 //! Third-party forms are `rg:<channel ID>` (case-sensitive base64url alphabet),
 //! `tunein:s<digits>`, `iheart:<digits>`, and `stw:<uppercase mount>`.
-//! Parsing and display preserve the wire spelling.
+//! Decimal IDs have no leading zeros. Parsing and display preserve the wire spelling.
 use std::{fmt, str::FromStr};
 
 /// Declaration order is canonical-source precedence. At equal precedence
@@ -39,8 +39,8 @@ impl fmt::Display for InvalidKey {
 }
 impl std::error::Error for InvalidKey {}
 
-fn digits(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit())
+fn decimal_id(s: &str) -> bool {
+    !s.is_empty() && (s == "0" || !s.starts_with('0')) && s.bytes().all(|b| b.is_ascii_digit())
 }
 fn lower_hex(b: u8) -> bool {
     b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
@@ -70,7 +70,7 @@ impl FromStr for StationKey {
         }
         let (prefix, id) = wire.split_once(':').ok_or(InvalidKey)?;
         let source = match prefix {
-            "fcc" if digits(id) => Source::FccFacility,
+            "fcc" if decimal_id(id) => Source::FccFacility,
             "fcc"
                 if id
                     .rsplit_once('-')
@@ -78,9 +78,9 @@ impl FromStr for StationKey {
             {
                 Source::FccCall
             }
-            "wd" if id.strip_prefix('Q').is_some_and(digits) => Source::Wikidata,
+            "wd" if id.strip_prefix('Q').is_some_and(decimal_id) => Source::Wikidata,
             "rb" if uuid(id) => Source::RadioBrowser,
-            "ice" if id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()) => Source::Icecast,
+            "ice" if id.len() == 16 && id.bytes().all(lower_hex) => Source::Icecast,
             "nwr" if call(id) => Source::Nwr,
             "rg" if !id.is_empty()
                 && id
@@ -89,8 +89,8 @@ impl FromStr for StationKey {
             {
                 Source::RadioGarden
             }
-            "tunein" if id.strip_prefix('s').is_some_and(digits) => Source::TuneIn,
-            "iheart" if digits(id) => Source::IHeart,
+            "tunein" if id.strip_prefix('s').is_some_and(decimal_id) => Source::TuneIn,
+            "iheart" if decimal_id(id) => Source::IHeart,
             "stw" if call(id) => Source::StreamTheWorld,
             _ => return Err(InvalidKey),
         };
