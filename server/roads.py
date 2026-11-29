@@ -10696,14 +10696,25 @@ class TunnelProfiles(BridgeProfiles):
             z = np.asarray(z, np.float64)
             if (xy.max(0) >= lo).all() and (xy.min(0) <= hi).all() and np.isfinite(z).all():
                 lanes.append((str(k[0]), xy, z))
+        # (the ground roads on the solve's own ground, gfn: the graded ground (self.elev) plans the cells it is read in,
+        # and reading it at every vertex near a box counted 0.2-3.7 million revisit faults a tile; only each line's
+        # stretch in the boxes' bounds)
+        gfn = self._raw_ground if self.raw is not None else self._ground
         for gk in sorted((g for g in (ground or {}) if len(g) == 2 and g[1] == "g"), key=str):
             if self._gcls.get(gk) is None or self._gcls[gk] in NON_PUBLIC_UNDER:
                 continue
             for ln in ground[gk]:
                 xy = np.asarray(ln, np.float64).reshape(-1, 2)
-                if len(xy) < 2 or not ((xy.max(0) >= lo).all() and (xy.min(0) <= hi).all()):
+                if len(xy) < 2:
                     continue
-                z = np.asarray(self._ground(xy), np.float64)
+                # (the segments whose bounds meet the boxes': a long one passes over a box with no vertex in it)
+                inb = np.flatnonzero((np.minimum(xy[:-1], xy[1:]) <= hi).all(1) & (np.maximum(xy[:-1], xy[1:]) >= lo).all(1))
+                if not len(inb):
+                    continue
+                xy = xy[int(inb[0]):int(inb[-1]) + 2]
+                if len(xy) < 2:
+                    continue
+                z = np.asarray(gfn(xy), np.float64)
                 if np.isfinite(z).all():
                     lanes.append((str(gk[0]), xy, z))
         if not lanes:
