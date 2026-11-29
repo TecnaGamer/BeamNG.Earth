@@ -1,6 +1,51 @@
-//! Untrusted text (station names, cities, ICY titles, NWS text, yp genres), cleaned once at ingest (R1_PLAN 5.4;
-//! slice S1).
-//!
-//! Strips C0 / C1 controls, DEL, bidi overrides and isolates (U+202A-202E, U+2066-2069) and other format characters;
-//! newlines become spaces; invalid UTF-8 is replaced; cut on character boundaries to 64 characters (names) or 128
-//! (titles).
+//! Display text from untrusted directory records and stream metadata.
+use crate::unicode::{is_format, nfc};
+
+pub const NAME_CAP: usize = 64;
+pub const TITLE_CAP: usize = 128;
+
+/// Replace malformed UTF-8, fold line breaks to spaces, remove controls and
+/// Unicode format characters, trim, and NFC-normalize. Names and titles use
+/// the 64- and 128-byte caps above. A bounded prefix of retained scalars
+/// supplies normalization lookahead, including combining marks at the cut.
+pub fn clean(input: impl AsRef<[u8]>, byte_cap: usize) -> String {
+    let cap = byte_cap.min(TITLE_CAP);
+    if cap == 0 {
+        return String::new();
+    }
+    // A Unicode 16 NFC scalar can represent up to four NFD scalars. The
+    // extra group gives the last display character room to compose.
+    let scalar_cap = 4 * (cap + 1);
+    let mut kept = String::new();
+    let mut count = 0;
+    let mut after_cr = false;
+    'chunks: for chunk in input.as_ref().utf8_chunks() {
+        let replacement = (!chunk.invalid().is_empty()).then_some(char::REPLACEMENT_CHARACTER);
+        for c in chunk.valid().chars().chain(replacement) {
+            if count == scalar_cap {
+                break 'chunks;
+            }
+            let crlf = after_cr && c == '\n';
+            after_cr = c == '\r';
+            if crlf {
+                continue;
+            }
+            let visible = match c {
+                '\r' | '\n' | '\u{85}' | '\u{2028}' | '\u{2029}' => ' ',
+                c if c.is_control() || is_format(c) => continue,
+                c => c,
+            };
+            if count == 0 && visible.is_whitespace() {
+                continue;
+            }
+            kept.push(visible);
+            count += 1;
+        }
+    }
+    let normalized = nfc(kept.trim_end());
+    normalized
+        .get(..normalized.floor_char_boundary(cap.min(normalized.len())))
+        .unwrap_or_default()
+        .trim_end()
+        .to_owned()
+}

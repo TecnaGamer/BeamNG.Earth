@@ -38,6 +38,7 @@ pub mod propagation;
 pub mod text;
 pub mod tuner;
 pub mod urlrule;
+mod unicode;
 
 #[cfg(feature = "db")]
 pub mod db;
