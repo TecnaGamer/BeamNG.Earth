@@ -13,6 +13,9 @@ crate-type = ["cdylib"]
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)
 roadsys = { path = "../roadsys" }
+# Earth Radio's station DB, propagation and tuner (native/radio, feature `db`: serde / serde_json, already in this lock),
+# included in every version 668 module.
+radio = { path = "../radio", default-features = false, features = ["db"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 numpy = "0.30"
 # GPU compute (gpu.rs): the per-pixel image work moved off the CPU when a GPU is there (Vulkan / DX12 / Metal)
@@ -80,6 +83,10 @@ intel_tex_2 = "=0.5.0"
 ispc_rt = "=2.0.4"
 num_cpus = "=1.17.0"
 
+[features]
+# Compatibility with builds that explicitly selected this feature before version 668.
+radio = []
+
 [lints.rust]
 # snow.rs builds alone (rustc --cfg snow_standalone, without its PyO3 calls) for the Linux / Windows determinism check
 unexpected_cfgs = { level = "warn", check-cfg = ["cfg(snow_standalone)"] }
@@ -97,10 +104,17 @@ lto = false
 codegen-units = 16
 incremental = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # SharedGate locks byte zero, like the workers using msvcrt.locking. Already in Cargo.lock.
 windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
 pyo3 = { version = "0.30", features = ["generate-import-lib"] }   # links python3.dll without a Python install (cross builds)
+# gpu.rs dxgi_preemption: the adapter's DXGI_ADAPTER_DESC2 preemption granularity for the server's log (2026-11-27).
+# Microsoft's windows crate at the version wgpu-hal's DX12 backend already builds (Cargo.lock), with the DXGI feature
+# its Win32_Graphics_Dxgi_Common already turns on: no new crate, no new code compiled beyond our call
+windows = { version = "=0.58.0", default-features = false, features = ["Win32_Graphics_Dxgi"] }
 
 [patch.crates-io]
 anyhow = { version = "=1.0.104", path = "vendor/anyhow-1.0.104" }

@@ -139,7 +139,7 @@ class PlanCacheTest(unittest.TestCase):
         c.release(KEY)
         t.join(5)
         self.assertEqual(got[0][1], False)
-        self.assertEqual(got[0][0], ([], [], [], [], []))     # (the corrected decks last: grading.DECK_GROUND_*)
+        self.assertEqual(got[0][0], ([], [], [], [], [], None))     # (the corrected decks, then the road stage: none)
         self.assertEqual(other.stats["waited"], 1)
 
     def test_long_wait_logged_with_its_holder(self):
@@ -195,6 +195,84 @@ class PlanCacheTest(unittest.TestCase):
             os.utime(os.path.join(root, d), (old, old))
         self.assertEqual(plancache.prune(root), 1)
         self.assertEqual(os.listdir(root), ["new"], "a run still writing (its newest folder) is kept")
+
+
+class PortalStageTest(unittest.TestCase):
+    """(t1k) A tunnel's portals are graded by its cells' road stage alone (grading._Planner._cell_road_plans), the same
+    whether those cells are planned yet, here, in another process (the run's plan cache) or in an earlier run (the
+    revisit cache): where the cell's plans replaced some of the stage's under their own ids (an underwater tunnel's
+    lowered approaches, _approach_plans) the stage is kept beside them (stages, plancache's s* groups)."""
+
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        os.environ[plancache.RUN_ENV] = "test"
+        self.addCleanup(os.environ.pop, plancache.RUN_ENV, None)
+        import roads
+
+        def lowered(plans, appr):       # (every road plan 1 m lower under its own id, as an approach's)
+            return [(f, p) if grading.TUNNEL_TAG in f else (f, grading._replan(p, p.xy, np.asarray(p.z) - 1.0, cut=True))
+                    for f, p in plans]
+        for patch in (mock.patch.object(roads, "UNDERWATER_BOX", True),
+                      mock.patch.object(grading._Planner, "_approach_plans", staticmethod(lowered)),
+                      mock.patch.object(grading._Planner, "_approach_profiles", lambda self, key: [])):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def grader(self, md, shared=True):
+        g = grading.Grader(FRAME, md, lambda la, lo: 10.0 + 0.01 * np.asarray(la) * 0)
+        if shared:
+            g.shared = plancache.for_grader(self.dir, g, None, None)
+        return g
+
+    @staticmethod
+    def zs(plans):
+        return sorted((f, np.asarray(p.z, np.float64).tobytes()) for f, p in plans)
+
+    def test_the_portals_ground_is_the_stage_planned_or_not(self):
+        f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
+        la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+        cold = self.grader(FakeMD(f), shared=False)
+        zc = cold.apply(la, lo, np.zeros(50), grading.ROAD_LIFT, roads_only=True)     # (nothing planned yet)
+        a = self.grader(FakeMD(f))
+        za = a.apply(la, lo, np.zeros(50))                      # (planned: their roads 1 m lower)
+        self.assertFalse(np.array_equal(za, a.apply(la, lo, np.zeros(50), grading.ROAD_LIFT, roads_only=True)))
+        keys = sorted({k for pl, idx in a.store.planners_of(np.asarray(la), np.asarray(lo))
+                       for k in pl._keys(np.asarray(la)[idx], np.asarray(lo)[idx])})
+        for key in keys:
+            pl = a.store.planner_of_cell(key)
+            if not pl.cells.get(key):
+                continue
+            self.assertIn(key, pl.stages, "the stage kept beside the plans that replaced its plans")
+            st = self.zs(cold.store.planner_of_cell(key)._road_stage(key)[1])
+            self.assertEqual(self.zs(pl._cell_road_plans(key)), st, "planned here")
+            got = a.shared.load(key)
+            self.assertEqual(self.zs(got[5]), st, "the stage in the plans' own file")
+            self.assertNotEqual(self.zs([(f_, p) for f_, p in got[0] if grading.TUNNEL_TAG not in f_]), st)
+        warm = self.grader(FakeMD(f))                           # (another process: the plans from the run's cache)
+        np.testing.assert_array_equal(warm.apply(la, lo, np.zeros(50), grading.ROAD_LIFT, roads_only=True), zc)
+        np.testing.assert_array_equal(a.apply(la, lo, np.zeros(50), grading.ROAD_LIFT, roads_only=True), zc)
+        os.environ[plancache.RUN_ENV] = "next"                  # (a later run: the revisit cache's copy)
+        md = FakeMD(f)
+        later = self.grader(md)
+        np.testing.assert_array_equal(later.apply(la, lo, np.zeros(50)), za)
+        self.assertEqual(md.calls, 0, "read from the revisit cache")
+        np.testing.assert_array_equal(later.apply(la, lo, np.zeros(50), grading.ROAD_LIFT, roads_only=True), zc)
+
+    def test_no_stage_where_nothing_was_replaced(self):
+        """Default mode (no underwater box): the plans' files as before, no stage in them."""
+        import roads
+        with mock.patch.object(roads, "UNDERWATER_BOX", False):
+            f = features([[(-300, 20), (300, 20)], [(0, -300), (0, 300)]], ["residential", "secondary"])
+            la, lo, _ = FRAME.enu_to_geodetic(np.linspace(-200, 200, 50), np.linspace(-30, 60, 50), 0.0)
+            a = self.grader(FakeMD(f))
+            a.apply(la, lo, np.zeros(50))
+            for pl in a.store.planners_of(np.asarray(la), np.asarray(lo)):
+                self.assertEqual(pl[0].stages, {})
+            for key in [k for pl, _i in a.store.planners_of(np.asarray(la), np.asarray(lo)) for k in pl.cells]:
+                got = a.shared.load(key)
+                if got is not None:
+                    self.assertIsNone(got[5])
 
 
 class RoadStageTest(unittest.TestCase):

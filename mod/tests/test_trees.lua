@@ -85,6 +85,9 @@ T.check(shape == '/levels/driver_training/art/shapes/buildings/s_light_pole' and
 shape, sc = trees.pick('streetlight_double_arm', 13.76, 0)
 T.check(shape == '/art/shapes/objects/pole_light_double' and sc == 1,
         'double-arm lamp: West Coast stock pole at authored scale')
+shape, sc = trees.pick('streetlight_pedestrian', 3.48, 0)
+T.check(shape == '/levels/small_island/art/shapes/buildings/si_lampost' and sc == 1,
+        'pedestrian lamp: the small island park post at its authored scale')
 T.check(trees.NO_COLLIDE.high_mast_light == true, 'high-mast light markers do not collide')
 
 -- a tile of 100 items with ranks 0 .. 0.99 at the player: all made; far away: a quarter
@@ -741,11 +744,35 @@ do
   trees.POOL_SPARE = 0
   trees.clear()
 end
--- spares only while calm (the governor's loading budget: a teleport, the level's start, the car standing), none while
--- driving (a ~9 ms Forest every 3 s of a town drive made the game's time run unevenly, 2026-10-29)
-T.check(trees.spareWanted(FRAME_MS) == 0, 'driving (the real frame budget): no spare Forests made')
-T.check(trees.spareWanted(trees.LOADING_FRAME_MS) == trees.POOL_SPARE_CALM, 'calm: a bigger pool made ready')
-T.check(trees.spareWanted(nil) == trees.POOL_SPARE, 'no governor: POOL_SPARE')
+do
+  trees.reset()
+  local clock, drive = trees.clock, trees.POOL_SPARE_DRIVE
+  local spent, p = 0, { x = 50, y = 50 }
+  trees.clock = function() return function() return spent end end
+  trees.POOL_SPARE_DRIVE = 2
+  T.check(trees.spareWanted(trees.STOP_FRAME_MS, false) == 2, 'plain stop keeps the two-Forest target')
+  T.check(trees.spareWanted(trees.STOP_FRAME_MS, true) == 32, 'cover keeps its target even with a clipped budget')
+  T.check(trees.spareWanted(nil) == trees.POOL_SPARE, 'no governor: POOL_SPARE')
+  trees.onTile({ anchorId = 12, key = '0_0', path = '/t/v.json', n = 100 }, 12)
+  trees.update(12, p, nil, trees.STOP_FRAME_MS, false, false)
+  local base = forests
+  for _ = 1, 4 do trees.update(12, p, nil, trees.STOP_FRAME_MS, false, false) end
+  T.check(forests == base, 'idle stop with 6 ms never starts a spare Forest')
+  for _ = 1, 4 do trees.update(12, p, nil, 12, true, false) end
+  T.check(forests == base + 2, 'with room, a stop tops up to two even if shape filling is enabled')
+  spent = 4
+  p.x = p.x + trees.RECHECK_M
+  trees.update(12, p, nil, 12, true, true)
+  T.check(forests == base + 2, 'cover pass with 8 ms left defers the spare')
+  trees.update(12, p, nil, 8, true, true)
+  T.check(forests == base + 2, 'idle cover with a clipped budget also defers the spare')
+  spent = 3
+  p.x = p.x + trees.RECHECK_M
+  trees.update(12, p, nil, 12, true, true)
+  T.check(forests == base + 3, 'cover pass with 9 ms left creates one spare')
+  trees.clock, trees.POOL_SPARE_DRIVE = clock, drive
+  trees.clear()
+end
 
 -- the row cap (ROWS_PER_FRAME) leaves a tile's refresh (navgraph's signal heads: M.suppress) for a later frame; it
 -- dropped it, and the tile kept its static signal under the switchable one
@@ -1116,8 +1143,7 @@ do -- PROP_LEAD_S: at speed the furniture tiles ahead count nearer for the group
   trees.dropKey('7:p1_0')
   trees.update(7, { x = 130, y = 128 })
 end
-T.check(trees.spareWanted(trees.FRAME_MS) == 0 and trees.spareWanted(trees.LOADING_FRAME_MS) >= trees.POOL_SPARE,
-  'no spare Forests while driving by default (POOL_SPARE_DRIVE 0)')
+T.check(trees.spareWanted(trees.FRAME_MS, false) == 0, 'driving spares can be disabled')
 do
   local ground = require('beamngEarth/terrainpatch')
   local roads = require('beamngEarth/roads')

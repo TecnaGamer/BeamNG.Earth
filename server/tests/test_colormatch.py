@@ -1198,6 +1198,10 @@ class FakeDem:
         return {}
 
 
+import genground  # noqa: E402
+
+
+@mock.patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class ServerRetextureTest(unittest.TestCase):
     def test_stale_texture_rendered_again(self):
         tmp, cache, world, c, im, raw, out, _ = world_run()

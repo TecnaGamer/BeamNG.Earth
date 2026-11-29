@@ -199,12 +199,28 @@ pub fn reads(place: &Place, bx: [f64; 4], opts: Opts) -> Reads { reads_f(place, 
 
 /// reads() with the profiles from the squares (deps_f field): the tile's lane graph alone.
 pub fn reads_f(place: &Place, bx: [f64; 4], opts: Opts, field: bool) -> Reads {
+    reads_for_features(place, bx, opts, field, None)
+}
+
+/// With a feature selection, start the usual topology dependency walk only at the
+/// strokes carrying those deck profiles. Neighbouring disconnected ground roads
+/// may cross the same box, but their distant copies cannot shape this end.
+pub fn reads_for_features(place: &Place, bx: [f64; 4], opts: Opts, field: bool,
+                          features: Option<&BTreeSet<String>>) -> Reads {
     let t0 = crate::cpu_now();
     let order: Vec<usize> = (0..place.segs.len()).collect();
     let mut net = net::build_opts(place, &order, opts);
     let lay = part::layout(&mut net);
     let plan = prof::plan(&net, None);
-    let d = delivered(&net, bx);
+    let mut d = delivered(&net, bx);
+    if let Some(features) = features {
+        for (seed, stroke) in d.iter_mut().zip(&net.strokes) {
+            *seed &= stroke.parts.iter().any(|p| {
+                let fid = &net.segs[net.edges[p.edge].seg].fid;
+                features.contains(crate::square::feature_of(fid))
+            });
+        }
+    }
     let dp = deps_f(&net, &lay, &plan, &d, field);
     let mut boxes = Vec::new();
     let mut fids: BTreeSet<String> = BTreeSet::new();
@@ -436,6 +452,22 @@ mod tests {
     fn g(p: &[P2]) -> Vec<f64> { p.iter().map(|q| 10.0 + 0.01 * q[0] + 0.02 * q[1]).collect() }
 
     const Q: [[f64; 2]; 4] = [[-128.0, -128.0], [128.0, -128.0], [128.0, 128.0], [-128.0, 128.0]];
+
+    #[test]
+    fn end_read_keeps_the_join_and_skips_a_disconnected_road() {
+        let mut p = place(false);
+        let bridge = p.segs.iter_mut().find(|s| s.fid == "b").unwrap();
+        bridge.bridge = vec![(0.0, 0.5)];
+        bridge.level = vec![(0.0, 0.5, 1.0)];
+        p.segs.push(seg("remote", &[[-3000., 45.], [500., 45.]], 4, 0, 50., &[], None));
+        let bx = [-5., -5., 5., 5.];
+        let roots = BTreeSet::from([String::from("b")]);
+        let read = reads_for_features(&p, bx, Opts::default(), true, Some(&roots));
+        assert!(read.fids.iter().any(|id| id == "b"));
+        assert!(read.fids.iter().any(|id| id == "c")); // an arm of b's junction
+        assert!(!read.fids.iter().any(|id| id == "remote"));
+        assert!(reads_f(&p, bx, Opts::default(), true).fids.iter().any(|id| id == "remote"));
+    }
 
     #[test]
     fn the_same_bytes_whatever_the_input_order() {

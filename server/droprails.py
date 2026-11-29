@@ -134,6 +134,9 @@ def tile_rows(frame, near_roads, box, elev, mapped=(), decks=()):
         line = np.asarray(line, np.float64)
         if line.ndim != 2 or len(line) < 2 or line.shape[1] < 3:
             continue
+        bands = getattr(elev, "content_bands", None)
+        if bands and bands.intersects(line, spec.width / 2 + 6.0):
+            continue
         ident = (str(fid), tuple(np.round(line[0, :2], 2)), tuple(np.round(line[-1, :2], 2)))
         if ident in seen:
             continue

@@ -110,6 +110,84 @@ class FarTest(unittest.TestCase):
         self.assertNotIn(gg.GEN_PENDING, pending, "no GEN_PENDING on a far tile")
 
 
+class _CM:
+    """A colour match whose regions come ready one by one (status: None while not)."""
+
+    def __init__(self):
+        self.ready = set()
+
+    def status(self, rk):
+        return True if tuple(rk) in self.ready else None
+
+
+class _PendingIm(_Im):
+    """A photo rendered without a colour-match region and a de-shadow one while they are not ready (their markers into
+    pending, as Imagery._make_finished), counting its renders."""
+
+    def __init__(self):
+        self.chain = ()
+        self.colormatch = _CM()
+        self.deshadow = _CM()
+        self.renders = 0
+
+    def render(self, frame, x0, y0, size, px, pending=None):
+        self.renders += 1
+        if pending is not None:
+            if (3, 4) not in self.colormatch.ready:
+                pending.add((3, 4))
+            if (5, 6) not in self.deshadow.ready:
+                pending.add(("ds", 5, 6))
+        return super().render(frame, x0, y0, size, px, pending)
+
+
+class PendingRegionMemoTest(unittest.TestCase):
+    """A far square rendered while an imagery region was still to come is made again once that region is ready (not
+    after FAR_RETRY_S): its tiles' retexture for the region otherwise got the memo's square, still pending on it, and
+    was retextured again and again (test_retex with the generated ground on: 3 times each, 2026-11-27)."""
+
+    def setUp(self):
+        gg._far_sq.clear()
+        self.addCleanup(gg._far_sq.clear)
+        p = mock.patch.object(gg, "ON", True)
+        p.start()
+        self.addCleanup(p.stop)
+        # (the squares' own map data: complete, so only the imagery's markers keep them pending)
+        q = mock.patch.object(gg, "generate", lambda rgb, *a, **kw: (rgb, True))
+        q.start()
+        self.addCleanup(q.stop)
+
+    def far(self, im, frame):
+        pending = set()
+        gg.render_far(im, frame, 0.0, 0.0, 512.0, 256, None, None, pending=pending)
+        return pending
+
+    def test_made_again_once_a_region_is_ready(self):
+        frame = geodesy.EnuFrame(40.877, -77.566)
+        im = _PendingIm()
+        self.assertEqual(self.far(im, frame), {(3, 4), ("ds", 5, 6)})
+        n = im.renders
+        self.assertEqual(self.far(im, frame), {(3, 4), ("ds", 5, 6)}, "nothing ready: the memo's square")
+        self.assertEqual(im.renders, n, "taken from the memo")
+        im.colormatch.ready.add((3, 4))
+        self.assertEqual(self.far(im, frame), {("ds", 5, 6)}, "the colour match is in: made again without it")
+        self.assertGreater(im.renders, n)
+        n = im.renders
+        self.assertEqual(self.far(im, frame), {("ds", 5, 6)})
+        self.assertEqual(im.renders, n, "the new square from the memo while the de-shadow region is still to come")
+        im.deshadow.ready.add((5, 6))
+        self.assertEqual(self.far(im, frame), set())
+        n = im.renders
+        self.assertEqual(self.far(im, frame), set())
+        self.assertEqual(im.renders, n, "complete: kept")
+
+    def test_markers_it_cannot_ask_are_not_ready(self):
+        self.assertFalse(gg._any_ready(object(), {(1, 2), ("ds", 1, 2), ("img", 7), ("other",)}))
+        im = _PendingIm()
+        im.colormatch.status = mock.Mock(side_effect=RuntimeError("down"))
+        self.assertFalse(gg._any_ready(im, {(1, 2)}))
+        self.assertFalse(gg._any_ready(im, ()))
+
+
 class MipFadeTest(unittest.TestCase):
     """The forest floor's fade with distance in the far textures' mips (genground.write_far_dds): each mip blends the
     floor and canopy versions by its texel's size on the ground; the GPU's mip choice by footprint makes it continuous

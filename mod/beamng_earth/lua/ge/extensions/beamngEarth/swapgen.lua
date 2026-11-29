@@ -16,7 +16,8 @@
 --             collision is in effect (roads.swapRolledBack), ROLLBACK_MAX_S at most; then released, ok = false. When
 --             the old terrain cannot be had again (no snapshot of it, or its import fails) there is no rollback: the
 --             commit stands (this version's skins on this version's terrain), the hold kept until its collision is
---             in effect (STAND_MAX_S at most), ok = true.
+--             in effect (STAND_MAX_S at most), ok = true. With a staged exact deck, both recovery paths keep the hold
+--             until the collision rebuild is confirmed.
 -- From the commit on the swap is a local transaction: a lost connection, an abort or a deadline of the server no longer
 -- stop it; it ends committed or rolled back, and only then is the car let go (M.live: core keeps stepping it).
 -- Never an old road surface or sidewalk collision on the new terrain, nor the reverse, under a car that is free.
@@ -54,11 +55,11 @@ function M.step(sw, d)
     return nil
   end
   if sw.phase == 'rollback' then
-    if roads.swapRolledBack() or d.clock - sw.tRollback > M.ROLLBACK_MAX_S then return over(false, sw.why) end
+    if roads.swapRolledBack() or (not sw.hasDeck and d.clock - sw.tRollback > M.ROLLBACK_MAX_S) then return over(false, sw.why) end
     return nil
   end
   if sw.phase == 'stand' then
-    if roads.swapSettled(sw.gen) or d.clock - sw.tStand > M.STAND_MAX_S then
+    if roads.swapSettled(sw.gen) or (not sw.hasDeck and d.clock - sw.tStand > M.STAND_MAX_S) then
       roads.swapFinish(sw.gen)
       if sw.later then d.setLater(sw.later) end
       return over(true, sw.why)
@@ -82,12 +83,15 @@ function M.step(sw, d)
     roads.swapAbort(sw.gen)
     return over(false, 'not staged in time')
   end
-  local ready, failed = roads.swapStaged(sw.gen, sw.ended and sw.skins or nil)
+  -- The announced count covers skins and exact decks. Staging verifies that
+  -- every queued collider exists before the commit can take the car hold.
+  local ready, failed, hasDeck = roads.swapStaged(sw.gen, sw.ended and sw.skins or nil)
   if failed then
     roads.swapAbort(sw.gen)
     return over(false, failed)
   end
   if not sw.ended or not ready or d.minimized() then return nil end
+  sw.hasDeck = hasDeck
   local now, later = nil, nil
   for _, msg in ipairs(sw.terrains) do
     local c = d.classify(msg)

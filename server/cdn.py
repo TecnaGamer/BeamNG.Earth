@@ -91,7 +91,7 @@ def switch(fetcher, cache_dir):
     if doc is not None:
         return doc
     old = overturepick.read_switch_file(path)
-    with _refresh["lock"]:
+    with netfetch.request_lock(_refresh["lock"]):
         backoff = _refresh["backoff"]
         if old is not None and not backoff.due(time.monotonic()):
             return old
@@ -105,6 +105,8 @@ def switch(fetcher, cache_dir):
             overturepick.keep_switch(path, doc)     # (whole, a writer-unique name: the app's pick writes it too)
             backoff.ok()
             return doc
+        except netfetch.RequestCancelled:
+            raise
         except Exception as e:          # (offline, not there yet: the copy on disk, else the original sources)
             if old is not None:
                 netfetch.refresh_failed(log, backoff, time.monotonic(), "cdn: the switch file", e)

@@ -371,6 +371,7 @@ fn dem_xy(lat: f64, lon: f64, z: u32, max_lat: f64) -> PyResult<(i64, i64)> {
 }
 
 #[pyfunction]
+#[pyo3(signature=(reader, source, key, max_zoom, tile, cached_only=false))]
 fn dem_aws<'py>(
     py: Python<'py>,
     reader: &Bound<'py, PyAny>,
@@ -378,6 +379,7 @@ fn dem_aws<'py>(
     key: (u32, i64, i64),
     max_zoom: u32,
     tile: usize,
+    cached_only: bool,
 ) -> PyResult<Option<Bound<'py, PyArray2<f32>>>> {
     let (z, x, y) = key;
     if z > max_zoom || tile == 0 {
@@ -386,12 +388,13 @@ fn dem_aws<'py>(
     let za = (z + 1).min(max_zoom);
     let n = 1usize << (za - z);
     let side = source.get_item("size")?.extract::<usize>()?;
-    let mut mosaic = Array2::<f32>::zeros((n * side, n * side));
+    let mut mosaic = Array2::from_elem((n * side, n * side), if cached_only {f32::NAN} else {0.0});
+    let read = if cached_only {"_cached_raw"} else {"_download"};
     let mut found = false;
     for j in 0..n {
         for i in 0..n {
             let (x, y) = (x * n as i64 + i as i64, y * n as i64 + j as i64);
-            let data = reader.call_method1("_download", (source, za, x, y))?;
+            let data = reader.call_method1(read, (source, za, x, y))?;
             if data.is_none() {
                 continue;
             }

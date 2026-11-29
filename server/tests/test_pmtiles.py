@@ -591,6 +591,50 @@ class MapDataTest(Base):
         self.assertFalse(os.path.exists(md.path(key, "roads")))
         self.assertTrue(os.path.exists(md.path(key, "roads", parquet=True)))
 
+    def test_a_predownload_falls_back_as_live_play_does(self):
+        """GitHub #1573: a saved area's pre-download with Overture's tiles down (every mirror unavailable, a circuit
+        open) raised instead of reading the parquet files, so the area failed every cell, pass after pass, while live
+        play loaded the same cells from them. Now the fallback's cell is stored with the parquet ones ("fallback": the
+        area asks for the tiles' cell again later), no revisit fault (a pre-download builds nothing, and in its
+        thread a fault would be the process's); a refusal that passes (the limiter) is still raised, for the area to
+        wait and ask the tiles again; a prefetch still never falls back."""
+        import overture
+        self.enterContext(mock.patch.object(mapdata, "MAP_SOURCE", "pmtiles"))
+        f = FakeFetcher({"transportation.pmtiles": archive(transportation())})
+        md = self.md(f)
+        md._osm_warm = lambda key, kind: None       # (the tag shards' warm-up, on a pool thread: not this test's)
+        f.down.update(pmtiles.HOSTS)
+        key = mapcells.CellKey(*A)
+        q = self.enterContext(mock.patch.object(md.overture, "query", return_value=(overture.empty("roads"), {})))
+        before = revisit.faults()
+        with netfetch.stale_ok(True):   # (as netfetch.get's own quiet for a "predownload": the fake's errors no fault)
+            self.assertEqual(md.predownload(key, "roads"), "fallback")
+        self.assertEqual(q.call_count, 1)
+        self.assertEqual(q.call_args[0][2], "predownload")
+        self.assertTrue(os.path.exists(md.path(key, "roads", parquet=True)))
+        self.assertFalse(os.path.exists(md.path(key, "roads")), "never under the tiles' key")
+        self.assertFalse(md.has(key, "roads"), "the tiles' cell still to come")
+        self.assertEqual(revisit.faults(), before, "no fault: nothing was built")
+        self.assertEqual(md.predownload(key, "roads"), "fallback", "stored already: not read from the files again")
+        self.assertEqual(q.call_count, 1)
+        # live play, the same moment: the stored fallback's cell (no parquet read)
+        arrays, _ = md.layer_arrays(key, "roads")
+        self.assertIsInstance(arrays, mapdata.StandIn)
+        self.assertEqual(q.call_count, 1)
+        # a refusal that passes: raised (the area waits and asks again), the parquet files not read
+        other = mapcells.CellKey(14, CELL.x + 7, CELL.y)
+        f.down.clear()
+        with mock.patch.object(md.pmtiles, "query", side_effect=netfetch.Deferred("no spare tokens", "u", "h")):
+            with self.assertRaises(netfetch.Deferred):
+                md.predownload(other, "roads")
+            with self.assertRaises(netfetch.HostUnavailable):       # (a prefetch: as before)
+                with mock.patch.object(md.pmtiles, "query", side_effect=netfetch.HostUnavailable("down", "u", "h")):
+                    md.layer_arrays(other, "roads", kind="prefetch")
+        self.assertEqual(q.call_count, 1)
+        # the tiles back: the tiles' own cell, True
+        self.assertIs(md.predownload(key, "roads"), True)
+        self.assertTrue(md.has(key, "roads"))
+
     def test_stand_in_buildings_measure_nothing_kept(self):
         """A parquet-only cached buildings cell (no provenance format, empty) stands in when the tiles fail: the road
         widths and clearances measured on it are neither stored nor remembered (walls, sets, memos) and the build is

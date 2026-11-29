@@ -39,6 +39,24 @@ pub const ALLOW_CAP_M: f64 = 8.3;    // (M5 r5) a ground road or railway limits 
 #[derive(Clone, Debug)]
 pub struct Deck { pub pts: Vec<P2>, pub h: Vec<f64>, pub hw: f64, pub depth: f64 }
 
+/// Ground in the query that a deck from the direct footprint read can cover. That ground alone needs
+/// the full search for other decks affecting the end ease. Bounds are enu_bounds rows (xmin,xmax,ymin,ymax).
+pub fn covered_box(query: [f64; 4], bounds: &[[f64; 4]], pad: f64) -> Option<[f64; 4]> {
+    let mut covered: Option<[f64; 4]> = None;
+    for &[xmin, xmax, ymin, ymax] in bounds {
+        if ![xmin, xmax, ymin, ymax].iter().all(|v| v.is_finite()) { return None; }
+        let a = [(xmin - pad).max(query[0]), (ymin - pad).max(query[1]),
+                 (xmax + pad).min(query[2]), (ymax + pad).min(query[3])];
+        if a[0] <= a[2] && a[1] <= a[3] {
+            covered = Some(match covered {
+                None => a,
+                Some(b) => [b[0].min(a[0]), b[1].min(a[1]), b[2].max(a[2]), b[3].max(a[3])],
+            });
+        }
+    }
+    covered
+}
+
 #[derive(Clone, Debug)]
 struct DeckC {
     line: Line,
@@ -376,6 +394,17 @@ mod tests {
     use super::*;
 
     fn straight(x0: f64, x1: f64, y: f64) -> Vec<P2> { vec![[x0, y], [(x0 + x1) / 2.0, y], [x1, y]] }
+
+    #[test]
+    fn discovery_covers_each_direct_footprint_up_to_the_query_edges() {
+        let query = [-10.0, -20.0, 10.0, 20.0];
+        let east = [7.0, 30.0, 1.0, 3.0];
+        let west = [-8.0, -5.0, -17.0, -16.0];
+        let far = [-50.0, 40.0, 26.0, 60.0];
+        assert_eq!(covered_box(query, &[far], 5.0), None);
+        assert_eq!(covered_box(query, &[east, far, west], 5.0), Some([-10.0, -20.0, 10.0, 8.0]));
+        assert_eq!(covered_box(query, &[east, [f64::NAN; 4]], 5.0), None);
+    }
 
     /// a 60 m low deck (top 10.0, depth 1.2) from x 0 to 60, ground roads on from both ends; and its ceiling
     fn scene(extra_ground: Option<Part>) -> Ceil {

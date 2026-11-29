@@ -12,7 +12,7 @@ fading is in Rust; this file only starts, feeds and stops the process (glue, per
   2026-11-26 playtest's three starts in two minutes were Live / Pre-recorded / Live switches, each a new process and
   a new device open).
 - **Never blocking:** the event loop never writes to the child. Its lines go into a small bounded queue that a writer
-  thread drains. When the queue is full the oldest line is dropped, and its thunders ride on in the next one.
+  thread drains. Weather and radio each have one slot. Thunders ride on in the next weather line.
 - **Missing binary:** 'off' with a reason, no retry.
 - **Failed start:** an OSError (Windows Defender scanning a freshly unpacked exe), an exit, or a 'failed' line sends
   'failed' with the reason and retries after RETRY_S (5 s, then 30 s). After that the mod stays on its files until
@@ -43,7 +43,7 @@ FIELDS = ("mode", "rainMmH", "windMs", "shelter", "tunnel", "cabin", "volume", "
 THUNDER_FIELDS = ("id", "at", "d", "kind", "gain", "seed", "final", "play")
 STATE_FIELDS = ("state", "reason", "latencyMs", "thunderSets", "rainSets", "readyThunders")
 MAX_THUNDERS = 32            # per message (a hint burst is a few)
-QUEUE_MAX = 8                # lines waiting for the child (2 s of heartbeats)
+QUEUE_MAX = 2                # one pending weather line and one pending radio snapshot
 RETRY_S = (5.0, 30.0)        # the waits before the retries after a failed start
 LIVE_RESET_S = 60.0          # a child live this long before it stopped: its failure gets the retries again
 STDERR_JOIN_S = 2.0          # after the child exits, the stderr reader gets this long to deliver its last lines
@@ -111,9 +111,11 @@ def clean(msg):
 
 def state_message(line):
     """An 'audio_state' from one of the synth's stdout lines, or None (not a state line)."""
+    if len(line) > 65536:
+        return None
     try:
         d = json.loads(line)
-    except ValueError:
+    except (ValueError, RecursionError):
         return None
     if not isinstance(d, dict) or not isinstance(d.get("state"), str):
         return None
@@ -131,32 +133,32 @@ def state_message(line):
         out["readyThunders"] = [[v[0][:64], float(v[1])] for v in d["readyThunders"][:24]
                                 if isinstance(v, list) and len(v) == 2 and isinstance(v[0], str)
                                 and isinstance(v[1], (int, float)) and not isinstance(v[1], bool)]
+    if isinstance(d.get("radio"), dict):
+        out["radio"] = d["radio"]      # internal only; _forward consumes it before sending audio_state
     return out
 
 
 class LineQueue:
-    """The lines for one child: bounded, never blocking the caller. A full queue drops its oldest line and carries that
-    line's thunders into the newest (a final thunder is never lost to a slow child)."""
+    """Latest full snapshot per kind, drained in order of first arrival (neither kind starves)."""
 
-    def __init__(self, maxlen=QUEUE_MAX):
-        self.items = collections.deque()
-        self.maxlen = maxlen
+    def __init__(self):
+        self.items = collections.OrderedDict()
         self.cv = threading.Condition()
         self.closed = False
         self.dropped = 0
 
     def put(self, obj):
+        kind = "radio" if "radio" in obj else "weather"
         with self.cv:
             if self.closed:
                 return
-            if len(self.items) >= self.maxlen:
-                old = self.items.popleft()
+            old = self.items.get(kind)
+            if old is not None:
                 self.dropped += 1
-                carry = old.get("thunders") or []
-                if carry:
+                if old.get("thunders"):
                     obj = dict(obj)
-                    obj["thunders"] = (carry + (obj.get("thunders") or []))[-MAX_THUNDERS:]
-            self.items.append(obj)
+                    obj["thunders"] = (old["thunders"] + (obj.get("thunders") or []))[-MAX_THUNDERS:]
+            self.items[kind] = obj
             self.cv.notify()
 
     def close(self):
@@ -169,7 +171,15 @@ class LineQueue:
         with self.cv:
             while not self.items and not self.closed:
                 self.cv.wait()
-            return self.items.popleft() if self.items else None
+            return self.items.popitem(last=False)[1] if self.items else None
+
+
+class Launch:
+    """One generation's queue and the event loop's decision on its child."""
+    def __init__(self):
+        self.queue = LineQueue()
+        self.decided = threading.Event()
+        self.accepted = False
 
 
 class RateLog:
@@ -204,6 +214,11 @@ class LiveAudio:
         self.proc = None
         self.queue = None
         self.owner = None
+        self.requested = self.launching = None
+        self.radio_capable = False  # reset for each child; only a synth state line can advertise support
+        self.radio_user = None
+        self.radio_incompatible = None
+        self.weather_user = None
         self.blocked = set()        # connections that stay on the files (no binary, retries used up)
         self.fails = {}             # connection -> failed starts in a row
         self.retry_at = {}          # connection -> when to try again (clock)
@@ -211,27 +226,79 @@ class LiveAudio:
     # (event loop) a connection's weather_audio
     def on_message(self, conn, msg):
         if msg.get("mode") != "live":
-            self.forget(conn)
-            if self.owner is conn and self.proc is not None:
+            if self.weather_user is conn:
+                self.weather_user = None
+            if self.radio_user is not conn:
+                self.forget(conn)
+                if self.owner is conn and self.proc is None:
+                    self.stop()
+            if self.owner is conn:
                 self.queue.put(clean(msg))      # (quiet; it ends by itself after LINGER_S unless Live comes back)
             if self.owner is conn or self.owner is None:
                 if msg.get("mode") == "prerecorded":
                     conn.send({"type": "audio_state", "state": "off"})
             return
-        if conn in self.blocked:
-            return
-        if conn in self.retry_at:
-            if self.clock() < self.retry_at[conn]:
-                return
-            del self.retry_at[conn]
-        if self.owner is not conn:
-            self.stop()
-        if self.proc is None and not self.start(conn):
-            return
-        self.queue.put(clean(msg))
+        self.weather_user = conn
+        queue = self.ensure(conn)
+        if queue is not None:
+            queue.put(clean(msg))
 
-    # (event loop) a connection closed
+    def ensure(self, conn):
+        if conn in self.blocked or self.clock() < self.retry_at.get(conn, 0):
+            return None
+        self.retry_at.pop(conn, None)
+        if self.owner is not None and self.owner is not conn:
+            old = getattr(self.owner, "radio", None)
+            if old is not None:
+                old.stop()
+            self.stop()
+        if self.owner is None:
+            self.owner = conn
+            self.radio_capable = False
+            self.radio_incompatible = None
+            self.requested = Launch()
+            self.queue = self.requested.queue
+            self._launch_requested()
+        return self.queue
+
+    def radio_start(self, conn, active=True):
+        if not active and self.proc is None:
+            if self.radio_user is conn:
+                self.radio_user = None
+            if self.owner is conn and self.weather_user is not conn:
+                self.stop()
+            return False
+        if not active and self.owner is not conn:
+            return False
+        self.radio_user = conn
+        if self.radio_incompatible is conn:
+            return False
+        return self.ensure(conn) is not None and self.radio_capable
+
+    def radio_line(self, conn, snapshot):
+        if self.owner is conn and self.radio_capable:
+            self.queue.put({"radio": snapshot})
+
+    def radio_stop(self, conn):
+        self.radio_line(conn, {"on": False})
+        if self.radio_user is conn:
+            self.radio_user = None
+        if self.radio_incompatible is conn:
+            self.radio_incompatible = None
+        if self.weather_user is not conn:
+            self.forget(conn)
+            if self.owner is conn and self.proc is None:
+                self.stop()
+
+    def radio_status(self, conn, state, reason=None):
+        radio = getattr(conn, "radio", None)
+        if radio is not None:
+            radio.synth_status(state, reason)
+
     def on_close(self, conn):
+        self.radio_stop(conn)
+        if self.weather_user is conn:
+            self.weather_user = None
         self.forget(conn)
         if self.owner is conn:
             self.stop()
@@ -253,25 +320,81 @@ class LiveAudio:
             self.blocked.add(conn)
         log.warning("weathersynth: %s", reason)
         if not getattr(conn, "closing", False):
+            self.radio_status(conn, None, reason[:200])
             conn.send({"type": "audio_state", "state": "failed", "reason": reason[:200]})
 
-    def start(self, conn):
-        exe = self.binary() if callable(self.binary) else self.binary
-        if not exe:
-            self.blocked.add(conn)
-            conn.send({"type": "audio_state", "state": "off", "reason": "no weathersynth binary in this build"})
-            return False
-        ensure_exec(exe)
-        try:
-            kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
-            proc = self.popen([exe, "live-serve"], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.PIPE, bufsize=0, env=child_env(), **kw)
-        except OSError as e:
-            self.failed(conn, f"could not start weathersynth: {e}")
-            return False
-        q = LineQueue()
-        self.proc, self.queue, self.owner = proc, q, conn
+    def _launch_requested(self):
+        if self.launching is not None or self.requested is None:
+            return
+        launch = self.launching = self.requested
+        conn = self.owner
         call = self.call or conn.loop.call_soon_threadsafe
+        threading.Thread(target=self._launch, args=(launch, conn, call), daemon=True,
+                         name="weathersynth-launch").start()
+
+    def _launch(self, launch, conn, call):
+        proc, error = None, None
+        try:
+            exe = self.binary() if callable(self.binary) else self.binary
+            if exe and not launch.decided.is_set():
+                ensure_exec(exe)
+                kw = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
+                args = [exe, "live-serve"]
+                if os.environ.get("BNE_RADIO_TEST") == "fixture":
+                    args.extend(["--radio-fixture", os.path.join(ROOT, "native", "radio", "tests", "fixtures")])
+                proc = self.popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.PIPE, bufsize=0, env=child_env(), **kw)
+        except OSError as e:
+            error = f"could not start weathersynth: {e}"
+        try:
+            call(self._launch_result, launch, conn, proc, error)
+        except RuntimeError:  # loop already closed
+            pass
+        else:
+            launch.decided.wait()
+        try:
+            if launch.accepted:
+                self._start_io(proc, launch.queue, conn, call)
+            elif proc is not None:
+                # Cancellation can precede Popen returning, even at event-loop shutdown.
+                for pipe in (proc.stdin, proc.stdout, proc.stderr):
+                    pipe.close()
+                self._reap(proc)
+        finally:
+            try:
+                call(self._launch_finished, launch)
+            except RuntimeError:  # loop already closed
+                pass
+
+    def _launch_result(self, launch, conn, proc, error):
+        try:
+            if self.requested is not launch:
+                return
+            if getattr(conn, "closing", False) or (self.weather_user is not conn and self.radio_user is not conn):
+                self.stop()
+                return
+            self.requested = None
+            if proc is not None:
+                self.proc = proc
+                launch.accepted = True
+                return
+            self.owner = self.queue = None
+            if error:
+                self.failed(conn, error)
+            else:
+                self.blocked.add(conn)
+                reason = "no weathersynth binary in this build"
+                self.radio_status(conn, None, reason)
+                conn.send({"type": "audio_state", "state": "off", "reason": reason})
+        finally:
+            launch.decided.set()
+
+    def _launch_finished(self, launch):
+        if self.launching is launch:
+            self.launching = None
+            self._launch_requested()
+
+    def _start_io(self, proc, q, conn, call):
         stderr_tail = []
         err = threading.Thread(target=self._stderr, args=(proc, stderr_tail), daemon=True, name="weathersynth-err")
         for t in (err,
@@ -279,23 +402,29 @@ class LiveAudio:
                                    name="weathersynth-out"),
                   threading.Thread(target=self._writer, args=(proc, q), daemon=True, name="weathersynth-in")):
             t.start()
-        log.info("weathersynth live-serve started (%s)", exe)
-        return True
+        log.info("weathersynth live-serve started")
 
     def stop(self):
         proc, q = self.proc, self.queue
         self.proc, self.queue, self.owner = None, None, None
+        self.radio_capable = False
+        if self.requested is not None:
+            self.requested.decided.set()
+            self.requested = None
         if proc is None:
             return
         proc.stopping = True
         q.close()                   # (the writer closes stdin once drained: EOF, the synth fades out and exits)
 
-        def reap():
-            try:
-                proc.wait(timeout=STOP_WAIT_S)
-            except Exception:
-                proc.kill()         # (a child that stopped reading: the blocked writer gets a broken pipe and ends)
-        threading.Thread(target=reap, daemon=True, name="weathersynth-reap").start()
+        threading.Thread(target=self._reap, args=(proc,), daemon=True, name="weathersynth-reap").start()
+
+    @staticmethod
+    def _reap(proc):
+        try:
+            proc.wait(timeout=STOP_WAIT_S)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
 
     def _writer(self, proc, q):
         try:
@@ -303,7 +432,13 @@ class LiveAudio:
                 obj = q.get()
                 if obj is None:
                     break
-                proc.stdin.write((json.dumps(obj, separators=(",", ":")) + "\n").encode())
+                # With FileIO (unbuffered Popen) a write may accept only part of a snapshot.
+                line = memoryview((json.dumps(obj, separators=(",", ":"), ensure_ascii="radio" not in obj) + "\n").encode())
+                while line:
+                    n = proc.stdin.write(line)
+                    if not n:
+                        return
+                    line = line[n:]
         except (OSError, ValueError):
             pass                    # (it died: the stdout reader reports it)
         finally:
@@ -344,16 +479,24 @@ class LiveAudio:
             proc.live_at = self.clock()
         if m["state"] == "failed":
             return                          # (the exit that follows reports it, with its retry)
-        conn.send(m)
+        status = m.pop("radio", None)
+        self.radio_capable = status is not None
+        if self.radio_user is conn:
+            self.radio_incompatible = None if self.radio_capable else conn
+            self.radio_status(conn, status, None if self.radio_capable else "weathersynth lacks radio support")
+        if self.weather_user is conn:
+            conn.send(m)
 
     def _ended(self, proc):
         if proc is self.proc:
+            self.queue.close()
             self.proc, self.queue, self.owner = None, None, None
             log.info("weathersynth live-serve ended by itself (no Live line for a while)")
 
     def _died(self, proc, conn, reason):
         if proc is not self.proc:
             return
+        self.queue.close()
         self.proc, self.queue, self.owner = None, None, None
         live_at = getattr(proc, "live_at", None)
         if live_at is not None and self.clock() - live_at >= LIVE_RESET_S:

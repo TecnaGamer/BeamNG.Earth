@@ -167,6 +167,13 @@ pub(in crate::host) fn tracker_pose<'py>(
                 p.run(&conn.getattr("turbines")?, p.server.getattr("build_turbines_geo")?, &kw)?;
             }
         }
+        // (663: the power plants' geotiles, hello.plantGeo with the setting on: earthd build_plants_geo)
+        if conn.getattr("plant_geo").map(|v| v.is_truthy().unwrap_or(false)).unwrap_or(false) {
+            let kw = p.view_frame()?;
+            if kw.get_item("frame")?.is_some_and(|fr| !fr.is_none()) {
+                p.run(&conn.getattr("plants")?, p.server.getattr("build_plants_geo")?, &kw)?;
+            }
+        }
         let service = p.server.getattr("veg")?;
         if !service.is_none() {
             let frame = p.frame()?;
