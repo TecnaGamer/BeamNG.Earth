@@ -887,5 +887,23 @@ class MainProcessPinsTest(unittest.TestCase):
                     g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT)
 
 
+class TestStateAgain(unittest.TestCase):
+    def test_a_new_state_never_grades_through_the_last_ones_frames(self):
+        """init made again in a process (tools/widecorpus build.py: one per place) starts its geotile frames' graders
+        anew: a frame's grader kept from the last state graded with that state's plan store, so a tile's rails came
+        out by which frames the places before it had touched (the deck seat's road-tile reads, Birmingham 2026-11-29)."""
+        import logging
+        from unittest import mock
+        kept = SimpleNamespace(store="the last state's plan store")
+        blockworker._geo_graders[(52.5, -1.86)] = kept
+        try:
+            with mock.patch.object(blockworker, "_State", lambda *a, **k: SimpleNamespace(grading=False)), \
+                    mock.patch.object(blockworker, "_s", None):
+                blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+                self.assertNotIn((52.5, -1.86), blockworker._geo_graders)
+        finally:
+            blockworker._geo_graders.pop((52.5, -1.86), None)
+
+
 if __name__ == "__main__":
     unittest.main()
