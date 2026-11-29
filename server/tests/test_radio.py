@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,6 +34,10 @@ class Net:
         self.calls = []
         self.switch = {}
         self.rb = radio.fixture_rows(*LL)
+        self.built = "2026-11-29"
+        self.shards = {tile: (FIX / (tile[:2] + "q.txt")).read_bytes()
+                       for tile in ("fm_12_10", "am_12_10", "fm_12_07", "am_12_07")}
+        self.shard_errors = {}
 
     def head(self, url):
         self.calls.append((url, 0))
@@ -47,9 +52,12 @@ class Net:
             body = json.dumps({"radio": self.switch}).encode()
         elif url.startswith(radio.FCC_BASE):
             if url.endswith(".json"):
-                body = b'{"format":1,"built":"2026-11-29","tiles":["fm_12_10","am_12_10","fm_12_07"]}'
+                tiles = [dict(tile=tile, bytes=len(raw), sha256=radio.digest(raw))
+                         for tile, raw in self.shards.items()]
+                body = json.dumps(dict(format=2, built=self.built, tiles=tiles)).encode()
             else:
-                body = (FIX / ("amq.txt" if "/am_" in url else "fmq.txt")).read_bytes()
+                tile = Path(parts.path).stem
+                body = self.shard_errors.get(tile, self.shards[tile])
         else:
             filename = {"www.weather.gov": "CCL.js", "query.wikidata.org": "wikidata.json", "dir.xiph.org": "yp.xml",
                         "us.api.iheart.com": "iheart.json", "opml.radiotime.com": "tunein.opml",
@@ -116,6 +124,109 @@ class DirectoryTests(unittest.TestCase):
         db3, _ = self.dir.refresh(LL, sources, False, off, lambda _: None)
         self.assertNotEqual(db.dump(), db3.dump())
         self.assertGreater(len(list(self.dir.root.glob("db/*.json"))), len(prev))
+
+    def test_fcc_promotes_only_a_complete_verified_pack(self):
+        ll = (39.7, -105.2)
+        net = self.s.net
+        net.rb = radio.fixture_rows(*ll)
+
+        def refresh():
+            db, _ = self.dir.refresh(ll, ("fcc",), False, threading.Event(), lambda db: None)
+            return db.dump()
+
+        before = refresh()
+        self.assertIn(b"KVOD", before)
+        files = self.dir.root / "fcc"
+        manifest, = files.glob("*_v2.raw")
+        old = manifest.read_bytes()
+        expired = time.time() - 8 * radio.DAY
+        os.utime(manifest, (expired, expired))
+        # A correction at the same dated URL changes both shards. One succeeds
+        # while the other returns HTTP 200 with an incomplete or unrelated body.
+        fm = "fm_12_07"
+        net.shards[fm] = net.shards[fm].replace(b"KVOD", b"KNEW")
+        net.shards["am_12_07"] = net.shards["am_12_07"].replace(b"KHOW", b"KFIX")
+        expected = net.shards[fm]
+        for wrong in (b"", expected.splitlines(keepends=True)[0], b"x" * len(expected)):
+            net.shard_errors[fm] = wrong
+            self.assertEqual(refresh(), before)
+            self.assertEqual(manifest.read_bytes(), old)
+            self.assertFalse(list(files.glob("*" + radio.digest(expected) + ".raw")))
+        # Another listener can verify its own shards and advance the shared index
+        # while this area's update is broken. Its last good pack survives a restart.
+        self.dir.refresh(LL, ("fcc",), False, threading.Event(), lambda db: None)
+        self.assertNotEqual(manifest.read_bytes(), old)
+        self.dir = radio.Directory(self.s, self.discovery, fixture=False)
+        self.assertEqual(refresh(), before)
+        net.shard_errors.clear()
+        after = refresh()
+        self.assertIn(b"KNEW", after)
+        self.assertIn(b"KFIX", after)
+        self.assertNotEqual(manifest.read_bytes(), old)
+        path, = files.glob("*" + radio.digest(expected) + ".raw")
+        for wrong in (expected[:-1], b"x" * len(expected)):
+            path.write_bytes(wrong)
+            net.calls.clear()
+            self.assertEqual(refresh(), after)
+            self.assertTrue(any(u.endswith(fm + ".txt") for u, _ in net.calls))
+            self.assertEqual(path.read_bytes(), expected)
+
+    def test_fcc_rejects_unverifiable_metadata(self):
+        entry = dict(tile="fm_12_10", bytes=20, sha256="1" * 64)
+        bad = [[entry, entry], ["fm_12_10"], [dict(entry, bytes=True)], [dict(entry, bytes=0)],
+               [dict(entry, bytes=4*radio.MIB+1)], [dict(entry, sha256="../bad")]]
+        for tiles in bad:
+            with self.subTest(tiles=tiles), self.assertRaises(ValueError):
+                list(radio.fcc_tiles(json.dumps(dict(format=2, built="2026-11-29", tiles=tiles)), *LL, False))
+
+    def test_refresh_interrupts_admission_and_slow_response(self):
+        # Exercise Directory -> Fetcher -> HttpsTransport with an in-memory HTTP
+        # connection. Every trickled byte arrives within the host inactivity timeout.
+        for mode in ("admission", "trickle", "cancel", "headers"):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as root:
+                s = server(root)
+                s.net = netfetch.Fetcher()
+                directory = radio.Directory(s, self.discovery, fixture=False)
+                cancel, shutdown = threading.Event(), threading.Event()
+                conn, response = Mock(), Mock()
+                conn.sock.shutdown.side_effect = lambda _: shutdown.set()
+                def headers():
+                    if mode == "headers":
+                        cancel.set()
+                        self.assertTrue(shutdown.wait(1))
+                    return response
+                conn.getresponse.side_effect = headers
+                response.status, response.length = 200, None
+                response.getheaders.return_value = []
+                def read_chunk(size):
+                    self.assertLess(response.read1.call_count, 200, "trickled response exceeded the refresh window")
+                    self.assertLessEqual(size, 65536)
+                    if mode == "cancel":
+                        cancel.set()
+                    shutdown.wait(0.005)
+                    return b"x"
+                response.read1.side_effect = read_chunk
+                sem = s.net.host(RB).sem
+                if mode == "admission":
+                    self.assertTrue(sem.acquire(blocking=False))
+                with patch.object(radio, "REFRESH_SECONDS", 0.12), \
+                     patch.object(s.net.transport, "_resolve_proxy", return_value=None), \
+                     patch.object(s.net.transport, "_take", return_value=conn), \
+                     patch.object(s.net.transport, "_give") as pool, \
+                     self.assertRaises(radio.Cancelled):
+                    directory.refresh(LL, (), False, cancel, lambda db: None)
+                if mode == "admission":
+                    conn.request.assert_not_called()
+                    sem.release()
+                else:
+                    conn.close.assert_called_once()
+                    response.close.assert_called_once()
+                    if mode == "trickle":
+                        self.assertGreater(response.read1.call_count, 1)
+                    self.assertTrue(sem.acquire(blocking=False))
+                    sem.release()
+                pool.assert_not_called()
+                self.assertFalse(list(directory.root.rglob("*.raw")))
 
     def test_each_third_party_directory_has_both_switches(self):
         self.s.net.rb = radio.fixture_rows(39.7, -105.2)
@@ -360,6 +471,119 @@ class ServiceTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertTrue(r.ready)
         self.assertEqual(r.centre, (51, 9))
+
+    async def test_teleport_with_queued_autostore_and_horizon(self):
+        self.dispatch(dict(type="radio_setup", on=True, band="FM1", freq=97.1))
+        r = self.c.radio
+        self.s.liveaudio.capable = True
+        self.dispatch(CTL)
+        r.fix(dict(lat=LL[0], lon=LL[1]))
+        r.tick()
+        await asyncio.gather(r.worker, r.terrain)
+        await asyncio.sleep(0)
+        self.assertTrue(r.ready)
+        r.tick()
+        self.assertTrue(self.s.liveaudio.lines[-1]["voices"])
+        self.dispatch(dict(type="radio_cmd", cmd="autostore", id=5))
+        old_epoch = r.epoch
+        r.profile = object()  # a departure profile accepted between ticks
+        r.fix(dict(lat=51, lon=9))
+        self.assertGreater(r.epoch, old_epoch)
+        self.assertIsNone(r.profile)
+        self.assertFalse(self.s.liveaudio.lines[-1]["on"])
+        self.dispatch(dict(type="radio_list", id=6, band="FM1"))
+        self.assertEqual(self.sent[-1]["items"], [])
+        # Distinct frequencies make old reception visible in an autostore reply.
+        dest = radio.fixture_rows(51, 9).replace(b"97.1", b"101.1").replace(b"97.3", b"101.3")
+        db = radio.ef.radio_build_db([radio.ef.radio_parse_rb(dest)], 51, 9, "world", [], False)
+        with patch.object(r.directory, "refresh", return_value=(db, 300)):
+            r.tick()
+            self.assertNotIn("cmdId", self.sent[-1])
+            self.assertFalse(self.s.liveaudio.lines[-1]["voices"])
+            await r.worker
+            await asyncio.sleep(0)
+        self.assertTrue(r.ready)
+        r.fix(dict(lat=51.001, lon=9))
+        r.tuner = Mock(wraps=r.tuner)
+        r.tick()
+        self.assertEqual(r.tuner.method_calls[0].args[0], r.pose)
+        self.assertEqual(r.tuner.method_calls[1].args, ("autostore", 1))
+        self.assertEqual(self.sent[-1]["cmdId"], 5)
+        self.assertEqual(self.sent[-1]["presets"]["FM1"][:2], [101.1, 101.3])
+
+    async def test_delayed_synth_launch_allows_poses_and_reaps_cancelled_child(self):
+        # A real connection has identity-based ownership in LiveAudio.
+        class Conn(SimpleNamespace):
+            __hash__ = object.__hash__
+            __eq__ = object.__eq__
+
+        self.c = Conn(**vars(self.c))
+        started, release = threading.Event(), threading.Event()
+        proc = Mock()
+        proc.wait.side_effect = [subprocess.TimeoutExpired("fake", 2), 0]
+        threads = []
+        errors = []
+        def popen(*args, **kwargs):
+            threads.append(threading.get_ident())
+            if started.is_set():
+                errors.append("launch failed")
+                raise PermissionError("fake delayed retry")
+            started.set()
+            release.wait(2)
+            return proc
+        def lookup():
+            threads.append(threading.get_ident())
+            return "fake-synth"
+        child = self.s.liveaudio = liveaudio.LiveAudio(binary=lookup, popen=popen)
+        self.addCleanup(child.stop)
+        self.dispatch(dict(type="radio_setup", on=True))
+        self.assertIsNone(child.launching)
+        self.dispatch(CTL)
+        r = self.c.radio
+        r.tick()
+        try:
+            for _ in range(100):
+                if started.is_set():
+                    break
+                await asyncio.sleep(0.005)
+            self.assertTrue(started.is_set())
+            for lon in (-76.61, -76.62, -76.63):
+                await asyncio.sleep(0)
+                r.fix(dict(lat=LL[0], lon=lon))
+                r.tick()
+                self.assertEqual(r.pose[1], lon)
+            self.assertEqual(len(threads), 2)
+            self.assertNotIn(threading.get_ident(), threads)
+            self.assertIsNone(child.proc)
+            self.dispatch(dict(type="radio_setup", on=False))
+            # Re-enable the same connection before its old Popen returns.
+            self.dispatch(dict(type="radio_setup", on=True))
+            self.dispatch(CTL)
+            r.tick()
+            self.assertEqual(len(threads), 2)
+        finally:
+            release.set()
+        for _ in range(100):
+            if child.launching is None:
+                break
+            await asyncio.sleep(0.005)
+        self.assertIsNone(child.launching)
+        self.assertIsNone(child.proc)
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(child.fails[self.c], 1)
+        with patch.object(child, "clock", return_value=child.retry_at[self.c] + 1):
+            r.tick()
+            for _ in range(100):
+                if child.launching is None:
+                    break
+                await asyncio.sleep(0.005)
+        self.assertEqual(len(errors), 2)
+        self.assertEqual(child.fails[self.c], 2)
+        self.assertNotIn(threading.get_ident(), threads)
+        proc.kill.assert_called_once()
+        self.assertEqual(proc.wait.call_count, 2)
+        for pipe in (proc.stdin, proc.stdout, proc.stderr):
+            pipe.close.assert_called_once()
 
 
 class SharedChildTests(unittest.TestCase):

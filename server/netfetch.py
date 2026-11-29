@@ -50,11 +50,13 @@ import missindex
 import os
 import random
 import re
+import socket
 import ssl
 import threading
 import weakref
 import time
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 import base64
 import errno
@@ -692,6 +694,90 @@ def stale_ok(on=True):
         _quiet.on = prev
 
 
+class RequestCancelled(Exception):
+    """The caller abandoned this work. Host health and retry budgets are unaffected."""
+
+
+_window = ContextVar("fetch_window", default=None)
+
+
+class RequestWindow:
+    """An absolute monotonic deadline shared by all fetches in a refresh."""
+    def __init__(self, deadline, cancel):
+        self.deadline, self.cancel = deadline, cancel
+
+    def remaining(self):
+        left = self.deadline - time.monotonic()
+        if left <= 0 or self.cancel.is_set():
+            raise RequestCancelled
+        return left
+
+    def acquire(self, lock, timeout=None):
+        end = time.monotonic() + timeout if timeout is not None else self.deadline
+        while True:
+            left = self.remaining()
+            if lock.acquire(timeout=max(0, min(0.05, left, end - time.monotonic()))):
+                return True
+            self.remaining()
+            if timeout is not None and time.monotonic() >= end:
+                return False
+
+    @contextmanager
+    def watch_socket(self, sock):
+        # getresponse and even read1 (chunk headers/trailers) may read repeatedly
+        # inside http.client. Wake a blocked read, including a silent connection.
+        done = threading.Event()
+
+        def watch():
+            while not done.wait(max(0, min(0.05, self.deadline - time.monotonic()))):
+                if self.cancel.is_set() or time.monotonic() >= self.deadline:
+                    try:
+                        sock.shutdown(socket.SHUT_RDWR)
+                    except OSError:
+                        pass
+                    return
+
+        worker = threading.Thread(target=watch, daemon=True, name="fetch-deadline")
+        worker.start()
+        try:
+            yield
+        finally:
+            done.set()
+            worker.join()
+
+
+@contextmanager
+def request_window(deadline, cancel):
+    window = RequestWindow(deadline, cancel)
+    token = _window.set(window)
+    try:
+        yield window
+    finally:
+        _window.reset(token)
+
+
+@contextmanager
+def request_lock(lock):
+    window = _window.get()
+    if window is None:
+        lock.acquire()
+    else:
+        window.acquire(lock)
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+def _pause(sleep, seconds):
+    window = _window.get()
+    if window is None:
+        sleep(seconds)
+    else:
+        window.cancel.wait(min(seconds, window.remaining()))
+        window.remaining()
+
+
 class Backoff:
     """When a cached input's failed refresh is tried again: base_s after the first failure, twice as long after each
     further one in a row, at most max_s; ok() (an answer) starts over. Not locked: under the owner's lock.
@@ -800,7 +886,7 @@ class TokenBucket:
                 wait = self._bucket.take(self.clock(), deadline, floor)
             if wait is None or wait == 0.0:
                 return wait is not None
-            self.sleep(wait)
+            _pause(self.sleep, wait)
 
     def wait_time(self):
         with self.lock:
@@ -1065,8 +1151,12 @@ class HttpsTransport:
         else:
             log.debug("net: %s -> proxy %s:%d", url, proxy[0], proxy[1])
             key = (u.scheme, u.netloc, proxy[0], proxy[1])
+        window = _window.get()
         fresh = False                   # (once a reused connection failed: a new one)
         while True:
+            if window is not None:
+                connect_timeout = min(connect_timeout, window.remaining())
+                timeout = min(timeout, window.remaining())
             conn = None if fresh else self._take(key)
             reused = conn is not None
             if reused:                  # (this request's timeout, not the one the connection was opened with)
@@ -1104,11 +1194,17 @@ class HttpsTransport:
                         conn = http.client.HTTPSConnection(u.netloc, **kwargs)
                     else:
                         conn = http.client.HTTPConnection(u.netloc, timeout=connect_timeout)
+            cleanup = ExitStack()
             try:
-                if not reused and connect_timeout != timeout:   # (connected within connect_timeout; reads: timeout)
+                if (window is not None and conn.sock is None) or (not reused and connect_timeout != timeout):
+                    # A pooled connection can have lost its socket to Connection: close.
+                    conn.timeout = connect_timeout
                     conn.connect()
                     conn.timeout = timeout
                     conn.sock.settimeout(timeout)
+                if window is not None:
+                    conn.sock.settimeout(min(timeout, window.remaining()))
+                    cleanup.enter_context(window.watch_socket(conn.sock))
                 req_headers = dict(headers, Connection="keep-alive")
                 if proxy is not None and u.scheme == "http":
                     phost, pport, puser, ppass = proxy
@@ -1120,6 +1216,9 @@ class HttpsTransport:
                 else:
                     conn.request(getattr(_body_cap, "method", "GET"), path, headers=req_headers)
                 r = conn.getresponse()
+                if window is not None:
+                    cleanup.callback(r.close)
+                    window.remaining()
                 ioprofiler.headers_received()
                 rh = {k.lower(): v for k, v in r.getheaders()}
                 if r.status == 200 and (headers or {}).get("Range") and \
@@ -1132,7 +1231,18 @@ class HttpsTransport:
                     conn.close()
                     return r.status, rh, b""
                 cap = getattr(_body_cap, "n", None)
-                body = r.read() if cap is None else r.read(cap + 1)     # (Fetcher.get's max_bytes: one byte past)
+                if window is None:
+                    body = r.read() if cap is None else r.read(cap + 1)
+                else:
+                    data = bytearray()
+                    while cap is None or len(data) <= cap:
+                        window.remaining()
+                        chunk = r.read1(65536 if cap is None else min(65536, cap + 1 - len(data)))
+                        if not chunk:
+                            break
+                        data.extend(chunk)
+                    window.remaining()
+                    body = bytes(data)
                 if cap is not None and len(body) <= cap and r.length:
                     # (a bounded read ends short at EOF without IncompleteRead: the declared length not met)
                     raise http.client.IncompleteRead(body, r.length)
@@ -1142,6 +1252,8 @@ class HttpsTransport:
                     return out
             except (http.client.HTTPException, OSError):
                 conn.close()
+                if window is not None:
+                    window.remaining()
                 if not reused:          # a fresh connection failed: that is the attempt's result (the
                     raise               # Fetcher retries through the bucket, with backoff)
                 fresh = True            # the server may have closed the idle keep-alive connection: reconnect once
@@ -1149,6 +1261,15 @@ class HttpsTransport:
             except BaseException:       # (not given back half read)
                 conn.close()
                 raise
+            finally:
+                cleanup.close()
+            if window is not None:
+                # The watcher has joined. Never pool a socket it shut down as the read finished.
+                try:
+                    window.remaining()
+                except RequestCancelled:
+                    conn.close()
+                    raise
             self._give(key, conn)
             return out
 
@@ -1406,7 +1527,7 @@ class SharedGate:
             slot = self._gate.slot()
             if slot is not None or self.clock() >= deadline:
                 return slot
-            self.sleep(SHARED_POLL_S)
+            _pause(self.sleep, SHARED_POLL_S)
 
     def acquire(self, kind, max_wait, url=None, host=None):
         """A slot and a token for one request: (the slot: release() it after the request, the seconds waited for
@@ -1434,7 +1555,7 @@ class SharedGate:
                     raise RateLimited(f"{host}: rate limited for {s:.1f} s (shared)", url, host, retry_after=s)
                 raise Deferred(f"{host}: bucket low (shared), {kind} dropped", url, host)
             if s > 0:
-                self.sleep(s)
+                _pause(self.sleep, s)
         except BaseException:
             self.release(fd)
             raise
@@ -1652,23 +1773,23 @@ class Fetcher:
 
     def _acquire_now(self, h, url, kind):
         p = h.policy
-        if kind == "urgent":
-            sem = h.urgent_sem if h.urgent_sem.acquire(blocking=False) else h.sem
-            if sem is h.sem and not h.sem.acquire(timeout=p.max_wait):
-                raise RateLimited(f"{h.name}: no free request slot within {p.max_wait:.0f} s", url, h.name)
-            if not h.bucket.take(p.max_wait):
+        if kind in ("urgent", "demand"):
+            window = _window.get()
+            if kind == "urgent" and h.urgent_sem.acquire(blocking=False):
+                sem = h.urgent_sem
+            else:
+                sem = h.sem
+                acquired = sem.acquire(timeout=p.max_wait) if window is None else window.acquire(sem, p.max_wait)
+                if not acquired:
+                    raise RateLimited(f"{h.name}: no free request slot within {p.max_wait:.0f} s", url, h.name)
+            try:
+                if not h.bucket.take(p.max_wait, floor=0.0 if kind == "urgent" else URGENT_TOKENS):
+                    wait = h.bucket.wait_time()
+                    raise RateLimited(f"{h.name}: rate limited for {wait:.1f} s", url, h.name, retry_after=wait)
+            except BaseException:
                 sem.release()
-                wait = h.bucket.wait_time()
-                raise RateLimited(f"{h.name}: rate limited for {wait:.1f} s", url, h.name, retry_after=wait)
+                raise
             return sem
-        if kind == "demand":
-            if not h.sem.acquire(timeout=p.max_wait):
-                raise RateLimited(f"{h.name}: no free request slot within {p.max_wait:.0f} s", url, h.name)
-            if not h.bucket.take(p.max_wait, floor=URGENT_TOKENS):
-                h.sem.release()
-                wait = h.bucket.wait_time()
-                raise RateLimited(f"{h.name}: rate limited for {wait:.1f} s", url, h.name, retry_after=wait)
-            return h.sem
         if not h.sem.acquire(blocking=False):
             self._bump(h, "deferred")
             raise Deferred(f"{h.name}: busy, {kind} dropped", url, h.name)
@@ -1726,6 +1847,9 @@ class Fetcher:
         return self._get(url, "demand", None, None, 0, head=True)
 
     def _get(self, url, kind, headers, lane, max_bytes=None, head=False):
+        window = _window.get()
+        if window is not None:
+            window.remaining()
         h, probe = self._admit(url, kind, lane)
         p = h.policy
         if p.max_bytes is not None:
@@ -1740,7 +1864,7 @@ class Fetcher:
             for attempt in range(attempts):
                 if attempt:
                     self._bump(h, "retries")
-                    self.sleep(self._backoff(p, attempt - 1))
+                    _pause(self.sleep, self._backoff(p, attempt - 1))
                     ok, probe2, wait = h.breaker.allow()   # another worker may have opened it meanwhile
                     if not ok:
                         self._bump(h, "unavailable")
@@ -1763,12 +1887,16 @@ class Fetcher:
                         _body_cap.n = max_bytes
                         _body_cap.method = "HEAD" if head else "GET"
                         try:
+                            if window is not None:
+                                window.remaining()
                             status, rh, body = ioprofiler.request(
                                 self.transport, url, hd,
                                 p.timeout if p.connect_timeout is None else (p.connect_timeout, p.timeout))
                         finally:
                             _body_cap.n = None
                             _body_cap.method = "GET"
+                        if window is not None:
+                            window.remaining()
                         wire = body
                         if max_bytes is not None and len(wire or b"") > max_bytes:
                             raise TooLarge(f"{url}: body past {max_bytes} bytes", url, h.name, status=status)
@@ -1795,7 +1923,7 @@ class Fetcher:
                     if TEST_MBPS > 0 or TEST_LATENCY_S > 0:       # (testing: a slow connection)
                         want = TEST_LATENCY_S + (len(wire or b"") / (TEST_MBPS * 1e6) if TEST_MBPS > 0 else 0.0)
                         if want > elapsed:
-                            time.sleep(want - elapsed)
+                            _pause(time.sleep, want - elapsed)
                             elapsed = want
                     if wire and len(wire) >= RATE_MIN_BYTES and elapsed > 0:
                         with self._lock:

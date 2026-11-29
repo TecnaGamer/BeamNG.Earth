@@ -160,7 +160,9 @@ class LiveAudioTest(unittest.TestCase):
             time.sleep(0.02)
         self.assertIsNone(self.la.proc)
         self.assertEqual(c.states("failed"), [], "its own end is not a failure")
+        messages = len(c.sent)
         self.la.on_message(c, {"mode": "live"})
+        self.assertTrue(c.wait(messages + 1))
         self.assertEqual(len(self.started), 2, "Live later: a new child at once")
 
     def test_a_child_not_reading_never_blocks(self):
@@ -220,10 +222,11 @@ class LiveAudioTest(unittest.TestCase):
         self.la.on_message(c, {"mode": "live"})
         self.assertEqual(len(self.started), n, "then the files until the setting changes")
         self.la.on_message(c, {"mode": "prerecorded"})
+        messages = len(c.sent)
         self.la.on_message(c, {"mode": "live"})
+        self.assertTrue(c.wait(messages + 1))
         self.assertEqual(len(self.started), n + 1, "pre-recorded and back: tried again")
         # live for a minute, then a failure: its retries again
-        self.assertTrue(c.wait(len(c.sent) + 1))
         time.sleep(0.2)
         self.clock.t += liveaudio.LIVE_RESET_S + 1
         self.assertIn("5 s", die_once()["reason"])
@@ -270,12 +273,14 @@ class LiveAudioTest(unittest.TestCase):
         la = liveaudio.LiveAudio(call=lambda fn, *a: fn(*a), binary="weathersynth", popen=popen, clock=self.clock)
         c = Conn()
         la.on_message(c, {"mode": "live"})
+        self.assertTrue(c.wait(1))
         self.assertEqual(len(calls), 1)
         self.assertIn("trying again in 5 s", c.sent[-1]["reason"])
         la.on_message(c, {"mode": "live"})
         self.assertEqual(len(calls), 1)
         self.clock.t += 5.1
         la.on_message(c, {"mode": "live"})
+        self.assertTrue(c.wait(2))
         self.assertEqual(len(calls), 2)
 
     def test_no_binary_off_once(self):
@@ -283,6 +288,7 @@ class LiveAudioTest(unittest.TestCase):
         c = Conn()
         la.on_message(c, {"mode": "live"})
         la.on_message(c, {"mode": "live"})
+        self.assertTrue(c.wait(1))
         self.assertEqual(len(c.sent), 1)
         check_state(self, c.sent[0])
         self.assertEqual(c.sent[0]["state"], "off")

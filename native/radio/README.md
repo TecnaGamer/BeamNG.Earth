@@ -58,19 +58,26 @@ replace `radio-fcc/manifest.json` atomically. The server reads it from the confi
 An example manifest is
 
 ```json
-{"format":1,"built":"2026-11-29","tiles":["am_12_10","fm_12_10"]}
+{"format":2,"built":"2026-11-29","tiles":[
+  {"tile":"am_12_07","bytes":1684,"sha256":"8e172cef3a0a5d8dce2816e6dbd390b0356b587ccb5dfc06cf62e8c96de89b0a"},
+  {"tile":"fm_12_07","bytes":1892,"sha256":"b32c0fd28db0338edc9f629fa61885509cad3f4eee29205bbaf6a04c131c972c"}
+]}
 ```
 
 Each listed file is `radio-fcc/<built>/<tile>.txt`. Its tile name is `fm_YY_XX` or `am_YY_XX` with two
 decimal digits per index. YY is floor((latitude + 90) / 10), clamped to 0–17. XX is floor((longitude + 180) / 10)
-with longitude wrapped to [−180, 180). Omit empty tiles. A tile contains the public FCC list=4 pipe rows for
-that band and transmitter cell, one per line, in facility/call order. Use the S7 FM/AM field layout illustrated in
+with longitude wrapped to [−180, 180). List each nonempty tile once. `bytes` is the exact positive file length
+and `sha256` is the lowercase hexadecimal SHA-256 of those same bytes, including line endings, before HTTP
+compression. A tile contains the public FCC list=4 pipe rows for that band and transmitter cell, one per line,
+in facility/call order. Use the S7 FM/AM field layout illustrated in
 `tests/fixtures/sources/fmq.txt` and `amq.txt`. UTF-8 and Latin-1 input are accepted. The manifest cap is
 128 KiB. Each shard holds at most 16,384 records within 4 MiB for FM or 8 MiB for AM.
 
 The reader intersects nearby shards with the 230 km listening area and includes AM out to 1,400 km at night.
-It uses the same manifest build for the whole refresh. Manifest freshness is seven days. A cached pack can
-supply a stale answer for up to 60 days. A missing pack leaves the other enabled sources available.
+It verifies length and digest on downloads and disk reads. Shard cache keys include the expected digest.
+A listening area adopts a manifest after all its selected shards verify. A failed update keeps its previous
+verified pack. Manifest freshness is seven days. A cached pack can supply a stale answer for up to 60 days.
+A missing pack leaves the other enabled sources available.
 
 ## Server controls and test mode
 

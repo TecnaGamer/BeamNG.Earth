@@ -1,6 +1,6 @@
 """Earth Radio's per-connection directory, cached terrain and shared synth plumbing.
 
-Network work runs in POOL. Only directory endpoints listed here may be asked. Station URLs
+Directory refreshes run in a dedicated worker pool. Only directory endpoints listed here may be asked. Station URLs
 remain inside the native catalogue and travel only to the synth. See native/radio/README.md
 for the weekly FCC pack and the switches used by the optional third-party directories.
 """
@@ -27,11 +27,13 @@ import pagesdata
 
 log = logging.getLogger("earthd.radio")
 ef = fast.native(668, "Earth Radio")
+DIRECTORY_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="radio-directory")
 POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="radio")
 TEST = os.environ.get("BNE_RADIO_TEST", "")
 OFFICIAL = ("fcc", "wikidata", "icecast", "wb")
 THIRD_PARTY = ("radiogarden", "tunein", "iheart", "streamtheworld")
 BANDS = ("FM1", "FM2", "AM", "WB")
+REFRESH_SECONDS = 60
 DAY = 86400
 MIB = 1 << 20
 CAP = {"rb": 8*MIB, "fcc": 8*MIB, "wd": 4*MIB, "yp": 32*MIB, "nwr": 4*MIB,
@@ -95,7 +97,7 @@ class Discovery:
         self.until = 0
         self.pending = None
 
-    def get(self):
+    def get(self, guard=None):
         with self.lock:
             if time.monotonic() < self.until:
                 return self.names
@@ -103,7 +105,12 @@ class Discovery:
                 self.pending = threading.Event()
                 threading.Thread(target=self._lookup, daemon=True, name="radio-dns").start()
             pending = self.pending
-        pending.wait(3)
+        if guard is None:
+            pending.wait(3)
+        else:
+            end = time.monotonic() + 3
+            while time.monotonic() < end and not pending.wait(min(0.05, guard())):
+                pass
         return self.names
 
     def _lookup(self):
@@ -131,6 +138,7 @@ class Request:
     kind: str
     url: str
     cap: int = 0
+    sha256: str = ""  # FCC shards use the manifest length as their cap.
 
     def __post_init__(self):
         parts = urlsplit(self.url)
@@ -144,7 +152,7 @@ class Request:
     def key(self):
         # Mirrors serve the same directory with the same parameters.
         url = self.url.split(".api.radio-browser.info", 1)[1] if self.kind == "rb" else self.url
-        return "v1_" + digest(url.encode())
+        return "v1_" + digest(url.encode()) + ("_" + self.sha256 if self.sha256 else "")
 
 
 def plan(lat, lon, sources, country, rb_host):
@@ -172,7 +180,7 @@ def plan(lat, lon, sources, country, rb_host):
 
 def fcc_tiles(raw, lat, lon, night, far_centre=None):
     manifest = json.loads(raw)
-    if not isinstance(manifest, dict) or manifest.get("format") != 1:
+    if not isinstance(manifest, dict) or manifest.get("format") != 2:
         raise ValueError("unknown FCC pack format")
     built = manifest.get("built")
     tiles = manifest.get("tiles")
@@ -182,19 +190,26 @@ def fcc_tiles(raw, lat, lon, night, far_centre=None):
         raise ValueError("oversize FCC tile index")
     # Each tile covers 10 degrees. Its centre is within 790 km of any point in it.
     nearby = []
-    for tile in tiles:
-        if isinstance(tile, str) and re.fullmatch(r"(fm|am)_([0-9]{2})_([0-9]{2})", tile):
-            band, y, x = tile.split("_")
-            if int(y) >= 18 or int(x) >= 36:
-                continue
-            far = band == "am" and night
-            centre = far_centre if far and far_centre is not None else (lat, lon)
-            d = ef.radio_distance(centre, (-85 + 10 * int(y), -175 + 10 * int(x)))
-            # The far-AM set is reused within 300 km of its own centre.
-            if d <= 790 + (1400 + 300 if far else 230):
-                nearby.append((d, tile))
-    for _, tile in sorted(set(nearby)):
-        yield Request("fcc", f"{FCC_BASE}/{built}/{tile}.txt", (8 if tile.startswith("am") else 4)*MIB)
+    seen = set()
+    for entry in tiles:
+        if not isinstance(entry, dict):
+            raise ValueError("invalid FCC tile entry")
+        tile, size, sha = entry.get("tile"), entry.get("bytes"), entry.get("sha256")
+        if not isinstance(tile, str) or not re.fullmatch(r"(fm|am)_[0-9]{2}_[0-9]{2}", tile):
+            raise ValueError("invalid FCC tile name")
+        band, y, x = tile.split("_")
+        if (tile in seen or int(y) >= 18 or int(x) >= 36 or type(size) is not int
+                or not 0 < size <= (8 if band == "am" else 4)*MIB
+                or not isinstance(sha, str) or not re.fullmatch("[0-9a-f]{64}", sha)):
+            raise ValueError("invalid FCC shard metadata")
+        seen.add(tile)
+        far = band == "am" and night
+        centre = far_centre if far and far_centre is not None else (lat, lon)
+        d = ef.radio_distance(centre, (-85 + 10 * int(y), -175 + 10 * int(x)))
+        if d <= 790 + (1400 + 300 if far else 230):
+            nearby.append((d, tile, size, sha))
+    for _, tile, size, sha in sorted(nearby)[:32]:
+        yield Request("fcc", f"{FCC_BASE}/{built}/{tile}.txt", size, sha)
 
 
 def fixture_rows(lat, lon):
@@ -204,8 +219,7 @@ def fixture_rows(lat, lon):
                        for i, (freq, file) in enumerate(((97.1, "tone.mp3"), (97.3, "tone.aac")), 1)]).encode()
 
 
-class Cancelled(Exception):
-    pass
+Cancelled = netfetch.RequestCancelled
 
 
 class Directory:
@@ -304,6 +318,9 @@ class Directory:
         path = self.root / req.kind / (req.key + (".zst" if yp else ".raw"))
         cap = req.cap + (1 << 20 if yp else 0)
 
+        def verified(body):
+            return not req.sha256 or (len(body) == req.cap and digest(body) == req.sha256)
+
         def cached(days):
             old = self.read(path, cap, days)
             if yp and old is not None:
@@ -314,7 +331,7 @@ class Directory:
                     return ef.zstd_unpack(old[4:], size)
                 except ValueError:
                     return None
-            return old
+            return old if old is not None and verified(old) else None
 
         stale = cache.RADIO_KEEP_DAYS[req.kind]
         fresh = cache.RADIO_FRESH_DAYS[req.kind]
@@ -345,11 +362,15 @@ class Directory:
                     body = self.net.get(req.url, kind="demand", max_bytes=req.cap).body
             if len(body) > req.cap:
                 raise ValueError("radio directory over its cap")
+            guard()
+            if not verified(body):
+                raise ValueError("FCC shard integrity check failed")
             if validate is not None:
                 validate(body)             # malformed input must never replace a good cached copy
+            guard()
             self.save(path, len(body).to_bytes(4, "big") + ef.zstd_pack(body, 1) if yp else body)
             return body
-        except (ValueError, OSError) as e:
+        except (ValueError, RecursionError, OSError) as e:
             if req.kind == "rb":
                 self.discovery.failed(urlsplit(req.url).hostname)
             log.debug("radio %s directory: %r", req.kind, e)
@@ -389,14 +410,80 @@ class Directory:
             self.save(path, len(index).to_bytes(4, "big") + ef.zstd_pack(index, 1))
         return parsed
 
+    def fcc_pack(self, req, centre, night, far_centre, guard, disk_only, budget, memo):
+        """Return rows from one verified manifest and keep its predecessor usable on failure."""
+        folder = self.root / "fcc"
+        index = folder / (req.key + "_v2.raw")
+        region = (snap(*centre, 1), night, snap(*(far_centre or centre), 1) if night else None)
+        local = folder / (req.key + "_" + digest(json.dumps(region).encode()) + ".raw")
+        keep = cache.RADIO_KEEP_DAYS["fcc"]
+
+        def assemble(body, cached_only):
+            if body is None:
+                return None
+            try:
+                tiles = list(fcc_tiles(body, *centre, night, far_centre))
+                size = len(body) + sum(tile.cap for tile in tiles)
+                if size > budget:
+                    raise ValueError("too much FCC data in one refresh")
+                pack = []
+                for tile in tiles:
+                    guard()
+                    shard = self.raw(tile, guard, cached_only)
+                    if shard is None:
+                        return None
+                    key = ("fcc", tile.key, tile.sha256)
+                    am = "/am_" in tile.url
+                    if key not in memo:
+                        memo[key] = ef.radio_parse_fcc(shard, am)
+                    pack.append((key, am, memo[key]))
+                return size, digest(body), pack
+            except (ValueError, RecursionError):
+                return None
+
+        old = self.read(local, req.cap, keep)
+
+        def cached_pack():
+            # Another area's successful update may have advanced the shared index.
+            pack = assemble(old, True)
+            if pack is None:
+                shared = self.read(index, req.cap, keep)
+                if shared != old:
+                    pack = assemble(shared, True)
+            return pack
+
+        if disk_only:
+            return cached_pack(), False
+
+        body = self.read(index, req.cap, cache.RADIO_FRESH_DAYS["fcc"])
+        pack = assemble(body, False)
+        if pack is None:
+            guard()
+            try:
+                with netfetch.stale_ok():
+                    fresh = self.net.get(req.url, kind="demand", max_bytes=req.cap).body
+                guard()
+                if len(fresh) <= req.cap and fresh != body:
+                    pack = assemble(fresh, False)
+                    if pack is not None:
+                        guard()
+                        body = fresh
+                        self.save(index, body)
+            except OSError as e:
+                log.debug("radio FCC manifest: %r", e)
+        if pack is not None:
+            if old != body:
+                guard()
+                self.save(local, body)
+            return pack, False
+        return cached_pack(), True
+
     def refresh(self, centre, sources, night, cancel, publish_cached, publish_sources=None, far_centre=None):
+        with netfetch.request_window(time.monotonic() + REFRESH_SECONDS, cancel) as window:
+            return self._refresh(centre, sources, night, window.remaining, publish_cached, publish_sources, far_centre)
+
+    def _refresh(self, centre, sources, night, guard, publish_cached, publish_sources, far_centre):
         lat, lon = centre
-        end = time.monotonic() + 60
-
-        def guard():
-            if cancel.is_set() or time.monotonic() >= end:
-                raise Cancelled
-
         guard()
         country = "" if self.fixture else (self.server.country_at(lat, lon) or "")
         area = ("japan" if country == "JP" else "americas" if -170 <= lon <= -30
@@ -422,7 +509,7 @@ class Directory:
         memo = {}   # identical raw inputs in the stale and revalidation passes share their parsed rows
 
         def collect(stale_only):
-            hosts = () if offline or stale_only else self.discovery.get()
+            hosts = () if offline or stale_only else self.discovery.get(guard)
             host = hosts[0] if hosts else "all.api.radio-browser.info"
             requests = plan(lat, lon, sources, country, host)
             rows, inputs = [], []
@@ -457,13 +544,18 @@ class Directory:
             calls = []
             for req in requests:
                 if req.kind == "fcc":
-                    parts = load(req, lambda body: list(fcc_tiles(body, lat, lon, night, far_centre)))
-                    for tile in (parts or [])[:32]:
-                        am = "/am_" in tile.url
-                        result = load(tile, ef.radio_parse_fcc, am)
-                        if result is not None:
-                            rows.append(result)
-                            calls.extend((c, am, town) for c, town in result.nearby(lat, lon))
+                    pack, retry = self.fcc_pack(req, centre, night, far_centre, guard, stale_only,
+                                                80*MIB - raw_size, memo)
+                    missing = missing or retry or pack is None
+                    if pack is None:
+                        continue
+                    size, manifest_sha, shards = pack
+                    raw_size += size
+                    inputs.append(("fcc", req.key, manifest_sha))
+                    for key, am, result in shards:
+                        inputs.append(key)
+                        rows.append(result)
+                        calls.extend((c, am, town) for c, town in result.nearby(lat, lon))
                 elif req.kind == "rb":
                     parsed = load(req, ef.radio_parse_rb)
                     if parsed is None and len(hosts) > 1:
@@ -533,6 +625,7 @@ class Directory:
         if cached is not None:
             publish_cached(cached[0])
         db, missing = collect(False)
+        guard()
         return db, (300 if missing else cdn.SWITCH_TTL_S)
 
 
@@ -630,19 +723,23 @@ class RadioService:
         self.ready = False
         self.refresh_at = 0
 
+    def _clear_catalogue(self):
+        self.restore = (self.state["band"], self.state["freq"])
+        self.tuner.set_db(ef.radio_build_db([], 0, 0, "world", [], False))
+        self.tuner.stream_status([])
+        self._restore()
+        self.click_cancel.set()
+        self.clicked = None
+        self.synth.radio_line(self.conn, {"on": False})
+        self.last_synth = None
+        self.ready = False
+
     def _sources_allowed(self, epoch, sources):
         if not self.on or epoch != self.epoch:
             return
         if self.effective.difference(sources):
             # Stop revoked stations even when fetching the replacement catalogue fails.
-            self.restore = (self.state["band"], self.state["freq"])
-            self.tuner = ef.RadioTuner()
-            self._restore()
-            self.click_cancel.set()
-            self.clicked = None
-            self.synth.radio_line(self.conn, {"on": False})
-            self.last_synth = None
-            self.ready = False
+            self._clear_catalogue()
         self.effective = frozenset(sources)
 
     def stop(self):
@@ -661,8 +758,10 @@ class RadioService:
 
     def fix(self, msg):
         if self.on and point(msg.get("lat"), msg.get("lon")):
-            if self.worker is not None and self.pose and ef.radio_distance(self.pose[:2], (msg["lat"], msg["lon"])) > 2:
+            if self.pose and ef.radio_distance(self.pose[:2], (msg["lat"], msg["lon"])) > 2:
                 self._invalidate()
+                self.profile = self.horizon_centre = self.far_centre = None
+                self._clear_catalogue()
             self.pose = (msg["lat"], msg["lon"], number(msg.get("speed"), 0, 0, 1000))
             self.pose_at = self.clock()
 
@@ -693,7 +792,6 @@ class RadioService:
             return
         self.cmd_id = ident
         self.commands.append((ident, cmd, number(msg.get("arg"), 1, -10000, 10000)))
-        self.restore = None
 
     def list(self, msg):
         ident, band = msg.get("id"), msg.get("band")
@@ -774,7 +872,7 @@ class RadioService:
                     log.debug("radio refresh: %r", e)
 
         self.refresh_at = math.inf
-        self.worker = loop.run_in_executor(POOL, self.directory.refresh, self.centre, self.sources, night,
+        self.worker = loop.run_in_executor(DIRECTORY_POOL, self.directory.refresh, self.centre, self.sources, night,
                                            self.cancel, cached, sources_allowed, self.far_centre)
         self.worker.add_done_callback(done)
 
@@ -829,12 +927,21 @@ class RadioService:
             self._database(self.pose[:2], utc, now)
             self._horizon(self.pose[:2], now)
         reply = {}
-        if self.commands:
+        # Seek, scan and autostore measure reception at the current fix. Keep their
+        # order in the command queue while the destination catalogue is loading.
+        station_command = self.commands and self.commands[0][1] in ("seek", "scan", "autostore")
+        dt = now - self.last_tick
+        if self.commands and (not station_command or self.ready):
             ident, cmd, arg = self.commands.pop(0)
+            if station_command and pose is not None:
+                self.tuner.update(pose, dt, int(utc * 1000), ctl.get("tunnel", False),
+                                  self.profile, self.realism == "clean")
+                pose, dt, self.profile = None, 0, None
+            self.restore = None
             reply = json.loads(self.tuner.command(cmd, arg))
             reply["cmdId"] = ident
-        state, line, uuid = self.tuner.update(pose, now - self.last_tick, int(utc * 1000),
-                                              ctl.get("tunnel", False), self.profile, self.realism == "clean")
+        state, line, uuid = self.tuner.update(pose, dt, int(utc * 1000), ctl.get("tunnel", False),
+                                              self.profile, self.realism == "clean")
         self.profile = None
         self.last_tick = now
         powered = live_ctl and ctl["power"] and ctl["inVeh"] and ctl["ign"] in ("on", "acc")
