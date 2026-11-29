@@ -2,6 +2,10 @@
 //! connections. No socket or system resolver is used here. Only this module
 //! constructs the address tokens consumed by the stream transport.
 mod idna;
+#[cfg(feature = "stream")]
+mod system;
+#[cfg(feature = "stream")]
+pub use system::SystemResolver;
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
