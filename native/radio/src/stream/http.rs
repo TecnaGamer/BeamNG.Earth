@@ -135,6 +135,10 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         }
         self.idle.push_back(wire);
     }
+    /// Wait on the transport's clock (an HLS reload), waking early on stop.
+    pub(super) fn pause(&self, span: Duration) -> io::Result<()> {
+        self.wait_until(self.transport.now() + span)
+    }
     fn wait_until(&self, until: Instant) -> io::Result<()> {
         loop {
             self.slot.cancel.check()?;

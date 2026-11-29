@@ -16,6 +16,18 @@ cargo test --locked --all-features       # no network: the TLS test writes a Cli
 cargo run --release --locked --features stream --example depsize   # the size the stream crates add (S0_DEPS.md)
 ```
 
+## Station opens (S6)
+
+`stream::station::play` runs one station open on its slot thread for weathersynth's live process: the voice's URLs in
+order (at most 4), each through `Attempt::get` (urlrule on every hop), then sniff, pls / m3u (each entry checked),
+HLS (master, media, segments from the live edge; TS demuxed to ADTS, packed audio's ID3 tag dropped; encrypted or
+fMP4 refused), ICY metadata removed (titles cleaned into the `Report`), and the decoder into the slot's ring. A URL
+that never reaches the decoder moves on to the next; reasons are a fixed vocabulary (`Reason`), never peer text.
+`stream::slot::Tap` is the audio worker's handle on one connect generation: `try_pull` / `try_status` only try the
+PCM lock and never allocate. `stream::fixture` serves the same path offline from files read into memory once (tests,
+`radio-probe --fixture`, `live-serve --radio-fixture`): a name grammar, no disk access after the start, and a
+resolver that answers one public address that is never dialled.
+
 ## Directory and tuner limits
 
 Request radio-browser pages of at most 5,000 rows. The parser also accepts cached

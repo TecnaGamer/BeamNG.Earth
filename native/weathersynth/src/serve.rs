@@ -10,6 +10,11 @@
 //! its lines stop for HEARTBEAT_S (a hung game), and in Pre-recorded mode.
 //!
 //!   weathersynth live-serve [--thunder grains|grains:PATH|procedural|files:DIR] [--seed N] [--buffer FRAMES (default 256)]
+//!                           [--radio-fixture DIR]
+//!
+//! Earth Radio (feature `radio`, radiolive.rs): the server's `{"radio": ...}` lines on the same stdin, mixed into the
+//! same output stream; the state line gains a `radio` part. The linger rule counts a radio that is on like a Live
+//! line. `--radio-fixture DIR` (tests, BNE_RADIO_TEST=fixture): every station is served from DIR's files, offline.
 
 use crate::live::Controls;
 use crate::proto::Msg;
@@ -234,10 +239,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let rname = renderer.name();
     let bus = Arc::new(Bus::new());
     let (silent, _) = mix_for(None, true);
+    #[cfg(feature = "radio")]
+    let mut radio = {
+        let net = match get("--radio-fixture") {
+            Some(dir) => crate::radiolive::Net::Fixture(
+                radio::stream::fixture::FixtureTransport::load(std::path::Path::new(&dir), true)
+                    .unwrap_or_else(|e| fail(format!("--radio-fixture {dir}: {e}"))),
+            ),
+            None => crate::radiolive::Net::System,
+        };
+        crate::radiolive::RadioLive::new(net, seed as u32 ^ 0x5241_4449)
+    };
+    #[cfg(feature = "radio")]
+    let extra = Some(radio.factory());
+    #[cfg(not(feature = "radio"))]
+    let extra: Option<crate::audio::SourceFactory> = None;
+    #[cfg(not(feature = "radio"))]
+    let mut radio_ignored = 0u64;
     // the first open tried again after OPEN_RETRY_S (a device busy at the game's own start)
     let mut tries = 0;
     let mut out = loop {
-        match crate::audio::open(seed, crate::audio::Mix { rain: silent, thunder: 0.0, rain_rec: false, rain_vol: None, roof_near: 0.0, enclosed: true }, bus.clone(), buffer) {
+        match crate::audio::open(seed, crate::audio::Mix { rain: silent, thunder: 0.0, rain_rec: false, rain_vol: None, roof_near: 0.0, enclosed: true }, bus.clone(), buffer, extra.clone()) {
             Ok(o) => break o,
             Err(e) if tries < OPEN_RETRY_S.len() => {
                 eprintln!("live-serve: audio device: {e}; trying again in {} s", OPEN_RETRY_S[tries]);
@@ -284,8 +306,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let stdout = std::io::stdout();
     loop {
         match rx.recv_timeout(Duration::from_millis(50)) {
-            Ok(line) => match crate::proto::msg(line.trim_end()) {
-                Ok(m) => {
+            Ok(line) => match crate::proto::line(line.trim_end()) {
+                Ok(crate::proto::Line::Weather(m)) => {
                     for th in &m.thunders {
                         bus.offer(th);
                     }
@@ -294,6 +316,32 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     }
                     last = Some(m);
                     last_at = Instant::now();
+                }
+                Ok(crate::proto::Line::Radio(j)) => {
+                    #[cfg(feature = "radio")]
+                    match crate::radiolive::parse(&j) {
+                        Ok(r) => {
+                            // (the linger rule: a radio that is on keeps the process like a Live line)
+                            if r.on {
+                                live_at = Instant::now();
+                            }
+                            radio.apply(r, Instant::now());
+                        }
+                        Err(e) => {
+                            radio.bad_lines += 1;
+                            if radio.bad_lines <= 5 {
+                                eprintln!("live-serve: a bad radio line: {e}");
+                            }
+                        }
+                    }
+                    #[cfg(not(feature = "radio"))]
+                    {
+                        let _ = j;
+                        radio_ignored += 1;
+                        if radio_ignored == 1 {
+                            eprintln!("live-serve: radio lines ignored (built without the radio feature)");
+                        }
+                    }
                 }
                 Err(e) => {
                     bad_lines += 1;
@@ -305,6 +353,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break, // EOF: the server stopped us
         }
+        #[cfg(feature = "radio")]
+        radio.tick(Instant::now());
         if linger_over(live_at.elapsed().as_secs_f64()) {
             eprintln!("live-serve: no Live line for {LINGER_S:.0} s; ending");
             break;
@@ -364,7 +414,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             drop(out);
             // (a little longer after each trouble in a row: a loaded machine gets time to settle)
             std::thread::sleep(Duration::from_millis(200 * trouble_run.clamp(1, 5) as u64));
-            out = crate::audio::open(seed, crate::audio::Mix { rain, thunder, rain_rec: last.as_ref().map(|m| m.rain_rec).unwrap_or(false), rain_vol: last.as_ref().and_then(|m| m.rain_vol), roof_near: last.as_ref().map(|m| m.roof_near).unwrap_or(0.0), enclosed: last.as_ref().map(|m| m.enclosed).unwrap_or(true) }, bus.clone(), buffer)
+            out = crate::audio::open(seed, crate::audio::Mix { rain, thunder, rain_rec: last.as_ref().map(|m| m.rain_rec).unwrap_or(false), rain_vol: last.as_ref().and_then(|m| m.rain_vol), roof_near: last.as_ref().map(|m| m.roof_near).unwrap_or(0.0), enclosed: last.as_ref().map(|m| m.enclosed).unwrap_or(true) }, bus.clone(), buffer, extra.clone())
                 .unwrap_or_else(|e| fail(format!("audio device (reopening): {e}")));
             base_underruns = None;
         }
@@ -388,8 +438,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let (rl, rm) = bus.render_ms();
             let ready = ready_json(&bus.ready());
             let skipped = bus.skipped();
+            #[cfg(feature = "radio")]
+            let radio_part = format!(",\"radio\":{}", radio.state_json());
+            #[cfg(not(feature = "radio"))]
+            let radio_part = String::new();
             let line = format!(
-                "{},\"reopens\":{reopens},\"skipped\":{skipped},\"xruns\":{xruns_total},\"bufferAsked\":{buffer},\"renderMsLast\":{rl:.0},\"renderMsMax\":{rm:.0},\"limited\":{},\"thunderSets\":{sets_json},\"rainSets\":{rain_sets},\"readyThunders\":{ready}}}",
+                "{},\"reopens\":{reopens},\"skipped\":{skipped},\"xruns\":{xruns_total},\"bufferAsked\":{buffer},\"renderMsLast\":{rl:.0},\"renderMsMax\":{rm:.0},\"limited\":{},\"thunderSets\":{sets_json},\"rainSets\":{rain_sets},\"readyThunders\":{ready}{radio_part}}}",
                 &line[..line.len() - 1],
                 out.limited.load(std::sync::atomic::Ordering::Relaxed)
             );
@@ -399,7 +453,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
     }
-    // fade out (LiveRain and the thunder gain follow the silent mix), then stop
+    // fade out (LiveRain and the thunder gain follow the silent mix; the radio's slots close and it fades), then stop
+    #[cfg(feature = "radio")]
+    radio.stop_all(Instant::now());
     if let Ok(mut mx) = out.mix.lock() {
         *mx = crate::audio::Mix { rain: silent, thunder: 0.0, rain_rec: false, rain_vol: None, roof_near: 0.0, enclosed: true };
     }

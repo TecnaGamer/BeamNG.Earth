@@ -18,7 +18,7 @@
 //! | [`dsp`] | always | `rx.rs` | S5 |
 //! | [`sources`] | `db` | `db/{rb,fcc,wikidata,icecast,nwr,nws}.rs` + the unofficial directories | S7 |
 //! | [`db`] | `db` | `db/region.rs`, `db/build.rs` | S8 |
-//! | [`stream`] | `stream` | `stream/*.rs` | S2-S4 |
+//! | [`stream`] | `stream` | `stream/*.rs` | S2-S4, S6 (`station`, `fixture`, `slot::Tap`) |
 //!
 //! Rules every module keeps (R1_PLAN sections 4.2 and 5):
 //! - [`urlrule`] is the only code that turns a string into something connectable; `stream::http` connects only to
