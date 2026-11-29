@@ -158,6 +158,9 @@ What changed in each release of BeamNG.Earth, newest first.
   squares and pedestrian areas, or mapped lower than 6 m, are now small pedestrian lamps instead of tall street posts.
 - The 2D map's photo tiles could stay blurry (Sentinel-2 enlarged) with Generated ground on; the map now keeps using
   the sharp aerial photos where there are some.
+- Winter and the leaf cycle (Experimental): reduced the stutters while the autumn and winter trees appear. Each tree
+  colour is now saved once and used again at every place and on every day, so the game should no longer build the
+  far tree pictures again after a teleport or when the leaf cycle starts.
 - Reduced the chance of the game's terrain texture cache (`temp/art/terrainmaterialcache` in BeamNG's user folder)
   filling up with old ground photos: they now go with their session, and a one-time clean-up at the next start removes
   the ones earlier versions left behind (several GB on long-time test machines).
