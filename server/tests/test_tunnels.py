@@ -249,6 +249,18 @@ class ArchRaise(unittest.TestCase):
         self.assertEqual(out[4], 12.0, "past its portal as it was")
         self.assertTrue(np.array_equal(roads.arch_raise([part], {}, px, py, z), z), "a full tunnel: nothing")
 
+    def test_adjacent_box_fill_keeps_the_graded_lane_at_a_box_mouth(self):
+        sp = Spec(7., "paved", False, "motorway")
+        road = ("a", sp, np.array([[0., 0.], [30., 0.]]), np.zeros(2), 0.)
+        cross = ("b", sp, np.array([[-1., -20.], [-1., 20.]]), np.zeros(2), 0.)
+        x = np.array([-0.5, -0.5])
+        y = np.array([0., 10.])
+        heights = {"a": 5., "b": 5.}
+        mouths = {"a": (True, False), "b": (False, False)}
+        for parts in ([road, cross], [cross, road]):
+            z = roads.arch_raise(parts, heights, x, y, np.zeros(2), mouths, {"a", "b"})
+            self.assertEqual(z[0], 0.)
+            self.assertEqual(z[1], 5. + roads.ARCH_SOIL_MIN)
 
 class Sections(unittest.TestCase):
     """A long 'tunnel' cut by its cover (Central Park's 79th Street Transverse, 683 m in the map: a sunken road with
@@ -666,7 +678,39 @@ class LanesInBoxTest(unittest.TestCase):
         with mock.patch.object(roads, "tube_groups", return_value=([], [(0, 1, shell, 15.0)])):
             self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {}))
             second[-1, 1] += 5.0
-            self.assertTrue(tp._lanes_in_box(comp, pool, uwf, zs, {}))
+            with mock.patch.object(roads, "_shell_lines", return_value=[(0, True, 15., shell, shell)]):
+                self.assertTrue(tp._lanes_in_box(comp, pool, uwf, zs, {}))
+            self.assertFalse(tp._lanes_in_box(comp, pool, uwf, zs, {}))
+
+    def test_shared_box_ends_at_a_diverging_lane_and_the_next_box_survives(self):
+        tp = self._profiles(10.0)
+        sp = Spec(7.0, "paved", False, "motorway")
+        x = np.arange(0.0, 101.0, 5.0)
+        paths = [np.c_[x, x * 0], np.c_[x, x * 0 + 9],
+                 np.array([[60., 9.], [100., 21.]]), np.array([[100., 0.], [170., 0.]])]
+        comp = [(fid, 0) for fid in ("a", "b", "ramp", "continuation")]
+        zs = [np.full(len(xy), -5.0) for xy in paths]
+        pool = {k: (sp, xy) for k, xy in zip(comp, paths)}
+        tp._tls.staged = {k: ([(0, len(xy) - 1, 1)], {0: (1, 5.0, None, (True, False), None)},
+                              True, {}, None, True) for k, xy in zip(comp, paths)}
+        self.assertFalse(tp._lanes_in_box(comp, pool, dict(zip(comp, zs)), zs, {}))
+        parts = [(tp._part_id(k) + "#0", sp, xy, z, 0.) for k, xy, z in zip(comp, paths, zs)]
+        view = types.SimpleNamespace(parts=lambda cells, box: parts, subsea={tp._part_id(k) for k in comp},
+                                     height=lambda fid: 5., mouth=lambda fid: (True, False))
+        with mock.patch.object(roads, "UNDERWATER_BOX", True):
+            chunks = roads._tunnel_chunks(view, [], (-5., -30., 175., 30.))
+        shell = [c for c in chunks if c.get("tube_only") and c["w"] > sp.width]
+        self.assertTrue(shell)
+        end = max(c["n"][-1][0] for c in shell if c["n"][0][0] == 0.)
+        self.assertGreater(end, 40.)
+        self.assertLessEqual(end, 70.)
+        self.assertFalse(any(c["portal"][-1] for c in shell if c["n"][-1][0] == end))
+        self.assertTrue(any(c.get("tube_only") and c["w"] == sp.width and c["n"][0][0] >= end
+                            and c["n"][0][1] == 0. for c in chunks), "the clear branch resumes in its own tube")
+        floors = [c for c in chunks if c.get("deck") and c.get("twin_floor")]
+        self.assertEqual(sum(c["n"][-1][0] == 100. for c in floors if c.get("no_tube")), 2)
+        self.assertTrue(any(c["n"][-1][0] == 170. and not c.get("no_tube") for c in floors))
+        self.assertTrue(all(p[2] == -5. for c in floors for p in c["n"]))
 
     def test_over_a_low_box_the_blocks_raise_the_ground_over_its_roof(self):
         # (arch_raise: ARCH_SOIL_MIN over a low box's roof, cut to its floor at its mouths: no lane under it)

@@ -1426,6 +1426,160 @@ pub fn tunnel_bore_rows<'py>(py: Python<'py>, xy: PyReadonlyArray1<'py, f64>, z:
     (label.into_pyarray(py), rows)
 }
 
+/// The graded approach has priority over soil added for an adjacent box.
+/// A mouth is described by its endpoint, inward unit tangent and floor grade.
+struct MouthApron {
+    origin: [f64; 3],
+    tangent: [f64; 2],
+    grade: f64,
+    half: f64,
+    band: f64,
+}
+
+impl MouthApron {
+    fn new(p: [f64; 3], next: [f64; 3], half: f64, band: f64) -> Option<Self> {
+        let (dx, dy) = (next[0] - p[0], next[1] - p[1]);
+        let len = dx.dhypot(dy);
+        if len <= 0.0 || band <= 0.0 { return None; }
+        Some(Self { origin: p, tangent: [dx / len, dy / len], grade: (next[2] - p[2]) / len, half, band })
+    }
+
+    fn restore(&self, x: f64, y: f64, base: f64, raised: f64) -> f64 {
+        let (dx, dy) = (x - self.origin[0], y - self.origin[1]);
+        let s = dx * self.tangent[0] + dy * self.tangent[1];
+        let d = (dy * self.tangent[0] - dx * self.tangent[1]).abs();
+        if s < -2.0 * self.band || s > self.band || d >= self.half { return raised; }
+        let w = (2.0 + s / self.band).clamp(0.0, 1.0) * (self.half - d).min(1.0);
+        if w <= 0.0 { return raised; }
+        if !base.is_finite() { return base; }  // the coarse clearance pass must read this lane
+        let target = base.max(self.origin[2] + s * self.grade).min(raised);
+        raised + w * (target - raised)
+    }
+}
+
+#[pyfunction]
+pub fn tunnel_mouth_aprons(mut ground: numpy::PyReadwriteArray1<'_, f64>, base: PyReadonlyArray1<'_, f64>,
+                           x: PyReadonlyArray1<'_, f64>, y: PyReadonlyArray1<'_, f64>,
+                           ends: numpy::PyReadonlyArray2<'_, f64>, band: f64) -> PyResult<()> {
+    let (z, base, x, y, ends) = (ground.as_slice_mut()?, base.as_slice()?, x.as_slice()?, y.as_slice()?, ends.as_array());
+    if [base.len(), x.len(), y.len()].iter().any(|&n| n != z.len()) || ends.ncols() != 7 {
+        return Err(pyo3::exceptions::PyValueError::new_err("invalid tunnel mouth apron arrays"));
+    }
+    let aprons: Vec<_> = ends.rows().into_iter().filter_map(|e|
+        MouthApron::new([e[0], e[1], e[2]], [e[3], e[4], e[5]], e[6], band)).collect();
+    for (i, zi) in z.iter_mut().enumerate() {
+        let raised = *zi;
+        if raised <= base[i] { continue; }
+        for a in &aprons {
+            *zi = zi.min(a.restore(x[i], y[i], base[i], raised));
+        }
+    }
+    Ok(())
+}
+
+/// Safe inclusive vertex ranges of a shared tube. In the horizontal frame of
+/// each shell segment, clip each lane segment to the two outer wall strips.
+/// Project the lane's half width on both axes. At a typical parallel bore
+/// this adds no longitudinal reach, including at its real mouth.
+#[pyfunction]
+#[pyo3(signature = (shell, lanes, starts, widths, needs, inside, wall, height, parent=None, retained=None))]
+pub fn tunnel_shell_runs(shell: numpy::PyReadonlyArray2<'_, f64>, lanes: numpy::PyReadonlyArray2<'_, f64>,
+                         starts: PyReadonlyArray1<'_, i64>, widths: PyReadonlyArray1<'_, f64>,
+                         needs: PyReadonlyArray1<'_, f64>, inside: f64, wall: f64, height: f64,
+                         parent: Option<numpy::PyReadonlyArray2<'_, f64>>, retained: Option<Vec<(usize, usize)>>)
+                         -> PyResult<Vec<(usize, usize)>> {
+    let (sh, ln) = (shell.as_array(), lanes.as_array());
+    let (ss, hw, clearance) = (starts.as_slice()?, widths.as_slice()?, needs.as_slice()?);
+    if sh.ncols() != 3 || ln.ncols() != 3 || ss.len() != hw.len() + 1 || clearance.len() != hw.len()
+        || ss.first() != Some(&0) || ss.last() != Some(&(ln.nrows() as i64))
+        || ss.windows(2).any(|s| s[0] > s[1])
+        || ![inside, wall, height].iter().chain(hw).chain(clearance).all(|v| v.is_finite() && *v >= 0.0)
+        || !sh.iter().chain(ln.iter()).all(|v| v.is_finite()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("invalid shared shell or carriageway geometry"));
+    }
+    // A branch can resume in its own safe tube after a split. Project its
+    // stations onto the parent axis, including beyond the parent's ends.
+    // Never add an individual wall back inside a retained shared box.
+    let parent_stations = if let Some(parent) = parent {
+        let par = parent.as_array();
+        let retained = retained.unwrap_or_default();
+        if par.ncols() != 3 || par.nrows() < 2 || !par.iter().all(|v| v.is_finite())
+            || retained.iter().any(|&(a, b)| b >= par.nrows() || a >= b) {
+            return Err(pyo3::exceptions::PyValueError::new_err("invalid parent shell spans"));
+        }
+        let vertices: Vec<_> = par.iter().copied().collect();
+        let points: Vec<_> = sh.iter().copied().collect();
+        let proj = crate::polyproject::project(&vertices, 3, par.nrows(), &points, 3, sh.nrows());
+        let mut arc = vec![0.0; par.nrows()];
+        for i in 1..par.nrows() {
+            let dx = par[[i, 0]] - par[[i - 1, 0]];
+            let dy = par[[i, 1]] - par[[i - 1, 1]];
+            arc[i] = arc[i - 1] + (dx * dx + dy * dy).sqrt();
+        }
+        let kept: Vec<_> = retained.into_iter().map(|(a, b)| (arc[a], arc[b])).collect();
+        Some((proj.station, kept))
+    } else {
+        None
+    };
+    // Intersect a parameter interval with the portion of a linear coordinate in [lo, hi].
+    let clip = |range: &mut [f64; 2], start: f64, delta: f64, lo: f64, hi: f64| {
+        if delta == 0.0 { return start >= lo && start <= hi; }
+        let (a, b) = ((lo - start) / delta, (hi - start) / delta);
+        range[0] = range[0].max(a.min(b));
+        range[1] = range[1].min(a.max(b));
+        range[0] <= range[1]
+    };
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for i in 0..sh.nrows().saturating_sub(1) {
+        if let Some((at, kept)) = &parent_stations {
+            let (a, b) = (at[i], at[i + 1]);
+            if kept.iter().any(|&(start, end)| start < a.max(b) && end > a.min(b)) { continue; }
+        }
+        let (x, y, z) = (sh[[i, 0]], sh[[i, 1]], sh[[i, 2]]);
+        let (dx, dy, dz) = (sh[[i + 1, 0]] - x, sh[[i + 1, 1]] - y, sh[[i + 1, 2]] - z);
+        let len = dx.dhypot(dy);
+        if len == 0.0 { continue; }
+        let (tx, ty) = (dx / len, dy / len);
+        let mut hit = false;
+        'lanes: for (l, span) in ss.windows(2).enumerate() {
+            let reach = inside + wall + hw[l];
+            for k in span[0] as usize..(span[1] as usize).saturating_sub(1) {
+                let (ax, ay, az) = (ln[[k, 0]] - x, ln[[k, 1]] - y, ln[[k, 2]] - z);
+                let (bx, by) = (ln[[k + 1, 0]] - x, ln[[k + 1, 1]] - y);
+                if ax.min(bx) > dx.max(0.0) + reach || ax.max(bx) < dx.min(0.0) - reach
+                    || ay.min(by) > dy.max(0.0) + reach || ay.max(by) < dy.min(0.0) - reach { continue; }
+                let (lx, ly) = (bx - ax, by - ay);
+                let llen = lx.dhypot(ly);
+                if llen == 0.0 { continue; }
+                let (along, across) = (ax * tx + ay * ty, ay * tx - ax * ty);
+                let (da, dc) = (lx * tx + ly * ty, ly * tx - lx * ty);
+                let (pad_a, pad_c) = (hw[l] * dc.abs() / llen, hw[l] * da.abs() / llen);
+                let mut at = [0.0, 1.0];
+                if !clip(&mut at, along, da, -pad_a, len + pad_a) { continue; }
+                let grade = dz / len;
+                let pad_z = grade.abs() * pad_a;
+                if !clip(&mut at, az - grade * along, ln[[k + 1, 2]] - ln[[k, 2]] - grade * da,
+                         -clearance[l] - pad_z, height + pad_z) { continue; }
+                for sign in [-1.0, 1.0] {
+                    let mut side = at;
+                    if clip(&mut side, sign * across, sign * dc, inside - pad_c, inside + wall + pad_c) {
+                        hit = true;
+                        break 'lanes;
+                    }
+                }
+            }
+        }
+        if !hit {
+            if let Some(last) = runs.last_mut().filter(|last| last.1 == i) {
+                last.1 += 1;
+            } else {
+                runs.push((i, i + 1));
+            }
+        }
+    }
+    Ok(runs)
+}
+
 /// Height of the two shoulders relative to a shared tube's axis. The vault follows the
 /// mean floor and each shoulder meets the adjacent carriageway at its own grade.
 #[pyfunction]
@@ -1562,6 +1716,17 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
     let member = |b: usize, part: i64| -> bool {
         part >= 0 && box_mem[box_mem_starts[b]..box_mem_starts[b + 1]].contains(&part)
     };
+    let mut aprons = Vec::new();
+    for b in 0..nb {
+        let (i, j) = (box_starts[b], box_starts[b + 1]);
+        if box_raise[b] <= 0.0 || box_mouth[b] & 4 == 0 || j - i < 2 { continue; }
+        let point = |k: usize| [box_xy[2 * k], box_xy[2 * k + 1], box_z[k]];
+        for (bit, end, next) in [(1, i, i + 1), (2, j - 1, j - 2)] {
+            if box_mouth[b] & bit != 0 {
+                aprons.extend(MouthApron::new(point(end), point(next), box_raise[b], mouth_m));
+            }
+        }
+    }
     let fails = |p: [f64; 2], z: f64, m: f64, need: f64, ground: bool, part: i64| -> bool {
         let (mut lo, mut hi) = (z - m, z + m);
         if ground {
@@ -1581,6 +1746,16 @@ pub fn lanes_in_box(lane_xy: &[f64], lane_z: &[f64], lane_starts: &[usize], lane
                 } else {
                     (lo, hi) = (lo.max(roof + soil), hi.max(roof + soil));
                 }
+            }
+            let (raised_lo, raised_hi) = (lo, hi);
+            for apron in &aprons {
+                let l = apron.restore(p[0], p[1], z - m, raised_lo);
+                let h = apron.restore(p[0], p[1], z + m, raised_hi);
+                if l.is_nan() || h.is_nan() {
+                    (lo, hi) = (f64::NAN, f64::NAN);
+                    break;
+                }
+                (lo, hi) = (lo.min(l), hi.min(h));
             }
         }
         for b in 0..nb {

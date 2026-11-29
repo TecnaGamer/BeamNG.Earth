@@ -10727,22 +10727,37 @@ class TunnelProfiles(BridgeProfiles):
             return False
         subsea = {self._part_id(k) for k in comp if k in underwater_floors}
         rows, twins = tube_groups(subparts, subsea, set())
+        shell_lanes = (_shell_lanes([(k, pool[k][0], pool[k][1], z, None) for k, z in zip(comp, zs)])
+                       if rows or twins else None)
+        grouped = set()
+        safe_shell = False
         for members, line, width, ref in [(m_, l_, w_, max(m_, key=lambda q: (float(dnp.hypot(*np.diff(
                 np.asarray(subparts[q][2])[:, :2], axis=0).T).sum()), -q))) for m_, l_, w_ in rows] + \
                 [((i, j), m_, w_, i) for i, j, m_, w_ in twins]:
             if not any(str(subparts[q][0]).split("#")[0] in subsea for q in members) or len(line) < 2:
                 continue
             line = np.asarray(line, np.float64)
-            th = sub_of[ref][1]
-            w2 = float(width) / 2 + roadmesh.TUNNEL_SHOULDER
-            lines.append(np.ascontiguousarray(line[:, :2]))
-            bz.append(np.ascontiguousarray(line[:, 2]))
-            top.append(np.full(len(line), th))
-            half.append(w2 + self.LANE_BOX_WALL_M)
-            raise_.append(0.0)                  # (the blocks raise the ground over each bore, not the tube round them)
-            mouth.append(0)
-            vault.append(0.0 if th < roadmesh.TUNNEL_H - 0.05 else w2)
-            mem.append(sorted({sub_of[q][0] for q in members}))
+            grouped.update(members)
+            for owner, shared, w, _, run in _shell_lines(subparts, members, line, width, ref, shell_lanes,
+                                                         lambda q: sub_of[q][1]):
+                safe_shell = True
+                if not shared:
+                    continue  # each bore's own roof and terrain raise are already in the check
+                th = sub_of[owner][1]
+                w2 = w / 2 + roadmesh.TUNNEL_SHOULDER
+                lines.append(np.ascontiguousarray(run[:, :2]))
+                bz.append(np.ascontiguousarray(run[:, 2]))
+                top.append(np.full(len(run), th))
+                half.append(w2 + self.LANE_BOX_WALL_M)
+                raise_.append(0.0)  # terrain is raised over the individual bores
+                mouth.append(0)
+                vault.append(0.0 if th < roadmesh.TUNNEL_H - 0.05 else w2)
+                mem.append(sorted({sub_of[q][0] for q in members}))
+        boxed_sections = {q for q, p in enumerate(subparts) if str(p[0]).split("#")[0] in subsea}
+        if grouped and not safe_shell and boxed_sections <= grouped:
+            log.warning("tunnel network %s: no safe shell remains: built as without the box",
+                        next(k for k in comp if k in underwater_floors)[0])
+            return True
         allxy = np.concatenate(lines)
         maxh = self.__dict__.get("_maxh", {})
         lanes = []      # (name, xy, z, half width, clearance, ground road, its part (-1: none), its heights' margin)
@@ -10763,8 +10778,12 @@ class TunnelProfiles(BridgeProfiles):
         # on the road stage, never the full grading (self.elev: it plans the cells it is read in, and the tunnels in
         # them: 0.2-3.7 million revisit faults a tile at Holland, 2026-11-28))
         full = [q for q in range(len(lines)) if raise_[q] <= 0]
-        fxy = np.concatenate([lines[q] for q in full]) if full else None
-        fhalf = max(half[q] for q in full) if full else 0.0
+        ground_bounds = [lines[q] for q in full]
+        for q, bits in enumerate(mouth):
+            if bits & 4:
+                ground_bounds.extend(lines[q][[at]] for bit, at in ((1, 0), (2, -1)) if bits & bit)
+        fxy = np.concatenate(ground_bounds) if ground_bounds else None
+        fhalf = max(half) + 2 * LOW_HOLE_M if ground_bounds else 0.0
         glines = []
         for gk in sorted((g for g in (ground or {}) if len(g) == 2 and g[1] == "g"), key=str):
             cls = self._gcls.get(gk)
@@ -10855,12 +10874,9 @@ class TunnelProfiles(BridgeProfiles):
         bad = [q for q in range(len(lanes)) if n[q] > 0]
         if not bad:
             return False
-        seen = self.__dict__.setdefault("_lane_under_logged", set())
-        key = (str(next(k for k in comp if k in underwater_floors)[0]), lanes[bad[0]][0])
-        if key not in seen:
-            seen.add(key)
-            log.warning("tunnel network %s: the road %s intersects its tube or runs short of roof clearance (%d samples):"
-                        " built as without the box", key[0], key[1], int(n[bad[0]]))
+        log.warning("tunnel network %s: the road %s intersects its tube or runs short of roof clearance (%d samples):"
+                    " built as without the box", next(k for k in comp if k in underwater_floors)[0],
+                    lanes[bad[0]][0], int(n[bad[0]]))
         return True
 
     def _stage_ground(self, xy):
@@ -11790,7 +11806,9 @@ def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
     outside (Central Park, 2026-10-17). Pure."""
     import fast
     import roadmesh
-    z = np.array(z, np.float64, copy=True)
+    base = np.ascontiguousarray(z, np.float64)
+    z = base.copy()
+    aprons = []
     fast.require(0, "arch_raise_part")
     px = np.ascontiguousarray(px, np.float64)
     py = np.ascontiguousarray(py, np.float64)
@@ -11805,6 +11823,11 @@ def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
         hw = spec.width / 2 + roadmesh.TUNNEL_SHOULDER + ARCH_SIDE_M
         # the Rust kernel (per part) on the points in its box
         m0, m1 = (mouths or {}).get(fid, (True, True))
+        handover = handover_parts and str(fid).split("#")[0] in handover_parts
+        if handover:
+            for on, end, nb in ((m0, 0, 1), (m1, -1, -2)):
+                if on:
+                    aprons.append((*xy[end], zf[end], *xy[nb], zf[nb], hw))
         lo, hi = xy.min(0) - hw, xy.max(0) + hw
         k = np.flatnonzero((px >= lo[0]) & (px <= hi[0]) & (py >= lo[1]) & (py <= hi[1]))
         if len(k):
@@ -11812,8 +11835,11 @@ def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
             fast._ef.arch_raise_part(zk, np.ascontiguousarray(px[k]), np.ascontiguousarray(py[k]),
                                      np.ascontiguousarray(xy), np.ascontiguousarray(zf), float(hw), float(th),
                                      float(ARCH_SOIL_MIN), float(LOW_HOLE_M), bool(m0), bool(m1),
-                                     *((0.0,) if handover_parts and str(fid).split("#")[0] in handover_parts else ()))
+                                     *((0.0,) if handover else ()))
             z[k] = zk
+    if aprons:
+        fast.require(668, "tunnel_mouth_aprons")
+        fast._ef.tunnel_mouth_aprons(z, base, px, py, np.asarray(aprons, np.float64), float(LOW_HOLE_M))
     return z
 
 
@@ -13208,6 +13234,36 @@ def tube_groups(parts, subsea, rec):
     return rows, twins
 
 
+def _shell_lanes(parts):
+    """Pack the public carriageways around shared tubes, including open sections and joining lanes."""
+    lanes = [(sp, np.c_[xy, z]) for _, sp, xy, z, _ in parts
+             if sp is not None and sp.cls not in NON_PUBLIC_UNDER and len(xy) >= 2 and np.isfinite(z).all() and np.isfinite(xy).all()]
+    return (np.concatenate([xyz for _, xyz in lanes]) if lanes else np.empty((0, 3), np.float64),
+            np.r_[0, np.cumsum([len(xyz) for _, xyz in lanes], dtype=np.int64)],
+            np.array([sp.width / 2 for sp, _ in lanes]), np.array([tube_clearance(sp) for sp, _ in lanes]))
+
+
+def _shell_lines(parts, members, line, width, ref, lanes, height):
+    """Yield (section, is shared, width, original axis, safe run). Only the structure is split."""
+    if lanes is None:
+        yield ref, True, width, line, line
+        return
+    fast.require(668, "tunnel_shell_runs")
+    wall = TunnelProfiles.LANE_BOX_WALL_M
+    kept = fast._ef.tunnel_shell_runs(line, *lanes, width / 2 + roadmesh.TUNNEL_SHOULDER, wall, height(ref))
+    for a, b in kept:
+        yield ref, True, width, line, line[a:b + 1]
+    if kept == [(0, len(line) - 1)]:
+        return
+    for q in members:
+        _, spec, xy, z, _ = parts[q]
+        branch = np.c_[xy, z]
+        runs = fast._ef.tunnel_shell_runs(branch, *lanes, spec.width / 2 + roadmesh.TUNNEL_SHOULDER,
+                                          wall, height(q), line, kept)
+        for a, b in runs:
+            yield q, False, spec.width, branch, branch[a:b + 1]
+
+
 def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     """The chunks of the tunnels crossing the tile box `exact`: the road surface ("deck", "tunnel": the tube is
     built around it, roadmesh.tunnel) and its lines, every one "fixed" at the floor's heights; a surface chunk
@@ -13216,8 +13272,9 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     the tube round both, with the first's portals."""
     import rampmerges, roadmarkings
     out = []
-    if getattr(tunnels, "open_parts", None) is not None:
-        for fid, spec, xy, z, lon in tunnels.open_parts(cells, exact):
+    opened = tunnels.open_parts(cells, exact) if getattr(tunnels, "open_parts", None) is not None else []
+    if opened:
+        for fid, spec, xy, z, lon in opened:
             if not np.isfinite(z).all():
                 continue
             pts = np.c_[xy, z]
@@ -13245,22 +13302,36 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     in_row = {n for members, _l, _w in rows for n in members}
     twinned = {k for i, j, _, _ in twins for k in (i, j)} | in_row
     jobs = []                                   # (fid, its ends, [(look, width, line)])
-    for members, line, width in rows:           # the tube round the row, with its longest member's portals
+    shell_lanes = _shell_lanes([*parts, *opened]) if subsea and (rows or twins) else None
+    twin_floors = {}
+
+    def shared_job(members, ref, line, width, row):
+        wet = str(parts[ref][0]).split("#")[0] in subsea
+        def height(q):
+            return tunnels.height(parts[q][0]) if getattr(tunnels, "height", None) else roadmesh.TUNNEL_H
+        for q, shared, w, original, run in _shell_lines(parts, members, line, width, ref,
+                                                        shell_lanes if wet else None, height):
+            fid, spec = parts[q][:2]
+            look = {**TUNNEL, "tunnel": True, "tube_only": True, "rec": fid in rec}
+            if shared and row:
+                look["row"] = True
+            if wet:
+                look["uw_cover"] = True
+                look["_fit_shoulders"] = shared and fid in twin_floors
+                look["_cut_ends"] = (not np.array_equal(run[0], original[0]),
+                                     not np.array_equal(run[-1], original[-1]))
+            ends = (original[0, :2], original[-1, :2])
+            jobs.append((fid, ends, [(look, w, run)], spec))
+
+    for members, line, width in rows:
         if len(line) >= 2:
             ref = max(members, key=lambda n: (float(dnp.hypot(*np.diff(np.asarray(parts[n][2])[:, :2], axis=0).T).sum()), -n))
-            jobs.append((parts[ref][0], (line[0, :2], line[-1, :2]),
-                         [({**TUNNEL, "tunnel": True, "tube_only": True, "row": True, "rec": parts[ref][0] in rec,
-                            **({"uw_cover": True} if str(parts[ref][0]).split("#")[0] in subsea else {})}, width, line)],
-                         parts[ref][1]))
-    twin_floors = {}
-    for i, j, mid, width in twins:              # the tube round both, with the first's portals
+            shared_job(members, ref, line, width, True)
+    for i, j, mid, width in twins:
         if len(mid) >= 2:
             if str(parts[i][0]).split("#")[0] in subsea and str(parts[j][0]).split("#")[0] in subsea:
                 twin_floors[parts[i][0]] = tuple(np.ascontiguousarray(np.c_[parts[q][2], parts[q][3]]) for q in (i, j))
-            jobs.append((parts[i][0], (mid[0, :2], mid[-1, :2]),
-                         [({**TUNNEL, "tunnel": True, "tube_only": True, "rec": parts[i][0] in rec,
-                            **({"uw_cover": True} if str(parts[i][0]).split("#")[0] in subsea else {})}, width, mid)],
-                         parts[i][1]))
+            shared_job((i, j), i, mid, width, False)
     for n, (fid, spec, xy, z, lon) in enumerate(parts):
         pts = np.c_[xy, z]
         # A covered road needs its own colliding floor even when its mapped surface normally belongs to the
@@ -13291,7 +13362,7 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 identity = hashlib.sha1(json.dumps([nodes, w, height], separators=(",", ":")).encode()).hexdigest()[:16]
                 guard = {"id": f"{fid}:{identity}", "r": w / 2 + roadmesh.TUNNEL_SHOULDER + 1.,
                          "h": height, "nodes": nodes}
-            fit_shoulders = look.get("tube_only") and fid in twin_floors
+            fit_shoulders = look.get("_fit_shoulders")
             for piece in clip_polyline(line, *exact):
                 # (UNDERWATER_BOX, t1g: side-by-side floors held at one floor and their row's tube kept to TWIN_FLOOR_ZTOL_M:
                 # each simplified to SIMPLIFY_Z_M on its own came 1-6 cm apart, lips between them and the tube's shoulders)
@@ -13303,6 +13374,9 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
+                        if any(look.get("_cut_ends", ())):
+                            ch["shell_stop"] = [bool(cut and dnp.hypot(*(c[at, :2] - line[at, :2])) < 1e-3)
+                                                for cut, at in zip(look["_cut_ends"], (0, -1))]
                         if fit_shoulders:
                             fast.require(668, "tunnel_twin_shoulders")
                             ch["shoulder_dz"] = fast._ef.tunnel_twin_shoulders(

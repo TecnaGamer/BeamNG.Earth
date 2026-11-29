@@ -8023,6 +8023,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 667 (665-666 are taken by other branches): the tunnel kernels above (654, then 659 on their branch) on dev's 664,
     // and t1k's tunnel_lanes_in_box (tunnelchain.rs: the safety net, a road's lane inside an underwater box's clear space)
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_lanes_in_box, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_shell_runs, m)?)?;
+    m.add_function(wrap_pyfunction!(tunnelchain::tunnel_mouth_aprons, m)?)?;
     // 668: shared tube walls and shoulders, flush mouth terrain and crossing-constrained portal hoods.
     m.add("VERSION", 668)?;
     Ok(())

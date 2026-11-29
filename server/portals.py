@@ -138,6 +138,7 @@ def fit(roads, tunnels, cells, chunks, parts):
         return chunks
     fast.require(VERSION, "portal_style")
     others = None
+    wing_roads = None
     for c in todo:
         n = np.asarray(c["n"], np.float64)
         xy, z = n[:, :2], n[:, 2]
@@ -175,12 +176,21 @@ def fit(roads, tunnels, cells, chunks, parts):
             fx = np.array([-(hw + v) for v in FACE_X[::-1]] + [-0.5 * hw, 0.0, 0.5 * hw] + [hw + v for v in FACE_X])
             look = None
             ws = np.asarray(WING_S, np.float64)
+            # A lane through the portal can turn into the wing further along
+            # the approach. Check both edges of a boxed mouth's wing against
+            # the complete road set, including the lanes passing the portal.
+            wet = c.get("uw_cover") and th < roadmesh.TUNNEL_H - 0.05
+            if wet and wing_roads is None:
+                wing_roads = fast.Others(others)
             wing_ok = []
             for sg, reach in zip((1.0, -1.0), sides):
                 ok = reach >= FACE_SIDE - 1e-9
                 if ok:
                     lp = [p + ul * sg * (hw + reach + 0.5) + out * s for s in ws]
                     ok = all(oth.clear(q, None, ROAD_GAP) for q in lp)
+                    if ok and wet:
+                        ok = all(wing_roads.clear(p + ul * sg * (hw + reach + offset) + out * s, None, ROAD_GAP)
+                                 for s in ws for offset in (0.0, LOOKS[1][9]))
                 wing_ok.append(ok)
             # (ROAD_OVER_ON: which of the headwall's ground samples lie on another road's carriageway, a road crossing
             # over the mouth among them: one through it at more than 45 degrees to the tube, not its own approach)

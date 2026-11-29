@@ -3234,7 +3234,8 @@ def tunnel(chunks, origin, walls=()):
         portal = c.get("portal") or (False, False)
         left, right, z = left.copy(), right.copy(), z.copy()
         for at, nb in ((0, 1), (-1, -2)):
-            if portal[0 if at == 0 else 1] or len(left) < 2:
+            e = 0 if at == 0 else 1
+            if portal[e] or (c.get("shell_stop") or (False, False))[e] or len(left) < 2:
                 continue
             for arr in (left, right):
                 t = arr[at] - arr[nb]

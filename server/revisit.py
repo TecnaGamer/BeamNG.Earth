@@ -628,7 +628,8 @@ ROADSYS_STRUCTURES_VERSION = 2
 # one clear height; an underwater tube's cover COVER_OVER_BOX over its crown: a plan graded round the old solve must not
 # load beside the new one's meshes and blocks (Codex round 2).
 # 21: shared-wall clearance, twin shoulder grades, wet mouth terrain and crossing-constrained portal hoods.
-ROADSYS_SURFACE_VERSION = 21
+# 22: cut a shared shell at diverging lanes and retain the solved underwater network.
+ROADSYS_SURFACE_VERSION = 22
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,
