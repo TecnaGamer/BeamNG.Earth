@@ -91,30 +91,219 @@ class Pack:
         return self.folder / name
 
 
+# Pack assets are local, but the archive and its extracted files are untrusted.
+# Count scene occurrences, not distinct nodes: the decoder visits each instance.
+_MAX_GLB_BYTES = 32 << 20
+_MAX_JSON_BYTES = 4 << 20
+_MAX_NODE_VISITS = 4096
+_MAX_DEPTH = 64
+_MAX_PRIMITIVES = 2048
+_MAX_VERTICES = 200_000
+_MAX_TRIANGLES = 200_000
+_MAX_TEXTURE_DIMENSION = 4096
+_MAX_TEXTURE_PIXELS = 16 << 20
+_MAX_SIGN_PIXELS = 4096 * 4096
+_PACK_IMPORT_SECONDS = 90
+
+
+def _index(rows, index):
+    if type(index) is not int or not 0 <= index < len(rows):
+        raise ValueError("Invalid storefront GLB reference")
+    return rows[index]
+
+
+def _view_range(doc, chunk, index):
+    row = _index(doc.get("bufferViews", []), index)
+    start, length = row.get("byteOffset", 0), row["byteLength"]
+    if (row.get("buffer", 0) != 0 or type(start) is not int or type(length) is not int
+            or start < 0 or length < 0 or start + length > len(chunk)):
+        raise ValueError("Invalid storefront GLB buffer view")
+    return row, start, length
+
+
+def _accessor_count(doc, chunk, index, expected, types):
+    row = _index(doc.get("accessors", []), index)
+    view, _, length = _view_range(doc, chunk, row["bufferView"])
+    sizes = {5120: 1, 5121: 1, 5122: 2, 5123: 2, 5125: 4, 5126: 4}
+    kind, dtype, count = row["type"], row["componentType"], row["count"]
+    if kind != expected or dtype not in types or type(count) is not int or count < 1 or "sparse" in row:
+        raise ValueError("Invalid storefront GLB accessor")
+    element = sizes[dtype] * {"SCALAR": 1, "VEC2": 2, "VEC3": 3}[kind]
+    stride, offset = view.get("byteStride", element), row.get("byteOffset", 0)
+    if (type(stride) is not int or type(offset) is not int or offset < 0
+            or stride < element or offset + (count - 1) * stride + element > length):
+        raise ValueError("Invalid storefront GLB accessor range")
+    return count
+
+
+def _image_pixels(image):
+    if (image.format not in ("PNG", "JPEG") or getattr(image, "n_frames", 1) != 1
+            or not 1 <= image.width <= _MAX_TEXTURE_DIMENSION
+            or not 1 <= image.height <= _MAX_TEXTURE_DIMENSION):
+        raise ValueError("Invalid storefront image")
+    return image.width * image.height
+
+
+def _texture_budget(doc, chunk, materials):
+    import io
+    from PIL import Image
+    pixels = 0
+    for index in materials:
+        material = _index(doc.get("materials", []), index)
+        tex = material.get("pbrMetallicRoughness", {}).get("baseColorTexture")
+        if tex is None:
+            continue
+        texture = _index(doc.get("textures", []), tex["index"])
+        image = _index(doc.get("images", []), texture["source"])
+        if "uri" in image:
+            # Pack GLBs must be self-contained without a second text encoding of image data.
+            raise ValueError("Storefront GLB textures must be embedded buffer views")
+        _, offset, length = _view_range(doc, chunk, image["bufferView"])
+        with Image.open(io.BytesIO(memoryview(chunk)[offset:offset + length])) as img:
+            pixels += _image_pixels(img)
+        if pixels > _MAX_TEXTURE_PIXELS:
+            raise ValueError("Storefront GLB exceeds decoded texture budget")
+
+
+def read_glb(path):
+    """Bound the read itself, including if a cached file was independently replaced."""
+    with open(path, "rb") as stream:
+        blob = stream.read(_MAX_GLB_BYTES + 1)
+    if len(blob) > _MAX_GLB_BYTES:
+        raise ValueError("Oversized storefront GLB")
+    return blob
+
+
+def validate_glb(blob):
+    import threedmr
+    from PIL import Image
+    try:
+        if len(blob) > _MAX_GLB_BYTES or struct.unpack_from("<4sII", blob) != (b"glTF", 2, len(blob)):
+            raise ValueError("Invalid storefront GLB header")
+        offset, chunks = 12, []
+        while offset < len(blob):
+            length, kind = struct.unpack_from("<I4s", blob, offset)
+            if length % 4 or offset + 8 + length > len(blob) or len(chunks) == 2:
+                raise ValueError("Invalid storefront GLB chunk")
+            if kind == b"JSON" and length > _MAX_JSON_BYTES:
+                raise ValueError("Oversized storefront GLB metadata")
+            chunks.append(kind)
+            offset += 8 + length
+        if chunks != [b"JSON", b"BIN\0"]:
+            raise ValueError("Storefront GLB must contain JSON and one embedded buffer")
+        doc, chunk = threedmr._parse_glb(blob)
+        nodes, meshes = doc.get("nodes", []), doc.get("meshes", [])
+        scene = _index(doc["scenes"], doc.get("scene", 0))
+        roots = scene["nodes"]
+        if not roots or len(roots) > _MAX_NODE_VISITS or len(nodes) > _MAX_NODE_VISITS:
+            raise ValueError("Invalid storefront GLB scene size")
+        todo = [(root, ()) for root in roots]
+        visits = primitives = vertices = triangles = 0
+        materials = set()
+        while todo:
+            index, path = todo.pop()
+            visits += 1
+            if index in path or len(path) >= _MAX_DEPTH or visits > _MAX_NODE_VISITS:
+                raise ValueError("Invalid or oversized storefront GLB scene graph")
+            node = _index(nodes, index)
+            children = node.get("children", [])
+            if not isinstance(children, list) or visits + len(todo) + len(children) > _MAX_NODE_VISITS:
+                raise ValueError("Oversized storefront GLB scene graph")
+            todo.extend((child, (*path, index)) for child in children)
+            for key, size in (("matrix", 16), ("translation", 3), ("rotation", 4), ("scale", 3)):
+                if key in node:
+                    row = node[key]
+                    if len(row) != size or any(type(n) not in (int, float) or not math.isfinite(n) for n in row):
+                        raise ValueError("Invalid storefront GLB transform")
+            if "mesh" not in node:
+                continue
+            for prim in _index(meshes, node["mesh"]).get("primitives", []):
+                primitives += 1
+                if primitives > _MAX_PRIMITIVES:
+                    raise ValueError("Storefront GLB exceeds primitive budget")
+                if prim.get("mode", 4) != 4 or threedmr._prim_compression(prim):
+                    raise ValueError("Storefront GLB must use uncompressed indexed triangles")
+                attrs = prim["attributes"]
+                floats = (5120, 5121, 5122, 5123, 5126)
+                count = _accessor_count(doc, chunk, attrs["POSITION"], "VEC3", floats)
+                for attr, expected in (("TEXCOORD_0", "VEC2"), ("NORMAL", "VEC3")):
+                    if attr in attrs and _accessor_count(doc, chunk, attrs[attr], expected, floats) != count:
+                        raise ValueError("Mismatched storefront GLB attribute count")
+                indices = _accessor_count(doc, chunk, prim["indices"], "SCALAR", (5121, 5123, 5125))
+                if indices % 3:
+                    raise ValueError("Invalid storefront GLB triangle count")
+                vertices += count
+                triangles += indices // 3
+                if vertices > _MAX_VERTICES or triangles > _MAX_TRIANGLES:
+                    raise ValueError("Storefront GLB exceeds geometry budget")
+                if "material" in prim:
+                    materials.add(prim["material"])
+        if not triangles:
+            raise ValueError("Empty storefront GLB scene")
+        _texture_budget(doc, chunk, materials)
+    except (IndexError, KeyError, AttributeError, TypeError, struct.error, OverflowError,
+            Image.DecompressionBombError, RecursionError) as error:
+        raise ValueError("Unreadable storefront GLB") from error
+
+
 def validate_asset(path):
     if path.suffix == ".png":
         from PIL import Image
         try:
-            image = Image.open(path)
+            with Image.open(path) as img:
+                if img.format != "PNG" or _image_pixels(img) > _MAX_SIGN_PIXELS:
+                    raise ValueError("Invalid storefront sign")
+                img.verify()
         except Image.DecompressionBombError as error:
             raise ValueError("Oversized storefront sign") from error
-        with image as img:
-            if img.format != "PNG" or img.width * img.height > 4096 * 4096:
-                raise ValueError("Invalid storefront sign")
-            img.verify()
         return
     import threedmr
+    blob = read_glb(path)
+    validate_glb(blob)
     try:
-        blob = path.read_bytes()
-        if struct.unpack_from("<4sII", blob) != (b"glTF", 2, len(blob)):
-            raise ValueError("Invalid GLB header")
-        doc, _ = threedmr._parse_glb(blob)
-        if not doc["scenes"][doc.get("scene", 0)]["nodes"]:
-            raise ValueError("Missing GLB scene")
         if not len(threedmr.gltf_mesh(blob)[2]):
             raise ValueError("Empty GLB mesh")
-    except (threedmr.UnsupportedModelError, IndexError, AttributeError, struct.error, OverflowError) as error:
+    except (threedmr.UnsupportedModelError, IndexError, KeyError, AttributeError, struct.error, OverflowError) as error:
         raise ValueError(f"Unreadable model {path.name}") from error
+
+
+def _validate_import(stage, names, result):
+    """Decode staged assets in a fresh, time-limited process; report only status."""
+    try:
+        for name in names:
+            validate_asset(stage / name)
+    except Exception as error:
+        result.send((False, f"{type(error).__name__}: {error}"[:500]))
+    else:
+        result.send((True, ""))
+    finally:
+        result.close()
+
+
+def _validate_staged(stage, names):
+    if not names:
+        return
+    from multiprocessing import get_context
+    ctx = get_context("spawn")
+    received, sent = ctx.Pipe(duplex=False)
+    worker = ctx.Process(target=_validate_import, args=(stage, names, sent))
+    try:
+        worker.start()
+        sent.close()
+        if not received.poll(_PACK_IMPORT_SECONDS):
+            raise ValueError("Storefront pack validation timed out")
+        ok, error = received.recv()
+        if not ok:
+            raise ValueError(error)
+    finally:
+        sent.close()
+        received.close()
+        if worker.pid is not None:
+            worker.join(1)
+            if worker.is_alive():
+                worker.kill()
+                worker.join()
+            worker.close()
 
 
 def _load(path, root):
@@ -127,7 +316,7 @@ def _load(path, root):
             hasher.update(block)
         digest = hasher.hexdigest()
         cache = root / "threedmr_cache"
-        dest = cache / ("pack_" + digest)
+        dest = cache / ("pack_v2_" + digest)
         files = archive.infolist()
         if (len(files) > 6000 or sum(f.file_size for f in files) > _MAX_SIZE
                 or len({f.filename for f in files}) != len(files)
@@ -146,7 +335,7 @@ def _load(path, root):
                     if f.filename != "pack.json":
                         with archive.open(f) as src, (stage / f.filename).open("wb") as dst:
                             shutil.copyfileobj(src, dst)
-                        validate_asset(stage / f.filename)
+                _validate_staged(stage, [f.filename for f in files if f.filename != "pack.json"])
                 Pack(digest, stage, data)
                 try:
                     stage.rename(dest)
@@ -211,7 +400,7 @@ def tile_scope(parameter, *, session_dir=False):
 def _sign(path):
     from PIL import Image
     with Image.open(path) as img:
-        if img.width * img.height > 4096 * 4096:
+        if img.format != "PNG" or _image_pixels(img) > _MAX_SIGN_PIXELS:
             raise ValueError("Oversized storefront sign")
         img.thumbnail((1200, 128), Image.Resampling.LANCZOS)
         return img.convert("RGB")

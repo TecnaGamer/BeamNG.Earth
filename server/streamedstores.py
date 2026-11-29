@@ -112,7 +112,7 @@ def approach_panel(ring, coords, facing, doors, *, neighbors=(), street_offsets=
             fraction = np.clip(np.sum(offsets*edges, axis=1)/np.maximum(dnp.sq(lengths), 1e-9), 0, 1)
             score += 30 * (dnp.norm(offsets-fraction[:,None]*edges, axis=1) <= 1.5)
     score[lengths < 4] = 0
-    wall = int(score.argmax())
+    wall = int(np.round(score, 6).argmax())
     if len(neighbors):
         midpoints = (ring + np.roll(ring,-1,axis=0)) / 2
         probes = midpoints + normals * 2
@@ -128,7 +128,7 @@ def approach_panel(ring, coords, facing, doors, *, neighbors=(), street_offsets=
                     alignment = np.maximum(0, dnp.matmul(normals,offset) / distance)
                     score = np.maximum(score, dnp.sq(alignment)*np.minimum(lengths,20)/(1+distance/20))
             score[blocked | (lengths < 4)] = 0
-            wall = int(score.argmax())
+            wall = int(np.round(score, 6).argmax())
     if score[wall] <= 0:
         return None
     panel = coords[[wall, (wall+1) % len(coords)]]
@@ -141,6 +141,32 @@ class TradingPlace(NamedTuple):
     point: np.ndarray
     address: str
     confidence: float = 0.0
+    brand_name: str = ""
+    brand_wikidata: str = ""
+
+
+def place_text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def place_chain(place):
+    return (BRANDS.get(place.brand_wikidata) or chain(place.brand_name)
+            or chain(place.name, "movie_theater" in place.categories))
+
+
+def place_sign(place, *, chain_only=False, permit_chain=True, default_style=None):
+    """Resolve mapped labels before rendering. Unknown brands get neutral category lettering."""
+    brand = place_chain(place)
+    if brand and permit_chain:
+        return brand
+    if chain_only:
+        return None
+    if brand or place.brand_name or place.brand_wikidata:
+        neutral = local_sign("Business", place.categories)
+        style = neutral.style if neutral else default_style
+        return LocalSign(identity_for("", style).label, style) if style else None
+    return local_sign(place.name, place.categories) or (
+        LocalSign(place.name, default_style) if default_style and place.name else None)
 
 
 def trading_places(layers, lo, hi):
@@ -158,7 +184,10 @@ def trading_places(layers, lo, hi):
                 continue
             categories = frozenset(attrs[key][i] for key in ("basic_category", "taxonomy") if key in attrs)
             address = attrs["street_address"][i] if "street_address" in attrs else ""
-            yield TradingPlace(str(attrs["name"][i] or "").strip(), categories, points[j], str(address or ""), float(attrs["confidence"][i]))
+            def field(key):
+                return place_text(attrs[key][i]) if key in attrs else ""
+            yield TradingPlace(field("name"), categories, points[j], place_text(address),
+                               float(attrs["confidence"][i]), field("brand_name"), field("brand_wikidata"))
 
 
 def mapped_mall(layers, coords, label, *, multipart=False):
@@ -285,7 +314,7 @@ def named_frontage(layers, coords, label):
     for place in trading_places(layers, lo, hi):
         if words(place.name) != key:
             continue
-        sign = local_sign(place.name, place.categories)
+        sign = place_sign(place)
         if not sign:
             continue
         offsets = (place.point-coords)*scale
@@ -352,11 +381,10 @@ def mapped_tenants(layers, ring, anchor=None, local=False, retail_candidates=Non
             if local and ("atm" in categories or str(value("name") or "").strip().casefold().endswith(" atm")):
                 # A machine can have its own entrance marker but never owns a retail bay.
                 continue
-            name = (
-                BRANDS.get(str(value("brand_wikidata")))
-                or chain(value("brand_name"))
-                or chain(value("name"), "movie_theater" in categories)
-            )
+            place = TradingPlace(place_text(value("name")), frozenset(categories), points[j], "",
+                                 brand_name=place_text(value("brand_name")),
+                                 brand_wikidata=place_text(value("brand_wikidata")))
+            name = source = place_chain(place)
             if anchor and not name and (
                 "atm" in categories or str(value("name") or "").strip().casefold() in {"atm", "pharmacy"}
             ):
@@ -366,10 +394,12 @@ def mapped_tenants(layers, ring, anchor=None, local=False, retail_candidates=Non
             if categories & GAS_CATEGORIES or "drive_in_theater" in categories:
                 name = None
             if local and not name and "drive_in_theater" not in categories:
-                name = local_sign(value("name"), categories)
+                name = place_sign(place, permit_chain=not bool(categories & GAS_CATEGORIES))
             trusted = qualifies_business(confidence)
             if trusted and (large_retailers is not None or retail_candidates is not None):
-                title = name.name if isinstance(name, LocalSign) else name or value("name")
+                title = name.name if isinstance(name, LocalSign) else name
+                if title is None and not (source or place.brand_name or place.brand_wikidata):
+                    title = place.name
                 retail = any(str(c).endswith("_store") or c in {"shop", "shopping", "retail"} for c in categories)
                 if large_retailers is not None:
                     # A large-store listing can establish ownership. A distinct retail shop can
@@ -403,11 +433,16 @@ def suite_directory(layers, center, anchor):
         words[-1] = STREET_SUFFIX.get(words[-1], words[-1])
         key = tuple(words)
         unit = addr[2].upper()
-        if name.casefold() == anchor.casefold() and dnp.norm((place.point-center)*scale)<=15:
-            anchors.add((key,unit))
-        elif not local_sign(name,place.categories):
+        sign = place_sign(place, default_style="shop")
+        if not sign:
             continue
-        entries.setdefault(key,{}).setdefault(unit,{})[name.casefold()] = name
+        source = sign if isinstance(sign, str) else sign.name
+        if (anchor.casefold() in {name.casefold(), source.casefold()}
+                and dnp.norm((place.point-center)*scale)<=15):
+            anchors.add((key,unit))
+        elif not (place_chain(place) or local_sign("Business",place.categories)):
+            continue
+        entries.setdefault(key,{}).setdefault(unit,{})[name.casefold()] = source
     if len(anchors)!=1:
         return ()
     key,unit = next(iter(anchors))
@@ -432,7 +467,7 @@ def exterior_frontages(layers, coords, ring, label, neighbors, inside_only=False
     bays = {}
     candidates = []
     for place in trading_places(layers, lo, hi):
-        sign = chain(place.name) if chain_host_id is not None else local_sign(place.name, place.categories)
+        sign = place_sign(place, chain_only=chain_host_id is not None)
         if not sign:
             continue
         title = sign if isinstance(sign, str) else sign.name
@@ -440,7 +475,9 @@ def exterior_frontages(layers, coords, ring, label, neighbors, inside_only=False
             # The building label may include a trademark and a descriptive suffix.
             base = label.replace("\u2122", "").replace("\u00ae", "").casefold()
             trading = title.casefold()
-            if base != trading and not (base.startswith(trading) and base[len(trading):].lstrip().startswith(("-", "\u2013", "\u2014"))):
+            keys = {trading, place.name.casefold()} - {""}
+            if not any(base == key or (base.startswith(key) and base[len(key):].lstrip().startswith(
+                    ("-", "\u2013", "\u2014"))) for key in keys):
                 continue
         point = ring[0]+(place.point-coords[0])*scale
         offsets = point-ring
@@ -658,7 +695,7 @@ def confirmed_mall_panels(layers, coords, names, doors=()):
     for place in trading_places(layers, lo, hi):
         label = place.name
         documented = label.casefold() in names
-        brand = chain(label) or local_sign(label, place.categories)
+        brand = place_sign(place, default_style="shop" if documented else None)
         if not documented and (not doors or not brand or not any(
                 dnp.norm((place.point-door)*scale)<=2 for door in doors)):
             continue
@@ -674,7 +711,8 @@ def confirmed_mall_panels(layers, coords, names, doors=()):
         center = np.clip(along[wall],half+1,widths[wall]-half-1)
         bounds = center+np.array([-half,half])
         panel = coords[wall]+bounds[:,None]*axes[wall]/scale
-        brand = brand or LocalSign(label,"shop")
+        if not brand:
+            continue
         matches.setdefault(label.casefold(),{})[wall] = brand, panel if winding>0 else panel[::-1]
     candidates = [next(iter(m.values())) for m in matches.values() if len(m)==1]
     return [(name,p) for name,p in candidates if all(other==name or
@@ -1002,7 +1040,7 @@ def carhop_approach(layers, coords, ring, service_lanes):
         across = dnp.matmul(delta, normal)
         if dnp.norm(delta) > 32:
             continue
-        source = chain(place.name)
+        source = place_chain(place)
         if not source or identity_for(source).style != "drive_in" or (owner and source != owner):
             return None
         owner = source
@@ -1227,7 +1265,7 @@ def models(items, existing, frame, origin, roads, md, keys, cache_dir, aisles=()
             category_owner = False
             if confirmed:
                 name = confirmed
-                if confirmed.style in CATEGORY_RULES:
+                if isinstance(confirmed, LocalSign) and confirmed.style in CATEGORY_RULES:
                     occupants = mapped_tenants(layers, coords, local=True)
                     category_owner = bool(occupants) and all(t == confirmed for t, _ in occupants)
             elif venue_only and not mall:
@@ -1385,7 +1423,7 @@ def models(items, existing, frame, origin, roads, md, keys, cache_dir, aisles=()
                     scale = metres_per_degree(coords[0,1])
                     pad = 15/scale
                     for place in trading_places(layers,coords.min(0)-pad,coords.max(0)+pad):
-                        brand = chain(place.name)
+                        brand = place_chain(place)
                         if not brand or not any(str(c).endswith("_store") for c in place.categories):
                             continue
                         if contains_points(coords,place.point[None])[0]:
@@ -1544,15 +1582,15 @@ def hosted_bank_services(items, existing, frame, origin, place_layers, cache):
         emitted = set()
         for place in trading_places(place_layers(), coords.min(0)-1/scale, coords.max(0)+1/scale):
             atm = "atm" in place.categories or place.name.casefold().endswith(" atm")
-            sign = local_sign(place.name, place.categories)
-            if not atm and (not sign or sign.style != "bank"):
+            sign = place_sign(place)
+            if not atm and (not sign or not any(SIGN_STYLES.get(c) == "bank" for c in place.categories)):
                 continue
             if not any(dnp.norm((place.point-door)*scale) <= 3 for door in doors):
                 continue
             panel = parking_frontage(coords, place.point, (), entrances=doors)
             if panel is None:
                 continue
-            title = "ATM" if atm else sign.name
+            title = "ATM" if atm else sign if isinstance(sign, str) else sign.name
             center = panel.mean(0)
             location = np.array(frame.geodetic_to_enu(center[1], center[0], 0.)[:2])
             match_key = source_key(title)

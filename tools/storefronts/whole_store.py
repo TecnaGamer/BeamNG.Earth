@@ -1,5 +1,6 @@
 """Procedural storefronts for fictional identities on mapped footprints."""
-import math
+import dmath
+import dnp
 import warnings
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -17,9 +18,9 @@ def simplify(ring):
     keep = []
     for i, p in enumerate(ring):
         u, v = p - ring[i - 1], ring[(i + 1) % len(ring)] - p
-        if u @ v <= 0 or abs(u[0] * v[1] - u[1] * v[0]) > 0.02 * np.linalg.norm(
+        if dnp.dot(u, v) <= 0 or abs(u[0] * v[1] - u[1] * v[0]) > 0.02 * dnp.norm(
             u
-        ) * np.linalg.norm(v):
+        ) * dnp.norm(v):
             keep.append(p)
     return np.asarray(keep) if len(keep) >= 3 else ring
 
@@ -56,10 +57,10 @@ def elevation(identity, width, height, entries, docks, windows, photo_color=None
         if restaurant
         else ["#9b9183", "#a29889", "#aca18e", "#a29786"]
     )
-    for row in range(math.ceil(base / brick_h)):
+    for row in range(dmath.ceil(base / brick_h)):
         brick_w = 0.39 if restaurant else 0.62
         y = row * brick_h
-        for col in range(-1, math.ceil(width / brick_w)):
+        for col in range(-1, dmath.ceil(width / brick_w)):
             x = (col + (row % 2) * 0.5) * brick_w
             rect(
                 x,
@@ -96,9 +97,9 @@ def elevation(identity, width, height, entries, docks, windows, photo_color=None
     if observed_brick and not photo_color:
         # Warm masonry continues around the public and service sides.
         rect(0, 0, width, height, "#aa8876")
-        for row in range(math.ceil(height / 0.17)):
+        for row in range(dmath.ceil(height / 0.17)):
             y = row * 0.17
-            for col in range(-1, math.ceil(width / 0.49)):
+            for col in range(-1, dmath.ceil(width / 0.49)):
                 x = (col + 0.5 * (row % 2)) * 0.49
                 rect(
                     x,
@@ -113,8 +114,8 @@ def elevation(identity, width, height, entries, docks, windows, photo_color=None
         rgb = np.array(PIL.ImageColor.getrgb(photo_color))
         mortar = tuple(np.clip(rgb * 0.7 + 75, 0, 255).astype(int))
         rect(0, 0, width, height, mortar)
-        for row in range(math.ceil(height / 0.12)):
-            for col in range(-1, math.ceil(width / 0.32)):
+        for row in range(dmath.ceil(height / 0.12)):
+            for col in range(-1, dmath.ceil(width / 0.32)):
                 x = (col + 0.5 * (row % 2)) * 0.32
                 tone = 0.92 + 0.035 * ((row * 13 + col * 7) % 5)
                 rect(
@@ -295,7 +296,7 @@ def carhop_row(ring, approach, identity, mesh, texture):
     from buildings import oriented_box
     center, axis, length, depth = oriented_box(ring)
     forward = np.array([-axis[1], axis[0]])
-    if forward @ approach > 0:
+    if dnp.dot(forward, approach) > 0:
         axis, forward = -axis, -forward
     colors = {}
     def box(left, right, near, far, bottom, top, color):
@@ -330,13 +331,13 @@ def carhop_row(ring, approach, identity, mesh, texture):
 def wall_fixtures(ring, points):
     """Project mapped doors and docks onto wall-local distances in metres."""
     edges = np.roll(ring, -1, axis=0) - ring
-    lengths = np.linalg.norm(edges, axis=1)
+    lengths = dnp.norm(edges, axis=1)
     axes = edges / lengths[:, None]
     entries = [[] for _ in ring]
     docks = [[] for _ in ring]
     for point, service in points:
         along = np.clip(np.sum((point - ring) * axes, axis=1), 0, lengths)
-        distance = np.linalg.norm(ring + along[:, None] * axes - point, axis=1)
+        distance = dnp.norm(ring + along[:, None] * axes - point, axis=1)
         choices = np.flatnonzero(distance <= distance.min() + 0.08)
         i = max(
             choices,
@@ -356,9 +357,9 @@ def pharmacy_entrance(front, lengths, normals, docks, arrival, street):
         before, after = (i-1) % len(lengths), (i+1) % len(lengths)
         if docks[i] or not 3.5 <= width <= 12 or min(lengths[before], lengths[after]) < 1.4*width:
             continue
-        if all(.30 < turn(a, b) < .96 and a @ b > 0 for a,b in
+        if all(.30 < turn(a, b) < .96 and dnp.dot(a, b) > 0 for a,b in
                ((normals[before], normals[i]), (normals[i], normals[after]))):
-            alignment = normals[i] @ arrival
+            alignment = dnp.dot(normals[i], arrival)
             if alignment > .55:
                 chamfers.append((alignment, i))
     chamfers.sort(reverse=True)
@@ -372,7 +373,7 @@ def pharmacy_entrance(front, lengths, normals, docks, arrival, street):
     for previous in (True, False):
         side = (front + (-1 if previous else 1)) % len(lengths)
         a,b = (normals[side],normals[front]) if previous else (normals[front],normals[side])
-        score = max(normals[side] @ arrival, normals[side] @ street)
+        score = max(dnp.dot(normals[side], arrival), dnp.dot(normals[side], street))
         if not docks[front] and not docks[side] and lengths[side] >= 7 and turn(a,b) > .55 and score > .25:
             ends.append((score, previous))
     ends.sort(reverse=True)
@@ -393,7 +394,7 @@ def build(
         for i, a in enumerate(ring):
             segment = np.array([a, ring[(i + 1) % len(ring)]])
             if any(
-                np.max(np.linalg.norm(segment - order, axis=1)) < 0.5
+                np.max(dnp.norm(segment - order, axis=1)) < 0.5
                 for order in (ends, ends[::-1])
             ):
                 if (
@@ -414,17 +415,17 @@ def build(
         # Both observations support brick. Use the default brick tone when their colors disagree.
         photo_colors[i] = None
     edges = np.roll(ring, -1, axis=0) - ring
-    lengths = np.linalg.norm(edges, axis=1)
+    lengths = dnp.norm(edges, axis=1)
     axes = edges / lengths[:, None]
     normals = np.column_stack((axes[:, 1], -axes[:, 0]))
-    score = np.maximum(0, normals @ street) ** 2 * np.minimum(lengths, 45)
+    score = np.round(dnp.sq(np.maximum(0, dnp.matmul(normals, street))) * np.minimum(lengths, 45), 6)
     entries, docks = wall_fixtures(ring, points)
     front = int(np.argmax(score if entrance_direction is None else
-                          np.maximum(0, normals @ entrance_direction) ** 2 * np.minimum(lengths, 45)))
+                          np.round(dnp.sq(np.maximum(0, dnp.matmul(normals, entrance_direction))) * np.minimum(lengths, 45), 6)))
     if any(entries):
         front = max(
             (i for i in range(len(ring)) if entries[i]),
-            key=lambda i: (len(entries[i]), score[i], lengths[i]),
+            key=lambda i: (len(entries[i]), score[i], round(float(lengths[i]), 6)),
         )
     if not any(entries) and identity.style == "corner_shop":
         front, along = pharmacy_entrance(front, lengths, normals, docks,
@@ -442,10 +443,10 @@ def build(
         secondary = street_front
     elif restaurant:
         sides = [i for i in range(len(ring)) if i != front and lengths[i] >= 7
-                 and not docks[i] and abs(normals[i] @ normals[front]) < 0.55]
+                 and not docks[i] and abs(dnp.dot(normals[i], normals[front])) < 0.55]
         if sides:
-            secondary = max(sides, key=lambda i: (round(float(normals[i] @ street), 2),
-                                                   lengths[i], -np.linalg.norm(ring[i] - ring[front])))
+            secondary = max(sides, key=lambda i: (round(float(dnp.dot(normals[i], street)), 2),
+                                                   lengths[i], -dnp.norm(ring[i] - ring[front])))
     uv = [(0, 1), (1, 1), (1, 0), (0, 1), (1, 0), (0, 0)]
 
     def paint_wall(i):
@@ -479,7 +480,7 @@ def build(
                 return (*(ring[i] + axes[i]*(center+x) + normals[i]*depth), z)
             entrance_designs.draw(design, span, height, vertex, mesh, texture, lambda aspect, h: sign_image(identity, aspect, h))
 
-        public = bool(door) or (restaurant and normals[i] @ normals[front] >= -0.15)
+        public = bool(door) or (restaurant and dnp.dot(normals[i], normals[front]) >= -0.15)
         profile = STYLES[identity.style]["windows"]
         windows = window_bays(profile, width, door) if public and not docks[i] else []
         # Add shallow window furniture only in open bays outside the fitted entrance.

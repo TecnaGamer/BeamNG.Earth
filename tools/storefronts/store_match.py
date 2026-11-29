@@ -2,8 +2,10 @@ import itertools
 from xml.etree import ElementTree
 
 import numpy as np
+import dmath
+import dnp
 from polygon import contains_points
-from storeidentity import CHAIN_GROUPS, LocalSign, category_family, normalized_name
+from storeidentity import CHAIN_GROUPS, LocalSign, category_family, identity_for, normalized_name
 
 MAX_TENANT_FRONTAGE_DEPTH_M = 15.0
 
@@ -96,9 +98,9 @@ def sign_endpoints(location, height, facing, nearby_roads):
             edges = np.diff(road, axis=0)
             if not len(edges):
                 continue
-            length2 = np.sum(edges**2, axis=1)
+            length2 = np.sum(dnp.sq(edges), axis=1)
             along = np.clip(-np.sum(road[:-1]*edges, axis=1) / np.maximum(length2, 1e-12), 0, 1)
-            dist = np.linalg.norm(road[:-1] + along[:, None]*edges, axis=1)
+            dist = dnp.norm(road[:-1] + along[:, None]*edges, axis=1)
             dist[length2 == 0] = np.inf
             k = int(dist.argmin())
             if dist[k] < nearest:
@@ -107,8 +109,8 @@ def sign_endpoints(location, height, facing, nearby_roads):
     if facing is None or not np.isfinite(facing):
         return None
     angle = np.radians(facing)
-    scale = np.array([111320*np.cos(np.radians(location[1])), 111132])
-    half = np.array([np.cos(angle), -np.sin(angle)]) * min(2.5, height*.32) / scale
+    scale = np.array([111320*dmath.cos(dmath.radians(location[1])), 111132])
+    half = np.array([dmath.cos(angle), -dmath.sin(angle)]) * min(2.5, height*.32) / scale
     return np.array([location-half, location+half])
 
 
@@ -116,13 +118,13 @@ def parking_frontage(coords, point, parking, *, entrances=(), walks=()):
     """Estimate a short sign panel on a wall supported by both a tenant point and parking in front."""
     if not (len(parking) or len(entrances) or len(walks)):
         return None
-    scale = np.array([111320 * np.cos(np.radians(point[1])), 111132])
+    scale = np.array([111320 * dmath.cos(dmath.radians(point[1])), 111132])
     ring = (coords - point) * scale
     edges = np.roll(ring, -1, axis=0) - ring
-    widths = np.linalg.norm(edges, axis=1)
-    along = np.clip(-np.sum(ring * edges, axis=1) / np.maximum(widths**2, 1e-12), 0, 1)
+    widths = dnp.norm(edges, axis=1)
+    along = np.clip(-np.sum(ring * edges, axis=1) / np.maximum(dnp.sq(widths), 1e-12), 0, 1)
     closest = ring + along[:, None] * edges
-    distances = np.linalg.norm(closest, axis=1)
+    distances = dnp.norm(closest, axis=1)
     first, second = distances.argsort()[:2]
     if distances[first] > MAX_TENANT_FRONTAGE_DEPTH_M or distances[second] < distances[first] + 5:
         return None
@@ -136,8 +138,8 @@ def parking_frontage(coords, point, parking, *, entrances=(), walks=()):
         if not len(points):
             return False
         ahead = (np.asarray(points)-point)*scale-closest[first]
-        depth = ahead @ normal
-        return np.any((depth >= minimum) & (depth <= maximum) & (np.abs(ahead @ axis) <= lateral))
+        depth = dnp.matmul(ahead, normal)
+        return np.any((depth >= minimum) & (depth <= maximum) & (np.abs(dnp.matmul(ahead, axis)) <= lateral))
 
     if not (supports(parking,2.,45.,20.) or supports(entrances,-1.5,1.5,4.)
             or supports(walks,1.,16.,8.)):
@@ -157,13 +159,17 @@ def business(tags):
     known = brand(tags)
     if known:
         return known
-    label = " ".join((tags.get("name") or tags.get("brand") or "").split())
-    if not 2 <= len(label) <= 80 or not label.isprintable() or chain(label):
+    label = " ".join((tags.get("name") or "").split())
+    if chain(label):
         return None
     family = category_family({tags.get("shop"), tags.get("amenity")})
     if family in {"dining_room", "counter"} and tags.get("amenity") in {"restaurant", "fast_food"}:
         family = {"pizza": "pizzeria", "sandwich": "sandwich_shop"}.get(tags.get("cuisine"), family)
-    return LocalSign(label, family) if family else None
+    if not family:
+        return None
+    if any((tags.get(key) or "").strip() for key in ("brand", "brand:wikidata")):
+        return LocalSign(identity_for("", family).label, family)
+    return LocalSign(label, family) if 2 <= len(label) <= 80 and label.isprintable() else None
 
 
 def matches(path):
@@ -240,7 +246,7 @@ def matches(path):
         if not 2 <= height <= 20:
             continue
         location = np.array(point(node))
-        scale = np.array([111320*np.cos(np.radians(location[1])), 111132])
+        scale = np.array([111320*dmath.cos(dmath.radians(location[1])), 111132])
         roads = ((road-location)*scale for lines in address_roads.values() for road in lines)
         endpoints = sign_endpoints(location, height, sign_bearing(props.get("direction")), roads)
         if endpoints is not None:
@@ -301,13 +307,13 @@ def matches(path):
                 continue
             indices = [(starts[0]+j) % len(coords) for j in range(len(sides)+1)]
             span = coords[[indices[0],indices[-1]]]
-            scale = [111320*np.cos(np.radians(span[0,1])),111132]
+            scale = [111320*dmath.cos(dmath.radians(span[0,1])),111132]
             line = (span[1]-span[0])*scale
-            if np.linalg.norm(line) < 2:
+            if dnp.norm(line) < 2:
                 continue
-            axis = line/np.linalg.norm(line)
+            axis = line/dnp.norm(line)
             wall = (coords[indices]-span[0])*scale
-            if np.max(np.abs(wall @ [-axis[1],axis[0]])) > .25 or np.any(np.diff(wall @ axis) <= 0):
+            if np.max(np.abs(dnp.matmul(wall, [-axis[1],axis[0]]))) > .25 or np.any(np.diff(dnp.matmul(wall, axis)) <= 0):
                 continue  # Multiple sides or a recessed corner cannot share one flat tenant panel.
             unit_doors = []
             for j in indices[1:-1]:
@@ -340,7 +346,7 @@ def matches(path):
         ):
             continue
         center = (lo + hi) / 2
-        scale = np.array([111320 * np.cos(np.radians(center[1])), 111132])
+        scale = np.array([111320 * dmath.cos(dmath.radians(center[1])), 111132])
         marked, inferred, docks = [], [], []
         for ref in refs[:-1]:
             attributes = tags(nodes[ref])
@@ -358,20 +364,20 @@ def matches(path):
             starts = (road[:-1] - center) * scale
             segments = np.diff(road, axis=0) * scale
             along = np.clip(-np.sum(starts * segments, axis=1) /
-                            np.maximum(np.sum(segments**2, axis=1), 1e-12), 0, 1)
+                            np.maximum(np.sum(dnp.sq(segments), axis=1), 1e-12), 0, 1)
             nearest = starts + along[:, None] * segments
-            offset = nearest[np.argmin(np.linalg.norm(nearest, axis=1))]
-            if 1 <= np.linalg.norm(offset) <= np.linalg.norm((hi - lo) * scale) / 2 + 100:
+            offset = nearest[np.argmin(dnp.norm(nearest, axis=1))]
+            if 1 <= dnp.norm(offset) <= dnp.norm((hi - lo) * scale) / 2 + 100:
                 road_points.append(center + offset / scale)
         targets = road_points or doors or parking
         if len(targets) == 0:
             continue
         offset = min(
-            ((target - center) * scale for target in targets), key=np.linalg.norm
+            ((target - center) * scale for target in targets), key=dnp.norm
         )
         if (
-            np.linalg.norm(offset) > np.linalg.norm((hi - lo) * scale) / 2 + 100
-            or np.linalg.norm(offset) < 1
+            dnp.norm(offset) > dnp.norm((hi - lo) * scale) / 2 + 100
+            or dnp.norm(offset) < 1
         ):
             continue
         fixtures = [(p, False) for p in doors] + [(p, True) for p in docks]
@@ -379,7 +385,7 @@ def matches(path):
             name,
             ident,
             coords,
-            offset / np.linalg.norm(offset),
+            offset / dnp.norm(offset),
             fixtures,
             props.get("building:material"),
         )

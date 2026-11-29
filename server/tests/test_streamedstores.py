@@ -310,6 +310,55 @@ class StreamedStoresTest(unittest.TestCase):
         del attrs["street_address"]
         self.assertFalse(suite_directory(layers,center,"Anchor"))
 
+    def test_brand_metadata_protects_frontage_and_suite_directory_labels(self):
+        from streamedstores import exterior_frontages, mapped_tenants, named_frontage, suite_directory
+        from build_stores import directory_rows
+        from storeidentity import identity_for
+
+        ring = np.array([[0.,0.],[90.,0.],[90.,20.],[0.,20.]])
+        scale = np.array([111320.,111132.])
+        names = ["Franchise Branch Display", "Known Brand Alias", "Uncatalogued Chain",
+                 "Unknown Wikidata Chain", "Independent Tea"]
+        attrs = dict(name=names, confidence=[.99]*5, basic_category=["cafe"]*5,
+                     brand_name=[None,"Walmart","Not In Catalog",None,None],
+                     brand_wikidata=["Q38076",None,None,"Q999999999",None],
+                     street_address=["101 Oak Dr Suite "+letter for letter in "ABCDE"])
+        features = SimpleNamespace(attrs=attrs, ids=np.arange(5))
+        outside = np.column_stack((np.arange(8.,89.,18.), np.full(5,-1.)))/scale
+        inside = outside.copy()
+        inside[:,1] *= -1
+        mapper = lambda points: [(features,np.arange(5),points)]
+        frontages = exterior_frontages(mapper(outside),ring/scale,ring,"",())
+        frontages = sorted(frontages, key=lambda row: row[1].mean(0)[0])
+        signs = [row[0] for row in frontages]
+        self.assertEqual(signs[:2], ["McDonald's","Walmart"])
+        neutral = identity_for("", signs[2].style).label
+        self.assertEqual([s.name for s in signs[2:]], [neutral,neutral,"Independent Tea"])
+        self.assertEqual(named_frontage(mapper(inside),ring/scale,names[2]).name,neutral)
+        mapped = mapped_tenants(mapper(inside),ring/scale,local=True)
+        self.assertEqual([item[0] for item in mapped], signs)
+
+        center = inside[4]
+        # Compress POIs so they are all within this local directory's address search.
+        suite_points = center + (inside-center)*.5
+        rows = directory_rows(suite_directory(mapper(suite_points),center,"Independent Tea"))
+        self.assertEqual(rows,[("A",identity_for("McDonald's").label),
+                               ("B",identity_for("Walmart").label),("C",neutral),
+                               ("D",neutral),("E","Independent Tea")])
+
+    def test_osm_export_uses_same_neutral_label_for_uncatalogued_brand_tags(self):
+        from store_match import business
+        from storeidentity import identity_for
+
+        unknown = {"amenity":"cafe","name":"Uncatalogued Branch"}
+        for tag, value in [("brand","Uncatalogued Chain"),("brand:wikidata","Q999999999")]:
+            with self.subTest(tag=tag):
+                sign = business(dict(unknown, **{tag:value}))
+                self.assertEqual(sign.name,identity_for("",sign.style).label)
+        self.assertEqual(business(unknown).name,"Uncatalogued Branch")
+        self.assertEqual(business({"shop":"supermarket", "brand":"Walmart",
+                                   "name":"Walmart Branch Name"}), "Walmart")
+
     def test_business_confidence_cutoff(self):
         from streamedstores import qualifies_business
         for score in (None, float("nan"), .74, .75, 1.01):
