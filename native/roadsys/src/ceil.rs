@@ -15,7 +15,7 @@
 //!
 //! IEEE + - * / and sqrt only, BTreeMap / sorted Vec, so the same bytes on every platform.
 use crate::geom::*;
-use crate::handover::{Ends, Part, SkewIn, CLEAR_M, D0_SQUARES, DROP_M, END_TOL_M, FULL_M, JOIN_M};
+use crate::handover::{Ends, Part, SkewIn, CLEAR_M, D0_SQUARES, DROP_M, FULL_M, JOIN_M};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const CLEAR_UNDER_M: f64 = 0.3;  // m under the soffit the ground stays at least (G5)
@@ -28,14 +28,6 @@ pub const KEEP_PAST_M: f64 = 1.0;    // m past a ground road's surface (half wid
                                      // the terrain's interpolation) ...
 pub const SIDE_RAMP: f64 = 0.5;      // ... then cut at most this per m farther (a 1:2 slope down under the deck)
 pub const CELL_M: f64 = 8.0;         // the segments' index square
-pub const SEAT_TWIN_M: f64 = 4.0;    // (666) m: another hand-over end within the two half widths + this of a seat's
-                                     // (a twin's): its approaches are no ground road the seat keeps off (seat_over)
-pub const SEAT_ALONG: [f64; 2] = [1.0 / 3.0, 2.0 / 3.0];   // (666) seat_samples' distances past the end line (x D0)
-pub const SEAT_LAT: [f64; 3] = [-0.5, 0.0, 0.5];             // ... and across (x the end's half width)
-pub const SEAT_TWIN_LOW_M: f64 = 0.1;  // (666) another deck over a seat's point this far under its top: no seat there
-pub const SEAT_TWIN_COS: f64 = 0.94; // ... its way in within 20 degrees of the seat's ...
-pub const SEAT_DIR_M: f64 = 2.0;      // (666) an approach's way out of its end: over its first this many m
-pub const SEAT_TWIN_DZ_M: f64 = 0.5;   // ... and its deck's top within this of the seat's deck's at their ends
 pub const ALLOW_CAP_M: f64 = 8.3;    // (M5 r5) a ground road or railway limits a deck's cut only within the deck's own
                                      // need (its depth + CLEAR_UNDER_M, at most this: the deepest structure's, 8 m +
                                      // 0.3) of its keep (its distance past it * SIDE_RAMP), the reach the cell's deepest
@@ -65,10 +57,6 @@ pub struct Ceil {
     rails: Vec<Vec<P2>>,
     seg_grid: BTreeMap<(i64, i64), Vec<(u32, u32)>>,       // (deck, segment) by index square
     gnd_grid: BTreeMap<(i64, i64), Vec<(u32, u32, u8)>>,   // (part, segment, 0 ground / 1 rail) by index square
-    seat_grid: BTreeMap<(i64, i64), Vec<(u32, u32)>>,      // (666) (deck, hand-over end) of its free ends by index square
-    seat_appr: BTreeMap<usize, Vec<(usize, Option<usize>)>>, // (666) per such end: the approaches carrying its own line
-                                                             // and its twins' (with the twin's end) on
-    seat_deck: BTreeMap<usize, usize>,                     // (666) per such end: its deck (the first in canonical order)
 }
 
 fn cell_of(v: f64) -> i64 { (v / CELL_M).floor() as i64 }
@@ -175,55 +163,7 @@ impl Ceil {
                 if near(&bb) { put(&mut gnd_grid, bb, (ri as u32, s as u32, 1u8)); }
             }
         }
-        // (666) each deck's free ends with a hand-over end, round its seat (seat_over)
-        let mut seat_grid: BTreeMap<(i64, i64), Vec<(u32, u32)>> = BTreeMap::new();
-        let mut end_top: BTreeMap<usize, (f64, P2)> = BTreeMap::new();      // end -> (its deck's top there, the way in)
-        let mut seat_deck: BTreeMap<usize, usize> = BTreeMap::new();
-        for (di, d) in out.iter().enumerate() {
-            for side in 0..2 {
-                if !d.free[side] { continue; }
-                let Some(k) = d.end_of[side] else { continue };
-                let e = &ends.ends[k];
-                let r = (e.hw + 2.0 * ends.s) * (1.0 + absf(e.sk)) + D0_SQUARES * ends.s + 0.01;
-                put(&mut seat_grid, [e.p[0] - r, e.p[1] - r, e.p[0] + r, e.p[1] + r], (di as u32, k as u32));
-                let h = if side == 0 { d.h[0] } else { d.h[d.h.len() - 1] };
-                let dir = if e.path.len() >= 2 { unit(sub(e.path[1], e.path[0])).unwrap_or([0.0, 0.0]) } else { [0.0, 0.0] };
-                end_top.entry(k).or_insert((h, dir));
-                seat_deck.entry(k).or_insert(di);
-            }
-        }
-        // (its own approach and a twin's beside it lie at its level: no roads to keep their ground for; a twin is an end
-        // within the two half widths + SEAT_TWIN_M, its way in parallel and its deck's top there within SEAT_TWIN_DZ_M;
-        // a road at a junction there, a ramp's or a motorway's at an interchange, keeps its ground)
-        // (only an approach carrying the deck's line on, leaving the end within SEAT_TWIN_COS of straight on: a road
-        // joining at the end at an angle keeps its ground, the seat had raised a service road's lane there into 12 cm
-        // steps, Brasilia 15.7905 S 47.8823 W)
-        let carries = |p: P2, dir: P2, gi: usize| -> bool {
-            let g = &ends.grounds[gi];
-            let n = g.pts.len();
-            if n < 2 { return false; }
-            let first = norm(sub(g.pts[0], p)) <= norm(sub(g.pts[n - 1], p));
-            let at = |i: usize| if first { g.pts[i] } else { g.pts[n - 1 - i] };
-            let p0 = at(0);
-            let mut q = at(1);
-            for i in 1..n { q = at(i); if norm(sub(q, p0)) >= SEAT_DIR_M { break; } }
-            unit(sub(q, p0)).map_or(false, |t| dot(t, dir) <= -SEAT_TWIN_COS)
-        };
-        let mut seat_appr: BTreeMap<usize, Vec<(usize, Option<usize>)>> = BTreeMap::new();
-        for (&k, &(h, dir)) in &end_top {
-            let e = &ends.ends[k];
-            let mut a: Vec<(usize, Option<usize>)> = e.approach.iter().filter(|&&gi| carries(e.p, dir, gi)).map(|&gi| (gi, None)).collect();
-            for (&o, &(ho, dio)) in &end_top {
-                if o == k { continue; }
-                let oe = &ends.ends[o];
-                if norm(sub(oe.p, e.p)) <= e.hw + oe.hw + SEAT_TWIN_M && dot(dir, dio) >= SEAT_TWIN_COS
-                    && absf(ho - h) <= SEAT_TWIN_DZ_M {
-                    a.extend(oe.approach.iter().filter(|&&gi| carries(oe.p, dio, gi)).map(|&gi| (gi, Some(o))));
-                }
-            }
-            seat_appr.insert(k, a);
-        }
-        Ceil { ends, decks: out, rails: rl, seg_grid, gnd_grid, seat_grid, seat_appr, seat_deck }
+        Ceil { ends, decks: out, rails: rl, seg_grid, gnd_grid }
     }
 
     pub fn count(&self) -> usize { self.decks.len() }
@@ -231,11 +171,7 @@ impl Ceil {
     /// m deck `di`'s ceiling may cut the ground at q by beside the ground roads (other than its approaches) and the
     /// railways round it: none within their surface (half width + CLEAR_M, a railway's bed RAIL_HW_M) + KEEP_PAST_M +
     /// one lattice square, then SIDE_RAMP per m up to the deck's own need (f64::INFINITY: none nearer; M5 r5).
-    fn allow(&self, di: usize, q: P2) -> f64 { self.allow_skip(di, q, None) }
-
-    /// allow() passing over the ground parts in `only` instead of the deck's own skip list when given (seat_over: the
-    /// approaches of its end and of the twin ends beside it; a road at a junction there keeps its ground).
-    fn allow_skip(&self, di: usize, q: P2, only: Option<&BTreeSet<usize>>) -> f64 {
+    fn allow(&self, di: usize, q: P2) -> f64 {
         let Some(v) = self.gnd_grid.get(&(cell_of(q[0]), cell_of(q[1]))) else { return f64::INFINITY };
         let keep = KEEP_PAST_M + self.ends.s;
         let cap = (self.decks[di].depth + CLEAR_UNDER_M).min(ALLOW_CAP_M);
@@ -243,7 +179,7 @@ impl Ceil {
         for &(pi, s, kind) in v {
             let (pi, s) = (pi as usize, s as usize);
             let past = if kind == 0 {
-                if match only { Some(o) => o.contains(&pi), None => self.decks[di].skip.contains(&pi) } { continue; }
+                if self.decks[di].skip.contains(&pi) { continue; }
                 let g: &Part = &self.ends.grounds[pi];
                 seg_near(q, g.pts[s], g.pts[s + 1]).0 - (g.hw + CLEAR_M + keep)
             } else {
@@ -302,171 +238,11 @@ impl Ceil {
         best
     }
 
-    /// (666) The abutment's seat of the ends `active` (seat_decide's: those the hand-over rebuilds): at (x, y) over a
-    /// deck (its half width + a lattice square) within its hand-over end's half width (its drop's) and its first
-    /// D0_SQUARES lattice squares past it (the hand-over's undropped nodes under the deck, where its top meets the
-    /// terrain's own nodes), the ground z raised to the deck's top there when it lies under it by END_TOL_M at most at
-    /// the end line (an end farther off is kept whole by the hand-over, not handed over) and by the fill's 1:2 slope
-    /// (RAMP) more past it, by no more than allow() lets the deck's ceiling cut beside the ground roads and railways
-    /// round it, every road keeping its ground but the end's own approaches and a twin's beside it (within the half
-    /// widths + SEAT_TWIN_M). The approach's fill ended at the end line and the ground fell away under the deck's first
-    /// metres: the hand-over bent the deck's top down onto those nodes, 7-16 cm, and faded the mismatch out over
-    /// BLEND_M: a dip at the end line, then 12-14 % for the deck's first metres (Russell Street's viaduct, Baltimore,
-    /// 2026-11-28: "transition from road to bridge is still too bumpy"). z itself where no deck's top lies over it
-    /// within that (the same bytes).
-    pub fn seat_over(&self, x: f64, y: f64, z: f64, active: &BTreeSet<usize>) -> f64 {
-        if active.is_empty() { return z; }
-        let q = [x, y];
-        let Some(v) = self.seat_grid.get(&(cell_of(x), cell_of(y))) else { return z };
-        let d0 = D0_SQUARES * self.ends.s;
-        let mut best = z;
-        for &(di, k) in v {
-            let (di, k) = (di as usize, k as usize);
-            if !active.contains(&k) { continue; }
-            let e = &self.ends.ends[k];
-            // (past the end line, short of the drop, within the hand-over's own half width: its zone's squares)
-            let (along, lat) = self.ends.local(k, q);
-            if !(along >= 0.0 && along < d0) || absf(lat) > e.hw { continue; }
-            let Some(top) = self.seat_top(di, q) else { continue };
-            let mut r = top - z;
-            // (the fill's own slope under the deck: deeper the farther past the end line, 1:2)
-            if !(r > 0.0 && r <= END_TOL_M + RAMP * along) { continue; }
-            // (and the fill's side: at most 1:2 in from the end's half width, so the seat meets the ground beside the
-            // deck without a step; the row's tips there stood 0.44-0.52 m over their neighbours, Brasilia)
-            let side = RAMP * (e.hw - absf(lat));
-            if side < r { r = side; }
-            // (its own approaches and its twins' give up their ground, a twin's only past that twin's own end line: a
-            // twin ending 8 m on has its lane on the ground here, Sydney 33.8606 S 151.2060 E)
-            let sk = self.ends.s;
-            let skip: BTreeSet<usize> = self.seat_appr.get(&k).map(|v| v.iter()
-                .filter(|(_, o)| o.map_or(true, |o| self.ends.local(o, q).0 >= -sk)).map(|&(gi, _)| gi).collect())
-                .unwrap_or_default();
-            let a = self.allow_skip(di, q, Some(&skip));
-            if a.is_finite() && a < r { r = a; }
-            if r > 0.0 && z + r > best { best = z + r; }
-        }
-        best
-    }
-
-    /// (666) Deck di's top over q: its height at q's nearest point of its line, over it (its half width + a lattice
-    /// square) and within the line's own extent, else None. Before the line's first vertex or past its last, where a
-    /// skewed end's row reaches along the road beside it, the end's approach is drawn on the ground: no seat there (its
-    /// end vertex's height clamped stood 0.3 m over a skewed deck drawn 5 m back, MD 295; its grade carried on raised
-    /// the approach's own lanes past the skewed line into 10-15 cm steps, Vancouver 49.2583 N 123.0203 W).
-    fn seat_top(&self, di: usize, q: P2) -> Option<f64> {
-        let d = &self.decks[di];
-        let n = d.line.p.len();
-        let mut near: Option<(f64, usize, f64, f64)> = None;
-        for s in 0..n - 1 {
-            let (dist, u, raw) = seg_near(q, d.line.p[s], d.line.p[s + 1]);
-            if near.map_or(true, |b| dist < b.0) { near = Some((dist, s, u, raw)); }
-        }
-        let (dist, s, u, raw) = near?;
-        if (s == 0 && raw < 0.0) || (s == n - 2 && raw > 1.0) { return None; }
-        // (over this deck: another deck's end band reaching over a deck beside or under it is not its seat)
-        if dist > d.hw + self.ends.s { return None; }
-        let top = d.h[s] + (d.h[s + 1] - d.h[s]) * u;
-        // (nor where another deck over q lies lower: q is that deck's, its lanes on it and its ground under it, and a
-        // seat to this deck's top there would bury them)
-        if let Some(v) = self.seg_grid.get(&(cell_of(q[0]), cell_of(q[1]))) {
-            for &(dj, sj) in v {
-                let dj = dj as usize;
-                if dj == di { continue; }
-                let o = &self.decks[dj];
-                let sj = sj as usize;
-                let (dd, uu, rr) = seg_near(q, o.line.p[sj], o.line.p[sj + 1]);
-                let m = o.line.p.len();
-                if dd > o.hw || (sj == 0 && rr < 0.0) || (sj == m - 2 && rr > 1.0) { continue; }
-                if o.h[sj] + (o.h[sj + 1] - o.h[sj]) * uu < top - SEAT_TWIN_LOW_M { return None; }
-                // (nor under another deck's span, away from its own ends: ground raised there stood just under that
-                // deck, a hand-over mesh of this end's over it and a 0.35 m step on the lanes, where two decks of an
-                // interchange part, Los Angeles 34.0604 N 118.2471 W; a twin's end beside this one keeps its seat)
-                if !self.near_own_end(dj, q) { return None; }
-            }
-        }
-        Some(top)
-    }
-
-    /// (666) Whether q lies by one of deck di's own hand-over ends: within SEAT_TWIN_M of its zone (its end line to
-    /// D0 into the deck, its half width).
-    fn near_own_end(&self, di: usize, q: P2) -> bool {
-        let d0 = D0_SQUARES * self.ends.s;
-        self.decks[di].end_of.iter().flatten().any(|&k| {
-            let (along, lat) = self.ends.local(k, q);
-            along > -SEAT_TWIN_M && along < d0 + SEAT_TWIN_M && absf(lat) <= self.ends.ends[k].hw + SEAT_TWIN_M
-        })
-    }
-
-    /// (666) The points where seat_decide reads the ground before the cut, per hand-over end with a deck: (end, x, y,
-    /// the deck's top there), in a fixed order (the ends', then SEAT_ALONG x SEAT_LAT): across the end's half width
-    /// (left, middle, right) at a third and two thirds of D0_SQUARES past its (skewed) end line, where the hand-over's
-    /// undropped nodes lie. The same points (geodetic) whichever frame or box built the ceiling.
-    pub fn seat_samples(&self) -> Vec<(usize, f64, f64, f64)> {
-        let d0 = D0_SQUARES * self.ends.s;
-        let mut out = Vec::new();
-        for (&k, &di) in &self.seat_deck {
-            let e = &self.ends.ends[k];
-            if e.path.len() < 2 { continue; }
-            let Some(t) = unit(sub(e.path[1], e.path[0])) else { continue };
-            let nl = [-t[1], t[0]];
-            for &fa in &SEAT_ALONG {
-                for &fl in &SEAT_LAT {
-                    let want = fa * d0;
-                    let mut q = add(e.p, scale(nl, fl * e.hw));
-                    // (onto the skewed end line's offset: two steps along the way in to the wanted distance past it)
-                    for _ in 0..2 {
-                        let (along, _l) = self.ends.local(k, q);
-                        q = add(q, scale(t, want - along));
-                    }
-                    let (along, lat) = self.ends.local(k, q);
-                    if !(along >= 0.0 && along < d0) || absf(lat) > e.hw { continue; }
-                    if let Some(top) = self.seat_top(di, q) { out.push((k, q[0], q[1], top)); }
-                }
-            }
-        }
-        out
-    }
-
-    /// (666) The ends the hand-over will rebuild, so the seat raises their ground: from the ground before the cut at
-    /// seat_samples' points (g, in their order), each end whose deck's top lies within END_TOL_M of that ground (the
-    /// median of the absolute differences, as handover.rs zone's own rule over its nodes). An end farther off is kept
-    /// whole by the hand-over; ground raised under it stood just under its deck: two owners, and an obstruction (MD
-    /// 295, 39.2601 N 76.6352 W).
-    pub fn seat_decide(&self, g: &[f64]) -> BTreeSet<usize> {
-        let samples = self.seat_samples();
-        let mut per: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
-        for (i, &(k, _x, _y, top)) in samples.iter().enumerate() {
-            let Some(&gz) = g.get(i) else { continue };
-            if gz.is_finite() { per.entry(k).or_default().push(absf(top - gz)); }
-        }
-        let mut out = BTreeSet::new();
-        for (k, mut v) in per {
-            v.sort_by(|a, b| a.partial_cmp(b).unwrap());
-            if v[v.len() / 2] <= END_TOL_M { out.insert(k); }
-        }
-        out
-    }
-
-    /// The physics ground at (x, y) from the ground z there: the hand-over's drop, then the ceiling (no seat).
-    pub fn ground(&self, x: f64, y: f64, z: f64) -> f64 { self.ground_seated(x, y, z, &BTreeSet::new()) }
-
-    /// ground() with the abutment's seat of the ends `active` (seat_decide's).
-    pub fn ground_seated(&self, x: f64, y: f64, z: f64, active: &BTreeSet<usize>) -> f64 {
-        let dr = self.ends.drop_at(x, y);
-        let z = z - dr;
+    /// The physics ground at (x, y) from the ground z there: the hand-over's drop, then the ceiling.
+    pub fn ground(&self, x: f64, y: f64, z: f64) -> f64 {
+        let z = z - self.ends.drop_at(x, y);
         let c = self.ceil_under(x, y, z);
-        let g = if c < z { c } else { z };
-        // (a dropped node is another end's hand-over, its deck's there: no seat; a seat's own squares are undropped)
-        if dr > 0.0 { return g; }
-        let st = self.seat_over(x, y, g, active);
-        // (and under every deck's ceiling there still: a seat beside a neighbour's end, past that neighbour's own first
-        // squares, would fill its clearance in again; the seating deck's own ceiling is none within D0 of its end;
-        // Codex review of the seat)
-        if st > g {
-            let c2 = self.ceil_under(x, y, st);
-            if c2 < st { return if c2 > g { c2 } else { g }; }
-        }
-        st
+        if c < z { c } else { z }
     }
 
     /// The decks' boxes (x0, y0, x1, y1) grown by their half widths: where a ceiling may lie (probes).
@@ -630,87 +406,6 @@ mod tests {
         // a high deck's ceiling over the ground cuts nothing
         let hi = Ceil::new(c.ends.clone(), &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![30.0; 3], hw: 5.0, depth: 1.2 }], &[]);
         assert_eq!(hi.ground(30.0, 0.0, 10.0), 10.0);
-    }
-
-    #[test]
-    fn the_abutment_seat_raises_the_ground_under_the_decks_first_squares_to_its_top() {
-        // the deck's top 10.2 at its west end over a ground at 10.0 (the approach's fill ending at the end line)
-        let br = vec![Part { pts: straight(0.0, 60.0, 0.0), hw: 5.0 }];
-        let gr = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }, Part { pts: straight(60.0, 110.0, 0.0), hw: 5.0 }];
-        let ends = Ends::new(&br, gr, &[], 1.0);
-        let c = Ceil::new(ends.clone(), &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2, 10.2, 10.2], hw: 5.0, depth: 1.2 }], &[]);
-        // the samples: both ends, 6 each, past their end lines within D0_SQUARES; the ground there decides
-        let sm = c.seat_samples();
-        assert_eq!(sm.len(), 12, "{:?}", sm);
-        assert!(sm.iter().all(|&(_k, x, _y, top)| ((x > 0.0 && x < 1.5) || (x > 58.5 && x < 60.0)) && (top - 10.2).abs() < 1e-12));
-        let on = c.seat_decide(&vec![10.0; sm.len()]);
-        assert_eq!(on.len(), 2, "both ends hand over");
-        let far = c.seat_decide(&vec![9.5; sm.len()]);
-        assert!(far.is_empty(), "0.7 m under its deck: kept whole, no seat");
-        // without a decision: no seat (ground() as before)
-        assert_eq!(c.ground(0.5, 0.0, 10.0), 10.0);
-        // within its first D0_SQUARES (1.5 m) past the end line, within its half width: the deck's top
-        assert!((c.ground_seated(0.5, 0.0, 10.0, &on) - 10.2).abs() < 1e-12);
-        assert!((c.ground_seated(1.2, 4.0, 10.0, &on) - 10.2).abs() < 1e-12);
-        assert_eq!(c.ground_seated(0.5, 0.0, 10.0, &far), 10.0);
-        // the approach, off its width, from the drop on: as before
-        assert_eq!(c.ground_seated(-0.5, 0.0, 10.0, &on), 10.0);
-        assert_eq!(c.ground_seated(1.0, 5.5, 10.0, &on), 10.0);
-        assert!((c.ground_seated(3.0, 0.0, 10.0, &on) - 9.7).abs() < 1e-12);
-        // a ground over the top, or under it by more than END_TOL_M at the end line and the fill's 1:2 slope past it
-        assert_eq!(c.ground_seated(1.0, 0.0, 10.4, &on), 10.4);
-        assert_eq!(c.ground_seated(0.1, 0.0, 9.8, &on), 9.8);
-        assert!((c.ground_seated(1.0, 0.0, 9.8, &on) - 10.2).abs() < 1e-12);
-        assert_eq!(c.ground_seated(1.0, 0.0, 9.3, &on), 9.3);
-        // a level deck end on its ground (the other tests' scene): nothing changes
-        let flat = scene(None);
-        let fo = flat.seat_decide(&vec![10.0; flat.seat_samples().len()]);
-        assert_eq!(flat.ground_seated(1.0, 0.0, 10.0, &fo), 10.0);
-        // a road crossing at the abutment keeps its ground, then the seat eases in at 1:2
-        let mut gr2 = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }, Part { pts: straight(60.0, 110.0, 0.0), hw: 5.0 }];
-        gr2.push(Part { pts: vec![[1.0, -40.0], [1.0, -6.5]], hw: 0.5 });
-        let x = Ceil::new(Ends::new(&br, gr2, &[], 1.0), &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 }], &[]);
-        let xo = x.seat_decide(&vec![10.0; x.seat_samples().len()]);
-        assert_eq!(x.ground_seated(1.0, -4.5, 10.0, &xo), 10.0);
-        assert!((x.ground_seated(1.0, 0.0, 10.0, &xo) - 10.2).abs() < 1e-12);
-        // a twin deck overlapping it 0.6 m lower (its own end far away): no seat over the lower one, as without it
-        let br3 = vec![Part { pts: straight(0.0, 60.0, 0.0), hw: 5.0 }];
-        let gr3 = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }, Part { pts: straight(60.0, 110.0, 0.0), hw: 5.0 }];
-        let tw = Ceil::new(Ends::new(&br3, gr3.clone(), &[], 1.0),
-                           &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 },
-                             Deck { pts: vec![[-20.0, 6.0], [20.0, 6.0]], h: vec![9.6; 2], hw: 5.0, depth: 1.2 }], &[]);
-        let to = tw.seat_decide(&vec![10.0; tw.seat_samples().len()]);
-        assert!((tw.ground_seated(0.5, -3.0, 10.0, &to) - 10.2).abs() < 1e-12, "beside the twin: seated");
-        assert_eq!(tw.ground_seated(0.5, 2.0, 10.0, &to), 10.0, "over the lower twin: none");
-        // a deck at its height passing over its end zone, its own ends far off: no seat under its span, as without it
-        let sp = Ceil::new(Ends::new(&br3, gr3.clone(), &[], 1.0),
-                           &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 },
-                             Deck { pts: vec![[-40.0, 6.0], [60.0, 6.0]], h: vec![10.2; 2], hw: 5.0, depth: 1.2 }], &[]);
-        let so = sp.seat_decide(&vec![10.0; sp.seat_samples().len()]);
-        assert!((sp.ground_seated(0.5, -3.0, 10.0, &so) - 10.2).abs() < 1e-12, "beside the span: seated");
-        assert_eq!(sp.ground_seated(0.5, 2.0, 10.0, &so), sp.ground(0.5, 2.0, 10.0), "under the span: none");
-        // before the deck line's first vertex (a skewed end's row beside the approach): no seat
-        assert!(c.seat_top(0, [-0.5, 0.0]).is_none());
-        // overlapping staggered ends: a point in A's seat band over B, 4.5 m past B's own end (its ceiling there 0.3 m
-        // under its top): the seat keeps under B's ceiling, as without it
-        let br5 = vec![Part { pts: straight(0.0, 60.0, 0.0), hw: 5.0 }, Part { pts: vec![[-4.0, 6.0], [60.0, 6.0]], hw: 5.0 }];
-        let gr5 = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }, Part { pts: straight(60.0, 110.0, 0.0), hw: 5.0 },
-                       Part { pts: vec![[-50.0, 6.0], [-4.0, 6.0]], hw: 5.0 }, Part { pts: vec![[60.0, 6.0], [110.0, 6.0]], hw: 5.0 }];
-        let st = Ceil::new(Ends::new(&br5, gr5, &[], 1.0),
-                           &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 },
-                             Deck { pts: vec![[-4.0, 6.0], [60.0, 6.0]], h: vec![10.2; 2], hw: 5.0, depth: 1.2 }], &[]);
-        let so = st.seat_decide(&vec![10.0; st.seat_samples().len()]);
-        assert!(st.ground(0.5, 2.0, 10.0) < 10.0, "B's ceiling cuts there");
-        assert!(st.ground_seated(0.5, 2.0, 10.0, &so) <= st.ground(0.5, 2.0, 10.0) + 1e-12, "{}", st.ground_seated(0.5, 2.0, 10.0, &so));
-        // the end's sides: at most 1:2 in from its half width (the drop's): under the 0.2 m 4.8 m off its line
-        let side = RAMP * (c.ends.ends[0].hw - 4.8);
-        assert!(side < 0.2 && (c.ground_seated(1.0, 4.8, 10.0, &on) - (10.0 + side)).abs() < 1e-9);
-        // a road joining at the end square to the deck keeps its ground; one carrying the deck's line on does not
-        let mut gr4 = vec![Part { pts: straight(-50.0, 0.0, 0.0), hw: 5.0 }, Part { pts: straight(60.0, 110.0, 0.0), hw: 5.0 }];
-        gr4.push(Part { pts: vec![[0.0, 0.0], [0.0, -40.0]], hw: 2.0 });
-        let j = Ceil::new(Ends::new(&br, gr4, &[], 1.0), &[Deck { pts: straight(0.0, 60.0, 0.0), h: vec![10.2; 3], hw: 5.0, depth: 1.2 }], &[]);
-        let jo = j.seat_decide(&vec![10.0; j.seat_samples().len()]);
-        assert_eq!(j.ground_seated(1.0, -1.0, 10.0, &jo), 10.0, "on the joining road: its ground");
     }
 
     #[test]
