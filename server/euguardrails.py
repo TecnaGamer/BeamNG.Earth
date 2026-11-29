@@ -197,6 +197,9 @@ def extend(frame,roads,box,elev,mapped,decks=(),*,context=None):
         identity=(str(fid),tuple(np.round(line[0,:2],2)),tuple(np.round(line[-1,:2],2)))
         if identity in seen:continue
         seen.add(identity)
+        bands = getattr(elev, "content_bands", None)
+        if bands and bands.intersects(line, spec.width / 2 + 3.0):
+            continue
         length=f._arclen(line)[-1]
         if length<4:continue
         count=max(1,int(math.ceil(length/2.8)))

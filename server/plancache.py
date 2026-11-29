@@ -72,6 +72,48 @@ def _split(f, g):
     return np.split(f[g], np.cumsum(n)[:-1])
 
 
+def _plans_meta(plans):
+    """The JSON fields of plans [(fid, Plan)] (store; _plans_from reads them back)."""
+    return [{"fid": fid, "half": p.half, "abut": list(p.abut), "road_half": p.road_half,
+             "rid": int(p.rid), "rank": int(getattr(p, "rank", -1)),
+             "max_wall": float(p.max_wall), "cut": p.cut is not None,
+             "bank": getattr(p, "bank", None) is not None, "steep": bool(getattr(p, "steep", False)),
+             "open_tunnel": bool(getattr(p, "open_tunnel", False)),
+             **({"surface_width": True} if getattr(p, "surface_width", False) else {}),
+             "widen": getattr(p, "widen", None) is not None}
+            for fid, p in plans]
+
+
+def _pack_plans(arrays, plans, pre=""):
+    """plans' arrays into arrays (groups p, z, c, b, w; pre before each name: a second list of plans in one file)."""
+    _pack(arrays, pre + "p", [p.xy for _f, p in plans])
+    _pack(arrays, pre + "z", [p.z for _f, p in plans])
+    _pack(arrays, pre + "c", [p.cut for _f, p in plans if p.cut is not None])
+    _pack(arrays, pre + "b", [p.bank for _f, p in plans if getattr(p, "bank", None) is not None])
+    _pack(arrays, pre + "w", [p.widen for _f, p in plans if getattr(p, "widen", None) is not None])
+
+
+def _plans_from(meta, f, pre=""):
+    """[(fid, Plan)] of the JSON fields meta and the npz f's groups (pre before each name): _pack_plans' inverse."""
+    from grading import Plan, set_widen
+    xys, zs = _split(f, pre + "p"), _split(f, pre + "z")
+    cuts, banks = iter(_split(f, pre + "c")), iter(_split(f, pre + "b") if pre + "b_n" in f.files else [])
+    widens = iter(_split(f, pre + "w") if pre + "w_n" in f.files else [])
+    plans = []
+    for m, xy, z in zip(meta, xys, zs):
+        pl = Plan(xy, z, m["half"], tuple(m["abut"]), next(cuts) if m["cut"] else None, m["road_half"])
+        pl.rid, pl.max_wall = m["rid"], m["max_wall"]
+        pl.rank = int(m.get("rank", -1))
+        pl.steep = bool(m.get("steep", False))
+        pl.surface_width = bool(m.get("surface_width", False))
+        pl.open_tunnel = bool(m.get("open_tunnel", False))
+        pl.bank = next(banks) if m.get("bank") else None
+        if m.get("widen"):
+            set_widen(pl, next(widens))
+        plans.append((m["fid"], pl))
+    return plans
+
+
 def start_run(cache_dir):
     """earthd, before its worker processes start: this run's id in the environment they inherit; old runs pruned."""
     root = os.path.join(cache_dir, "plans")
@@ -178,8 +220,9 @@ class PlanCache:
         return os.path.join(self.dir, f"{int(key[0])}_{int(key[1])}_{int(key[2])}.npz")
 
     def load(self, key):
-        """(plans, keeps, covers, opens, corrected decks or None) of cell key from the cache, or None."""
-        from grading import Plan, set_widen
+        """(plans, keeps, covers, opens, corrected decks or None, road stage or None) of cell key from the cache, or
+        None. The road stage: its roads' plans as the road stage made them, kept where the cell's plans replaced some
+        (grading._Planner._make_cell)."""
         from roads import spec_from_json
         try:
             src = self._path(key)
@@ -201,26 +244,15 @@ class PlanCache:
             self._note_final(key, final)
             with np.load(src, allow_pickle=False) as f:
                 meta = json.loads(bytes(f["meta"]).decode("utf-8"))
-                lists = {g: _split(f, g) for g in ("p", "z", "c", "k", "v", "o")}
-                lists["b"] = _split(f, "b") if "b_n" in f.files else []
-                lists["w"] = _split(f, "w") if "w_n" in f.files else []
+                lists = {g: _split(f, g) for g in ("k", "v", "o")}
+                plans = _plans_from(meta["plans"], f)
+                # (the road stage, where the plans replaced some of its plans: a tunnel's portals are graded by it)
+                stage = _plans_from(meta["stage"], f, "s") if "stage" in meta else None
                 # (grading.DECK_GROUND_*: the decks over a bridge the elevation holds, their lines and stations)
                 lists["g"] = _split(f, "g") if "g_n" in f.files else None
                 lists["r"] = _split(f, "r") if "r_n" in f.files else None
-        except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile):   # (damaged: planned again)
-            return None
-        plans, cuts, banks, widens = [], iter(lists["c"]), iter(lists["b"]), iter(lists["w"])
-        for m, xy, z in zip(meta["plans"], lists["p"], lists["z"]):
-            pl = Plan(xy, z, m["half"], tuple(m["abut"]), next(cuts) if m["cut"] else None, m["road_half"])
-            pl.rid, pl.max_wall = m["rid"], m["max_wall"]
-            pl.rank = int(m.get("rank", -1))
-            pl.steep = bool(m.get("steep", False))
-            pl.surface_width = bool(m.get("surface_width", False))
-            pl.open_tunnel = bool(m.get("open_tunnel", False))
-            pl.bank = next(banks) if m.get("bank") else None
-            if m.get("widen"):
-                set_widen(pl, next(widens))
-            plans.append((m["fid"], pl))
+        except (OSError, ValueError, KeyError, TypeError, EOFError, StopIteration, zipfile.BadZipFile):
+            return None         # (damaged: planned again)
         keeps = list(zip(lists["k"], meta["keeps"]))
         covers = list(zip(lists["v"], meta["covers"]))
         try:
@@ -234,7 +266,7 @@ class PlanCache:
                      for line, rows, half in zip(lists["g"], lists["r"], meta["decks"])]
         with self._lock:
             self.stats["read"] += 1
-        return plans, keeps, covers, opens, decks
+        return plans, keeps, covers, opens, decks, stage
 
     def known_complete(self, key):
         """Were cell key's plans as load() reads them made complete? This run's file only with its ".complete" marker
@@ -410,29 +442,24 @@ class PlanCache:
             return None
         return io.BytesIO(got[0]["plans.npz"])
 
-    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False):
+    def store(self, key, plans, keeps, covers, opens, decks=None, persist=False, stage=None):
         """Write cell key's plans for the run's other processes; persist: also into the revisit cache (complete plans:
-        nothing they read failed or was missing, Grader._plan_cell)."""
+        nothing they read failed or was missing, Grader._plan_cell). stage: the cell's road stage's plans where its
+        plans replaced some of them (grading._Planner._make_cell), kept beside them in the same file (its groups
+        s*): never one without the other."""
         from roads import _spec_json
 
-        meta = {"plans": [{"fid": fid, "half": p.half, "abut": list(p.abut), "road_half": p.road_half,
-                           "rid": int(p.rid), "rank": int(getattr(p, "rank", -1)),
-                           "max_wall": float(p.max_wall), "cut": p.cut is not None,
-                           "bank": getattr(p, "bank", None) is not None, "steep": bool(getattr(p, "steep", False)),
-                           "open_tunnel": bool(getattr(p, "open_tunnel", False)),
-                           **({"surface_width": True} if getattr(p, "surface_width", False) else {}),
-                           "widen": getattr(p, "widen", None) is not None}
-                          for fid, p in plans],
+        meta = {"plans": _plans_meta(plans),
                 "keeps": [float(hw) for _xy, hw in keeps], "covers": [float(w) for _xy, w in covers],
                 "opens": [_spec_json(sp) for _xy, sp in opens],
                 "decks": [float(half) for _k, _line, half, _rows in (decks or ())]}
+        if stage is not None:
+            meta["stage"] = _plans_meta(stage)
         arrays = {"meta": np.frombuffer(json.dumps(meta).encode("utf-8"), np.uint8)}
         try:
-            _pack(arrays, "p", [p.xy for _f, p in plans])
-            _pack(arrays, "z", [p.z for _f, p in plans])
-            _pack(arrays, "c", [p.cut for _f, p in plans if p.cut is not None])
-            _pack(arrays, "b", [p.bank for _f, p in plans if getattr(p, "bank", None) is not None])
-            _pack(arrays, "w", [p.widen for _f, p in plans if getattr(p, "widen", None) is not None])
+            _pack_plans(arrays, plans)
+            if stage is not None:
+                _pack_plans(arrays, stage, "s")
             _pack(arrays, "k", [xy for xy, _hw in keeps])
             _pack(arrays, "v", [xy for xy, _w in covers])
             _pack(arrays, "o", [xy for xy, _sp in opens])

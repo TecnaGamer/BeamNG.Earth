@@ -940,6 +940,9 @@ def _mapped_forest_rows(frame, infra_fn, exact, elev, decks=(), parapets=(), bri
                 line = line[np.r_[True, seglen > 1e-4]]
                 if len(line) < 2:
                     continue
+                bands = getattr(elev, "content_bands", None)
+                if bands and deck_hint is not True and bands.intersects(line, JOIN_LENGTH_M):
+                    continue
                 closed_a = closed_b = False         # (an end run on to a deck: it joins the bridge's rail, no cap)
                 if rail and deck_hint is not False:
                     line, closed_a, closed_b = _close_gap_to_deck(line, ends)

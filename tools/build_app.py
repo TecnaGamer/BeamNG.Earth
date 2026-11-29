@@ -174,6 +174,8 @@ def pyinstaller(work, ico, onefile, ver=None, boot=None):
            "--add-data", f"{os.path.join(server, 'wind_turbines.npz')}{SEP}.",  # (windturbines.INDEX_PATH)
            "--add-data", f"{os.path.join(server, 'wind_turbines.provenance.json')}{SEP}.",
            "--add-data", f"{os.path.join(server, 'refineries.npz')}{SEP}.",  # (industry.PATH)
+           "--add-data", f"{os.path.join(server, 'power_plants.npz')}{SEP}.",  # (powerplants.PATH)
+           "--add-data", f"{os.path.join(server, 'power_plants.provenance.json')}{SEP}.",
            # (overture.BUNDLED: the pinned release's STAC index, tools/build_stac_index.py)
            "--add-data", f"{os.path.join(server, 'overture_stac_' + _overture_release() + '.json.gz')}{SEP}.",
            "--add-data", f"{os.path.join(server, 'lidarbc_index.json.gz')}{SEP}.",     # (lidarbc.INDEX_PATH)

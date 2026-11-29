@@ -151,11 +151,32 @@ def paving(surface_value, lat, lon):
 US_UNREAD_BRICK = False
 
 
-def us_looks(xys, photo):
+def weak_brick(rgb):
+    """The weaker brick colour signal of an old brick region (shade, faded aerials; earthfast town_brick)."""
+    import fast
+    fast.require(561, "town paving materials")
+    return bool(fast._ef.town_brick([float(v) for v in rgb[:3]], True))
+
+
+BRICK_REGION_SHARE = 0.7    # buildings.brick_share at or over this: an old brick town (Baltimore, Boston, Philadelphia)
+
+
+def brick_region(lat, lon):
+    """Is (lat, lon) in a region of established brick paving (buildings.brick_share >= BRICK_REGION_SHARE)? Fells
+    Point's Broadway Square drew grey pavers when its photo was not read (the user, 2026-11-28, report 2: "this block
+    should be red"): there a square whose photo reads muted because its polygon takes in the cobbled parking lanes beside
+    the brick is brick (the road tile's mesh already did, townwalk; the terrain paint did not: grey pavers)."""
+    import buildings
+    return buildings.brick_share(lat, lon) >= BRICK_REGION_SHARE
+
+
+def us_looks(xys, photo, brick_region=False):
     """The looks of US squares mapped paving_stones or nothing (paving's US_AMBIGUOUS), their outer rings xys [(k, 2)
     in the photo's frame]: red brick where the photo shows the area brick red, grey pavers otherwise; an area the
     photo cannot read (a thin footway, shade) takes the read areas' majority, none read (or no photo):
-    US_UNREAD_BRICK. photo: buildings.roof_photo's (colours(rings) -> (n, 3) sRGB 0..1, nan unread) or None."""
+    US_UNREAD_BRICK. brick_region: the squares lie in an old brick region (brick_region()): the muted red-purple of
+    shaded or faded brick (earthfast town_brick) counts as brick too (an unread area stays grey: the World Trade
+    Center's granite, 2026-11-11). photo: buildings.roof_photo's (colours(rings) -> (n, 3) sRGB 0..1, nan unread) or None."""
     cols = None
     if photo is not None and len(xys):
         try:
@@ -165,7 +186,7 @@ def us_looks(xys, photo):
     votes = {}
     for j in range(len(xys)):
         if cols is not None and j < len(cols) and np.all(np.isfinite(cols[j])):
-            votes[j] = is_brick_red(cols[j])
+            votes[j] = is_brick_red(cols[j]) or (brick_region and weak_brick(cols[j]))
     default = (sum(votes.values()) * 2 >= len(votes)) if votes else US_UNREAD_BRICK
     return [(BRICK, BRICK_REPEAT_M) if votes.get(j, default) else PAVERS for j in range(len(xys))]
 

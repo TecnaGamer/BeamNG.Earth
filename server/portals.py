@@ -45,6 +45,10 @@ SIDES_OFF = 3.0             # ... this far beside the tube's wall
 COVER_NEED = 1.0            # m of ground over the crown that covers a tube (less: its outside is built; the terrain's
                             # holes reach TUNNEL_HOLE_MARGIN over the vault, and a square's rise)
 COVER_OVER = 0.3            # m the cover's top lies over the crown
+COVER_OVER_BOX = 0.05       # (UNDERWATER_BOX, t1k) ... over a solved underwater part's tube (its chunks' "uw_cover"):
+                            # its top 0.3 m over the crown stood 14-15 cm over the sidewalk's ground beside Holland's
+                            # New Jersey mouths (ground 0.13 m over the crown), 30 lips there; the ground over it 5 cm
+                            # or more now hides it
 COVER_SIDE = 1.5            # m the cover's sides stand outside the tube's wall (past the terrain hole's edge)
 COVER_FOOT = 1.0            # m its sides reach under the floor
 COVER_EDGE_M = 0.5          # (T1) m past a record's cover's sides the ground its top follows is read (fit)
@@ -134,6 +138,7 @@ def fit(roads, tunnels, cells, chunks, parts):
         return chunks
     fast.require(VERSION, "portal_style")
     others = None
+    wing_roads = None
     for c in todo:
         n = np.asarray(c["n"], np.float64)
         xy, z = n[:, :2], n[:, 2]
@@ -171,12 +176,21 @@ def fit(roads, tunnels, cells, chunks, parts):
             fx = np.array([-(hw + v) for v in FACE_X[::-1]] + [-0.5 * hw, 0.0, 0.5 * hw] + [hw + v for v in FACE_X])
             look = None
             ws = np.asarray(WING_S, np.float64)
+            # A lane through the portal can turn into the wing further along
+            # the approach. Check both edges of a boxed mouth's wing against
+            # the complete road set, including the lanes passing the portal.
+            wet = c.get("uw_cover") and th < roadmesh.TUNNEL_H - 0.05
+            if wet and wing_roads is None:
+                wing_roads = fast.Others(others)
             wing_ok = []
             for sg, reach in zip((1.0, -1.0), sides):
                 ok = reach >= FACE_SIDE - 1e-9
                 if ok:
                     lp = [p + ul * sg * (hw + reach + 0.5) + out * s for s in ws]
                     ok = all(oth.clear(q, None, ROAD_GAP) for q in lp)
+                    if ok and wet:
+                        ok = all(wing_roads.clear(p + ul * sg * (hw + reach + offset) + out * s, None, ROAD_GAP)
+                                 for s in ws for offset in (0.0, LOOKS[1][9]))
                 wing_ok.append(ok)
             # (ROAD_OVER_ON: which of the headwall's ground samples lie on another road's carriageway, a road crossing
             # over the mouth among them: one through it at more than 45 degrees to the tube, not its own approach)
@@ -239,7 +253,11 @@ def fit(roads, tunnels, cells, chunks, parts):
             # a street level with its trough's walls: none). Over the mouth's own face ground it read nothing once
             # the face is read 5 m in, at the hill's face (Kilbotn, Laerdal: flat lintels, 2026-11-12)
             rise = float(g[i] - zf) - max(sides_h, 0.0)
-            st = int(fast._ef.portal_style(c.get("cls") in MAJOR or bool(c.get("concrete")), th, rise, sides_h))
+            args = ()
+            if cap is not None and roads.MAPPED_RANGES() and not c.get("uw_cover") and th >= roadmesh.TUNNEL_H - 0.05:
+                fast.require(669, "portal_style crossing clearance")
+                args = ((np.asarray(cap, np.float64), roads.TUNNEL_LOW_H, LINTEL_MIN),)
+            st = int(fast._ef.portal_style(c.get("cls") in MAJOR or bool(c.get("concrete")), th, rise, sides_h, *args))
             r2 = lambda v: [round(float(x), 2) for x in v]      # noqa: E731
             fits.append({"st": st, "fx": r2(en["fx"]), "fg": r2(face), "ws": list(WING_S),
                          "wl": r2(wl) if en["wing_ok"][0] else None, "wr": r2(wr) if en["wing_ok"][1] else None,
@@ -338,7 +356,7 @@ def structure(fitd, p, ul, out, sec, th, hw, uv_m, walls_near=(False, False), lo
                                 np.ascontiguousarray(fg, np.float64), ws, wl, wr, np.asarray(fitd["rz"], np.float64))
 
 
-def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, rec=True):
+def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, rec=True, over=COVER_OVER):
     """The tube's outside over its bare rows for roadmesh.tunnel (earthfast.tunnel_cover_mesh); sec: the tube's section
     (roadmesh._tunnel_section), the opening its end caps inside the hill leave clear; rec: a tube of the road system's
     record (its top follows the ground only then: a network on the legacy solve keeps its cover as before)."""
@@ -352,7 +370,7 @@ def cover(mid, left, z, ground, hw, th, caps, uv_m, soil_uv_m, sec=None, rec=Tru
     return fast._ef.tunnel_cover_mesh(np.ascontiguousarray(mid, np.float64), np.ascontiguousarray(left, np.float64),
                                       np.ascontiguousarray(z, np.float64),
                                       np.ascontiguousarray(np.asarray(ground, np.float64) - dip),
-                                      float(hw + COVER_SIDE), float(th), COVER_OVER, COVER_NEED - dip, COVER_FOOT,
+                                      float(hw + COVER_SIDE), float(th), float(over), COVER_NEED - dip, COVER_FOOT,
                                       bool(caps[0]), bool(caps[1]), float(uv_m), float(soil_uv_m),
                                       np.ascontiguousarray(np.zeros((0, 2)) if sec is None else sec, np.float64),
                                       *((True,) if follow else ()))

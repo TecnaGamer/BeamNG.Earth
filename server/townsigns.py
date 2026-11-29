@@ -172,7 +172,7 @@ def _nearest(point,roads,way=None,way_ids=None):
     return best
 
 
-def place(frame,roads,box,profile,ground=None,urban=None,data=None,way_ids=None,context_roads=None,street_names=None,sign_obstacles=None,decks=(),local_directions=False):
+def place(frame,roads,box,profile,ground=None,urban=None,data=None,way_ids=None,context_roads=None,street_names=None,sign_obstacles=None,decks=(),local_directions=False,bands=None):
     """(mesh, Forest post rows, diagnostic records) for one road tile, half-open ownership."""
     if not poleprofiles.kit_enabled(profile):return None,[],[]
     import furniture as f
@@ -180,7 +180,7 @@ def place(frame,roads,box,profile,ground=None,urban=None,data=None,way_ids=None,
     data=data if data is not None else bundled_europe() if europe else bundled()
     french=poleprofiles.kit_selector(profile,frame)
     country_at=poleprofiles.country_selector(profile,frame)
-    x0,y0,x1,y1=box;mesh=signmesh.Mesh((x0,y0,0));posts=[];records=[]
+    x0,y0,x1,y1=box;mesh=signmesh.Mesh((x0,y0,0), bands);posts=[];records=[]
     la,lo,_=frame.enu_to_geodetic(np.array([x0-50,x1+50]),np.array([y0-50,y1+50]),np.zeros(2))
     bounds=(float(min(lo)),float(min(la)),float(max(lo)),float(max(la)))
     mapped=data.nearby(bounds)
@@ -221,6 +221,7 @@ def place(frame,roads,box,profile,ground=None,urban=None,data=None,way_ids=None,
                 if clear(q):p=q;break
             else:return
         if not box_owns(box, p[0], p[1]) or country_at(*p)!=country:return
+        if mesh.excluded(p, width):return
         if ground is not None:
             p[2]=float(np.asarray(ground(np.array([p[0]]),np.array([p[1]]))).ravel()[0])
         w=mesh.town(p,d,display_name,s.get('ref',''),s.get('kind','both'),style=style,details=details)

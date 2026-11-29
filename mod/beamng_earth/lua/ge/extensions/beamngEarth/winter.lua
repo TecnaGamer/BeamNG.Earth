@@ -43,7 +43,7 @@ M.SLOTS = {
   wet        = { 0.80, 0.55, 0.2, 5.0, 0.0012, 'ASPHALT_WET' },
   salt_wet   = { 0.72, 0.50, 0.2, 5.0, 0.0012, 'ASPHALT_WET' },
   frost      = { 0.35, 0.28, 0.1, 1.5, 0, 'ICE' },
-  black_ice  = { 0.15, 0.11, 0.1, 1.0, 0, 'ICE' },
+  black_ice  = { 0.18, 0.14, 0.1, 1.0, 0, 'ICE' },     -- (0.15 / 0.11 until grip pass 2b: 0.10 g, under VTI's 0.15-0.30)
   ice        = { 0.12, 0.10, 0.1, 1.0, 0, 'ICE' },          -- (by temperature: M.iceFriction)
   wet_ice    = { 0.07, 0.05, 0.1, 1.0, 0, 'ICE' },
   slush      = { 0.40, 0.33, 0.6, 2.5, 0.002, 'SNOW', true },
@@ -72,6 +72,29 @@ M.ICE_WARM, M.ICE_COLD = { -1, 0.08 }, { -15, 0.22 }    -- ice by pavement tempe
 -- 4, 3.6 mph; (1.0) 5, 9.2 mph; packed snow without 16, 19.1 mph; with (0.75) 7, 16.6 mph.
 -- With the planning-horizon patch (module swap, 8 of 8 cars): ice 2 and 0 crashes (9.4 / 6.5 mph), packed snow 3
 -- (22.2 mph). The fallback cap alone (every car unpatched): ice 0 and 0 (6.6 / 6.9 mph), packed snow 9 (20.8 mph).
+-- Grip pass 2 (2026-11-27, broker jobs on Windows and the Deck, stock pickup d15_4wd_A, W Camelback Rd westbound,
+-- full ABS stops, the wheels spun up before the slot is set; ~/bnge-tests/codexgriptune2/gamereq): steady
+-- deceleration, 30 / 60 mph distances scaled to the exact speed: dry 0.93-0.95 g, 35 / 132 ft; damp 0.82-0.85, 38 /
+-- 144; wet 0.70-0.73, 43 / 166 (no loss with speed: none in the slot, only the aquaplaning film); salt_wet 0.63-0.65,
+-- 49 / 184; dusting 0.38-0.39, 79 / 304; slush 0.32, 96 / 366; loose 0.28-0.31, 106 / 382; frost 0.29-0.30, 102 /
+-- 388. Steady circle (fixed steer, coasting, every ground name at the slot): ASPHALT_OLD 0.78 g, wet 0.66, slush
+-- 0.32, frost 0.32, loose 0.30, packed 0.22-0.23, black ice 0.14, ice (-5) 0.11, wet ice 0.05.
+-- Below ~0.3 the stock ABS in its default 'realistic' mode collapses: its speed estimate (wheels.lua
+-- updateVirtualAirspeed) is pulled toward the wheel speed after 0.3 s over 30 % slip, which a wheel spinning back up
+-- on snow or ice cannot avoid, so the wheels lock and the truck spins (packed snow 30 mph: 0.07-0.17 g, yaw 23-180
+-- deg, 6 of 7 runs). With 'arcade' ABS (the true speed) packed snow stops straight in 123 ft (0.22 g, the slot's
+-- figure, as the W1 runs above); icier slots still yaw 28-110 deg with either.
+-- Pass 2b (the user: "Patch the ABS"): vehicle extension beamngEarth_absFix (syncVehicles below), at the default
+-- 'realistic' ABS: packed snow 30 mph 134-137 ft straight (0.225 g; without the fix 284 ft and a 94 deg spin), 60 mph
+-- 515 ft straight; with its ice slip target (0.03 + 0.8 / speed) black ice (now 0.18 / 0.14) 248 ft, yaw 3-8 deg;
+-- ice -5 degC 312-317 ft (0.09 g), yaw 15-58 deg (was 65-180 and 600+ ft); ice -15 degC 187-191 ft straight; ice -1 degC
+-- 452-549 ft, yaw 60-70; wet ice 554 ft straight / 1084 ft spun; packed icy 250-261 ft. A softer Stribeck (2-3 m/s)
+-- on the icy slots did not steady them: kept at 1. Wet with the speed loss (aquaplane setWet): 30 mph 44 ft, 60 mph
+-- 192 ft (0.67 g; 166 ft before). Steady circle: wet 0.67 g, packed 0.23, ice 0.11, black ice 0.18, wet ice 0.07.
+-- Pass 2c: the pickup's remaining yaw on ice is its locked 4WD (transfer case 'locked', its only mode), not the road
+-- (the same on Bonneville's flat salt) nor the slots: the FWD Covet stops straight (yaw within 5 deg) on ice -5 degC
+-- (268-274 ft, 0.11 g), -1 degC (397 ft, 0.07 g), wet ice (481 ft, 0.06 g), black ice (185 ft, 0.16 g), packed snow
+-- (128 ft, 0.24 g; its stock ABS copes there even without the fix).
 -- Open ground by depth bin D1..D6 (static, sliding, roughness): thin cover over grass to deep snow
 M.GROUND = { { 0.55, 0.45, 0.4 }, { 0.45, 0.38, 0.6 }, { 0.40, 0.35, 0.65 }, { 0.38, 0.33, 0.7 }, { 0.36, 0.32, 0.7 },
   { 0.35, 0.31, 0.7 } }
@@ -441,10 +464,84 @@ function M.aiSpeedCap(id)
   return math.sqrt(2 * 9.81 * p.staticFrictionCoefMult * M.AI_PLAN_MIN_M)
 end
 
+-- Every vehicle's grip helpers (vehicle extensions, the user 2026-11-27): the ABS fix on snow and ice
+-- (beamngEarth_absFix: the stock 'realistic' ABS's speed estimate collapses on grip under ~0.3, see the calibration
+-- notes) and the wet speed loss on wet roads (beamngEarth_aquaplane setWet). Each vehicle gets the command at a change
+-- of the two flags, and again every VEH_RESEND_S (a reloaded or new car); with both off and nothing sent nothing runs.
+-- The vehicle side acts per tyre, by its contact (snow / ice, wet asphalt), so a dry tunnel floor or a gritted road
+-- under a snowy sky keeps the stock behaviour. Each machine's own cars only (BeamMP: MPVehicleGE.isOwn).
+M.ABS_FIX = true
+M.WET_SPEED = true
+M.VEH_RESEND_S = 10
+M.LOW_GRIP_TYPES = { SNOW = true, ICE = true }
+
+-- Pure: the flags { absFix, wet } for the road and deck rows and the open ground (snowstate ground row).
+function M.vehicleFlags(road, deck, ground)
+  local abs, wet = false, false
+  for _, r in ipairs({ road or false, deck or false }) do
+    local v = r and M.roadValues(r, 0)
+    if v then
+      if M.LOW_GRIP_TYPES[v[6]] then abs = true end
+      if M.WET_RANK[r[1]] and M.WET_RANK[r[1]] > 0 then wet = true end
+    end
+  end
+  if M.groundValues(ground, 0) then abs = true end        -- (snow on the open ground: its slot is 'SNOW')
+  return M.ABS_FIX and abs or false, M.WET_SPEED and wet or false
+end
+
+-- Pure: the vehicle command for the flags.
+function M.vehicleCommand(abs, wet)
+  return string.format("if %s or beamngEarth_absFix then extensions.load('beamngEarth_absFix') end "
+    .. "if beamngEarth_absFix then beamngEarth_absFix.set(%s) end "
+    .. "if %s or beamngEarth_aquaplane then extensions.load('beamngEarth_aquaplane') end "
+    .. "if beamngEarth_aquaplane and beamngEarth_aquaplane.setWet then beamngEarth_aquaplane.setWet(%s) end",
+    tostring(abs), tostring(abs), tostring(wet), tostring(wet))
+end
+
+local vehSent = {}            -- vehicle id -> { command, at }
+local function ownVehicle(id)
+  local mp = rawget(_G, 'MPVehicleGE')
+  if type(mp) == 'table' and type(mp.isOwn) == 'function' then
+    local ok, v = pcall(mp.isOwn, id)
+    return ok and v == true
+  end
+  return true
+end
+
+-- Send the flags to every own vehicle where they changed (or VEH_RESEND_S passed). Returns the count sent.
+function M.syncVehicles(now, off)
+  local abs, wet = false, false
+  if not off then
+    local road, deck = rows()
+    abs, wet = M.vehicleFlags(road, deck, (not forced) and state and state.ground or nil)
+  end
+  if not abs and not wet and next(vehSent) == nil then return 0 end
+  local cmd = M.vehicleCommand(abs, wet)
+  local seen, n = {}, 0
+  local all = rawget(_G, 'getAllVehicles')
+  for _, veh in ipairs(type(all) == 'function' and (all() or {}) or {}) do
+    local ok, id = pcall(veh.getID, veh)
+    if ok and id and ownVehicle(id) then
+      seen[id] = true
+      local s = vehSent[id]
+      if not s or s[1] ~= cmd or (now or 0) - s[2] >= M.VEH_RESEND_S then
+        pcall(veh.queueLuaCommand, veh, cmd)
+        vehSent[id] = { cmd, now or 0 }
+        n = n + 1
+      end
+    end
+  end
+  for id in pairs(vehSent) do if not seen[id] then vehSent[id] = nil end end
+  if not abs and not wet then vehSent = {} end       -- (all told: idle from here)
+  M.vehSends = (M.vehSends or 0) + n
+  return n
+end
+
 local function refreshReadout()
   local road, deck = rows()
   readoutText = M.composeReadout(road, deck, state and state.ground)
   if (state or forced or shown) and M._aggression then M._aggression(M.AI_MARGINS and M.speedFactor() < 0.9) end
+  M.syncVehicles(clock)
 end
 
 -- The other modules' hooks (only once winter runs): the AI's speed factor, the status bar's readout.
@@ -468,7 +565,7 @@ local function hook(on)
   local sp, sb = package.loaded['beamngEarth/speeding'], package.loaded['beamngEarth/statusbar']
   if sp then sp.winter = on and M or nil end
   if sb then sb.extra = on and M.readout or nil end
-  if not on then aggression(false) end
+  if not on then aggression(false) M.syncVehicles(clock, true) end
 end
 
 -- The place the states are for: a number that changes with the first state after a teleport (onTeleport: the

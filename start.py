@@ -181,7 +181,8 @@ def overture_pick(extra):
 
 def server_env(user_dir, base_env, times=(), overture_release=None):
     """(the server's environment, the Experimental ids on): base_env with the settings page's start-time settings as
-    the app's launcher applies them (the Experimental switches, the ground grid: a variable set by hand wins), marked
+    the app's launcher applies them (the Experimental switches, the ground grid, the Ground's source: a variable set by
+    hand wins), marked
     as a server this script starts again when it asks (srvrestart.supervisor_env, from what was applied)."""
     env = dict(base_env)
     if overture_release:        # (the run's map data release: overture_pick)
@@ -192,6 +193,7 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
         sr = _srvrestart()
         settings = experimental.read_settings(user_dir)
         sr.apply_ground(env, settings)
+        sr.apply_ground_source(env, settings)     # (the Ground setting: the photos' BNE_GEN_GROUND=off)
         sr.supervisor_env(env, settings, base_env=base_env, times=times)
     except Exception:
         pass                            # (no restart button then)

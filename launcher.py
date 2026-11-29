@@ -383,6 +383,22 @@ def experimental_env(user_dir, env):
     return ids
 
 
+def ground_source_env(user_dir, env):
+    """The settings page's Ground (srvrestart.apply_ground_source): "Aerial photos" puts BNE_GEN_GROUND=off into env,
+    the server's environment, before it starts; the generated ground (the default) adds nothing. A variable set by
+    hand stays. Read at every server start."""
+    try:
+        import experimental         # (experimental_env put the server folder on the path)
+        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir))
+    except Exception as e:          # (an unreadable file: the default, the generated ground, unless set by hand)
+        off = (env.get("BNE_GEN_GROUND") or "on").strip().lower() in ("off", "0", "no", "false")
+        say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is "
+            + ("from the aerial photos (BNE_GEN_GROUND set by hand)." if off else "generated."))
+        return
+    if env.get("BNE_GEN_GROUND"):
+        say(f"Ground: BNE_GEN_GROUND={env['BNE_GEN_GROUND']}")
+
+
 def _srvrestart():
     here = os.path.join(ROOT, "server")
     if here not in sys.path:
@@ -516,6 +532,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         if sq:
             env["BNGE_GROUND_SQUARE"] = sq
     experimental_env(user_dir, env)     # the settings page's Experimental switches (server/experimental.py)
+    ground_source_env(user_dir, env)    # ... and its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
     # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
     # alone, not the game, e.g. a heap profiler)
     for kv in os.environ.get("BNGE_SERVER_ENV", "").split():
@@ -2181,6 +2198,8 @@ def prune_old_copies(environ=None):
         import install
         import selfupdate
         selfupdate.note_started_from(environ.get(selfupdate.HANDED_OVER_FROM))
+        if environ.get("APPIMAGE"):
+            selfupdate.clean_leftovers(environ["APPIMAGE"])
         gone = selfupdate.prune_old(install.version())
     except Exception:
         return []
@@ -2248,7 +2267,7 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
     the same as the in-game "Update now") and starts it instead. True when the new copy was started. Offline, up to
     date, a source copy, --no-update-check or nowhere to ask: False and nothing asked."""
     packaged = (FROZEN or bool(os.environ.get("APPIMAGE"))) if packaged is None else packaged
-    if getattr(args, "no_update_check", False) or not packaged:
+    if getattr(args, "no_update_check", False) or not packaged or os.environ.get("BNE_UPDATER_RESTARTED"):
         return False
     try:
         sys.path.insert(0, os.path.join(ROOT, "server"))
@@ -2283,14 +2302,57 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
             _out(f"\r  Downloading... {done * 100 // total}% ({done >> 20} of {total >> 20} MB)")
 
     try:
-        version, _ = (download or selfupdate.download)(net, current, None, progress)
+        version, new_path = (download or selfupdate.download)(net, current, None, progress)
     except Exception as e:              # selfupdate.UpdateError or anything else: this version starts
         say()
         problem(f"The update could not be downloaded: {e}", "Starting this version instead.")
         return False
     say()
     row("Update", f"BeamNG.Earth {version} downloaded")
+    replaced = False
+    if not IS_WIN and asset_is_appimage():
+        try:
+            replaced = os.path.realpath(new_path) == os.path.realpath(os.environ.get(selfupdate.APP_PATH_ENV) or "")
+        except Exception:
+            replaced = False
+    if replaced:                        # (Linux: this AppImage's file was replaced in place: run the file again)
+        return (start or start_replaced)(new_path)
     return (start or hand_over)()
+
+
+def asset_is_appimage():
+    try:
+        import selfupdate
+        return selfupdate.asset_suffix(selfupdate.packaged_path()) == ".AppImage"
+    except Exception:
+        return False
+
+
+def start_replaced(path):
+    """The AppImage at path (the verified real path download() returned) was replaced in place by an update: start that
+    file, by its absolute path, with these arguments instead of this running copy. A copy started so does not update and
+    restart again (RESTARTED_ENV). True when it was started (and stays up for HANDOVER_CHECK_S)."""
+    import selfupdate
+    path = os.path.realpath(path)
+    if not os.path.isabs(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
+        problem(f"The updated BeamNG.Earth could not be started ({path}).", "Starting this version instead.")
+        return False
+    print(f"Starting the updated BeamNG.Earth: {os.path.basename(path)}", flush=True)
+    env = clean_env()
+    env[selfupdate.RESTARTED_ENV] = "1"
+    try:
+        proc = subprocess.Popen([path] + sys.argv[1:], env=env, cwd=os.path.dirname(path), start_new_session=True)
+    except OSError as e:
+        problem(f"The updated BeamNG.Earth could not be started ({e}).", "Starting this version instead.")
+        return False
+    try:
+        code = proc.wait(timeout=HANDOVER_CHECK_S)
+    except subprocess.TimeoutExpired:
+        return True
+    if code == 0:
+        return True
+    problem(f"The updated BeamNG.Earth closed right after starting ({code}).", "Starting this version instead.")
+    return False
 
 
 def beammp_wait_seconds(value):
@@ -2334,6 +2396,12 @@ def main():
         return
     tee_log()
     ensure_ca_certs()
+    try:                                # (the server and everything else this starts learn the AppImage's real path,
+        sys.path.insert(0, os.path.join(ROOT, "server"))    # set afresh: an inherited value is never kept)
+        import selfupdate
+        selfupdate.note_app_path()
+    except Exception:
+        os.environ.pop("BNE_APP_PATH", None)
     if hand_over():
         return
     prune_old_copies()

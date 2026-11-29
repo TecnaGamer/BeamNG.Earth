@@ -14,6 +14,7 @@ require('beamngEarth/farfield').SPARE_MAX = 0 -- deletion timing as before; the 
 local farfield = require('beamngEarth/farfield')
 local governor = require('beamngEarth/governor')
 local satmat = require('beamngEarth/satmat')
+satmat.RETEX_MIN_AGE_S = 0 -- (the age gate has its own test at the end)
 
 -- event log of engine object lifecycles, and a fake wall clock (each register costs 1 ms)
 local events = {}

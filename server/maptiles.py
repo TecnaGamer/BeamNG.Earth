@@ -146,6 +146,29 @@ PROV_RETRY_S = (10.0, 30.0, 60.0, 120.0, 300.0)
 # map asks for them again. 3 (2026-11-23): every older file may hold EOX 2023 pixels (CC BY-NC-SA): deleted the same way.
 SAT_FORMAT = 3
 FORMAT_FILE = ".format"
+# The folder the tiles are written to, under the game's temp folder (the mod's settings.MAP_TILES_DIR and the map's
+# TILE_DIR name it too). "maptiles2" since 2026-11-28 (report 4): with the generated ground on, "sat" tiles were made
+# from Sentinel-2 alone and kept as final; a file there is shown as ready and never built again, so the old folder's
+# blur would have stayed for good. A new folder starts without them; the old one is removed (remove_old_dirs).
+MAP_DIR = "maptiles2"
+OLD_MAP_DIRS = ("maptiles",)
+
+
+def remove_old_dirs(base, gap_s=PRUNE_GAP_S, sleep=time.sleep):
+    """The files of the earlier tile folders under base (OLD_MAP_DIRS) deleted a file at a time (prune: the game's file
+    watcher never sees a burst), then the folders; the number of files deleted. A folder that is a link is left."""
+    n = 0
+    for name in OLD_MAP_DIRS:
+        d = os.path.join(base, name)
+        if _is_link(d) or not os.path.isdir(d):
+            continue
+        n += prune(d, keep=0, gap_s=gap_s, sleep=sleep)
+        for sub, _, _ in os.walk(d, topdown=False):
+            try:
+                os.rmdir(sub)
+            except OSError:
+                pass
+    return n
 
 
 def prov_path(root, z, x, y):

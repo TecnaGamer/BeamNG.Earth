@@ -127,6 +127,34 @@ class EnvReadTest(unittest.TestCase):
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
+    def test_on_only_switch(self):
+        """BNE_ROADSYS_TUNNELS: on at 1 / true / yes / on (one key for all), off and unrecognised values keyed as the
+        switch unset (the 2026-11-26 playtest ran =1, read as off, keyed apart)."""
+        name = "BNE_ROADSYS_TUNNELS"
+        env = {k: v for k, v in os.environ.items() if k != name}
+
+        def key(v):
+            e = dict(env) if v is None else dict(env, **{name: v})
+            with mock.patch.dict(os.environ, e, clear=True):
+                revisit._switches.clear()
+                try:
+                    return revisit.switches_key(), revisit.switch_on(name)
+                finally:
+                    revisit._switches.clear()
+        unset = key(None)
+        self.assertFalse(unset[1])
+        on = key("on")
+        self.assertTrue(on[1])
+        self.assertNotEqual(on[0], unset[0])
+        for v in ("1", "true", "YES", " On "):
+            self.assertEqual(key(v), on, v)
+        for v in ("off", "0", "false", "no", "", "2", "onn"):
+            self.assertEqual(key(v), unset, v)
+        self.assertEqual(revisit.keyed_value(name, "1"), revisit.keyed_value(name, "on"))
+        with mock.patch.dict(os.environ, dict(env, **{name: "onn"}), clear=True):
+            with self.assertLogs("t", level="WARNING"):
+                self.assertFalse(revisit.switch_on(name, __import__("logging").getLogger("t")))
+
 
 def _md():
     """A MapData's attributes versions() reads, nothing loaded."""

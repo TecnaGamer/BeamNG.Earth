@@ -1,4 +1,6 @@
-"""Vendor exactly the reviewed crates (cpal 0.17.3 and its Linux / Windows dependencies) into a directory source.
+"""Vendor exactly the reviewed crates (cpal 0.17.3 and its Linux / Windows dependencies; since 2026-11-28 also the
+radio feature's: rustls 0.23.46 with ring 0.17.14, webpki-roots 1.0.11, symphonia 0.6.1, native/radio/README.md) into
+a directory source.
 
 - Reviewed crates: taken from cargo's download cache (their tarballs), each tarball's sha256 checked against the
   crates.io index checksum first, extracted unmodified, with the .cargo-checksum.json cargo needs for a directory
@@ -11,6 +13,7 @@ Nothing is built or run.
 
 usage: python3 -I tools/vendor_reviewed.py Cargo.lock vendor
    then: cargo build --release --offline --locked --features audio --config vendor/config.toml
+         (or --features radio)
 """
 import glob
 import hashlib
@@ -30,6 +33,15 @@ REVIEWED = [
     ('windows-implement', '0.60.2'), ('windows-interface', '0.59.3'), ('windows-link', '0.2.1'),
     ('windows-numerics', '0.3.1'), ('windows-result', '0.4.1'), ('windows-strings', '0.5.1'),
     ('windows-threading', '0.2.1'),
+    # feature radio (native/radio, feature stream; reviewed 2026-11-28, native/radio/README.md)
+    ('autocfg', '1.5.1'), ('bytemuck', '1.25.2'), ('cc', '1.10.0'), ('find-msvc-tools', '0.1.15'),
+    ('getrandom', '0.2.17'), ('lazy_static', '1.5.1'), ('log', '0.4.35'), ('num-complex', '0.4.6'),
+    ('num-traits', '0.2.19'), ('once_cell', '1.21.4'), ('regex-lite', '0.1.9'), ('ring', '0.17.14'),
+    ('rustls', '0.23.46'), ('rustls-pki-types', '1.15.1'), ('rustls-webpki', '0.103.16'), ('shlex', '2.0.1'),
+    ('smallvec', '1.16.3'), ('subtle', '2.6.1'), ('symphonia', '0.6.1'), ('symphonia-bundle-flac', '0.6.1'),
+    ('symphonia-bundle-mp3', '0.6.1'), ('symphonia-codec-aac', '0.6.1'), ('symphonia-codec-vorbis', '0.6.1'),
+    ('symphonia-common', '0.6.1'), ('symphonia-core', '0.6.1'), ('symphonia-format-ogg', '0.6.1'),
+    ('symphonia-metadata', '0.6.1'), ('untrusted', '0.9.0'), ('webpki-roots', '1.0.11'), ('zeroize', '1.9.1'),
 ]
 CACHE = glob.glob(os.path.expanduser('~/.cargo/registry/cache/index.crates.io-*'))[0]
 INDEX = glob.glob(os.path.expanduser('~/.cargo/registry/index/*/.cache'))[0]
@@ -102,8 +114,9 @@ def vendor_stub(out, name, vers):
     dest = os.path.join(out, f'{name}-{vers}')
     os.makedirs(os.path.join(dest, 'src'), exist_ok=True)
     lines = [
-        '# STUB written by native/weathersynth/tools/vendor_reviewed.py: not the real crate. cpal needs it only on',
-        '# platforms we do not build for (macOS, iOS, Android, wasm); it was never reviewed and must never be compiled.',
+        '# STUB written by native/weathersynth/tools/vendor_reviewed.py: not the real crate. cpal / ring need it only',
+        '# on platforms we do not build for (macOS, iOS, Android, wasm, aarch64 Windows); it was never reviewed and must',
+        '# never be compiled.',
         '# Its dependencies and features are the real crate\'s (from the crates.io index), so Cargo.lock stays valid.',
         '[package]', f'name = {toml_str(name)}', f'version = {toml_str(vers)}', 'edition = "2021"',
     ]

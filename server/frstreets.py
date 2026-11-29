@@ -85,10 +85,12 @@ def place(frame, roads, box, country_at, mesh, names=None, ground=None, obstacle
                 point, tangent = _post(line, spec, width, available, paved, obstacles)
             if wall is not None and (mix or point is None):
                 point, out = wall
+                if mesh.excluded(point, width):
+                    continue
                 frroadmesh.street(mesh, point, -out, name, centre_height=0.0)
                 mount = "wall"
             else:
-                if point is None:
+                if point is None or mesh.excluded(point, width):
                     continue
                 point[2] = obstacles.z(point, point[2])
                 frroadmesh.street(mesh, point, -tangent, name)
@@ -113,6 +115,8 @@ def place(frame, roads, box, country_at, mesh, names=None, ground=None, obstacle
     for phone in on_highways(frame, roads, box, 20):
         p = phone["point"].copy()
         if not geotiles.box_owns(box, *p[:2]) or country_at(*p) != "FR":
+            continue
+        if mesh.excluded(p, 1.):
             continue
         if ground is not None:
             p[2] = float(np.asarray(ground(np.array([p[0]]), np.array([p[1]]))).ravel()[0])
