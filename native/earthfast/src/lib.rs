@@ -152,8 +152,6 @@ mod propassembly;
 mod waytags;
 mod pmtiles;
 mod airtraffic;
-// Earth Radio (native/radio): the Python wrappers come in S10 with the VERSION bump; off-by-default feature until then
-#[cfg(feature = "radio")]
 mod radio;
 mod underdeck;
 mod deckground;
@@ -7992,6 +7990,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // roadnet::levelkinds range_snapshot / range_todo (roads._cell_ranges), roadnet::cachecols::road_cache_items
     // (roadlayercache.decode) and gsrows::gradesep_styles (gradesep._layer_rows); the native train of 2026-11-28
     // carries 662 (rail tunnels, far swaps) and 663 (power plants) with it: 664 has every kernel of the three
-    m.add("VERSION", 664)?;
+    radio::register(m)?;
+    m.add("VERSION", 668)?;
     Ok(())
 }

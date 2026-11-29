@@ -105,6 +105,82 @@ impl Serialize for RadioDb {
     }
 }
 
+impl RadioDb {
+    /// Reopen the compact local cache. Treat disk contents like directory input.
+    pub fn from_cache(bytes: &[u8]) -> Option<Self> {
+        let doc = crate::sources::json::document(bytes, 16 << 20).ok()?;
+        if doc.get("format")?.as_u64()? != u64::from(RADIO_DB_FORMAT) {
+            return None;
+        }
+        let rows = doc.get("stations")?.as_array()?;
+        if rows.len() > MAX_STATIONS {
+            return None;
+        }
+        let mut stations = Vec::with_capacity(rows.len());
+        let mut ids = BTreeSet::new();
+        for row in rows {
+            let [key, aliases, name, call, city, band, khz, lat, lon, kw, haat, reach, urls] =
+                row.as_array()?.as_slice()
+            else {
+                return None;
+            };
+            let key: StationKey = key.as_str()?.parse().ok()?;
+            let id = digest::prefix(key.as_str().as_bytes());
+            if !ids.insert(id) {
+                return None;
+            }
+            let service = match band.as_str()? {
+                "FM" => Service::Fm,
+                "AM" => Service::Am,
+                "WB" => Service::Wb,
+                _ => return None,
+            };
+            let aliases = aliases
+                .as_array()?
+                .iter()
+                .map(|x| x.as_str()?.parse().ok())
+                .collect::<Option<Vec<_>>>()?;
+            let urls = urls.as_array()?;
+            if urls.len() > MAX_URLS {
+                return None;
+            }
+            let urls = urls
+                .iter()
+                .map(|x| {
+                    crate::urlrule::StreamUrl::parse(x.as_str()?)
+                        .ok()
+                        .map(|u| u.to_string())
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let site = Site {
+                lat: lat.as_i64()?.try_into().ok()?,
+                lon: lon.as_i64()?.try_into().ok()?,
+            };
+            let rf = tuner::Station {
+                id,
+                service,
+                khz: khz.as_u64()?.try_into().ok()?,
+                position: site.position()?,
+                kw: kw.as_f64()?,
+                haat_m: haat.as_f64()?,
+                playable: !urls.is_empty(),
+            };
+            stations.push(Station {
+                key,
+                aliases,
+                name: crate::text::clean(name.as_str()?, 64),
+                call: crate::text::clean(call.as_str()?, 64),
+                city: crate::text::clean(city.as_str()?, 64),
+                urls,
+                reach_m: reach.as_u64()?.try_into().ok()?,
+                site,
+                rf,
+            });
+        }
+        Some(Self { stations })
+    }
+}
+
 struct Group {
     tx: Row,
     reach_m: u32,

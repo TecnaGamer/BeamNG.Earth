@@ -132,6 +132,7 @@ WEATHER_NESTED = {name.split(".", 1)[1]: keys for name, keys in NESTED.items() i
 EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises success/error/busy replies
                      "far_retex", "roads_tile", "roads_drop",   # roads: needs map data (roads tests)
                        "space_clouds",                               # the clouds from space: NASA GIBS (test_spaceclouds)
+                       "radio_state", "radio_list_result", "air_traffic_result",    # test_radio and test_airtraffic
                        "audio_state",                                # live weather sounds: a weathersynth child (test_liveaudio)
                        "tunnel_floor",                               # a tunnel at the spot: needs map data
                        "roads_skin", "roads_exact",                  # road geotiles (test_roadgeo)
@@ -228,14 +229,20 @@ def top_keys(table):
     return keys, nested
 
 
+# S10 adds the server before the separately reviewed S11 Lua extension. Once present
+# its sends and reads must satisfy the same exhaustive agreement checks as the other modules.
+RADIO_LUA = ("radio.lua",) if (LUA / "radio.lua").is_file() else ()
+RADIO_REQUESTS = {"radio_setup", "radio_ctl", "radio_cmd", "radio_list"}
+
+
 def mod_sends():
     """{type: (keys, nested)} of every net.send({...}) in core.lua, places.lua (the level select's pictures) and
     mpsession.lua (require('beamngEarth/net').send), and every send({...}) in terrainpatch.lua and spaceclouds.lua
     (core hands them net.send)."""
     out = {}
     for names, pattern in ((("core.lua", "places.lua", "mpsession.lua", "serverlist.lua", "trafficvisuals.lua", "map3d.lua",
-                              "addons.lua", "api.lua", "terrainfiles.lua", "winterlook.lua"), r"net(?:'\))?\.send\(\{"),
-                           (("terrainpatch.lua", "spaceclouds.lua", "globe.lua", "liveaudio.lua", "ground.lua"), r"\bsend\(\{"),
+                              "addons.lua", "api.lua", "terrainfiles.lua", "winterlook.lua", "airtraffic.lua"), r"net(?:'\))?\.send\(\{"),
+                           (("terrainpatch.lua", "spaceclouds.lua", "globe.lua", "liveaudio.lua", "ground.lua", *RADIO_LUA), r"\bsend\(\{"),
                            (("profiler.lua",), r"\b(?:send|lastSend)\(\{"),
                            (("reportsend.lua",), r"\bnet\(\)\.send\(\{")):
         text = code_only("\n".join((LUA / n).read_text(encoding="utf-8") for n in names), "--")
@@ -251,10 +258,11 @@ def mod_reads():
     """Fields the mod reads from server messages: msg.X / p.msg.X / tr.X (terrain) in its Lua."""
     out = set()
     for name in ("core.lua", "farfield.lua", "lattice.lua", "weather.lua", "winter.lua", "credits.lua", "roads.lua", "mpsession.lua",
-                 "addons.lua", "api.lua", "reportsend.lua", "terrainfiles.lua", "liveaudio.lua", "ground.lua"):
+                 "addons.lua", "api.lua", "reportsend.lua", "terrainfiles.lua", "liveaudio.lua", "ground.lua", "airtraffic.lua", *RADIO_LUA):
         text = code_only((LUA / name).read_text(encoding="utf-8"), "--")
         out |= set(re.findall(r"\bmsg\.(\w+)", text))
-        out |= {"terrain." + f for f in re.findall(r"\btr\.(\w+)", text)}
+        if name != "airtraffic.lua":     # tr in airtraffic.lua is a contrail track
+            out |= {"terrain." + f for f in re.findall(r"\btr\.(\w+)", text)}
     return out
 
 
@@ -275,7 +283,13 @@ def lua_function(text, name):
 class AgreementTableTest(unittest.TestCase):
     def test_mod_sends_match_table(self):
         sends = mod_sends()
-        self.assertEqual(set(sends), set(MOD_TO_SERVER), "message types the mod sends")
+        expected = set(MOD_TO_SERVER)
+        if not RADIO_LUA:
+            server = Path(earthd.__file__).read_text(encoding="utf-8")
+            self.assertTrue(all(f'kind == "{k}"' in server for k in RADIO_REQUESTS))
+            self.assertLessEqual(RADIO_REQUESTS, expected)
+            expected -= RADIO_REQUESTS
+        self.assertEqual(set(sends), expected, "message types the mod sends")
         for kind, variants in sends.items():
             want = MOD_TO_SERVER[kind]
             required = {f for f, (_, flags) in want.items() if OPT not in flags}

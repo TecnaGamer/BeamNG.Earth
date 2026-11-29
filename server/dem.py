@@ -1556,7 +1556,7 @@ class Dem:
 
     # --- sampling --------------------------------------------------------
     @profile_step('Elevation sampling')
-    def sample(self, lat, lon, zoom, progress=None):
+    def sample(self, lat, lon, zoom, progress=None, *, cached_only=False):
         """Bilinear elevation (m) at arbitrary lat/lon arrays from zoom-level tiles. Points from polardem.FROM_LAT
         (84.9 deg) on (Mapterhorn's heights stop short of 85, Web Mercator at 85.05) come from the Copernicus DEM
         (polardem.py; 0 m on the Arctic Ocean). earthfast.dem_sample does the work (pixel coordinates, the box of
@@ -1573,9 +1573,35 @@ class Dem:
             shape = np.broadcast(lat, lon).shape
             lat, lon = np.broadcast_to(lat, shape).ravel(), np.broadcast_to(lon, shape).ravel()
         fast.require(484, "dem_sample")
-        return fast._ef.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE, SPARSE_MIN_TILES,
-                                   SPARSE_RATIO, SPARSE_GROUP, lambda keys: self._sample_tiles(keys, progress),
-                                   lambda la, lo: self._polar_heights(la, lo, zoom)).reshape(shape)
+        tiles = self._cached_sample_tiles if cached_only else lambda keys: self._sample_tiles(keys, progress)
+        polar = lambda la, lo: self._polar_heights(la, lo, zoom, cached_only=cached_only)
+        max_tiles = 9 if cached_only else MAX_TILES_PER_SAMPLE
+        return fast._ef.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
+                                   SPARSE_RATIO, SPARSE_GROUP, tiles, polar).reshape(shape)
+
+    def _cached_raw(self, source, z, x, y):
+        return self.disk.read(self._path(source, z, x, y))
+
+    def _cached_sample_tiles(self, keys):
+        """Read only resident, mirrored or raw local tiles. A miss never enters the terrain fetch pool."""
+        with self._lock:
+            resident = [self._lru.get(k) for k in keys]
+        missing = np.full((TILE, TILE), np.nan, np.float32)
+        out = []
+        for k, tile in zip(keys, resident):
+            if tile is None:
+                tile = self._mirror_get(k)
+            if tile is None:
+                try:
+                    raw = self._cached_raw(MAPTERHORN, *k)
+                    if raw:
+                        tile = decode_terrarium(raw, MAPTERHORN["size"])
+                    elif k[0] <= MAX_ZOOM:
+                        tile = fast._ef.dem_aws(self, AWS, k, MAX_ZOOM, TILE, True)
+                except (OSError, ValueError):
+                    pass
+            out.append(missing if tile is None else np.asarray(tile, np.float32))
+        return out
 
     def _sample_tiles(self, keys, progress):
         """(dem_sample's fetch) the float32 heights of tiles keys (a list of (z, x, y)), in their order."""
@@ -1637,10 +1663,12 @@ class Dem:
         return fast._ef.dem_sample(lat.ravel(), lon.ravel(), GLOBAL_ZOOM, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE,
                                    SPARSE_MIN_TILES, SPARSE_RATIO, SPARSE_GROUP, fetch, lambda la, lo: None).reshape(shape)
 
-    def _polar_heights(self, lat, lon, zoom):
+    def _polar_heights(self, lat, lon, zoom, *, cached_only=False):
         """(dem_sample's polar) heights at points past polardem.FROM_LAT, None when the polar DEM can't be had."""
         px = 40075016.686 * dmath.cos(math.radians(MAX_LAT)) / (TILE * 2 ** zoom)
         try:
+            if cached_only:
+                return self.polar().sample(lat, lon, px, cached_only=True)
             out = np.zeros(lat.shape, np.float64)
             out[np.ones(lat.shape, bool)] = self.polar().sample(lat, lon, px)     # (numpy's assignment rules, as before)
             return out

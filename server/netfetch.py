@@ -49,6 +49,7 @@ import logging
 import missindex
 import os
 import random
+import re
 import ssl
 import threading
 import weakref
@@ -184,6 +185,7 @@ class HostPolicy:
     gzip: bool = False                      # ask for gzip, decoded here (JSON / text hosts; never with a Range, nor
                                             # where the caller sets Accept-Encoding itself: airports, bdtopo)
     shared: bool = False                    # admitted across the server's processes (SharedGate: SHARED_DIR)
+    max_bytes: int | None = None            # optional hard response cap (wire and decoded bytes)
 
 
 TILE_HOST = dict(redirect_limited=True, binary=True)
@@ -398,6 +400,30 @@ POLICIES = {
 # The Wikipedias the map's search asks (geocode.wiki_langs): by the player's country and the computer's language
 WIKIPEDIA_LANGS = ("en", "de", "fr", "it", "es", "pt", "nl", "pl", "cs", "sk", "sv", "no", "da", "fi", "hu", "ro", "el",
                    "tr", "ru", "uk", "ja", "ko", "zh", "hr", "sl", "bg", "sr")
+# Directory requests only. The synth opens every station stream, including a mount's redirect.
+RB_HOST = re.compile(r"[a-z0-9]+\.api\.radio-browser\.info", re.ASCII)
+
+
+def _radio_policy(rate, soft, hard, cap):
+    return HostPolicy(rate=rate, burst=1, max_conc=1, daily_budget=soft, daily_hard=hard,
+                      optional=True, interactive_only=True, gzip=True, max_attempts=1,
+                      max_wait=1, timeout=5, connect_timeout=3, max_bytes=cap)
+
+
+RADIO_BROWSER_POLICY = _radio_policy(1, 2000, 3000, 8 << 20)
+POLICIES.update({
+    "transition.fcc.gov": _radio_policy(0.2, 200, 400, 8 << 20),
+    "www.fcc.gov": _radio_policy(0.2, 200, 400, 8 << 20),
+    "dir.xiph.org": _radio_policy(1 / 60, 10, 20, 32 << 20),
+    "www.weather.gov": _radio_policy(0.1, 20, 40, 4 << 20),
+    "api.weather.gov": _radio_policy(0.2, 500, 800, 512 << 10),
+    "radio.garden": _radio_policy(1, 150, 250, 8 << 20),
+    "opml.radiotime.com": _radio_policy(0.5, 100, 150, 4 << 20),
+    "us.api.iheart.com": _radio_policy(1 / 60, 10, 20, 8 << 20),
+    "playerservices.streamtheworld.com": _radio_policy(0.5, 100, 150, 16 << 10),
+})
+POLICIES["query.wikidata.org"] = replace(POLICIES["query.wikidata.org"], daily_budget=150, daily_hard=250, max_bytes=4 << 20)
+
 POLICIES.update({f"{lang}.wikipedia.org": HostPolicy(rate=4.0, burst=8.0, max_conc=2, daily_budget=3000, daily_hard=5000,
                                                      cache_ttl=7 * DAY, miss_ttl=None, max_wait=3.0, timeout=6.0,
                                                      max_attempts=1, optional=True, gzip=True)
@@ -1090,9 +1116,9 @@ class HttpsTransport:
                         req_headers["Proxy-Authorization"] = conn._proxy_auth
                     # absolute URL for the proxy
                     full_url = url
-                    conn.request("GET", full_url, headers=req_headers)
+                    conn.request(getattr(_body_cap, "method", "GET"), full_url, headers=req_headers)
                 else:
-                    conn.request("GET", path, headers=req_headers)
+                    conn.request(getattr(_body_cap, "method", "GET"), path, headers=req_headers)
                 r = conn.getresponse()
                 ioprofiler.headers_received()
                 rh = {k.lower(): v for k, v in r.getheaders()}
@@ -1489,7 +1515,10 @@ class Fetcher:
         # bucket and breaker: get's lane)
         if "#" in host and host in self.policies:
             return self.policies[host]
-        return self.policies.get(host.split("#", 1)[0], self.default_policy)
+        base = host.split("#", 1)[0]
+        if RB_HOST.fullmatch(base):
+            return self.policies.get(base, RADIO_BROWSER_POLICY)
+        return self.policies.get(base, self.default_policy)
 
     def host(self, name):
         with self._lock:
@@ -1692,12 +1721,18 @@ class Fetcher:
         finally:
             _quiet.on = prev
 
-    def _get(self, url, kind, headers, lane, max_bytes=None):
+    def head(self, url):
+        """Budgeted metadata probe. Return the redirect header to the caller without following it."""
+        return self._get(url, "demand", None, None, 0, head=True)
+
+    def _get(self, url, kind, headers, lane, max_bytes=None, head=False):
         h, probe = self._admit(url, kind, lane)
         p = h.policy
+        if p.max_bytes is not None:
+            max_bytes = p.max_bytes if max_bytes is None else min(max_bytes, p.max_bytes)
         attempts = 1 if probe else max(1, p.max_attempts)
         hd = self.headers(h.name, headers)
-        gz = p.gzip and not any(k.lower() in ("range", "accept-encoding") for k in hd)
+        gz = p.gzip and not head and not any(k.lower() in ("range", "accept-encoding") for k in hd)
         if gz:
             hd["Accept-Encoding"] = "gzip"
         err = None
@@ -1726,12 +1761,14 @@ class Fetcher:
                     body = wire = None        # (wire: as it came, before _gunzip; what the counters count)
                     try:
                         _body_cap.n = max_bytes
+                        _body_cap.method = "HEAD" if head else "GET"
                         try:
                             status, rh, body = ioprofiler.request(
                                 self.transport, url, hd,
                                 p.timeout if p.connect_timeout is None else (p.connect_timeout, p.timeout))
                         finally:
                             _body_cap.n = None
+                            _body_cap.method = "GET"
                         wire = body
                         if max_bytes is not None and len(wire or b"") > max_bytes:
                             raise TooLarge(f"{url}: body past {max_bytes} bytes", url, h.name, status=status)
@@ -1769,6 +1806,10 @@ class Fetcher:
                     netstate.end(len(wire) if wire else 0, h.name)
                     SharedGate.release(slot)
                     sem.release()
+                if head and status in (301, 302, 303, 307, 308):
+                    self._count(h, "s3xx")
+                    self._succeeded(h)
+                    return Response(status, b"", rh, elapsed)
                 res = self._classify(h, url, status, {k.lower(): v for k, v in (rh or {}).items()}, body, elapsed,
                                      len(wire or b""))
                 probe = False               # the breaker has its verdict

@@ -3,13 +3,13 @@
 Earth Radio's Rust side (R1; the plan is `~/bnge-tests/earthradio/R1_PLAN.md`): station keys, the stream URL rule,
 propagation, horizon, tuner and receiver DSP, plus two features:
 
-- **`db`** (earthfast, feature `radio`): the directory parsers and the station DB. Adds serde / serde_json, already
+- **`db`** (earthfast 668): the directory parsers and the station DB. Adds serde / serde_json, already
   in earthfast's lock at the same versions.
 - **`stream`** (weathersynth, feature `radio`): the HTTP/1.1 + TLS client, the playlist / HLS / TS readers and the
   decoder. Adds rustls (ring provider), webpki-roots and symphonia.
 
-S0 (2026-11-28) is the skeleton: every module is empty and says what goes in it and in which slice (`src/lib.rs`
-has the table). Both users link the crate only behind their off-by-default `radio` feature, and nothing calls it.
+Earthfast always includes the directory and tuner bindings. Weathersynth selects the stream client with its
+`radio` feature. The server starts radio work when a connection sends a consenting `radio_setup`.
 
 ```
 cargo test --locked --all-features       # no network: the TLS test writes a ClientHello into memory
@@ -50,6 +50,51 @@ and location within reach, or the exact P963 URL from Wikidata for that facility
 
 Supply the UTC second and its millisecond offset on each tuner tick. AM sky
 fading advances at quarter-second game-time boundaries.
+
+## Weekly FCC pack
+
+The data-repository dataset name is `radio-fcc`. Publish its immutable weekly shard directory first, then
+replace `radio-fcc/manifest.json` atomically. The server reads it from the configured BeamNG.Earth-data Pages base.
+An example manifest is
+
+```json
+{"format":1,"built":"2026-11-29","tiles":["am_12_10","fm_12_10"]}
+```
+
+Each listed file is `radio-fcc/<built>/<tile>.txt`. Its tile name is `fm_YY_XX` or `am_YY_XX` with two
+decimal digits per index. YY is floor((latitude + 90) / 10), clamped to 0–17. XX is floor((longitude + 180) / 10)
+with longitude wrapped to [−180, 180). Omit empty tiles. A tile contains the public FCC list=4 pipe rows for
+that band and transmitter cell, one per line, in facility/call order. Use the S7 FM/AM field layout illustrated in
+`tests/fixtures/sources/fmq.txt` and `amq.txt`. UTF-8 and Latin-1 input are accepted. The manifest cap is
+128 KiB. Each shard holds at most 16,384 records within 4 MiB for FM or 8 MiB for AM.
+
+The reader intersects nearby shards with the 230 km listening area and includes AM out to 1,400 km at night.
+It uses the same manifest build for the whole refresh. Manifest freshness is seven days. A cached pack can
+supply a stale answer for up to 60 days. A missing pack leaves the other enabled sources available.
+
+## Server controls and test mode
+
+The `sources` keys are `fcc`, `wikidata`, `icecast`, `wb`, `radiogarden`, `tunein`, `iheart` and
+`streamtheworld`. The four third-party directories require explicit true in the connection's settings. A false
+boolean under the same key in the data repository's `cdn.json` object `radio` disables that source for all
+connections, including its cached inputs. For example, `{"radio":{"tunein":false}}` disables TuneIn.
+The server checks the switch during refresh and uses the existing CDN switch TTL. Radio-browser uses DNS
+discovery and a 1° search centre. Wikidata uses a 0.5° centre. Directory responses and the built catalogue live
+under the managed `radio/` cache. Each catalogue key includes the directory query and raw content hashes,
+enabled sources, region rules, catalogue format, build centre, night mode and local town inputs.
+The server remembers HTTP failures it can attribute to a single station URL. The one-day `radio/health.json`
+file stores station keys, URL hashes and expiry times. A 403, 404 or 410 suppresses that URL for six hours.
+A 429 or 503 suppresses it for at least a minute. S6 handles failures among multiple alternate URLs internally.
+
+Wire frequencies use MHz on FM1, FM2 and WB, and kHz on AM. The numeric argument to the band command runs
+from 0 (FM1) through 3 (WB). A seek or step takes a signed direction. Weather and radio share the existing child
+protocol documented in the weathersynth README. In particular, a child must advertise
+the radio object before the first radio snapshot.
+
+`BNE_RADIO_TEST=on` advertises `hello.radioTest="on"`. With `BNE_RADIO_TEST=fixture`, hello advertises
+`"fixture"`. The server creates two local FM stations at the fix, on 97.1 and 97.3 MHz. The synth receives
+`--radio-fixture native/radio/tests/fixtures` and URLs under `http://fixture.example/`. Use a fixture-enabled
+synth for this mode. The directory service and click counter stay offline.
 
 ## Dependencies (reviewed 2026-11-28)
 

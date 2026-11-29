@@ -152,6 +152,7 @@ class LiveAudioTest(unittest.TestCase):
         self.la.on_message(c, {"mode": "live"})
         self.assertTrue(c.wait(1))
         self.la.on_message(c, {"mode": "prerecorded"})
+        self.lines(2)
         self.la.queue.put({"mode": "end"})
         self.assertEqual(self.lines(3)[-1], "ENDED")
         end = time.monotonic() + 5
@@ -303,12 +304,11 @@ class LiveAudioTest(unittest.TestCase):
         self.assertEqual(set(liveaudio.FIELDS), set(TABLE["mod_to_server"]["weather_audio"]["fields"]))
 
     def test_line_queue(self):
-        q = liveaudio.LineQueue(maxlen=2)
+        q = liveaudio.LineQueue()
         q.put({"t": 1, "thunders": [{"id": "a"}]})
         q.put({"t": 2})
         q.put({"t": 3})
-        self.assertEqual(q.dropped, 1)
-        self.assertEqual(q.get(), {"t": 2})
+        self.assertEqual(q.dropped, 2)
         self.assertEqual(q.get(), {"t": 3, "thunders": [{"id": "a"}]})
         q.close()
         self.assertIsNone(q.get())

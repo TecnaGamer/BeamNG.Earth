@@ -4,7 +4,7 @@
 use super::*;
 use serde_json::Value;
 
-pub(super) fn document(input: &[u8], cap: usize) -> Result<Value> {
+pub(crate) fn document(input: &[u8], cap: usize) -> Result<Value> {
     let mut containers = Vec::new();
     let mut in_string = false;
     let mut escaped = false;

@@ -365,6 +365,11 @@ impl Tuner {
     pub fn frequency_khz(&self) -> u32 {
         self.dial[self.band.service() as usize]
     }
+    /// The station list samples the same receiver environment without advancing its fade or capture.
+    pub fn station_quality(&self, station: Station) -> f64 {
+        self.env.map_or(0.0, |env| env.signal(station, None).q)
+    }
+
     pub fn presets(&self) -> &Presets {
         &self.presets
     }

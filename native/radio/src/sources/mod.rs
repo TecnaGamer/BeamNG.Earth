@@ -13,7 +13,7 @@ pub mod streamtheworld;
 pub mod tunein;
 pub mod wikidata;
 
-mod json;
+pub(crate) mod json;
 mod xml;
 
 use crate::text::{clean, NAME_CAP, URL_LIMIT};
