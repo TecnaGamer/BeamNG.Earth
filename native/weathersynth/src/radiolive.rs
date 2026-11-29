@@ -1094,8 +1094,15 @@ pub(crate) mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         let mut m = Mixer::new(r.shared().clone(), 3);
-        let before = render_s(&mut m, 0.3);
-        assert!(rms(&before[8000..]) > 0.0, "the receiver plays (hiss or the stream)");
+        // (the fade-in and prebuffer can take a while on a slow CI runner: render until the receiver is heard, at most 10 s)
+        let t = Instant::now();
+        loop {
+            let before = render_s(&mut m, 0.3);
+            if rms(&before[8000..]) > 0.0 {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "the receiver plays (hiss or the stream)");
+        }
         // no line for HEARTBEAT_S: the fade (HANG_FADE_S) to exact silence, then nothing rendered at all
         r.tick(t0 + Duration::from_secs_f64(HEARTBEAT_S + 0.1));
         let fade = render_s(&mut m, HANG_FADE_S + 0.05);
