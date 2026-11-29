@@ -276,7 +276,7 @@ def ribbons(chunks, keep_none=False):
                                  corner_half=corner_half)
             if len(xy) < 2:
                 continue
-            hw = float(c["w"]) / 2
+            hw = float(c["w"]) / 2 + float(c.get("slab_pad") or 0.0)     # (roads.BOX_FLOOR_PAD_M)
             if c.get("ws") is not None and len(c["ws"]) == len(p):     # (tapering: roads.deck_width_fn)
                 s0 = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(p[:, :2], axis=0).T))]
                 hw = (dnp.interp(s - s[0], s0, np.asarray(c["ws"], np.float64)) / 2)[:, None]
@@ -831,6 +831,18 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
             np.array(oid, np.int64), np.array(gid, np.int64), np.array(sh, bool), np.array(targets, np.int64))
     tl_all, tr_all = fast._ef.deck_trim_overlaps(*args, np.array(
         [TRIM_DZ[0], TRIM_DZ[1], TRIM_GAP_M, 1.0 if shared else 0.0, TRIM_ALONG_COS], np.float64))
+    # (keep_edges: a tunnel's floor inside its own tube, roads._tunnel_chunks, is not pulled in under another deck
+    # over it: its tube is built at the floor's whole width, and the pulled-in edge stood 0.25-0.5 m off its own tube's
+    # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes; t1k)
+    at = 0
+    for (r, c) in rb:
+        if r[5] is None:
+            continue
+        k = len(r[0])
+        if c.get("keep_edges"):
+            tl_all[at:at + k] = 0.0
+            tr_all[at:at + k] = 0.0
+        at += k
     cop = None
     if coplanar:
         # (BNE_ROADSHAPE=profile, road revamp v2 P3d / P3e: two decks running along each other in plan whose surfaces
@@ -844,8 +856,10 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         # (T1, BNE_ROADSYS_TUNNELS: a record's tunnel floor ("rec") is a face of the one profile too, and the record
         # holds twin carriageways at one floor: two parallel bores 7 m apart (the Caldecott Tunnel) were two slabs over
         # each other at one height, 500 m2 of lanes with two owners; a legacy tunnel floor stays out as before)
+        # (BNE_ROADSYS=surface: and an underwater tunnel's floor whose bores subsea holds at one floor ("twin_floor",
+        # roads._tunnel_chunks): Fort McHenry's 14 m bores 11-15 m apart overlap, two slabs at one height)
         ok = np.array([bool(c.get("deck")) and not (c.get("noslab") or c.get("sx") or c.get("surface_ref")
-                                                    or (c.get("tunnel") and not c.get("rec")))
+                                                    or (c.get("tunnel") and not (c.get("rec") or c.get("twin_floor"))))
                        for (r, c) in list(rb) + list(context) if r[5] is not None], bool)
         if ok.any():
             pick = np.flatnonzero(ok)
@@ -3220,7 +3234,8 @@ def tunnel(chunks, origin, walls=()):
         portal = c.get("portal") or (False, False)
         left, right, z = left.copy(), right.copy(), z.copy()
         for at, nb in ((0, 1), (-1, -2)):
-            if portal[0 if at == 0 else 1] or len(left) < 2:
+            e = 0 if at == 0 else 1
+            if portal[e] or (c.get("shell_stop") or (False, False))[e] or len(left) < 2:
                 continue
             for arr in (left, right):
                 t = arr[at] - arr[nb]
@@ -3238,9 +3253,12 @@ def tunnel(chunks, origin, walls=()):
         mat = 3 if stone else 5                               # (its portal faces: 2, the stone in daylight; a full
                                                             # tube's inside: 5, TUNNEL_INNER)
         sec = _tunnel_section(hw, th, low, box=low and not stone and portals.ON)    # (a major road's low tube: a box)
-        if c.get("rec"):
+        if c.get("rec") or c.get("row"):
             # (T1: a tube of the road system's record has a kerb TUBE_KERB_M high along each wall: its shoulders were one
             # with the floor's slab, two coplanar colliding faces over each lane cell (z-fighting; the Caldecott Tunnel))
+            # (t1g, BNE_ROADSYS=surface: and the one tube round a row of underwater bores, roads.bore_rows: its shoulders
+            # at the floors' mean stood 1-5 cm off the outer bores' floors where they ease to their portals, a lip all
+            # along each wall)
             sec = sec.copy()
             sec[[0, 1, -2, -1], 1] = TUBE_KERB_M
         k, m = len(mid), len(sec)
@@ -3248,6 +3266,14 @@ def tunnel(chunks, origin, walls=()):
         for j, (off, h) in enumerate(sec):
             rows[j, :, :2] = mid + u * off
             rows[j, :, 2] = z + h
+        if c.get("shoulder_dz") is not None:
+            # The vault stays on the shared axis. Each shoulder lands on its own bore's slab.
+            from roadmarkings import arc
+            stations = arc(np.asarray(c["n"], np.float64))
+            offsets = np.asarray(c["shoulder_dz"], np.float64)
+            along = v * float(c["tl"])
+            rows[:2, :, 2] += dnp.interp(along, stations, offsets[:, 0])
+            rows[-2:, :, 2] += dnp.interp(along, stations, offsets[:, 1])
         rows -= origin
         # inward: towards the tube's axis (a point th / 2 over the floor's centre)
         axis = np.c_[mid, z + th / 2] - origin
@@ -3294,7 +3320,9 @@ def tunnel(chunks, origin, walls=()):
                     gr = np.where(d_ <= sb_ + 0.5 if sb_ > 0 else False, np.inf, gr)
             nv = _add_blocks(P, T, UV, M, nv, portals.cover(mid - np.asarray(origin, np.float64)[:2], u, z - origin[2],
                                                              gr - origin[2], hw, th, (False, False), CONCRETE_UV_M,
-                                                             SOIL_UV_M, sec, rec=bool(c.get("rec"))), 0)
+                                                             SOIL_UV_M, sec, rec=bool(c.get("rec")),
+                                                             over=portals.COVER_OVER_BOX if c.get("uw_cover")
+                                                             else portals.COVER_OVER), 0)
         pups = c.get("portal_up") or (None, None)
         caps = c.get("cap_m") or (None, None)       # (a road over the mouth: its stone top shorter, TunnelProfiles.caps)
         for end, at, pup, cap_m in zip(c.get("portal") or (False, False), (0, k - 1), pups, caps):

@@ -1286,6 +1286,28 @@ impl FarState {
         Ok(self.lock(py)?.shown.contains_key(&c))
     }
 
+    /// Connection.far_missing (662): the tiles of anchor aid the mod says it never had (a far_swap named them as adds,
+    /// neither loading nor shown there; the user's report #1, 2026-11-28: holes to the sky at the Stelvio, 536 such
+    /// adds in one session) are no longer shown here, so the next regroup sends them again (each its own group: no
+    /// tile overlaps it in what is shown). The keys not shown under aid (another anchor's, gone since, never sent)
+    /// change nothing. Returns how many were forgotten, in the keys' order.
+    fn forget_shown(&self, py: Python<'_>, aid: &Bound<'_, PyAny>, keys: Vec<String>) -> PyResult<usize> {
+        let (aid, ga) = (aid_of(aid)?, self.ga());
+        let mut st = self.lock(py)?;
+        let mut n = 0usize;
+        for k in keys {
+            let key: Key = Arc::from(k.as_str());
+            let c = st.ck(ga, aid, &key);
+            if st.shown.remove(&c).is_some() {
+                n += 1;
+            }
+        }
+        if n > 0 {
+            st.rg_last = None;      // (the groups made again from what is shown now)
+        }
+        Ok(n)
+    }
+
     fn is_sent(&self, py: Python<'_>, key: &str) -> PyResult<bool> {
         Ok(self.lock(py)?.sent.contains_key(key))
     }

@@ -109,7 +109,7 @@ do
   local tilesAsked = 0
   local settingsStub = {
     mapTilePath = function(layer, z, x, y)
-      return (layer == 'satp' and '/temp/beamngEarth/maptiles/prov/' or '/temp/beamngEarth/maptiles/') .. z .. '/' .. x .. '/' .. y .. '.jpg'
+      return (layer == 'satp' and '/temp/beamngEarth/maptiles2/prov/' or '/temp/beamngEarth/maptiles2/') .. z .. '/' .. x .. '/' .. y .. '.jpg'
     end,
     mapTiles = function(reqs)
       tilesAsked = tilesAsked + 1
@@ -139,7 +139,7 @@ do
   T.check(count('setRoads({"key":') == 1, 'the roads go to the screen once (' .. count('setRoads(') .. ')')
   local tiles
   for _, code in ipairs(js) do if code:find('setTiles(', 1, true) then tiles = code end end
-  T.check(count('setTiles(') == 1 and tiles:find('/maptiles/prov/', 1, true) and tiles:find('"key":"t1"', 1, true),
+  T.check(count('setTiles(') == 1 and tiles:find('/maptiles2/prov/', 1, true) and tiles:find('"key":"t1"', 1, true),
     'the tiles once, a stand-in from its own path (' .. count('setTiles(') .. ')')
   T.check(tiles and ackOf(tiles) and ackOf(tiles):find('navDrawn(5,"@vivace_gps_screen","t1")', 1, true),
     'the tiles carry the Lua the page runs back once it drew them')

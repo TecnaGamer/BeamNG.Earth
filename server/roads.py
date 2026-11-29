@@ -744,7 +744,7 @@ def _facts_key(feats, kind, extra):
     # (by FACTS_FORMAT, not the code: kept across updates, the user, 2026-11-02; cid carries the map data's versions)
     # (MAPPED_RANGES: the facts of the mapped ranges, apart from everyone else's)
     if MAPPED_RANGES():
-        kind = f"{kind}.mapped"
+        kind = f"{kind}.mapped2"        # (2, t1j: the tunnels' specs by the mapped ranges, _bridge_specs)
     return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra)
 
 
@@ -930,33 +930,16 @@ def _cell_ranges(feats, load_only=False):
     f0 = revisit.thread_faults()
     t0 = time.perf_counter()
     try:
-        raw = [list(r) for r in _raw_all(feats)]
-        # (most roads have no range, no end near a bridge's and no lidar answer: their level ranges are [] whatever the
-        # rules do; the rest made at once, earthfast.LevelLayer.rules: one Python call chain per feature was ~1 s of
-        # CPU a cell on first visits, Fells Point 2026-11-06)
+        fast.require(664, "range_snapshot / range_todo")
+        raw = fast._ef.range_snapshot(_raw_all(feats), len(feats))
         near = _near_bridge_ends(feats)
         answers = _lidar_answers(feats) if LIDAR_GAPS_ON else {}
         lvl_memo = st.setdefault("_level_ranges", {})
-        todo, ruled = [], False
-        # (the pre-check and the answered rows as plain Python once: a numpy scalar and an id's str per feature were
-        # ~0.5 % of a cold build's samples)
-        near_l = near.tolist() if near is not None else None
-        answered = set()
-        if answers:
-            ids = feats.ids.tolist() if hasattr(feats.ids, "tolist") else list(feats.ids)
-            answered = {i for i, fid in enumerate(ids) if answers.get(str(fid))}
-        for i in range(len(feats)):
-            if (near_l is not None and not raw[i] and not near_l[i] and i not in lvl_memo
-                    and i not in answered):
-                lvl_memo[i] = []
-            else:
-                ruled = True
-                if i not in lvl_memo:
-                    todo.append(i)
+        todo, ruled = fast._ef.range_todo(raw, near, feats.ids if answers else None, answers, lvl_memo)
         _level_many(feats, todo)
         if ruled and st.get("_lidar_rule"):
             revisit.fault(lidar=True)       # (as level_ranges: built on the rule for want of the lidar)
-        lvl = [list(lvl_memo[i]) for i in range(len(feats))]
+        lvl = fast._ef.range_snapshot(lvl_memo, len(feats))
     except BaseException:
         if mine:
             import xproc
@@ -1817,11 +1800,13 @@ def bridge_parts(feats, i):
 
 def tunnel_parts(feats, i):
     """The tunnel pieces of feature i (lon/lat polylines), each end made longer where its portal would stand on a road
-    it passes under (_clear_portals)."""
+    it passes under (_clear_portals); under MAPPED_RANGES the map's own ranges, as every other level's (an underpass's
+    portals were carried 11 m on past their mapped ends over the road beside them, Mysen's E18, t1k)."""
     memo = feats.__dict__.setdefault("_parts_by_level", {})
     got = memo.get((i, "tunnel+"))
     if got is None:
-        got = memo[(i, "tunnel+")] = _clear_portals(feats, i, _parts_by_level(feats, i, "tunnel"))
+        parts = _parts_by_level(feats, i, "tunnel")
+        got = memo[(i, "tunnel+")] = list(parts) if MAPPED_RANGES() else _clear_portals(feats, i, parts)
     return list(got)
 
 
@@ -2020,100 +2005,22 @@ def _map_surface_value(feats, i):
     return _rule_value(feats.rules.get("surface"), i)
 
 
-def _osm_text(v):
-    """An OpenStreetMap text column's element as a value, or None ("", "nan" and "none" in any case: no value)."""
-    v = str(v).strip()
-    return v if v and v.lower() not in ("nan", "none") else None
-
-
-def _surface_look(cls, v):
-    """What a surface value is drawn as, for comparing two of them: 'rock' / 'grass' (the ground's own materials,
-    terrain_surface) or surface_kind's paved / cobble / gravel / dirt."""
-    t = surface_token(v)
-    if t in ROCKISH:
-        return "rock"
-    if t in GRASSY:
-        return "grass"
-    return surface_kind(cls, v)
-
-
-UNPAVED_LOOKS = frozenset({"gravel", "dirt", "grass", "rock"})
-
-
-def _overlap(s, e, ranges):
-    """Length of [s, e] inside the union of the disjoint ranges [(a, b)]."""
-    return sum(max(0.0, min(e, b) - max(s, a)) for a, b in ranges)
-
-
 def merged_surface(cls, osm, own, rules):
-    """The surface value of a segment Overture merged from several OpenStreetMap ways: osm, the surface of the one way
-    its tags were joined from (src_record; own: that way's ranges on the segment, fractions of its length), unless the
-    rest of the segment, by Overture's surface rules ([(value, start, end)]), is mostly of another look (_surface_look):
-    then that look's value covering the most of the rest. Every look weighed by its share of the segment: the joined
-    way's by its own ranges, Overture's rules by their length outside them (a generic "unpaved" as the joined way's
-    look when that is unpaved too); a tie keeps osm. Pure."""
-    share, best = {}, {}
-    mine = _surface_look(cls, osm)
-    share[mine] = sum(b - a for a, b in own)
-    for v, s, e in rules:
-        v = _osm_text(v)
-        if v is None or v.lower() == "unknown":     # (Overture's "unknown": no surface known there)
-            continue
-        w = (e - s) - _overlap(s, e, own)
-        if w <= 0.0:
-            continue
-        # Overture's generic "unpaved" (its list has no grass, ground or compacted: OSM's are folded into it) says
-        # nothing against an unpaved joined way: it counts as that way's look, never against it
-        look = mine if mine in UNPAVED_LOOKS and surface_token(v) == "unpaved" else _surface_look(cls, v)
-        share[look] = share.get(look, 0.0) + w
-        if w > best.get(look, (None, 0.0))[1]:
-            best[look] = (v, w)
-    top = max(share, key=lambda k: (share[k], k == mine))
-    return osm if top == mine or share[top] <= share[mine] else best[top][0]
+    """Surface of a merged segment, weighted by rule lengths outside the joined way."""
+    fast.require(664, "merged_surface")
+    return _surface_rules().merged_surface(cls, osm, own, rules, ROCKISH, GRASSY)
 
 
 def osm_surface_column(feats):
-    """feats' osm_surface column (osmtags.join: the surface of each road's own OpenStreetMap way) with the segments
-    Overture merged from several ways corrected, kept on feats; the column itself where none needs it.
-
-    Overture merges the ways between two junctions into one segment ("src_ways", overture.way_sources) and osmtags.join
-    reads the tags of one of them, the way covering most of it (src_record). Its surface held for the whole segment, and
-    Overture's own surface rules, which have each way's surface along it, were never read: Sulzburg's Herrenweg, a
-    gravel track (w50822567, w1563039711), merged with the grass track before it (w50822566, 35 % of the segment), was
-    drawn as a grass track with grass growing on it (2026-11-20). A segment whose ways are mostly of another look than
-    the joined way now takes that look (merged_surface). One look per segment still: the segment is not split."""
+    """Joined OSM surfaces corrected for merged ways. Keep the original column when every value agrees."""
     st = getattr(feats, "__dict__", None)
-    st = st if isinstance(st, dict) else {}     # (a stand-in class's mappingproxy: nothing kept)
-    if "_osm_surface_col" in st:
-        return st["_osm_surface_col"]
-    col = feats.attrs.get("osm_surface")
-    ways, table = feats.rules.get("src_ways"), feats.rules.get("surface")
-    recs, classes = feats.attrs.get("src_record"), feats.attrs.get("class")
-    out = col
-    if (col is not None and recs is not None and ways is not None and len(ways.feature) and table is not None
-            and len(table.feature)):
-        vals = None
-        for i in np.unique(np.asarray(ways.feature, np.int64)).tolist():
-            if i >= len(col):
-                continue
-            osm = _osm_text(col[i])
-            if osm is None:
-                continue
-            rec = str(recs[i])
-            own = [(float(s), float(e)) for w, s, e in ways.for_feature(i) if str(w) == rec]
-            rules = [(v, float(s), float(e)) for v, s, e in table.for_feature(i)]
-            if not own or not rules:
-                continue
-            cls = str(classes[i]) if classes is not None else "unknown"
-            v = merged_surface(cls, osm, own, rules)
-            if v != osm:
-                if vals is None:
-                    vals = [str(x) for x in col.tolist()]
-                vals[i] = v
-        if vals is not None:
-            out = mapgeom.text_column(vals)
-    st["_osm_surface_col"] = out
-    return out
+    st = st if isinstance(st, dict) else {}
+    if "_osm_surface_col" not in st:
+        fast.require(664, "osm_surface_column")
+        st["_osm_surface_col"] = _surface_rules().osm_surface_column(
+            feats.attrs.get("osm_surface"), feats.attrs.get("src_record"), feats.attrs.get("class"),
+            feats.rules.get("src_ways"), feats.rules.get("surface"), ROCKISH, GRASSY)
+    return st["_osm_surface_col"]
 
 
 # Untagged minor roads in country where the mapped ones are gravel (2026-11-03: Estonia's unclassified roads and
@@ -2150,23 +2057,12 @@ def _regional_rows(feats):
     got = feats.__dict__.get("_regional_rows")
     if got is not None:
         return got
-    cls_a = feats.attrs.get("class")
-    names = feats.attrs.get("name")
-    ids, cl, un, idx, keys = [], [], [], [], []
-    if cls_a is not None:
-        vals = _map_surface_values(feats)
-        fids = feats.ids
-        for i, c in enumerate(cls_a.tolist() if hasattr(cls_a, "tolist") else list(cls_a)):
-            c = str(c)
-            if c not in REGIONAL_CLASSES or vals[i] is None:
-                continue
-            ids.append(str(fids[i]))
-            cl.append(c)
-            un.append(surface_kind(c, vals[i]) in ("gravel", "dirt"))
-            idx.append(i)
-            nm = "" if names is None or names[i] is None else str(names[i]).strip()
-            keys.append("n:" + nm if nm and nm not in ("None", "nan") else "i:" + str(fids[i]))
-    lens = _lengths_all(feats)[np.asarray(idx, np.int64)] if idx else np.zeros(0)
+    fast.require(664, "regional_rows")
+    classes = feats.attrs.get("class")
+    vals = _map_surface_values(feats) if classes is not None else None
+    ids, cl, idx, un, keys = _surface_rules().regional_rows(
+        feats.ids, classes, feats.attrs.get("name"), vals, REGIONAL_CLASSES)
+    lens = _lengths_all(feats)[idx] if len(idx) else np.zeros(0)
     got = feats.__dict__["_regional_rows"] = (ids, cl, np.nan_to_num(np.asarray(lens, np.float64)), un, keys)
     return got
 
@@ -2186,30 +2082,9 @@ def regional_unpaved(feats):
             layers += [f for f in hook() if f is not None and len(f)]
         except Exception as e:          # (this cell alone)
             log.debug("regional surface: neighbours: %s: %s", type(e).__name__, e)
-    seen, tot, unp, roads_t, roads_u = set(), {}, {}, {}, {}
-    for f in layers:
-        ids, cl, lens, un, keys = _regional_rows(f)
-        for fid, c, ln, u, k in zip(ids, cl, lens.tolist(), un, keys):
-            if fid in seen:
-                continue
-            seen.add(fid)
-            tot[c] = tot.get(c, 0.0) + ln
-            roads_t.setdefault(c, set()).add(k)
-            if u:
-                unp[c] = unp.get(c, 0.0) + ln
-                roads_u.setdefault(c, set()).add(k)
-    pool_t, pool_u = sum(tot.values()), sum(unp.values())
-    pool_ru = set().union(*roads_u.values()) if roads_u else set()
-    pooled = (pool_t >= REGIONAL_POOL_MIN_M and pool_u >= REGIONAL_SHARE * pool_t
-              and len(pool_ru) >= REGIONAL_MIN_ROADS)
-
-    def own(c):         # (mostly unpaved on too few roads to tell: the minor classes' together)
-        if unp.get(c, 0.0) < REGIONAL_SHARE * tot[c]:
-            return False
-        return len(roads_u.get(c, ())) >= REGIONAL_MIN_ROADS or pooled
-    got = frozenset(c for c in REGIONAL_CLASSES
-                    if (own(c) if tot.get(c, 0.0) >= REGIONAL_MIN_M and len(roads_t.get(c, ())) >= REGIONAL_MIN_ROADS
-                        else pooled))
+    fast.require(664, "regional_unpaved")
+    got = frozenset(fast._ef.regional_unpaved([_regional_rows(f) for f in layers], list(REGIONAL_CLASSES),
+                                              REGIONAL_SHARE, REGIONAL_MIN_M, REGIONAL_POOL_MIN_M, REGIONAL_MIN_ROADS))
     feats.__dict__["_regional_unpaved"] = got
     return got
 
@@ -4546,7 +4421,10 @@ def _bridge_specs(feats, want="bridge", ground_fallback=None):
         elig = [i for i in elig if ground[i] is None]
         if not elig:
             return [None] * n
-    lv = _level_lists(feats, elig) if want == "bridge" else _raw_all(feats)
+    # (MAPPED_RANGES, t1j: the tunnels' specs by the ranges the parts are cut by, the map's tags: by the raw ones a way
+    # whose tunnel range a grade separation's rule had made ground had no tunnel spec and yet a tunnel range: neither a
+    # ground road nor a tunnel part, built by no solve (a service slip in the Burnley Tunnel's west portal))
+    lv = _level_lists(feats, elig) if want == "bridge" or MAPPED_RANGES() else _raw_all(feats)
     has = _has_kind(lv, elig, want, n)
     import fast
     fast.require(381, "ground_med_dir")
@@ -6075,6 +5953,21 @@ TUNNEL_STEP = 4.0       # m between tunnel profile points
 TUNNEL_WET_SHARE = 0.25 # a tunnel part with more of its points under water is left out (TunnelProfiles.wet)
 TUNNEL_WET_COVER_M = 60.0   # m: water this far over the chain's lower portal is no underwater tunnel's (_mark_drowned)
 TUNNEL_WET_RUN_M = 20.0 # ... and a tunnel chain passing under water this far away from its ends (_mark_drowned)
+# (BNE_ROADSYS=surface, earthfast 654) An underwater tunnel's part is never open for want of cover inside its mapped
+# extent (earthfast tunnel_underwater_kinds): a full tube where TUNNEL_COVER is over it, a low box elsewhere, a full run
+# shorter than UNDERWATER_FULL_MIN_M a box too. Off (the default mode): open below TUNNEL_COVER as before (Fort
+# McHenry's 1,100-1,250 ft open trenches from both portals, 2026-11-26)
+UNDERWATER_BOX = roadsys.SURFACE
+UNDERWATER_FULL_MIN_M = 30.0
+# (BNE_ROADSYS=surface, earthfast 654) A tunnel network read as a fixpoint of its own cells, every piece once
+# (TunnelProfiles._resolve_canon): the same network, parts and keys from whichever part and cell. Off: as before.
+TUNNEL_CANON = roadsys.SURFACE
+TUNNEL_COPY_TOL_M = 1.0     # m: a copy's points this near another copy's line lie on it (copies differ by <= 0.33 m)
+TUNNEL_COPY_SHARE = 0.5     # ... for this share of the shorter one's points: one piece
+TUNNEL_HALO_M = 20.0        # m round a network's parts whose cells are read too (a part beside or crossing them)
+TUNNEL_CANON_PASSES = 8
+TUNNEL_CANON_CELLS = 24
+_ALIAS_LOCK = threading.Lock()  # (TunnelProfiles' merged-copy tables: a leaf lock, taken with others held)
 TUNNEL_OPEN_COVER = 4.0 # m: a 'tunnel' whose ground nowhere rises this far over the straight line between its portals
                         # is an underpass in the open (under a bridge the map does not draw as a deck over it): a road
                         # on the ground, no tube, portals or holes (Central Park's 86th Street Transverse under its
@@ -8000,6 +7893,7 @@ CORNER_CONCRETE_M = 4.0  # m: a concrete street this close to a curb return fill
 AT_GRADE_M = 3.0        # m: a road crossing a deck within AT_GRADE_REACH_M of an abutment that cannot get this
 AT_GRADE_REACH_M = 12.0     # high over it is a junction at grade (the intersection a ramp starts from)
 CHAIN_CELLS = 12        # map cells read at most to close one bridge chain
+LEGACY_PIECE_M = 2.0    # (T1 r5) m past the nearest a feature's tunnel parts still count as the tunnel asked about (TunnelProfiles.feature_legacy: its copies)
 PROFILE_RETRY_S = 10.0  # s after a chain published while its joint profile read short it is solved again (P3c, _retry_due)
 # BNE_DECK_STRUCT=shadow (RS S2a fix): the cells the closure reads only for its halo (structures.halo: within reach of
 # the chain, holding none of its parts) have this budget of their own, apart from CHAIN_CELLS (the cells that hold the
@@ -8440,8 +8334,15 @@ class BridgeProfiles:
                 rs = road_specs(feats)
                 names = feats.attrs.get("name")
                 placed = feats.attrs.get(lanesections.PROFILE)      # (the lane sections: lanesections.unplaced)
+                hrule = feats.rules.get("max_height_m") if MAPPED_RANGES() else None
                 for i in range(len(feats)):
                     fid = str(feats.ids[i])
+                    if bs[i] is not None and hrule is not None:
+                        # (t1k: the way's mapped height limit, the clear height its tube gives at least: tube_clearance)
+                        hs = [float(h) for h, _a, _b in hrule.for_feature(i) if np.isfinite(h) and h > 0]
+                        if hs:
+                            with self.lock:
+                                self.__dict__.setdefault("_maxh", {})[fid] = min(hs)
                     if bs[i] is not None:
                         lvls = self.levels_of(feats, i)
                         # (BNE_DECK_STRUCT=shadow, RS S2a: each part's grouping level and its source as a 7th field,
@@ -9136,7 +9037,7 @@ class BridgeProfiles:
         """[(fid, spec, xy, z, lon)] of the parts todo [((fid, j), feats, i)], each solved with its chain (once);
         solved_only: only those solved already; part_ids: return (fid, j) rather than fid; retry=False: a part published
         short is taken as it is (its note: the reader is short too), never solved again for this reader (_retry_due)."""
-        out = []
+        out, seen = [], set()
         for key, feats, i in todo:
             ring = None
             if self.CANON_LOAD and feats is not None:
@@ -9150,7 +9051,7 @@ class BridgeProfiles:
                     continue
             if not solved_only and retry and self.__dict__.get("profile_retry"):
                 self._retry_due(key)    # (P3c: a short profile's chain asked again when due; Codex review of P3c)
-            got = self._take(key)       # (with its note: whoever builds on a solve made short is short too)
+            got = self._take(self._canon_key(key))  # (with its note: whoever builds on a solve made short is short too)
             if got is None and not solved_only:
                 if ring is None:
                     ring = dict(_keyed(self.keys_of, self.parts_of, feats, i))[key[1]]
@@ -9159,8 +9060,18 @@ class BridgeProfiles:
                 got = self._chain_of(key, [(float(p[1]), float(p[0])) for p in pts])
             if got is not None:
                 spec, xy, z, lon = got
+                ck = self._canon_key(key)       # (TunnelProfiles' merged copies: one piece once, by its network's key)
+                if ck != key:
+                    if ck in seen:
+                        continue
+                    key = ck
+                seen.add(key)
                 out.append((key if part_ids else self._part_id(key), spec, xy, z, lon))
         return out
+
+    def _canon_key(self, key):
+        """The key a part's network published it under (TunnelProfiles: a copy merged into another copy's key)."""
+        return key
 
     @staticmethod
     def _block_of_cell(c):
@@ -9212,7 +9123,7 @@ class BridgeProfiles:
         geometry mapped into this frame (one deck profile per chain, whichever store a tile asks)."""
         if self.__dict__.get("profile_retry"):
             self._retry_due(key)
-        got = self._take(key)
+        got = self._take(self._canon_key(key))
         if got is not None:
             return got
         # (the solve in a revisit scope of its own: what it read short is noted with its parts, _note_short, and said
@@ -9335,6 +9246,8 @@ class BridgeProfiles:
         block = None
         try:
             comp = self._resolve(key, pool, ground, loaded)
+            if key not in comp:         # (TunnelProfiles: the asked copy merged into another copy's key)
+                key = self._canon_key(key)
         except _Capped:                 # (CANON_LOAD: a chain over CHAIN_CELLS cells: the asked piece's block's window)
             # (the block of the piece's middle as its window's copy has it: from the asker's copy first, then its
             # window's, until they agree; the same block whichever cell's copy asked)
@@ -9949,6 +9862,7 @@ class TunnelProfiles(BridgeProfiles):
     open = None
     water = None    # water(lat, lon) -> (depth, surface level): required for supported underwater profiles
     raw = None      # raw(lat, lon) -> the ground without the roads' grading (the cover over a tunnel is read on it)
+    stage = None    # (t1k) stage(lat, lon) -> the road stage's ground point by point (grading.roads_ground_points)
     ends = None     # ends(lat, lon) -> the graded ground (its portals' floor), else the profiles' elev. Both at one DEM
                     # zoom (grading.PROFILE_ZOOM) in every process: the terrain blocks and the road tiles are built in
                     # different processes at different zooms, and cut 97th Street's arch 15 m apart: its west mouth
@@ -9963,6 +9877,7 @@ class TunnelProfiles(BridgeProfiles):
         self.caps = {}              # sub-part fid -> a low arch's stone top's depth at its start and end (None: the
                                     # full roadmesh.LOW_CAP_M), stopping short of a road over its mouth (_road_caps)
         self._hw = {}               # (fid, "g") -> half the carriageway of a ground road in `ground` (_load)
+        self._gcls = {}             # ... and its class (_lanes_in_box: a public road's lane)
         self.mouths = {}            # sub-part fid -> (its start is a portal, its end is one): not where a low arch
                                     # meets a full tunnel inside the hill (no hole, no portal face there)
         self._tls = threading.local()   # a thread's solved sections, kept with its parts (_commit) or dropped
@@ -9970,8 +9885,22 @@ class TunnelProfiles(BridgeProfiles):
         self._pins = {}             # part id -> (start, end) geodetic floor heights of its ends inside the hill
                                     # (_chain_pins; NaN at a portal)
         self._subsea = set()        # part ids whose underwater profile was solved successfully
+        self._boxed = set()         # (t1j) ... those of them solved as one profile through their portals (subsea.
+                                    # _one_profile) with a point off a pinned portal's side: the box's parts (subsea)
+        self.approaches = {}        # (t1j, subsea.ONE_PROFILE) part id -> [(at the part's last point, lat, lon,
+                                    # geodetic height, the road's own surface's: (n,) each, from the portal outward
+                                    # along its approach road)]: the approach profiles solved with the floor
+                                    # (grading._approach_profiles)
         self.holes = {}             # (T1, BNE_ROADSYS_TUNNELS) sub-part fid -> its holes' reach in from its start / end
                                     # portal (the road system's record, tunnelrec.py; 0: no portal there)
+
+    @property
+    def subsea(self):
+        """The part ids of the underwater boxes (roads.UNDERWATER_BOX: their mouths' hand-over, their rows' tubes, their
+        floors held at one): the underwater parts solved as one profile through their portals (t1j, _boxed). A part
+        solved as before is none of them: it is built as before."""
+        with self.lock:
+            return frozenset(self._boxed)
 
     def _raw_ground(self, xy):
         la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
@@ -9995,6 +9924,8 @@ class TunnelProfiles(BridgeProfiles):
                     cells.setdefault(str(ck), ck)
             return cells
 
+        if TUNNEL_CANON:
+            return self._resolve_canon(start, pool, ground, loaded)
         while True:
             comp = super()._resolve(start, pool, ground, loaded)
             # the parts as the network's own cells give them (each part's home copy, _canon_pool), whichever cell the
@@ -10025,6 +9956,126 @@ class TunnelProfiles(BridgeProfiles):
         # (the cells this network was read from, for its solve in this thread: subsea._final tells a bore whose
         # continuation is in a cell not read from one the map simply ends)
         self._tls.read = frozenset(loaded)
+        return comp
+
+    def _canon_key(self, key):
+        # (its own lock, never held while another is taken: callers hold self.lock, grading's _tunnel_sections)
+        with _ALIAS_LOCK:
+            return self.__dict__.get("_alias", {}).get(key, key)
+
+    def _alias_of(self, comp):
+        with _ALIAS_LOCK:
+            return {k: v for k, v in self.__dict__.get("_alias", {}).items() if v in comp}
+
+    def _cell_cands(self, cells):
+        """[(key, value, rank)] of every tunnel part copy the cells (keys, in their order) give: rank (home copy, length
+        in mm, map vertices) as _canon_pool's."""
+        out = []
+        for c in cells:
+            z, x, y = (int(v) for v in c.split("/"))
+            for k, v in self._cell_entries(mapcells.CellKey(z, x, y))[0]:
+                xy = np.asarray(v[1], np.float64)
+                la, lo, _ = self.frame.enu_to_geodetic(xy[:1, 0], xy[:1, 1], 0.0)
+                home = str(mapcells.cell_of(float(np.asarray(la)[0]), float(np.asarray(lo)[0]))) == c
+                ln = int(round(math.fsum(dnp.hypot(*np.diff(xy[:, :2], axis=0).T).tolist()) * 1000.0)) \
+                    if len(xy) > 1 else 0
+                out.append((k, v, (int(home), ln, int(v[4]))))
+        return out
+
+    def _merged_pool(self, cells, extra=None):
+        """(pool, alias) from the cells (keys, sorted): every piece once under its representative copy's key (a cell's
+        copy, the home copy, the longest, the most map vertices, the least key, the first cell's: earthfast
+        tunnel_copy_groups over every copy of every cell, a piece's copies under different keys one group), alias
+        {each copy's key: its piece's key}. extra: (key, value) of a copy no cell may give (the asked part's own),
+        placed among them but never a representative over a cell's copy."""
+        import fast
+        fast.require(667, "tunnel_copy_groups")
+        cands = [(k, v, (1,) + r) for k, v, r in self._cell_cands(cells)]
+        if extra is not None:
+            cands.append((extra[0], extra[1], (0, 0, 0, 0)))
+        # (best first; then the key; then the cells' order: sorted is stable)
+        order = sorted(range(len(cands)), key=lambda i: (tuple(-x for x in cands[i][2]), str(cands[i][0])))
+        cands = [cands[i] for i in order]
+        if not cands:
+            return {}, {}
+        fids = {}
+        fid = np.asarray([fids.setdefault(str(c[0][0]), len(fids)) for c in cands], np.int64)
+        lines = [np.ascontiguousarray(np.asarray(c[1][1], np.float64)[:, :2]) for c in cands]
+        starts = np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64)
+        xy = np.ascontiguousarray(np.concatenate(lines).reshape(-1))
+        rep = np.asarray(fast._ef.tunnel_copy_groups(fid, starts, xy, float(TUNNEL_COPY_TOL_M),
+                                                     float(TUNNEL_COPY_SHARE)), np.int64)
+        pool, alias = {}, {}
+        for i, c in enumerate(cands):
+            r = cands[int(rep[i])]
+            pool.setdefault(r[0], r[1])
+            alias.setdefault(c[0], r[0])
+        return {k: pool[k] for k in sorted(pool, key=str)}, alias
+
+    def _need_cells(self, comp, pool):
+        """The cells (str: CellKey) a network's parts lie in and those within TUNNEL_HALO_M of them (a part beside or
+        crossing one of them is read whichever cell asked)."""
+        pts = []
+        for k in sorted(comp, key=str):
+            xy = np.asarray(pool[k][1], np.float64)[:, :2]
+            pts.append(xy)
+            for dx, dy in ((TUNNEL_HALO_M, 0.0), (-TUNNEL_HALO_M, 0.0), (0.0, TUNNEL_HALO_M), (0.0, -TUNNEL_HALO_M)):
+                pts.append(xy + np.array([dx, dy]))
+        if not pts:
+            return {}
+        if UNDERWATER_BOX and self.wet is not None and self._chain_wet(comp, pool):
+            # (t1j, subsea.ONE_PROFILE: an underwater network's approaches are in its profile: the cells its parts'
+            # ends' approach roads can run into, whichever cell asked)
+            import subsea
+            r = subsea.APPROACH_M + TUNNEL_HALO_M
+            d = r * 0.7071067811865476
+            for k in sorted(comp, key=str):
+                xy = np.asarray(pool[k][1], np.float64)[:, :2]
+                if len(xy) < 2:
+                    continue
+                e = xy[[0, -1]]
+                for dx, dy in ((r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r), (d, d), (d, -d), (-d, d), (-d, -d)):
+                    pts.append(e + np.array([dx, dy]))
+        allp = np.concatenate(pts)
+        la, lo, _ = self.frame.enu_to_geodetic(allp[:, 0], allp[:, 1], 0.0)
+        return {str(c): c for c in mapcells.cells_of(np.asarray(la), np.asarray(lo))}
+
+    def _resolve_canon(self, start, pool, ground, loaded):
+        """(BNE_ROADSYS=surface, TUNNEL_CANON) _resolve as a fixpoint of the network's own cells: the pool read from
+        exactly the cells its parts lie in and their halo (TUNNEL_HALO_M), in their keys' order, every piece once
+        (_merged_pool: its copies from several cells, keyed apart by their extents, one part), the network the
+        component of the asked piece in it; then its cells again, until they are the network's own. Whichever part,
+        from whichever cell's copy, asks: the same cells, parts, keys and ground (I-395's 81bf71fa: 2, 6 or 16 parts
+        by the asking cell, one piece twice under two keys, round 5, 2026-11-26). The asked copy's key goes to its
+        piece's (alias, _canon_key). Over TUNNEL_CANON_CELLS cells: the first of them in their keys' order."""
+        orig = (start, pool[start])
+        want = {str(c) for c in loaded}
+        comp, alias, s = [], {}, start
+        for _ in range(TUNNEL_CANON_PASSES):
+            cells = sorted(want)
+            pool_, alias = self._merged_pool(cells, extra=orig)
+            s = alias.get(start, start)
+            pool.clear()
+            pool.update(pool_)
+            ground.clear()
+            for c in cells:
+                z, x, y = (int(v) for v in c.split("/"))
+                self._load(mapcells.CellKey(z, x, y), {}, ground)
+            comp = BridgeProfiles._resolve(self, s, pool, ground, set(cells), grow=False)
+            got = set(self._need_cells(comp, pool))
+            if len(got) > TUNNEL_CANON_CELLS:
+                got = set(sorted(got)[:TUNNEL_CANON_CELLS])
+            if got == want:
+                break
+            want = got
+        with _ALIAS_LOCK:
+            table = self.__dict__.setdefault("_alias", {})
+            for k, v in sorted(alias.items(), key=lambda kv: str(kv[0])):
+                if v in comp and k != v:
+                    table.setdefault(k, v)
+        loaded.clear()
+        loaded.update(want)
+        self._tls.read = frozenset(want)
         return comp
 
     def _canon_pool(self, pool, cells):
@@ -10074,6 +10125,10 @@ class TunnelProfiles(BridgeProfiles):
             self.holes[f"{pid}#{n}"] = h
         if underwater:
             self._subsea.add(pid)
+        if len(staged) > 4 and staged[4]:
+            self.approaches[pid] = staged[4]
+        if len(staged) > 5 and staged[5]:
+            self._boxed.add(pid)
         self.sections[pid] = secs
         for n, (kind, th, ups, mouths, caps) in subs.items():
             sub = f"{pid}#{n}"
@@ -10130,7 +10185,7 @@ class TunnelProfiles(BridgeProfiles):
         """Is tunnel part key (fid, j) (ring: its lon/lat points) in a chain with a part under water
         (_mark_drowned)? The grader asks the same (grading.Grader._tunnel_sections), so the ground under a left-out
         tunnel is not cut for it either."""
-        pid = self._part_id(key)
+        pid = self._part_id(self._canon_key(key))
         with self.lock:
             got = self._drowned.get(pid)
         if got is not None or self.wet is None:
@@ -10144,37 +10199,56 @@ class TunnelProfiles(BridgeProfiles):
         if key not in pool:
             return False
         self._mark_drowned(self._resolve(key, pool, ground, loaded), pool)
+        pid = self._part_id(self._canon_key(key))     # (a copy merged into another key: that key's mark)
         with self.lock:
             return bool(self._drowned.get(pid))
 
-    def feature_drowned(self, feat, lat, lon):
+    def feature_legacy(self, feat, lat, lon):
         """(T1, BNE_ROADSYS_TUNNELS) Is a tunnel part of the road system's map feature feat (roadsys.feature) in the
-        cell of (lat, lon) in a chain under water (drowned: left on this store's solve until T3)? The grading takes the
-        profile squares' terrain targets round such a tunnel as they were without the record (roadsys.pins_near
-        legacy): the record's portal digs are for the floors it builds."""
+        cell of (lat, lon) in a chain the record does not build: under water (drowned: left on this store's solve until
+        T3) or a record fallback (a short or failed square, an unmatched vertex: tunnelrec.builds, the solve's own
+        test)? The grading takes the profile squares' terrain targets round such a tunnel as they were without the
+        record (roadsys.pins_near legacy): the record's portal digs are for the floors it builds.
+        (T1 r5) Only the tunnel at (lat, lon) (the range's end nearest the asking line, roadsys tunnel_lines): the
+        feature's tunnel parts within LEGACY_PIECE_M of the nearest one to it. A feature can be several tunnels: I-395's
+        motorway (81bf71fa) is three covers in its trench, the southern one part of the 3rd Street Tunnel's network (a
+        fallback: its whole-tunnel parts are not in the road system), the northern one a record-built network whose
+        mouth then lost its dig (round 4: CS 20 -> 42)."""
+        import revisit
         import roadsys
-        if self.wet is None:
-            return False
+        import tunnelrec
         ck = mapcells.cell_of(float(lat), float(lon))
-        mk = (feat, str(ck))
+        mk = (feat, round(float(lat), 9), round(float(lon), 9))
         with self.lock:
-            got = self.__dict__.setdefault("_feat_wet", {}).get(mk)
+            got = self.__dict__.setdefault("_feat_legacy", {}).get(mk)
         if got is not None:
             return got
-        pool, ground = {}, {}
-        self._load(ck, pool, ground)
-        wet = False
-        for key in sorted(pool, key=str):
-            if roadsys.feature(key[0]) != feat or len(pool[key][1]) < 2:
-                continue
-            # (the chain's own test, pure: never the parts' marks, which a solve's underwater membership rewrites)
-            comp = self._resolve(key, pool, ground, {str(ck)})
-            if self._chain_wet(comp, pool):
-                wet = True
-                break
-        with self.lock:
-            self._feat_wet[mk] = wet
-        return wet
+        with revisit.scope() as b:
+            pool, ground = {}, {}
+            self._load(ck, pool, ground)
+            legacy = False
+            e, n, _u = self.frame.geodetic_to_enu(np.array([float(lat)]), np.array([float(lon)]), 0.0)
+            q = np.array([float(np.asarray(e)[0]), float(np.asarray(n)[0])])
+            cand = [(_seg_dist_min(np.ascontiguousarray(np.asarray(pool[k][1], np.float64)[:, :2]), q), k) for k in sorted(pool, key=str)
+                    if roadsys.feature(k[0]) == feat and len(pool[k][1]) >= 2]
+            dmin = min((d for d, _k in cand), default=float("inf"))
+            for d, key in cand:
+                if d > dmin + LEGACY_PIECE_M:
+                    continue
+                pool, ground = {}, {}           # (each piece's network from the asking cell alone, as a solve reads it)
+                self._load(ck, pool, ground)
+                comp = self._resolve(key, pool, ground, {str(ck)})
+                # (the chain's own wet test, pure: never the parts' marks, which a solve's underwater membership
+                # rewrites; then the record's own fallback test)
+                if (self.wet is not None and self._chain_wet(comp, pool)) or not tunnelrec.builds(self, comp, pool):
+                    legacy = True
+                    break
+        if b.complete:
+            with self.lock:
+                self._feat_legacy[mk] = legacy
+        else:
+            revisit.fault(here=True)    # (a short read: the answer is this query's alone, never kept)
+        return legacy
 
     def _chain_pins(self, comp, pool, ground):
         """{key: (start, end)}: the floor height (this frame's z, NaN at a portal) at each end of the chain comp's parts
@@ -10319,7 +10393,7 @@ class TunnelProfiles(BridgeProfiles):
         """(start, end) geodetic floor heights of tunnel part key's (fid, j) ends inside the hill (_chain_pins; NaN at a
         portal), ring its lon/lat points: the grading's (grading.Grader._tunnel_sections), which solves the same
         chains on the same raw ground."""
-        pid = self._part_id(key)
+        pid = self._part_id(self._canon_key(key))
         with self.lock:
             got = self._pins.get(pid)
         if got is not None or not CHAIN_PINS:
@@ -10334,6 +10408,7 @@ class TunnelProfiles(BridgeProfiles):
             return None
         comp = self._resolve(key, pool, ground, loaded)
         self._chain_pins(comp, pool, ground)
+        pid = self._part_id(self._canon_key(key))     # (a copy merged into another key: that key's pins)
         with self.lock:
             got = self._pins.get(pid)
             if got is None:
@@ -10378,12 +10453,30 @@ class TunnelProfiles(BridgeProfiles):
                         out.append(floor)
                     return out
                 tunnelrec._count("fallback")
-        underwater_floors = {}
+        underwater_floors, approaches, mid_joins, olds = {}, {}, set(), None
+        appr_rows = []          # (t1k: the solved approaches in this frame, portal outward: _lanes_in_box)
         if any(self._drowned.get(self._part_id(k)) for k in comp):
             import subsea
-            answer = subsea.profiles(self, comp, pool)
+            answer = subsea.profiles(self, comp, pool, ground)
             if answer is not None:
-                underwater_floors, membership = answer
+                underwater_floors, membership = answer[:2]
+                appr_rows = [(np.asarray(xy_, np.float64)[:, :2], np.asarray(z_, np.float64), np.asarray(g_, np.float64))
+                             for k_ in sorted((answer[2] if len(answer) > 2 else {}), key=str)
+                             for _last, xy_, z_, g_ in answer[2][k_]]
+                mid_joins = answer[3] if len(answer) > 3 else set()
+                # (t1j: per part its points on a pinned portal's side; a network not solved as one profile: all of it)
+                olds = answer[4] if len(answer) > 4 else None
+                # (t1j: the solved approaches, per end part; as geodetic points: a store of another region's frame
+                # takes them with the parts, _adopt_take)
+                import geotiles
+                for k_, rows in (answer[2] if len(answer) > 2 else {}).items():
+                    approaches[k_] = [
+                        (last,) + tuple(np.asarray(v, np.float64) for v in geotiles.world_to_geodetic(
+                            self.frame, np.c_[np.asarray(xy_, np.float64)[:, :2], np.asarray(z_, np.float64)]))
+                        + (np.asarray(geotiles.world_to_geodetic(
+                            self.frame, np.c_[np.asarray(xy_, np.float64)[:, :2], np.asarray(g_, np.float64)])[2],
+                            np.float64),)
+                        for last, xy_, z_, g_ in rows]
                 with self.lock:
                     for k, wet in membership.items():
                         self._drowned[self._part_id(k)] = wet
@@ -10400,13 +10493,16 @@ class TunnelProfiles(BridgeProfiles):
             jdeg[b] = jdeg.get(b, 0) + 1
         dry = [k for k in comp if k not in underwater_floors]
         pins = self._chain_pins(dry, pool, ground) if len(dry) == len(comp) else {}
+        # (UNDERWATER_BOX: the box only where the network was solved as one profile, subsea._one_profile)
+        uw_box = UNDERWATER_BOX and olds is not None and not getattr(self._tls, "no_box", False)
+        uw_pre = self._underwater_kinds(comp, pool, gfn, underwater_floors) if uw_box else {}
         for k in comp:
             xy = np.asarray(pool[k][1], np.float64)
             if len(xy) < 2:
                 out.append(np.full(len(xy), np.nan))
                 continue
             s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
-            g = np.asarray(gfn(xy), np.float64)
+            g = uw_pre[k][0] if k in uw_pre else np.asarray(gfn(xy), np.float64)
             g_raw = g
             underwater = k in underwater_floors
             # (the graded ground only at the ends that are portals: a joint inside the hill takes the network's floor,
@@ -10433,7 +10529,22 @@ class TunnelProfiles(BridgeProfiles):
                 level = np.asarray(level, np.float64)
                 lz = self.frame.geodetic_to_enu(la, lo, np.where(np.isfinite(level), level, 0.))[2]
                 cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
-                kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
+                if k in uw_pre:
+                    kinds = uw_pre[k][1]        # (t1g: side-by-side bores' sections as one, _underwater_kinds)
+                elif uw_box:
+                    # (Revamped: never open for want of cover inside the mapped tunnel, the record's rule: the dry
+                    # stretches to the water a box under the ground, earthfast tunnel_underwater_kinds)
+                    import fast
+                    fast.require(667, "tunnel_underwater_kinds")
+                    kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
+                        np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
+                        float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
+                else:
+                    kinds = np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0)
+                if uw_box and olds.get(k) is not None and np.asarray(olds[k], bool).any():
+                    # (t1j: on a pinned portal's side the sections as without the box: open for want of cover)
+                    kinds = np.where(np.asarray(olds[k], bool),
+                                     np.where(cover_ground - floor >= TUNNEL_COVER - .02, 2, 0), np.asarray(kinds))
             else:
                 sides = tunnel_side_ground(xy, s, g_raw, pool[k][0], gfn, ground)
                 fl = {}
@@ -10469,6 +10580,12 @@ class TunnelProfiles(BridgeProfiles):
                 th = roadmesh.TUNNEL_H
                 low_h = MAJOR_LOW_H if pool[k][0] is not None and pool[k][0].cls in CONCRETE_WALL_CLASSES \
                     else TUNNEL_LOW_H         # (a motorway's box clears a truck, its top in a mound if need be)
+                if underwater and uw_box:
+                    # (t1j: every bore of an underwater box at the motorway's height: a link's or a service lane's
+                    # bore beside the main bores is a member of their row, not a 3.4 m arch in it (the Burnley
+                    # Tunnel's west portal: 1,600 lane cells short of clearance under its ramps' boxes))
+                    low_h = MAJOR_LOW_H
+                room = math.inf             # (t1k: the tallest tube the ground and the roads over it leave room for)
                 if kd == 1:
                     c_ = cover[a:b + 1]
                     k0, k1 = int(len(c_) * 0.2), max(int(len(c_) * 0.8), int(len(c_) * 0.2) + 1)
@@ -10481,15 +10598,37 @@ class TunnelProfiles(BridgeProfiles):
                     if inner.any():
                         base = min(base, float(c_[inner].min()))
                     th = float(np.clip(base - TUNNEL_SOIL_M, low_h, roadmesh.TUNNEL_H))
+                    room = base - TUNNEL_SOIL_M
+                room_cover = room
+                if underwater and uw_box and kd == 1 and k in uw_pre:
+                    # (t1k: the bores of an underwater row one clear height, their boxes' roofs flush: each sized from
+                    # its own cover, the Burnley Tunnel's 5.94 m service-lane box stood 0.87 m over the motorway's
+                    # 5.07 m beside it, its roof's edge a seam along the row, 8 of the west portal's 13 floor cracks)
+                    th = low_h
                 if BORE_FIT and s[b] - s[a] <= BORE_FIT_MAX_M:
                     # (the tube under a road or a railway crossing over it: no taller than the room under it allows; a
                     # section is one height, so only a short one: one road near the Gotthard tunnel's portal made all
                     # 17 km of it a low arch)
                     fit = self._bore_fit(xy[a:b + 1], s[a:b + 1], floor[a:b + 1], ground)
+                    if fit is not None:
+                        room = min(room, fit)
                     if fit is not None and fit < th:
                         th = float(max(fit, low_h))
                 if race_cap is not None:    # (no vault through a racetrack's surface: racedig.MIN_TUBE_H at least)
                     th = racedig.tube_height(th, race_cap, floor, a, b)
+                if MAPPED_RANGES() and not underwater and th < roadmesh.TUNNEL_H - 0.05:
+                    # (t1k: a low tube clears its way as the way needs, tube_clearance: the floor goes down for it
+                    # (dip_floor), never the vault up into what is over it; where the floor cannot go down within the
+                    # grade and curvature limits, the section is open road, as the default mode builds it)
+                    need = tube_height_for(pool[k][0], th, self.__dict__.get("_maxh", {}).get(str(k[0])))
+                    if need > th + 1e-6:
+                        dipped = self._dip_for(s, floor, cover, a, b, kd, need, room_cover, pinned, xy, ground)
+                        if dipped is None:
+                            secs[n] = (a, b, 0)
+                            subs[n] = (0, None, None, None, None)
+                            continue
+                        floor = dipped
+                        th = need
                 ups = []
                 for near in (s[a:b + 1] <= s[a] + PORTAL_LOOK_M, s[a:b + 1] >= s[b] - PORTAL_LOOK_M):
                     cv = float(np.max(cover[a:b + 1][near])) if near.any() else th
@@ -10497,16 +10636,314 @@ class TunnelProfiles(BridgeProfiles):
                 mouths = (n == 0 or secs[n - 1][2] == 0, n == len(secs) - 1 or secs[n + 1][2] == 0)
                 mouths = (mouths[0] and not (a == 0 and pinned[0]), mouths[1] and not (b == len(xy) - 1 and pinned[1]))
                 if underwater:
-                    joined = tuple(jdeg.get(e, 0) > 1 for e in jends.get(k, (None, None)))
+                    # (t1j: an end joining another bore inside the tunnel, subsea's mid joins, is no mouth either)
+                    joined = tuple(jdeg.get(e, 0) > 1 or (k, bool(n_)) in mid_joins
+                                   for n_, e in enumerate(jends.get(k, (None, None))))
                     mouths = (mouths[0] and not (a == 0 and joined[0]),
                               mouths[1] and not (b == len(xy) - 1 and joined[1]))
                 caps = None
                 if kd == 1:
                     caps, ups = self._road_caps(xy[a:b + 1], floor[a:b + 1], th, ups, mouths, pool[k][0].width, ground)
                 subs[n] = (kd, th, ups, mouths, caps)
-            self._tls.staged[k] = (secs, subs, underwater)
+            self._tls.staged[k] = (secs, subs, underwater, {}, approaches.get(k),
+                                   bool(underwater and uw_box and not (olds.get(k) is not None
+                                                                       and np.asarray(olds[k], bool).all())))
             out.append(floor)
+        if uw_box and self._lanes_in_box(comp, pool, underwater_floors, out, ground, appr_rows):
+            # (t1k: a public road's lane inside the box's clear space, under its roof: the network as without the box)
+            self._tls.no_box = True
+            try:
+                return self._solve(comp, pool, ground)
+            finally:
+                self._tls.no_box = False
         return out
+
+    LANE_FLOOR_CLEAR_M = 0.5    # m over a box's floor a lane rides above it (on its floor it is in the box)
+    LANE_ROOF_TOL_M = 0.01      # m under the roof's underside a lane counts as under it (float noise only)
+    LANE_STEP_M = 0.5           # m between the samples along and across a lane's carriageway
+    LANE_BOX_WALL_M = 0.3       # m the roof spans past a box's shoulders (its walls)
+
+    LANE_READ_STEP_M = 2.0      # m between a ground road's first reads on the road stage ...
+    LANE_GRADE_SLACK = 0.05     # ... its heights between them known to (its steepest read grade + this) x half the gap
+
+    def _lanes_in_box(self, comp, pool, underwater_floors, zs, ground, appr_rows=()):
+        """(t1k, UNDERWATER_BOX) After the solve, the safety net that no public road's lane ends up under our own tube
+        without its clearance (earthfast tunnel_lanes_in_box): does any sample of a public road's carriageway (along it
+        and across it to its edges, LANE_STEP_M apart) lie under one of the network's roofs over LANE_FLOOR_CLEAR_M above
+        its floor and less than the road's clearance (tube_clearance) under it? The roofs as the meshes build them: each
+        closed section of a solved underwater part (its half width, shoulder and LANE_BOX_WALL_M, between its ends; a
+        box's flat, a full tube's vault over upright walls), and the one tube round a row of bores or a twin pair
+        (tube_groups: the same rows and pairs as _tunnel_chunks, so a lane in the gap between two bores' own spans is
+        under that tube's roof). The lanes at their built heights: the network's parts on their solved floors (a part on its own
+        floor must also clear a shared tube's outer wall); the ground roads of its cells
+        (TunnelProfiles' ground, the roads in no tunnel part) on the road stage (stage: the grading's roads alone, read
+        point by point as every store reads it, _stage_ground) with the solved approaches (appr_rows) laid on them as
+        the grading lays them (earthfast tunnel_approach_apply), and over a low box the ground the blocks build there
+        (arch_raise, in the kernel). A ground road is read first every LANE_READ_STEP_M, its heights between the reads
+        known to its read grade's bound (LANE_GRADE_SLACK); a road whose bound comes within the test is read again every
+        LANE_STEP_M and tested exactly. A lane whose height cannot be read is not verified: a failure where it comes
+        under a roof that no raise decides (a revisit fault: the answer is not kept). Logged once per network and lane.
+        The parts in the network's order, the ground roads by key: the same answer in every process."""
+        import types
+        import fast
+        import grading
+        import roadmesh
+        # (per closed section of each solved underwater part, and per tube round a row or a pair: its line, floor,
+        # clear height, the roof's span, the blocks' arch_raise span over a low section (0: none), its mouths, a full
+        # tube's vault span and the parts it covers)
+        lines, half, bz, top, raise_, mouth, vault, mem = [], [], [], [], [], [], [], []
+        subparts, sub_of = [], []            # (tube_groups' input: every closed section of the network's parts)
+        for pi, (k, z) in enumerate(zip(comp, zs)):
+            if len(pool[k][1]) < 2 or pool[k][0] is None:
+                continue
+            st = self._tls.staged.get(k)
+            if st is None:
+                continue
+            xy_k = np.asarray(pool[k][1], np.float64)[:, :2]
+            z = np.asarray(z, np.float64)
+            w2 = float(pool[k][0].width) / 2 + roadmesh.TUNNEL_SHOULDER
+            pid = self._part_id(k)
+            for n, (a, b, kd) in enumerate(st[0]):
+                sub = st[1].get(n)
+                if not kd or sub is None or sub[1] is None or b - a < 1 or not np.isfinite(z[a:b + 1]).all():
+                    continue
+                th = float(sub[1])
+                subparts.append((f"{pid}#{n}", pool[k][0], xy_k[a:b + 1], z[a:b + 1], None))
+                ms = sub[3] if sub[3] is not None else (False, False)
+                low = th < roadmesh.TUNNEL_H - 0.05
+                handover = MOUTH_HANDOVER and len(st) > 5 and st[5]
+                transition = LOW_HOLE_M if low and handover and k in underwater_floors else 0.
+                sub_of.append((pi, th, [transition * on for on in ms]))
+                if k not in underwater_floors:
+                    continue
+                lines.append(xy_k[a:b + 1])
+                bz.append(z[a:b + 1])
+                top.append(np.full(b - a + 1, th))
+                half.append(w2 + self.LANE_BOX_WALL_M)
+                raise_.append(w2 + ARCH_SIDE_M if low else 0.0)
+                mouth.append(int(ms[0]) | (int(ms[1]) << 1) | (4 if handover else 0))
+                vault.append(0.0 if low else w2)        # (a full tube's vault: its walls at w2, roadmesh)
+                mem.append([pi])
+        if not lines:
+            return False
+        subsea = {self._part_id(k) for k in comp if k in underwater_floors}
+        rows, twins = tube_groups(subparts, subsea, set())
+        shell_lanes = (_shell_lanes([(k, pool[k][0], pool[k][1], z, None) for k, z in zip(comp, zs)])
+                       if rows or twins else None)
+        grouped = set()
+        roofs = []
+        cut = False
+        for members, line, width, ref in [(m_, l_, w_, max(m_, key=lambda q: (float(dnp.hypot(*np.diff(
+                np.asarray(subparts[q][2])[:, :2], axis=0).T).sum()), -q))) for m_, l_, w_ in rows] + \
+                [((i, j), m_, w_, i) for i, j, m_, w_ in twins]:
+            grouped.update(members)
+            if len(line) < 2:
+                cut = True  # the grouped floors suppress their tubes even if the shared axis is empty
+                continue
+            line = np.asarray(line, np.float64)
+            if not any(str(subparts[q][0]).split("#")[0] in subsea for q in members):
+                roofs.append((line, width, sub_of[ref][1]))
+                continue
+            wet = str(subparts[ref][0]).split("#")[0] in subsea
+            runs = list(_shell_lines(subparts, members, line, width, ref, shell_lanes if wet else None,
+                                     lambda q: sub_of[q][1], lambda q: sub_of[q][2]))
+            cut |= not (len(runs) == 1 and runs[0][1] and runs[0][2] == width and np.array_equal(runs[0][4], line))
+            for owner, shared, w, _, run in runs:
+                roofs.append((run, w, sub_of[owner][1]))
+                if not shared:
+                    continue  # each bore's own roof and terrain raise are already in the check
+                th = sub_of[owner][1]
+                w2 = w / 2 + roadmesh.TUNNEL_SHOULDER
+                lines.append(np.ascontiguousarray(run[:, :2]))
+                bz.append(np.ascontiguousarray(run[:, 2]))
+                top.append(np.full(len(run), th))
+                half.append(w2 + self.LANE_BOX_WALL_M)
+                raise_.append(0.0)  # terrain is raised over the individual bores
+                mouth.append(0)
+                vault.append(0.0 if th < roadmesh.TUNNEL_H - 0.05 else w2)
+                mem.append(sorted({sub_of[q][0] for q in members}))
+        if cut:
+            # Ungrouped sections still emit their own complete tube. Grouped floors have no
+            # such roof: use only the runs the mesh builder actually emits for them.
+            roofs.extend((np.c_[xy, z], spec.width, sub_of[q][1])
+                         for q, (_, spec, xy, z, _) in enumerate(subparts) if q not in grouped)
+            roof_arrays = _roof_arrays(roofs)
+            for q, (fid, _, xy, z, _) in enumerate(subparts):
+                pi, _, mouths = sub_of[q]
+                if not fast._ef.tunnel_roofs_cover(np.c_[xy, z], *roof_arrays, mouths, TWIN_DZ_M):
+                    log.warning("tunnel network %s: incomplete roof coverage on %s: built as without the box",
+                                comp[pi][0], fid)
+                    return True
+        allxy = np.concatenate(lines)
+        maxh = self.__dict__.get("_maxh", {})
+        lanes = []      # (name, xy, z, half width, clearance, ground road, its part (-1: none), its heights' margin)
+        for pi, (k, z) in enumerate(zip(comp, zs)):
+            sp = pool[k][0]
+            if len(pool[k][1]) < 2 or sp is None or sp.cls in NON_PUBLIC_UNDER:
+                continue
+            hw = float(sp.width) / 2
+            lo, hi = allxy.min(0) - max(half) - hw, allxy.max(0) + max(half) + hw
+            xy = np.asarray(pool[k][1], np.float64)[:, :2]
+            z = np.asarray(z, np.float64)
+            if not np.isfinite(z).all():
+                continue            # (a part the solve left without a floor is not built: no lane of ours)
+            if (xy.max(0) >= lo).all() and (xy.min(0) <= hi).all():
+                lanes.append((str(k[0]), xy, z, hw, tube_clearance(sp, maxh.get(str(k[0]))), 0, pi, 0.0))
+        # (the ground roads: each line's stretch whose segments' bounds meet the full tubes' (a long segment passes
+        # over a tube with no vertex in it; over a low box the blocks' raise decides whatever the road's height), read
+        # on the road stage, never the full grading (self.elev: it plans the cells it is read in, and the tunnels in
+        # them: 0.2-3.7 million revisit faults a tile at Holland, 2026-11-28))
+        full = [q for q in range(len(lines)) if raise_[q] <= 0]
+        ground_bounds = [lines[q] for q in full]
+        for q, bits in enumerate(mouth):
+            if bits & 4:
+                ground_bounds.extend(lines[q][[at]] for bit, at in ((1, 0), (2, -1)) if bits & bit)
+        fxy = np.concatenate(ground_bounds) if ground_bounds else None
+        fhalf = max(half) + 2 * LOW_HOLE_M if ground_bounds else 0.0
+        glines = []
+        for gk in sorted((g for g in (ground or {}) if len(g) == 2 and g[1] == "g"), key=str):
+            cls = self._gcls.get(gk)
+            if fxy is None or cls is None or cls in NON_PUBLIC_UNDER:
+                continue
+            hw = float(self._hw.get(gk, 0.0))
+            lo, hi = fxy.min(0) - fhalf - hw, fxy.max(0) + fhalf + hw
+            for ln in ground[gk]:
+                xy = np.asarray(ln, np.float64).reshape(-1, 2)
+                if len(xy) < 2:
+                    continue
+                inb = np.flatnonzero((np.minimum(xy[:-1], xy[1:]) <= hi).all(1)
+                                     & (np.maximum(xy[:-1], xy[1:]) >= lo).all(1))
+                if not len(inb):
+                    continue
+                glines.append((str(gk[0]), xy[int(inb[0]):int(inb[-1]) + 2], hw,
+                               tube_clearance(types.SimpleNamespace(cls=cls))))
+        fast.require(669, "tunnel_lanes_in_box")
+        cat = lambda arrs: np.ascontiguousarray(np.concatenate(arrs), np.float64)      # noqa: E731
+        offs = lambda arrs: np.concatenate([[0], np.cumsum([len(a) for a in arrs])]).astype(np.int64)    # noqa: E731
+
+        def check(ls):
+            return np.asarray(fast._ef.tunnel_lanes_in_box(
+                cat([ln[1].ravel() for ln in ls]), cat([ln[2] for ln in ls]), offs([ln[2] for ln in ls]),
+                np.ascontiguousarray([ln[3] for ln in ls], np.float64),
+                np.ascontiguousarray([ln[4] for ln in ls], np.float64),
+                np.ascontiguousarray([ln[5] for ln in ls], np.int64),
+                np.ascontiguousarray([ln[6] for ln in ls], np.int64),
+                np.ascontiguousarray([ln[7] for ln in ls], np.float64),
+                cat([xy.ravel() for xy in lines]), cat(bz), cat(top), offs(bz), np.ascontiguousarray(half, np.float64),
+                np.ascontiguousarray(raise_, np.float64), np.ascontiguousarray(mouth, np.int64),
+                np.ascontiguousarray(vault, np.float64), np.ascontiguousarray([q for m_ in mem for q in m_], np.int64),
+                offs(mem), float(roadmesh.TUNNEL_WALL_H), float(self.LANE_STEP_M), float(self.LANE_FLOOR_CLEAR_M),
+                float(self.LANE_ROOF_TOL_M), float(ARCH_SOIL_MIN), float(LOW_HOLE_M), self.LANE_BOX_WALL_M), np.int64)
+
+        def heights(gl, step):
+            """The ground roads gl densified every step m and their built heights there (NaN: not read)."""
+            gl = [(nm, densify(xy, float(step)), hw, need) for nm, xy, hw, need in gl]
+            pts = np.concatenate([xy for _, xy, _, _ in gl])
+            try:
+                gz = self._stage_ground(pts)
+            except Exception as ex:     # (not read: not verified; the answer not kept)
+                log.debug("tunnel lanes: the road stage's ground: %s: %s", type(ex).__name__, ex)
+                import revisit
+                revisit.fault()
+                gz = np.full(len(pts), np.nan)
+            starts = np.r_[0, np.cumsum([len(xy) for _, xy, _, _ in gl])].astype(np.int64)
+            if appr_rows and np.isfinite(gz).all():
+                # (the approaches as the grading lays them on the road plans (_Planner._approach_plans), in the plans'
+                # datum: the road's surface less ROAD_LIFT)
+                fast.require(667, "tunnel_approach_apply")
+                ax = [a for a, _h, _g in appr_rows]
+                gz = np.asarray(fast._ef.tunnel_approach_apply(
+                    np.ascontiguousarray(pts.reshape(-1), np.float64),
+                    np.ascontiguousarray(gz - grading.ROAD_LIFT, np.float64), starts,
+                    np.ascontiguousarray(np.concatenate(ax).reshape(-1), np.float64),
+                    np.ascontiguousarray(np.concatenate([h - grading.ROAD_LIFT for _a, h, _g in appr_rows]), np.float64),
+                    np.ascontiguousarray(np.concatenate([np.minimum(h - g_, 0.0) for _a, h, g_ in appr_rows]),
+                                         np.float64),
+                    np.r_[0, np.cumsum([len(a) for a in ax])].astype(np.int64), float(grading.APPROACH_JOIN_M),
+                    float(grading.APPROACH_COS), float(grading.APPROACH_BLEND_M), float(grading.APPROACH_WIDE_M))[0],
+                    np.float64) + grading.ROAD_LIFT
+            return [(nm, xy, gz[starts[q]:starts[q + 1]], hw, need) for q, (nm, xy, hw, need) in enumerate(gl)]
+
+        def margin(xy, z):
+            """m the heights between reads may lie off the line between them: the steepest read grade and
+            LANE_GRADE_SLACK over half the longest gap (inf: a height not read)."""
+            if len(xy) < 2 or not np.isfinite(z).all():
+                return math.inf
+            d = dnp.hypot(*np.diff(xy, axis=0).T)
+            g = np.abs(np.diff(z)) / np.maximum(d, 1e-9)
+            return float(0.5 * float(d.max()) * (float(g.max()) + self.LANE_GRADE_SLACK))
+        if glines:
+            # (first with no heights: only a ground road with a sample under a roof no raise decides is read)
+            pre = check([(nm, xy, np.full(len(xy), np.nan), hw, need, 1, -1, 0.0) for nm, xy, hw, need in glines])
+            glines = [g_ for g_, c in zip(glines, pre) if c > 0]
+        if glines:
+            coarse = heights(glines, self.LANE_READ_STEP_M)
+            near = check([(nm, xy, z, hw, need, 1, -1, margin(xy, z)) for nm, xy, z, hw, need in coarse])
+            # (clear by its bound: as read; within it: read every LANE_STEP_M and tested exactly)
+            exact = heights([g_ for g_, c in zip(glines, near) if c > 0], self.LANE_STEP_M) \
+                if (near > 0).any() else []
+            for nm, xy, z, hw, need in exact:
+                lanes.append((nm, xy, z, hw, need, 1, -1, 0.0))
+        if not lanes:
+            return False
+        n = check(lanes)
+        bad = [q for q in range(len(lanes)) if n[q] > 0]
+        if not bad:
+            return False
+        log.warning("tunnel network %s: the road %s intersects its tube or runs short of roof clearance (%d samples):"
+                    " built as without the box", next(k for k in comp if k in underwater_floors)[0],
+                    lanes[bad[0]][0], int(n[bad[0]]))
+        return True
+
+    def _stage_ground(self, xy):
+        """m: the road stage's ground at the anchor-frame points xy (k, 2) (stage: grading.roads_ground_points, the
+        grading's roads alone, each point read on its own, as the grading, the blocks' and the tiles' stores all read
+        it: the same heights in every store); no grading in this process (stage unset): the raw ground (no road stage
+        either), else the profiles' own."""
+        xy = np.asarray(xy, np.float64)
+        if self.stage is None:
+            return np.asarray(self._raw_ground(xy) if self.raw is not None else self._ground(xy), np.float64)
+        la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        return np.asarray(self.frame.geodetic_to_enu(la, lo, np.asarray(self.stage(la, lo), np.float64))[2], np.float64)
+
+    def _underwater_kinds(self, comp, pool, gfn, underwater_floors):
+        """(BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) {part key: (its ground, its sections' kinds)} of a network's
+        solved underwater parts, side-by-side bores' kinds made one (earthfast tunnel_row_kinds: a box beside a box, a
+        full run under UNDERWATER_FULL_MIN_M a box): each part's kinds from its own cover gave the Harbor Tunnel's two
+        bores north boxes of 95 m and 9 m, Fort McHenry's west boxes 67-360 m, a box and a full tube side by side, their
+        walls in each other's lanes (2026-11-26). Empty for fewer than two such parts (_solve as before)."""
+        keys = [k for k in comp if k in underwater_floors and len(pool[k][1]) >= 2]
+        if len(keys) < 2:
+            return {}
+        import fast
+        fast.require(667, "tunnel_row_kinds")
+        xys, ss, gs, ks = [], [], [], []
+        for k in keys:
+            xy = np.asarray(pool[k][1], np.float64)
+            s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+            g = np.asarray(gfn(xy), np.float64)
+            floor = underwater_floors[k]
+            la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
+            d, level = self.water(la, lo)[:2]
+            level = np.asarray(level, np.float64)
+            lz = self.frame.geodetic_to_enu(la, lo, np.where(np.isfinite(level), level, 0.))[2]
+            cover_ground = np.where(np.asarray(d) > .5, np.maximum(g, lz), g)
+            fast.require(667, "tunnel_underwater_kinds")
+            kinds = np.asarray(fast._ef.tunnel_underwater_kinds(
+                np.ascontiguousarray(s, np.float64), np.ascontiguousarray(cover_ground - floor, np.float64),
+                float(TUNNEL_COVER - .02), float(UNDERWATER_FULL_MIN_M)), np.int64)
+            xys.append(xy[:, :2])
+            ss.append(s)
+            gs.append(g)
+            ks.append(kinds)
+        import subsea
+        starts = np.r_[0, np.cumsum([len(v) for v in ks])].astype(np.int64)
+        out = np.asarray(fast._ef.tunnel_row_kinds(
+            np.ascontiguousarray(np.concatenate(xys).reshape(-1), np.float64),
+            np.ascontiguousarray(np.concatenate(ss), np.float64), np.ascontiguousarray(np.concatenate(ks), np.int64),
+            starts, np.asarray([pool[k][0].width / 2 for k in keys], np.float64), float(subsea.TWIN_GAP_M),
+            float(subsea.TWIN_COS), float(UNDERWATER_FULL_MIN_M)), np.int64)
+        return {k: (gs[n], out[starts[n]:starts[n + 1]]) for n, k in enumerate(keys)}
 
     def _race_dig(self, spec, xy, s, floor, kinds, ground):
         """racedig.dig_part for a tunnel part (spec, its line xy, arc s, floor and sections as solved) under the
@@ -10578,7 +11015,7 @@ class TunnelProfiles(BridgeProfiles):
         if str(key) in done:            # (the same half widths each time: once per cell)
             return
         import revisit
-        hw = {}
+        hw, cls = {}, {}
         with revisit.scope() as read:   # (the read and its specs: a spec rule's lookup that fell back counts too)
             feats = self.cell_fn(key)
             if feats is not None and len(feats):
@@ -10586,7 +11023,9 @@ class TunnelProfiles(BridgeProfiles):
                 for i in range(len(feats)):
                     if rs[i] is not None:
                         hw[(str(feats.ids[i]), "g")] = rs[i].width / 2
+                        cls[(str(feats.ids[i]), "g")] = rs[i].cls
         self._hw.update(hw)             # (this solve uses them either way)
+        self._gcls.update(cls)
         if read.complete:
             done.add(str(key))          # (only once made complete: a short one is made again by the next solve)
 
@@ -10604,6 +11043,60 @@ class TunnelProfiles(BridgeProfiles):
                     lines.append(ln)
                     halves.append(hw)
         return cover_roads(xy, s, kinds, lines, halves, cover)
+
+    def _bore_crossings(self, xy, s, ground):
+        """(t1k) (arcs along s, the graded heights there) of every ground road and railway crossing over the section
+        (xy, arc s: its arcs from s[0] on), or None: none crosses it. (_bore_fit reads a crossing's arc from the
+        section's start against s from the part's: the floor at another point for a section not at the part's start.)"""
+        lines = [np.asarray(ln, np.float64).reshape(-1, 2) for gk, lns in (ground or {}).items()
+                 if len(gk) == 2 and gk[1] == "g" for ln in lns]
+        lines = [ln for ln in lines if len(ln) >= 2]
+        if not lines or len(xy) < 2 or s[-1] - s[0] <= 2.0:
+            return None
+        pts, arcs = [], []
+        for cr in _crossings_by([np.asarray(xy, np.float64)[:, :2]], lines):
+            for _pi, arc, pt in cr:
+                at = float(s[0]) + float(arc)
+                if s[0] + 0.5 < at < s[-1] - 0.5:
+                    pts.append(pt)
+                    arcs.append(at)
+        if not pts:
+            return None
+        return np.asarray(arcs, np.float64), np.asarray(self._ground(np.asarray(pts, np.float64)), np.float64)
+
+    def _dip_for(self, s, floor, cover, a, b, kd, need, room_cover, pinned, xy, ground):
+        """(t1k, MAPPED_RANGES) The part's floor (along arc s) with covered section a..b's tube need tall: lowered
+        (dip_floor) by the most any constraint lacks (the cover's room over a low arch, room_cover, its thin stretch
+        ARCH_SIZE_SKIP_M in from the mouths; BORE_FIT_M under each road crossing over the section, _bore_crossings,
+        sections up to BORE_FIT_MAX_M as _bore_fit), wholly over that stretch and every crossing (the dip eases only
+        outside them); then every constraint checked on the floor it gives. None where the floor cannot go down so
+        (dip_floor) or a constraint still fails: the section is open road."""
+        cross = (self._bore_crossings(xy[a:b + 1], s[a:b + 1], ground)
+                 if BORE_FIT and s[b] - s[a] <= BORE_FIT_MAX_M else None)
+        s_ = s[a:b + 1]
+        inner = np.flatnonzero((s_ >= s_[0] + ARCH_SIZE_SKIP_M) & (s_ <= s_[-1] - ARCH_SIZE_SKIP_M))
+        ia, ib = (a + int(inner[0]), a + int(inner[-1])) if len(inner) else (a, b)
+        depth = need - room_cover if kd == 1 and math.isfinite(room_cover) else 0.0
+        if cross is not None:
+            fz = dnp.interp(cross[0], s, floor)
+            depth = max(depth, float((fz + need + BORE_FIT_M - cross[1]).max()))
+            # (wholly lowered under every crossing: the samples round each)
+            ja = int(np.clip(np.searchsorted(s, float(cross[0].min()), side="right") - 1, a, b))
+            jb = int(np.clip(np.searchsorted(s, float(cross[0].max()), side="left"), a, b))
+            ia, ib = min(ia, ja), max(ib, jb)
+        out = np.asarray(floor, np.float64)
+        if depth > 1e-6:
+            out = dip_floor(s, floor, ia, ib, depth, pinned)
+            if out is None:
+                return None
+            out = np.asarray(out, np.float64)
+        if cross is not None and (dnp.interp(cross[0], s, out) + need + BORE_FIT_M > cross[1] + 1e-6).any():
+            return None
+        if kd == 1 and len(inner) and math.isfinite(room_cover):
+            c_new = (np.asarray(cover, np.float64) + np.asarray(floor, np.float64) - out)[a:b + 1][inner]
+            if float(c_new.min()) - TUNNEL_SOIL_M < need - 1e-6:
+                return None
+        return out
 
     def _bore_fit(self, xy, s, floor, ground):
         """m: the tallest tube (floor to vault) that stays BORE_FIT_M under every ground road and railway crossing over
@@ -10749,7 +11242,10 @@ class TunnelProfiles(BridgeProfiles):
                 "caps": mine(self.caps), "mouths": mine(self.mouths), "open": {o for o in self.open
                                                                                if o.split("#")[0] in pids},
                 "drowned": {k: v for k, v in self._drowned.items() if k in pids},
-                "subsea": self._subsea & pids}
+                "subsea": self._subsea & pids,
+                "boxed": self._boxed & pids,
+                "approaches": {k: v for k, v in self.approaches.items() if k in pids},
+                "alias": self._alias_of(comp)}
 
     def _adopt_take(self, extra):
         if not extra:
@@ -10759,8 +11255,16 @@ class TunnelProfiles(BridgeProfiles):
                 getattr(self, name).setdefault(k, v)
         self.open.update(extra["open"])
         self._subsea.update(extra.get("subsea", ()))
+        self._boxed.update(extra.get("boxed", ()))
+        for k, v in extra.get("approaches", {}).items():
+            self.approaches.setdefault(k, v)
         for k, v in extra["drowned"].items():
             self._drowned.setdefault(k, v)
+        if extra.get("alias"):          # (TUNNEL_CANON: the owner's merged copies, so this store's askers find them)
+            with _ALIAS_LOCK:
+                table = self.__dict__.setdefault("_alias", {})
+                for k, v in sorted(extra["alias"].items(), key=lambda kv: str(kv[0])):
+                    table.setdefault(k, v)
 
     def _dry(self, out):
         """Dry parts and successfully solved wet profiles; incomplete/unsupported wet chains remain excluded."""
@@ -11155,6 +11659,15 @@ class ChainView:
     mouths = property(lambda self: self._merged("mouths"))
     holes = property(lambda self: self._merged("holes"))
 
+    @property
+    def subsea(self):
+        """The part ids of every store's solved underwater profiles (TunnelProfiles.subsea)."""
+        out = set()
+        for st in self._stores():
+            with st.lock:
+                out |= set(getattr(st, "_boxed", ()) or ())
+        return frozenset(out)
+
     def _sub(self, method, fid, default):
         for st in self._stores():
             with st.lock:
@@ -11194,12 +11707,13 @@ LOW_HOLE_STEP = roadmesh.GRID_M + 0.5  # ... the cut a terrain grid step further
 TUNNEL_HOLE_MARGIN = 0.5    # m around the tube a portal's terrain hole reaches (above, below and sideways)
 
 
-def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None):
+def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea=None):
     """Where the terrain block (heights u [iy, ix]: sample (ix, iy) at (cx - half + ix * square, cy - half +
     iy * square), half = n * square / 2) must be a hole for the tunnels `parts` ([(fid, spec, xy, z, lon)]: a
     TunnelProfiles' parts): the samples over a tube's footprint whose ground lies between its floor and its
     vault (+- TUNNEL_HOLE_MARGIN): the portals' openings into the hillside (the ground over the vault stays, as
-    does ground under a tube crossing a hollow). Pure."""
+    does ground under a tube crossing a hollow). subsea: the part ids of solved underwater profiles
+    (TunnelProfiles.subsea; their boxes' mouth bands cut too, UNDERWATER_BOX). Pure."""
     import fast
     import roadmesh
     n = u.shape[0]
@@ -11233,18 +11747,77 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None):
         # the Rust kernel: the samples over the part between its floor and vault (a low arch: its mouths only)
         m0, m1 = (mouths or {}).get(_fid, (True, True))
         # (a low arch: the squares from its flat mouth band, LOW_HOLE_M, up to the soil over its vault)
+        # (BNE_ROADSYS=surface, UNDERWATER_BOX: an underwater tunnel's box (subsea: the parts whose underwater profile
+        # was solved) has its band cut too, earthfast 654: the band, level with the floor, was terrain under the box's
+        # floor, two surfaces at one height at Fort McHenry's mouths (2026-11-26). A part's own floor only: never the
+        # strip between twin floors)
+        # (t1i, MOUTH_HANDOVER: no band cut: the band's terrain is lowered under the slab from 1.5 squares in and the
+        # slab handed over on the lattice before them, mouth_ends)
+        band = bool(low and UNDERWATER_BOX and not MOUTH_HANDOVER and subsea and k_ < n_own
+                    and str(_fid).split("#")[0] in subsea)
+        if band:
+            fast.require(667, "tunnel_holes band")
         fast._ef.tunnel_holes(mask, u, float(x0), float(y0), float(square), np.ascontiguousarray(xy),
                               np.ascontiguousarray(z), float(hw), float(th), bool(low), bool(m0), bool(m1),
                               float(TUNNEL_HOLE_MARGIN), float(LOW_HOLE_M if low else LOW_HOLE_M + LOW_HOLE_STEP),
-                              float(ARCH_SIDE_M + 1.0), not low)
+                              float(ARCH_SIDE_M + 1.0), not low, *((True,) if band else ()))
+    if MOUTH_HANDOVER and subsea:
+        _spare_mouth_ground(mask, parts, n_own, x0, y0, square, heights, mouths, subsea)
     return mask
+
+
+MOUTH_GROUND_SQUARES = 1.5      # lattice squares in from a box's mouth the ground is the road's (handover.rs D0_SQUARES)
+
+
+def _spare_mouth_ground(mask, parts, n_own, x0, y0, square, heights, mouths, subsea):
+    """(t1k, MOUTH_HANDOVER) mask (tunnel_hole_mask's, in place) with no hole over the ground an underwater box's mouth
+    hands over to: from its end line (and out of it) to MOUTH_GROUND_SQUARES lattice squares in, across the tube's
+    footprint. The hand-over drops the ground under the slab only from there and clears the slab before it (handover.rs
+    zone: the ground is the road there), so a hole there was nothing at all: a crack along the Elbtunnel's north mouths,
+    the slab's end 5-20 cm short of the hole's edge. The parts as tunnel_hole_mask reads them (n_own its own, the rest
+    twin tubes' midlines)."""
+    import roadmesh
+    ny, nx = mask.shape
+    for k_, (fid, spec, xy, z, _lon) in enumerate(parts):
+        pid = str(fid).split("#")[0]
+        th = (heights or {}).get(fid, roadmesh.TUNNEL_H)
+        if pid not in subsea or th >= roadmesh.TUNNEL_H - 0.05:
+            continue
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) < 2 or not np.isfinite(xy).all():
+            continue
+        hw = spec.width / 2 + roadmesh.TUNNEL_SHOULDER + TUNNEL_HOLE_MARGIN
+        m0, m1 = (mouths or {}).get(fid, (True, True))
+        for on, line in ((m0, xy), (m1, xy[::-1])):
+            if not on:
+                continue
+            d = line[1:] - line[0]
+            far = np.flatnonzero(dnp.hypot(d[:, 0], d[:, 1]) > 0.5)
+            if not len(far):
+                continue
+            tin = d[far[0]] / float(dnp.hypot(*d[far[0]]))      # (into the box)
+            p = line[0]
+            reach = hw + MOUTH_GROUND_SQUARES * square + 2.0
+            i0 = max(int(np.floor((p[0] - reach - x0) / square)), 0)
+            i1 = min(int(np.ceil((p[0] + reach - x0) / square)), nx - 1)
+            j0 = max(int(np.floor((p[1] - reach - y0) / square)), 0)
+            j1 = min(int(np.ceil((p[1] + reach - y0) / square)), ny - 1)
+            if i1 < i0 or j1 < j0:
+                continue
+            gx = x0 + np.arange(i0, i1 + 1) * square
+            gy = y0 + np.arange(j0, j1 + 1) * square
+            qx, qy = np.meshgrid(gx - p[0], gy - p[1])
+            along = qx * tin[0] + qy * tin[1]
+            lat = np.abs(qx * tin[1] - qy * tin[0])
+            spare = (along < MOUTH_GROUND_SQUARES * square) & (along > -reach) & (lat <= hw)
+            mask[j0:j1 + 1, i0:i1 + 1] &= ~spare
 
 
 ARCH_SIDE_M = 1.0           # m beside a low arch's tube its soil is raised too
 ARCH_SOIL_MIN = 0.6         # m of ground kept over a low arch's vault (arch_raise)
 
 
-def arch_raise(parts, heights, px, py, z, mouths=None):
+def arch_raise(parts, heights, px, py, z, mouths=None, handover_parts=None):
     """z (ground heights at the anchor-frame points px, py) raised over the low arches among parts (TunnelProfiles
     parts; heights: their tubes, TunnelProfiles.heights) to ARCH_SOIL_MIN over the vault, beside it too, but for
     their mouths (LOW_HOLE_M, cut there by tunnel_hole_mask): the ground dipping into a low tube near its mouths
@@ -11252,7 +11825,9 @@ def arch_raise(parts, heights, px, py, z, mouths=None):
     outside (Central Park, 2026-10-17). Pure."""
     import fast
     import roadmesh
-    z = np.array(z, np.float64, copy=True)
+    base = np.ascontiguousarray(z, np.float64)
+    z = base.copy()
+    aprons = []
     fast.require(0, "arch_raise_part")
     px = np.ascontiguousarray(px, np.float64)
     py = np.ascontiguousarray(py, np.float64)
@@ -11267,14 +11842,23 @@ def arch_raise(parts, heights, px, py, z, mouths=None):
         hw = spec.width / 2 + roadmesh.TUNNEL_SHOULDER + ARCH_SIDE_M
         # the Rust kernel (per part) on the points in its box
         m0, m1 = (mouths or {}).get(fid, (True, True))
+        handover = handover_parts and str(fid).split("#")[0] in handover_parts
+        if handover:
+            for on, end, nb in ((m0, 0, 1), (m1, -1, -2)):
+                if on:
+                    aprons.append((*xy[end], zf[end], *xy[nb], zf[nb], hw))
         lo, hi = xy.min(0) - hw, xy.max(0) + hw
         k = np.flatnonzero((px >= lo[0]) & (px <= hi[0]) & (py >= lo[1]) & (py <= hi[1]))
         if len(k):
             zk = np.ascontiguousarray(z[k])
             fast._ef.arch_raise_part(zk, np.ascontiguousarray(px[k]), np.ascontiguousarray(py[k]),
                                      np.ascontiguousarray(xy), np.ascontiguousarray(zf), float(hw), float(th),
-                                     float(ARCH_SOIL_MIN), float(LOW_HOLE_M), bool(m0), bool(m1))
+                                     float(ARCH_SOIL_MIN), float(LOW_HOLE_M), bool(m0), bool(m1),
+                                     *((0.0,) if handover else ()))
             z[k] = zk
+    if aprons:
+        fast.require(669, "tunnel_mouth_aprons")
+        fast._ef.tunnel_mouth_aprons(z, base, px, py, np.asarray(aprons, np.float64), float(LOW_HOLE_M))
     return z
 
 
@@ -11302,6 +11886,167 @@ def tunnel_floor_at(parts, x, y):
     return best
 
 
+# (BNE_ROADSYS=surface, t1i) An underwater box's mouth hands its floor slab over to the ground as a deck end does
+# (native/roadsys handover.rs, the bridges' kernels): the mouth is a ground end of the slab (mouth_ends), the ground
+# under its first metres lowered (mouth_drop: handover's drop, from 1.5 lattice squares in; every evaluator of the
+# physics ground, block_arch_raise) and the slab rebuilt round the mouth on the anchor's lattice (blockworker.
+# _deck_handover's second pass: cleared over the squares before the drop, lattice polygons from the terrain's own
+# nodes to the slab, the end's mismatch faded out over handover.BLEND_M). The mouth band keeps its terrain (no band
+# cut, tunnel_hole_mask): the slab's straight end crossed the terrain's 1 m squares, a saw of floor over ground and
+# of ground showing beside it at every box mouth (70-290 lips over 5 mm and 6-18 m2 of two surfaces at one height at
+# the Baltimore mouths), and the floor met its approach as each was planned, up to 0.23 m apart (2026-11-27).
+MOUTH_HANDOVER = UNDERWATER_BOX and roadsys.STRUCTURES
+MOUTH_REACH_M = 30.0        # m round a box its mouths' ends and the ground roads beside them are read (handover.REACH_M
+                            # + a half width + its JOIN_M, well inside)
+MOUTH_STUB_M = 12.0         # m: the way out of a mouth as a ground part of its own (handover.STUB_M and more: an end
+                            # at every mouth, whatever the map's cells hold of its approach)
+_MOUTH_LOCK = threading.Lock()
+_MOUTH_MEMO = OrderedDict()
+
+
+def mouth_ends(tunnels, cell_fn, frame, box):
+    """(MOUTH_HANDOVER) earthfast.RoadsysEnds of the underwater boxes' mouths near the frame box (x0, y0, x1, y1), or
+    None (none there): each low sub-part of a solved underwater part a deck part (its half width the road's), a mouth
+    (tunnels.mouths) its ground end by a MOUTH_STUB_M stub straight out of it; the ground roads and the tunnels' open
+    sections of the cells within MOUTH_REACH_M ground parts (a neighbour's approach beside a mouth keeps its ground:
+    staggered portals). A point's drop is the same whichever box asks: an end reaches handover.REACH_M and its half
+    width, and every caller reads MOUTH_REACH_M round its own points. Raises as the cells' and the profiles' reads do
+    (the caller faults)."""
+    if not MOUTH_HANDOVER or tunnels is None or not _subsea_of(tunnels):
+        return None
+    import heightmap
+    x0, y0, x1, y1 = box
+    reg = (x0 - MOUTH_REACH_M, y0 - MOUTH_REACH_M, x1 + MOUTH_REACH_M, y1 + MOUTH_REACH_M)
+    la, lo, _ = frame.enu_to_geodetic(np.array([reg[0], reg[2], reg[2], reg[0]]), np.array([reg[1], reg[1], reg[3], reg[3]]),
+                                      np.zeros(4))
+    keys = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
+                  key=str)
+    cells = [cell_fn(k) for k in keys]
+    parts = tunnels.parts(cells, reg)
+    subsea = _subsea_of(tunnels)
+    if not parts or not subsea:
+        return None
+    mouths = getattr(tunnels, "mouths", None) or {}
+    heights = getattr(tunnels, "heights", None) or {}
+    rec = getattr(tunnels, "holes", None) or {}     # (T1: a record's section keeps its own holes, from the portal's plane)
+    br, gr = [], []
+    for fid, spec, xy, z, _lon in sorted(parts, key=lambda q: str(q[0])):
+        th = heights.get(fid)
+        if str(fid).split("#")[0] not in subsea or th is None or th >= roadmesh.TUNNEL_H - 0.05 or fid in rec:
+            continue
+        xy = np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])
+        if len(xy) < 2 or not np.isfinite(np.asarray(z, np.float64)).all() or not np.isfinite(xy).all():
+            continue
+        hw = float(spec.width) / 2
+        br.append((xy, hw))
+        m = mouths.get(fid, (True, True))
+        for at, on in ((0, m[0]), (-1, m[1])):
+            if not on:
+                continue
+            line = xy if at == 0 else xy[::-1]
+            d = line[1:] - line[0]
+            far = np.flatnonzero(dnp.hypot(d[:, 0], d[:, 1]) > 0.5)
+            if not len(far):
+                continue
+            t = d[far[0]] / float(dnp.hypot(*d[far[0]]))
+            gr.append((np.ascontiguousarray(np.stack([line[0], line[0] - t * MOUTH_STUB_M])), hw))
+    if not br:
+        return None
+    key = (roadsys._frame_key(frame), tuple(map(id, cells)), tuple(round(float(v), 3) for v in reg),
+           hashlib.sha1(b"".join(a.tobytes() for a, _h in br + gr)).hexdigest(), float(heightmap.SQUARE))
+    with _MOUTH_LOCK:
+        got = _MOUTH_MEMO.get(key)
+        if got is not None:
+            _MOUTH_MEMO.move_to_end(key)
+            return got[0]
+    rows, seen = [], set()
+    for feats in cells:
+        if feats is None or not len(feats):
+            continue
+        for kind, fid, j, ll, hw in roadsys._end_rows(feats):
+            if kind in ("g", "G") and (fid, j) not in seen and len(ll) >= 2:
+                seen.add((fid, j))
+                rows.append((ll, hw))
+    for xy, (_ll, hw) in zip(roadsys._to_frame_many(frame, [r[0] for r in rows]), rows):
+        if not (xy[:, 0].max() < reg[0] or xy[:, 0].min() > reg[2] or xy[:, 1].max() < reg[1] or xy[:, 1].min() > reg[3]):
+            gr.append((xy, float(hw)))
+    if hasattr(tunnels, "open_parts"):
+        for _fid, spec, xy, _z, _lon in tunnels.open_parts(cells, reg):
+            xy = np.ascontiguousarray(np.asarray(xy, np.float64)[:, :2])
+            if len(xy) >= 2 and np.isfinite(xy).all():
+                gr.append((xy, float(spec.width) / 2))
+    fast.require(roadsys.STRUCTURES_KERNEL, "the box mouths' hand-over")
+    ends = fast._ef.RoadsysEnds(br, gr, [], float(heightmap.SQUARE))
+    with _MOUTH_LOCK:
+        _MOUTH_MEMO[key] = (ends, cells)        # (the cells kept: their ids stay theirs)
+        while len(_MOUTH_MEMO) > 32:
+            _MOUTH_MEMO.popitem(last=False)
+    return ends
+
+
+MOUTH_TOPS_M = 24.0         # m of a box's floor from each mouth given as the hand-over's reference top (handover.REACH_M
+                            # and its blend, and more)
+
+
+def mouth_tops(tunnels, cell_fn, frame, box):
+    """(MOUTH_HANDOVER) (k, 9) the floors of mouth_ends' boxes near box as faces (three points each, the frame's x / y
+    and the floor's height), MOUTH_TOPS_M in from each mouth across the road's width: the whole slab's top for the
+    hand-over of one tile's piece of it (handover.rs ZoneRef: the floor slab is the tube's floor line). None: none."""
+    if not MOUTH_HANDOVER or tunnels is None or not _subsea_of(tunnels):
+        return None
+    x0, y0, x1, y1 = box
+    reg = (x0 - MOUTH_REACH_M, y0 - MOUTH_REACH_M, x1 + MOUTH_REACH_M, y1 + MOUTH_REACH_M)
+    la, lo, _ = frame.enu_to_geodetic(np.array([reg[0], reg[2], reg[2], reg[0]]), np.array([reg[1], reg[1], reg[3], reg[3]]),
+                                      np.zeros(4))
+    keys = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
+                  key=str)
+    parts = tunnels.parts([cell_fn(k) for k in keys], reg)
+    subsea = _subsea_of(tunnels)
+    mouths = getattr(tunnels, "mouths", None) or {}
+    heights = getattr(tunnels, "heights", None) or {}
+    rec = getattr(tunnels, "holes", None) or {}
+    out = []
+    for fid, spec, xy, z, _lon in sorted(parts or (), key=lambda q: str(q[0])):
+        th = heights.get(fid)
+        if str(fid).split("#")[0] not in (subsea or ()) or th is None or th >= roadmesh.TUNNEL_H - 0.05 or fid in rec:
+            continue
+        xy = np.asarray(xy, np.float64)[:, :2]
+        z = np.asarray(z, np.float64)
+        if len(xy) < 2 or not np.isfinite(z).all() or not np.isfinite(xy).all():
+            continue
+        hw = float(spec.width) / 2 + BOX_FLOOR_PAD_M        # (the slab's own width: _tunnel_chunks)
+        m = mouths.get(fid, (True, True))
+        for at, on in ((0, m[0]), (-1, m[1])):
+            if not on:
+                continue
+            pl, zl = (xy, z) if at == 0 else (xy[::-1], z[::-1])
+            sl = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pl, axis=0).T))]
+            n = int(np.searchsorted(sl, MOUTH_TOPS_M)) + 1
+            pl, zl = pl[:max(n, 2)], zl[:max(n, 2)]
+            d = np.diff(pl, axis=0)
+            dl = np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)
+            t = np.vstack([d / dl[:, None], (d / dl[:, None])[-1:]])
+            nr = np.column_stack([-t[:, 1], t[:, 0]]) * hw
+            L, R = np.column_stack([pl + nr, zl]), np.column_stack([pl - nr, zl])
+            for i in range(len(pl) - 1):        # (counter-clockwise seen from above: up faces)
+                out.append(np.concatenate([R[i], R[i + 1], L[i + 1]]))
+                out.append(np.concatenate([R[i], L[i + 1], L[i]]))
+    return np.ascontiguousarray(np.asarray(out, np.float64).reshape(-1, 9)) if out else None
+
+
+def mouth_drop(tunnels, cell_fn, frame, la, lo, box):
+    """(MOUTH_HANDOVER) m the physics ground at the points (la, lo) is lowered by under the first metres of the
+    underwater boxes' floors (mouth_ends' drops), shaped as la; None where there is none."""
+    ends = mouth_ends(tunnels, cell_fn, frame, box)
+    if ends is None or not ends.count():
+        return None
+    la = np.asarray(la, np.float64)
+    e, n, _u = frame.geodetic_to_enu(la.ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
+    d = np.asarray(ends.drops(np.ascontiguousarray(np.asarray(e, np.float64).ravel()),
+                              np.ascontiguousarray(np.asarray(n, np.float64).ravel())), np.float64)
+    return d.reshape(la.shape) if d.any() else None
+
+
 def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
     """arch_raise for ground heights at the points (la, lo) of a block in the anchor-frame box (x0, y0, x1, y1),
     the tunnels from the map cells under it. z as it was when the cells are not at hand. BNE_ROADSYS=structures: then
@@ -11310,11 +12055,25 @@ def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
     BNE_ROADSYS=surface: and nowhere over a deck's soffit less 0.3 m (roadsys.ground_cut). elev(la, lo) (666): the ground
     z comes from, whose .seat (deckseat.Seat, the hand-over's plan) raises the abutment's seat (none: no seat): every caller passes its own."""
     z = _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box)
+    return _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev)
+
+
+def _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
+    """Apply deck and tunnel mouth cuts to ground already raised over the arches."""
     if roadsys.STRUCTURES:
         try:
             z = roadsys.ground_cut(frame, cell_fn, la, lo, z, box, elev)
         except Exception as ex:     # no drop rather than no ground (nothing built with it kept)
             (log.debug if isinstance(ex, OSError) else log.warning)("deck ends' hand-over: %s: %s", type(ex).__name__, ex)
+            import revisit
+            revisit.fault()
+    if MOUTH_HANDOVER:
+        try:
+            d = mouth_drop(tunnels, cell_fn, frame, la, lo, box)
+            if d is not None:
+                z = np.asarray(z, np.float64) - d.reshape(np.shape(z))
+        except Exception as ex:     # no drop rather than no ground (nothing built with it kept)
+            (log.debug if isinstance(ex, OSError) else log.warning)("box mouths' hand-over: %s: %s", type(ex).__name__, ex)
             import revisit
             revisit.fault()
     return z
@@ -11334,12 +12093,21 @@ def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
             return z
         e, n, _ = frame.geodetic_to_enu(np.asarray(la, np.float64).ravel(), np.asarray(lo, np.float64).ravel(), 0.0)
         return arch_raise(parts, tunnels.heights, np.asarray(e), np.asarray(n),
-                          np.asarray(z, np.float64).ravel(), getattr(tunnels, "mouths", None)).reshape(np.shape(z))
+                          np.asarray(z, np.float64).ravel(), getattr(tunnels, "mouths", None),
+                          _subsea_of(tunnels) if MOUTH_HANDOVER else None).reshape(np.shape(z))
     except Exception as ex:         # no raise rather than no block (a network error quietly; a bug where it shows)
         (log.debug if isinstance(ex, OSError) else log.warning)("arch raise: %s: %s", type(ex).__name__, ex)
         import revisit
         revisit.fault()             # (ground built without its arches is not kept: blockcache.py)
         return z
+
+
+def _subsea_of(tunnels):
+    """The part ids of a TunnelProfiles' (or a ChainView's stores') solved underwater profiles, for tunnel_hole_mask's
+    box mouth bands (UNDERWATER_BOX only: None otherwise, as before)."""
+    if not UNDERWATER_BOX:
+        return None
+    return getattr(tunnels, "subsea", None)
 
 
 def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts=None):
@@ -11382,12 +12150,12 @@ def block_tunnel_holes(tunnels, cell_fn, frame, keep, cx, cy, square, rail_parts
                                getattr(tunnels, "holes", {}) or {})
         if rest:
             mask |= tunnel_hole_mask(rest, u, cx, cy, square, getattr(tunnels, "heights", None),
-                                     getattr(tunnels, "mouths", None))
+                                     getattr(tunnels, "mouths", None), _subsea_of(tunnels))
         if mask.any():
             mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square)
     elif parts:
         mask = tunnel_hole_mask(parts, u, cx, cy, square, getattr(tunnels, "heights", None),
-                                getattr(tunnels, "mouths", None))
+                                getattr(tunnels, "mouths", None), _subsea_of(tunnels))
         if mask is not None and mask.any():
             mask = spare_carriageways(mask, parts, cells, frame, cx, cy, square)
     if rail:
@@ -11456,6 +12224,93 @@ WALL_DIAG_M = 1.45 * roadmesh.GRID_M  # the terrain lattice's diagonal (heightma
 # a major road's cutting is walled in concrete (Munich's McGraw-Graben, Mapillary 2026-10-21), a smaller road's in stone
 # (Central Park's transverses)
 CONCRETE_WALL_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"}
+NON_PUBLIC_UNDER = {"footway", "path", "steps", "corridor", "bridleway", "cycleway", "pedestrian"}   # (_lanes_in_box)
+
+
+DIP_GRADE_MAX = 0.05        # m/m: a dipped tube floor falls from its portal no steeper than this (TUNNEL_GRADE) ...
+DIP_CURV_MAX = 0.004        # 1/m: ... nor bends sharper than this (a smoothstep's end: 0.4 g at 70 mph)
+CLEAR_MAJOR_M = 4.5         # m a motor road's tube clears over its carriageway (tube_clearance) ...
+CLEAR_MINOR_M = 4.25        # ... a minor road's ...
+CLEAR_CYCLE_M = 2.5         # ... a cycleway's ...
+CLEAR_FOOT_M = 2.3          # ... a footway's (the way's mapped maxheight in place of all of these)
+MAJOR_CLEAR_CLASSES = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link", "secondary",
+                       "secondary_link"}
+FOOT_CLASSES = {"footway", "path", "pedestrian", "steps", "bridleway", "corridor"}
+
+
+def tube_clearance(spec, maxheight=None):
+    """(t1k) m a tube must clear over the carriageway of road spec: the way's mapped height limit (maxheight) when it has
+    one, else CLEAR_MAJOR_M for a major road, CLEAR_CYCLE_M / CLEAR_FOOT_M for a cycleway / a footway, CLEAR_MINOR_M
+    for the rest."""
+    if maxheight is not None and np.isfinite(maxheight) and maxheight > 0:
+        return float(maxheight)
+    cls = getattr(spec, "cls", None)
+    if cls in MAJOR_CLEAR_CLASSES:
+        return CLEAR_MAJOR_M
+    if cls == "cycleway":
+        return CLEAR_CYCLE_M
+    if cls in FOOT_CLASSES:
+        return CLEAR_FOOT_M
+    return CLEAR_MINOR_M
+
+
+def arch_edge_clear(th, width):
+    """m a low arch th tall (roadmesh._tunnel_section low: a segmental vault rising LOW_RISE of th from its walls, the
+    walls roadmesh.TUNNEL_SHOULDER past the carriageway) clears over the edges of a carriageway width wide."""
+    import roadmesh
+    hw = width / 2 + roadmesh.TUNNEL_SHOULDER
+    rise = roadmesh.LOW_RISE * th
+    if rise <= 0:
+        return th
+    r = (hw * hw + rise * rise) / (2 * rise)
+    x = width / 2
+    return th - r + math.sqrt(max(r * r - x * x, 0.0))
+
+
+def tube_height_for(spec, th, maxheight=None):
+    """(t1k, MAPPED_RANGES) The tube height (floor to vault, under roadmesh.TUNNEL_H) that clears spec's carriageway by
+    tube_clearance over its edges: a major road's low tube is a flat-roofed box (roadmesh.tunnel: concrete), its height
+    the clearance; anyone else's a segmental arch, as tall as clears the edges (arch_edge_clear rises with th: bisection,
+    40 halvings). th itself where it clears already."""
+    import roadmesh
+    import portals
+    if spec is None:
+        return th
+    c = tube_clearance(spec, maxheight)
+    w = float(spec.width)
+    if spec.cls in CONCRETE_WALL_CLASSES and portals.ON:
+        return float(min(max(th, c), roadmesh.TUNNEL_H))
+    if arch_edge_clear(th, w) >= c:
+        return th
+    lo, hi = float(th), float(roadmesh.TUNNEL_H)
+    if arch_edge_clear(hi, w) < c:
+        return hi
+    for _ in range(40):
+        mid = (lo + hi) / 2
+        if arch_edge_clear(mid, w) >= c:
+            hi = mid
+        else:
+            lo = mid
+    return float(hi)
+
+
+def dip_floor(s, floor, a, b, depth, pinned):
+    """(t1k) floor (along arc s) with samples a..b (a covered section) depth lower, the floor easing down to it from the
+    part's ends by smoothsteps within DIP_GRADE_MAX and DIP_CURV_MAX, or None: it cannot (an end a joint inside the
+    tunnel, pinned; a section too near its portals for that depth). The portals keep their heights."""
+    s = np.asarray(s, np.float64)
+    if depth <= 0:
+        return floor
+    if pinned[0] or pinned[1] or len(s) < 3:
+        return None
+    r0, r1 = float(s[a] - s[0]), float(s[-1] - s[b])
+    need = max(1.5 * depth / DIP_GRADE_MAX, math.sqrt(6.0 * depth / DIP_CURV_MAX))
+    if r0 < need or r1 < need:
+        return None
+    u0 = np.clip((s - s[0]) / r0, 0.0, 1.0)
+    u1 = np.clip((s[-1] - s) / r1, 0.0, 1.0)
+    f = np.minimum(u0 * u0 * (3.0 - 2.0 * u0), u1 * u1 * (3.0 - 2.0 * u1))
+    return np.asarray(floor, np.float64) - depth * f
 WALL_EVEN_N = 2         # a wall's top as deep as its deepest within this many WALL_STEPs either side
 WALL_STEP_UP_M = 0.5     # m the graded ground climbs over the road where a wall's face goes (short of the core's edge)
 
@@ -12258,6 +13113,11 @@ TWIN_DZ_M = 2.0         # ... with its floor within this of the other's: twin tu
                         # tube, the tubes through each other's walls and portals)
 TWIN_STEP_M = 10.0
 TWIN_JOIN_M = 1.0       # m: parts with ends this near, heading away from there opposite ways, are one tube going on
+# (BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) side-by-side underwater floors held at one floor ("twin_floor") and their
+# row's tube simplified to this vertically (_tunnel_chunks), not SIMPLIFY_Z_M: each floor simplified on its own came
+# 1-6 cm apart from the others and from the tube's shoulders (Fort McHenry's west mouth, 2026-11-26)
+TWIN_FLOOR_ZTOL_M = 0.002
+ROW_LINE_STEP_M = 4.0   # m between a row's tube line points (bore_rows; its floors are solved every 4 m)
 
 
 def _tunnel_road(fid):
@@ -12355,6 +13215,88 @@ def twin_tunnels(parts, rec=None):
     return out
 
 
+def bore_rows(parts, subsea):
+    """(BNE_ROADSYS=surface, UNDERWATER_BOX, t1g) Rows of three or more side-by-side bores among the solved underwater
+    parts of `parts` ([(fid, spec, xy, z, lon)]; subsea: their part ids, TunnelProfiles.subsea): [(members (their
+    indices, ascending), the tube's line (k, 3), the width of a road surface covering them all)], one tube round each
+    row (earthfast tunnel_bore_rows, by twin_tunnels' rule both ways; twin_tunnels pairs only two: Fort McHenry's four
+    14 m bores 11-15 m apart were two twin tubes, their inner walls in the neighbouring bores' lanes, 2026-11-26).
+    Pure."""
+    import fast
+    import roadmesh
+    idx = [n for n, p in enumerate(parts) if str(p[0]).split("#")[0] in subsea and len(p[2]) >= 2]
+    if len(idx) < 3:
+        return []
+    fast.require(667, "tunnel_bore_rows")
+    roads_ = {}
+    road = np.asarray([roads_.setdefault(_tunnel_road(parts[n][0]), len(roads_)) for n in idx], np.int64)
+    xy = [np.asarray(parts[n][2], np.float64)[:, :2] for n in idx]
+    starts = np.r_[0, np.cumsum([len(v) for v in xy])].astype(np.int64)
+    _label, rows = fast._ef.tunnel_bore_rows(
+        np.ascontiguousarray(np.concatenate(xy).reshape(-1), np.float64),
+        np.ascontiguousarray(np.concatenate([np.asarray(parts[n][3], np.float64) for n in idx]), np.float64),
+        starts, np.asarray([parts[n][1].width / 2 for n in idx], np.float64), road,
+        float(2 * roadmesh.TUNNEL_SHOULDER + 1.0), float(TWIN_SHARE), float(TWIN_DZ_M), float(TWIN_STEP_M),
+        float(ROW_LINE_STEP_M), float(TWIN_JOIN_M))
+    return [([idx[int(m)] for m in members], np.asarray(line, np.float64).reshape(-1, 3), float(width))
+            for members, line, width in rows]
+
+
+def tube_groups(parts, subsea, rec):
+    """(rows, twins) of the tunnel parts ([(fid, spec, xy, z, lon)]) that one tube is built round: rows of three or more
+    side-by-side solved underwater bores (bore_rows: [(members, line (k, 3), width)]) and of the rest the pairs side by
+    side (twin_tunnels: [(i, j, midline (k, 3), width)], indices into parts). The meshes' (_tunnel_chunks) and the
+    clearance safety net's (TunnelProfiles._lanes_in_box) one rule. Pure."""
+    rows = bore_rows(parts, subsea) if subsea else []
+    in_row = {n for members, _l, _w in rows for n in members}
+    if in_row:
+        rest = [n for n in range(len(parts)) if n not in in_row]
+        twins = [(rest[i], rest[j], mid, w) for i, j, mid, w in twin_tunnels([parts[n] for n in rest], rec)]
+    else:
+        twins = twin_tunnels(parts, rec)
+    return rows, twins
+
+
+def _shell_lanes(parts):
+    """Pack the public carriageways around shared tubes, including open sections and joining lanes."""
+    lanes = [(sp, np.c_[xy, z]) for _, sp, xy, z, _ in parts
+             if sp is not None and sp.cls not in NON_PUBLIC_UNDER and len(xy) >= 2 and np.isfinite(z).all() and np.isfinite(xy).all()]
+    return (np.concatenate([xyz for _, xyz in lanes]) if lanes else np.empty((0, 3), np.float64),
+            np.r_[0, np.cumsum([len(xyz) for _, xyz in lanes], dtype=np.int64)],
+            np.array([sp.width / 2 for sp, _ in lanes]), np.array([tube_clearance(sp) for sp, _ in lanes]))
+
+
+def _shell_lines(parts, members, line, width, ref, lanes, height, transitions):
+    """Yield (section, is shared, width, original axis, safe run). Only the structure is split."""
+    if lanes is None:
+        yield ref, True, width, line, line
+        return
+    fast.require(669, "tunnel_shell_plan")
+    branches = [(np.c_[parts[q][2], parts[q][3]], parts[q][1].width, height(q)) for q in members]
+    for i, w, run in fast._ef.tunnel_shell_plan(line, width, height(ref), branches, *lanes,
+                                                roadmesh.TUNNEL_SHOULDER, TunnelProfiles.LANE_BOX_WALL_M):
+        run = np.asarray(run, np.float64)
+        if i is None:
+            yield ref, True, w, line, run
+            continue
+        q, branch = members[i], branches[i][0]
+        # A branch entirely on its original graded mouth band already has a
+        # transition. A second portal on that short piece cuts the same slab twice.
+        bands = transitions(q)
+        if any(band > 0 and np.array_equal(run[end], branch[end]) and _length(run) <= band
+               for end, band in zip((0, -1), bands)):
+            continue
+        yield q, False, w, branch, run
+
+
+def _roof_arrays(roofs):
+    """Pack emitted roof axes, inner half spans and minimum roof heights for the coverage check."""
+    return (np.concatenate([r for r, _, _ in roofs]) if roofs else np.empty((0, 3), np.float64),
+            np.r_[0, np.cumsum([len(r) for r, _, _ in roofs], dtype=np.int64)],
+            np.array([w / 2 + roadmesh.TUNNEL_SHOULDER for _, w, _ in roofs], np.float64),
+            np.array([h * roadmesh.TUNNEL_WALL_H / roadmesh.TUNNEL_H for _, _, h in roofs], np.float64))
+
+
 def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     """The chunks of the tunnels crossing the tile box `exact`: the road surface ("deck", "tunnel": the tube is
     built around it, roadmesh.tunnel) and its lines, every one "fixed" at the floor's heights; a surface chunk
@@ -12363,8 +13305,9 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     the tube round both, with the first's portals."""
     import rampmerges, roadmarkings
     out = []
-    if getattr(tunnels, "open_parts", None) is not None:
-        for fid, spec, xy, z, lon in tunnels.open_parts(cells, exact):
+    opened = tunnels.open_parts(cells, exact) if getattr(tunnels, "open_parts", None) is not None else []
+    if opened:
+        for fid, spec, xy, z, lon in opened:
             if not np.isfinite(z).all():
                 continue
             pts = np.c_[xy, z]
@@ -12383,24 +13326,65 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     # (T1: the sub-parts the road system's record built (its holes): their cover meets the ground, portals.cover; a
     # network on the legacy solve keeps its cover as before)
     rec = set(getattr(tunnels, "holes", None) or ()) if roadsys.TUNNELS else set()
-    twins = twin_tunnels(parts, rec)
-    twinned = {k for i, j, _, _ in twins for k in (i, j)}
+    # (UNDERWATER_BOX: the solved underwater parts, whose side-by-side bores subsea holds at one floor: their floors
+    # trimmed where they overlap as one surface, roadmesh.trim_overlaps' coplanar cut, as a record's are)
+    subsea = _subsea_of(tunnels) or ()
+    # (UNDERWATER_BOX, t1g: rows of three or more side-by-side solved underwater bores, one tube round each row; the
+    # rest paired as before)
+    rows, twins = tube_groups(parts, subsea, rec)
+    in_row = {n for members, _l, _w in rows for n in members}
+    twinned = {k for i, j, _, _ in twins for k in (i, j)} | in_row
     jobs = []                                   # (fid, its ends, [(look, width, line)])
-    for i, j, mid, width in twins:              # the tube round both, with the first's portals
+    shell_lanes = _shell_lanes([*parts, *opened]) if subsea and (rows or twins) else None
+    twin_floors = {}
+
+    def shared_job(members, ref, line, width, row):
+        wet = str(parts[ref][0]).split("#")[0] in subsea
+        def height(q):
+            return tunnels.height(parts[q][0]) if getattr(tunnels, "height", None) else roadmesh.TUNNEL_H
+        def transitions(q):
+            fid = parts[q][0]
+            mouth = getattr(tunnels, "mouth", None)
+            if MOUTH_HANDOVER and mouth and fid.split("#")[0] in subsea and height(q) < roadmesh.TUNNEL_H - 0.05:
+                return [LOW_HOLE_M * on for on in mouth(fid)]
+            return (0., 0.)
+        for q, shared, w, original, run in _shell_lines(parts, members, line, width, ref,
+                                                        shell_lanes if wet else None, height, transitions):
+            fid, spec = parts[q][:2]
+            look = {**TUNNEL, "tunnel": True, "tube_only": True, "rec": fid in rec}
+            if shared and row:
+                look["row"] = True
+            if wet:
+                look["uw_cover"] = True
+                look["_fit_shoulders"] = shared and fid in twin_floors
+                look["_cut_ends"] = (not np.array_equal(run[0], original[0]),
+                                     not np.array_equal(run[-1], original[-1]))
+            ends = (original[0, :2], original[-1, :2])
+            jobs.append((fid, ends, [(look, w, run)], spec))
+
+    for members, line, width in rows:
+        if len(line) >= 2:
+            ref = max(members, key=lambda n: (float(dnp.hypot(*np.diff(np.asarray(parts[n][2])[:, :2], axis=0).T).sum()), -n))
+            shared_job(members, ref, line, width, True)
+    for i, j, mid, width in twins:
         if len(mid) >= 2:
-            jobs.append((parts[i][0], (mid[0, :2], mid[-1, :2]),
-                         [({**TUNNEL, "tunnel": True, "tube_only": True, "rec": parts[i][0] in rec}, width, mid)], parts[i][1]))
+            if str(parts[i][0]).split("#")[0] in subsea and str(parts[j][0]).split("#")[0] in subsea:
+                twin_floors[parts[i][0]] = tuple(np.ascontiguousarray(np.c_[parts[q][2], parts[q][3]]) for q in (i, j))
+            shared_job((i, j), i, mid, width, False)
     for n, (fid, spec, xy, z, lon) in enumerate(parts):
         pts = np.c_[xy, z]
         # A covered road needs its own colliding floor even when its mapped surface normally belongs to the
         # terrain paint (rock/grass). That paint lies on the hill/seabed above the bore, never inside it.
         look = _deck_look(spec)
-        lines = [] if look is None else [({**look, "deck": True, "tunnel": True, "no_tube": n in twinned, "rec": fid in rec},
+        lines = [] if look is None else [({**look, "deck": True, "tunnel": True, "no_tube": n in twinned, "rec": fid in rec,
+                                           **({"twin_floor": True, "uw_cover": True} if str(fid).split("#")[0] in subsea
+                                              else {})},
                                           spec.width, pts)]
         for look, w, line in rampmerges.trim(fid, extras(spec, pts, lon, defer_dashes=True), layouts):
             if look["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"]):     # (no ground beside a deck)
                 lines.append((look, w, line))
         jobs.append((fid, (pts[0, :2], pts[-1, :2]), lines, spec))
+    joints = _floor_joints(parts) if UNDERWATER_BOX else {}
     for fid, ends, lines, spec in jobs:
         length = max((float(dnp.hypot(*np.diff(np.asarray(ln)[:, :2], axis=0).T).sum()) for _, _, ln in lines
                       if len(ln) >= 2), default=0.0)
@@ -12417,11 +13401,44 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 identity = hashlib.sha1(json.dumps([nodes, w, height], separators=(",", ":")).encode()).hexdigest()[:16]
                 guard = {"id": f"{fid}:{identity}", "r": w / 2 + roadmesh.TUNNEL_SHOULDER + 1.,
                          "h": height, "nodes": nodes}
+            fit_shoulders = look.get("_fit_shoulders")
             for piece in clip_polyline(line, *exact):
-                for c in split(densify(simplify(piece, ztol=SIMPLIFY_Z_M))):
+                # (UNDERWATER_BOX, t1g: side-by-side floors held at one floor and their row's tube kept to TWIN_FLOOR_ZTOL_M:
+                # each simplified to SIMPLIFY_Z_M on its own came 1-6 cm apart, lips between them and the tube's shoulders)
+                ztol = TWIN_FLOOR_ZTOL_M if fit_shoulders or look.get("twin_floor") or look.get("row") else SIMPLIFY_Z_M
+                # The shared axis can be straight through a change of grade in one bore.
+                # Sample its shoulders at ribbon spacing to keep that bore's grade.
+                spacing = roadmesh.DRAPE_STEP if fit_shoulders else MAX_SPACING
+                for c in split(densify(simplify(piece, ztol=ztol), spacing)):
                     if len(c) >= 2:
                         ch = _chunk(look, w, c)
                         ch["fixed"] = True
+                        if any(look.get("_cut_ends", ())):
+                            ch["shell_stop"] = [bool(cut and dnp.hypot(*(c[at, :2] - line[at, :2])) < 1e-3)
+                                                for cut, at in zip(look["_cut_ends"], (0, -1))]
+                        if fit_shoulders:
+                            fast.require(669, "tunnel_twin_shoulders")
+                            ch["shoulder_dz"] = fast._ef.tunnel_twin_shoulders(
+                                np.asarray(ch["n"], np.float64), *twin_floors[fid], ch["w"] / 2)
+                        if look.get("tunnel") and look.get("deck") and look.get("twin_floor") and BOX_FLOOR_PAD_M:
+                            # (t1k: an underwater floor's slab BOX_FLOOR_PAD_M wider each side than its carriageway: its
+                            # edge stood 12 cm off the row tube's shoulders at Drogden, 40 crack points along the lanes.
+                            # Every tunnel's floor so (a merge's floor at Bergen's Lovstakk junctions 0.25-0.5 m short
+                            # of the next section's: 66 -> 30 crack points there) put the dry tunnels' wider slabs into
+                            # their walls' and openings' room: 12 more of them worse on the drivability keys)
+                            ch["slab_pad"] = BOX_FLOOR_PAD_M
+                        if look.get("tunnel") and look.get("deck") and UNDERWATER_BOX and not look.get("no_tube"):
+                            # (t1k: a floor in its own tube keeps its whole width under another deck over it: its tube
+                            # does, roadmesh.trim_overlaps; pulled in, its edge stood 0.25-0.5 m off its own tube's
+                            # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes)
+                            ch["keep_edges"] = True
+                        if look.get("tunnel") and look.get("deck") and joints:
+                            # (t1j: a floor's end at a joint with the next section's or part's floor ends on the
+                            # joint's own line, as a cut on a tile's edge does: roadmesh.skew_ends' ct0 / ct1)
+                            for e, at in ((0, 0), (1, -1)):
+                                jd = joints.get((fid, e))
+                                if jd is not None and float(dnp.hypot(*(c[at, :2] - ends[e]))) <= 1e-3:
+                                    ch[f"ct{e}"] = jd
                         if look.get("tunnel"):
                             if guard is not None:
                                 ch["waterguard"] = guard
@@ -12430,7 +13447,9 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             ch["tunnel_len"] = round(length, 1)             # (the whole sub-part's: sound_boxes)
                             if spec.cls in CONCRETE_WALL_CLASSES:
                                 ch["concrete"] = True   # (a major road's low arch: concrete, as its cutting's walls)
-                            for flag in ("no_tube", "tube_only", "rec"):
+                            # (uw_cover: a solved underwater part's tube, its cover's top COVER_OVER_BOX over the
+                            # crown, roadmesh.tunnel -> portals.cover)
+                            for flag in ("no_tube", "tube_only", "rec", "twin_floor", "row", "uw_cover"):
                                 if look.get(flag):
                                     ch[flag] = True
                             if getattr(tunnels, "height", None) is not None:
@@ -12447,13 +13466,60 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             m0, m1 = tunnels.mouth(fid) if getattr(tunnels, "mouth", None) is not None else (True, True)
                             isp = lambda p: bool((dnp.hypot(*(p - ends[0])) < 0.5 and m0) or      # noqa: E731
                                                  (dnp.hypot(*(p - ends[1])) < 0.5 and m1))
-                            ch["portal"] = [isp(c[0, :2]), isp(c[-1, :2])]
+                            ch["portal"] = [isp(c[at, :2]) and not stopped for at, stopped
+                                            in zip((0, -1), ch.get("shell_stop", (False, False)))]
                         out.append(ch)
     out.extend(rampmerges.chunks(layouts, exact, fixed=True))
     import portals                  # (the ground round each mouth: its headwall, wing walls and the tube's cover)
     import sys
     out = portals.fit(sys.modules[__name__], tunnels, cells, out, parts)
     return roadmarkings.paint(out)
+
+
+FLOOR_JOINT_M = 1e-3        # m: two tunnel floors' ends this near are one joint (_floor_joints)
+FLOOR_JOINT_COS = 0.9848    # ... the two going on within 10 degrees of straight
+
+
+def _floor_joints(parts):
+    """(BNE_ROADSYS=surface, t1j) {(fid, 0 | 1): the joint's line there (unit (x, y), toward the part's left)} of the
+    tunnel sub-parts `parts` ([(fid, spec, xy, z, lon)]) whose start / end meets another sub-part's end (the next
+    section of its part, the part going on): the mean of the two floors' normals at the joint, the same line from
+    either side. Each floor's ribbon ended square to its own last segment: two sections of one bore meeting at a bend
+    of half a degree left a wedge up to 4.5 cm wide between their slabs, open to the terrain's hole under it (the
+    Elbtunnel's north mouths, 5 m in, where a low box goes on as a full tube; 2026-11-28). Pure."""
+    ends = []
+    for n, (_fid, _spec, xy, _z, _lon) in enumerate(parts):
+        xy = np.asarray(xy, np.float64)[:, :2]
+        if len(xy) >= 2 and np.isfinite(xy).all():
+            ends.append((n, 0, xy[0], xy[1] - xy[0]))            # (its way into the part from its start)
+            ends.append((n, 1, xy[-1], xy[-1] - xy[-2]))         # (its way out of the part at its end)
+    out = {}
+    for n, e, p, t in ends:
+        # (two floors and no third: a junction inside a tunnel is the junction's own business; going on within
+        # FLOOR_JOINT_COS of straight: a floor turning into another at a joint is no one slab either. Every joint so
+        # joined put the floors' ends askew at Paris's and Bergen's underground junctions: 280 and 156 more lips)
+        met = [(m, f, u) for m, f, q, u in ends if m != n and float(dnp.hypot(*(p - q))) <= FLOOR_JOINT_M]
+        if len(met) != 1:
+            continue
+        m, f, u = met[0]
+        # (the other floor's way through the joint in this part's own direction of travel)
+        u = u if f != e else -u
+        lt, lu = float(dnp.hypot(*t)), float(dnp.hypot(*u))
+        if lt <= 1e-9 or lu <= 1e-9 or float(t[0] * u[0] + t[1] * u[1]) < FLOOR_JOINT_COS * lt * lu:
+            continue
+        if abs(float(parts[n][1].width) - float(parts[m][1].width)) > 1e-6:
+            continue                    # (two widths: no one edge to share)
+        d = np.array([-t[1], t[0]]) / lt + np.array([-u[1], u[0]]) / lu
+        ld = float(dnp.hypot(*d))
+        if ld > 1e-6:
+            out[(parts[n][0], e)] = [float(d[0] / ld), float(d[1] / ld)]
+    return out
+
+
+BOX_FLOOR_PAD_M = 0.3       # m an underwater floor's slab reaches past its carriageway each side (_tunnel_chunks: under
+                            # its tube's shoulders; the mouth hand-over's drop band, handover.PAST_EDGE_M 0.15 m past the
+                            # carriageway, lies on it, and mouth_tops gives the slab's own width). 0.6 m (on every
+                            # tunnel's floor): Paris's slabs reached into other floors' gaps, 4 -> 61 crack points
 
 
 def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=None, shift_of=None, width_of=None,

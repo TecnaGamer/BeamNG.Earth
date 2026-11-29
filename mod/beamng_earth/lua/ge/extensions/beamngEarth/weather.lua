@@ -351,6 +351,7 @@ end
 -- rain), none in a message scaled below THUNDER_MIN_K (scaleMsg's noThunder).
 M.THUNDER_MIN_K = 0.25
 local storm = require('beamngEarth/storm')
+local trafficwind = require('beamngEarth/trafficwind')   -- (the game's simple_traffic cars take more of the same wind)
 function M.thunderOf(msg)
   if type(msg) ~= 'table' or msg.noThunder then return 0 end
   return storm.thunderClass(msg)
@@ -486,6 +487,7 @@ function M.targets(msg, limitM)
   local tempC = tonumber(msg.slTempC) or 15
   return {
     coverage = M.coverageFor(deck),
+    deck = deck,
     sunDim = M.sunDimFor(deck),
     cirrusCoverage = cc, cirrusDensity = cd,
     cloudAboveKm = clamp((tonumber(msg.baseAglM) or 1800) / 1000, M.CLOUD_ABOVE_MIN_KM, M.CLOUD_ABOVE_MAX_KM),
@@ -1485,8 +1487,16 @@ local function applyWind(e, dt)
   local x, y = 0, 0
   if l > 1e-3 then x, y = speed * dx / l, speed * dy / l end
   local have = e.getGroundWind and e.getGroundWind()
-  if have and have.x and math.abs(have.x - x) < M.WIND_EPS_MS and math.abs(have.y - y) < M.WIND_EPS_MS then return end
-  if envCall(e.setGroundWind, x, y, 0) then S.windSent = { x = x, y = y } end
+  if have and have.x and math.abs(have.x - x) < M.WIND_EPS_MS and math.abs(have.y - y) < M.WIND_EPS_MS then
+    trafficwind.ensure(x, y)       -- (no write: only if the traffic does not hold this wind yet)
+    return
+  end
+  if envCall(e.setGroundWind, x, y, 0) then
+    S.windSent = { x = x, y = y }
+    -- (the game's simple_traffic cars take far more of the same wind than the cars they imitate: trafficwind.lua hands
+    -- them a scaled one right after, only to those cars)
+    trafficwind.refresh(x, y)
+  end
 end
 
 local function applyGravity(e)
@@ -1614,6 +1624,14 @@ end
 local streaks = require('beamngEarth/rainstreaks')
 local wetlook = require('beamngEarth/wetlook')
 local aquaplane = require('beamngEarth/aquaplane')
+-- The weather shown as wetlook's drying needs it (called only while a wet surface dries): air temperature, wind, the
+-- cloud deck, the sun's height (sky.lua).
+local function dryEnv()
+  local c = S.cur or {}
+  local sk = sky()
+  local ok, st = pcall(function() return sk and sk.status and sk.status() end)
+  return { tempC = c.tempC, windMs = c.windMs, deck = c.deck, sunElev = ok and type(st) == 'table' and st.sunElev or nil }
+end
 
 -- The new puddle look's inputs (wetlook.lua calls it at its checks only, wetstate.sync): the message shown, where it
 -- comes from (src 'real': this player's real weather with the server's history and place; 'preset': a preset, key its
@@ -1665,7 +1683,7 @@ local function phaseB(e, dt)
   if M.PUDDLE_LOOK ~= wetlook.v2 then pcall(wetlook.setV2, M.PUDDLE_LOOK) end
   aquaplane.coverCheck = M.PUDDLE_LOOK
   if wetOn or gripOn or S.wetActive then
-    local ok, on = pcall(wetlook.update, dt, rainMmH, wetOn, gripOn, wetlook.v2 and wetInputs or nil)
+    local ok, on = pcall(wetlook.update, dt, rainMmH, wetOn, gripOn, wetlook.v2 and wetInputs or nil, dryEnv)
     S.wetActive = ok and on or false
     if not ok then log('W', 'beamngEarth', 'weather wet look: ' .. tostring(on)) end
     -- BeamMP 'real-host' on the host: a new seed of its wet state (a teleport, the first history) goes to the others at
@@ -1786,9 +1804,33 @@ function M.gravityLine()
   return (S.gravity and string.format('%.5f m/s2', S.gravity) or 'not set yet') .. ', ' .. src
 end
 
+-- environment.lua pushes the plain ground wind to EVERY car at any spawn / reset: all simple_traffic cars get ours again
+-- next frame (trafficwind.lua marks it; nothing happens without a wind of ours or without such a car).
+-- Still ours? the weather owns the wind while it writes it: not in manual, a mission, the quiet after someone's change,
+-- and only while the engine's wind is the one we wrote.
+local function windOwned(x, y)
+  local e = env()
+  local have = e and e.getGroundWind and e.getGroundWind()
+  if not (have and have.x) then return false end
+  local ok = mode ~= 'manual' and not S.mission and S.inOurLevel and S.clock >= S.quietUntil
+    and math.abs(have.x - x) < M.WIND_EPS_MS and math.abs(have.y - y) < M.WIND_EPS_MS
+  return ok, have.x, have.y
+end
+
+-- the plain ground wind back to the traffic and the wind forgotten (Off, a mission)
+local function releaseTrafficWind()
+  local e = env()
+  local have = e and e.getGroundWind and e.getGroundWind()
+  trafficwind.release(have and have.x, have and have.y)
+end
+function M.onVehicleSpawned(id) trafficwind.onVehicleSpawned(id) end
+function M.onVehicleResetted(id) trafficwind.onVehicleResetted(id) end
+function M.onVehicleDestroyed(id) trafficwind.onVehicleDestroyed(id) end
+
 function M.onUpdate(dtReal)
   dtReal = dtReal or 0
   S.clock = S.clock + dtReal
+  trafficwind.update(windOwned)
   if S.dirtyFrames > 0 then
     S.dirtyFrames = S.dirtyFrames - 1
     if S.dirtyFrames == 0 then
@@ -1818,6 +1860,11 @@ function M.onEnvironmentChanged(changes)
   local keys = M.changedKeys(changes, env(), { groundWind = S.windSent })
   if #keys == 0 then return end
   S.quietUntil = S.clock + M.USER_QUIET_S
+  -- (someone else sets the wind: theirs reaches every car, ours is not replayed over it: forget. Any other change
+  -- pauses the weather with no wind broadcast to follow: the plain wind back to the traffic first)
+  local windKey = false
+  for _, k in ipairs(keys) do if k == 'groundWind' then windKey = true end end
+  if windKey then trafficwind.forget() else pcall(releaseTrafficWind) end
   if not S.pending then
     local vals = {}         -- (what and who, for the log: GitHub #418)
     for _, k in ipairs(keys) do vals[#vals + 1] = k .. '=' .. tostring(changes[k]) end
@@ -1828,6 +1875,7 @@ end
 function M.onAnyMissionChanged(state)
   if state == 'started' then
     S.mission = true
+    pcall(releaseTrafficWind)
     pcall(restoreSun)
     pcall(restoreExposure)
     pcall(restoreFogTint)
@@ -1853,6 +1901,7 @@ end
 
 -- core.lua's teleport (a new place's weather): the wet look's memory of the old place's rain goes
 function M.onTeleport()
+  trafficwind.mark()
   pcall(wetlook.onTeleport)
 end
 
@@ -1902,6 +1951,7 @@ function M.setMode(m)
   else
     hidePrecip()
     S.traffic = nil
+    pcall(releaseTrafficWind)
   end
   return 'weather mode: ' .. mode
 end

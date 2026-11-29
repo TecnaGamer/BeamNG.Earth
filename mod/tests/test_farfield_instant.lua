@@ -116,4 +116,62 @@ local c0 = coverFrames(0)
 print(string.format('farfield cover at a block commit: frames a covered tile stands over the block %d with a 0.3 s sink, %d now', c1, c0))
 T.check(c0 == 0, 'default: a newly covered tile is under the block (edge) or hidden (interior) in the commit frame')
 T.check(c1 > 0, 'the old 0.3 s sink kept it over the block for frames')
+
+-- A swap group naming an add the mod never got (the server counts it sent; the user's report #1, 2026-11-28: big holes
+-- to the sky at the Stelvio, 536 such adds in one session's log): the group waits with its old tile shown, the add is
+-- asked for again (far_missing) and the group runs whole once it comes; never sent again, it runs without it after
+-- MISSING_WAIT_S, as before.
+do
+  farfield.switchAnchor(7, false, { cx = 0, cy = 0 })
+  farfield.setNearVisual('mesh')
+  local function split(pi, give)
+    farfield.onTile(tile(7, 1, pi, 8)); step()
+    farfield.onSwap(swap(7, nextId, { key(1, pi, 8) })); nextId = nextId + 1
+    step(2)
+    local kids = { key(0, 2 * pi, 16), key(0, 2 * pi + 1, 16), key(0, 2 * pi, 17), key(0, 2 * pi + 1, 17) }
+    for n = 1, give do
+      local l, i, j = kids[n]:match('^(%-?%d+)_(%-?%d+)_(%-?%d+)$')
+      farfield.onTile(tile(7, tonumber(l), tonumber(i), tonumber(j), { z = 101 }))
+    end
+    farfield.onDone({ type = 'far_done', anchorId = 7, count = 1 })
+    step(2)
+    farfield.onSwap(swap(7, nextId, kids, { key(1, pi, 8) })); nextId = nextId + 1
+    step(5)
+    return obj(key(1, pi, 8)), kids
+  end
+  local parent, kids = split(40, 3)
+  T.check(visible(parent) and not visible(obj(kids[1])), 'an add never received: the group waits, its old tile shown (no hole)')
+  local m = farfield.takeMissing()
+  T.check(m ~= nil and #m == 1 and m[1] == kids[4], 'the missing add asked for again (far_missing)')
+  T.check(farfield.takeMissing() == nil, '... once')
+  farfield.onTile(tile(7, 0, 81, 17, { z = 101 }))
+  step(3)
+  T.check(not visible(parent) and visible(obj(kids[1])) and visible(obj(kids[4])), 'sent again: the group runs whole')
+  -- the add sent again only after MISSING_WAIT_S (Codex's review of 61fc2e899: the timeout opened the hole again)
+  parent, kids = split(42, 3)
+  T.check(farfield.takeMissing() ~= nil, 'another add missing: asked for')
+  local t0 = farfield._clock()
+  while farfield._clock() - t0 < farfield.MISSING_WAIT_S - 0.5 do step() end
+  T.check(visible(parent) and not visible(obj(kids[1])), 'still waiting just under MISSING_WAIT_S')
+  -- the missing tile's footprint (L0 85, 17) must show ground in every frame from here on
+  local function covered()
+    local x, y = 85.5 * 256, 17.5 * 256
+    for _, ob in ipairs(S.liveOf('TSStatic')) do
+      local sz = ob.fields.shapeName:match('_1_%d+_%d+%.cdae$') and 512 or 256
+      if not ob.hidden and x >= ob.pos.x and x < ob.pos.x + sz and y >= ob.pos.y and y < ob.pos.y + sz then return true end
+    end
+    return false
+  end
+  local holes = 0
+  for _ = 1, 120 do step(); if not covered() then holes = holes + 1 end end
+  T.check(visible(obj(kids[1])) and visible(obj(kids[3])), 'past MISSING_WAIT_S the group runs: its tiles shown')
+  T.check(visible(parent) and parent.pos.z < 100, 'the old tile stays over the missing one, a stand-in sunk under the new tiles')
+  -- sent again late: its own group (the server's regroup after far_missing), then the stand-in goes
+  farfield.onTile(tile(7, 0, 85, 17, { z = 101 }))
+  farfield.onSwap(swap(7, nextId, { kids[4] })); nextId = nextId + 1
+  for _ = 1, 10 do step(); if not covered() then holes = holes + 1 end end
+  T.check(holes == 0, 'no frame without ground over the missing tile (' .. holes .. ' frames)')
+  T.check(visible(obj(kids[4])) and not visible(parent), 'sent again: shown, and the stand-in gone (covered whole)')
+  T.check(farfield.counters().standInsDropped == 1, 'one stand-in dropped')
+end
 T.done('test_farfield_instant')

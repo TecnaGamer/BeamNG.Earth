@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import earthd  # noqa: E402
 import farfield as ff  # noqa: E402
+import genground  # noqa: E402
 import geodesy  # noqa: E402
 import imagery  # noqa: E402
 import netfetch  # noqa: E402
@@ -828,6 +829,7 @@ class SessionTest(MeshHarness):
         far.apply(seen)
         return [m for m in seen if m["type"] == "far_retex"]
 
+    @mock.patch.object(genground, "ON", False)      # (the photos' colour-match regions: BNE_GEN_GROUND=off)
     def test_region_ready_retextures_the_shown_tiles_that_use_it(self):
         far, aid, done, seen, _ = self.start()
         s = self.server

@@ -755,7 +755,9 @@ class StructuresTest(unittest.TestCase):
             j = bw.index(caller)
             self.assertIn("block_arch_raise(", bw[j:j + 400])
         j = bw.index("def _deck_handover(")
-        body = bw[j:j + 6000]
+        # (to the end of _handover_zone, which _deck_handover calls: t1k's skin follow sits between them)
+        z = bw.index("def _handover_zone(")
+        body = bw[j:bw.index("\ndef ", z + 1) if "\ndef " in bw[z + 1:] else len(bw)]
         self.assertIn("heightmap.surface(fr, drawn, xs, ys, keep)", body)
         self.assertIn('roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])', body)
         # (M5: under surface the lattice's lowering is the drop and the ceiling together, from the same ground before)
@@ -840,6 +842,69 @@ class StructuresTest(unittest.TestCase):
             self.assertAlmostEqual(a[2], ter(a[0]), places=3)
             self.assertAlmostEqual(b[2], ter(b[0]), places=3)
 
+    def test_exact_tile_rebuilds_deck_and_box_mouth(self):
+        import blockworker
+        import cdae
+        import deckseat
+        import geotiles
+        import heightmap
+        import roadmesh
+        import roads
+        import roadsys
+
+        tile = geotiles.geobox(65536, 64004)
+        frame = tile.frame
+
+        def ends_at(y):
+            return _ends([([[0.3, y], [60., y]], 4.)], [([[-40., y], [0.3, y]], 4.)])
+
+        bridge, mouth = ends_at(0.2), ends_at(20.2)
+        p, uv, tris, mats = _deck(-5., 40., 4.45, 0.03)
+        floor = p + [0., 20., 0.]
+        ref = floor[tris].reshape(-1, 9)
+        blob = cdae.encode(np.vstack((p, floor)), np.vstack((tris, tris + len(p))), uvs=np.vstack((uv, uv)),
+                           material=[roadmesh.DECK_TOP, roadmesh.DECK_SIDE], tri_materials=np.r_[mats * 0, mats])
+
+        def pre(la, lo):
+            return np.zeros_like(la)
+
+        def unseated(la, lo):
+            x, y, _ = frame.geodetic_to_enu(la, lo, 0.)
+            drops = bridge.drops(x.ravel(), y.ravel()) + mouth.drops(x.ravel(), y.ravel())
+            return -drops.reshape(la.shape)
+
+        pre.elev, pre.unseated = pre, unseated
+        seat = mock.Mock()
+        seat.raises.return_value = {(1, 0): 0.03}
+        seat.tops.return_value = [(1, 0, 0.03)]
+        follow = []
+        with mock.patch.object(roadsys, "CEIL", True), mock.patch.object(deckseat, "ON", True), \
+                mock.patch.object(heightmap, "SQUARE", 1.), mock.patch.object(roads, "MOUTH_HANDOVER", True), \
+                mock.patch.object(blockworker, "_anchor_drawn", return_value=(frame, unseated, None, pre, None)), \
+                mock.patch.object(roadsys, "ends_for_box", return_value=bridge), \
+                mock.patch.object(roads, "mouth_ends", return_value=mouth), mock.patch.object(roads, "mouth_tops", return_value=ref), \
+                mock.patch.object(roads, "mouth_drop", side_effect=AssertionError("mouth drop already included in unseated")), \
+                mock.patch.object(blockworker, "_seat_for", return_value=seat), \
+                mock.patch.object(fast._ef, "roadsys_handover_zone", wraps=fast._ef.roadsys_handover_zone) as zone:
+            out = blockworker._deck_handover(blob, (0., 0., 0.), tile, frame, 0., 1, frame.lat0, frame.lon0, 15, 1/64, follow)
+        self.assertIsNotNone(out)
+        self.assertEqual(len(follow), 1)
+        old, new = follow[0]
+        for centre in (0.2, 20.2):
+            before = old[np.abs(old[:, 0, 1] - centre) < 6.]
+            after = new[np.abs(new[:, 0, 1] - centre) < 6.]
+            self.assertLess(before[:, :, 0].min(), -4.)
+            self.assertGreater(after[:, :, 0].min(), -1.)
+        deck_call, mouth_call = zone.call_args_list
+        self.assertIs(deck_call.kwargs["tops"], seat.tops.return_value)
+        self.assertIsNotNone(deck_call.kwargs["zpre"])
+        self.assertIsNone(deck_call.kwargs["ref_tops"])
+        self.assertIsNone(mouth_call.kwargs["tops"])
+        self.assertIs(mouth_call.kwargs["ref_tops"], ref)
+        np.testing.assert_equal(mouth_call.kwargs["own"], tile.quad)
+        i0, j0 = mouth_call.args[6:8]
+        self.assertAlmostEqual(mouth_call.args[10][20 - j0, 3 - i0], 0.3)
+
     def test_exact_always_for_a_handing_over_deck(self):
         import geotiles
         import roads
@@ -880,6 +945,22 @@ class SurfaceTest(unittest.TestCase):
             self.assertFalse(roadsys.SURFACE)
         importlib.reload(roadsys)
         self.assertFalse(roadsys.SURFACE)
+
+    def test_the_surface_version_moves_the_surface_keys_alone(self):
+        # (t1k, Codex round 2: the round's solve changes a surface network's sections, so a plan made at 19 misses)
+        self.assertGreaterEqual(revisit.ROADSYS_SURFACE_VERSION, 20)
+        keys = {}
+        for ver in (19, revisit.ROADSYS_SURFACE_VERSION):
+            with mock.patch.object(revisit, "ROADSYS_SURFACE_VERSION", ver):
+                for env in ({"BNE_ROADSYS": "surface"}, {}):
+                    with mock.patch.dict(os.environ, env):
+                        if not env:
+                            os.environ.pop("BNE_ROADSYS", None)
+                        revisit._switches.clear()
+                        keys[(ver, bool(env))] = revisit.switches_key()
+        revisit._switches.clear()
+        self.assertNotEqual(keys[(19, True)], keys[(revisit.ROADSYS_SURFACE_VERSION, True)], "a 19 surface plan misses")
+        self.assertEqual(keys[(19, False)], keys[(revisit.ROADSYS_SURFACE_VERSION, False)], "the default's key stays")
 
     def test_keyed_apart_from_structures(self):
         st = revisit.keyed_value("BNE_ROADSYS", "structures")

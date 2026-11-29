@@ -22,14 +22,15 @@ import roadsys
 
 log = logging.getLogger("earthd.tunnelrec")
 
-KERNEL = 636                # earthfast roadsys_square(tunnels=), roadsys_tunnel_kinds / _mouths, tunnel_record_holes (631: mouths dig the approach; 636: lids under a road over the tube kept, tunnel_pins)
+KERNEL = 637                # earthfast roadsys_square(tunnels=), roadsys_tunnel_kinds / _mouths, tunnel_record_holes (631: mouths dig the approach; 636: lids under a road over the tube kept; 637: tunnel_lines, roadsys_pins_legacy)
 JOIN_M = 2.0                # m: two parts' ends this close are one joint of the network (no portal there)
 MOUTH_NEAR_M = 6.0          # m a record portal may lie from a section's end vertex to be that end's
 HOLE_MARGIN_M = 0.5         # m round the tube's footprint the holes reach (tunnel plan 4.4)
 HOLE_OVER_M = 1.0           # m: a square is kept where the vault top + this is under all its corners' ground
 END_PAST_M = 0.5            # m past a portal end the approach's graded ground is read (the hand-over)
 STUB_M = 5.0                # (636) m: a lone mapped tunnel shorter than this is drawn open (solve)
-STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0}
+WAY_STEP_M = 2.0            # (r4) m between the ground samples of the covered-way test (_covered_way)
+STATS = {"networks": 0, "parts": 0, "fallback": 0, "no_square": 0, "unmatched": 0, "wet": 0, "covered_way": 0}
 _lock = threading.Lock()
 
 
@@ -61,18 +62,61 @@ def _runs(kinds):
     return [(a if n == 0 else a - 1, b, kd) for n, (a, b, kd) in enumerate(secs)]
 
 
-def solve(store, comp, pool, ground=None):
-    """{part key: (floor (k,) store frame, sections, subs, holes)} for the network comp (TunnelProfiles' pool), or None
-    for the legacy solve. subs[n] = (kind, tube height, portal ups, mouths, caps) as TunnelProfiles stages them;
-    holes[n] = (reach in from the start portal, from the end portal) (0: no portal there)."""
-    import fast
+def _covered_way(store, keys, pool):
+    """(T1 r4) Is the network keys a covered way at the street's level: every part a service way (a building passage, a
+    car park's lower deck, a lane under a block) that the ground nowhere covers (roads.tunnel_sections, the old solve's
+    own rule, on each part: nothing TUNNEL_OPEN_COVER over the line between its ends), every end, joints too, within
+    TUNNEL_OPEN_COVER of its lowest free end (no joint inside a hill)? The plan's covered roadways (4.2 rows 1-2: the
+    building or the deck over it is the roof) are T4/T5's: the record's tube under a bare-earth ground dug them 6-8 m
+    under their street (Baltimore's building passages, Hofheim's car park under its upper deck): left on the legacy
+    solve, which draws them on the street, its digs with it (builds)."""
     import roads
-    import roadmesh
+    if any(pool[k][0] is None or getattr(pool[k][0], "cls", None) != "service" for k in keys):
+        return False
+    gfn = store._raw_ground if store.raw is not None else store._ground
+    xys = [np.asarray(pool[k][1], np.float64)[:, :2] for k in keys]
+    ends = [(xy[0], xy[-1]) for xy in xys]
+    eg = [np.asarray(gfn(np.stack([xy[0], xy[-1]])), np.float64).reshape(-1) for xy in xys]
+    if not all(np.isfinite(g).all() for g in eg):
+        return False
+
+    def joined(i, e):
+        return any(j != i and float(dnp.hypot(*(q - ends[i][e]))) < JOIN_M for j, pr in enumerate(ends) for q in pr)
+    free = [float(eg[i][e]) for i in range(len(keys)) for e in (0, 1) if not joined(i, e)]
+    if not free:
+        return False
+    top = min(free) + roads.TUNNEL_OPEN_COVER
+    for i, xy in enumerate(xys):
+        if float(eg[i].max()) > top:
+            return False
+        arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy, axis=0).T))]
+        if arc[-1] < 0.5:
+            continue
+        sa = np.unique(np.r_[np.arange(0.0, arc[-1], WAY_STEP_M), arc[-1]])
+        p = np.stack([dnp.interp(sa, arc, xy[:, 0]), dnp.interp(sa, arc, xy[:, 1])], 1)
+        g = np.asarray(gfn(p), np.float64)
+        if not np.isfinite(g).all():
+            return False
+        if np.asarray(roads.tunnel_sections(sa, g)[1]).any():
+            return False
+    return True
+
+
+def _prep(store, comp, pool, count=True):
+    """solve's record reads for the network comp: (keys, lls, lines, sqs, [(feat, tangents, z, kinds, cmin)]), or None
+    when the record does not build it (the legacy solve: a covered way at the street's level (_covered_way), a square
+    not at hand, a vertex on no stroke of its feature, a floor not finite). One test for the solve and for the grading's legacy targets (builds), so the two never differ."""
+    import fast
     fast.require(KERNEL, "roadsys_tunnel_kinds")
     keys = [k for k in sorted(comp, key=str) if len(pool[k][1]) >= 2]
     if not keys:
         return None
-    _count("networks")
+    if count:
+        _count("networks")
+    if _covered_way(store, keys, pool):
+        if count:
+            _count("covered_way")
+        return None
     sf = store.frame
     lls, regs = [], []
     for k in keys:
@@ -88,8 +132,45 @@ def solve(store, comp, pool, ground=None):
     box = [float(allp[:, 0].min()), float(allp[:, 1].min()), float(allp[:, 0].max()), float(allp[:, 1].max())]
     sqs = roadsys._squares_for(fid, frame, box, store.cell_fn, None)
     if any(q is None for q in sqs):
-        _count("no_square")
+        if count:
+            _count("no_square")
         return None
+    per = []
+    for i, k in enumerate(keys):
+        d = lines[i]
+        feat = roadsys.feature(k[0] if isinstance(k, tuple) else k)
+        tg = roadsys._tangents(d)
+        z = np.asarray(fast._ef.roadsys_blend(sqs, d, tg, [feat] * len(d), False), np.float64)
+        kinds, cmin = fast._ef.roadsys_tunnel_kinds(sqs, d, tg, [feat] * len(d))
+        kinds = np.asarray(kinds, np.int64)
+        cmin = np.asarray(cmin, np.float64)
+        if not np.isfinite(z).all() or (kinds == 254).any():
+            if count:
+                _count("unmatched")
+            return None
+        per.append((feat, tg, z, kinds, cmin))
+    return keys, lls, lines, sqs, per
+
+
+def builds(store, comp, pool):
+    """(T1 r4) Does the record build the network comp (solve not None for a dry one)? A fallback (a short or failed
+    square, an unmatched vertex) stays on the legacy solve, so the grading round it takes the squares' targets as
+    without the record, as round a wet one (TunnelProfiles.feature_legacy, roadsys.pins_near legacy)."""
+    return _prep(store, comp, pool, count=False) is not None
+
+
+def solve(store, comp, pool, ground=None):
+    """{part key: (floor (k,) store frame, sections, subs, holes)} for the network comp (TunnelProfiles' pool), or None
+    for the legacy solve. subs[n] = (kind, tube height, portal ups, mouths, caps) as TunnelProfiles stages them;
+    holes[n] = (reach in from the start portal, from the end portal) (0: no portal there)."""
+    import fast
+    import roads
+    import roadmesh
+    got = _prep(store, comp, pool)
+    if got is None:
+        return None
+    keys, lls, lines, sqs, per = got
+    sf = store.frame
     mouths = fast._ef.roadsys_tunnel_mouths(sqs)
     # the network's joints: part ends another part's end meets (no portal, no hole there)
     ends = [(lines[i][0], lines[i][-1]) for i in range(len(keys))]
@@ -107,15 +188,8 @@ def solve(store, comp, pool, ground=None):
     pre = []
     for i, k in enumerate(keys):
         d = lines[i]
-        feat = roadsys.feature(k[0] if isinstance(k, tuple) else k)
-        tg = roadsys._tangents(d)
-        z = np.asarray(fast._ef.roadsys_blend(sqs, d, tg, [feat] * len(d), False), np.float64)
-        kinds, cmin = fast._ef.roadsys_tunnel_kinds(sqs, d, tg, [feat] * len(d))
-        kinds = np.asarray(kinds, np.int64)
-        cmin = np.asarray(cmin, np.float64)
-        if not np.isfinite(z).all() or (kinds == 254).any():
-            _count("unmatched")
-            return None
+        feat, _tg, z, kinds, cmin = per[i]
+        kinds = kinds.copy()
         # a vertex on no covered run (a part's end a hair past its run's): its neighbour's kind
         for j in range(len(kinds)):
             if kinds[j] == 255:

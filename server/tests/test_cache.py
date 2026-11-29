@@ -390,7 +390,8 @@ class LifetimeTest(Base):
         put(self.root, "imagery/eox2016/14/1/0.jpg", MB, T0 - 40 * DAY)
         put(self.root, "imagery/eox2016/14/1/1.jpg", MB, T0 - 10 * DAY)
         put(self.root, "imagery/usgs/16/1/0.jpg", MB, T0 - 400 * DAY)
-        self.assertEqual(cachemod.LIFETIMES, {}, "no source limits caching time today")
+        self.assertEqual([k for k in cachemod.LIFETIMES if not k.startswith("radio/")], [],
+                         "no map source limits caching time today (the radio directories keep their own days)")
         with mock.patch.dict(cachemod.LIFETIMES, {"imagery/eox2016/": 30 * DAY}):
             c = self.make()
         self.assertFalse(exists(self.root, "imagery/eox2016/14/1/0.jpg"))

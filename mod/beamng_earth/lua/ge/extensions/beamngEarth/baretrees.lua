@@ -64,7 +64,8 @@ M.FROST = { airC = -8, depthBin = 3, amount = 0.75 }
 -- or the stock tree (no tint at all: seasonlook leaves these species alone meanwhile, M.tinting).
 M.TINT_STEPS = 4
 M.TINT_SPECIES = { oak = 1, beech = 2, birch = 3 }       -- (seasonlook.SPECIES; the poplars have no season tint)
-M.TINT_VERSION = 1      -- the tinted copies' folder: bump with any change of the copy
+M.TINT_VERSION = 2      -- the tinted copies' folder: bump with any change of the copy (2: one folder for every tint,
+                        -- its name the hash of all of them, written in a fixed order; files named by kind and step)
 -- (the climate's share of the leaf cycle: seasonlook.climateFactor, the anchor's Koppen-Geiger class)
 function M.climateFactor(k) return require('beamngEarth/seasonlook').climateFactor(k) end
 
@@ -145,6 +146,49 @@ function M.fnv(s)
   end
   return string.format('%08x', h % 4294967296)
 end
+
+-- Pure: a JSON text of v with every object's keys sorted (numbers as the game's jsonEncode writes them, %.14g): the
+-- same table gives the same text in every session and on every platform (jsonEncode's order is pairs()'s).
+local function canon(v, out)
+  local t = type(v)
+  if t == 'table' then
+    local n = #v
+    if n > 0 and next(v, n) == nil then
+      out[#out + 1] = '['
+      for i = 1, n do
+        if i > 1 then out[#out + 1] = ',' end
+        canon(v[i], out)
+      end
+      out[#out + 1] = ']'
+    else
+      local keys = {}
+      for k in pairs(v) do keys[#keys + 1] = tostring(k) end
+      table.sort(keys)
+      out[#out + 1] = '{'
+      for i, k in ipairs(keys) do
+        if i > 1 then out[#out + 1] = ',' end
+        canon(k, out)
+        out[#out + 1] = ':'
+        local x = v[k]
+        if x == nil then x = v[tonumber(k)] end
+        canon(x, out)
+      end
+      out[#out + 1] = '}'
+    end
+  elseif t == 'string' then
+    out[#out + 1] = '"' .. v:gsub('[%c"\\]', function(c)
+      return c == '"' and '\\"' or c == '\\' and '\\\\' or string.format('\\u%04x', c:byte())
+    end) .. '"'
+  elseif t == 'number' then
+    out[#out + 1] = (v * 0 == 0) and string.format('%.14g', v) or (v > 0 and '9e999' or '-9e999')
+  elseif t == 'boolean' then
+    out[#out + 1] = tostring(v)
+  else
+    out[#out + 1] = 'null'
+  end
+  return out
+end
+function M.canonJson(v) return table.concat(canon(v, {})) end
 
 -- Pure: the materials' signature (8 hex digits, FNV-1a over their fields in a fixed order): a change of a factor, the
 -- alphaRef or a texture name gives the copies a new folder, so their far imposters are baked again with it.
@@ -368,16 +412,17 @@ local latchedAt, reported = nil, false      -- when (os.clock), and its log line
 local inputs = {}       -- mode, lat, snow, state, koppen: the latch's
 local copies = {}       -- stock shape -> its copy's path, or false (none possible)
 local tints = nil       -- the latch's tints (M.tintsFor), nil before it
-local tintRoot = nil    -- the tinted copies' folder for them (its materials loaded), false: none possible
-local tcopies = {}      -- stock shape (| kind step) -> its tinted copy's path, or false
+local tintRoot = nil    -- the tinted copies' folder, every tint's (its materials loaded this level), false: none possible
+local tcopies = {}      -- stock shape | kind step -> its tinted copy's path, or false
 local leaf = nil        -- the leaf cycle's calendar taken (anchor_ready.leaf), nil: the season's amount
 local leafD = nil       -- the (northern-equivalent) day its trees are drawn for
 M.stats = { copied = 0, bare = 0, kept = 0, failed = 0, stock = {}, tinted = 0 }  -- (stock: shapes with no copy possible)
 
+M.SHAPES = '/temp/beamngEarth/shapes/'
 local function root()
   if not M.ROOT then
     local b = tostring(rawget(_G, 'beamng_versionb') or rawget(_G, 'beamng_version') or 'x'):gsub('[^%w%.]', '_')
-    M.ROOT = '/temp/beamngEarth/shapes/bare_v' .. M.VERSION .. '_' .. M.signature() .. '_' .. b .. '/'
+    M.ROOT = M.SHAPES .. 'bare_v' .. M.VERSION .. '_' .. M.signature() .. '_' .. b .. '/'
   end
   return M.ROOT
 end
@@ -457,7 +502,7 @@ function M.map(shape, rank)
     if inputs.mode == 'auto' and not inputs.lat then return shape end      -- (no anchor yet: none placed anyway)
     local doy, f = tonumber(os.date('*t').yday), M.climateFactor(inputs.koppen)
     latched = M.amountFor(inputs.mode, doy, inputs.lat, inputs.snow, inputs.state, f)
-    tints, tintRoot, tcopies = M.tintsFor(inputs.mode, doy, inputs.lat, f), nil, {}
+    tints = M.tintsFor(inputs.mode, doy, inputs.lat, f)    -- (their copies in the one tint folder: kept, see tintFolder)
     local tl = {}
     for s, tn in pairs(tints) do tl[#tl + 1] = s .. ' ' .. tn.step end
     table.sort(tl)
@@ -478,12 +523,25 @@ function M.map(shape, rank)
   return c
 end
 
--- The tinted copies' folder for the latch's tints, its materials written and loaded (once per latch, before any copy
+-- Pure: the tinted copies' folder for the materials' text (M.canonJson of every tint's clones) in the game build b.
+function M.tintDir(text, b)
+  return M.SHAPES .. 'tint_v' .. M.TINT_VERSION .. '_' .. M.fnv(text) .. '_' .. tostring(b or 'x') .. '/'
+end
+-- Pure: a stock shape's tinted copy in dir at a tint (its kind and step): one file per shape and tint, the same in a
+-- latch and in the leaf cycle.
+function M.tintFile(dir, shape, kind, step) return dir .. shape:match('[^/]+$') .. '_' .. kind .. step .. '.cdae' end
+
+-- The tinted copies' folder, its materials written (only when they differ) and loaded (once a level, before any copy
 -- in it loads: a shape whose materials do not resolve bakes a no-texture imposter, kept for good); false: none possible.
-local function tintFolder()
-  if tintRoot ~= nil then return tintRoot end
-  tintRoot = false
-  local list = leaf and M.leafTints() or tints     -- (the leaf cycle: every kind and step, one folder for good)
+-- One folder holds every tint the season or the leaf cycle can ask for (M.leafTints: each species' spring, autumn and
+-- winter tints at every step), named by the hash of all their clones: a latch elsewhere, another day or the leaf
+-- cycle's calendar arriving after a latch reuse the copies and the far imposters the engine baked from them. (Before:
+-- a folder per latch's tint set, and another for the leaf cycle, so the same oak at the same winter tint was copied
+-- and its imposter baked again in each, a 1-2 s stall per shape: the 2026-11-28 drive's 41 bakes.)
+local planned = nil     -- { text, dir } of every tint's clones (the stock material files read once a session), false
+local function tintPlan()
+  if planned ~= nil then return planned end
+  planned = false
   local stock = {}
   for sp in pairs(M.TINT_SPECIES) do
     for _, f in ipairs(M.FOLDERS) do
@@ -493,11 +551,19 @@ local function tintFolder()
       end
     end
   end
-  local mats = M.tintMaterials(list, stock)
+  local mats = M.tintMaterials(M.leafTints(), stock)
   if next(mats) == nil then return false end
-  local text = jsonEncode(mats)
+  local text = M.canonJson(mats)
   local b = tostring(rawget(_G, 'beamng_versionb') or rawget(_G, 'beamng_version') or 'x'):gsub('[^%w%.]', '_')
-  local dir = '/temp/beamngEarth/shapes/tint_v' .. M.TINT_VERSION .. '_' .. M.fnv(text) .. '_' .. b .. '/'
+  planned = { text, M.tintDir(text, b) }
+  return planned
+end
+local function tintFolder()
+  if tintRoot ~= nil then return tintRoot end
+  tintRoot = false
+  local plan = tintPlan()
+  if not plan then return false end
+  local text, dir = plan[1], plan[2]
   FS:directoryCreate(dir)
   local mat = dir .. 'tints.materials.json'
   if readFile(mat) ~= text then writeFile(mat, text) end
@@ -506,19 +572,25 @@ local function tintFolder()
   return dir
 end
 
--- The tinted copy of a stock shape of a tinted species (made once per tint: kept in the user folder), or nil; kind and
--- step: the leaf cycle's tint, else the latch's for the species.
+-- The tinted copy of a stock shape of a tinted species (made once per shape and tint: kept in the user folder, never
+-- written again while it is there, so the far imposter baked from it stays newer), or nil; kind and step: the leaf
+-- cycle's tint, else the latch's for the species.
 function M._tintCopyOf(shape, sp, kind, step)
-  local key = kind and (shape .. '|' .. kind .. step) or shape
+  if not kind then
+    local tn = tints and tints[sp]
+    if not tn then return nil end
+    kind, step = tn.kind, tn.step
+  end
+  if not M.TINT_SPECIES[sp] then return nil end
+  local key = shape .. '|' .. kind .. step
   local c = tcopies[key]
   if c ~= nil then return c or nil end
   tcopies[key] = false
-  local tn = kind and M.TINT_SPECIES[sp] and { kind = kind, step = step } or (not kind and tints and tints[sp])
-  local dir = tn and tintFolder()
+  local dir = tintFolder()
   if not dir then return nil end
   local renames = {}
-  for _, old in ipairs(M.leafNames(sp)) do renames[old] = { M.tintName(old, tn.step, tn.kind) } end
-  local out = dir .. shape:match('[^/]+$') .. (kind and ('_' .. kind .. step) or '') .. '.cdae'
+  for _, old in ipairs(M.leafNames(sp)) do renames[old] = { M.tintName(old, step, kind) } end
+  local out = M.tintFile(dir, shape, kind, step)
   if not FS:fileExists(out) then
     local bytes = M.patchCdae(readBin(shape .. '.cdae'), renames)
     if not bytes then return nil end        -- (no leaf cards: the stock shape, untinted as its far picture)
@@ -570,7 +642,7 @@ function M.reportLine()
   local imp = 0
   if FS and FS.findFiles and M.ROOT then
     for _, dir in ipairs({ M.ROOT, '/temp' .. M.ROOT }) do
-      local ok, files = pcall(FS.findFiles, FS, dir, '*imposter*', -1, true, false)
+      local ok, files = pcall(FS.findFiles, FS, dir, '*imposter*', 0, true, false)
       if ok and type(files) == 'table' then imp = imp + #files end
     end
   end
@@ -583,6 +655,28 @@ function M.reportLine()
     inputs.lat and string.format('%.2f', inputs.lat) or '-', tostring(inputs.koppen), M.stats.bare, M.stats.kept,
     M.stats.tinted, #tl > 0 and table.concat(tl, ', ') or 'none', M.stats.copied, M.stats.failed, imp,
     #M.stats.stock > 0 and table.concat(M.stats.stock, ' ', 1, math.min(#M.stats.stock, 6)) or '-')
+end
+
+-- A season check processes at most one batch. Keep the session state across level changes.
+M.CLEAN_PER_STEP = 24
+local clean       -- coroutine, or false once finished or failed
+function M.cleanStep()
+  if clean == nil then
+    clean = coroutine.create(function()
+      local cache = require('beamngEarth/treecachecleanup')
+      local plan = tintPlan()
+      local removed = cache.sweep(M.SHAPES, root():match('([^/]+)/$'), plan and plan[2]:match('([^/]+)/$'),
+        M.CLEAN_PER_STEP)
+      if removed > 0 then
+        log('I', 'beamngEarth.baretrees', 'removed ' .. removed .. ' files of old tree copy folders')
+      end
+    end)
+  end
+  if clean then
+    local ok, err = coroutine.resume(clean)
+    if not ok or coroutine.status(clean) == 'dead' then clean = false end
+    if not ok then log('W', 'beamngEarth.baretrees', 'tree cache cleanup stopped: ' .. tostring(err)) end
+  end
 end
 
 -- seasonlook.lua's check (in our level): the season's mode, and winter back on in a level started again.
@@ -598,6 +692,7 @@ function M.resume(mode)
       if net.isConnected() then net.send({ type = 'perf_log', lines = { line } }) end
     end)
   end
+  if active and clean ~= false then M.cleanStep() end
 end
 -- The anchor's latitude (seasonlook.lua, as it changes): a place this much farther north or south (a teleport; the
 -- level starts at one place and the player is sent to another) takes its own amount from its next tree on.
@@ -617,7 +712,6 @@ function M.setLeaf(l)
   if type(l) ~= 'table' or type(l.cal) ~= 'table' or type(l.cal[2]) ~= 'table' then return end
   local function off(a, b, i) return math.abs((tonumber(a.cal[2][i]) or 0) - (tonumber(b.cal[2][i]) or 0)) end
   if leaf == nil or off(l, leaf, 1) >= M.RELEAF_DAYS or off(l, leaf, 6) >= M.RELEAF_DAYS then
-    if leaf == nil then tintRoot, tcopies = nil, {} end     -- (the leaf cycle's tint folder from now on)
     leaf, leafD = l, nil
   end
 end
@@ -648,6 +742,7 @@ function M._setDay(d) leafD = d end
 
 function M._reset()      -- (tests)
   active, latched, inputs, copies = false, nil, {}, {}
+  planned, clean = nil, nil
   tints, tintRoot, tcopies = nil, nil, {}
   leaf, leafD = nil, nil
   M.ROOT = nil

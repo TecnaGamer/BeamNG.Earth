@@ -388,6 +388,11 @@ class DeckBoundaryTest(unittest.TestCase):
             self.assertFalse(np.array_equal(skew[1][skew[2]], result[1][result[2]]))
             drawn_skew = tops(False)
             np.testing.assert_array_equal(skew[1][skew[2]], drawn_skew[1][drawn_skew[2]])
+            # The drawing call hands the matched skewed ends on (rs_skews: the ground roads' ends cut along them).
+            roadsys.clear_memory()
+            faces = roadsys._deck_faces(self.frame, exact, bridges, list(cells.values()), None, None)
+            self.assertIsNotNone(faces)
+            self.assertTrue(faces[0][0]["rs_skews"], "the skewed end reaches the ground roads")
             crossing.clear()
             square = tops(True)
             np.testing.assert_array_equal(square[1][square[2]], result[1][result[2]])

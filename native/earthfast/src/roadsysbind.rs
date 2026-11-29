@@ -305,15 +305,37 @@ impl RoadsysSquare {
         Ok(out)
     }
 
-    /// (636, T1) per line of pins(), in its order: (the weight with the tunnel fade, the lows without the record's mouths:
-    /// the line as a tunnel left off the record has it; the nearest tunnel range on its stroke: its map feature ("" none),
-    /// the distance along to it, its nearest end (x, y)).
+    /// (637, T1 r5) per line of pins(), in its order, what roadsys_pins_legacy needs to leave any of its stroke's tunnels
+    /// off the record, each on its own: (the weight before any tunnel fade, the distance along to the nearest low that
+    /// is not a record mouth (inf: none), the stroke's hand-over reach, [(each tunnel range on the stroke: its map
+    /// feature, the distance along from the line to it, the line's nearest end of it (x, y), per point the distance
+    /// along to the range, to its record mouths (inf: none))]). Empty lists without the record.
     #[allow(clippy::type_complexity)]
-    fn tunnel_pins<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, String, f64, (f64, f64))> {
+    fn tunnel_lines<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, f64,
+                                                         Vec<(String, f64, (f64, f64), Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>)> {
         roadsys::square::pins(&self.sq).into_iter()
-            .map(|p| (PyArray1::from_vec(py, p.w_leg), PyArray1::from_vec(py, p.low_leg), p.tfeat, p.tdist, (p.tp[0], p.tp[1])))
+            .map(|p| (PyArray1::from_vec(py, p.wf), PyArray1::from_vec(py, p.dbase), p.hand_m,
+                      p.tuns.into_iter().map(|u| (u.feat, u.dist, (u.p[0], u.p[1]), PyArray1::from_vec(py, u.dt), PyArray1::from_vec(py, u.dm))).collect()))
             .collect()
     }
+}
+
+/// (637, T1 r5) A pin line's (weight, low) with the tunnels flagged in legacy left off the record, each tunnel on its
+/// own (roadsys square.rs legacy_weights; the arrays from RoadsysSquare.tunnel_lines, cut alike).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn roadsys_pins_legacy<'py>(py: Python<'py>, wf: PyReadonlyArray1<'py, f64>, dbase: PyReadonlyArray1<'py, f64>, hand_m: f64,
+                                dts: Vec<PyReadonlyArray1<'py, f64>>, dms: Vec<PyReadonlyArray1<'py, f64>>, legacy: Vec<bool>)
+                                -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let (wf, dbase) = (wf.as_slice()?, dbase.as_slice()?);
+    let dts: Vec<&[f64]> = dts.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
+    let dms: Vec<&[f64]> = dms.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
+    if dbase.len() != wf.len() || dts.len() != legacy.len() || dms.len() != legacy.len()
+        || dts.iter().chain(dms.iter()).any(|a| a.len() != wf.len()) {
+        return Err(PyValueError::new_err("roadsys_pins_legacy: inconsistent lengths"));
+    }
+    let (w, low) = roadsys::square::legacy_weights(wf, dbase, hand_m, &dts, &dms, &legacy);
+    Ok((PyArray1::from_vec(py, w), PyArray1::from_vec(py, low)))
 }
 
 /// The square's window (its read box in the region frame) and the squares whose weight reaches a box.
@@ -684,10 +706,6 @@ pub fn roadsys_handover_input<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds
     Ok(PyBytes::new(py, &roadsys::handover::encode_input(b, gr, tu, &soup, top, &g, tile_uv, sk.as_ref())))
 }
 
-/// (M3) A deck's shape rebuilt round its ground ends on one anchor's terrain lattice (handover.rs zone): positions
-/// (n, 3) and uvs (n, 2) in the anchor's world, triangles (m, 3), their materials (m,), the top's material; the lattice
-/// from node (i0, j0) at square s, its quantised heights z and drops (ny, nx); tile_uv m per texture repeat of the
-/// zone's polygons. Returns (positions, uvs, triangles, materials, stats JSON).
 /// (666) The abutment's seat as the hand-over decides it (handover.rs seat_plan): on the UNSEATED lattice (z, drop:
 /// the anchor's terrain lattice from node (i0, j0) at square s, quantised as the terrain is, and its lowering) and the
 /// drawn deck (positions (n, 3), triangles (m, 3), their materials (m,), the top's material), the lattice nodes the
@@ -708,22 +726,39 @@ pub fn roadsys_seat_plan<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p:
         tops.into_iter().map(|((i, j), zz)| (i, j, zz.unwrap_or(f64::NAN))).collect()))
 }
 
+/// (M3) A deck's shape rebuilt round its ground ends on one anchor's terrain lattice (handover.rs zone): positions
+/// (n, 3) and uvs (n, 2) in the anchor's world, triangles (m, 3), their materials (m,), the top's material; the lattice
+/// from node (i0, j0) at square s, its quantised heights z and drops (ny, nx); tile_uv m per texture repeat of the
+/// zone's polygons. Returns (positions, uvs, triangles, materials, stats JSON).
+/// (654) ref_tops (k, 9: three points a face) and own (the tile's quad, [[x, y]; 4]): handover.rs ZoneRef, the
+/// underwater boxes' mouths (a tile's piece of a floor slab handed over as the whole slab is).
 #[pyfunction]
-#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, zpre=None, tops=None))]
+#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, ref_tops=None, own=None, *, zpre=None, tops=None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                                   t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64, s: f64,
                                   z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64,
+                                  ref_tops: Option<PyReadonlyArray2<'py, f64>>, own: Option<[[f64; 2]; 4]>,
                                   zpre: Option<PyReadonlyArray2<'py, f64>>, tops: Option<Vec<(i64, i64, f64)>>)
                                   -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, String)> {
     let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv, zpre.as_ref())?;
     let e = &ends.ends;
     // (666: the seat plan's own tops: the mesh decides by them, roadsys_seat_plan's)
     let tm: Option<roadsys::handover::Tops> = tops.map(|v| v.into_iter().map(|(i, j, zz)| ((i, j), if zz.is_finite() { Some(zz) } else { None })).collect());
-    let (out, st) = py.detach(move || match &tm {
-        Some(tm) => roadsys::handover::zone_tops(&soup, top, e, &g, tile_uv, tm),
-        None => roadsys::handover::zone(&soup, top, e, &g, tile_uv),
-    });
+    let zr = if ref_tops.is_some() || own.is_some() {
+        let mut tops = Vec::new();
+        if let Some(r) = &ref_tops {
+            let a = r.as_array();
+            if a.ncols() != 9 { return Err(PyValueError::new_err("roadsys_handover_zone: ref_tops must be (k, 9)")); }
+            for k in 0..a.nrows() {
+                if (0..9).any(|c| !a[[k, c]].is_finite()) { continue; }
+                let f = |c: usize| [a[[k, 3 * c]], a[[k, 3 * c + 1]], a[[k, 3 * c + 2]]];
+                tops.push([f(0), f(1), f(2)]);
+            }
+        }
+        Some(roadsys::handover::ZoneRef { tops, own })
+    } else { None };
+    let (out, st) = py.detach(move || roadsys::handover::zone_ref_tops(&soup, top, e, &g, tile_uv, zr.as_ref(), tm.as_ref()));
     let np_ = out.p.len();
     let mut pp = numpy::ndarray::Array2::<f64>::zeros((np_, 3));
     let mut uu = numpy::ndarray::Array2::<f64>::zeros((np_, 2));
@@ -857,6 +892,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RoadsysSquare>()?;
     m.add_function(wrap_pyfunction!(roadsys_square_window, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_squares_of_box, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_pins_legacy, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_square, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_deck_depth, m)?)?;

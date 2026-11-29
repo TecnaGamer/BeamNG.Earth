@@ -1,0 +1,479 @@
+{
+ "bne_pp_boiler": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_boiler",
+  "name": "bne_pp_boiler",
+  "version": 1.5
+ },
+ "bne_pp_boiler_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_boiler_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_boiler_old",
+  "name": "bne_pp_boiler_old",
+  "version": 1.5
+ },
+ "bne_pp_cells": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_cells.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_cells",
+  "name": "bne_pp_cells",
+  "version": 1.5
+ },
+ "bne_pp_cells_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_cells_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_cells_old",
+  "name": "bne_pp_cells_old",
+  "version": 1.5
+ },
+ "bne_pp_clad": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_clad.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_clad",
+  "name": "bne_pp_clad",
+  "version": 1.5
+ },
+ "bne_pp_clad_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_clad_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_clad_old",
+  "name": "bne_pp_clad_old",
+  "version": 1.5
+ },
+ "bne_pp_coal": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_coal.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_coal",
+  "name": "bne_pp_coal",
+  "version": 1.5
+ },
+ "bne_pp_coal_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_coal_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_coal_old",
+  "name": "bne_pp_coal_old",
+  "version": 1.5
+ },
+ "bne_pp_dark": {
+  "Stages": [
+   {
+    "baseColorFactor": [
+     0.05,
+     0.05,
+     0.05,
+     1
+    ],
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "doubleSided": true,
+  "mapTo": "bne_pp_dark",
+  "name": "bne_pp_dark",
+  "version": 1.5
+ },
+ "bne_pp_dome": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_dome.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_dome",
+  "name": "bne_pp_dome",
+  "version": 1.5
+ },
+ "bne_pp_dome_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_dome_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_dome_old",
+  "name": "bne_pp_dome_old",
+  "version": 1.5
+ },
+ "bne_pp_fgd": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_fgd.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_fgd",
+  "name": "bne_pp_fgd",
+  "version": 1.5
+ },
+ "bne_pp_fgd_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_fgd_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_fgd_old",
+  "name": "bne_pp_fgd_old",
+  "version": 1.5
+ },
+ "bne_pp_light": {
+  "Stages": [
+   {
+    "baseColorFactor": [
+     1.0,
+     0.06,
+     0.03,
+     1
+    ],
+    "emissiveFactor": [
+     1.0,
+     0.06,
+     0.03
+    ],
+    "glow": true,
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "castShadows": false,
+  "class": "Material",
+  "mapTo": "bne_pp_light",
+  "name": "bne_pp_light",
+  "version": 1.5
+ },
+ "bne_pp_rail": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_rail.color.dds",
+    "metallicFactor": 0.6,
+    "roughnessFactor": 0.5
+   },
+   {},
+   {},
+   {}
+  ],
+  "alphaRef": 100,
+  "alphaTest": true,
+  "castShadows": false,
+  "class": "Material",
+  "doubleSided": true,
+  "mapTo": "bne_pp_rail",
+  "name": "bne_pp_rail",
+  "version": 1.5
+ },
+ "bne_pp_roof": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_roof.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_roof",
+  "name": "bne_pp_roof",
+  "version": 1.5
+ },
+ "bne_pp_roof_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_roof_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_roof_old",
+  "name": "bne_pp_roof_old",
+  "version": 1.5
+ },
+ "bne_pp_stack": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_stack.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_stack",
+  "name": "bne_pp_stack",
+  "version": 1.5
+ },
+ "bne_pp_stack_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_stack_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_stack_old",
+  "name": "bne_pp_stack_old",
+  "version": 1.5
+ },
+ "bne_pp_steel": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_steel.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_steel",
+  "name": "bne_pp_steel",
+  "version": 1.5
+ },
+ "bne_pp_steel_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_steel_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_steel_old",
+  "name": "bne_pp_steel_old",
+  "version": 1.5
+ },
+ "bne_pp_tank": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_tank.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_tank",
+  "name": "bne_pp_tank",
+  "version": 1.5
+ },
+ "bne_pp_tank_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_tank_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_tank_old",
+  "name": "bne_pp_tank_old",
+  "version": 1.5
+ },
+ "bne_pp_tower": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_tower.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "doubleSided": true,
+  "mapTo": "bne_pp_tower",
+  "name": "bne_pp_tower",
+  "version": 1.5
+ },
+ "bne_pp_tower_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_tower_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "doubleSided": true,
+  "mapTo": "bne_pp_tower_old",
+  "name": "bne_pp_tower_old",
+  "version": 1.5
+ },
+ "bne_pp_trafo": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_trafo.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_trafo",
+  "name": "bne_pp_trafo",
+  "version": 1.5
+ },
+ "bne_pp_trafo_old": {
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/power_plants/kit/bne_pp_trafo_old.color.dds",
+    "metallicFactor": 0,
+    "roughnessFactor": 0.95
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_trafo_old",
+  "name": "bne_pp_trafo_old",
+  "version": 1.5
+ },
+ "bne_pp_water": {
+  "Stages": [
+   {
+    "baseColorFactor": [
+     0.1,
+     0.14,
+     0.16,
+     1
+    ],
+    "metallicFactor": 0,
+    "roughnessFactor": 0.15
+   },
+   {},
+   {},
+   {}
+  ],
+  "class": "Material",
+  "mapTo": "bne_pp_water",
+  "name": "bne_pp_water",
+  "version": 1.5
+ }
+}

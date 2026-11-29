@@ -610,11 +610,15 @@ end
 -- The modding API's rebased event (api.lua, 1.7): the world's origin moved from the anchor `old` (nil: the first one)
 -- to st.anchor, so an add-on's own game coordinates are stale and it converts them again (api.toGame). Said right
 -- after st.anchor changed, in the frame that moved the world.
+-- (1.13: the two frames kept for api.fromOldFrame, and the distance between the origins: the ECEF chord, m)
 function M._apiRebased(old, purpose)
   local api = rawget(_G, 'beamngEarth_api')
   if not (api and api._event and st.anchor) then return end
+  if api._setFrames then pcall(api._setFrames, old, st.anchor) end
+  local a, dist = st.anchor, nil
+  if old and old.ox and a.ox then dist = math.sqrt((old.ox - a.ox) ^ 2 + (old.oy - a.oy) ^ 2 + (old.oz - a.oz) ^ 2) end
   pcall(api._event, 'rebased', { lat = st.anchor.lat, lon = st.anchor.lon, oldLat = old and old.lat or nil,
-    oldLon = old and old.lon or nil, anchorId = st.anchorId, purpose = purpose })
+    oldLon = old and old.lon or nil, anchorId = st.anchorId, purpose = purpose, distance = dist })
 end
 
 local function commitTeleport(msg)
@@ -681,6 +685,7 @@ local function commitTeleport(msg)
                                     -- leafcycle.py, only with BNE_LEAF_CYCLE; baretrees.lua's trees by their own dates)
   trees.reanchor(st.anchor)       -- (the geotiles it has: placed into the new world; the server drops the far ones)
   require('beamngEarth/turbinestream').reanchor(st.anchor)
+  M._plantstream().reanchor(st.anchor)
   roads.replace(st.anchor, msg.anchorId)     -- (road geotiles too: roads.lua)
   st.anchorSession, st.resync = st.sessionId, false
   mpanchor.announceOwn(msg.lat, msg.lon)
@@ -721,6 +726,10 @@ local function finishRebase()
   pumpjacks.transform(xf)
   require('beamngEarth/windturbines').transform(xf)
   require('beamngEarth/turbinestream').reanchor(rb.newAnchor)
+  -- (the plumes moved with the world first, billows and all; then the plants and their sources placed again from
+  -- their geotiles' frames: the same places, so the plumes keep their state)
+  do local pl = package.loaded['beamngEarth/plumes']; if pl then pl.transform(xf) end end
+  M._plantstream().reanchor(rb.newAnchor)
   nightlights.transform(xf)
   gasstations.transform(xf)
   -- road geotiles: their content placed exactly into the new anchor (its rows' modules after their transforms above),
@@ -1309,6 +1318,8 @@ local function onMessage(msg)
       farPack = roads.FAR_PACK,        -- (and the far buildings past the road geotiles' as a pack a square: roads.lua)
       farHz = roads.FAR_HZ,            -- (and the horizon ring's tall buildings past the skyline: roads.lua 'H')
       turbineGeo = require('beamngEarth/turbinestream').PROTOCOL,
+      -- (the power plants' geotiles: plantstream.lua / plumes.lua, only with the "Power plants" setting on)
+      plantGeo = M.powerPlantsOn() and require('beamngEarth/plantstream').PROTOCOL or nil,
       globalFar = farfield.GLOBAL_FAR,    -- (and the far field from level 3 up as global tiles: farfield.lua)
       trafficVisuals = M._trafficvisuals.PROTO,
       -- (the game's own user folder: the server checks it writes its files there, GitHub #770)
@@ -1362,6 +1373,7 @@ local function onMessage(msg)
       pcall(beamngEarth_settings.serverPrivacy, msg.privacyRegion, msg.telemetryConsent)
     end
     st.sessionId = msg.sessionId
+    terrain.setWetReady(msg.wetPacks)     -- (the wet terrain packs the server has: dry until they are there)
     -- the start-time values of the settings the server reads only at its start, and whether its launcher starts it
     -- again (the settings page's "Restart world server": srvrestart.lua); a restart under way: the new server
     st.startSettings = type(msg.startSettings) == 'table' and msg.startSettings or nil
@@ -1387,6 +1399,7 @@ local function onMessage(msg)
       -- (road geotiles stay: the new session's content with the same hash keeps them, the rest go once far or old)
       roads.newSession()
       require('beamngEarth/turbinestream').reset() -- the new server does not own the previous far tile keys
+      require('beamngEarth/plantstream').reset()
       roadsSession = msg.sessionId
     end
     roads.prewarm(msg.prewarm)  -- the materials of the server's shapes set up now, not at their first tile
@@ -1670,6 +1683,8 @@ local function onMessage(msg)
     if w and w.onWeather then w.onWeather(msg) end
   elseif t == 'audio_state' then
     require('beamngEarth/liveaudio').onAudioState(msg) -- live weather sounds (server liveaudio.py): the synth's state
+  elseif t == 'wet_packs' then
+    terrain.setWetReady(msg.ready)        -- (the wet terrain packs now on disk: the wanted wet step from the next swap)
   elseif t == 'snowstate' then
     -- winter grip (server snow.py, BNE_WINTER only): winter.lua loads with the first one (nothing of it runs before)
     M._winter = M._winter or require('beamngEarth/winter')
@@ -1727,6 +1742,15 @@ local function onMessage(msg)
     require('beamngEarth/turbinestream').onTile(msg, st.anchor, st.sessionId)
   elseif t == 'turbines_drop' then
     require('beamngEarth/turbinestream').onDrop(msg)
+  elseif t == 'plants_tile' then             -- power plants (plantstream.lua; server powerplants.py)
+    if M.powerPlantsOn() then M._plantstream().onTile(msg, st.anchor, st.sessionId) end
+  elseif t == 'plants_drop' then
+    M._plantstream().onDrop(msg)
+  elseif t == 'plants_result' then           -- the map's power plant layer (settings.uiPlants)
+    if msg.id then
+      M._plantResults = M._plantResults or {}
+      M._plantResults[msg.id] = { items = msg.items or {}, error = msg.error }
+    end
   elseif t == 'bldfar_tile' then
     -- far buildings (server buildings.far_tile, --buildings on): render-only, roads.lua
     roads.onFarTile(msg, st.anchorId)
@@ -1763,6 +1787,9 @@ local function onMessage(msg)
   elseif t == 'towns_result' then            -- the modding API's towns (api.lua; server placenames.py)
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._onTowns then api._onTowns(msg) end
+  elseif t == 'ground_result' then           -- the land's heights past the block (ground.lua; server earthd ground)
+    local gm = package.loaded['beamngEarth/ground']
+    if gm and gm.onResult then gm.onResult(msg) end
   elseif t == 'place_previews_ready' then      -- the level select's place pictures are there (levelinfo.lua)
     pcall(places.syncLevel)
   elseif t == 'random_place_result' then
@@ -2160,6 +2187,11 @@ local function updateWorld(dt)
       frameMs = fMean and math.floor(fMean * 10 + 0.5) / 10 or nil,
       frameMaxMs = fMax and math.floor(fMax * 10 + 0.5) / 10 or nil,
       cam = c and { x = c.x, y = c.y, z = c.z, fx = c.fx, fy = c.fy, fz = c.fz, fovDeg = c.fovDeg, h = c.h } or nil })
+    -- far tiles a swap named that never came: asked for again (farfield.groupReady; earthd Connection.far_missing)
+    if farfield.takeMissing and farfield.session() == st.sessionId then
+      local miss = farfield.takeMissing()
+      if miss then net.send({ type = 'far_missing', anchorId = farfield.anchorId(), keys = miss }) end
+    end
   end
 
   -- a resync the server could not build (anchor_error: offline, never visited) is asked again
@@ -2735,6 +2767,8 @@ local function noteHitch(frameMs)
       for i = 1, math.min(6, #arr) do h.engine[arr[i][1]] = math.floor(arr[i][2] * 10 + 0.5) / 10 end
     end
   end
+  local okU, unit = pcall(farfield.takeSlowUnit)
+  if okU and unit then h.unit = unit end                    -- (a slow far unit's name: perflog.lua)
   hitches[#hitches + 1] = h
   if #hitches > M.HITCH_KEEP then table.remove(hitches, 1) end
   return h
@@ -3075,6 +3109,13 @@ local function onUpdate(dtReal, dtSim)
     end
     return
   end
+  do    -- (the land's heights a mod asked for past the block: sent while any wait, ground.lua)
+    local gm = package.loaded['beamngEarth/ground']
+    if gm and gm.dirty then
+      local ok, err = pcall(gm.flush)
+      if not ok then gm.dirty = false; log('W', 'beamngEarth', 'ground heights: ' .. tostring(err)) end
+    end
+  end
   do
     local prof = require('beamngEarth/profiler')
     prof.update(frameMs0, marks, st.inOurLevel, net.isConnected(), net.send, prof.enabled and M.heldReason() or nil)
@@ -3270,8 +3311,15 @@ local function onUpdate(dtReal, dtSim)
     gov.farWait = farfield.importWaiting()
     roads.update(gov, st.anchorId, st.player, M.viewAway(), st.anchor, dtSim or dtReal, dtReal)
     gasstations.update(gov)
+    do      -- power plants: nothing while none is held / the plumes have no source (plantstream.lua, plumes.lua)
+      local ps, pl = package.loaded['beamngEarth/plantstream'], package.loaded['beamngEarth/plumes']
+      local c = st.cam
+      if c and ps and ps.active() then ps.update(os.clockhp(), c.x, c.y) end
+      if c and pl and pl.active() then pl.update(dtReal, c.x, c.y, c.z) end
+    end
     t = mark('roads', t)
-    farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player)
+    local rebasePending = st.rebasing ~= nil or (st.pending ~= nil and st.pending.purpose ~= 'teleport')
+    farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)
     t = mark('far', t)
     sea.update(st.anchorId, st.player)
     -- the trees' own Lua time a frame (trees.lua FRAME_MS), more while the world loads, none in a heavy frame or the
@@ -3281,11 +3329,14 @@ local function onUpdate(dtReal, dtSim)
     do
       local m0, r0 = trees.made, trees.removed
       -- (within what the governor's frame cap leaves, TREES_MIN_MS at least: governor.lua roomLeft)
-      local treeMs = (gov.blocked or gov:isHeavyFrame()) and 0
-        or (gov.loading and trees.LOADING_FRAME_MS or trees.FRAME_MS)
+      -- (12 ms only in a real cover; a plain stop gets the middle STOP_FRAME_MS, FRAME_MS after a frame over 16 ms)
+      local treeMs = trees.FRAME_MS
+      if cover then treeMs = trees.LOADING_FRAME_MS
+      elseif gov.loading and not (gov.w1 and gov.w1 > trees.STOP_SLOW_FRAME_MS) then treeMs = trees.STOP_FRAME_MS end
+      if gov.blocked or gov:isHeavyFrame() then treeMs = 0 end
       if treeMs > 0 and M._cover.GOV then treeMs = math.min(treeMs, math.max(M._cover.TREES_MIN_MS, gov:roomLeft())) end
       local tt0 = hitchClock()
-      trees.update(st.anchorId, st.player, M.viewAway(), treeMs, cover or (not gov.farCap and gov.loading))
+      trees.update(st.anchorId, st.player, M.viewAway(), treeMs, cover or (not gov.farCap and gov.loading), cover)
       gov:noteOther(hitchClock() - tt0)
       if trees.made ~= m0 or trees.removed ~= r0 then           -- (a slow frame's context: perfsummary.lua)
         M._psum.mod.note('trees')
@@ -3451,6 +3502,8 @@ local function onLevelStart()
   farfield.forget()
   terrain.onLevelChanged()
   st.inOurLevel = getCurrentLevelIdentifier() == LEVEL_ID
+  -- (the stock terrain query answers the drawn ground past the block on our level, for other mods: ground.lua)
+  pcall(require('beamngEarth/ground').setLevel, st.inOurLevel)
   -- the window opens by itself only in our level; elsewhere use beamngEarth_core.toggleUI(). With
   -- the pause-menu settings page it is a compact HUD, hidden unless the settings show it.
   ui.visible = st.inOurLevel and not settings.hudHiddenAtStart()
@@ -3526,6 +3579,7 @@ end
 
 local function onClientEndMission()
   notePlayerPos(true)
+  pcall(require('beamngEarth/ground').setLevel, false)
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
   require('beamngEarth/minimaproads').unhook()
@@ -3557,6 +3611,8 @@ local function onClientEndMission()
   pumpjacks.reset()
   require('beamngEarth/windturbines').reset()
   require('beamngEarth/turbinestream').reset()
+  M._plantstream().reset()
+  do local pl = package.loaded['beamngEarth/plumes']; if pl then pl.reset() end end
   nightlights.reset()
   parking.reset()
   navgraph.reset()
@@ -3590,6 +3646,7 @@ end
 M.onFilesChanged = onFilesChanged
 
 local function onExtensionUnloaded()
+  pcall(require('beamngEarth/ground').setLevel, false)     -- (the stock terrain query back)
   M._trafficvisuals.reset()
   hudapps.unhookCityZone()
   hudapps.unhookMinimapNorth()
@@ -3921,6 +3978,47 @@ function M.requestGeocode(id, q, lat, lon, full)
   net.send({ type = 'geocode', id = id, q = q, lat = lat, lon = lon, full = full and true or nil })
   return true
 end
+-- Power plants (plantstream.lua, plumes.lua; the "Power plants" setting): the stream's module, set up once (its
+-- collision through the roads' rebuild, the plumes it feeds); whether the setting is on.
+function M._plantstream()
+  local ps = require('beamngEarth/plantstream')
+  if not ps.onCollide then
+    ps.onCollide = roads.markCollisionDirty
+    local ok, pl = pcall(require, 'beamngEarth/plumes')
+    ps.plumes = ok and pl or nil
+    if ps.plumes and ps.plumes.setEnabled then ps.plumes.setEnabled(M.powerPlantsOn()) end
+  end
+  return ps
+end
+function M.powerPlantsOn()
+  return settings and settings.get and settings.get('powerPlants') == true or false
+end
+-- The setting turned on / off in play: the server told (it sends the plants' geotiles or stops), the plants and the
+-- plumes dropped at once when off.
+function M.setPowerPlants(on)
+  local ps = M._plantstream()
+  if ps.plumes and ps.plumes.setEnabled then ps.plumes.setEnabled(on) end
+  if not on then ps.reset() end
+  if net.isConnected() then net.send({ type = 'plant_geo', on = on and true or false }) end
+end
+-- The world map's power plant layer: the largest plants within rKm of lat, lon (server powerplants.map_items); the
+-- answer is plants_result.
+function M.requestPlants(id, lat, lon, rKm)
+  if not net.isConnected() then return false end
+  net.send({ type = 'plants', id = id, lat = lat, lon = lon, r_km = rKm })
+  return true
+end
+function M.takePlants(id)
+  local r = M._plantResults and M._plantResults[id]
+  if r then M._plantResults[id] = nil end
+  return r
+end
+-- Console: the plants held nearest the camera.
+function M.plants(n)
+  local c = st.cam
+  return M._plantstream().nearest(c and c.x or 0, c and c.y or 0, n or 10), M._plantstream().status()
+end
+
 -- The station finder (finder.lua, the world map's layers): the nearest gas stations / EV chargers (kinds: 'fuel', 'ev')
 -- within rKm of lat, lon; mode 'map' (cached cells only) or 'near' (rings outward); the answer is stations_result.
 function M.requestStations(id, lat, lon, rKm, kinds, mode)

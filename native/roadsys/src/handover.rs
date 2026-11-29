@@ -36,6 +36,7 @@ pub const CLEAR_M: f64 = 0.5;        // a ground road's own surface: its half wi
 pub const SEAT_DIR_M: f64 = 2.0;     // (666) an approach's way out of its end, over its first this many m
 pub const SEAT_COS: f64 = 0.94;     // (666) ... within 20 degrees of straight on: it carries the deck's line on
 pub const BACK_M: f64 = 30.0;        // m before the end line the deck's ground-level parts are cleared
+pub const SHARP_M: f64 = 0.25;       // m: the mouth pass's lateral weight of a hand-over node, 1 / (SHARP_M + its distance)^3
 pub const BLEND_M: f64 = 6.0;        // m past the hand-over the end's mismatch fades out over (quintic)
 pub const END_TOL_M: f64 = 0.30;     // an end hands over when its deck meets its ground this near (the median at its
                                      // nodes; each hand-over node too)
@@ -515,7 +516,31 @@ fn ray_tri(p: &[[f64; 3]; 3], x: f64, y: f64) -> Option<f64> {
 /// The deck rebuilt over the lattice squares round the ground ends (see the module notes). `top`: the material of the
 /// deck's drivable top; `tile_uv`: m per texture repeat of the polygons (world xy / it).
 pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup, ZoneStats) {
-    zone_with(soup, top, ends, g, tile_uv, None, None)
+    zone_with(soup, top, ends, g, tile_uv, None, None, None)
+}
+
+/// (t1i, the underwater boxes' mouths) What a shape that is one tile's piece of a longer top needs to hand over as
+/// the whole would: `tops`, the whole top's faces round the ends (a tunnel floor's own profile: the end's mismatch,
+/// whether it hands over and the zone's heights are read on them too, so each tile's piece decides alike; a tile
+/// holding a sliver of the slab's end kept it whole, the other tile cleared its own), and `own`, the tile's quad in
+/// the lattice's frame: a zone polygon only in the squares whose centre it holds (each square's once).
+#[derive(Clone, Debug, Default)]
+pub struct ZoneRef { pub tops: Vec<[[f64; 3]; 3]>, pub own: Option<[P2; 4]> }
+
+fn in_quad(q: &[P2; 4], p: P2) -> bool {
+    let (mut pos, mut neg) = (true, true);
+    for k in 0..4 {
+        let (a, b) = (q[k], q[(k + 1) % 4]);
+        let t = cross(sub(b, a), sub(p, a));
+        if t < 0.0 { pos = false; }
+        if t > 0.0 { neg = false; }
+    }
+    pos || neg
+}
+
+/// zone with a reference (None: zone itself).
+pub fn zone_ref(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Option<&ZoneRef>) -> (Soup, ZoneStats) {
+    zone_with(soup, top, ends, g, tile_uv, zr, None, None)
 }
 
 /// The drawn deck's top over the lattice nodes as zone reads it (node -> the top nearest its ground before the cut, or
@@ -524,7 +549,13 @@ pub type Tops = BTreeMap<(i64, i64), Option<f64>>;
 
 /// (666) zone() deciding by `tops` (seat_plan's) wherever they hold a node: the seat's own decision, bit for bit.
 pub fn zone_tops(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, tops: &Tops) -> (Soup, ZoneStats) {
-    zone_with(soup, top, ends, g, tile_uv, None, Some(tops))
+    zone_with(soup, top, ends, g, tile_uv, None, None, Some(tops))
+}
+
+/// Rebuild with optional whole-slab faces, tile ownership and previously sampled node tops.
+pub fn zone_ref_tops(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64,
+                     zr: Option<&ZoneRef>, tops: Option<&Tops>) -> (Soup, ZoneStats) {
+    zone_with(soup, top, ends, g, tile_uv, zr, None, tops)
 }
 
 /// (666) The abutment's seat, decided by the zone itself: on the unseated lattice g (no node seated) and the drawn
@@ -533,7 +564,7 @@ pub fn zone_tops(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, top
 /// in node order. The terrain raised there to these heights is the ground the zone then builds on: one decision.
 pub fn seat_plan(soup: &Soup, top: u32, ends: &Ends, g: &Grid) -> (Vec<((i64, i64), f64)>, Tops) {
     let mut plan = (Vec::new(), Tops::new());
-    let _ = zone_with(soup, top, ends, g, 1.0, Some(&mut plan), None);
+    let _ = zone_with(soup, top, ends, g, 1.0, None, Some(&mut plan), None);
     plan
 }
 
@@ -547,8 +578,8 @@ fn zone_bounds(e: &End, s: f64, t0: P2, n0: P2) -> ([f64; 4], f64, f64, f64) {
     (bbox(&corners, s), lat, back, far)
 }
 
-fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: Option<&mut (Vec<((i64, i64), f64)>, Tops)>,
-             tops: Option<&Tops>) -> (Soup, ZoneStats) {
+fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, zr: Option<&ZoneRef>,
+             plan: Option<&mut (Vec<((i64, i64), f64)>, Tops)>, seat_tops: Option<&Tops>) -> (Soup, ZoneStats) {
     let mut st = ZoneStats { ends: ends.ends.len(), ..Default::default() };
     let s = g.s;
     let d0 = D0_SQUARES * s;
@@ -602,14 +633,19 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
     let grid_max = bins(g.i0.saturating_add(g.nx.saturating_sub(1) as i64),
                         g.j0.saturating_add(g.ny.saturating_sub(1) as i64));
     let mut top_grid: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    // (the shape's own top faces, then the reference's)
+    let mut tops: Vec<[[f64; 3]; 3]> = Vec::new();
     for k in 0..soup.t.len() {
         if soup.m[k] != top { continue; }
         let t = soup.t[k];
-        let pts = [soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]];
+        tops.push([soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]]);
+    }
+    if let Some(r) = zr { tops.extend(r.tops.iter().cloned()); }
+    for (k, pts) in tops.iter().enumerate() {
         let n = normal3(pts[0], pts[1], pts[2]);
         if !(n[2] > 0.45 * n3(n)) { continue; }
         let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for v in &pts { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
+        for v in pts.iter() { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
         let (a0, a1, b0, b1) = ((x0 / 4.0).floor() as i64, (x1 / 4.0).floor() as i64, (y0 / 4.0).floor() as i64, (y1 / 4.0).floor() as i64);
         if (a1 as i128 - a0 as i128 + 1).saturating_mul(b1 as i128 - b0 as i128 + 1) > 40000 { continue; }
         // Only lattice nodes in this job query this index.
@@ -623,9 +659,7 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
         let mut best: Option<f64> = None;
         if let Some(v) = top_grid.get(&((x / 4.0).floor() as i64, (y / 4.0).floor() as i64)) {
             for &k in v {
-                let t = soup.t[k];
-                let pts = [soup.p[t[0] as usize], soup.p[t[1] as usize], soup.p[t[2] as usize]];
-                if let Some(z) = ray_tri(&pts, x, y) {
+                if let Some(z) = ray_tri(&tops[k], x, y) {
                     if absf(z - near) <= 3.0 && best.map_or(true, |b| absf(z - near) < absf(b - near)) { best = Some(z); }
                 }
             }
@@ -637,7 +671,7 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
     for &(i, j) in raw.keys() {
         for c in corners_of(i, j) {
             if dk.contains_key(&c) { continue; }
-            if let Some(v) = tops.and_then(|t| t.get(&c)) { dk.insert(c, *v); continue; }
+            if let Some(v) = seat_tops.and_then(|t| t.get(&c)) { dk.insert(c, *v); continue; }
             let (z, dr) = g.node(c.0, c.1).unwrap();
             let q = g.xy(c.0, c.1);
             dk.insert(c, deck_at(q[0], q[1], z + dr));
@@ -778,7 +812,15 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
                         None => 0.0,
                         Some(v) => {
                             let (mut sw, mut sm) = (0.0, 0.0);
-                            for &(lv, mv) in v.values() { let w = 1.0 / (1.0 + absf(lv - l)); sw += w; sm += w * mv; }
+                            // (t1i, with a reference: the nodes beside it count far more, 1 / (SHARP_M + |dl|)^3: one
+                            // mean over the whole mouth left each node's own few cm in its one square, 4-5 cm second
+                            // differences across the Harbor Tunnel's south and Fort McHenry's east mouths. The decks'
+                            // ends as before)
+                            for &(lv, mv) in v.values() {
+                                let w = if zr.is_some() { let a = SHARP_M + absf(lv - l); 1.0 / (a * a * a) }
+                                        else { 1.0 / (1.0 + absf(lv - l)) };
+                                sw += w; sm += w * mv;
+                            }
                             if sw > 0.0 { sm / sw } else { 0.0 }
                         }
                     };
@@ -883,6 +925,9 @@ fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: O
     // (5) the zone's polygons: corners, the kept deck's vertices on their edges, fanned from the centre
     for &(i, j) in &zkeys {
         let (x0, y0, x1, y1) = (i as f64 * s, j as f64 * s, (i + 1) as f64 * s, (j + 1) as f64 * s);
+        if let Some(q) = zr.and_then(|r| r.own.as_ref()) {
+            if !in_quad(q, [(x0 + x1) / 2.0, (y0 + y1) / 2.0]) { continue; }
+        }
         let cz = |a: i64, b: i64| corner_z[&(a, b)];
         let corners = [((i, j), [x0, y0]), ((i + 1, j), [x1, y0]), ((i + 1, j + 1), [x1, y1]), ((i, j + 1), [x0, y1])];
         // neighbours across edge 0 (south), 1 (east), 2 (north), 3 (west)

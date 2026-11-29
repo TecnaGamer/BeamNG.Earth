@@ -183,35 +183,21 @@ def _layer_rows(f):
     got = f.__dict__.get("_gs_layer")
     if got is None:
         n = len(f)
-        kinds, halves = np.full(n, -1, np.int64), np.zeros(n)
         if "subtype" in f.attrs:
-            def strs(col):
-                return np.asarray([str(v) for v in (col.tolist() if hasattr(col, "tolist") else col)], dtype=object)
-            subs = strs(f.attrs["subtype"])
-            clss = strs(f.attrs["class"]) if "class" in f.attrs else np.full(n, "unknown", dtype=object)
-            unb = np.asarray(roads.unbuilt_mask(f), bool)
-            road = (subs == "road") & ~unb
-            for c in sorted(set(clss[road].tolist())):
-                st = roads.STYLE.get(c)
-                if c == "raceway" and racedig.ON:
-                    continue        # (a racetrack is no crossing line: never a bridge, the tunnels under it kept)
-                if st is not None:
-                    sel = road & (clss == c)
-                    if c == "cycleway":         # (only a street closed to cars is a road: roads.cycle_streets)
-                        sel &= roads.cycle_streets(f)
-                    kinds[sel], halves[sel] = 0, st[0] / 2.0
-            for i in np.flatnonzero(subs == "rail").tolist():
-                if railways.drawn(f, i) is not None:
-                    kinds[i], halves[i] = 1, RAIL_HALF_M
-            fast.require(189, "gradesep_layer_rows")
+            fast.require(664, "gradesep_styles")
+            kinds, halves = fast._ef.gradesep_styles(f, roads.STYLE, roads.unbuilt_mask, roads.cycle_streets,
+                                                      railways.drawn, racedig.ON, RAIL_HALF_M)
             toff, trng, tkind = roads._tag_flat(f)
             poff, pk, pa, pb = fast._ef.gradesep_layer_rows(
                 kinds, toff, trng, tkind, np.ascontiguousarray(f.lonlat, np.float64).reshape(-1, 2),
                 np.ascontiguousarray(f.coord_off, np.int64), np.ascontiguousarray(f.ring_off, np.int64),
                 np.ascontiguousarray(f.part_off, np.int64), roads.MIN_PART, railways.SHORT_TUNNEL_M)
         else:
+            kinds, halves = np.full(n, -1, np.int64), np.zeros(n)
             poff, pk, pa, pb = np.zeros(n + 1, np.int64), np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
-        got = f.__dict__["_gs_layer"] = (kinds, halves, poff, pk, pa, pb, [str(x) for x in f.ids])
+        ids = f.ids
+        names = ids.tolist() if type(ids) is np.ndarray and ids.ndim == 1 and ids.dtype.kind == "U" else list(map(str, ids))
+        got = f.__dict__["_gs_layer"] = (kinds, halves, poff, pk, pa, pb, names)
     return got
 
 

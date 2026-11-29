@@ -121,7 +121,7 @@ SKEW_KERNEL = 627
 # under a deck at most at its soffit less 0.3 m (bridgerewrite/DESIGN.md G5; native/roadsys ceil.rs), every evaluator of
 # the physics ground (ground_cut through roads.block_arch_raise)
 CEIL = SURFACE
-CEIL_KERNEL = 666          # (666: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
+CEIL_KERNEL = 670          # (670: the abutment's seat as the hand-over decides it: roadsys_seat_plan, the zone's zpre and tops)
 DECKS_FN = None             # (frame) -> the road bridges' ChainView in frame (blockworker: its bridge chain store), or None
 WATER_FN = None             # water_fn(cell key) -> the water Features (set_water_fn: mapdata.MapData), None: none read
 
@@ -133,8 +133,10 @@ def set_water_fn(fn):
 # (629, T1) BNE_ROADSYS_TUNNELS=on with surface: the tunnels from the road system's record (native/roadsys tunnel.rs,
 # server/tunnelrec.py): the profile squares make it with their profiles; roads.TunnelProfiles hands it on to every
 # consumer (floors, sections, portals, holes), its own solve left to the networks under water (T3)
-TUNNELS = SURFACE and os.environ.get("BNE_ROADSYS_TUNNELS", "off").strip().lower() == "on"
-TUNNELS_KERNEL = 636
+# (on: 1 / true / yes / on, revisit.switch_on; any other value off with a warning, keyed as the switch unset)
+import revisit as _revisit  # noqa: E402
+TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
+TUNNELS_KERNEL = 659        # (659, 654 on its branch: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
 
@@ -1323,8 +1325,11 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         return None, None
     out = []
     cache = {tuple(sq): me}
-    # (636, T1) each line as a tunnel left off the record has it (pins_near's legacy), only with the record
-    legacy = me.tunnel_pins() if TUNNELS else None
+    # (636, T1) each line as tunnels left off the record have it (pins_near's legacy), only with the record; (640) each
+    # tunnel range on its stroke on its own
+    if TUNNELS:
+        fast.require(TUNNELS_KERNEL, "RoadsysSquare.tunnel_lines")
+    legacy = me.tunnel_lines() if TUNNELS else None
     for li, (feat, pts, tans, w, share, half, hand, low) in enumerate(me.pins()):
         box = [float(pts[:, 0].min()), float(pts[:, 1].min()), float(pts[:, 0].max()), float(pts[:, 1].max())]
         nb = []
@@ -1342,20 +1347,25 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         idx = np.flatnonzero(ok)
         if len(idx) < 2:
             continue
-        extra = ()
+        tuns = []
         if legacy is not None:
-            w_leg, low_leg, tfeat, tdist, tp = legacy[li]
-            if tfeat and np.isfinite(tdist):
-                tla, tlo, _ = frame.enu_to_geodetic(np.array([tp[0]]), np.array([tp[1]]), 0.0)
-                extra = (np.round(np.asarray(w_leg, np.float64), 4), np.round(np.asarray(low_leg, np.float64), 4), tfeat,
-                         round(float(tdist), 2), round(float(np.asarray(tla)[0]), 9), round(float(np.asarray(tlo)[0]), 9))
+            wf, dbase, hand_m, rngs = legacy[li]
+            for tfeat, tdist, tp, dt, dm in rngs:
+                if tfeat and np.isfinite(tdist):
+                    tla, tlo, _ = frame.enu_to_geodetic(np.array([tp[0]]), np.array([tp[1]]), 0.0)
+                    tuns.append((tfeat, round(float(tdist), 2), round(float(np.asarray(tla)[0]), 9),
+                                 round(float(np.asarray(tlo)[0]), 9), np.asarray(dt, np.float64), np.asarray(dm, np.float64)))
         for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
             if len(run) >= 2:
+                # (640: the run's cut of each tunnel range's distances, unrounded: roadsys_pins_legacy composes them)
+                extra = ((np.ascontiguousarray(np.asarray(wf, np.float64)[run]), np.ascontiguousarray(np.asarray(dbase, np.float64)[run]),
+                          float(hand_m), tuple((t[0], t[1], t[2], t[3], np.ascontiguousarray(t[4][run]), np.ascontiguousarray(t[5][run]))
+                                               for t in tuns)),) if tuns else ()
                 out.append((np.ascontiguousarray(pts[run]), np.round(la[run], 9), np.round(lo[run], 9),
                             np.asarray(z[run], np.float64), round(float(half), 3),
                             np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
                             np.round(np.asarray(hand, np.float64)[run], 4), np.round(np.asarray(low, np.float64)[run], 4))
-                           + ((extra[0][run], extra[1][run]) + extra[2:] if extra else ()))
+                           + extra)
     entry = (tuple(sorted((q, v.info()[1]) for q, v in cache.items())), out)
     with _memo_lock:
         STATS["pins_squares"] += 1
@@ -1372,11 +1382,14 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
     each line cut to the box grown by pad_m + CLIP_PAD_M (one point past each cut: every segment within pad_m of a
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
     region's squares, sorted by content (roadshape.pins_near). today_ll is read only at those points.
-    legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): a line whose nearest tunnel (within LEGACY_REACH_M
-    along its stroke) is one the record does not build (under water: TunnelProfiles.feature_drowned) takes the weights and
-    lows it had without the record (the tunnel fade, no digs at the record's mouths): its floor is the old solve's."""
+    legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): round a tunnel range on a line's stroke (within
+    LEGACY_REACH_M along it; asked at the range's end nearest the line) that the record does not build (under water, or a
+    record fallback: TunnelProfiles.feature_legacy) the line takes the weights and lows it had without the record (that
+    tunnel's fade, no digs at its record mouths): its floor is the old solve's. (640) Each tunnel on its own: round
+    round 4 the line's nearest tunnel decided for all, and I-395 N's mouth lost its dig to another range."""
     import math
     import dmath
+    import fast
     import revisit
     import roadshape
     reach = pad_m + CLIP_PAD_M
@@ -1402,8 +1415,15 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     revisit.fault(here=True)
                     continue
                 for xy, pla, plo, z, half, w, share, hand, low, *extra in got:
-                    if extra and legacy is not None and extra[3] <= LEGACY_REACH_M and legacy(extra[2], extra[4], extra[5]):
-                        w, low = extra[0], extra[1]     # (a tunnel the record does not build: as without the record)
+                    if extra and legacy is not None:
+                        # (640: each tunnel range on the line's stroke on its own: a tunnel the record does not build as
+                        # without the record, the record's own round the rest)
+                        wf, dbase, hand_m, tuns = extra[0]
+                        flags = [t[1] <= LEGACY_REACH_M and bool(legacy(t[0], t[2], t[3])) for t in tuns]
+                        if any(flags):
+                            w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, hand_m, [t[4] for t in tuns],
+                                                                    [t[5] for t in tuns], flags)
+                            w, low = np.round(np.asarray(w2, np.float64), 4), np.round(np.asarray(low2, np.float64), 4)
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
                         continue
@@ -2084,9 +2104,7 @@ def ceil_of_cell(frame, cell_fn, key, box=None):
         if view is None:
             return ends.ceil([], [])
         import fast
-        fast.require(CEIL_KERNEL, "the ground under the decks")
-        if box is not None:
-            fast.require(670, "roadsys_ceil_covered_box")
+        fast.require(CEIL_KERNEL, "roadsys_ceil_covered_box" if box is not None else "the ground under the decks")
         la0, lo0, la1, lo1 = _cell_bounds(key)
         bx, by, _ = frame.geodetic_to_enu(np.array([la0, la0, la1, la1]), np.array([lo0, lo1, lo0, lo1]), np.zeros(4))
         bounds = (float(np.min(bx)), float(np.min(by)), float(np.max(bx)), float(np.max(by)))
@@ -2363,6 +2381,7 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
             return None
     lines = [(feature(fid), np.ascontiguousarray(np.c_[xy[:, :2], z], np.float64)) for fid, _sp, xy, z in got]
     skew_inputs = [] if raw_out is not None else None
+    skews = []         # (the skewed ends the build matched: the ground roads' ends are cut along them too)
     region = (x0 - DECK_KEEP_M, y0 - DECK_KEEP_M, x1 + DECK_KEEP_M, y1 + DECK_KEEP_M)
     quad = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
 
@@ -2379,7 +2398,11 @@ def _deck_faces(frame, exact, bridges, cells, country, raw_out, end_box=None, fe
     try:
         kw = {"dump": os.path.join(DECK_INPUTS, f"decks_{float(frame.lat0):.6f}_{float(frame.lon0):.6f}.rsdk")} if DECK_INPUTS else {}
         if SKEW:
-            kw["skew_query"] = lambda boxes: tile_skews(frame, cell_fn, region, boxes, skew_inputs)
+            def skew_query(boxes):
+                got = tile_skews(frame, cell_fn, region, boxes, skew_inputs)
+                skews[:] = got or []
+                return got
+            kw["skew_query"] = skew_query
         (V, T, K, F, D, feats, runs, MV, MT, MC, fallback, js) = fast._ef.roadsys_decks(
             segs, quad, ground, lines, CUT, [list(map(float, b)) for b in boxes], **kw)
     except OSError as ex:

@@ -271,8 +271,30 @@ pub struct Msg {
 
 pub const MAX_THUNDERS: usize = 32;
 
+/// One stdin line: the mod's weather_audio, or the server's radio line (`{"radio": {...}}`, radiolive.rs; a build
+/// without the radio feature ignores it, it never reads as a weather line).
+#[derive(Debug)]
+pub enum Line {
+    Weather(Msg),
+    Radio(Json),
+}
+
+pub fn line(line: &str) -> Result<Line, String> {
+    let mut j = parse(line)?;
+    if let Json::Obj(fields) = &mut j {
+        if let Some(i) = fields.iter().position(|(k, _)| k == "radio") {
+            return Ok(Line::Radio(fields.swap_remove(i).1));
+        }
+    }
+    msg_of(&j).map(Line::Weather)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn msg(line: &str) -> Result<Msg, String> {
-    let j = parse(line)?;
+    msg_of(&parse(line)?)
+}
+
+fn msg_of(j: &Json) -> Result<Msg, String> {
     if !matches!(j, Json::Obj(_)) {
         return Err("not an object".into());
     }
@@ -376,6 +398,17 @@ mod tests {
         let deep = "[".repeat(100) + &"]".repeat(100);
         assert!(parse(&deep).is_err(), "depth limit");
         assert!(parse(&" ".repeat(MAX_LINE + 1)).is_err(), "length limit");
+    }
+
+    #[test]
+    fn radio_lines_never_read_as_weather() {
+        assert!(matches!(line(r#"{"mode":"live","rainMmH":2}"#), Ok(Line::Weather(m)) if m.live && m.rain_mm_h == 2.0));
+        match line(r#"{"radio":{"on":true},"mode":"live"}"#) {
+            Ok(Line::Radio(r)) => assert_eq!(r.bool("on"), Some(true)),
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(line(r#"{"radio":7}"#), Ok(Line::Radio(Json::Num(_)))), "validated by radiolive, not here");
+        assert!(line("[1]").is_err() && line("{").is_err());
     }
 
     #[test]

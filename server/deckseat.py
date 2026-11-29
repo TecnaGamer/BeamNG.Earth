@@ -158,6 +158,7 @@ class Seat:
             inputs.update(repr(array.shape).encode())
             inputs.update(np.ascontiguousarray(array))
         M = np.zeros(len(T), np.int64)
+        fast.require(roadsys.CEIL_KERNEL, "roadsys_seat_plan")
         plan, tops = fast._ef.roadsys_seat_plan(ends, P, T, M, 0, i0, j0, s, np.ascontiguousarray(zq),
                                                  np.ascontiguousarray(dg))
         nodes = {(int(i), int(j)): (float(t), float(u[j - j0, i - i0])) for i, j, t in plan}
