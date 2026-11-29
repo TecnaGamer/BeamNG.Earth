@@ -678,6 +678,23 @@ pub fn roadsys_handover_input<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds
 /// (n, 3) and uvs (n, 2) in the anchor's world, triangles (m, 3), their materials (m,), the top's material; the lattice
 /// from node (i0, j0) at square s, its quantised heights z and drops (ny, nx); tile_uv m per texture repeat of the
 /// zone's polygons. Returns (positions, uvs, triangles, materials, stats JSON).
+/// (666) The abutment's seat as the hand-over decides it (handover.rs seat_plan): on the UNSEATED lattice (z, drop:
+/// the anchor's terrain lattice from node (i0, j0) at square s, quantised as the terrain is, and its lowering) and the
+/// drawn deck (positions (n, 3), triangles (m, 3), their materials (m,), the top's material), the lattice nodes the
+/// terrain is raised at and the heights it is raised to: [(i, j, z)] in node order.
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn roadsys_seat_plan<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>,
+                              t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64,
+                              s: f64, z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>) -> PyResult<Vec<(i64, i64, f64)>> {
+    let n = p.as_array().nrows();
+    let uv = numpy::PyArray2::<f64>::zeros(py, [n, 2], false).readonly();
+    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, 1.0, None)?;
+    let e = &ends.ends;
+    let plan = py.detach(move || roadsys::handover::seat_plan(&soup, top, e, &g));
+    Ok(plan.into_iter().map(|((i, j), zz)| (i, j, zz)).collect())
+}
+
 #[pyfunction]
 #[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, zpre=None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -818,6 +835,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RoadsysEnds>()?;
     m.add_class::<RoadsysCeil>()?;
     m.add_function(wrap_pyfunction!(roadsys_handover_zone, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_seat_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_handover_input, m)?)?;
     Ok(())
 }

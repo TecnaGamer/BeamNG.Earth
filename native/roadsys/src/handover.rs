@@ -472,6 +472,21 @@ fn ray_tri(p: &[[f64; 3]; 3], x: f64, y: f64) -> Option<f64> {
 /// The deck rebuilt over the lattice squares round the ground ends (see the module notes). `top`: the material of the
 /// deck's drivable top; `tile_uv`: m per texture repeat of the polygons (world xy / it).
 pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup, ZoneStats) {
+    zone_with(soup, top, ends, g, tile_uv, None)
+}
+
+/// (666) The abutment's seat, decided by the zone itself: on the unseated lattice g (no node seated) and the drawn
+/// deck `soup`, the undropped corners of the squares the zone rebuilds or clears (its U and Z squares, active ends
+/// only) whose drawn top lies over their ground by END_TOL_M at most, each with that top (lattice node, its height),
+/// in node order. The terrain raised there to these heights is the ground the zone then builds on: one decision.
+pub fn seat_plan(soup: &Soup, top: u32, ends: &Ends, g: &Grid) -> Vec<((i64, i64), f64)> {
+    let mut plan = Vec::new();
+    let _ = zone_with(soup, top, ends, g, 1.0, Some(&mut plan));
+    plan
+}
+
+fn zone_with(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64, plan: Option<&mut Vec<((i64, i64), f64)>>)
+             -> (Soup, ZoneStats) {
     let mut st = ZoneStats { ends: ends.ends.len(), ..Default::default() };
     let s = g.s;
     let d0 = D0_SQUARES * s;
@@ -650,6 +665,23 @@ pub fn zone(soup: &Soup, top: u32, ends: &Ends, g: &Grid, tile_uv: f64) -> (Soup
             }
         }
         cls.insert((i, j), (c, k));
+    }
+    if let Some(out) = plan {
+        // (666: seat_plan's: the corners the zone builds on, raised to the drawn top it builds to)
+        let mut t: BTreeMap<(i64, i64), f64> = BTreeMap::new();
+        for (&(i, j), &(c, k)) in &cls {
+            if c == Cls::Keep { continue; }
+            for cn in corners_of(i, j) {
+                let (_z, dr) = g.node(cn.0, cn.1).unwrap();
+                // (its end's side only, the deck's first squares: the blend's side corners meet the kept deck beside)
+                if dr > 0.0 || !end_side(k, cn.0, cn.1) { continue; }
+                let Some(dz) = dk[&cn] else { continue };
+                let pz = g.pre(cn.0, cn.1).unwrap();
+                if dz > pz && dz - pz <= END_TOL_M { t.insert(cn, dz); }
+            }
+        }
+        out.extend(t);
+        return (Soup::default(), st);
     }
     // squares kept whole (their deck as it was) whose corner a zone square shares: there the zone takes the deck's
     // own height (no fade), so the seam is exact
@@ -1223,6 +1255,25 @@ mod tests {
         gq.pre = gq.drop.iter().map(|&d| if d < 0.0 { 9.97 } else { f64::NAN }).collect();
         let (_o3, st3) = zone(&soup, 1, &e, &gq, 4.0);
         assert!(st3.squares_h > 0, "{:?}", st3);
+    }
+
+    #[test]
+    fn the_seat_plan_is_the_zones_own_decision() {
+        // the deck's top 0.12 m over its ground at its end: the zone's undropped corners round it raised to the top;
+        // 1.5 m over it: the end kept whole, nothing raised
+        let e = road_ends();
+        let g = flat_grid(-45, -20, 90, 1.0, 10.0, &e);
+        let p = seat_plan(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g);
+        assert!(!p.is_empty());
+        assert!(p.iter().all(|&((i, _j), z)| (z - 10.12).abs() < 1e-9 && (i as f64) >= -1.0 && (i as f64) <= 2.0), "{:?}", p);
+        let mut q = p.clone();
+        q.sort_by(|a, b| a.0.cmp(&b.0));
+        assert_eq!(p, q, "in node order");
+        assert!(seat_plan(&deck_soup(0.3, 40.0, 4.45, 11.5), 1, &e, &g).is_empty());
+        // and the zone's own output is as it was
+        let (a, _) = zone(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0);
+        let (b, _) = zone_with(&deck_soup(0.3, 40.0, 4.45, 10.12), 1, &e, &g, 4.0, None);
+        assert_eq!(a.p, b.p);
     }
 
     #[test]
