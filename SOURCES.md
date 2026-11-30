@@ -231,14 +231,16 @@ With a Mapillary client token saved under **Experimental → Mapillary access to
 restart the world server to supplement the bundled points with triangulated utility poles
 from [Mapillary point-feature tiles](https://github.com/mapillary/api-demo).
 The token is stored locally in the game's user folder under
-`settings/beamngearth-mapillary.json`. The Polish road-sign and power-pole features share this setting. Disable Mapillary in the same row to override an environment or launcher token.
+`settings/beamngearth-mapillary.json`. The Polish road-sign and power-pole features share this setting. Gameplay reads the token only from this profile. Disable Mapillary in the same row and restart the world server to apply.
 
 The road content key includes the bundled survey digest and, when live poles are
 enabled, a format version, completeness flag and SHA-256 of the sorted unique
 coordinates in the tile's support search area. Skin keys inherit the content key.
 One worker job pins its source cells across key calculation and placement. A
 main-process cache probe only reads previously downloaded cells. Successful
-cells can be reused for seven days. Missing cells are retried on a later build.
+cells become eligible for background refresh after seven days. Their last decoded
+points remain usable offline until a successful refresh replaces them. Missing
+cells are retried on a later build.
 
 Point tiles use the project's netfetch policy for `tiles.mapillary.com`: 2 requests
 per second, burst 2, at most 2 concurrent requests, shared worker admission and a

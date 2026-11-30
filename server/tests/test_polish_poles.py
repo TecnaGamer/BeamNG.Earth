@@ -8,6 +8,7 @@ from unittest.mock import patch
 import numpy as np
 
 sys.path[:0] = [str(Path(__file__).resolve().parents[1]), str(Path(__file__).parent)]
+import deckseat
 import furniture
 import geodesy
 import polishpoles
@@ -61,6 +62,22 @@ class PolishPolesTest(unittest.TestCase):
         self.assertTrue(0 < len(expected) < len(candidates))
         actual = furniture.place(*args, pole_frame=frame)
         self.assertEqual([r for r in actual if r[0] == furniture.G_POLE], expected)
+
+        # Put a bridge band between the last two foreign supports. The span is
+        # finalized when the next pole falls inside Poland.
+        x = (expected[-2][1] + expected[-1][1]) / 2
+        bands = deckseat.ContentBands(frame, None)
+        bands.nearby = True
+        band = (x - 1., -100., x + 1., 100.)
+        wires = []
+        with patch.object(bands, "window", return_value=(frame, [band])):
+            rows = furniture.place(*args, pole_frame=frame, wires=wires, bands=bands)
+        self.assertGreater(len(wires), 0)
+        self.assertIn(expected[-2], rows)  # shared with the preceding clear span
+        self.assertNotIn(expected[-1], rows)
+        for wire in wires:
+            points = wire[0] if isinstance(wire, tuple) else wire
+            self.assertFalse(points[:, 0].min() < x < points[:, 0].max())
 
     def test_survey_point_without_a_line(self):
         frame = geodesy.EnuFrame(51.4141825, 15.615475)

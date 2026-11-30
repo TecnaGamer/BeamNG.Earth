@@ -10,22 +10,33 @@ from unittest.mock import Mock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import mapcells
 import mapillarypoles
+import revisit
 from test_pmtiles import mvt
 
 
 class MapillaryPolesTest(unittest.TestCase):
     def test_saved_token_survives_restart_and_can_be_removed(self):
         self.addCleanup(mapillarypoles.token.cache_clear)
-        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, BNGE_USER_DIR=directory,
-                                                                     MAPILLARY_ACCESS_TOKEN="env-token"):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(
+                os.environ, BNGE_USER_DIR=directory, HOME=directory, LOCALAPPDATA=directory,
+                MAPILLARY_ACCESS_TOKEN="env-token"):
+            config = Path(directory) if os.name == "nt" else Path(directory) / ".config"
+            research = config / "beamng-earth" / "mapillary.token"
+            research.parent.mkdir(parents=True)
+            research.write_text("research-only")
             folder = Path(directory) / "settings"
             folder.mkdir()
             path = folder / "beamngearth-mapillary.json"
-            for value, expected in [(None, "env-token"), ("test-client", "test-client"), ("", "")]:
+            for value, expected in [(None, ""), ("test-client", "test-client"), ("bad token", ""), ("", "")]:
                 if value is not None:
                     path.write_text(json.dumps({"token": value}))
                 mapillarypoles.token.cache_clear()
                 self.assertEqual(mapillarypoles.token(), expected)
+
+            path.unlink()
+            del os.environ["MAPILLARY_ACCESS_TOKEN"]
+            mapillarypoles.token.cache_clear()
+            self.assertFalse(mapillarypoles.enabled())
 
     def test_feature_filter_coordinates_and_cache(self):
         cell = mapcells.cell_of(52.23, 21.01)
@@ -63,7 +74,7 @@ class MapillaryPolesTest(unittest.TestCase):
         extent = (52.2, 21.0, 52.2001, 21.0001)
         cell = mapcells.cells_for_bbox(*extent, z=14)[0]
         with tempfile.TemporaryDirectory() as folder, patch.object(mapillarypoles.netfetch, "SHARED_DIR", folder), patch.object(
-                mapillarypoles, "_tile", side_effect=[((21., 52.2),), ()]) as download:
+                mapillarypoles, "_tile", side_effect=[((21., 52.2),), OSError("offline"), ()]) as download:
             self.assertFalse(mapillarypoles.signature(extent)[1])
             download.assert_not_called()
             with mapillarypoles.build_inputs():
@@ -73,15 +84,27 @@ class MapillaryPolesTest(unittest.TestCase):
             self.assertTrue(key[1])
             self.assertEqual(key, mapillarypoles.signature(extent))
             path = Path(folder) / "mapillary-poles-v1" / str(cell.x) / f"{cell.y}.bin"
+            tile_key = revisit.key("roads", *key)
+            blobs = {"tile.json": b"complete road tile"}
+            self.assertTrue(revisit.store(folder, "roads", tile_key, blobs))
             os.utime(path, (1, 1))
+            with patch.object(mapillarypoles, "_retry_after", 0.):
+                with mapillarypoles.build_inputs():
+                    self.assertEqual(mapillarypoles.signature(extent), key)
+                mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
+                self.assertEqual(download.call_count, 2)
+                offline = mapillarypoles.signature(extent)
+                self.assertEqual(offline, key)
+                self.assertEqual(mapillarypoles.points(extent), [(21., 52.2)])
+                self.assertEqual(revisit.load(folder, "roads", revisit.key("roads", *offline))[0], blobs)
             with mapillarypoles.build_inputs():
-                self.assertFalse(mapillarypoles.signature(extent)[1])
+                self.assertEqual(mapillarypoles.signature(extent), key)
             mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
             changed = mapillarypoles.signature(extent)
             with self.subTest("refreshed"):
                 self.assertNotEqual(key, changed)
                 self.assertTrue(changed[1])
-            self.assertEqual(download.call_count, 2)
+            self.assertEqual(download.call_count, 3)
 
 
     def test_offline_tile_is_cacheable_and_live_points_recover(self):

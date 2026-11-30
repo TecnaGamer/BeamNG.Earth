@@ -19,28 +19,16 @@ import netfetch
 import revisit
 
 
-def token_path():
-    root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) if os.name == "nt" else Path.home() / ".config"
-    return root / "beamng-earth" / "mapillary.token"
-
-
 @lru_cache(maxsize=1)
 def token():
     user = os.environ.get("BNGE_USER_DIR")
-    if user:
-        try:
-            value = json.loads((Path(user) / "settings" / "beamngearth-mapillary.json").read_bytes())["token"]
-            return value if isinstance(value, str) and re.fullmatch(r"[!-~]{1,4096}", value) else ""
-        except FileNotFoundError:
-            pass  # Existing installations may have configured the launcher or environment.
-        except (OSError, ValueError, TypeError, KeyError):
-            return ""
-    if value := os.environ.get("MAPILLARY_ACCESS_TOKEN", "").strip():
-        return value
-    try:
-        return token_path().read_text(encoding="utf8").strip()
-    except OSError:
+    if not user:
         return ""
+    try:
+        value = json.loads((Path(user) / "settings" / "beamngearth-mapillary.json").read_bytes())["token"]
+    except (OSError, ValueError, TypeError, KeyError):
+        return ""
+    return value if isinstance(value, str) and re.fullmatch(r"[!-~]{1,4096}", value) else ""
 
 
 def enabled():
@@ -136,17 +124,18 @@ def _refresh(cell, path):
 def _cell_points(cell, fetch):
     root = netfetch.SHARED_DIR
     path = Path(root) / "mapillary-poles-v1" / str(cell.x) / f"{cell.y}.bin" if root else None
+    cached = None
     if path is None:
         with _lock:
             cached = _memory.get(cell)
-        if cached and time.time() - cached[0] < MAX_AGE:
-            return cached[1]
     else:
         try:
-            if time.time() - path.stat().st_mtime < MAX_AGE:
-                return tuple(COORD.iter_unpack(path.read_bytes()))
+            with path.open("rb") as stream:
+                cached = os.fstat(stream.fileno()).st_mtime, tuple(COORD.iter_unpack(stream.read()))
         except (OSError, struct.error):
             pass
+    if cached is not None and time.time() - cached[0] < MAX_AGE:
+        return cached[1]
     if fetch:
         key = cell, path
         with _lock:
@@ -156,7 +145,8 @@ def _cell_points(cell, fetch):
                     _refresh_pool.submit(_refresh, cell, path)
                 except RuntimeError:  # worker shutting down
                     _pending.discard(key)
-    return None
+    # Age schedules a refresh; only a successful decode replaces the snapshot.
+    return cached[1] if cached is not None else None
 
 
 def observations(extent, *, fetch):

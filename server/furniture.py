@@ -1381,7 +1381,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                         if _owns(box, *q) and lamp_ok(fid) and pole_lamp(spec.cls, station, region):
                             rows.append([G_LAMP, *pole[1:4], round(_yaw(-out[0], -out[1]), 1), 1., LAMP_H[G_LAMP], 0.])
                         if wires is not None and len(run_poles) > 1:
-                            wires.extend(_own_spans(run_poles, box))
+                            wires.extend(_own_spans(run_poles, box, bands, rows))
                         run_poles = []
                         continue
                     if not clearance.clear(pole):
@@ -1502,7 +1502,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                 if inside and drawn and pole_lamp(spec.cls, k, region):
                     rows.append([G_LAMP, *pole[1:4], round(_yaw(-n[0], -n[1]), 1), 1., LAMP_H[G_LAMP], 0.])
                 if len(run) > 1 and wires is not None:
-                    wires.extend(_own_spans(run, box))
+                    wires.extend(_own_spans(run, box, bands, rows))
                 run = []
                 continue
             if not clearance.clear(pole):
