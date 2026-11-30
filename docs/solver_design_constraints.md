@@ -112,7 +112,16 @@ The map gives these; the solve must meet every one exactly (#119).
       until the cut reaches it, then keeps `EDGE_LINE`'s inset from the drawn edge. The centre and lane lines stay.
     - Each caller asks only for the segments it draws (a tile, a painted square and 40 m round it, a drivability
       site): a long road's whole line had the solve read in every cell it runs through.
-  - Still to come: the tunnels' tubes and the grading's cores.
+  - **The ground's one line** (#173, after the user's "Merge, then cores" on #170; in progress, not merged): the solved surface under a road (`lane_surface`, #154) ends each side at the road's `Plan.cut` line, as `gradebins` caps its core there (`hs = min(h, cwall)`) and the paint ends there (`_ground_ends`). Beside a segment, inside its line, the point is the road's own ahead of any deeper core (`LANE_HELD`); round past a segment's ends no line holds.
+    - Before, `lane_surface` read the mapped cores only. At Vienna's S1 Breitenleer (ca3467d7) the primary 90d1d708, 6 m higher, has a 7.15 m mapped core against the S1's 5.93 m. Its core was the deeper from 2.61 m off the S1's centre, so its surface took the S1's lanes there at full share: a 6 m step at the drawn track. One of the primary's two plans there holds no line at all.
+    - Measured against 743.1 (main 13cf93f):
+      - **The kernel reading each side's core as built** (the solve's narrowing in `Plan.cut` columns 8–11, kernel 645): 819.0. Not kept. Between two roads at one level the narrowed cores left a strip neither held: the A20's two carriageways, 10.67 m apart on one embankment, narrowed to 5.34 m each, a 9.5 m pit. At crossings the overlap law handed a lower road the upper road's lanes near their narrowed edge. Toward a road at another level the line already caps the core, so the narrowing added nothing.
+      - **The surface ending at the line, the deeper core deciding:** 765.5. With its core ending at its line, a road's depth in its own lanes fell below a road at another level with no line there: Bowker's motorway gave way inside its lanes, a 5.1 m step.
+      - **The line holding the points beside it:** 729.7; held round past a plan's end too, it lifted the road under a bridge to the deck's approach at Prague 924 and the A61 (5 to 7 m). Beside the segment only: **718.6**, 11 sites better (Porte Maillot −24.1, Storrow −20.2, Breitenleer −6.9, Südtiroler −4.3), 10 worse.
+    - Still open: a line holds against any road, but it is a line between two roads only where they run beside each other.
+      - At Prague 924 the trunk's plan runs on to its bridge's start, over the secondary passing under it; its line (6.57 m, its whole core) holds the secondary's centre line 5.5 m lower: a 5.8 m step.
+      - At Porte Maillot AX two lines hold the same ground: plan 23's (10.55 m, past its core) and the primary's cutting wall (6.75 m), 7.3 m apart in level: a 7.35 m step.
+  - Still to come: the tunnels' tubes.
 
 ### How the build realises the solve
 

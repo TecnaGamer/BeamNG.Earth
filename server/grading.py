@@ -7435,6 +7435,7 @@ LANE_CELL_M = 16.0      # m: the grid lane_surface pairs points and segments on
 LANE_CHUNK = 1 << 18    # points lane_surface takes at a time (its point-segment pairs: ~200 MB at Porte Maillot's density)
 LANE_UNDER_M = 2.45     # m: surfaces further apart than this where carriageways overlap are two levels (the least headroom
                         # a road under another has: a car park aisle's 2.3 m and its margin, docs/solver_design_constraints.md)
+LANE_HELD = 1.0e6       # m added to a road's depth where its line holds the point (_lane_pick: before any core's depth)
 
 
 def lane_surface(px, py, pack, lift=0.0):
@@ -7462,7 +7463,8 @@ def lane_surface(px, py, pack, lift=0.0):
 
 
 def _lane_segments(pack, px, py):
-    """The road segments of the pack near the points, as lane_surface reads them: (a, b, za, zb, h, rh, rid, ba, bb),
+    """The road segments of the pack near the points, as lane_surface reads them: (a, b, za, zb, h, rh, rid, ba, bb,
+    ends (k, 2): where the grading ends the road's own ground on its left, then its right (Plan.cut's line; NaN: none)),
     or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
@@ -7471,14 +7473,15 @@ def _lane_segments(pack, px, py):
     got = pack.near(float(np.nanmin(px)), float(np.nanmin(py)), float(np.nanmax(px)), float(np.nanmax(py)))
     if got is None:
         return None
-    a, b, za, zb, h, rh, rid, rk, _ab, _cut, ba, bb, st, _lk, _abd = got
+    a, b, za, zb, h, rh, rid, rk, _ab, cut, ba, bb, st, _lk, _abd = got
     rk, st, rh, h = np.asarray(rk), np.asarray(st).astype(np.int64), np.asarray(rh, np.float64), np.asarray(h, np.float64)
     use = (rk >= 0) & ((st & PLAN_TUNNEL) == 0) & np.isfinite(za) & np.isfinite(zb) & (rh > 0)
     if not use.any():
         return None
     return (np.asarray(a, np.float64)[use], np.asarray(b, np.float64)[use], np.asarray(za, np.float64)[use],
             np.asarray(zb, np.float64)[use], np.maximum(h[use], rh[use]), rh[use], np.asarray(rid)[use],
-            np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]))
+            np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]),
+            np.asarray(cut, np.float64)[use][:, [0, 3]])
 
 
 def _lane_pairs(px, py, a, b, reach):
@@ -7505,39 +7508,53 @@ def _lane_pick(px, py, segs, lift):
     """lane_surface's (surface, share) at the points from _lane_segments' segs."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
-    a, b, za, zb, h, rh, rid, ba, bb = segs
+    a, b, za, zb, h, rh, rid, ba, bb, ends = segs
     P, S = _lane_pairs(px, py, a, b, h)
     if not len(P):
         return None
     abx, aby = b[S, 0] - a[S, 0], b[S, 1] - a[S, 1]
     ln = np.sqrt(np.maximum(abx * abx + aby * aby, 1e-12))
     qx, qy = px[P] - a[S, 0], py[P] - a[S, 1]
-    tc = np.clip((qx * abx + qy * aby) / (ln * ln), 0.0, 1.0)
+    t = (qx * abx + qy * aby) / (ln * ln)
+    tc = np.clip(t, 0.0, 1.0)
     d = np.hypot(qx - tc * abx, qy - tc * aby)
-    on = d <= h[S]
+    # (the core and carriageway on the point's side end at the road's line, as gradebins' hs = min(h, cwall) on the
+    # same side of the segment; beside the segment, inside its line, the point is the road's own, #173: not round past
+    # its ends, where a road's plan stops at a bridge's abutment and its round end reached over the road under the
+    # deck, 5 to 7 m lower: Prague 924, the A61, Porte Maillot)
+    line = np.where((qy * abx - qx * aby) > 0.0, ends[S, 0], ends[S, 1])
+    hs = np.where(np.isfinite(line), np.minimum(h[S], line), h[S])
+    rs = np.minimum(rh[S], hs)
+    on = d <= hs
     if not on.any():
         return None
-    P, S, tc, d, qx, qy, abx, aby, ln = P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on], ln[on]
-    off = np.clip((qy * abx - qx * aby) / ln, -rh[S], rh[S])      # (m to the segment's left, as gradebins' bank)
+    held = np.isfinite(line) & (t >= 0.0) & (t <= 1.0)
+    P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held = (P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on],
+                                                       ln[on], hs[on], rs[on], held[on])
+    off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S]) + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r = P[order], z[order], d[order], S[order], r[order]
+    P, z, d, S, r, hs, rs, held = P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order]
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
-    P, z, S, deep = P[first], z[first], S[first], h[S[first]] - d[first]
+    P, z, S, deep, hs, rs, held = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
+                                   held[first])
+    # (the level the point keeps: a road's whose line holds it, before the deepest core's: a road at another level
+    # whose own line is missing there reached into the lanes of the road the line holds them for, #173)
+    rank = deep + np.where(held, LANE_HELD, 0.0)
     best = np.full(len(px), -np.inf)
-    np.maximum.at(best, P, deep)
-    win = deep >= best[P]
+    np.maximum.at(best, P, rank)
+    win = rank >= best[P]
     level = np.full(len(px), np.nan)
     level[P[win]] = z[win]
-    keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the deepest road's level; a road at another gives way)
-    P, z, S, deep = P[keep], z[keep], S[keep], deep[keep]
+    keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the winner's level; a road at another gives way)
+    P, z, S, deep, hs, rs = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep]
     w = np.maximum(deep, 1e-6)
     num = np.bincount(P, weights=w * z, minlength=len(px))
     den = np.bincount(P, weights=w, minlength=len(px))
     share = np.zeros(len(px))
-    np.maximum.at(share, P, np.clip(deep / np.maximum(h[S] - rh[S], 1e-6), 0.0, 1.0))
+    np.maximum.at(share, P, np.clip(deep / np.maximum(hs - rs, 1e-6), 0.0, 1.0))
     surf = np.full(len(px), np.nan)
     ok = den > 0
     surf[ok] = num[ok] / den[ok]
