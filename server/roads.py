@@ -624,45 +624,95 @@ def _skew_prm():
 
 def _skewed_ranges(feats):
     """{feature: its level ranges} of the features whose bridge ranges the skew changes (SKEW_*, the user on #182):
-    a bridge range lengthened over the roads crossing under it, and a bridge joined at a feature's end reaching onto it
-    (earthfast.LevelLayer.rules' _STEP_SKEW), on the ground only: a tunnel's ranges stay the map's and a bridge never
-    reaches over one (as _with_decks). Every bridge of the layer and every feature with an end at a bridge's end at
-    once (_near_bridge_ends), kept on feats; asked while the road specs it reads are made, the map's own (none)."""
+    a bridge range lengthened over the roads crossing under it, and a bridge joined at a feature's end reaching onto it,
+    on the ground only (a tunnel's ranges stay the map's and a bridge never reaches over one, as _with_decks). A cell
+    finds the reach over the roads it holds (_skew_found), so the copies of one road in the cells it crosses found
+    other decks: a motorway at the A61 had its deck from 0.6411 in the two cells holding the tertiary under it, from
+    the map's 0.6426 in the four others, and its plan and its track ended at two deck starts, 6 m steps between them
+    (2026-11-30). Every copy takes each deck as long as the copies in its own cell and the eight round it found it (the
+    cell holding the road under it among them: mapdata's _bnge_neighbours), a road being one whole line in every cell
+    (mapdata: the same fractions). Kept on feats."""
     got = feats.__dict__.get("_skewed_ranges")
     if got is not None:
         return got
-    feats.__dict__["_skewed_ranges"] = {}
+    found = [(_skew_found(feats), None)]
+    hook = feats.__dict__.get("_bnge_neighbours")
+    if feats.__dict__.get("_bnge_cell") is not None and hook is not None:
+        try:
+            near = [f for f in _near_layers(hook) if f is not None and f.__dict__.get("_bnge_cell")]
+        except Exception as e:          # (this cell's own)
+            log.debug("skew: neighbours: %s: %s", type(e).__name__, e)
+            near = []
+        if near:
+            pos = feats.__dict__.get("_id_pos")
+            if pos is None:
+                pos = feats.__dict__["_id_pos"] = {fid: j for j, fid in enumerate(feats.ids.tolist())}
+            for f in near:
+                found.append((_skew_found(f), (f.ids, pos)))
+    raw = _tag_ranges_list(feats)
+    spans = {}
+    for rows, by in found:
+        for j, rr in rows.items():
+            i = j if by is None else by[1].get(by[0][j])
+            if i is not None:
+                spans.setdefault(i, []).extend((a, b) for a, b, k in rr if k == "bridge")
+    got = {}
+    for i, sp in spans.items():
+        out = [r for r in raw[i] if r[2] == "tunnel"]
+        out += [(a, b, "bridge") for a, b in _merged(sp + [(a, b) for a, b, k in raw[i] if k == "bridge"])]
+        out.sort()
+        if out != list(raw[i]):
+            got[i] = out
+    return feats.__dict__.setdefault("_skewed_ranges", got)
+
+
+def _merged(spans):
+    """[(a, b)] of spans with those overlapping joined into one (ends that only meet stay two decks)."""
+    out = []
+    for a, b in sorted(spans):
+        if out and a < out[-1][1] - 1e-9:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
+def _skew_found(feats):
+    """{feature: its level ranges} where the roads of this layer alone change them (earthfast.LevelLayer.rules'
+    _STEP_SKEW: every bridge of the layer and every feature with an end at a bridge's end, _near_bridge_ends, at
+    once), a bridge's reach cut at the map's tunnels. Kept on feats."""
+    got = feats.__dict__.get("_skew_found")
+    if got is not None:
+        return got
     got = {}
     layer, bridges = _level_layer(feats)
     raw = _tag_ranges_list(feats)
     near = _near_bridge_ends(feats)
     idx = sorted(set(bridges) | set(range(len(raw)) if near is None else
                                     np.flatnonzero(np.asarray(near, bool)).tolist()))
-    if not idx or not bridges:
-        return got
-    specs = _road_specs_kept(feats)
-    mask = np.fromiter((s is not None for s in specs), np.uint8, len(specs))
-    spec_w = np.fromiter((np.nan if s is None else float(s.width) for s in specs), np.float64, len(specs))
-    _structure_widths(feats, bridges)           # (the bridges joined at an end: their reach)
-    sk, sw = _structure_widths(feats, idx)
-    off, rng, kinds = layer.rules(mask, spec_w, sk, sw, np.asarray(idx, np.int64),
-                                  *_ranges_flat([[r for r in raw[i] if r[2] == "bridge"] for i in idx]),
-                                  np.zeros(0, np.int64), np.zeros((0, 4)), _STEP_SKEW, _skew_prm())
-    rl, kl, ol = np.asarray(rng).tolist(), np.asarray(kinds).tolist(), np.asarray(off).tolist()
-    for k, i in enumerate(idx):
-        tun = [r for r in raw[i] if r[2] == "tunnel"]
-        out = list(tun)
-        for r in range(ol[k], ol[k + 1]):
-            if _KIND_NAMES.get(kl[r]) == "bridge":
-                for a, b in ground_ranges(tun, 0.0):
-                    lo, hi = max(rl[r][0], a), min(rl[r][1], b)
-                    if hi - lo > 1e-9:
-                        out.append((lo, hi, "bridge"))
-        out.sort()
-        if out != list(raw[i]):
-            got[i] = out
-    feats.__dict__["_skewed_ranges"] = got
-    return got
+    if idx and bridges:
+        specs = _road_specs_kept(feats)     # (made from the map's ranges: quick_ground_parts)
+        mask =np.fromiter((s is not None for s in specs), np.uint8, len(specs))
+        spec_w = np.fromiter((np.nan if s is None else float(s.width) for s in specs), np.float64, len(specs))
+        _structure_widths(feats, bridges)           # (the bridges joined at an end: their reach)
+        sk, sw = _structure_widths(feats, idx)
+        off, rng, kinds = layer.rules(mask, spec_w, sk, sw, np.asarray(idx, np.int64),
+                                      *_ranges_flat([[r for r in raw[i] if r[2] == "bridge"] for i in idx]),
+                                      np.zeros(0, np.int64), np.zeros((0, 4)), _STEP_SKEW, _skew_prm())
+        rl, kl, ol = np.asarray(rng).tolist(), np.asarray(kinds).tolist(), np.asarray(off).tolist()
+        for k, i in enumerate(idx):
+            tun = [r for r in raw[i] if r[2] == "tunnel"]
+            out = list(tun)
+            for r in range(ol[k], ol[k + 1]):
+                if _KIND_NAMES.get(kl[r]) == "bridge":
+                    for a, b in ground_ranges(tun, 0.0):
+                        lo, hi = max(rl[r][0], a), min(rl[r][1], b)
+                        if hi - lo > 1e-9:
+                            out.append((lo, hi, "bridge"))
+            out.sort()
+            if out != list(raw[i]):
+                got[i] = out
+    return feats.__dict__.setdefault("_skew_found", got)
 
 
 def _structure_widths(feats, idx):

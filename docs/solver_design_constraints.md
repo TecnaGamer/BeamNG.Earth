@@ -112,15 +112,16 @@ The map gives these; the solve must meet every one exactly (#119).
       until the cut reaches it, then keeps `EDGE_LINE`'s inset from the drawn edge. The centre and lane lines stay.
     - Each caller asks only for the segments it draws (a tile, a painted square and 40 m round it, a drivability
       site): a long road's whole line had the solve read in every cell it runs through.
-  - **The ground's one line** (#173, after the user's "Merge, then cores" on #170; in progress, not merged): the solved surface under a road (`lane_surface`, #154) ends each side at the road's `Plan.cut` line, as `gradebins` caps its core there (`hs = min(h, cwall)`) and the paint ends there (`_ground_ends`). Beside a segment, inside its line, the point is the road's own ahead of any deeper core (`LANE_HELD`); round past a segment's ends no line holds.
+  - **The ground's one line** (#173, after the user's "Merge, then cores" on #170; merged in #175 and #179): the solved surface under a road (`lane_surface`, #154) ends each side at the road's `Plan.cut` line, as `gradebins` caps its core there (`hs = min(h, cwall)`) and the paint ends there (`_ground_ends`). Beside a plan, inside its line, the point is the road's own ahead of any deeper core (`LANE_HELD`): round a bend between two of its segments too (the pack's links), past the plan's ends not.
     - Before, `lane_surface` read the mapped cores only. At Vienna's S1 Breitenleer (ca3467d7) the primary 90d1d708, 6 m higher, has a 7.15 m mapped core against the S1's 5.93 m. Its core was the deeper from 2.61 m off the S1's centre, so its surface took the S1's lanes there at full share: a 6 m step at the drawn track. One of the primary's two plans there holds no line at all.
     - Measured against 743.1 (main 13cf93f):
       - **The kernel reading each side's core as built** (the solve's narrowing in `Plan.cut` columns 8–11, kernel 645): 819.0. Not kept. Between two roads at one level the narrowed cores left a strip neither held: the A20's two carriageways, 10.67 m apart on one embankment, narrowed to 5.34 m each, a 9.5 m pit. At crossings the overlap law handed a lower road the upper road's lanes near their narrowed edge. Toward a road at another level the line already caps the core, so the narrowing added nothing.
       - **The surface ending at the line, the deeper core deciding:** 765.5. With its core ending at its line, a road's depth in its own lanes fell below a road at another level with no line there: Bowker's motorway gave way inside its lanes, a 5.1 m step.
       - **The line holding the points beside it:** 729.7; held round past a plan's end too, it lifted the road under a bridge to the deck's approach at Prague 924 and the A61 (5 to 7 m). Beside the segment only: **718.6**, 11 sites better (Porte Maillot −24.1, Storrow −20.2, Breitenleer −6.9, Südtiroler −4.3), 10 worse.
-    - Still open: a line holds against any road, but it is a line between two roads only where they run beside each other.
-      - At Prague 924 the trunk's plan runs on to its bridge's start, over the secondary passing under it; its line (6.57 m, its whole core) holds the secondary's centre line 5.5 m lower: a 5.8 m step.
-      - At Porte Maillot AX two lines hold the same ground: plan 23's (10.55 m, past its core) and the primary's cutting wall (6.75 m), 7.3 m apart in level: a 7.35 m step.
+    - Measured against 718.6 (#174):
+      - **Held round a bend between two segments of a plan** (#179): **710.1**. Beside one segment only, the outside of every bend was no line's: Porte Maillot AX's 7.35 m step and Kennedy's.
+      - **A line holding only against roads running beside it** (within `CORRIDOR_ANG_DEG`, not crossing it): 725.4. Not kept.
+    - At Prague 924 the trunk's plan runs on to its bridge's start, over the secondary passing under it at 50°; its line holds the secondary's lanes 5.5 m lower: a 5.8 m step. The deck as mapped ends square across the trunk, inside the secondary's lanes: the bridge skew (section 5, #182).
   - Still to come: the tunnels' tubes.
 
 ### How the build realises the solve
@@ -141,7 +142,10 @@ Each rule below reads a kind of map data; none is tied to a place.
 
 ### Structures
 
-- **A bridge or tunnel is the map's flag** (`bridge=*` / `tunnel=*`, Overture's `is_bridge` / `is_tunnel`).
+- **A bridge or tunnel is the map's flag** (`bridge=*` / `tunnel=*`, Overture's `is_bridge` / `is_tunnel`), its range the map's (#118).
+- **One exception: a bridge spans the road crossing under it** (#182, the user: "Bring back the skew only"). A deck mapped square across its road, over a road passing under it on the skew, ends inside that road's lanes on one side. The bridge range grows until it covers, across the upper road's whole width, the lower road's carriageway, a 1.5 m shoulder and a 6 m abutment slope either side, at most 30 m per end, onto the road joined at its end (`roads.SKEW_*`, `_skewed_ranges`). Bridges only: a tunnel's portals stay the map's, and a deck never reaches over a tunnel.
+  - Each cell finds the reach over the roads it holds, and every copy of a road takes each deck as long as the copies in its own cell and the eight round it found it. Copies that disagree leave the plan and the drawn track ending at two deck starts: at the A61, 6 m steps between them.
+  - Measured against 710.1: each cell's own reach 712.5 (Prague −21.4, the A61 +25.7 from those copies); every copy taking one deck **660.7**: Prague −39.3, the A61 −8.1, Silistra −3.9. Worse: where a deck now starts farther out, its start meets its approach in a new place (Bowker's 7927d8ea from 0.7207 to 0.6145, a 0.42 m step; Storrow +1.3, the M1 +0.8, Porte Maillot +0.4).
 - **A `layer` or `level` with no bridge or tunnel tag is an order for drawing, not a structure.** The road stays on the ground (#135). Examples:
   - a tram along its street at `layer=1` (Birmingham's Bull Street);
   - car park and depot floors (Barcelona, Perth);

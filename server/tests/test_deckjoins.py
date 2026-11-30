@@ -222,6 +222,19 @@ class SkewTest(unittest.TestCase):
         self.assertAlmostEqual(bridge[0][0], tun[0][1], places=6)
         self.assertGreater(bridge[0][1], 0.51)
 
+    def test_every_copy_of_a_road_takes_one_deck(self):
+        """A cell finds the reach over the roads it holds: the motorway's copy in a cell without the track under it
+        takes the deck its neighbour's copy found (roads._skewed_ranges; the A61's two deck starts, 6 m steps between
+        them, 2026-11-30)."""
+        line = [(-200.0, 0.0), (200.0, 0.0)]
+        a = features([line, [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"], ids=["m", "t"],
+                     flags=[(0, "is_bridge", 0.49, 0.51)])
+        b = features([line], ["motorway"], ids=["m"], flags=[(0, "is_bridge", 0.49, 0.51)])
+        a.__dict__.update(_bnge_cell=("14/1/1", "roads", "t"), _bnge_neighbours=lambda: [b])
+        b.__dict__.update(_bnge_cell=("14/2/1", "roads", "t"), _bnge_neighbours=lambda: [a, None])
+        self.assertLess(roads.level_ranges(a, 0)[0][0], 0.49 - 0.01)
+        self.assertEqual(roads.level_ranges(b, 0), roads.level_ranges(a, 0))
+
     def test_no_bridge_grows_over_a_road_joined_at_its_end(self):
         """The roads joined at a bridge's end node are not roads crossing under it (earthfast levelrules END_EPS_M)."""
         import random
