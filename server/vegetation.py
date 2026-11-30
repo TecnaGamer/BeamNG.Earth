@@ -433,13 +433,6 @@ class Vegetation:
                 else:
                     log.exception("vegetation: building cell %s", (x, y))
 
-    def _cell_path(self, x, y):
-        if (x, y) == (8988, 5281):
-            import standalonepaths
-            if standalonepaths.enabled():
-                y = f"{y}-charzykowy-promenada-4m"
-        return self._path(x, y)
-
     def ready(self, key):
         k = (int(key[1]), int(key[2]))
         with self._lock:
@@ -447,7 +440,7 @@ class Vegetation:
                 return True
         if k in self._on_disk:
             return True
-        p = self._cell_path(*k)
+        p = self._path(*k)
         if p and os.path.exists(p):
             self._on_disk.add(k)        # (the warm thread asks at every new place: each cell's file checked once)
             return True
@@ -458,7 +451,7 @@ class Vegetation:
         return os.path.join(self.dir, str(rel), str(x), f"{y}.npz") if self.dir else None
 
     def _load(self, x, y):
-        p = self._cell_path(x, y)
+        p = self._path(x, y)
         fields = ("lon", "lat", "height", "radius", "kind", "group", "rank", "yaw", "scale")
         if p and os.path.exists(p):
             # (a damaged file, empty or cut short after a crash: removed and built again, staging.read_npz)
