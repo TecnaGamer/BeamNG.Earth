@@ -7532,7 +7532,7 @@ def _lane_pick(px, py, segs, lift):
     if not on.any():
         return None
     beside = ((t >= 0.0) | ((links[S] & 1) > 0)) & ((t <= 1.0) | ((links[S] & 2) > 0))
-    held = (np.isfinite(line) & beside).astype(np.float64)
+    held = np.isfinite(line) & beside
     P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held = (P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on],
                                                        ln[on], hs[on], rs[on], held[on])
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
@@ -7546,7 +7546,7 @@ def _lane_pick(px, py, segs, lift):
                                    held[first])
     # (the level the point keeps: a road's whose line holds it, before the deepest core's: a road at another level
     # whose own line is missing there reached into the lanes of the road the line holds them for, #173)
-    rank = deep + held * LANE_HELD
+    rank = deep + np.where(held, LANE_HELD, 0.0)
     best = np.full(len(px), -np.inf)
     np.maximum.at(best, P, rank)
     win = rank >= best[P]
