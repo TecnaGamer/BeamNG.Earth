@@ -1504,6 +1504,31 @@
    "source": "levels/beamng_earth/art/weather/bngEarth_snowflake.color.webp",
    "format": "BC7_SRGB",
    "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.data.webp",
+   "format": "BC4",
+   "role": "data"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.normal.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.normal.webp",
+   "format": "BC5",
+   "role": "normal"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage.color.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage.color.webp",
+   "format": "BC7_SRGB",
+   "role": "color"
+  },
+  "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage_opacity.data.dds": {
+   "source": "levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage_opacity.data.webp",
+   "format": "BC4",
+   "role": "data"
   }
  }
 }

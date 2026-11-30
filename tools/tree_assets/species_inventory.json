@@ -1,6 +1,8 @@
 {
   "scope": ["UA", "PL", "CZ", "SK"],
   "status": "acquisition_inventory_not_asset_coverage",
+  "prototype_model_profiles": ["oak", "maple", "birch", "beech", "apple", "pear", "cherry", "plum"],
+  "prototype_model_report": "models.json",
   "note": "Country codes define project scope, not a claim that every species occurs everywhere. Each route needs a botanical inventory. All listed assets remain missing until individually sourced and verified.",
   "required_components": ["bark_pbr", "foliage_colour_alpha", "foliage_normal_roughness", "mesh_uv", "lods", "trunk_collision", "provenance"],
   "required_variation": ["young", "mature", "independent_crown_variants", "summer", "autumn_where_applicable", "winter_where_applicable"],

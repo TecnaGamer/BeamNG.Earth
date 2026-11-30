@@ -17,6 +17,12 @@ Tree-material preparation (**branch**, not active in game): Poly Haven's `pine_t
 sizes and checksums are in [the source lock](tools/tree_assets/sources.json). Original maps are fetched
 only by the offline developer tool; generated outputs carry their own provenance manifest.
 
+Tree-model prototypes (**branch**): original procedural geometry authored by `tools/build_tree_models.py`.
+The eight-cell summer foliage atlas was generated with OpenAI image_gen (generation ID
+`01a22e24-bcde-7bf3-9bcf-5f0aafcace00`), not scanned or sourced from Poly Haven. All prototype trunks
+temporarily share the CC0 `bark_willow` maps credited above. [Model notes](tools/tree_assets/MODELS.md)
+and the standalone package's `tree-model-provenance.json` distinguish generated foliage from CC0 bark.
+
 ## Regional furniture experiment (bundled, opt-in)
 
 - `server/data/country_bounds.zip`: worldwide territorial countries/dependencies,

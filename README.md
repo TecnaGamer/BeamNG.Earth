@@ -21,6 +21,8 @@ Tree asset development: [CC0 texture preparation](tools/tree_assets/README.md) d
 source set and builds alpha-enabled colour / DirectX normal maps for future tree meshes. These assets
 are prepared offline and do not replace stock trees yet. Mapped-tree taxonomy now prefers precise
 species/taxon tags over genus; unrecognised names remain unknown unless leaf-type evidence is present.
+An [original 16-model broadleaf/orchard prototype set](tools/tree_assets/MODELS.md) is also available
+for offline asset review, with three LODs and trunk collisions. It does not replace streamed trees automatically.
 
 ## Features (working today)
 **The world**

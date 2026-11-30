@@ -1,0 +1,46 @@
+{
+  "bne_tree_europe_bark": {
+    "name": "bne_tree_europe_bark",
+    "mapTo": "bne_tree_europe_bark",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "da4db04d-d010-5c30-9d35-f0d5df493d92",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.color.dds",
+        "roughnessFactor": 0.85,
+        "metallicFactor": 0,
+        "normalMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.normal.dds",
+        "roughnessMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/bark.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": false
+  },
+  "bne_tree_europe_foliage": {
+    "name": "bne_tree_europe_foliage",
+    "mapTo": "bne_tree_europe_foliage",
+    "class": "Material",
+    "version": 1.5,
+    "persistentId": "505feb40-bf12-5391-8fc7-df5a7c9a44cb",
+    "Stages": [
+      {
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage.color.dds",
+        "roughnessFactor": 0.85,
+        "metallicFactor": 0,
+        "opacityMap": "/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/foliage_opacity.data.dds"
+      },
+      {},
+      {},
+      {}
+    ],
+    "doubleSided": true,
+    "alphaTest": true,
+    "alphaRef": 80,
+    "invertBackFaceNormals": true,
+    "subSurface": true,
+    "subSurfaceIntensity": 0.4
+  }
+}
