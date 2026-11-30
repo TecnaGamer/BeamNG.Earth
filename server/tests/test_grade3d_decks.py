@@ -87,6 +87,47 @@ def test_a_street_over_the_middle_of_a_deep_tube_is_a_tunnel():
     assert _decks(ms, hill) == []
 
 
+def test_a_deck_over_a_tube_is_drawn_as_deep_as_the_roof_the_solve_held():
+    # (the solve stands a road on the ground the tube's headroom and COVER_M of roof over its floor; the deck made of
+    # it there is that roof, whatever its length: by its span the SR17's 40 m deck over Via Aldo Moro at Popoli drew
+    # 1.83 m of slab and girders in that 1 m, 3.9 m over the street, #193. A deck the solve laid as a deck keeps the
+    # depth of its span, which the solve held)
+    from types import SimpleNamespace
+    from unittest import mock
+
+    import gradeshapes
+    import grading
+    import roads
+    from test_roads import FRAME, features
+
+    xy = np.stack([np.linspace(-40.0, 40.0, 21), np.zeros(21)], axis=1)
+    for laid, want in ((["set"] * 21, gradeshapes.COVER_M), ([None] + ["set"] * 20, gradeshapes.COVER_M),
+                       (["deck"] * 21, None), (["set"] * 3 + ["deck"] * 18, None)):
+        pl = SimpleNamespace(frame=FRAME, _shape_at=lambda a, b, fid, modes, laid=laid: (np.full(len(a), 16.0), laid))
+        store = SimpleNamespace(planners_of=lambda la, lo, pl=pl: [(pl, 0)])
+        with mock.patch.object(grading, "_ACTIVE_STORE", store), mock.patch.object(grading, "_SOLVED_DECK_FIDS", {"up"}):
+            (z, depth), = grading._deck_z_hook(FRAME, [xy], ["up"])
+        assert depth == want, (laid[:4], depth)
+        assert np.allclose(z, 16.0, atol=1e-3)
+
+    f = features([[(-100, 0), (100, 0)], [(0, -60), (0, 60)]], ["primary", "residential"], levels=[(0, 1.0, 0.3, 0.7)],
+                 ids=["up", "low"])
+
+    def built(depth):
+        def hook(frame, lines, fids):
+            return [(np.full(len(ln), 16.0), depth) if fid == "up" else None for ln, fid in zip(lines, fids)]
+        with mock.patch.object(roads, "DECK_Z_HOOK", hook):
+            bp = roads.BridgeProfiles(FRAME, lambda key: f, lambda la, lo: np.full(np.shape(la), 10.0))
+            zs = [z for fid, _sp, _xy, z, _lon in bp.parts([f], (-500, -500, 500, 500)) if fid == "up"]
+            return bp.depth_of("up"), zs
+    own, zs = built(None)
+    assert zs and all(np.allclose(z, 16.0) for z in zs)
+    assert own > gradeshapes.COVER_M + 0.1, own            # (the depth of its span, roads.deck_depth: 1.2 m)
+    roof, zs = built(gradeshapes.COVER_M)
+    assert zs and all(np.allclose(z, 16.0) for z in zs)
+    assert roof == gradeshapes.COVER_M
+
+
 def test_a_thin_cover_is_a_deck():
     # (flat ground: the street held over the tube by the clearance alone, no soil over its vault)
     ms = _tube(-600, 600, -250, 250) + [_m("street", _line(0, -200, 0, 200))]

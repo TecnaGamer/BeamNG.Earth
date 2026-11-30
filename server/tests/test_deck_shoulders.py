@@ -54,11 +54,11 @@ class DeckShouldersTest(unittest.TestCase):
     def test_no_cut_where_the_solve_fits_the_whole_shoulder(self):
         hook = roads.NARROW_HOOK
         try:
-            roads.NARROW_HOOK = lambda frame, lines, fids, deck: [(np.zeros(len(ln)), np.zeros(len(ln)))
-                                                                 for ln in lines]
+            roads.NARROW_HOOK = lambda frame, lines, fids, deck: [(np.zeros(len(ln)), np.zeros(len(ln)),
+                                                                  np.zeros(len(ln), bool)) for ln in lines]
             self.assertIsNone(roads.cut_fn(None, True)("d", _deck()[1], _deck()[2]))
-            roads.NARROW_HOOK = lambda frame, lines, fids, deck: [(np.zeros(len(ln)), np.full(len(ln), 2.5))
-                                                                 for ln in lines]
+            roads.NARROW_HOOK = lambda frame, lines, fids, deck: [(np.zeros(len(ln)), np.full(len(ln), 2.5),
+                                                                  np.zeros(len(ln), bool)) for ln in lines]
             cl, cr = roads.cut_fn(None, True)("d", _deck()[1], _deck()[2])
             self.assertTrue(np.allclose(cl, 0.0) and np.allclose(cr, 2.5))
         finally:

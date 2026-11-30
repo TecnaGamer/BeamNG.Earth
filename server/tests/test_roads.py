@@ -1851,7 +1851,8 @@ class RetainingWallTest(unittest.TestCase):
         narrowed = {"p": (h - lane, 0.0), "r": (0.0, h_o - lane_o)}     # (left: +y, right: -y, along x)
 
         def hook(frame, lines, fids, deck):
-            return [tuple(np.full(len(ln), v) for v in narrowed[f]) for ln, f in zip(lines, fids)]
+            return [tuple(np.full(len(ln), v) for v in narrowed[f]) + (np.full(len(ln), not deck),)
+                    for ln, f in zip(lines, fids)]
         for built, edge, edge_o in ((None, h, h_o), (hook, lane, lane_o)):
             line = float(grading.level_boundary(6.3, edge, h, edge_o, h_o, 6.0)[0])
             self.assertLess(line, rh)           # (the carriageways overlap: the face on the primary's)

@@ -128,3 +128,58 @@ def test_a_ray_meets_a_capsule_where_it_enters_it():
     b = np.array([[10.0, 5.0], [10.0, 5.0], [3.0, 1.0], [10.0, 5.0]])
     u = shoulders._ray_capsule(p, d, a, b, np.array([2.0, 2.0, 0.5, 2.0]))
     assert np.allclose(u[[0, 2, 3]], [3.0, 2.5, 0.0]) and np.isinf(u[1]), u
+
+
+def _fit(ms, z_of, lid_keys=()):
+    """{member key: (edges (left, right), narrowing (left, right)) at its middle point}; the members of lid_keys a deck
+    the build makes of them over a tube, their whole line."""
+    net = network.build(ms)
+    sm = samples.sample(net)
+    z = np.array([z_of[net.members[int(i)].key] for i in sm.member], np.float64)
+    pcs = outputs.pieces_on_paths(net, sm, z)
+    lids = [np.full(len(xy), net.members[i].key in lid_keys) for i, xy, _z, _p, _s in pcs]
+    out = {}
+    for (i, xy, _z, _p, _s), e, n in zip(pcs, shoulders.edges(net, pcs, lids), shoulders.narrowing(net, pcs, lids)):
+        k = len(xy) // 2
+        out.setdefault(net.members[i].key, ((float(e[0][k]), float(e[1][k])), (float(n[0][k]), float(n[1][k]))))
+    return out
+
+
+def test_a_road_the_build_makes_a_deck_of_keeps_its_slab_beside_the_open_road_it_clears():
+    # (Popoli, #193: the SR17, lanes 3.1 m, 4.3 m to its slab's edge and a 7.3 m graded core, 5.8 m over Via Aldo Moro
+    # in the open beside it, a wall's band from its lanes. As a road on the ground it holds the earth under it: a wall,
+    # no room for its band, and the 4.2 m its core lost taken off the deck's 4.3 m slab, its travel lanes too. As the
+    # deck the build makes of it there it holds its roof alone and clears the street: its slab whole (its core less
+    # the 3 m its slab is narrower, which the deck's builder takes back: roads.cut_fn), and the street's band whole
+    # under it)
+    y = 3.1 + 3.0 + shoulders.wall_band()
+    ms = [_m("sr17", _line(-100, 0, 100, 0), lane=3.1, half=4.3, core=7.3),
+          _m("street", _line(-100, y, 100, y), lane=3.0, half=4.0, core=6.3)]
+    z = {"sr17": 267.8, "street": 262.0}
+    ground = _fit(ms, z)
+    assert np.isclose(ground["sr17"][0][0], 3.1, atol=0.05), ground        # (no band on the street's side)
+    assert np.isclose(ground["sr17"][1][0], 4.2, atol=0.05), ground        # (4.2 m off its core)
+    lid = _fit(ms, z, ("sr17",))
+    assert np.allclose(lid["sr17"][0], (4.3, 4.3)), lid
+    assert np.allclose(lid["sr17"][1], (3.0, 3.0)), lid
+    assert np.allclose(lid["street"][0], (6.3, 6.3)), lid
+
+
+def test_a_lid_shares_the_room_with_a_deck_at_its_height_by_its_slab():
+    # (a deck beside it at its own height: the two hold the same place, the room between their lanes shared by the
+    # slab's 1.2 m band, not the core's 4.2 m)
+    ms = [_m("lid", _line(-100, 0, 100, 0), lane=3.1, half=4.3, core=7.3),
+          _m("deck", _line(-100, 8.1, 100, 8.1), "deck", lane=4.0, half=6.0, level=1.0)]
+    got = _fit(ms, {"lid": 20.0, "deck": 20.0}, ("lid",))
+    share = 1.0 * 1.2 / (1.2 + 2.0)
+    assert np.isclose(got["lid"][0][0], 3.1 + share, atol=0.05), got
+    assert np.isclose(got["lid"][1][0], 7.3 - 3.1 - share, atol=0.05), got
+    assert np.isclose(got["lid"][0][1], 4.3) and np.isclose(got["lid"][1][1], 3.0), got
+
+
+def test_a_lid_over_its_tube_keeps_its_band():
+    # (the tube it is the roof of, under it along its line: the lid stands on that roof, as the road on the ground did)
+    ms = [_m("lid", _line(-100, 0, 100, 0), lane=3.1, half=4.3, core=7.3),
+          _m("tube", _line(-100, 5, 100, 5), "tunnel", lane=3.0, half=4.0, level=-1.0)]
+    got = _fit(ms, {"lid": 15.2, "tube": 10.0}, ("lid",))
+    assert np.allclose(got["lid"][0], (4.3, 4.3)), got

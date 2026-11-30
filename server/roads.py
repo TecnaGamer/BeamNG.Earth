@@ -7840,8 +7840,10 @@ OBS_END_MAX_M = float(os.environ.get("BNE_OBS_END_MAX", "inf"))  # m a measured 
                         # its abutment, else the inference (inf: always eased onto it; 4 m made Springfield worse)
 
 
-DECK_Z_HOOK = None      # grading sets it (BNE_INTERCHANGE + carriageways): hook(frame, lines) -> [z (k,) or None] per
-                        # deck line, in the frame's up metres
+DECK_Z_HOOK = None      # grading sets it (BNE_INTERCHANGE + carriageways): hook(frame, lines, fids) -> [(z (k,), depth)
+                        # or None] per deck line: its heights in the frame's up metres, and the m of structure the solve
+                        # held under its road where that is not the deck's own for its span (None: it is): a deck the
+                        # solve made of a road on the ground over a tube is that tube's roof (gradeshapes.COVER_M)
 ROAD_CORE_HOOK = None   # grading sets it: hook(spec) -> half m of the road's graded core (grading.plan_halves): what the
                         # ground under a road is graded over, and so what a tunnel's arch cover is read under (_over_arches)
 NARROW_HOOK = None      # grading sets it (the 3D solve's shoulders, #161): hook(frame, lines, fids, deck) -> [(left (k,),
@@ -8543,7 +8545,14 @@ class BridgeProfiles:
                 log.error("deck heights from the carriageways: %s: %s", type(ex).__name__, ex)
                 got = None
             if got is not None:
-                out = [g if g is not None else z for g, z in zip(got, out)]
+                out = [g[0] if g is not None else z for g, z in zip(got, out)]
+                # (drawn as deep as the solve held room for: a deck it made over a tube stands the tube's headroom and
+                # its roof over the floor, whatever its length. By its span, the SR17's deck over Via Aldo Moro at
+                # Popoli, 40 m once its ends cleared the street's lanes, drew 1.83 m of slab and girders in that 1 m,
+                # 3.9 m over the street: the trucks hit it, #193)
+                for k, g in zip(comp, got):
+                    if g is not None and g[1] is not None:
+                        dd[k] = float(g[1])
         if req_out is not None and roadshape.SURFACE_PROFILE and cr:
             # Evaluate the topology with the profile inside its per-chain fallback scope.
             req_out["road_crossings"] = (gl, cr, road_z, gi if LEVEL_SPACING else None)
@@ -12205,7 +12214,7 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
 
     def narrow_fn(f, parts):        # (the 3D solve's shoulders along road f's parts: grading._narrow_hook)
         got = hook(frame, parts, [f] * len(parts), False) if hook is not None else None
-        return None if got is None else [None if g is None else np.stack(g, axis=1) for g in got]
+        return None if got is None else [None if g is None else np.stack(g[:2], axis=1) for g in got]
     level = _level_faces(info, roads, ground, narrow_fn)
     # the graded ground at the steps out from the road only where a wall or a parapet can stand: a side whose probe
     # finds no cutting (_wall_runs) and that gets no parapets has no use for them (most of a town's streets: 8 of 9 of
@@ -13335,7 +13344,9 @@ def cut_fn(frame, deck):
     is (no hook, no solve of it). The user, #161: "build shoulders only where they fit". What the solve's shoulders
     narrow its band by there (NARROW_HOOK, grade3d.shoulders), less the band's part outside the carriageway: none on a
     deck (its band is its slab's half width), a ground road's core (ROAD_CORE_HOOK: grading.plan_halves, the flat verge
-    past its carriageway) less half its width."""
+    past its carriageway) less half its width; and that on a deck the solve laid as a road on the ground (one it made
+    over a tube: the hook's third value), whose band is that road's core: with nothing taken back, the SR17's deck at
+    Popoli lost 4.2 m of its 4.3 m slab on one side at each end, its travel lanes with it (#193)."""
     def cut_of(fid, spec, pts, box=None):
         hook = NARROW_HOOK
         if hook is None or (not deck and ROAD_CORE_HOOK is None):
@@ -13359,12 +13370,14 @@ def cut_fn(frame, deck):
         got = hook(frame, [xy[r] for r in runs], [fid] * len(runs), deck)
         if not got:
             return None
-        out = 0.0 if deck else max(float(ROAD_CORE_HOOK(spec)) - float(spec.width) / 2, 0.0)
+        core = ROAD_CORE_HOOK
+        out = 0.0 if core is None else max(float(core(spec)) - float(spec.width) / 2, 0.0)
         cl, cr = np.zeros(len(xy)), np.zeros(len(xy))
         for r, g in zip(runs, got):
             if g is not None:
+                less = np.where(np.asarray(g[2], bool), out, 0.0)
                 for dst, v in ((cl, g[0]), (cr, g[1])):
-                    dst[r] = np.where(np.isfinite(v), np.maximum(np.asarray(v, np.float64) - out, 0.0), 0.0)
+                    dst[r] = np.where(np.isfinite(v), np.maximum(np.asarray(v, np.float64) - less, 0.0), 0.0)
         if not ((cl > CUT_EPS_M).any() or (cr > CUT_EPS_M).any()):
             return None
         return cl, cr
