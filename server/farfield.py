@@ -1047,7 +1047,24 @@ def build_tile(frame, dem, tile, zoom, q=None, ref_zoom=None, with_sink=True, la
     return Built([float(x0), float(y0), pz], P, nrm, uv, planar, tris, grid, err, sink, depth, S, err_n)
 
 
-def write_built(path, built, fmt="cdae", material=MATERIAL, textured=False, tex_px=None):
+def _shape_geometry(built, material, uvs, uvs2, cliff_frame=None, cliff_surface=None, cliff_texture=None):
+    """Shared geometry for direct writes and cached shape restoration."""
+    from cliffsettings import SETTINGS
+    built.cliff_colors = False
+    if SETTINGS.natural and cliff_frame is not None:
+        import farcliffs
+        cliff = farcliffs.geometry(built, cliff_frame, uvs, uvs2, material,
+                                   surface=cliff_surface, terrain_texture=cliff_texture)
+        if cliff is not None:
+            built.cliff_colors = True
+            # The shared writer bounds oversized meshes and preserves every vertex channel.
+            return cliff
+    return dict(positions=built.positions, tris=built.tris, normals=built.normals,
+                uvs=uvs, uvs2=uvs2, material=material, tangent_uvs=built.planar)
+
+
+def write_built(path, built, fmt="cdae", material=MATERIAL, textured=False, tex_px=None,
+                *, cliff_frame=None, cliff_surface=None, cliff_texture=None):
     """Write a built tile as .cdae (default) or .dae; returns the file size. textured: the tile
     has its own imagery texture (UV0 = footprint, UV1 = world-locked detail); otherwise UV0 is
     the shared palette coordinate and there is no UV1. tex_px: the texture has a border of
@@ -1057,20 +1074,21 @@ def write_built(path, built, fmt="cdae", material=MATERIAL, textured=False, tex_
         uvs = built.planar if tex_px is None else imagery.gutter_uv(built.planar, tex_px)
     uvs2 = built.detail_uvs if textured else None
     if fmt == "cdae":
-        return cdae.write(path, built.positions, built.tris, normals=built.normals, uvs=uvs, uvs2=uvs2,
-                          material=material, tangent_uvs=built.planar, close=False)    # (terrain: a heightfield)
+        geometry = _shape_geometry(built, material, uvs, uvs2, cliff_frame, cliff_surface, cliff_texture)
+        return cdae.write(path, **geometry, close=False)    # (terrain: a heightfield)
     dae.write_grid_dae(path, built.positions.ravel(), uvs.ravel(), built.tris.ravel(),
                        material=material, normals=built.normals.ravel(),
                        uvs2=None if uvs2 is None else uvs2.ravel())
     return os.path.getsize(path)
 
 
-def built_shape(built, material, tex_px=None, packed=None):
+def built_shape(built, material, tex_px=None, packed=None,
+                *, cliff_frame=None, cliff_surface=None, cliff_texture=None):
     """The .cdae bytes write_built writes for a textured tile (farrestore: a worker's kept shape, packed=False with a
     placeholder name, the session's name stamped in when it is put back)."""
     uvs = built.planar if tex_px is None else imagery.gutter_uv(built.planar, tex_px)
-    return cdae.encode(built.positions, built.tris, normals=built.normals, uvs=uvs, uvs2=built.detail_uvs,
-                       material=material, tangent_uvs=built.planar, close=False, open_tris=None, packed=packed)
+    geometry = _shape_geometry(built, material, uvs, built.detail_uvs, cliff_frame, cliff_surface, cliff_texture)
+    return cdae.encode(**geometry, close=False, open_tris=None, packed=packed)
 
 
 def write_tile(path, frame, dem, tile, zoom, q=None, ref_zoom=None, fmt="cdae", cancelled=None, layout=V131):
@@ -1080,6 +1098,47 @@ def write_tile(path, frame, dem, tile, zoom, q=None, ref_zoom=None, fmt="cdae", 
     built = build_tile(frame, dem, tile, zoom, q, ref_zoom, layout=layout)
     write_built(path, built, fmt)
     return built
+
+
+COVER_MARGIN = 0.5          # m: a partial tile's top this far under the block's surface (cover_sink), for the engine's
+# terrain triangles between the samples and its distant LOD
+
+
+def cover_sink(grid, tbbox, heights, bx0, by0, square, margin=COVER_MARGIN):
+    """How far (m, >= margin) a far tile must sink to lie under a terrain block everywhere they overlap: the exact cover
+    sink of a tile across the block's edge (farfield.lua 'partial', the terrain message's `cover`; the user, 2026-11-21:
+    "im driving through the old lod terrain sometimes with the solid ground being under it"), against the block's own
+    samples, not the tile's lattice. grid: the tile's [j, i] absolute vertex heights; tbbox its footprint; heights: the
+    block's [gy, gx] sample heights (gy = north, sample (gx, gy) at (bx0 + gx * square, by0 + gy * square)). The tile's
+    surface at each sample in the overlap is bounded by its cell's bilinear height + |z00 - z10 - z01 + z11| / 4, above
+    either diagonal's triangles (and an adaptive mesh's, whose diagonals run through the grid points). None: no
+    overlap. Only +, *, abs and max: the same on every machine."""
+    g = np.asarray(grid, np.float64)
+    n = g.shape[0] - 1
+    tx0, ty0, tx1, ty1 = tbbox
+    sp = (tx1 - tx0) / n
+    N = heights.shape[0]
+    gx0 = max(0, int(math.ceil((tx0 - bx0) / square - 1e-9)))
+    gx1 = min(N - 1, int(math.floor((tx1 - bx0) / square + 1e-9)))
+    gy0 = max(0, int(math.ceil((ty0 - by0) / square - 1e-9)))
+    gy1 = min(N - 1, int(math.floor((ty1 - by0) / square + 1e-9)))
+    if gx0 > gx1 or gy0 > gy1:
+        return None
+    u = ((bx0 + np.arange(gx0, gx1 + 1) * square) - tx0) / sp
+    i = np.clip(np.floor(u).astype(np.int64), 0, n - 1)
+    fu = u - i
+    worst = -math.inf
+    for r0 in range(gy0, gy1 + 1, 128):          # (rows in chunks: a coarse tile over the whole 1 km block is 1M samples)
+        r1 = min(gy1 + 1, r0 + 128)
+        v = ((by0 + np.arange(r0, r1) * square) - ty0) / sp
+        j = np.clip(np.floor(v).astype(np.int64), 0, n - 1)
+        fv = (v - j)[:, None]
+        z00, z10 = g[j[:, None], i[None, :]], g[j[:, None], i[None, :] + 1]
+        z01, z11 = g[j[:, None] + 1, i[None, :]], g[j[:, None] + 1, i[None, :] + 1]
+        bil = z00 * (1 - fu) * (1 - fv) + z10 * fu * (1 - fv) + z01 * (1 - fu) * fv + z11 * fu * fv
+        top = bil + np.abs(z00 - z10 - z01 + z11) * 0.25
+        worst = max(worst, float((top - heights[r0:r1, gx0:gx1 + 1]).max()))
+    return max(0.0, worst) + margin
 
 
 def group_deltas(group_tiles):

@@ -190,6 +190,100 @@ class RailwayTest(unittest.TestCase):
         self.assertLess(float(under[:, 2].max()), 10.0 + 12.0 * 0.4, "the bed runs straight between the portals, not over the hill")
         self.assertTrue((M == mats.index(railways.CONCRETE)).sum() > ((np.asarray(off[4]) == off[3].index(railways.CONCRETE)).sum() if off else 0))
 
+    def test_a_long_rail_tunnel_seen_in_part_runs_under_the_street(self):
+        """The user's report #8 (2026-11-28, Baltimore): the Howard Street Tunnel, one 2.6 km way, was laid straight
+        between the two points of the street where the tile's window clipped it, so its tube stood at the street: an
+        open trench with walls (its vault drawn from inside only) and holes in the ground over it. A clipped end is no
+        portal: the bed keeps the tube and its cover under the ground (railprof.rs tunnel_bed)."""
+        f = features([[(-2000.0, 100.0), (3000.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                     flags=[(0, "is_tunnel", 0.1, 0.9)])
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True):
+            parts = railways.parts(FRAME, [f], roads.tile_bbox(0, 0), clip=True)
+            self.assertEqual([p[2] for p in parts], ["tunnel"], "only the tunnel near the tile")
+            (zb, _zg), = railways.profile(parts, flat)
+        np.testing.assert_allclose(zb, 10.0 - railways.TUNNEL_NEED_M, atol=1e-9,
+                                   err_msg="the vault and its cover under the street, not a chord along it")
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True), \
+                unittest.mock.patch.object(railways, "cells_near", lambda *a, **k: [0]):
+            got = railways.tunnel_hole_parts(FRAME, lambda k: f, lambda la, lo: np.full(np.shape(la), 10.0),
+                                             roads.tile_bbox(0, 0))
+        n, sq = 256, 1.0
+        mask = railways.tunnel_hole_mask(got, np.full((n, n), 10.0), 128.0, 128.0, sq)
+        self.assertFalse(mask.any(), "no hole in the street over a deep tunnel")
+
+    def test_a_rail_tunnel_leaves_a_portal_in_flat_ground_at_the_grade(self):
+        """From a portal in flat ground the bed runs down at the line's grade until the tube has its cover, then stays
+        under the ground: the ground part before it keeps its own bed."""
+        f = features([[(-300.0, 100.0), (2000.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                     flags=[(0, "is_tunnel", 400.0 / 2300.0, 1.0)])
+        box = (0.0, 0.0, 800.0, 256.0)
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True):
+            parts = railways.parts(FRAME, [f], box, clip=True)
+            prof = railways.profile(parts, flat)
+        kinds = [p[2] for p in parts]
+        self.assertEqual(sorted(kinds), ["ground", "tunnel"])
+        t = kinds.index("tunnel")
+        xy, zb = parts[t][3], np.asarray(prof[t][0])
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        if xy[0, 0] > xy[-1, 0]:        # (from the portal)
+            s, zb = s[-1] - s, zb
+        self.assertAlmostEqual(float(zb[np.argmin(s)]), 10.0, delta=1e-6, msg="held at the portal's bed")
+        need = railways.TUNNEL_NEED_M
+        near = s < need / railways.GRADE - 5.0
+        # (within one step's rise of the straight ramp: the cover is had from the first point past need / GRADE)
+        np.testing.assert_allclose(zb[near], 10.0 - railways.GRADE * s[near], atol=railways.GRADE * railways.STEP_M + 1e-6,
+                                   err_msg="down from the portal at the grade")
+        order = np.argsort(s)
+        self.assertLessEqual(float(np.abs(np.diff(zb[order]) / np.diff(s[order])).max()), railways.GRADE + 1e-9)
+        deep = s > need / railways.GRADE + 5.0
+        self.assertTrue(deep.any())
+        np.testing.assert_allclose(zb[deep], 10.0 - need, atol=1e-6, err_msg="then under the ground with its cover")
+
+    def test_two_portals_too_near_for_the_full_cover_bury_what_they_can(self):
+        """Codex's review of 61fc2e899: an 800 m tunnel under flat ground between two portals, too short for the full
+        cover (8.3 m at 2 % needs 415 m each side): the bed went to the chord between the portals, the street's level,
+        where it could be buried 8 m deep in the middle. Now the deepest the portals' grades allow, a V."""
+        f = features([[(-300.0, 100.0), (1100.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
+                      flags=[(0, "is_tunnel", 300.0 / 1400.0, 1100.0 / 1400.0)])
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True):
+            parts = railways.parts(FRAME, [f], (0.0, 0.0, 800.0, 256.0), reach=400.0, clip=True)
+            prof = railways.profile(parts, flat)
+        (xy, z), = [(np.asarray(p[3]), np.asarray(b)) for p, (b, _g) in zip(parts, prof) if p[2] == "tunnel"]
+        s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
+        mid = int(np.argmin(np.abs(s - s[-1] / 2)))
+        self.assertAlmostEqual(float(z[0]), 10.0, delta=1e-6)
+        self.assertAlmostEqual(float(z[-1]), 10.0, delta=1e-6)
+        self.assertAlmostEqual(float(z[mid]), 10.0 - railways.GRADE * s[-1] / 2, delta=railways.GRADE * railways.STEP_M + 1e-6,
+                               msg="down from both portals at the grade")
+        top = z[mid] + railways.TUNNEL_NEED_M - railways.TUNNEL_COVER_M
+        self.assertLess(float(top), 10.0, "the vault buried in the middle (not at the street)")
+
+    def test_a_tunnel_split_in_two_segments_is_one_bed(self):
+        """A tunnel the map splits into two segments 100 m into it (a connector inside it): the two parts are laid as
+        one (railprof.rs tunnel_chains): the portal's ramp runs on into the second part, no step at the joint."""
+        f = features([[(-300.0, 100.0), (100.0, 100.0)], [(100.0, 100.0), (2000.0, 100.0)]],
+                     ["standard_gauge", "standard_gauge"], subtypes=["rail", "rail"],
+                     flags=[(0, "is_tunnel", 0.75, 1.0), (1, "is_tunnel")])
+        with unittest.mock.patch.object(railways, "TUNNELS_ON", True):
+            parts = railways.parts(FRAME, [f], (0.0, 0.0, 800.0, 256.0), clip=True)
+            prof = railways.profile(parts, flat)
+        tun = [(np.asarray(p[3]), np.asarray(z)) for p, (z, _g) in zip(parts, prof) if p[2] == "tunnel"]
+        self.assertEqual(len(tun), 2)
+        xy = np.concatenate([t[0] for t in tun])
+        z = np.concatenate([t[1] for t in tun])
+        order = np.argsort(xy[:, 0], kind="stable")
+        xs, zs = xy[order, 0], z[order]
+        self.assertAlmostEqual(float(zs[0]), 10.0, delta=1e-6, msg="held at the portal")
+        at = np.abs(xs - 100.0) < 0.6
+        self.assertGreaterEqual(int(at.sum()), 2, "both parts' ends at the joint")
+        self.assertLess(float(np.ptp(zs[at])), 1e-6, "no step at the joint")
+        self.assertAlmostEqual(float(zs[at][0]), 10.0 - railways.GRADE * 100.0, delta=railways.GRADE * railways.STEP_M + 1e-6,
+                               msg="the portal's ramp runs on through the joint")
+        dz = np.diff(zs)
+        dx = np.diff(xs)
+        ok = dx > 0.5
+        self.assertLessEqual(float(np.abs(dz[ok] / dx[ok]).max()), railways.GRADE + 1e-9)
+
     def test_rail_tunnel_holes_cut_the_hillside_at_the_portals(self):
         f = features([[(-50.0, 100.0), (300.0, 100.0)]], ["standard_gauge"], subtypes=["rail"],
                      flags=[(0, "is_tunnel", 0.3, 0.7)])
@@ -1079,6 +1173,29 @@ class GroundMemoTest(unittest.TestCase):
             self.assertAlmostEqual(float(g(p)[0]), 7.0, places=3)
         self.assertTrue(b.complete)
 
+
+class StreetAlongBoundsTest(unittest.TestCase):
+    def test_hoisted_bounds_equal_the_per_road_path(self):
+        """street_along passes the track points' min / max once; every road's mask equals the old per-road call."""
+        rng = np.random.default_rng(7)
+        for _ in range(20):
+            rail = [np.cumsum(rng.normal(0, 3, (int(rng.integers(5, 60)), 2)), axis=0) for _ in range(3)]
+            cr = [(np.cumsum(rng.normal(0, 8, (int(rng.integers(2, 20)), 2)), axis=0) + rng.normal(0, 40, 2),
+                   float(rng.uniform(0.5, 9))) for _ in range(12)]
+            got = railways.street_along(rail, cr)
+            pts = np.concatenate([np.asarray(x, np.float64)[:, :2] for x in rail])
+            for k, (line, hw) in enumerate(cr):
+                if hw <= railways.STREET_INSET_M:
+                    self.assertIsNone(got[k])
+                    continue
+                m = roads._Segs({0: (np.asarray(line)[:, :2], float(hw))}).near(pts, -railways.STREET_INSET_M)
+                if m.sum() * railways.STEP_M >= railways.STREET_ALONG_M:
+                    np.testing.assert_array_equal(got[k], m)
+                else:
+                    self.assertIsNone(got[k])
+            for j, (line, hw) in enumerate(cr):
+                seg = roads._Segs({0: (np.asarray(line)[:, :2], float(hw))})
+                np.testing.assert_array_equal(seg.near(pts, -1.0), seg.near(pts, -1.0, bounds=(pts.min(0), pts.max(0))))
 
 if __name__ == "__main__":
     unittest.main()

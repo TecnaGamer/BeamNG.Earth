@@ -383,6 +383,22 @@ def experimental_env(user_dir, env):
     return ids
 
 
+def ground_source_env(user_dir, env):
+    """The settings page's Ground (srvrestart.apply_ground_source): "Aerial photos" puts BNE_GEN_GROUND=off into env,
+    the server's environment, before it starts; the generated ground (the default) adds nothing. A variable set by
+    hand stays. Read at every server start."""
+    try:
+        import experimental         # (experimental_env put the server folder on the path)
+        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir))
+    except Exception as e:          # (an unreadable file: the default, the generated ground, unless set by hand)
+        off = (env.get("BNE_GEN_GROUND") or "on").strip().lower() in ("off", "0", "no", "false")
+        say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is "
+            + ("from the aerial photos (BNE_GEN_GROUND set by hand)." if off else "generated."))
+        return
+    if env.get("BNE_GEN_GROUND"):
+        say(f"Ground: BNE_GEN_GROUND={env['BNE_GEN_GROUND']}")
+
+
 def _srvrestart():
     here = os.path.join(ROOT, "server")
     if here not in sys.path:
@@ -516,6 +532,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         if sq:
             env["BNGE_GROUND_SQUARE"] = sq
     experimental_env(user_dir, env)     # the settings page's Experimental switches (server/experimental.py)
+    ground_source_env(user_dir, env)    # ... and its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
     # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
     # alone, not the game, e.g. a heap profiler)
     for kv in os.environ.get("BNGE_SERVER_ENV", "").split():
@@ -524,6 +541,12 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
             env[k] = v
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
     restart_env(user_dir, env, restart_times)
+    # Prepare with the actual child environment, including server-only flags,
+    # before its workers can stream. Cached maps also cover --keep-mod/restarts.
+    import cliffstock
+    if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
+        env["BNGE_CACHE_DIR"] = pick_cache_dir(None, extra)
+    cliffstock.prepare_enabled(game_install_dir, user_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
     if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
         env["BNGE_OVERTURE_RELEASE"] = overture_release
     kw = {"cwd": ROOT, "env": env}
@@ -1733,6 +1756,64 @@ def watch_game_log(user_dir, since):
     threading.Thread(target=run, name="watch-game-log", daemon=True).start()
 
 
+# The engine patches' status files (tools/gcpatch: Linux; enginepatch.py / enginepatch_terfast.py: Windows), one line
+# "<unix time> ...: <state>" each, written at the game's start and again whenever the BeamNG.Earth level starts. A patch
+# that does not apply (a game update it does not recognise: BeamNG 0.40.6 dropped terfast and texkeep unseen, 2026-11-22)
+# is said here as a problem, not left in a file nobody reads; the mod says it in the game too (enginepatches.lua).
+ENGINE_PATCHES = {"gcpatch": "grass kept across terrain block moves", "texkeep": "faster ground texture updates",
+                  "terfast": "faster terrain block swaps", "dtsmooth": "steady game speed"}
+PATCH_WATCH_S = 600         # s after the game's start the status files are watched (Windows: the attach waits for the game)
+
+
+def patch_state(text, since=None):
+    """(state, message) of a status file's text: "on", "off", "failed" or "none" (no line, or one from before since);
+    the same rules as the mod's enginepatches.classify."""
+    line = (text or "").splitlines()[0] if (text or "").strip() else ""
+    head, sep, msg = line.partition(":")
+    try:
+        t = int(head.split()[0])
+    except (ValueError, IndexError):
+        return "none", None
+    msg = msg.strip()
+    if not sep or (since is not None and t < since - 3):
+        return "none", None
+    low = msg.lower()
+    if any(k in low for k in ("half applied", "not applied", "could not be patched", "no thread")) or \
+            low.startswith("stopped"):
+        return "failed", msg
+    if low.startswith("off"):
+        return "off", msg
+    if low.startswith(("applied", "ready", "stock", "installed", "already applied")):
+        return "on", msg
+    return "failed", msg
+
+
+def watch_patch_status(user_dir, since, names=tuple(ENGINE_PATCHES)):
+    """In the background: each engine patch's first status line of this game start; a failed one is a problem."""
+    def run():
+        left, t0 = set(names), time.time()
+        while left and time.time() - t0 < PATCH_WATCH_S:
+            time.sleep(2)
+            for name in sorted(left):
+                try:
+                    with open(os.path.join(user_dir, "temp", f"beamngEarth_{name}.txt"), errors="replace") as f:
+                        state, msg = patch_state(f.read(), since)
+                except OSError:
+                    continue
+                if state == "none":
+                    continue
+                left.discard(name)
+                if state == "failed":
+                    problem(f"Engine patch {name} ({ENGINE_PATCHES[name]}) is NOT applied: {msg}",
+                            "The game runs without it (it still works; this part can be slower). This BeamNG.drive "
+                            "version is probably newer than this BeamNG.Earth: an update of BeamNG.Earth brings it "
+                            "back. (Status: temp/beamngEarth_%s.txt in the game's user folder.)" % name)
+                else:
+                    row("Engine patch", f"{name}: {state}")
+
+    threading.Thread(target=run, name="watch-patch-status", daemon=True).start()
+
+
 def game_launcher_running():
     """Windows: BeamNG's own launcher (BeamNG.drive.exe, its renderer / launch options window) is open: the game is
     starting, however long the player takes there."""
@@ -2117,6 +2198,8 @@ def prune_old_copies(environ=None):
         import install
         import selfupdate
         selfupdate.note_started_from(environ.get(selfupdate.HANDED_OVER_FROM))
+        if environ.get("APPIMAGE"):
+            selfupdate.clean_leftovers(environ["APPIMAGE"])
         gone = selfupdate.prune_old(install.version())
     except Exception:
         return []
@@ -2184,7 +2267,7 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
     the same as the in-game "Update now") and starts it instead. True when the new copy was started. Offline, up to
     date, a source copy, --no-update-check or nowhere to ask: False and nothing asked."""
     packaged = (FROZEN or bool(os.environ.get("APPIMAGE"))) if packaged is None else packaged
-    if getattr(args, "no_update_check", False) or not packaged:
+    if getattr(args, "no_update_check", False) or not packaged or os.environ.get("BNE_UPDATER_RESTARTED"):
         return False
     try:
         sys.path.insert(0, os.path.join(ROOT, "server"))
@@ -2219,14 +2302,57 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
             _out(f"\r  Downloading... {done * 100 // total}% ({done >> 20} of {total >> 20} MB)")
 
     try:
-        version, _ = (download or selfupdate.download)(net, current, None, progress)
+        version, new_path = (download or selfupdate.download)(net, current, None, progress)
     except Exception as e:              # selfupdate.UpdateError or anything else: this version starts
         say()
         problem(f"The update could not be downloaded: {e}", "Starting this version instead.")
         return False
     say()
     row("Update", f"BeamNG.Earth {version} downloaded")
+    replaced = False
+    if not IS_WIN and asset_is_appimage():
+        try:
+            replaced = os.path.realpath(new_path) == os.path.realpath(os.environ.get(selfupdate.APP_PATH_ENV) or "")
+        except Exception:
+            replaced = False
+    if replaced:                        # (Linux: this AppImage's file was replaced in place: run the file again)
+        return (start or start_replaced)(new_path)
     return (start or hand_over)()
+
+
+def asset_is_appimage():
+    try:
+        import selfupdate
+        return selfupdate.asset_suffix(selfupdate.packaged_path()) == ".AppImage"
+    except Exception:
+        return False
+
+
+def start_replaced(path):
+    """The AppImage at path (the verified real path download() returned) was replaced in place by an update: start that
+    file, by its absolute path, with these arguments instead of this running copy. A copy started so does not update and
+    restart again (RESTARTED_ENV). True when it was started (and stays up for HANDOVER_CHECK_S)."""
+    import selfupdate
+    path = os.path.realpath(path)
+    if not os.path.isabs(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
+        problem(f"The updated BeamNG.Earth could not be started ({path}).", "Starting this version instead.")
+        return False
+    print(f"Starting the updated BeamNG.Earth: {os.path.basename(path)}", flush=True)
+    env = clean_env()
+    env[selfupdate.RESTARTED_ENV] = "1"
+    try:
+        proc = subprocess.Popen([path] + sys.argv[1:], env=env, cwd=os.path.dirname(path), start_new_session=True)
+    except OSError as e:
+        problem(f"The updated BeamNG.Earth could not be started ({e}).", "Starting this version instead.")
+        return False
+    try:
+        code = proc.wait(timeout=HANDOVER_CHECK_S)
+    except subprocess.TimeoutExpired:
+        return True
+    if code == 0:
+        return True
+    problem(f"The updated BeamNG.Earth closed right after starting ({code}).", "Starting this version instead.")
+    return False
 
 
 def beammp_wait_seconds(value):
@@ -2262,6 +2388,12 @@ def main():
         return
     tee_log()
     ensure_ca_certs()
+    try:                                # (the server and everything else this starts learn the AppImage's real path,
+        sys.path.insert(0, os.path.join(ROOT, "server"))    # set afresh: an inherited value is never kept)
+        import selfupdate
+        selfupdate.note_app_path()
+    except Exception:
+        os.environ.pop("BNE_APP_PATH", None)
     if hand_over():
         return
     prune_old_copies()
@@ -2751,8 +2883,12 @@ def run(args):
             if wine:
                 say("(under Wine / Proton: on Linux the AppImage runs the server natively, faster)")
             clear_level_flag(user_dir)
+            started_at = time.time()
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
                               meanwhile=follow_server if early else None, launch=launch)
+            if user_dir and not args.no_gcpatch:
+                # (Linux: the preload library's four; Windows: the launcher's two, attached below)
+                watch_patch_status(user_dir, started_at, ("dtsmooth", "terfast") if IS_WIN else tuple(ENGINE_PATCHES))
         if IS_WIN and not args.no_gcpatch:
             # the Windows game's engine patches, written into its memory once it runs (enginepatch.py: dtsmooth; off
             # with BNGEARTH_DTSMOOTH_WIN=0 or BNGEARTH_DTSMOOTH_OFF=1)

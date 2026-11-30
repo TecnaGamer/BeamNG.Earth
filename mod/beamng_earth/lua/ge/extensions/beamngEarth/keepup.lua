@@ -223,6 +223,7 @@ local function hooks(on)
   T.onKeepupItem = on and onItem or nil
   T.onKeepupTile = on and onTile or nil
   R.onKeepupPart = on and onPart or nil
+  R.refreshPartHook()
   R.onKeepupTile = on and onRoadTile or nil
 end
 

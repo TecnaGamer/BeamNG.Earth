@@ -39,7 +39,7 @@ class PreferLockTest(unittest.TestCase):
         own = _Store({})
         view = roads.ChainView.__new__(roads.ChainView)     # (no real store/frame: only _parts runs)
         view.prefer = _Prefer(pst)
-        view._todo = lambda cells_feats, box: {0: (own, [("a",), ("b",)])}
+        view._todo = lambda cells_feats, box, features=None: {0: (own, [("a",), ("b",)])}
         view._map = lambda st, got: list(got)
         out = []
         t = threading.Thread(target=lambda: out.append(view._parts([], None)), daemon=True)

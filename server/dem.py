@@ -158,6 +158,7 @@ BIAS_BLOCK = 16 * 1024
 BIAS_STEP_M = 64.0          # m between the lidar rows sampled (a point every half of it along them)
 BIAS_COARSE_M = 4.0         # m: the older tiled flights' overviews are good enough for a level
 GROUND_MARGIN = 96          # px of the neighbouring z12 tiles the ground filter sees around a tile
+RAW12_KEPT = 16             # raw z12 tiles sample_raw12 keeps decoded (1 MB each)
 MAX_LAT = 85.0511287798     # Web Mercator limit
 MAX_TILES_PER_SAMPLE = 1024
 SPARSE_MIN_TILES = 16       # a sample's box of more tiles than this with points in fewer than 1 / SPARSE_RATIO of them
@@ -174,6 +175,7 @@ COVERAGE_URL = "https://download.mapterhorn.com/download_urls.json"
 COVERAGE_ZOOM = 6
 COVERAGE_MAX_AGE_S = 7 * 86400.0    # the copy on disk read again from the net after this (it adds areas)
 COVERAGE_RETRY_S = 600.0            # a failed read asked again after this (until then: every tile asked, as before)
+COVERAGE_RETRY_MAX_S = 86400.0      # a stale list's failed refreshes: asked again after COVERAGE_RETRY_S, doubling to this
 _coverage = {"index": None, "at": -1e18, "lock": threading.Lock()}
 
 
@@ -213,9 +215,17 @@ PACK_CLAIM_STALE_S = 30.0           # a pack claim older than this: its process 
 SINGLE_FLIGHT = os.environ.get("BNGE_DEM_SINGLE_FLIGHT", "1") != "0"
 # Zoom 13 and deeper from Mapterhorn's regional PMTiles archives by range reads (mtarchive.py: Source Cooperative's
 # mirror, then download.mapterhorn.com), the tile endpoint only when neither can be read, and never for a prefetch or
-# a pre-download (BNGE_DEM_ARCHIVES=0: the endpoint, as before).
+# a background read, a guess (BNGE_DEM_ARCHIVES=0: the endpoint, as before). A saved area's pre-download is the
+# player's own ask: the endpoint too, but only once the archives are really out (GitHub #1573: deferred for good
+# instead, each tile of a route in Europe's lidar archives waited a minute of tries and failed, pass after pass, while
+# live play loaded it from the endpoint): both mirrors' circuits open, or no archive read answered for
+# PREDOWNLOAD_ARCHIVE_GRACE_S (a brief failure of both is waited out: Deferred, the area asks again). Then on a lane
+# of its own (netfetch "tiles.mapterhorn.com#predl": its own day, a small share of the endpoint's), so a long route
+# never spends the endpoint's day on what the archives would give an hour later.
 ARCHIVES = mtarchive.ON
-SPECULATIVE = ("prefetch", "predownload", "background")
+SPECULATIVE = ("prefetch", "background")
+PREDOWNLOAD_ARCHIVE_GRACE_S = 45.0     # (under a saved area's tries of one step: areas.DEFER_TRIES x DEFER_WAIT_S)
+PREDOWNLOAD_LANE = "predl"
 DL_WAIT_S = 30.0
 DL_LIVE_S = 120.0
 DL_URGENT_WAIT_S = 10.0             # (the urgent lane's: no live wait)
@@ -365,6 +375,7 @@ class Dem:
         self._pack_locks = {}           # pack key -> lock: one fetch of a pack at a time in this process
         # zoom 13 and deeper from Mapterhorn's regional archives (mtarchive.py), the endpoint only when they cannot
         # be read
+        self._arch_bad_since = None     # (monotonic: the first archive read since the last one that answered)
         self.archives = (mtarchive.Archives(cache_dir, self.fetcher, self._archive_items)
                          if ARCHIVES and fast.AVAILABLE and fast._ef is not None
                          and getattr(fast._ef, "VERSION", 0) >= mtarchive.NATIVE else None)
@@ -546,7 +557,9 @@ class Dem:
 
     def _coverage(self):
         """coverage_index of Mapterhorn's file list (the copy on disk, read again from the net when old), or None when
-        it cannot be had: every tile is asked then. One per process."""
+        it cannot be had: every tile is asked then. One per process. An old list's refresh failing keeps the old list
+        (stale-if-error): that failure faults no build (netfetch.stale_ok), is logged once, and is asked again after
+        COVERAGE_RETRY_S, doubling per failure in a row up to COVERAGE_RETRY_MAX_S (netfetch.Backoff)."""
         c = _coverage
         now = time.time()
         if c["index"] is not None and now - c["at"] < COVERAGE_MAX_AGE_S:
@@ -557,18 +570,28 @@ class Dem:
             if c["index"] is None and now - c["at"] < COVERAGE_RETRY_S and c.get("failed"):
                 return None
             path = os.path.join(self.cache_dir, MAPTERHORN["name"], "download_urls.json")
-            try:
+            stale = None        # (an older list on disk: kept when the refresh below fails, so plans don't change
+            try:                # with whether one download worked: offline, a host down, a frozen test cache)
                 age = now - os.path.getmtime(path)
+                with open(path, "rb") as f:
+                    doc = json.loads(f.read())
                 if age < COVERAGE_MAX_AGE_S:
-                    with open(path, "rb") as f:
-                        doc = json.loads(f.read())
-                        c["index"], c["at"], c["failed"] = coverage_index(doc), now - age, False
-                        c["archives"] = mtarchive.archives_of(doc)
-                        return c["index"]
+                    c["index"], c["at"], c["failed"], c["doc"] = coverage_index(doc), now - age, False, doc
+                    c["archives"] = mtarchive.archives_of(doc)
+                    return c["index"]
+                stale = doc
             except (OSError, ValueError):
                 pass
+            if stale is None and c["index"] is not None:
+                stale = c.get("doc")      # (the list this process read before, its file gone meanwhile)
+            if stale is not None and not (isinstance(stale, dict) and coverage_index(stale)):
+                stale = None            # (an old file that lists nothing usable is no copy)
+            backoff = c.get("backoff")
+            if backoff is None:
+                backoff = c["backoff"] = netfetch.Backoff(COVERAGE_RETRY_S, COVERAGE_RETRY_MAX_S)
             try:
-                body = self.fetcher.get(COVERAGE_URL, kind="demand").body
+                with netfetch.stale_ok(stale is not None):      # (an old list in hand: its refresh is no build's)
+                    body = self.fetcher.get(COVERAGE_URL, kind="demand").body
                 doc = json.loads(body)
                 idx = coverage_index(doc)
                 if not idx:
@@ -579,10 +602,17 @@ class Dem:
                 with open(tmp, "wb") as f:
                     f.write(body)
                 os.replace(tmp, path)
-                c["index"], c["at"], c["failed"] = idx, now, False
-            except Exception as e:      # (offline, a host down, another format): ask every tile, as before
-                log.debug("dem: Mapterhorn coverage: %s: %s", type(e).__name__, e)
-                c["at"], c["failed"] = now, True
+                c["index"], c["at"], c["failed"], c["doc"] = idx, now, False, doc
+                backoff.ok()
+            except Exception as e:      # (offline, a host down, another format): the older list if there is one,
+                idx = coverage_index(stale) if stale is not None else None      # else ask every tile
+                if idx:     # (retried after the backoff, not the full max age)
+                    netfetch.refresh_failed(log, backoff, now, "dem: Mapterhorn's file list", e)
+                    c["index"], c["at"], c["failed"] = idx, backoff.until - COVERAGE_MAX_AGE_S, False
+                    c["archives"], c["doc"] = mtarchive.archives_of(stale), stale
+                else:
+                    log.debug("dem: Mapterhorn coverage: %s: %s", type(e).__name__, e)
+                    c["at"], c["failed"] = now, True
             return c["index"]
 
     def coarse_at(self, lat, lon):
@@ -676,14 +706,17 @@ class Dem:
                 got = self._from_archives([(z, x, y)], kind).get((z, x, y), False)
                 if got is not False:
                     return got
-                if kind in SPECULATIVE and self.archives.region(z, x, y) is not None:
+                if kind in SPECULATIVE + ("predownload",) and self.archives.region(z, x, y) is not None:
                     # (an archive has it but cannot be read now: the endpoint is the demand's last resort, never a
-                    # guess's; with no file list at all every tile is asked as before)
-                    self._note(src, z, "deferred")
-                    raise netfetch.Deferred(f"mapterhorn {z}/{x}/{y}: the archives cannot be read now", url,
-                                            netfetch.host_of(url))
+                    # guess's, and a pre-download's once the archives are out; with no file list at all every tile
+                    # is asked as before)
+                    if kind != "predownload" or not self._archives_out():
+                        self._note(src, z, "deferred")
+                        raise netfetch.Deferred(f"mapterhorn {z}/{x}/{y}: the archives cannot be read now", url,
+                                                netfetch.host_of(url))
             try:
-                data = self.fetcher.get(url, kind=kind).body
+                data = (self.fetcher.get(url, kind=kind, lane=PREDOWNLOAD_LANE) if kind == "predownload"
+                        else self.fetcher.get(url, kind=kind)).body
             except netfetch.NotFound:
                 self._remember_miss([(mk, miss)])   # (again: its time starts the miss TTL)
                 self._count(src["name"] + ":404")
@@ -709,12 +742,29 @@ class Dem:
             if mine:
                 xproc.release(lock)
 
+    def _archives_out(self):
+        """Are Mapterhorn's regional archives out for a pre-download (it may ask the endpoint): both mirrors' circuits
+        open (netfetch), or no archive read has answered for PREDOWNLOAD_ARCHIVE_GRACE_S (since _from_archives last
+        had one answer)?"""
+        now = time.monotonic()
+        with self._lock:
+            if self._arch_bad_since is None:
+                self._arch_bad_since = now
+            since = self._arch_bad_since
+        avail = getattr(self.fetcher, "available", None)
+        if avail is not None and not any(avail(h) for h in mtarchive.HOSTS):
+            return True
+        return now - since >= PREDOWNLOAD_ARCHIVE_GRACE_S
+
     def _from_archives(self, keys, kind):
         """Mapterhorn tiles keys from the regional archives (mtarchive.py), written to the raw cache as the endpoint's
         would be (a tile an archive lacks: its 404 remembered): {key: bytes or None} for those an archive answered;
         the others left out (the endpoint's to ask). Raises netfetch.Deferred (a prefetch refused)."""
         name = MAPTERHORN["name"]
         got = self.archives.fetch(keys, kind)
+        if got:
+            with self._lock:
+                self._arch_bad_since = None
         misses = []
         for (z, x, y), b in got.items():
             mk = (name, z, x, y)
@@ -1516,7 +1566,7 @@ class Dem:
 
     # --- sampling --------------------------------------------------------
     @profile_step('Elevation sampling')
-    def sample(self, lat, lon, zoom, progress=None):
+    def sample(self, lat, lon, zoom, progress=None, *, cached_only=False):
         """Bilinear elevation (m) at arbitrary lat/lon arrays from zoom-level tiles. Points from polardem.FROM_LAT
         (84.9 deg) on (Mapterhorn's heights stop short of 85, Web Mercator at 85.05) come from the Copernicus DEM
         (polardem.py; 0 m on the Arctic Ocean). earthfast.dem_sample does the work (pixel coordinates, the box of
@@ -1533,19 +1583,102 @@ class Dem:
             shape = np.broadcast(lat, lon).shape
             lat, lon = np.broadcast_to(lat, shape).ravel(), np.broadcast_to(lon, shape).ravel()
         fast.require(484, "dem_sample")
-        return fast._ef.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE, SPARSE_MIN_TILES,
-                                   SPARSE_RATIO, SPARSE_GROUP, lambda keys: self._sample_tiles(keys, progress),
-                                   lambda la, lo: self._polar_heights(la, lo, zoom)).reshape(shape)
+        tiles = self._cached_sample_tiles if cached_only else lambda keys: self._sample_tiles(keys, progress)
+        polar = lambda la, lo: self._polar_heights(la, lo, zoom, cached_only=cached_only)
+        max_tiles = 9 if cached_only else MAX_TILES_PER_SAMPLE
+        return fast._ef.dem_sample(lat, lon, zoom, TILE, polardem.FROM_LAT, max_tiles, SPARSE_MIN_TILES,
+                                   SPARSE_RATIO, SPARSE_GROUP, tiles, polar).reshape(shape)
+
+    def _cached_raw(self, source, z, x, y):
+        return self.disk.read(self._path(source, z, x, y))
+
+    def _cached_sample_tiles(self, keys):
+        """Read only resident, mirrored or raw local tiles. A miss never enters the terrain fetch pool."""
+        with self._lock:
+            resident = [self._lru.get(k) for k in keys]
+        missing = np.full((TILE, TILE), np.nan, np.float32)
+        out = []
+        for k, tile in zip(keys, resident):
+            if tile is None:
+                tile = self._mirror_get(k)
+            if tile is None:
+                try:
+                    raw = self._cached_raw(MAPTERHORN, *k)
+                    if raw:
+                        tile = decode_terrarium(raw, MAPTERHORN["size"])
+                    elif k[0] <= MAX_ZOOM:
+                        tile = fast._ef.dem_aws(self, AWS, k, MAX_ZOOM, TILE, True)
+                except (OSError, ValueError):
+                    pass
+            out.append(missing if tile is None else np.asarray(tile, np.float32))
+        return out
 
     def _sample_tiles(self, keys, progress):
         """(dem_sample's fetch) the float32 heights of tiles keys (a list of (z, x, y)), in their order."""
         got = self.tiles(keys, progress)
         return [np.asarray(got[k], np.float32) for k in keys]
 
-    def _polar_heights(self, lat, lon, zoom):
+    def deep_at(self, lat, lon):
+        """Per point: does a Mapterhorn tile deeper than GLOBAL_ZOOM (national lidar) cover it on disk? (Its heights then
+        are no ground filter's: grading's road embankments leave it alone.) The fine tiles a plan's own samples read
+        were fetched before it asks; each tile's answer kept per process."""
+        lat = np.asarray(lat, np.float64).ravel()
+        lon = np.asarray(lon, np.float64).ravel()
+        out = np.zeros(len(lat), bool)
+        memo = self.__dict__.setdefault("_deep_memo", {})
+        for z in range(GLOBAL_ZOOM + 1, max(MAX_ZOOM, FINE_ZOOM) + 1):
+            n = 2 ** z
+            xs = np.floor((lon + 180.0) / 360.0 * n).astype(np.int64)
+            ys = np.floor((1.0 - dnp.arcsinh(dnp.tan(np.radians(np.clip(lat, -MAX_LAT, MAX_LAT)))) / math.pi) / 2.0
+                          * n).astype(np.int64)
+            for k in sorted(set(zip(xs.tolist(), ys.tolist()))):
+                key = (z, k[0] % n, k[1])
+                got = memo.get(key)
+                if got is None:
+                    got = os.path.exists(self._path(MAPTERHORN, *key))
+                    if len(memo) > 65536:
+                        memo.clear()
+                    memo[key] = got
+                if got:
+                    out |= (xs == k[0]) & (ys == k[1])
+        return out
+
+    def sample_raw12(self, lat, lon):
+        """Bilinear heights (m) of the raw z12 surface model (Mapterhorn's z12 tiles as they are: no ground filter, no
+        deeper data) at lat/lon arrays: grading's road embankments (the filter's cut along a road, grading._embank_obs).
+        NaN where a tile can't be had. The decoded tiles kept per process (RAW12_KEPT)."""
+        lat = np.asarray(lat, dtype=np.float64)
+        lon = np.asarray(lon, dtype=np.float64)
+        shape = lat.shape
+        fast.require(484, "dem_sample")
+
+        def fetch(keys):
+            out = []
+            for _z, x, y in keys:
+                k = (int(x), int(y))
+                with self._lock:
+                    memo = self.__dict__.setdefault("_raw12_kept", OrderedDict())
+                    a = memo.get(k)
+                    if a is not None:
+                        memo.move_to_end(k)
+                if a is None:
+                    a = self._raw12(x, y)
+                    a = np.full((TILE, TILE), np.nan, np.float32) if a is None else np.asarray(a, np.float32)
+                    with self._lock:
+                        memo[k] = a
+                        while len(memo) > RAW12_KEPT:
+                            memo.popitem(last=False)
+                out.append(a)
+            return out
+        return fast._ef.dem_sample(lat.ravel(), lon.ravel(), GLOBAL_ZOOM, TILE, polardem.FROM_LAT, MAX_TILES_PER_SAMPLE,
+                                   SPARSE_MIN_TILES, SPARSE_RATIO, SPARSE_GROUP, fetch, lambda la, lo: None).reshape(shape)
+
+    def _polar_heights(self, lat, lon, zoom, *, cached_only=False):
         """(dem_sample's polar) heights at points past polardem.FROM_LAT, None when the polar DEM can't be had."""
         px = 40075016.686 * dmath.cos(math.radians(MAX_LAT)) / (TILE * 2 ** zoom)
         try:
+            if cached_only:
+                return self.polar().sample(lat, lon, px, cached_only=True)
             out = np.zeros(lat.shape, np.float64)
             out[np.ones(lat.shape, bool)] = self.polar().sample(lat, lon, px)     # (numpy's assignment rules, as before)
             return out

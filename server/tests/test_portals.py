@@ -34,6 +34,42 @@ def _ridge(peak=40.0, slope=0.8, half=30.0):
 
 @unittest.skipUnless(portals.ON, "BNE_PORTALS=0")
 class Entrance(unittest.TestCase):
+    def test_only_an_overhead_crossing_shortens_a_projecting_hood(self):
+        args = (True, 6.8, 10.0, 0.0)
+        base = portals.fast._ef.portal_style(*args)
+        self.assertEqual(base, 0)
+        for samples, expected in (([0.0, np.nan], base), ([8.0, np.nan], base), ([5.0, np.nan], 1)):
+            crossing = (np.array(samples), roads.TUNNEL_LOW_H, portals.LINTEL_MIN)
+            self.assertEqual(portals.fast._ef.portal_style(*args, crossing), expected)
+
+    def test_an_underwater_tube_s_cover_lies_under_thin_ground(self):
+        # (t1k, Codex round 2) a solved underwater part's tube chunks carry "uw_cover" out of _tunnel_chunks, and
+        # roadmesh.tunnel tops its cover (the tube's outside where the ground covers it under COVER_NEED)
+        # portals.COVER_OVER_BOX over the crown, not COVER_OVER: at Holland's mouths 0.3 m stood over the sidewalk
+        from unittest import mock
+        from test_roads import features, FRAME
+        box = (-128.0, -128.0, 128.0, 128.0)
+        f = features([[(-100, 0), (100, 0)]], ["primary"], flags=[(0, "is_tunnel")])
+        tp = roads.TunnelProfiles(FRAME, lambda key: f, _ridge())
+        base = [c for c in roads._tunnel_chunks(tp, [f], box) if c.get("tunnel")]
+        ids = {str(p[0]).split("#")[0] for p in tp.parts([f], box)}
+        self.assertTrue(ids)
+        with mock.patch.object(roads, "UNDERWATER_BOX", True), \
+                mock.patch.object(roads.TunnelProfiles, "subsea", property(lambda self: ids)):
+            uw = [c for c in roads._tunnel_chunks(tp, [f], box) if c.get("tunnel")]
+        self.assertTrue(uw and all(c.get("uw_cover") for c in uw))
+        self.assertFalse(any(c.get("uw_cover") for c in base))
+        th = max(float(c.get("tunnel_h") or roadmesh.TUNNEL_H) for c in uw)
+
+        def tops(chunks):
+            P = roadmesh.tunnel(chunks, (0.0, 0.0, 0.0))[0]
+            z0 = min(float(np.asarray(c["n"])[:, 2].min()) for c in chunks)
+            return P[:, 2] - z0
+        b, u = tops(base), tops(uw)
+        self.assertTrue(np.isclose(b, th + portals.COVER_OVER, atol=0.02).any(), "the cover's top as before")
+        self.assertFalse(np.isclose(u, th + portals.COVER_OVER, atol=0.02).any())
+        self.assertTrue(np.isclose(u, th + portals.COVER_OVER_BOX, atol=0.02).any(), "its top 5 cm over the crown")
+
     def test_a_mountain_bore_gets_a_headwall_not_a_slab(self):
         tube = _tube("primary", _ridge())
         self.assertTrue(tube)
@@ -138,6 +174,33 @@ class Entrance(unittest.TestCase):
         ends = np.all(np.abs(tri[:, :, 0] - tri[:, :1, 0]) < 1e-6, axis=1)
         inside = ends & (np.abs(cen[:, 1]) < 4.0) & (cen[:, 2] > 0.2) & (cen[:, 2] < 4.0)
         self.assertFalse(inside.any(), "an end cap across the tube's opening")
+
+    def test_a_record_s_cover_lies_under_the_ground_it_follows(self):
+        # (T1) the ground 7.5 m over the floor: under th + COVER_NEED (bare), over th + COVER_OVER (the top follows it):
+        # a record's tube's top FOLLOW_DIP under it (at the ground it was a second surface under the terrain: Seal
+        # Beach), the same rows bare; a legacy tube's top as before
+        import roadsys
+        old = roadsys.TUNNELS
+        self.addCleanup(setattr, roadsys, "TUNNELS", old)
+        mid = np.c_[np.arange(0.0, 50.0, 5.0), np.zeros(10)]
+        left = np.tile([0.0, 1.0], (10, 1))
+        z = np.zeros(10)
+        g = np.full(10, 20.0)
+        g[3:7] = 7.5
+        sec = roadmesh._tunnel_section(5.0, 6.8)
+
+        def soil_top(rec, on):
+            roadsys.TUNNELS = on
+            P, T, UV, C = portals.cover(mid, left, z, g, 5.0, 6.8, (False, False), 4.0, 1.0, sec, rec=rec)
+            tri = P[np.asarray(T)][np.asarray(C) == 1]
+            tri = tri[(tri[:, :, 0].min(1) >= 15.0 - 1e-6) & (tri[:, :, 0].max(1) <= 30.0 + 1e-6)]     # (the thin rows)
+            return float(tri[:, :, 2].max()), (float(P[:, 0].min()), float(P[:, 0].max()))
+        top, span = soil_top(True, True)
+        self.assertAlmostEqual(top, 7.5 - portals.FOLLOW_DIP, places=6)
+        top0, span0 = soil_top(True, False)
+        self.assertAlmostEqual(top0, 6.8 + portals.COVER_OVER, places=6)
+        self.assertEqual(span, span0, "the same rows bare")
+        self.assertAlmostEqual(soil_top(False, True)[0], 6.8 + portals.COVER_OVER, places=6)
 
     def test_styles_from_the_ground(self):
         import fast

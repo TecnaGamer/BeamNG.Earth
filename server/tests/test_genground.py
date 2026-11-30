@@ -280,25 +280,36 @@ class PolygonsTest(unittest.TestCase):
 class ChainTest(unittest.TestCase):
     def test_only_sentinel2(self):
         kept = gg.chain(imagery.DEFAULT_CHAIN)
-        self.assertEqual(kept, ("eox2023", "eox2016"))
-        self.assertEqual(gg.chain(("bngaer", "md6in", "penn", "bngs2", "naip", "usgs", "eox2023", "eox2016")),
-                         ("bngs2", "eox2023", "eox2016"), "no 1 m source left (the CDN's aerial packs neither)")
+        self.assertEqual(kept, ("eox2016",))
+        self.assertEqual(gg.chain(("bngaer", "md6in", "penn", "bngs2", "naip", "usgs", "bngs2fine", "eox2016")),
+                         ("bngs2", "bngs2fine", "eox2016"), "no 1 m source left (the CDN's aerial packs neither)")
+        self.assertNotIn("eox2023", gg.SOURCES, "EOX 2023 is CC BY-NC-SA")
         for name in gg.SOURCES:
             self.assertEqual(imagery.SOURCES[name].min_zoom, 0)
             self.assertLessEqual(imagery.SOURCES[name].max_zoom, 14, "10 m sources only")
         self.assertEqual(gg.chain(()), gg.SOURCES)
 
     def test_switch(self):
-        for v, on in (("on", True), ("1", True), ("off", False), ("", False)):
+        self.addCleanup(importlib.reload, gg)
+        for v, on in (("on", True), ("1", True), ("off", False), ("OFF", False), ("0", False), ("false", False),
+                      ("", True)):
             with mock.patch.dict(os.environ, {"BNE_GEN_GROUND": v}):
                 self.assertEqual(importlib.reload(gg).ON, on, v)
+                import srvrestart
+                self.assertEqual(srvrestart._source_of(v), "generated" if on else "photos", "the launcher's rule")
+        self.assertEqual(gg.OFF_VALUES, srvrestart.GEN_GROUND_OFF)
+        self.assertEqual(gg.OFF_VALUES, revisit.KEYED_ONLY_OFF["BNE_GEN_GROUND"], "keyed only when genground is off")
+        for v in ("enabled", " On ", "OFF", " 0 "):
+            with mock.patch.dict(os.environ, {"BNE_GEN_GROUND": v}):
+                self.assertEqual(revisit.keyed_env("BNE_GEN_GROUND"), not importlib.reload(gg).ON, v)
         with mock.patch.dict(os.environ, {}):
             os.environ.pop("BNE_GEN_GROUND", None)
-            self.assertFalse(importlib.reload(gg).ON, "off by default")
+            self.assertTrue(importlib.reload(gg).ON, "on by default (2026-11-27)")
 
 
 class KeysTest(unittest.TestCase):
-    """The switch makes other base photos, far textures and blocks: it is in the keys they are kept under."""
+    """Off makes other base photos, far textures and blocks: it is in the keys they are kept under, not in the plans'
+    (revisit.PLAN_NEUTRAL); on is the default's keys (revisit.KEYED_ONLY_OFF): the shared archives hold either way."""
 
     def fresh(self):
         with revisit._lock:
@@ -316,16 +327,19 @@ class KeysTest(unittest.TestCase):
 
     def test_in_the_keys(self):
         self.addCleanup(self.fresh)
-        off = self.keys({})
+        default = self.keys({})
         on = self.keys({"BNE_GEN_GROUND": "on"})
-        for a, b, what in zip(off, on, ("base photo (code_key)", "switches_key", "decision archives' vkey")):
+        off = self.keys({"BNE_GEN_GROUND": "off"})
+        self.assertEqual(on, default, "on is the default: the same keys, the archives' vkey too")
+        for a, b, what in zip(default[:2], off[:2], ("base photo (code_key)", "switches_key")):
             self.assertNotEqual(a, b, what)
+        self.assertEqual(off[2], default[2], "off is plan-neutral: the decision archives' vkey is the default's")
         self.assertNotIn("BNE_GEN_GROUND", revisit.NOT_SWITCHES)
 
 
 class _Im:
     def render(self, frame, x0, y0, size, px, pending=None):
-        return np.full((px, px, 3), 100, np.uint8), {"eox2023": px * px}
+        return np.full((px, px, 3), 100, np.uint8), {"eox2016": px * px}
 
 
 class _MD:

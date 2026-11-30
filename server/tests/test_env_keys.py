@@ -37,6 +37,7 @@ OUTPUT_MODULES = (
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
     "BNGE_FACTS_LOG": "a log line per cell's facts",
+    "BNGE_HANDOVER_DUMP": "a probe's JSON of the deck ends' hand-over beside the exact deck (BNE_ROADSYS=structures)",
     "BNGE_PLAN_RUN": "the run's shared plan folder (where, not what)",
     "BNGE_ENU_AHEAD": "when the ENU frames are made (scheduling)",
     "BNGE_BNWT_URL": "where the prebaked input tiles are read (the same Overture rows)",
@@ -126,10 +127,38 @@ class EnvReadTest(unittest.TestCase):
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
+    def test_on_only_switch(self):
+        """BNE_ROADSYS_TUNNELS: on at 1 / true / yes / on (one key for all), off and unrecognised values keyed as the
+        switch unset (the 2026-11-26 playtest ran =1, read as off, keyed apart)."""
+        name = "BNE_ROADSYS_TUNNELS"
+        env = {k: v for k, v in os.environ.items() if k != name}
+
+        def key(v):
+            e = dict(env) if v is None else dict(env, **{name: v})
+            with mock.patch.dict(os.environ, e, clear=True):
+                revisit._switches.clear()
+                try:
+                    return revisit.switches_key(), revisit.switch_on(name)
+                finally:
+                    revisit._switches.clear()
+        unset = key(None)
+        self.assertFalse(unset[1])
+        on = key("on")
+        self.assertTrue(on[1])
+        self.assertNotEqual(on[0], unset[0])
+        for v in ("1", "true", "YES", " On "):
+            self.assertEqual(key(v), on, v)
+        for v in ("off", "0", "false", "no", "", "2", "onn"):
+            self.assertEqual(key(v), unset, v)
+        self.assertEqual(revisit.keyed_value(name, "1"), revisit.keyed_value(name, "on"))
+        with mock.patch.dict(os.environ, dict(env, **{name: "onn"}), clear=True):
+            with self.assertLogs("t", level="WARNING"):
+                self.assertFalse(revisit.switch_on(name, __import__("logging").getLogger("t")))
+
 
 def _md():
     """A MapData's attributes versions() reads, nothing loaded."""
-    return types.SimpleNamespace(release="2026-test")
+    return types.SimpleNamespace(release="2026-test", osm_tags_build=lambda network=True: "layercake")   # (versions() asks it)
 
 
 class ElevationKeyTest(unittest.TestCase):

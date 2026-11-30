@@ -359,12 +359,25 @@ end
 serverSend({ type = 'far_swap', anchorId = 1, id = 2, add = col, remove = {}, dIn = 0, dOut = 0 })
 T.check(pumpUntil(function() return farfield._tile('0_-4_0') ~= nil end, 300), 'covered L0 tiles swapped in')
 local colObj = objects[farfield._tile('0_-4_0').id]
-T.check(not colObj.hidden and colObj.pos.z == 1100 - 1.0, 'edge ring tile under the block: shown, sunk by its sink')
+T.check(colObj.hidden, 'W edge ring tile under the block: hidden (all block ground)')
+local neObj = objects[farfield._tile('0_-4_3').id]
+T.check(not neObj.hidden and neObj.pos.z <= 1100 - 1.0, 'NW corner tile (N strip under-floor): shown, sunk at least by its sink')
 -- every block import drops the grass on the block: loadBlock asks for its rebuild right after the
 -- import, in the same call (groundcover.lua, docs/ARCHITECTURE.md "Ground surfaces")
 local gcmod = require('beamngEarth/groundcover')
 local gcOrig, gcAt = gcmod.afterBlockChange, {}
 gcmod.afterBlockChange = function() gcAt[#gcAt + 1] = calls.importMaps; return gcOrig() end
+T.check(tb.renderEnabled == nil and (calls.setRenderEnabled or 0) == 0, 'terrain mode: the block is drawn, render flag never touched')
+core.PHOTOLESS_FAR_GROUND = true  -- (the opt-in far ground under a photo-less block; off by default: checked below)
+-- (the block before's photo still on the block's material: a photo-less block elsewhere must not keep it, drawn where
+-- the block has moved)
+local terrainmod = require('beamngEarth/terrain')
+local blockMat = scenetree.findObject(terrainmod.MATERIAL)
+if not blockMat then
+  blockMat = S.newObject('TerrainMaterial'); blockMat.name = terrainmod.MATERIAL; objects[blockMat.id] = blockMat
+end
+blockMat:setField('baseColorBaseTex', 0, '/before.jpg')
+core.setNearVisual('detail')  -- its ready block has no base photo
 T.check(pumpUntil(function() return calls.importMaps == imports + 1 end, 100), 'terrain-follow commit once the strip is live')
 T.check(#gcAt == 1 and gcAt[1] == imports + 1, 'grass rebuild requested once, right after the import')
 gcmod.afterBlockChange = gcOrig
@@ -377,6 +390,23 @@ ct = last('commit_terrain')
 T.check(ct.anchorId == 1 and ct.cx == 256 and ct.cy == 0, 'commit_terrain sent')
 T.check(calls.setClusterPosRelRot == clusterMoves and veh.pos.x == 451, 'terrain-follow does not move vehicles')
 for id, p in pairs(farBefore) do T.check(objects[id].pos.x == p.x, 'terrain-follow does not move far tiles') end
+T.check(not tb.renderEnabled and farfield.rawView(), 'missing base: collision moved but far tiles draw the ground')
+T.check(blockMat:getField('baseColorBaseTex') == terrainmod.LEVEL_BASE.tex and terrainmod.base() == nil,
+  "missing base: the level's flat base, not the block before's photo where the block has moved")
+veh.vel = vec3(58, 0, 0)
+serverSend({ type = 'block_base', anchorId = 1, cx = 0, cy = 0, base = '/old.jpg', baseSize = 2048 })
+frames(2)
+T.check(not tb.renderEnabled, 'late photo of the previous block leaves the far tiles visible')
+serverSend({ type = 'block_base', anchorId = 1, cx = 256, cy = 0, base = '/current.jpg', baseSize = 2048 })
+frames(2)
+T.check(tb.renderEnabled and not farfield.rawView() and require('beamngEarth/terrain').base() == '/current.jpg',
+  'first photo replaces the far ground even at 130 mph')
+core.PHOTOLESS_FAR_GROUND = false
+core._blockPhotoInstalled(nil)
+T.check(tb.renderEnabled and not farfield.rawView(), 'by default a photo-less block is drawn, its far tiles covered')
+core._blockPhotoInstalled('/current.jpg')
+veh.vel = vec3(0, 0, 0)
+core.setNearVisual('terrain')
 -- stale / foreign answers are ignored
 serverSend({ type = 'terrain_ready', requestId = 999, anchorId = 1, cx = 0, cy = 0, heightmap = '/x.png', size = 1024 })
 frames(5)
@@ -567,7 +597,6 @@ veh.pos = vec3(700, 30, 1200)
 veh.vel = vec3(20, 0, 0)
 frames(2)
 local movesBefore, setOrig = calls.setClusterPosRelRot, calls.setOriginalTransform
-T.check(tb.renderEnabled == nil and (calls.setRenderEnabled or 0) == 0, 'terrain mode: the block is drawn, render flag never touched')
 T.check(tb.fields.castShadows == '1', 'the block casts its shadows (the settings\' terrainShadows, default on: the far tiles cast theirs)')
 T.check(require('beamngEarth/terrain').setCastShadows(false) == false and tb.fields.castShadows == '0', 'terrainShadows off: none')
 require('beamngEarth/terrain').setCastShadows(true)
@@ -858,7 +887,7 @@ frames(1)
 local function words(x) return (x:gsub('%s+', ' ')) end -- the overlay wraps long lines at spaces
 T.check(#drawnCredits == 1 and words(drawnCredits[1]) == words(core.attribution()), 'credits: the attribution line before any credits message')
 serverSend({ type = 'credits', v = 1, near = 'Imagery: USGS The National Map | Elevation: Mapterhorn (see mapterhorn.com/attribution)',
-  far = 'Far imagery: EOX', ids = { 'img:usgs', 'dem:mapterhorn' }, farIds = { 'img:eox2023' } })
+  far = 'Far imagery: EOX', ids = { 'img:usgs', 'dem:mapterhorn' }, farIds = { 'img:eox2016' } })
 drawnCredits = {}
 frames(3)
 T.check(#drawnCredits == 3, 'credits: one text draw per frame')
@@ -886,8 +915,17 @@ do
   local trees = require('beamngEarth/trees')
   local loadprogress = require('beamngEarth/loadprogress')
   local stC = core._state()
-  local realUpdate, savedCap, lastFill = trees.update, governor.FAR_CAP_MS, nil
-  trees.update = function(a, p, v, ms, fill) lastFill = fill; return realUpdate(a, p, v, ms, fill) end
+  local realUpdate, savedCap = trees.update, governor.FAR_CAP_MS
+  local lastFill, lastCover
+  trees.update = function(a, p, v, ms, fill, cover)
+    lastFill, lastCover = fill, cover
+    return realUpdate(a, p, v, ms, fill, cover)
+  end
+  local farUpdate, urgentImports = farfield.update, nil
+  farfield.update = function(gov, dt, cam, player, urgent)
+    urgentImports = urgent
+    return farUpdate(gov, dt, cam, player, urgent)
+  end
   stC.placeFrames, stC.loadingUntil, stC.teleportAt = nil, 0, nil
   stC.slowFor = 10                       -- parked past SLOW_S: loading mode without a teleport
   frame()
@@ -897,12 +935,14 @@ do
   stC.slowFor = 10
   frame()
   T.check(core._governor().farCap == nil, 'FAR_CAP_MS 0: the cap is off')
-  T.check(lastFill == true, 'cap off: a stop fills as before (the old behaviour, both halves)')
+  T.check(lastFill == true and lastCover == false, 'cap off: a stop fills shapes and keeps the driving spare pool')
+  T.check(not urgentImports, 'a plain stop keeps normal far import pacing')
   governor.FAR_CAP_MS = savedCap
   stC.slowFor = 10
   stC.loadingUntil = stC.clock + 5       -- a teleport's fill
   frame()
-  T.check(core._governor().farCap ~= nil and lastFill == true, 'cap on: a teleport still fills')
+  T.check(core._governor().farCap ~= nil and lastFill == true and lastCover == true, 'teleport cover reaches tree scheduling')
+  T.check(urgentImports, 'teleport cover requests required far imports')
   stC.loadingUntil = 0
 
   -- the loading cover (core M._loadCover): past the 3 s, on while the load is on and the player stays put, at most
@@ -944,7 +984,7 @@ do
   stC.teleportAt, stC.loadingUntil, stC.player = nil, 0, savedPlayer
   loadprogress.reset()
   frames(2)                              -- (loading mode off again before the next sections)
-  trees.update = realUpdate
+  trees.update, farfield.update = realUpdate, farUpdate
 end
 
 -- the download cache (server cache.py) for the settings page: hello sends the page's cap, the
@@ -1136,12 +1176,22 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   local hello = { type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's5',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', memoryTier = 'emergency',
     memoryNote = 'This computer has 4 GB of memory.' }
+  local ordinaryUpdate = roadsMod.update
+  hello.roadPatch = 1
   serverSend(hello)
   core.onUpdate(0.05, 0.05)
   T.check(#toasts == 1 and toasts[1].msg == hello.memoryNote and toasts[1].type == 'warning',
     'emergency memory tier: a warning toast with the server\'s note')
-  serverSend(hello)
+  serverSend({ type = 'roadpatch', v = 1, steps = 16, tiles = {} })
   core.onUpdate(0.05, 0.05)
+  T.check(core._roadstate and core._roadstate.isActive(), 'capable hello accepts its roadpatch')
+  T.check(roadsMod.update ~= ordinaryUpdate, 'only a negotiated patch installs local frame work')
+  hello.roadPatch = nil
+  serverSend(hello)
+  for _ = 1, 8 do core.onUpdate(0.05, 0.05) end
+  T.check(core._roadstate == nil and not require('beamngEarth/winterroad').localMode,
+    'off hello releases the local updater and winter materials')
+  T.check(roadsMod.update == ordinaryUpdate, 'off connection runs the original frame function')
   T.check(#toasts == 1, 'the same server session: not again')
   serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's6',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', memoryTier = 'lean', memoryNote = 'x' })

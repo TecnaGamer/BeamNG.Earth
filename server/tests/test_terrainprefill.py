@@ -119,6 +119,73 @@ class CoverageTest(unittest.TestCase):
         extra = {"LOOKS": {"bngEarthGroundNew": tp.look_fields("x/new/t_new", "x/macro/t_macro")}}
         self.assertEqual(len(self.uncovered(extra, materials, want)), 4)
 
+    def test_wet_steps_covered(self):
+        """The wet look's steps (terrain.lua M.WET_FIELDS on the paved layers) are prefilled: the first damp and wet
+        swap froze the game 12.4 s on the Steam Deck, the game packing them (broker wl2-wl6, 2026-11-28)."""
+        text = TERRAIN_LUA.read_text()
+        layers, steps = tp.lua_wet(text)
+        self.assertIn("^bngEarthGroundAsphalt", layers)
+        self.assertEqual(sorted(steps), [1, 2])
+        self.assertEqual(steps[1]["roughnessBaseTex"], "bngEarth_base_h.png")
+        self.assertEqual(steps[2]["baseColorMacroTex"], "beamngEarth_flat_1024.png")
+        materials = json.loads(LEVEL_JSON.read_text())
+        asphalt = materials["bngEarthGroundAsphalt"]
+        want = tp.wanted(materials, text)
+        px = tp.level_slot_px(materials)
+        for step, fields in steps.items():
+            g = dict(asphalt)
+            g.update({k: tp.LEVEL_TERRAINS + v for k, v in fields.items()})
+            for p in tp.slot_packs(g, "Macro", px["Macro"]):
+                self.assertIn(p.key, want, f"wet {step} macro {p.kind}")
+            for n in tp.BASE_SIZES:
+                gb = {k: tp.base_map_for(v, n) if k.endswith("BaseTex") else v for k, v in g.items()}
+                for p in tp.slot_packs(gb, "Base", n):
+                    self.assertIn(p.key, want, f"wet {step} base {n} {p.kind}")
+        dry = tp.wanted(materials, text.replace("M.WET_FIELDS", "M.WET_FIELDS_X"))
+        self.assertGreater(len(want), len(dry), "the wet steps add packs of their own")
+
+    @unittest.skipUnless(LUAJIT, "luajit")
+    def test_wet_sources_from_evaluated_lua(self):
+        """The packs the wet look's binds really ask for (terrain.lua applyWet evaluated under luajit, on each paved
+        layer of the level and each paved fallback look over it, at each photo size and wet step) are all in wanted()."""
+        materials = json.loads(LEVEL_JSON.read_text())
+        text = TERRAIN_LUA.read_text()
+        level = {n: v for n, v in materials.items() if isinstance(v, dict) and v.get("class") == "TerrainMaterial"}
+        fallback = self.lua_rows().get("TILE_FALLBACK", {})
+        mats = [(n, {k: v for k, v in f.items() if isinstance(v, str)}) for n, f in sorted(level.items())]
+        mats += [(n, {**{k: v for k, v in level.get(n, {}).items() if isinstance(v, str)}, **f})
+                 for n, f in sorted(fallback.items())]
+
+        def lua_str(v):
+            return "[==[" + str(v) + "]==]"
+        with tempfile.NamedTemporaryFile("w", suffix=".lua", delete=False) as fh:
+            fh.write("return {\n" + "".join(
+                "{ name = %s, fields = { %s } },\n" % (lua_str(n), ", ".join(f"[ {lua_str(k)} ] = {lua_str(v)}"
+                                                                           for k, v in sorted(f.items())))
+                for n, f in mats) + "}\n")
+            tmp = fh.name
+        try:
+            out = subprocess.run([LUAJIT, str(ROOT / "mod" / "tests" / "dump_wet_looks.lua"), tmp], capture_output=True,
+                                 text=True, check=True, timeout=60).stdout
+        finally:
+            os.unlink(tmp)
+        binds = {}
+        for line in out.splitlines():
+            px, step, i, field, value = line.split("\t")
+            binds.setdefault((int(px), int(step), int(i)), {})[field] = value
+        self.assertTrue(binds, "no paved layer evaluated")
+        want = tp.wanted(materials, text)
+        px_slot = tp.level_slot_px(materials)
+        checked = 0
+        for (px, step, i), f in sorted(binds.items()):
+            name = mats[i - 1][0]
+            packs = [p for p in tp.slot_packs(f, "Macro", px_slot["Macro"]) + tp.slot_packs(f, "Base", px)
+                     if not (p.kind == "color" and "base" in p.what)]      # (the base colour: the block's photo)
+            for p in packs:
+                self.assertIn(p.key, want, f"{name} at {px} px, wet {step}: {p.kind} {p.sources}")
+                checked += 1
+        self.assertGreater(checked, 0)
+
     @unittest.skipUnless(LUAJIT, "luajit")
     def test_parse_matches_lua(self):
         """lua_looks' fields of the look() / golfLook() entries are what luajit evaluates (the path rules agree)."""
@@ -129,6 +196,124 @@ class CoverageTest(unittest.TestCase):
         for table in ("LOOKS", "TILE_FALLBACK"):
             for name, f in parsed[table].items():
                 self.assertEqual(f, rows[table][name], f"{table}.{name}")
+
+
+class WetOrderTest(unittest.TestCase):
+    """The wet look's packs at the photo size in use first and their readiness; the other sizes' base packs last."""
+
+    def setUp(self):
+        self.materials = json.loads(LEVEL_JSON.read_text())
+        self.text = TERRAIN_LUA.read_text()
+        self.want = tp.wanted(self.materials, self.text)
+
+    def is_other_base(self, k, px):
+        p = self.want[k]
+        return " base " in f" {p.what} " and p.px != px
+
+    def test_order(self):
+        for px in tp.BASE_SIZES:
+            wet = set().union(*tp.wet_layer_keys(self.materials, self.text, px).values())
+            self.assertTrue(wet)
+            keys = tp.order(self.want, px, wet)
+            self.assertEqual(set(keys[:len(wet)]), wet, f"the wet packs at {px} px first")
+            pos = {k: i for i, k in enumerate(keys)}
+            others = [pos[k] for k in keys if self.is_other_base(k, px)]
+            self.assertTrue(others)
+            self.assertTrue(all(pos[k] < min(others) for k in keys if not self.is_other_base(k, px)),
+                            "the other photo sizes' base packs last")
+        self.assertEqual(tp.order(self.want), sorted(self.want), "no size: by key as before")
+
+    def test_ready_without_prefill(self):
+        got = []
+        with mock.patch.object(tp, "ENABLED", False):
+            tp.prefill("/nowhere", "/nowhere", active_px=2048, on_wet_ready=lambda px, ls: got.append((px, ls)))
+        self.assertEqual(got, [(2048, None)], "no prefill: no gate, the wet look as before, at once")
+
+    def test_layer_keys(self):
+        lk = tp.wet_layer_keys(self.materials, self.text, 2048)
+        self.assertIn("bngEarthGroundAsphalt", lk)
+        self.assertTrue(all(lk.values()))
+        for ks in lk.values():
+            self.assertTrue(ks <= set(self.want), "every layer's wet keys are prefilled")
+
+    def test_channels_16_bit(self):
+        z = io.BytesIO()
+        Image.fromarray(np.zeros((8, 8), np.uint16)).save(z, "PNG")
+        got = tp.channels(z.getvalue(), 8)
+        self.assertIsNotNone(got)
+        self.assertEqual(got.shape, (8, 8, 3))
+        self.assertFalse(got.any(), "the all-zero map: black")
+        nz = io.BytesIO()
+        Image.fromarray(np.full((8, 8), 300, np.uint16)).save(nz, "PNG")
+        self.assertIsNone(tp.channels(nz.getvalue(), 8), "a nonzero 16-bit map: left to the game")
+        shipped = (ROOT / "mod" / "beamng_earth" / "levels" / "beamng_earth" / "art" / "terrains"
+                   / "beamngEarth_flat_1024.png").read_bytes()
+        got = tp.channels(shipped, 1024)
+        self.assertIsNotNone(got, "the shipped black map")
+        self.assertFalse(got.any())
+
+    def test_foreground_gate_inside_a_pack(self):
+        holds = []
+        img = np.zeros((256, 256, 4), np.uint8)
+        with mock.patch.object(tp.pacer, "hold", lambda *a, **k: holds.append(1)):
+            tp.dds_bytes(tp.Pack("pack", ("a", "b", "c", "c"), 256, False, "t"), img)
+        self.assertGreaterEqual(len(holds), 8, "held between mip levels and bands, not only between packs")
+
+
+class ServerWetReadyTest(unittest.TestCase):
+    """earthd: the paved layers whose wet packs are ready reach every connection, once per change, and a change that
+    came before the server had a loop or between hello and the first pose is not lost (Codex round 2 on b6ac08398)."""
+
+    def setUp(self):
+        import threading
+        import types
+        import earthd
+        self.earthd, self.types = earthd, types
+        self.s = types.SimpleNamespace(wet_lock=threading.Lock(), wet_ready={}, wet_version=0, loop=None,
+                                       connections=[])
+        self.s._send_wet_ready = lambda: earthd.Server._send_wet_ready(self.s)
+
+    def conn(self):
+        c = self.types.SimpleNamespace(s=self.s, sent=[])
+        c.send = c.sent.append
+        c.wet_packs_due = lambda: self.earthd.Connection.wet_packs_due(c)
+        self.s.connections.append(c)
+        return c
+
+    def test_ready_sent_once(self):
+        class Loop:
+            def is_closed(self):
+                return False
+
+            def call_soon_threadsafe(self, fn):
+                fn()
+        self.s.loop = Loop()
+        c = self.conn()
+        c.wet_sent = 0
+        self.earthd.Server.wet_packs_ready(self.s, 2048, ["bngEarthGroundAsphalt"])
+        self.earthd.Server.wet_packs_ready(self.s, 2048, ["bngEarthGroundAsphalt"])
+        self.earthd.Server.wet_packs_ready(self.s, 1024, None)
+        self.assertEqual([m["ready"] for m in c.sent], [{"2048": ["bngEarthGroundAsphalt"]},
+                                                        {"1024": "all", "2048": ["bngEarthGroundAsphalt"]}])
+        self.earthd.Server.wet_packs_ready(self.types.SimpleNamespace(), 2048)    # (no lock: the tests' namespaces)
+
+    def test_after_hello_before_any_tile(self):
+        # hello's snapshot: nothing ready; the prefill finishes before the server has a loop (no broadcast)
+        c = self.conn()
+        c.wet_sent, hello = self.earthd.Server.wet_packs_msg(self.s)
+        self.assertEqual(hello["ready"], {})
+        self.earthd.Server.wet_packs_ready(self.s, 2048, ["bngEarthGroundAsphalt"])
+        self.assertEqual(c.sent, [], "no loop: nothing sent yet")
+        self.earthd.Connection.wet_packs_due(c)        # (the connection's next pose)
+        self.assertEqual(c.sent, [{"type": "wet_packs", "ready": {"2048": ["bngEarthGroundAsphalt"]}}])
+        self.earthd.Connection.wet_packs_due(c)
+        self.assertEqual(len(c.sent), 1, "once")
+
+    def test_loop_set_before_connections(self):
+        text = (ROOT / "server" / "earthd.py").read_text()
+        i_loop = text.index("server.loop = loop")
+        i_serve = text.index("srv = await protocol.start_server(")
+        self.assertLess(i_loop, i_serve, "the loop registered before the server accepts connections")
 
 
 class PrefillTest(unittest.TestCase):
@@ -257,6 +442,44 @@ class PrefillTest(unittest.TestCase):
         self.assertEqual(len(r["written"]), 1, r)             # the macro pack only
         self.assertEqual(sorted(w for _, w in r["skipped"]), ["source missing", "source not 32 px 8-bit",
                                                                "source not 32 px 8-bit"])
+
+    WET_LUA = ("M.WET_LAYERS = { '^bngEarthGroundAsphalt' }\nM.WET_BLACK = 'blk.png'\nM.WET_FIELDS = {\n"
+               "  [1] = {\n    { 'baseColorMacroTex', M.WET_BLACK },\n  },\n}\n")
+
+    def wet_setup(self):
+        """A paved layer (the fixture's material as bngEarthGroundAsphalt) whose wet step puts the level's blk.png on
+        its macro colour: one wet pack (blk, blk, blk, the macro AO)."""
+        hdir = self.mod / "levels" / "beamng_earth" / "art" / "terrains"
+        (hdir / "blk.png").write_bytes(_png(np.zeros((self.PX, self.PX), np.uint8)))
+        self.materials = {"bngEarthGroundAsphalt": self.materials["mat"], "set": self.materials["set"]}
+
+    def run_wet(self):
+        got = []
+        r = self.run_prefill(lua_text=self.WET_LUA, active_px=self.PX, on_wet_ready=lambda px, ls: got.append((px, ls)))
+        return r, got
+
+    def test_wet_ready_only_verified(self):
+        """A size is reported with the paved layers whose wet packs are on disk: written or fresh (Codex round 2)."""
+        self.wet_setup()
+        r, got = self.run_wet()
+        self.assertEqual(got, [(self.PX, ["bngEarthGroundAsphalt"])], r)
+        r, got = self.run_wet()             # (fresh now)
+        self.assertEqual(got, [(self.PX, ["bngEarthGroundAsphalt"])], r)
+
+    def test_wet_override_keeps_the_layer_dry(self):
+        """A wet source some mod replaces: the pack is left to the game and the layer is NOT reported ready (the mod
+        keeps it dry rather than the game packing it mid-drive); a mod the mod manager has off does not count."""
+        self.wet_setup()
+        mods = self.user / "mods"
+        mods.mkdir()
+        with zipfile.ZipFile(mods / "blackpack.zip", "w") as z:
+            z.writestr("levels/beamng_earth/art/terrains/blk.png", _png(np.zeros((self.PX, self.PX), np.uint8)))
+        r, got = self.run_wet()
+        self.assertEqual(got, [(self.PX, [])], r)
+        self.assertTrue(any("replaced" in w for _k, w in r["skipped"]), r)
+        (mods / "db.json").write_text(json.dumps({"mods": {"blackpack": {"active": False}}}))
+        r, got = self.run_wet()
+        self.assertEqual(got, [(self.PX, ["bngEarthGroundAsphalt"])], "a disabled mod is not mounted: " + str(r))
 
     def test_sources_replaced_by_a_mod_or_the_user_folder_left_to_the_game(self):
         """A stock texture a mounted mod (zip or unpacked) or a loose user-folder file replaces in the game's VFS: its

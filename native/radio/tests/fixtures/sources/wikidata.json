@@ -1,0 +1,9 @@
+{"results":{"bindings":[{
+  "item":{"type":"uri","value":"http://www.wikidata.org/entity/Q7959306"},
+  "itemLabel":{"type":"literal","value":"Example FM"},
+  "call":{"type":"literal","value":"WTEST"},
+  "amount":{"type":"literal","value":"+91.5"},
+  "unit":{"type":"uri","value":"http://www.wikidata.org/entity/Q732707"},
+  "coord":{"type":"literal","value":"Point(-76.6 39.3)"},
+  "stream":{"type":"uri","value":"https://relay.example/wtest"}
+}]}}

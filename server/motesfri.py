@@ -311,7 +311,7 @@ def _keep_runs(ok, loose):
     return out
 
 
-def modules(ways, box, left_hand=False, mapped_rows=()):
+def modules(ways, box, left_hand=False, mapped_rows=(), bands=None):
     """(k, 11) medians.rs median_modules' layout, cable, for ways (Way) near tile box (x0, y0, x1, y1)."""
     pieces = sections(ways, left_hand)
     if not pieces:
@@ -329,6 +329,8 @@ def modules(ways, box, left_hand=False, mapped_rows=()):
         if not _meets(xy, near):
             continue
         pts = _stations(xy, lambda s, length, t=p.offset, a=start, b=end: offset_along(s, length, t, a, b))
+        if bands and bands.intersects(pts, 1.0):
+            continue
         a, b = pts[:-1], pts[1:]
         mid = (a + b) / 2
         inside = (mid[:, 0] >= near[0]) & (mid[:, 0] <= near[2]) & (mid[:, 1] >= near[1]) & (mid[:, 1] <= near[3])
@@ -762,7 +764,7 @@ def tile_rows(frame, cells, box, elev, urban=None, widths=None, left_hand=False,
     mapped_rows the tile's rows so far (none of ours along a mapped barrier); ways: _ways', if read already."""
     if ways is None:
         ways = _ways(frame, cells, box, urban, widths, left_hand)
-    mods = modules(ways, box, left_hand, mapped_rows)
+    mods = modules(ways, box, left_hand, mapped_rows, getattr(elev, "content_bands", None))
     if not len(mods):
         return []
     fast.require(99, "median_rows")
