@@ -2520,9 +2520,9 @@ def geo_names(key, aid=None):
     return out
 
 
-def _shape_info(path, pos, what, data=None):
+def _shape_info(path, pos, what, data=None, pivot=None):
     """{shape, pos, pivot, relief, col} of a written content shape (earthfast.cdae_zstats: pivot the median height of
-    its vertices in the tile's frame, relief the farthest one from it)."""
+    its vertices in the tile's frame unless supplied, relief the farthest one from that pivot)."""
     import fast
     import geotiles
     fast.require(geotiles.NEED_CONTENT, "cdae_zstats")
@@ -2532,7 +2532,7 @@ def _shape_info(path, pos, what, data=None):
             data = f.read()
     n, med, lo, hi = fast._ef.cdae_zstats(data)
     oz = float(pos[2])
-    piv = oz + float(med) if n else oz
+    piv = pivot if pivot is not None else (oz + float(med) if n else oz)
     rel = max(abs(oz + float(hi) - piv), abs(piv - oz - float(lo))) if n else 0.0
     info = {"pivot": round(piv, 3), "relief": round(rel, 3)}
     if content or what.startswith("cliff") or what in GEO_COLLIDING:
@@ -2593,7 +2593,10 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
             dst = names[what]
             with open(src, "rb") as fh:
                 shape = fh.read()
-            info = _shape_info(src, e["pos"], what, shape)
+            # Pieces follow the drawn deck's rigid placement. Their own z range
+            # determines whether that placement needs an exact variant.
+            pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else None
+            info = _shape_info(src, e["pos"], what, shape, pivot)
             _write_bytes(os.path.join(out_dir, dst), shape)
             e["shape"] = f"{vfs_dir}/{dst}"
             e.update(info)
@@ -2612,7 +2615,8 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         lean = "bldcol" in parts
         import cliffscene
         for what, info in parts.items():
-            info["col"] = what in GEO_COLLIDING or cliffscene.is_collision(what) or (what.startswith("bld") and not lean)
+            info["col"] = (what in GEO_COLLIDING or what.startswith("deckCol") or cliffscene.is_collision(what)
+                           or (what.startswith("bld") and not lean))
         import roadsys
         if roadsys.STRUCTURES and "deck" in parts:
             # (its ends hand over to each anchor's own terrain lattice: always its variant for the anchor, never the base
@@ -3455,24 +3459,10 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
             names.index(roadmeshmod.DECK_SIDE) if roadsmod.MOUTH_HANDOVER and roadmeshmod.DECK_SIDE in names else None)
     if not meshes or tops == (None, None):
         return None
-    P, UV, T, M = [], [], [], []
-    nv = 0
-    for m in meshes:
-        a = cdae.mesh_arrays(m)
-        v = np.asarray(a["verts"], np.float64)
-        tv = np.asarray(a["tverts"], np.float64)
-        if len(tv) != len(v):
-            return None
-        idx = np.asarray(a["indices"], np.int64)
-        for start, count, flags in np.asarray(a["primitives"]).reshape(-1, 3):
-            tri = idx[start:start + count].reshape(-1, 3)[:, ::-1]      # (stored clockwise: cdae's convention)
-            T.append(tri + nv)
-            M.append(np.full(len(tri), int(flags) & cdae.PRIM_MATERIAL_MASK, np.int64))
-        P.append(v)
-        UV.append(np.column_stack((tv[:, 0], 1.0 - tv[:, 1])))
-        nv += len(v)
-    P, UV = np.vstack(P), np.vstack(UV)
-    T, M = np.vstack(T), np.concatenate(M)
+    geometry = cdae.drawn_triangles(meshes)
+    if geometry is None:
+        return None
+    P, UV, T, M = geometry
     rot, off, _c = geotiles.placement(tile.frame, frame, (0.0, 0.0, piv))
     W = dnp.matmul(P + np.asarray(pos, np.float64), rot.T) + off
     x0, y0 = float(W[:, 0].min()), float(W[:, 1].min())

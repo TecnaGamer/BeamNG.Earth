@@ -981,6 +981,97 @@ class BuildTileTest(unittest.TestCase):
                 with open(os.path.join(tmp, "roads_3_1_1.json")) as fh:
                     self.assertEqual(json.load(fh).get("bldNone"), want)
 
+    def test_write_tile_deck_pieces(self):
+        from collections import Counter
+        from pathlib import Path
+        import cdae
+        import roadmesh
+        import roadsys
+
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[270+x, -240, 10+x/40] for x in range(0, 61, 10)])
+        origin = [256., -256., 0.]
+        mesh = roadmesh.deck([chunk], origin)
+
+        def faces(shape):
+            result = Counter()
+            for m in shape["meshes"]:
+                if m["type"] == 0:
+                    a = cdae.mesh_arrays(m)
+                    for start, count, flags in a["primitives"]:
+                        mat = shape["materials"][int(flags) & cdae.PRIM_MATERIAL_MASK]["name"]
+                        idx = a["indices"][start:start+count].reshape(-1, 3)
+                        result.update((mat, face.tobytes()) for face in a["verts"][idx])
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            def write(switch, revamped):
+                with mock.patch.dict(os.environ, BNE_DECK_PIECES=switch), mock.patch.object(roadsys, "STRUCTURES", revamped):
+                    roads.write_tile(tmp, "/v", 1, 1, -1, [chunk], deck_mesh=mesh)
+                return json.loads((out / "roads_1_1_-1.json").read_bytes())
+
+            legacy = write("off", False)
+            blob = (out / "deck_1_1_-1.cdae").read_bytes()
+            self.assertNotIn("deckCol1", legacy)
+            self.assertEqual(write("on", True), legacy)
+            split = write("on", False)
+            self.assertEqual((out / "deck_1_1_-1.cdae").read_bytes(), blob)
+            self.assertEqual(split["colliders"]["deck"], legacy["colliders"]["deck"])
+            pieces = [k for k in split if k.startswith("deckCol")]
+            self.assertGreater(len(pieces), 1)
+            combined = Counter()
+            for i, what in enumerate(pieces, 1):
+                self.assertEqual(what, f"deckCol{i}")
+                self.assertEqual(split[what]["pos"], origin)
+                shape = cdae.read(out / Path(split[what]["shape"]).name)
+                self.assertIn("Collision-1", shape["names"])
+                combined.update(faces(shape))
+                box, = split["colliders"][what]
+                self.assertGreaterEqual(len(box[6]), 6)
+                self.assertTrue(all(box[0] <= x <= box[3] and box[1] <= y <= box[4]
+                                    for x, y in zip(box[6][::2], box[6][1::2])))
+                self.assertGreater(box[0], origin[0] - 10)
+            self.assertEqual(combined, faces(cdae.decode(blob)))
+
+    def test_geotile_deck_piece_pivot_and_relief(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import blockworker
+        import cdae
+        import geotiles
+        import roadmesh
+
+        tile = geotiles.geobox(*geotiles.tile_of(0., 0.))
+        origin = [*tile.box[:2], 0.]
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[origin[0]+20+x, origin[1]+20, 10+x/3] for x in range(0, 61, 10)])
+        product = SimpleNamespace(chunks=[chunk], dmesh=roadmesh.deck([chunk], origin), tmesh=None, rmesh=None,
+                                  bld=None, props=None, wires=None, park=None, fuel=None, guardrail_rows=None,
+                                  garage_sound=[], wells=[], ctx=[], walks_raw=[])
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _, info = blockworker._write_geo_content(tmp, "/v", tile, product)
+            data = json.loads((Path(tmp) / Path(path).name).read_bytes())
+            self.assertIn("deckCol1", info["parts"])
+            for what, part in info["parts"].items():
+                if what.startswith("deckCol"):
+                    self.assertTrue(part["col"])
+                    self.assertEqual(part["pivot"], data["deck"]["pivot"])
+                    self.assertEqual(data[what]["pivot"], part["pivot"])
+                    shape = cdae.read(Path(tmp) / Path(data[what]["shape"]).name)
+                    z = np.concatenate([cdae.mesh_arrays(m)["verts"][:, 2] for m in shape["meshes"] if m["type"] == 0])
+                    self.assertAlmostEqual(part["relief"], float(np.max(abs(z.astype(float) - part["pivot"]))), places=3)
+
+            # At this anchor only the taller pieces exceed the collision tolerance.
+            anchor = geodesy.EnuFrame(tile.frame.lat0 + .2, tile.frame.lon0)
+            exact = roads.geo_exact_auto(tile.frame, anchor, info["parts"])
+            pieces = {w for w in info["parts"] if w.startswith("deckCol")}
+            self.assertTrue(pieces.intersection(exact) and pieces.difference(exact))
+            variants = blockworker._geo_exact(1, anchor.lat0, anchor.lon0, *geotiles.tile_of(0., 0.),
+                                              tmp, "/v", exact)
+            self.assertEqual(set(variants), set(exact))
+            self.assertTrue(all((Path(tmp) / Path(path).name).is_file() for path in variants.values()))
+
     def test_collider_boxes_deck(self):
         deck = {"deck": True, "w": 8, "n": [[0, 0, 10], [50, 0, 12]]}
         boxes = roads.collider_boxes(None, [deck, {"w": 6, "n": [[0, 0, 0], [5, 0, 0]]}])

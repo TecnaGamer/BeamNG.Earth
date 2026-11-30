@@ -17398,6 +17398,15 @@ def geo_exact_auto(tile_frame, frame, parts):
     return out
 
 
+DECK_PARTS = 48
+
+
+def _deck_pieces_enabled():
+    # The structures hand-over and surface seat rebuild the drawn deck per anchor.
+    return not roadsys.STRUCTURES and os.environ.get("BNE_DECK_PIECES", "on").strip().lower() not in (
+        "off", "0", "false", "no")
+
+
 def shape_files(aid, tx, ty):
     """The shape files write_tile may write for a tile, by the field naming them in the tile ({what: file name})."""
     out = {"road": f"road_{aid}_{tx}_{ty}.cdae", "deck": f"deck_{aid}_{tx}_{ty}.cdae",
@@ -17406,6 +17415,9 @@ def shape_files(aid, tx, ty):
            "bld": f"bld_{aid}_{tx}_{ty}.cdae", "tunnel": f"tunnel_{aid}_{tx}_{ty}.cdae",
            "rail": f"rail_{aid}_{tx}_{ty}.cdae", "signs": f"signs_{aid}_{tx}_{ty}.cdae", "railcol": f"railcol_{aid}_{tx}_{ty}.cdae",
            "barrier": f"barrier_{aid}_{tx}_{ty}.cdae", "buscol": f"buscol_{aid}_{tx}_{ty}.cdae"}
+    if _deck_pieces_enabled():
+        for k in range(1, DECK_PARTS + 1):
+            out[f"deckCol{k}"] = f"deckCol{k}_{aid}_{tx}_{ty}.cdae"
     for k in range(2, BLD_PARTS_MAX + 1):
         out[f"bld{k}"] = f"bld_{aid}_{tx}_{ty}_{k}.cdae"
     for k in range(2, RAIL_PARTS_MAX + 1):
@@ -17479,6 +17491,33 @@ def sound_boxes(chunks):
     rows[:, 1:7] = np.round(rows[:, 1:7], 2)
     rows[:, 7] = np.round(rows[:, 7], 4)
     return out + rows.ravel().tolist()
+
+
+def _write_deck_pieces(out_dir, vfs_dir, files, data, chunks, boxes):
+    """Partition the finished deck, including its closing faces and unalignment offsets."""
+    import cdae
+    lines = [c for c in chunks if c.get("deck") and len(c["n"]) > 1]
+    if not lines:
+        return
+    shape = cdae.read(os.path.join(out_dir, files["deck"]))
+    meshes = [m for m in shape["meshes"] if m["type"] == 0]
+    geometry = cdae.drawn_triangles(meshes)
+    if geometry is None:
+        return
+    pos, uv, tris, materials = geometry
+    origin = data["deck"]["pos"]
+    names = [mat["name"] for mat in shape["materials"]]
+    fast.require(675, "deck_pieces")
+    pieces = fast._ef.deck_pieces(pos + origin, tris, [np.asarray(c["n"], np.float64) for c in lines],
+                                  [float(c["w"]) / 2 + 1.0 for c in lines], COLLIDER_PIECE_M, DECK_PARTS,
+                                  -roadmesh.DECK_DEPTH - 1.0, 2.0, COLLIDER_MARGIN_M)
+    for k, (indices, bounds, hull) in enumerate(pieces, 1):
+        what = f"deckCol{k}"
+        vertices, local = np.unique(tris[indices], return_inverse=True)
+        cdae.write(os.path.join(out_dir, files[what]), pos[vertices], local.reshape(-1, 3), uvs=uv[vertices],
+                   material=names, tri_materials=materials[indices], collision_only=True, close=False, unaligned=False)
+        data[what] = {"shape": f"{vfs_dir}/{files[what]}", "pos": origin}
+        boxes[what] = [[*bounds, hull]]
 
 
 def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None, deck_mesh=None, bld=None,
@@ -17577,6 +17616,8 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
             b.write_collision(os.path.join(out_dir, shape))
             data["walkcol"] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
     boxes = collider_boxes(walks if data.get("walk") else None, chunks if data.get("deck") else None)
+    if deck_mesh is not None and _deck_pieces_enabled():
+        _write_deck_pieces(out_dir, vfs_dir, shape_files(aid, tx, ty), data, chunks, boxes)
     if barrier_mesh is not None:
         import medianbarriers
         x0, y0, _, _ = tile_bbox(tx, ty)

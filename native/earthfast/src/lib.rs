@@ -19,6 +19,7 @@ mod cliffselect;
 mod clifflod;
 mod cliffdetail;
 mod cliffstream;
+mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
 use crate::dm::Dm;
@@ -8039,6 +8040,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
     // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
     roadstate::py::register(m)?;
-    m.add("VERSION", 674)?;
+    // 675: the finished road deck partitioned into bounded collision-only pieces.
+    m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
+    m.add("VERSION", 675)?;
     Ok(())
 }
