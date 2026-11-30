@@ -205,7 +205,7 @@ BASE_SCHEMA = """id VARCHAR, version INTEGER, subtype VARCHAR, class VARCHAR, na
 PLACE_SCHEMA = """id VARCHAR, version INTEGER, names STRUCT("primary" VARCHAR), basic_category VARCHAR,
     taxonomy STRUCT("primary" VARCHAR), brand STRUCT(wikidata VARCHAR, names STRUCT("primary" VARCHAR)),
     sources STRUCT(property VARCHAR, dataset VARCHAR, license VARCHAR, record_id VARCHAR)[], operating_status VARCHAR,
-    confidence DOUBLE"""
+    confidence DOUBLE, addresses STRUCT(freeform VARCHAR)[]"""
 # the divisions theme (placenames.py): names with their common (per language) names
 # (and the alternate names the town signs read for a Latin form, townsigns.latin_name)
 DIV_NAMES = """names STRUCT("primary" VARCHAR, common MAP(VARCHAR, VARCHAR),
@@ -320,6 +320,7 @@ def features():
     pla = [dict(id="pla-sheetz", version=1, names={"primary": "Sheetz"}, basic_category="convenience_store",
                 taxonomy={"primary": "convenience_store"}, brand={"wikidata": "Q7492551", "names": {"primary": "Sheetz"}},
                 sources=[dict(OSM, dataset="meta", record_id="m1")], operating_status="open", confidence=0.92,
+                addresses=[{"freeform": "101 Oak Dr Suite A"}, {"freeform": "102 Other St"}],
                 wkt="POINT({!r} {!r})".format(*_cell_xy(0.6, 0.3)))]
     # the status bar's place names (placenames.py): the city, a neighbourhood (not a town: left out by the layer's
     # filter) and the state's and country's areas, their boxes round the cell (the geometry is never read)

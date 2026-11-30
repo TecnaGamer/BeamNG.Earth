@@ -42,6 +42,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from collections import defaultdict
+from pathlib import Path
 
 import numpy as np
 import dmath
@@ -54,6 +55,32 @@ import netfetch
 import staging
 
 log = logging.getLogger("earthd.threedmr")
+
+STOREFRONT_EDITION = 2  # Offline pack generation with individual chain identities.
+STOREFRONT_VERSION = 71  # Shared by generated model filenames and tile revisit keys.
+
+_STOREFRONT_DATA_FILES = ("storefront_entrances.csv", "mall_exterior_access.csv", "storefront_totems.csv")
+
+
+def _storefront_data_digest(data_dir):
+    """Fingerprint the versioned indexes once per process, like their cached readers.
+
+    Normalize CRLF so the same checkout data keeps its identity on Windows and Linux.
+    Names, lengths and availability delimit the records; a missing index is not an empty one.
+    """
+    digest = hashlib.sha256()
+    for name in _STOREFRONT_DATA_FILES:
+        digest.update(name.encode("ascii") + b"\0")
+        try:
+            content = (data_dir / name).read_bytes().replace(b"\r\n", b"\n")
+        except OSError:
+            digest.update(b"-")
+        else:
+            digest.update(b"+" + len(content).to_bytes(8, "big") + content)
+    return digest.hexdigest()
+
+
+_STOREFRONT_DATA_DIGEST = _storefront_data_digest(Path(__file__).parent / "data")
 
 TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
@@ -373,10 +400,17 @@ def local_models(cache_dir):
         with open(path) as f:
             data = json.load(f)
     except (OSError, ValueError):
-        return []
-    return [
+        data = []
+    entries = [
         {**entry, "id": f"local_{os.path.splitext(entry['file'])[0]}"} for entry in data
+        if not (entry.get("storefront_source") and entry.get("branded_storefront") and entry.get("storefront_edition", 0) != STOREFRONT_EDITION)
     ]
+
+    from storefrontpack import snapshot
+    pack = snapshot(cache_dir)
+    if pack:
+        entries = [e for e in entries if e["file"] not in pack.replaces] + pack.sites
+    return entries
 
 
 def local_signature(cache_dir):
@@ -384,11 +418,24 @@ def local_signature(cache_dir):
     tiles' revisit keys: a model added, moved or replaced is built in places visited before. () without any."""
     out = []
     for entry in local_models(cache_dir) if cache_dir else ():
+        if entry["id"].startswith("local_pack_") and entry["file"].startswith("pack_"):
+            continue  # Immutable pack assets are covered together by the archive digest.
         try:
             st = os.stat(os.path.join(cache_dir, "threedmr_cache", str(entry.get("file"))))
             out.append((json.dumps(entry, sort_keys=True), st.st_size, st.st_mtime_ns))
         except (OSError, TypeError, ValueError):
             out.append((repr(entry), None, None))
+    if os.environ.get("BNE_PARKING_DISPLAYS") == "1":
+        out.append(("parking-displays", 1))
+    if os.environ.get("BNE_STOREFRONTS") == "1":
+        from storeidentity import CATALOG_DIGEST
+        out.append(("streamed-storefronts", STOREFRONT_VERSION, CATALOG_DIGEST, _STOREFRONT_DATA_DIGEST))
+        from storefrontpack import snapshot
+        pack = snapshot(cache_dir)
+        if pack:
+            out.append(("storefront-pack", pack.digest))
+        if os.environ.get("BNE_LOCAL_BUSINESS_SIGNS") == "1":
+            out.append(("local-business-signs", 1))
     return tuple(out)
 
 
@@ -448,8 +495,16 @@ def load_local_model(cache_dir, entry):
     path = os.path.join(cache_dir, "threedmr_cache", entry["file"])
     ext = os.path.splitext(entry["file"])[1].lower()
     if ext == ".glb":
-        with open(path, "rb") as f:
-            glb = f.read()
+        if entry.get("storefront_variant") == "pack" or entry["file"].replace("\\", "/").startswith("pack_"):
+            import storefrontpack
+            try:
+                glb = storefrontpack.read_glb(path)
+                storefrontpack.validate_glb(glb)
+            except ValueError as error:
+                raise UnsupportedModelError("Invalid cached storefront model") from error
+        else:
+            with open(path, "rb") as f:
+                glb = f.read()
         return gltf_mesh(glb, model_id=entry.get("id"))
     if ext == ".stl":
         return _load_stl(path, entry.get("factor"))
@@ -2454,6 +2509,7 @@ def write_model(
     alpha_cutoff=None,
     tex_cache_dir=None,
     tilt=None,
+    authored_floor=False,
 ):
     """Write threedmr_<id>.cdae (and its texture(s)) into out_dir, atomically. positions are centered on the
     mesh's own bbox center first (glTFs are not origin-centered: some carry their original georeferenced
@@ -2509,7 +2565,8 @@ def write_model(
     P[:, 0] += offset_xy[0]
     P[:, 1] += offset_xy[1]
     zmin = float(P[:, 2].min())
-    support_z = _support_z(P[:, 2])
+    # Storefronts are authored in local coordinates with their base at zero.
+    support_z = 0.0 if authored_floor else _support_z(P[:, 2])
     support_dz = support_z - zmin
     P[:, 2] += (ground_z - 0.2) - support_z
     if tilt is not None:    # (a model bridge leaned onto its ground roads: bridge_tilt, in the centred frame)

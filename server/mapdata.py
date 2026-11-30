@@ -132,7 +132,8 @@ VERSION = 2                     # pipeline version: bump when what a cell's laye
 # keyed by the Overture release alone). That build is in versions() ("osmtags"), so in every key made of the joined
 # roads (plans, cell facts, road tiles, the decoded roads' cache); the old files, with their own week's tags, are
 # fetched again once.
-LAYER_VERSIONS = {"roads": 10}
+# places.1 adds the first Overture freeform address; refresh only decoded places NPZs and their mirrors.
+LAYER_VERSIONS = {"roads": 10, "places": 1}
 # The decoded layers that carry the stamp of the file they were read from (MapData.layer_stamp_of): what genground's sun
 # fits kept on disk are made from (the stamp of the layer read, not of the file now: a layer kept in memory may be older)
 STAMPED_LAYERS = ("buildings", "canopy")
@@ -1085,6 +1086,10 @@ class MapData:
 
     def _pmt(self, layer):
         """Does this layer come from Overture's tiles (pmtiles.py; BNGE_MAP_SOURCE)?"""
+        if layer == "places" and not getattr(pmtiles.fast._ef, "PMT_PLACES_STREET_ADDRESS", False):
+            # Old native builds silently emit an empty address column. Use Parquet for places only;
+            # never populate the PMTiles places.1 namespace from such a build.
+            return False
         return getattr(self, "pmtiles", None) is not None and layer in pmtiles.LAYERS
 
     @staticmethod

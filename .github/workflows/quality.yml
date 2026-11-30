@@ -107,6 +107,14 @@ jobs:
         run: python -m unittest -q test_fast.RequireTest.test_shipped_kernel_meets_server_calls
       - name: Build required native kernels
         run: python tools/build_native.py
+      - name: Hash cold storefront GLBs and baked tile assets
+        working-directory: server
+        run: python -m tests.test_storefront_export_bytes --manifest ../build/storefront-digest.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: storefront-digest-${{ matrix.os }}
+          path: build/storefront-digest.json
+          if-no-files-found: error
       - name: Foundation regression and package gate
         run: python tools/quality_gate.py
       - uses: actions/upload-artifact@v7
@@ -115,3 +123,26 @@ jobs:
           name: quality-logs-${{ matrix.os }}
           path: build/quality-tests/*.log
           if-no-files-found: warn
+
+  storefront-parity:
+    name: Storefront byte parity (Linux and Windows)
+    needs: regression
+    # Do not skip the parity check silently if a matrix leg fails before publishing its digest.
+    if: always()
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: storefront-digest-ubuntu-22.04
+          path: build/storefront-parity/linux
+      - uses: actions/download-artifact@v7
+        with:
+          name: storefront-digest-windows-latest
+          path: build/storefront-parity/windows
+      - name: Require identical GLB and CDAE bytes
+        run: >-
+          python3 tools/check_storefront_parity.py
+          build/storefront-parity/linux/storefront-digest.json
+          build/storefront-parity/windows/storefront-digest.json

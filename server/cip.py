@@ -202,6 +202,16 @@ class Archive(bnwt.Archive):
             raise bnwt.Unavailable(f"{self.url}: {bad}, {want} wanted")
         mine = code_inputs(self.r.release)
         theirs = (m.get("inputs") or {}).get("code") or {}
+        # A places-only schema change does not invalidate a whole CIP archive. MapData reads that layer by its
+        # exact versioned section name, so older places fall through to their sources without losing roads etc.
+        for code in (mine, theirs):
+            if isinstance(code.get("layer_versions"), dict):
+                versions = dict(code["layer_versions"])
+                versions.pop("places", None)
+                if code is mine:
+                    mine = dict(mine, layer_versions=versions)
+                else:
+                    theirs = dict(theirs, layer_versions=versions)
         diff = sorted(k for k in set(mine) | set(theirs) if mine.get(k) != theirs.get(k))
         if diff:
             raise bnwt.Unavailable(f"{self.url}: built by other code ({', '.join(diff)} differ)")

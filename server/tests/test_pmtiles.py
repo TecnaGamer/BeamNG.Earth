@@ -291,6 +291,20 @@ class Base(unittest.TestCase):
 
 
 class ArchiveFormatTest(Base):
+    def test_places_freeform_address_matches_the_parquet_column(self):
+        if not getattr(fast._ef, "PMT_PLACES_STREET_ADDRESS", False):
+            if os.environ.get("BNGE_QUALITY_GATE") == "1":
+                self.fail("CI must rebuild earthfast with PMTiles street_address support")
+            self.skipTest("local checked-in native image predates the address decoder")
+        # Parquet uses addresses[1].freeform. The tile decoder must likewise retain the first freeform value.
+        props = {"id": "pla-sheetz", "addresses": [{"freeform": "101 Oak Dr Suite A"},
+                                                  {"freeform": "102 Other St"}]}
+        blob = mvt({"place": [(1, [[(200, 200)]], props), (1, [[(300, 300)]], {"id": "no-address"})]})
+        r, _ = self.reader({"places.pmtiles": archive({A: blob})})
+        features, _ = r.query("places", CELL)
+        self.assertEqual(features.attrs["street_address"][features.index("pla-sheetz")], "101 Oak Dr Suite A")
+        self.assertEqual(features.attrs["street_address"][features.index("no-address")], "")
+
     def test_tile_ids(self):
         self.assertEqual([fast._ef.pmt_tile_id(1, x, y) for x, y in ((0, 0), (0, 1), (1, 1), (1, 0))], [1, 2, 3, 4])
         for z, x, y in ((0, 0, 0), (14, 4706, 6245), (14, 4824, 6157), (13, 2353, 3122), (5, 31, 0)):

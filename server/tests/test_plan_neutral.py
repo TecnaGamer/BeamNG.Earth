@@ -127,6 +127,10 @@ PLANS_READ = ("BNE_BUMPS", "BNE_DIRT_BANK", "BNE_DIRT_BUMP", "BNE_ENTRANCE_FLARE
 # Experimental switches the planning does not read that are still NOT on the list, and why (each keeps its keys)
 NOT_LISTED = {
     "BNE_ROAD_STATE": "local levels are keyed per road skin, outside generation plans",
+    "BNE_STOREFRONTS": "road tiles export cached storefront meshes and replace procedural building geometry; "
+                       "the local-only side-effect proof does not cover that pipeline",
+    "BNE_LOCAL_BUSINESS_SIGNS": "streamedstores.models updates the caller's building facade and door layout and "
+                               "exports its signs into the model cache; shared plans are not proven for this switch",
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
                      "read; its gated code also stores into its callers' objects (buildings.tile_buildings)",

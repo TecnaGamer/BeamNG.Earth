@@ -680,6 +680,49 @@ class OvertureTest(Sources, SmallBlocks, unittest.TestCase):
                           p.attrs["src_dataset"][0]),
                          ("convenience_store", "convenience_store", "Q7492551", "Sheetz", "Sheetz", "open", "meta"))
         self.assertAlmostEqual(float(p.attrs["confidence"][0]), 0.92, places=5)
+        self.assertEqual(p.attrs["street_address"][0], "101 Oak Dr Suite A")
+
+    def test_places_fall_back_to_parquet_only_with_an_older_native_image(self):
+        from types import SimpleNamespace
+        md, _ = self.mapdata()
+        md.pmtiles = mock.Mock()
+        with mock.patch.object(mapdata.pmtiles, "fast", SimpleNamespace(_ef=SimpleNamespace())):
+            self.assertFalse(md._pmt("places"))
+            self.assertTrue(md._pmt("buildings"))
+            self.assertEqual(md.path(mf.CELL, "places"), md.path(mf.CELL, "places", parquet=True))
+            self.assertNotEqual(md.path(mf.CELL, "buildings"), md.path(mf.CELL, "buildings", parquet=True))
+            arrays, _hit = md.layer_arrays(mf.CELL, "places")
+            self.assertEqual(arrays["attr.street_address"].tolist(), ["101 Oak Dr Suite A"])
+            md.pmtiles.query.assert_not_called()
+        with mock.patch.object(mapdata.pmtiles, "fast", SimpleNamespace(_ef=SimpleNamespace(PMT_PLACES_STREET_ADDRESS=True))):
+            self.assertTrue(md._pmt("places"))
+            self.assertNotEqual(md.path(mf.CELL, "places"), md.path(mf.CELL, "places", parquet=True))
+
+    def test_places_address_schema_refreshes_only_old_places_npz_and_mirror(self):
+        with mock.patch.object(mapdata, "MIRROR_MB", 100):
+            md, _ = self.mapdata()
+            key = mf.CELL
+            with mock.patch.object(mapdata, "LAYER_VERSIONS", {"roads": mapdata.LAYER_VERSIONS["roads"]}):
+                old = md.path(key, "places")
+                water = md.path(key, "water")
+                legacy, _ = md.layer_arrays(key, "places")
+                legacy.pop("attr.street_address")
+                md._store(old, legacy)
+                self.assertTrue(md.layer_arrays(key, "places")[1])
+                self.assertNotIn("attr.street_address", md._mirror_load(old))
+                md.layer_arrays(key, "water")
+            self.assertNotEqual(old, md.path(key, "places"))
+            self.assertEqual(water, md.path(key, "water"))
+            self.assertNotEqual(md._mirror_dir(old), md._mirror_dir(md.path(key, "places")))
+            self.assertFalse(md.has(key, "places"))
+            self.assertTrue(md.has(key, "water"))
+            fresh, hit = md.layer_arrays(key, "places")
+            self.assertFalse(hit)
+            self.assertEqual(fresh["attr.street_address"].tolist(), ["101 Oak Dr Suite A"])
+            with mock.patch.object(mapdata.MapData, "_build", side_effect=AssertionError("warm read rebuilt a layer")):
+                self.assertEqual(md.layer_arrays(key, "places")[0]["attr.street_address"].tolist(),
+                                 ["101 Oak Dr Suite A"])
+                self.assertTrue(md.layer_arrays(key, "water")[1])
 
     def test_town_areas_layer_reads_the_communes_and_counties(self):
         """Overture divisions' areas (an optional layer: the town entry signs, 2026-10-28): the land communes, whole

@@ -440,8 +440,10 @@ class ContentGuard(unittest.TestCase):
     # (2026-11-22: Reader.query's connection made at its first statement, _run's simplification of whole division
     # outlines kept by their WKB (_simplified): the same statements and the same pure function; no base layer
     # simplifies; CIP units of Manhattan, the open sea, the Sahara and the Yukon byte for byte the same; base stays at 1)
-    FINGERPRINT = {("base", 1): "52c719597716ccf1", ("transportation", 1): "3d94e4d2261a7dd0",
-                   ("buildings", 1): "628fa00065e3eecd", ("places", 1): "21b3b00b2b99c951"}
+    # places.2 includes street_address. The shared tolerant() source changes the base fingerprint,
+    # but its new branch is restricted to places: base output stays at content 1.
+    FINGERPRINT = {("base", 1): "ce74f2547bb0b344", ("transportation", 1): "3d94e4d2261a7dd0",
+                   ("buildings", 1): "628fa00065e3eecd", ("places", 2): "f1f650433844df7a"}
 
     @staticmethod
     def fingerprint(name):
