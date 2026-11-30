@@ -1830,14 +1830,17 @@ class RetainingWallTest(unittest.TestCase):
     def test_a_wall_where_two_roads_at_other_levels_meet(self):
         """A primary dug 6 m beside a residential street whose line runs 6.3 m from its own (Popoli's SR17 and Via
         Edoardo Corti, their carriageways overlapping in plan): the wall's face on the line the grading puts between
-        them (grading.level_boundary), on the primary's painted carriageway, its top at the street's level (its edge on
-        it: no 4 m cap, concrete behind the coping) over the band and the climb behind. Before: none, its face past the
-        primary's own edge stood on the street's carriageway, "another road comes in". Each road as built: its whole
-        core where the 3D solve has none, or that less what its shoulders narrow it by (roads.NARROW_HOOK, #161: their
-        travel lanes overlap 0.3 m in plan, so no band between them, the line as deep in the one's lanes as in the
+        them (grading.level_boundary), on the primary's painted carriageway, its top at the street's level (no 4 m cap,
+        concrete behind the coping) over the band and the climb behind it and no further: the street's ground and
+        carriageway start there (the user's choice on #169, "Wall in lower road's band": the top had run on over the
+        street's asphalt). Before: none, its face past the primary's own edge stood on the street's carriageway,
+        "another road comes in". Each road as built: its whole core where the 3D solve has none, or that less what its
+        shoulders narrow it by (roads.NARROW_HOOK, #161: their travel lanes overlap 0.3 m in plan, so no band between
+        them, the primary's edge and its wall's band against the street's edge, as deep in the one's lanes as in the
         other's)."""
         import grading
-        prim = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        prim =roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
         res = roads.road_specs(features([[(0.0, 6.3), (200.0, 6.3)]], ["residential"]), None)[0]
         rh, h = grading.plan_halves(prim)
         _rh_o, h_o = grading.plan_halves(res)
@@ -1867,9 +1870,9 @@ class RetainingWallTest(unittest.TestCase):
             mid = len(w["base"]) // 2
             self.assertAlmostEqual(float(w["base"][mid, 1]), line, delta=0.05)
             self.assertGreaterEqual(float(w["top"][mid]), 6.0)
-            self.assertGreaterEqual(float(w["thick"][mid]), grading.WALL_FLAT_M + grading.WALL_T_M)
+            self.assertAlmostEqual(float(w["thick"][mid]), band, delta=1e-9)      # (the band, not the street past it)
             self.assertTrue(w.get("carries"))
-        self.assertAlmostEqual(line, (6.3 + lane - lane_o) / 2, delta=1e-9)
+        self.assertAlmostEqual(line, (6.3 + lane + band - lane_o) / 2 - band, delta=1e-9)
 
     def test_a_cutting_under_a_deck_is_walled_up_to_its_underside(self):
         """A road in a cutting 8 m deep with a deck across it 8 m over the road (Assaku: Tartu mnt over Jarve tee, whose

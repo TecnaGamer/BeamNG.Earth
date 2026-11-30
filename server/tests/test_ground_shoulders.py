@@ -58,6 +58,58 @@ class GroundCutTest(unittest.TestCase):
             self.assertTrue(np.allclose(np.asarray(ch["n"])[:, 1], 1.0, atol=0.01))
 
 
+class GroundEndsTest(unittest.TestCase):
+    """The paint reads where a road's own ground ends from the grading's own lines (Plan.cut: grading._ground_ends,
+    _narrow_hook), so its asphalt never runs past the ground at its level (the user's choice on #169)."""
+
+    def _store(self, cut):
+        import threading
+        import geodesy
+        import grading
+        frame = geodesy.EnuFrame(LAT, LON)
+        x = np.arange(0.0, 101.0, 4.0)
+        plan = grading.Plan(np.c_[x, np.zeros(len(x))], np.zeros(len(x)), 8.0, cut=cut(len(x) - 1), road_half=5.0)
+        pl = mock.Mock()
+        pl.frame, pl.lock = frame, threading.Lock()
+        pl._cell_plans = lambda key: [("r", plan), ("r~lanes0-1", None), ("other", plan)]
+        pl._homes_of = lambda xy: ["k"]
+        pl._narrowed = lambda key: frozenset()
+        store = mock.Mock()
+        store.planner_of_cell = lambda key: pl
+        store.planners_of = lambda la, lo: [(pl, None)]
+        return store, frame
+
+    @staticmethod
+    def _face_left(n):          # (a face 3 m left of its line, its top at 6 m; nothing on the right)
+        c = np.full((n, 6), np.nan)
+        c[:, 0], c[:, 1], c[:, 2] = 3.0, 6.0, 4.8
+        return c
+
+    def test_each_side_ends_where_the_grading_ends_its_ground(self):
+        import grading
+        store, frame = self._store(self._face_left)
+        xs = np.arange(20.0, 81.0, 5.0)
+        la, lo, _ = frame.enu_to_geodetic(xs, np.full(len(xs), 0.5), 0.0)
+        left, right, core = grading._ground_ends(store, np.asarray(la), np.asarray(lo), "r", ["k"])
+        self.assertTrue(np.allclose(left, 2.5, atol=0.01), left)          # (the line 0.5 m left of the plan's)
+        self.assertTrue(np.isnan(right).all() and np.allclose(core, 8.0))
+        left, right, _ = grading._ground_ends(store, np.asarray(la)[::-1], np.asarray(lo)[::-1], "r", ["k"])
+        self.assertTrue(np.isnan(left).all() and np.allclose(right, 2.5, atol=0.01), right)   # (run the other way)
+        la2, lo2, _ = frame.enu_to_geodetic(xs, np.full(len(xs), 20.0), 0.0)     # (off its plan: none)
+        self.assertTrue(np.isnan(grading._ground_ends(store, np.asarray(la2), np.asarray(lo2), "r", ["k"])[0]).all())
+
+    def test_the_carriageway_is_cut_to_it(self):
+        import grading
+        store, frame = self._store(self._face_left)
+        spec = roads.Spec(10.0, "paved", False, "primary")
+        pts = np.c_[np.arange(20.0, 81.0, 5.0), np.zeros(13)]
+        with mock.patch.object(grading, "_ACTIVE_STORE", store), \
+                mock.patch.object(roads, "ROAD_CORE_HOOK", lambda sp: 8.0):
+            cl, cr = roads.cut_fn(frame, False)("r", spec, pts)
+            self.assertTrue(np.allclose(cl, 2.0, atol=0.01) and np.allclose(cr, 0.0), (cl, cr))   # (5 m to 3 m)
+            self.assertIsNone(roads.cut_fn(frame, True)("r", spec, pts))     # (a deck: no ground of its own)
+
+
 class GroundLinesTest(unittest.TestCase):
     def _lines(self, spec, cut):
         pts = np.c_[np.arange(0.0, 101.0, 5.0), np.zeros(21), np.zeros(21)]

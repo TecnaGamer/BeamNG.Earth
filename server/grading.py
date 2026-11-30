@@ -125,12 +125,14 @@ CORRIDOR_MIN_RH = 2.4       # m: a carriageway at least this wide (half): no pat
 # other's direction, the lower road's core and its wall's band behind it, WALL_FLAT_M + WALL_T_M, reaching the higher
 # road's core) meet at one line (level_boundary): the lower road's edge as built on that side, where the 3D solve's
 # shoulders fit it (grade3d.shoulders, #161: the room between the two roads' travel lanes shared by their bands in
-# proportion to each one's own, never in either one's lanes), the ground past it the higher road's; where their travel
-# lanes overlap in plan all the same, as deep in the one's as in the other's (the painter's law for carriageways
+# proportion to each one's own, the lower one's counting its wall's band behind the face, never in either one's lanes:
+# the user's choice on #169, "Wall in lower road's band"), its wall's band its own, the ground past that the higher
+# road's; where their travel lanes overlap in plan all the same, as deep in the one's as in the other's (the painter's law for carriageways
 # overlapping at other levels, grade_points, #1083). Its retaining wall's face stands there (roads.retaining_walls reads the same line); the lower
 # road's lanes and its rank's hold end at the face (Plan.cut: that road's cutting wall on that side, its top the higher
 # road's height; gradebins pair0 / pair1 end a road's carriageway at its wall, 308) and the higher road's ground ends
-# at the same line (Plan.cut without a top: a fall), so each road keeps the ground under its own lanes and neither
+# behind that wall's band (Plan.cut without a top: a fall; every Plan.cut line is where the road's own ground ends,
+# which the paint reads: _narrow_hook), so each road keeps the ground under its own lanes and neither
 # moves the other's: a road on the ground keeps its ground, a cut's slope or flat band may not undercut another road's
 # carriageway. Before, three rules put the line in three places: the grade rank's hold gave the residential street
 # beside Popoli's SR17 (dug 4-7 m under the railway, the centre lines 6.3 m apart, the carriageways overlapping
@@ -6593,11 +6595,74 @@ def _deck_z_hook(frame, lines, fids=None):
 roadsmod.DECK_Z_HOOK = _deck_z_hook
 
 
+def _road_plans(pl, key):
+    """({road: [Plan]}, the roads with a line on either side somewhere: Plan.cut) of cell key's plans on the ground
+    (planner pl's frame): a road's pieces and its lane sections' under the road's id (_shape_pick's family), not a
+    tunnel's own plans. Kept per plans list."""
+    plans = pl._cell_plans(key)
+    memo = pl.__dict__.setdefault("_road_plans_memo", {})
+    got = memo.get(key)
+    if got is None or got[0] is not plans:
+        by, lined = {}, set()
+        for fid, p in plans or ():
+            if p is not None and TUNNEL_TAG not in str(fid):
+                road = str(fid).split(":")[0].partition("~lanes")[0]
+                by.setdefault(road, []).append(p)
+                if p.cut is not None and np.isfinite(np.asarray(p.cut, np.float64)[:, [0, 3]]).any():
+                    lined.add(road)
+        got = (plans, by, frozenset(lined))
+        with pl.lock:
+            if len(memo) > 64:
+                memo.clear()
+            memo[key] = got
+    return got[1], got[2]
+
+
+def _ground_ends(store, la, lo, road, homes):
+    """(left (k,), right (k,), core (k,)) per point (la, lo) of road's line: m out from the line on each side, in its own
+    direction, to where the road's own ground at its level ends by the grading's lines (Plan.cut: a level wall's face,
+    or the higher road's fall past the lower one's wall band, level_walls; a cutting's wall, _add_cuts; an abutment's),
+    NaN where none or off its plans; core: that plan's core half (Plan.half). Its plans in the cells homes, the nearest
+    within its core of each point."""
+    k = len(la)
+    best = np.full(k, np.inf)
+    left, right, core = np.full(k, np.nan), np.full(k, np.nan), np.full(k, np.nan)
+    cells = [(key, store.planner_of_cell(key)) for key in homes]
+    cells = [(key, pl, _road_plans(pl, key)) for key, pl in cells]
+    if not any(road in lined for _k, _pl, (_by, lined) in cells):
+        return left, right, core         # (no line anywhere it runs: the most of a map's roads, read at once)
+    for key, pl, (by, _lined) in cells:
+        plans = by.get(road)
+        if not plans:
+            continue
+        e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
+        xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+        tu = np.gradient(xy, axis=0) if k >= 2 else np.tile([1.0, 0.0], (k, 1))
+        for p in plans:
+            if len(p.xy) < 2:
+                continue
+            q, u, _t, j = nearest_on_line(xy, p.xy)
+            d = dnp.hypot(*(xy - q).T)
+            take = (d < best) & (d <= float(p.half))
+            if not take.any():
+                continue
+            c = np.full((len(p.xy) - 1, 6), np.nan) if p.cut is None else np.asarray(p.cut, np.float64)
+            side = u[:, 0] * (xy[:, 1] - q[:, 1]) - u[:, 1] * (xy[:, 0] - q[:, 0])     # (the point left of its line)
+            lo_, ro_ = c[j, 0] - side, c[j, 3] + side
+            same = (tu * u).sum(1) >= 0.0
+            best[take] = d[take]
+            left[take] = np.where(same, lo_, ro_)[take]
+            right[take] = np.where(same, ro_, lo_)[take]
+            core[take] = float(p.half)
+    return left, right, core
+
+
 def _narrow_hook(frame, lines, fids, deck):
     """roads.NARROW_HOOK: per line (frame ENU (k, 2+)) of road fids[n], a deck's (deck True) or one on the ground's,
     (left (k,), right (k,)): m the 3D solve's shoulders narrow its piece's band by there on its left and right, in the
     line's own direction (_shape_narrow_at, grade3d.shoulders, #161), NaN where it has none; None for a line with none
-    at all."""
+    at all. On the ground also to where its own ground at its level ends by the grading's own lines (_ground_ends:
+    the core less that, where more): what the road is painted and walled to is the ground the grading laid for it."""
     store = _ACTIVE_STORE
     if store is None:
         return None
@@ -6610,13 +6675,16 @@ def _narrow_hook(frame, lines, fids, deck):
         e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
         xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
         homes = pl._homes_of(xy)
-        if not any(str(fid).partition("~lanes")[0] in pl._narrowed(h) for h in homes):
-            out.append(None)            # (no cut on it anywhere it runs: the most of a map's roads, read at once)
-            continue
-        modes = ((("deck", "set") if str(fid) in _SOLVED_DECK_FIDS else ("deck",)) if deck else
-                 ("fill", "cut", "set"))
-        left, right = pl._shape_narrow_at(xy, xy, str(fid), modes, homes)
-        out.append((left, right) if np.isfinite(left).any() else None)
+        road = str(fid).partition("~lanes")[0]
+        left = right = np.full(len(xy), np.nan)
+        if any(road in pl._narrowed(h) for h in homes):     # (else none from the solve: the most of a map's roads)
+            modes = ((("deck", "set") if str(fid) in _SOLVED_DECK_FIDS else ("deck",)) if deck else
+                     ("fill", "cut", "set"))
+            left, right = pl._shape_narrow_at(xy, xy, str(fid), modes, homes)
+        if not deck:
+            el, er, core = _ground_ends(store, la, lo, road, homes)
+            left, right = np.fmax(left, core - el), np.fmax(right, core - er)
+        out.append((left, right) if np.isfinite(left).any() or np.isfinite(right).any() else None)
     return out
 
 
@@ -8220,19 +8288,24 @@ def level_boundary(o, edge, h, edge_o, h_o, dz):
     the other (the edge the 3D solve's shoulders fit it to there: grade3d.shoulders, #161; h where they fit it whole)
     and its core's, edge_o / h_o the other's on its side facing this one, dz the other's height less this one's.
     Returns (face, fall): the lower road's wall's face, its offset from this road's centre (where this road is the
-    lower), and where this road's ground ends (the higher: at that same face line, seen from its own centre); NaN where
-    neither (one level, or the two grounds clear of each other). The line: the lower road's edge, the ground past it
-    the higher road's. The shoulders share the room between the two roads' travel lanes, so the edges meet or leave
-    room between them; where they overlap all the same (travel lanes overlapping in plan: no band to share), as deep in
+    lower), and where this road's ground ends (the higher: past the lower one's face and its wall's band, seen from its
+    own centre: the band is the lower road's, its ground carried up to the higher one's height over it); NaN where
+    neither (one level, or the two grounds clear of each other). The line: the lower road's edge, its wall's band
+    behind it (WALL_FLAT_M + WALL_T_M: the ground flat at its level, then its climb) its own too, the ground past that
+    the higher road's. The shoulders share the room between the two roads' travel lanes with that band in the lower
+    one's (grade3d.shoulders, the user's choice on #169: "Wall in lower road's band"), so the lower road's edge, its band
+    and the higher road's edge meet or leave room between them; where they overlap all the same (travel lanes
+    overlapping in plan: no band to share), the lower road's edge and band against the higher road's edge, as deep in
     the one's as in the other's. None where the two lie on each other (no ground left to one of them: a bridge the map
     lacks, the painter's blend). Pure (the grading's level_walls and roads.retaining_walls: the same line)."""
     o, edge, h, edge_o, h_o, dz = np.broadcast_arrays(*(np.asarray(v, np.float64)
                                                         for v in (o, edge, h, edge_o, h_o, dz)))
-    near = o < h + h_o + WALL_FLAT_M + WALL_T_M         # (the lower road's core and band reach the other's core)
-    mine = np.minimum((o + edge - edge_o) / 2.0, edge)      # (the face, this road the lower: from its centre)
-    theirs = np.minimum((o + edge_o - edge) / 2.0, edge_o)  # (the face, the other the lower: from its centre)
+    band = WALL_FLAT_M + WALL_T_M
+    near = o < h + h_o + band                           # (the lower road's core and band reach the other's core)
+    mine = np.minimum((o + edge + band - edge_o) / 2.0, edge + band) - band     # (the face, this road the lower)
+    theirs = np.minimum((o + edge_o + band - edge) / 2.0, edge_o + band) - band  # (the face, the other the lower)
     face = np.where(near & (dz > WALL_CUT_M) & (mine > 0.0) & (o - mine - WALL_FLAT_M > 0.0), mine, np.nan)
-    fall = o - theirs
+    fall = o - theirs - band
     fall = np.where(near & (dz < -WALL_CUT_M) & (theirs > 0.0) & (fall > 0.0), fall, np.nan)
     return face, fall
 

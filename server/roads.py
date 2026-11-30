@@ -11580,8 +11580,9 @@ def _on_carriageways(pts, others, gap):
 def _clear_depth(base, out, depth, others, own, skip=None):
     """Per point of a wall's face line base (k, 2): how far (up to depth (k,)) out from it along out (k, 2) stays off
     every other road's carriageway in others {fid: (centreline (m, 2), half width)} or a _Segs of them (less
-    WALL_OTHER_GAP_M); skip: roads' fids not counted (a wall where two roads at other levels meet: its top is the
-    higher one's edge, its face may stand on the lower one's own carriageway). Pure."""
+    WALL_OTHER_GAP_M); skip: roads' fids not counted (a wall where two roads at other levels meet: its top reaches the
+    higher one's edge, over the wall's band only, retaining_walls; its face may stand on the lower one's own
+    carriageway). Pure."""
     segs = others if isinstance(others, _Segs) else _Segs(others)
     steps = np.arange(0.5, float(np.max(depth)) + 0.51, 0.5)
     q = (base[:, None, :] + out[:, None, :] * steps[None, :, None]).reshape(-1, 2)
@@ -12217,6 +12218,10 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
                     m = at[sl] & (lfid[sl] == lf)
                     clear[m] = _clear_depth(base[m], out_n[sl][m], th[m], others, fid, (fid, lf))
                 th = np.minimum(th, clear)
+                # (where two roads at other levels meet, over its band and no further: the higher road's ground and
+                # carriageway start behind it, grading.level_boundary; the top had run on over the higher road's
+                # asphalt, a 15 cm ledge before the drop, Bowker, #169)
+                th = np.where(at[sl], np.minimum(th, grading.WALL_FLAT_M + grading.WALL_T_M), th)
                 # (no taller than that; under a deck up to its underside: no slope above the wall there to grade)
                 # (where two roads at other levels meet, up to the higher one: its edge is the top, no slope above)
                 cap = np.where(at[sl], np.inf, max_h)
@@ -12239,7 +12244,7 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
                             # the road: a minor road's cutting is stone, a piece has one look)
                             "concrete": concrete or bool(WALL_UNDER_DECK_ON and np.isfinite(floor[sl]).any())
                             or bool(at[sl].any()),
-                            # (where two roads at other levels meet the top carries the higher one's edge: concrete
+                            # (where two roads at other levels meet the top reaches the higher one's edge: concrete
                             # behind the coping, not soil, roadmesh._retaining_walls)
                             "carries": bool(at[sl].any()),
                             "rock": rural and tall,
