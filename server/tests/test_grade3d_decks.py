@@ -44,6 +44,25 @@ def test_a_street_by_the_portal_is_a_deck():
     assert ys[0] < -4.0 and ys[1] > 4.0 and abs(a[0] + 3) < 1e-6 and abs(b[0] + 3) < 1e-6
 
 
+def test_a_skewed_crossing_clears_the_open_lanes_with_square_ends():
+    # (the street crossing the tube at 45 degrees 6 m from its west portal: its south-west end's acute corner lies
+    # beside the open road west of the portal, so that end reaches the street's half width times the cotangent further
+    # and both its corners are clear of the road's half and the pad; the north-east end's acute corner lies over the
+    # tube, east, and that end is as before, #187)
+    ms = _tube(-600, 600, -6, 300) + [_m("street", _line(-200, -200, 200, 200))]
+    (fid, a, b), = _decks(ms, lambda xy: np.full(len(xy), 10.0))
+    assert fid == "street"
+    sw, ne = (a, b) if a[0] < b[0] else (b, a)
+    u = (ne - sw) / np.hypot(*(ne - sw))
+    n = np.array([-u[1], u[0]])
+    for corner in (sw + 4.0 * n, sw - 4.0 * n):
+        assert abs(corner[1]) >= 4.0 + problem.CLEAR_PAD_M - 0.3, corner
+    s45 = np.sin(np.radians(45.0))
+    H = 4.0 + problem.CLEAR_PAD_M
+    assert abs(float(np.hypot(*sw)) - (H + 4.0 * s45) / s45) < 0.5
+    assert abs(float(np.hypot(*ne)) - H / s45) < 0.5
+
+
 def test_a_street_over_the_middle_of_a_deep_tube_is_a_tunnel():
     # (a hill 15 m over the tube's line: the street over it has the cover, the portals far)
     def hill(xy):

@@ -11,9 +11,17 @@ model that, the upper road is a deck over the tube instead, the ground under it 
   street stood 0.5-2 m over its own ground, a 3.7 m step.
 - the cover over the tube's vault thinner than SOIL_M: the solve's upper less its lower less the clearance it needs.
 One decision per crossing of an upper road over a tube, taken on the least cover over the clearance's reach. The deck
-spans the lower road's half width and CLEAR_PAD_M either side, across the angle; one road's decks within MOUTH_M of
-each other are one (a strip of ground that short between two decks is no more modelled than the opening). A crossing
-belongs to the block whose core holds it (lo..hi), as its heights do."""
+spans the lower road's half width and CLEAR_PAD_M either side, across the angle, and its ends are square: at a skewed
+crossing an end whose acute corner lies beside the lower road where it is out of its tube is made longer, until the
+whole of that end lies that far from the lower road's line (the upper's half width, or its core where that is wider,
+times the angle's cotangent more: the user, #187, "real world deck can be slanted maybe beamng cant so just make the
+bridge longer under the slanted decks"; reaching only the lower road's half and pad along its centre line, the SR17's
+deck at Popoli, 39 degrees over Via Aldo Moro by its portal, had a corner of an end 2.4 m inside its open lanes and the
+approach's ground a 5 m cliff there). An end whose corner lies over the tube stands on its roof as it is: made longer
+too, the decks over the Vienna lids' tubes, 20 to 140 m from their openings, ran 20 to 40 m on into the streets and
+junctions round them. One road's decks within
+MOUTH_M of each other are one (a strip of ground that short between two decks is no more modelled than the opening). A
+crossing belongs to the block whose core holds it (lo..hi), as its heights do."""
 import numpy as np
 
 from . import problem as _problem
@@ -27,19 +35,19 @@ def _in_tube(m):
     return m.kind == "tunnel" or (m.kind == "rail" and float(m.level) < 0)
 
 
-def _to_portal(net, sm, p, i):
-    """m along path p from its sample i to where the tube it is in opens (its member no longer in a tunnel), the
-    nearer way; inf where the path ends inside the tube both ways (it goes on in another path: no opening here)."""
+def _to_portals(net, sm, p, i):
+    """(back, ahead): m along path p from its sample i to where the tube it is in opens (its member no longer in a
+    tunnel), back along the path and ahead along it; inf a way the path ends inside the tube (it goes on in another
+    path: no opening there)."""
     sl = sm.of(p)
     mem, s = sm.member[sl], sm.s[sl]
-    best = np.inf
+    out = []
     for step in (-1, 1):
         j = i
         while 0 <= j + step < len(mem) and _in_tube(net.members[int(mem[j + step])]):
             j += step
-        if 0 <= j + step < len(mem):
-            best = min(best, abs(float(s[j + step] + s[j]) / 2 - float(s[i])))
-    return best
+        out.append(abs(float(s[j + step] + s[j]) / 2 - float(s[i])) if 0 <= j + step < len(mem) else np.inf)
+    return out[0], out[1]
 
 
 def _at(sm, p, s0):
@@ -73,12 +81,25 @@ def find(net, sm, pr, z, lo=None, hi=None):
         rl = _problem._reach(sm, pl, il, pu, iu, float(mU.half) + _problem.CLEAR_PAD_M)
         cover = min(float(z[ou + iu] - z[ol + j]) for j in rl)
         cover = min(cover, min(float(z[ou + j] - z[ol + il]) for j in ru)) - float(lay.need)
-        gap = _to_portal(net, sm, pl, il) - float(mU.half) / sin
+        portals = _to_portals(net, sm, pl, il)
+        gap = min(portals) - float(mU.half) / sin
         if gap >= MOUTH_M and cover >= SOIL_M:
             continue
-        reach = (float(mL.half) + _problem.CLEAR_PAD_M) / sin
+        # (square ends: each end's acute corner, at the upper's half width or its wider core, lies |cos| r + |sin| w
+        # along the lower road from the crossing, its way along it the end's times the sign of the cosine; where the
+        # lower road is out of its tube there (its opening that way no farther), its open lanes are cleared: that end
+        # reaches the cotangent times w further. Over the tube the corner stands on its roof)
+        H = float(mL.half) + _problem.CLEAR_PAD_M
+        wide = max(float(mU.half), float(mU.core) if mU.core is not None else 0.0)
+        cos = np.sqrt(1.0 - sin * sin)
+        sgn = 1.0 if float(t1[0] * t2[0] + t1[1] * t2[1]) >= 0.0 else -1.0
+        corner = H / sin * cos + wide * sin
+        r = [H / sin, H / sin]
+        for e, side in ((0, -1.0), (1, 1.0)):
+            if corner >= portals[1 if side * sgn > 0 else 0]:
+                r[e] = (H + wide * cos) / sin
         s0 = float(sm.s[ou + iu])
-        spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - reach, s0 + reach))
+        spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - r[0], s0 + r[1]))
     out = []
     for (p, fid), ss in sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1])):
         ss.sort()
