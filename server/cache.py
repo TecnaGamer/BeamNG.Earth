@@ -29,7 +29,7 @@ per request: one dict update under a lock. At start a background thread walks th
 this module) and merges it with the index; until then ready is False and nothing is evicted.
 
 Eviction (a background thread): when the tracked bytes exceed the cap, least recently used files go
-until LOW_WATER (90 %) of the cap is left, at most every EVICT_S; the raw elevation tiles (KEEP_PREFIXES) are passed over
+until LOW_WATER (90 %) of the cap is left, at most every EVICT_S; the raw elevation tiles (_keep_tile) are passed over
 while they are at most KEEP_SHARE of that (dear to download again, small beside the rest). Never evicted: gravity/, files this
 server process used within PROTECT_S (an hour: the area around the player), and markers (_marker: empty files such
 as "no seams", and the tile columns' miss indexes, missindex.py: they save requests; clear() removes them).
@@ -56,6 +56,8 @@ import math
 import os
 import ioprofiler
 import missindex
+from urllib.parse import unquote
+from mtrelease import release_ok
 import shutil
 import threading
 import time
@@ -82,7 +84,6 @@ CLEAR_KEEP_S = 600.0        # "Clear cache" keeps the files used this recently (
 # the cache (the decoded mirror, revisit, map data, sea floor, photos), so plain least-recently-used eviction under the
 # 20 GB default cap dropped them after ~7 other places and a return downloaded every one again. Eviction now passes
 # over them while they are at most KEEP_SHARE of what it cuts down to (their own oldest go first beyond that).
-KEEP_PREFIXES = ("dem/mapterhorn/", "dem/aws-terrarium/")
 KEEP_SHARE = 0.25
 MIRRORED = ("mapdata-mirror",)      # counted and cleared, never evicted file by file (a cell's files and its "ok" go
                                     # together: mapdata prunes it whole, MIRROR_MB)
@@ -115,6 +116,13 @@ LIFETIMES["radio/health.json"] = 86400
 MISS_TOPS = ("dem", "imagery")      # their source folders get missindex.MIGRATED after the start-up migration
 MSG_VERSION = 1
 READ_WAITS = (0.02, 0.05, 0.1, 0.25)   # s between the tries of a read held up on Windows (NoCache.read)
+
+
+def _keep_tile(key):
+    if key.startswith("dem/mapterhorn/"):
+        release, sep, _ = key[len("dem/mapterhorn/"):].partition("/")
+        return bool(sep) and release_ok(unquote(release))
+    return key.startswith("dem/aws-terrarium/")
 
 
 def _marker(key, size):
@@ -522,7 +530,7 @@ class Cache(NoCache):
             key = item[1]
             if self._used <= target:
                 break
-            keep = key.startswith(KEEP_PREFIXES)
+            keep = _keep_tile(key)
             if keep and kept <= KEEP_SHARE * target:
                 held.append(item)               # (taken only if the rest is not enough)
                 continue
@@ -545,9 +553,9 @@ class Cache(NoCache):
         return n, b
 
     def _kept_bytes(self):
-        """Bytes of the tracked KEEP_PREFIXES files."""
+        """Bytes of raw elevation downloads eligible for preferential retention."""
         with self._lock:
-            return sum(e[0] or 0 for k, e in self._entries.items() if k.startswith(KEEP_PREFIXES))
+            return sum(e[0] or 0 for k, e in self._entries.items() if _keep_tile(k))
 
     def _unpinned(self, items, key_of):
         """items without the ones whose key is in a saved area (pinned; outside the lock: a batch call)."""
@@ -728,15 +736,19 @@ class Cache(NoCache):
         if not self.managed:
             return 0
         t0 = time.monotonic()
+        unversioned = os.path.join(self.root, "dem", "mapterhorn")
         n, failed = 0, set()
         for d, found in legacy.items():
+            source = missindex._source_of(d)
+            if source == unversioned:
+                continue
             if self._closed:
                 return n            # (no flags: the next start goes on)
             got = missindex.migrate(d, disk=self, found=found)
             if got is None or got < len(found):
-                failed.add(missindex._source_of(d))
+                failed.add(source)
             n += got or 0
-        flags = sum(missindex.flag_sources(os.path.join(self.root, top), skip=failed) for top in MISS_TOPS)
+        flags = sum(missindex.flag_sources(os.path.join(self.root, top), skip=failed | {unversioned}) for top in MISS_TOPS)
         if n or flags:
             log.info("cache: %d old 404 marker files moved into %d miss indexes in %.1f s (%d source folders "
                      "flagged%s)", n, len(legacy), time.monotonic() - t0, flags,

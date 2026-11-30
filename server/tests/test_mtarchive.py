@@ -58,6 +58,8 @@ class R:
 class ArchiveFetcher:
     """The file list, the two archive mirrors (each can fail, give another size / ETag / head) and the endpoint."""
 
+    release = demmod.MT_RELEASE
+
     def __init__(self, archives, items, endpoint_tiles=None):
         self.archives = archives            # name -> Sparse
         self.items = items                  # download_urls.json items
@@ -92,7 +94,7 @@ class ArchiveFetcher:
         with self.lock:
             self.calls.append((host, url, (headers or {}).get("Range"), kind, (headers or {}).get("If-Match")))
         if url == demmod.COVERAGE_URL:
-            return R(200, json.dumps({"version": "test", "items": self.items}).encode(), {})
+            return R(200, json.dumps({"version": self.release, "items": self.items}).encode(), {})
         if url.endswith("/dem/mapterhorn/archives.json"):
             if self.binding is None:
                 raise netfetch.NotFound("404", url, host, status=404)
@@ -217,7 +219,7 @@ class _Base(unittest.TestCase):
         return d
 
     def raw(self, sub, k):
-        p = os.path.join(self.tmp.name, sub, "mapterhorn", str(k[0]), str(k[1]), f"{k[2]}.webp")
+        p = os.path.join(self.tmp.name, sub, "mapterhorn", demmod.MT_RELEASE, str(k[0]), str(k[1]), f"{k[2]}.webp")
         with open(p, "rb") as fh:
             return fh.read()
 
@@ -261,7 +263,8 @@ class RealArchiveTest(_Base):
         for k in self.tiles:
             ta, te = np.array(da._load_tile(k)), np.array(de._load_tile(k))
             self.assertEqual(ta.tobytes(), te.tobytes(), k)
-            self.assertEqual(self.raw("a", k), self.raw("e", k), f"{k}: the raw cache's bytes")
+            self.assertEqual(self.raw("a", k), self.ep[k])
+            self.assertFalse(os.path.exists(de._path(demmod.MAPTERHORN, *k)))
         self.assertNotIn(ENDPOINT, fa.hosts(), "the archive path never asks the endpoint")
         self.assertEqual(set(fa.hosts()), {SRC}, "Source Cooperative first")
         self.assertEqual(sum(1 for h in fe.hosts() if h == ENDPOINT), 3)
@@ -290,39 +293,16 @@ class RealArchiveTest(_Base):
         self.assertEqual(d2._download(demmod.MAPTERHORN, *k), self.ep[k], "a demand load: the endpoint, last")
         self.assertIn(ENDPOINT, f2.hosts())
 
-    def test_a_pre_download_falls_back_to_the_endpoint(self):
-        """GitHub #1573: a saved area's tile in an archive that cannot be read was deferred (as a prefetch's guess),
-        so every such tile of a route waited out the area's tries and failed, pass after pass, while live play loaded
-        it from the endpoint. A pre-download is the player's own ask: the endpoint once the archives are out (no
-        archive read answered for PREDOWNLOAD_ARCHIVE_GRACE_S, or both mirrors' circuits open), on a lane of its own
-        (its own day); a brief failure of both is waited out (Deferred); a prefetch still never asks the endpoint."""
+    def test_predownload_waits_for_pinned_archives(self):
         k = (16, 18530, 24623)
         f = self.fetcher()
         f.mirror[SRC]["fail"] = f.mirror[MTD]["fail"] = True
+        f.available = lambda host: host not in (SRC, MTD)
         d = self.dem(f, "pd")
-        self.assertFalse(d.has(*k))
-        with self.assertRaises(netfetch.Deferred):
-            d._download(demmod.MAPTERHORN, *k, kind="prefetch")
-        with self.assertRaises(netfetch.Deferred):
+        with self.assertRaises(demmod.Unpinned):
             d.predownload(*k)
-        self.assertNotIn(ENDPOINT, f.hosts(), "a brief failure: waited out, never the endpoint")
-        with mock.patch.object(demmod, "PREDOWNLOAD_ARCHIVE_GRACE_S", 0.0):
-            self.assertTrue(d.predownload(*k))
-        self.assertTrue(d.has(*k))
-        self.assertEqual(self.raw("pd", k), self.ep[k])
-        self.assertIn((ENDPOINT, "predownload"), {(c[0], c[3]) for c in f.calls}, "asked as a pre-download")
-        self.assertEqual(f.lanes, [(ENDPOINT, demmod.PREDOWNLOAD_LANE, "predownload")], "on its own lane")
-        self.assertIn(f"{ENDPOINT}#{demmod.PREDOWNLOAD_LANE}", netfetch.POLICIES)
-        self.assertLess(netfetch.POLICIES[f"{ENDPOINT}#{demmod.PREDOWNLOAD_LANE}"].daily_budget,
-                        netfetch.POLICIES[ENDPOINT].daily_budget)
-        # both mirrors' circuits open: the endpoint at once
-        k3 = (16, 18531, 24623)
-        h = self.fetcher()
-        h.mirror[SRC]["fail"] = h.mirror[MTD]["fail"] = True
-        h.available = lambda host: host not in (SRC, MTD)
-        d3 = self.dem(h, "pd3")
-        self.assertTrue(d3.predownload(*k3))
-        self.assertEqual(self.raw("pd3", k3), self.ep[k3])
+        self.assertFalse(d.has(*k))
+        self.assertNotIn(ENDPOINT, f.hosts())
         # the archives readable: never the endpoint
         k2 = (16, 18531, 24623)
         g = self.fetcher()
@@ -340,8 +320,8 @@ class RealArchiveTest(_Base):
         self.assertEqual(f.served_hosts(), {ENDPOINT}, "multipart copies (ETag not the MD5): 412, never read")
         self.assertTrue(all(c[1] == demmod.COVERAGE_URL or c[0] == ENDPOINT or c[1].endswith("archives.json")
                             or c[2] == "bytes=0-16383" for c in f.calls), "only the If-Match head tries")
-        self.assertEqual(d._download(demmod.MAPTERHORN, 16, 18531, 24623, kind="prefetch"),
-                         self.ep[(16, 18531, 24623)], "no copy left: a prefetch asks the endpoint as before")
+        with self.assertRaises(demmod.Unpinned):
+            d._download(demmod.MAPTERHORN, 16, 18531, 24623, kind="prefetch")
 
     def test_a_new_release_never_mixes(self):
         k = (16, 18530, 24623)
@@ -353,12 +333,12 @@ class RealArchiveTest(_Base):
         # the file list names a new release (new MD5 and size) while the mirrors still have the old file
         items = [dict(i) for i in self.items]
         items[1].update(md5sum="b" * 32, size=self.meta["size"] + 1)
-        demmod._coverage.update(index=None, at=-1e18, failed=False, archives=None)
-        os.remove(os.path.join(self.tmp.name, "rel", "mapterhorn", "download_urls.json"))    # (the weekly re-read)
         f2 = ArchiveFetcher(self.arc, items, self.ep)
-        d2 = self.dem(f2, "rel")
-        k2 = (16, 18531, 24623)
-        self.assertEqual(d2._download(demmod.MAPTERHORN, *k2), self.ep[k2], "from the endpoint")
+        f2.release = "0.0.14"
+        with mock.patch.object(demmod, "MT_CDN_RELEASE", f2.release):
+            d2 = self.dem(f2, "rel")
+        self.assertEqual(d2._download(demmod.MAPTERHORN, *k), self.ep[k], "from the endpoint")
+        self.assertFalse(d2.has(*k), "the stand-in never enters the new release folder")
         self.assertIn(ENDPOINT, f2.hosts(), "the old copies are not used for the new release")
         new = os.path.join(self.tmp.name, "rel", "mtarchive", mtarchive.NAMESPACE, "b" * 32)
         self.assertFalse(os.path.exists(os.path.join(new, "head.bin")), "no copy's byte read for the new release")
@@ -418,7 +398,7 @@ class WrittenArchiveTest(_Base):
         for k in keys:
             if k != self.gone:
                 self.assertEqual(self.raw("c", k), self.have[k])
-        self.assertTrue(demmod.missindex.known(os.path.join(self.tmp.name, "c", "mapterhorn", "16", "18531",
+        self.assertTrue(demmod.missindex.known(os.path.join(self.tmp.name, "c", "mapterhorn", demmod.MT_RELEASE, "16", "18531",
                                                             "24623.404")), "the missing tile: a remembered 404")
         self.assertEqual(self.raw("c", (15, 9265, 12311)), self.have[(15, 9265, 12311)], "its parent fetched along")
         # the same heights as the endpoint path
@@ -444,7 +424,7 @@ class WrittenArchiveTest(_Base):
         self.assertEqual((n, deferred), (0, False), "all on disk after the batch (counted by the batch, not here)")
         self.assertLessEqual(len([c for c in f.reads() if not c[2].startswith("bytes=0-")]), 3)
         self.assertTrue(all(c[3] == "prefetch" for c in f.reads()))
-        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "c", "mapterhorn", "16", "18528", "24620.webp")))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "c", "mapterhorn", demmod.MT_RELEASE, "16", "18528", "24620.webp")))
 
 
 class ReleaseIdentityTest(_Base):

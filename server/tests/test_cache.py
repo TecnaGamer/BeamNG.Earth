@@ -86,10 +86,10 @@ class LruTest(Base):
         self.assertEqual(c.evict(), (0, 0), "under the cap: nothing")
 
     def test_elevation_tiles_outlast_the_rest_up_to_their_share(self):
-        """The raw elevation tiles (KEEP_PREFIXES) are passed over while they are at most KEEP_SHARE of the low-water
+        """The raw elevation tiles are passed over while they are at most KEEP_SHARE of the low-water
         target: older than every photo, they stay and the photos go; beyond the share their own oldest go."""
         for i in range(4):
-            put(self.root, f"dem/mapterhorn/15/1/{i}.webp", MB, T0 - (20 - i) * DAY)      # the oldest of all
+            put(self.root, f"dem/mapterhorn/0.0.13/15/1/{i}.webp", MB, T0 - (20 - i) * DAY)      # the oldest of all
         for i in range(8):
             put(self.root, f"imagery/usgs/16/1/{i}.jpg", MB, T0 - (10 - i) * DAY)
         self.clock.t += 7200
@@ -97,19 +97,30 @@ class LruTest(Base):
         n, b = c.evict()
         self.assertEqual((n, b), (3, 3 * MB))
         # the 4 MB of tiles are above the share: their two oldest go first (down to 2 MB), then the oldest photo
-        self.assertEqual([exists(self.root, f"dem/mapterhorn/15/1/{i}.webp") for i in range(4)],
+        self.assertEqual([exists(self.root, f"dem/mapterhorn/0.0.13/15/1/{i}.webp") for i in range(4)],
                          [False, False, True, True])
         self.assertEqual([exists(self.root, f"imagery/usgs/16/1/{i}.jpg") for i in range(8)], [False] + [True] * 7)
         # a smaller cap: a photo goes before the tiles left (2 MB, within 25 % of the 8.06 MB target)
         c.set_cap(0.00895)
         c.evict()
-        self.assertTrue(exists(self.root, "dem/mapterhorn/15/1/3.webp"))
-        self.assertTrue(exists(self.root, "dem/mapterhorn/15/1/2.webp"))
+        self.assertTrue(exists(self.root, "dem/mapterhorn/0.0.13/15/1/3.webp"))
+        self.assertTrue(exists(self.root, "dem/mapterhorn/0.0.13/15/1/2.webp"))
         self.assertEqual(c.usage()[0], 8 * MB)
         with unittest.mock.patch.object(cachemod, "KEEP_SHARE", 0.0):     # (as before: plain LRU)
             c.set_cap(0.004)
             c.evict()
-        self.assertFalse(exists(self.root, "dem/mapterhorn/15/1/2.webp"))
+        self.assertFalse(exists(self.root, "dem/mapterhorn/0.0.13/15/1/2.webp"))
+
+    def test_legacy_raw_tiles_age_out(self):
+        pinned = "dem/mapterhorn/0.0.13/12/1/2.webp"
+        legacy = "dem/mapterhorn/12/1/2.webp"
+        put(self.root, pinned, MB, T0 - 3 * DAY)
+        put(self.root, legacy, MB, T0 - 2 * DAY)
+        put(self.root, "imagery/usgs/12/1/2.jpg", 3 * MB, T0 - DAY)
+        c = self.make()
+        self.assertEqual(c.evict(target=4 * MB), (1, MB))
+        self.assertFalse(exists(self.root, legacy))
+        self.assertTrue(exists(self.root, pinned))
 
     def test_a_disk_short_of_its_reserve_cuts_the_cache_back(self):
         """A cap larger than the disk's free space (or unlimited): when the disk has less than its reserve free, the
@@ -637,6 +648,7 @@ class StubFetcher:
 
 
 class ProducerTest(Base):
+    @mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE)
     def test_dem_hits_writes_markers_and_eviction(self):
         import io
         from PIL import Image
@@ -649,7 +661,7 @@ class ProducerTest(Base):
         self.assertIs(d.disk, cachemod.NONE, "no bookkeeping by default")
         d.disk = c
         d._download(demmod.MAPTERHORN, 12, 1, 2)
-        self.assertEqual(c._entries["dem/mapterhorn/12/1/2.webp"][0], len(buf.getvalue()))
+        self.assertEqual(c._entries["dem/mapterhorn/0.0.13/12/1/2.webp"][0], len(buf.getvalue()))
         self.assertIsNone(d._download(demmod.AWS, 13, 0, 0))
         e = c._entries["dem/aws-terrarium/13/0/_misses"]
         self.assertTrue(e[0] > 0 and not c._evictable("dem/aws-terrarium/13/0/_misses", e[0]),
@@ -657,17 +669,18 @@ class ProducerTest(Base):
         self.assertNotIn("dem/aws-terrarium/13/0/0.404", c._entries, "no marker file")
         self.clock.t += 100
         d._download(demmod.MAPTERHORN, 12, 1, 2)                # a disk hit: last use now
-        self.assertEqual((len(f.calls), c._entries["dem/mapterhorn/12/1/2.webp"][1]), (2, T0 + 100))
+        self.assertEqual((len(f.calls), c._entries["dem/mapterhorn/0.0.13/12/1/2.webp"][1]), (2, T0 + 100))
         self.clock.t += cachemod.PROTECT_S + 1
         c.evict(target=0)
-        self.assertFalse(exists(self.root, "dem/mapterhorn/12/1/2.webp"))
+        self.assertFalse(exists(self.root, "dem/mapterhorn/0.0.13/12/1/2.webp"))
         self.assertTrue(exists(self.root, "dem/aws-terrarium/13/0/_misses"), "a miss index is never evicted")
         d._download(demmod.MAPTERHORN, 12, 1, 2)                # evicted: downloaded again
         self.assertEqual(len(f.calls), 3)
         # an undecodable tile leaves the cache and the bookkeeping
+        Path(d._path(demmod.MAPTERHORN, 12, 1, 2)).write_bytes(b"junk")
         with self.assertRaises(netfetch.BadResponse):
             d._decode(demmod.MAPTERHORN, 12, 1, 2, b"junk")
-        self.assertNotIn("dem/mapterhorn/12/1/2.webp", c._entries)
+        self.assertNotIn("dem/mapterhorn/0.0.13/12/1/2.webp", c._entries)
         d.pool.shutdown()
 
     def test_imagery_hits_and_writes(self):
