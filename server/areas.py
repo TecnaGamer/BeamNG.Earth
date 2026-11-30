@@ -516,7 +516,7 @@ class Areas:
         strict: None when the DEM has a file list to read and it cannot be had now (validity: not decided)."""
         import dem as demmod
         lat = (box[0] + box[2]) / 2
-        hm = demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM)
+        hm = demmod.terrain_zoom(lat)
         own = hasattr(self.s.dem, "_coverage")
         try:        # (Mapterhorn's file list: on disk, read again weekly; None when it cannot be had)
             cov = self.s.dem._coverage() if own else demmod._coverage.get("index")

@@ -29,6 +29,8 @@ import threading
 import time
 import uuid
 
+import waits
+
 log = logging.getLogger("earthd.xproc")
 
 STALE_S = 120.0
@@ -459,7 +461,8 @@ def _once_wait(lock, ready, wait_s, kind, on_wait, live_s, live_note, patient):
         if waited and _cancelled():
             import pools
             raise pools.Abandoned()
-        time.sleep(POLL_S)
+        with waits.waiting("another process"):
+            time.sleep(POLL_S)
         got = ready()
         if got is not None:
             return got, False
