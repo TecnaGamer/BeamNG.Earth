@@ -82,6 +82,7 @@ local content = string.format([[{ v = 1, key = "%s", frame = { %.10f, %.10f }, h
   bldcol = { shape = "/s/rg_bldcol.cdae", pos = { -118, -118, 0 }, pivot = 20, relief = 30 },
   bld = { shape = "/s/rg_bld.cdae", pos = { -118, -118, 0 }, pivot = 20, relief = 30 },
   deck = { shape = "/s/rg_deck.cdae", pos = { -118, -118, 0 }, pivot = 12, relief = 2 },
+  deckCol1 = { shape = "/s/rg_piece.cdae", pos = { -118, -118, 0 }, pivot = 12, relief = 1 },
   signs = { shape = "/s/rg_signs.cdae", pos = { -118, -118, 0 }, pivot = 2, relief = 1 },
   colliders = { deck = { { -10, -10, 5, 10, 10, 15 } }, bldcol = { { 50, 50, 0, 60, 60, 30 } } },
   park = { { 10, 20, 3, 90 } }, wells = { { 30, 40, 3, 45 } },
@@ -125,6 +126,9 @@ do  -- the deck guard's grid (deckguard.lua scanSpan): this tile in, its neighbo
 end
 local bc = objsWith('rg_bldcol')
 T.check(#bc == 1 and #objsWith('rg_bld.') == 1 and #objsWith('rg_deck') == 1, 'its parts made once')
+T.check(objsWith('rg_deck')[1].fields.collisionType == 'None'
+  and #objsWith('rg_piece') == 1 and objsWith('rg_piece')[1].fields.collisionType == 'Collision Mesh',
+  'geotile draws the deck and cooks its collision detail')
 local sign = objsWith('rg_signs')[1]
 T.check(sign ~= nil and sign.fields.collisionType == 'None', 'regional sign faces created without collision')
 local frame = geotile.frameOf({ frame = { clat, clon } })
@@ -254,6 +258,14 @@ T.check(#objsWith('rx_2_bldcol') == 1 and #objsWith('rg_bldcol') == 0, 'exact va
 roads.onExact({ type = 'roads_exact', anchorId = 2, key = key, parts = { bldcol = false } }, 2)
 run(2, B)
 T.check(#objsWith('rx_2_bldcol') == 0 and #objsWith('rg_bldcol') == 1, 'base shape again')
+
+roads.onExact({anchorId = 2, key = key, parts = {deck = '/s/exact-deck', deckCol1 = '/s/exact-piece'}}, 2)
+run(2, B)
+T.check(#objsWith('exact-deck') == 1 and objsWith('exact-deck')[1].fields.collisionType == 'None'
+  and #objsWith('exact-piece') == 1 and objsWith('exact-piece')[1].fields.collisionType == 'Collision Mesh',
+  'exact swap preserves the split deck collision roles')
+roads.onExact({anchorId = 2, key = key, parts = {deck = false, deckCol1 = false}}, 2)
+run(2, B)
 
 -- a far buildings tile over the geotile's square: shown while not every geotile within its reach is here
 do

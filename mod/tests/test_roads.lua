@@ -287,6 +287,74 @@ roads.update(gov, 2)
 T.check(#statics() == 1, 'made once the car is clear')
 roads.onDrop({ anchorId = 2, key = '0_0' })
 roads.update(gov, 2)
+-- Two ramp feet share the old box. Only the second slab intersects this car.
+do
+  local hull = {100, 100, 120, 100, 120, 102, 100, 102}
+  local box = {98, 98, 7.8, 122, 115, 12}
+  local function piece(outline) return {{98, 98, 7.8, 122, 115, 12, outline}} end
+  local data = {chunks = {}, colliders = {deck = {box}, deckCol1 = piece(hull),
+    deckCol2 = piece({100, 105, 120, 105, 120, 107, 100, 107})}}
+  for _, w in ipairs({'deck', 'deckCol1', 'deckCol2'}) do data[w] = {shape = '/t/'..w, pos = {0,0,0}} end
+  local probes = 0
+  function car:getSpawnWorldOOBB()
+    probes = probes + 1
+    return {getCenter = function() return car.pos end, getHalfExtents = function() return vec3(1, 2, .8) end}
+  end
+  function car:getDirectionVector() return vec3(1, 0, 0) end
+  local function load()
+    roads.onTile({anchorId = 2, key = '0_0', n = 0, data = data}, 2)
+    for _ = 1, 4 do roads.update(gov, 2) end
+    local kinds = {}
+    for _, o in ipairs(statics()) do kinds[o.fields.shapeName] = o.fields.collisionType end
+    return kinds
+  end
+  local function drop()
+    roads.onDrop({anchorId = 2, key = '0_0'})
+    roads.update(gov, 2)
+  end
+  car.pos = vec3(110, 104.4, 9)
+  local kinds = load()
+  T.check(kinds['/t/deck'] == 'None', 'split deck stays visible while its collider is held')
+  T.check(kinds['/t/deckCol1'] == 'Collision Mesh', 'car beside the ramp foot releases that piece')
+  T.check(not kinds['/t/deckCol2'], 'car intersecting the second slab holds just that collider')
+  car.pos = vec3(110, 109, 9)
+  roads.update(gov, 2)
+  T.check(#statics() == 3, 'the held piece releases when the footprint clears its hull')
+  local idle = probes
+  roads.update(gov, 2)
+  T.check(probes == idle, 'no OOBB read on an idle frame')
+  drop()
+  car.pos = vec3(110, 103.4, 9)
+  T.check(not load()['/t/deckCol1'], '0.4 m between OOBB and slab holds within the margin')
+  drop()
+  car.pos = vec3(110, 101, 9)
+  kinds = load()
+  T.check(not kinds['/t/deckCol1'] and kinds['/t/deckCol2'] == 'Collision Mesh',
+    'car inside the first slab holds it while the other piece becomes solid')
+  drop()
+  -- Turning the long axis toward the ramp closes the gap.
+  car.pos = vec3(110, 104.4, 9)
+  function car:getDirectionVector() return vec3(0, 1, 0) end
+  kinds = load()
+  local start = probes
+  roads.update(gov, 2)
+  T.check(not kinds['/t/deckCol1'] and not kinds['/t/deckCol2'] and probes == start + 1,
+    'both held pieces use the rotated footprint and share one OOBB read on release')
+  drop()
+  data.colliders.deckCol1 = piece({100, 100, 120, 100, 120, 110})
+  car.pos = vec3(102, 108, 9)
+  T.check(load()['/t/deckCol1'] == 'Collision Mesh', 'sloping hull edge separates the car inside its AABB')
+  drop()
+  data.colliders.deckCol1 = piece(hull)
+  car.getSpawnWorldOOBB = nil
+  car.pos = vec3(110, 104.9, 9)
+  T.check(not load()['/t/deckCol1'], 'without an OOBB the three metre disc reaches the slab')
+  drop()
+  car.pos = vec3(122.5, 104.5, 9)
+  T.check(load()['/t/deckCol1'] == 'Collision Mesh', 'fallback disc clears the ramp corner')
+  drop()
+  car.getDirectionVector = nil
+end
 -- with a lean collision mesh the drawn sidewalk is render-only: made with the car in its box (it cannot catch the car;
 -- held, a roundabout's island band was never drawn, 2026-10-17); the collision mesh still waits
 files['/t/hl.json'] = '{ chunks = { }, walk = { shape = "/t/walks_2_8_8.cdae", pos = { 0, 0, 0 } }, ' ..
@@ -364,6 +432,9 @@ do
   q = { { key = '2:2_0', what = 'walkcol' }, { key = '2:0_2', what = 'deck' }, { key = '2:2_0', what = 'deck' },
         { key = '2:-2_0', what = 'deck' } }
   T.check(roads.urgentWalk(q) == 3, 'urgent: the deck ahead within reach (not beside first, not behind)')
+  q[3].what = 'deckCol48'
+  T.check(roads.urgentWalk(q) == 3 and roads.walkKind('deckCol48') == 'roadDrive',
+    'even the last deck collider has deck import priority')
   T.check(roads.urgentWalk({ { key = '2:2_0', what = 'walkcol' } }) == nil, 'urgent: decks and tunnels only')
   -- the drawn surfaces after the colliders of their distance (RENDER_AFTER_M; nil: after every collider, as before),
   -- or by the same distance with SURFACE_FIRST
