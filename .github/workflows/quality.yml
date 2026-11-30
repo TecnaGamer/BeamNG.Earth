@@ -108,6 +108,8 @@ jobs:
       - name: Build required native kernels
         run: python tools/build_native.py
       - name: Foundation regression and package gate
+        env:
+          BNE_REQUIRE_SNOWPACK: "1"
         run: python tools/quality_gate.py
       - uses: actions/upload-artifact@v7
         if: always()

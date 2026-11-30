@@ -1,7 +1,7 @@
 //! The planet snow pack (local weather S1b, tq 120; the format: docs/HOSTING.md "Snow pack"): one build per GFS
-//! cycle holds, for every 0.25-degree land cell with snow in its window, what the S1 snow field (snowfield.rs) would
-//! give there hour by hour, so players read one small file instead of running the field from Open-Meteo, NSIDC and
-//! GIBS themselves. This module is the format: the decoder and its schema checks (every byte of a shard is data from
+//! cycle includes each 0.25-degree land cell with non-default S road or ground state or any modeled or observed snow
+//! in its window. It holds the hourly S1 snow field computed from Open-Meteo, NSIDC and GIBS. This module defines
+//! the format: the decoder and its schema checks (every byte of a shard is data from
 //! the network), the integer replay a reader does (the hourly rows, the roads from the kernel state), and the
 //! deterministic encoder the builder (bin/snowpack_build, J2) and the tests use.
 //!
@@ -20,7 +20,7 @@
 //!     O       u32 ims_day, u32 ims_before, u32 clear_day (YYYYMMDD, 0 none), u8 clear_layer (0 none, 1 + CLEAR_LAYERS)
 //!     T       hour 0: rows x 6 u8; each later hour: u8 n, then n x (u8 row, 6 u8), the rows that changed, ascending
 //!     S       per row: 3 Ground (6 i32, u8 crust), 3 BinState (i8 bin, i8 cand, u8 runs), 10 Road (12 i32)
-//!     F       NF fields x hours i16 (field-major; MISSING = -32768)
+//!     F       NF fields x (hours + 6) i16 (field-major; MISSING = -32768); the last 6 records are lookahead only
 //!
 //! T's 6 values are snowfield.rs ROW_COLS 1..=6 (pole cover, pole bin, equator cover, equator bin, forest bin, age
 //! class): a row's height is (k_lo + i) x BAND_M. S is the kernel state entering hour 0 (after the record before H0):
@@ -32,7 +32,7 @@
 //! Integers only after the encoder's one quantization (`quantize`): no float is read back, every loop runs in a fixed
 //! order, so a shard gives the same rows, roads and `selftest` number on every platform.
 
-use crate::snow::{self, Ground, Road, RoadOut, AADT, CLASSES, COVER_OF_BIN, DAY_CURVE, MISSING, NF};
+use crate::snow::{self, Ground, Road, RoadOut, AADT, CLASSES, COVER_OF_BIN, DAY_CURVE, MISSING, NF, SNOW_LOOKAHEAD};
 use crate::snowfield::{self, band_rows, band_site, step_band, BinState, MAX_ROWS};
 use crate::snowobs::BAND_M;
 use sha2::{Digest, Sha256};
@@ -49,8 +49,9 @@ pub const CELLS_X: u16 = 1440;
 pub const CELLS_Y: u16 = 720;
 pub const SHARDS_X: u16 = CELLS_X / SHARD_CELLS;
 pub const SHARDS_Y: u16 = CELLS_Y / SHARD_CELLS;
-/// The window a build covers (H0..H0+35) and the most a shard may hold.
+/// The normal replay window (H0..H0+35).
 pub const WINDOW_HOURS: u16 = 36;
+/// Maximum forcing records per cell, including SNOW_LOOKAHEAD beyond the replay window.
 pub const MAX_HOURS: u16 = 48;
 /// Values of a T row (snowfield.rs ROW_COLS 1..=6).
 pub const ROW_VALS: usize = 6;
@@ -71,8 +72,8 @@ pub const CLEAR_LAYERS: [&str; 2] = ["VIIRS_NOAA20_NDSI_Snow_Cover", "MODIS_Terr
 /// Ground heights a cell header may carry (m): the Dead Sea shore to above Everest.
 pub const Z_MIN: i16 = -500;
 pub const Z_MAX: i16 = 9000;
-/// Counters a road state holds at most (snow.rs Road::step's caps).
-const ROAD_COUNT_MAX: i32 = 1_000_000;
+/// Maximum ground and road counters accepted in a saved state.
+const STATE_COUNT_MAX: i32 = 1_000_000;
 
 /// The physical range of each forcing field in kernel units (snow.rs F_*), and whether it may be MISSING. A shard
 /// outside them is refused; the encoder refuses to write one.
@@ -259,7 +260,7 @@ pub struct Cell {
     pub rows: Vec<Vec<[u8; ROW_VALS]>>,
     /// S: [row] the kernel state entering hour 0.
     pub state: Vec<RowState>,
-    /// F: [hour] the forcing record (snow.rs layout, kernel units, MISSING kept).
+    /// F: the window plus six lookahead records (snow.rs layout, kernel units, MISSING kept).
     pub forcing: Vec<[i32; NF]>,
 }
 
@@ -292,21 +293,23 @@ fn check_row(v: &[u8; ROW_VALS]) -> Result<(), String> {
 
 fn check_state(s: &RowState) -> Result<(), String> {
     for g in &s.ground {
-        if g.swe < 0 || !(0..=1000).contains(&g.rho) || g.liquid < 0 || !(0..=100_000).contains(&g.albedo) || g.age < 0
-            || g.cold < 0 {
+        if g.swe < 0 || !(0..=1000).contains(&g.rho) || g.liquid < 0 || !(0..=100_000).contains(&g.albedo)
+            || !(0..=STATE_COUNT_MAX).contains(&g.age) || !(0..=STATE_COUNT_MAX).contains(&g.cold)
+            || (g.swe == 0 && (g.rho > 0 || g.liquid > 0)) {
             return err("ground state out of range");
         }
     }
+    // cell_table's elevation cap can change bin after settle, even to cand.
     for b in &s.bins {
         if !(-1..=6).contains(&b.bin) || !(-1..=6).contains(&b.cand) || !(0..=1).contains(&b.runs)
-            || (b.bin < 0 && (b.cand >= 0 || b.runs != 0)) {
+            || (b.cand >= 0) != (b.runs == 1) || (b.bin < 0 && b.cand >= 0) {
             return err("bin state out of range");
         }
     }
     for r in &s.roads {
         let v = road_ints(r);
-        if v.iter().any(|&x| x < 0) || r.passes > ROAD_COUNT_MAX || r.polish > ROAD_COUNT_MAX
-            || r.since_plow > ROAD_COUNT_MAX {
+        if v.iter().any(|&x| x < 0) || r.passes > STATE_COUNT_MAX || r.polish > STATE_COUNT_MAX
+            || r.since_plow > STATE_COUNT_MAX {
             return err("road state out of range");
         }
     }
@@ -340,17 +343,17 @@ pub fn check_cell(c: &Cell, x: u16, y: u16, h0: u32, hours: u16) -> Result<(), S
     if c.regime > 4 {
         return err("cell regime out of range");
     }
-    let last = h0_ymd(h0 + hours as u32 - 1);
+    let last = h0_ymd(check_window(x, y, h0, hours)?);
     check_date(c.ims_day, last)?;
     check_date(c.ims_before, last)?;
     check_date(c.clear_day, last)?;
-    if c.ims_before != 0 && (c.ims_day == 0 || c.ims_before >= c.ims_day) {
-        return err("IMS days out of order");
+    if c.ims_before != 0 && ymd_day(c.ims_before).map(|day| day + 1) != ymd_day(c.ims_day) {
+        return err("IMS days must be consecutive");
     }
     if c.clear_layer as usize > CLEAR_LAYERS.len() || (c.clear_layer == 0) != (c.clear_day == 0) {
         return err("clear day without its layer");
     }
-    if c.rows.len() != hours as usize || c.forcing.len() != hours as usize || c.state.len() != n
+    if c.rows.len() != hours as usize || c.forcing.len() != hours as usize + SNOW_LOOKAHEAD || c.state.len() != n
         || c.rows.iter().any(|h| h.len() != n) {
         return err("cell parts not of the window's shape");
     }
@@ -382,17 +385,20 @@ fn road_of(v: [i32; 12]) -> Road {
            polish: v[8], since_plow: v[9], grit: v[10], banks: v[11] }
 }
 
-fn check_window(x: u16, y: u16, h0: u32, hours: u16) -> Result<(), String> {
+/// Check the replay window and its forcing tail. Return the last replayable UTC hour.
+fn check_window(x: u16, y: u16, h0: u32, hours: u16) -> Result<u32, String> {
     if x >= SHARDS_X || y >= SHARDS_Y {
         return err("shard outside the grid");
     }
-    if hours == 0 || hours > MAX_HOURS {
+    let records = hours as usize + SNOW_LOOKAHEAD;
+    if hours == 0 || records > MAX_HOURS as usize {
         return err("bad hour count");
     }
-    if h0_ymd(h0) < 20_000_101 || h0_ymd(h0 + hours as u32) > 21_991_231 {
+    let last = h0.checked_add(records as u32 - 1).ok_or("snowpack: H0 overflow")?;
+    if h0_ymd(h0) < 20_000_101 || h0_ymd(last) > 21_991_231 {
         return err("H0 out of range");
     }
-    Ok(())
+    Ok(last - SNOW_LOOKAHEAD as u32)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -588,7 +594,7 @@ pub fn decode_body(raw: &[u8], x: u16, y: u16, h0: u32, hours: u16) -> Result<Ve
             }
             state.push(st);
         }
-        let mut forcing = vec![[0i32; NF]; hours as usize];
+        let mut forcing = vec![[0i32; NF]; hours as usize + SNOW_LOOKAHEAD];
         for f in 0..NF {
             for r in forcing.iter_mut() {
                 let v = rd.i16()?;
@@ -873,7 +879,22 @@ pub fn parse_manifest_unhashed(data: &[u8]) -> Result<Manifest, String> {
         }
         shards.push(r);
     }
+    if build != id_for_inventory(h0, &shards) {
+        return err("build id does not match its shard inventory");
+    }
     Ok(Manifest { build, h0, hours, cold_start, code_ref, inputs, shards })
+}
+
+/// Canonical UTF-8 bytes of the manifest's shards array (caller supplies entries in x, y order).
+fn shard_inventory(shards: &[ShardRef]) -> String {
+    let sh: Vec<String> = shards.iter().map(|s| format!("{{\"sha256\":\"{}\",\"size\":{},\"x\":{},\"y\":{}}}",
+                                                         hex(&s.sha256), s.size, s.x, s.y)).collect();
+    format!("[{}]", sh.join(","))
+}
+
+fn id_for_inventory(h0: u32, shards: &[ShardRef]) -> String {
+    let digest = sha256(shard_inventory(shards).as_bytes());
+    format!("{}-{}", h0_text(h0), &hex(&digest)[..12])
 }
 
 /// The canonical manifest JSON (keys sorted, no spaces, one line, a final newline).
@@ -883,11 +904,9 @@ pub fn encode_manifest(m: &Manifest) -> Result<Vec<u8>, String> {
     let mut shards = m.shards.clone();
     shards.sort_by_key(|s| (s.x, s.y));
     let inputs: Vec<String> = ins.iter().map(|(k, s)| format!("\"{k}\":\"{}\"", hex(s))).collect();
-    let sh: Vec<String> = shards.iter().map(|s| format!("{{\"sha256\":\"{}\",\"size\":{},\"x\":{},\"y\":{}}}",
-                                                         hex(&s.sha256), s.size, s.x, s.y)).collect();
     let text = format!("{{\"build\":\"{}\",\"code_ref\":\"{}\",\"cold_start\":{},\"format\":\"bsnp\",\"h0\":\"{}\",\
-                        \"hours\":{},\"inputs\":{{{}}},\"shards\":[{}],\"version\":{FORMAT}}}\n",
-                       m.build, m.code_ref, m.cold_start, h0_text(m.h0), m.hours, inputs.join(","), sh.join(","));
+                        \"hours\":{},\"inputs\":{{{}}},\"shards\":{},\"version\":{FORMAT}}}\n",
+                       m.build, m.code_ref, m.cold_start, h0_text(m.h0), m.hours, inputs.join(","), shard_inventory(&shards));
     let out = text.into_bytes();
     parse_manifest_unhashed(&out)?;          // (the builder writes nothing a reader would refuse)
     Ok(out)
@@ -982,7 +1001,7 @@ impl Cell {
     /// the hour as downscaled at the row's band_site. None: no such row or hour.
     pub fn replay(&self, row: usize, h: usize) -> Option<([Ground; 3], [Road; ROADS], snow::Hour)> {
         let st = self.state.get(row)?;
-        if h >= self.forcing.len() {
+        if h >= self.rows.len() {
             return None;
         }
         let recs = self.records();
@@ -999,13 +1018,15 @@ impl Cell {
     /// The road rows at row `row` after hour h, as snow.rs run_roads gives them (P0..P4, then bridges).
     pub fn roads_out(&self, row: usize, h: usize) -> Option<[RoadOut; ROADS]> {
         let (_g, roads, last) = self.replay(row, h)?;
-        let mut out = [RoadOut::default(); ROADS];
-        for (k, road) in roads.iter().enumerate() {
-            let veh = AADT[k % CLASSES] * DAY_CURVE[last.hour as usize] / 1000;
-            out[k] = road.out(snow::pavement(&last, veh, k >= CLASSES));
-        }
-        Some(out)
+        Some(road_outputs(&roads, &last))
     }
+}
+
+fn road_outputs(roads: &[Road; ROADS], last: &snow::Hour) -> [RoadOut; ROADS] {
+    std::array::from_fn(|k| {
+        let veh = AADT[k % CLASSES] * DAY_CURVE[last.hour as usize] / 1000;
+        roads[k].out(snow::pavement(last, veh, k >= CLASSES))
+    })
 }
 
 /// One hour of the road classes at a site from record i (snow.rs run_roads' step: the 6 records after i say whether
@@ -1063,8 +1084,8 @@ pub fn sample_inputs(x: &mut u64) -> SampleInputs {
     SampleInputs { z_cell, zmin, zmax, regime, seed, k0, today, before }
 }
 
-/// A cell as the builder would make it from `recs_flat` (SAMPLE_LEAD + hours records, snow.rs layout) and drawn
-/// inputs: the S1 field's tables hour by hour (cell_table with its settling chain, warmed 4 evaluations before H0),
+/// A cell as the builder would make it from at least SAMPLE_LEAD + hours + SNOW_LOOKAHEAD forcing records
+/// and drawn inputs: the S1 field's tables hour by hour (cell_table with its settling chain, warmed 4 evaluations before H0),
 /// the state entering H0 (run_band_state's packs at the record before H0, the chain's bins, the roads from clean
 /// pavement at the window's start), the window's forcing; satellite days from `x`.
 pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &SampleInputs, x: &mut u64) -> Cell {
@@ -1097,7 +1118,8 @@ pub fn sample_cell(recs_flat: &[i32], hours: usize, ci: u16, cj: u16, inp: &Samp
         }
         RowState { ground, bins: s_bins[i].1, roads }
     }).collect();
-    let forcing = recs[SAMPLE_LEAD..SAMPLE_LEAD + hours].iter().map(|r| <[i32; NF]>::try_from(*r).unwrap()).collect();
+    let forcing = recs[SAMPLE_LEAD..SAMPLE_LEAD + hours + SNOW_LOOKAHEAD].iter()
+        .map(|r| <[i32; NF]>::try_from(*r).unwrap()).collect();
     let ims_day = if mix(x, 4) == 0 { 0 } else { 20_261_128 + mix(x, 2) as u32 };
     let ims_before = if ims_day == 0 || mix(x, 3) == 0 { 0 } else { ims_day - 1 };
     let clear_layer = mix(x, 3) as u8;
@@ -1142,20 +1164,19 @@ pub fn sample_shard(seed: u64, cells: usize) -> Shard {
     }
     picked.sort();
     let out = picked.iter().enumerate().map(|(k, &(cj, ci))| {
-        let f = sample_records(sample_seed(seed, k), SAMPLE_LEAD + hours);
+        let f = sample_records(sample_seed(seed, k), SAMPLE_LEAD + hours + SNOW_LOOKAHEAD);
         let inp = sample_inputs(&mut x);
         sample_cell(&f, hours, ci, cj, &inp, &mut x)
     }).collect();
     Shard { x: sx, y: sy, h0: SAMPLE_H0, hours: hours as u16, cells: out }
 }
 
-/// A sample build's files: (shard file, its ShardRef, manifest bytes, index bytes); build id `<H0>-<sha12 of the
-/// shard>`.
+/// A sample build with a one-entry shard inventory.
 pub fn sample_build(seed: u64, cells: usize) -> Result<(Shard, Vec<u8>, ShardRef, Vec<u8>, Vec<u8>), String> {
     let s = sample_shard(seed, cells);
     let file = encode_shard(&s, ZSTD_LEVEL)?;
     let r = ShardRef { x: s.x, y: s.y, size: file.len() as u32, sha256: sha256(&file) };
-    let build = format!("{}-{}", h0_text(s.h0), &hex(&r.sha256)[..12]);
+    let build = id_for_inventory(s.h0, &[r]);
     let m = Manifest { build: build.clone(), h0: s.h0, hours: s.hours, cold_start: false, code_ref: "sample".into(),
                        inputs: vec![("gfs.sample".into(), sha256(b"sample"))], shards: vec![r] };
     let mb = encode_manifest(&m)?;
@@ -1165,8 +1186,8 @@ pub fn sample_build(seed: u64, cells: usize) -> Result<(Shard, Vec<u8>, ShardRef
 }
 
 /// The determinism check: a sample shard's canonical body, then everything a reader computes from it (every cell's
-/// look and every row's roads at every 7th hour), hashed. The same number on every platform (Linux, Windows, ARM:
-/// server/tests/test_snowpack.py's golden value). The zstd bytes are left out (the builder's alone).
+/// look and every row's replayed ground and road outputs at every 7th hour), hashed in fixed order.
+/// server/tests/test_snowpack.py checks the same golden. Compression is independent of the replay.
 pub fn selftest(seed: u64, cells: usize) -> u64 {
     let s = sample_shard(seed, cells);
     let raw = encode_body(&s).expect("sample shard encodes");
@@ -1183,7 +1204,13 @@ pub fn selftest(seed: u64, cells: usize) -> u64 {
                 }
             }
             for row in 0..c.n_rows() {
-                for o in c.roads_out(row, hr).unwrap() {
+                let (ground, roads, last) = c.replay(row, hr).unwrap();
+                for g in ground {
+                    for v in [g.swe, g.rho, g.liquid, g.albedo, g.age, g.cold, i32::from(g.crust)] {
+                        h.add(v as i64);
+                    }
+                }
+                for o in road_outputs(&roads, &last) {
                     for v in [o.cond as i64, o.depth, o.tp, o.edge_cond as i64, o.edge_depth, o.grit as i64, o.track,
                               o.banks] {
                         h.add(v);
@@ -1309,7 +1336,7 @@ pub mod py {
                                      o.track, o.banks]).collect())
         }
 
-        /// A cell's forcing records [hours][NF] (kernel units, MISSING = -2^31), or None.
+        /// A cell's forcing records [hours + 6][NF] (kernel units, MISSING = -2^31), or None.
         fn forcing(&self, ci: u16, cj: u16) -> Option<Vec<[i32; NF]>> {
             self.s.cell(ci, cj).map(|c| c.forcing.clone())
         }
@@ -1430,12 +1457,12 @@ mod tests {
     }
 
     #[test]
-    fn rows_are_snowfields_tables() {
+    fn codec_preserves_snowfield_table_columns() {
         // through the codec, the pack's look at every hour is what snowfield.py makes of snowfield_table's rows
         // (ROW_COLS 0..=4 and 6, a Table only with cover) along the same settling chain: the same key bytes
         let mut x = 77u64;
         for k in 0..3 {
-            let f = sample_records(sample_seed(5, k), SAMPLE_LEAD + 36);
+            let f = sample_records(sample_seed(5, k), SAMPLE_LEAD + 36 + SNOW_LOOKAHEAD);
             let inp = sample_inputs(&mut x);
             let (ci, cj) = (640 + k as u16, 200);
             let c = sample_cell(&f, 36, ci, cj, &inp, &mut x.clone());
@@ -1465,14 +1492,19 @@ mod tests {
         // run_band) and the roads (snow.rs run_roads at the row's site)
         let mut x = 99u64;
         for k in 0..3 {
-            let f = sample_records(sample_seed(3, k), SAMPLE_LEAD + 36);
+            let f = sample_records(sample_seed(3, k), SAMPLE_LEAD + 48);
             let inp = sample_inputs(&mut x);
             let c = sample_cell(&f, 36, 700, 200 + k as u16, &inp, &mut x);
+            let (x, y) = shard_of(c.ci, c.cj);
+            let shard = Shard { x, y, h0: SAMPLE_H0, hours: 36, cells: vec![c] };
+            let raw = encode_body(&shard).unwrap();
+            let c = &decode_body(&raw, x, y, SAMPLE_H0, 36).unwrap()[0];
+            assert_eq!(c.forcing.len(), 42);
             let recs = snow::rows(&f);
             for row in 0..c.n_rows() {
                 let z = (c.k_lo as i32 + row as i32) * BAND_M;
                 let site = band_site(z, c.z_cell as i32, c.lat_e2());
-                for h in [0usize, 1, 17, 30, 35] {
+                for h in [0usize, 1, 17, 30, 31, 32, 33, 34, 35] {
                     let (g, _roads, _last) = c.replay(row, h).unwrap();
                     let (g_full, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD + h, z, inp.z_cell, c.lat_e2(),
                                                                 snowfield::seed_at(&inp.seed, z as i64));
@@ -1486,28 +1518,77 @@ mod tests {
     }
 
     #[test]
-    fn none_key_is_dev() {
-        // absent cell: no table (snowfield.py: no Table, spec_for_box None, key_parts () = today's key)
-        let s = sample_shard(5, 4);
-        let absent = (0..SHARD_CELLS).flat_map(|j| (0..SHARD_CELLS).map(move |i| (i, j)))
-            .map(|(i, j)| (s.x * SHARD_CELLS + i, s.y * SHARD_CELLS + j))
-            .find(|&(ci, cj)| s.cell(ci, cj).is_none()).unwrap();
-        assert!(s.cell(absent.0, absent.1).is_none());
-        // a present cell with every row bare: no table either
-        let mut c = s.cells[0].clone();
-        for h in c.rows.iter_mut() {
-            for v in h.iter_mut() {
-                *v = [0; ROW_VALS];
+    fn last_hour_sees_snow_six_hours_later() {
+        // History ends with snow too cold for salt. A thaw washes the road clean, then freezing rain
+        // at H0+35 makes a salted road observably different if the forecast sees snow at H0+41.
+        let mut f = Vec::new();
+        for i in 0..SAMPLE_LEAD + 48 {
+            let mut r = [MISSING; NF];
+            let t = if i < SAMPLE_LEAD { -1200 } else if i < SAMPLE_LEAD + 12 { 800 } else { -200 };
+            r[snow::F_T2M] = t;
+            r[snow::F_TW] = t;
+            r[snow::F_HOUR] = (i % 24) as i32;
+            r[snow::F_MONTH] = 11;
+            r[snow::F_PRECIP] = if i == SAMPLE_LEAD - 1 || i == SAMPLE_LEAD + 41 { 500 }
+                                else if (SAMPLE_LEAD..SAMPLE_LEAD + 12).contains(&i) { 1500 }
+                                else if i == SAMPLE_LEAD + 35 { 100 } else { 0 };
+            if i == SAMPLE_LEAD + 35 {
+                r[snow::F_SNOWWE] = 0; // freezing rain at the cell elevation
             }
+            f.extend_from_slice(&r);
         }
-        assert!((0..36).all(|h| c.look(h).is_none()));
-        // and the build id is nowhere in a look: two builds with the same tables give the same key bytes
-        let mut s2 = s.clone();
-        s2.h0 += 6;
-        let (a, b) = (&s.cells[0], &s2.cells[0]);
-        for h in 0..36 {
-            assert_eq!(a.look(h), b.look(h));
+        let mut x = 17;
+        let inp = SampleInputs { zmin: 0, zmax: 0, z_cell: 0, regime: 1, ..sample_inputs(&mut x) };
+        let cell = sample_cell(&f, 36, 640, 200, &inp, &mut x);
+        let s = Shard { x: 40, y: 12, h0: SAMPLE_H0, hours: 36, cells: vec![cell] };
+        let mut decoded = decode_body(&encode_body(&s).unwrap(), s.x, s.y, s.h0, s.hours).unwrap();
+        let c = &mut decoded[0];
+        let row = (-c.k_lo) as usize; // the band at z_cell = 0
+        let initial = &c.state[row];
+        assert!(initial.ground[0].swe > 0 && initial.roads[0] != Road::default());
+        assert_ne!(c.replay(row, 0).unwrap().0[0].swe, initial.ground[0].swe);
+
+        let recs = snow::rows(&f);
+        let seed = snowfield::seed_at(&inp.seed, 0);
+        let (ground, _) = snowfield::run_band_state(&recs, SAMPLE_LEAD, 0, 0, c.lat_e2(), seed);
+        assert_eq!(c.replay(row, 0).unwrap().0, ground);
+        let mut changed_state = c.clone();
+        changed_state.state[row].ground[0].swe += 10_000;
+        assert_ne!(changed_state.replay(row, 0).unwrap().0[0], ground[0]);
+
+        let full = snow::run_roads(&recs, SAMPLE_LEAD + 35, &band_site(0, 0, c.lat_e2()), 1);
+        assert_eq!(c.roads_out(row, 35).unwrap(), full);
+        assert!(c.replay(row, 35).unwrap().1[0].salt > 0);
+        c.forcing[41][snow::F_PRECIP] = 0;
+        assert_eq!(c.replay(row, 35).unwrap().1[0].salt, 0);
+        assert_ne!(c.roads_out(row, 35).unwrap()[0], full[0]);
+    }
+
+    #[test]
+    fn none_key_is_dev() {
+        let mut s = sample_shard(5, 1);
+        let (ci, cj) = (s.cells[0].ci, s.cells[0].cj);
+        s.cells[0].rows[0].fill([0; ROW_VALS]);
+        s.cells[0].rows[1].fill([0; ROW_VALS]);
+        s.cells[0].rows[1][0] = [2, 3, 1, 2, 6, 1]; // separate forest bin and visible age
+        let decode = |s: &Shard| {
+            let file = encode_shard(s, 3).unwrap();
+            let r = ShardRef { x: s.x, y: s.y, size: file.len() as u32, sha256: sha256(&file) };
+            (id_for_inventory(s.h0, &[r]), decode_shard(&file, &r, s.h0, s.hours).unwrap())
+        };
+        let (id, first) = decode(&s);
+        let cloud = &mut s.cells[0].forcing[41][snow::F_CLOUD];
+        *cloud = if *cloud == 0 { 1 } else { 0 };
+        let (other_id, second) = decode(&s);
+        assert_ne!(id, other_id);
+        for shard in [&first, &second] {
+            assert!(shard.cell(ci ^ 1, cj).is_none());
+            let cell = shard.cell(ci, cj).unwrap();
+            assert!(cell.look(0).is_none());
+            let z = cell.k_lo as i64 * BAND_M as i64;
+            assert_eq!(cell.look(1).unwrap()[0], [z, 2, 3, 1, 2, 1]);
         }
+        assert_eq!(first.cell(ci, cj).unwrap().look(1), second.cell(ci, cj).unwrap().look(1));
     }
 
     #[test]
@@ -1633,6 +1714,18 @@ mod tests {
         assert!(bad(&|t| { t.cells[0].rows.pop(); }));
         assert!(bad(&|t| { t.cells[0].state.pop(); }));
         assert!(bad(&|t| t.cells[0].state[0].ground[0].rho = 1001));
+        assert!(bad(&|t| t.cells[0].state[0].ground[0].age = i32::MAX));
+        assert!(bad(&|t| t.cells[0].state[0].ground[0].cold = 1_000_001));
+        assert!(!bad(&|t| {
+            t.cells[0].state[0].ground[0].age = 1_000_000;
+            t.cells[0].state[0].ground[0].cold = 1_000_000;
+        }));
+        assert!(bad(&|t| t.cells[0].state[0].ground[0] = Ground { rho: 1, ..Ground::default() }));
+        assert!(bad(&|t| t.cells[0].state[0].ground[0] = Ground { liquid: 1, ..Ground::default() }));
+        assert!(bad(&|t| t.cells[0].state[0].bins[0] = BinState { bin: 2, cand: 3, runs: 0 }));
+        assert!(!bad(&|t| t.cells[0].state[0].bins[0] = BinState { bin: 1, cand: 1, runs: 1 }));
+        assert!(bad(&|t| { t.cells[0].forcing.pop(); }));
+        assert!(bad(&|t| t.cells[0].forcing.last_mut().unwrap()[snow::F_HOUR] = 24));
         assert!(bad(&|t| t.cells[0].state[0].bins[0].runs = 2));
         assert!(bad(&|t| t.cells[0].state[0].roads[0].water = -1));
         assert!(bad(&|t| t.cells[0].forcing[0][snow::F_HOUR] = 24));
@@ -1644,6 +1737,10 @@ mod tests {
         assert!(bad(&|t| { t.cells[0].ims_day = 20_261_128; t.cells[0].ims_before = 20_261_128; }));
         assert!(bad(&|t| { t.cells[0].clear_day = 20_261_127; t.cells[0].clear_layer = 0; }));
         assert!(bad(&|t| { t.cells[0].clear_day = 20_261_127; t.cells[0].clear_layer = 3; }));
+        assert!(bad(&|t| { t.cells[0].ims_day = 20_261_128; t.cells[0].ims_before = 20_261_126; }));
+        assert!(check_window(0, 0, SAMPLE_H0, 42).is_ok());
+        assert!(check_window(0, 0, SAMPLE_H0, 43).is_err());
+        assert!(check_window(0, 0, u32::MAX, 1).is_err());
         assert!(bad(&|t| t.hours = 0));
         assert!(bad(&|t| t.x = SHARDS_X));
         assert!(!bad(&|t| t.cells[0].forcing[0][snow::F_RH] = MISSING));
@@ -1668,7 +1765,7 @@ mod tests {
         // schema
         let text = String::from_utf8(mb.clone()).unwrap();
         for (from, to) in [("\"format\":\"bsnp\"", "\"format\":\"bngp\""), ("\"version\":1", "\"version\":2"),
-                           ("\"hours\":36", "\"hours\":49"), ("\"cold_start\":false", "\"cold_start\":0"),
+                           ("\"hours\":36", "\"hours\":43"), ("\"cold_start\":false", "\"cold_start\":0"),
                            ("\"code_ref\":\"sample\"", "\"code_ref\":\"../x\""),
                            ("\"code_ref\":\"sample\"", "\"code_ref\":\"sample\",\"extra\":1"),
                            ("\"h0\":\"2026112900\"", "\"h0\":\"2026112906\"")] {
@@ -1676,6 +1773,8 @@ mod tests {
             assert_ne!(t, text, "{from}");
             assert!(parse_manifest_unhashed(t.as_bytes()).is_err(), "{to}");
         }
+        let wrong_digest = text.replace(&hex(&r.sha256), &"0".repeat(64));
+        assert!(parse_manifest_unhashed(wrong_digest.as_bytes()).unwrap_err().contains("shard inventory"));
         let two = text.replacen("\"shards\":[", &format!("\"shards\":[{{\"sha256\":\"{}\",\"size\":99,\"x\":89,\"y\":44}},",
                                                          hex(&[0; 32])), 1);
         assert!(parse_manifest_unhashed(two.as_bytes()).is_err()); // (not sorted)
@@ -1694,18 +1793,14 @@ mod tests {
         assert!(parse_index(b"{\"builds\":[],\"format\":\"bsnp\",\"version\":1").is_err());
     }
 
-    /// Verified on x86-64 Linux in debug and release. The Windows release build awaits a Wine runtime check.
-    const SELFTEST_1_6: u64 = 4_490_167_006_740_492_386;
+    /// Shared with the Python binding test on both CI platforms.
+    const SELFTEST_1_6: u64 = 5_819_819_621_169_965_330;
 
     #[test]
     fn selftest_golden() {
         let a = selftest(1, 6);
         assert_eq!(a, selftest(1, 6));
         assert_ne!(a, selftest(2, 6));
-        if SELFTEST_1_6 != 0 {
-            assert_eq!(a, SELFTEST_1_6);
-        } else {
-            eprintln!("snowpack selftest(1, 6) = {a}");
-        }
+        assert_eq!(a, SELFTEST_1_6);
     }
 }

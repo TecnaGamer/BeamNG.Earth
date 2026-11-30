@@ -782,9 +782,12 @@ pub fn run_ground(recs: &[&[i32]], upto: usize, s: &Site) -> (Ground, Hour) {
     (g, last)
 }
 
-/// Does snow fall at the site within the 6 records after i?
+/// Forecast hours used for road pre-treatment.
+pub const SNOW_LOOKAHEAD: usize = 6;
+
+/// Does snow fall at the site within the next SNOW_LOOKAHEAD records?
 pub fn snow_ahead(recs: &[&[i32]], i: usize, s: &Site) -> bool {
-    recs.iter().skip(i + 1).take(6).any(|r| downscale(r, s).snow > 0)
+    recs.iter().skip(i + 1).take(SNOW_LOOKAHEAD).any(|r| downscale(r, s).snow > 0)
 }
 
 /// The road classes P0..P4, then their bridge variants, through the records up to `upto` (inclusive) from clean

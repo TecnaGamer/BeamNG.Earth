@@ -307,12 +307,22 @@ decision blocks (see below).
 
 ### Snow pack: `snowpack/v1/<build>/`
 
-Each GFS cycle covers 36 hourly records from the UTC analysis hour H0 through H0+35.
-The build ID is `YYYYMMDDHH-<sha12>`, with a valid UTC hour and 12 lowercase hex digits.
-The publisher writes shards first, then the manifest, and updates the index last. A failed build leaves the
-previous index in place. The index lists complete builds oldest first and binds each manifest by size and SHA-256.
-The reader starts with the index over HTTPS, verifies the manifest, then checks each shard's size and SHA-256
-against the manifest. It constructs paths from validated IDs and grid coordinates.
+Each GFS cycle covers 36 replayable hours from the UTC analysis hour H0 through H0+35. The forcing
+continues through H0+41 so road pre-treatment can see snow six hours ahead at every replayable hour.
+The header, manifest and index count only replayable hours. The format allows 1 through 42 replayable
+hours and at most 48 forcing records per cell.
+
+The build ID is `YYYYMMDDHH-<sha12>`. Its suffix is the first 12 lowercase hex digits of the SHA-256 of
+the shard index bytes. These bytes are the canonical UTF-8 JSON array used for the manifest's `shards`
+value, including its brackets, with entries sorted by numeric `(x, y)`. Each entry has keys `sha256`,
+`size`, `x`, `y` in that order, a lowercase hex digest, and decimal integers. Use commas and colons
+without whitespace and omit the trailing newline.
+
+The publisher writes shards first, then the manifest, and updates the index last. A retry may reuse an
+immutable path only for identical bytes. A failed build leaves the previous index in place. The index lists
+complete builds oldest first and binds each manifest by size and SHA-256. The planned J5 reader will start
+with the index over HTTPS, construct paths from validated IDs and grid coordinates, and verify each
+manifest and shard against its parent entry.
 
 Each shard spans 16 × 16 quarter-degree cells. The path is `<x>/<y>.bsp`, with `x = ci // 16` east from
 180° W and `y = cj // 16` south from 90° N. A 20-byte little-endian header carries the magic `BSNP`,
@@ -329,13 +339,17 @@ The four parts appear in this order.
 | O | IMS observation dates, clear-day date and satellite layer |
 | T | Settled pole and equator cover and bins, forest bin and age per elevation row. Hour zero is complete. Later hours list changed rows in ascending order. |
 | S | State entering H0 for each row, comprising three ground states, three bin states and ten road states |
-| F | Fourteen hourly forcing fields stored field-major as signed 16-bit integers in kernel units, including the local hour from pinned tzdata |
+| F | Fourteen hourly forcing fields stored field-major as signed 16-bit integers in kernel units, including the local hour from pinned tzdata. Each field holds `hours + 6` values. The final six serve only road lookahead. |
 
 The decoder checks the header against the requested shard and window, cell membership and order, row order,
-and physical ranges. The reader replays road state from S and F. An absent cell means no snow.
-`snowcover.spec_for_box` includes the table bytes in its signature. The build ID stays out of the key, and a cell with no
-cover contributes the existing empty key part (`snowcover.key_parts(None) == ()`). Snow pack data stays out
-of plans, cell facts, decision archives and revisit plan keys.
+and physical ranges. Include each land cell with non-default initial road or ground state or with
+modeled or observed snow in the window. A cell with bare ground can still carry road ice.
+When both IMS dates are present they must be consecutive. Observation freshness is a builder input policy.
+
+The J5 reader will replay road state from S and F. Its integration will pass decoded tables to
+`snowcover.spec_for_box`, whose signature uses the table bytes. A cell without cover contributes the
+existing empty snow key part. J5 will add guards to keep the build ID out of texture keys and snow pack
+data out of plans, cell facts, decision archives and revisit plan keys.
 
 The separate `snowground/v1` dataset supplies the builder with static cell relief and satellite pixel bands
 and aspects. It is built once per DEM release and is used only during pack production.
