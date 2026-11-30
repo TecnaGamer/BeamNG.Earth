@@ -918,22 +918,48 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     return out
 
 
-def _slab_ribbons(chunks, context, junctions):
-    """Original and trimmed ribbons of the slabs drawn by deck(), in matching order."""
+def _slab_ribbons(chunks, ctx, junctions):
+    """Original and trimmed ribbons of the slabs drawn by deck(), with fixed ribbon pairs as context."""
     raw = [(r, c) for r, c in ribbon_pairs([c for c in chunks if c.get("deck")]) if r[5] is not None]
-    ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
     return raw, trim_overlaps(raw, ctx, junctions, coplanar=_coplanar_decks())
 
 
-def _deck_walk_runs(rbc, walks, chunks, context):
-    """By skin ribbon index, the surviving runs of each walk with a slab in this tile."""
+def _slab_medians(rb, context, owners=None):
+    skip = {n for n, (_, c) in enumerate(rb)
+            if c.get("rch") or (owners is not None and c.get("fid") not in owners)}
+    if len(skip) == len(rb):
+        return [None] * len(rb)
+    neighbours = [(r, c) for r, c in zip(ribbons(context), context) if r[5] is not None]
+    return _median_gaps(rb, neighbours, skip=skip)
+
+
+def _deck_walk_runs(rbc, walks, chunks, context, ctx):
+    """Surviving runs by skin ribbon index. A walk can enter a tile without its deck centreline."""
     import fast
     chunks, context = _slab_chunks(chunks), _slab_chunks(context)
-    raw, trimmed = _slab_ribbons(chunks, context, _junction_surfaces(chunks, context))
+    ctx = [(r, c) for r, c in ctx if not c.get("noslab")]
+    junctions = _junction_surfaces(chunks, context)
+    raw, trimmed = _slab_ribbons(chunks, ctx, junctions)
     slabs = {}
-    for (r, c), (cut, _) in zip(raw, trimmed):
-        if c.get("fid") in walks and r[4] == "base" and not c.get("surface_ref"):
-            slabs.setdefault(c["fid"], []).append(((r[0] + r[1]) * 0.5, cut[0], cut[1]))
+
+    def collect(original, cut, neighbours, owners):
+        medians = _slab_medians(cut, neighbours, owners)
+        for (r, _), (trim, c), med in zip(original, cut, medians):
+            if c.get("fid") in owners and trim[4] == "base" and not c.get("surface_ref"):
+                _, el, er, _, _ = _slab_edges(trim, c, med)
+                slabs.setdefault(c["fid"], []).append(((r[0] + r[1]) * 0.5, el, er))
+
+    collect(raw, trimmed, context, walks)
+    missing = walks.keys() - slabs.keys()
+    if missing and any(c.get("ctx") and c.get("deck") and c.get("fid") in missing for _, c in ctx):
+        # Use the wide decks as one set: median reach sees their trimmed edges too.
+        # Prefer these full neighbours to tile-clipped copies of the same feature.
+        wide = [(r, c) for r, c in ctx if c.get("ctx") and c.get("deck")]
+        wide_owners = {c.get("fid") for _, c in wide}
+        neighbours = [(r, c) for r, c in raw if c.get("fid") not in wide_owners]
+        neighbours.extend((r, c) for r, c in ctx if not (c.get("ctx") and c.get("deck")))
+        cut = trim_overlaps(wide, neighbours, junctions, coplanar=_coplanar_decks())
+        collect(wide, cut, [c for _, c in neighbours], missing)
     runs = {}
     for fid in sorted(slabs, key=lambda fid: walks[fid][0]):
         ids = walks[fid]
@@ -972,7 +998,7 @@ def _trim_skin_ribbons(rbc, chunks, context, junctions):
     for i, (_, c) in enumerate(rbc):
         if is_walk(c):
             walks.setdefault(c["fid"], []).append(i)
-    runs = _deck_walk_runs(rbc, walks, chunks, context) if walks else {}
+    runs = _deck_walk_runs(rbc, walks, chunks, context, ctx) if walks else {}
     if any(is_walk(c) for _, c in ctx):
         owners = {c.get("fid") for r, c in rbc + ctx if r[5] is not None and r[4] == "base"
                   and c.get("deck") and not (c.get("noslab") or c.get("surface_ref"))}
@@ -2167,7 +2193,8 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     test, drawn or not (with the roads painted into the ground the chunks have none). Pure."""
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     junctions = _junction_surfaces(chunks, context)
-    _, rb = _slab_ribbons(chunks, context, junctions)
+    ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
+    _, rb = _slab_ribbons(chunks, ctx, junctions)
     faces = [c for c in chunks if "deck_z" in c and not c.get("rs_mark")]
     if not rb and not piers and not beams and not pads and not faces:
         return None
@@ -2222,27 +2249,14 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     if DECK_TOP not in mats:
         mats.append(DECK_TOP)
     top = mats.index(DECK_TOP)
-    cr = [r for r in ribbons(list(context)) if r[5] is not None]
-    cov_ctx = [(r, c) for r, c in zip(cr, context)] + _ground_carriageways(list(chunks) + list(ground))
-    covered = _parapet_cover([(r, c) for r, c in rb], cov_ctx)
-    medians = _median_gaps([(r, c) for r, c in rb],
-                           [(r, c) for r, c in zip(ribbons(list(context)), context) if r[5] is not None],
-                           skip={n for n, (_r, c) in enumerate(rb) if c.get("rch")})
+    medians = _slab_medians(rb, context)
     tops = {}               # slab depth -> the indices of its pieces' tops in P (_slabs_from_tops)
-    for n, ((left, right, v, m, layer, z), c) in enumerate(rb):
+    for n, (r, c) in enumerate(rb):
+        left, right, v, m, layer, z = r
         active_field = junctions.get(c.get('fid'))
         k = len(z)
         lat = left - right
-        u = lat / np.maximum(dnp.hypot(lat[:, 0], lat[:, 1]), 1e-9)[:, None]     # unit left
-        wide = 0.0 if c.get("tunnel") else PARAPET_W
-        sl, sr = _sheet_reach(c, left, right)
-        rl, rr, cl, cr_, _nl, _nr = _slab_reach(c, v, medians[n], sl, sr, wide, left, right)
-        rl, rr, cl, cr_ = _cop_reach(c, rl, rr, cl, cr_)
-        covered[n] = (covered[n][0] | cl, covered[n][1] | cr_)
-        # the slab's edges, past the road's (to the middle of a median beside another deck; to a point at a gore nose),
-        # changing no faster than REACH_SLOPE along it; over an exit's union (P2b) to its outer edge
-        el = left + u * _sheet_max(rl, sl)[:, None]
-        er = right - u * _sheet_max(rr, sr)[:, None]
+        u, el, er, _, _ = _slab_edges(r, c, medians[n])
         zl = active_field.at(el) if active_field is not None else z
         zr = active_field.at(er) if active_field is not None else z
         bk = _bank_rows(c, k) if active_field is None else None
@@ -2812,6 +2826,20 @@ def _slab_reach(c, v, med, sl, sr, wide, left, right):
             ((gr_ > 0) & ~cr_ & ~or_) | (or_ & (gr_ <= MEDIAN_BARRIER_M)))
 
 
+def _slab_edges(r, c, med):
+    """Unit left, the drawn slab top's edges, and per-side parapet cover and nose flags."""
+    left, right, v, _, _, _ = r
+    lat = left - right
+    u = lat / np.maximum(dnp.hypot(lat[:, 0], lat[:, 1]), 1e-9)[:, None]
+    wide = 0.0 if c.get("tunnel") else PARAPET_W
+    sl, sr = _sheet_reach(c, left, right)
+    rl, rr, cl, cr, nl, nr = _slab_reach(c, v, med, sl, sr, wide, left, right)
+    rl, rr, cl, cr = _cop_reach(c, rl, rr, cl, cr)
+    el = left + u * _sheet_max(rl, sl)[:, None]
+    er = right - u * _sheet_max(rr, sr)[:, None]
+    return u, el, er, (cl, cr), (nl, nr)
+
+
 def _reach(wide, ext):
     """The slab's reach past the road's edge: at least wide, or ext where it is negative (a median barrier in the
     middle of two overlapping decks, _opposite)."""
@@ -2980,8 +3008,9 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
     """
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     junctions = _junction_surfaces(chunks, context)
+    ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
     if _rb is None:
-        _, rb = _slab_ribbons(chunks, context, junctions)
+        _, rb = _slab_ribbons(chunks, ctx, junctions)
     else:
         rb = _rb
     face_runs = [dict(run, deck=-1-i) for i, c in enumerate(chunks) for run in c.get("deck_runs", ())]
@@ -2989,35 +3018,23 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
         return []
     approaches = _ground_carriageways(list(chunks) + list(ground))
     if face_runs:
-        neighbours = cr_all if _rb is None else [(r, c) for r, c in ribbon_pairs(list(context)) if r[5] is not None]
-        face_runs = _open_face_runs(face_runs, approaches + rb + neighbours, pads)
+        face_runs = _open_face_runs(face_runs, approaches + rb + ctx, pads)
     if not rb:
         return face_runs
-    cr = [r for r in ribbons(list(context)) if r[5] is not None]
-    cov_ctx = [(r, c) for r, c in zip(cr, context)] + approaches
-    covered = _parapet_cover([(r, c) for r, c in rb], cov_ctx)
-    medians = _median_gaps([(r, c) for r, c in rb],
-                           [(r, c) for r, c in zip(ribbons(list(context)), context) if r[5] is not None],
-                           skip={n for n, (_r, c) in enumerate(rb) if c.get("rch")})
+    cr = [r for r, _ in ctx]
+    covered = _parapet_cover(rb, list(zip(cr, context)) + approaches)
+    medians = _slab_medians(rb, context)
     out = face_runs
-    for n, ((left, right, v, _m, _layer, z), c) in enumerate(rb):
+    for n, (r, c) in enumerate(rb):
+        left, right, v, _m, _layer, z = r
         if c.get("surface_ref") or c.get("tunnel"):       # deck() draws the tunnel floor without parapets
             continue
-        lat = left - right
-        u = lat / np.maximum(dnp.hypot(lat[:, 0], lat[:, 1]), 1e-9)[:, None]
-        wide = 0.0 if c.get("tunnel") else PARAPET_W
-        sl, sr = _sheet_reach(c, left, right)
-        # (nose: full barriers, never the low curb: a gore nose's points, _noses; a median barrier's, _opposite)
-        rl, rr, cl, cr_, nl, nr = _slab_reach(c, v, medians[n], sl, sr, wide, left, right)
-        rl, rr, cl, cr_ = _cop_reach(c, rl, rr, cl, cr_)
+        u, el, er, (cl, cr_), nose = _slab_edges(r, c, medians[n])
         covered[n] = (covered[n][0] | cl, covered[n][1] | cr_)
-        nose = (nl, nr)
         if len(pads):               # (none inside a junction pad: roads.deck_pads)
             import roads as _roads
             covered[n] = (covered[n][0] | _roads.pad_inside(pads, left, z=z),
                           covered[n][1] | _roads.pad_inside(pads, right, z=z))
-        el = left + u * _sheet_max(rl, sl)[:, None]
-        er = right - u * _sheet_max(rr, sr)[:, None]
         k = len(z)
         for sgn, edge, inner, cov, nz in ((1, el, left, covered[n][0], nose[0]),
                                           (-1, er, right, covered[n][1], nose[1])):

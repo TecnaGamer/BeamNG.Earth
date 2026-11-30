@@ -3714,9 +3714,11 @@ class Server:
             self.country(anchor), tx, ty, wide)
         for finish in roadside_jobs:
             finish(guardrail_rows, [(np.asarray(ch['n']), ch['w'] / 2) for ch in drives if 'n' in ch and 'w' in ch])
+        import roadsys
         mesh = roadmeshmod.build(anchor.frame, chunks, elev, (x0, y0, 0.0),
                                  DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
-                                 clip=box, follow=True, q=self.anchor_q(anchor), drawn=drawn)
+                                 clip=box, follow=True, q=self.anchor_q(anchor), drawn=drawn,
+                                 context=() if roadsys.STRUCTURES else ctx)
         if self.near_visual != "detail":        # (detail mode: the drawn block paints the squares)
             mesh = blockworker._with_plazas(mesh, anchor.frame, roadsmod.tile_bbox(tx, ty), elev, (x0, y0, 0.0),
                                             self.surface)

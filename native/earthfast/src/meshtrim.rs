@@ -8,7 +8,7 @@
 //! - shared_points: roadmesh._shared's equal points (position and uv to 0.1 mm) made one.
 use crate::dm::Dm;
 
-use numpy::ndarray::{Array1, ArrayView2};
+use numpy::ndarray::{Array1, ArrayView1, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::prelude::*;
 
@@ -258,8 +258,13 @@ fn clamp_overlay_row(left: Point, right: Point, segments: &[SlabSegment]) -> (Po
 
 type OverlayClamp<'py> = (Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<bool>>);
 
+fn valid_slab_offsets(off: ArrayView1<'_, i64>, rows: usize) -> bool {
+    off.first() == Some(&0) && off.last() == Some(&(rows as i64))
+        && off.iter().zip(off.iter().skip(1)).all(|(a, b)| a <= b)
+}
+
 /// All overlay rows of one owning fid. Its slab may have several pieces: off indexes the original
-/// centre lines and their matching, already trimmed slab edges. Never join neighbouring pieces.
+/// centre lines and their matching slab top edges. Never join neighbouring pieces.
 #[pyfunction]
 pub fn deck_overlay_clamp<'py>(
     py: Python<'py>, left: PyReadonlyArray2<'py, f64>, right: PyReadonlyArray2<'py, f64>,
@@ -269,8 +274,7 @@ pub fn deck_overlay_clamp<'py>(
     let (left, right, mid) = (left.as_array(), right.as_array(), mid.as_array());
     let (sl, sr, off) = (slab_left.as_array(), slab_right.as_array(), off.as_array());
     if left.ncols() != 2 || left.dim() != right.dim() || mid.ncols() != 2 ||
-        sl.dim() != mid.dim() || sr.dim() != mid.dim() || off.first() != Some(&0) ||
-        off.last() != Some(&(mid.nrows() as i64)) || off.iter().zip(off.iter().skip(1)).any(|(a, b)| a > b) {
+        sl.dim() != mid.dim() || sr.dim() != mid.dim() || !valid_slab_offsets(off, mid.nrows()) {
         return Err(pyo3::exceptions::PyValueError::new_err("deck_overlay_clamp: invalid arrays or slab offsets"));
     }
     let point = |rows: &ArrayView2<'_, f64>, i| [rows[[i, 0]], rows[[i, 1]]];
@@ -602,5 +606,29 @@ mod overlay_tests {
     fn first_equidistant_piece_wins() {
         let pieces = [slab([-5.; 2], [3.; 2]), slab([-5.; 2], [5.; 2])];
         assert_eq!(clamp_overlay_row([5., 4.], [5., 2.], &pieces), ([5., 3.], [5., 2.], true));
+    }
+
+    #[test]
+    fn rejects_nan_rows_and_bounds() {
+        let valid = slab([-5.; 2], [5.; 2]);
+        assert!(!clamp_overlay_row([f64::NAN, 2.], [5., 1.], &[valid]).2);
+        let invalid = slab([-5.; 2], [5., f64::NAN]);
+        assert!(!clamp_overlay_row([5., 2.], [5., 1.], &[invalid]).2);
+    }
+
+    #[test]
+    fn skips_zero_length_segments() {
+        let point = [1., 2.];
+        let repeated = SlabSegment::new(point, point, [point; 2], [point; 2]);
+        assert!(repeated.is_none());
+        let pieces: Vec<_> = repeated.into_iter().chain([slab([-5.; 2], [3.; 2])]).collect();
+        assert_eq!(clamp_overlay_row([5., 4.], [5., 2.], &pieces), ([5., 3.], [5., 2.], true));
+    }
+
+    #[test]
+    fn empty_offsets_and_empty_slab() {
+        assert!(!valid_slab_offsets(ArrayView1::from(&[][..]), 0));
+        assert!(valid_slab_offsets(ArrayView1::from(&[0][..]), 0));
+        assert!(!clamp_overlay_row([5., 2.], [5., 1.], &[]).2);
     }
 }
