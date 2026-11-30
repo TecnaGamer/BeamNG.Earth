@@ -1,6 +1,7 @@
 """Step 9 of the 3D solve: the solve in the build, what _Planner._shape_region gives a map cell.
 
-    cell_profiles(planner, home) -> {fid: [(xy, z, mode)]}     a cell's heights (outputs' form), blended from the blocks
+    cell_profiles(planner, home) -> {fid: [(xy, z, mode, edges)]}   a cell's heights (outputs' form), blended from the
+                                                                    blocks, and its sides' half widths (shoulders)
     block(planner, bx, by) -> Block                             one block of the planning frame's grid, solved once
 
 The planning frame is cut into square cores of BLOCK_M on a grid fixed in the frame (block (bx, by): bx * BLOCK_M ..), so
@@ -11,7 +12,9 @@ network; its paths cut free MARGIN_M past where its heights are used) and keeps 
 A cell's heights: its members (over the cell and CELL_PAD_M round it) as pieces (outputs.pieces of its own sampling),
 each point's height the blend of the blocks whose core it is within RAMP_M of (solve.blend_weight: weights summing to 1),
 each block's height there read off that block's piece of the same feature and mode running the same way (DIR_COS) within
-NEAR_M. Two cells, and two blocks across a seam, give a point one height."""
+NEAR_M. Two cells, and two blocks across a seam, give a point one height. Each piece then has the half width it is built
+to on each side (edges (k, 2): left, right of its own direction), its lanes' and the band that fits there at those
+heights (shoulders.edges, #161)."""
 from dataclasses import dataclass
 import logging
 import threading
@@ -21,7 +24,7 @@ import numpy as np
 
 import gradeshapes as _gsh
 import linenet as _linenet
-from . import decks, ground, laws, layers, network, outputs, problem, samples, solve
+from . import decks, ground, laws, layers, network, outputs, problem, samples, shoulders, solve
 
 log = logging.getLogger("earthd.grading")
 
@@ -259,9 +262,9 @@ def cell_box(planner, home):
 
 
 def cell_profiles(planner, home):
-    """{fid: [(xy, z, mode)]} of map cell home: its members' pieces, their heights the blocks' blended. The members as
-    the solve has them, the map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck
-    heights read it there)."""
+    """{fid: [(xy, z, mode, edges)]} of map cell home: its members' pieces, their heights the blocks' blended, and the
+    half width each is built to on its left and right there (shoulders.edges). The members as the solve has them, the
+    map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there)."""
     import roads as _roads
     lo, hi = cell_box(planner, home)
     with _roads.map_only():
@@ -270,10 +273,10 @@ def cell_profiles(planner, home):
         return {}
     net = network.build(ms, _linenet.Network())
     sm = samples.sample(net)
-    pcs = outputs.pieces(net, sm, np.zeros(len(sm)))
+    pcs = outputs.pieces_on_paths(net, sm, np.zeros(len(sm)))
     if not pcs:
         return {}
-    allxy = np.concatenate([xy for _i, xy, _z in pcs])
+    allxy = np.concatenate([xy for _i, xy, _z, _p, _s in pcs])
     need = blocks_over(allxy.min(0), allxy.max(0))
     if len(need) > 1:           # (the blocks no cell has asked for yet, side by side: the kernel releases the GIL)
         from concurrent.futures import ThreadPoolExecutor
@@ -281,8 +284,8 @@ def cell_profiles(planner, home):
             got = dict(zip(need, ex.map(lambda k: block(planner, *k), need)))
     else:
         got = {k: block(planner, *k) for k in need}
-    prof = {}
-    for i, xy, _z in pcs:
+    solved = []
+    for i, xy, _z, p, ss in pcs:
         m = net.members[i]
         fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
         tan = _tangents(xy)
@@ -297,10 +300,15 @@ def cell_profiles(planner, home):
             den[ok] += w[ok]
         z = np.where(den > 0, num / np.where(den > 0, den, 1.0), np.nan)
         ok = np.isfinite(z)
-        if not ok.any():
-            continue
-        if not ok.all():            # (a point no block gave a height: its piece's neighbours', along it)
+        if ok.any() and not ok.all():   # (a point no block gave a height: its piece's neighbours', along it)
             s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
             z = np.interp(s, s[ok], z[ok])
-        prof.setdefault(fid, []).append((xy, z, mode))
+        solved.append((i, xy, z, p, ss))
+    # (step 10: each side's half width, its lanes' and the band that fits there at the heights: shoulders, #161)
+    prof = {}
+    for (i, xy, z, _p, _s), (left, right) in zip(solved, shoulders.edges(net, solved)):
+        if not np.isfinite(z).any():
+            continue
+        m = net.members[i]
+        prof.setdefault(outputs.fid_of(m), []).append((xy, z, outputs.MODE[m.kind], np.stack([left, right], axis=1)))
     return prof

@@ -3659,6 +3659,36 @@ class _Planner:
         region within SHAPES_NEAR_M, else (NaN, None). Of the pieces within reach of a point, the one the line runs
         along (the least worst standoff over SHAPES_ALONG_M of the line either side), then the nearest. pts follow
         the line in order."""
+        items, pick = _Planner._shape_pick(self, line, pts, fid, modes, homes)
+        z_out = np.full(len(pick), np.nan)
+        m_out = [None] * len(pick)
+        for n, (q, j, t) in enumerate(pick):
+            if q < 0:
+                continue
+            z = items[q][1]
+            z_out[n] = z[j] + (z[j + 1] - z[j]) * t
+            m_out[n] = items[q][2]
+        return z_out, m_out
+
+    def _shape_edges_at(self, line, pts, fid, modes, homes=None):
+        """Per point of pts on road fid, as _shape_at reads its height there: (left, right), the half widths its piece
+        is built to on its own left and right (the shoulders that fit, grade3d.shoulders: #161), NaN where no piece
+        is. Left and right are the piece's own: a line running against it has them the other way round."""
+        items, pick = _Planner._shape_pick(self, line, pts, fid, modes, homes)
+        out = np.full((len(pick), 2), np.nan)
+        pts = np.asarray(pts, np.float64).reshape(-1, 2)
+        tan = np.gradient(pts, axis=0) if len(pts) > 1 else np.zeros_like(pts)
+        for n, (q, j, t) in enumerate(pick):
+            if q < 0 or len(items[q]) < 4:
+                continue
+            xy, e = items[q][0], np.asarray(items[q][3], np.float64)
+            w = e[j] + (e[j + 1] - e[j]) * t
+            same = float(np.dot(tan[n], np.asarray(xy[j + 1], np.float64) - np.asarray(xy[j], np.float64))) >= 0.0
+            out[n] = w if same else w[::-1]
+        return out[:, 0], out[:, 1]
+
+    def _shape_pick(self, line, pts, fid, modes, homes=None):
+        """(items, [(item, segment, t)] per point of pts: its piece (-1: none) and where on it) of _shape_at."""
         line = np.asarray(line, np.float64)[:, :2]
         if homes is None:
             # (every cell the line runs through: a long tunnel's whole line, not its middle cell's)
@@ -3678,20 +3708,20 @@ class _Planner:
         road = str(fid).partition("~lanes")[0]
         items = [it for k in sorted(reg) if k.partition("~lanes")[0] == road for it in reg[k] if it[2] in modes]
         pts = np.asarray(pts, np.float64).reshape(-1, 2)
-        z_out = np.full(len(pts), np.nan)
-        m_out = [None] * len(pts)
+        pick_q = np.full(len(pts), -1, np.int64)
+        pick_j = np.zeros(len(pts), np.int64)
+        pick_t = np.zeros(len(pts))
         if not items:
-            return z_out, m_out
+            return items, list(zip(pick_q.tolist(), pick_j.tolist(), pick_t.tolist()))
         s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(pts, axis=0).T))] if len(pts) > 1 else np.zeros(len(pts))
         w0 = np.searchsorted(s, s - SHAPES_ALONG_M, side="left")
         w1 = np.searchsorted(s, s + SHAPES_ALONG_M, side="right")
         best = np.full(len(pts), np.inf)
         best_at = np.full(len(pts), np.inf)
-        for xy, z, mode in items:
+        for q_it, (xy, _z, _mode, *_e) in enumerate(items):
             if len(xy) < 2:
                 continue
             a, b = np.asarray(xy[:-1], np.float64), np.asarray(xy[1:], np.float64)
-            z = np.asarray(z, np.float64)
             ab = b - a
             L2 = np.maximum((ab * ab).sum(1), 1e-12)
             dn, tn, j = np.empty(len(pts)), np.empty(len(pts)), np.empty(len(pts), np.int64)
@@ -3729,10 +3759,8 @@ class _Planner:
                 continue
             best[take] = along[better]
             best_at[take] = dn[take]
-            z_out[take] = z[j[take]] + (z[j[take] + 1] - z[j[take]]) * tn[take]
-            for n in take.tolist():
-                m_out[n] = mode
-        return z_out, m_out
+            pick_q[take], pick_j[take], pick_t[take] = q_it, j[take], tn[take]
+        return items, list(zip(pick_q.tolist(), pick_j.tolist(), pick_t.tolist()))
 
 
     def _cell_nodes(self, k):
