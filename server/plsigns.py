@@ -4,7 +4,7 @@ from functools import lru_cache
 import hashlib
 import json
 import logging
-import math
+import dmath
 import os
 from pathlib import Path
 
@@ -16,6 +16,7 @@ DATA = Path(__file__).with_name("data") / "pl_signs"
 SOURCES = ("mapillary", "wroclaw", "osm")
 HEIGHT = 2.75
 REACH = 24.0
+JUNCTION_MARGIN = 20.
 
 
 def group(code):
@@ -37,7 +38,7 @@ def supported_codes():
     inventory = json.loads((DATA / "commons.json").read_bytes())
     extra = [code for code, item in ready.items() if code in inventory and code not in base and
              item.get("sha1") == inventory[code]["sha1"] and item.get("group") == group(code) and
-             (root / (group(code) + "_plate.dae")).is_file() and (root / (group(code) + "_face_256.png")).is_file()]
+             (root / (group(code) + "_plate.dae")).is_file() and (root / (group(code) + "_face_256.dds")).is_file()]
     return base + tuple(sorted(extra))
 
 
@@ -79,7 +80,13 @@ def covers(frame, box):
     return bounds is not None and intersects_poland(bounds)
 
 
-def cache_parts(frame=None, box=None, rsigns=True):
+def live_cells(bounds):
+    import mapcells
+    west, south, east, north = bounds
+    return [key for key in mapcells.cells_for_bbox(south, west, north, east) if intersects_poland(key.bounds())]
+
+
+def cache_parts(frame=None, box=None, rsigns=True, md=None, cache_dir=None):
     if not rsigns or not ON:
         return ()
     if box is not None:
@@ -88,11 +95,25 @@ def cache_parts(frame=None, box=None, rsigns=True):
             frame = geodesy.EnuFrame(*frame)
         if not covers(frame, box):
             return ()
-    return (("pl_signs", "roundabout-post-v1", signature(), plmapillary.epoch() if plmapillary.token() else "road-rules"),)
+    live = "road-rules"
+    if plmapillary.token():
+        import plstock
+        live = "bundled"
+        cache_dir = getattr(md, "cache_dir", cache_dir)
+        if cache_dir and box is not None:
+            # Road junction furniture looks 20 m into its neighbour. The post layout
+            # then searches both arms, and tile_rows adds the survey placement reach.
+            bounds = _polish_tile_bounds(frame, box, JUNCTION_MARGIN + 2 * plstock.POST_REACH + REACH)
+            digest = hashlib.sha256()
+            for key in live_cells(bounds):
+                rows = plmapillary.snapshot(key, cache_dir, getattr(md, "fetcher", None))
+                digest.update(json.dumps([list(key), rows], separators=(",", ":")).encode())
+            live = digest.hexdigest()
+    return (("pl_signs", "roundabout-post-v2", signature(), live),)
 
 
 def cell(lon, lat):
-    return math.floor(lon * 100), math.floor(lat * 100)
+    return dmath.floor(lon * 100), dmath.floor(lat * 100)
 
 
 @lru_cache(maxsize=1)
@@ -103,11 +124,11 @@ def border_bands():
     high = np.maximum(edges[:, 1], edges[:, 3])
     # A margin includes all edges within a metre across a band boundary.
     return {i: edges[(low < (i + 1) / 10 + 0.00002) & (high > i / 10 - 0.00002)].T
-            for i in range(math.floor(low.min() * 10), math.floor(high.max() * 10) + 1)}
+            for i in range(dmath.floor(low.min() * 10), dmath.floor(high.max() * 10) + 1)}
 
 
 def inside_poland(lon, lat):
-    edges = border_bands().get(math.floor(lat * 10))
+    edges = border_bands().get(dmath.floor(lat * 10))
     if edges is None:
         return False
     ax, ay, bx, by = edges
@@ -134,7 +155,7 @@ def intersects_poland(bounds):
     west, south, east, north = bounds
     if inside_poland((west + east) / 2, (south + north) / 2):
         return True
-    for band in range(math.floor(south * 10), math.floor(north * 10) + 1):
+    for band in range(dmath.floor(south * 10), dmath.floor(north * 10) + 1):
         edges = border_bands().get(band)
         if edges is None:
             continue
@@ -159,15 +180,15 @@ def index():
         for ident, lon, lat, code, angle in records:
             if code not in allowed:
                 continue
-            gx, gy = math.floor(lon * 10000), math.floor(lat * 10000)
+            gx, gy = dmath.floor(lon * 10000), dmath.floor(lat * 10000)
             nearby = (item for i in range(gx - 1, gx + 2) for j in range(gy - 1, gy + 2)
                       for item in seen.get((i, j, code), ()))
             def same(other):
                 ox, oy, a, src = other
                 if src == source or (a is not None and angle is not None and abs((angle - a + 180) % 360 - 180) > 30):
                     return False
-                dx = (lon - ox) * 111320 * math.cos(math.radians(lat))
-                return math.hypot(dx, (lat - oy) * 111320) < 2.0
+                dx = (lon - ox) * 111320 * dmath.cos(dmath.radians(lat))
+                return dmath.hypot(dx, (lat - oy) * 111320) < 2.0
             if any(same(item) for item in nearby):
                 continue
             cells[cell(lon, lat)].append((lon, lat, group(code), angle, ident if source == "mapillary" else None))
@@ -209,7 +230,7 @@ def placement(point, angle, segments, measured=False):
     deltas = offsets - along[:, None] * units
     squared = (deltas * deltas).sum(axis=1)
     i = squared.argmin()
-    distance = math.sqrt(squared[i])
+    distance = dmath.sqrt(squared[i])
     if distance >= REACH:
         return None
     delta, unit, half, oneway = deltas[i], units[i], widths[i], directions[i]
@@ -226,11 +247,11 @@ def placement(point, angle, segments, measured=False):
         else:
             return None
     else:
-        r = math.radians(angle)
-        travel = np.array([-math.sin(r), -math.cos(r)])
+        r = dmath.radians(angle)
+        travel = np.array([-dmath.sin(r), -dmath.cos(r)])
     if distance < half + 0.45:
         side = lateral if abs(lateral) >= 0.8 else float(np.dot(travel, unit))
-        point = foot + right * math.copysign(half + 0.45, side)
+        point = foot + right * dmath.copysign(half + 0.45, side)
     return point, travel
 
 
@@ -247,13 +268,10 @@ def tile_rows(frame, box, roads, elev, cache_dir=None, fetcher=None):
     records = [r for i in range(a, c + 1) for j in range(b, d + 1) for r in index().get((i, j), ())
                if west <= r[0] <= east and south <= r[1] <= north]
     if cache_dir and fetcher is not None and intersects_poland((west, south, east, north)):
-        import mapcells
         by_id = {r[4]: r for r in records if r[4]}
         local = [r for r in records if r[4] is None]
-        for key in mapcells.cells_for_bbox(south, west, north, east):
-            if not intersects_poland(key.bounds()):
-                continue
-            for ident, lng, lat_, value in plmapillary.fetch_cell(key, cache_dir, fetcher):
+        for key in live_cells(bounds):
+            for ident, lng, lat_, value in plmapillary.snapshot(key, cache_dir, fetcher):
                 if not (west <= lng <= east and south <= lat_ <= north):
                     continue
                 code = plmapillary.mapillary_code(value)
@@ -264,7 +282,7 @@ def tile_rows(frame, box, roads, elev, cache_dir=None, fetcher=None):
                     continue
                 name = group(code)
                 match = next((r for r in local if r[2] == name and
-                              math.hypot((r[0]-lng)*111320*math.cos(math.radians(lat_)),
+                              dmath.hypot((r[0]-lng)*111320*dmath.cos(dmath.radians(lat_)),
                                          (r[1]-lat_)*111320) < 2), None)
                 if match is not None:
                     local.remove(match)
@@ -294,9 +312,9 @@ def tile_rows(frame, box, roads, elev, cache_dir=None, fetcher=None):
         if not inside_poland(float(lo[0]), float(la[0])):
             continue
         ground_points.append((la[0], lo[0]))
-        fx, fy = float(ty), float(-tx)
+        fx, fy = round(float(ty), 6), round(float(-tx), 6)
         rows.append([guardrails.polish_groups().index(name), round(float(x), 3), round(float(y), 3), 0.,
-                     round(math.degrees(math.atan2(fy, fx)), 2), 0., HEIGHT, 0., fx, fy, 0., -fy, fx, 0., 0., 0., 1.])
+                     round(dmath.degrees(dmath.atan2(fy, fx)), 2), 0., HEIGHT, 0., fx, fy, 0., -fy, fx, 0., 0., 0., 1.])
     if rows and elev is not None:
         la, lo = np.asarray(ground_points).T
         heights = frame.geodetic_to_enu(la, lo, elev(la, lo))[2]
@@ -312,7 +330,7 @@ def road_layer(frame, box, roads, elev, md, props, guardrail_rows, urban=None, w
     import geotiles
     import plstock
     # Junction furniture may extend 20 m into the next tile.
-    pad = 20
+    pad = JUNCTION_MARGIN
     window = (box[0]-pad, box[1]-pad, box[2]+pad, box[3]+pad)
     try:
         source = getattr(md, "highway_signs", None)

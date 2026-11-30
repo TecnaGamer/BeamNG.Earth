@@ -47,6 +47,7 @@ import mapdata as mapdatamod
 import mappedpoles
 import netfetch
 import plancache
+import plmapillary
 import roadwidth as roadwidthmod
 import roadwear
 import seacarve as seacarvemod
@@ -1444,6 +1445,7 @@ def roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, b
 STACK_DUMP_S = float(os.environ.get("BNGE_STACK_DUMP_S", "") or 75.0)   # s before a slow tile's stacks go to the log
 
 
+@plmapillary.build_inputs()
 def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, mph=True, country=None, dirs=False,
                rsigns=False, dej=False, towns_on=False):
     """signstream.build_tile here: the highway signs of a road tile the mod has (from cody196's PR #363), in a road
@@ -1467,7 +1469,7 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     import plsigns
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
-                    ("rules", _ground_rules()), *_radar_key(), *de, *plsigns.cache_parts((lat, lon), roadsmod_tile_bbox(tx, ty), rsigns))
+                    ("rules", _ground_rules()), *_radar_key(), *de, *plsigns.cache_parts((lat, lon), roadsmod_tile_bbox(tx, ty), rsigns, _s.md))
     return _revisit_tile("signs", k, aid, tx, ty, out_dir, vfs_dir, f"signs_{aid}_{tx}_{ty}.json",
                          lambda: _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country,
                                              dirs, rsigns, dej, towns_on),
@@ -1521,6 +1523,7 @@ def _radar_key():
     return (() if sig is None else (sig,)) + droprails.key()
 
 
+@plmapillary.build_inputs()
 def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
                        gas_stations, buried, lamp_region, country=None, pole_profile=None, de_junctions=False, towns_on=False, wear=None, rsigns=True):
     import revisit
@@ -1540,7 +1543,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
-                    bool(de_junctions), *de, *plsigns.cache_parts((lat, lon), roadsmod_tile_bbox(tx, ty), rsigns))     # (the German junction parts last)
+                    bool(de_junctions), *de, *plsigns.cache_parts((lat, lon), roadsmod_tile_bbox(tx, ty), rsigns, _s.md))     # (the German junction parts last)
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
                     **cliff_settings.cache_options,
@@ -2689,10 +2692,11 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)
                        ("rules", _ground_rules() if rules is None else rules),
                        _nyc_key(tile.frame, tile.box, cache_dir) if buildings else None,
-                       *plsigns.cache_parts(tile.frame, tile.box, rsigns),
+                       *plsigns.cache_parts(tile.frame, tile.box, rsigns, getattr(_s, 'md', None), cache_dir),
                        *deck_key, bool(de_junctions), *de)     # (the German junction parts last)
 
 
+@plmapillary.build_inputs()
 def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations, buried=0.0, lamp_region=None,
                  country=None, scratch_vfs="/x", pole_profile=None, wait_gaps=False, de_junctions=False, towns_on=False, wear=None, rsigns=True):
     """Saved areas' world phase (areas.py, the user 2026-10-29: "pre generate along a route or area"): geotile (gx, gy)'s
@@ -2762,6 +2766,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
 
+@plmapillary.build_inputs()
 def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings, left_hand,
                       mph, q, gas_stations, buried=0.0, lamp_region=None, country=None, pole_profile=None,
                       de_junctions=False, towns_on=False, wear=None, rsigns=True):
@@ -2801,6 +2806,7 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
 
 
 @profile_step('Road geometry')
+@plmapillary.build_inputs()
 def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried, lamp_region,
                  country, pole_profile=None, de_junctions=False, towns_on=False, wear=None, rsigns=True):
     """Geotile (gx, gy)'s content (_write_geo_content), from the revisit cache (kind "roadsg": its key, settings and
@@ -3778,6 +3784,7 @@ def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
     return path, dict(info, h=digest, names=files)
 
 
+@plmapillary.build_inputs()
 def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
               gas_stations, buried=0.0, lamp_region=None, country=None, content=True, skin=True, exact=None, pole_profile=None,
               de_junctions=False, towns_on=False, wear=None, rsigns=True, deck_follow=None):

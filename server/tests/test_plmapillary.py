@@ -72,6 +72,26 @@ class PolishMapillary(unittest.TestCase):
                 self.assertEqual(render(lat, lon), [])
             self.assertEqual(len(calls), 2)
 
+    def test_key_and_placement_share_cell_snapshot(self):
+        lat, lon = 53.69, 17.56
+        frame = geodesy.EnuFrame(lat, lon)
+        box = (-20., -20., 20., 20.)
+        key = mapcells.cell_of(lat, lon)
+        first = [["one", lon, lat, "regulatory--maximum-speed-limit-50--g1"]]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(api, "token", return_value="test"), \
+                mock.patch.object(plsigns, "ON", True), mock.patch.object(plsigns, "index", return_value={}), \
+                mock.patch.object(plsigns, "live_cells", return_value=[key]), \
+                mock.patch.object(api, "fetch_cell", side_effect=[first, []]) as fetch:
+            md = SimpleNamespace(cache_dir=tmp, fetcher=object())
+            with api.build_inputs():
+                before = plsigns.cache_parts(frame, box, md=md)
+                with api.build_inputs():
+                    self.assertEqual(len(plsigns.tile_rows(frame, box, [], None, tmp, md.fetcher)), 1)
+                fetch.assert_called_once()
+            with api.build_inputs():
+                self.assertNotEqual(plsigns.cache_parts(frame, box, md=md), before)
+                self.assertEqual(plsigns.tile_rows(frame, box, [], None, tmp, md.fetcher), [])
+
     def test_verified_extra_model_is_available_after_preparation(self):
         from PIL import Image
         with tempfile.TemporaryDirectory() as tmp:
@@ -97,7 +117,7 @@ class PolishMapillary(unittest.TestCase):
                 root = plsignart.folder(user)
                 self.assertEqual(raw, (root / "D-1.svg").read_bytes())
                 self.assertTrue((root / "pl_d_1_plate.dae").is_file())
-                with Image.open(root / "pl_d_1_face_256.png") as face:
+                with Image.open(root / "pl_d_1_face_256.dds") as face:
                     self.assertEqual(face.size, (256, 256))
                 self.assertIn("pl_d_1", json.loads((root / "extra.materials.json").read_bytes()))
                 (root / "extra.materials.json").write_text("{}")

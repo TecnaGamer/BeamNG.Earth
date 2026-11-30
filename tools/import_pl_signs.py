@@ -7,8 +7,6 @@ import math
 import os
 from pathlib import Path
 import re
-from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 ART = ROOT / "tools/sign_art/pl/sources.json"
@@ -66,9 +64,11 @@ def graph_features(bbox, token):
     west, south, east, north = bbox
     if not (-180 <= west < east <= 180 and -90 <= south < north <= 90):
         raise ValueError("Expected west south east north")
+    import netfetch
+    fetcher = netfetch.default_fetcher()
+
     def read(url):
-        with urlopen(Request(url, headers={"Authorization": "OAuth " + token}), timeout=40) as response:
-            return json.load(response)
+        return json.loads(fetcher.get(url, headers={"Authorization": "OAuth " + token}, max_bytes=4 << 20).body)
     for f in read_pages(bbox, read):
         yield {"geometry": f.get("geometry"), "properties": f}
 

@@ -93,6 +93,13 @@ class PolishDefaults(unittest.TestCase):
         layout = plstock.roundabout_layout(entries[:1], [stop], self.frame, self.ground)
         self.assertCountEqual([groups[r[0]] for r in layout.rows], ["pl_c_12", "pl_b_20"])
 
+    def test_serialized_post_basis(self):
+        import json
+        layout = plstock.roundabout_layout([[None, 0., 0., 2., 17.]], [], self.frame, None)
+        self.assertEqual(json.dumps(layout.rows, separators=(",", ":")).encode(),
+                         b"[[144,0.0,0.0,2.0,17.0,0.0,3.6,0.0,0.956305,0.292372,0.0,"
+                         b"-0.292372,0.956305,0.0,0.0,0.0,1.0]]")
+
     def test_combined_model_contains_one_post_and_separated_fronts(self):
         directory = Path(__file__).resolve().parents[2] / "mod/beamng_earth/levels/beamng_earth/art/shapes/beamngEarth/pl_signs"
         def geometry(name):

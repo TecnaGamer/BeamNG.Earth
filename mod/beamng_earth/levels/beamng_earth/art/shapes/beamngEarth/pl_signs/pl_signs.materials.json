@@ -8,7 +8,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_1_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_1_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -33,7 +33,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_11_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_11_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -58,7 +58,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_11a_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_11a_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -83,7 +83,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_12a_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_12a_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -108,7 +108,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_12b_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_12b_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -133,7 +133,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_12c_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_12c_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -158,7 +158,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_14_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_14_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -183,7 +183,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_16_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_16_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -208,7 +208,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_17_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_17_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -233,7 +233,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_18b_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_18b_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -258,7 +258,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_2_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_2_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -283,7 +283,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_24_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_24_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -308,7 +308,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_29_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_29_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -333,7 +333,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_3_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_3_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -358,7 +358,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_30_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_30_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -383,7 +383,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_4_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_4_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -408,7 +408,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_5_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_5_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -433,7 +433,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_6a_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_6a_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -458,7 +458,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_6b_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_6b_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -483,7 +483,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_6c_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_6c_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -508,7 +508,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_7_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_7_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -533,7 +533,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_8_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_a_8_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -558,7 +558,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_1_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_1_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -583,7 +583,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_16_3_5m_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_16_3_5m_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -608,7 +608,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_18_3_5t_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_18_3_5t_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -633,7 +633,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_2_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_2_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -658,7 +658,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_20_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_20_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -683,7 +683,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_21_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_21_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -708,7 +708,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_22_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_22_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -733,7 +733,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_23_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_23_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -758,7 +758,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_25_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_25_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -783,7 +783,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_33_20_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_33_20_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -808,7 +808,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_33_30_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_33_30_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -833,7 +833,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_33_50_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_33_50_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -858,7 +858,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_35_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_35_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -883,7 +883,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_42_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_42_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -908,7 +908,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_9_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_b_9_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -933,7 +933,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_c_12_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_c_12_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -958,7 +958,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_c_16_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_c_16_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -983,7 +983,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_c_2_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_c_2_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1008,7 +1008,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_c_9_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_c_9_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1033,7 +1033,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_1_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_1_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1058,7 +1058,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_15_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_15_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1083,7 +1083,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_2_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_2_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1108,7 +1108,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_3_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_3_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1133,7 +1133,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_40_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_40_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1158,7 +1158,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_41_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_41_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1183,7 +1183,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_42_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_42_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1208,7 +1208,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_43_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_43_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1233,7 +1233,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_6_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_6_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1258,7 +1258,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_6a_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_6a_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1283,7 +1283,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_6b_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_d_6b_face_256.dds",
         "baseColorFactor": [
           1,
           1,
@@ -1308,7 +1308,7 @@
     "alphaRef": 1,
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_f_12a_face_256.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/pl_signs/pl_f_12a_face_256.dds",
         "baseColorFactor": [
           1,
           1,

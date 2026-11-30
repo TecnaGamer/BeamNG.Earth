@@ -7,9 +7,8 @@ from pathlib import Path
 import re
 import tempfile
 import time
-from urllib.error import HTTPError, URLError
+import netfetch
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
 
 import plmapillary
 
@@ -22,12 +21,7 @@ def folder(user_dir):
 
 
 def download(url):
-    request = Request(url, headers={"User-Agent": "BeamNG.Earth sign art preparation/1.0 (personal mod)"})
-    with urlopen(request, timeout=12) as response:
-        data = response.read(6 * 1024 * 1024 + 1)
-    if len(data) > 6 * 1024 * 1024:
-        raise ValueError("File too large")
-    return data
+    return netfetch.default_fetcher().get(url, max_bytes=6 << 20).body
 
 
 def provenance(code, entry):
@@ -58,7 +52,7 @@ def prepare(user_dir, originals=None):
 
 
 def _prepare(root, originals):
-    from build_pl_signs import make_model, material
+    from build_pl_signs import make_model, material, write_face_dds
     inventory = json.loads((plmapillary.DATA / "commons.json").read_bytes())
     bundled = set(json.loads((plmapillary.DATA / "catalog.json").read_bytes()))
     registry = root / "ready.json"
@@ -71,6 +65,17 @@ def _prepare(root, originals):
         plmapillary.atomic_write(root / "extra.materials.json", json.dumps(mats).encode())
 
     if ready:
+        from PIL import Image
+        for code, item in ready.items():
+            if code not in inventory:
+                continue
+            name = "pl_" + code.lower().replace("-", "_").replace(".", "_") + "_face_256"
+            dds, png = root / (name + ".dds"), root / (name + ".png")
+            if not dds.exists() and png.is_file():
+                with tempfile.TemporaryDirectory(dir=root) as tmp, Image.open(png) as image:
+                    staged = Path(tmp) / dds.name
+                    write_face_dds(staged, image.convert("RGBA"))
+                    os.replace(staged, dds)
         update_materials()  # Refresh previously built faces even if Commons is unavailable.
     wanted = set(plmapillary.classes().values())
     wanted.update(code for code in inventory if code.startswith("B-33-"))
@@ -89,7 +94,7 @@ def _prepare(root, originals):
             continue
         name = "pl_" + code.lower().replace("-", "_").replace(".", "_")
         if ready.get(code, {}).get("sha1") == inventory[code]["sha1"] and all(
-                (root / (name + suffix)).is_file() for suffix in ("_plate.dae", "_face_256.png")):
+                (root / (name + suffix)).is_file() for suffix in ("_plate.dae", "_face_256.dds")):
             continue
         try:
             local = None
@@ -122,20 +127,16 @@ def _prepare(root, originals):
             print("Gotowy model:", code, flush=True)
             if not local:
                 time.sleep(1)
-        except HTTPError as exc:
-            if exc.code == 429:
-                delay = exc.headers.get("Retry-After", "600")
-                delay = int(delay) if delay.isdigit() else 600
+        except netfetch.FetchError as exc:
+            if exc.status == 429:
+                delay = exc.retry_after or 600
                 plmapillary.atomic_write(pause, str(time.time() + delay).encode())
                 print("Wikimedia ograniczyla pobieranie. Uruchom przygotowanie modeli ponownie pozniej.")
                 break
-            if exc.code in (403, 500, 502, 503, 504):
-                print("Serwer Wikimedia jest niedostepny (HTTP %s)." % exc.code)
+            if exc.status in (None, 403, 500, 502, 503, 504):
+                print("Serwer Wikimedia jest niedostepny (HTTP %s)." % exc.status)
                 break
-            print("Pominieto", code, "HTTP", exc.code)
-        except URLError:
-            print("Brak polaczenia z Wikimedia. Mozesz wznowic pobieranie pozniej.")
-            break
+            print("Pominieto", code, "HTTP", exc.status)
         except (ValueError, KeyError, IndexError) as exc:
             print("Pominieto", code, str(exc))
     print("Modele w paczce:", len(bundled), "| Dodatkowe przygotowane:", len(ready))

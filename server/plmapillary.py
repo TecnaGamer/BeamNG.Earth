@@ -1,5 +1,7 @@
 """Mapillary traffic signs for the area being streamed. The access token stays on this computer."""
 from functools import lru_cache
+from contextlib import contextmanager
+from contextvars import ContextVar
 import getpass
 import json
 import logging
@@ -115,25 +117,57 @@ def epoch():
     return time.strftime("%Y-%m", time.gmtime())
 
 
+_pinned = ContextVar("pl_sign_cells", default=None)
+
+
+@contextmanager
+def build_inputs():
+    if _pinned.get() is not None:
+        yield
+        return
+    reset = _pinned.set({})
+    try:
+        yield
+    finally:
+        _pinned.reset(reset)
+
+
+def snapshot(key, cache_dir, fetcher):
+    pinned = _pinned.get()
+    cache_key = (cache_dir, key)
+    if pinned is not None and cache_key in pinned:
+        return pinned[cache_key]
+    rows = fetch_cell(key, cache_dir, fetcher)
+    frozen = None if rows is None else tuple(sorted(tuple(row) for row in rows))
+    if pinned is not None:
+        pinned[cache_key] = frozen
+    return frozen
+
+
+def _saved_cell(path):
+    try:
+        stored = json.loads(path.read_bytes())
+        rows = stored["rows"]
+        if isinstance(stored["epoch"], str) and isinstance(rows, list) and all(isinstance(row, list) and len(row) == 4 and
+                isinstance(row[0], str) and isinstance(row[3], str) and
+                all(isinstance(v, (int, float)) and math.isfinite(v) for v in row[1:3]) for row in rows):
+            return stored["epoch"], rows
+    except (OSError, KeyError, TypeError, ValueError):
+        pass
+    return None, []
+
+
 def fetch_cell(key, cache_dir, fetcher):
     global _retry_after
     import revisit
     path = Path(cache_dir) / "pl-mapillary-v1" / str(key.z) / str(key.x) / f"{key.y}.json"
     month = epoch()
     with _locks[hash(key) % len(_locks)]:
-        old = []
-        try:
-            stored = json.loads(path.read_bytes())
-            rows = stored["rows"]
-            if not isinstance(rows, list) or not all(isinstance(row, list) and len(row) == 4 and
-                    isinstance(row[0], str) and isinstance(row[3], str) and
-                    all(isinstance(v, (int, float)) and math.isfinite(v) for v in row[1:3]) for row in rows):
-                raise ValueError("Invalid cached rows")
-            old = rows
-            if stored["epoch"] == month:
-                return old
-        except (OSError, KeyError, TypeError, ValueError):
-            pass
+        stamp, old = _saved_cell(path)
+        if stamp == month:
+            return old
+        if fetcher is None:
+            return None  # disk-only probe: a worker resolves a missing or expired cell
         if fetcher.offline_flag or time.monotonic() < _retry_after:
             revisit.fault(here=True)
             return old
@@ -158,7 +192,16 @@ def fetch_cell(key, cache_dir, fetcher):
                 ident = str(f["id"])
                 rows[ident] = [ident, lon, lat, value]
             result = list(rows.values())
-            atomic_write(path, json.dumps({"epoch": month, "rows": result}, separators=(",", ":")).encode())
+            # Concurrent workers may finish different pages. Use the first complete
+            # snapshot published for this refresh period in every layer.
+            import xproc
+            with xproc._guard(path) as guard:
+                if not guard.ok:
+                    raise OSError("Mapillary cell publication busy")
+                stamp, winner = _saved_cell(path)
+                if stamp is not None and stamp >= month:
+                    return winner
+                atomic_write(path, json.dumps({"epoch": month, "rows": result}, separators=(",", ":")).encode())
             return result
         except (OSError, ValueError) as exc:
             revisit.fault(here=True)

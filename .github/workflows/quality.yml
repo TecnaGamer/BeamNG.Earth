@@ -107,6 +107,9 @@ jobs:
         run: python -m unittest -q test_fast.RequireTest.test_shipped_kernel_meets_server_calls
       - name: Build required native kernels
         run: python tools/build_native.py
+      - name: Check serialized Polish sign orientation against the shared byte fixture
+        working-directory: server/tests
+        run: python -m unittest test_plstock.PolishDefaults.test_serialized_post_basis
       - name: Foundation regression and package gate
         run: python tools/quality_gate.py
       - uses: actions/upload-artifact@v7

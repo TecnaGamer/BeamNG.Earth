@@ -1,7 +1,7 @@
 """Use the same Polish sign artwork for measured signs and the project's generated sign layers."""
 from collections import defaultdict
 from functools import lru_cache
-import math
+import dmath
 import os
 from pathlib import Path
 import sys
@@ -30,11 +30,11 @@ POST_REACH = 20.  # Allow for a detection upstream of the generated shoulder poi
 
 def approach_distance(row, x, y, yaw, reach, lateral, angle):
     dx, dy = row[1] - x, row[2] - y
-    a = math.radians(yaw)
-    if abs((row[4] - yaw + 180) % 360 - 180) > angle or abs(dx*math.cos(a) + dy*math.sin(a)) > lateral:
-        return math.inf
-    distance = math.hypot(dx, dy)
-    return distance if distance <= reach else math.inf
+    a = dmath.radians(yaw)
+    if abs((row[4] - yaw + 180) % 360 - 180) > angle or abs(dx*dmath.cos(a) + dy*dmath.sin(a)) > lateral:
+        return dmath.inf
+    distance = dmath.hypot(dx, dy)
+    return distance if distance <= reach else dmath.inf
 
 
 def in_country(frame, x, y):
@@ -55,7 +55,7 @@ class Nearby:
         # Roundabout warning, mandatory circulation and yield are separate controls.
         name = plsigns.group(code)
         if code in ("A-7", "C-12", "B-20") and any(
-                math.isfinite(approach_distance(r, x, y, yaw, POST_REACH, 4., 40.))
+                dmath.isfinite(approach_distance(r, x, y, yaw, POST_REACH, 4., 40.))
                 for r in self.items.get(POST, ())):
             return True
         groups = ("pl_a_7", "pl_b_20") if code in ("A-7", "B-20") else (name,)
@@ -63,7 +63,7 @@ class Nearby:
             groups = [g for g in self.items if g.startswith("pl_b_33_")]
         for g in groups:
             for r in self.items.get(g, ()):
-                if math.isfinite(approach_distance(r, x, y, yaw, MATCH_M, 2.5, 30.)):
+                if dmath.isfinite(approach_distance(r, x, y, yaw, MATCH_M, 2.5, 30.)):
                     return True
         return False
 
@@ -121,21 +121,21 @@ def roundabout_layout(entries, observed, frame, elev):
             remaining.append(row)
             continue
         dist, i = min(((approach_distance(a, row[1], row[2], row[4], POST_REACH, 4., 40.), i)
-                       for i, a in enumerate(anchors)), default=(math.inf, -1))
-        if not math.isfinite(dist) and row[0] == priority:
+                       for i, a in enumerate(anchors)), default=(dmath.inf, -1))
+        if not dmath.isfinite(dist) and row[0] == priority:
             # Two plates at one surveyed spot can inherit different headings from neighbouring road segments.
             dist, i = min(((approach_distance(r, row[1], row[2], row[4], 3., 3., 65.), j)
                            for j, hits in enumerate(assignments) for r in hits if r[0] == circle),
-                          default=(math.inf, -1))
-        if not math.isfinite(dist) and row[0] == circle:
+                          default=(dmath.inf, -1))
+        if not dmath.isfinite(dist) and row[0] == circle:
             # A detection snapped to the circulating road can face across its own approach.
             # Accept a wider bearing only when there is one plausible incoming arm.
             close = sorted((approach_distance(a, row[1], row[2], row[4], 14., 9., 65.), j)
                            for j, a in enumerate(entries))
-            if close and math.isfinite(close[0][0]) and (len(close) == 1 or close[1][0] - close[0][0] > 4.):
+            if close and dmath.isfinite(close[0][0]) and (len(close) == 1 or close[1][0] - close[0][0] > 4.):
                 dist, i = close[0]
                 use_arm_pose.add(i)
-        if math.isfinite(dist):
+        if dmath.isfinite(dist):
             assignments[i].append(row)
         elif row[0] == circle:
             anchors.append(row)
@@ -150,11 +150,11 @@ def roundabout_layout(entries, observed, frame, elev):
         if stops:
             remaining.append(stops[0])
         at = min((r for r in hits if r[0] != stop),
-                 key=lambda r: (r[0] != circle, math.hypot(r[1]-anchor[1], r[2]-anchor[2])),
+                 key=lambda r: (r[0] != circle, dmath.hypot(r[1]-anchor[1], r[2]-anchor[2])),
                  default=anchor)
         x, y, z, yaw = (anchor if i in use_arm_pose else at)[1:5]
-        a = math.radians(yaw)
-        fx, fy = math.cos(a), math.sin(a)
+        a = dmath.radians(yaw)
+        fx, fy = round(dmath.cos(a), 6), round(dmath.sin(a), 6)
         group, height = (circle, plsigns.HEIGHT) if stops else (pair, 3.6)
         row = [group, x, y, z if z is not None else 0., yaw, 0., height, 0., fx, fy, 0., -fy, fx, 0., 0., 0., 1.]
         remaining.append(row)
@@ -271,7 +271,7 @@ def template(code):
 def replacement(code, row, origin, mount=None):
     pos, triangles, uv, mats, indices, bottom = template(code)
     x, y, zg, zr, tx, ty = row[:6]
-    length = math.hypot(tx, ty)
+    length = dmath.hypot(tx, ty)
     tx, ty = tx / length, ty / length
     px, py, pz = pos.T
     dz = 0 if mount is None else max(zg + 1.2, zr + mount) - zg - bottom
@@ -289,7 +289,7 @@ def split(frame, signs, table, codes, nearby, origin, stacked=False):
         if not code or not in_country(frame, s[0], s[1]):
             keep.append(i)
             continue
-        yaw = math.degrees(math.atan2(-s[2], s[3]))
+        yaw = dmath.degrees(dmath.atan2(-s[2], s[3]))
         if nearby.matched(code, s[0], s[1], yaw):
             continue
         if code not in ready:

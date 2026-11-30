@@ -56,7 +56,8 @@ class PolishSigns(unittest.TestCase):
                 self.assertEqual({t.get("material") for t in triangles}, {g+"-mat", "bne_cable_steel-mat"})
                 texture = ROOT / "mod/beamng_earth" / materials[g]["Stages"][0]["baseColorMap"].lstrip("/")
                 with Image.open(texture) as face:
-                    self.assertEqual(face.format, "PNG")
+                    self.assertEqual(face.format, "DDS")
+                    self.assertEqual(int.from_bytes(texture.read_bytes()[28:32], "little"), 9)
                     self.assertEqual(face.mode, "RGBA")
                     self.assertEqual(face.size, (256, 256))
                     self.assertEqual(face.getchannel("A").getextrema(), (0, 255))
@@ -73,6 +74,29 @@ class PolishSigns(unittest.TestCase):
                     filled = np.asarray(mask) > 0
                     opaque = np.asarray(face.getchannel("A")) > 127
                     self.assertGreater((filled & opaque).sum() / (filled | opaque).sum(), 0.987)
+
+    def test_dds_format_and_complete_mip_chain(self):
+        from build_pl_signs import write_face_dds
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "face.dds"
+            for alpha, fourcc, block in [(255, b"DXT1", 8), (100, b"DXT5", 16)]:
+                write_face_dds(path, Image.new("RGBA", (256, 256), (20, 60, 180, alpha)))
+                data = path.read_bytes()
+                self.assertEqual(data[84:88], fourcc)
+                self.assertEqual(int.from_bytes(data[28:32], "little"), 9)
+                self.assertEqual(len(data), 128 + block * sum(max(1, (256 >> n) // 4)**2 for n in range(9)))
+
+    def test_importer_stops_at_http_redirect(self):
+        import netfetch
+        from test_netfetch import FakeTransport
+        transport = FakeTransport(script={"map_features": [(302, {"Location": "https://other.invalid/"}, b"", 0.)]})
+        fetcher = netfetch.Fetcher(transport=transport)
+        with mock.patch.object(netfetch, "default_fetcher", return_value=fetcher), self.assertRaises(netfetch.FetchError):
+            list(importer.graph_features((17., 52., 17.1, 52.1), "test-only"))
+        self.assertEqual(len(transport.calls), 1)
+        self.assertTrue(transport.calls[0][1].startswith("https://graph.mapillary.com/"))
+        self.assertEqual(transport.calls[0][2]["Authorization"], "OAuth test-only")
 
     def test_exact_variants(self):
         self.assertEqual(importer.osm_code({"traffic_sign": "stop"}), "B-20")

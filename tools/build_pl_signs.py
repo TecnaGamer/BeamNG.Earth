@@ -2,6 +2,7 @@
 import hashlib
 import io
 import json
+import struct
 from pathlib import Path
 
 import npyfirst  # noqa: F401
@@ -48,6 +49,27 @@ def outline_of(mask):
     return np.asarray(hull, dtype=float) + 0.5, missing.sum() > 0.006 * mask.sum()
 
 
+def write_face_dds(path, image):
+    """Write a full mip chain using BC1 for opaque faces and BC3 for alpha."""
+    fmt = "DXT1" if image.getchannel("A").getextrema()[0] == 255 else "DXT5"
+    levels = []
+    while True:
+        buf = io.BytesIO()
+        image.save(buf, format="DDS", pixel_format=fmt)
+        data = buf.getvalue()
+        if not levels:
+            header = bytearray(data[:128])
+        levels.append(data[128:])
+        if image.size == (1, 1):
+            break
+        image = image.resize(tuple(max(1, n // 2) for n in image.size), Image.Resampling.BOX)
+    struct.pack_into("<I", header, 8, struct.unpack_from("<I", header, 8)[0] | 0x20000)  # DDSD_MIPMAPCOUNT
+    struct.pack_into("<I", header, 20, len(levels[0]))
+    struct.pack_into("<I", header, 28, len(levels))
+    struct.pack_into("<I", header, 108, 0x401008)  # TEXTURE | COMPLEX | MIPMAP
+    path.write_bytes(header + b"".join(levels))
+
+
 def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
     path = art / (code + ".svg")
     if hashlib.sha256(path.read_bytes()).hexdigest() != source["sha256"]:
@@ -62,7 +84,7 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
     group = "pl_" + code.lower().replace("-", "_").replace(".", "_")
     # Downsample the whole viewport. Keep the original mesh and UV coordinate grid.
     if assembly is None:
-        canvas.resize((256, 256), Image.Resampling.BOX).save(out / (group + "_face_256.png"))
+        write_face_dds(out / (group + "_face_256.dds"), canvas.resize((256, 256), Image.Resampling.BOX))
 
     mask = np.uint8(np.asarray(face.getchannel("A")) > 127)
     ring, rectangular_strips = outline_of(mask)
@@ -123,7 +145,7 @@ def make_model(code, source, art=ART, out=OUT, *, assembly=None, plate_lift=0.):
 def material(group, vfs=VFS):
     return {"name": group, "mapTo": group, "class": "Material", "version": 1.5,
             "alphaTest": True, "alphaRef": 1,
-            "Stages": [{"baseColorMap": f"/{vfs}/{group}_face_256.png",
+            "Stages": [{"baseColorMap": f"/{vfs}/{group}_face_256.dds",
                         "baseColorFactor": [1, 1, 1, 1], "roughnessFactor": 0.6,
                         "metallicFactor": 0, "retroreflectivity": 0.35}, {}, {}, {}]}
 

@@ -21,23 +21,29 @@ def test_cold_content_publishes_geometry_and_town_texture(tmp_path, face):
         files = {"road.cdae": b"geometry", names["inputs"]: b"inputs"}
         doc = {"road": {"shape": vfs + "/road.cdae"}}
         if face:
-            files["town.png"] = b"town texture"
-            doc["towns"] = [{"texture": vfs + "/town.png"}]
+            files["town.dds"] = b"town texture"
+            doc["towns"] = [{"texture": vfs + "/town.dds"}]
         for name, data in files.items():
             Path(private, name).write_bytes(data)
         Path(private, names["json"]).write_text(json.dumps(doc, separators=(",", ":")))
         return vfs + "/" + names["json"], 1, {}
     with patch.object(bw, "_s", SimpleNamespace(cache_dir=str(tmp_path))), \
-         patch.object(bw, "_geo_content_key", return_value="fixture"), \
+         patch.object(bw, "_geo_content_key", return_value="abcd1234"), \
          patch.object(bw, "_frame_grader", return_value=None), \
          patch.object(bw, "_tile_parts", return_value=props), \
          patch.object(bw, "_write_geo_content", side_effect=write), \
-         patch.object(revisit, "load", return_value=None), patch.object(revisit, "ON", False):
+         patch.object(bw, "_md_versions", return_value=()), patch.object(revisit, "ON", True):
         result = bw._geo_content(gx, gy, 15, str(out), vfs, True, False, False, False, 0., None, "PL", towns_on=face)
+        replay = tmp_path / "replay"
+        replay.mkdir()
+        with patch.object(bw, "_tile_parts", side_effect=AssertionError("unexpected rebuild")):
+            cached = bw._geo_content(gx, gy, 15, str(replay), vfs, True, False, False, False, 0., None, "PL", towns_on=face)
+        assert cached[1:] == result[1:]
+        assert {f.name: f.read_bytes() for f in out.iterdir()} == {f.name: f.read_bytes() for f in replay.iterdir()}
     assert result[1] == 1
     assert (out / "road.cdae").read_bytes() == b"geometry"
     assert (out / names["inputs"]).read_bytes() == b"inputs"
     assert (out / names["json"]).exists()
     if face:
-        assert (out / "town.png").read_bytes() == b"town texture"
+        assert (out / "town.dds").read_bytes() == b"town texture"
     assert not list(tmp_path.glob(".roadsg-*"))
