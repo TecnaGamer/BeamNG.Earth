@@ -1,6 +1,6 @@
 """Step 9 of the 3D solve: the solve in the build, what _Planner._shape_region gives a map cell.
 
-    cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow)]}  a cell's heights (outputs' form), blended from the
+    cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow[, deck])]}  a cell's heights (outputs' form), from the
                                                                     blocks, and what its sides are narrowed by (shoulders)
     block(planner, bx, by) -> Block                             one block of the planning frame's grid, solved once
 
@@ -261,9 +261,41 @@ def cell_box(planner, home):
     return xy.min(0), xy.max(0)
 
 
+DECK_ON_LINE_M = 3.0        # m: a deck's end lies on its road's line (decks.find puts it there); farther, the line's end
+
+
+def _on_decks(xy, spans):
+    """(k,) bool: the points of a road's line xy (k, 2) on one of its decks spans [(xy_a, xy_b)] (decks.find's ends):
+    between the two ends' places along the line. An end off the line (the line cut short of it) is the line's end that
+    way; both off it, the deck is not on this line."""
+    xy = np.asarray(xy, np.float64)
+    on = np.zeros(len(xy), bool)
+    if len(xy) < 2 or not spans:
+        return on
+    d = np.diff(xy, axis=0)
+    L = np.hypot(d[:, 0], d[:, 1])
+    s = np.r_[0.0, np.cumsum(L)]
+    for a, b in spans:
+        at = []
+        for q in (a, b):
+            w = np.asarray(q, np.float64) - xy[:-1]
+            t = np.clip((w * d).sum(1) / np.maximum(L * L, 1e-12), 0.0, 1.0)
+            gap = np.hypot(*(w - t[:, None] * d).T)
+            j = int(np.argmin(gap))
+            at.append((float(s[j] + t[j] * L[j]), float(gap[j])))
+        if min(at[0][1], at[1][1]) > DECK_ON_LINE_M:
+            continue
+        lo, hi = sorted((at[0][0], at[1][0]))
+        if hi - lo > 0.0:
+            on |= (s >= lo) & (s <= hi)
+    return on
+
+
 def cell_profiles(planner, home):
-    """{fid: [(xy, z, mode, narrow)]} of map cell home: its members' pieces, their heights the blocks' blended, and what
-    the band on its left and right is narrowed by there (shoulders.narrowing). The members as the solve has them, the
+    """{fid: [(xy, z, mode, narrow[, deck])]} of map cell home: its members' pieces, their heights the blocks' blended,
+    and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the blocks
+    make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along the
+    piece), its narrow then the road's on the ground all along. The members as the solve has them, the
     map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there)."""
     import roads as _roads
     lo, hi = cell_box(planner, home)
@@ -304,11 +336,30 @@ def cell_profiles(planner, home):
             s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
             z = np.interp(s, s[ok], z[ok])
         solved.append((i, xy, z, p, ss))
-    # (step 10: what each side's band is narrowed by, at the heights: the shoulders that fit, #161)
+    # (step 10: what each side's band is narrowed by, at the heights: the shoulders that fit, #161; a road's points
+    # the blocks make a deck of over a tube, step 8, are that deck there)
+    spans = [(f, a, b) for blk in got.values() for f, a, b in blk.decks]
+    lids = [_on_decks(xy, [(a, b) for f, a, b in spans if f == outputs.fid_of(net.members[i])])
+            if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in solved]
+    fitted = shoulders.narrowing(net, solved, lids)
+    # (such a road is built twice at its deck's ends: the deck, and the road on the ground that leads onto it, its
+    # abutment's. Each reads its own there, never the two blended along the line: the deck its deck's all along it,
+    # the road on the ground what it is fitted as on the ground at the deck's points too. Blended, the deck's ends
+    # tapered to the road's wall, and the road's asphalt at the abutment went 0.5 m out onto the trench's wall: Paris,
+    # Rue du General Anselin over Voie AX, a 7.3 m step under its left wheels)
+    grounded = shoulders.narrowing(net, solved) if any(v.any() for v in lids) else fitted
     prof = {}
-    for (i, xy, z, _p, _s), (left, right) in zip(solved, shoulders.narrowing(net, solved)):
+    for n, ((i, xy, z, _p, s), (left, right)) in enumerate(zip(solved, fitted)):
         if not np.isfinite(z).any():
             continue
         m = net.members[i]
-        prof.setdefault(outputs.fid_of(m), []).append((xy, z, outputs.MODE[m.kind], np.stack([left, right], axis=1)))
+        narrow = np.stack([left, right], axis=1)
+        item = (xy, z, outputs.MODE[m.kind], narrow)
+        if lids[n].any():
+            on = np.flatnonzero(lids[n])
+            s = np.asarray(s, np.float64)
+            near = on[np.abs(s[:, None] - s[on][None]).argmin(1)]
+            item = (xy, z, outputs.MODE[m.kind], np.where(lids[n][:, None], np.stack(grounded[n], axis=1), narrow),
+                    narrow[near])
+        prof.setdefault(outputs.fid_of(m), []).append(item)
     return prof

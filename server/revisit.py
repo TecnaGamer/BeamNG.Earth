@@ -328,20 +328,45 @@ _IMPORT = re.compile(r"^[ \t]*(?:from[ \t]+([A-Za-z_]\w*)[\w.]*[ \t]+import\b|im
 STORAGE_ONLY = ("revisitpack",)
 
 
+def _sources(here):
+    """{module: [(file name, path)]} of the server's modules beside each other in `here`: a .py file, and a package (a
+    folder with an __init__.py: grade3d) under the folder's name with every .py file in it, its folders' too. A file's
+    name is its path from `here` with forward slashes, the same on every system."""
+    out = {}
+    for name in sorted(os.listdir(here)):
+        path = os.path.join(here, name)
+        if name.endswith(".py"):
+            out[name[:-3]] = [(name, path)]
+        elif os.path.isfile(os.path.join(path, "__init__.py")):
+            files = []
+            for root, dirs, names in os.walk(path):
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                rel = os.path.relpath(root, here).replace(os.sep, "/")
+                files += [(f"{rel}/{n}", os.path.join(root, n)) for n in sorted(names) if n.endswith(".py")]
+            out[name] = sorted(files)
+    return out
+
+
 def source_closure(here):
     """The server modules (file names) whose code the cached items depend on: the ones that make or read them (a
     revisit.key / load / store or _revisit_tile call), and every server module they import, anywhere in their code (a
-    function's own imports too), and so on. The rest (earthd, its pools and schedulers, the UI's helpers: ~25 of 118
-    modules) changes nothing the cache keeps: an update of those alone kept every place's cache, where any change
-    of any module made every place a first visit again (a dev build each push; 2026-11-02)."""
+    function's own imports too), and so on. A package one of them imports is in it with all its files (grade3d, the 3D
+    solve the plans are made with: until 2026-12-01 only the .py files beside revisit.py were looked at, so a change of
+    grade3d/decks.py alone, #190, kept every plan, road tile and block made before it: #193). The rest (earthd, its
+    pools and schedulers, the UI's helpers: ~25 of 118 modules) changes nothing the cache keeps: an update of those
+    alone kept every place's cache, where any change of any module made every place a first visit again (a dev build
+    each push; 2026-11-02)."""
+    files = _sources(here)
     srcs = {}
-    for name in os.listdir(here):
-        if name.endswith(".py"):
-            try:
-                with open(os.path.join(here, name), encoding="utf-8") as f:
-                    srcs[name[:-3]] = f.read()
-            except (OSError, UnicodeDecodeError):
-                pass
+    for m, fs in files.items():
+        try:
+            text = []
+            for _name, path in fs:
+                with open(path, encoding="utf-8") as f:
+                    text.append(f.read())
+            srcs[m] = "\n".join(text)
+        except (OSError, UnicodeDecodeError):
+            pass
     todo = [m for m, src in srcs.items() if m != "revisit" and _PRODUCES.search(src)]
     seen = set()
     while todo:
@@ -354,7 +379,7 @@ def source_closure(here):
                 if n in srcs and n not in seen and n not in STORAGE_ONLY:
                     todo.append(n)
     seen.add("revisit")
-    return sorted(f"{m}.py" for m in seen)
+    return sorted(name for m in seen for name, _path in files[m])
 
 
 def source_id(here):
@@ -363,7 +388,7 @@ def source_id(here):
     names = source_closure(here) + sorted(n for n in os.listdir(here) if n.startswith("earthfast"))
     for name in names:
         try:
-            with open(os.path.join(here, name), "rb") as f:
+            with open(os.path.join(here, *name.split("/")), "rb") as f:
                 h.update(name.encode() + b"\0" + f.read())
         except OSError:
             pass
@@ -371,14 +396,13 @@ def source_id(here):
 
 
 def all_source_id(here):
-    """A fingerprint of every server source (server/*.py; CRLF read as LF: a Windows checkout is the same code): a
-    packaged app's CODE_ID (tools/build_app.py), which blockcache's code id reads where no earthd.py is beside it.
-    (Compute sharing v1's peerwork.source_id until 2026-11-16: the same bytes.)"""
+    """A fingerprint of every server source (server/*.py and its packages' files, _sources; CRLF read as LF: a Windows
+    checkout is the same code): a packaged app's CODE_ID (tools/build_app.py), which blockcache's code id reads where
+    no earthd.py is beside it. (Compute sharing v1's peerwork.source_id until 2026-11-16: the same bytes.)"""
     h = hashlib.sha256()
-    for name in sorted(os.listdir(here)):
-        if name.endswith(".py"):
-            with open(os.path.join(here, name), "rb") as f:
-                h.update(name.encode() + b"\0" + f.read().replace(b"\r\n", b"\n"))
+    for name, path in sorted(f for fs in _sources(here).values() for f in fs):
+        with open(path, "rb") as f:
+            h.update(name.encode() + b"\0" + f.read().replace(b"\r\n", b"\n"))
     return h.hexdigest()[:16]
 
 

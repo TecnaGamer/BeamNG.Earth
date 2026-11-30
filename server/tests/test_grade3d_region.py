@@ -186,3 +186,33 @@ def test_a_links_ground_part_is_a_link():
     # where its deck had a link's; its block had no answer)
     ms = {str(m.key[0]): m for m in grading._Planner._shape_members(_LinkCell(), "k")}
     assert ms["m"].cls == "motorway" and ms["l"].cls == "motorway_link"
+
+
+def test_a_lines_points_on_its_deck():
+    # (a road's line every 4 m and its deck from 9 to 30 m along it, decks.find's ends: the points between them; a
+    # deck of the road elsewhere, past this line's end, none of its points; one that begins on it and ends past its
+    # end, to its end)
+    xy = np.stack([np.arange(0.0, 41.0, 4.0), np.zeros(11)], axis=1)
+    on = region._on_decks(xy, [(np.array([9.0, 0.5]), np.array([30.0, -0.5]))])
+    assert on.tolist() == [False, False, False, True, True, True, True, True, False, False, False]
+    assert not region._on_decks(xy, [(np.array([200.0, 0.0]), np.array([240.0, 0.0]))]).any()
+    assert not region._on_decks(xy, []).any()
+    on = region._on_decks(xy, [(np.array([30.0, 0.0]), np.array([60.0, 0.0]))])
+    assert on.tolist() == [False] * 8 + [True] * 3
+
+
+def test_a_road_the_solve_makes_a_deck_of_is_read_as_that_deck_or_as_the_road_on_the_ground():
+    # (cell_profiles gives such a road's piece both: what it is narrowed by as the road on the ground, and as the deck
+    # made of it; the deck's builder reads the one, the ground's the other, and a piece with no deck has the one)
+    from types import SimpleNamespace
+    xy = np.stack([np.arange(0.0, 41.0, 4.0), np.zeros(11)], axis=1)
+    ground, deck = np.tile([4.2, 0.0], (11, 1)), np.tile([3.0, 2.5], (11, 1))
+    reg = {"r": [(xy, np.zeros(11), "set", ground, deck)], "q": [(xy + [0.0, 50.0], np.zeros(11), "set", ground)]}
+    pl = SimpleNamespace(_shape_region=lambda h: reg)
+    pts = xy[2:6] + [1.0, 0.2]
+    read = grading._Planner._shape_narrow_at
+    assert np.allclose(read(pl, pts, pts, "r", ("deck", "set"), ["k"], True), [[3.0] * 4, [2.5] * 4])
+    assert np.allclose(read(pl, pts, pts, "r", ("fill", "cut", "set"), ["k"]), [[4.2] * 4, [0.0] * 4])
+    assert np.allclose(read(pl, pts[::-1], pts[::-1], "r", ("deck", "set"), ["k"], True), [[2.5] * 4, [3.0] * 4])
+    far = pts + [0.0, 50.0]
+    assert np.allclose(read(pl, far, far, "q", ("deck", "set"), ["k"], True), [[4.2] * 4, [0.0] * 4])

@@ -18,10 +18,12 @@ import test_roads
 from test_roads import LAT, LON, M_LAT, M_LON
 
 
-def _hook(left, right):
-    """NARROW_HOOK giving every line its band narrowed by left / right m (the 3D solve's shoulders)."""
+def _hook(left, right, laid_on_ground=False):
+    """NARROW_HOOK giving every line its band narrowed by left / right m (the 3D solve's shoulders): a road on the
+    ground's core, a deck's slab, or its road's core where the solve laid the deck as that road (laid_on_ground)."""
     return lambda frame, lines, fids, deck: (None if frame is None and not lines else
-                                             [(np.full(len(ln), left), np.full(len(ln), right)) for ln in lines])
+                                             [(np.full(len(ln), left), np.full(len(ln), right),
+                                               np.full(len(ln), not deck or laid_on_ground)) for ln in lines])
 
 
 class GroundCutTest(unittest.TestCase):
@@ -43,6 +45,18 @@ class GroundCutTest(unittest.TestCase):
         with mock.patch.object(roads, "NARROW_HOOK", _hook(0.0, 2.5)):
             cl, cr = roads.cut_fn(None, True)("d", self.spec, np.c_[np.arange(5.0), np.zeros(5)])
         self.assertTrue(np.allclose(cl, 0.0) and np.allclose(cr, 2.5))
+
+    def test_a_deck_the_solve_laid_as_a_road_on_the_ground_has_that_roads_verge(self):
+        # (a deck the solve made of a road on the ground over a tube: its band is the road's core, 8 m out, so its
+        # 5 m slab whole is that band narrowed by 3 m, and narrowed by 4 m it loses 1 m; taken off the slab as it is,
+        # the SR17's deck at Popoli lost its travel lanes on one side at each end, #193)
+        pts = np.c_[np.arange(5.0), np.zeros(5)]
+        with mock.patch.object(roads, "ROAD_CORE_HOOK", lambda spec: 8.0):
+            with mock.patch.object(roads, "NARROW_HOOK", _hook(3.0, 3.0, laid_on_ground=True)):
+                self.assertIsNone(roads.cut_fn(None, True)("d", self.spec, pts))
+            with mock.patch.object(roads, "NARROW_HOOK", _hook(4.0, 3.0, laid_on_ground=True)):
+                cl, cr = roads.cut_fn(None, True)("d", self.spec, pts)
+        self.assertTrue(np.allclose(cl, 1.0) and np.allclose(cr, 0.0))
 
     def test_the_line_moves_by_half_the_difference(self):
         pts = np.c_[np.arange(0.0, 50.0, 5.0), np.zeros(10), np.zeros(10)]

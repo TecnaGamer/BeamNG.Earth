@@ -3674,11 +3674,12 @@ class _Planner:
             m_out[n] = items[q][2]
         return z_out, m_out
 
-    def _shape_narrow_at(self, line, pts, fid, modes, homes=None):
+    def _shape_narrow_at(self, line, pts, fid, modes, homes=None, deck=False):
         """Per point of pts on road fid, as _shape_at reads its height there: (left, right), m its piece's band is
         narrowed by on its own left and right (the shoulders that fit, grade3d.shoulders.narrowing: #161), 0 where it
         fits whole, NaN where no piece is. Left and right are the piece's own: a line running against it has them the
-        other way round."""
+        other way round. deck: a road on the ground's piece the solve makes a deck of read as that deck (its piece's
+        fifth value, grade3d.region.cell_profiles), not as the road on the ground."""
         items, pick = _Planner._shape_pick(self, line, pts, fid, modes, homes)
         out = np.full((len(pick), 2), np.nan)
         pts = np.asarray(pts, np.float64).reshape(-1, 2)
@@ -3686,7 +3687,7 @@ class _Planner:
         for n, (q, j, t) in enumerate(pick):
             if q < 0 or len(items[q]) < 4:
                 continue
-            xy, e = items[q][0], np.asarray(items[q][3], np.float64)
+            xy, e = items[q][0], np.asarray(items[q][4 if deck and len(items[q]) > 4 else 3], np.float64)
             w = e[j] + (e[j + 1] - e[j]) * t
             same = float(np.dot(tan[n], np.asarray(xy[j + 1], np.float64) - np.asarray(xy[j], np.float64))) >= 0.0
             out[n] = w if same else w[::-1]
@@ -3711,8 +3712,8 @@ class _Planner:
         got = memo.get(id(reg))
         if got is None or got[0] is not reg:
             got = (reg, frozenset(k.partition("~lanes")[0] for k, items in reg.items()
-                                  if any(len(it) > 3 and np.nanmax(np.asarray(it[3], np.float64), initial=0.0) > 0.0
-                                         for it in items)))
+                                  if any(np.nanmax(np.asarray(e, np.float64), initial=0.0) > 0.0
+                                         for it in items for e in it[3:])))
             with self.lock:
                 if len(memo) > 64:
                     memo.clear()
@@ -6564,8 +6565,10 @@ def solved_line(xy, z, what=None):
 
 
 def _deck_z_hook(frame, lines, fids=None):
-    """roads.DECK_Z_HOOK: per deck line (frame ENU (k, 2+)), its heights (frame up m) from its carriageway's profile, or
-    None where it is not one's."""
+    """roads.DECK_Z_HOOK: per deck line (frame ENU (k, 2+)), (its heights (frame up m) from its carriageway's profile,
+    the m of structure the solve held under its road where it laid it as a road on the ground over a tube
+    (gradeshapes.COVER_M, the tube's roof: clearance_need), None for a deck it laid as a deck), or None where it is not
+    one's."""
     store = _ACTIVE_STORE
     if store is None:
         return None
@@ -6579,16 +6582,20 @@ def _deck_z_hook(frame, lines, fids=None):
         e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
         xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
         z = None
+        depth = None
         if fid is not None:
             # (a deck the solve made of a road on the ground over a tube (grade3d.decks): the solve laid it as that
             # road, its "set" piece there)
             modes = ("deck", "set") if fid in _SOLVED_DECK_FIDS else ("deck",)
-            zz, _m = pl._shape_at(xy, xy, fid, modes)
+            zz, got = pl._shape_at(xy, xy, fid, modes)
             z = solved_line(xy, zz, "deck %s" % fid)
+            laid = {m for m in got if m is not None}
+            if laid == {"set"}:
+                depth = _gsh.COVER_M
         if z is None:
             out.append(None)
             continue
-        out.append(np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(z, np.float64))[2], np.float64))
+        out.append((np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(z, np.float64))[2], np.float64), depth))
     return out if any(o is not None for o in out) else None
 
 
@@ -6659,10 +6666,13 @@ def _ground_ends(store, la, lo, road, homes):
 
 def _narrow_hook(frame, lines, fids, deck):
     """roads.NARROW_HOOK: per line (frame ENU (k, 2+)) of road fids[n], a deck's (deck True) or one on the ground's,
-    (left (k,), right (k,)): m the 3D solve's shoulders narrow its piece's band by there on its left and right, in the
-    line's own direction (_shape_narrow_at, grade3d.shoulders, #161), NaN where it has none; None for a line with none
-    at all. On the ground also to where its own ground at its level ends by the grading's own lines (_ground_ends:
-    the core less that, where more): what the road is painted and walled to is the ground the grading laid for it."""
+    (left (k,), right (k,), core (k,) bool): m the 3D solve's shoulders narrow its piece's band by there on its left and
+    right, in the line's own direction (_shape_narrow_at, grade3d.shoulders, #161), NaN where it has none, and whether
+    that band is a road on the ground's graded core there: a road on the ground's always, and a deck's where the solve
+    laid it as that road (its "set" piece: a deck it made over a tube), not a deck's own slab; None for a line with
+    none at all. On the ground also to where its own ground at its level ends by the grading's own lines
+    (_ground_ends: the core less that, where more): what the road is painted and walled to is the ground the grading
+    laid for it."""
     store = _ACTIVE_STORE
     if store is None:
         return None
@@ -6677,14 +6687,17 @@ def _narrow_hook(frame, lines, fids, deck):
         homes = pl._homes_of(xy)
         road = str(fid).partition("~lanes")[0]
         left = right = np.full(len(xy), np.nan)
+        cored = np.full(len(xy), not deck)
         if any(road in pl._narrowed(h) for h in homes):     # (else none from the solve: the most of a map's roads)
             modes = ((("deck", "set") if str(fid) in _SOLVED_DECK_FIDS else ("deck",)) if deck else
                      ("fill", "cut", "set"))
-            left, right = pl._shape_narrow_at(xy, xy, str(fid), modes, homes)
+            left, right = pl._shape_narrow_at(xy, xy, str(fid), modes, homes, deck)
+            if deck and "set" in modes:
+                cored = np.array([m == "set" for m in pl._shape_at(xy, xy, str(fid), modes, homes)[1]], bool)
         if not deck:
             el, er, core = _ground_ends(store, la, lo, road, homes)
             left, right = np.fmax(left, core - el), np.fmax(right, core - er)
-        out.append((left, right) if np.isfinite(left).any() or np.isfinite(right).any() else None)
+        out.append((left, right, cored) if np.isfinite(left).any() or np.isfinite(right).any() else None)
     return out
 
 
