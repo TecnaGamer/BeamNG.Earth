@@ -27,7 +27,7 @@ dense matrix sized by the number of junctions. Factorization fill still depends
 on the topology; sparse assembly does not imply a linear memory bound for every
 possible network. One solver thread is used per request.
 
-Diagnostics report the solver status, iteration count, elapsed time, sparse
+Diagnostics report the solver status, iteration count, sparse
 matrix/factor sizes and independently measured constraint residuals. Grade and
 curvature residuals use slope and inverse metres; height, junction and clearance
 residuals use metres. `feasible` retains the planner's existing acceptance
@@ -35,12 +35,11 @@ tolerances (2% + 0.001 m per grade step, 5% + 0.0001 m per second difference,
 0.02 m for heights and couplings); normal solved cases are substantially tighter.
 `converged` additionally requires a solved/almost-solved optimizer status.
 
-The region keeps its shared 30 s budget (`BNE_CW_BUDGET_S`), with a 150-iteration
-cap per solve. Setup/factorization and individual optimizer iterations cannot be
-preempted mid-operation, so this is a cooperative time limit. Exhausted or
-infeasible results are explicit. Infeasibility certificates are never interpreted
-as road elevations. The grading consumer falls back to its existing rules on an
-unsolved region, marks the build incomplete, and does not persist its region or
+Production solves have a 150-iteration cap. The former shared region deadline and
+`BNE_CW_BUDGET_S` no longer affect the solve. A failed solve returns its status
+and diagnostics with no heights. The Python carriageway wrapper raises
+`RuntimeError` after recording the diagnostics. The grading consumer falls back to its
+existing rules on an unsolved region, marks the build incomplete, and does not persist its region or
 dependent plans. Later reads of a failed memoized region also mark the build
 incomplete. Cross-level junction pins are bounds rather than high-weight targets.
 
@@ -58,7 +57,7 @@ python tools/benchmark_carriageways.py --repeat 5 --output build/carriageways.js
 `test_carriageway_solver` enables the opt-in planner in its own test process. It
 includes an independent dense unconstrained solution, analytic scalar/junction
 solutions, three seeded comparisons against SciPy SLSQP, six larger synthetic
-workloads, invalid inputs, redundant equations, infeasibility, budget exhaustion,
+workloads, invalid inputs, redundant equations, infeasibility, iteration exhaustion,
 concurrent repeatability and grading/cache integration. SLSQP is a test reference,
 not a runtime fallback. The module is included in `tools/quality_gate.py`.
 

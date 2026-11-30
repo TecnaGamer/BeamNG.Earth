@@ -33,7 +33,6 @@ not feasible. This module only assembles its inputs and reports measured converg
 import logging
 import math
 import os
-import time
 
 import numpy as np
 import dnp
@@ -55,9 +54,6 @@ GROUND_W = float(os.environ.get("BNE_CW_GROUND", "0.2"))
 ANCHOR_W = float(os.environ.get("BNE_CW_ANCHOR", "5"))
 END_W = ANCHOR_W        # (the name before)
 ROUNDS = 150            # sparse QP iterations at most
-# s one region's solves may take at most: exhaustion is reported and the region is not persisted. A worker past
-# earthd's road-tile timeout (300 s) is restarted, its work lost, and the tile built again from the start.
-BUDGET_S = float(os.environ.get("BNE_CW_BUDGET_S", "30"))
 TOUCH_M = 0.75          # m: parts whose ends are this close are joined
 COUPLE_M = 2.5          # m: a chain's end this close to another chain meets it and is held to its height (a slip road's
                         # end lies up to ~2 m short of the node its overpass starts at: it stayed at the ground beside a
@@ -201,7 +197,8 @@ def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None):
     chains: dicts with t/w (n,), grade, K, optional lo/hi (n,), lam, step, length.
     couplings: (chain a, sample i, chain b, sample j, "eq" or "ge", value).
     Negative sample indices address a chain's end as in NumPy. Optional diagnostics receives
-    convergence, budget and measured constraint residuals. The returned profiles retain input order.
+    convergence and measured constraint residuals. Failure raises RuntimeError with the solver status.
+    Profiles retain input order. The legacy deadline argument has no effect on termination.
     """
     import fast
     fast.require(156, "carriageway_profiles")
@@ -224,18 +221,17 @@ def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None):
         raise ValueError("carriageway coupling kind must be eq or ge")
     rows = np.asarray([(a, i, b, j, int(kind == "ge")) for a, i, b, j, kind, _v in cp], np.int64).reshape(-1, 5)
     values = np.asarray([v for _a, _i, _b, _j, _kind, v in cp], np.float64)
-    budget = float(deadline) - time.monotonic() if deadline is not None else BUDGET_S
-    if np.isnan(budget):
+    if deadline is not None and math.isnan(float(deadline)):
         raise ValueError("carriageway deadline must not be NaN")
-    budget = max(0.0, budget)
     z, info = fast._ef.carriageway_profiles(pack(target), pack(weights_), pack(lower), pack(upper), offsets,
-                                           parameters, rows, values, rounds, budget)
+                                           parameters, rows, values, rounds, math.inf)
     if diagnostics is not None:
         diagnostics.update(info)
     if not info["converged"] or not info["feasible"]:
-        log.warning("carriageways: %d chains, %d couplings: %s, %d iterations, converged=%s feasible=%s budget=%s; "
+        log.warning("carriageways: %d chains, %d couplings: %s, %d iterations, converged=%s feasible=%s; "
                     "grade excess %.6f, curve excess %.6f, bounds %.3f/%.3f m, junction %.3f m, clearance %.3f m",
-                    len(chains), len(cp), info["status"], info["rounds"], info["converged"], info["feasible"], info["timed_out"],
+                    len(chains), len(cp), info["status"], info["rounds"], info["converged"], info["feasible"],
                     info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"], info["upper_excess_m"],
                     info["junction_gap_m"], info["clearance_shortfall_m"])
+        raise RuntimeError(f"carriageway solve failed ({info['status']})")
     return [z[a:b] for a, b in zip(offsets[:-1], offsets[1:])]

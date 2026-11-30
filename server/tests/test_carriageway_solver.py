@@ -2,7 +2,6 @@
 import concurrent.futures
 import os
 import sys
-import time
 import unittest
 from unittest import mock
 
@@ -94,22 +93,21 @@ class NativeProfilesTest(unittest.TestCase):
                                  ([road([20.]), road([20.])],
                                   [(0, 0, 1, 0, "ge", 7.), (1, 0, 0, 0, "ge", 7.)])]:
             info = {}
-            with self.assertLogs(cw.log, level="WARNING"):
-                z = cw.solve(roads, couplings, diagnostics=info)
+            with self.assertLogs(cw.log, level="WARNING"), self.assertRaisesRegex(RuntimeError, "Infeasible|Bounds"):
+                cw.solve(roads, couplings, diagnostics=info)
             self.assertTrue(info["infeasible"], info)
             self.assertFalse(info["converged"], info)
-            # Clarabel's infeasibility certificate must never be mistaken for world elevations.
-            np.testing.assert_allclose(np.concatenate(z), np.full(len(roads), 20.), atol=1e-8)
 
-    def test_budget_and_iteration_exhaustion_are_explicit(self):
+    def test_expired_deadline_and_iteration_cap(self):
         c = road([30.], hi=[5.])
-        for options, timed_out in [({"deadline": time.monotonic() - 1.}, True), ({"rounds": 1}, False)]:
-            info = {}
-            with self.assertLogs(cw.log, level="WARNING"):
-                z = cw.solve([c], diagnostics=info, **options)
-            self.assertFalse(info["converged"], info)
-            self.assertEqual(info["timed_out"], timed_out, info)
-            self.assertTrue(np.isfinite(z[0]).all())
+        (z,), info = self.solve([c], deadline=0.)
+        self.assertAlmostEqual(z[0], 5., delta=1e-5)
+        self.assertFalse(info["timed_out"], info)
+        info = {}
+        with self.assertLogs(cw.log, level="WARNING"), self.assertRaisesRegex(RuntimeError, "MaxIterations"):
+            cw.solve([c], rounds=1, diagnostics=info)
+        self.assertFalse(info["converged"], info)
+        self.assertEqual(info["rounds"], 1)
 
     def test_invalid_inputs_fail_before_native_indexing(self):
         for key, value in [("w", [1.]), ("t", [[1., 2.]]), ("lo", [1.]),
@@ -184,10 +182,7 @@ class GradingConsumerTest(legacy.StackTest):
         shared.region_claim.return_value = (None, True)
         planner.shared = shared
         faults = revisit.thread_faults()
-        def exhausted(chains, couplings=(), diagnostics=None, **kwargs):
-            diagnostics.update(converged=False, feasible=False, status="MaxTime")
-            return [np.asarray(c["t"]).copy() for c in chains]
-        with mock.patch.object(cw, "solve", side_effect=exhausted):
+        with mock.patch.object(cw, "solve", side_effect=RuntimeError("carriageway solve failed (MaxIterations)")):
             region = planner._cw_region(home)
         self.assertTrue(region["failed"])
         self.assertEqual(region["prof"], {})

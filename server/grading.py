@@ -4930,9 +4930,6 @@ class _Planner:
                 continue
             seps += self._cw_overlap(chains, samples, nearest, (na, ia, nb, ib, q, sin, ua), a_up)
         zs = [None] * len(chains)
-        # (one budget for the whole region, every level's solves: per solve, the High Five's six levels' took minutes
-        # and every process needing the region waited on it, 2026-11-02)
-        deadline = time.monotonic() + _cw.BUDGET_S
         for L in sorted(set(stage)):
             idx = [n for n in range(len(chains)) if stage[n] == L]
             loc = {n: m for m, n in enumerate(idx)}
@@ -4962,11 +4959,10 @@ class _Planner:
             bound(seps, cp)
             mine = [t_ for t_ in ties if t_[0] in loc]
             def solve_stage():
-                info = {}
-                profiles = _cw.solve(d_, cp, deadline=deadline, diagnostics=info)
-                if not info["converged"]:
-                    raise RuntimeError(f"carriageway level {L}: {info['status']} (feasible={info['feasible']})")
-                return profiles
+                try:
+                    return _cw.solve(d_, cp)
+                except RuntimeError as e:
+                    raise RuntimeError(f"carriageway level {L}: {e}") from e
 
             if mine:
                 pre = solve_stage()

@@ -87,7 +87,7 @@ def node(p):
 # What a network that cannot be solved for good answers: no floors, the parts' marks as they are (left out whole, as
 # an unsolved one's), and NO revisit.fault: a stub ending in the water, a loop, fewer than two portals, or bounds the
 # solver proves cannot be met. None (the caller faults: nothing built on it is kept) is for a network that may still
-# change: an input missing or short, map cells its resolve did not read, the solver out of time.
+# change: an input missing or short, map cells its resolve did not read, the solver reaching its iteration cap.
 LEFT_OUT = ({}, {})
 
 # An unsolved network is final only on bounds that cross before the solver runs ("InconsistentBounds") or on Clarabel's
@@ -285,7 +285,7 @@ def _approaches_again(z, held, k0, targets, weights, lowers, uppers, params, off
                 zz, info = fast._ef.carriageway_profiles(
                     np.ascontiguousarray(t[a:e]), np.ascontiguousarray(w[a:e]), np.ascontiguousarray(lo[a:e]),
                     np.ascontiguousarray(up[a:e]), np.asarray([0, e - a], np.int64), prm, np.zeros((0, 5), np.int64),
-                    np.zeros(0), 150, 30.)
+                    np.zeros(0), carriageways.ROUNDS, math.inf)
                 if info["converged"] and info["feasible"]:
                     solved = np.asarray(zz, np.float64)
                     break
@@ -359,7 +359,7 @@ def _one_solve(owner, chains, active, ends, ext, mid):
         prm_k[:, 1] = k
         z, info = fast._ef.carriageway_profiles(
             pack(targets), pack(weights), pack(lowers), pack(uppers), offsets, prm_k,
-            np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+            np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
         if info["converged"] and info["feasible"]:
             break
         if info["timed_out"] or not info["infeasible"]:
@@ -560,7 +560,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
     fast.require(156, "subsea profiles")
     solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
-        np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+        np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
     z, info = solve(pack(uppers))
     bounds = uppers                 # (the upper bounds of the solve whose verdict stands)
     ok = lambda info: info["converged"] and info["feasible"]
@@ -584,7 +584,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
         # Infeasible is the same answer on every build of the same inputs: once the map holds no more of the network
         # (_final), it is left out for good, as an unsolved one, and its cells kept. Infeasible here: bounds that
         # cross, or the solver's strict primal infeasibility AND the bounds' own proof (_proven). Anything else (an
-        # "Almost" or dual status, a time or iteration limit, a numerical failure), or a cell or input still short:
+        # "Almost" or dual status, an iteration limit, a numerical failure), or a cell or input still short:
         # awaiting (None, a fault): a numerically troubled solve must never become an omission kept for good.
         final = info["status"] == "InconsistentBounds" or (
             info["status"] == "PrimalInfeasible" and _proven(lowers, bounds, svals))
