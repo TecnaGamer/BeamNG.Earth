@@ -47,14 +47,14 @@ class _Region:
 
 
 def _city(lo, hi):
-    ms = [Member(("mw", "ground", "0"), _line(0, lo, 0, hi), "ground", "motorway", 100, 0.0, 6.0, None, None)]
+    ms = [Member(("mw", "ground", "0"), _line(0, lo, 0, hi), "ground", "motorway", 100, 0.0, 6.0, None, None, lane=6.0)]
     for k, y in enumerate(np.arange(lo + 100, hi, 300.0)):
         ms += [Member(("s%d" % k, "ground", "0"), _line(lo, y, -60, y), "ground", "secondary", None, 0.0, 4.0, None,
-                      None),
+                      None, lane=4.0),
                Member(("s%d" % k, "deck", 0, int(y)), _line(-60, y, 60, y, 10.0), "deck", "secondary", None, 1.0, 4.0,
-                      None, None),
+                      None, None, lane=4.0),
                Member(("s%d" % k, "ground", "1"), _line(60, y, hi, y), "ground", "secondary", None, 0.0, 4.0, None,
-                      None)]
+                      None, lane=4.0)]
     return ms
 
 
@@ -142,7 +142,8 @@ class _Cell:
         self.lock = threading.RLock()
 
     def _cell_enu(self, _k):
-        return {"ground": [], "bridges": [], "rail_ground": [_line(0, 0, 100, 0)], "rail_ground_ids": ["t1"],
+        return {"ground": [], "ground_lane": [], "bridges": [], "bridge_lane": [],
+                "rail_ground": [_line(0, 0, 100, 0)], "rail_ground_ids": ["t1"],
                 "rail_bridges": [_line(100, 0, 200, 0)], "rail_bridge_ids": ["t1"], "rail_bridge_levels": [1.0]}
 
     def _cell_nodes(self, _k):
@@ -169,7 +170,8 @@ class _LinkCell(_Cell):
 
     def _cell_enu(self, _k):
         return {"ground": [(_line(0, 0, 100, 0), 5.0, "motorway"), (_line(0, 10, 100, 10), 3.0, "motorway")],
-                "ground_ids": [("m", 0, 1.0, 1.0), ("l", 0, 1.0, 1.0)], "ground_link": [False, True], "bridges": []}
+                "ground_ids": [("m", 0, 1.0, 1.0), ("l", 0, 1.0, 1.0)], "ground_link": [False, True],
+                "ground_lane": [4.0, 2.0], "bridges": [], "bridge_lane": []}
 
     def _cell_nodes(self, _k):
         return {}

@@ -12,7 +12,7 @@ def _line(x0, y0, x1, y1, n=11):
 
 
 def _m(key, line, kind="ground", cls="secondary", level=0.0):
-    return Member(key, np.asarray(line, np.float64), kind, cls, None, level, 4.0, None, None)
+    return Member(key, np.asarray(line, np.float64), kind, cls, None, level, 4.0, None, None, lane=4.0)
 
 
 def setup_function(_f):

@@ -67,6 +67,7 @@ STRUCTURES = ("deck", "rail_deck", "tunnel")
 # the vehicle height under the girders, its margin, and the deck's depth by its span (slab + girders)
 HEADROOM_M = 4.0
 RAIL_HEADROOM_M = 6.0       # a track's (roads.RAIL_HEADROOM_M: a wagon and the catenary over it)
+TRAIN_HALF_M = 1.575        # m: a train's half width (the UIC loading gauge's 3.15 m), its volume's (Member.lane)
 HEADROOM_MARGIN_M = 0.15
 DECK_MIN_DEPTH_M = 0.9
 DECK_FULL_DEPTH_M = 2.2
@@ -99,7 +100,8 @@ RAILS = ("rail", "rail_deck")
 # steepest road the laws allow (gradelaw: a link in a village, 17 %), a track's grade is railways.GRADE: so a track costs
 # that ratio times a road's dip to move, the least it can cost, and it moves only where nothing cheaper closes the conflict.
 
-Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy", defaults=(None, False, None))
+Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held node_xy lane",
+                    defaults=(None, False, None, None))
 # key: hashable, unique, the same from every cell; line (k, 2) frame ENU; kind: "ground", "deck", "tunnel", "rail",
 # "rail_deck"; cls: road class ("rail" for track); kmh: speed limit or None; level: the map's level (OSM's layer) of a
 # deck or a rail deck, 0 on the ground (_over: the order of two crossing members of one kind); half: half
@@ -107,7 +109,10 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # crosses: grading's roads.road_sign_at, the dips' own) or None; nodes: its road's map nodes (a frozenset of connector
 # ids) or None (not known: a track); held: a deck never raised (grading's UNDER_TUNNEL_FIXED: the map has the road
 # under it in a short tunnel), its chain at its ground and the roads under it dug, whatever its length; node_xy: where
-# each of its nodes lies ((connector id, x, y) frame ENU; None: not known), the place a join of its road is (_mapped_at)
+# each of its nodes lies ((connector id, x, y) frame ENU; None: not known), the place a join of its road is
+# (_mapped_at); lane: the half width of what drives on it (m): a road's travel lanes (roads.travel_width: its carriageway
+# less its shoulders, edge strips and parking lanes, at most its mapped lanes), a track's train (TRAIN_HALF_M); its
+# volume's (grade3d.samples.volumes, #155)
 
 PATHS = gradelaw.PATHS
 MINOR = {"residential", "service", "unclassified", "living_street", "road"}

@@ -7088,6 +7088,17 @@ def lane_layout(spec):
     return drive, max(1, lanes)
 
 
+def travel_width(spec):
+    """The width of a road's travel lanes (m), its volume's in the 3D solve (#155: "we should probably ignore shoulder
+    for this"): its driving width (lane_layout), and where the map counts its lanes at most that many of its class's
+    lanes (a ramp's LINK_LANE_M). A mapped width its lanes cannot use is not theirs: Boston's Bowker ramps, two lanes
+    tagged 33.5 m (110 ft, the overpass's), held a ramp and a track 9 m beside them 6.35 m under them."""
+    drive = lane_layout(spec)[0]
+    if not spec.lanes:
+        return drive
+    return min(drive, float(spec.lanes) * (LINK_LANE_M if spec.link else LANE_W.get(spec.cls, LANE_W_DEFAULT)))
+
+
 def lane_tags(feats, i):
     """OpenStreetMap's lane tags of feature i ({key: value}, railtags.LANE_COLUMNS joined by MapData), or None."""
     import railtags

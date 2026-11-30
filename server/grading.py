@@ -3503,16 +3503,19 @@ class _Planner:
         # climbed onto its level-2 deck at a motorway's 934 m curves and 6.5 %, not a link's 278 m and 10 %, and its
         # block had no answer)
         gl = c.get("ground_link") or [False] * len(c["ground"])
-        for (line, half, cls), gid, kmh, lk in zip(c["ground"], c.get("ground_ids", []), gk, gl):
+        for (line, half, cls), gid, kmh, lk, lane in zip(c["ground"], c.get("ground_ids", []), gk, gl,
+                                                          c["ground_lane"]):
             line = np.asarray(line, np.float64)[:, :2]
             ids, at = _piece_nodes(nodes, gid[0], line)
             out.append(_gsh.Member((str(gid[0]), "ground", str(gid[1])), line, "ground",
                                    cls + "_link" if lk and cls is not None else cls, kmh, 0.0, float(half),
-                                   _signs_of(line, lims), ids, node_xy=at))
+                                   _signs_of(line, lims), ids, node_xy=at, lane=float(lane)))
         nb = len(c["bridges"])
-        for line, cls, fid, lv, h, kmh in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
-                                              c.get("bridge_ids", [None] * nb), c.get("bridge_levels", [1.0] * nb),
-                                              c.get("bridge_half", [4.0] * nb), c.get("bridge_kmh") or [None] * nb):
+        for line, cls, fid, lv, h, kmh, lane in zip(c["bridges"], c.get("bridge_cls", [None] * nb),
+                                                    c.get("bridge_ids", [None] * nb),
+                                                    c.get("bridge_levels", [1.0] * nb),
+                                                    c.get("bridge_half", [4.0] * nb),
+                                                    c.get("bridge_kmh") or [None] * nb, c["bridge_lane"]):
             line = np.asarray(line, np.float64)[:, :2]
             mid = line[len(line) // 2]
             ids, at = _piece_nodes(nodes, fid, line)
@@ -3520,7 +3523,7 @@ class _Planner:
             # shapes raising it as an overpass over that road's ground as well cleared it twice, Popoli's 15 m)
             out.append(_gsh.Member((str(fid), "deck", int(round(mid[0])), int(round(mid[1]))), line, "deck",
                                    cls or "road", kmh, float(lv), float(h), None, ids,
-                                   bool(self._over_mapped_underpass(line)), at))
+                                   bool(self._over_mapped_underpass(line)), at, float(lane)))
         nr = len(c.get("rail_bridges", ()))
         # (a track's level: the ground's on the ground, the map's on a bridge (rail_bridge_levels), as a road's: every
         # track was level 1, a viaduct on level 3 under the road bridge on level 2 it crosses over)
@@ -3540,7 +3543,7 @@ class _Planner:
                 # held 5.83 m over it at once, its block left with no roads)
                 ids, at = _piece_nodes(nodes, fid, line)
                 out.append(_gsh.Member(key, line, kind, "rail", None, float(lvs[n]) if lvs is not None else 0.0, 2.0,
-                                       None, ids, node_xy=at))
+                                       None, ids, node_xy=at, lane=_gsh.TRAIN_HALF_M))
         out += self._shape_tunnels(k)
         with self.lock:
             if len(memo) > 256:
@@ -3583,7 +3586,7 @@ class _Planner:
                     out.append(_gsh.Member((str(f.ids[i]), "tunnel", int(round(mid[0])), int(round(mid[1]))), line,
                                            "tunnel", spec.cls + ("_link" if _is_link(spec) else ""), spec.kmh, -1.0,
                                            float(spec.width) / 2 + shoulder(spec), _signs_of(line, lims), ids,
-                                           node_xy=at))
+                                           node_xy=at, lane=roadsmod.travel_width(spec) / 2))
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
@@ -4020,6 +4023,9 @@ class _Planner:
         bridges, ground_l, ends, end_of, bcls, ground_ids, bids, blevels, bhalf = [], [], [], [], [], [], [], [], []
         bparts = []                     # (per bridge: its part key, roads.part_keys': _struct_parts' one copy a part)
         ground_link = []                # (per ground part: a freeway's link: the junction raise, _end_lift_raw)
+        ground_lane = []                # (per ground part: half its travel width, roads.travel_width: its volume's,
+                                        # #155)
+        blane = []                      # (per bridge: the same)
         gkmh, bkmh = [], []             # (per ground part / bridge: its speed limit, km/h or None)
         items = sorted(parts.items())
         if items:               # (the frame's conversion once for every part: it is per call)
@@ -4039,6 +4045,7 @@ class _Planner:
                 blevels.append(lv)
                 # (one half width a bridge: two merged changes each appended it, and bridge i got bridge i // 2's)
                 bhalf.append(float(getattr(sp, "width", None) or 8.0) / 2)
+                blane.append(roadsmod.travel_width(sp) / 2)
                 bkmh.append(getattr(sp, "kmh", None))
                 cls = getattr(sp, "cls", None)
                 bcls.append(cls + "_link" if cls is not None and _is_link(sp) else cls)
@@ -4046,6 +4053,7 @@ class _Planner:
                 ground_l.append((line, sp.width / 2 + shoulder(sp), sp.cls))
                 ground_ids.append((fid, j, profile_sigma(sp), profile_median(sp)))
                 ground_link.append(_is_link(sp))
+                ground_lane.append(roadsmod.travel_width(sp) / 2)
                 gkmh.append(getattr(sp, "kmh", None))
         rail_xy, rail_gxy = [], []
         if rail or rail_g:
@@ -4084,7 +4092,9 @@ class _Planner:
             mouths = np.stack([np.asarray(me, np.float64), np.asarray(mn, np.float64)], axis=1)
         return {"mouths": mouths, "bridges": bridges, "bridge_cls": bcls, "bridge_ids": bids, "bridge_parts": bparts,
                 "bridge_levels": blevels,
-                "bridge_half": bhalf, "ground": ground_l, "ground_ids": ground_ids, "ground_link": ground_link,
+                "bridge_half": bhalf, "bridge_lane": blane, "ground": ground_l, "ground_ids": ground_ids,
+                "ground_link": ground_link,
+                "ground_lane": ground_lane,
                 "ground_kmh": gkmh, "bridge_kmh": bkmh,
                 "end_of": end_of, "span_bridges": span_xy,
                 "ends": np.asarray(ends, np.float64).reshape(-1, 2), "rail_bridges": rail_xy, "rail_ground": rail_gxy,

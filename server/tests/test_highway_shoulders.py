@@ -38,6 +38,17 @@ class HighwayShouldersTest(unittest.TestCase):
                 self.assertEqual((bridge.width,bridge.lanes), (sp.width,sp.lanes))
                 self.assertEqual(roads.lane_layout(bridge), roads.lane_layout(sp))
 
+    def test_travel_width_is_the_lanes_a_mapped_width_cannot_widen(self):
+        # (#155: Boston's Bowker ramps, two lanes tagged width=33.5, the overpass's: their volume in the 3D solve held a
+        # ramp and a track 9 m beside them under them. A road's travel width is at most its mapped lanes' width)
+        for link, lanes, width, want in ((True, 2, 33.5, 9.6), (True, 2, None, 9.6), (False, 3, None, 12.0),
+                                         (False, 2, 30.0, 8.0)):
+            f = highway(link=link)
+            osmtags.join(f, {1: dict({'lanes': lanes}, **({'width': width} if width else {}))})
+            sp = roads.road_specs(f)[0]
+            self.assertAlmostEqual(roads.travel_width(sp), want)
+            self.assertLessEqual(roads.travel_width(sp), roads.lane_layout(sp)[0])
+
     def test_urban_freeways_keep_shoulders_and_ai_follows_paint(self):
         for direction in (1, -1):
             f=highway(direction=direction)

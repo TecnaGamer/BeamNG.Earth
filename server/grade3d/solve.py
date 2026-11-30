@@ -14,6 +14,11 @@ whole to where it costs least, not shared out as a squared pull shares it. Known
 height), the clearances (the upper over the lower by its need at least), each path's grade (per segment, laws.glim)
 and vertical curve (its change of grade between two segments at most their mean length over R). Among answers of one
 earthwork, the one whose grades change least (TIE of the median sample's cost per m of path and unit of grade change).
+Among those, a free piece (_free: paths the map's joins hold together, all decks and tunnels, which cost no
+earthwork) sits with its mean height nearest its ground's (TIE_FREE per m): nothing else puts it at a height, and
+HiGHS gave such a tunnel whatever vertex it reached (a street mapped as a tunnel under a deck, joined to nothing:
+5.2 m, an open trench under the 8 m marsh, then 0.0 m, 8 m down in a tube, with four more rows elsewhere; the user
+agreed, #155). A thousandth of TIE: it moves the piece whole rather than bend it.
 
 With no answer the problem contradicts itself and nothing is made of it (NotSolved): an irreducible set of its laws and
 clearances that cannot hold together with the joins is named, each by its place and its paths, for the map's data
@@ -30,6 +35,7 @@ import scipy.sparse as sp
 from scipy.optimize import linprog
 
 TIE = 1.0e-3                # of the median sample's cost: per m of path and unit of grade change
+TIE_FREE = 1.0e-6           # of the median sample's cost: per m a free piece's mean height lies off its ground's (_free)
 HIGHS_THREADS = max(2, min(8, (os.cpu_count() or 2) // 2))     # threads the process's HiGHS solves run on
 
 # HiGHS (scipy's linprog "highs") keeps a task executor per thread that calls it, with worker threads of its own, torn
@@ -143,8 +149,16 @@ def program(chains, couplings, why):
     rad = np.concatenate(rad) if rad else np.zeros(0)
     p_of = np.concatenate(p_of) if p_of else np.zeros(0, np.int64)
     kv = len(mid)
-    ncol = n + m + kv
+    free = _free(couplings, off, ab, n, w)
+    ncol = n + m + kv + len(free)
     rows = _Rows()
+    for j, idx in enumerate(free):
+        # (|its mean height - its ground's mean| <= its column: the free piece sits where its ground is)
+        k = len(idx)
+        cols = [np.array([i]) for i in idx] + [np.array([n + m + kv + j])]
+        mean_t = float(t[idx].mean())
+        rows.add(cols, [np.array([1.0 / k])] * k + [np.array([-1.0])], [mean_t], ("earth",))
+        rows.add(cols, [np.array([-1.0 / k])] * k + [np.array([-1.0])], [-mean_t], ("earth",))
     U = n + np.arange(m)
     rows.add([cost, U], [1.0, -1.0], t[cost], ("earth",))               # z - u <= t
     rows.add([cost, U], [-1.0, -1.0], -t[cost], ("earth",))             # -z - u <= -t
@@ -184,9 +198,25 @@ def program(chains, couplings, why):
         A_eq, b_eq = None, None
     unit = float(np.median(w[cost])) if m else 1.0
     span = (a_ds + b_ds) / 2.0
-    c = np.r_[np.zeros(n), w[cost], TIE * unit * span]
-    bounds = [(None, None)] * n + [(0.0, None)] * (m + kv)
+    c = np.r_[np.zeros(n), w[cost], TIE * unit * span, np.full(len(free), TIE_FREE * unit)]
+    bounds = [(None, None)] * n + [(0.0, None)] * (m + kv + len(free))
     return c, A, b, A_eq, b_eq, bounds, rows.g, n
+
+
+def _free(couplings, off, ab, n, w):
+    """[flat sample indices of each free piece]: the samples the paths and the map's joins (couplings "eq") hold
+    together, none of them costing earthwork (laws: a deck's, a tunnel's): nothing else puts the piece at a height."""
+    from scipy.sparse.csgraph import connected_components
+    if not n:
+        return []
+    along = np.setdiff1d(np.arange(n - 1), off[1:-1] - 1)          # (each sample and the next on its path)
+    eq = np.array([k for k, c in enumerate(couplings) if c[4] == "eq"], np.int64)
+    ea = np.r_[along, ab[eq, 0]] if len(eq) else along
+    eb = np.r_[along + 1, ab[eq, 1]] if len(eq) else along + 1
+    ncomp, comp = connected_components(sp.coo_matrix((np.ones(len(ea)), (ea, eb)), shape=(n, n)), directed=False)
+    held = np.zeros(ncomp, bool)
+    held[comp[w > 0]] = True
+    return [np.flatnonzero(comp == g) for g in np.flatnonzero(~held)]
 
 
 NEAR_M = 250.0               # m round the conflict the first search for its irreducible set reads (doubled until enough)

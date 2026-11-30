@@ -5,7 +5,7 @@ import pytest
 
 import gradeshapes as gsh
 import linenet
-from gradeshapes import Member
+from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import ground, laws, layers, network, problem, samples, solve
 
 
@@ -15,7 +15,7 @@ def _line(x0, y0, x1, y1, n=11):
 
 def _m(key, line, kind="ground", cls="secondary", level=0.0, kmh=None, nodes=None, node_xy=None):
     return Member(key, np.asarray(line, np.float64), kind, "rail" if kind.startswith("rail") else cls, kmh, level,
-                  4.0, None, nodes, node_xy=node_xy)
+                  4.0, None, nodes, node_xy=node_xy, lane=TRAIN_HALF_M if kind.startswith("rail") else 4.0)
 
 
 def setup_function(_f):
@@ -217,3 +217,67 @@ def test_threads_that_solve_end_and_the_process_exits():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     got = subprocess.run([sys.executable, "-c", _THREADS_SCRIPT, here], capture_output=True, text=True, timeout=120)
     assert got.returncode == 0 and got.stdout.strip() == "ok", (got.returncode, got.stdout, got.stderr[-2000:])
+
+
+def test_a_road_lying_along_under_a_deck_is_held_under_it_across_the_whole_intersection():
+    # (#155, the user: a road is a volume as wide as its carriageway and as tall as its headroom; where two at two
+    # levels intersect, the upper clears the lower. A busway along under the motorway's deck, as the A23's: their
+    # centre lines never cross. Its ends join nothing driven, so within 20 m of them its height is unknown: "open")
+    ms = [_m("w", _line(-700, 0, -300, 0, 41)), _m("deck", _line(-300, 0, 300, 0, 61), "deck", level=1.0),
+          _m("e", _line(300, 0, 700, 0, 41)), _m("bus", _line(-100, 3, 100, 3, 21))]
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    assert not any(lay.upper for *_x, lay in sm.crossings)              # (no line crosses another)
+    need = max(lay.need for *_x, lay in sm.volumes if lay.upper is not None)
+    for x in np.linspace(-75.0, 75.0, 7):
+        assert _z(net, sm, sol, "deck", x=x) - _z(net, sm, sol, "bus", x=x) >= need - 1e-5
+    _held(got)
+
+
+def test_twin_tracks_beside_each_other_s_short_bridges_are_no_volumes_over_each_other():
+    # (Compiegne: two tracks 3.4 m apart, each over a stream on a 5 m bridge of its own, the two bridges 5 m apart: a
+    # train is 3.15 m wide, so the one on its bridge is beside the other, not over it)
+    def track(way, y, x0, x1):
+        return [_m(way + "w", _line(-800, y, x0, y, 41), "rail"), _m(way + "b", _line(x0, y, x1, y, 3), "rail_deck",
+                                                                   level=1.0),
+                _m(way + "e", _line(x1, y, 800, y, 41), "rail")]
+    ms = track("a", 0.0, -5.0, 0.0) + track("b", 3.4, 0.0, 5.0)
+    _net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    # (each track's bridge meets its own approach at its abutment: "joined", no clearance; none between the two)
+    assert all(pa == pb and lay.why == "joined" for pa, _i, pb, _j, lay in sm.volumes)
+
+
+def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_other():
+    # (#155, Porte Maillot: two tubes side by side, their portals 1 m apart along the road, each was asked 5.15 m over
+    # the other a few metres apart and its block had no answer. One stretch of two roads overlapping holds one order;
+    # asked both, the two are side by side ("beside"). Here two roads 3 m apart, each on a bridge of its own, the
+    # bridges' ends 2 m apart along them)
+    def road(way, y, x0, x1):
+        return [_m(way + "w", _line(-800, y, x0, y, 41)), _m(way + "b", _line(x0, y, x1, y, 5), "deck", level=1.0),
+                _m(way + "e", _line(x1, y, 800, y, 41))]
+    ms = road("a", 0.0, -10.0, 10.0) + road("b", 3.0, -8.0, 12.0)
+    _net, sm, _lw, pr, sol, _got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    between = [lay for pa, _i, pb, _j, lay in sm.volumes if pa != pb]
+    assert between and all(lay.upper is None and lay.why == "beside" for lay in between)
+
+
+def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_it():
+    # (#155: a street mapped as a tunnel under a deck, joined to nothing, costs no earthwork and has no join: its height
+    # was whatever vertex the LP reached, an open trench at 5.2 m under the 8 m marsh, then 0.0 m with four more rows
+    # elsewhere. Among answers of one earthwork and grade change, a free piece's mean height is nearest its ground's:
+    # under a deck the ground holds flat, as high as the deck's clearance lets it)
+    ms = [_m("w", _line(-700, 0, -300, 0, 41)), _m("deck", _line(-300, 0, 300, 0, 61), "deck", level=1.0),
+          _m("e", _line(300, 0, 700, 0, 41)), _m("tube", _line(0, -40, 0, 40, 21), "tunnel", level=-1.0)]
+    net, sm, _lw, pr, sol, _got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    (p,) = [p for p, path in enumerate(net.paths) if str(net.members[path.parts[0][0]].key) == "tube"]
+    need = max(lay.need for *_x, lay in sm.volumes if lay.upper is not None)
+    assert np.allclose(sol.z[sm.of(p)], _z(net, sm, sol, "deck", x=0.0) - need, atol=1e-3)
+
+
+def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
+    ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
+    _net, sm, _lw, pr = _pose(ms)
+    assert sm.volumes == [] and pr.couplings == []

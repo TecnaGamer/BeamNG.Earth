@@ -4,7 +4,7 @@ import numpy as np
 
 import gradeshapes as _gsh
 import linenet
-from gradeshapes import Member
+from gradeshapes import Member, TRAIN_HALF_M
 from grade3d import layers, network
 
 
@@ -14,7 +14,7 @@ def _line(x0, y0, x1, y1, n=6):
 
 def _m(key, line, kind="ground", cls="secondary", level=0.0):
     return Member(key, np.asarray(line, np.float64), kind, "rail" if kind.startswith("rail") else cls, 50, level, 4.0,
-                  None, None)
+                  None, None, lane=TRAIN_HALF_M if kind.startswith("rail") else 4.0)
 
 
 def _paths(net):
@@ -98,7 +98,7 @@ def test_every_member_is_in_one_path_and_paths_are_continuous():
 def _rail(way, line, kind="rail"):
     line = np.asarray(line, np.float64)
     return Member(("rail", kind, way) + tuple(np.round(line[[0, -1]].ravel())), line, kind, "rail", None,
-                  1.0 if kind == "rail_deck" else 0.0, 2.0, None, None)
+                  1.0 if kind == "rail_deck" else 0.0, 2.0, None, None, lane=TRAIN_HALF_M)
 
 
 def test_a_ways_overlapping_clips_are_one_line():
@@ -182,7 +182,7 @@ def test_a_road_goes_on_through_a_fork_its_ramp_leaves_it():
 def test_a_decks_end_over_a_motorway_on_the_ground_joins_it_only_at_a_node_of_both():
     def mm(key, line, kind, level, at, cls="secondary"):
         return Member(key, np.asarray(line, np.float64), kind, cls, None, level, 4.0, None,
-                      frozenset(c for c, _x, _y in at), node_xy=tuple(at))
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=4.0)
     road = mm("road", _line(-200, 0, 200, 0), "ground", 0.0, [("a", -200.0, 0.0), ("b", 200.0, 0.0), ("x", 0.0, 0.0)],
               "motorway")
     deck = mm("deck", _line(0, 0, 0, 150), "deck", 1.0, [("y", 0.0, 0.0), ("z", 0.0, 150.0)])    # (no node of the road)
@@ -203,7 +203,7 @@ def test_a_rail_decks_end_by_a_street_joins_it_only_at_a_node_of_both():
     # (Yokohama: a rail deck ending 2 m from the street it bridges, a point of each 4.6 cm apart there. Read as one map
     # node, the deck was joined to the street and held 5.83 m over it at once: its block had no answer)
     street = Member("street", np.array([[-50.0, 2.0], [0.03, 2.0], [50.0, 2.0]]), "ground", "tertiary", None, 0.0, 4.0,
-                    None, frozenset({"a", "b"}), node_xy=(("a", -50.0, 2.0), ("b", 50.0, 2.0)))
+                    None, frozenset({"a", "b"}), node_xy=(("a", -50.0, 2.0), ("b", 50.0, 2.0)), lane=4.0)
     line = np.c_[np.zeros(51), np.arange(51) * 2.0]
     deck = Member(("rail", "rail_deck", "t1", 0, 0, 0, 100), line, "rail_deck", "rail", None, 1.0, 2.0, None,
                   frozenset({"s", "e"}), node_xy=(("s", 0.0, 0.0), ("e", 0.0, 100.0)))
@@ -216,7 +216,7 @@ def test_a_road_shorter_than_the_join_reach_joins_each_neighbour_at_its_own_end(
     # reach of both: each end was joined to both, the passage's end held at the ring's height)
     def mm(key, line, kind, level, at):
         return Member(key, np.asarray(line, np.float64), kind, "service", None, level, 2.5, None,
-                      frozenset(c for c, _x, _y in at), node_xy=tuple(at))
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=2.5)
     passage = mm("passage", _line(0, 0, 0, -15), "tunnel", -1.0, [("a", 0.0, 0.0), ("z", 0.0, -15.0)])
     aisle = mm("aisle", [[0.0, 0.0], [0.0, 2.0]], "ground", 0.0, [("a", 0.0, 0.0), ("b", 0.0, 2.0)])
     ring = mm("ring", _line(-20, 2, 20, 2), "ground", 0.0, [("r0", -20.0, 2.0), ("b", 0.0, 2.0), ("r1", 20.0, 2.0)])
@@ -233,7 +233,7 @@ def test_a_deck_landing_on_a_junction_is_not_over_the_road_leaving_the_next_one(
     # deck's end: that road was held 5.05 m under the deck's end, joined to it through the stub)
     def mm(key, line, kind, level, at):
         return Member(key, np.asarray(line, np.float64), kind, "residential", None, level, 3.0, None,
-                      frozenset(c for c, _x, _y in at), node_xy=tuple(at))
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=3.0)
     deck = mm("deck", _line(-14, -14, 0, 0), "deck", 1.0, [("d0", -14.0, -14.0), ("j1", 0.0, 0.0)])
     street = mm("street", _line(-200, 50, 0, 0), "ground", 0.0, [("s0", -200.0, 50.0), ("j1", 0.0, 0.0)])
     stub = mm("stub", [[0.0, 0.0], [1.5, 1.4]], "ground", 0.0, [("j1", 0.0, 0.0), ("j2", 1.5, 1.4)])
@@ -247,7 +247,7 @@ def test_a_deck_landing_on_a_roads_middle_is_not_over_a_road_leaving_it_beside()
     # under the deck's end, both joined to the road it lands on)
     def mm(key, line, kind, level, at):
         return Member(key, np.asarray(line, np.float64), kind, "service", None, level, 3.0, None,
-                      frozenset(c for c, _x, _y in at), node_xy=tuple(at))
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=3.0)
     deck = mm("deck", _line(-60, 0, 0, 0), "deck", 1.0, [("d0", -60.0, 0.0), ("j1", 0.0, 0.0)])
     road = mm("road", _line(0, -100, 0, 100, 201), "ground", 0.0,
               [("r0", 0.0, -100.0), ("j1", 0.0, 0.0), ("j2", 0.0, 1.0), ("r1", 0.0, 100.0)])
@@ -261,7 +261,7 @@ def test_two_roads_crossing_at_a_node_of_both_are_joined_there_whatever_their_le
     # the map connects them there. A deck crossing a road with no node of both stays over it)
     def mm(key, line, kind, level, at):
         return Member(key, np.asarray(line, np.float64), kind, "service", None, level, 3.0, None,
-                      frozenset(c for c, _x, _y in at), node_xy=tuple(at))
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=3.0)
     aisle = mm("aisle", _line(-50, 0, 50, 0, 11), "ground", 0.0, [("a0", -50.0, 0.0), ("x", 0.0, 0.0), ("a1", 50.0, 0.0)])
     floor = mm("floor", _line(0, -50, 0, 50, 11), "deck", 1.0, [("f0", 0.0, -50.0), ("x", 0.0, 0.0), ("f1", 0.0, 50.0)])
     net = network.build([aisle, floor])

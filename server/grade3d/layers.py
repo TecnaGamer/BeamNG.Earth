@@ -34,13 +34,14 @@ import numpy as np
 import gradeshapes as _gsh
 
 NEAR_END_M = 20.0       # m from a path's end within which an order by the levels alone is a merge
+CLIMB_TOL_M = 0.01      # m: a member this near a stretch's end only touches it (Reach's places are to the mm)
 
 
 @dataclass(frozen=True)
 class Layer:
     """A crossing of members a and b (at sa, sb; at q): upper "a", "b" or None (no clearance); need (m) the upper's road
     over the lower's at least (0 without a clearance); why "kinds", "levels" (a clearance), "grade", "apart", "open",
-    "merge" or "joined" (none)."""
+    "merge", "joined" or "beside" (none; "beside": samples.volumes, one stretch asking each over the other)."""
     a: int
     sa: float
     b: int
@@ -109,12 +110,16 @@ class Reach:
                 self.adj.setdefault(b, []).append((a, c))
 
     def climb(self, p, s0, s1):
-        """The most path p can climb or fall between arc lengths s0 and s1: their distance times its steepest grade
-        there."""
+        """The most path p can climb or fall between arc lengths s0 and s1: their distance times the steepest grade of
+        the members it runs along there, not of one only touching it at an end (#155: Bologna's trench, read at the 11 %
+        of the street before its node and not its own 9 %, seemed partable by 5.55 m 24 m from the node where the laws
+        allow 5.02, and a 5.15 m clearance there had no answer)."""
         path = self.net.paths[p]
         lo, hi = min(s0, s1), max(s0, s1)
+        if hi - lo <= 2 * CLIMB_TOL_M:
+            return 0.0
         ends = list(path.start[1:]) + [path.length]
-        g = max(g for g, a, b in zip(self.grades[p], path.start, ends) if a <= hi + 1e-9 and b >= lo - 1e-9)
+        g = max(g for g, a, b in zip(self.grades[p], path.start, ends) if a < hi - CLIMB_TOL_M and b > lo + CLIMB_TOL_M)
         return (hi - lo) * g
 
     def apart(self, p, s, r, t, need):

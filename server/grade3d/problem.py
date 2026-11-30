@@ -7,6 +7,8 @@ and the clearances), every coupling a constraint.
 - A clearance (step 2) holds the upper path over the lower by its need, wherever the lower runs under the upper's
   carriageway (the lower's samples within the upper's half width and CLEAR_PAD_M of the crossing, across the angle they
   cross at) and the upper over the lower's.
+- Where the volumes of two paths at two levels intersect (samples.volumes, #155): the upper over the lower by its need
+  at every pair of the intersection ("clear", ("volume", a, b) of members a and b: one group, named as a clearance).
 - A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
   are too close for one."""
 from dataclasses import dataclass, field
@@ -22,7 +24,8 @@ MIN_SIN = 0.25              # the sine of the angle two paths cross at, at least
 class Problem:
     """chains: [dict] one per path (laws.chain); couplings: [(chain a, sample i, chain b, sample j, kind, value)], kind
     "eq" (z_a = z_b) or "ge" (z_a - z_b >= value); why: [(what, index)] one per coupling: ("join", k) of samples.joins,
-    ("clear", k) of samples.crossings; names: one per path, what it is made of (a contradiction is named by them)."""
+    ("clear", k) of samples.crossings, ("clear", ("volume", a, b)) of samples.volumes' members a and b; names: one per
+    path, what it is made of (a contradiction is named by them)."""
     chains: list
     couplings: list = field(default_factory=list)
     why: list = field(default_factory=list)
@@ -96,4 +99,9 @@ def pose(network, samples, laws):
         pairs |= {(j, il) for j in _reach(samples, pu, iu, pl, il, half_l)}
         for ju, jl in sorted(pairs):
             add((pu, ju, pl, jl, "ge", float(lay.need)), ("clear", k))
+    for pa, ia, pb, ib, lay in samples.volumes:
+        if lay.upper is None:
+            continue
+        (pu, iu), (pl, il) = ((pa, ia), (pb, ib)) if lay.upper == "a" else ((pb, ib), (pa, ia))
+        add((pu, iu, pl, il, "ge", float(lay.need)), ("clear", ("volume",) + tuple(sorted((lay.a, lay.b)))))
     return pr
