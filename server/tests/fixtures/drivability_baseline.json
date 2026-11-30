@@ -1,5 +1,5 @@
 {
- "_measured_on": "3b298ee5491a",
+ "_measured_on": "cc29d54bb65e",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -504,7 +504,7 @@
   }
  },
  "kawazu_nanadaru_148": {
-  "steps": 40,
+  "steps": 37,
   "parts": {
    "bridge:42cc8157-de9d-4fc8-afb7-ce5bc113159c": {
     "step_m": 1.0276,
@@ -512,7 +512,7 @@
     "lift_g": 21.8302
    },
    "ground:2a16f415-818e-439d-a6f2-52495de51f6a": {
-    "step_m": 2.8171,
+    "step_m": 1.5477,
     "grade": 0.0,
     "lift_g": 0.0
    },
@@ -629,7 +629,7 @@
   }
  },
  "paris_maillot_1083": {
-  "steps": 106,
+  "steps": 117,
   "parts": {
    "bridge:237fb24a-b548-44d5-8740-9ceac2a05ab2": {
     "step_m": 0.2808,
@@ -818,18 +818,13 @@
    },
    "tunnel:eeb16a87-89c1-4324-9a78-0b3ad5899a87.5426112#2": {
     "step_m": 0.0084,
-    "grade": 0.0581,
-    "lift_g": 0.2298
-   },
-   "tunnel:eeb16a87-89c1-4324-9a78-0b3ad5899a87.5426112#3": {
-    "step_m": 0.0087,
-    "grade": 0.0612,
-    "lift_g": 0.2308
+    "grade": 0.0611,
+    "lift_g": 0.2289
    },
    "tunnel:eeb16a87-89c1-4324-9a78-0b3ad5899a87.5426112#4": {
-    "step_m": 0.195,
-    "grade": 0.1031,
-    "lift_g": 1.116
+    "step_m": 0.2535,
+    "grade": 0.1095,
+    "lift_g": 1.2876
    },
    "tunnel:fd230cc2-6827-419b-9c7f-dd8c1ba43cd6.0#0": {
     "step_m": 0.0412,
@@ -839,7 +834,7 @@
   }
  },
  "paris_maillot_ax_1083": {
-  "steps": 69,
+  "steps": 68,
   "parts": {
    "bridge:ea7bf85b-5eee-46fc-9922-321e0b735929": {
     "step_m": 0.281,
@@ -907,7 +902,7 @@
     "lift_g": 0.042
    },
    "ground:ea7bf85b-5eee-46fc-9922-321e0b735929": {
-    "step_m": 7.3472,
+    "step_m": 0.0386,
     "grade": 0.1005,
     "lift_g": 0.2235
    },
@@ -1488,7 +1483,7 @@
   }
  },
  "vienna_kennedy_1083": {
-  "steps": 59,
+  "steps": 58,
   "parts": {
    "bridge:62cf3476-cfbe-4350-a08d-1c4c0a63f094": {
     "step_m": 0.7483,
@@ -1526,7 +1521,7 @@
     "lift_g": 0.2648
    },
    "ground:aadf4ae5-92f2-4ae6-beef-743c15f5be14": {
-    "step_m": 3.2863,
+    "step_m": 0.9321,
     "grade": 0.291,
     "lift_g": 1.9155
    },
