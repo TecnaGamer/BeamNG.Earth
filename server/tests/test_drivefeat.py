@@ -28,6 +28,19 @@ Spec = namedtuple("Spec", "width kind oneway dir lanes cls")
 
 
 class DefaultsTest(unittest.TestCase):
+    def test_sidewalk_rule_is_keyed_even_when_drive_features_are_off(self):
+        import mapdata
+        import roads
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(drivefeat, "identity", return_value=None):
+            md = mapdata.MapData(tmp)
+            self.addCleanup(md.close)
+            before = md.versions()
+            self.assertNotIn("drive", before)
+            self.assertEqual(before["sidewalk_sides"], roads.SIDEWALK_SIDES_VERSION)
+            with mock.patch.object(roads, "SIDEWALK_SIDES_VERSION", roads.SIDEWALK_SIDES_VERSION + 1):
+                after = md.versions()
+            self.assertNotEqual(before, after)
+
     def test_every_switch_off_by_default(self):
         env = {k: v for k, v in os.environ.items() if k not in drivefeat.SWITCHES}
         with mock.patch.dict(os.environ, env, clear=True):

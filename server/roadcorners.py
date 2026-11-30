@@ -166,6 +166,8 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
     """[frame, rows, corners] of road Features cells (kept: _CACHE; one build for concurrent askers)."""
     import roads
     import geodesy
+    import revisit
+    faults = revisit.thread_faults()
     cells = tuple(f for f in cells if f is not None and len(f))
     if not cells:
         return [None, [], []]
@@ -195,7 +197,9 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         if owner:
             pending = _PENDING[key] = Future()
     if not owner:
-        return pending.result()
+        entry, short = pending.result()
+        revisit.carry(short)
+        return entry
     try:
         rows, rings = _rows(cells, specs, frame, bounds, anchor)
         entry = [frame, rows, find(rows, bounds, rings)]
@@ -203,12 +207,14 @@ def _entry(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
         if drivefeat.ENDS:          # (BNE_ROAD_ENDS: the turning circles' bulbs and passing places as fills: roadends.py)
             import roadends
             entry[2] = entry[2] + roadends.corner_pads(rows, frame)
+        short = revisit.thread_faults() - faults
         with _LOCK:
-            while len(_CACHE) >= CACHE_N:
-                _CACHE.popitem(last=False)
-            _CACHE[key] = ((cells, memos), entry)       # (the ids in the key stay valid while it is kept)
+            if not short:          # a failed shard read must be retried by the next paint, mask or tile build
+                while len(_CACHE) >= CACHE_N:
+                    _CACHE.popitem(last=False)
+                _CACHE[key] = ((cells, memos), entry)       # (the ids in the key stay valid while it is kept)
             _PENDING.pop(key, None)
-        pending.set_result(entry)
+        pending.set_result((entry, short))
         return entry
     except BaseException as exc:
         with _LOCK:
@@ -270,11 +276,15 @@ def source(cells, urban=None, widths=None, frame=None, left_hand=False, bounds=N
     return tuple(_entry(cells, urban, widths, frame, left_hand, bounds=bounds)[:3])
 
 
-def pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=None, grow=0.0):
+def pads(cells, urban=None, widths=None, frame=None, bounds=None, lonlat_bounds=None, grow=0.0, curbs=False):
     """The corners' fills as (lat (k,), lon (k,)) pads (surface.paint_pads / photo_pads / pads_mask), their arcs grown
     outward by grow m (the roads' own paint reaches past their edges). bounds (x0, y0, x1, y1) in frame or lonlat_bounds
-    (lon0, lat0, lon1, lat1): the corners that may reach it (more may come)."""
-    frame, _rows_, corners = _entry(cells, urban, widths, frame, bounds=bounds, lonlat_bounds=lonlat_bounds)[:3]
+    (lon0, lat0, lon1, lat1): the corners that may reach it (more may come). curbs: include curb-return fills from
+    the same entry, so a failed drive read is not retried halfway through a ground paint or mask request."""
+    entry = _entry(cells, urban, widths, frame, bounds=bounds, lonlat_bounds=lonlat_bounds)
+    frame, _rows_, corners = entry[:3]
+    if curbs:
+        corners = corners + curb_corners(entry)
     out = []
     for c in corners:
         for poly in polygons(c, grow):

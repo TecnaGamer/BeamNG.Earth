@@ -4,7 +4,7 @@ highway=mini_roundabout as its painted disc (roads.build_tile: mini_discs). The 
 machinery (roadcorners.py): their outlines are "fills" of pseudo-corners in its entry, so the ground paint, the photo's
 asphalt, the near tiles' road mask and the trees' clearance take them as they take the corners'; grading.Grader holds
 the ground under each at its road's planned height (grade). A circle is centred on the mapped node, whether the road
-ends there or continues through it. Turning loops and lay-bys use earthfast drivefeat.rs drive_pads.
+ends there or continues through it. All pads use earthfast drivefeat.rs drive_pads.
 
 Sizes: a mapped diameter=* (6-40 m), used as drawn for turning circles. Otherwise a turning circle's paved radius
 is 13 m in the Americas and Australia and 9 m elsewhere, at least the road's half width + 3 m. A loop is 3 m larger
@@ -23,7 +23,7 @@ import drivetags
 
 log = logging.getLogger("earthd.roadends")
 
-NATIVE = 612
+NATIVE = 670
 REACH_M = 4.0               # tolerance for a node on a road whose current OSM and rendered geometry differ
 SEGS = 32                   # a disc's sides
 BIG = ("US", "CA", "MX", "AU", "NZ", "BR", "AR", "CL")
@@ -49,9 +49,9 @@ def _circle_diameter(tags):
     return val if 6.0 <= val <= 40.0 else None
 
 
-def node_rows(nodes, half_of=None):
-    """(m, 5) rows [x, y, kind, radius, side] of the drive nodes [(x, y, tags, id)] that make pads (KIND), in their
-    order. half_of(x, y): the half width of the road there (None: not known, 3 m)."""
+def node_rows(nodes):
+    """(m, 6) rows [x, y, kind, radius, side, flags] for drive_pads. Flags: 1 = mapped turning circle
+    (through roads too), 2 = measured radius, without the default road-width clearance."""
     import countrybounds
     import europeinfra
     import navgraph
@@ -63,15 +63,17 @@ def node_rows(nodes, half_of=None):
             continue
         c = str(cb.at(la, lo) or "").upper()
         if k == 1:
-            d = _diameter(tags)
+            circle = tags.get("highway") == "turning_circle"
+            d = _circle_diameter(tags) if circle else _diameter(tags)
             r = d / 2 if d else (R_BIG if c in BIG else R_SMALL)
-            if tags.get("highway") == "turning_loop" and not d:
+            if not circle and not d:
                 r += LOOP_EXTRA
-            out.append([x, y, 1.0, r, 0.0])
+            flags = (1 | (2 if d is not None else 0)) if circle else 0
+            out.append([x, y, 1.0, r, 0.0, flags])
         else:
             left = c in navgraph.LEFT_HAND or c in europeinfra.LEFT_HAND
-            out.append([x, y, 2.0, PASS_W, 1.0 if left else -1.0])
-    return np.array(out, np.float64).reshape(-1, 5)
+            out.append([x, y, 2.0, PASS_W, 1.0 if left else -1.0, 0.0])
+    return np.array(out, np.float64).reshape(-1, 6)
 
 
 def _nodes_ll(lon0, lat0, lon1, lat1):
@@ -85,34 +87,7 @@ def _pad(poly, kind, fid, centre):
     return {"fills": [np.c_[poly, np.zeros(len(poly))]], "drive_pad": kind, "fid": fid, "centre": np.asarray(centre)}
 
 
-def _turning_pads(nodes, rows):
-    import countrybounds
-    import fast
-    import roads
-
-    rows = [(fid, sp, pts) for fid, sp, pts, _ in rows
-            if len(pts) >= 2 and sp.cls not in roads.NON_PUBLIC_UNDER and sp.cls != "motorway"]
-    if not nodes or not rows:
-        return []
-    lines = [np.ascontiguousarray(pts[:, :2], np.float64) for _, _, pts in rows]
-    xy = np.array([[n[0], n[1]] for n in nodes], np.float64)
-    feet = fast._ef.line_feet(lines, xy)
-    angle = np.arange(SEGS) * (2 * np.pi / SEGS)
-    unit = np.c_[dnp.cos(angle), dnp.sin(angle)]
-    borders = countrybounds.bundled()
-    pads = []
-    for (x, y, tags, _id, lat, lon), foot in zip(nodes, feet):
-        if not foot[5] <= REACH_M:
-            continue
-        fid, spec, _ = rows[int(foot[0])]
-        diameter = _circle_diameter(tags)
-        default = R_BIG if str(borders.at(lat, lon) or "").upper() in BIG else R_SMALL
-        radius = max(default, spec.width / 2 + 3.0) if diameter is None else diameter / 2
-        pads.append(_pad(unit * radius + (x, y), 1, fid, (x, y)))
-    return pads
-
-
-def corner_pads(rows, frame, *, circles_only=False):
+def corner_pads(rows, frame):
     """roadcorners' pseudo-corners [{"fills": [outline (k, 3)], "drive_pad": kind, "fid", "centre"}] of the road-end
     and passing-place nodes on rows [(fid, spec, pts (k, 3), lon)] (roadcorners._rows, in frame); [] when off, none or
     the shards cannot be had."""
@@ -125,8 +100,7 @@ def corner_pads(rows, frame, *, circles_only=False):
     got = _nodes_ll(float(np.min(lo)), float(np.min(la)), float(np.max(lo)), float(np.max(la)))
     if not got:
         return []
-    got = [g for g in got if g[3].get("highway") in KIND
-           and (not circles_only or g[3]["highway"] == "turning_circle")]
+    got = [g for g in got if g[3].get("highway") in KIND]
     if not got:
         return []
     ll = np.array([[g[1], g[2]] for g in got], np.float64)
@@ -138,28 +112,20 @@ def corner_pads(rows, frame, *, circles_only=False):
         return []
     import fast
     fast.require(NATIVE, "road-end pads")
-    out = _turning_pads([n for n in nodes if n[2]["highway"] == "turning_circle"], paved)
-    remaining = [n for n in nodes if n[2]["highway"] != "turning_circle"]
-    if not remaining:
-        return out
     lines = [np.ascontiguousarray(np.asarray(r[2], np.float64)[:, :2]) for r in paved]
     half = [float(r[1].width) / 2 for r in paved]
-    for poly, li, c in fast._ef.drive_pads(lines, half, node_rows(remaining), REACH_M, SEGS):
+    circle_allowed = [r[1].cls not in roads.NON_PUBLIC_UNDER and r[1].cls != "motorway" for r in paved]
+    out = []
+    for poly, li, c in fast._ef.drive_pads(lines, half, node_rows(nodes), REACH_M, SEGS, circle_allowed):
         p = np.asarray(poly, np.float64)
-        kind = 1 if len(p) == SEGS else 2
-        if kind == 1:
-            r = float(np.max(dnp.hypot(*(p - np.asarray(c)).T)))
-            want = half[li] + 3.0
-            if r < want:
-                p = np.asarray(c) + (p - np.asarray(c)) * (want / r)
-        out.append(_pad(p, kind, paved[li][0], c))
+        out.append(_pad(p, 1 if len(p) == SEGS else 2, paved[li][0], c))
     return out
 
 
 def circle_cuts(pads):
     """Point buffers covering the turning circles, for clipping kerbs along the approaching roads."""
     return [(np.repeat(p["centre"][None, :], 2, axis=0),
-             float(np.linalg.norm(p["fills"][0][0, :2] - p["centre"]))) for p in pads]
+             float(dnp.norm(p["fills"][0][0, :2] - p["centre"]))) for p in pads]
 
 
 def circle_edges(pads, rows, box):
@@ -196,7 +162,7 @@ def circle_meshes(pads, rows, box):
             continue
         matches = [(float(d.min()), float(pts[d.argmin(), 2]), spec)
                    for fid, spec, pts, _ in rows if fid == pad["fid"]
-                   for d in (np.hypot(pts[:, 0] - x, pts[:, 1] - y),)]
+                   for d in (dnp.hypot(pts[:, 0] - x, pts[:, 1] - y),)]
         _, z, spec = min(matches, key=lambda item: item[0])
         fill = pad["fills"][0].copy()
         fill[:, 2] = z
