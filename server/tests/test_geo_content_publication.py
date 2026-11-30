@@ -1,0 +1,43 @@
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+import pytest
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import blockworker as bw
+import geotiles
+import revisit
+
+@pytest.mark.parametrize("face", [False, True])
+def test_cold_content_publishes_geometry_and_town_texture(tmp_path, face):
+    gx, gy = geotiles.tile_of(53.69411, 17.55708)
+    names = bw.geo_names(geotiles.geobox(gx, gy).key)
+    out = tmp_path / "session"
+    out.mkdir()
+    vfs = "/temp/test"
+    props = SimpleNamespace(fuel_pads=[], surface_short=False)
+    def write(private, vfs_dir, tile, parts):
+        files = {"road.cdae": b"geometry", names["inputs"]: b"inputs"}
+        doc = {"road": {"shape": vfs + "/road.cdae"}}
+        if face:
+            files["town.png"] = b"town texture"
+            doc["towns"] = [{"texture": vfs + "/town.png"}]
+        for name, data in files.items():
+            Path(private, name).write_bytes(data)
+        Path(private, names["json"]).write_text(json.dumps(doc, separators=(",", ":")))
+        return vfs + "/" + names["json"], 1, {}
+    with patch.object(bw, "_s", SimpleNamespace(cache_dir=str(tmp_path))), \
+         patch.object(bw, "_geo_content_key", return_value="fixture"), \
+         patch.object(bw, "_frame_grader", return_value=None), \
+         patch.object(bw, "_tile_parts", return_value=props), \
+         patch.object(bw, "_write_geo_content", side_effect=write), \
+         patch.object(revisit, "load", return_value=None), patch.object(revisit, "ON", False):
+        result = bw._geo_content(gx, gy, 15, str(out), vfs, True, False, False, False, 0., None, "PL", towns_on=face)
+    assert result[1] == 1
+    assert (out / "road.cdae").read_bytes() == b"geometry"
+    assert (out / names["inputs"]).read_bytes() == b"inputs"
+    assert (out / names["json"]).exists()
+    if face:
+        assert (out / "town.png").read_bytes() == b"town texture"
+    assert not list(tmp_path.glob(".roadsg-*"))

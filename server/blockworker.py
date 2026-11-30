@@ -2848,7 +2848,6 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
         from pathlib import Path
         document = Path(private, names["json"]).read_bytes()
         manifest = {names["inputs"], *revisit.shapes_in(document.decode("utf-8"), vfs_dir)}
-        manifest.update(name for name, _ in _town_face_files(private, vfs_dir, names["json"]))
         blobs = {}
         for name in sorted(manifest):
             try:
