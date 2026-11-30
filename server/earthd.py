@@ -8473,6 +8473,7 @@ class Connection:
         self.zmax_region = None
         self.weather = weathermod.Tracker()     # real weather: fetch rule, last message sent
         self.snow = snowmod.Tracker()           # winter W1 (BNE_WINTER): the snow state's rule, last message sent
+        self.deck_pieces = False                # hello.deckPieces, including anchor road tiles
         self.road_geo = False                   # road tiles as geotiles (hello.geoTiles, Server.roads_geo_ok)
         self.roads = roadsmod.Tracker()         # road tiles sent to the mod (--roads on)
         self.signs = signstream.Tracker()       # their highway signs (key "s<tx>_<ty>")
@@ -10018,6 +10019,7 @@ class Connection:
             # ... and the road tiles too when it places those (hello.roadGeo: roads.lua's ROAD_GEO; content kept across
             # rebases, a skin per anchor: roads.GeoTracker)
             # (the commit barrier of a generation swap, roads.lua swapCommit: without it no older version is shown)
+            deck_pieces = type(msg.get("deckPieces")) is int and msg["deckPieces"] == 1
             self.swap_gen = msg.get("swapGen") == 1
             road_geo = geo and msg.get("roadGeo") == roadsmod.ROAD_GEO and self.s.roads_geo_ok()
             if getattr(self.s, "roadstate", None) is not None:
@@ -10029,7 +10031,8 @@ class Connection:
                     m["roadPatch"] = 1
                 else:
                     self.s.roadstate.drop_connection(self)
-            if road_geo != self.road_geo:
+            if road_geo != self.road_geo or deck_pieces != self.deck_pieces:
+                self.deck_pieces = deck_pieces
                 self.road_geo = road_geo
                 self.roads.close()
                 self.roads = road_tracker(self)

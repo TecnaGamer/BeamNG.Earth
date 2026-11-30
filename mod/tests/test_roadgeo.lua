@@ -267,6 +267,31 @@ T.check(#objsWith('exact-deck') == 1 and objsWith('exact-deck')[1].fields.collis
 roads.onExact({anchorId = 2, key = key, parts = {deck = false, deckCol1 = false}}, 2)
 run(2, B)
 
+-- The split deck is already visible when the engine rejects its replacement piece.
+local create = createObject
+createObject = function(class)
+  local o = create(class)
+  local register = o.registerObject
+  function o:registerObject(name)
+    if self.fields.shapeName == '/s/rejected-piece' then error('shape import failed') end
+    return register(self, name)
+  end
+  return o
+end
+roads.onExact({anchorId=2, key=key, parts={deckCol1='/s/rejected-piece'}}, 2)
+run(2, B)
+roads.collisionRebuilt()
+run(2, B)
+T.check(#objsWith('rg_deck') == 1 and objsWith('rg_deck')[1].fields.collisionType == 'Visible Mesh Final'
+  and #objsWith('rg_piece') == 0, 'failed exact piece falls back to the installed deck')
+roads.onExact({anchorId=2, key=key, parts={deck='/s/fallback-exact'}}, 2)
+run(2, B)
+T.check(#objsWith('fallback-exact') == 1 and objsWith('fallback-exact')[1].fields.collisionType == 'Visible Mesh Final',
+  'subsequent exact deck retains fallback collision')
+createObject = create
+roads.onExact({anchorId=2, key=key, parts={deck=false}}, 2)
+run(2, B)
+
 -- a far buildings tile over the geotile's square: shown while not every geotile within its reach is here
 do
   local tx, ty = math.floor(car.x / 256), math.floor(car.y / 256)

@@ -3,30 +3,45 @@ local M = {}
 
 local function worldFootprint(veh)
   local ob = veh:getSpawnWorldOOBB()
-  local c, half, dir = ob:getCenter(), ob:getHalfExtents(), veh:getDirectionVector()
-  local length = math.sqrt(dir.x * dir.x + dir.y * dir.y)
-  if length < 1e-6 or half.x <= 0 or half.y <= 0 then return false end
-  local dx, dy = dir.x / length, dir.y / length
-  return {c, {x = c.x + dx * half.y, y = c.y + dy * half.y, z = c.z},
-             {x = c.x - dy * half.x, y = c.y + dx * half.x, z = c.z}}
+  local c, half = ob:getCenter(), ob:getHalfExtents()
+  if half.x <= 0 or half.y <= 0 or half.z < 0 then return false end
+  local fp = {c}
+  local ok = pcall(function()
+    for i, extent in ipairs({half.x, half.y, half.z}) do
+      local axis = ob:getAxis(i-1)
+      local norm = math.sqrt(axis.x^2 + axis.y^2 + axis.z^2)
+      if not (norm > 0) then error('invalid OOBB axis') end
+      local scale = extent / norm
+      fp[i+1] = {x=c.x + axis.x*scale, y=c.y + axis.y*scale, z=c.z + axis.z*scale}
+    end
+  end)
+  if not ok then
+    -- Some vehicles expose extents only. This sphere encloses every tilted corner.
+    return {c, radius=math.sqrt(half.x^2 + half.y^2 + half.z^2)}
+  end
+  return fp
 end
 
-local function rectangle(veh, tile, what, transform, cache)
+local function footprint(veh, tile, what, transform, cache)
   if cache.world == nil then
     local ok, fp = pcall(worldFootprint, veh)
     cache.world = ok and fp or false
   end
-  if not cache.world then return nil end
-  -- All pieces in the tile have the deck's pivot. Transform the centre and
-  -- its two half-axis endpoints once per tile during a held-queue pass.
-  if not cache[tile] then
-    local fp = cache.world
+  local fp = cache.world
+  if not fp then return nil end
+  local frames = cache[tile]
+  if not frames then frames = {}; cache[tile] = frames end
+  local pivot = tile.parts and tile.parts[what] and tile.parts[what].pivot or 0
+  if not frames[pivot] then
     local c = transform(fp[1], tile, what)
-    local u = transform(fp[2], tile, what)
-    local v = transform(fp[3], tile, what)
-    cache[tile] = {x=c.x, y=c.y, ux=u.x-c.x, uy=u.y-c.y, vx=v.x-c.x, vy=v.y-c.y}
+    local r = {x=c.x, y=c.y, radius=fp.radius}
+    for i = 2, #fp do
+      local v = transform(fp[i], tile, what)
+      r[#r+1] = {x=v.x-c.x, y=v.y-c.y}
+    end
+    frames[pivot] = r
   end
-  return cache[tile]
+  return frames[pivot]
 end
 
 local function discOver(p, h, radius)
@@ -45,10 +60,15 @@ local function discOver(p, h, radius)
   return inside
 end
 
--- Test both sides of a rectangle axis. Project relative to its centre.
+-- The XY projection is the sum of three projected half axes. On a banked
+-- vehicle the up axis contributes to the footprint too.
+local function support(r, nx, ny, margin)
+  return math.abs(nx*r[1].x + ny*r[1].y) + math.abs(nx*r[2].x + ny*r[2].y)
+       + math.abs(nx*r[3].x + ny*r[3].y) + margin * math.sqrt(nx*nx + ny*ny)
+end
+
 local function separated(r, h, nx, ny, margin)
-  local reach = math.abs(nx*r.ux + ny*r.uy) + math.abs(nx*r.vx + ny*r.vy)
-              + margin * math.sqrt(nx*nx + ny*ny)
+  local reach = support(r, nx, ny, margin)
   local lo, hi = math.huge, -math.huge
   for i = 1, #h, 2 do
     local d = nx*(h[i]-r.x) + ny*(h[i+1]-r.y)
@@ -59,21 +79,23 @@ end
 
 function M.overlaps(veh, p, tile, what, transform, box, cache, margin, radius)
   local h = box[7]
-  local r = rectangle(veh, tile, what, transform, cache or {})
-  if not r then
+  local r = footprint(veh, tile, what, transform, cache or {})
+  if not r or r.radius then
+    if r then p, radius = r, r.radius + margin end
     return p.x >= box[1]-radius and p.x <= box[4]+radius and p.y >= box[2]-radius and p.y <= box[5]+radius
       and discOver(p, h, radius)
   end
-  local rx, ry = math.abs(r.ux) + math.abs(r.vx) + margin, math.abs(r.uy) + math.abs(r.vy) + margin
+  local rx, ry = support(r, 1, 0, margin), support(r, 0, 1, margin)
   if r.x + rx < box[1] or r.x - rx > box[4] or r.y + ry < box[2] or r.y - ry > box[5] then return false end
-  if separated(r, h, -r.uy, r.ux, margin) or separated(r, h, -r.vy, r.vx, margin) then return false end
+  for _, axis in ipairs(r) do
+    if separated(r, h, -axis.y, axis.x, margin) then return false end
+  end
   -- SAT on the hull's outward normals. Along each, the edge is the extreme
-  -- hull support, so only the rectangle's nearest point needs projecting.
+  -- hull support, so only the footprint's nearest point needs projecting.
   local x, y = h[#h-1], h[#h]
   for i = 1, #h, 2 do
     local nx, ny = h[i+1]-y, x-h[i]
-    local reach = math.abs(nx*r.ux + ny*r.uy) + math.abs(nx*r.vx + ny*r.vy)
-                + margin * math.sqrt(nx*nx + ny*ny)
+    local reach = support(r, nx, ny, margin)
     if nx*(r.x-x) + ny*(r.y-y) > reach then return false end
     x, y = h[i], h[i+1]
   end

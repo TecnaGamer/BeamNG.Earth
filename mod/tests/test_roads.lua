@@ -287,6 +287,28 @@ roads.update(gov, 2)
 T.check(#statics() == 1, 'made once the car is clear')
 roads.onDrop({ anchorId = 2, key = '0_0' })
 roads.update(gov, 2)
+-- A cached coarsened ramp can still arrive from the previous server. The
+-- final 20 m hold box is the server's cut at x=1000 on a five-percent grade.
+do
+  local boxes = {}
+  for k=0,50 do
+    local start, finish = math.max(0, 20*k-10), math.min(1000, 20*k+10)
+    boxes[#boxes+1] = {start-5.5, 4.5, start*.05-2.2, finish+5.5, 15.5, finish*.05+2}
+  end
+  local ramp = {chunks={}, deck={shape='/t/ramp',pos={0,0,0}}, deckCol1={shape='/t/coarse',pos={0,0,0}},
+    colliders={deck=boxes, deckCol1={{835,4,39.8,1005,16,52,{835,4,1005,4,1005,16,835,16}}}}}
+  car.pos = vec3(1000,10,49)
+  roads.onTile({anchorId=2, key='3_0', data=ramp}, 2)
+  roads.update(gov, 2)
+  T.check(#statics() == 0, 'high end of a cached coarsened ramp holds the whole deck in its slab')
+  car.pos.z = 51
+  roads.update(gov, 2)
+  local made = statics()
+  T.check(#made == 1 and made[1].fields.shapeName == '/t/ramp' and made[1].fields.collisionType == 'Visible Mesh Final',
+    'clearing the sloped tail releases the legacy collider')
+  roads.onDrop({anchorId=2, key='3_0'})
+  roads.update(gov, 2)
+end
 -- Two ramp feet share the old box. Only the second slab intersects this car.
 do
   local hull = {100, 100, 120, 100, 120, 102, 100, 102}
@@ -296,9 +318,11 @@ do
     deckCol2 = piece({100, 105, 120, 105, 120, 107, 100, 107})}}
   for _, w in ipairs({'deck', 'deckCol1', 'deckCol2'}) do data[w] = {shape = '/t/'..w, pos = {0,0,0}} end
   local probes = 0
+  local axes = {vec3(0, 1, 0), vec3(1, 0, 0), vec3(0, 0, 1)}
   function car:getSpawnWorldOOBB()
     probes = probes + 1
-    return {getCenter = function() return car.pos end, getHalfExtents = function() return vec3(1, 2, .8) end}
+    return {getCenter = function() return car.pos end, getAxis = function(_, i) return axes[i+1] end,
+      getHalfExtents = function() return vec3(1, 2, .8) end}
   end
   function car:getDirectionVector() return vec3(1, 0, 0) end
   local function load()
@@ -320,9 +344,6 @@ do
   car.pos = vec3(110, 109, 9)
   roads.update(gov, 2)
   T.check(#statics() == 3, 'the held piece releases when the footprint clears its hull')
-  local idle = probes
-  roads.update(gov, 2)
-  T.check(probes == idle, 'no OOBB read on an idle frame')
   drop()
   car.pos = vec3(110, 103.4, 9)
   T.check(not load()['/t/deckCol1'], '0.4 m between OOBB and slab holds within the margin')
@@ -332,9 +353,9 @@ do
   T.check(not kinds['/t/deckCol1'] and kinds['/t/deckCol2'] == 'Collision Mesh',
     'car inside the first slab holds it while the other piece becomes solid')
   drop()
-  -- Turning the long axis toward the ramp closes the gap.
+  -- The OOBB's long axis points toward the ramp even though the vehicle heading stays east.
+  axes[1], axes[2] = axes[2], axes[1]
   car.pos = vec3(110, 104.4, 9)
-  function car:getDirectionVector() return vec3(0, 1, 0) end
   kinds = load()
   local start = probes
   roads.update(gov, 2)
@@ -346,6 +367,69 @@ do
   T.check(load()['/t/deckCol1'] == 'Collision Mesh', 'sloping hull edge separates the car inside its AABB')
   drop()
   data.colliders.deckCol1 = piece(hull)
+  -- Retain a held sidewalk while the car leaves the piece's vertical band.
+  data.walkcol = {shape = '/t/walkcol', pos = {0,0,0}}
+  data.colliders.walkcol = {{98, 98, 0, 122, 115, 30}}
+  car.pos = vec3(110, 101, 9)
+  kinds = load()
+  T.check(not kinds['/t/walkcol'] and not kinds['/t/deckCol1'], 'both holds active before idle check')
+  local idle = probes
+  car.pos.z = 20
+  roads.update(gov, 2)
+  roads.update(gov, 2)
+  T.check(probes == idle and #statics() == 3, 'held sidewalk and vertically clear deck need no OOBB read')
+  drop()
+  data.walkcol, data.colliders.walkcol = nil, nil
+
+  -- Queue order is the reverse of piece distance. All three fit within the drive priority bonus.
+  car.pos = vec3(108, 107, 20)
+  data.colliders.deckCol1 = {{200, 100, 7.8, 220, 102, 12, hull}}
+  roads.onTile({anchorId = 2, key = '0_0', n = 0, data = data}, 2)
+  local queue = {}
+  for _, w in ipairs({'deck', 'deckCol1', 'deckCol2'}) do
+    queue[#queue+1] = {key='2:0_0', what=w, renderOnly=w=='deck'}
+  end
+  T.check(roads.nextWalk(queue) == 3, 'nearest piece wins the governed creation queue')
+  T.check(roads.urgentWalk(queue) == 3, 'nearest piece wins the urgent creation queue')
+  T.check(roads.urgentWalk({queue[1]}) == nil, 'draw-only deck always waits for the governor')
+  drop()
+  data.colliders.deckCol1 = piece(hull)
+  -- A missing second piece must promote the deck, respecting the old whole-deck safety hold.
+  local exists = FS.fileExists
+  FS.fileExists = function(_, path) return path ~= '/t/deckCol2' end
+  car.pos = vec3(110, 101, 9)
+  kinds = load()
+  T.check(kinds['/t/deck'] ~= 'Visible Mesh Final', 'fallback cannot turn solid around the car')
+  car.pos.z = 20
+  for _ = 1, 5 do roads.update(gov, 2) end
+  local objects = statics()
+  T.check(#objects == 1 and objects[1].fields.shapeName == '/t/deck' and
+    objects[1].fields.collisionType == 'Visible Mesh Final', 'one whole colliding deck replaces failed split')
+  FS.fileExists = exists
+  drop()
+
+  -- Each piece has its own inverse placement, but both should share the expensive world OOBB read.
+  local fp = require('beamngEarth/deckfootprint')
+  local cache, tile = {}, {parts={deckCol1={pivot=0}, deckCol2={pivot=800}}}
+  local function shift(p, t, what) return vec3(p.x+t.parts[what].pivot, p.y, p.z) end
+  local before = probes
+  local function over(w) return fp.overlaps(car, car.pos, tile, w, shift, piece(hull)[1], cache, 0.5, 3) end
+  T.check(over('deckCol1') and not over('deckCol2') and probes == before+1, 'shared OOBB with distinct piece pivots')
+
+  local rootHalf = math.sqrt(.5)
+  function car:getSpawnWorldOOBB()
+    return {getCenter=function() return car.pos end, getHalfExtents=function() return vec3(1, 2, 2) end,
+      getAxis=function(_, i) return ({vec3(1,0,0), vec3(0,rootHalf,rootHalf), vec3(0,-rootHalf,rootHalf)})[i+1] end}
+  end
+  car.pos = vec3(110, 105.2, 9)
+  T.check(not load()['/t/deckCol1'], 'tilted up axis projects a truck corner into the footprint margin')
+  drop()
+  function car:getSpawnWorldOOBB()
+    return {getCenter=function() return car.pos end, getHalfExtents=function() return vec3(1, 6, 2) end}
+  end
+  car.pos = vec3(110, 108, 9)
+  T.check(not load()['/t/deckCol1'], 'without axes the OOBB circumsphere covers the long vehicle')
+  drop()
   car.getSpawnWorldOOBB = nil
   car.pos = vec3(110, 104.9, 9)
   T.check(not load()['/t/deckCol1'], 'without an OOBB the three metre disc reaches the slab')

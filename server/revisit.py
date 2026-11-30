@@ -465,7 +465,8 @@ def switch_on(name, log=None):
 # Switches keyed only when off, and then as "off" whatever its spelling ("OFF", " 0 ", "false"): BNE_GEN_GROUND
 # (genground.py, its OFF_VALUES the same): the generated ground is the default since 2026-11-27, so unset and every
 # other value ("on", "1", "enabled") are the default's keys, and the settings page's Aerial photos one namespace.
-KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false")}
+KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
+                  "BNE_DECK_PIECES": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
@@ -775,6 +776,7 @@ _switches = []
 # (the static guard), and the portcheck corpus's plans and facts byte-identical with it on (build.py, plancmp, factcmp).
 # A change that makes one of these reach the plans or facts must take it off this list in the same commit.
 PLAN_NEUTRAL = {
+    "BNE_DECK_PIECES": "roads.write_tile: partitions the finished bridge mesh for collision, after planning",
     "BNE_ROADSIGNS": "roadsigns.ON: the sign tiles' road signs (signstream), never the roads layer, plans or facts",
     "BNE_NL_ROADSIGNS": "roadsigns.NL_ON: the Dutch sign system in the sign tiles (roadsigns.system), as above",
     "BNE_WATERTIGHT": "shells.ON: closed collision / building / deck meshes (cdae, buildings, roadmesh): tiles only",

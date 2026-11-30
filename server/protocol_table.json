@@ -115,6 +115,7 @@
     "geoTiles": {"type": "int", "optional": true, "doc": "the mod places geotiles itself (geotile.lua's zoom: 17): the server sends their content once, kept across rebases (geotiles.py, --geo-tiles on)"},
     "trafficVisuals": {"type": "int", "optional": true},
     "roadPatch": {"type": "int", "optional": true, "doc": "version 1 supports local road patches and level materials"},
+    "deckPieces": {"type": "int", "optional": true, "doc": "version 1 accepts split bridge collision parts and their base and exact shape slots"},
     "roadGeo": {"type": "int", "optional": true, "doc": "... the road tiles too (roads.lua ROAD_GEO: content kept, a skin per anchor; roads.GeoTracker)"},
     "swapGen": {"type": "int", "optional": true, "doc": "... a generation swap's commit barrier (roads.lua swapCommit; earthd Connection.stale_swap)"},
     "farGeo": {"type": "int", "optional": true, "doc": "... and the far buildings, skyline and far bridges (roads.lua FAR_GEO: blockworker.far_geo)"},

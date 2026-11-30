@@ -167,7 +167,7 @@ fn partition(
     tri: ArrayView2<i64>,
     lines: &[ArrayView2<f64>],
     half_widths: &[f64],
-    mut piece_m: f64,
+    piece_m: f64,
     cap: usize,
     z_lo: f64,
     z_hi: f64,
@@ -176,14 +176,10 @@ fn partition(
     if lines.is_empty() || lines.len() > cap {
         return Vec::new();
     }
-    let mut pieces = loop {
-        if let Some(parts) = cuts(lines, half_widths, piece_m, cap, margin) {
-            break parts;
-        }
-        piece_m *= 2.;
-        if piece_m > 1280. {
-            return Vec::new();
-        }
+    // A longer cut loses the local slab height on a ramp. The unsplit deck
+    // already has all of the short hold boxes, including those beyond the cap.
+    let Some(mut pieces) = cuts(lines, half_widths, piece_m, cap, margin) else {
+        return Vec::new();
     };
     for (i, t) in tri.rows().into_iter().enumerate() {
         let centre = std::array::from_fn(|j| {
@@ -291,16 +287,42 @@ mod tests {
     }
 
     #[test]
-    fn piece_limit_at_the_last_length() {
-        let line = array![[0., 0., 0.], [700., 0., 0.], [1400., 0., 0.]];
-        let tris = array![[0, 1, 2]];
+    fn cap_accepts_the_last_short_cut() {
+        let line = array![[0., 0., 0.], [10., 0., 0.]];
+        let tris = array![[0, 1, 0]];
+        for (count, expected) in [(48, 1), (49, 0)] {
+            let parts = partition(
+                line.view(),
+                tris.view(),
+                &vec![line.view(); count],
+                &vec![1.; count],
+                20.,
+                48,
+                -2.2,
+                2.,
+                0.5,
+            );
+            assert_eq!(parts.len(), expected);
+        }
+    }
+
+    #[test]
+    fn overflowing_sloped_ramp_keeps_the_legacy_hold_boxes() {
+        // 50 five-percent ramp cuts. Coarsening would compare a car at the tail to
+        // the low end of a longer piece rather than the local 20 m slab.
+        let line = numpy::ndarray::Array2::from_shape_fn((101, 3), |(i, j)| match j {
+            0 => i as f64 * 10.,
+            2 => i as f64 * 0.5,
+            _ => 0.,
+        });
+        let tris = array![[98, 99, 100]];
         assert!(partition(
             line.view(),
             tris.view(),
             &[line.view()],
-            &[1.],
+            &[4.],
             20.,
-            1,
+            48,
             -2.2,
             2.,
             0.5
@@ -309,29 +331,35 @@ mod tests {
     }
 
     #[test]
-    fn coarsen_until_within_cap_or_keep_the_original_deck() {
-        let line = array![[0., 0., 2.], [10., 0., 2.], [20., 0., 2.], [30., 0., 2.]];
-        let tris = array![[0, 1, 2], [1, 2, 3]];
+    fn centimetre_rounding_removes_flat_hull_vertices() {
+        let line = array![[0., 0., 1.], [10., 0., 1.]];
+        let pos = array![[0., 0., 1.], [1., -0.004, 1.], [2., 0., 1.], [1., 1., 1.]];
+        let tris = array![[0, 1, 3], [1, 2, 3]];
         let parts = partition(
+            pos.view(),
+            tris.view(),
+            &[line.view()],
+            &[1.],
+            20.,
+            48,
+            -2.2,
+            2.,
+            0.5,
+        );
+        assert_eq!(parts[0].2, [0., 0., 2., 0., 1., 1.]);
+    }
+
+    #[test]
+    fn no_faces_produce_no_piece() {
+        let line = array![[0., 0., 1.], [10., 0., 1.]];
+        let tris = numpy::ndarray::Array2::zeros((0, 3));
+        assert!(partition(
             line.view(),
             tris.view(),
             &[line.view()],
             &[1.],
             20.,
-            1,
-            -2.2,
-            2.,
-            0.5,
-        );
-        assert_eq!(parts.len(), 1);
-        assert_eq!(parts[0].0, [0, 1]);
-        assert!(partition(
-            line.view(),
-            tris.view(),
-            &[line.view(); 2],
-            &[1.; 2],
-            20.,
-            1,
+            48,
             -2.2,
             2.,
             0.5
