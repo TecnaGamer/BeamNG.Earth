@@ -1083,11 +1083,9 @@ class ReleaseIsolationTest(unittest.TestCase):
                 for x in (1, 2, 3):
                     reader._download(demmod.MAPTERHORN, 11, x, 3)
             self.assertEqual(len(reader._standins), 2)
-            with mock.patch.object(demmod, "STANDIN_TTL_S", 0):
-                reader._standins.clear()
-                reader._standin_bytes = 0
-                for x in (7, 8, 9):
-                    reader._download(demmod.MAPTERHORN, 11, x, 3)   # (each insert drops what expired)
+            for mk, (_, data) in list(reader._standins.items()):
+                reader._standins[mk] = (0.0, data)      # (both expired)
+            reader._download(demmod.MAPTERHORN, 11, 9, 3)   # (the insert drops what expired)
             self.assertEqual(len(reader._standins), 1)
 
     def test_speculative_endpoint_only_tile_raises_before_the_lock(self):
