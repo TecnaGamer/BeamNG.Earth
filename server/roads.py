@@ -7710,6 +7710,9 @@ DECK_Z_HOOK = None      # grading sets it (BNE_INTERCHANGE + carriageways): hook
                         # deck line, in the frame's up metres
 ROAD_CORE_HOOK = None   # grading sets it: hook(spec) -> half m of the road's graded core (grading.plan_halves): what the
                         # ground under a road is graded over, and so what a tunnel's arch cover is read under (_over_arches)
+DECK_EDGES_HOOK = None  # grading sets it (the 3D solve's shoulders, #161): hook(frame, lines, fids) -> [(left (k,), right (k,))
+                        # or None] per deck line: the half width the deck is built to on its left and right there (its
+                        # lanes and the band that fits: grade3d.shoulders), in the line's own direction
 TUNNEL_Z_HOOK = None    # grading sets it (BNE_SHAPES): hook(frame, lines, fids) -> [z (k,) or None] per tunnel line: the
                         # road's height its interchange's shape solved (TunnelProfiles._shaped), in the frame's up metres
 SHAPED_PORTALS = False      # grading sets it (the 3D solve, BNE_GRADE3D): a shaped tunnel's portals at the shape's height
@@ -12516,6 +12519,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
         ex = extras(spec, pts, lon, left_hand, country, tags, ws, defer_dashes=True,
                     phase=lanesections.phase(*got[0]) if got else 0.)
         return section_lines(ex, *got[0], spec, pts, frame, lon, left_hand, country, ws) if got else ex
+    cut_of = deck_cut_fn(frame)                 # (each side's slab where its shoulder fits after the solve, #161)
 
     if bridges is not None:
         margin = DECK_CONTEXT_M if context_m is None else float(context_m)
@@ -12610,7 +12614,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
         if not covered:
             return _deck_chunks(got, exact, bridges._ground, depth, walks, shift_of, width_of, context_m,
                                 marks_of=marks_of, shapes=shapes, sheet_wide=wide, sheet_marks=sheet_marks,
-                                profiled=pf)
+                                profiled=pf, cut_of=cut_of)
         if wide is not None:
             wide = [d for d in wide if _sheet_key(d[0], d[2]) not in covered]
         ordinary, by_group = [], {}
@@ -12632,7 +12636,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
             return _deck_chunks([got[i] for i in indices], exact, bridges._ground, depth, walks, shift_of,
                                 width_of, context_m, marks_of=marks_of, shapes=[shapes[i] for i in indices]
                                 if shapes is not None else None, sheet_wide=wide, sheet_marks=sheet_marks,
-                                profiled=pf, surface_cuts=cuts, camber=[camber[i] for i in indices])
+                                profiled=pf, surface_cuts=cuts, camber=[camber[i] for i in indices], cut_of=cut_of)
         for indices, cuts in by_group.values():
             face_chunks.extend(chunks_for(indices, cuts))
         return chunks_for(ordinary) + face_chunks
@@ -12671,7 +12675,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
             z = np.maximum(_smooth_pinned(z, DECK_STEP, grading.SIGMA_M), g)
         decks.append((fid, spec, np.c_[xy, z], lon))
     return _deck_chunks(decks, exact, ground, walks=walks, shift_of=shift_of, width_of=width_of,
-                        context_m=context_m, marks_of=marks_of, sheet_marks=sheet_marks)
+                        context_m=context_m, marks_of=marks_of, sheet_marks=sheet_marks, cut_of=cut_of)
 
 
 DECK_CONTEXT_M = 24.0   # m around a tile its bridges' decks are passed as context (roadmesh.deck: whether an edge has
@@ -13141,6 +13145,59 @@ def _deck_frame(spec, walk):
         return float(spec.width), 0.0
     wm, sides = walk
     return float(spec.width) + wm * len(sides), wm / 2 * float(sum(sides))
+
+
+DECK_CUT_EPS_M = 0.01   # m: a side narrowed by less is not narrowed (deck_cut_fn)
+
+
+def deck_cut_fn(frame):
+    """cut_of(fid, spec, pts (k, 2+)) -> (left (k,), right (k,)): m each side of deck part fid is narrowed by at each point
+    of its line pts, its carriageway's half width less the half width that fits there after the solve (DECK_EDGES_HOOK,
+    grade3d.shoulders: the user, #161, "build shoulders only where they fit"), or None where neither side is (no hook,
+    no solve of it)."""
+    def cut_of(fid, spec, pts):
+        hook = DECK_EDGES_HOOK
+        if hook is None:
+            return None
+        got = hook(frame, [np.asarray(pts, np.float64)[:, :2]], [fid])
+        if not got or got[0] is None:
+            return None
+        half = float(spec.width) / 2
+        cl, cr = (np.where(np.isfinite(v), np.maximum(half - np.asarray(v, np.float64), 0.0), 0.0) for v in got[0])
+        if not ((cl > DECK_CUT_EPS_M).any() or (cr > DECK_CUT_EPS_M).any()):
+            return None
+        return cl, cr
+    return cut_of
+
+
+def _deck_body(spec, walk, pts, cut):
+    """(the deck's drawn centreline (k, 3), its walks' offsets {side: (k,) or m}) of a deck part on its lanes' line pts
+    (k, 3): _deck_frame's, each side narrowed by cut ((left, right) per point of pts, deck_cut_fn; None: neither). The
+    lanes and their lines stay on pts; the slab, its parapets and its sidewalks follow each side's edge."""
+    dw, dc = _deck_frame(spec, walk)
+    off = dc if cut is None else dc + (cut[1] - cut[0]) / 2.0
+    line = offset_polyline(pts, off) if np.any(off) else pts
+    walks_off = {}
+    if walk:
+        wm, sides = walk
+        half = float(spec.width) / 2
+        for side in sides:
+            edge = half if cut is None else half - (cut[0] if side > 0 else cut[1])
+            walks_off[side] = side * (edge + wm / 2)
+    return line, walks_off
+
+
+def _deck_ws(fid, spec, walk, pts, cut, c, width_of):
+    """The slab's width (list, per point of chunk c on the deck's drawn line) where it is not dw all along: its
+    carriageway's tapers (width_of, deck_width_fn) and walks, each side less cut there (_deck_body); None where neither."""
+    dw, _dc = _deck_frame(spec, walk)
+    ws = width_of(fid, c) if width_of else None
+    if ws is None and cut is None:
+        return None
+    w = np.full(len(c), float(dw)) if ws is None else np.asarray(ws, np.float64) + dw - float(spec.width)
+    if cut is not None:
+        w = w - _bank_on(pts, cut[0] + cut[1], c)[0]
+    return [round(float(x), 3) for x in w]
 
 
 def _end_nodes(feats):
@@ -13795,13 +13852,14 @@ def _camber_partners(decks, walks=None, shift_of=None):
 
 def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of=None, width_of=None, context_m=None,
                  marks_of=None, shapes=None, sheet_wide=None, sheet_marks=None, profiled=None, surface_cuts=None,
-                 camber=None):
+                 camber=None, cut_of=None):
     """Deck + line chunks of bridge parts [(fid, spec, pts (k, 3), lon)] clipped to the box `exact`, and their decks
     within context_m (default DECK_CONTEXT_M) as "ctx" chunks (not drawn: build_tile's caller hands them to roadmesh.deck).
     ground_fn(xy) -> heights: a part's ends on the ground are its abutments (each deck chunk's "abut" points: the
     parapets ramp down there). walks: {fid: (sidewalk m, sides)} of the decks that carry sidewalks (deck_walks).
     shift_of(fid, pts): its lane lines' shift at each point (lane_shifts) or None. width_of(fid, pts): its carriageway's
-    width at each point where it tapers into another deck (deck_width_fn) or None. shapes (BNE_ROADSHAPE=decks): per
+    width at each point where it tapers into another deck (deck_width_fn) or None. cut_of(fid, spec, pts): what each side
+    of its slab is narrowed by where its shoulder does not fit (deck_cut_fn, #161) or None. shapes (BNE_ROADSHAPE=decks): per
     deck its roadshape shape or None: a shaped deck's rows kept to the chord rule, its ends skewed and buried
     (_deck_shape_ends), no junction surface. sheet_marks (BNE_ROADSHAPE=sheet): a list that gets the forks' nodes round
     the tile, deck_pads' skip (_sheet_marks). profiled (BNE_ROADSHAPE=profile, P3b): the part ids at their chain's
@@ -13841,6 +13899,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     for i, (fid, spec, pts, lon) in enumerate(decks):
         sh = shift_of(fid, pts) if shift_of else None
         shifted[i] = offset_polyline(pts, sh) if sh is not None else pts
+    # (each side's slab narrowed where its shoulder does not fit, #161: on its lanes' line, as drawn)
+    cuts = {i: cut_of(fid, spec, shifted[i]) if cut_of else None for i, (fid, spec, _p, _l) in enumerate(decks)}
     sheet = _sheet_finish(sheet_recs, decks, shifted, width_of) if sheet_recs else {}
     # (BNE_ROADSHAPE=profile, P3e: the parts of an exit union, through or branch, drawn on their lines' own vertices,
     # never simplified: SIMPLIFY_Z_M let a through deck's rows leave its line by up to 5 cm, which the branch's surface
@@ -13862,7 +13922,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
             continue
         joint_profiles[fid] = np.round(pts[:, :3], 3).tolist()
         ws = width_of(fid, pts) if width_of else None
-        if (walks.get(fid) or not np.allclose(shifted[i], pts, rtol=0, atol=1e-6) or
+        if (walks.get(fid) or not np.allclose(shifted[i], pts, rtol=0, atol=1e-6) or cuts[i] is not None or
                 (ws is not None and not np.allclose(ws, spec.width, rtol=0, atol=1e-6))):
             # Retain the original endpoints for exclusion too: one unsupported arm must exclude the whole fork,
             # not leave three eligible arms sharing a surface beside the fourth arm's independent surface.
@@ -13888,7 +13948,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         pts = shifted[i]
         dw, dc = _deck_frame(spec, walks.get(fid))
         shp = shapes[i] if shapes is not None else None
-        frame_line = offset_polyline(pts, dc) if dc else pts
+        frame_line = _deck_body(spec, walks.get(fid), pts, cuts[i])[0]
         for piece0 in clip_polyline(frame_line, *(junction_box if fid in joint_profiles else wide)):
           for piece in _sheet_pieces(piece0, frame_line, sheet.get(i)):
             for c in split(densify(piece) if i in unioned else _deck_rows(piece, shp)):
@@ -13904,15 +13964,15 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                     if fid in joint_profiles:
                         ch['jn'] = joint_profiles[fid]
                         ch['jskip'] = fid in joint_excluded
-                    ws = width_of(fid, c) if width_of else None
-                    if ws is not None:          # (tapering into another deck: roadmesh.ribbons' "ws")
-                        ch["ws"] = [round(float(x + dw - spec.width), 3) for x in ws]
+                    ws = _deck_ws(fid, spec, walks.get(fid), pts, cuts[i], c, width_of)
+                    if ws is not None:          # (tapering into another deck, a side narrowed: roadmesh.ribbons' "ws")
+                        ch["ws"] = ws
                     if ch["m"] == DECK_CONCRETE["m"]:
                         ch["tu"] = round(max(1.0, dw / DECK_CONCRETE_TILE_M), 3)
                     if depths and fid in depths:
                         ch["dd"] = round(float(depths[fid]), 3)
                     out.append(ch)
-    reach = {} if surface_cuts is not None else _deck_reach(decks, shifted, walks, width_of, sheet, exact,
+    reach = {} if surface_cuts is not None else _deck_reach(decks, shifted, walks, width_of, sheet, exact, cuts,
                         {fid for fid in joint_profiles if fid not in joint_excluded})
     for i, (fid, spec, pts, lon) in enumerate(decks):
         # at a merge / split the whole deck shifted toward the ramp (its lines with it): the far edge goes straight on
@@ -13920,7 +13980,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         # stepped out both sides (the I-95 viaduct by the Middle Branch against the aerial, the user 2026-10-31)
         pts = shifted[i]
         dw, dc = _deck_frame(spec, walks.get(fid))
-        lines = [({**_deck_look(spec), "deck": True}, dw, offset_polyline(pts, dc) if dc else pts)]
+        body, walks_off = _deck_body(spec, walks.get(fid), pts, cuts[i])
+        lines = [({**_deck_look(spec), "deck": True}, dw, body)]
         ws = width_of(fid, pts) if width_of else None
         ex = marks_of(fid, spec, pts, lon, ws) if marks_of else extras(spec, pts, lon, ws=ws, defer_dashes=True)
         for look, w, line in rampmerges.trim(fid, ex, layouts):
@@ -13929,7 +13990,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         if walks.get(fid):                      # its sidewalks, flush on the deck beside the carriageway
             wm, sides = walks[fid]
             for side in sides:
-                line = offset_polyline(pts, side * (spec.width / 2 + wm / 2))
+                line = offset_polyline(pts, walks_off[side])
                 line[:, 2] += DECK_WALK_LIFT_M
                 lines.append((DECK_WALK, wm, line))
         shp = shapes[i] if shapes is not None else None
@@ -13968,9 +14029,9 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
                                 ch['jskip'] = fid in joint_excluded
                             ch["fid"] = fid             # (roadmesh.deck: no parapet between parts side by side)
                             ch["cj"] = list(camber[i])
-                            ws = width_of(fid, c) if width_of else None
-                            if ws is not None:          # (tapering into another deck: roadmesh.ribbons' "ws")
-                                ch["ws"] = [round(float(x + w - spec.width), 3) for x in ws]
+                            ws = _deck_ws(fid, spec, walks.get(fid), pts, cuts[i], c, width_of)
+                            if ws is not None:          # (tapering into another deck, a side narrowed: "ws")
+                                ch["ws"] = ws
                             ch["tdir"] = _travel(spec)  # (roadmesh: opposite traffic beside it, a median)
                             _sheet_tag(ch, line, sheet.get(i))
                             _cut_ends(ch, line, exact)
@@ -14008,11 +14069,12 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
 REACH_WINDOW_M = DECK_CONTEXT_M + NEAR_M - 6.0 - 0.5
 
 
-def _deck_reach(decks, shifted, walks, width_of, sheet, exact, joints=()):
+def _deck_reach(decks, shifted, walks, width_of, sheet, exact, cuts=None, joints=()):
     """{part index: stations (S, 4)}: each deck part's slab reach past its road along its whole drawn line, at fixed
     stations (earthfast deck_reach: s, reach left / right, flags), from the parts alone (in a canonical order), never
     from the tile's chunks: the two tiles either side of a seam agree on the cut row (seamprobe; per chunk, the median
     gaps' runs and the smoothing saw only their own side, 2 mm to 1.1 m steps). roadmesh.deck reads them (_reach_tag).
+    cuts: per part its sides' narrowing (deck_cut_fn) or None, as the chunks have it (_deck_body).
     The gaps are measured from the edges as drawn: roadmesh.trim_overlaps' cuts on the stations (joints: the parts on a
     junction surface, roadmesh._junction_surfaces, not cut against each other: one group here); a branch's stations
     inside an exit's union (P2b, its "b" intervals: no slab of its own) face no median.
@@ -14028,10 +14090,10 @@ def _deck_reach(decks, shifted, walks, width_of, sheet, exact, joints=()):
     for q, i in enumerate(order):
         fid, spec, _p, _lon = decks[i]
         dw, dc = _deck_frame(spec, walks.get(fid))
-        line = np.asarray(offset_polyline(shifted[i], dc) if dc else shifted[i], np.float64)[:, :3]
-        ws = width_of(fid, line) if width_of else None
-        h = (np.full(len(line), round(float(dw), 2)) if ws is None else
-             np.asarray([round(float(x + dw - spec.width), 3) for x in ws], np.float64)) / 2
+        cut = (cuts or {}).get(i)
+        line = np.asarray(_deck_body(spec, walks.get(fid), shifted[i], cut)[0], np.float64)[:, :3]
+        ws = _deck_ws(fid, spec, walks.get(fid), shifted[i], cut, line, width_of)
+        h = (np.full(len(line), round(float(dw), 2)) if ws is None else np.asarray(ws, np.float64)) / 2
         pts.append(line)
         hw.append(h)
         owner.append(owners.setdefault(fid, len(owners)))
