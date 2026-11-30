@@ -783,7 +783,7 @@ pub fn run_ground(recs: &[&[i32]], upto: usize, s: &Site) -> (Ground, Hour) {
 }
 
 /// Does snow fall at the site within the 6 records after i?
-fn snow_ahead(recs: &[&[i32]], i: usize, s: &Site) -> bool {
+pub fn snow_ahead(recs: &[&[i32]], i: usize, s: &Site) -> bool {
     recs.iter().skip(i + 1).take(6).any(|r| downscale(r, s).snow > 0)
 }
 

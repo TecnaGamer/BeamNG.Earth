@@ -151,20 +151,39 @@ pub struct BandRun {
 /// The kernel at height z (m) of a cell (its model ground z_cell m, latitude x 100) through the records up to `upto`,
 /// from a seed depth (mm) at that height: one downscaled hour feeds the three packs.
 pub fn run_band(recs: &[&[i32]], upto: usize, z: i32, z_cell: i32, lat_e2: i32, seed_mm: i64) -> BandRun {
-    let site = Site { z, z_cell, lat_e2, built: 0, forest: false, aspect: 0 };
+    run_band_state(recs, upto, z, z_cell, lat_e2, seed_mm).1
+}
+
+/// The site a band row's kernel runs at (row height z m, the cell's model ground z_cell m, latitude x 100): open,
+/// flat, not built up (the aspects enter through the sun on the slope only). The snow pack's road replay uses it too.
+pub fn band_site(z: i32, z_cell: i32, lat_e2: i32) -> Site {
+    Site { z, z_cell, lat_e2, built: 0, forest: false, aspect: 0 }
+}
+
+/// One hour of a band's three packs (open ground facing the pole, facing the equator, the forest floor) from one
+/// record at the band's site: the hour as downscaled there.
+pub fn step_band(g: &mut [Ground; 3], r: &[i32], site: &Site) -> snow::Hour {
+    let h = snow::downscale(r, site);
+    g[0].step(&h, false, snow::radiation_index(-1, site.lat_e2, h.month));
+    g[1].step(&h, false, snow::radiation_index(1, site.lat_e2, h.month));
+    g[2].step(&h, true, 1000);
+    h
+}
+
+/// run_band with the three packs' states after the last record (the snow pack's S part: snowpack.rs).
+pub fn run_band_state(recs: &[&[i32]], upto: usize, z: i32, z_cell: i32, lat_e2: i32, seed_mm: i64)
+                      -> ([Ground; 3], BandRun) {
+    let site = band_site(z, z_cell, lat_e2);
     let mut g = [Ground::seed(seed_mm, 0); 3];
     let mut fresh = 0i64;
     let last = upto.min(recs.len().saturating_sub(1));
     for (i, r) in recs.iter().enumerate().take(last + 1) {
-        let h = snow::downscale(r, &site);
-        g[0].step(&h, false, snow::radiation_index(-1, lat_e2, h.month));
-        g[1].step(&h, false, snow::radiation_index(1, lat_e2, h.month));
-        g[2].step(&h, true, 1000);
+        let h = step_band(&mut g, r, &site);
         if i + FRESH_H > last {
             fresh += h.snow;
         }
     }
-    BandRun { depth: [g[0].depth(), g[1].depth(), g[2].depth()], age: g[0].age.min(g[1].age) as i64, fresh }
+    (g, BandRun { depth: [g[0].depth(), g[1].depth(), g[2].depth()], age: g[0].age.min(g[1].age) as i64, fresh })
 }
 
 /// What the maps say at row k for one column (0 pole, 1 equator): the snow share (permille) of the row's pixels when
