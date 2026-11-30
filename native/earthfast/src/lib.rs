@@ -7220,6 +7220,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(levelways::level_ways_promote, m)?)?;
     // (and roadmesh's per-ribbon rounds: deck_trim_overlaps, keep_up_mask, shared_points)
     m.add_function(wrap_pyfunction!(meshtrim::deck_trim_overlaps, m)?)?;
+    m.add_function(wrap_pyfunction!(meshtrim::deck_overlay_clamp, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::deck_trim_coplanar, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::keep_up_mask, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::shared_points, m)?)?;
@@ -8042,6 +8043,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     roadstate::py::register(m)?;
     // 675: the finished road deck partitioned into bounded collision-only pieces.
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
-    m.add("VERSION", 675)?;
+    // 676: meshtrim deck_overlay_clamp (legacy deck sidewalk strips clamped to their own trimmed slab).
+    m.add("VERSION", 676)?;
     Ok(())
 }

@@ -918,6 +918,80 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     return out
 
 
+def _slab_ribbons(chunks, context, junctions):
+    """Original and trimmed ribbons of the slabs drawn by deck(), in matching order."""
+    raw = [(r, c) for r, c in ribbon_pairs([c for c in chunks if c.get("deck")]) if r[5] is not None]
+    ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
+    return raw, trim_overlaps(raw, ctx, junctions, coplanar=_coplanar_decks())
+
+
+def _deck_walk_runs(rbc, walks, chunks, context):
+    """By skin ribbon index, the surviving runs of each walk with a slab in this tile."""
+    import fast
+    chunks, context = _slab_chunks(chunks), _slab_chunks(context)
+    raw, trimmed = _slab_ribbons(chunks, context, _junction_surfaces(chunks, context))
+    slabs = {}
+    for (r, c), (cut, _) in zip(raw, trimmed):
+        if c.get("fid") in walks and r[4] == "base" and not c.get("surface_ref"):
+            slabs.setdefault(c["fid"], []).append(((r[0] + r[1]) * 0.5, cut[0], cut[1]))
+    runs = {}
+    for fid in sorted(slabs, key=lambda fid: walks[fid][0]):
+        ids = walks[fid]
+        pieces = slabs[fid]
+        fast.require(676, "deck_overlay_clamp")
+        mid, sl, sr = (np.concatenate(rows) for rows in zip(*pieces))
+        off = np.cumsum([0] + [len(piece[0]) for piece in pieces], dtype=np.int64)
+        left, right, keep = fast._ef.deck_overlay_clamp(
+            np.concatenate([rbc[i][0][0] for i in ids]), np.concatenate([rbc[i][0][1] for i in ids]),
+            mid, sl, sr, off)
+        start = 0
+        for i in ids:
+            (_, _, v, m, layer, z), c = rbc[i]
+            end = start + len(v)
+            l, r = left[start:end], right[start:end]
+            cuts = np.flatnonzero(np.diff(np.r_[False, keep[start:end], False])).reshape(-1, 2)
+            runs[i] = [((l[a:b], r[a:b], v[a:b], m, layer, z[a:b]), c)
+                       for a, b in cuts if b - a >= 2]
+            start = end
+    return runs
+
+
+def _trim_skin_ribbons(rbc, chunks, context, junctions):
+    """Keep owned legacy sidewalks out of the skin overlap trim, both as targets and neighbours."""
+    import roadsys
+    ctx = [(r, c) for r, c in ribbon_pairs(context) if r[5] is not None]
+    if roadsys.STRUCTURES:
+        return trim_overlaps(rbc, ctx, junctions, coplanar=_coplanar_decks())
+
+    from roads import DECK_WALK
+
+    def is_walk(c):
+        return c.get("fixed") and not c.get("deck") and c["m"] == DECK_WALK["m"] and c.get("fid") is not None
+
+    walks = {}
+    for i, (_, c) in enumerate(rbc):
+        if is_walk(c):
+            walks.setdefault(c["fid"], []).append(i)
+    runs = _deck_walk_runs(rbc, walks, chunks, context) if walks else {}
+    if any(is_walk(c) for _, c in ctx):
+        owners = {c.get("fid") for r, c in rbc + ctx if r[5] is not None and r[4] == "base"
+                  and c.get("deck") and not (c.get("noslab") or c.get("surface_ref"))}
+        ctx = [(r, c) for r, c in ctx if not (is_walk(c) and c["fid"] in owners)]
+    other = [pair for i, pair in enumerate(rbc) if i not in runs] if runs else rbc
+    trimmed = trim_overlaps(other, ctx, junctions, coplanar=_coplanar_decks())
+    if not runs:
+        return trimmed
+    # Reinsert every kept run at its original chunk's position.
+    rest = iter(trimmed)
+    out = []
+    for i in range(len(rbc)):
+        if i in runs:
+            out.extend(runs[i])
+        else:
+            out.append(next(rest))
+    return out
+
+
 def _cop_reach(c, rl, rr, cl, cr):
     """The slab's reach and cover flags of a deck ribbon with the rows whose edge a coplanar deck cut (trim_overlaps'
     "cop", BNE_ROADSHAPE=profile P3d) at no reach and covered there: the other deck's slab goes on from that edge (the
@@ -1510,13 +1584,13 @@ def build(frame, chunks, elev, origin, lift=0.0, clip=None, follow=False, q=None
         # (BNE_ROADSYS=surface: today's deck chunks the road system's faces stand in for, the parapets' base strips)
         chunks = [c for c in chunks if not c.get("rs_hide") and not c.get("rs_slab")]
     context = _shown(context)
+    slab_chunks = chunks      # deck() uses these ends, before the skin extends past the tile for clipping
     if clip is not None:
         chunks = [_reach_past(c, clip) for c in chunks]
     junctions = _junction_surfaces(chunks, context)
     rbc = ribbon_pairs([c for c in chunks if not c.get("surface_ref")])                  # deck surfaces too: their asphalt over deck()'s concrete
     if any(r[5] is not None for r, _c in rbc):  # (trimmed as deck() trims their slabs: context, the decks around)
-        ctx = [(r, c) for r, c in ribbon_pairs(list(context)) if r[5] is not None]
-        rbc = list(trim_overlaps(rbc, ctx, junctions, coplanar=_coplanar_decks()))
+        rbc = _trim_skin_ribbons(rbc, slab_chunks, context, junctions)
     if shells.ON:           # (the overlays on decks follow the deck surface and stop at its end: PR #987)
         rbc = _overlays_on_decks(rbc)
     # (each deck end with its layer and width: a ground ribbon's end takes the edges of a deck end of its own layer and
@@ -2092,11 +2166,8 @@ def deck(chunks, origin, piers=(), context=(), beams=(), ground=(), parapets=Non
     material index) or None. ground: the tile's ground carriageways (roads.build_tile cover_out) for the parapet
     test, drawn or not (with the roads painted into the ground the chunks have none). Pure."""
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
-    dch = [c for c in chunks if c.get("deck")]
     junctions = _junction_surfaces(chunks, context)
-    cr_all = [(r, c) for r, c in ribbon_pairs(list(context)) if r[5] is not None]
-    rb = trim_overlaps([(r, c) for r, c in ribbon_pairs(dch) if r[5] is not None], cr_all, junctions,
-                       coplanar=_coplanar_decks())
+    _, rb = _slab_ribbons(chunks, context, junctions)
     faces = [c for c in chunks if "deck_z" in c and not c.get("rs_mark")]
     if not rb and not piers and not beams and not pads and not faces:
         return None
@@ -2910,10 +2981,7 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
     chunks, context = _slab_chunks(_shown(chunks)), _slab_chunks(_shown(context))
     junctions = _junction_surfaces(chunks, context)
     if _rb is None:
-        dch = [c for c in chunks if c.get("deck")]
-        cr_all = [(r, c) for r, c in ribbon_pairs(list(context)) if r[5] is not None]
-        rb = trim_overlaps([(r, c) for r, c in ribbon_pairs(dch) if r[5] is not None], cr_all,
-                           junctions, coplanar=_coplanar_decks())
+        _, rb = _slab_ribbons(chunks, context, junctions)
     else:
         rb = _rb
     face_runs = [dict(run, deck=-1-i) for i, c in enumerate(chunks) for run in c.get("deck_runs", ())]
