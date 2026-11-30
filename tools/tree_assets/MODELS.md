@@ -44,9 +44,9 @@ python tools/tree_textures.py build
 python tools/build_tree_models.py
 python -m unittest discover -s tools -p test_tree_models.py
 python tools/package_tree_models.py
-D:/blender-4.5/blender.exe --background --python tools/blender/preview_tree_models.py
-D:/blender-4.5/blender.exe --background --python tools/blender/preview_tree_models.py -- --tall
-D:/blender-4.5/blender.exe --background --python tools/blender/preview_tree_models.py -- --trunks
+blender --background --python tools/blender/preview_tree_models.py
+blender --background --python tools/blender/preview_tree_models.py -- --tall
+blender --background --python tools/blender/preview_tree_models.py -- --trunks
 ```
 
 Standalone ZIP: `dist/beamng_europe_tree_models_prototype.zip`. This contains assets and an explicit gallery
