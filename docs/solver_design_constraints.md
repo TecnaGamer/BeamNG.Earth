@@ -95,12 +95,21 @@ The map gives these; the solve must meet every one exactly (#119).
   - Each builder takes the narrowing off the width it builds.
   - Why: two cells can disagree on one road's width. At Torbole one way is 8.6 m wide in one cell and 10 m in the next. The solve's member is one copy's, along the whole region. With an edge, the 10 m road lost 0.7 m with nothing beside it.
 - **The builders, one group per PR:**
-  - **Decks** (`roads.NARROW_HOOK`, `deck_cut_fn`, `_deck_body`): the slab, its parapets and its sidewalks follow each side's edge. The lanes and their lines stay on the road's own line. A deck part narrowed on a side keeps no shared junction surface, as a tapered or shifted part does not. Mount Henry's freeway decks lose 2.3 and 2.9 m of their 3 m on the side the rail deck is on, along their whole length.
+  - **Decks** (`roads.NARROW_HOOK`, `cut_fn`, `_deck_body`): the slab, its parapets and its sidewalks follow each side's edge. The lanes and their lines stay on the road's own line. A deck part narrowed on a side keeps no shared junction surface, as a tapered or shifted part does not. Mount Henry's freeway decks lose 2.3 and 2.9 m of their 3 m on the side the rail deck is on, along their whole length.
   - **Level walls** (`grading.level_boundary`, `level_walls`, `_Planner._plan_edges`; `roads._level_faces`): two roads side by side at other levels meet at the lower road's edge as built, each road's core less its narrowing. The ground past that edge is the higher road's. Where their travel lanes overlap in plan all the same, the line is as deep in one's edge as in the other's. It was the line as deep in one carriageway as in the other: a road mapped wide put it in the other road's lanes.
     - The 30 sites have the same level-wall faces as before (Storrow / Mass Ave has 4 more), moved by 0 to 0.96 m on average per site.
     - Bowker: the overpass approach, mapped 24.4 m wide with 3.3 m of lanes each side, runs 6.6 m over Storrow Drive's motorway, 7.2 m from its line. The wall stood 3.0 m from the motorway's centre, 5 m into its 8 m of lanes. It now stands at 7.56 m, where their lanes overlap in plan.
     - Storrow / Mass Ave: beside a trunk mapped 30.5 m wide, the wall stood on the lower trunk's centre line. It now stands at 4.05 m, outside its 2.5 m of lanes.
-  - Still to come: the tunnels' tubes, the grading's cores, and the painted carriageway.
+  - **The carriageway on the ground** (`roads.cut_fn`, `cut_line`): the user's decision on Bowker, "Paint first, then merge".
+    - Each side of the carriageway is cut by its narrowing less the band's part outside the carriageway (the core's flat verge past it). A deck has no verge, so its cut is the whole narrowing. The line moves by half the difference of the two cuts, and the half width shrinks by half their sum.
+    - The cut is drawn in the ground's physics paint (`surface.paint_roads`), its photo paint (`paintlist._build_roads`), and the dirt and gravel strips (`_surface_pieces`) and other carriageway ribbons (`build_tile`).
+    - A paint part drawn with the fit is cached apart from one drawn without it (`roads.fit_known`).
+    - Drivability lays each side's wheel track 0.8 m inside that side's drawn edge.
+    - A cut side's gutter, curb and sidewalks follow its drawn edge (`roads.extras`). Its edge line stays where it was
+      until the cut reaches it, then keeps `EDGE_LINE`'s inset from the drawn edge. The centre and lane lines stay.
+    - Each caller asks only for the segments it draws (a tile, a painted square and 40 m round it, a drivability
+      site): a long road's whole line had the solve read in every cell it runs through.
+  - Still to come: the tunnels' tubes and the grading's cores.
 
 ### How the build realises the solve
 

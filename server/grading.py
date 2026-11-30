@@ -3690,16 +3690,38 @@ class _Planner:
             out[n] = w if same else w[::-1]
         return out[:, 0], out[:, 1]
 
+    def _homes_of(self, line):
+        """Every map cell the line (k, 2) in the frame runs through, sorted: a long tunnel's whole line, not its middle
+        cell's (_shape_pick)."""
+        line = np.asarray(line, np.float64)[:, :2]
+        s_ = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
+        ss = np.r_[np.arange(0.0, s_[-1], SHAPES_CELL_STEP_M), s_[-1]]
+        dense = np.c_[np.interp(ss, s_, line[:, 0]), np.interp(ss, s_, line[:, 1])]
+        la, lo, _ = self.frame.enu_to_geodetic(dense[:, 0], dense[:, 1], 0.0)
+        return sorted({mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)}, key=str)
+
+    def _narrowed(self, home):
+        """The roads (a lane section's road: _shape_pick's family) whose pieces in cell home's shapes the 3D solve's
+        shoulders narrow anywhere (grade3d.shoulders, #161): the roads _shape_narrow_at finds a cut on there. Once per
+        region read."""
+        reg = self._shape_region(home)
+        memo = self.__dict__.setdefault("_narrowed_memo", {})
+        got = memo.get(id(reg))
+        if got is None or got[0] is not reg:
+            got = (reg, frozenset(k.partition("~lanes")[0] for k, items in reg.items()
+                                  if any(len(it) > 3 and np.nanmax(np.asarray(it[3], np.float64), initial=0.0) > 0.0
+                                         for it in items)))
+            with self.lock:
+                if len(memo) > 64:
+                    memo.clear()
+                memo[id(reg)] = got
+        return got[1]
+
     def _shape_pick(self, line, pts, fid, modes, homes=None):
         """(items, [(item, segment, t)] per point of pts: its piece (-1: none) and where on it) of _shape_at."""
         line = np.asarray(line, np.float64)[:, :2]
         if homes is None:
-            # (every cell the line runs through: a long tunnel's whole line, not its middle cell's)
-            s_ = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
-            ss = np.r_[np.arange(0.0, s_[-1], SHAPES_CELL_STEP_M), s_[-1]]
-            dense = np.c_[np.interp(ss, s_, line[:, 0]), np.interp(ss, s_, line[:, 1])]
-            la, lo, _ = self.frame.enu_to_geodetic(dense[:, 0], dense[:, 1], 0.0)
-            homes = sorted({mapcells.cell_of(float(a), float(b)) for a, b in zip(la, lo)}, key=str)
+            homes = _Planner._homes_of(self, line)
         reg = {}
         for h in homes:
             for k_, v_ in self._shape_region(h).items():
@@ -3844,10 +3866,11 @@ class _Planner:
         what the 3D solve's shoulders narrow it by there (_shape_narrow_at, grade3d.shoulders, #161)."""
         xy = np.asarray(p.xy, np.float64)[:, :2]
         h = float(p.half)
-        if len(xy) < 2:
-            return np.full((len(xy), 2), h)
-        left, right = self._shape_narrow_at(xy, xy, str(fid).split(":")[0], ("fill", "cut", "set"),
-                                            homes=None if key is None else [key])
+        road = str(fid).split(":")[0]
+        homes = self._homes_of(xy) if key is None else [key]
+        if len(xy) < 2 or not any(road.partition("~lanes")[0] in self._narrowed(k) for k in homes):
+            return np.full((len(xy), 2), h)     # (narrowed nowhere it runs: its core all along, read at once)
+        left, right = self._shape_narrow_at(xy, xy, road, ("fill", "cut", "set"), homes=homes)
         cut = np.stack([left, right], axis=1)
         return np.maximum(h - np.where(np.isfinite(cut), np.maximum(cut, 0.0), 0.0), 0.0)
 
@@ -6586,9 +6609,13 @@ def _narrow_hook(frame, lines, fids, deck):
         pl, _idx = store.planners_of(la[len(la) // 2:len(la) // 2 + 1], lo[len(lo) // 2:len(lo) // 2 + 1])[0]
         e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
         xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+        homes = pl._homes_of(xy)
+        if not any(str(fid).partition("~lanes")[0] in pl._narrowed(h) for h in homes):
+            out.append(None)            # (no cut on it anywhere it runs: the most of a map's roads, read at once)
+            continue
         modes = ((("deck", "set") if str(fid) in _SOLVED_DECK_FIDS else ("deck",)) if deck else
                  ("fill", "cut", "set"))
-        left, right = pl._shape_narrow_at(xy, xy, str(fid), modes)
+        left, right = pl._shape_narrow_at(xy, xy, str(fid), modes, homes)
         out.append((left, right) if np.isfinite(left).any() else None)
     return out
 
@@ -8350,9 +8377,10 @@ def level_walls(plans, specs, edges=None):
             es = (ev[1:] + ev[:-1]) / 2.0               # (each segment's edges, left and right)
             mine = np.where(off > 0.0, es[:, 0], es[:, 1])
             ok = np.isfinite(off)
-            theirs = np.full(k, float(q_.half))
-            if ok.any():
-                theirs[ok] = edges_toward(q_.xy, edges_of(j), q[ok], mid[ok])
+            ej = edges_of(j)
+            theirs = np.full(k, float(ej[0, 0]) if len(ej) else float(q_.half))
+            if ok.any() and not (ej == ej[0, 0]).all():     # (one width all along: no need to find where)
+                theirs[ok] = edges_toward(q_.xy, ej, q[ok], mid[ok])
             face, fall = level_boundary(np.abs(off), mine, p.half, theirs, q_.half, zq - zm)
             top = np.maximum(face + WALL_FLAT_M + WALL_T_M, float(p.road_half))
             for c0, sd in ((0, off > 0.0), (3, off < 0.0)):

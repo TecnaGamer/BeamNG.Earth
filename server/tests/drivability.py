@@ -330,9 +330,15 @@ def _measure_ground(report, cells, frame, ground, roads):
                 normal = np.c_[-d[:, 1], d[:, 0]] / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
                 side = max(spec.width / 2 - TRACK_IN_M, 0.0)
                 where = {"part": fid, "class": spec.cls, "surface": "ground"}
-                for off in (-side, 0.0, side) if side else (0.0,):
-                    p = centre + off * normal
-                    report.add(where, p, ground(p), inside, centre=off == 0.0)
+                # (each side's track TRACK_IN_M inside its carriageway's edge as drawn: narrowed where its shoulder
+                # does not fit after the solve, roads.cut_fn: the user, #161, "Paint first, then merge")
+                cut = roads.cut_fn(frame, False)(fid, spec, centre, (-RADIUS_M - side, -RADIUS_M - side,
+                                                                     RADIUS_M + side, RADIUS_M + side)) if side else None
+                right, left = (side, side) if cut is None else (np.maximum(side - cut[1], 0.0),
+                                                                 np.maximum(side - cut[0], 0.0))
+                for off, mid in ((-right, False), (0.0, True), (left, False)) if side else ((0.0, True),):
+                    p = centre + np.reshape(off, (-1, 1)) * normal
+                    report.add(where, p, ground(p), inside, centre=mid)
 
 
 def _structure(surface, fid, spec, xy, z, ground):
