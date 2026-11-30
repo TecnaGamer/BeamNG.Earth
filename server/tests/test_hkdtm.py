@@ -352,6 +352,7 @@ class DemTest(unittest.TestCase):
     """dem.py's near tile over Hong Kong: Mapterhorn's while short (not mirrored, a revisit fault), the DTM blended in
     from the next run (mirrored apart, credited), the sea Mapterhorn's."""
 
+    @mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE)     # (the fake host stands for the pinned one)
     def test_cold_then_read(self):
         f = Fetcher()
         with tempfile.TemporaryDirectory() as d:
