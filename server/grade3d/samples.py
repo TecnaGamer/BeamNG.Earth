@@ -194,9 +194,14 @@ def volumes(network, sm, reach):
     layers.Reach(network)).
 
     One stretch of two paths overlapping (_stretches: at any level) holds one order. Where the map's levels ask each
-    over the other on it, the two are side by side, their structures' ends a few metres apart along them, and no pair
-    of it holds a clearance ("beside"; the user agreed, #155: Porte Maillot's two tubes, their portals 3.4 m apart and
-    1 m apart along the road, each asked 5.15 m over the other there). A road stacked over another keeps one order."""
+    over the other on it, or where the two paths' structures (two decks, two tubes) lie at one level somewhere on it,
+    the two are side by side, their structures' ends a few metres apart along them, and no pair of it holds a clearance
+    ("beside"; the user agreed, #155). Porte Maillot's two tubes, their portals 3.4 m apart and 1 m apart along the
+    road, were each asked 5.15 m over the other there. Perth's ramp and primary road on parallel bridges over the
+    freeway, their abutments 5 m apart: the ramp was asked 5.05 m over the primary 2 m from its own abutment. Two
+    grounds at one level are no sign: a road under a short bridge lies within the motorway's width of its abutment's
+    sample (the samples 4 m apart), at the motorway's ground level there. A road stacked over another keeps one order.
+    (A path beside itself at one level is its own neighbouring samples: its turns over each other keep their order.)"""
     from dataclasses import replace
     from scipy.spatial import cKDTree
     from . import layers as _layers
@@ -217,11 +222,14 @@ def volumes(network, sm, reach):
     # (two levels: _over's order, (the kind's band, the level), differs)
     band = np.array([float(_gsh.LEVEL_BAND[m.kind]) for m in ms])[sm.member]
     level = np.array([float(m.level) for m in ms])[sm.member]
-    ok = (band[a] != band[b]) | (level[a] != level[b])
-    a, b, d, stretch = a[ok], b[ok], d[ok], stretch[ok]
-    o = np.lexsort((d, pid[b], a))          # (one pair per sample and other path: its nearest sample)
-    a, b, stretch = a[o], b[o], stretch[o]
+    two = (band[a] != band[b]) | (level[a] != level[b])
+    ok = two | (pid[a] != pid[b])
+    a, b, d, stretch, two = a[ok], b[ok], d[ok], stretch[ok], two[ok]
+    # (one pair per sample and other path: its nearest sample, by its line, then by the samples' own distance)
+    o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
+    a, b, stretch, two = a[o], b[o], stretch[o], two[o]
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])] if len(a) else np.zeros(0, bool)
+    first &= two
     pairs, at = np.unique(np.sort(np.c_[a[first], b[first]], axis=1), axis=0, return_index=True)
     stretch = stretch[first][at]
     # (each sample's arc length on its own member, as layers.layer reads a place)

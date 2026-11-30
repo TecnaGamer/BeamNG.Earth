@@ -60,6 +60,7 @@ The map gives these; the solve must meet every one exactly (#119).
      - Boston, Bowker: two ramps on bridges side by side, merging.
    - Where a shoulder can be built at all (not against another carriageway, a track or a wall) is #161.
    - **One order per overlap** (`samples.volumes`, the user agreed, #155). One stretch where two roads' volumes overlap, at any level, holds one order. Where the map's levels ask each over the other on it, the two are side by side, their structures' ends a few metres apart along them, and none of its pairs holds a clearance ("beside"). Porte Maillot's two tubes, portals 3.4 m apart and 1 m apart along the road, were each asked 5.15 m over the other. A road stacked over another keeps one order, and its clearance.
+   - **A sample's pair is the other road's nearest sample, whatever its level** (`samples.volumes`, #155). If that nearest sample is at the same level, there is no pair. Perth: a ramp and a primary road leave one node and part, each onto a bridge of its own over the freeway. A sample of the primary still on its ground lay 4.6 m from the ramp's line, between the ramp's last ground sample and its first deck sample. With the same-level pairs dropped first, it was paired with the deck sample, and the ramp was asked to be 5.05 m over it, 2 m from its own abutment. (A road's nearest samples of itself are its neighbours, so a road's pairs with itself are at two levels only: a helix's turns.)
 4. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
 
 ## 4. What is reconstructed
@@ -69,6 +70,9 @@ The map gives these; the solve must meet every one exactly (#119).
 **The cost:** least earthwork. It is linear (|z − terrain| × length × width), weighted by (speed / 50 km/h)². The user: "the higher the speed, the least it should move" (#119).
 - Decks and tunnels cost nothing.
 - Stacked samples cost nothing: where two lines cross at two levels, the heightmap has one height and does not say whose.
+- Ties are broken in two tiers (`solve.TIE`, `solve.TIE_FREE`):
+  - Among answers of one earthwork, the one whose grades change least.
+  - Among those, a **free piece** sits with its mean height nearest its ground's (`solve._free`; the user agreed, #155). A free piece is a set of paths the map's joins hold together, all decks and tunnels, so no earthwork puts it at a height. A street mapped as an 80 m tunnel under a deck, joined to nothing, came out at whatever vertex HiGHS reached: 5.2 m (an open trench under the 8 m marsh), then 0.0 m (8 m down, a tube) once four rows were added elsewhere. It now sits as near its ground as the deck's clearance lets it.
 
 **Away from structures a road lies on the ground.** The user: "earthworks are to meet non ground layers" (#119).
 
