@@ -162,5 +162,27 @@ class CompareTest(unittest.TestCase):
         self.assertEqual(len(better), 2)
 
 
+class LeadTest(unittest.TestCase):
+    """#188: a deck kept as two parts of its road, each carried on past the other, is measured on along the other."""
+
+    @staticmethod
+    def deck(fid, x0, x1):
+        from types import SimpleNamespace
+        x = np.arange(x0, x1 + 0.5, 1.0)
+        return SimpleNamespace(surface="bridge", fid=fid, spec=None, xy=np.c_[x, np.zeros(len(x))],
+                               z=np.full(len(x), 10.0))
+
+    def test_an_overlapping_part_of_the_same_road_goes_on(self):
+        a, b = self.deck("road1", 0.0, 40.0), self.deck("road1", 25.0, 70.0)     # (15 m over each other)
+        xy, z = dv._lead(a, False, [a, b], lambda q: np.full(len(q), 2.0), {})
+        self.assertTrue((z == 10.0).all(), z)
+        self.assertGreater(float(xy[0, 0]), 40.0)
+
+    def test_another_roads_overlapping_deck_does_not(self):
+        a, b = self.deck("road1", 0.0, 40.0), self.deck("road2", 25.0, 70.0)
+        _xy, z = dv._lead(a, False, [a, b], lambda q: np.full(len(q), 2.0), {})
+        self.assertTrue((z == 2.0).all(), z)
+
+
 if __name__ == "__main__":
     unittest.main()

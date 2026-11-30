@@ -412,6 +412,12 @@ def _lead(st, start, structures, ground, nodes):
             continue
         for oxy, oz in ((other.xy, other.z), (other.xy[::-1], other.z[::-1])):     # (from its start, from its end)
             gap = float(dnp.hypot(*(oxy[0] - end)))
+            if same and gap > reach:        # (overlapping st's end: on from its point nearest it, every metre)
+                pxy, pz = _every_metre(oxy, oz)
+                near = dnp.hypot(pxy[:, 0] - end[0], pxy[:, 1] - end[1])
+                k = int(np.argmin(near))
+                if float(near[k]) <= JOIN_M:
+                    oxy, oz, gap = pxy[k:], pz[k:], float(near[k])
             ahead = dnp.matmul(oxy - end, out) > 0       # (not back over st: a fork's other deck, a deck past its map end)
             if gap <= reach and ahead.any() and (best is None or gap < best[0]):
                 best = (gap, oxy[ahead][:LEAD_M], oz[ahead][:LEAD_M])
