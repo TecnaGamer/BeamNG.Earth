@@ -13,7 +13,7 @@ import sys
 import uuid
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageFilter, ImageOps
 from build_rail_crossing_props import Mesh, write_dae
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,6 +38,12 @@ PROFILES = {
 FOLIAGE = "bne_tree_europe_foliage"
 BARK = "bne_tree_europe_bark"
 FOREST_HEIGHTS = {"oak": 32., "maple": 29., "birch": 28., "beech": 36.}
+BARK_PROFILES = ("oak", "maple", "birch", "beech")
+SHAPE_REVISION = '_bark_v2'  # new resource paths prevent BeamNG reusing a live cached old material binding
+
+
+def model_filename(name):
+    return name + SHAPE_REVISION + '.dae'
 
 
 def model_specs():
@@ -88,7 +94,13 @@ def swept_trunk(mesh, points, radii, sides, lobes=0., caps=False):
             a = j * math.tau / sides
             radial = math.cos(a) * u + math.sin(a) * v
             # Root collar ribs fade into subtly oval, irregular trunk rings above the base.
-            shape = 1 + lobes * math.exp(-i * .7) * math.cos(5 * a + .3) + .035 * math.cos(2 * a + .7)
+            t = (p[2] - points[0][2]) / (points[-1][2] - points[0][2])
+            shape = 1 + lobes * math.exp(-t * 11.2) * math.cos(5 * a + .3) + .035 * math.cos(2 * a + .7)
+            # Low-amplitude irregular cambium plus local old-growth swellings, represented in geometry.
+            shape += .025 * math.sin(7 * a + p[2] * 1.3) + .015 * math.cos(3 * a - p[2])
+            for z, angle in ((.20, .7), (.39, 3.8), (.62, 2.2)):
+                da = math.atan2(math.sin(a - angle), math.cos(a - angle))
+                shape += .18 * math.exp(-((t - z) / .065) ** 2 - (da / .55) ** 2)
             ring.append(p + radial * r * shape)
             nr.append(unit(radial - dr * tangent))
         rings.append(ring)
@@ -220,7 +232,33 @@ def meshes(species, variant, tall=False):
         step, sides = (2, 6) if path_index == 0 else (2, 5)
         indices = list(range(0, len(points) - 1, step)) + [len(points) - 1]
         swept_trunk(collision, [points[i] for i in indices], [radii[i] for i in indices], sides, lobes=.12, caps=True)
+    if species in BARK_PROFILES:
+        for mesh in [m for _, m in lods] + [collision]:
+            mesh.tri[BARK + '_' + species] = mesh.tri.pop(BARK)
     return lods, collision
+
+
+def bark_maps():
+    """Species-look authoring maps. Height/normal/roughness are artistic estimates, not measured PBR scans."""
+    atlas = Image.open(ROOT / "tools/tree_assets/bark_atlas.png").convert("RGB")
+    out = {}
+    for i, species in enumerate(BARK_PROFILES):
+        x, y = i % 2, i // 2
+        tile = atlas.crop((x * atlas.width // 2, y * atlas.height // 2,
+                           (x + 1) * atlas.width // 2, (y + 1) * atlas.height // 2))
+        # Downsample the 627px authored tile to GPU-compatible 512px; no artificial upscaling.
+        tile = tile.resize((512, 512), Image.Resampling.LANCZOS)
+        gray = np.asarray(tile.convert('L').filter(ImageFilter.GaussianBlur(.65)), dtype=np.float64) / 255.
+        strength = (6., 4., 2., 1.2)[i]
+        # Periodic central differences, DirectX green convention, no discontinuous derivative at texture wrap.
+        gx = (np.roll(gray, -1, axis=1) - np.roll(gray, 1, axis=1)) * .5 * strength
+        gy = (np.roll(gray, -1, axis=0) - np.roll(gray, 1, axis=0)) * .5 * strength
+        normal = np.stack((-gx, -gy, np.ones_like(gx)), axis=-1)
+        normal /= np.linalg.norm(normal, axis=-1, keepdims=True)
+        normal = Image.fromarray(np.uint8(np.clip((normal + 1) * 127.5, 0, 255)))
+        rough = Image.fromarray(np.uint8(np.clip((.78 + .16 * (1 - gray)) * 255, 0, 255)))
+        out[species] = (tile, normal, rough)
+    return out
 
 
 def textures():
@@ -234,6 +272,16 @@ def textures():
         "foliage.color": (atlas, "BC7_SRGB", "color"),
         "foliage_opacity.data": (atlas.getchannel("A"), "BC4", "data"),
     }
+    for species, (color, normal, rough) in bark_maps().items():
+        preview = ROOT / 'dist/tree-bark-preview'
+        preview.mkdir(parents=True, exist_ok=True)
+        color.save(preview / (species + '.color.png'))
+        r, g, b = normal.split()
+        Image.merge('RGB', (r, ImageOps.invert(g), b)).save(preview / (species + '.normal_gl.png'))
+        rough.save(preview / (species + '.rough.png'))
+        inputs.update({species + '_bark.color': (color, 'BC7_SRGB', 'color'),
+                       species + '_bark.normal': (normal, 'BC5', 'normal'),
+                       species + '_bark.data': (rough, 'BC4', 'data')})
     bark = ROOT / "dist/tree-textures/bark_willow"
     for source, name, fmt, role in (("diff", "bark.color", "BC7_SRGB", "color"),
                                      ("nor_dx", "bark.normal", "BC5", "normal"),
@@ -250,7 +298,7 @@ def textures():
     value["textures"] = dict(sorted(entries.items()))
     manifest.write_text(json.dumps(value, indent=1) + "\n", encoding="utf-8")
     mats = {}
-    for name, leaf in ((BARK, False), (FOLIAGE, True)):
+    for name, leaf in [(BARK, False), (FOLIAGE, True)] + [(BARK + '_' + s, False) for s in BARK_PROFILES]:
         prefix = "/" + REL.as_posix() + "/"
         stage = {"baseColorMap": prefix + ("foliage.color.dds" if leaf else "bark.color.dds"),
                  "roughnessFactor": .85, "metallicFactor": 0}
@@ -258,6 +306,11 @@ def textures():
             stage["opacityMap"] = prefix + "foliage_opacity.data.dds"
         else:
             stage.update(normalMap=prefix + "bark.normal.dds", roughnessMap=prefix + "bark.data.dds")
+            if name.startswith(BARK + '_'):
+                species = name.removeprefix(BARK + '_')
+                stage.update(baseColorMap=prefix + species + '_bark.color.dds',
+                             normalMap=prefix + species + '_bark.normal.dds',
+                             roughnessMap=prefix + species + '_bark.data.dds', roughnessFactor=1.)
         mat = {"name": name, "mapTo": name, "class": "Material", "version": 1.5,
                "persistentId": str(uuid.uuid5(uuid.NAMESPACE_URL, "beamng-earth/" + name)),
                "Stages": [stage, {}, {}, {}], "doubleSided": leaf}
@@ -273,12 +326,12 @@ def main():
     report = []
     for species, variant, tall, name in model_specs():
         lods, col = meshes(species, variant, tall)
-        path = OUT / (name + ".dae")
+        path = OUT / model_filename(name)
         write_dae(path, name, lods, col)
         text = path.read_text(encoding="utf-8").replace("tools/build_rail_crossing_props.py", "tools/build_tree_models.py")
         path.write_text(text, encoding="utf-8")
         xyz = np.asarray(lods[0][1].p)
-        report.append({"name": name, "species_profile": species, "tall_forest": tall,
+        report.append({"name": name, "asset_file": path.name, "species_profile": species, "tall_forest": tall,
                        "status": "prototype_not_botanically_certified",
                        "height": float(xyz[:, 2].max()), "bounds": [xyz.min(axis=0).tolist(), xyz.max(axis=0).tolist()],
                        "lod_triangles": {str(s): sum(map(len, m.tri.values())) for s, m in lods},

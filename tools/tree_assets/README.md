@@ -13,9 +13,10 @@ The first CC0 source set contains 20 lossless 2K PNG maps from Poly Haven:
 These are source material candidates, not confirmed scientific species or drop-in replacements for stock UVs.
 No model, LOD, collision or in-game visual quality is certified by preparing these maps.
 
-The next stage now has [16 original prototype models](MODELS.md), with an authored foliage atlas,
+The next stage now has [24 original prototype models](MODELS.md), with an authored foliage atlas,
 three mesh LODs, trunk collision and a standalone review ZIP. They are separate from the stock forest;
-shared temporary bark and missing seasons/wind remain explicitly recorded limitations.
+Orchard bark and missing seasons/wind remain explicitly recorded limitations. Forest prototypes now
+have four separate bark materials and [isolated in-game test evidence](game_results/README.md).
 
 Run from the repository root:
 

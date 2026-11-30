@@ -5,6 +5,10 @@ Offline tree-material candidates: [Poly Haven](https://polyhaven.com/) (CC0 1.0)
 `python tools/tree_textures.py fetch`, then `build` and `verify`. These sources are not requested
 by the world server and are not yet used by runtime tree models.
 
+Prototype forest bark and foliage also include original image_gen artwork, not external scans.
+The four bark looks use estimated normals/roughness; attribution, source dimensions and isolated
+in-game evidence are recorded in [model notes](tools/tree_assets/MODELS.md).
+
 BeamNG.Earth builds the world around you from open data that the BeamNG.Earth server (the program the app starts
 on your PC) downloads as you drive. This page explains what each source does, when it is used, and what you see if
 it does not answer. Licences and the exact attribution each one asks for are in [CREDITS.md](CREDITS.md).

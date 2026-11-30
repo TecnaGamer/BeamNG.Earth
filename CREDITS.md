@@ -20,7 +20,10 @@ only by the offline developer tool; generated outputs carry their own provenance
 Tree-model prototypes (**branch**): original procedural geometry authored by `tools/build_tree_models.py`.
 The eight-cell summer foliage atlas was generated with OpenAI image_gen (generation ID
 `01a22e24-bcde-7bf3-9bcf-5f0aafcace00`), not scanned or sourced from Poly Haven. All prototype trunks
-temporarily share the CC0 `bark_willow` maps credited above. [Model notes](tools/tree_assets/MODELS.md)
+previously shared the CC0 `bark_willow` maps credited above (now retained for orchard prototypes).
+Oak/maple/birch/beech have a separate generated four-cell bark atlas (`tools/tree_assets/bark_atlas.png`,
+image_gen output `exec-15ccc446-280f-4d97-bab3-7a903054aa6f.png`); derived normals and roughness
+are artistic estimates, not measured scans. [Model notes](tools/tree_assets/MODELS.md)
 and the standalone package's `tree-model-provenance.json` distinguish generated foliage from CC0 bark.
 
 ## Regional furniture experiment (bundled, opt-in)

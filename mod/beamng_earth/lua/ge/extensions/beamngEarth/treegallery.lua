@@ -23,7 +23,12 @@ function M.spawn(origin)
   end
   for _, s in ipairs(species) do
     for _, v in ipairs({ 'a', 'b' }) do
-      assert(FS:fileExists(path .. 'bne_tree_' .. s .. '_' .. v .. '.dae'), 'missing tree mesh: ' .. s .. v)
+      assert(FS:fileExists(path .. 'bne_tree_' .. s .. '_' .. v .. '_bark_v2.dae'), 'missing tree mesh: ' .. s .. v)
+    end
+  end
+  for _, s in ipairs({ 'oak', 'maple', 'birch', 'beech' }) do
+    for _, suffix in ipairs({ '.color.dds', '.normal.dds', '.data.dds' }) do
+      assert(FS:fileExists(path .. s .. '_bark' .. suffix), 'missing bark map: ' .. s .. suffix)
     end
   end
   M.clear(true)
@@ -31,7 +36,7 @@ function M.spawn(origin)
   for i, s in ipairs(species) do
     for j, v in ipairs({ 'a', 'b' }) do
       local ob = createObject('TSStatic')
-      ob:setField('shapeName', 0, path .. 'bne_tree_' .. s .. '_' .. v .. '.dae')
+      ob:setField('shapeName', 0, path .. 'bne_tree_' .. s .. '_' .. v .. '_bark_v2.dae')
       ob:setField('collisionType', 0, 'Collision Mesh')
       ob:setField('decalType', 0, 'None')
       ob:setPosition(origin + vec3(((i - 1) % 4) * 26, math.floor((i - 1) / 4) * 48 + (j - 1) * 22, 0))

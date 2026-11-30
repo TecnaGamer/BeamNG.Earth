@@ -7,19 +7,31 @@ import unittest
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from build_tree_models import OUT, ROOT, PROFILES, FOREST_HEIGHTS, model_specs, architecture, stem_at
+from build_tree_models import OUT, ROOT, PROFILES, FOREST_HEIGHTS, model_specs, model_filename, architecture, stem_at, bark_maps
 
 NS = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
 
 
 class TreeModelsTest(unittest.TestCase):
+    def test_bark_profiles_are_distinct_with_valid_normals(self):
+        maps = bark_maps()
+        self.assertEqual(set(maps), {'oak', 'maple', 'birch', 'beech'})
+        self.assertEqual(len({hashlib.sha256(c.tobytes()).hexdigest() for c, n, r in maps.values()}), 4)
+        self.assertGreater(np.asarray(maps['birch'][0], dtype=float).mean(), np.asarray(maps['oak'][0], dtype=float).mean())
+        for color, normal, rough in maps.values():
+            self.assertEqual(color.size, (512, 512))
+            vectors = np.asarray(normal, dtype=float) / 127.5 - 1
+            self.assertTrue((np.abs(np.linalg.norm(vectors, axis=-1) - 1) < .02).all())
+            self.assertGreater(vectors[:, :, 2].min(), 0)
+            self.assertGreater(np.asarray(rough).min(), 150)
+
     def test_exported_meshes_materials_lods_and_collision(self):
         reports = json.loads((ROOT / "tools/tree_assets/models.json").read_text())
         materials = json.loads((OUT / "main.materials.json").read_text())
         self.assertEqual(len(reports), len(list(model_specs())))
         for r in reports:
             with self.subTest(model=r["name"]):
-                p = OUT / (r["name"] + ".dae")
+                p = OUT / r['asset_file']
                 self.assertEqual(hashlib.sha256(p.read_bytes()).hexdigest(), r["sha256"])
                 doc = ET.parse(p)
                 self.assertEqual(len(doc.findall(".//c:geometry", NS)), 4)
@@ -78,8 +90,8 @@ class TreeModelsTest(unittest.TestCase):
 
     def test_variants_are_distinct(self):
         for species in PROFILES:
-            self.assertNotEqual((OUT / f"bne_tree_{species}_a.dae").read_bytes(),
-                                (OUT / f"bne_tree_{species}_b.dae").read_bytes())
+            self.assertNotEqual((OUT / model_filename(f"bne_tree_{species}_a")).read_bytes(),
+                                (OUT / model_filename(f"bne_tree_{species}_b")).read_bytes())
 
     def test_material_maps_have_install_sources(self):
         manifest = json.loads((ROOT / "mod/texture_sources/textures.json").read_text())["textures"]

@@ -38,8 +38,11 @@ def main():
                     "note": "Artistic synthesis, not a scan or botanical certification; resized to 2048x1024 for GPU DDS."},
         "bark": {"source": "https://polyhaven.com/a/bark_willow", "license": "CC0-1.0",
                  "authors": {"Dario Barresi": "Processing", "Dimitrios Savva": "Photography"},
-                 "note": "Shared temporary bark on all prototypes; not species-specific bark."},
-        "limitations": ["not verified inside BeamNG", "no authored wind weights", "no seasonal states or fruit",
+                 "note": "Temporary orchard bark only; not species-specific bark."},
+        "forest_bark": {"source": "OpenAI image_gen, four-cell oak/maple/birch/beech artistic bark atlas",
+                        "sha256": hashlib.sha256((ROOT / 'tools/tree_assets/bark_atlas.png').read_bytes()).hexdigest(),
+                        "note": "627px tiles downsampled to 512px DDS sources; normals and roughness artistically derived, not measured scans."},
+        "limitations": ["isolated TSStatic gallery tested, streamed Forest placement pending", "no authored wind weights", "no seasonal states or fruit",
                         "no automatic species placement", "no baked imposter", "not the complete regional flora"],
     }
     (package / "tree-model-provenance.json").write_text(json.dumps(provenance, indent=2) + "\n", encoding="utf-8")

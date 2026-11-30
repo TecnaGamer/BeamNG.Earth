@@ -11,7 +11,7 @@ OUT = ROOT / "dist/tree-model-preview"
 OUT.mkdir(parents=True, exist_ok=True)
 
 
-def material(name, path, foliage=False):
+def material(name, path, foliage=False, bark_species=None):
     m = bpy.data.materials.get(name) or bpy.data.materials.new(name)
     m.use_nodes = True
     nodes, links = m.node_tree.nodes, m.node_tree.links
@@ -23,6 +23,17 @@ def material(name, path, foliage=False):
     if foliage:
         links.new(tex.outputs["Alpha"], p.inputs["Alpha"])
         m.surface_render_method = 'DITHERED'
+    if bark_species:
+        normal_tex = nodes.new('ShaderNodeTexImage')
+        normal_tex.image = bpy.data.images.load(str(ROOT / 'dist/tree-bark-preview' / (bark_species + '.normal_gl.png')), check_existing=True)
+        normal_tex.image.colorspace_settings.name = 'Non-Color'
+        normal = nodes.new('ShaderNodeNormalMap')
+        links.new(normal_tex.outputs['Color'], normal.inputs['Color'])
+        links.new(normal.outputs['Normal'], p.inputs['Normal'])
+        rough = nodes.new('ShaderNodeTexImage')
+        rough.image = bpy.data.images.load(str(ROOT / 'dist/tree-bark-preview' / (bark_species + '.rough.png')), check_existing=True)
+        rough.image.colorspace_settings.name = 'Non-Color'
+        links.new(rough.outputs['Color'], p.inputs['Roughness'])
     return m
 
 
@@ -37,7 +48,7 @@ else:
 for specimen in specimens:
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
-    bpy.ops.wm.collada_import(filepath=str(ASSETS / f"bne_tree_{specimen}.dae"))
+    bpy.ops.wm.collada_import(filepath=str(ASSETS / f"bne_tree_{specimen}_bark_v2.dae"))
     visible = []
     for ob in list(bpy.data.objects):
         if ob.type != "MESH":
@@ -48,8 +59,11 @@ for specimen in specimens:
         visible.append(ob)
         for i, mat in enumerate(ob.data.materials):
             leaf = "foliage" in mat.name
-            ob.data.materials[i] = material(mat.name, ROOT / ("tools/tree_assets/foliage_atlas.png" if leaf else
-                "dist/tree-textures/bark_willow/bark_willow_diff_2k.png"), leaf)
+            bark_species = next((s for s in ('oak', 'maple', 'birch', 'beech') if 'bark_' + s in mat.name), None)
+            source = ROOT / ('tools/tree_assets/foliage_atlas.png' if leaf else
+                             'dist/tree-bark-preview/' + bark_species + '.color.png' if bark_species else
+                             'dist/tree-textures/bark_willow/bark_willow_diff_2k.png')
+            ob.data.materials[i] = material(mat.name, source, leaf, bark_species)
     points = [ob.matrix_world @ Vector(c) for ob in visible for c in ob.bound_box]
     h = max(p.z for p in points)
     # A 1.8 m scale marker makes the tall variants' size readable in an individually framed render.

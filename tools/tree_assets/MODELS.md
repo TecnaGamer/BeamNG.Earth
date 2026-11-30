@@ -25,10 +25,16 @@ neutral summer branch clusters, no flowers, fruits, labels or ground. Generation
 `01a22e24-bcde-7bf3-9bcf-5f0aafcace00`. The image was resampled from 1774x887 to 2048x1024
 only to meet compressed GPU texture dimensions; this does not add photographed detail.
 
-The shared temporary bark is Poly Haven's `bark_willow` (CC0, Dario Barresi / Dimitrios Savva),
-with real source colour, DirectX normal and roughness. It must be replaced with dedicated bark for
-each species before calling the complete tree species-accurate. Five maps use the existing install-time
-DDS source pipeline: BC7 sRGB foliage/bark colour, BC4 opacity/roughness, BC5 bark normals.
+Oak, maple, birch and beech now use separate artistic bark materials from `bark_atlas.png` (image_gen,
+output `exec-15ccc446-280f-4d97-bab3-7a903054aa6f.png`). Each 627px quadrant of the 1254px source
+is downsampled to 512px for GPU compression; no added-resolution claim is made. The authored looks
+include oak fissures, finer maple plates, pale peeling birch and smoother grey beech.
+Normals and roughness are estimates derived from the colour image, not measured PBR scans.
+Trunk geometry also has local swellings and small irregularities beyond its main bends and root collar.
+
+Orchard prototypes still share Poly Haven's temporary `bark_willow` (CC0, Dario Barresi / Dimitrios Savva).
+Seventeen maps use the existing install-time DDS source pipeline: BC7 sRGB colour, BC4 opacity/roughness,
+BC5 normals. Mesh files carry `_bark_v2` so a running engine cannot reuse the previous material bindings.
 
 ## Build and review
 
@@ -60,7 +66,14 @@ require('beamngEarth/treegallery').clear()
 
 ## Remaining work
 
-In-game import, lighting, collision and LOD-transition checks; photographic silhouette comparison;
-species-specific bark; wind weights; winter/flowering/fruit variants; additional forest/orchard species;
+The 24 TSStatic models have been tested in an isolated BeamNG 0.40.6.0 Smallgrid gallery: import,
+material appearance, three forced visual LODs, native detail table (160 / 50 / 8 / collision -1),
+24 trunk ray hits and 24 clear-offset misses. See [runtime evidence](game_results/README.md).
+The automated car-impact attempt did not demonstrate a moving car and is not counted as passed.
+Offline preview JPGs outside `game_results` are earlier geometry snapshots; current material evidence
+is the in-game screenshots in `game_results`.
+
+Remaining: streamed Forest integration, automatic distance-transition/performance evaluation;
+photographic silhouette comparison; orchard-specific bark; wind weights; winter/flowering/fruit variants; additional forest/orchard species;
 far imposters; country-aware placement after compatibility review of upstream vegetation PR #1545.
 Offline Blender renders are checks of the exported DAE geometry and atlas UVs, not evidence of BeamNG performance.

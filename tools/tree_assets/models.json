@@ -1,6 +1,7 @@
 [
   {
     "name": "bne_tree_oak_a",
+    "asset_file": "bne_tree_oak_a_bark_v2.dae",
     "species_profile": "oak",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -9,7 +10,7 @@
       [
         -7.8175782146256,
         -7.531087134621717,
-        -0.07161635443005482
+        -0.07255768380041602
       ],
       [
         7.585448416944153,
@@ -23,10 +24,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "e0595f5ea436c0f281302fa09f72f8cfb7b87e8a895e598834bbafafbf625254"
+    "sha256": "2b60c620b2fb5ee9533449fd4bc7945c2780a4a026d214c32d63f57255c3f819"
   },
   {
     "name": "bne_tree_oak_b",
+    "asset_file": "bne_tree_oak_b_bark_v2.dae",
     "species_profile": "oak",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -35,7 +37,7 @@
       [
         -7.670478841353732,
         -8.07508277050163,
-        -0.036512496132270256
+        -0.037417441888970115
       ],
       [
         8.809975032602862,
@@ -49,10 +51,11 @@
       "8": 574
     },
     "collision_triangles": 160,
-    "sha256": "58fb6cba6f82c2205a18c4e88ed2ecd55d962808ee53cc98f0be8148076e047f"
+    "sha256": "ba4c5591d03a30020368cc8297f45e58c61fcce61d66683a39a8ea0b0ae53083"
   },
   {
     "name": "bne_tree_oak_tall_a",
+    "asset_file": "bne_tree_oak_tall_a_bark_v2.dae",
     "species_profile": "oak",
     "tall_forest": true,
     "status": "prototype_not_botanically_certified",
@@ -61,7 +64,7 @@
       [
         -8.679294644431627,
         -7.313143755658544,
-        -0.0371299045146832
+        -0.03761794205745583
       ],
       [
         6.477004913349977,
@@ -75,10 +78,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "2fcd9ac93a1f158a7550a569c8d31007927a91f9a087407cc576356962c9f393"
+    "sha256": "30196370101a213b72711bf99e74ab4b08fbc3f3dda6dbca6038b02726854f81"
   },
   {
     "name": "bne_tree_oak_tall_b",
+    "asset_file": "bne_tree_oak_tall_b_bark_v2.dae",
     "species_profile": "oak",
     "tall_forest": true,
     "status": "prototype_not_botanically_certified",
@@ -87,7 +91,7 @@
       [
         -6.359210476712447,
         -5.5056108857212145,
-        -0.024407375427338708
+        -0.02413361800792351
       ],
       [
         6.8325775030958305,
@@ -101,10 +105,11 @@
       "8": 574
     },
     "collision_triangles": 160,
-    "sha256": "a287f0a9fc5debc2c60b0c989eecd4478d8980dfe8d37beb939e25f5e74fbead"
+    "sha256": "ebda6fcceabc66024543205b4b540a7f203753c61d2bfb11c6ddecc06469cc8d"
   },
   {
     "name": "bne_tree_maple_a",
+    "asset_file": "bne_tree_maple_a_bark_v2.dae",
     "species_profile": "maple",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -113,7 +118,7 @@
       [
         -6.063618440979082,
         -7.480878966933887,
-        -0.04860381255850717
+        -0.049150723824343046
       ],
       [
         7.599490637977153,
@@ -127,10 +132,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "a2f154b7715595fe0b0e0c932d759a9b085919b5b8eea508f87602c04210c8e6"
+    "sha256": "e3c82d621ff7c0913f72bae9fe514aced9e5423e22b4ebdf415a8def5f9ddee6"
   },
   {
     "name": "bne_tree_maple_b",
+    "asset_file": "bne_tree_maple_b_bark_v2.dae",
     "species_profile": "maple",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -139,7 +145,7 @@
       [
         -7.06776748228448,
         -6.614526455100424,
-        -0.027708105237149425
+        -0.028072302122963567
       ],
       [
         6.7908523423216485,
@@ -153,10 +159,11 @@
       "8": 574
     },
     "collision_triangles": 160,
-    "sha256": "bcce5dc362407a386e1d2aa07b678d5b9fc7db5da0315a5adc8722f85825019b"
+    "sha256": "519e78518bc3913501ba9d331d2abea0e47cc7e857fd3444f74bb87770dfff20"
   },
   {
     "name": "bne_tree_maple_tall_a",
+    "asset_file": "bne_tree_maple_tall_a_bark_v2.dae",
     "species_profile": "maple",
     "tall_forest": true,
     "status": "prototype_not_botanically_certified",
@@ -165,7 +172,7 @@
       [
         -4.636733433348782,
         -5.623394763150427,
-        -0.024438038638022748
+        -0.02504372440892791
       ],
       [
         5.33151550374082,
@@ -179,10 +186,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "03894a788dc9bb336c8436ce8e2092657a1a8d9907ef53485a81a277849a1740"
+    "sha256": "081a04e782fba325a93d92c1f53f3853a5bab9b2970815c8b5f0eb6f52627e7e"
   },
   {
     "name": "bne_tree_maple_tall_b",
+    "asset_file": "bne_tree_maple_tall_b_bark_v2.dae",
     "species_profile": "maple",
     "tall_forest": true,
     "status": "prototype_not_botanically_certified",
@@ -191,7 +199,7 @@
       [
         -6.013201455591674,
         -5.525343242521621,
-        -0.015977097272028663
+        -0.01607794564669848
       ],
       [
         5.460736264106756,
@@ -205,10 +213,11 @@
       "8": 574
     },
     "collision_triangles": 160,
-    "sha256": "48583eb6a0110c45b416a52258e5fe9943662b0da1d5b6adb9475315b9cd2b6e"
+    "sha256": "62d58d42908ed8ce6a0f4d69e344a40af055301c0ac89fea6a4a9a15e05e3366"
   },
   {
     "name": "bne_tree_birch_a",
+    "asset_file": "bne_tree_birch_a_bark_v2.dae",
     "species_profile": "birch",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -217,7 +226,7 @@
       [
         -4.335174484215349,
         -4.320142182427512,
-        -0.01998888244284094
+        -0.020213806053232596
       ],
       [
         5.171724087681164,
@@ -231,10 +240,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "f8e8983e765f07a96a3b8a0cbc2d69847514e208dfe61442d80fbd85270f0e5a"
+    "sha256": "468c07b236b1092225f20a115c3612af0346c4b4691ac1b7356c50f968399cef"
   },
   {
     "name": "bne_tree_birch_b",
+    "asset_file": "bne_tree_birch_b_bark_v2.dae",
     "species_profile": "birch",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -243,7 +253,7 @@
       [
         -4.14210290295537,
         -4.603715307607345,
-        -0.010595207741954039
+        -0.010734471745434146
       ],
       [
         3.7413558369788067,
@@ -257,10 +267,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "a4c36dae3e8822184be6cb6c86a3d73f554fa299c5991394d380ff697c7741c9"
+    "sha256": "d10af29886e21981315bd4059111e0a5d9d59805ea9bc0be714a7205968f2df8"
   },
   {
     "name": "bne_tree_birch_tall_a",
+    "asset_file": "bne_tree_birch_tall_a_bark_v2.dae",
     "species_profile": "birch",
     "tall_forest": true,
     "status": "prototype_not_botanically_certified",
@@ -269,7 +280,7 @@
       [
         -2.9005462966813065,
         -3.6101540061491275,
-        -0.013660704082511202
+        -0.013955135532183806
       ],
       [
         4.003426984523686,
@@ -283,10 +294,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "c2540caeea8a2556f185b2b766714abaabbc6bacb19ffa9187d0abfe9f40c5cd"
+    "sha256": "6f2ae599b5c8641d83c01968596f163e86020da1c27e508f016f2b464e23a176"
   },
   {
     "name": "bne_tree_birch_tall_b",
+    "asset_file": "bne_tree_birch_tall_b_bark_v2.dae",
     "species_profile": "birch",
     "tall_forest": true,
     "status": "prototype_not_botanically_certified",
@@ -295,7 +307,7 @@
       [
         -4.6157059014768915,
         -3.7169658451675547,
-        -0.010031562373927307
+        -0.01014444188249738
       ],
       [
         3.756610964769889,
@@ -309,10 +321,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "5833d7de661e042581967f1370ad846d699f18817786ded00b0f9466ba810875"
+    "sha256": "7c349b5e5b035a59964b0f4a066d66954a6ad422c5116a04d232fb647aaab402"
   },
   {
     "name": "bne_tree_beech_a",
+    "asset_file": "bne_tree_beech_a_bark_v2.dae",
     "species_profile": "beech",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -321,7 +334,7 @@
       [
         -6.361918278141832,
         -8.499982502515918,
-        -0.053896446563878785
+        -0.05329193453140315
       ],
       [
         7.763372399585394,
@@ -335,10 +348,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "7f2477f915a88d7721fbfd0d50ff498240c0a1238edef40aa6d7f4bcf8727326"
+    "sha256": "c4b11a4d8997f445c3c54c157c95919d63e4146a06d00a0c70b188515a0db8c8"
   },
   {
     "name": "bne_tree_beech_b",
+    "asset_file": "bne_tree_beech_b_bark_v2.dae",
     "species_profile": "beech",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -347,7 +361,7 @@
       [
         -6.89632791081685,
         -7.554264805319043,
-        -0.032188043500027415
+        -0.03239121631768699
       ],
       [
         7.480384041840148,
@@ -361,10 +375,11 @@
       "8": 574
     },
     "collision_triangles": 160,
-    "sha256": "9d70f5501a063636a30990f2921dbf84a860df476694d32b63d928aae9f85ea6"
+    "sha256": "1eaf6657ea25ab3aa029d1003bb7731b79fe6424426d077db30471d8a772045c"
   },
   {
     "name": "bne_tree_beech_tall_a",
+    "asset_file": "bne_tree_beech_tall_a_bark_v2.dae",
     "species_profile": "beech",
     "tall_forest": true,
     "status": "prototype_not_botanically_certified",
@@ -373,7 +388,7 @@
       [
         -6.228566446032972,
         -4.120219812626049,
-        -0.030835514758497842
+        -0.02974121294741786
       ],
       [
         4.481051814518356,
@@ -387,10 +402,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "dfb65b4484beb69046b60200047da2e0328dee652d087112be3b97e1d3ea29b4"
+    "sha256": "834fb33c301655ba7297ef8164a634afc39472287601992ae7984cc9ea7f5338"
   },
   {
     "name": "bne_tree_beech_tall_b",
+    "asset_file": "bne_tree_beech_tall_b_bark_v2.dae",
     "species_profile": "beech",
     "tall_forest": true,
     "status": "prototype_not_botanically_certified",
@@ -399,7 +415,7 @@
       [
         -4.969223265264645,
         -5.985661755839705,
-        -0.02006106723577649
+        -0.020286803100894688
       ],
       [
         5.10379836380929,
@@ -413,10 +429,11 @@
       "8": 574
     },
     "collision_triangles": 160,
-    "sha256": "dc64c4e184e67ced74596cb57128db6e019381593eb740b9571a801fa4fad39e"
+    "sha256": "1346a2891042b3754bb0beee2cae3ab8b71f030520add188d3685b57f371208d"
   },
   {
     "name": "bne_tree_apple_a",
+    "asset_file": "bne_tree_apple_a_bark_v2.dae",
     "species_profile": "apple",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -425,7 +442,7 @@
       [
         -3.8239967724704593,
         -4.17700017663852,
-        -0.058797462471830306
+        -0.05916859550206945
       ],
       [
         3.656113984169785,
@@ -439,10 +456,11 @@
       "8": 334
     },
     "collision_triangles": 104,
-    "sha256": "95dd889913ab1d9248d085f9b524281c2e71524a59b3c31c3434bcd5559d2260"
+    "sha256": "2ba02ac53926fc3d48202da011926334bc4b11a229f547f01ebc253ea8d14aa2"
   },
   {
     "name": "bne_tree_apple_b",
+    "asset_file": "bne_tree_apple_b_bark_v2.dae",
     "species_profile": "apple",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -451,7 +469,7 @@
       [
         -3.83994098024322,
         -3.058192048864676,
-        -0.03606218376083698
+        -0.03478239604494981
       ],
       [
         3.0498428884648483,
@@ -465,10 +483,11 @@
       "8": 358
     },
     "collision_triangles": 160,
-    "sha256": "67af6f7962716a503308c2caf3c987bb6ffaf21b5b742093c3e824389d0bd3ea"
+    "sha256": "d966e966131342139204fa64a9b215aff8d33f04c9e14cc6ab7c5670de43fe33"
   },
   {
     "name": "bne_tree_pear_a",
+    "asset_file": "bne_tree_pear_a_bark_v2.dae",
     "species_profile": "pear",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -477,7 +496,7 @@
       [
         -2.5763623870699646,
         -2.6245312115179265,
-        -0.01887667531340419
+        -0.01908908388480997
       ],
       [
         3.2215536135838017,
@@ -491,10 +510,11 @@
       "8": 550
     },
     "collision_triangles": 104,
-    "sha256": "c081ded496a5fe7d51033a3c383fb290945e006be62e86644e884be8c9d313e3"
+    "sha256": "b49ab653b1dbe9c81be6c97daebde69490ba087e76fa4df9d10d8ad1dd67fb32"
   },
   {
     "name": "bne_tree_pear_b",
+    "asset_file": "bne_tree_pear_b_bark_v2.dae",
     "species_profile": "pear",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -503,7 +523,7 @@
       [
         -2.783959825157656,
         -2.702606187040636,
-        -0.010839419895908023
+        -0.01098189383760609
       ],
       [
         3.7312475713259374,
@@ -517,10 +537,11 @@
       "8": 574
     },
     "collision_triangles": 160,
-    "sha256": "7b4c3b955ac445fe730395acf17a7b7da74f1f7d74e28e9b74b3a3972b59af11"
+    "sha256": "270f9121d1a3d007d64f91e6e13f9cfdb7a092e748faf0f66b3f577f43f51bdc"
   },
   {
     "name": "bne_tree_cherry_a",
+    "asset_file": "bne_tree_cherry_a_bark_v2.dae",
     "species_profile": "cherry",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -529,7 +550,7 @@
       [
         -3.7555034489131685,
         -4.236453411709643,
-        -0.07241542873140908
+        -0.07160320453490042
       ],
       [
         4.661208347934426,
@@ -543,10 +564,11 @@
       "8": 334
     },
     "collision_triangles": 104,
-    "sha256": "fab86edf03f6fb7712919d986d9e976b2770a3d0c87232d386a869c18b44cd50"
+    "sha256": "dcf641cb0cef97079ec3dcaaf58d82f0abb1b5c483d14ed08678e7d04c11b4b5"
   },
   {
     "name": "bne_tree_cherry_b",
+    "asset_file": "bne_tree_cherry_b_bark_v2.dae",
     "species_profile": "cherry",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -555,7 +577,7 @@
       [
         -4.577081779933635,
         -4.439435344373882,
-        -0.043441470359250466
+        -0.044518147618564485
       ],
       [
         5.1403405901325625,
@@ -569,10 +591,11 @@
       "8": 358
     },
     "collision_triangles": 160,
-    "sha256": "4e60b90fd1d40368a0b431d82ce85a3ed16fa471a6c86a84411569b19f6fbe55"
+    "sha256": "f9935d2d5a13a0edcf43a6ee2ac38c0d41cb8ef02fa57727c1e8875cdf46115f"
   },
   {
     "name": "bne_tree_plum_a",
+    "asset_file": "bne_tree_plum_a_bark_v2.dae",
     "species_profile": "plum",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -581,7 +604,7 @@
       [
         -3.1846220805930123,
         -2.7409883433961513,
-        -0.0494891957312992
+        -0.05071576313762742
       ],
       [
         3.1083101937608646,
@@ -595,10 +618,11 @@
       "8": 334
     },
     "collision_triangles": 104,
-    "sha256": "c54ae1765d3b257bf97d0368607cfdf7bd1fdc1a6108705fd304a34552b3cba7"
+    "sha256": "fca75286be2ac7f193d820ac47c58b30006a419d756a73bce91a21a86a764821"
   },
   {
     "name": "bne_tree_plum_b",
+    "asset_file": "bne_tree_plum_b_bark_v2.dae",
     "species_profile": "plum",
     "tall_forest": false,
     "status": "prototype_not_botanically_certified",
@@ -607,7 +631,7 @@
       [
         -3.5102753570824032,
         -2.9899670344929308,
-        -0.032626836602961416
+        -0.03305568556910558
       ],
       [
         2.645137278257961,
@@ -621,6 +645,6 @@
       "8": 358
     },
     "collision_triangles": 160,
-    "sha256": "b242020d32fe404f67e35ee217be45476ded762dcd90d2de9bfaea24173fedea"
+    "sha256": "7d36228c2bc438b848f74da815ba6ad0bf238f025bed45b0cccf81f8f3b2fb89"
   }
 ]
