@@ -155,3 +155,19 @@ def test_two_tunnels_at_one_level_are_left_apart():
     net = network.build(ms)
     (x,) = layers.order(net)
     assert x.upper is None and x.why == "apart"
+
+
+def test_a_stretch_climbs_at_the_grade_of_the_members_it_runs_along_not_one_touching_its_end():
+    # (#155, Bologna: the trench (9 %) begins at a node of its side street (11 %): the 24 m into it from the node were
+    # read at the street's 11 %, 5.55 m of climb where the laws allow 5.02, and a 5.15 m clearance there had no answer)
+    ms = [_noded("street", _line(-100, 0, 0, 0), "ground", 0.0, [("w", -100.0, 0.0), ("n", 0.0, 0.0)], cls="tertiary"),
+          _noded("trench", _line(0, 0, 100, 0), "ground", 0.0, [("n", 0.0, 0.0), ("e", 100.0, 0.0)], cls="primary")]
+    net = network.build(ms)
+    (p,) = [k for k, path in enumerate(net.paths) if len(path.parts) == 2]
+    path, reach = net.paths[p], layers.Reach(net)
+    node = float(path.start[1])
+    grade = {"street": 0.11, "trench": 0.09}
+    first, second = (grade[str(net.members[i].key)] for i, _f in path.parts)
+    assert abs(reach.climb(p, node, node + 24.0) - 24.0 * second) < 1e-9
+    assert abs(reach.climb(p, node - 24.0, node) - 24.0 * first) < 1e-9
+    assert abs(reach.climb(p, node - 12.0, node + 12.0) - 24.0 * max(first, second)) < 1e-9    # (across it: both)
