@@ -1,5 +1,10 @@
 # Tree texture preparation
 
+Regional acquisition scope is tracked in [species_inventory.json](species_inventory.json): oaks, maples,
+other forest/street trees and orchard/fruit trees. This is an expandable acquisition checklist, not proof
+of asset availability or an exhaustive botanical list. Dedicated orchard crowns need pruning, flowering
+and fruiting states; a scaled forest tree does not satisfy that requirement.
+
 The first CC0 source set contains 20 lossless 2K PNG maps from Poly Haven:
 
 - `pine_tree_01`, `fir_tree_01`: bark and twig diffuse, OpenGL normal, roughness, twig alpha.
