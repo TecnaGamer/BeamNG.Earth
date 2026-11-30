@@ -2137,6 +2137,24 @@ def linux_build(force=None):
     return "native", native
 
 
+def game_user_folder():
+    """The game's user folder when one is already there (user_folder without creating the default): the launcher's
+    language follows the game's (localization.game_language); None when none is found."""
+    try:
+        told = apppaths.saved_user_dir()
+        if told:
+            return told
+        if IS_WIN:
+            uf = windows_beamng_ini().get("userFolder")
+            if uf and os.path.isdir(uf):
+                return os.path.join(uf, "current") if os.path.isdir(os.path.join(uf, "current")) else uf
+        import install
+        found = install.candidate_user_dirs()
+        return found[0] if found else None
+    except Exception:       # (a language to show: never a reason to fail the start)
+        return None
+
+
 def user_folder():
     import install
     # (first the folder the game itself said it uses, when it ever differed from ours: the world server saves it,
@@ -2476,9 +2494,10 @@ def main():
     ap.add_argument("--no-update-check", action="store_true",
                     help="do not ask GitHub for a newer BeamNG.Earth before the game starts")
     ap.add_argument("extra", nargs=argparse.REMAINDER, help="after --: more options for the server")
-    ap.add_argument("--language", metavar="LOCALE", help="launcher language (default: system language)")
+    ap.add_argument("--language", metavar="LOCALE", help="launcher language (default: the game's language, else the "
+                                                          "system's)")
     args = ap.parse_args()
-    configure_locale(args.language)
+    configure_locale(args.language, game=game_user_folder())
     if IS_WIN:
         windows_console()
     elif not (sys.stdout and sys.stdout.isatty()):
@@ -2652,7 +2671,7 @@ def beammp_install(user_dir, dd, ask=None):
         say("  in the game: Pause menu, Mods, BeamNG.Earth.")
         return None
     # A translated refusal or any other unrecognized input must leave setup untouched.
-    if answer not in ("y", "yes", "ja", "s", "sí", "oui", "はい", "예", "tak", "sim", "да", "是"):
+    if answer not in ("y", "yes", "ja", "s", "sí", "oui", "はい", "예", "tak", "sim", "да", "так", "ano", "是"):
         say(t("launcher.multiplayer.skipInstall"))
         return None
     import install

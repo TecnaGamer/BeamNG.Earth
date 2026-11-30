@@ -45,6 +45,22 @@ local function registry()
   return manifest
 end
 
+-- The catalog for the game's own language id, matched exactly (case aside) against each catalog's gameLocales (the
+-- game's folder names, which need not be language tags: the community translation mod's ru_community, ruru_com, pl_com).
+local function gameCatalog(id)
+  if type(id) ~= 'string' or id == '' or not manifest then return nil end
+  local wanted = id:lower()
+  for tag, meta in pairs(manifest) do
+    if type(meta) == 'table' and type(meta.gameLocales) == 'table' then
+      for _, g in ipairs(meta.gameLocales) do
+        if type(g) == 'string' and g:lower() == wanted then return tag end
+      end
+    end
+  end
+  return nil
+end
+M._gameCatalog = gameCatalog     -- (tests)
+
 local function refresh()
   local now = os.time()
   local tags, seen = {}, {}
@@ -72,7 +88,7 @@ local function refresh()
       end
     end
   end
-  local tag = normalize(choice == 'auto' and game or choice)
+  local tag = normalize(choice == 'auto' and (gameCatalog(game) or game) or choice)
   chain = {}
   while tag ~= '' do
     local match = tags[tag]
@@ -153,12 +169,17 @@ local function plural(tag, count)
   if language == 'ja' or language == 'ko' or language == 'zh' then return 'other' end
   local n = math.abs(count)
   local integer = n == math.floor(n)
-  if language == 'ru' and integer then
+  if (language == 'ru' or language == 'uk') and integer then
     local digit, lastTwo = n % 10, n % 100
     if digit == 1 and lastTwo ~= 11 then return 'one' end
     return digit >= 2 and digit <= 4 and (lastTwo < 12 or lastTwo > 14) and 'few' or 'many'
   end
   if n == 1 or (n < 2 and (language == 'fr' or tag == 'pt-br' or tag == 'pt')) then return 'one' end
+  if language == 'cs' then
+    if not integer then return 'many' end
+    if n == 1 then return 'one' end
+    return n >= 2 and n <= 4 and 'few' or 'other'
+  end
   if language == 'pl' and integer then
     local digit, lastTwo = n % 10, n % 100
     return digit >= 2 and digit <= 4 and (lastTwo < 12 or lastTwo > 14) and 'few' or 'many'
@@ -218,6 +239,17 @@ function M.t(key, params, emergency)
   end
   issue('Missing English message: ' .. key)
   return emergency or '—'
+end
+
+-- t with the English text beside the key, for Lua-owned messages: english (with the same {name} placeholders)
+-- stands in when no catalog answers (a test without the game's files); the same key and text live in en.json
+-- (tools/check_locales.py lists a key used here that en.json lacks).
+function M.tr(key, english, params)
+  local fallback = type(english) == 'string' and (english:gsub('{([a-zA-Z][a-zA-Z0-9_]*)}', function(name)
+    local value = type(params) == 'table' and params[name] or nil
+    return value ~= nil and tostring(value) or '—'
+  end)) or nil
+  return M.t(key, params, fallback)
 end
 
 function M.report()

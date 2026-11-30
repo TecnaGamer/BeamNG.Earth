@@ -1454,7 +1454,8 @@ local function onMessage(msg)
       log('W', 'beamngEarth', 'memory: ' .. msg.memoryNote)
       local gh = rawget(_G, 'guihooks')
       if gh and gh.trigger then
-        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: not enough memory', msg = msg.memoryNote,
+        pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = require('beamngEarth/i18n').tr('hud.toast.memoryTitle',
+          'BeamNG.Earth: not enough memory'), msg = msg.memoryNote,
           config = { timeOut = 30000 } })
       end
     end
@@ -1587,9 +1588,9 @@ local function onMessage(msg)
     log('E', 'beamngEarth', 'the world server writes to ' .. tostring(msg.server) .. ' but the game uses '
       .. tostring(msg.game) .. ': close BeamNG.Earth and the game and start it again (it uses the game\'s folder then)')
     guihooks.trigger('Message', { ttl = 60, category = 'bngEarthUserDir', icon = 'warning',
-      msg = 'BeamNG.Earth is writing the world to a different BeamNG user folder than the game uses, so the map '
-        .. 'cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth again: it will use the game\'s folder '
-        .. '(' .. tostring(msg.game) .. ').' })
+      msg = require('beamngEarth/i18n').tr('hud.toast.userDir', 'BeamNG.Earth is writing the world to a different BeamNG '
+        .. 'user folder than the game uses, so the map cannot load. Close the game and BeamNG.Earth and start BeamNG.Earth '
+        .. 'again: it will use the game\'s folder ({folder}).', { folder = tostring(msg.game) }) })
   elseif t == 'load_progress' then      -- the loading line's counts (server Connection.send_progress)
     st.loadProgress = msg
   elseif t == 'share_info' then        -- BeamMP shared generation v2: our share code and weight (mpsession poses)
@@ -4302,9 +4303,10 @@ function M._releaseMismatch(serverRelease)
   local gh = rawget(_G, 'guihooks')
   if gh and gh.trigger and M._releaseToasted ~= st.sessionId then
     M._releaseToasted = st.sessionId
-    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = 'BeamNG.Earth: map data changed',
-      msg = 'The world server now uses other map data than this level was built with. Load the level again to '
-        .. 'continue building the world.', config = { timeOut = 30000 } })
+    local i18n = require('beamngEarth/i18n')
+    pcall(gh.trigger, 'toastrMsg', { type = 'warning', title = i18n.tr('hud.toast.releaseTitle', 'BeamNG.Earth: map data changed'),
+      msg = i18n.tr('hud.toast.release', 'The world server now uses other map data than this level was built with. Load the '
+        .. 'level again to continue building the world.'), config = { timeOut = 30000 } })
   end
 end
 M._restartCtx = {}

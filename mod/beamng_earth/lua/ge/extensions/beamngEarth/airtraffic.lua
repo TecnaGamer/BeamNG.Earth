@@ -40,6 +40,7 @@
 local M = {}
 
 local predict = require('beamngEarth/airtraffic/predict')
+local i18n = require('beamngEarth/i18n')
 local DIMS = require('beamngEarth/airtraffic/dims')
 -- An aircraft's airframe dimensions: its model's, else its class's, else a narrowbody's (the add-on's dimsOf called
 -- itself here: a model without dims recursed until the stack overflowed).
@@ -1486,9 +1487,10 @@ function M.cycleLabels()
   for k, m in ipairs(M.LABEL_MODES) do if m == M.labelMode then i = k end end
   M.labelMode = M.LABEL_MODES[i % #M.LABEL_MODES + 1]
   saveSetting('airTrafficLabels', M.labelMode)
-  local names = { full = 'full (flight, type, altitude, speed, destination)', flight = 'flight numbers only',
-    type = 'aircraft types only', off = 'off' }
-  message('Live air traffic labels: ' .. names[M.labelMode], 3)
+  local names = { full = i18n.tr('air.labels.full', 'full (flight, type, altitude, speed, destination)'),
+    flight = i18n.tr('air.labels.flight', 'flight numbers only'), type = i18n.tr('air.labels.type', 'aircraft types only'),
+    off = i18n.tr('air.labels.off', 'off') }
+  message(i18n.tr('air.labels', 'Live air traffic labels: {mode}', { mode = names[M.labelMode] }), 3)
 end
 
 -- The per-frame hooks only while the feature is on (none at all while off; extensions.hookUpdate refreshes the
@@ -1535,27 +1537,29 @@ end
 -- sent and to whom.
 function M.toggle()
   if not M.enabled and not M.consented() then
-    message('Live air traffic: turn it on in BeamNG.Earth settings, Air traffic (it says what is sent '
-      .. 'and to whom first)', 8)
+    message(i18n.tr('air.needConsent', 'Live air traffic: turn it on in BeamNG.Earth settings, Air traffic (it says what is sent '
+      .. 'and to whom first)'), 8)
     return
   end
   saveSetting('airTraffic', not M.enabled)
   M.setEnabled(not M.enabled)
-  message('Live air traffic: ' .. (M.enabled and 'on' or 'off'), 3)
+  message(M.enabled and i18n.tr('air.on', 'Live air traffic: on') or i18n.tr('air.off', 'Live air traffic: off'), 3)
 end
 
 function M.toggleContrails()
   saveSetting('airTrafficContrails', not M.contrails)
   M.contrails = not M.contrails
   if not M.contrails then trails = {} end
-  message('Live air traffic contrails: ' .. (M.contrails and 'on' or 'off'), 3)
+  message(M.contrails and i18n.tr('air.contrailsOn', 'Live air traffic contrails: on')
+    or i18n.tr('air.contrailsOff', 'Live air traffic contrails: off'), 3)
 end
 
 function M.toggleSounds()
   saveSetting('airTrafficSounds', not M.sounds)
   M.sounds = not M.sounds
   if not M.sounds then sound.clear() end
-  message('Live air traffic sounds: ' .. (M.sounds and 'on' or 'off'), 3)
+  message(M.sounds and i18n.tr('air.soundsOn', 'Live air traffic sounds: on')
+    or i18n.tr('air.soundsOff', 'Live air traffic sounds: off'), 3)
 end
 
 -- One line on the sky as the add-on sees it (for "where are my contrails?").
@@ -1574,7 +1578,7 @@ end
 
 -- What is that plane? The aircraft nearest the middle of the screen.
 function M.identify()
-  if not M.enabled then message('Live air traffic is off (Ctrl+Alt+A, or the settings page)', 4) return end
+  if not M.enabled then message(i18n.tr('air.isOff', 'Live air traffic is off (Ctrl+Alt+A, or the settings page)'), 4) return end
   local camPos, camFwd = camera()
   if not camPos or not anchor then return end
   local best, bestA = nil, math.rad(12)
@@ -1589,9 +1593,10 @@ function M.identify()
     end
   end
   if not best then
-    local why = status.connected and string.format('%d aircraft tracked; none near the middle of the screen',
-      status.count) or ('no data: ' .. tostring(status.error or 'waiting for the first answer'))
-    message('Live air traffic: ' .. why .. M.skyReport(), 7)
+    local why = status.connected and i18n.tr('air.noneInMiddle', '{count} aircraft tracked; none near the middle of the screen',
+      { count = status.count or 0 }) or i18n.tr('air.noData', 'no data: {why}',
+      { why = tostring(status.error or i18n.tr('air.waitingFirst', 'waiting for the first answer')) })
+    message(i18n.tr('air.prefix', 'Live air traffic: {text}', { text = why }) .. M.skyReport(), 7)
     return
   end
   local a = best.raw
@@ -1599,16 +1604,18 @@ function M.identify()
   local txt = flight .. '  ' .. typ
   if a.r ~= '' and a.r ~= flight then txt = txt .. ' (' .. a.r .. ')' end
   if best.base.ground then
-    txt = txt .. (best.base.gs > 4 and ', taxiing' or ', on the ground')
+    txt = txt .. ', ' .. (best.base.gs > 4 and i18n.tr('air.taxiing', 'taxiing') or i18n.tr('map.aircraftOnGround', 'on the ground'))
   else
-    txt = txt .. string.format(', %d ft, %d kt, heading %03d', math.floor((best.base.baroFt or best.altFt) / 100 + 0.5)
-      * 100, math.floor(best.base.gs + 0.5), math.floor(best.trk + 0.5) % 360)
+    txt = txt .. ', ' .. i18n.tr('air.flying', '{alt} ft, {speed} kt, heading {heading}', {
+      alt = math.floor((best.base.baroFt or best.altFt) / 100 + 0.5) * 100, speed = math.floor(best.base.gs + 0.5),
+      heading = string.format('%03d', math.floor(best.trk + 0.5) % 360) })
   end
   if a.d and a.d ~= '' then
-    txt = txt .. ', ' .. (a.o and a.o ~= '' and (a.o .. ' to ') or 'to ') .. a.d
+    txt = txt .. ', ' .. (a.o and a.o ~= '' and i18n.tr('air.fromTo', '{from} to {to}', { from = a.o, to = a.d })
+      or i18n.tr('air.to', 'to {to}', { to = a.d }))
     if a.dn and a.dn ~= '' then txt = txt .. ' (' .. a.dn .. ')' end
   end
-  txt = txt .. string.format(', %.1f km away', best.dist / 1000)
+  txt = txt .. ', ' .. i18n.tr('air.away', '{km} km away', { km = string.format('%.1f', best.dist / 1000) })
   message(txt, 8)
 end
 
@@ -1637,7 +1644,7 @@ function M.stopFollow(why)
     local c = rawget(_G, 'commands')
     if c and c.setGameCamera then pcall(c.setGameCamera) end
   end
-  if why then message('Live air traffic: ' .. why, 4) end
+  if why then message(i18n.tr('air.prefix', 'Live air traffic: {text}', { text = why }), 4) end
 end
 
 local function pickTarget()
@@ -1662,22 +1669,22 @@ end
 -- C while following: into the aircraft (a window seat by the wing, or the pilot's seat on small aircraft) and out.
 function M.toggleCabin()
   if not follow then
-    message('Live air traffic: press F on an aircraft first, then Ctrl+Alt+F again to sit inside it', 4)
+    message(i18n.tr('air.cabinFirst', 'Live air traffic: press F on an aircraft first, then Ctrl+Alt+F again to sit inside it'), 4)
     return
   end
   if follow.cabin then
     follow.cabin = nil
     follow.offset, follow.lastQ, follow.freeLook = nil, nil, false
-    message('Live air traffic: back outside (Ctrl+Alt+F to stop following)', 3)
+    message(i18n.tr('air.cabinOut', 'Live air traffic: back outside (Ctrl+Alt+F to stop following)'), 3)
     return
   end
   local it = follow.it
   local d = dimsOf(it)
-  if not d.seat then message('Live air traffic: no seat to sit in on this one', 3) return end
+  if not d.seat then message(i18n.tr('air.noSeat', 'Live air traffic: no seat to sit in on this one'), 3) return end
   follow.cabin = { yaw = d.seatYaw or 0, pitch = (d.layout == 'airliner' and (d.seatYaw or 0) > 30) and -12 or -8 }
   local flight, typ = labelBits(it)
-  message(string.format('In a seat on %s (%s). Move the mouse to look around; Ctrl+Alt+F to put the camera back.',
-    flight, typ), 6)
+  message(i18n.tr('air.cabinIn', 'In a seat on {flight} ({type}). Move the mouse to look around; Ctrl+Alt+F to put the camera back.',
+    { flight = flight, type = typ }), 6)
 end
 function M._cabinIt() return follow and follow.cabin and follow.it or nil end
 
@@ -1723,7 +1730,7 @@ local function updateCabin(dt, it, d)
   end
   cab.heading, cab.lastQ, cab.eye = heading, q, eye
   local ok = pcall(core_camera.setPosRot, 0, eye.x, eye.y, eye.z, q.x, q.y, q.z, q.w)
-  if not ok then M.stopFollow('the camera could not be moved') end
+  if not ok then M.stopFollow(i18n.tr('air.cameraFailed', 'the camera could not be moved')) end
 end
 
 -- Just before the frame is drawn: wherever the camera really is (the game may apply or smooth its move a moment
@@ -1755,18 +1762,19 @@ end
 function M.toggleFollow()
   if follow then
     if not follow.cabin and dimsOf(follow.it).seat then M.toggleCabin() return end
-    M.stopFollow('camera back')
+    M.stopFollow(i18n.tr('air.cameraBack', 'camera back'))
     return
   end
-  if not M.enabled then message('Live air traffic is off (Ctrl+Alt+A, or the settings page)', 4) return end
+  if not M.enabled then message(i18n.tr('air.isOff', 'Live air traffic is off (Ctrl+Alt+A, or the settings page)'), 4) return end
   local it = pickTarget()
-  if not it then message('Live air traffic: no aircraft near enough to follow', 4) return end
+  if not it then message(i18n.tr('air.noneToFollow', 'Live air traffic: no aircraft near enough to follow'), 4) return end
   follow = { it = it, prevCam = camName(), freeLook = false }
   M._followIt = it
   local c = rawget(_G, 'commands')
   if c and c.setFreeCamera then pcall(c.setFreeCamera) end
   local flight, typ = labelBits(it)
-  message(string.format('Following %s (%s). Move the mouse to look around; Ctrl+Alt+F again to sit inside it.', flight, typ), 5)
+  message(i18n.tr('air.following', 'Following {flight} ({type}). Move the mouse to look around; Ctrl+Alt+F again to sit inside it.',
+    { flight = flight, type = typ }), 5)
 end
 
 -- Each frame, after the aircraft are placed.
@@ -1774,7 +1782,7 @@ local function updateFollow(dt)
   if not follow then return end
   local it = follow.it
   if items[it.id] ~= it or it.missing and clock - it.missing > 5 then
-    M.stopFollow('the aircraft you followed is out of the data; camera back')
+    M.stopFollow(i18n.tr('air.followLost', 'the aircraft you followed is out of the data; camera back'))
     return
   end
   -- (the game's own camera key can switch away from the free camera: back to it, and ignore the jump in view)
@@ -1814,7 +1822,7 @@ local function updateFollow(dt)
     follow.lastQ = q
   end
   local ok = pcall(core_camera.setPosRot, 0, cam.x, cam.y, cam.z, q.x, q.y, q.z, q.w)
-  if not ok then M.stopFollow('the camera could not be moved') end
+  if not ok then M.stopFollow(i18n.tr('air.cameraFailed', 'the camera could not be moved')) end
 end
 M._updateFollow = updateFollow
 function M._following() return follow and follow.it or nil end

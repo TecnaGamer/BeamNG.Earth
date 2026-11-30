@@ -215,7 +215,7 @@ function goPlace(p) {
 }
 function saveView() {
   if (st.value.lat == null) return
-  const name = saveName.value.trim() || (place.value || "").split(",")[0] || "Saved view"
+  const name = saveName.value.trim() || (place.value || "").split(",")[0] || t("map3d.savedView")
   const text = `${st.value.lat.toFixed(6)}, ${st.value.lon.toFixed(6)}`
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiPlaceAdd and beamngEarth_settings.uiPlaceAdd(${luaStr(name)}, ${luaStr(text)}) or nil`, res => {
     loadPlaces(res)

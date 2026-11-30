@@ -1,6 +1,6 @@
 import { computed, ref, watch } from "vue"
 import { useSettings } from "@/services/settings"
-import { createTranslator, localeChain, localeRegistry } from "./i18nCore.js"
+import { createTranslator, gameCatalog, localeChain, localeRegistry } from "./i18nCore.js"
 import catalogManifest from "./locales/catalogs.json"
 
 const manifest = localeRegistry(catalogManifest)
@@ -77,7 +77,7 @@ async function applyLocale() {
 
 export function setGameLocale(tag) {
   if (typeof tag !== "string") return
-  gameLocale.value = tag
+  gameLocale.value = gameCatalog(tag, registry.value) || tag
   if (preference.value === "auto") return applyLocale()
 }
 

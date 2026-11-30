@@ -103,21 +103,31 @@ def host_report(manifest, issues):
             issues.append(f"{tag}: invalid or duplicate gameLocale: {folder!r}")
             continue
         seen.add(folder.casefold())
-        path = root / folder / filename
-        catalog = read_object(path, issues)
-        valid = 0
-        for key in expected | catalog.keys():
-            if not isinstance(key, str) or not key.startswith("beamngEarth.") or key not in expected:
-                issues.append(f"{folder}: invalid or unused game-owned message: {key}")
-            elif not isinstance(catalog.get(key), str) or not catalog[key].strip():
-                issues.append(f"{folder}: incomplete game-owned message: {key}")
-            else:
-                valid += 1
-        coverage[folder] = valid
+        # (gameLocales: the game's other folder names that pick this catalog, the community translation mod's
+        # "pl_com", "ru_community"...; a game-owned catalog in such a folder is checked like the main one)
+        others = [g for g in meta.get("gameLocales", []) if isinstance(g, str) and g.casefold() not in seen
+                  and (root / g / filename).exists()]
+        for extra in [folder] + others:
+            seen.add(extra.casefold())
+            coverage[extra] = check_host(root / extra / filename, extra, expected, issues)
     for path in root.glob(f"*/{filename}"):
         if path.parent.name not in coverage:
             issues.append(f"unregistered game-owned catalog: {path.parent.name}/{filename}")
     return coverage
+
+
+def check_host(path, folder, expected, issues):
+    """One game-owned catalog against the HUD and input metadata: its number of valid messages."""
+    catalog = read_object(path, issues)
+    valid = 0
+    for key in expected | catalog.keys():
+        if not isinstance(key, str) or not key.startswith("beamngEarth.") or key not in expected:
+            issues.append(f"{folder}: invalid or unused game-owned message: {key}")
+        elif not isinstance(catalog.get(key), str) or not catalog[key].strip():
+            issues.append(f"{folder}: incomplete game-owned message: {key}")
+        else:
+            valid += 1
+    return valid
 
 
 def report(directory=CATALOGS, required=()):

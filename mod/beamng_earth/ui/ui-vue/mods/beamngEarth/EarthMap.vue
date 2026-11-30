@@ -115,7 +115,7 @@
         class="marker station plant"
         :class="{ closed: m.closed }"
         :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
-        :title="mp.title(m)"
+        :title="mp.title(m, t)"
         @mousedown.stop
         @click.stop="setGps(m.lat, m.lon, m.name || 'Power plant')"
       >
@@ -274,10 +274,10 @@
             <input type="checkbox" v-model="fuelOn" /> {{ t('map.gasStations') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
           <label class="layer-opt" :title="t('map.eVChargersWhereTheMap')">
             <input type="checkbox" v-model="evOn" /> {{ t('map.eVChargers') }} <span class="layer-hint">{{ t('map.zoomIn2') }}</span></label>
-          <label class="layer-opt" title="Coal, nuclear, gas, oil, biomass and geothermal power plants (the biggest first when zoomed out; faded: closed but still standing); click one to set the GPS">
-            <input type="checkbox" v-model="plantsOn" /> Power plants</label>
-          <label v-if="airFeature" class="layer-opt" title="The live air traffic's aircraft (Settings, Air traffic); click one to set the GPS to where it is">
-            <input type="checkbox" v-model="airOn" /> Aircraft <span class="layer-hint">(live)</span></label>
+          <label class="layer-opt" :title="t('map.powerPlantsTitle')">
+            <input type="checkbox" v-model="plantsOn" /> {{ t('map.powerPlants') }}</label>
+          <label v-if="airFeature" class="layer-opt" :title="t('map.aircraftTitle')">
+            <input type="checkbox" v-model="airOn" /> {{ t('map.aircraft') }} <span class="layer-hint">{{ t('map.live') }}</span></label>
           <label class="layer-opt" :title="t('map.whatIsDownloadedOnThis')">
             <input type="checkbox" v-model="cacheOn" /> {{ t('map.cache') }} <span class="layer-hint">{{ t('map.downloadedData') }}</span></label>
           <BngSelect v-if="cacheOn" class="cache-select" :value="cacheMode" :options="cacheModeOptions"
@@ -717,7 +717,8 @@ const attributionText = computed(() => {
   if (cba) {                                // only the imagery sources the view shows (the server's areas)
     const v = view.value
     const list = sat ? toArray(cba.imagery).map(c => (Array.isArray(c) ? c : toArray(c))) : []
-    parts.push(mm.creditsFor(list, cba.other || "", mm.viewBox(v.lat, v.lon, v.z, w.value, h.value, 0)))
+    parts.push(mm.creditsFor(list, cba.other || "", mm.viewBox(v.lat, v.lon, v.z, w.value, h.value, 0),
+      sources => t("map.imageryCredit", { sources })))
   } else if (sat) {
     const a = state.value.attribution || ""
     parts.push(a.startsWith("Imagery") ? "Map " + a.charAt(0).toLowerCase() + a.slice(1) : a)
@@ -1427,7 +1428,7 @@ pollAir()
 onUnmounted(() => clearInterval(airTimer))
 const airMarkers = computed(() => {
   if (!airOn.value || !airFeature.value) return []
-  return ma.markers(airItems.value, view.value.z, screen, onScreen)
+  return ma.markers(airItems.value, view.value.z, screen, onScreen, t)
 })
 // Nearest for the car (finder.lua: its kind, the GPS, the message saying where)
 function nearestStation() {
@@ -1720,7 +1721,7 @@ function askRoute(half) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || t("map.error.notPossible")) }
       })
     }
     setTimeout(poll, 100)
@@ -1747,7 +1748,7 @@ function askArea(again) {
           else areaAsk.value = { ...areaAsk.value, error: t('common.companionTimeout') }
           return
         }
-        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || "Not possible") }
+        areaAsk.value = { ...areaAsk.value, plan: res, error: res.ok ? "" : String(res.error || t("map.error.notPossible")) }
       })
     }
     setTimeout(poll, 100)
@@ -1771,7 +1772,7 @@ function confirmArea() {
     const poll = () => {
       engineLua(`beamngEarth_settings and beamngEarth_settings.uiAreaResult(${r.id}) or nil`, res => {
         if (!res) { if (++tries < 60) setTimeout(poll, 150); else areaAsk.value = { ...a, busy: false, error: t('common.companionTimeout') }; return }
-        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || "Not saved") }; return }
+        if (!res.ok) { areaAsk.value = { ...a, busy: false, error: String(res.error || t("map.error.notSaved")) }; return }
         cancelSelect()
         panelOpen.value = true
         areaMsg.value = areaFast.value ? translatedNotice('map.preCacheFastRunning')

@@ -96,7 +96,7 @@ function M.degradedText(detail)
     local detail = table.concat(other, '; ')
     lines[#lines + 1] = #data > 0 and detail or i18n.t('hud.banner.degradedLocal', { detail = detail }, 'Server OK, but ' .. detail)
   end
-  if #lines == 0 then return 'Server OK, some internet data sources not answering' end
+  if #lines == 0 then return i18n.t('hud.banner.degradedNone', nil, 'Server OK, some internet data sources not answering') end
   return table.concat(lines, '\n')
 end
 

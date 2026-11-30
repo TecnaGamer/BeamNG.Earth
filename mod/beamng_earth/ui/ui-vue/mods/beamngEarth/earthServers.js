@@ -80,7 +80,7 @@ function toBeamMP(s, i) {
     players: s.players, maxplayers: s.maxPlayers, playerslist: s.playerslist || "",
     version: s.version || "", location: s.location || "", owner: "",
     // the server's own description (ServerConfig.toml), else where its players are
-    sdesc: s.desc || (s.place ? `The world around ${s.place}` : ""),
+    sdesc: s.desc || (s.place ? t("multiplayer.worldAround", { place: s.place }) : ""),
     tags: s.tags || "", tagsList: tagsList(s.tags), modlist: s.modlist || "", modstotalsize: s.modstotalsize || 0,
     modstotal: s.modstotal || 0, pass: !!s.pass,
     endpoint, id: `${endpoint}#bnge${i}`, bngeEarth: true, bngeOfficial: !!s.official,

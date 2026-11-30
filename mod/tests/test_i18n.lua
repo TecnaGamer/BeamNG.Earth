@@ -106,4 +106,41 @@ assert(multilingual.setPreference('pt-PT'))
 game = 'zh_Hans'
 multilingual.gameLanguageChanged()
 assert(multilingual.language() == 'pt-PT')
+-- the game's own ids that are not language tags (the community translation mod's folders) pick a catalog exactly,
+-- through catalogs.json gameLocales; Ukrainian and Czech plural rules; tr's English stand-in
+messages['catalogs.json'] = {en = {name = 'English'},
+  ['ru-RU'] = {name = 'Русский', aliases = {'ru'}, gameLocales = {'ru_RU', 'ru_community', 'ruru_com'}},
+  ['uk-UA'] = {name = 'Українська', aliases = {'uk'}, gameLocales = {'uk'}},
+  ['cs-CZ'] = {name = 'Čeština', aliases = {'cs'}, gameLocales = {'cs'}}}
+messages['ru-RU.json'] = {base = 'По-русски'}
+messages['uk-UA.json'] = {base = 'Українською', files = {one = '{count} файл', few = '{count} файли', many = '{count} файлів', other = '{count} файлу'}}
+messages['cs-CZ.json'] = {base = 'Česky', files = {one = '{count} soubor', few = '{count} soubory', many = '{count} souboru', other = '{count} souborů'}}
+game = 'ru_community'
+local community = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(community.setPreference('auto'))
+assert(community.language() == 'ru-RU', community.language())
+assert(community.t('base') == 'По-русски')
+for _, id in ipairs({'ruru_com', 'RU_RU'}) do
+  game = id
+  community.gameLanguageChanged()
+  assert(community.language() == 'ru-RU', id)
+end
+game = 'uk'
+community.gameLanguageChanged()
+assert(community.language() == 'uk-UA')
+for count, expected in pairs({[1] = 'файл', [3] = 'файли', [5] = 'файлів', [11] = 'файлів', [21] = 'файл', [22] = 'файли'}) do
+  assert(community.t('files', { count = count }) == count .. ' ' .. expected, 'uk ' .. count)
+end
+game = 'cs'
+community.gameLanguageChanged()
+assert(community.language() == 'cs-CZ')
+for count, expected in pairs({[1] = 'soubor', [3] = 'soubory', [5] = 'souborů', [21] = 'souborů', [1.5] = 'souboru'}) do
+  assert(community.t('files', { count = count }) == count .. ' ' .. expected, 'cs ' .. count)
+end
+assert(community.tr('greeting', 'Hello {name}', { name = 'Brno' }) == 'Hello Brno')
+messages['en.json'] = false
+local noCatalogs = dofile('../beamng_earth/lua/ge/extensions/beamngEarth/i18n.lua')
+assert(noCatalogs.tr('absent.key', 'Weather: {label}', { label = 'Rain' }) == 'Weather: Rain')
+assert(noCatalogs.tr('absent.key', 'No {value}') == 'No —')
+messages['en.json'] = english
 print('test_i18n: preference, regional fallback, plural rules and catalog recovery passed')

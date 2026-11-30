@@ -57,10 +57,10 @@
       />
       <!-- a switch with a consent text (the live air traffic): what is sent and to whom, before it turns on -->
       <div v-else-if="item.type === 'bool' && consentAsk === item.id" class="earth-consent">
-        <div>Turning this on sends your approximate area (a point on a grid about 17 miles / 28 km wide, never your exact position) about every 15 seconds to adsb.lol, and to airplanes.live or adsb.fi when adsb.lol is busy, only while you are in the world. These services see your internet address, as any website does. Flight routes, if you turn them on, send flight numbers to adsbdb.com. Turn it off at any time to stop.</div>
+        <div>{{ t('settings.airTrafficConsent') }}</div>
         <div class="earth-inline">
-          <BngButton :accent="ACCENTS.main" @click="acceptConsent">Turn on</BngButton>
-          <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">Cancel</BngButton>
+          <BngButton :accent="ACCENTS.main" @click="acceptConsent">{{ t('settings.turnOn') }}</BngButton>
+          <BngButton :accent="ACCENTS.outlined" @click="cancelConsent">{{ t('common.cancel') }}</BngButton>
         </div>
       </div>
       <BngSwitch

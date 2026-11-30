@@ -95,7 +95,7 @@ export function addRepo(text) {
   const t = String(text || "").trim()
   if (!t) return
   call(`uiAddonAdd(${luaStr(t)})`, res => {
-    if (res && res.ok === false) adding.value = { state: "error", text: res.error || "Could not add it" }
+    if (res && res.ok === false) adding.value = { state: "error", text: res.error || t("addons.couldNotAdd") }
     setTimeout(poll, 300)
   })
 }
@@ -118,7 +118,7 @@ export function manage(card, op) {
 }
 
 function answer(id, res) {
-  actionMsg.value = { ...actionMsg.value, [id]: res && res.ok === false ? (res.error || "Could not start") : "" }
+  actionMsg.value = { ...actionMsg.value, [id]: res && res.ok === false ? (res.error || t("addons.couldNotStart")) : "" }
   setTimeout(poll, 200)
 }
 
