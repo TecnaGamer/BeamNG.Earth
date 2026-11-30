@@ -112,7 +112,13 @@ The map gives these; the solve must meet every one exactly (#119).
       until the cut reaches it, then keeps `EDGE_LINE`'s inset from the drawn edge. The centre and lane lines stay.
     - Each caller asks only for the segments it draws (a tile, a painted square and 40 m round it, a drivability
       site): a long road's whole line had the solve read in every cell it runs through.
-  - Still to come: the tunnels' tubes and the grading's cores.
+  - **The grading's cores** (`grading.core_edges`, #173): the user's decision on #170, "Merge, then cores".
+    - Each road plan the solve narrows carries, per segment, how much narrower than its core it is built on its left at the segment's start and end, then on its right. These are `Plan.cut`'s columns 8–11 (`CUT_NARROW`; the pack's `NCUT` is 12).
+    - The kernel (`gradebins` `pre`) reads the core and carriageway on the point's side as built, interpolated along the segment, the carriageway never wider than the core. Its overlap law, rank hold and walls then end where the solve shares the room. So does the solved surface (`lane_surface`, #154).
+    - Before, two roads at other levels met where a point lay deeper in one mapped carriageway than in the other. Vienna's S1 at Breitenleer (ca3467d7) stepped 6 m at 3.0 m from its centre, inside its lanes, under a primary (90d1d708) 6 m higher whose mapped carriageway reached 0.9 m over them.
+    - The pass runs after every pass that moves a plan's vertices (calming), so the values at a segment's ends are the solve's at those vertices. A side road's mouth trimmed by `trim_side_mouths` drops them with its cuttings.
+    - Every `Plan.cut` is `CUT_COLS` wide. A level wall's or a sharp cutting's rows were 6 wide and a fill wall's 8. `plancache._pack` refuses arrays of mixed widths in one cell, and `store` then returns False without keeping the cell's plans.
+  - Still to come: the tunnels' tubes.
 
 ### How the build realises the solve
 

@@ -84,6 +84,7 @@ struct Seg {
     abut: bool, steep: bool, open: bool, tun: bool, link: u8, banked: bool, has_cut: bool, cut_reach: f64, ba: f64,
     bb: f64,
     cut: [f64; 6], fill: [f64; 2], da: f64, db: f64, far0: f64, far0_base: f64,
+    narrow: [f64; 4],   // how much narrower than h its core is built: left at its start and end, then right (0: none)
 }
 
 /// Distance from the wider endpoint edge to the interpolated edge at t.
@@ -97,6 +98,12 @@ fn prep(s: &Segs, i: usize, p: &Prm) -> Seg {
     let has_cut = cut.iter().any(|v| v.is_finite());
     // (the fill walls' weights, the pack's cut columns 6 and 7: left, right; NaN none)
     let fill = [s.cut[[i, 6]], s.cut[[i, 7]]];
+    // (the core as built each side, the pack's cut columns 8 to 11: the 3D solve's shoulders where they fit, #161;
+    // NaN none)
+    let narrow: [f64; 4] = std::array::from_fn(|c| {
+        let v = s.cut[[i, 8 + c]];
+        if v.is_finite() { v.max(0.0) } else { 0.0 }
+    });
     let r = cut[2].max(cut[5]).max(cut[0]).max(cut[3]);
     let cut_reach = if r.is_finite() { r + 0.5 + 2.0 * p.sharp_step } else { 0.0 };
     let (ax, ay, bx, by) = (s.a[[i, 0]], s.a[[i, 1]], s.b[[i, 0]], s.b[[i, 1]]);
@@ -116,6 +123,7 @@ fn prep(s: &Segs, i: usize, p: &Prm) -> Seg {
         tun: s.steep[i] & TUNNEL != 0,
         link: s.link[i], banked: s.ba[i] != 0.0 || s.bb[i] != 0.0,
         has_cut, cut_reach, ba: s.ba[i], bb: s.bb[i], cut, fill, da: s.abut_d[[i, 0]], db: s.abut_d[[i, 1]], far0, far0_base,
+        narrow,
     }
 }
 
@@ -305,8 +313,15 @@ fn pre<const SIDE: bool>(g: &Seg, qx: f64, qy: f64, tu: f64, t: f64, d: f64, p: 
     // (along the segment from its start: an abutment's and pass 1's)
     let along = if g.l2 > 1e-12 && (SIDE || g.abut) { (qx * g.abx + qy * g.aby) / g.len } else { 0.0 };
     let inset = taper_inset(g.width_delta, t);
-    let h = g.h - inset;
-    let rh = g.rh - inset;
+    // (the core and carriageway as built on the point's side: the plan's, less what the 3D solve's shoulders narrow it
+    // by there, along the segment from its start's to its end's; the carriageway never wider than the core. Two roads
+    // at other levels whose mapped carriageways overlapped in plan met where the point lay deeper in one than in the
+    // other, not at the line the solve shares their room by: Vienna's S1 at Breitenleer stepped 6 m at 3.0 m from its
+    // centre, in its lanes, #173)
+    let k = if (qx * g.aby - qy * g.abx) < 0.0 { 0 } else { 2 };
+    let nw = g.narrow[k] + (g.narrow[k + 1] - g.narrow[k]) * t;
+    let h = (g.h - inset - nw).max(0.0);
+    let rh = (g.rh - inset).min(h);
     let (target, past, cwall, ctop, creach) = target(g, qx, qy, tu, t, along, rh, p);
     // a cut deeper than wall_cut: a retaining wall at the core's edge, the ground right behind it (for a point more
     // beside the segment than ahead of it: ahead, the road's own next segments blend in along it, and cutting those
