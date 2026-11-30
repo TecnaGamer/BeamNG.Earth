@@ -74,8 +74,12 @@ class Build:
         self.until = None
 
     @property
+    def inputs_complete(self):
+        return self.n == 0 and self.lidar == 0 and self.until is None
+
+    @property
     def complete(self):
-        return self.n == 0 and self.lidar == 0 and _orphans[0] == self.orphans0 and self.until is None
+        return self.inputs_complete and _orphans[0] == self.orphans0
 
     def kept_until(self):
         """(keep, until): keep when nothing it read failed or was missing; until (unix s, or None) the time the first
@@ -417,7 +421,10 @@ NOT_SWITCHES = ("BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_
                 "BNE_AIRTRAFFIC_TEST",
                 # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by
                 # their tables as W2's, snowcover.key_parts with the S1 tables' own marker)
-                "BNE_LOCAL_WEATHER")
+                "BNE_LOCAL_WEATHER",
+                # (the local road state L1, roadstate.py, and its dev-only synthetic fields: a skin's winter part is
+                # in its own key, every level it read, snowroad.skin_key; nothing else reads them)
+                "BNE_ROAD_STATE", "BNE_RS_FIELD")
 
 
 # BNGE_* settings that change what is built (the road revamp's R1 audit, 2026-11-16): keyed like the build switches
@@ -630,7 +637,13 @@ ROADSYS_STRUCTURES_VERSION = 2
 # 21: shared-wall clearance, twin shoulder grades, wet mouth terrain and crossing-constrained portal hoods.
 # 22: cut a shared shell at diverging lanes and retain the solved underwater network.
 # 23: split branch roof edges at shared boundaries and verify closed-lane coverage before accepting the cut.
-ROADSYS_SURFACE_VERSION = 23
+# (the deck seat branch's own numbers)
+# BNE_ROADSYS=surface 15 (earthfast 666): the abutment's seat, the ground under a deck's first lattice squares past a
+# hand-over end at its top (native/roadsys ceil.rs seat_over; Russell Street's viaduct, Baltimore, 2026-11-28).
+# Surface 17 scopes the terrain ceiling and the drawn deck inputs to their contributing geometry.
+# Surface 18 uses canonical end-cell skews and discovers wide decks across cell boundaries.
+# 24: the deck seat rounds (15-18 on their branch) merged with the tunnel rounds (dev's 23).
+ROADSYS_SURFACE_VERSION = 24
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
                    "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 4, "BNE_ROADSYS_XSEC": 1,

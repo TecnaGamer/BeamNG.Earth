@@ -1658,6 +1658,9 @@ local function wetInputs()
   return ctx
 end
 M._wetInputs = wetInputs     -- (tests)
+function M.wetLookEnabled()
+  return M.WET_LOOK and mode ~= 'manual' and not S.mission
+end
 local function phaseB(e, dt)
   local rain = (M.rainNow or 0) * (S.shelter or 1)
   if (M.STREAKS and rain > 0) or streaks.shown() then

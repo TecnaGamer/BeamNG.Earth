@@ -802,7 +802,9 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     owners, groups, lefts, rights, zs, lens, own_in, targets = {}, {}, [], [], [], [], [], []
     oid, gid, sh, bks, pes = [], [], [], [], []
     for n, ((left, right, v, m, layer, z), c) in enumerate(list(rb) + list(context)):
-        if z is None:
+        # Paint on the higher carriageway of a divided road can run above the neighbouring
+        # carriageway. Only physical surfaces own an edge that can trim another surface.
+        if z is None or layer not in (None, "base"):
             continue
         if coplanar:        # (P3e: each row's cross slope, and whether its first / last row is its part's own end)
             bk = _bank_rows(c, len(left))
@@ -860,7 +862,7 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
         # roads._tunnel_chunks): Fort McHenry's 14 m bores 11-15 m apart overlap, two slabs at one height)
         ok = np.array([bool(c.get("deck")) and not (c.get("noslab") or c.get("sx") or c.get("surface_ref")
                                                     or (c.get("tunnel") and not (c.get("rec") or c.get("twin_floor"))))
-                       for (r, c) in list(rb) + list(context) if r[5] is not None], bool)
+                       for (r, c) in list(rb) + list(context) if r[5] is not None and r[4] in (None, "base")], bool)
         if ok.any():
             pick = np.flatnonzero(ok)
             remap = np.full(len(ok), -1, np.int64)
@@ -894,7 +896,7 @@ def trim_overlaps(rb, context=(), shared=None, coplanar=False):
     out = []
     at = 0
     for n, ((left, right, v, m, layer, z), c) in enumerate(rb):
-        if z is None:
+        if z is None or layer not in (None, "base"):
             out.append(((left, right, v, m, layer, z), c))
             continue
         k = len(left)
@@ -3484,7 +3486,7 @@ def _tunnel_lamps(P, T, UV, M, nv, mid, u, z, hw, origin):
     return nv
 
 
-def write(path, mesh, close=True, collider=False):
+def write(path, mesh, close=True, collider=False, materials=None):
     """mesh: build's (positions, tris, uvs, materials, tri material) and, with a dirt or gravel strip in it, its fade
     uv: the second uv, in the vertex format that also carries a colour (white: the strips' materials leave vertColor
     off, and the others in the mesh ignore it or multiply by 1). collider: the drawn mesh is its own collider (the
@@ -3496,5 +3498,5 @@ def write(path, mesh, close=True, collider=False):
     over = np.array([overlay_material(m) for m in mats], bool) if len(mats) else np.zeros(0, bool)
     open_tris = over[np.asarray(M, np.int64)] if over.any() and M is not None else None
     import roadsurf3
-    return cdae.write(path, P, T, uvs=UV, uvs2=uvs2, material=mats, tri_materials=M, object_name="road", open_tris=open_tris,
+    return cdae.write(path, P, T, uvs=UV, uvs2=uvs2, material=mats if materials is None else materials, tri_materials=M, object_name="road", open_tris=open_tris,
                       colors=colors, close=close, split_drawn=SURFACE_V2 or roadsurf3.ON, unaligned=bool(collider))

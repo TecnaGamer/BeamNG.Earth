@@ -264,7 +264,10 @@ pub fn landcover_samples<'py>(
     let mut complete = true;
     for key in keys.try_iter()? {
         let key = key?;
-        let raster = source.call1((&key,))?;
+        let lookup = source.call1((&key,))?;
+        let (raster, status) = if queued.is_none() {
+            (lookup.get_item(0)?, Some(lookup.get_item(1)?.extract::<bool>()?))
+        } else { (lookup, None) };
         let (w, s, e, n): (f64, f64, f64, f64) = key.call_method0("bounds")?.extract()?;
         let indices: Vec<_> = py.detach(|| {
             (0..lat.len())
@@ -276,7 +279,10 @@ pub fn landcover_samples<'py>(
         }
         if raster.is_none() {
             if complete {
-                complete = !queued.call1((&key,))?.is_truthy()?;
+                complete = match status {
+                    Some(ok) => ok,
+                    None => !queued.call1((&key,))?.is_truthy()?,
+                };
             }
             if !complete {
                 fault.call0()?;

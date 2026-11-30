@@ -401,6 +401,13 @@ def build(frame, box, stations, elev, mesh, tactile=True, collide=False):
     """The platforms (and, drawn, the roofs) of stations that reach the tile box into mesh (a busstationmesh._Mesh);
     collide: for the lean collider, the slabs and the roofs' columns."""
     for st in stations:
+        bands = getattr(elev, "content_bands", None)
+        if bands:
+            footprints = [pl.ring for pl in st.platforms] + [ring for _, ring in st.roofs]
+            for link in st.links:
+                footprints.extend([link.xy, *link.steps])
+            if any(bands.intersects(ring, 6.0, filled=True) for ring in footprints):
+                continue
         for pl in st.platforms:
             if not _near(pl, box) or len(pl.ring) < 3:
                 continue

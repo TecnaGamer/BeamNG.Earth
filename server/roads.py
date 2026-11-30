@@ -28,6 +28,7 @@ import hashlib
 import os
 import threading
 import time
+import weakref
 from collections import OrderedDict, namedtuple
 
 import numpy as np
@@ -737,8 +738,19 @@ FACTS_SHORT_S = 10.0        # s a cell's facts made short of something (a fault)
 FACTS_LOG = bool(os.environ.get("BNGE_FACTS_LOG"))
 
 
+def _fact_cell(state, *, run_ranges=False):
+    """A shared facts ID. Only run-local ranges can reuse a fixed missing-lidar decision."""
+    if "_bnge_fallback" in state:
+        return None
+    if state.get("_lidar_rule"):
+        import deckseat
+        if not run_ranges or deckseat.active():  # Seated terrain retries when the measurement arrives.
+            return None
+    return state.get("_bnge_cell")
+
+
 def _facts_key(feats, kind, extra):
-    cid = feats.__dict__.get("_bnge_cell")
+    cid = _fact_cell(feats.__dict__)
     import revisit
     if cid is None or not revisit.ON or revisit.CACHE_DIR is None:
         return None
@@ -770,7 +782,7 @@ def _facts_load(feats, kind, extra):
 # (bakepack.py), in place of the code hash; the plans' key holds it too (plancache.plans_format). Bump it whenever a
 # change makes other facts (level ranges, specs, lane flow, grade separations or their inputs' rules), or players keep
 # the old ones; tests/test_bake_formats.py fails until it is bumped.
-FACTS_FORMAT = 33     # 33: separately mapped sidewalk sides, including measured village streets; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
+FACTS_FORMAT = 34     # 34: separately mapped sidewalk sides, including measured village streets; 33: discard facts published from fallback layers; 32: a segment Overture merged from several OSM ways takes the surface most of it has (merged_surface; Sulzburg's Herrenweg, GitHub #1506), 2026-11-24; 31: small machine-learned outlines (sheds, garages) kept where OSM maps a house within 20 m (osmml.py, 2026-11-19); 30: the street walls without the machine-learned building outlines OSM's buildings make stale (osmml.py: an ML outline where OSM maps a cell's buildings, or overlapping an OSM one, left out of the buildings layer; Fells Point's demolished rowhouses on vacant lots, the user 2026-11-18): the widths of town streets between buildings (_wall_capped, _laned_walled), 2026-11-18; 29: a mapped width (Overture's width rule, OpenStreetMap's width) wider than WIDTH_PLATFORM_X x the road's lanes and a shoulder each side is a right-of-way, not the carriageway: left out by every reader of a mapped width (width_rejected, its lanes the most any lane data gives the road, read from its home copy; MA Route 2's 100 ft on a two-lane trunk, GitHub #901), 2026-11-17; 28: a long feature's level ranges from its home copy laid on this copy's own extent (home_ranges: the copies of a segment are cut to other lengths per cell; the Main-Weser-Bahn's bridge in Treysa lay 100 m off in one; PR #1399), 2026-11-16; 27: a motorway link mapped with 3 or more lanes, with no width or turn:lanes, that its diverge gives 2 or more fewer lanes takes what it gives (_lane_overrides, tapers::ramp_lane_rule; rampoverrides' I-65 Exit 76 correction by way id deleted: the road revamp's R1, 2026-11-16); 26: a cycleway with sidewalk=both / left / right is a street closed to cars, a road with its sidewalks (STYLE "cycleway", the user's London report 2026-11-12), 2026-11-12; 25: a town street of a mapped lane count between buildings takes its sidewalks out to them and, a two-lane primary, its parking lanes (roads._laned_walled; Eastern Avenue at Fells Point, the user's reports 18 and 19), 2026-11-12; 23: deterministic maths (GitHub #1169: the same facts on Windows, Linux and every glibc / CPU), 2026-11-12; 22: the roads layer's max_height_m rule (vehicle height limits) and the rail parts of a long segment where the map puts them (pmtiles anchors, railways MIN_PART_M: short rail bridges kept), Robitnik's PR #1193; 21: a motorway's or trunk road's built-up land read 90 m out (URBAN_HIGHWAY_BESIDE_M, PR #1117: its urban flag, widths); 20: a road's measured width and wall clearance from its own copy of the road in each cell, not whichever cell's copy the process measured first (roadwidth._memo_key), 2026-11-12; 19: a road joined at a bridge's end node is not a crossing under it on any system (earthfast levelrules END_EPS_M: the bridge's reach hung on the last bit of the C library's hypot, other level ranges on Ubuntu 22.04 / Windows than on a newer glibc at Vienna's S1 Rautenweg), 2026-11-12; 18: a town street's carriageway kept clear of the walls along it where the map gives no width (roads._wall_capped, roadwidth.clearance_row: Campulung, Setagaya, Trastevere; GitHub #1184, #543), 2026-11-12; 17: a junction standing over a tunnel the DEM shows open is an underpass: its arms' crossings by the node count (gradesep.JOINED_ENDS, Vienna's S1 under Rautenweg, GitHub #1083), 2026-11-12; 16: a merged highway's ways of other lane counts as lane sections of their own (lanesections.py, PR #880 by DerEifrige-f), the default widths of roads without a mapped width measured on aerials (WIDTH_TABLE: regions, town one-way streets, no parking on top of a mapped lane count), narrow winding rural roads (WINDING_*), 2026-11-12; 15: the road centrelines rounded and curvature continuous by default (roadsmooth.py), 2026-11-12; 14: the regional gravel rule needs REGIONAL_MIN_ROADS mapped roads, not one road's segments (GitHub #834), and a residential / unclassified street with built-up land beside it stays paved (REGIONAL_BESIDE_SHARE, GitHub #824); flagstone / tiles paving cobble (PR #971); 13: a grade separation's bridge spans a skew crossing (the bridged road's half width over the tangent added: a track at 45 deg under the A4 at Glaireuse cut a trench through its carriageway past a square deck, GitHub #1020), its fractions and every bridge/tunnel reach's in sub_polyline's metric (gradesep._metric, _ring_kx: on a 15 km road the deck stood 8.7 m off its crossing); 12: a long road's copy far from its home takes the grade separations its neighbour cells found too (_home_far: the A4 at Glaireuse, GitHub #1020); 11: an underpass in a cutting the DEM shows (gradesep._underpasses: a longer road tunnel with the ground over it under TUNNEL_OPEN_COVER, SEP_M under the line over it either side: Highway 3 at Hameenlinna, GitHub #1009) bridged by the roads over it; 10: a short ground gap between a tunnel's portal and a bridge of the same road made bridge (_portal_decks: CA-1's northbound Tom Lantos bore, a 22 % drop onto its bridge); 9: underpasses: a tunnel's portal kept where its own approach road joins it (_tunnel_reach, the I-280 underpass at Millbrae), a road's home cell takes the grade separations every cell it crosses found for it (_gradesep_elsewhere: CA-1's bridge over Wilder Tunnel); 8: bridge parts retain mapped local level transitions (PR #873), a segment's tunnel ranges joined only over a gap inside one source way (PR #927, was: any gap under 30 m); 7: PR #843 (restored highway shoulders, regional merge marking profiles: Spec.state); 6: busways (PR #836) and walkway spans (PR #842) in the cells; 5: PR #505's Spec.france (French road scenery flag); 4: pass roads with a mapped or default two-lane count stay mountain roads (the Stelvio); 3: PR #471 lane counts (validated highway counts, two-lane highway default) and #686 (Swedish dual carriageways, 2.75 m lanes); 2: OSM's own surface first, "unpaved" on car roads gravel, regional gravel for untagged minor roads
 
 
 def _facts_baked(feats, kind, extra):
@@ -778,7 +790,7 @@ def _facts_baked(feats, kind, extra):
     import revisit
     if MAPPED_RANGES():             # (the shared and baked facts are the lengthened ranges': none here)
         return None
-    cid = feats.__dict__.get("_bnge_cell")
+    cid = _fact_cell(feats.__dict__)
     if cid is None or revisit.CACHE_DIR is None:
         return None
     import bakepack
@@ -816,10 +828,9 @@ FACTS_WAIT_S = 3.0          # s a process waits for another making a cell's fact
 
 
 def _run_facts_path(st):
-    """This server run's file of a layer's level ranges (beside its road plans: plancache.RUN_ENV), shared by its
-    processes, the lidar rule's too (a session's answer for the cell: roadz decides it once, on disk), or None."""
+    """The file shared by this run's processes for a final layer's level ranges."""
     import revisit
-    cid = st.get("_bnge_cell")
+    cid = _fact_cell(st, run_ranges=True)
     run = os.environ.get("BNGE_PLAN_RUN")
     if cid is None or not run or revisit.CACHE_DIR is None or not revisit.ON:
         return None
@@ -851,14 +862,14 @@ def _run_facts_store(path, data):
         log.debug("cell facts %s not kept for the run: %s", path, e)
 
 
-def _ranges_mem_key(st):
+def _ranges_mem_key(st, kind="ranges"):
     """_FACTS_MEM's key of a layer's level ranges: its cell id and the lidar's switch and provider (the same all along
     in a server; tests change them)."""
-    cid = st.get("_bnge_cell")
+    cid = _fact_cell(st, run_ranges=kind == "ranges")
     if cid is None:
         return None
     import roadz
-    return (cid, "ranges", bool(LIDAR_GAPS_ON), id(getattr(roadz, "PROVIDER", None)))
+    return (cid, kind, bool(LIDAR_GAPS_ON), id(getattr(roadz, "PROVIDER", None)))
 
 
 def _cell_ranges(feats, load_only=False):
@@ -927,8 +938,10 @@ def _cell_ranges(feats, load_only=False):
                     _FACTS_MEM[mk] = {"raw": [raw_m[i] for i in range(len(feats))],
                                       "lvl": [lvl_m[i] for i in range(len(feats))], "rule": bool(got.get("rule")),
                                       "until": None}
+                    while len(_FACTS_MEM) > FACTS_MEM_KEPT:
+                        _FACTS_MEM.popitem(last=False)
             return
-    f0 = revisit.thread_faults()
+    f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
     t0 = time.perf_counter()
     try:
         fast.require(664, "range_snapshot / range_todo")
@@ -946,32 +959,31 @@ def _cell_ranges(feats, load_only=False):
             import xproc
             xproc.release(run_path + ".lock")
         raise
-    if RANGE_OWNERS and revisit.thread_faults() != f0:     # (the layer's ranges made short: said on it before they
+    clean = revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0
+    if RANGE_OWNERS and not clean:     # (the layer's ranges made short: said on it before they
         st["_ranges_short_until"] = time.monotonic() + FACTS_SHORT_S    # are said done: a reader seeing done sees it)
     st["_ranges_state"] = "done"
     if FACTS_LOG:                       # (BNGE_FACTS_LOG: which process made which cell's facts, how long)
         log.info("cell facts %s made in %.2f s (pid %d)%s", st.get("_bnge_cell"), time.perf_counter() - t0, os.getpid(),
                  "" if revisit.thread_faults() == f0 else " short")
-    clean = revisit.thread_faults() == f0
     mk = _ranges_mem_key(st)
-    if mk is not None:                  # (the lidar rule's too: a cell's answer stays the same for the session)
+    rule = bool(st.get("_lidar_rule"))
+    keep_session = mk is not None and (clean or (rule and revisit.thread_faults() == f0))
+    if keep_session:
         with _FACTS_LOCK:
-            # (made short of something (a neighbour not downloaded yet: a first visit): kept FACTS_SHORT_S, not made
-            # again for every reload meanwhile, one cell 14 times in a process down Manhattan, 2026-11-02)
-            _FACTS_MEM[mk] = {"raw": raw, "lvl": lvl, "rule": bool(st.get("_lidar_rule")),
-                              "until": None if clean else time.monotonic() + FACTS_SHORT_S}
+            _FACTS_MEM[mk] = {"raw": raw, "lvl": lvl, "rule": rule, "until": None}
             while len(_FACTS_MEM) > FACTS_MEM_KEPT:
                 _FACTS_MEM.popitem(last=False)
     # (the stored form only where something keeps it: every feature's lists again, ~1 % of a cold build's samples
     # with nothing kept)
-    keep_run = clean and run_path is not None
-    keep_facts = clean and not st.get("_lidar_rule") and _facts_key(feats, "ranges", None) is not None
+    keep_run = keep_session and run_path is not None
+    keep_facts = clean and not rule and _facts_key(feats, "ranges", None) is not None
     data = None
     if keep_run or keep_facts:
         data = {"raw": [[[float(a), float(b), k] for a, b, k in r] for r in raw],
                 "lvl": [[[float(a), float(b), k] for a, b, k in r] for r in lvl]}
     if keep_run:
-        _run_facts_store(run_path, dict(data, rule=bool(st.get("_lidar_rule"))))
+        _run_facts_store(run_path, dict(data, rule=rule))
     if mine:
         import xproc
         xproc.release(run_path + ".lock")
@@ -2321,7 +2333,7 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
         extra = (SIDEWALK_SIDES_VERSION, widths is not None, bool(left_hand)) + ((franceroads.VERSION,) if franceroads.ON else ()) + (
             ()) + ((europewalks.VERSION,) if europewalks.enabled() else ()) + (
             (germanroads.VERSION,) if germanroads.ON else ()) + roadsurf.layer_tags(feats)
-        cid = feats.__dict__.get("_bnge_cell")
+        cid = _fact_cell(feats.__dict__)
         # (the land cover's too, by this process's urban_fn: its own Surface, the same all along; a city layer's
         # specs with its parking widths were ~0.37 s of each of its road tiles after every reload, 2026-11-02)
         mk = None if cid is None else (cid, "specs", extra) if urban_fn is None else \
@@ -2337,11 +2349,12 @@ def _road_specs_kept(feats, urban_fn=None, widths=None, left_hand=False):
             got = _specs_from(_facts_load(feats, "specs", extra), len(feats))
         if got is None:
             import revisit
-            f0 = revisit.thread_faults()
+            f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
             towns = [] if widths is None and urban_fn is not None else None
             got = (_road_specs(feats, urban_fn, left_hand, towns) if widths is None else
                    _measured_widths(feats, road_specs(feats, urban_fn, None, left_hand), widths))
-            clean = revisit.thread_faults() == f0
+            clean = (revisit.thread_faults() == f0 and revisit.thread_lidar_faults() == l0
+                     and not feats.__dict__.get("_lidar_rule"))
             if urban_fn is None and clean and _facts_key(feats, "specs", extra) is not None:
                 # (their stored form only where it is kept)
                 _facts_store(feats, "specs", extra, _specs_json(got))
@@ -4411,8 +4424,7 @@ def _cell_memo(feats, name, make):
             import revisit              # (made on the lidar rule: whatever reads it is not kept either)
             revisit.fault(lidar=True)
         return got
-    mk = _ranges_mem_key(st)
-    mk = None if mk is None else mk[:1] + (name,) + mk[2:]
+    mk = _ranges_mem_key(st, name)
     if mk is not None:
         with _FACTS_LOCK:
             got = _FACTS_MEM.get(mk)
@@ -4421,7 +4433,10 @@ def _cell_memo(feats, name, make):
             return got
     import revisit
     f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
-    got = st[name] = make()
+    got = make()
+    if revisit.thread_faults() != f0:
+        return got
+    st[name] = got
     if revisit.thread_lidar_faults() != l0:
         st[name + "@rule"] = True       # (on the lidar rule: not shared with another copy, read as short: above)
     elif mk is not None and revisit.thread_faults() == f0:
@@ -11449,8 +11464,9 @@ class ChainView:
             return getattr(st[0], name, None) if st else None
         raise AttributeError(name)
 
-    def _todo(self, cells_feats, box):
+    def _todo(self, cells_feats, box, features=None):
         """{store: [((fid, j), feats, i)]} of the parts in these cells that come near box (this frame)."""
+        import roadsys
         x0, y0, x1, y1 = box
         by, queued = {}, set()
         for feats in cells_feats:
@@ -11462,6 +11478,8 @@ class ChainView:
                 if bs[i] is None:
                     continue
                 fid = str(feats.ids[i])
+                if features is not None and roadsys.feature(fid) not in features:
+                    continue
                 for j, ring in _keyed(self.keys_of, self.parts_of, feats, i):
                     cand.append((fid, j, ring, i))
             if not cand:
@@ -11499,9 +11517,9 @@ class ChainView:
             out.append(hit[1])
         return out
 
-    def _parts(self, cells_feats, box, **kw):
+    def _parts(self, cells_feats, box, features=None, **kw):
         out = []
-        for _r, (st, todo) in sorted(self._todo(cells_feats, box).items()):
+        for _r, (st, todo) in sorted(self._todo(cells_feats, box, features).items()):
             if self.prefer is not None:
                 pst = self.prefer.store(st.region)
                 solved = [t for t in todo if pst._has(t[0])]    # (_has takes pst.lock itself: a Lock, not reentrant)
@@ -11510,8 +11528,8 @@ class ChainView:
             out += self._map(st, st.parts_todo(todo, **kw))
         return out
 
-    def parts(self, cells_feats, box):
-        return self._parts(cells_feats, box)
+    def parts(self, cells_feats, box, features=None):
+        return self._parts(cells_feats, box, features)
 
     def parts_with_ids(self, cells_feats, box):
         """Bridge parts with their stable (fid, part index), including when tiles ask for different spans."""
@@ -12088,16 +12106,22 @@ def mouth_drop(tunnels, cell_fn, frame, la, lo, box):
     return d.reshape(la.shape) if d.any() else None
 
 
-def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
+def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
     """arch_raise for ground heights at the points (la, lo) of a block in the anchor-frame box (x0, y0, x1, y1),
     the tunnels from the map cells under it. z as it was when the cells are not at hand. BNE_ROADSYS=structures: then
     the ground under the decks' ground ends lowered (roadsys.handover_drop: every evaluator of the physics ground is
     one of this function's callers, so the blocks, the skins and the decks' hand-over agree node for node);
-    BNE_ROADSYS=surface: and nowhere over a deck's soffit less 0.3 m (roadsys.ground_cut)."""
+    BNE_ROADSYS=surface: and nowhere over a deck's soffit less 0.3 m (roadsys.ground_cut). elev(la, lo) (666): the ground
+    z comes from, whose .seat (deckseat.Seat, the hand-over's plan) raises the abutment's seat (none: no seat): every caller passes its own."""
     z = _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box)
+    return _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev)
+
+
+def _block_ground_cut(tunnels, cell_fn, frame, la, lo, z, box, elev=None):
+    """Apply deck and tunnel mouth cuts to ground already raised over the arches."""
     if roadsys.STRUCTURES:
         try:
-            z = roadsys.ground_cut(frame, cell_fn, la, lo, z, box)
+            z = roadsys.ground_cut(frame, cell_fn, la, lo, z, box, elev)
         except Exception as ex:     # no drop rather than no ground (nothing built with it kept)
             (log.debug if isinstance(ex, OSError) else log.warning)("deck ends' hand-over: %s: %s", type(ex).__name__, ex)
             import revisit
@@ -12116,9 +12140,7 @@ def block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
 
 def _block_arch_raise(tunnels, cell_fn, frame, la, lo, z, box):
     try:
-        x0, y0, x1, y1 = box
-        cla, clo, _ = frame.enu_to_geodetic(np.array([x0, x1]), np.array([y0, y1]), np.zeros(2))
-        keys = mapcells.cells_for_bbox(float(cla.min()), float(clo.min()), float(cla.max()), float(clo.max()))
+        keys = mapcells.cells_for_frame_box(frame, box)
         cells = []
         for key in keys:
             try:
@@ -16276,7 +16298,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                      signals=signals, buried=buried, region=lamp_region, country=country,
                                      priority=priority, ground=ground, development=development,
                                      pole_profile=pole_profile, pole_frame=frame, sign_obstacles=sign_obstacles,
-                                     defer_gore=detailed_signs, mapped_poles=mapped_poles, mapped_lamps=mapped_lamps,
+                                     bands=getattr(elev, "content_bands", None), defer_gore=detailed_signs, mapped_poles=mapped_poles, mapped_lamps=mapped_lamps,
                                      obstacles=rail_beds,
                                      de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl,
                                      lighting={fid: str(f.attrs["osm_lit"][i]).strip().lower()
@@ -16300,6 +16322,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     import poleprofiles
     # (signs is a list in France with PR #505's European street details on even without the regional kit, for the
     # island markers below: the kit's own town and direction signs only with the kit)
+    bands = getattr(elev, "content_bands", None)
     if signs is not None and props is not None and poleprofiles.kit_enabled(pole_profile):
         import townsigns
         import osmtags
@@ -16360,7 +16383,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                                            ground=ground, urban=urban_fn, way_ids=way_ids,
                                                            context_roads=sign_context,
                                                            sign_obstacles=sign_obstacles, decks=sign_decks,
-                                                           local_directions=detailed_signs,
+                                                           local_directions=detailed_signs, bands=bands,
                                                            street_names={fid:str(f.attrs.get('name',['']*len(f))[i]or'')
                                                                          for fid,(f,i,sp)in seen.items()})
         if sign_mesh is not None:
@@ -16372,13 +16395,15 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             import signmesh
 
             for point, into in islands.splitter_heads(isl, runs_near, roads, own_box):
+                if bands and bands.intersects(point, .5):
+                    continue
                 la, lo, _ = frame.enu_to_geodetic(*point, 0.)
                 if europewalks.country_for(float(lo), float(la)) != "FR":
                     continue
                 z = (np.asarray(ground(*point)).item() if ground is not None
                      else frame.geodetic_to_enu(la, lo, elev(la, lo))[2])
                 if sign_mesh is None:
-                    sign_mesh = signmesh.Mesh((x0, y0, 0.))
+                    sign_mesh = signmesh.Mesh((x0, y0, 0.), bands)
                     signs.append((sign_mesh, sign_records))
                 sign_mesh.island_marker((*point, z), into)
                 sign_records.append({"kind": "island_keep_right", "xy": point.tolist(), "into": into.tolist()})
@@ -16398,9 +16423,9 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                                                   guardrails=guardrail_rows, obstacles=sign_obstacles),
                                                      rail_beds))
                 props.extend(furniture.off_rail_beds(delineators.motorway_verges(
-                    roads, own_box, country_at, guardrail_rows, [*sign_decks, *extra_pavement]), rail_beds))
+                    roads, own_box, country_at, guardrail_rows, [*sign_decks, *extra_pavement], bands=bands), rail_beds))
             if signs is not None:
-                mesh = sign_mesh if sign_mesh is not None else signmesh.Mesh((x0, y0, 0.))
+                mesh = sign_mesh if sign_mesh is not None else signmesh.Mesh((x0, y0, 0.), bands)
                 added = frlocaldirections.add(
                     frame, roads, own_box, poleprofiles.kit_selector(pole_profile, frame), mesh,
                     way_ids=way_ids, ground=ground, obstacles=sign_obstacles, decks=[*sign_decks, *extra_pavement],
@@ -16439,7 +16464,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         props[:] = townentry.clear_around(props, town_rows + [r[:8] for r in meshed or ()])
         props.extend(s for s in town_rows if x0 <= s[1] < x1 and y0 <= s[2] < y1)
         if meshed:
-            kit_town_boards(meshed, roads, own_box, signs, props, ground, left_hand, sign_records)
+            kit_town_boards(meshed, roads, own_box, signs, props, ground, left_hand, sign_records, bands)
             if sign_mesh is None and signs:     # (the deferred roadside signs, finish_roadside, add to the same mesh)
                 sign_mesh, sign_records = signs[0]
     aisles = {fid for fid, (f, i, sp) in seen.items()
@@ -16470,7 +16495,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     return roadmarkings.paint(chunks)
 
 
-def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False, records=None):
+def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False, records=None, bands=None):
     """Town signs townentry placed (its town_signs rows, KIT_BOARDS countries) drawn as PR #505's regional kit draws
     its own (exencendre, Discord 2026-11-09: "combine that placement with my sign model and lettering"): one board a
     sign (signmesh.Mesh.town, the measured EB10 face toward the traffic entering, the EB20 on its back; townlayout's
@@ -16493,6 +16518,8 @@ def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False
         p = np.array([r[1], r[2], r[3]], np.float64)
         # (townentry's spot: SIGN_OFF_M past the edge, the face's middle; the board's near edge 0.7 m past it)
         p[:2] += side * max(0.0, 0.7 + plan.width / 2 - townentry.SIGN_OFF_M)
+        if bands and bands.intersects(p[:2], plan.width / 2 + .01):
+            continue
         if any(furniture._seg_dist_min(p[:2], ln) < hw + .55 + plan.width / 2 for hw, ln in lines):
             continue                            # (another carriageway beside it: no board over its lanes)
         if ground is not None:
@@ -16500,7 +16527,7 @@ def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False
             if len(z) and np.isfinite(z[0]):
                 p[2] = float(z[0])
         if not signs:
-            signs.append((signmesh.Mesh((box[0], box[1], 0.0)), [] if records is None else records))
+            signs.append((signmesh.Mesh((box[0], box[1], 0.0), bands), [] if records is None else records))
         mesh, records = signs[0]
         w = mesh.town(p, into, name, "", "both")
         for k in ((-1, 1) if w > 2.4 else (0,)):
@@ -16698,6 +16725,106 @@ def _stuck_dump(what):
     _th.Thread(target=stackdump.dump, args=(what,), name="stuck dump", daemon=True).start()
 
 
+# Multiple connections or successive anchors can build the same session filenames.
+# Keep their build, inline JSON and shape-slot preparation together.
+_geo_writers = weakref.WeakValueDictionary()
+_geo_writers_lock = threading.Lock()
+
+
+class SwapManifestLimit(ValueError):
+    """The same road publication cannot succeed on a retry."""
+
+
+def _geo_publish(server, key, snapshot, build, *args):
+    directory = server.out_dir
+    with _geo_writers_lock:
+        tile = (directory, key)
+        lock = _geo_writers.get(tile)
+        if lock is None:
+            lock = _geo_writers[tile] = threading.Lock()
+    with lock:
+        if snapshot:
+            res = build(*args)
+            pre = staging.Inlined(res, None)
+            if res:
+                try:
+                    _geo_swap_files(pre, server, key)
+                except OverflowError as e:
+                    raise SwapManifestLimit(str(e)) from e
+        else:
+            pre = staging.build_inline_paths(build, directory, _geo_inline_paths, *args)
+        if hasattr(server, "matslots"):
+            pre.prepared = staging._native.prepare_shapes(server, "roads", True, args[0], key, pre.res)
+        return pre
+
+
+def _geo_swap_files(pre, server, key):
+    """Capture inline text and slot sources from the same checked session handles."""
+    import geotiles
+    import protocol
+    gkey = geotiles.key(*key)
+    prefix = f"rg_{gkey}_ref"
+    snapshots, aliases = {}, {}
+
+    def capture(path, manifest):
+        if os.path.dirname(path) != server.vfs_dir:
+            raise ValueError("road publication is outside the session")
+        return staging._native.road_swap_snapshot(server.out_dir, path, prefix, manifest, manifest, staging.replace)
+
+    def inline(text):
+        if text is None:
+            return None
+        if "\\u" in text:
+            text = json.dumps(json.loads(text), separators=(",", ":"), ensure_ascii=False)
+        return protocol.RawJson(text)
+
+    for field in ("content", "skin"):
+        item = pre.res.get(field)
+        if not item:
+            continue
+        path = item[0]
+        if "/" not in path:
+            # An opaque build result does not identify a session file to inline.
+            pre.files[path] = None
+            continue
+        safe, slots, original, rewritten, files = capture(path, True)
+        pre.files[path] = inline(original)
+        if safe != path:
+            snapshots[path] = (safe, slots, inline(rewritten))
+        aliases.update(files)
+    for path in (pre.res.get("exact") or {}).values():
+        safe, _, _, _, files = capture(path, False)
+        snapshots[path] = (safe, None, None)
+        aliases.update(files)
+    pre.res["_swap_files"] = snapshots
+    pre.res["_swap_aliases"] = aliases
+
+
+def _geo_shape_message(conn, message, pool, files, snapshots):
+    slots = pool(conn, files) if pool is not None else {}
+    if slots:
+        message["slots"] = slots
+    if not snapshots:
+        return message
+    fallback = snapshots.get(message.get("path"))
+    if fallback:
+        path, required, data = fallback
+        if "data" not in message or required is None or not required.issubset(slots or {}):
+            message["path"] = path
+            message.pop("data", None)
+            if data is not None:
+                message["data"] = data
+    field = "parts" if message["type"] == "roads_exact" else "exact"
+    for what, path in message.get(field, {}).items():
+        slot = what if field == "parts" else "x:" + what
+        if path in snapshots and slot not in (slots or {}):
+            message[field][what] = snapshots[path][0]
+    return message
+
+
+_SwapPrior = namedtuple("_SwapPrior", "aid info shown need follow skin_h")
+
+
 class GeoTracker:
     """Per connection: the road geotiles the mod has. Content is sent once for the connection (kept by the mod across
     anchors, sent: its keys), skins per anchor (skins), exact variants per anchor (shown: the variant's anchor per
@@ -16728,20 +16855,50 @@ class GeoTracker:
                       "content_cpu": 0.0, "skin_cpu": 0.0, "redo": 0, "redo_same": 0}
         self.closed = False
         self.redo = set()       # (gx, gy) sent, to be asked for again (redo_all): sent again only where they changed
-        self.swap, self.swap_held, self.swap_staged = None, [], 0      # (swap_begin)
+        self.swap, self.swap_held, self.swap_staged = None, {}, 0      # (swap_begin)
+        self.swap_versions = {}
+        self.swap_prior = {}
+        self.swap_acquired = {}
+        self.swap_decks = {}
+        self.swap_error = None
+        self.swap_epoch = 0
+        self.swap_abort_redo = set()
+        self.swap_deferred_content = set()
+        self.invalidated_jobs = set()
+        self.swap_required = set()
+        self.swap_sealed = False
+        self.deck_follow = {}
         self.skin_h = {}        # (gx, gy) -> the digest of the skin sent (blockworker._geo_skin's "h")
         self.skin_gen = 0       # (reskin) bumped when every skin is due again: a skin started before is not counted
         self.reskinning = set()     # (gx, gy) whose skin reskin asked for again: done for progress() meanwhile
 
-    def reskin(self):
+    def reskin(self, keys=None):
         """The skins' inputs changed, not the content (earthd Server.snow_roads_changed: the road skins' winter part):
         every skin sent is built and sent again, nearest first as any tile; the content (buildings, bridges, props,
         season-free) stays as the mod has it, and the mod swaps a skin in place, its old parts kept until the new ones
         are made (roads.lua onSkin). Before (2026-11-28, Baltimore) a new tracker sent every tile's content again and
-        dropped the builds running. A skin building now (made with the old inputs) is sent but stays due."""
-        self.reskinning |= self.skins
-        self.skins = set()
-        self.skin_gen += 1
+        dropped the builds running. A skin building now (made with the old inputs) is sent but stays due.
+        keys: only those tiles (the local road state, roadstate.py: the tiles whose own state changed; a skin of
+        another tile building now is counted as ever)."""
+        if self.swap_sealed:
+            if keys is None:
+                self.swap_deferred = None
+            elif self.swap_deferred is not None:
+                self.swap_deferred.update(keys)
+            return
+        if keys is None:
+            self.reskinning |= self.skins
+            self.skins = set()
+            self.skin_gen += 1
+            return
+        due = (self.skins | self.building | self.reskinning) & set(keys)
+        if not due:
+            return
+        self.reskinning |= self.skins & due
+        self.skins -= due
+        gens = self.__dict__.setdefault("tile_gen", {})
+        for k in due:
+            gens[k] = gens.get(k, 0) + 1
 
     def redo_all(self):
         """Every geotile sent is asked for again, content and skin (earthd Connection.stale_swap: they were an
@@ -16749,21 +16906,95 @@ class GeoTracker:
         self.redo = set(self.sent)
         self.retry = {}
 
-    def swap_begin(self, token):
+    def swap_begin(self, token, local=False):
         """A generation swap runs (earthd Connection.stale_swap): until swap_end every skin sent carries "swap": token
         (the mod stages it hidden and commits them all with the terrain: roads.lua swapCommit), and the content of
         a tile the mod already has is held back (sent after the commit: a tile's content is replaced as one)."""
-        self.swap, self.swap_held, self.swap_staged = token, [], 0
+        self.swap, self.swap_held, self.swap_staged = token, {}, 0
+        self.swap_epoch += 1
+        self.swap_required = self.sent | self.building | self.info.keys() if local else set()
+        self.swap_versions.clear()
+        self.swap_prior.clear()
+        self.swap_deferred_content.clear()
+        self.swap_abort_redo = (self.info.keys() - self.sent) | self.redo
+        self.swap_error = None
+
+    def skin_version(self, key):
+        return (self.skin_gen, getattr(self, "tile_gen", {}).get(key, 0))
+
+    def swap_ready(self):
+        return not (self.redo or self.building) and all(
+            key in self.skins and self.swap_versions.get(key, (None,))[0] == self.skin_version(key)
+            for key in self.swap_required)
+
+    def seal_swap(self):
+        # No starts between the final count and the client acknowledgement.
+        if self.swap_sealed:
+            return
+        self.swap_sealed = True
+        self.swap_deferred = set()
+        for conn, message in self.swap_decks.values():
+            conn.send(message)
+            # Older clients ignore this message and cannot meet the final count.
+            self.swap_staged += 1
+
+    def _remember_swap_tile(self, key, aid):
+        if key not in self.swap_prior:
+            shown = self.shown.get(key)
+            self.swap_prior[key] = _SwapPrior(aid, self.info.get(key), None if shown is None else shown.copy(),
+                                              self.need.get((key, aid)), self.deck_follow.get(key), self.skin_h.get(key))
 
     def swap_end(self, ok):
         """The swap is over: committed (ok: the held content sent now) or given up (dropped; the tiles are asked for
         again by the next redo). -> the content messages sent."""
-        held, self.swap, self.swap_held = self.swap_held, None, []
+        held, self.swap, self.swap_held = self.swap_held, None, {}
+        versions, self.swap_versions = self.swap_versions, {}
+        prior, self.swap_prior = self.swap_prior, {}
+        acquired, self.swap_acquired = self.swap_acquired, {}
+        self.swap_decks.clear()
+        self.swap_error = None
+        content_due, self.swap_deferred_content = self.swap_deferred_content, set()
         if not ok:
+            content_due.update(self.swap_abort_redo)
+        self.swap_abort_redo.clear()
+        self.swap_required.clear()
+        deferred = self.swap_deferred if self.swap_sealed else set()
+        self.swap_sealed = False
+        if not ok:
+            self.swap_epoch += 1
+            # Redo normally waits for a fresh generation. The restored generation may only return stale hits.
+            content_due.update(self.redo)
+            self.redo.clear()
+            # The client discarded the held content. Compare the next redo against
+            # the content and exact deck it actually retained.
+            for key, (aid, info, shown, need, follow, skin_h) in prior.items():
+                for table, item, old in ((self.info, key, info), (self.shown, key, shown),
+                                         (self.need, (key, aid), need), (self.deck_follow, key, follow),
+                                         (self.skin_h, key, skin_h)):
+                    if old is None:
+                        table.pop(item, None)
+                    else:
+                        table[item] = old
+            for key, (conn, aid) in acquired.items():
+                self.retry.pop(key, None)
+                self._drop_tile(conn, aid, key)
+            self.skins.difference_update(versions)
+            self.reskin(deferred)
+            self.again(content_due)
             return 0
-        for conn, m in held:
-            conn.send(m() if callable(m) else m)
-        return sum(1 for _c, m in held if not callable(m))
+        sent_content = 0
+        for key, (conn, message, pool, files, snapshots) in held.items():
+            conn.send(_geo_shape_message(conn, message, pool, files, snapshots))
+            if message["type"] == "roads_exact":
+                continue
+            sent_content += 1
+            version, replay = versions.get(key, (None, None))
+            local = getattr(conn, "road_patch", False)
+            if replay and (not local or (key in self.skins and version == self.skin_version(key))):
+                conn.send(replay())
+        self.reskin(deferred)
+        self.again(content_due)
+        return sent_content
 
     def close(self):
         """No more tiles from this tracker (Tracker.close: a running build's result is not sent)."""
@@ -16802,7 +17033,20 @@ class GeoTracker:
         """The sent geotiles among keys built again (content and this anchor's skin) at the next pose and sent again
         (no roads_drop: the mod replaces a geotile whose content hash changed, roads.lua onGeoTile; earthd
         Server.osm_fuel_want: a cell's OpenStreetMap fuel stations came after them)."""
-        for k in set(keys) & self.sent:
+        keys = set(keys)
+        # The client can still own a tile removed from sent by an earlier again().
+        # Discard even that in-flight rebuild if its inputs changed a second time.
+        self.invalidated_jobs.update(self.futs[k] for k in keys.intersection(self.futs))
+        keys.intersection_update(self.sent)
+        if self.swap_sealed:
+            self.swap_deferred_content.update(keys)
+            return
+        if self.swap is not None:
+            # Keep client ownership while rebuilding. An already running job predates this update.
+            self.redo.update(keys)
+            self.swap_abort_redo.update(keys)
+            return
+        for k in keys:
             self.sent.discard(k)
             self.skins.discard(k)
             self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
@@ -16830,8 +17074,7 @@ class GeoTracker:
                 frame=None, tree=None):
         """tree: the car's time-to-reach tree (reach.Tree; None: the straight corridor and distance order): the tiles
         along the roads it is likely to take wanted ahead, all of them built in the order of their time to reach."""
-        import geotiles
-        if frame is None:
+        if frame is None or self.swap_sealed or self.swap_error:
             return
         if aid != self.aid:
             for f in self.futs.values():
@@ -16843,7 +17086,9 @@ class GeoTracker:
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
             self.need = {}
+            self.__dict__.pop("tile_gen", None)
             self.reskinning = set()
+            self.deck_follow.clear()
             self.stats["anchors"] += 1
         if self.pool is None:
             from runtimeprofiler import TileJobs
@@ -16852,16 +17097,34 @@ class GeoTracker:
         now = self.clock()
 
         def start(k, content, skin, make):
+            if (self.swap is not None and skin and getattr(conn, "road_patch", False)
+                    and (k in self.swap_held or k in self.swap_prior or k in self.swap_acquired)):
+                # A different writer can replace this tile's skin inputs between jobs.
+                # Rebuild the candidate as a unit under its publication lock.
+                content, make = True, "auto"
+                self.redo.add(k)
+            tile_build = build
+            if getattr(getattr(conn, "s", None), "roadstate", None) is not None:
+                tile_build = functools.partial(build, local_skin=getattr(conn, "road_patch", False),
+                                               deck_follow=self.deck_follow.get(k))
+            if self.swap is not None and skin and getattr(conn, "road_patch", False):
+                self.swap_required.add(k)
             self.building.add(k)
             self.started[k] = now
             # (the content's and the skin's files read in the worker, not on the event loop)
-            job = functools.partial(staging.build_inline_paths, build,
-                                    getattr(getattr(conn, "s", None), "out_dir", None), _geo_inline_paths)
-            if hasattr(getattr(conn, "s", None), "matslots"):
-                job = functools.partial(staging.prepare_shapes, conn.s, "roads", True, aid, k, job)
+            directory = getattr(getattr(conn, "s", None), "out_dir", None)
+            if directory:
+                snapshot = self.swap is not None and (getattr(conn, "road_patch", False)
+                                                       or getattr(conn.s, "roadstate", None) is not None)
+                job = functools.partial(_geo_publish, conn.s, k, snapshot, tile_build)
+            else:
+                job = functools.partial(staging.build_inline_paths, tile_build, directory, _geo_inline_paths)
+                if hasattr(getattr(conn, "s", None), "matslots"):
+                    job = functools.partial(staging.prepare_shapes, conn.s, "roads", True, aid, k, job)
+            g0, epoch = self.skin_version(k), self.swap_epoch
             fut = self.futs[k] = loop.run_in_executor(self.pool, job, aid, k[0], k[1], content, skin, make)
-            fut.add_done_callback(lambda f, kk=k, a=aid, c=content, sk=skin, m=make, g=self.skin_gen:
-                                  self._built(conn, a, kk, f, c, sk, m, g))
+            fut.add_done_callback(lambda f, kk=k, a=aid, c=content, sk=skin, m=make, g=g0, e=epoch:
+                                  self._built(conn, a, kk, f, c, sk, m, g, e))
 
         def stuck():
             for k in list(self.building):    # (a snapshot: a tile's done callback or a start can change it meanwhile)
@@ -16872,41 +17135,73 @@ class GeoTracker:
                                 "a first visit on a slow or busy machine can take this long; a road process that hangs is restarted by itself after a few minutes (clearing the cache does not help)", k, aid, now - t0, len(self.building), len(self.sent))
                     _stuck_dump(f"road geotile {k} of anchor {aid} not ready after {now - t0:.0f} s")
 
-        def drop_tile(k):
-            self.sent.discard(k)
-            self.skins.discard(k)
-            self.skin_h.pop(k, None)
-            self.reskinning.discard(k)
-            self.redo.discard(k)
-            self.info.pop(k, None)
-            self.shown.pop(k, None)
-            self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
-            conn.send({"type": "roads_drop", "anchorId": aid, "key": geotiles.key(*k)})
-            gone = getattr(getattr(conn, "s", None), "geo_dropped", None)
-            if callable(gone):              # (its session files: deleted once no game has it, GitHub #599)
-                gone("roads", k, geotiles.key(*k))
-
         fast.require(588, "road_geo")
         velocity = (float(vel[0]), float(vel[1])) if vel else (0., 0.)
         fast._ef.road_geo(self, conn, aid, frame, (x, y), velocity, tuple(view) if view else None, foci, tree,
-                          ground_busy, now, start, stuck, drop_tile)
+                          ground_busy, now, start, stuck, functools.partial(self._drop_tile, conn, aid))
 
-    def _built(self, conn, aid, key, fut, content, skin, make, gen=None):
+    def _drop_tile(self, conn, aid, k):
         import geotiles
+        self.swap_acquired.pop(k, None)
+        self.swap_decks.pop(k, None)
+        self.swap_required.discard(k)
+        self.swap_abort_redo.discard(k)
+        self.swap_versions.pop(k, None)
+        self.swap_prior.pop(k, None)
+        if self.swap is not None:
+            self.swap_held.pop(k, None)
+        self.sent.discard(k)
+        self.skins.discard(k)
+        if hasattr(self, "tile_gen"):
+            self.tile_gen.pop(k, None)
+        self.skin_h.pop(k, None)
+        self.deck_follow.pop(k, None)
+        self.reskinning.discard(k)
+        self.redo.discard(k)
+        self.info.pop(k, None)
+        self.shown.pop(k, None)
+        self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
+        conn.send({"type": "roads_drop", "anchorId": aid, "key": geotiles.key(*k)})
+        gone = getattr(getattr(conn, "s", None), "geo_dropped", None)
+        if callable(gone):              # (its session files: deleted once no game has it, GitHub #599)
+            gone("roads", k, geotiles.key(*k))
+
+    def _built(self, conn, aid, key, fut, content, skin, make, gen=None, epoch=None):
+        import geotiles
+        left = (epoch is not None and self.swap is not None and getattr(conn, "road_patch", False)
+                and skin and key not in self.swap_required and key not in self.info)
+        discarded = left or (epoch is not None and epoch != self.swap_epoch) or fut in self.invalidated_jobs
+        self.invalidated_jobs.discard(fut)
         if self.futs.get(key) is fut:
             self.building.discard(key)
             self.futs.pop(key, None)
             t0 = self.started.pop(key, None)
-            if t0 is not None and fut.done() and not fut.cancelled() and fut.exception() is None \
+            if not discarded and t0 is not None and fut.done() and not fut.cancelled() and fut.exception() is None \
                     and _unwrap(fut.result()) is not None:
                 # (the order's build time, queue included: reach.order_key)
                 took = getattr(self, "clock", time.monotonic)() - t0
                 old = getattr(self, "build_s", None)
                 self.build_s = took if old is None else 0.8 * old + 0.2 * took
-        if self.closed or fut.cancelled():
+        if discarded and not fut.cancelled():
+            fut.exception()  # Consume an obsolete worker error without applying its retry cooldown.
+        if discarded or self.closed or fut.cancelled():
+            return
+        s = getattr(conn, "s", None)
+        local_swap = self.swap is not None and getattr(conn, "road_patch", False)
+        managed = getattr(conn, "road_patch", False) or getattr(s, "roadstate", None) is not None
+        stage_deck = self.swap is not None and managed
+        global_gen, tile_gen = gen if isinstance(gen, tuple) else (gen, 0)
+        obsolete_skin = gen is not None and (
+            tile_gen != self.skin_version(key)[1]
+            or ((local_swap or getattr(s, "roadstate", None) is not None) and global_gen != self.skin_gen))
+        if obsolete_skin and not content and not make:
+            # A reskin has already made the new generation due, even if this job failed.
             return
         try:
             res = fut.result()
+        except SwapManifestLimit as e:
+            self.swap_error = str(e)
+            return
         except Exception as e:
             kind = f"{type(e).__name__}: {e}"[:200]
             fails = self.fails[key] = self.fails.get(key, 0) + 1
@@ -16926,26 +17221,87 @@ class GeoTracker:
         if res is None:
             self.retry[key] = time.monotonic() + TILE_RETRY_S
             return
+        if self.swap is not None and res.get("stale"):
+            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            return
         self.fails.pop(key, None)
         gkey = geotiles.key(*key)
-        s = getattr(conn, "s", None)
         out_dir = getattr(s, "out_dir", None)
+        snapshots = res.get("_swap_files")
         pool = pre.pool if pre and pre.prepared is not None else getattr(s, "pool_shapes", None)
+        if snapshots and (pre is None or pre.prepared is None):
+            pool = None  # A late claim by filename would reserve the next writer's bytes.
         tm = res.get("time") or {}
         self.stats["content_cpu"] += float(tm.get("content_cpu", 0.0))
         self.stats["skin_cpu"] += float(tm.get("skin_cpu", 0.0))
         c = res.get("content")
+        content_short = c is not None and (c[2] or {}).get("complete") is False
+        exact_short = aid == self.aid and res.get("exact_short")
+        if local_swap and (content_short or exact_short):
+            # Do not replace the held bytes or their digest. A clean retry can have
+            # the same content hash and different exact geometry or reservations.
+            if aid == self.aid:
+                self.swap_required.add(key)
+                self.reskinning.add(key)
+                self.skins.discard(key)
+                self.swap_versions.pop(key, None)
+            if key in self.sent:
+                self.redo.add(key)
+                if exact_short:
+                    self._remember_swap_tile(key, aid)
+                    self.info[key] = dict(self.info.get(key) or {}, exact_short=True)
+            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            return
         ex = (res.get("exact") or {}) if aid == self.aid else {}
         again = key in self.redo and not res.get("stale")
-        held_content = False
-        if again and c is not None:
+        replacing = self.swap is not None and (key in self.sent or key in self.info)
+        if replacing:
+            self._remember_swap_tile(key, aid)
+        if ex and c is None and key in self.swap_held:
+            # A separate exact job cannot supersede the rest of a pending tile. Rebuild it as a unit.
+            self.redo.add(key)
+            return
+        if c is not None and (again or replacing):
             self.redo.discard(key)
             self.stats["redo"] += 1
-            h0 = (self.info.get(key) or {}).get("h")
-            if h0 is not None and h0 == (c[2] or {}).get("h") and key in self.sent:
-                # (the same content as the one the mod has: nothing sent, its exact variants stand)
+            # Compare with the client's base, even after a different candidate was held.
+            candidate = self.info.get(key) or {}
+            previous = (self.swap_prior[key].info or {}) if replacing else candidate
+            h0 = previous.get("h")
+            if h0 is not None and h0 == (c[2] or {}).get("h"):
                 self.stats["redo_same"] += 1
-                c, ex = None, {}
+                self.info[key] = c[2]
+                self.sent.add(key)
+                if self.swap_held.pop(key, None) is not None or key in self.swap_decks:
+                    prior = self.swap_prior[key]
+                    self.shown[key] = (prior.shown or {}).copy()
+                    self.need[(key, aid)] = prior.need or {}
+                    if prior.follow is None:
+                        self.deck_follow.pop(key, None)
+                    else:
+                        self.deck_follow[key] = prior.follow
+                c = None
+                # A rebuilt deck uses the anchor's terrain and seat independently of the base.
+                if not candidate.get("exact_short"):
+                    same_deck = (res.get("exact_deck_hash") is not None
+                                 and res["exact_deck_hash"] == previous.get("exact_deck_hash")
+                                 and (self.shown.get(key) or {}).get("deck") == aid)
+                    ex = {w: path for w, path in ex.items() if managed and w == "deck" and not same_deck}
+        if stage_deck and content:
+            self.swap_decks.pop(key, None)
+        if stage_deck and "deck" in ex:
+            path = ex["deck"]
+            safe = (snapshots or {}).get(path, (path,))[0]
+            staged = {"type": "roads_stage_deck", "anchorId": aid, "key": gkey, "swap": self.swap, "path": safe}
+            if c:
+                if replacing and c[2].get("h") is not None:
+                    staged["h"] = c[2]["h"]
+                if res.get("exact_deck_pose"):
+                    staged["pos"], staged["pivot"] = res["exact_deck_pose"]
+            self.swap_decks[key] = (conn, staged)
+            if c is not None and replacing:
+                ex = dict(ex, deck=safe)
+        held_content = replacing and c is not None
         if c is not None:
             path, n, info = c[0], c[1], c[2]
             self.sent.add(key)
@@ -16959,25 +17315,68 @@ class GeoTracker:
                 m["data"] = data
             if ex:                      # (the parts this anchor needs exact: the mod loads those, not the base)
                 m["exact"] = dict(ex)
+            files = {}
             if pool is not None:
                 import blockworker
                 names = blockworker.geo_names(gkey)
-                files = {w: n_ for w, n_ in names.items() if w not in ("json", "inputs") and w not in ex}
-                files.update({f"x:{w}": os.path.basename(p) for w, p in ex.items()})
-                slots = pool(conn, files)
-                if slots:
-                    m["slots"] = slots
-            if self.swap is not None and again:
-                self.swap_held.append((conn, m))    # (a tile the mod has: its content after the swap's commit)
-                held_content = True
+                parts = info.get("parts", {})
+                files = {w: name for w, name in names.items()
+                         if w not in ex and (w in parts if managed else w not in ("json", "inputs"))}
+                files.update({f"x:{w}": os.path.basename(p) for w, p in ex.items()
+                              if w != "deck" or not (stage_deck and held_content)})
+            if self.swap is not None and not held_content:
+                # A first tile must exist for the client to stage its skin. Rebuild it on rollback.
+                self.swap_acquired[key] = (conn, aid)
+            if held_content:
+                if not local_swap and pre and pre.prepared is not None:
+                    pre.prepared.reserve_serials(conn, files)
+                if not managed and pool is not None and (not pre or pre.prepared is None):
+                    m = _geo_shape_message(conn, m, pool, files, None)
+                    pool_at_commit = None
+                else:
+                    pool_at_commit = pool
+                self.swap_held[key] = (conn, m, pool_at_commit, files, snapshots)
+                self.swap_versions.pop(key, None)
             else:
-                conn.send(m)
+                conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
+        if content_short:
+            self.redo.add(key)
+            self.retry[key] = time.monotonic() + TILE_RETRY_S
         if aid != self.aid:             # (an old anchor's skin and variants: the new anchor's come on their own)
             return
+        if res.get("exact_deck_hash") is not None:
+            self.info[key] = dict(self.info.get(key) or {}, exact_deck_hash=res["exact_deck_hash"])
+        elif "deck" in ex and "exact_deck_hash" in (self.info.get(key) or {}):
+            self.info[key] = self.info[key].copy()
+            self.info[key].pop("exact_deck_hash")
+        if exact_short:
+            self.redo.add(key)
+            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            self.info[key] = dict(self.info.get(key) or {}, exact_short=True)
+        elif ex and (self.info.get(key) or {}).get("exact_short"):
+            self.info[key] = self.info[key].copy()
+            self.info[key].pop("exact_short")
+        if "deck_follow" in res or (c is not None and "deck" not in ex):
+            if res.get("deck_follow"):
+                self.deck_follow[key] = res["deck_follow"]
+            else:
+                self.deck_follow.pop(key, None)
         sk = sk0 = res.get("skin")
+        # Drop only the obsolete local skin. The same job's content and exact
+        # variants remain valid. A held swap must not replay the obsolete skin.
+        if local_swap and skin:
+            self.swap_required.add(key)
+        if obsolete_skin:
+            sk = sk0 = None
+        skin_short = skin and sk0 and len(sk0) > 1 and (sk0[1] or {}).get("complete") is False
+        if local_swap and skin_short:
+            sk = sk0 = None
+        if local_swap and skin and sk is None:
+            self.skins.discard(key)
+            self.swap_versions.pop(key, None)
         if skin and sk is not None:
             h1 = (sk[1] or {}).get("h") if len(sk) > 1 else None
-            if again and h1 is not None and self.skin_h.get(key) == h1 and key in self.skins:
+            if again and not local_swap and h1 is not None and self.skin_h.get(key) == h1 and key in self.skins:
                 sk = None               # (the same skin as the one the mod has)
             else:
                 self.skin_h[key] = h1
@@ -16989,39 +17388,46 @@ class GeoTracker:
             data = staging.inline_from(pre, out_dir, path)
             if data is not None:
                 m["data"] = data
+            files = {}
             if pool is not None:
                 import blockworker
-                names = blockworker.geo_names(gkey, aid)
-                slots = pool(conn, {w: n_ for w, n_ in names.items() if w != "json"})
-                if slots:
-                    m["slots"] = slots
-            return m
+                names = (sk0[1] or {}).get("names") or blockworker.geo_names(gkey, aid)
+                files = {w: name for w, name in names.items() if w != "json"}
+            return _geo_shape_message(conn, m, pool, files, snapshots)
         if skin and sk is not None:
-            if gen is None or gen == getattr(self, "skin_gen", 0):
+            if gen is None or global_gen == self.skin_gen:
                 self.skins.add(key)         # (else started before a reskin: made with the old inputs, still due)
                 getattr(self, "reskinning", set()).discard(key)
             self.stats["skins"] += 1
             if self.swap is not None:
                 self.swap_staged += 1
             conn.send(skin_msg(sk[0], self.swap))
-        if held_content and skin and sk0 is not None:
+        if skin_short:
+            self.skins.discard(key)
+            self.reskinning.add(key)
+            self.retry[key] = time.monotonic() + TILE_RETRY_S
+        if (local_swap or key in self.swap_held) and skin and sk0 is not None:
             # (the mod makes a tile anew for new content, its skin gone with the old one, roads.lua onGeoTile: this
             # version's skin again right after the held content; the same skin the swap committed, or the one the mod
             # had)
-            self.swap_held.append((conn, lambda path=sk0[0]: skin_msg(path)))
-        for w in ex:
-            self.shown.setdefault(key, {})[w] = aid
+            self.swap_versions[key] = (self.skin_version(key), lambda path=sk0[0]: skin_msg(path))
+        if ex:
+            self.shown[key] = self.shown.get(key, {}) | dict.fromkeys(ex, aid)
         self.stats["exact"] += len(ex)
         if c is not None:               # (what is left due: none, with "auto")
             mk, _base = self.exact_need(key)
             self.need[(key, aid)] = mk
         elif ex:
-            m = {"type": "roads_exact", "anchorId": aid, "key": gkey, "parts": dict(ex)}
-            if pool is not None:
-                slots = pool(conn, {w: os.path.basename(p) for w, p in ex.items()})
-                if slots:
-                    m["slots"] = slots
-            conn.send(m)
+            parts = {w: path for w, path in ex.items() if not (stage_deck and w == "deck")}
+            if parts:
+                m = {"type": "roads_exact", "anchorId": aid, "key": gkey, "parts": parts}
+                files = {w: os.path.basename(p) for w, p in parts.items()}
+                if replacing:
+                    if not local_swap and pre and pre.prepared is not None:
+                        pre.prepared.reserve_serials(conn, files)
+                    self.swap_held[key] = (conn, m, pool, files, snapshots)
+                else:
+                    conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
         if make and c is None:
             self.need[(key, aid)] = {w: v for w, v in (self.need.get((key, aid)) or {}).items() if w not in ex}
 

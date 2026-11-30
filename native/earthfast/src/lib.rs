@@ -121,6 +121,7 @@ mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
 mod snowlook;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
+mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
 mod deshadow;
@@ -3564,9 +3565,8 @@ pub(crate) fn season_grade_core(img: numpy::ndarray::ArrayView3<u8>, nv_: numpy:
             let mut nvv = vv * (1.0f32 + (tv - 1.0f32) * w);
             if winter > 0.0 {
                 let bare = vg * cg * wi * sm_f32(nn, 0.25, 0.4);
-                let grass = vg * (1.0f32 - cg) * wi;
-                nh = nh + (30.0f32 - nh) * bare + (45.0f32 - nh) * grass;
-                ns = ns * (1.0f32 - wd * bare) * (1.0f32 - 0.45f64 as f32 * grass);
+                nh = nh + (30.0f32 - nh) * bare;
+                ns = ns * (1.0f32 - wd * bare);
                 nvv = nvv * (1.0f32 + 0.15f64 as f32 * bare);
             }
             if spring > 0.0 {
@@ -7630,6 +7630,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // round_up_at (the coordinator's range 440-449 for this branch)
     m.add_function(wrap_pyfunction!(propassembly::assembly_cull, m)?)?;
     m.add_function(wrap_pyfunction!(propassembly::wire_cull, m)?)?;
+    m.add_function(wrap_pyfunction!(propassembly::wire_assembly_cull, m)?)?;
     // 430: street furniture assemblies culled as one (propassembly; racedig.clear_props, under_decks)
     // 431: Codex's review of 1bc9f8cb: assembly_cull (any structural member culls the assembly, lenses follow;
     // replaces prop_assemblies / assembly_drop), wire_cull (a span goes with its end supports culled in this tile or
@@ -7970,6 +7971,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 649 (643 at first; 642 tunnels, 645 snow S1, 646 power plants, 647 air traffic, 648 trees): M5 round 8: roadsys_kept_ends / roadsys_approach_run / roadsys_ramp_dz (a short chain
     // keeps its profile's deck end where its approach ground lies in a hollow; the approach is ramped to it) and
     // embank_lift / embank_along (embank.rs: a mapped road's embankment the surface model's ground filter cut)
+    // 666 (650-665 taken on other branches): the abutment's seat as the hand-over decides it (roadsys handover.rs
+    // seat_plan: roadsys_seat_plan; roadsys_handover_zone's zpre / tops, RoadsysEnds.seat_band)
     m.add_function(wrap_pyfunction!(embank::embank_lift, m)?)?;
     m.add_function(wrap_pyfunction!(embank::embank_along, m)?)?;
     // 644: snow::snow_band_table_relief (W2's band table cut to the cell's real relief; 642 / 643 are taken by the
@@ -8030,6 +8033,13 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(tunnelchain::tunnel_mouth_aprons, m)?)?;
     // 669 (668 is dev's Earth Radio): shared tube walls and shoulders, flush mouth terrain, crossing-constrained portal
     // hoods and t1k round 4's shared shell cuts at diverging lanes (tunnelchain.rs), on dev's 668
-    m.add("VERSION", 670)?;
+    // 670: deck seat kernels: seat_plan / zone_tops, wire_assembly_cull, the roadsys_reads feature selector,
+    // roadsys_decks skew_query and roadsys_ceil_covered_box
+    // 671: roadsys_end_groups for the deck seat hand-over.
+    // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
+    // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
+    roadstate::py::register(m)?;
+    // 675: mapped turning circles and radius rules in drive_pads.
+    m.add("VERSION", 675)?;
     Ok(())
 }

@@ -712,7 +712,7 @@ def barrier_lines(frame, features, box):
 
 
 def tile(frame, box, features, walks, rings, items, carriageways, driveways, drives, z_at, country, left_hand,
-         photo=None, redrape=False, props=None, grass=None):
+         photo=None, redrape=False, props=None, grass=None, bands=None):
     """Common street frontage pass for anchor tiles and retained geotiles."""
     import buildings
     import europewalks
@@ -762,12 +762,12 @@ def tile(frame, box, features, walks, rings, items, carriageways, driveways, dri
         occupied = areas[0] + [parts[0] for _, _, parts, _ in bays]
         props.extend(fences.inferred_rows(frame, yards, rings, walks, carriageways, barriers, occupied,
                                          areas[1], drives, z_at, photo, residential=areas[4],
-                                         public=areas[3] + areas[5], driveways=driveways))
+                                         public=areas[3] + areas[5], driveways=driveways, bands=bands))
     return paved + marks, spots
 
 
 def finish(frame, tx, ty, md, walks, rings, items, carriageways, driveways, drives, z_at, country, left_hand,
-           redrape=False, props=None, grass=None):
+           redrape=False, props=None, grass=None, bands=None):
     import logging
     import roads
 
@@ -783,4 +783,4 @@ def finish(frame, tx, ty, md, walks, rings, items, carriageways, driveways, driv
     cache_dir = getattr(md, "cache_dir", None)
     photo = cached_photo(frame, box, cache_dir) if cache_dir and rings else None
     return tile(frame, box, features, walks, rings, items, carriageways, driveways, drives, z_at, country,
-                left_hand, photo, redrape, props, grass)
+                left_hand, photo, redrape, props, grass, bands)

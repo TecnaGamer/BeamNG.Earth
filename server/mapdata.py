@@ -1916,6 +1916,7 @@ class MapData:
         k = (str(key), layer)
         try:
             t0 = time.perf_counter()
+            read_faults, read_lidar = revisit.thread_faults(), revisit.thread_lidar_faults()
             st0 = self.layer_stamp(key, layer) if layer in STAMPED_LAYERS else None
             arrays, hit = self.layer_arrays(key, layer, kind)
             t1 = time.perf_counter()
@@ -1944,7 +1945,6 @@ class MapData:
                         f.en = en
                     else:
                         f = f.localize(frame)
-                    f0 = revisit.thread_faults()
                     # (the versions the key was made with, where it asked: each asked once a decode, as before)
                     self._rails(key, layer, f, **({"built": vers["rail_tags"]} if "rail_tags" in vers else {}))
                     self._lanes(key, layer, f, **({"built": vers["lane_tags"]} if "lane_tags" in vers else {}))
@@ -1956,7 +1956,8 @@ class MapData:
                     f = self._lane_sections(key, layer, kind, frame, f, ctx, bad)
                     osm_ok = osm_ok and not bad
                     f = roadsmooth.smooth(f, frame)         # (bends as arcs, not corners: roadsmooth.py)
-                    if dec is not None and osm_ok and revisit.thread_faults() == f0:
+                    if (dec is not None and osm_ok and revisit.thread_faults() == read_faults
+                            and revisit.thread_lidar_faults() == read_lidar):
                         self._dec_store(key, layer, dec, f, ctx, vers)
                 if layer == "roads":
                     self._drive(key, layer, f)             # (after the decode is kept: drivefeat's way tags)
@@ -1964,7 +1965,8 @@ class MapData:
                     f = mapgeom.drop_huge(f, BUILDING_MAX_M2)
                     # (OpenStreetMap over machine-learned outlines where OSM maps the cell's buildings: osmml.py)
                     f = osmml.apply(f, _key(key))
-                if fallback or not osm_ok:
+                if fallback or not osm_ok or (layer == "roads" and (revisit.thread_faults() != read_faults
+                                                                    or revisit.thread_lidar_faults() != read_lidar)):
                     # (the tiles failed and the parquet cell stood in, a stored one or one built now, empty or not; or
                     # its OSM road tags are not the run's build's, the shards unreachable a moment ago: what is kept
                     # under the tiles' keys is not made from it, roadwidth's walls, widths and clearances; and a build

@@ -16,7 +16,7 @@ import delineatorprofiles
 CLASSES = {'primary', 'secondary', 'tertiary', 'unclassified'}
 
 
-def place(roads, box, french_at, lighting=None):
+def place(roads, box, french_at, lighting=None, bands=None):
     import furniture as f
     import islands
     # Keep every road for clearance, even those that receive no markers.
@@ -24,6 +24,8 @@ def place(roads, box, french_at, lighting=None):
     clearance_roads=[(r[0],r[1].width/2,np.asarray(r[2])) for r in roads if len(r[2])>=2]
     ring = islands.ring_fids(roads)
     roads = [r for r in roads if r[0] not in ring and r[1].cls in CLASSES and not r[1].urban and not r[1].link and len(r[2]) >= 2]
+    if bands:
+        roads = [r for r in roads if not bands.intersects(r[2], r[1].width / 2 + 4.0)]
     import delineators
     rows = delineators.place(roads,box,french_at,clearance_roads,lighting)
     x0,y0,x1,y1=box

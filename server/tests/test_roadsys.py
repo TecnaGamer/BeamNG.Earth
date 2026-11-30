@@ -318,6 +318,34 @@ class SquareTest(unittest.TestCase):
 
 
 class CellsShortTableTest(unittest.TestCase):
+    def test_stand_in_layer_cannot_supply_the_final_table(self):
+        import lanegraph
+        import roadsys
+
+        class Layer:
+            def __init__(self, name):
+                self.name = name
+
+            def __len__(self):
+                return 1
+
+        stand_in = True
+        def cell(key):
+            if stand_in:
+                revisit.fault(lidar=True)
+            return Layer("stand-in" if stand_in else "real")
+
+        cc = roadsys._Cells(cell_fn=cell)
+        with mock.patch.object(lanegraph, "_cell_lane_segments", return_value=({}, None)), \
+                mock.patch.object(roadsys, "_table", side_effect=lambda key, feats, rows: feats.name):
+            with revisit.scope() as reads:
+                self.assertEqual(cc.table("cell"), "stand-in")
+            self.assertGreater(reads.lidar, 0)
+            self.assertFalse(cc.rows)
+            stand_in = False
+            self.assertEqual(cc.table("cell"), "real")
+            self.assertEqual(cc.table("cell"), roadsys._Cells(cell_fn=cell).table("cell"))
+
     def test_a_table_built_during_a_fault_faults_again_when_reused(self):
         """_Cells.table kept a table built short (a read failed meanwhile) for good: a square solved later in a clean
         scope was taken as complete (kept on disk). Now each use inside SHORT_TTL_S faults, then it is read again."""
@@ -736,20 +764,36 @@ class StructuresTest(unittest.TestCase):
         applied; the exact deck reads its nodes through heightmap.surface and the same drop."""
         src = (HERE / "roads.py").read_text(encoding="utf-8")
         i = src.index("def block_arch_raise(")
-        self.assertIn("roadsys.ground_cut(frame, cell_fn, la, lo, z, box)", src[i:i + 1500])
+        self.assertIn("roadsys.ground_cut(frame, cell_fn, la, lo, z, box, elev)", src[i:i + 1700])
         bw = (HERE / "blockworker.py").read_text(encoding="utf-8")
+        # (666: every evaluator hands its own ground to the abutment's seat's decision, so they all decide alike)
+        import re
+        ed = (HERE / "earthd.py").read_text(encoding="utf-8")
+        for text in (bw, ed):
+            for m in re.finditer(r"roadsmod\.block_arch_raise\(", text):
+                depth, k = 1, m.end()
+                while depth:
+                    depth += {"(": 1, ")": -1}.get(text[k], 0)
+                    k += 1
+                # (but the hand-over's unseated ground, drawn as without the seat on purpose: its choices are made on it)
+                if text.rfind("def unseated(la, lo):", 0, m.start()) > text.rfind("\n    def ", 0, m.start()) - 1:
+                    continue
+                self.assertTrue(text[m.end():k - 1].rstrip().endswith("elev"), text[m.start():k])
         for caller in ("def gen(la, lo):", "def drawn(la, lo):"):
             j = bw.index(caller)
             self.assertIn("block_arch_raise(", bw[j:j + 400])
         j = bw.index("def _deck_handover(")
         # (to the end of _handover_zone, which _deck_handover calls: t1k's skin follow sits between them)
-        z = bw.index("def _handover_zone(")
+        z = bw.index("def _handover_group(")
         body = bw[j:bw.index("\ndef ", z + 1) if "\ndef " in bw[z + 1:] else len(bw)]
         self.assertIn("heightmap.surface(fr, drawn, xs, ys, keep)", body)
         self.assertIn('roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])', body)
         # (M5: under surface the lattice's lowering is the drop and the ceiling together, from the same ground before)
-        self.assertIn('roadsys.ground_lowering(fr, cell_fn, keep["lat"], keep["lon"],', body)
-        self.assertIn("np.rint(np.asarray(u, np.float64) * (1.0 / q)) * q", body)
+        # (666: the zone's lattice as without the seat, through the terrain's own path and quantisation, then the
+        # seat's raises, the terrain block's own: deckseat.Seat; the zone decides by the unseated one and the plan's tops)
+        self.assertIn("heightmap.surface(fr, pre.unseated, xs, ys, keep)", body)
+        self.assertIn("rais = seat.raises((gx0, gy0, gx1, gy1))", body)
+        self.assertIn("zq = np.rint((u + R) * (1.0 / q)) * q", body)
 
     def test_ground_cut_is_the_drop_alone_under_structures(self):
         import roadsys
@@ -825,6 +869,86 @@ class StructuresTest(unittest.TestCase):
             self.assertTrue(a[0] == round(a[0]) and b[0] == round(b[0]) or a[1] == round(a[1]) and b[1] == round(b[1]))
             self.assertAlmostEqual(a[2], ter(a[0]), places=3)
             self.assertAlmostEqual(b[2], ter(b[0]), places=3)
+
+    def test_exact_tile_rebuilds_deck_and_box_mouth(self):
+        import blockworker
+        import cdae
+        import deckseat
+        import geotiles
+        import heightmap
+        import roadmesh
+        import roads
+        import roadsys
+
+        tile = geotiles.geobox(65536, 64004)
+        frame = tile.frame
+
+        def ends_at(y):
+            return _ends([([[0.3, y], [60., y]], 4.)], [([[-40., y], [0.3, y]], 4.)])
+
+        bridge, mouth = ends_at(0.2), ends_at(20.2)
+        p, uv, tris, mats = _deck(-5., 40., 4.45, 0.03)
+        floor = p + [0., 20., 0.]
+        ref = floor[tris].reshape(-1, 9)
+        blob = cdae.encode(np.vstack((p, floor)), np.vstack((tris, tris + len(p))), uvs=np.vstack((uv, uv)),
+                           material=[roadmesh.DECK_TOP, roadmesh.DECK_SIDE], tri_materials=np.r_[mats * 0, mats])
+
+        def pre(la, lo):
+            return np.zeros_like(la)
+
+        def unseated(la, lo):
+            x, y, _ = frame.geodetic_to_enu(la, lo, 0.)
+            drops = bridge.drops(x.ravel(), y.ravel()) + mouth.drops(x.ravel(), y.ravel())
+            return -drops.reshape(la.shape)
+
+        pre.elev, pre.unseated = pre, unseated
+        seat = mock.Mock()
+        seat.raises.return_value = {(1, 0): 0.03}
+        seat.tops.return_value = [(1, 0, 0.03)]
+        follow = []
+        read_ends = roadsys.ends_for_box
+        with mock.patch.object(roadsys, "CEIL", True), mock.patch.object(deckseat, "ON", True), \
+                mock.patch.object(heightmap, "SQUARE", 1.), mock.patch.object(roads, "MOUTH_HANDOVER", True), \
+                mock.patch.object(blockworker, "_anchor_drawn", return_value=(frame, unseated, None, pre, None)), \
+                mock.patch.object(roadsys, "ends_for_box", return_value=bridge), \
+                mock.patch.object(roads, "mouth_ends", return_value=mouth), mock.patch.object(roads, "mouth_tops", return_value=ref), \
+                mock.patch.object(roads, "mouth_drop", side_effect=AssertionError("mouth drop already included in unseated")), \
+                mock.patch.object(blockworker, "_seat_for", return_value=seat), \
+                mock.patch.object(fast._ef, "roadsys_handover_zone", wraps=fast._ef.roadsys_handover_zone) as zone:
+            def rebuild(follow):
+                return blockworker._deck_handover(blob, (0., 0., 0.), tile, frame, 0., 1, frame.lat0, frame.lon0,
+                                                  15, 1/64, follow)
+
+            # A missing road cell leaves the deck intact while the box mouth can still hand over.
+            with mock.patch.object(roadsys, "ends_for_box", lambda fr, fn, box: read_ends(fr, lambda k: None, box)), \
+                    revisit.scope() as reads:
+                self.assertIsNotNone(rebuild([]))
+                self.assertFalse(reads.complete)
+                self.assertEqual(zone.call_count, 1)
+                self.assertIs(zone.call_args.kwargs["ref_tops"], ref)
+            zone.reset_mock()
+            with mock.patch.object(blockworker, "HANDOVER_GRID_MAX", 1), revisit.scope() as reads:
+                self.assertIsNone(rebuild([]))
+                self.assertTrue(reads.complete)
+                zone.assert_not_called()
+            out = rebuild(follow)
+        self.assertIsNotNone(out)
+        self.assertEqual(len(follow), 1)
+        old, new = follow[0]
+        for centre in (0.2, 20.2):
+            before = old[np.abs(old[:, 0, 1] - centre) < 6.]
+            after = new[np.abs(new[:, 0, 1] - centre) < 6.]
+            self.assertLess(before[:, :, 0].min(), -4.)
+            self.assertGreater(after[:, :, 0].min(), -1.)
+        deck_call, mouth_call = zone.call_args_list
+        self.assertIs(deck_call.kwargs["tops"], seat.tops.return_value)
+        self.assertIsNotNone(deck_call.kwargs["zpre"])
+        self.assertIsNone(deck_call.kwargs["ref_tops"])
+        self.assertIsNone(mouth_call.kwargs["tops"])
+        self.assertIs(mouth_call.kwargs["ref_tops"], ref)
+        np.testing.assert_equal(mouth_call.kwargs["own"], tile.quad)
+        i0, j0 = mouth_call.args[6:8]
+        self.assertAlmostEqual(mouth_call.args[10][20 - j0, 3 - i0], 0.3)
 
     def test_exact_always_for_a_handing_over_deck(self):
         import geotiles
@@ -1013,6 +1137,55 @@ class CeilTest(unittest.TestCase):
         finally:
             importlib.reload(roadsys)
 
+    def test_the_seat_is_one_plan_applied_alike(self):
+        """(666) deckseat.Seat: the hand-over's plan (node -> raise) is what every reader gets: the terrain's final pass
+        raises its lattice nodes by it in node order, a point reader the same at a node and on the terrain's own
+        triangles between them (its diagonal by the global lattice parity); a failed plan: no seat; ground_cut adds it
+        only for a pre with .seat."""
+        import deckseat
+        import heightmap
+        import roadsys
+
+        class F:
+            lat0 = lon0 = 0.0
+
+            def geodetic_to_enu(self, la, lo, h):
+                return np.asarray(lo, np.float64) * 1e5, np.asarray(la, np.float64) * 1e5, np.asarray(h, np.float64)
+
+            def enu_to_geodetic(self, x, y, h):
+                return np.asarray(y, np.float64) / 1e5, np.asarray(x, np.float64) / 1e5, np.zeros(np.shape(x))
+        st = deckseat.Seat.__new__(deckseat.Seat)
+        st.s = float(heightmap.SQUARE)
+        s = st.s
+        r = {(3, 4): 0.2, (4, 4): 0.1}
+        st.raises = lambda box: dict(r)
+        # (at the nodes: their raise exactly; elsewhere none)
+        e = np.array([3 * s, 4 * s, 9 * s]); n = np.array([4 * s, 4 * s, 9 * s])
+        self.assertEqual(st.raise_at(e, n).tolist(), [0.2, 0.1, 0.0])
+        # (between them: on the terrain's triangles, the diagonal by the parity of i + j)
+        mid = st.raise_at(np.array([3.5 * s]), np.array([4.25 * s]))[0]
+        self.assertTrue(0.0 < mid < 0.2, mid)
+        # (the terrain's final pass: the nodes in its grid, in node order)
+        u = np.zeros((3, 3))
+        st.apply_grid(u, 3, 3, (0.0, 0.0, 10 * s, 10 * s))
+        self.assertEqual(u.tolist(), [[0.0, 0.0, 0.0], [0.2, 0.1, 0.0], [0.0, 0.0, 0.0]])
+        # (a failed plan: no seat)
+        st.raises = lambda box: {}
+        self.assertEqual(st.raise_at(e, n).tolist(), [0.0, 0.0, 0.0])
+        # (ground_cut: a pre with .seat gets it, one without none)
+        st.raises = lambda box: dict(r)
+        pre = lambda a, b: np.zeros(np.shape(a))      # noqa: E731
+        pre.seat = st
+        try:
+            with mock.patch.dict(os.environ, {"BNE_ROADSYS": "surface"}):
+                importlib.reload(roadsys)
+                with mock.patch.object(roadsys, "ceil_of_cell", lambda f, cf, k, box=None: None):
+                    la, lo, z = np.array([4 * s / 1e5]), np.array([3 * s / 1e5]), np.array([10.0])
+                    self.assertEqual(np.round(roadsys.ground_cut(F(), None, la, lo, z, None, pre), 9).tolist(), [10.2])
+                    self.assertEqual(roadsys.ground_cut(F(), None, la, lo, z, None, lambda a, b: z).tolist(), [10.0])
+        finally:
+            importlib.reload(roadsys)
+
     def test_a_short_ceiling_answers_a_while_and_is_never_kept(self):
         import mapcells
         import roadsys
@@ -1036,11 +1209,11 @@ class CeilTest(unittest.TestCase):
                 mock.patch.object(roadsys, "_ceil_inputs", inputs):
             for _ in range(3):
                 with revisit.scope() as b:
-                    roadsys.ceil_of_cell(F(), None, key)
+                    roadsys.ceil_of_cell(F(), lambda k: [], key)
                 self.assertFalse(b.complete, "every use of a short ceiling is short")
             self.assertEqual(len(calls), 1)
             with mock.patch.object(roadsys, "CEIL_SHORT_TTL_S", -1.0):
-                roadsys.ceil_of_cell(F(), None, key)
+                roadsys.ceil_of_cell(F(), lambda k: [], key)
             self.assertEqual(len(calls), 2, "read again once its time is up")
         roadsys._ceil_memo.clear()
 
@@ -1061,6 +1234,10 @@ class CeilTest(unittest.TestCase):
 
             def geodetic_to_enu(self, la, lo, h):
                 return np.asarray(lo, np.float64) * 1e5, np.asarray(la, np.float64) * 1e5, np.zeros(np.shape(la))
+
+            def enu_to_geodetic(self, e, n, h):
+                return n / 1e5, e / 1e5, h
+
         key = mapcells.CellKey(mapcells.ZOOM, 1 << (mapcells.ZOOM - 1), (1 << (mapcells.ZOOM - 1)) - 1)
         la0, lo0, la1, lo1 = roadsys._cell_bounds(key)
         roadsys._ceil_memo.clear()
@@ -1069,6 +1246,7 @@ class CeilTest(unittest.TestCase):
                 importlib.reload(roadsys)
                 roadsys._ceil_memo.clear()
                 with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
+                        mock.patch.object(roadsys, "ends_for_box", lambda f, cf, b: e), \
                         mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
                         mock.patch.object(roadsys, "ceil_reach", lambda cf, keys: 50.0), \
                         mock.patch.object(roadsys, "_ceil_inputs", inputs):
@@ -1129,6 +1307,10 @@ class CeilTest(unittest.TestCase):
 
             def geodetic_to_enu(self, la, lo, h):
                 return np.asarray(lo, np.float64) * 1e5, np.asarray(la, np.float64) * 1e5, np.zeros(np.shape(la))
+
+            def enu_to_geodetic(self, e, n, h):
+                return n / 1e5, e / 1e5, h
+
         key = mapcells.CellKey(mapcells.ZOOM, 1 << (mapcells.ZOOM - 1), (1 << (mapcells.ZOOM - 1)) - 1)
         la0, lo0, la1, lo1 = roadsys._cell_bounds(key)
         roadsys._ceil_memo.clear()
@@ -1137,6 +1319,7 @@ class CeilTest(unittest.TestCase):
                 importlib.reload(roadsys)
                 roadsys._ceil_memo.clear()
                 with mock.patch.object(roadsys, "ends_of_cell", lambda f, cf, k: e), \
+                        mock.patch.object(roadsys, "ends_for_box", lambda f, cf, b: e), \
                         mock.patch.object(roadsys, "_decks_view", lambda f: object()), \
                         mock.patch.object(roadsys, "ceil_reach", lambda cf, keys: 50.0), \
                         mock.patch.object(roadsys, "_ceil_inputs", inputs):

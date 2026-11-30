@@ -116,6 +116,7 @@ class GermanRoutesTest(unittest.TestCase):
             near_visual="detail", out_dir=out, vfs_dir="/temp/x", sidewalks=False, _tunnel_ground=lambda a, g: None,
             dej_on=on, regional_poles=poles)
         ns.chain_view = lambda *a, **kw: earthd.Server.chain_view(ns, *a, **kw)
+        ns.seat_for = lambda *a, **kw: earthd.Server.seat_for(ns, *a, **kw)
         return ns
 
     def routes(self, kind, at, on=True, poles="off"):

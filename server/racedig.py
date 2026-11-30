@@ -131,11 +131,16 @@ def clear_props(props, wires, lines, ground=None):
     those with an end on the band, at a dropped support or whose end's own support goes (furniture.wire_cull) go."""
     if not lines:
         return 0
+    return clear_assemblies(props, wires, lambda xy: near(xy, lines, PROP_CLEAR_M), ground)
+
+
+def clear_assemblies(props, wires, hits, ground=None, keep=()):
+    """Drop complete support assemblies and every span attached to a rejected support."""
     dropped = 0
     culled = []
     if props:
         xy = np.array([[float(r[1]), float(r[2])] for r in props], np.float64).reshape(-1, 2)
-        inside = near(xy, lines, PROP_CLEAR_M)
+        inside = hits(xy)
         had = bool(inside.any())
         if inside.any() and ground is not None:
             k = np.flatnonzero(inside)
@@ -145,6 +150,8 @@ def clear_props(props, wires, lines, ground=None):
         if had:                     # (an assembly as one: a pole's arm, a post's lens go or stay with it)
             import furniture
             inside = furniture.assembly_drop(inside, props)
+            if keep:
+                inside &= np.asarray([tuple(r[:3]) not in keep for r in props])
         if inside.any():
             keep = [r for r, bad in zip(props, inside) if not bad]
             culled = [r for r, bad in zip(props, inside) if bad]
@@ -166,11 +173,11 @@ def clear_props(props, wires, lines, ground=None):
                 which += [n_, n_]
         if ends:
             ends = np.array(ends, np.float64)
-            bad = near(ends, lines, PROP_CLEAR_M)
+            bad = hits(ends)
             cut = np.zeros(len(ends), bool)
             if sup:                 # (each span's own supports judged as the props are, the next tile's pole too)
                 q = np.array([[float(r[1]), float(r[2])] for _, r in sup], np.float64)
-                gone = near(q, lines, PROP_CLEAR_M)
+                gone = hits(q)
                 if gone.any() and ground is not None:
                     k = np.flatnonzero(gone)
                     gz = np.asarray(ground(q[k, 0], q[k, 1]), np.float64)

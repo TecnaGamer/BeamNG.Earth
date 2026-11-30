@@ -114,6 +114,7 @@
     "vegFlat": {"type": "bool", "optional": true, "doc": "the mod reads a vegetation tile as one flat array (veg_tile's data: {groups, stride, flat}; trees.lua)"},
     "geoTiles": {"type": "int", "optional": true, "doc": "the mod places geotiles itself (geotile.lua's zoom: 17): the server sends their content once, kept across rebases (geotiles.py, --geo-tiles on)"},
     "trafficVisuals": {"type": "int", "optional": true},
+    "roadPatch": {"type": "int", "optional": true, "doc": "version 1 supports local road patches and level materials"},
     "roadGeo": {"type": "int", "optional": true, "doc": "... the road tiles too (roads.lua ROAD_GEO: content kept, a skin per anchor; roads.GeoTracker)"},
     "swapGen": {"type": "int", "optional": true, "doc": "... a generation swap's commit barrier (roads.lua swapCommit; earthd Connection.stale_swap)"},
     "farGeo": {"type": "int", "optional": true, "doc": "... and the far buildings, skyline and far bridges (roads.lua FAR_GEO: blockworker.far_geo)"},
@@ -1005,6 +1006,7 @@
     "horizon": {"type": "bool", "optional": true, "doc": "v1.4 M1h: true with --horizon only"},
     "geoTiles": {"type": "int", "optional": true, "doc": "geotiles: the zoom of the tiles it sends (hello.geoTiles, --geo-tiles on)"},
     "trafficVisuals": {"type": "int", "optional": true, "doc": "visual roads, independent of the AI graph's physics window"},
+    "roadPatch": {"type": "int", "optional": true, "doc": "version 1 supports local road patches and level materials"},
     "roadGeo": {"type": "int", "optional": true, "doc": "road tiles as geotiles (hello.roadGeo, the road processes on)"},
     "farGeo": {"type": "int", "optional": true, "doc": "far buildings / skyline / far bridges as geotiles (hello.farGeo)"},
     "farPack": {"type": "int", "optional": true, "doc": "... and the far buildings past PACK_INNER_M as packs (hello.farPack)"},
@@ -1094,7 +1096,7 @@
    "fields": {
     "anchorId": {"type": "int"},
     "gen": {"type": "int"},
-    "skins": {"type": "int"}
+    "skins": {"type": "int", "doc": "Total staged deliveries, including roads_stage_deck."}
    }
   },
   "swap_abort": {
@@ -1226,6 +1228,15 @@
     "readyThunders": {"type": "list", "optional": true, "doc": "[[id, d m], ...]: the thunders the synth has rendered and waiting (at most 24); the mod lets the synth play a generated strike / close only when its id is listed here with d within 15 % of the strike's (else it plays its file and sends the final with play = false)"}
    }
   },
+  "roadpatch": {
+   "doc": "Complete local mesh wetness snapshot for this connection's current road patch, negotiated by hello.roadPatch",
+   "fields": {
+    "v": {"type": "int"},
+    "steps": {"type": "int"},
+    "tiles": {"type": "dict"},
+    "field": {"type": "str"}
+   }
+  },
   "snowstate": {
    "doc": "winter W1 (snow.py, BNE_WINTER only; additive, protocol 4): the snow kernel's state at the player for the UTC hour t; ground [depth mm, bin 0..6, cover 0..8, wet, crust, SWE mm, hours since snow]; roads / bridges per plow class P0..P4 [condition, lane depth mm, pavement degC, edge condition, edge depth mm, grit 0/1, wheel tracks 0..1]; bands [z m, depth mm facing the pole, facing the equator, forest floor, hours since snow]; lake [freezing degree-days, ice mm, days below 0 degC]; winter.lua applies it",
    "fields": {
@@ -1335,6 +1346,18 @@
     "data": {"type": "dict", "optional": true},
     "slots": {"type": "dict", "optional": true},
     "swap": {"type": "int", "optional": true}
+   }
+  },
+  "roads_stage_deck": {
+   "doc": "Install a hidden exact deck with this generation. It counts toward swap_end.skins.",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "key": {"type": "str"},
+    "swap": {"type": "int"},
+    "path": {"type": "str"},
+    "h": {"type": "str", "optional": true},
+    "pos": {"type": "list", "optional": true},
+    "pivot": {"type": "num", "optional": true}
    }
   },
   "roads_exact": {

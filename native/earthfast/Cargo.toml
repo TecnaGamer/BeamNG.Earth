@@ -104,6 +104,9 @@ lto = false
 codegen-units = 16
 incremental = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # SharedGate locks byte zero, like the workers using msvcrt.locking. Already in Cargo.lock.
 windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }

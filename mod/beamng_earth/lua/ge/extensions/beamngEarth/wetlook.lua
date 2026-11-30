@@ -31,6 +31,7 @@ M.LEVELS = 4              -- wetness steps (0 dry .. LEVELS soaked)
 M.BATCH = 1
 M.LOOK_MAX = 64           -- ... and at most this many looked at a frame (those already on the step's values are skipped)
 M.LEVEL_HYST = 0.04       -- a step changes only this far past its boundary (no back and forth at a boundary in showers)
+M.instanceClasses = nil   -- classes whose colour is not written (roadstate.lua: their tiles' instance colour does it)
 M.CHECK_S = 2             -- the wetness looked at this often
 M.WET_TAU_S = 240         -- own model: wetting time constant in rain (to ~63 %)
 M.DRY_S = 2700            -- own model: drying from soaked to dry after the rain without the weather's figures (45 min)
@@ -474,6 +475,20 @@ local function queueSort(a, b)
   return a > b
 end
 
+function M.copyDryFields(name, source, copy)
+  -- Old tiles may survive reconnect. When local ownership ends, the clone
+  -- follows the same global wet-look class as its source.
+  M.NAMES['bne_rs_local_' .. name] = M.classOf(name)
+  local o = orig[name]
+  if not o then return end
+  if o.ours.color and source:getField('baseColorFactor', 0) == o.ours.color then
+    copy:setField('baseColorFactor', 0, table.concat(o.color, ' '))
+  end
+  if o.ours.rough and source:getField('roughnessFactor', 0) == o.ours.rough then
+    copy:setField('roughnessFactor', 0, tostring(o.rough or 1))
+  end
+end
+
 local function writeOne(name, k)
   local m = scenetree.findObject(name)
   if not m then orig[name] = nil return end
@@ -530,6 +545,39 @@ local function startLevel(k)
   end
   table.sort(queue, queueSort)
   if #queue == 0 then queue = nil end
+end
+
+local ordinaryClass, ordinaryWrite = M.classOf, writeOne
+
+function M.setInstanceClasses(owns)
+  if M.instanceClasses == owns then return end
+  M.instanceClasses = owns
+  M.classOf, writeOne = ordinaryClass, ordinaryWrite
+  if owns then
+    M.classOf = function(name)
+      if not owns(name) then return ordinaryClass(name) end
+      local base = name:match('^bne_rs_local_(.+)$') or name
+      local cls = ordinaryClass(base)
+      if not cls then
+        cls = name:match('^bne_rs_deck_') and 'asphalt' or name:match('^bne_rs_walk_') and 'concrete'
+          or name:match('^bne_rs_line_') and 'marking'
+      end
+      if cls then
+        local key = 'roadstate_' .. cls
+        M.CLASSES[key] = M.CLASSES[key] or { 0, M.CLASSES[cls][2] }
+        return key
+      end
+    end
+    writeOne = function(name, k)
+      -- A retained alias may already carry a global tint after reconnect.
+      -- Release it through the ordinary queued writer before its first local step.
+      if owns(name) and orig[name] and orig[name].ours.color then ordinaryWrite(name, 0) end
+      ordinaryWrite(name, k)
+    end
+  end
+  classes = {}
+  for name, o in pairs(orig) do o.class = M.classOf(name) or o.class end
+  if level > 0 then startLevel(level) end
 end
 
 -- W1's road condition under the car ('dry', 'wet', 'packed' ...), or nil without a road surface state: winter.lua's

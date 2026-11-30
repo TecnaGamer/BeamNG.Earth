@@ -146,7 +146,8 @@ class KeysTest(unittest.TestCase):
                 if all(k in revisit.NOT_SWITCHES for k in env):
                     # (an older version shown while this one builds: what is kept is this version's either way)
                     # (winter: a live snowstate message only, snow.py; W2's snow is keyed by its specs, snowcover.key_parts)
-                    self.assertIn(sid, ("expStaleRevisit", "expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow"))
+                    self.assertIn(sid, ("expStaleRevisit", "expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow",
+                                          "expLocalRoadState"))
                     self.assertEqual(got, base, "not a key")
                 else:
                     self.assertNotEqual(got, base)
