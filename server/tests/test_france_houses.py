@@ -263,7 +263,9 @@ class HouseTest(unittest.TestCase):
             x, y, _ = frame.geodetic_to_enu(lat, lon, 0.)
             records.append((name, rect(float(x), float(y)), {"class": "house", "num_floors": 2}))
         f = features(frame, "buildings", records)
-        items = b.tile_buildings(frame, -20000., -20000., 20000., 20000., [f], lambda la, lo: np.full(np.shape(la), 200.))
+        # (structures: no power plant chimneys; the real index has mapped ones in this 40 km box)
+        items = b.tile_buildings(frame, -20000., -20000., 20000., 20000., [f], lambda la, lo: np.full(np.shape(la), 200.),
+                                 structures=({}, []))
         self.assertEqual({s.fr_house["region"] for s, _, _ in items}, {"east", "alsace"})
 
     def test_original_textures_and_material_registration_are_reproducible(self):

@@ -30,7 +30,9 @@ with its own. A source dated in the future gets the cache file dated just after 
 The materials (wanted()): the level's main.materials.json, which defines every ground material of ours in any level
 (terrain.lua ensureMaterials), each with the base slot at every ground photo size (terrain.lua baseMapFor), plus the
 looks terrain.lua can put on top: M.TILE_FALLBACK's, and M.LOOKS' for a material the JSON does not define (made at
-runtime). tests/test_terrainprefill.py evaluates terrain.lua's tables under luajit and fails when one of them is not
+runtime), and the wet look's steps on the paved layers (M.WET_FIELDS: their roughness base and macro colour maps; the
+2026-11-28 lag hunt: the first damp and the first wet step each froze the game 12.4 s / 10.3 s on the Steam Deck and
+0.6 s on Windows, the game packing those combinations at the re-wet block swap). tests/test_terrainprefill.py evaluates terrain.lua's tables under luajit and fails when one of them is not
 covered here.
 
 The encode is the Rust kernel's (bc7.encode, mode 6; the game's own files are no closer to the sources: over the 31
@@ -54,6 +56,7 @@ import bc7
 import pacer
 import staging
 import terraincache
+import terraintex
 
 log = logging.getLogger("earthd.terrainprefill")
 
@@ -110,13 +113,35 @@ def base_map_for(path, n):
     return f"{m.group(1)}.png" if n == BASE_DEFAULT else f"{m.group(1)}_{n}.png"
 
 
+def colour_tex(stem):
+    """terrain.lua colourTex: a stock texture stem's colour map as a layer takes it (the zero-mean copy, terraintex)."""
+    rel = stem + "_b"
+    if rel in terraintex.RECENTRED_STEMS:
+        return terraintex.VFS_DIR + terraintex.rc_name(rel)
+    return STOCK_TERRAIN + rel + ".png"
+
+
 def look_fields(detail, macro):
     """terrain.lua look()'s texture fields of a stock detail and macro texture stem."""
     f = {"heightDetailTex": FLAT_H, "heightMacroTex": FLAT_H}
     for k, suf in (("baseColor", "_b"), ("normal", "_nm"), ("roughness", "_r"), ("ao", "_ao")):
         f[k + "DetailTex"] = STOCK_TERRAIN + detail + suf + ".png"
         f[k + "MacroTex"] = STOCK_TERRAIN + macro + suf + ".png"
+    f["baseColorDetailTex"], f["baseColorMacroTex"] = colour_tex(detail), colour_tex(macro)
     return f
+
+
+def with_stock_colour(fields):
+    """The fields with each zero-mean colour copy as its stock texture (terrain.lua's look when the copy is missing),
+    or None when there is none."""
+    out, any_rc = dict(fields), False
+    for k in ("baseColorDetailTex", "baseColorMacroTex"):
+        v = fields.get(k)
+        stock = terraintex.stock_of(v[len(terraintex.VFS_DIR):]) if isinstance(v, str) and \
+            v.startswith(terraintex.VFS_DIR) else None
+        if stock:
+            out[k], any_rc = stock, True
+    return out if any_rc else None
 
 
 _LOOK_LINE = re.compile(r"^\s*(\w+)\s*=\s*(?:look|golfLook)\(\s*'([^']+)'\s*,\s*[^,]+,\s*'([^']+)'", re.M)
@@ -130,6 +155,29 @@ def lua_looks(text):
         m = re.search(r"^M\.%s\s*=\s*\{(.*?)^\}" % table, text, re.M | re.S)
         out[table] = {} if not m else {g[0]: look_fields(g[1], g[2]) for g in _LOOK_LINE.findall(m.group(1))}
     return out
+
+
+_WET_TABLE = re.compile(r"^M\.WET_FIELDS\s*=\s*\{(.*?)^\}", re.M | re.S)
+_WET_STEP = re.compile(r"\[(\d+)\]\s*=\s*\{(.*?)\n\s*\},", re.S)
+_WET_TEX = re.compile(r"\{\s*'(\w+Tex)'\s*,\s*(?:'([^']+)'|M\.(\w+))")
+
+
+def lua_wet(text):
+    """(name patterns, {step: {texture field: level file}}) of terrain.lua's M.WET_LAYERS and M.WET_FIELDS (the
+    texture fields only: the strengths are constants, no texture)."""
+    m = re.search(r"^M\.WET_LAYERS\s*=\s*\{([^}]*)\}", text or "", re.M)
+    layers = re.findall(r"'([^']+)'", m.group(1)) if m else []
+    consts = dict(re.findall(r"^M\.(\w+)\s*=\s*'([^']+)'", text or "", re.M))
+    t = _WET_TABLE.search(text or "")
+    steps = {}
+    for num, body in (_WET_STEP.findall(t.group(1)) if t else ()):
+        steps[int(num)] = {f: (v or consts.get(c, "")) for f, v, c in _WET_TEX.findall(body)}
+    return layers, steps
+
+
+def _lua_pattern_match(pat, name):
+    """A Lua pattern of terrain.lua's WET_LAYERS ('^' and plain characters) against a name."""
+    return name.startswith(pat[1:]) if pat.startswith("^") else pat in name
 
 
 def level_slot_px(materials):
@@ -156,6 +204,9 @@ def wanted(materials, lua_text=None, base_sizes=BASE_SIZES):
     for name, f in sorted(level.items()):
         for slot in ("Detail", "Macro"):
             add(slot_packs(f, slot, px[slot], name))
+            stock = with_stock_colour(f)
+            if stock is not None:
+                add(slot_packs(stock, slot, px[slot], name + " stock colour"))
         for n in base_sizes:
             add(slot_packs({k: base_map_for(v, n) if k.endswith("BaseTex") else v for k, v in f.items()}, "Base", n,
                            f"{name} {n}"))
@@ -167,6 +218,43 @@ def wanted(materials, lua_text=None, base_sizes=BASE_SIZES):
         if name not in level:
             for slot in ("Detail", "Macro"):
                 add(slot_packs(f, slot, px[slot], name + " runtime"))
+    for _name, _n, packs in _wet_packs(materials, lua_text, base_sizes, looks):
+        add(packs)
+    return out
+
+
+def _wet_packs(materials, lua_text, base_sizes, looks=None):
+    """(paved layer, photo size or None, [Pack]) of the wet look's steps on the paved layers (terrain.lua applyWet: a
+    '.png' value is the level's map, the base slot's at the photo size, M.baseMapFor): each layer of the level and each
+    fallback or runtime look of one (on top of the level's fields, as uncovered() reads them); the macro packs with
+    size None."""
+    px = level_slot_px(materials)
+    level = {n: v for n, v in materials.items() if isinstance(v, dict) and v.get("class") == "TerrainMaterial"}
+    if looks is None:
+        looks = lua_looks(lua_text) if lua_text else {}
+    layers, steps = lua_wet(lua_text) if lua_text else ([], {})
+    paved = [(name, f) for name, f in sorted(level.items())]
+    for table in ("TILE_FALLBACK", "LOOKS"):
+        paved += [(name, {**level.get(name, {}), **f}) for name, f in sorted(looks.get(table, {}).items())]
+    for name, f in paved:
+        if not any(_lua_pattern_match(p, name) for p in layers):
+            continue
+        for step, fields in sorted(steps.items()):
+            g = dict(f)
+            g.update({k: LEVEL_TERRAINS + v for k, v in fields.items()})
+            yield name, None, slot_packs(g, "Macro", px["Macro"], f"{name} wet {step}")
+            for n in base_sizes:
+                yield name, n, slot_packs({k: base_map_for(v, n) if k.endswith("BaseTex") else v for k, v in g.items()},
+                                          "Base", n, f"{name} wet {step} {n}")
+
+
+def wet_layer_keys(materials, lua_text, px, base_sizes=BASE_SIZES):
+    """{paved layer: the keys its wet steps bind at ground photo size px} (a key shared with another pack counts for
+    every layer that binds it)."""
+    out = {}
+    for name, n, packs in _wet_packs(materials, lua_text, base_sizes):
+        if n is None or n == px:
+            out.setdefault(name, set()).update(p.key for p in packs)
     return out
 
 
@@ -183,13 +271,25 @@ class Sources:
     # Overlays (Codex review 2026-11-14): the game's VFS lets the user folder and mounted mods replace a stock or level
     # file, and the cache key is the path alone, so a pack made here from the stock pixels would be taken by the game
     # for the replacement's (newer than both). A source some other mod or a loose user-folder file provides is left to
-    # the game: the pack is not written. Every mod zip and unpacked mod counts (enabled or not: a disabled one only
-    # costs its packs' prefill), but our own.
+    # the game: the pack is not written. Every mod zip and unpacked mod counts but our own and one the game's mod manager
+    # has off (mods/db.json "active": false: its files are not mounted; the wet look's gate, 2026-11-28, made a
+    # skipped pack cost a dry layer, so a disabled mod must not).
     OVERLAY_PREFIXES = ("assets/materials/", "levels/")
+
+    def _inactive_mods(self):
+        """Lower-case names of the mods the game's mod manager has off (mods/db.json; none when unreadable)."""
+        try:
+            with open(os.path.join(self.user_dir or "", "mods", "db.json"), encoding="utf-8") as f:
+                db = json.load(f)
+            mods = db.get("mods", {}) if isinstance(db, dict) else {}
+            return {str(k).lower() for k, e in mods.items() if isinstance(e, dict) and e.get("active") is False}
+        except (OSError, ValueError, AttributeError):
+            return set()
 
     def _overlay_index(self):
         if self._overlay is None:
             found = set()
+            off = self._inactive_mods()
             mods = os.path.join(self.user_dir or "", "mods")
             for dirpath, dirnames, filenames in os.walk(mods):
                 rel_dir = os.path.relpath(dirpath, mods)
@@ -199,6 +299,8 @@ class Sources:
                 if rel_dir.split(os.sep)[0] == "unpacked" and len(rel_dir.split(os.sep)) == 2:
                     root = dirpath          # an unpacked mod: its files are VFS paths relative to it
                     dirnames[:] = []
+                    if os.path.basename(dirpath).lower() in off:
+                        continue            # (off in the mod manager: not mounted)
                     if os.path.isdir(os.path.join(root, *OUR_CODE.split("/"))):
                         continue            # (a copy of BeamNG.Earth under another name)
                     for sub, _, files in os.walk(root):
@@ -208,7 +310,8 @@ class Sources:
                                 found.add(vfs)
                     continue
                 for name in filenames:
-                    if not name.lower().endswith(".zip") or name.lower() == MOD_NAME + ".zip":
+                    if not name.lower().endswith(".zip") or name.lower() == MOD_NAME + ".zip" \
+                            or name.lower()[:-4] in off:
                         continue
                     try:
                         with zipfile.ZipFile(os.path.join(dirpath, name)) as z:
@@ -289,6 +392,10 @@ def channels(data, px):
     from PIL import Image
     try:
         im = Image.open(io.BytesIO(data))
+        if im.size == (px, px) and im.mode in ("I;16", "I;16B", "I") and im.getextrema() == (0, 0):
+            # (an all-zero 16-bit map, the level's flat heightmap PNG as the wet look's black colour map: black in any
+            # conversion)
+            return np.zeros((px, px, 3), np.uint8)
         if im.size != (px, px) or im.mode not in ("L", "LA", "RGB", "RGBA", "P"):
             return None
         return np.asarray(im.convert("RGB"), np.uint8)
@@ -310,6 +417,7 @@ def box_mips(img):
         a = chain[-1].astype(np.uint16)
         chain.append(((a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2] + 2) >> 2).astype(np.uint8))
         pacer.pace()
+        pacer.hold()            # (a teleport's first block meanwhile: it waits, not the block)
     return chain
 
 
@@ -324,6 +432,7 @@ def encode_paced(img):
     for y in range(0, h, rows):
         parts.append(bc7.encode(img[y:y + rows]))
         pacer.pace()
+        pacer.hold()            # (between bands: a 4096 px pack is ~1,000 of them, never one block's worth of wait)
     return b"".join(parts)
 
 
@@ -367,16 +476,48 @@ def write(path, data, newest):
     staging.replace(tmp, path)
 
 
-def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, duty=None, base_sizes=BASE_SIZES):
+def order(want, active_px=None, wet=()):
+    """want's keys in the order they are written: the wet look's packs at the active photo size first (wet: their keys,
+    wet_layer_keys; the mod keeps those layers dry until they are there), then everything not tied to a photo size or
+    at the active one, the other photo sizes' base packs last (only needed if the player changes the setting); by key
+    within each."""
+    wet = set(wet)
+
+    def rank(k):
+        p = want[k]
+        if k in wet:
+            return 0
+        if " base " in f" {p.what} " and active_px and p.px != active_px:
+            return 2
+        return 1
+    return sorted(want, key=lambda k: (rank(k), k))
+
+
+def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, duty=None, base_sizes=BASE_SIZES,
+            active_px=None, on_wet_ready=None, only_wet=False):
     """Write every missing or outdated packed ground texture (wanted()) into user_dir's terrain cache. -> {"written":
     [keys], "fresh": n, "skipped": [(key, why)]}; never raises. materials / lua_text: the level JSON (dict) and
-    terrain.lua's text (default: mod_src's)."""
+    terrain.lua's text (default: mod_src's). active_px: the ground photo size in use (order(): its wet packs first);
+    on_wet_ready(px, layers): once the wet packs at px are done, the paved layers whose packs are all VERIFIED on disk
+    (written or fresh; a pack left to the game, its source replaced by a mod, missing or unreadable, keeps its layers
+    out: the mod keeps them dry, never the game packing it mid-drive); only_wet: those alone. Without a prefill (off,
+    no user or game folder) on_wet_ready(px, None) at once: no gate, the game packs them itself, as before."""
     out = {"written": [], "fresh": 0, "skipped": []}
     if not (ENABLED and not terraincache.NO_PACK and user_dir and game_dir):
+        if on_wet_ready is not None and active_px:
+            on_wet_ready(active_px, None)
         return out
     t0 = time.monotonic()
     pacer.enable(pacer.DUTY if duty is None else duty)
     src = Sources(user_dir, game_dir, mod_src)
+    left = {None} if active_px else set()      # (the wet keys not done yet; known once wanted() is)
+    verified, layer_keys, told = set(), {}, []
+
+    def tell():
+        if told or on_wet_ready is None or not active_px:
+            return
+        told.append(1)
+        on_wet_ready(active_px, sorted(n for n, ks in layer_keys.items() if ks <= verified))
     try:
         if materials is None:
             materials = json.loads(src.read(MATERIALS_VFS) or b"{}")
@@ -387,18 +528,39 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
             except OSError:
                 lua_text = ""
         d = terraincache.cache_dir(user_dir)
-        for k, p in sorted(wanted(materials, lua_text, base_sizes).items()):
-            pacer.hold()
+        want = wanted(materials, lua_text, base_sizes)
+        layer_keys = wet_layer_keys(materials, lua_text, active_px, base_sizes) if active_px else {}
+        wet = set().union(*layer_keys.values()) if layer_keys else set()
+        keys = order(want, active_px, wet)
+        if only_wet:
+            keys = [k for k in keys if k in wet]
+        left = set(wet)
+
+        def wet_done(k, ok):
+            if ok:
+                verified.add(k)
+            left.discard(k)
+            if not left:
+                tell()
+        if not left:
+            tell()
+        for k in keys:
+            p = want[k]
+            if k not in wet:
+                pacer.hold()        # (the wet look's own packs go first even during a teleport: the mod waits on them)
             if any(src.overridden(v) for v in set(p.sources)):
                 out["skipped"].append((k, "source replaced by a mod or the user folder"))
+                wet_done(k, False)
                 continue
             times = [src.mtime(v) for v in set(p.sources)]
             if any(t is None for t in times):
                 out["skipped"].append((k, "source missing"))
+                wet_done(k, False)
                 continue
             path = os.path.join(d, k + ".dds")
             if fresh(path, p.px, max(times)):
                 out["fresh"] += 1
+                wet_done(k, True)
                 continue
             imgs = {}
             for v in set(p.sources):
@@ -406,14 +568,17 @@ def prefill(user_dir, game_dir, materials=None, lua_text=None, mod_src=MOD_SRC, 
                 pacer.pace()
             if any(imgs[v] is None for v in p.sources):
                 out["skipped"].append((k, "source not %d px 8-bit" % p.px))
+                wet_done(k, False)
                 continue
             data = dds_bytes(p, pack_image(p.kind, [imgs[v] for v in p.sources]))
             os.makedirs(d, exist_ok=True)
             write(path, data, max(times))
             out["written"].append(k)
+            wet_done(k, True)
             pacer.idle()
     except Exception as e:                  # (the game packs what is missing itself: never the server's end)
         log.warning("terrain prefill: %s", e, exc_info=True)
+        tell()          # (the layers verified so far; the rest stay dry)
     finally:
         src.close()
     if out["written"] or out["skipped"]:

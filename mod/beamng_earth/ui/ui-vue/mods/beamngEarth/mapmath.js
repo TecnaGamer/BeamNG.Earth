@@ -387,7 +387,7 @@ export function placeMinZoom(scalerank, capital) {
 
 // The map's credit line for a view box [w, s, e, n] (viewBox): the imagery sources whose area meets it (entries
 // [credit, w, s, e, n]) or that cover everywhere ([credit]), then the other credits.
-export function creditsFor(imagery, other, box) {
+export function creditsFor(imagery, other, box, label = sources => "Map imagery: " + sources) {
   const used = []
   for (const c of imagery || []) {
     const name = c[0]
@@ -395,7 +395,7 @@ export function creditsFor(imagery, other, box) {
     if (c.length >= 5 && !boxMeets([c[1], c[2], c[3], c[4]], box)) continue
     used.push(name)
   }
-  const parts = used.length ? ["Map imagery: " + used.join("; ")] : []
+  const parts = used.length ? [label(used.join("; "))] : []
   if (other) parts.push(other)
   return parts.join("; ")
 }

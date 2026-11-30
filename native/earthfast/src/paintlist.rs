@@ -14,6 +14,7 @@
 use numpy::ndarray::{Array2, Array3, ArrayView2};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyReadonlyArray1, PyReadonlyArray2, PyReadonlyArray3};
 use pyo3::prelude::*;
+use std::sync::Arc;
 
 type Poly = Vec<[f64; 2]>;
 
@@ -237,15 +238,16 @@ fn polys_from(xy: &PyReadonlyArray2<'_, f64>, off: &PyReadonlyArray1<'_, i64>) -
 /// Polygons in the anchor frame's metres (east, north): roundabout footprints, parking lots, a golf layer, corner pads,
 /// gas station pads (paintlist.py), as concatenated points and offsets.
 #[pyclass(module = "earthfast", frozen)]
+#[derive(Clone)]
 pub struct PaintPolys {
-    polys: Vec<Poly>,
+    polys: Arc<[Poly]>,
 }
 
 #[pymethods]
 impl PaintPolys {
     #[new]
     fn new(xy: PyReadonlyArray2<'_, f64>, off: PyReadonlyArray1<'_, i64>) -> PyResult<Self> {
-        Ok(PaintPolys { polys: polys_from(&xy, &off)? })
+        Ok(PaintPolys { polys: polys_from(&xy, &off)?.into() })
     }
 
     fn __len__(&self) -> usize {
@@ -257,7 +259,12 @@ impl PaintPolys {
 /// vertices in metres, the tapered half widths per vertex, its box for the square's first test) and the ramp gores'
 /// paved wedges.
 #[pyclass(module = "earthfast", frozen)]
+#[derive(Clone)]
 pub struct PaintRoads {
+    data: Arc<RoadGeometry>,
+}
+
+struct RoadGeometry {
     v: Vec<[f64; 2]>,           // ring vertices
     hp: Vec<f64>,               // per vertex: tapered width / 2 + edge (m), NaN on a ring without tapers
     ring_off: Vec<usize>,       // ring k: v[ring_off[k]..ring_off[k + 1]]
@@ -309,7 +316,7 @@ impl PaintRoads {
         let goff = gore_off.as_array();
         let gores = gores.into_iter().enumerate()
             .map(|(k, p)| (p, ghw.slice(numpy::ndarray::s![goff[k] as usize..goff[k + 1] as usize]).to_vec())).collect();
-        Ok(PaintRoads {
+        Ok(PaintRoads { data: Arc::new(RoadGeometry {
             v: (0..va.nrows()).map(|i| [va[[i, 0]], va[[i, 1]]]).collect(),
             hp: hpa.to_vec(),
             ring_off,
@@ -321,7 +328,7 @@ impl PaintRoads {
             feat_m: feat_m.as_array().to_vec(),
             feat_hwm: feat_hwm.as_array().to_vec(),
             gores,
-        })
+        }) })
     }
 
     /// surface._road_segments of a w x h photo over [x0, x0 + size]²: (segs (m, 4), half widths (m,), kind (m,), road
@@ -359,14 +366,14 @@ impl PaintRoads {
         let mut nroad = 0i64;
         let mut c: Vec<f64> = Vec::new();
         let mut r: Vec<f64> = Vec::new();
-        for f in 0..self.feat_m.len() {
-            let (b, m) = (self.feat_box[f], self.feat_m[f]);
+        for f in 0..self.data.feat_m.len() {
+            let (b, m) = (self.data.feat_box[f], self.data.feat_m[f]);
             if b[1] < x0 - m || b[0] > x0 + size + m || b[3] < y0 - m || b[2] > y0 + size + m {
                 continue;
             }
-            let hw = self.feat_hwm[f] * px_m;
-            for k in self.feat_ring[f]..self.feat_ring[f + 1] {
-                let pts = &self.v[self.ring_off[k]..self.ring_off[k + 1]];
+            let hw = self.data.feat_hwm[f] * px_m;
+            for k in self.data.feat_ring[f]..self.data.feat_ring[f + 1] {
+                let pts = &self.data.v[self.data.ring_off[k]..self.data.ring_off[k + 1]];
                 if pts.len() < 2 {
                     continue;
                 }
@@ -381,13 +388,13 @@ impl PaintRoads {
                 if cmax < -hw || cmin > wf + hw || rmax < -hw || rmin > hf + hw {
                     continue;
                 }
-                let hp = &self.hp[self.ring_off[k]..self.ring_off[k + 1]];
+                let hp = &self.data.hp[self.data.ring_off[k]..self.data.ring_off[k + 1]];
                 for i in 0..pts.len() - 1 {
                     out.segs.push([c[i], r[i], c[i + 1], r[i + 1]]);
-                    out.hw.push(if self.ring_taper[k] { (hp[i] * px_m + hp[i + 1] * px_m) / 2.0 } else { hw });
-                    out.kind.push(self.ring_kind[k]);
+                    out.hw.push(if self.data.ring_taper[k] { (hp[i] * px_m + hp[i + 1] * px_m) / 2.0 } else { hw });
+                    out.kind.push(self.data.ring_kind[k]);
                     out.road.push(nroad);
-                    out.ghost.push(self.ring_ghost[k]);
+                    out.ghost.push(self.data.ring_ghost[k]);
                 }
             }
             nroad += 1;
@@ -396,7 +403,7 @@ impl PaintRoads {
         // took those of the roads within 300 m of the square, each gore that reaches it among them): one that cannot
         // touch the photo (its line's box grown by its widest half width and the antialiased pixel, line_cover's
         // pad) is left out, as no pixel of it would be painted
-        for (mid, hw) in &self.gores {
+        for (mid, hw) in &self.data.gores {
             let pad = hw.iter().fold(0f64, |a, &v| a.max(v)) * px_m + 1.0;
             let (mut cmin, mut cmax, mut rmin, mut rmax) = (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
             for p in mid {
@@ -430,9 +437,10 @@ const PAVED_KIND: u8 = 4;
 /// the dirt roads' ground parts kept clear of furrows (_dirt_road_mask: their width + both paint edges + both clear
 /// strips, m).
 #[pyclass(module = "earthfast", frozen)]
+#[derive(Clone)]
 pub struct PaintFields {
-    fields: Vec<(Poly, [f64; 5])>,
-    dirt: Vec<(Poly, f64)>,
+    fields: Arc<[(Poly, [f64; 5])]>,
+    dirt: Arc<[(Poly, f64)]>,
 }
 
 #[pymethods]
@@ -462,6 +470,7 @@ impl PaintFields {
 /// surface's paint constants (paintlist.style): the road kinds' colours (k, 4) and tone rows (k, 9) in
 /// PHOTO_ROAD_RGBA's order, and the scalars (paintlist.STYLE_KEYS' order).
 #[pyclass(module = "earthfast", frozen)]
+#[derive(Clone)]
 pub struct PaintStyle {
     colors: Array2<f32>,
     tone: Array2<f32>,
@@ -560,7 +569,7 @@ fn step_fields(img: &mut Array3<u8>, sq: &Sq, f: &PaintFields, st: &PaintStyle) 
     let mix = st.c[S_FARM_MIX];
     let keep = (1.0 - mix) as f32;
     let soil: [f32; 3] = [0, 1, 2].map(|k| st.c[S_FARM_SOIL + k] as f32 * mix as f32);
-    for (poly, prm) in &f.fields {
+    for (poly, prm) in f.fields.iter() {
         let (pts, inside) = sq.px(poly, px_x, px_y);
         if !inside {
             continue;
@@ -636,7 +645,7 @@ fn step_fields(img: &mut Array3<u8>, sq: &Sq, f: &PaintFields, st: &PaintStyle) 
 fn dirt_mask(sq: &Sq, f: &PaintFields, px_x: f64, px_y: f64) -> Option<Vec<u8>> {
     let (w, h) = (sq.w, sq.h);
     let mut out: Option<Vec<u8>> = None;
-    for (line, wm) in &f.dirt {
+    for (line, wm) in f.dirt.iter() {
         if line.len() < 2 {
             continue;
         }
@@ -670,7 +679,7 @@ fn step_golf(img: &mut Array3<u8>, sq: &Sq, st: &PaintStyle, py_polys: &[Option<
         }
         let mut mask = vec![0u8; w * h];
         let mut n = 0;
-        for p in &layer.polys {
+        for p in layer.polys.iter() {
             let (pts, inside) = sq.px(p, px_x, px_y);
             if !inside {
                 continue;
@@ -703,7 +712,7 @@ fn step_pads(img: &mut Array3<u8>, sq: &Sq, polys: &PaintPolys, st: &PaintStyle)
     let (w, h) = (sq.w, sq.h);
     let (px_x, px_y) = (w as f64 / sq.size, h as f64 / sq.size);
     let mut cr: Vec<(Vec<f64>, Vec<f64>)> = Vec::new();
-    for p in &polys.polys {
+    for p in polys.polys.iter() {
         let (pts, inside) = sq.px(p, px_x, px_y);
         if inside {
             cr.push((pts.iter().map(|q| q.0).collect(), pts.iter().map(|q| q.1).collect()));
@@ -731,7 +740,10 @@ fn step_pads(img: &mut Array3<u8>, sq: &Sq, polys: &PaintPolys, st: &PaintStyle)
     let col = st.colors.slice(numpy::ndarray::s![pk..pk + 1, ..]);
     let tn = st.tone.slice(numpy::ndarray::s![pk..pk + 1, ..]);
     let (luma, sat, green) = st.tone_args();
-    *img = crate::roadtone::tone_paint(img.view(), &cov, 1, col, tn, st.radius(w, sq.size), luma, sat, green);
+    // (652, paintpar.rs: roadtone::tone_paint's numbers on several threads, over the pads' rows alone)
+    let cover = crate::paintpar::Cover { planes: vec![Some(cov)], rows: (r0, r0 + nr) };
+    crate::paintpar::tone_paint_sparse(img, &cover, &crate::paintpar::Tone {
+        colors: col, tone: tn, radius: st.radius(w, sq.size), luma, sat, green });
 }
 
 /// _fill_island_photos: each roundabout footprint the photo shows green filled with its greens' median pulled toward a
@@ -748,52 +760,71 @@ fn step_islands(img: &mut Array3<u8>, sq: &Sq, polys: &PaintPolys, st: &PaintSty
     }
     let orig = img.clone();
     let lawn_green = st.c[S_LAWN_GREEN] as i32;
-    let green: Vec<bool> = (0..h * w).map(|p| {
-        let q = pix(&orig, p / w, p % w);
-        2 * q[1] as i32 - q[0] as i32 - q[2] as i32 >= lawn_green
-    }).collect();
     let share = st.c[S_ISLAND_LAWN_SHARE];
     let mut mask = vec![0u8; w * h];
     for pts in &shapes {
-        mask.fill(0);
+        // (652: the footprint's own rows and columns, not the whole photo three times per footprint. Pillow's fill
+        // draws between its vertices truncated to integers: their box, a pixel wider each way, holds every pixel it
+        // sets. The canvas stays the photo's, so the fill itself is as before.)
+        let (mut c0, mut c1, mut r0, mut r1) = (i64::MAX, i64::MIN, i64::MAX, i64::MIN);
+        for &(c, r) in pts {
+            let (c, r) = (c as i32 as i64, r as i32 as i64);
+            c0 = c0.min(c);
+            c1 = c1.max(c);
+            r0 = r0.min(r);
+            r1 = r1.max(r);
+        }
+        let (c0, c1) = ((c0 - 1).clamp(0, w as i64) as usize, (c1 + 2).clamp(0, w as i64) as usize);
+        let (r0, r1) = ((r0 - 1).clamp(0, h as i64) as usize, (r1 + 2).clamp(0, h as i64) as usize);
+        if c0 >= c1 || r0 >= r1 {
+            continue;
+        }
         pil::polygon(&mut pil::Canvas { px: &mut mask, w: w as i32, h: h as i32 }, pts, 255);
         let (mut nm, mut ns) = (0usize, 0usize);
         let mut sel: [Vec<u8>; 3] = [Vec::new(), Vec::new(), Vec::new()];
-        for p in 0..w * h {
-            if mask[p] == 0 {
-                continue;
-            }
-            nm += 1;
-            if green[p] {
-                ns += 1;
-                let q = pix(&orig, p / w, p % w);
-                for k in 0..3 {
-                    sel[k].push(q[k]);
+        for j in r0..r1 {
+            for i in c0..c1 {
+                if mask[j * w + i] == 0 {
+                    continue;
+                }
+                nm += 1;
+                let q = pix(&orig, j, i);
+                if 2 * q[1] as i32 - q[0] as i32 - q[2] as i32 >= lawn_green {
+                    ns += 1;
+                    for k in 0..3 {
+                        sel[k].push(q[k]);
+                    }
                 }
             }
         }
-        if nm == 0 || (ns as f64) < st.c[S_ISLAND_MIN_GREEN] * nm as f64 {
-            continue;
-        }
-        let base: [f64; 3] = if ns >= 8 {
-            // np.median of uint8 (float64), int() truncating
-            [0, 1, 2].map(|k| {
-                let v = &mut sel[k];
-                v.sort_unstable();
-                let n = v.len();
-                let med = if n % 2 == 1 { v[n / 2] as f64 } else { (v[n / 2 - 1] as f64 + v[n / 2] as f64) / 2.0 };
-                med.trunc()
-            })
+        let fill = if nm == 0 || (ns as f64) < st.c[S_ISLAND_MIN_GREEN] * nm as f64 {
+            None
         } else {
-            [0, 1, 2].map(|k| st.c[S_ISLAND_GRASS + k])
+            let base: [f64; 3] = if ns >= 8 {
+                // np.median of uint8 (float64), int() truncating
+                [0, 1, 2].map(|k| {
+                    let v = &mut sel[k];
+                    v.sort_unstable();
+                    let n = v.len();
+                    let med = if n % 2 == 1 { v[n / 2] as f64 } else { (v[n / 2 - 1] as f64 + v[n / 2] as f64) / 2.0 };
+                    med.trunc()
+                })
+            } else {
+                [0, 1, 2].map(|k| st.c[S_ISLAND_GRASS + k])
+            };
+            Some([0, 1, 2].map(|k| {
+                (base[k] * (1.0 - share) + st.c[S_ISLAND_LAWN + k] * share).round_ties_even() as i64 as u8
+            }))
         };
-        let fill: [u8; 3] = [0, 1, 2].map(|k| {
-            (base[k] * (1.0 - share) + st.c[S_ISLAND_LAWN + k] * share).round_ties_even() as i64 as u8
-        });
-        for p in 0..w * h {
-            if mask[p] != 0 {
-                for k in 0..3 {
-                    img[[p / w, p % w, k]] = fill[k];
+        for j in r0..r1 {
+            for i in c0..c1 {
+                if mask[j * w + i] != 0 {
+                    mask[j * w + i] = 0;        // (the canvas clean for the next footprint)
+                    if let Some(fill) = fill {
+                        for k in 0..3 {
+                            img[[j, i, k]] = fill[k];
+                        }
+                    }
                 }
             }
         }
@@ -806,15 +837,26 @@ fn step_corners(img: &mut Array3<u8>, before: &Array3<u8>, sq: &Sq, polys: &Pain
     let (w, h) = (sq.w as i64, sq.h as i64);
     let k = 2i64;
     let px_m = (w * k) as f64 / sq.size;
-    let painted_in = img.clone();       // (rgb: the windows' colours come from the roads' paint, not the corners')
     let pk = PAVED_KIND as usize;
     let flat = [st.colors[[pk, 0]], st.colors[[pk, 1]], st.colors[[pk, 2]]];
     let op = st.colors[[pk, 3]];
     let top = sq.top();
     let floor_div = |a: i64, b: i64| a.div_euclid(b);
-    for p in &polys.polys {
+    // (652: each pad's window, coverage and colour first, read from the photo as the roads left it (no pad is
+    // blended yet, so no copy of it is needed), the pads on par.rs's threads; then the blends, in the pads' order as
+    // before: pads that overlap blend one over the other the same way)
+    struct Pad {
+        pr0: usize,
+        pc0: usize,
+        sh: usize,
+        sw: usize,
+        a: Vec<f32>,
+        colour: [f32; 3],
+    }
+    let painted_in: &Array3<u8> = img;
+    let prepare = |p: &Poly| -> Option<Pad> {
         if p.is_empty() {
-            continue;
+            return None;
         }
         let c: Vec<f64> = p.iter().map(|q| (q[0] - sq.x0) * px_m).collect();
         let r: Vec<f64> = p.iter().map(|q| (top - q[1]) * px_m).collect();
@@ -825,7 +867,7 @@ fn step_corners(img: &mut Array3<u8>, before: &Array3<u8>, sq: &Sq, polys: &Pain
         let c1 = (w * k).min(-floor_div(-((cmax + 1.0) as i64), k) * k);
         let r1 = (h * k).min(-floor_div(-((rmax + 1.0) as i64), k) * k);
         if c1 <= c0 || r1 <= r0 {
-            continue;
+            return None;
         }
         let (ww, wh) = ((c1 - c0) as usize, (r1 - r0) as usize);
         let mut mask = vec![0u8; ww * wh];
@@ -845,8 +887,8 @@ fn step_corners(img: &mut Array3<u8>, before: &Array3<u8>, sq: &Sq, polys: &Pain
         for y in 0..sh {
             for x in 0..sw {
                 let (j, i) = (pr0 + y, pc0 + x);
-                if a[y * sw + x] < 0.5 && pix(&painted_in, j, i) != pix(before, j, i) {
-                    let q = pix(&painted_in, j, i);
+                if a[y * sw + x] < 0.5 && pix(painted_in, j, i) != pix(before, j, i) {
+                    let q = pix(painted_in, j, i);
                     for ch in 0..3 {
                         sel[ch].push(q[ch] as f32);
                     }
@@ -861,6 +903,14 @@ fn step_corners(img: &mut Array3<u8>, before: &Array3<u8>, sq: &Sq, polys: &Pain
                 if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
             });
         }
+        Some(Pad { pr0, pc0, sh, sw, a, colour })
+    };
+    let n = polys.polys.len();
+    let mut pads: Vec<Option<Pad>> = (0..n).map(|_| None).collect();
+    let threads = crate::par::threads_for(n, 64);
+    crate::par::rows(&mut pads, 1, threads, |q, out| out[0] = prepare(&polys.polys[q]));
+    for pad in pads.into_iter().flatten() {
+        let Pad { pr0, pc0, sh, sw, a, colour } = pad;
         for y in 0..sh {
             for x in 0..sw {
                 let s = a[y * sw + x] * op;
@@ -875,19 +925,18 @@ fn step_corners(img: &mut Array3<u8>, before: &Array3<u8>, sq: &Sq, polys: &Pain
 }
 
 /// photo_roads' carriageways: the square's segments painted in the photo's own tone.
-fn step_roads(img: &mut Array3<u8>, sq: &Sq, rd: &PaintRoads, st: &PaintStyle) {
+fn step_roads(img: &mut Array3<u8>, sq: &Sq, rd: &PaintRoads, st: &PaintStyle,
+              pavement: &[(usize, ArrayView2<'_, u8>)]) {
     let s = rd.cut(sq.x0, sq.y0, sq.size, sq.w, sq.h);
-    if s.kind.is_empty() {
+    if s.kind.is_empty() && pavement.is_empty() {
         return;
     }
-    let k = st.colors.nrows();
-    let cov = crate::roadtone::line_cover(sq.h, sq.w, k, s.kind.len(), |q| {
-        let g = s.segs[q];
-        (g[0], g[1], g[2], g[3], s.hw[q], s.kind[q])
-    });
+    // (652, paintpar.rs: roadtone's line_cover + tone_paint, the same numbers, with planes for the kinds the square
+    // has and on several threads)
+    let cover = crate::paintpar::line_cover_sparse(sq.h, sq.w, st.colors.nrows(), &s.segs, &s.hw, &s.kind, pavement);
     let (luma, sat, green) = st.tone_args();
-    *img = crate::roadtone::tone_paint(img.view(), &cov, k, st.colors.view(), st.tone.view(), st.radius(sq.w, sq.size),
-                                       luma, sat, green);
+    crate::paintpar::tone_paint_sparse(img, &cover, &crate::paintpar::Tone {
+        colors: st.colors.view(), tone: st.tone.view(), radius: st.radius(sq.w, sq.size), luma, sat, green });
 }
 
 /// surface.paint_square's paint of the photo rgb (h, w, 3, row 0 north) over [x0, x0 + size]² of the anchor frame in
@@ -896,61 +945,99 @@ fn step_roads(img: &mut Array3<u8>, sq: &Sq, rd: &PaintRoads, st: &PaintStyle) {
 /// A part that is None is left out. Returns a new array.
 #[pyfunction]
 #[pyo3(signature = (rgb, x0, y0, size, style, roads=None, islands=None, corners=None, fields=None, golf=None,
-                    lots=None, pads=None, has_roads=false, simple=false))]
+                    lots=None, pads=None, has_roads=false, simple=false, pavement=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn paint_photo<'py>(py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>, x0: f64, y0: f64, size: f64,
                         style: PyRef<'py, PaintStyle>, roads: Option<PyRef<'py, PaintRoads>>,
                         islands: Option<PyRef<'py, PaintPolys>>, corners: Option<PyRef<'py, PaintPolys>>,
                         fields: Option<PyRef<'py, PaintFields>>, golf: Option<Vec<Option<PyRef<'py, PaintPolys>>>>,
                         lots: Option<PyRef<'py, PaintPolys>>, pads: Option<PyRef<'py, PaintPolys>>, has_roads: bool,
-                        simple: bool) -> PyResult<Bound<'py, PyArray3<u8>>> {
-    let src = rgb.as_array();
-    if src.ndim() != 3 || src.shape()[2] != 3 || !(size > 0.0) {
-        return Err(pyo3::exceptions::PyValueError::new_err("paint_photo: rgb (h, w, 3), size > 0"));
+                        simple: bool, pavement: Option<Vec<(usize, PyReadonlyArray2<'py, u8>)>>) -> PyResult<Bound<'py, PyArray3<u8>>> {
+    let layers = PaintLayers::new(x0, y0, size, style, roads, islands, corners, fields, golf, lots, pads,
+                                  has_roads, simple, pavement)?;
+    layers.paint(py, rgb)
+}
+
+/// Shared cell geometry and the masks for a square. The paint can travel with a native photo
+/// through shade, rasterisation and DDS encoding without exporting intermediate RGB.
+#[pyclass(frozen, module = "earthfast")]
+pub struct PaintLayers {
+    area: (f64, f64, f64),
+    style: PaintStyle,
+    roads: Option<PaintRoads>,
+    islands: Option<PaintPolys>,
+    corners: Option<PaintPolys>,
+    fields: Option<PaintFields>,
+    golf: Vec<Option<PaintPolys>>,
+    lots: Option<PaintPolys>,
+    pads: Option<PaintPolys>,
+    has_roads: bool,
+    simple: bool,
+    pavement: Vec<(usize, Array2<u8>)>,
+}
+
+#[pymethods]
+impl PaintLayers {
+    #[new]
+    #[pyo3(signature = (x0, y0, size, style, roads=None, islands=None, corners=None, fields=None, golf=None,
+                        lots=None, pads=None, has_roads=false, simple=false, pavement=None))]
+    fn new<'py>(x0: f64, y0: f64, size: f64, style: PyRef<'py, PaintStyle>, roads: Option<PyRef<'py, PaintRoads>>,
+                islands: Option<PyRef<'py, PaintPolys>>, corners: Option<PyRef<'py, PaintPolys>>,
+                fields: Option<PyRef<'py, PaintFields>>, golf: Option<Vec<Option<PyRef<'py, PaintPolys>>>>,
+                lots: Option<PyRef<'py, PaintPolys>>, pads: Option<PyRef<'py, PaintPolys>>, has_roads: bool,
+                simple: bool, pavement: Option<Vec<(usize, PyReadonlyArray2<'py, u8>)>>) -> PyResult<Self> {
+        if !(size > 0.) || golf.as_ref().is_some_and(|g| g.len() > 4) {
+            return Err(pyo3::exceptions::PyValueError::new_err("paint: invalid size or golf layers"));
+        }
+        let golf = golf.unwrap_or_default().iter().map(|p| p.as_deref().cloned()).collect();
+        let pavement = pavement.unwrap_or_default().iter().map(|(k,m)| (*k, m.as_array().to_owned())).collect();
+        Ok(Self { area: (x0,y0,size), style: (*style).clone(), roads: roads.as_deref().cloned(),
+                  islands: islands.as_deref().cloned(), corners: corners.as_deref().cloned(),
+                  fields: fields.as_deref().cloned(), golf, lots: lots.as_deref().cloned(), pads: pads.as_deref().cloned(),
+                  has_roads, simple, pavement })
     }
-    let sq = Sq { x0, y0, size, w: src.shape()[1], h: src.shape()[0] };
-    let st: &PaintStyle = &style;
-    let (rd, isl, cor, fl, lt, pd) = (roads.as_deref(), islands.as_deref(), corners.as_deref(), fields.as_deref(),
-                                      lots.as_deref(), pads.as_deref());
-    let gl: Vec<Option<&PaintPolys>> = golf.as_ref().map(|g| g.iter().map(|x| x.as_deref()).collect()).unwrap_or_default();
-    if gl.len() > 4 {
-        return Err(pyo3::exceptions::PyValueError::new_err("paint_photo: four golf layers at most"));
+
+    fn paint<'py>(&self, py: Python<'py>, rgb: PyReadonlyArray3<'py, u8>) -> PyResult<Bound<'py, PyArray3<u8>>> {
+        let a = rgb.as_array();
+        self.validate(a.dim())?;
+        Ok(py.detach(|| self.apply(a.to_owned())).into_pyarray(py))
     }
-    let mut img = src.to_owned();
-    let out = py.detach(move || {
-        if sq.w == 0 || sq.h == 0 {
-            return img;
+}
+
+impl PaintLayers {
+    pub(crate) fn validate(&self, (h,w,c): (usize,usize,usize)) -> PyResult<()> {
+        if c != 3 || self.pavement.iter().any(|(k,m)| *k >= self.style.colors.nrows() || m.dim() != (h,w)) {
+            return Err(pyo3::exceptions::PyValueError::new_err("paint: invalid RGB or pavement mask"));
         }
-        if !simple {
-            if let Some(f) = fl {
-                step_fields(&mut img, &sq, f, st);
-            }
-            step_golf(&mut img, &sq, st, &gl);
-            if let Some(l) = lt {
-                step_pads(&mut img, &sq, l, st);
-            }
-            if let Some(p) = pd {
-                step_pads(&mut img, &sq, p, st);
-            }
+        Ok(())
+    }
+
+    pub(crate) fn apply(&self, mut img: Array3<u8>) -> Array3<u8> {
+        use crate::paintpar::timed;
+        let (x0,y0,size) = self.area;
+        let (h,w,_) = img.dim();
+        let sq = Sq { x0, y0, size, w, h };
+        let st = &self.style;
+        if img.is_empty() { return img; }
+        if !self.simple {
+            if let Some(f) = &self.fields { timed(0, || step_fields(&mut img, &sq, f, st)); }
+            let golf: Vec<_> = self.golf.iter().map(Option::as_ref).collect();
+            timed(1, || step_golf(&mut img, &sq, st, &golf));
+            if let Some(p) = &self.lots { timed(2, || step_pads(&mut img, &sq, p, st)); }
+            if let Some(p) = &self.pads { timed(3, || step_pads(&mut img, &sq, p, st)); }
         }
-        if !has_roads {
-            return img;
+        if !self.has_roads { return img; }
+        if !self.simple {
+            if let Some(p) = &self.islands { timed(4, || step_islands(&mut img, &sq, p, st)); }
         }
-        if !simple {
-            if let Some(p) = isl {
-                step_islands(&mut img, &sq, p, st);
-            }
+        let before = (!self.simple && self.corners.is_some()).then(|| timed(6, || img.clone()));
+        if let Some(r) = &self.roads {
+            let masks: Vec<_> = self.pavement.iter().map(|(k,m)| (*k,m.view())).collect();
+            timed(5, || step_roads(&mut img, &sq, r, st, &masks));
         }
-        let filled = if simple { None } else { Some(img.clone()) };
-        if let Some(r) = rd {
-            step_roads(&mut img, &sq, r, st);
-        }
-        if let (Some(p), Some(before)) = (cor, filled.as_ref()) {
-            step_corners(&mut img, before, &sq, p, st);
-        }
+        if let (Some(p), Some(before)) = (&self.corners, before) { timed(6, || step_corners(&mut img, &before, &sq, p, st)); }
         img
-    });
-    Ok(out.into_pyarray(py))
+    }
 }
 
 /// Tests: Pillow's polygon fill (ImageDraw.polygon(xy, fill=255) on a w x h "L" image) and wide lines (ImageDraw.line(xy,
@@ -973,6 +1060,7 @@ pub fn pil_raster<'py>(py: Python<'py>, w: usize, h: usize, xy: PyReadonlyArray2
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PaintStyle>()?;
+    m.add_class::<PaintLayers>()?;
     m.add_class::<PaintRoads>()?;
     m.add_class::<PaintPolys>()?;
     m.add_class::<PaintFields>()?;

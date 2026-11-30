@@ -41,6 +41,7 @@ import time
 
 import apppaths
 import gameinstall
+from localization import configure as configure_locale, t
 
 FROZEN = getattr(sys, "frozen", False)
 ROOT = getattr(sys, "_MEIPASS", None) or os.path.dirname(os.path.abspath(__file__))
@@ -124,8 +125,8 @@ def support_notice(multiplayer=False):
     """Where to get help (the BeamMP team, 2026-10-27: players kept asking them about BeamNG.Earth): the Discord once at
     every start; once BeamMP is up, what it means for multiplayer (said once each: the user, 2026-10-27)."""
     if not multiplayer:
-        say("Join the TGForever Discord to chat, get help, report bugs or help develop")
-        say(f"the mod: {DISCORD}")
+        say(t("launcher.support.line1"))
+        say(t("launcher.support.line2", url=DISCORD))
         return
     _out("")
     _out("  " + "=" * 78)
@@ -165,7 +166,7 @@ def problem(msg, hint=None):
     """Something that stops the start: set apart, with what to do about it."""
     import textwrap
     _out("")
-    _out("  Problem: " + "\n           ".join(textwrap.wrap(msg, 78)))
+    _out("  " + t("launcher.problem.prefix", message="\n           ".join(textwrap.wrap(msg, 78))))
     if hint:
         for line in textwrap.wrap(hint, 78):
             _out(f"           {line}")
@@ -197,6 +198,36 @@ def cache_dir_arg(given, dd=None):
     return path if isinstance(path, str) and path else None
 
 
+def pick_cache_dir(given, extra, dd=None):
+    """The download cache the server will use, without saving anything (cache_dir_arg saves), by the server's own
+    rules (overturepick.cache_dir_of: the last --cache-dir in its options, relative to its folder ROOT), else
+    --cache-dir (given), else the saved folder, else the server's default."""
+    import overturepick
+    default = apppaths.default_cache_dir()
+    if given is not None and given.strip().lower() not in ("", "default"):
+        default = os.path.abspath(os.path.expanduser(given.strip().strip('"')))
+    elif given is None:
+        saved = app_settings(dd).get("cacheDir")
+        if isinstance(saved, str) and saved:
+            default = saved
+    return overturepick.cache_dir_of(extra, default, ROOT)
+
+
+def overture_pick(args):
+    """The map data's Overture release for this app session (server/overturepick.py), decided once: started now, in a
+    thread of its own, while the start goes on; the first server start takes it (waiting overturepick.PICK_S from now
+    at most) and every restart gets the same. None when it cannot be made (the server's own default then)."""
+    try:
+        sys.path.insert(0, os.path.join(ROOT, "server"))
+        import overturepick
+        extra = args.extra[1:] if args.extra[:1] == ["--"] else args.extra
+        return overturepick.Pick(pick_cache_dir(getattr(args, "cache_dir", None), extra),
+                                 offline="--offline" in extra)
+    except Exception as e:              # (never in the way of a start)
+        say(f"(map data release: the build's own: {type(e).__name__}: {e})")
+        return None
+
+
 def clear_cache(extra):
     """--clear-cache (GitHub #1081: deleting the cache's many small files took a player very long): the download cache
     the server is about to use (its --cache-dir in extra, else the default) moved aside at once (cache.clear_all); the
@@ -212,15 +243,15 @@ def clear_cache(extra):
         import cache as cachemod
         moved = cachemod.clear_all(path)
     except Exception as e:              # (never in the way of a start)
-        row("Download cache", f"not cleared ({type(e).__name__}: {e})")
+        row(t("launcher.label.downloadCache"), f"not cleared ({type(e).__name__}: {e})")
         return
-    row("Download cache", f"cleared ({len(moved)} folders in {path}; their files are deleted in the background)"
+    row(t("launcher.label.downloadCache"), f"cleared ({len(moved)} folders in {path}; their files are deleted in the background)"
         if moved else f"nothing to clear in {path}")
 
 
 # --- the server -----------------------------------------------------------------------------------
 
-def watch_parent():
+def watch_parent(world_server=False):
     """The server's guard: it ends (with its worker processes) when the launcher that started it is gone, e.g. its
     terminal closed (SIGHUP) or it was killed. A server left behind kept the port, so the next start's server could
     not listen and the game talked to the old one (the user's AppImage, 2026-10-16)."""
@@ -252,7 +283,12 @@ def watch_parent():
                         return True
                 else:
                     try:
-                        result = k32.WaitForSingleObject(h, 0xFFFFFFFF)
+                        if world_server:
+                            result = _srvrestart().wait_parent_or_stop(h)
+                            if result == 1:
+                                return False  # launcher explicitly requested a stop
+                        else:
+                            result = k32.WaitForSingleObject(h, 0xFFFFFFFF)
                         if result == 0:                      # WAIT_OBJECT_0: process exited
                             return True
                         error = ctypes.get_last_error()
@@ -270,9 +306,14 @@ def watch_parent():
         return True
 
     def run():
-        gone()
-        print("[BeamNG.Earth] the launcher is gone: the world server stops", flush=True)
+        if gone():
+            print("[BeamNG.Earth] the launcher is gone: the world server stops", flush=True)
         if IS_WIN:
+            if world_server:
+                cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
+                                           name="server-stop", daemon=True)
+                cleanup.start()
+                cleanup.join(10)  # the existing forced tree cleanup also works with a hung disk
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(os.getpid())], capture_output=True)
         else:
             os.killpg(os.getpgid(0), signal.SIGTERM)
@@ -284,7 +325,7 @@ def watch_parent():
 
 def run_server(argv):
     """In this process: server/earthd.py with argv (the --server mode of the packaged app)."""
-    watch_parent()
+    watch_parent(world_server=True)
     sys.path.insert(0, os.path.join(ROOT, "server"))
     import earthd
     sys.argv = ["earthd"] + argv
@@ -341,6 +382,22 @@ def experimental_env(user_dir, env):
     if ids:
         say("Experimental features on (the settings page): " + ", ".join(ids))
     return ids
+
+
+def ground_source_env(user_dir, env):
+    """The settings page's Ground (srvrestart.apply_ground_source): "Aerial photos" puts BNE_GEN_GROUND=off into env,
+    the server's environment, before it starts; the generated ground (the default) adds nothing. A variable set by
+    hand stays. Read at every server start."""
+    try:
+        import experimental         # (experimental_env put the server folder on the path)
+        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir))
+    except Exception as e:          # (an unreadable file: the default, the generated ground, unless set by hand)
+        off = (env.get("BNE_GEN_GROUND") or "on").strip().lower() in ("off", "0", "no", "false")
+        say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is "
+            + ("from the aerial photos (BNE_GEN_GROUND set by hand)." if off else "generated."))
+        return
+    if env.get("BNE_GEN_GROUND"):
+        say(f"Ground: BNE_GEN_GROUND={env['BNE_GEN_GROUND']}")
 
 
 def _srvrestart():
@@ -409,7 +466,7 @@ class RestartingServer:
                     f"{sr.WINDOW_S / 60:g} minutes; it stays stopped.", "Close the game, then start BeamNG.Earth again.")
             return False
         self.restarts += 1
-        row("World server", "restarting (asked from the game's settings page): the settings are read again")
+        row(t("launcher.label.worldServer"), "restarting (asked from the game's settings page): the settings are read again")
         self._clear_leftovers()
         deadline = time.monotonic() + PORT_FREE_S
         while server_port_busy(self.port) and time.monotonic() < deadline:
@@ -432,7 +489,7 @@ class RestartingServer:
 
     def _follow(self, proc):
         if wait_server_ready(proc, self.log_path, self.port):
-            row("World server", "running again")
+            row(t("launcher.label.worldServer"), t("launcher.server.runningAgain"))
         elif proc.poll() is None or not _srvrestart().wants_restart(proc.poll()):
             problem("the restarted world server did not start listening.",
                     server_start_diagnostic(proc, self.log_path) + f"\nFull startup log: {self.log_path}")
@@ -454,7 +511,7 @@ def restart_extra(own, first):
     return (["--cache-dir", cache] if cache else []) + list(own)
 
 
-def start_server(user_dir, extra, log_path, game_running=None, restart_times=()):
+def start_server(user_dir, extra, log_path, game_running=None, restart_times=(), overture_release=None):
     cmd = [sys.executable] + ([] if FROZEN else [os.path.abspath(__file__)])
     cmd += ["--server", "--user-dir", user_dir] + RECOMMENDED + extra
     if telemetry_on() and "--offline" not in extra:
@@ -476,6 +533,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=())
         if sq:
             env["BNGE_GROUND_SQUARE"] = sq
     experimental_env(user_dir, env)     # the settings page's Experimental switches (server/experimental.py)
+    ground_source_env(user_dir, env)    # ... and its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
     # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
     # alone, not the game, e.g. a heap profiler)
     for kv in os.environ.get("BNGE_SERVER_ENV", "").split():
@@ -484,6 +542,14 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=())
             env[k] = v
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
     restart_env(user_dir, env, restart_times)
+    # Prepare with the actual child environment, including server-only flags,
+    # before its workers can stream. Cached maps also cover --keep-mod/restarts.
+    import cliffstock
+    if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
+        env["BNGE_CACHE_DIR"] = pick_cache_dir(None, extra)
+    cliffstock.prepare_enabled(game_install_dir, user_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
+    if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
+        env["BNGE_OVERTURE_RELEASE"] = overture_release
     kw = {"cwd": ROOT, "env": env}
     if IS_WIN:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
@@ -625,7 +691,7 @@ def wait_server_ready(proc, log_path, port=SERVER_PORT, timeout=SERVER_START_S):
             tail = _startup_tail(log_path)
             phase = _startup_phase(tail)
             if phase and phase != last_phase:
-                row("World server", phase)
+                row(t("launcher.label.worldServer"), phase)
                 last_phase = phase
             for line in tail.splitlines():
                 if not line.startswith(marker):
@@ -649,7 +715,7 @@ def server_up(server, log_path, port, game_started):
     """The world server's start followed (wait_server_ready's steps); one that does not come up stops this start with
     what went wrong (SystemExit)."""
     if wait_server_ready(server, log_path, port):
-        row("World server", "running")
+        row(t("launcher.label.worldServer"), t("launcher.server.running"))
         return
     problem("the world server did not start listening; " + (
         "close the game, then start BeamNG.Earth again." if game_started else "the game was not started."),
@@ -663,9 +729,15 @@ def stop_server(proc):
         proc = proc.proc
     if proc is None or proc.poll() is not None:
         return
-    row("World server", "stopping")
+    row(t("launcher.label.worldServer"), t("launcher.server.stopping"))
     try:
         if IS_WIN:
+            if _srvrestart().request_stop(proc.pid):
+                try:
+                    proc.wait(15)  # server and workers drain their log listeners
+                    return
+                except (OSError, subprocess.TimeoutExpired):
+                    pass
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True, timeout=10)
         else:
             os.killpg(proc.pid, signal.SIGTERM)
@@ -1193,7 +1265,7 @@ def steam_echo(steam_log, alive, until_s=STEAM_WATCH_S, clock=time.monotonic, sl
 def windows_steam_start(win_args=(), meanwhile=None):
     """Windows: the game through Steam (steam://rungameid), watched (steam_handoff). Returns a Popen when it had to be
     started directly after all, else None."""
-    row("Game", "starting through Steam")
+    row(t("launcher.label.game"), t("launcher.game.steam"))
     steam_exe, log_path = windows_steam()
     steam_log = SteamLog(log_path)
 
@@ -1217,7 +1289,7 @@ def windows_steam_start(win_args=(), meanwhile=None):
     if how == "steam":
         steam_echo(steam_log, alive)
     elif how == "direct":
-        row("Game", "started directly")
+        row(t("launcher.label.game"), t("launcher.game.direct"))
     elif how == "none":
         problem("the game did not start: Steam did not start it, and BeamNG.drive's folder was not found to start it "
                 "directly.", "Press Play on BeamNG.drive in Steam: the world server keeps running for it. Next time, "
@@ -1503,20 +1575,20 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
         # Wine / Proton too (the .exe started with protontricks), where Steam's links do not reach Steam
         d = own or (launch.install.root if launch is not None and launch.install else None) or windows_game_dir()
         if d:
-            row("Game", f"starting ({d})")
+            row(t("launcher.label.game"), f"starting ({d})")
             try:
                 return subprocess.Popen([os.path.join(d, "BeamNG.drive.exe")] + win_args, cwd=d)
             except OSError as e:
                 say(f"could not start it ({e}); asking Steam")
     elif build == "proton":
-        row("Game", "starting through Steam (the Windows build, Proton)")
+        row(t("launcher.label.game"), "starting through Steam (the Windows build, Proton)")
         steam_launch(win_args)
         return None
     if not IS_WIN:
         exe = os.path.join(launch.install.root, GAME_EXE_LINUX) if launch is not None and launch.install else \
             linux_game_exe()
         if exe and sandboxed_game(exe):
-            row("Game", "starting through Steam (a Flatpak / snap Steam: without the grass patch)")
+            row(t("launcher.label.game"), "starting through Steam (a Flatpak / snap Steam: without the grass patch)")
             exe = None
         if exe and (steam_running() or own):
             env = clean_env()
@@ -1534,9 +1606,9 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
                     env["BNGEARTH_USER_DIR"] = user_dir
             runtime = steam_runtime(exe)
             env.update(steam_env)       # the launch options' variables (after the patch's: the player's win)
-            row("Game", "starting" + ("  (with the grass patch)" if lib else ""))
+            row(t("launcher.label.game"), t("launcher.server.starting") + ("  (with the grass patch)" if lib else ""))
             if wrapper or steam_opts:
-                row("Steam options", " ".join(wrapper + ["%command%"] + steam_opts))
+                row(t("launcher.label.steamOptions"), " ".join(wrapper + ["%command%"] + steam_opts))
             # -userpath is the folder the game puts its version folder in ("current"): the launcher's user folder is
             # that version folder, so the game gets its parent (a Flatpak Steam's folder, the user's report
             # 2026-10-26 — without it the game made a second "current" in it, without the mod). A player's own
@@ -1559,9 +1631,9 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
                 return proc
             say(f"the direct start ended (code {proc.returncode}); starting the game through Steam instead")
         elif exe:
-            row("Game", "Steam is not running: starting through Steam (without the grass patch; --launch direct "
+            row(t("launcher.label.game"), "Steam is not running: starting through Steam (without the grass patch; --launch direct "
                         "starts the game without Steam)")
-    row("Game", "starting through Steam")
+    row(t("launcher.label.game"), t("launcher.game.steam"))
     steam_launch(win_args if IS_WIN else ())
     return None
 
@@ -1585,7 +1657,7 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         problem("this copy of BeamNG.drive belongs to a Flatpak / snap Steam: it runs only inside that sandbox, "
                 "through Steam.", "Start with --launch steam (or --launch auto).")
         raise SystemExit(1)
-    row("Game", f"starting without Steam ({exe})")
+    row(t("launcher.label.game"), f"starting without Steam ({exe})")
     say("  (Steam's overlay, Steam Input and play time are not there in this mode; --launch steam goes back)")
     if store == "epic":
         say("  (an Epic Games copy: if the game asks you to sign in or closes at once, open the Epic Games Launcher, "
@@ -1611,7 +1683,7 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         kw = {"cwd": os.path.dirname(os.path.dirname(exe)), "env": env, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL, "start_new_session": True}
         if lib:
-            row("Game", "with the grass patch")
+            row(t("launcher.label.game"), "with the grass patch")
     try:
         proc = subprocess.Popen(cmd, **kw)
     except OSError as e:
@@ -1685,6 +1757,64 @@ def watch_game_log(user_dir, since):
     threading.Thread(target=run, name="watch-game-log", daemon=True).start()
 
 
+# The engine patches' status files (tools/gcpatch: Linux; enginepatch.py / enginepatch_terfast.py: Windows), one line
+# "<unix time> ...: <state>" each, written at the game's start and again whenever the BeamNG.Earth level starts. A patch
+# that does not apply (a game update it does not recognise: BeamNG 0.40.6 dropped terfast and texkeep unseen, 2026-11-22)
+# is said here as a problem, not left in a file nobody reads; the mod says it in the game too (enginepatches.lua).
+ENGINE_PATCHES = {"gcpatch": "grass kept across terrain block moves", "texkeep": "faster ground texture updates",
+                  "terfast": "faster terrain block swaps", "dtsmooth": "steady game speed"}
+PATCH_WATCH_S = 600         # s after the game's start the status files are watched (Windows: the attach waits for the game)
+
+
+def patch_state(text, since=None):
+    """(state, message) of a status file's text: "on", "off", "failed" or "none" (no line, or one from before since);
+    the same rules as the mod's enginepatches.classify."""
+    line = (text or "").splitlines()[0] if (text or "").strip() else ""
+    head, sep, msg = line.partition(":")
+    try:
+        t = int(head.split()[0])
+    except (ValueError, IndexError):
+        return "none", None
+    msg = msg.strip()
+    if not sep or (since is not None and t < since - 3):
+        return "none", None
+    low = msg.lower()
+    if any(k in low for k in ("half applied", "not applied", "could not be patched", "no thread")) or \
+            low.startswith("stopped"):
+        return "failed", msg
+    if low.startswith("off"):
+        return "off", msg
+    if low.startswith(("applied", "ready", "stock", "installed", "already applied")):
+        return "on", msg
+    return "failed", msg
+
+
+def watch_patch_status(user_dir, since, names=tuple(ENGINE_PATCHES)):
+    """In the background: each engine patch's first status line of this game start; a failed one is a problem."""
+    def run():
+        left, t0 = set(names), time.time()
+        while left and time.time() - t0 < PATCH_WATCH_S:
+            time.sleep(2)
+            for name in sorted(left):
+                try:
+                    with open(os.path.join(user_dir, "temp", f"beamngEarth_{name}.txt"), errors="replace") as f:
+                        state, msg = patch_state(f.read(), since)
+                except OSError:
+                    continue
+                if state == "none":
+                    continue
+                left.discard(name)
+                if state == "failed":
+                    problem(f"Engine patch {name} ({ENGINE_PATCHES[name]}) is NOT applied: {msg}",
+                            "The game runs without it (it still works; this part can be slower). This BeamNG.drive "
+                            "version is probably newer than this BeamNG.Earth: an update of BeamNG.Earth brings it "
+                            "back. (Status: temp/beamngEarth_%s.txt in the game's user folder.)" % name)
+                else:
+                    row("Engine patch", f"{name}: {state}")
+
+    threading.Thread(target=run, name="watch-patch-status", daemon=True).start()
+
+
 def game_launcher_running():
     """Windows: BeamNG's own launcher (BeamNG.drive.exe, its renderer / launch options window) is open: the game is
     starting, however long the player takes there."""
@@ -1706,7 +1836,7 @@ def wait_for_game(proc, server=None):
     gone_since = dialog_closed_since = first_seen = None
     while True:
         if server is not None and server.poll() is not None:
-            say("The world server stopped. See its log for details; restart BeamNG.Earth to reconnect.")
+            say(t("launcher.server.stopped"))
             return False
         now = time.monotonic()
         direct_alive = proc is not None and proc.poll() is None
@@ -1971,6 +2101,24 @@ def linux_build(force=None):
     return "native", native
 
 
+def game_user_folder():
+    """The game's user folder when one is already there (user_folder without creating the default): the launcher's
+    language follows the game's (localization.game_language); None when none is found."""
+    try:
+        told = apppaths.saved_user_dir()
+        if told:
+            return told
+        if IS_WIN:
+            uf = windows_beamng_ini().get("userFolder")
+            if uf and os.path.isdir(uf):
+                return os.path.join(uf, "current") if os.path.isdir(os.path.join(uf, "current")) else uf
+        import install
+        found = install.candidate_user_dirs()
+        return found[0] if found else None
+    except Exception:       # (a language to show: never a reason to fail the start)
+        return None
+
+
 def user_folder():
     import install
     # (first the folder the game itself said it uses, when it ever differed from ours: the world server saves it,
@@ -2069,6 +2217,8 @@ def prune_old_copies(environ=None):
         import install
         import selfupdate
         selfupdate.note_started_from(environ.get(selfupdate.HANDED_OVER_FROM))
+        if environ.get("APPIMAGE"):
+            selfupdate.clean_leftovers(environ["APPIMAGE"])
         gone = selfupdate.prune_old(install.version())
     except Exception:
         return []
@@ -2078,7 +2228,6 @@ def prune_old_copies(environ=None):
 
 
 HANDOVER_CHECK_S = 5.0          # hand_over: the new copy must still run this long after its start (else: this one)
-UPDATE_TITLE = "BeamNG.Earth update"
 
 
 def update_popup(text, run=None, which=None, windows=None):
@@ -2090,12 +2239,12 @@ def update_popup(text, run=None, which=None, windows=None):
         try:
             import ctypes
             # MB_YESNO | MB_ICONQUESTION | MB_SETFOREGROUND | MB_TOPMOST; IDYES = 6
-            return ctypes.windll.user32.MessageBoxW(None, text, UPDATE_TITLE, 0x4 | 0x20 | 0x10000 | 0x40000) == 6
+            return ctypes.windll.user32.MessageBoxW(None, text, t("launcher.title.update"), 0x4 | 0x20 | 0x10000 | 0x40000) == 6
         except Exception:
             return None
     which, run = which or shutil.which, run or subprocess.run
-    for cmd in (["zenity", "--question", "--title", UPDATE_TITLE, "--text", text, "--no-wrap"],
-                ["kdialog", "--title", UPDATE_TITLE, "--yesno", text]):
+    for cmd in (["zenity", "--question", "--title", t("launcher.title.update"), "--text", text, "--no-wrap"],
+                ["kdialog", "--title", t("launcher.title.update"), "--yesno", text]):
         if not which(cmd[0]):
             continue
         try:
@@ -2136,7 +2285,7 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
     the same as the in-game "Update now") and starts it instead. True when the new copy was started. Offline, up to
     date, a source copy, --no-update-check or nowhere to ask: False and nothing asked."""
     packaged = (FROZEN or bool(os.environ.get("APPIMAGE"))) if packaged is None else packaged
-    if getattr(args, "no_update_check", False) or not packaged:
+    if getattr(args, "no_update_check", False) or not packaged or os.environ.get("BNE_UPDATER_RESTARTED"):
         return False
     try:
         sys.path.insert(0, os.path.join(ROOT, "server"))
@@ -2151,34 +2300,75 @@ def update_at_start(args, ask=input, popup=update_popup, packaged=None, check=No
         return False
     if not got:
         return False
-    row("Update", f"BeamNG.Earth {got['latest']} is out (you have {got['current']})")
-    yes = popup(f"BeamNG.Earth {got['latest']} is out (you have {got['current']}).\n\n"
-                "Install it now, before the game starts?\n\n"
-                "Yes downloads it and starts the new version.\nNo starts this version.")
+    row(t("launcher.label.update"), t("launcher.update.available", latest=got["latest"], current=got["current"]))
+    yes = popup(t("launcher.update.question", latest=got["latest"], current=got["current"]))
     if yes is None:
         if not (sys.stdin and sys.stdin.isatty()):
             return False
         try:
-            yes = ask("Install it now, before the game starts? [Y/n] ").strip().lower() in ("", "y", "yes")
+            yes = ask(t("launcher.update.prompt")).strip().lower() in ("", "y", "yes", "t", "tak")
         except (EOFError, OSError, KeyboardInterrupt):
             return False
     if not yes:
-        say("Starting this version. (The game offers the update too: Settings, About.)")
+        say(t("launcher.update.keep"))
         return False
 
     def progress(done, total):
         if total:
-            _out(f"\r  Downloading... {done * 100 // total}% ({done >> 20} of {total >> 20} MB)")
+            _out("\r  " + t("launcher.update.progress", percent=done * 100 // total, done=done >> 20, total=total >> 20))
 
     try:
-        version, _ = (download or selfupdate.download)(net, current, None, progress)
+        version, new_path = (download or selfupdate.download)(net, current, None, progress)
     except Exception as e:              # selfupdate.UpdateError or anything else: this version starts
         say()
-        problem(f"The update could not be downloaded: {e}", "Starting this version instead.")
+        problem(t("launcher.update.failure", error=str(e)), t("launcher.update.current"))
         return False
     say()
-    row("Update", f"BeamNG.Earth {version} downloaded")
+    row(t("launcher.label.update"), t("launcher.update.downloaded", version=version))
+    replaced = False
+    if not IS_WIN and asset_is_appimage():
+        try:
+            replaced = os.path.realpath(new_path) == os.path.realpath(os.environ.get(selfupdate.APP_PATH_ENV) or "")
+        except Exception:
+            replaced = False
+    if replaced:                        # (Linux: this AppImage's file was replaced in place: run the file again)
+        return (start or start_replaced)(new_path)
     return (start or hand_over)()
+
+
+def asset_is_appimage():
+    try:
+        import selfupdate
+        return selfupdate.asset_suffix(selfupdate.packaged_path()) == ".AppImage"
+    except Exception:
+        return False
+
+
+def start_replaced(path):
+    """The AppImage at path (the verified real path download() returned) was replaced in place by an update: start that
+    file, by its absolute path, with these arguments instead of this running copy. A copy started so does not update and
+    restart again (RESTARTED_ENV). True when it was started (and stays up for HANDOVER_CHECK_S)."""
+    import selfupdate
+    path = os.path.realpath(path)
+    if not os.path.isabs(path) or not os.path.isfile(path) or not os.access(path, os.X_OK):
+        problem(f"The updated BeamNG.Earth could not be started ({path}).", "Starting this version instead.")
+        return False
+    print(f"Starting the updated BeamNG.Earth: {os.path.basename(path)}", flush=True)
+    env = clean_env()
+    env[selfupdate.RESTARTED_ENV] = "1"
+    try:
+        proc = subprocess.Popen([path] + sys.argv[1:], env=env, cwd=os.path.dirname(path), start_new_session=True)
+    except OSError as e:
+        problem(f"The updated BeamNG.Earth could not be started ({e}).", "Starting this version instead.")
+        return False
+    try:
+        code = proc.wait(timeout=HANDOVER_CHECK_S)
+    except subprocess.TimeoutExpired:
+        return True
+    if code == 0:
+        return True
+    problem(f"The updated BeamNG.Earth closed right after starting ({code}).", "Starting this version instead.")
+    return False
 
 
 def beammp_wait_seconds(value):
@@ -2197,6 +2387,14 @@ def main():
         ensure_ca_certs()
         run_addon(sys.argv[2:])
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "--check-numpy":
+        # (the release build's check: numpy imports with its AVX-512 targets held back, warnings as errors:
+        # server/npyguard.py)
+        sys.path.insert(0, os.path.join(ROOT, "server"))
+        import npyguard
+        ok, msg = npyguard.self_check()
+        print(("ok: " if ok else "FAILED: ") + msg, flush=True)
+        sys.exit(0 if ok else 1)
     if len(sys.argv) > 1 and sys.argv[1] == "--server":
         # (not tee_log: its output goes to server.log already. Teed, every line of the server's log was written a second
         # time into launcher.log, flushed line by line, and the launcher's own lines were trimmed out of it within a
@@ -2206,9 +2404,12 @@ def main():
         return
     tee_log()
     ensure_ca_certs()
-    if len(sys.argv) > 1 and sys.argv[1] == "--world-cache":
-        from tools import world_cache
-        raise SystemExit(world_cache.main(sys.argv[2:]))
+    try:                                # (the server and everything else this starts learn the AppImage's real path,
+        sys.path.insert(0, os.path.join(ROOT, "server"))    # set afresh: an inherited value is never kept)
+        import selfupdate
+        selfupdate.note_app_path()
+    except Exception:
+        os.environ.pop("BNE_APP_PATH", None)
     if hand_over():
         return
     prune_old_copies()
@@ -2257,7 +2458,10 @@ def main():
     ap.add_argument("--no-update-check", action="store_true",
                     help="do not ask GitHub for a newer BeamNG.Earth before the game starts")
     ap.add_argument("extra", nargs=argparse.REMAINDER, help="after --: more options for the server")
+    ap.add_argument("--language", metavar="LOCALE", help="launcher language (default: the game's language, else the "
+                                                          "system's)")
     args = ap.parse_args()
+    configure_locale(args.language, game=game_user_folder())
     if IS_WIN:
         windows_console()
     elif not (sys.stdout and sys.stdout.isatty()):
@@ -2278,14 +2482,14 @@ def main():
         pass
     except SystemExit as e:
         if e.code not in (None, 0) and own_window():
-            pause("Press Enter to close this window.")
+            pause(t("launcher.close"))
         raise
     except Exception:
         import traceback
         traceback.print_exc()
         if own_window():
-            problem("BeamNG.Earth stopped with an error (above).")
-            pause("Press Enter to close this window.")
+            problem(t("launcher.fatal"))
+            pause(t("launcher.close"))
         sys.exit(1)
 
 
@@ -2304,14 +2508,14 @@ def choose_game(installs, ask=None):
     """Several copies (or --choose-game): the player picks one, or another folder (M); kept (app.json gameDir). Returns
     the folder chosen, or None (no console to ask in, or nothing chosen)."""
     ask = ask or input
-    say("Which copy of BeamNG.drive should BeamNG.Earth start?")
+    say(t("launcher.game.pick"))
     for i, inst in enumerate(installs, 1):
         say(f"  {i}. {inst.label()}")
-    say("  M. another folder")
+    say(t("launcher.game.otherFolder"))
     span = f"1-{len(installs)}, M" if installs else "M"
     for _ in range(3):
         try:
-            a = (ask(f"  Your choice [{span}]: ") or "").strip().lower()
+            a = (ask(t("launcher.game.choice", span=span)) or "").strip().lower()
         except (EOFError, OSError):
             return None
         if a == "m":
@@ -2319,9 +2523,9 @@ def choose_game(installs, ask=None):
         if a.isdigit() and 1 <= int(a) <= len(installs):
             root = installs[int(a) - 1].root
             if apppaths.set_game_dir(root):
-                say(f"  Using {root} (from now on; --choose-game asks again).")
+                say(t("launcher.game.useInstall", path=root))
                 return root
-        say("  (a number from the list, or M)")
+        say(t("launcher.game.chooseNumber"))
     return None
 
 
@@ -2331,7 +2535,7 @@ def ask_launch_mode(inst, ask=None):
         return
     ask = ask or input
     try:
-        a = (ask("  Start it [S]team (Steam's overlay, Steam Input, play time) or [D]irectly, without Steam? [S/d]: ")
+        a = (ask(t("launcher.game.launchMode"))
              or "").strip().lower()
     except (EOFError, OSError):
         return
@@ -2345,7 +2549,7 @@ def resolve_launch(args, user_dir, build, can_ask=True, ask=None):
     given = getattr(args, "launch", None)
     if given:
         apppaths.set_launch_mode(given)
-        row("Launch", f"{given} (kept for the next starts; --launch auto goes back to the default)")
+        row(t("launcher.label.launch"), f"{given} (kept for the next starts; --launch auto goes back to the default)")
     gamescope = not IS_WIN and under_gamescope()
     can_ask = can_ask and not gamescope         # (Game Mode: no console; the start as before)
     build_name = "proton" if build == "proton" else "windows" if IS_WIN else "native"
@@ -2362,10 +2566,10 @@ def resolve_launch(args, user_dir, build, can_ask=True, ask=None):
                 ask_launch_mode(pick, ask)
         elif installs:
             pick = installs[0]
-            row("Game", f"nothing chosen: using {pick.root} this time (--choose-game asks again)")
+            row(t("launcher.label.game"), f"nothing chosen: using {pick.root} this time (--choose-game asks again)")
     elif len(installs) > 1:
         pick = installs[0]
-        row("Game", f"{len(installs)} copies of BeamNG.drive found, none chosen: using {pick.root} (start the app "
+        row(t("launcher.label.game"), f"{len(installs)} copies of BeamNG.drive found, none chosen: using {pick.root} (start the app "
                     "with --choose-game in a console to pick)")
     elif installs:
         pick = installs[0]
@@ -2378,7 +2582,7 @@ def resolve_launch(args, user_dir, build, can_ask=True, ask=None):
     launch = gameinstall.Launch(pick, build_name, gameinstall.user_base(user_dir), chosen, mode,
                                 gameinstall.launch_exe(pick, mode, IS_WIN), note)
     if pick:
-        row("Game copy", f"{pick.label()}, {LAUNCH_TEXT[mode]}")
+        row(t("launcher.label.gameCopy"), f"{pick.label()}, {LAUNCH_TEXT[mode]}")
     if note:
         say(f"  ({note})")
     return launch
@@ -2392,12 +2596,12 @@ def ask_game_dir(ask=None, searched=True):
         say("BeamNG.drive was not found (Steam's libraries, BeamNG's own records" +
             (", the Epic Games Launcher)." if IS_WIN else ")."))
     exe = "BeamNG.drive.exe" if IS_WIN else "BinLinux/BeamNG.drive.x64"
-    d = apppaths.ask_path(f"Where is BeamNG.drive installed? (the folder with {exe})", "folder",
+    d = apppaths.ask_path(t("launcher.game.pickFolder", program=exe), "folder",
                           apppaths.set_game_dir, ask=ask, say=say)
     if d:
-        say(f"  Using {d} (from now on; --game-dir PATH or --choose-game changes it, --game-dir default forgets it).")
+        say(t("launcher.game.useFolder", path=d))
     else:
-        say("  Not set: the game is started through Steam.")
+        say(t("launcher.game.noFolder"))
     return d
 
 
@@ -2408,22 +2612,22 @@ def beammp_install(user_dir, dd, ask=None):
     launcher's path, or None."""
     import bmplaunch
     ask = ask or input
-    say("BeamMP (multiplayer: play on BeamNG.Earth servers with other players) is not installed.")
-    question = ("  Install the official BeamMP launcher now (a few MB from GitHub)?" if IS_WIN else
-                "  Build BeamMP's launcher from its source now (a few minutes, once)?")
+    say(t("launcher.multiplayer.install"))
+    question = (t("launcher.multiplayer.installWindows") if IS_WIN else
+                t("launcher.multiplayer.buildLinux"))
     try:
-        answer = ask(question + " [Y]es / [N]o / [D]on't ask again / [H]ave it already: ")
+        answer = ask(question + t("launcher.multiplayer.installChoices"))
     except (EOFError, OSError):
         return None                         # (no console to ask in: asked next time)
     answer = (answer or "").strip().lower()
     if answer in ("h", "have", "have it", "have it already"):
         # (a player's own launcher in a folder of their own: they did not want a second one, Discord 2026-10-24)
-        exe = apppaths.ask_path(f"Where is your BeamMP launcher ({bmplaunch.EXE}, or its folder)?", "file",
+        exe = apppaths.ask_path(t("launcher.multiplayer.pickLauncher", program=bmplaunch.EXE), "file",
                                 lambda p: bmplaunch.remember(dd, p), ask=ask, say=say, name=bmplaunch.EXE)
         if exe:
-            say(f"  Using {exe} (from now on; --beammp-launcher PATH changes it).")
+            say(t("launcher.multiplayer.useLauncher", path=exe))
         else:
-            say(f"  No {bmplaunch.EXE} there: asked again next time (or start with --beammp-launcher PATH).")
+            say(t("launcher.multiplayer.noLauncher", program=bmplaunch.EXE))
         return exe
     if answer in ("d", "don't", "dont", "never"):
         bmplaunch.set_on_launch(user_dir, False)
@@ -2431,7 +2635,7 @@ def beammp_install(user_dir, dd, ask=None):
         say("  in the game: Pause menu, Mods, BeamNG.Earth.")
         return None
     if answer in ("n", "no"):
-        say("  Not installed this time.")
+        say(t("launcher.multiplayer.skipInstall"))
         return None
     import install
     ua = f"BeamNG.Earth/{install.version()}"
@@ -2453,10 +2657,10 @@ def beammp_up(user_dir, build, args, launch=None):
     if getattr(args, "no_beammp", False):
         return None
     if under_wine() or (not IS_WIN and build == "proton"):
-        row("Multiplayer", "BeamMP not started with the Windows build under Proton / Wine (start it yourself)")
+        row(t("launcher.label.multiplayer"), "BeamMP not started with the Windows build under Proton / Wine (start it yourself)")
         return None
     if bmplaunch.running():
-        row("Multiplayer", "BeamMP is already running")
+        row(t("launcher.label.multiplayer"), t("launcher.multiplayer.running"))
         return None
     dd = data_dir()
     own = apppaths.saved_game_dir()
@@ -2465,11 +2669,11 @@ def beammp_up(user_dir, build, args, launch=None):
     if not IS_WIN and outside:
         # (BeamMP's launcher looks for the game in Steam's libraries only on Linux, and has no option for a folder; it
         # does not need Steam running: a Steam library's copy started without Steam still has multiplayer)
-        row("Multiplayer", "BeamMP not started: on Linux BeamMP needs BeamNG.drive in a Steam library for now (its "
+        row(t("launcher.label.multiplayer"), "BeamMP not started: on Linux BeamMP needs BeamNG.drive in a Steam library for now (its "
                            "launcher finds the game only there). Single player works as usual.")
         return None
     if not bmplaunch.on_launch(user_dir, dd):
-        row("Multiplayer", "BeamMP not started (turned off: BeamNG.Earth settings, \"Start BeamMP with BeamNG.Earth\")")
+        row(t("launcher.label.multiplayer"), "BeamMP not started (turned off: BeamNG.Earth settings, \"Start BeamMP with BeamNG.Earth\")")
         return None
     if getattr(args, "beammp_launcher", None):
         if bmplaunch.remember(dd, args.beammp_launcher):
@@ -2485,30 +2689,30 @@ def beammp_up(user_dir, build, args, launch=None):
     if exe and not IS_WIN:
         too_old = bmplaunch.system_too_old(exe)
         if too_old:
-            row("Multiplayer", f"BeamMP cannot start: {too_old}")
+            row(t("launcher.label.multiplayer"), f"BeamMP cannot start: {too_old}")
             return None
     if not exe:
-        row("Multiplayer", "BeamMP not installed")
+        row(t("launcher.label.multiplayer"), t("launcher.multiplayer.notInstalled"))
         return None
     log_path = os.path.join(dd, "logs", "beammp-launcher.log")
     proc = bmplaunch.start(exe, user_dir, log_path,
                            user_path=bool(IS_WIN and launch is not None and launch.mode == "direct"))
     timeout = getattr(args, "beammp_wait", 30.0)
     try:
-        row("Multiplayer", f"starting BeamMP (up to {timeout:g}s; --no-beammp skips this) ...")
+        row(t("launcher.label.multiplayer"), f"starting BeamMP (up to {timeout:g}s; --no-beammp skips this) ...")
         ready = bmplaunch.wait_ready(proc, timeout=timeout)
     except BaseException:
         bmplaunch.stop(proc)
         raise
     if not ready:
         bmplaunch.stop(proc)
-        row("Multiplayer", f"BeamMP did not become ready; continuing in single player. "
+        row(t("launcher.label.multiplayer"), f"BeamMP did not become ready; continuing in single player. "
                            f"Use --beammp-wait for a longer wait, or --no-beammp to skip it. "
                            f"Logs: {log_path}; {os.path.join(os.path.dirname(exe), 'Launcher.log')}")
         return None
     try:
         version = bmplaunch.log_version(bmplaunch.read_log(log_path, exe))
-        row("Multiplayer", f"BeamMP{' v' + version if version else ''} ready: in the game, Multiplayer, then a server "
+        row(t("launcher.label.multiplayer"), f"BeamMP{' v' + version if version else ''} ready: in the game, Multiplayer, then a server "
             "running BeamNG.Earth")
         support_notice(multiplayer=True)
     except BaseException:
@@ -2543,6 +2747,7 @@ def run(args):
     import install
     title(f"BeamNG.Earth {install.version()}")
     support_notice()
+    pick = overture_pick(args)          # (decided while the start goes on; every server of this session gets it)
     if update_at_start(args):           # the new copy runs now (in its own window)
         return
     memory_notice()                     # (8 GB or less: what to expect; never stops the start)
@@ -2562,7 +2767,7 @@ def run(args):
         # launch option from steam")
         own = steam_user_path(steam_launch_options())
         if own and not apppaths.same_dir(own, user_dir):
-            row("Game folder", f"{own}  (your Steam launch options' -userpath)")
+            row(t("launcher.label.gameFolder"), f"{own}  (your Steam launch options' -userpath)")
             user_dir = own
     steam_args = ({}, [], [])
     if not IS_WIN:
@@ -2570,21 +2775,21 @@ def run(args):
         if line:
             steam_args = split_launch_options(line)
             if any(steam_args):
-                row("Steam options", line)
+                row(t("launcher.label.steamOptions"), line)
         gpu_env, gpu_note = gpu_plan(args.gpu, environ=dict(os.environ, **steam_args[0]))
         if gpu_env:
             os.environ.update(gpu_env)      # the server inherits them too (its own GPU work: earthfast's compute)
         if gpu_note:
             row("GPU", gpu_note)
-    row("Game folder", user_dir + ("  (the Windows build, Proton)" if build == "proton" else "")
+    row(t("launcher.label.gameFolder"), user_dir + ("  (the Windows build, Proton)" if build == "proton" else "")
         + (f"  (Steam compatibility tool: {tool})" if tool else ""))       # (which was read: GitHub #56)
     running = game_still_running()
     if getattr(args, "game_dir", None):
         if args.game_dir.strip().strip('"').lower() == "default":
             apppaths.set_game_dir("default")
-            row("Game", "found as before (the chosen folder forgotten)")
+            row(t("launcher.label.game"), "found as before (the chosen folder forgotten)")
         elif apppaths.set_game_dir(args.game_dir):
-            row("Game", f"{apppaths.saved_game_dir()} (kept for the next starts)")
+            row(t("launcher.label.game"), f"{apppaths.saved_game_dir()} (kept for the next starts)")
         else:
             say(f"  --game-dir: BeamNG.drive is not in {args.game_dir}")
     # the copy and the launch mode, before anything starts (gameinstall.py; asks when several copies are found)
@@ -2596,18 +2801,18 @@ def run(args):
         status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running)
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
         reload_game = running and status in ("updated", "installed", "enabled")
-        row("Mod", {"current": "up to date", "enabled": "turned back on", "updated": "updated",
-                    "installed": "installed", "kept": "kept the installed copy"}.get(status, status or ""))
+        row(t("launcher.label.mod"), {"current": t("launcher.mod.current"), "enabled": t("launcher.mod.enabled"), "updated": t("launcher.mod.updated"),
+                    "installed": t("launcher.mod.installed"), "kept": t("launcher.mod.kept")}.get(status, status or ""))
         # the sky's haze from above the atmosphere (the 3D map from orbit; skypatch.py): from the game's own shader
         try:
             import skypatch
             sky = skypatch.apply(game_install_dir(), os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
                                  os.path.join(apppaths.data_dir(), "skypatch"), user_dir)
             if sky == "patched":
-                row("Sky", "the view from orbit fixed (two lines of the game's sky shader; original kept; the game "
+                row(t("launcher.label.sky"), "the view from orbit fixed (two lines of the game's sky shader; original kept; the game "
                            "builds its shaders again once)")
         except Exception as e:      # (never in the way of a start)
-            row("Sky", f"not patched ({type(e).__name__}: {e})")
+            row(t("launcher.label.sky"), f"not patched ({type(e).__name__}: {e})")
     extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra
     port_parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     port_parser.add_argument("--port", type=int, default=SERVER_PORT)
@@ -2622,7 +2827,7 @@ def run(args):
             sys.exit(1)
         if cache:
             extra = ["--cache-dir", cache] + extra
-            row("Download cache", cache)
+            row(t("launcher.label.downloadCache"), cache)
     if server_port_busy(port):
         problem(f"another BeamNG.Earth world server is already running (port {port} is in use), maybe "
                 "left over from an earlier start.",
@@ -2636,16 +2841,20 @@ def run(args):
 
     def start():                # (again for the settings page's "Restart world server": the game runs then)
         starts.append(True)
+        rel = pick.release() if pick is not None else None      # (decided at the first start; the same after it)
         if len(starts) == 1:
-            return start_server(user_dir, extra, log_path, game_running=bool(running), restart_times=limiter.times)
+            if rel:
+                row(t("launcher.label.mapData"), f"Overture {rel} ({pick.why})")
+            return start_server(user_dir, extra, log_path, game_running=bool(running), restart_times=limiter.times,
+                                overture_release=rel)
         return start_server(user_dir, restart_extra(own_extra, extra), log_path, game_running=True,
-                            restart_times=limiter.times)
+                            restart_times=limiter.times, overture_release=rel)
     server = RestartingServer(start, port, log_path, limiter=limiter)
     beammp = None
     try:
-        row("World server", "starting")
-        row("Server log", log_path)
-        row("Telemetry", "anonymous, no location: as chosen on the game's welcome page, nothing before that "
+        row(t("launcher.label.worldServer"), t("launcher.server.starting"))
+        row(t("launcher.label.serverLog"), log_path)
+        row(t("launcher.label.telemetry"), "anonymous, no location: as chosen on the game's welcome page, nothing before that "
             "(BNE_TELEMETRY=off turns it off)" if telemetry_on() else "off")
         # The game starts as early as it can (GAME_FIRST): the world server starts beside it, while BeamMP and the game
         # start (the mod connects to it when it listens, and retries until then; the game takes far longer to reach its
@@ -2667,12 +2876,12 @@ def run(args):
         except OSError as e:
             # (multiplayer is optional: a damaged BeamMP launcher folder, WinError 1392 "the file or directory is
             # corrupted and unreadable", stopped the app before the game started, GitHub #282)
-            row("Multiplayer", f"BeamMP not started ({e}); if this repeats, delete the BeamMP-Launcher folder in "
+            row(t("launcher.label.multiplayer"), f"BeamMP not started ({e}); if this repeats, delete the BeamMP-Launcher folder in "
                                "%LOCALAPPDATA% (BeamNG.Earth downloads it again)")
             beammp = None
         if args.no_game:
             say()
-            say("Start BeamNG.drive and pick 'BeamNG.Earth' in Freeroam. Ctrl+C stops the server.")
+            say(t("launcher.game.manualStart"))
             server.wait()
             return
         watch_game_log(user_dir, time.time() - 5)
@@ -2683,18 +2892,22 @@ def run(args):
                         "Open Task Manager (Ctrl+Shift+Esc) > Details, end every BeamNG.drive.x64.exe, then start "
                         "BeamNG.Earth again.")
             if not reload_game:
-                row("Game", "already running")
+                row(t("launcher.label.game"), t("launcher.game.alreadyRunning"))
             elif install.reload_running_game(user_dir):
-                row("Game", "already running: reloaded its Lua so it loads the mod")
+                row(t("launcher.label.game"), "already running: reloaded its Lua so it loads the mod")
             else:
-                row("Game", "already running: it loads the mod on its next start")
+                row(t("launcher.label.game"), "already running: it loads the mod on its next start")
             proc = None
         else:
             if wine:
                 say("(under Wine / Proton: on Linux the AppImage runs the server natively, faster)")
             clear_level_flag(user_dir)
+            started_at = time.time()
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
                               meanwhile=follow_server if early else None, launch=launch)
+            if user_dir and not args.no_gcpatch:
+                # (Linux: the preload library's four; Windows: the launcher's two, attached below)
+                watch_patch_status(user_dir, started_at, ("dtsmooth", "terfast") if IS_WIN else tuple(ENGINE_PATCHES))
         if IS_WIN and not args.no_gcpatch:
             # the Windows game's engine patches, written into its memory once it runs (enginepatch.py: dtsmooth; off
             # with BNGEARTH_DTSMOOTH_WIN=0 or BNGEARTH_DTSMOOTH_OFF=1)
@@ -2715,10 +2928,10 @@ def run(args):
         if early:
             follow_server()
         say()
-        say("In the game: Freeroam > BeamNG.Earth.  Closing the game stops the server.")
+        say(t("launcher.game.freeroam"))
         say()
         if wait_for_game(proc, server):
-            row("Game", "closed")
+            row(t("launcher.label.game"), t("launcher.game.closed"))
     finally:
         if beammp is not None:
             import bmplaunch

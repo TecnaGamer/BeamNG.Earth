@@ -6,7 +6,6 @@ import glob
 import json
 import os
 import re
-import socket
 import sys
 import tempfile
 import types
@@ -49,8 +48,6 @@ def fresh_keys():
         revisit._code.clear()
     import bakepack
     bakepack._switches.clear()
-    import peerwork
-    peerwork._switches.clear()
 
 
 class ChoiceTest(unittest.TestCase):
@@ -119,8 +116,11 @@ class ChoiceTest(unittest.TestCase):
                 self.assertRegex(lua, r"\n  " + sid + r" = \{ kind = 'bool', default = false,")
                 self.assertIn(f"'{sid}'", order)
                 self.assertRegex(js, r'\{ id: "' + sid + r'", type: "bool", default: false,')
-        self.assertRegex(lua, r"M\.VERSION = 3\b")
+        # (3: road signs a real switch; 4: the generated ground the default, srvrestart.GROUND_SOURCE_SINCE)
+        self.assertRegex(lua, r"M\.VERSION = 4\b")
         self.assertEqual(experimental.SINCE_VERSION["roadSigns"], 3)
+        import srvrestart
+        self.assertEqual(srvrestart.GROUND_SOURCE_SINCE, 4)
 
 
 class KeysTest(unittest.TestCase):
@@ -145,7 +145,9 @@ class KeysTest(unittest.TestCase):
                 got = self.keys(experimental.env_for({"version": 3, sid: True, **({needs: True} if needs else {})}))
                 if all(k in revisit.NOT_SWITCHES for k in env):
                     # (an older version shown while this one builds: what is kept is this version's either way)
-                    self.assertEqual(sid, "expStaleRevisit")
+                    # (winter: a live snowstate message only, snow.py; W2's snow is keyed by its specs, snowcover.key_parts)
+                    self.assertIn(sid, ("expStaleRevisit", "expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow",
+                                          "expLocalRoadState"))
                     self.assertEqual(got, base, "not a key")
                 else:
                     self.assertNotEqual(got, base)
@@ -174,8 +176,13 @@ class KeysTest(unittest.TestCase):
             fresh_keys()
             doc = decisions.vkey_doc(dict(versions))
             v1 = decisions.vkey(dict(versions))
-            self.assertEqual(doc["switches"], revisit.switches_key())
+            self.assertEqual(doc["switches"], revisit.plans_switches_key())
         self.assertNotEqual(v0[0], v1[0], "a player with a switch on never reads the archives built with the defaults")
+        # (... unless the switch changes no plan and no fact: revisit.PLAN_NEUTRAL, tests/test_plan_neutral.py)
+        with mock.patch.dict(os.environ, experimental.env_for({"expCatenary": True})):
+            fresh_keys()
+            self.assertIn("BNE_CATENARY", revisit.PLAN_NEUTRAL)
+            self.assertEqual(decisions.vkey(dict(versions))[0], v0[0])
 
     def test_baked_packs_need_the_same_switches(self):
         import bakepack
@@ -201,23 +208,6 @@ class KeysTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"BNE_ROADZ_HK": "off", "BNE_HKDTM": "off", "BNE_BRIDGE_PROFILE": "curve"}):
             fresh_keys()
             self.assertEqual(bakepack._expect_for(MD(), "w1s1")["switches"], e0["switches"])
-
-    def test_helper_refuses_other_switches(self):
-        import peerwork
-        helper = peerwork.Helper.__new__(peerwork.Helper)
-        helper.workers = 1
-        a, b = socket.socketpair()
-        self.addCleanup(a.close)
-        self.addCleanup(b.close)
-        a.settimeout(5)
-        fresh_keys()
-        peerwork.send_msg(a, {"op": "hello", "protocol": peerwork.PROTOCOL, "version": peerwork.version(),
-                              "code": peerwork.code_id(), "switches": "0123456789abcdef"})
-        helper.handle(b, ("127.0.0.1", 0))
-        h, _ = peerwork.recv_msg(a)
-        self.assertFalse(h["ok"])
-        self.assertIn("build switches", h["error"])
-        self.assertEqual(h["switches"], peerwork.switches())
 
     def test_decoded_elevation_mirror(self):
         import dem

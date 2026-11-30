@@ -13,6 +13,8 @@ Defaults: every switch off, as before, and NOTHING added to the environment for 
 variable set is in the cache keys (revisit.code_key / switches_key: the road plans, cell facts, road tiles, blocks;
 decisions.vkey_doc: the shared decision archives, built with the default switches), so an "off" written out would make
 other keys for the same world and lose the archives. A variable already in the environment (set by hand) is kept.
+The switches proven to change no plan and no fact (revisit.PLAN_NEUTRAL, tests/test_plan_neutral.py) are left out of
+the plans' and facts' keys and the archives' (revisit.plans_switches_key): with only those on, the archives still hold.
 """
 import json
 import os
@@ -23,6 +25,40 @@ SETTINGS_FILE = ("settings", "beamngEarth.json")    # (cpupin.MOD_SETTINGS; the 
 FEATURES = (
     ("roadSigns", {"BNE_ROADSIGNS": "on"}, None),                         # roadsigns.ON
     ("expNlRoadSigns", {"BNE_NL_ROADSIGNS": "on"}, "roadSigns"),           # roadsigns.NL_ON (only with ON)
+    # The road revamp's switches as one (the user, 2026-11-17: "if revamped roads arent enabled by default in the dev
+    # builds yet make it a single experemental toggle"); each later revamp switch joins this set, not the page
+    # (BNE_LEVEL_SPACING left out: on the 33-place ride corpus it made perth_915 and a5_underpass worse, 2026-11-17)
+    ("expRoadRevamp", {"BNE_SPEED_TAPERS": "on", "BNE_DECK_K_SPEED": "on",
+                       "BNE_FOOT_CLEAR": "on", "BNE_RAIL_LIFECYCLE": "on", "BNE_RACEWAY_DIG": "on",
+                       "BNE_TUNNEL_ROAD_OVER": "on",
+                       # the ski-ramp fixes (the clearance study's causes 1-3; BNE_UNDER_SPEED left out: no gain)
+                       "BNE_FAST_DECK_ENDS": "on", "BNE_FAST_GAP": "on", "BNE_FAST_DECK_GROUND": "on",
+                       # racetracks without street poles (BNE_POWER_YARDS left out: one open Codex high, feeders
+                       # classified differently by the span and yard tiles)
+                       "BNE_RACEWAY_PROPS": "on",
+                       # railways at roads (the user's reports r61-r64, r80, r92)
+                       "BNE_RAIL_ROAD_FIT": "on", "BNE_RAIL_SEAM_NATURAL": "on",
+                       # road revamp v2, "road shape first" (the user, 2026-11-19: "put them under revamped roads. Have
+                       # that toggle include the latest and what would be the final roads"): vanilla-style cut and fill
+                       # slopes with rocks and wall-foot skirts (P1a), decks that follow the road's curve and bank
+                       # (P1b) and exits off bridges as one deck with their road (P2b, "sheet": builds on P1b's decks),
+                       # (the surface overlay P1c and the new sidewalks P1d moved to their own toggles below, 2026-11-21:
+                       # the wide corpus (193 places) found the overlay alone buried the road surface 2+ cm under terrain
+                       # at Hong Kong and Chicago, and the sidewalks alone added kerb steps at Paris; the user: "Sure go
+                       # ahead" on splitting them out so Revamped roads keeps what clearly helps)
+                       "BNE_BATTER": "vanilla", "BNE_ROADSHAPE": "sheet",
+                       # road surface v3 (2026-11-20: one continuous lane surface for motorways/trunks and their
+                       # bridge decks; beats the sheet decks at all five probe sites, 0 m of parapet in a carriageway)
+                       "BNE_ROADSURF_V3": "surface",
+                       # the road system rewrite (BNE_ROADSYS, bridgerewrite/DESIGN.md; the user, 2026-11-24: "make sure
+                       # the revamped roads toggle uses the updated rewritten roads"): decks from the road system's own
+                       # surface faces with the deck ends' hand-over (M4), the mapped road areas (area:highway) as the
+                       # carriageway edges and the OSM street tags' cross-sections (lanes, cycle, bus, parking strips)
+                       "BNE_ROADSYS": "surface", "BNE_ROADSYS_AREAS": "on", "BNE_ROADSYS_XSEC": "on"}, None),
+                       # (BNE_ROADSYS_TUNNELS, tunnel plan T1, stays out of this setting until its corpus gate passes:
+                       # 2026-11-25 it made 24 of 51 tunnel mouths and 15 of 66 road places worse on drivability)
+    ("expSurfaceOverlay", {"BNE_SURFACE_V2": "on"}, None),                # roadsurf: the second surface layer (P1c)
+    ("expNewSidewalks", {"BNE_SIDEWALK_V2": "on"}, None),                 # sidewalks_v2: town sidewalks (P1d, S5)
     ("expEuScenery", {"BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on"}, None),
     ("expDropRails", {"BNE_DROP_RAILS": "on"}, None),                     # droprails.enabled
     ("expEntranceFlares", {"BNE_ENTRANCE_FLARES": "on"}, None),           # roads.flares_enabled
@@ -31,8 +67,8 @@ FEATURES = (
     ("expRoughDirt", {"BNE_DIRT_BUMP": "1", "BNE_DIRT_BANK": "0.015"}, None),   # grading.DIRT_ROUGH / DIRT_BANK_M
     ("expWearStrips", {"BNE_WEAR_STRIPS": "on"}, None),                   # roadwear.STRIPS_ON
     ("expGradeGuard", {"BNE_GRADE_GUARD": "on"}, None),                   # grading.GUARD_ON
-    ("expPhotoSurface", {"BNE_PHOTO_SURFACE": "1"}, None),                # photosurface.ON
     ("expTerrainBumps", {"BNE_TERRAIN_BUMPS": "on"}, None),               # grading.TERRAIN_BUMPS_ON
+    ("expRoadFollow", {"BNE_ROAD_FOLLOW": "on"}, None),                   # grading.FOLLOW_ON
     ("expCliffWalls", {"BNE_CLIFF_WALLS": "on"}, None),                   # roads.CLIFF_WALLS_ON
     ("expTunnelLids", {"BNE_TUNNEL_LIDS": "on"}, None),                   # tunnellids.ON
     ("expSubseaTunnels", {"BNE_SUBSEA_RELAX": "on"}, None),               # subsea.RELAX
@@ -44,7 +80,20 @@ FEATURES = (
     ("expRailCurves", {"BNE_RAIL_CURVES": "on"}, None),                   # roadsmooth.RAIL_ON
     ("expWatertight", {"BNE_WATERTIGHT": "on"}, None),                    # shells.ON
     ("expCanadaLidar", {"BNE_LIDARBC": "1", "BNE_HRDEM_NEAR": "1"}, None),     # dem.LIDARBC / HRDEM_NEAR
+    # (expGenGround, "Generated ground", left the page on 2026-11-27: the default now, the Graphics page's Ground,
+    # srvrestart.ground_source; an old file's value is ignored, settings.lua RETIRED)
     ("expStaleRevisit", {"BNE_STALE_REVISIT": "on"}, None),               # revisit.STALE_ON (not a key: NOT_SWITCHES)
+    ("expWinter", {"BNE_WINTER": "on"}, None),                            # snow.WINTER / snowcover.ON (not a key)
+    ("expWetRoads", {"BNE_WET_ROADS": "on"}, None),                       # snow.WET_ROADS: rain's wet roads (not a key)
+    # the puddle plan (R1: the rain history in the weather message, weather.PUDDLES_V2; R2 on: the new puddle geometry)
+    ("expPuddlesV2", {"BNE_PUDDLES": "v2"}, None),                        # weather.PUDDLES_V2, roadwear.PUDDLES
+    ("expLeafCycle", {"BNE_LEAF_CYCLE": "on"}, "expWinter"),              # leafcycle.ON: the trees' leaf cycle (not a key)
+    # local weather S1 (snowfield.py): the snow on the ground per 0.25-degree cell by height and aspect, with the
+    # satellites' observed snow cover (not a key: the snow photos are keyed by their tables, snowcover.key_parts)
+    ("expLocalSnow", {"BNE_LOCAL_WEATHER": "snowfield"}, "expWinter"),
+    # the local road state L1 (roadstate.py): the road skins' snow and the mesh roads' wet look per road geotile, by
+    # the tile's own height and aspect (not a key: each skin's levels are in its own key, snowroad.skin_key)
+    ("expLocalRoadState", {"BNE_ROAD_STATE": "local"}, "expWinter"),
 )
 IDS = tuple(f[0] for f in FEATURES)
 # A setting that counts only in a file of this version or newer (settings.lua M.VERSION): the Road signs switch was on

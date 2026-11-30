@@ -100,6 +100,7 @@ class PlazaMeshTest(unittest.TestCase):
         try:
             buildings.roof_photo = lambda *a, **k: calls.append(1)        # (None: nothing on disk)
             looks = blockworker._us_square_looks(FRAME)
+
             self.assertEqual(looks([sq]), [plazas.PAVERS], "unread: grey")
             self.assertEqual(looks([sq]), [plazas.PAVERS])
             self.assertEqual(len(calls), 2, "unread: asked again")
@@ -110,6 +111,20 @@ class PlazaMeshTest(unittest.TestCase):
         finally:
             buildings.roof_photo = orig
             blockworker._us_looks_kept.clear()
+
+    def test_us_looks_brick_region(self):
+        """Report 2 of 2026-11-28 (Broadway Square drawn grey): muted brick (mean 0.46 0.42 0.43, the polygon takes in
+        the cobbled lanes) is brick in an old brick region, grey pavers elsewhere."""
+        class Muted:
+            def colours(self, rings):
+                return np.array([(0.459, 0.416, 0.427)] * len(rings))
+        sq = ring([(10, 10), (60, 10), (60, 40), (10, 40), (10, 10)])
+        brick, grey = (plazas.BRICK, plazas.BRICK_REPEAT_M), plazas.PAVERS
+        self.assertEqual(plazas.us_looks([sq], Muted(), True), [brick])
+        self.assertEqual(plazas.us_looks([sq], Muted(), False), [grey])
+        self.assertEqual(plazas.us_looks([sq], None, True), [grey], "unread stays grey (the WTC)")
+        self.assertEqual(plazas.us_looks([sq], None), [grey])
+        self.assertTrue(plazas.brick_region(39.2817, -76.5929))
 
     def test_off_the_humps(self):
         """The user, 2026-11-11 at the WTC ("the texture mesh is very broken"): the elevation's hump where a building

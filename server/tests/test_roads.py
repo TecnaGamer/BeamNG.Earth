@@ -785,7 +785,7 @@ class BuildTileTest(unittest.TestCase):
         for c in stops:                         # on the approach half, beyond the crosswalk
             a, b = np.array(c["n"][0][:2]), np.array(c["n"][-1][:2])
             self.assertLess(np.hypot(*(b - a)), w)
-        fills = [c for c in chunks if c.get("poly")]
+        fills = [c for c in chunks if c.get("poly") and not c.get("puddle")]     # (not the puddles: roadwear)
         self.assertEqual(len(fills), 4, "the corner asphalt")
         for c in corners:                       # the arc keeps RADIUS from its centre, between the curbs
             arc = c["arc"]
@@ -981,6 +981,145 @@ class BuildTileTest(unittest.TestCase):
                 with open(os.path.join(tmp, "roads_3_1_1.json")) as fh:
                     self.assertEqual(json.load(fh).get("bldNone"), want)
 
+    def test_write_tile_deck_pieces(self):
+        from collections import Counter
+        from pathlib import Path
+        import cdae
+        import roadmesh
+        import roadsys
+
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[270+x, -240, 10+x/40] for x in range(0, 61, 10)])
+        origin = [256., -256., 0.]
+        mesh = roadmesh.deck([chunk], origin)
+
+        def faces(shape):
+            result = Counter()
+            for m in shape["meshes"]:
+                if m["type"] == 0:
+                    a = cdae.mesh_arrays(m)
+                    for start, count, flags in a["primitives"]:
+                        mat = shape["materials"][int(flags) & cdae.PRIM_MATERIAL_MASK]["name"]
+                        idx = a["indices"][start:start+count].reshape(-1, 3)
+                        result.update((mat, face.tobytes()) for face in a["verts"][idx])
+            return result
+
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            def write(switch, revamped):
+                with mock.patch.dict(os.environ, BNE_DECK_PIECES=switch), mock.patch.object(roadsys, "STRUCTURES", revamped):
+                    roads.write_tile(tmp, "/v", 1, 1, -1, [chunk], deck_mesh=mesh)
+                return json.loads((out / "roads_1_1_-1.json").read_bytes())
+
+            legacy = write("off", False)
+            blob = (out / "deck_1_1_-1.cdae").read_bytes()
+            self.assertNotIn("deckCol1", legacy)
+            self.assertEqual(write("on", True), legacy)
+            split = write("on", False)
+            self.assertEqual((out / "deck_1_1_-1.cdae").read_bytes(), blob)
+            self.assertEqual(split["colliders"]["deck"], legacy["colliders"]["deck"])
+            pieces = [k for k in split if k.startswith("deckCol")]
+            self.assertGreater(len(pieces), 1)
+            combined = Counter()
+            for i, what in enumerate(pieces, 1):
+                self.assertEqual(what, f"deckCol{i}")
+                self.assertEqual(split[what]["pos"], origin)
+                shape = cdae.read(out / Path(split[what]["shape"]).name)
+                self.assertIn("Collision-1", shape["names"])
+                combined.update(faces(shape))
+                box, = split["colliders"][what]
+                self.assertGreaterEqual(len(box[6]), 6)
+                self.assertTrue(all(box[0] <= x <= box[3] and box[1] <= y <= box[4]
+                                    for x, y in zip(box[6][::2], box[6][1::2])))
+                self.assertGreater(box[0], origin[0] - 10)
+            self.assertEqual(combined, faces(cdae.decode(blob)))
+
+    def test_overflowing_sloped_ramp_uses_the_local_legacy_hold(self):
+        from pathlib import Path
+        import roadmesh
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[x, 10., x * .05] for x in range(0, 1001, 10)])
+        with tempfile.TemporaryDirectory() as tmp:
+            roads.write_tile(tmp, "/v", 1, 0, 0, [chunk], deck_mesh=roadmesh.deck([chunk], [0., 0., 0.]))
+            data = json.loads(Path(tmp, "roads_1_0_0.json").read_bytes())
+            self.assertNotIn("deckCol1", data)
+            boxes = data["colliders"]["deck"]
+            self.assertGreater(len(boxes), 48)
+            # A reference point 1 m inside the high end of this 5% slab.
+            self.assertTrue(any(b[0] <= 1000 <= b[3] and b[1] <= 10 <= b[4]
+                                and b[2] - 2.5 < 49 < b[2] + 2.2 - .2 for b in boxes))
+
+    def test_piece_write_failure_keeps_only_legacy_deck(self):
+        from pathlib import Path
+        import cdae
+        import roadmesh
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[x, 10., 5.] for x in range(0, 61, 5)])
+        mesh = roadmesh.deck([chunk], [0., 0., 0.])
+        encode = cdae.encode
+        calls = 0
+
+        def fail_second(*args, **kwargs):
+            nonlocal calls
+            if kwargs.get("collision_only"):
+                calls += 1
+                if calls == 2:
+                    raise ValueError("injected second piece failure")
+            return encode(*args, **kwargs)
+
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(cdae, "encode", fail_second):
+            with self.assertLogs("earthd.roads", level="WARNING") as logs:
+                roads.write_tile(tmp, "/v", 1, 0, 0, [chunk], deck_mesh=mesh)
+            self.assertIn("injected second piece failure", " ".join(logs.output))
+            data = json.loads(Path(tmp, "roads_1_0_0.json").read_bytes())
+            self.assertIn("deck", data)
+            self.assertEqual(set(data["colliders"]), {"deck"})
+            self.assertFalse(any(k.startswith("deckCol") for k in data))
+            self.assertFalse(list(Path(tmp).glob("deckCol*.cdae")))
+
+    def test_geotile_deck_piece_pivot_and_relief(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import blockworker
+        import cdae
+        import geotiles
+        import roadmesh
+
+        tile = geotiles.geobox(*geotiles.tile_of(0., 0.))
+        origin = [*tile.box[:2], 0.]
+        chunk = dict(m="road_asphalt_2lane", w=8., tl=1, p=1, deck=True, fixed=True, kr=True,
+                     n=[[origin[0]+20+x, origin[1]+20, 10+x/3] for x in range(0, 61, 10)])
+        product = SimpleNamespace(chunks=[chunk], dmesh=roadmesh.deck([chunk], origin), tmesh=None, rmesh=None,
+                                  bld=None, props=None, wires=None, park=None, fuel=None, guardrail_rows=None,
+                                  garage_sound=[], wells=[], ctx=[], walks_raw=[])
+        with tempfile.TemporaryDirectory() as tmp:
+            path, _, info = blockworker._write_geo_content(tmp, "/v", tile, product)
+            data = json.loads((Path(tmp) / Path(path).name).read_bytes())
+            self.assertIn("deckCol1", info["parts"])
+            independent_pivots = []
+            for what, part in info["parts"].items():
+                if what.startswith("deckCol"):
+                    self.assertTrue(part["col"])
+                    self.assertEqual(part["pivot"], data["deck"]["pivot"])
+                    self.assertEqual(data[what]["pivot"], part["pivot"])
+                    shape = cdae.read(Path(tmp) / Path(data[what]["shape"]).name)
+                    z = np.concatenate([cdae.mesh_arrays(m)["verts"][:, 2] for m in shape["meshes"] if m["type"] == 0])
+                    independent_pivots.append(float(np.median(z)))
+                    self.assertAlmostEqual(part["relief"], float(np.max(abs(z.astype(float) - part["pivot"]))), places=3)
+
+            self.assertGreater(max(independent_pivots) - min(independent_pivots), 5.,
+                               "fixture would misalign pieces if they chose their own median pivots")
+
+            # At this anchor only the taller pieces exceed the collision tolerance.
+            anchor = geodesy.EnuFrame(tile.frame.lat0 + .2, tile.frame.lon0)
+            exact = roads.geo_exact_auto(tile.frame, anchor, info["parts"])
+            pieces = {w for w in info["parts"] if w.startswith("deckCol")}
+            self.assertTrue(pieces.intersection(exact) and pieces.difference(exact))
+            variants = blockworker._geo_exact(1, anchor.lat0, anchor.lon0, *geotiles.tile_of(0., 0.),
+                                              tmp, "/v", exact)
+            self.assertEqual(set(variants), set(exact))
+            self.assertTrue(all((Path(tmp) / Path(path).name).is_file() for path in variants.values()))
+
     def test_collider_boxes_deck(self):
         deck = {"deck": True, "w": 8, "n": [[0, 0, 10], [50, 0, 12]]}
         boxes = roads.collider_boxes(None, [deck, {"w": 6, "n": [[0, 0, 0], [5, 0, 0]]}])
@@ -1016,6 +1155,93 @@ class TrackerTest(unittest.TestCase):
                     await asyncio.sleep(0.01)
         asyncio.run(go())
         return conn, tr, built
+
+    def test_piece_slots_follow_the_connection_capability(self):
+        from itertools import count
+        from pathlib import Path
+        from types import SimpleNamespace
+        import blockworker
+        import geotiles
+        import matslots
+        from test_stale_revisit import _Loop
+
+        for geo in (False, True):
+            for capable in (False, True):
+                with self.subTest(geo=geo, capable=capable), tempfile.TemporaryDirectory() as tmp:
+                    tr = roads.GeoTracker() if geo else roads.Tracker()
+                    conn = FakeConn()
+                    conn.s = SimpleNamespace(out_dir=tmp, vfs_dir="/v", far_format="cdae",
+                                             slot_serial=count(), matslots=matslots.MatSlots("test"))
+                    conn.slot_holds = {}
+                    if capable:
+                        conn.deck_pieces = True
+                    def build(aid, x, y, *args):
+                        key = geotiles.key(x, y)
+                        names = blockworker.geo_names(key) if geo else roads.shape_files(aid, x, y)
+                        name = names["json"] if geo else f"roads_{aid}_{x}_{y}.json"
+                        data = {"chunks": [], "colliders": {"deck": [], "deckCol1": [], "deckCol2": []}}
+                        parts = {}
+                        for w in data["colliders"]:
+                            data[w] = {"pos": [0, 0, 0], "shape": "/v/" + names[w]}
+                            parts[w] = {"pivot": 1., "relief": 1., "col": True}
+                            Path(tmp, names[w]).write_bytes(w.encode())
+                        Path(tmp, names["deckCol3"]).write_bytes(b"previous generation")
+                        Path(tmp, name).write_text(json.dumps(data))
+                        item = ("/v/" + name, 1)
+                        if geo:
+                            exact = f"rx_{aid}_{key}_deckCol2.cdae"
+                            Path(tmp, exact).write_bytes(b"exact")
+                            return {"content": (*item, {"parts": parts}), "exact": {"deckCol2": "/v/" + exact}}
+                        return item
+
+                    def one(*args):
+                        if geo:
+                            args[-3]((0, 0), True, False, "auto")
+                        else:
+                            args[-2]((0, 0))
+                    with mock.patch.object(roads.fast._ef, "road_geo" if geo else "anchor_tiles", one):
+                        tr.on_pose(conn, 1, 0, 0, _Loop(), build, **({"frame": FRAME} if geo else {}))
+                    tr.close()
+                    tile, = conn.sent
+                    data = tile["data"]
+                    disk = json.loads(Path(tmp, Path(tile["path"]).name).read_bytes())
+                    self.assertIn("deck", data)
+                    self.assertEqual("deckCol1" in data, capable)
+                    self.assertEqual("deckCol1" in disk["colliders"], capable)
+                    self.assertEqual("deckCol2" in tile.get("exact", {}), capable and geo)
+                    want = {"deck", "deckCol1", "x:deckCol2" if geo else "deckCol2"} if capable else {"deck"}
+                    self.assertEqual(set(tile["slots"]), want)
+                    self.assertEqual(len(conn.slot_holds), len(want))
+                    if not capable:
+                        self.assertEqual(conn.s.matslots.stats()["made"], 1, "only the deck slot was reserved")
+                    if geo:
+                        self.assertEqual("deckCol1" in tr.info[(0, 0)]["parts"], capable)
+
+    def test_legacy_swap_keeps_path_only_deck_snapshot(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import blockworker
+        import geotiles
+        import staging
+        key = (38595, 49280)
+        names = blockworker.geo_names(geotiles.key(*key))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            server = SimpleNamespace(out_dir=tmp, vfs_dir="/v")
+            data = {"padding": "a" * staging.INLINE_MAX}
+            for part in ("deck", "deckCol1"):
+                (root / names[part]).write_bytes(part.encode())
+                data[part] = {"shape": "/v/" + names[part], "pos": [0,0,0]}
+            (root / names["json"]).write_text(json.dumps(data))
+            item = ("/v/" + names["json"], 1, {"parts": {"deck": {}, "deckCol1": {}}})
+            pre = roads._geo_publish(server, key, True, lambda aid: {"content": item}, 1, deck_pieces=False)
+            path, _, info = pre.res["content"]
+            self.assertIsNone(pre.files[path], "too large to inline")
+            self.assertEqual(set(info["parts"]), {"deck"})
+            (root / names["deck"]).write_bytes(b"later generation")
+            filtered = json.loads((root / Path(path).name).read_bytes())
+            self.assertNotIn("deckCol1", filtered)
+            self.assertEqual((root / Path(filtered["deck"]["shape"]).name).read_bytes(), b"deck")
 
     def test_sends_near_tiles_once(self):
         conn, tr, built = self.run_poses([(1, 0.0, 0.0)])
@@ -1168,7 +1394,17 @@ class TrackerTest(unittest.TestCase):
 
     def test_at_speed_the_path_ahead_is_built_and_kept(self):
         conn = FakeConn()
-        tr = roads.Tracker()
+        # The tracker ranks by its measured build time (an average of wall-clock builds): under load the fake's
+        # instant builds measured long and the car's own tile ranked after the next one (gate 304, the mini PC's
+        # lane: (1, 0) first). This test is about the path order, so the estimate is pinned (updates ignored).
+        class Pinned(roads.Tracker):
+            build_s = property(lambda self: 0.05, lambda self, v: None)
+        tr = Pinned()
+        # Builds run on BUILD_PER_POSE worker threads and the fake records a build when a worker runs it, so the
+        # order recorded was the workers' race under load (gate 311: (0, 1) first). One worker runs them in the
+        # order the tracker dispatched them, which is what this test checks.
+        import runtimeprofiler
+        tr.pool = runtimeprofiler.TileJobs(1, "roads-tile-test")
         built = []
 
         def build(aid, tx, ty):
@@ -1344,7 +1580,7 @@ class PaintRoadsTest(unittest.TestCase):
         out = sf.paint_roads(np.full(lat.shape, sf.GRASS, np.uint8), lat, lon, [f], 2.0)
         self.assertEqual(int(out[64, 10]), sf.COBBLE)
         self.assertEqual(sf.MATERIALS[sf.COBBLE][1], "COBBLESTONE")
-        self.assertEqual(sf.DIRT, len(sf.MATERIALS) - 1, "dirt still last")
+        self.assertEqual(sf.DIRT, 15, "dirt keeps its persisted index (layers after it are appended)")
 
     def test_a_tunnels_open_section_painted(self):
         # a 'tunnel' in the map lying open (grading.Grader.open_tunnels): road, not grass (Central Park, 2026-10-17)
@@ -1588,6 +1824,21 @@ class NamelessCarriagewaysTest(unittest.TestCase):
 
 
 class MedianTest(unittest.TestCase):
+    def test_v3_measures_a_divided_street_across_its_overlapping_length(self):
+        import lanegraph
+        # A three-lane approach and its short continuation meet end to end.
+        # The opposing carriageway follows the approach on the other side of the median.
+        f = features([[(46, 1), (8, .2), (0, 0)], [(0, 0), (-18, 0)], [(-18, -26), (86, -26)]],
+                     ["trunk"] * 3)
+        f.attrs["name"] = np.array(["Avenue"] * 3, dtype=object)
+        sp = roads.Spec(11.4, "paved", True, "trunk", True, 2.5, 1, 70., lanes=3)
+        with mock.patch.object(lanegraph, "MODE", "off"):
+            self.assertLess(roads.dual_carriageways(f, [sp] * 3)[0].width, 5.)
+        with mock.patch.object(lanegraph, "MODE", "surface"):
+            result = roads.dual_carriageways(f, [sp] * 3)[0]
+            self.assertEqual(result.width, sp.width)
+            self.assertGreater(result.median, 25.)
+
     def test_divided_road_has_a_median(self):
         # report #48 (Boston Street): the carriageways' inner sides a curbed band and lawn, not two sidewalks
         sp = roads.Spec(7.0, "paved", True, "secondary", True, 2.5, 1, None, None, 19.0)
@@ -1657,27 +1908,49 @@ class ViewOrderTest(unittest.TestCase):
 class ChainResolveTest(unittest.TestCase):
     """BridgeProfiles._resolve: a cell loaded at a loose end can put a longer copy of a part already in the chain into
     the pool (its ends then new); the chain is followed on instead of failing (KeyError, a Chicago road tile,
-    2026-10-24), whatever order the set of keys comes in."""
+    2026-10-24), whatever order the set of keys comes in, with the cells read in their own order (CANON_LOAD) or as
+    reached; and a part no loaded cell gives (a read short this time) is never lost from the chain."""
 
-    def test_part_grown_by_a_loaded_cell(self):
+    def _grown(self, canon):
         spec = type("Spec", (), {"width": 8.0})()
 
-        def part(x0, x1):
-            xy = np.array([[x0, 0.0], [x1, 0.0]])
-            return (spec, xy, LAT, 1.0, 2)
+        def part(x0, x1, n):
+            return (spec, np.array([[x0, 0.0], [x1, 0.0]]), LAT, 1.0, n)
 
         class Grown(roads.BridgeProfiles):
-            def _load(self, key, pool, ground):
-                if pool[("b", 0)][1][-1][0] < 300:
-                    pool[("b", 0)] = (spec, np.array([[100.0, 0.0], [300.0, 0.0]]), LAT, 1.0, 9)
+            CANON_LOAD = canon
 
-        for first in (("a", 0), ("b", 0)):
-            res = Grown(FRAME, lambda key: None, lambda la, lo: np.zeros(np.shape(la)))
-            pool = {("a", 0): part(0.0, 100.0), ("b", 0): part(100.0, 200.0)}
-            if first == ("b", 0):
-                pool = {("b", 0): pool[("b", 0)], ("a", 0): pool[("a", 0)]}
-            self.assertEqual(res._resolve(("a", 0), pool, {}, set()), [("a", 0), ("b", 0)])
-            self.assertEqual(float(pool[("b", 0)][1][-1][0]), 300.0)
+            def _cell_entries(self, key):       # (every loaded cell: a, and b's longer copy)
+                return [(("a", 0), part(0.0, 100.0, 2)), (("b", 0), part(100.0, 300.0, 9))], []
+        return Grown, part
+
+    def test_part_grown_by_a_loaded_cell(self):
+        for canon in (False, True):
+            Grown, part = self._grown(canon)
+            for first in (("a", 0), ("b", 0)):
+                res = Grown(FRAME, lambda key: None, lambda la, lo: np.zeros(np.shape(la)))
+                pool = {("a", 0): part(0.0, 100.0, 2), ("b", 0): part(100.0, 200.0, 2)}
+                if first == ("b", 0):
+                    pool = {("b", 0): pool[("b", 0)], ("a", 0): pool[("a", 0)]}
+                self.assertEqual(res._resolve(("a", 0), pool, {}, set()), [("a", 0), ("b", 0)], (canon, first))
+                self.assertEqual(float(pool[("b", 0)][1][-1][0]), 300.0, (canon, first))
+
+    def test_a_part_no_loaded_cell_gives_stays(self):
+        """CANON_LOAD rebuilds the pool from the loaded cells on each pass: a part they do not give (here the start
+        itself, in no cell: as after a read that came back short) stays in the chain, no KeyError."""
+        spec = type("Spec", (), {"width": 8.0})()
+
+        class Empty(roads.BridgeProfiles):
+            CANON_LOAD = True
+
+            def _cell_entries(self, key):
+                return [], []
+        res = Empty(FRAME, lambda key: None, lambda la, lo: np.zeros(np.shape(la)))
+        pool = {("a", 0): (spec, np.array([[0.0, 0.0], [100.0, 0.0]]), LAT, 1.0, 2)}
+        ground = {("r", "g"): [np.array([[50.0, -50.0], [50.0, 50.0]])]}
+        self.assertEqual(res._resolve(("a", 0), pool, ground, set()), [("a", 0)])
+        self.assertIn(("a", 0), pool)
+        self.assertIn(("r", "g"), ground)
 
 
 class TunnelReachTest(unittest.TestCase):
@@ -2227,6 +2500,90 @@ class GravelTest(unittest.TestCase):
         from unittest import mock
         with mock.patch.object(roads, "REGIONAL_ON", False):
             self.assertEqual(roads.road_specs(self.roads(4, "gravel"))[-1].kind, "paved")
+
+
+class MergedSurfaceTest(unittest.TestCase):
+    """A segment Overture merged from several OpenStreetMap ways (src_ways): the joined way's surface does not hold
+    for all of it where the rest is mostly of another look (osm_surface_column, merged_surface; Sulzburg's Herrenweg,
+    2026-11-20: a gravel track drawn as grass after the grass track merged before it)."""
+
+    # Herrenweg's segment as Overture 2026 has it: six ways, the grass track w3 the longest (35 %), so the joined one
+    HERRENWEG_WAYS = [("w1@1", 0.0, 0.0625), ("w2@1", 0.0625, 0.077), ("w3@10", 0.077, 0.4293),
+                      ("w4@17", 0.4293, 0.7453), ("w5@1", 0.7453, 0.7591), ("w6@1", 0.7591, 1.0)]
+    HERRENWEG_SURFACES = [(0, "unpaved", 0.0, 0.0625), (0, "paved", 0.0625, 0.077), (0, "unpaved", 0.077, 0.4293),
+                          (0, "gravel", 0.4293, 0.7453), (0, "paved", 0.7453, 0.7591), (0, "gravel", 0.7591, 1.0)]
+
+    def segment(self, osm, ways, surfaces, record=None, cls="track"):
+        f = features([[(-300.0, 0.0), (300.0, 0.0)]], [cls], surfaces=surfaces)
+        f.attrs["osm_surface"] = np.array([osm])
+        f.attrs["src_record"] = np.array([record or max(ways, key=lambda w: w[2] - w[1])[0]])
+        f.rules["src_ways"] = rules([(0, w, a, b) for w, a, b in ways])
+        return f
+
+    def test_herrenweg(self):
+        f = self.segment("grass", self.HERRENWEG_WAYS, self.HERRENWEG_SURFACES)
+        self.assertEqual(f.attrs["src_record"][0], "w3@10")
+        self.assertEqual(roads._surface_value(f, 0), "gravel")
+        sp = roads.road_specs(f)[0]
+        self.assertEqual((sp.kind, roads.terrain_surface(sp)), ("gravel", None), "no grass road")
+        # the cell next to it, whose tags did not hold w3 (osmtags.join took the same-named gravel way): the same road
+        g = self.segment("gravel", self.HERRENWEG_WAYS, self.HERRENWEG_SURFACES)
+        self.assertEqual(roads._surface_value(g, 0), "gravel")
+
+    def test_joined_way_mostly_holds(self):
+        # a paved village street merged with a short gravel stretch: OSM's own value stays (and its detail with it)
+        f = self.segment("asphalt", [("w1@1", 0.0, 0.8), ("w2@1", 0.8, 1.0)],
+                         [(0, "paved", 0.0, 0.8), (0, "gravel", 0.8, 1.0)], cls="residential")
+        self.assertEqual(roads._surface_value(f, 0), "asphalt")
+        # OSM's compacted over Overture's unpaved on the same way: one look (gravel), OSM's value kept
+        g = self.segment("compacted", [("w1@1", 0.0, 0.4), ("w2@1", 0.4, 1.0)],
+                         [(0, "unpaved", 0.0, 1.0)], record="w1@1", cls="unclassified")
+        self.assertEqual(roads._surface_value(g, 0), "compacted")
+
+    def test_a_tie_keeps_the_joined_way(self):
+        f = self.segment("asphalt", [("w1@1", 0.0, 0.5), ("w2@1", 0.5, 1.0)],
+                         [(0, "paved", 0.0, 0.5), (0, "gravel", 0.5, 1.0)], record="w1@1", cls="unclassified")
+        self.assertEqual(roads._surface_value(f, 0), "asphalt")
+
+    def test_untouched_without_several_ways_or_rules(self):
+        # one way (no src_ways rows): the way's value, however Overture's rules run
+        f = features([[(-300.0, 0.0), (300.0, 0.0)]], ["track"],
+                     surfaces=[(0, "gravel", 0.0, 0.7), (0, "unpaved", 0.7, 1.0)])
+        f.attrs["osm_surface"] = np.array(["grass"])
+        f.attrs["src_record"] = np.array(["w1@1"])
+        self.assertIs(roads.osm_surface_column(f), f.attrs["osm_surface"])
+        self.assertEqual(roads._surface_value(f, 0), "grass")
+        # no OSM value: Overture's rule covering the most, as before
+        g = self.segment("", self.HERRENWEG_WAYS, self.HERRENWEG_SURFACES)
+        self.assertIs(roads.osm_surface_column(g), g.attrs["osm_surface"])
+        self.assertEqual(roads._surface_value(g, 0), "unpaved")
+
+    def test_merged_surface_weighs_the_rest(self):
+        own = [(0.0, 0.4)]
+        # the joined way's own range is never counted twice: Overture's rule over it is left out (grass 0.6 of the
+        # segment against dirt's 0.4 outside it; counted over the whole, dirt's 1.0 would have won)
+        self.assertEqual(roads.merged_surface("track", "grass", [(0.0, 0.6)], [("dirt", 0.0, 1.0)]), "grass")
+        self.assertEqual(roads.merged_surface("track", "grass", own, [("dirt", 0.0, 1.0)]), "dirt")
+        # Overture's generic unpaved is never against an unpaved joined way (OSM's grass folded into it) ...
+        self.assertEqual(roads.merged_surface("track", "grass", own, [("unpaved", 0.0, 1.0)]), "grass")
+        # ... but is against a paved one (a track: dirt)
+        self.assertEqual(roads.merged_surface("track", "asphalt", own, [("unpaved", 0.0, 1.0)]), "unpaved")
+        # Overture's "unknown" is no surface: never a look of its own (a path near Casagranda, 2026-11-20)
+        self.assertEqual(roads.merged_surface("path", "ground", [(0.5, 1.0)], [("unknown", 0.0, 0.5)]), "ground")
+        self.assertEqual(roads.merged_surface("track", "grass", own,
+                                              [("gravel", 0.0, 0.4), ("gravel", 0.4, 0.9), ("paved", 0.9, 1.0)]),
+                         "gravel")
+        # the look with the most share wins, its longest value is taken
+        self.assertEqual(roads.merged_surface("track", "grass", [(0.0, 0.3)],
+                                              [("compacted", 0.3, 0.5), ("fine_gravel", 0.5, 0.8),
+                                               ("asphalt", 0.8, 1.0)]), "fine_gravel")
+
+    def test_kept_with_the_layer(self):
+        f = self.segment("grass", self.HERRENWEG_WAYS, self.HERRENWEG_SURFACES)
+        col = roads.osm_surface_column(f)
+        self.assertIs(roads.osm_surface_column(f), col)
+        self.assertEqual(str(col[0]), "gravel")
+        self.assertEqual(str(f.attrs["osm_surface"][0]), "grass", "the layer's own column unchanged")
 
 
 if __name__ == "__main__":

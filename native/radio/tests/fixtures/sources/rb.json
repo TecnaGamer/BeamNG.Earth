@@ -1,0 +1,20 @@
+[
+  {
+    "stationuuid": "f93afd23-8086-42c8-bf9c-bd15413e28b4",
+    "name": "WBJC 91.5 FM - Baltimore",
+    "url": "https://ice64.securenetsystems.net/WBJC",
+    "url_resolved": "https://ice64.securenetsystems.net/WBJC",
+    "codec": "AAC+",
+    "bitrate": 64,
+    "state": "Maryland"
+  },
+  {
+    "stationuuid": "3b03b633-6db2-4aef-b6ff-88e30dd2de41",
+    "name": "WQXR Holiday Channel",
+    "url": "http://stream.wqxr.org/qxr-special",
+    "url_resolved": "http://stream.wqxr.org/qxr-special",
+    "codec": "MP3",
+    "bitrate": 128,
+    "state": "New York NY"
+  }
+]

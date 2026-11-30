@@ -15,7 +15,8 @@ Layout of the cache root (~/.cache/beamng-earth by default):
   airports/           the same (airports.py: OurAirports' CSV files, ~17 MB, the last good copy kept for
                       offline use; airports.py replaces it weekly and deletes the old generation itself)
   revisit/ seacarve/ peercache/ roadwidth/   MANAGED as well (since 2026-11-03), besides their own limits
-                      (revisit's, seacarve.RAW_MB, peerwork.CACHE_BYTES, roadwidth.STORE_MB, cut back at server start)
+                      (revisit's, seacarve.RAW_MB, roadwidth.STORE_MB, cut back at server start; peercache/: compute
+                      sharing v1's, gone since 2026-11-16, emptied at start)
   blocks/             MANAGED too (blockcache.py: the graded terrain blocks' chunks and entries), besides its own
                       limit (blockcache.budget_mb: a share of this cap, cut back at start and by the writers)
   mapdata-mirror/     counted and cleared (MIRRORED), not evicted file by file: pruned whole by mapdata (MIRROR_MB)
@@ -43,7 +44,7 @@ for a repeat hit.
 
 Per-source lifetimes (ROADMAP "Caching" 3): LIFETIMES maps a path prefix to the longest a file may be
 kept after its download (s); the start-up walk deletes older ones. Empty today: none of the current
-sources (USGS public domain, EOX CC BY / CC BY-NC-SA, Mapterhorn, AWS Terrain Tiles) limits caching
+sources (USGS public domain, EOX 2016 and the Sentinel-2 packs CC BY, Mapterhorn, AWS Terrain Tiles) limits caching
 time; the 404 markers' own expiry is netfetch's miss_ttl. Per-producer versions live in the paths
 (colormatch/v1/, imagery/usgs-ds1-<mode>/): a generator update writes a new directory and the old one
 is never read again, so it ages out through the LRU instead of being deleted at once (ROADMAP 5).
@@ -74,7 +75,7 @@ INDEX_HEADER = "# beamng-earth cache index 1"
 # left out of the count and of "Clear cache"): a missing file of theirs is a miss, made again; their own limits stay
 MANAGED = ("dem", "imagery", "colormatch", "deshadow", "mapdata", "revisit", "seacarve", "roadwidth", "peercache",
            "raw", "plans", "roadz", "vegetation", "pagesdata", "decoded", "mapterhorn", "blocks", "decisions",
-           "lidarz")
+           "lidarz", "radio")
 CLEAR_KEEP_S = 600.0        # "Clear cache" keeps the files used this recently (the place around the player now)
 # Downloads that are dear to fetch again and small beside what is made from them: the elevation tiles (Mapterhorn: one
 # maintainer on donations, 53 M requests a day from players, 2026-11-11). A cold place's are ~160 MB of its ~2.8 GB in
@@ -86,6 +87,10 @@ KEEP_SHARE = 0.25
 MIRRORED = ("mapdata-mirror",)      # counted and cleared, never evicted file by file (a cell's files and its "ok" go
                                     # together: mapdata prunes it whole, MIRROR_MB)
 KEPT = ("gravity", "airports")                              # counted only
+# never evicted nor cleared: the server runs' decided builds of the weekly datasets (pagesdata's session: a few hundred
+# bytes a dataset; a worker started later reads them, and one gone would decide again, maybe on a newer pin). Its own
+# prune removes old runs' (pagesdata.start_session)
+RUN_KEEP = ("pagesdata/session/",)
 DEFAULT_CAP_GB = 20.0
 MAX_CAP_GB = 1e6            # 1 PB: anything above is a mistake (and would overflow)
 GB = 1e9                    # the page's GB (decimal, as disk sizes are sold)
@@ -102,7 +107,11 @@ DISK_CHECK_S = 10.0         # s between disk_short's questions to the disk (a bu
 DISK_RESERVE_MIN = 2 * 1e9
 DISK_RESERVE_MAX = 10 * 1e9
 DISK_MARGIN = 1e9           # ... and a disk short of it is cut back this much further (not a file at a time)
-LIFETIMES = {}              # path prefix ("imagery/xyz/") -> max age after download (s); none today
+RADIO_FRESH_DAYS = {"rb": 7, "fcc": 7, "wd": 30, "yp": 1, "nwr": 14, "db": 30,
+                    "radiogarden": 7, "tunein": 14, "iheart": 7, "streamtheworld": 7}
+RADIO_KEEP_DAYS = dict(RADIO_FRESH_DAYS, rb=28, fcc=60)
+LIFETIMES = {f"radio/{folder}/": days * 86400 for folder, days in RADIO_KEEP_DAYS.items()}
+LIFETIMES["radio/health.json"] = 86400
 MISS_TOPS = ("dem", "imagery")      # their source folders get missindex.MIGRATED after the start-up migration
 MSG_VERSION = 1
 READ_WAITS = (0.02, 0.05, 0.1, 0.25)   # s between the tries of a read held up on Windows (NoCache.read)
@@ -591,7 +600,7 @@ class Cache(NoCache):
         with self._lock:
             e = self._entries.get(key)
             top = key.split("/", 1)[0]
-            if e is None or e[1] >= floor or not (self._evictable(key, e[0]) or
+            if e is None or e[1] >= floor or key.startswith(RUN_KEEP) or not (self._evictable(key, e[0]) or
                                                   empty_too and _marker(key, e[0]) and top in MANAGED or
                                                   mirrored_too and top in MIRRORED):
                 return None

@@ -82,6 +82,35 @@ class GameLifecycleTest(unittest.TestCase):
         proc.wait.assert_not_called()
 
 
+class GroundSourceEnvTest(unittest.TestCase):
+    """The settings page's Ground into the server's environment (launcher.ground_source_env): the photos' variable,
+    nothing for the default, a variable set by hand kept; an unreadable settings file says the state in force."""
+
+    def env_after(self, settings, env, fail=False):
+        import experimental
+        said = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(launcher, "say", said.append):
+            os.makedirs(os.path.join(d, "settings"))
+            with open(os.path.join(d, "settings", "beamngEarth.json"), "w", encoding="utf-8") as f:
+                json.dump(settings, f)
+            with mock.patch.object(experimental, "read_settings", side_effect=OSError("locked")) if fail \
+                    else mock.patch.object(experimental, "read_settings", experimental.read_settings):
+                launcher.ground_source_env(d, env)
+        return env, said
+
+    def test_ground_source(self):
+        launcher.experimental_env(None, {})         # (the server folder on the path)
+        self.assertEqual(self.env_after({"version": 4, "groundSource": "photos"}, {})[0], {"BNE_GEN_GROUND": "off"})
+        self.assertEqual(self.env_after({"version": 4, "groundSource": "generated"}, {})[0], {})
+        self.assertEqual(self.env_after({"version": 3, "groundSource": "photos"}, {})[0], {}, "older file: generated")
+        self.assertEqual(self.env_after({"version": 4, "groundSource": "photos"}, {"BNE_GEN_GROUND": "on"})[0],
+                         {"BNE_GEN_GROUND": "on"}, "set by hand: kept")
+        _env, said = self.env_after({}, {"BNE_GEN_GROUND": "off"}, fail=True)
+        self.assertIn("aerial photos", said[-1], "the state in force, not the default's")
+        _env, said = self.env_after({}, {}, fail=True)
+        self.assertTrue(said[-1].endswith("generated."))
+
+
 class WindowsGameHelpersTest(unittest.TestCase):
     def query(self, entries, pids=(10, 11), exception=None):
         result = mock.Mock(returncode=0, stdout=json.dumps(entries).encode())
@@ -103,6 +132,22 @@ class WindowsGameHelpersTest(unittest.TestCase):
 
 
 class ServerReadinessTest(unittest.TestCase):
+    def test_windows_server_gets_time_to_flush_before_forced_stop(self):
+        with mock.patch.object(launcher, "IS_WIN", True), mock.patch.object(launcher, "row"), \
+                mock.patch.object(launcher._srvrestart(), "request_stop", return_value=True) as stop, \
+                mock.patch.object(launcher.subprocess, "run") as taskkill:
+            proc = mock.Mock(pid=1234)
+            proc.poll.return_value = None
+            launcher.stop_server(proc)
+            stop.assert_called_once_with(1234)
+            proc.wait.assert_called_once_with(15)
+            taskkill.assert_not_called()
+
+            proc.wait.side_effect = [subprocess.TimeoutExpired("earthd", 15), 0]
+            launcher.stop_server(proc)
+            taskkill.assert_called_once_with(["taskkill", "/T", "/F", "/PID", "1234"],
+                                            capture_output=True, timeout=10)
+
     def test_os_selected_port_accepts_only_a_valid_bound_port(self):
         import tempfile
         proc = mock.Mock()

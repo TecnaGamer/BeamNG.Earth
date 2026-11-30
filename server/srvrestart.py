@@ -3,7 +3,7 @@ we add a button to restart the server without having to close beamng"): the sett
 
 Some settings are read only when the server starts: the Experimental page's switches (experimental.py: BNE_* build
 switches the launcher puts in the server's environment, read at import in every process), the ground grid (the
-terrain block's square, heightmap.SQUARE), the cores, the priority and the 3dmr.eu models (cpupin.apply_player_settings)
+terrain block's square, heightmap.SQUARE), the ground's source (generated or the aerial photos, genground.ON), the cores, the priority and the 3dmr.eu models (cpupin.apply_player_settings)
 and the caches' sizes for Max RAM (memwatch.status restart). The flow:
 
   1. the server tells the mod, in its hello, the start-time values of those settings (start_view: as applied at this
@@ -15,7 +15,7 @@ and the caches' sizes for Max RAM (memwatch.status restart). The flow:
      limit is reached (budget_refusal: never a stopped server), else answers, closes its connections, the network and
      the download cache (main_async's finally), stops its worker processes and exits with EXIT_CODE (finish);
   3. the supervisor sees EXIT_CODE and starts the server again with the same arguments, reading the settings anew
-     (experimental_env, apply_ground), at most MAX_RESTARTS in WINDOW_S (Limiter: never in a loop). Any other exit code
+     (experimental_env, apply_ground, apply_ground_source), at most MAX_RESTARTS in WINDOW_S (Limiter: never in a loop). Any other exit code
      is a stop or a crash, never restarted;
   4. the mod reconnects as after any server restart (the session folders kept, the anchor's resync), its car held
      meanwhile (srvrestart.lua, core.lua).
@@ -37,12 +37,20 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
-SUPERVISOR_KEYS = ("groundGrid",)       # (+ every experimental.IDS)
+SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
 SERVER_KEYS = ("serverCores", "serverPriority", "models3dmr")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
+# The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
+# default: nothing in the environment, genground.ON) or "photos" (GEN_GROUND_ENV=off: the 1 m aerial photos as before).
+# It counts only in a settings file of GROUND_SOURCE_SINCE (settings.lua M.VERSION 4) or newer: an older file's ground
+# was the Experimental "Generated ground", whose false was the old default, not a choice of the photos.
+GEN_GROUND_ENV = "BNE_GEN_GROUND"
+GEN_GROUND_OFF = ("off", "0", "no", "false")    # (genground.OFF_VALUES)
+GROUND_SOURCES = ("generated", "photos")
+GROUND_SOURCE_SINCE = 4
 
 
-def view(settings):
+def view(settings, environ=None):
     """{setting id: value} of the restart-needing settings in a settings file's dict, as the server takes them (the
     same rules as cpupin.player_settings and experimental.chosen; values as the mod's settings.lua holds them)."""
     import cpupin
@@ -53,6 +61,7 @@ def view(settings):
     if grid is None and str(d.get("quality", "")) in cpupin.LIGHT_GROUND_PRESETS:
         grid = "2"
     out["groundGrid"] = "2" if str(grid) == "2" else "1"
+    out["groundSource"] = ground_source(d)
     cores = str(d.get("serverCores", "auto"))
     out["serverCores"] = cores if cores in cpupin.CORE_CHOICES else "auto"
     out["serverPriority"] = "normal" if str(d.get("serverPriority", "low")) == "normal" else "low"
@@ -63,7 +72,36 @@ def view(settings):
         version = 1
     for sid in experimental.IDS:
         out[sid] = d.get(sid) is True and version >= experimental.SINCE_VERSION.get(sid, 0)
+    import cliffsettings
+    if cliffsettings.available(environ):
+        out.update(cliffsettings.choices(d))
     return out
+
+
+def ground_source(settings):
+    """The Ground setting of a settings file's dict: "photos" only when a file of GROUND_SOURCE_SINCE or newer says so,
+    else "generated"."""
+    d = settings if isinstance(settings, dict) else {}
+    try:
+        version = int(d.get("version") or 1)
+    except (TypeError, ValueError, OverflowError):
+        version = 1
+    return "photos" if version >= GROUND_SOURCE_SINCE and d.get("groundSource") == "photos" else "generated"
+
+
+def _source_of(value):
+    """The Ground setting a BNE_GEN_GROUND value puts in force (genground.ON's rule: off only for one of its
+    OFF_VALUES, GEN_GROUND_OFF here: this module is the launcher's, which does not import genground)."""
+    return "photos" if (value or "on").strip().lower() in GEN_GROUND_OFF else "generated"
+
+
+def apply_ground_source(env, settings):
+    """The settings page's Ground into a server environment env (BNE_GEN_GROUND=off for the photos; nothing for the
+    generated ground, the default: its keys are the defaults'), unless the variable is set there already (by hand: it
+    wins). The launcher's and start.py's rule."""
+    if not env.get(GEN_GROUND_ENV) and ground_source(settings) == "photos":
+        env[GEN_GROUND_ENV] = "off"
+    return env
 
 
 def apply_ground(env, settings):
@@ -89,7 +127,7 @@ def supervisor_part(settings, env, base_env):
     grid's value is the server's own (heightmap.SQUARE); only whether it was set by hand comes from here."""
     import experimental
     d = settings if isinstance(settings, dict) else {}
-    v = view(d)
+    v = view(d, env)
     wanted = experimental.env_for(d)
     fixed = []
     for sid, feature_env, _needs in experimental.FEATURES:
@@ -97,7 +135,13 @@ def supervisor_part(settings, env, base_env):
             fixed.append(sid)
     if base_env.get(GROUND_ENV) or _grid_of(env.get(GROUND_ENV)) != v["groundGrid"]:
         fixed.append("groundGrid")      # (by hand, or a dev's BNGE_SERVER_ENV square other than the page's)
-    return {"values": {sid: v[sid] for sid in experimental.IDS}, "fixed": fixed}
+    if base_env.get(GEN_GROUND_ENV) or _source_of(env.get(GEN_GROUND_ENV)) != v["groundSource"]:
+        fixed.append("groundSource")    # (BNE_GEN_GROUND set by hand: the page cannot change it)
+    import cliffsettings
+    values = {sid: v[sid] for sid in experimental.IDS}
+    if cliffsettings.available(env):
+        values.update(cliffsettings.choices(d))
+    return {"values": values, "fixed": fixed}
 
 
 def supervisor_env(env, settings, base_env=None, times=()):
@@ -117,9 +161,11 @@ def start_view(user_dir, environ=None, square=None, hand=()):
     hand: the server's own settings set by hand (an environment variable or option the page's value cannot beat)."""
     import experimental
     environ = os.environ if environ is None else environ
-    out = view(experimental.read_settings(user_dir))
+    import cliffsettings
+    out = view(experimental.read_settings(user_dir), environ)
     if square is not None:
         out["groundGrid"] = "2" if float(square) == 2.0 else "1"
+    out["groundSource"] = _source_of(environ.get(GEN_GROUND_ENV))     # (the one in force, as genground.ON read it)
     try:
         given = json.loads(environ.get(START_ENV) or "{}")
     except ValueError:
@@ -129,7 +175,7 @@ def start_view(user_dir, environ=None, square=None, hand=()):
         values = given.get("values")
         if isinstance(values, dict):
             for k, v in values.items():
-                if k in experimental.IDS and type(v) is type(out[k]):
+                if k in out and (k in experimental.IDS or k in cliffsettings.KEYS) and type(v) is type(out[k]):
                     out[k] = v
         if isinstance(given.get("fixed"), list):
             fixed |= {k for k in given["fixed"] if isinstance(k, str) and (k in experimental.IDS or k in SUPERVISOR_KEYS)}
@@ -231,6 +277,48 @@ def wants_restart(code):
     return code == EXIT_CODE
 
 
+def _stop_name(pid):
+    return rf"Local\BeamNGEarth-stop-{pid}"
+
+
+def wait_parent_or_stop(parent):
+    """Windows parent watcher. Wait for the parent handle (0) or our named stop event (1)."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateEventW.restype = wintypes.HANDLE
+    k32.CreateEventW.argtypes = [ctypes.c_void_p, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.WaitForMultipleObjects.restype = wintypes.DWORD
+    k32.WaitForMultipleObjects.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE),
+                                          wintypes.BOOL, wintypes.DWORD]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    stop = k32.CreateEventW(None, True, False, _stop_name(os.getpid()))
+    handles = (wintypes.HANDLE * 2)(parent, stop)
+    try:
+        return k32.WaitForMultipleObjects(2 if stop else 1, handles, False, 0xFFFFFFFF)
+    finally:
+        if stop:
+            k32.CloseHandle(stop)
+
+
+def request_stop(pid):
+    """Windows TerminateProcess skips exit hooks. Wake the owned process's parent watcher to drain and exit."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenEventW.restype = wintypes.HANDLE
+    k32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+    k32.SetEvent.argtypes = [wintypes.HANDLE]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+    handle = k32.OpenEventW(0x0002, False, _stop_name(pid))  # EVENT_MODIFY_STATE
+    if not handle:
+        return False
+    try:
+        return bool(k32.SetEvent(handle))
+    finally:
+        k32.CloseHandle(handle)
+
+
 def stop_children(log=None, join_s=CHILD_JOIN_S):
     """This process's worker processes ended (terminated, then killed): none may keep the port or the shared memory
     for the next server. Returns how many there were."""
@@ -238,7 +326,8 @@ def stop_children(log=None, join_s=CHILD_JOIN_S):
     kids = multiprocessing.active_children()
     for p in kids:
         try:
-            p.terminate()
+            if os.name != "nt" or not request_stop(p.pid):
+                p.terminate()
         except Exception:
             pass
     for p in kids:
@@ -252,6 +341,18 @@ def stop_children(log=None, join_s=CHILD_JOIN_S):
     if log is not None and kids:
         log.info("restart: %d worker processes stopped", len(kids))
     return len(kids)
+
+
+def drain_before_kill(join_s):
+    """Give both the local listener and worker processes time to flush before forced tree cleanup."""
+    import threading
+    import serverlog
+    drain = threading.Thread(target=serverlog.shutdown, name="log-drain", daemon=True)
+    drain.start()
+    try:
+        stop_children(join_s=join_s)
+    finally:
+        drain.join(join_s)
 
 
 def finish(log=None):
@@ -289,7 +390,7 @@ def finish_soon(hard_s=HARD_EXIT_S):
     def guard():
         time.sleep(hard_s)
         try:
-            stop_children(None, join_s=1.0)
+            drain_before_kill(join_s=1.0)
         finally:
             os._exit(EXIT_CODE)
     threading.Thread(target=guard, name="restart-guard", daemon=True).start()
