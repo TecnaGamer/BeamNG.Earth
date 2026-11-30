@@ -263,6 +263,20 @@ def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_ot
     assert between and all(lay.upper is None and lay.why == "beside" for lay in between)
 
 
+def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_it():
+    # (#155: a street mapped as a tunnel under a deck, joined to nothing, costs no earthwork and has no join: its height
+    # was whatever vertex the LP reached, an open trench at 5.2 m under the 8 m marsh, then 0.0 m with four more rows
+    # elsewhere. Among answers of one earthwork and grade change, a free piece's mean height is nearest its ground's:
+    # under a deck the ground holds flat, as high as the deck's clearance lets it)
+    ms = [_m("w", _line(-700, 0, -300, 0, 41)), _m("deck", _line(-300, 0, 300, 0, 61), "deck", level=1.0),
+          _m("e", _line(300, 0, 700, 0, 41)), _m("tube", _line(0, -40, 0, 40, 21), "tunnel", level=-1.0)]
+    net, sm, _lw, pr, sol, _got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    (p,) = [p for p, path in enumerate(net.paths) if str(net.members[path.parts[0][0]].key) == "tube"]
+    need = max(lay.need for *_x, lay in sm.volumes if lay.upper is not None)
+    assert np.allclose(sol.z[sm.of(p)], _z(net, sm, sol, "deck", x=0.0) - need, atol=1e-3)
+
+
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
     _net, sm, _lw, pr = _pose(ms)

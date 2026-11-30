@@ -14,6 +14,11 @@ whole to where it costs least, not shared out as a squared pull shares it. Known
 height), the clearances (the upper over the lower by its need at least), each path's grade (per segment, laws.glim)
 and vertical curve (its change of grade between two segments at most their mean length over R). Among answers of one
 earthwork, the one whose grades change least (TIE of the median sample's cost per m of path and unit of grade change).
+Among those, a free piece (_free: paths the map's joins hold together, all decks and tunnels, which cost no
+earthwork) sits with its mean height nearest its ground's (TIE_FREE per m): nothing else puts it at a height, and
+HiGHS gave such a tunnel whatever vertex it reached (a street mapped as a tunnel under a deck, joined to nothing:
+5.2 m, an open trench under the 8 m marsh, then 0.0 m, 8 m down in a tube, with four more rows elsewhere; the user
+agreed, #155). A thousandth of TIE: it moves the piece whole rather than bend it.
 
 With no answer the problem contradicts itself and nothing is made of it (NotSolved): an irreducible set of its laws and
 clearances that cannot hold together with the joins is named, each by its place and its paths, for the map's data

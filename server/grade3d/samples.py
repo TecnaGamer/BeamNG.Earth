@@ -193,15 +193,17 @@ def volumes(network, sm, reach):
     module doc), each sample with the other path's nearest, the Layer that of their members there (reach:
     layers.Reach(network)).
 
+    A sample's pair is the other path's nearest sample, whatever its level; at one level they are no pair. (Perth: a
+    ramp and a primary road leave one node and part, each onto a bridge of its own over the freeway. A sample of the
+    primary still on its ground, 4.6 m from the ramp's line, lay by the ramp's last ground sample and its first deck
+    sample alike; with the pairs at one level dropped first, it was paired with the deck sample and the ramp asked
+    5.05 m over it 2 m from its own abutment, #155.) A path's nearest samples of itself are its neighbours: its own
+    pairs are at two levels only (a helix's turns).
+
     One stretch of two paths overlapping (_stretches: at any level) holds one order. Where the map's levels ask each
-    over the other on it, or where the two paths' structures (two decks, two tubes) lie at one level somewhere on it,
-    the two are side by side, their structures' ends a few metres apart along them, and no pair of it holds a clearance
-    ("beside"; the user agreed, #155). Porte Maillot's two tubes, their portals 3.4 m apart and 1 m apart along the
-    road, were each asked 5.15 m over the other there. Perth's ramp and primary road on parallel bridges over the
-    freeway, their abutments 5 m apart: the ramp was asked 5.05 m over the primary 2 m from its own abutment. Two
-    grounds at one level are no sign: a road under a short bridge lies within the motorway's width of its abutment's
-    sample (the samples 4 m apart), at the motorway's ground level there. A road stacked over another keeps one order.
-    (A path beside itself at one level is its own neighbouring samples: its turns over each other keep their order.)"""
+    over the other on it, the two are side by side, their structures' ends a few metres apart along them, and no pair
+    of it holds a clearance ("beside"; the user agreed, #155: Porte Maillot's two tubes, their portals 3.4 m apart and
+    1 m apart along the road, each asked 5.15 m over the other there). A road stacked over another keeps one order."""
     from dataclasses import replace
     from scipy.spatial import cKDTree
     from . import layers as _layers
