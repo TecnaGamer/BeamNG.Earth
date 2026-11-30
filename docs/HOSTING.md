@@ -143,7 +143,7 @@ curl -s -o /dev/null -D - https://tiles.tgforever.net/s2wc/v1/9/32/22.bngp | gre
 `cdn.json` lives at the root of the data repository and is read raw from GitHub
 (`https://raw.githubusercontent.com/TecnaGamer/BeamNG.Earth-data/main/cdn.json`; `server/cdn.py`). The client
 reads it at start and at most once an hour, and keeps the last copy on disk. If it cannot be read, or a dataset is
-not listed, that dataset is **off** and the client uses the original sources. An example with every key (the data
+not listed, that dataset is **off** and the client uses the original sources. An example switch file (the data
 repo holds the current file):
 
 ```json
@@ -161,6 +161,9 @@ repo holds the current file):
 | `dem.bngmt` | the Mapterhorn z0-12 elevation packs | `release`: which Mapterhorn release's packs to read |
 | `decisions` | the signed decision archives | `request: true` = ask for missing blocks (only when the collector supports it) |
 | `lidarz` | the signed lidar road heights | none |
+| `snowpack` (planned) | the planet snow pack | `{"enabled": true, "version": "v1"}` is added once, last, after 8 good builds. Set `enabled` to false to turn it off. |
+
+The snowpack key is currently absent. The six-hourly build workflow never edits `cdn.json`.
 
 BNWT is not in the switch file yet: it is on only when a player sets `BNGE_BNWT_URL`.
 
@@ -191,6 +194,9 @@ All paths are relative to the bucket root, which is also `https://tiles.tgforeve
 | `osmtags/<key>/osmtags*.pmtiles` | OpenStreetMap road tags | data repo `data` (job `osmtags`) | weekly | `public, max-age=31536000, immutable` | yes |
 | `osmyears/<key>/osmyears*.pmtiles` | OpenStreetMap building construction years | data repo `data` (a job like `osmtags`) | weekly | `public, max-age=31536000, immutable` | yes |
 | `osmcolours/<key>/osmcolours*.pmtiles` | OpenStreetMap building and part colours | data repo `data` (job `osmcolours`) | weekly | `public, max-age=31536000, immutable` | yes |
+| `snowpack/v1/<build>/<x>/<y>.bsp` | 4° × 4° snow shards | planned data repo `snowpack` workflow | each GFS cycle | immutable | yes |
+| `snowpack/v1/<build>/manifest.json` | input digests and shard inventory | same | once per build | immutable | no (`.json`) |
+| `snowpack/v1/index.json` | last 28 complete builds | same | after each good build | revalidate | no (`.json`) |
 
 A **pack** (`.bngp`, `server/tilepack.py`) holds the 8 x 8 tiles of one zoom under a tile three zooms up, so one
 request fetches 64 tiles. A pack that does not exist (a 404) means "no tiles here" (open sea, or nothing built);
@@ -298,6 +304,41 @@ decision blocks (see below).
 - **Size:** roughly 250-330 GB per world release (estimate from samples; vector layers only, the rasters stay on
   their sources).
 - **Status:** not published yet; players use it only with `BNE_V2_CIP=on`.
+
+### Snow pack: `snowpack/v1/<build>/`
+
+Each GFS cycle covers 36 hourly records from the UTC analysis hour H0 through H0+35.
+The build ID is `YYYYMMDDHH-<sha12>`, with a valid UTC hour and 12 lowercase hex digits.
+The publisher writes shards first, then the manifest, and updates the index last. A failed build leaves the
+previous index in place. The index lists complete builds oldest first and binds each manifest by size and SHA-256.
+The reader starts with the index over HTTPS, verifies the manifest, then checks each shard's size and SHA-256
+against the manifest. It constructs paths from validated IDs and grid coordinates.
+
+Each shard spans 16 × 16 quarter-degree cells. The path is `<x>/<y>.bsp`, with `x = ci // 16` east from
+180° W and `y = cj // 16` south from 90° N. A 20-byte little-endian header carries the magic `BSNP`,
+format 1, x, y, hour count, H0 in hours since the Unix epoch, and inflated length. One zstd frame follows.
+Its declared content size must match the header before decompression. The index is capped at 64 KiB,
+the manifest and each shard at 4 MiB apiece, and the inflated body at 16 MiB. The design caps a build at 150 MB.
+
+The body starts with a cell count. Records are unique and sorted by `(cj, ci)`. Each cell header gives its
+coordinates, land-corner mean elevation, relief limits, lowest band, row count (up to 40), and regime.
+The four parts appear in this order.
+
+| Part | Contents |
+|---|---|
+| O | IMS observation dates, clear-day date and satellite layer |
+| T | Settled pole and equator cover and bins, forest bin and age per elevation row. Hour zero is complete. Later hours list changed rows in ascending order. |
+| S | State entering H0 for each row, comprising three ground states, three bin states and ten road states |
+| F | Fourteen hourly forcing fields stored field-major as signed 16-bit integers in kernel units, including the local hour from pinned tzdata |
+
+The decoder checks the header against the requested shard and window, cell membership and order, row order,
+and physical ranges. The reader replays road state from S and F. An absent cell means no snow.
+`snowcover.spec_for_box` includes the table bytes in its signature. The build ID stays out of the key, and a cell with no
+cover contributes the existing empty key part (`snowcover.key_parts(None) == ()`). Snow pack data stays out
+of plans, cell facts, decision archives and revisit plan keys.
+
+The separate `snowground/v1` dataset supplies the builder with static cell relief and satellite pixel bands
+and aspects. It is built once per DEM release and is used only during pack production.
 
 ### Signed decision archives: `dec/d<FORMAT>/<vkey>/`
 

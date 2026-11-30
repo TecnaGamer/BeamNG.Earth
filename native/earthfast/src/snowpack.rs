@@ -200,6 +200,7 @@ pub fn build_h0(id: &str) -> Option<u32> {
     h0_parse(&id[..10])
 }
 
+#[cfg_attr(not(test), allow(dead_code))] // Used by the J5 reader.
 pub fn manifest_path(build: &str) -> Result<String, String> {
     build_h0(build).ok_or_else(|| "snowpack: bad build id".to_string())?;
     Ok(format!("{PACK_DIR}/{build}/manifest.json"))
@@ -213,6 +214,7 @@ pub fn shard_path(build: &str, x: u16, y: u16) -> Result<String, String> {
     Ok(format!("{PACK_DIR}/{build}/{x}/{y}.bsp"))
 }
 
+#[cfg_attr(not(test), allow(dead_code))] // Used by the J5 reader.
 pub const INDEX_PATH: &str = "snowpack/v1/index.json";
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1371,6 +1373,10 @@ mod tests {
         assert_eq!(build_h0("2026112906-0123456789AB"), None);
         assert_eq!(build_h0("2026112906-0123456789a"), None);
         assert_eq!(build_h0("2026112906_0123456789ab"), None);
+        assert_eq!(INDEX_PATH, "snowpack/v1/index.json");
+        assert_eq!(manifest_path("2026112906-0123456789ab").unwrap(),
+                   "snowpack/v1/2026112906-0123456789ab/manifest.json");
+        assert!(manifest_path("../../etc-0123456789ab").is_err());
         assert!(shard_path("../../etc-0123456789ab", 1, 1).is_err());
         assert_eq!(shard_path("2026112906-0123456789ab", 12, 9).unwrap(),
                    "snowpack/v1/2026112906-0123456789ab/12/9.bsp");
@@ -1688,7 +1694,7 @@ mod tests {
         assert!(parse_index(b"{\"builds\":[],\"format\":\"bsnp\",\"version\":1").is_err());
     }
 
-    /// The golden value (Linux x86-64 debug build, 2026-11-30; Windows under Wine not yet run: J1 checkpoint).
+    /// Verified on x86-64 Linux in debug and release. The Windows release build awaits a Wine runtime check.
     const SELFTEST_1_6: u64 = 4_490_167_006_740_492_386;
 
     #[test]
