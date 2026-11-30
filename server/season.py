@@ -132,7 +132,7 @@ def grade(rgb, xm, ym, amounts):
     params = grade_params(amounts)
     if max(params[:3]) <= 0.0:
         return rgb
-    fast.require(108, "season grade")
+    fast.require(674, "season grade")
 
     def f32(a):     # the texels' own (anything broadcasting to them), or a 2-D grid over the texture (upscaled there)
         a = np.asarray(a, np.float32)

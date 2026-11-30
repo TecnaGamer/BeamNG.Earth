@@ -8039,6 +8039,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
     // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
     roadstate::py::register(m)?;
-    m.add("VERSION", 673)?;
+    m.add("VERSION", 674)?;
     Ok(())
 }
