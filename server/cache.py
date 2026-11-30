@@ -29,8 +29,8 @@ per request: one dict update under a lock. At start a background thread walks th
 this module) and merges it with the index; until then ready is False and nothing is evicted.
 
 Eviction (a background thread): when the tracked bytes exceed the cap, least recently used files go
-until LOW_WATER (90 %) of the cap is left, at most every EVICT_S; the raw elevation tiles (_keep_tile) are passed over
-while they are at most KEEP_SHARE of that (dear to download again, small beside the rest). Never evicted: gravity/, files this
+until LOW_WATER (90 %) of the cap is left, at most every EVICT_S. The active Mapterhorn release and AWS raw tiles
+are passed over while they are at most KEEP_SHARE of that (dear to download again, small beside the rest). Never evicted: gravity/, files this
 server process used within PROTECT_S (an hour: the area around the player), and markers (_marker: empty files such
 as "no seams", and the tile columns' miss indexes, missindex.py: they save requests; clear() removes them).
 The start-up walk also hands the old per-tile 404 marker files (<y>.404) to missindex (migrate_misses, a thread of
@@ -56,8 +56,7 @@ import math
 import os
 import ioprofiler
 import missindex
-from urllib.parse import unquote
-from mtrelease import release_ok
+from mtrelease import mapterhorn_cache_prefix
 import shutil
 import threading
 import time
@@ -116,13 +115,6 @@ LIFETIMES["radio/health.json"] = 86400
 MISS_TOPS = ("dem", "imagery")      # their source folders get missindex.MIGRATED after the start-up migration
 MSG_VERSION = 1
 READ_WAITS = (0.02, 0.05, 0.1, 0.25)   # s between the tries of a read held up on Windows (NoCache.read)
-
-
-def _keep_tile(key):
-    if key.startswith("dem/mapterhorn/"):
-        release, sep, _ = key[len("dem/mapterhorn/"):].partition("/")
-        return bool(sep) and release_ok(unquote(release))
-    return key.startswith("dem/aws-terrarium/")
 
 
 def _marker(key, size):
@@ -519,18 +511,20 @@ class Cache(NoCache):
                     return 0, 0
                 target = int(cap * LOW_WATER)
             floor = self._floor()
-            order = sorted((e[1], k) for k, e in self._entries.items()
-                           if self._evictable(k, e[0]) and e[1] < floor)
+            entries = self._entries.copy()  # _remove rechecks the current entry under the lock.
+        prefixes = (mapterhorn_cache_prefix(), "dem/aws-terrarium/")
+        kept = sum(e[0] or 0 for k, e in entries.items() if k.startswith(prefixes))
+        order = sorted((e[1], k) for k, e in entries.items() if self._evictable(k, e[0]) and e[1] < floor)
+        del entries
         order = self._unpinned(order, lambda item: item[1])
         self._last_evict = self.now()
         n = b = 0
-        kept = self._kept_bytes()
         held = []
         for item in order:
             key = item[1]
             if self._used <= target:
                 break
-            keep = _keep_tile(key)
+            keep = key.startswith(prefixes)
             if keep and kept <= KEEP_SHARE * target:
                 held.append(item)               # (taken only if the rest is not enough)
                 continue
@@ -551,11 +545,6 @@ class Cache(NoCache):
             log.info("cache: evicted %d least recently used files (%s); %s of %s in use", n, _gb(b),
                      _gb(self._used), _gb(cap) if cap else "unlimited")
         return n, b
-
-    def _kept_bytes(self):
-        """Bytes of raw elevation downloads eligible for preferential retention."""
-        with self._lock:
-            return sum(e[0] or 0 for k, e in self._entries.items() if _keep_tile(k))
 
     def _unpinned(self, items, key_of):
         """items without the ones whose key is in a saved area (pinned; outside the lock: a batch call)."""

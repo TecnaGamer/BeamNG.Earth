@@ -111,16 +111,22 @@ class LruTest(Base):
             c.evict()
         self.assertFalse(exists(self.root, "dem/mapterhorn/0.0.13/15/1/2.webp"))
 
-    def test_legacy_raw_tiles_age_out(self):
-        pinned = "dem/mapterhorn/0.0.13/12/1/2.webp"
-        legacy = "dem/mapterhorn/12/1/2.webp"
-        put(self.root, pinned, MB, T0 - 3 * DAY)
-        put(self.root, legacy, MB, T0 - 2 * DAY)
-        put(self.root, "imagery/usgs/12/1/2.jpg", 3 * MB, T0 - DAY)
+    def test_only_active_release_and_aws_keep_their_raw_tiles(self):
+        pinned = "dem/mapterhorn/1.0-%52%43/12/1/2.webp"
+        aws = "dem/aws-terrarium/12/1/2.png"
+        evictable = ["dem/mapterhorn/12/1/2.webp", "dem/mapterhorn/0.0.13/12/1/2.webp",
+                     "dem/mapterhorn/1.0-rc/12/1/2.webp"]
+        for key in (pinned, aws):
+            put(self.root, key, MB, T0 - 3 * DAY)
+        for key in evictable:
+            put(self.root, key, MB, T0 - 2 * DAY)
+        put(self.root, "imagery/usgs/12/1/2.jpg", 6 * MB, T0 - DAY)
         c = self.make()
-        self.assertEqual(c.evict(target=4 * MB), (1, MB))
-        self.assertFalse(exists(self.root, legacy))
+        with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "1.0-RC"):
+            self.assertEqual(c.evict(target=8 * MB), (3, 3 * MB))
+        self.assertTrue(all(not exists(self.root, key) for key in evictable))
         self.assertTrue(exists(self.root, pinned))
+        self.assertTrue(exists(self.root, aws))
 
     def test_a_disk_short_of_its_reserve_cuts_the_cache_back(self):
         """A cap larger than the disk's free space (or unlimited): when the disk has less than its reserve free, the

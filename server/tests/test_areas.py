@@ -595,7 +595,7 @@ class AreasTest(unittest.TestCase):
             area = {"id": "a1", "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3], "route": None, "mode": "data"}
             v = a.validity(area)
             self.assertEqual(v, a.validity(dict(area)))
-            with mock.patch.object(demmod, "MT_CDN_RELEASE", "0.0.14"):
+            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.14"):
                 self.assertNotEqual(a.validity(area), v)
             with mock.patch.dict(mapdatamod.LAYER_VERSIONS, {"roads": mapdatamod.LAYER_VERSIONS.get("roads", 0) + 1}):
                 self.assertNotEqual(a.validity(area), v)

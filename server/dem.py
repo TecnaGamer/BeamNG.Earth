@@ -53,7 +53,8 @@ import hkdtm as hkdtmmod
 import hklidar
 import hrdem as hrdemmod
 import lidarbc as lidarbcmod
-from mtrelease import release_dir, release_ok
+import mtrelease
+from mtrelease import COVERAGE_URL, MT_RELEASE, mapterhorn_cache_prefix, pinned_release, release_dir
 import netfetch
 import polardem
 import revisit
@@ -118,7 +119,6 @@ MIRROR_GEN = 3
 # ELEVATION_ID 1 already represents IDENTITY_RELEASE. Other Mapterhorn pins carry their release explicitly.
 ELEVATION_ID = 1
 IDENTITY_RELEASE = "0.0.13"
-MT_RELEASE = "0.0.13"       # app pin when the CDN switch names no release
 ENDPOINT_RELEASE = None     # tiles.mapterhorn.com publishes no verifiable release
 STANDIN_BYTES = 64 * 1024 * 1024
 STANDIN_TTL_S = 600.0
@@ -172,7 +172,6 @@ MAPTERHORN = dict(name="mapterhorn", ext="webp", size=512,
 # zoom it has there. A deeper tile under a z6 tile it does not list (or deeper than that file goes) is a 404 without
 # asking: a fresh place's first block asked ~240 such tiles (z16 -> z15 -> z14 -> z13 per tile), on its critical path
 # (Belgrade, 2026-10-25).
-COVERAGE_URL = "https://download.mapterhorn.com/download_urls.json"
 COVERAGE_ZOOM = 6
 COVERAGE_MAX_AGE_S = 7 * 86400.0    # the copy on disk read again from the net after this (it adds areas)
 COVERAGE_RETRY_S = 600.0            # a failed read asked again after this (until then: every tile asked, as before)
@@ -227,19 +226,6 @@ _MISS = ("no tile",)                # (_fetch_raw's ready(): a 404 another proce
 # Callers of the raw reads (_note): the module that asked (frames of these skipped), for the telemetry's DEM detail.
 _SKIP_MODULES = frozenset(("dem", "runtimeprofiler", "contextlib", "functools", "threading",
                            "concurrent.futures.thread", "concurrent.futures._base", "pools"))
-_cdn_env = os.environ.get("BNGE_DEM_CDN", "").strip()
-MT_CDN_RELEASE = None if _cdn_env.lower() in ("", "off", "0", "none") else _cdn_env
-if MT_CDN_RELEASE is not None and not release_ok(MT_CDN_RELEASE):
-    log.warning("dem: invalid Mapterhorn CDN release %r; using app pin %s", MT_CDN_RELEASE, MT_RELEASE)
-    MT_CDN_RELEASE = None
-
-
-def pinned_release():
-    return MT_CDN_RELEASE or MT_RELEASE
-
-
-def mapterhorn_cache_prefix():
-    return f"dem/{MAPTERHORN['name']}/{release_dir(pinned_release())}/"
 
 
 def cached_coverage():
@@ -383,7 +369,7 @@ class Dem:
         self._standins = OrderedDict()  # memory-only endpoint answers, oldest fetched first
         self._standin_bytes = 0
         self._nowrite_logged = False
-        self.cdn_release = MT_CDN_RELEASE   # the packs' release (MT_CDN_*), None: the endpoint alone
+        self.cdn_release = mtrelease.MT_CDN_RELEASE   # the packs' release (MT_CDN_*), None: the endpoint alone
         self._cdn_idx = None            # (release, index bytes) once read
         self._cdn_failed_at = -1e18
         self._pack_locks = {}           # pack key -> lock: one fetch of a pack at a time in this process
@@ -591,10 +577,27 @@ class Dem:
         doc = json.loads(body)
         if not isinstance(doc, dict) or doc.get("version") != self.release:
             raise ValueError(f"file list does not identify Mapterhorn release {self.release}")
+        items = doc.get("items")
+        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+            raise ValueError("invalid Mapterhorn archive list")
         idx = coverage_index(doc)
         if not idx:
             raise ValueError("no z6 files listed")
         return doc, idx
+
+    def _fetch_coverage(self, stale):
+        import imagery
+        url = f"{imagery.CDN_BASE}/{mtrelease.LIST_PATH.format(release=self.release)}"
+        try:
+            with netfetch.stale_ok():  # A failed CDN read can still be satisfied by the live list.
+                body = self.fetcher.get(url, kind="demand").body
+                doc, idx = self._read_coverage(body)
+        except (OSError, ValueError) as e:
+            log.debug("dem: pinned Mapterhorn list %s: %s", url, e)
+            with netfetch.stale_ok(stale is not None):
+                body = self.fetcher.get(COVERAGE_URL, kind="demand").body
+                doc, idx = self._read_coverage(body)
+        return body, doc, idx
 
     def _coverage(self, field="index"):
         """coverage_index of Mapterhorn's file list (the copy on disk, read again from the net when old), or None when
@@ -603,6 +606,11 @@ class Dem:
         COVERAGE_RETRY_S, doubling per failure in a row up to COVERAGE_RETRY_MAX_S (netfetch.Backoff)."""
         c = _coverage
         now = time.time()
+        # Read the release and its fields together even if another reader switches pins.
+        snapshot = c.copy()
+        if (snapshot.get("release") == self.release and snapshot["index"] is not None
+                and now - snapshot["at"] < COVERAGE_MAX_AGE_S):
+            return snapshot.get(field)
 
         with c["lock"]:
             if c.get("release") != self.release:
@@ -611,15 +619,14 @@ class Dem:
                 return c.get(field)
             if c["index"] is None and now - c["at"] < COVERAGE_RETRY_S and c.get("failed"):
                 return None
-            path = os.path.join(self._src_dir(MAPTERHORN), "download_urls.json")
+            path = os.path.join(self._src_dir(MAPTERHORN), mtrelease.LIST_NAME)
             stale = None        # (an older list on disk: kept when the refresh below fails, so plans don't change
             try:                # with whether one download worked: offline, a host down, a frozen test cache)
                 age = now - os.path.getmtime(path)
                 with open(path, "rb") as f:
                     doc, idx = self._read_coverage(f.read())
                 if age < COVERAGE_MAX_AGE_S:
-                    c["index"], c["at"], c["failed"], c["doc"] = idx, now - age, False, doc
-                    c["archives"] = mtarchive.archives_of(doc)
+                    c.update(index=idx, at=now - age, failed=False, doc=doc, archives=mtarchive.archives_of(doc))
                     return c.get(field)
                 stale = doc
             except (OSError, ValueError):
@@ -630,24 +637,21 @@ class Dem:
             if backoff is None:
                 backoff = c["backoff"] = netfetch.Backoff(COVERAGE_RETRY_S, COVERAGE_RETRY_MAX_S)
             try:
-                with netfetch.stale_ok(stale is not None):      # (an old list in hand: its refresh is no build's)
-                    body = self.fetcher.get(COVERAGE_URL, kind="demand").body
-                doc, idx = self._read_coverage(body)
+                body, doc, idx = self._fetch_coverage(stale)
                 archives = mtarchive.archives_of(doc)
                 os.makedirs(os.path.dirname(path), exist_ok=True)
                 tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
                 with open(tmp, "wb") as f:
                     f.write(body)
                 os.replace(tmp, path)
-                c["index"], c["at"], c["failed"], c["doc"] = idx, now, False, doc
-                c["archives"] = archives
+                c.update(index=idx, at=now, failed=False, doc=doc, archives=archives)
                 backoff.ok()
             except Exception as e:      # (offline, a host down, another format): the older list if there is one,
                 idx = coverage_index(stale) if stale is not None else None      # else ask every tile
                 if idx:     # (retried after the backoff, not the full max age)
                     netfetch.refresh_failed(log, backoff, now, "dem: Mapterhorn's file list", e)
-                    c["index"], c["at"], c["failed"] = idx, backoff.until - COVERAGE_MAX_AGE_S, False
-                    c["archives"], c["doc"] = mtarchive.archives_of(stale), stale
+                    c.update(index=idx, at=backoff.until - COVERAGE_MAX_AGE_S, failed=False,
+                             archives=mtarchive.archives_of(stale), doc=stale)
                 else:
                     log.debug("dem: Mapterhorn coverage: %s: %s", type(e).__name__, e)
                     c.update(index=None, archives=None, doc=None, at=now, failed=True)
@@ -743,7 +747,7 @@ class Dem:
                 got = self._from_archives([(z, x, y)], kind).get((z, x, y), False)
                 if got is not False:
                     return got
-                if (ENDPOINT_RELEASE == self.release and kind in SPECULATIVE + ("predownload",)
+                if ((kind in SPECULATIVE or (kind == "predownload" and ENDPOINT_RELEASE == self.release))
                         and self.archives.region(z, x, y) is not None):
                     # (an archive has it but cannot be read now: the endpoint is the demand's last resort, never a
                     # guess's, and a pre-download's once the archives are out; with no file list at all every tile
@@ -789,23 +793,25 @@ class Dem:
         self._partial()
         with self._lock:
             entry = self._standins.get(mk)
-            if entry is not None and time.monotonic() < entry[0]:
-                return entry[1]
-        try:
-            data = self.fetcher.get(url, kind=kind).body
-        except netfetch.NotFound:
-            data = None
-        with self._lock:
-            old = self._standins.pop(mk, None)
-            if old is not None:
-                self._standin_bytes -= len(old[1] or b"")
-            self._standins[mk] = (time.monotonic() + STANDIN_TTL_S, data)
-            self._standin_bytes += len(data or b"")
-            while self._standin_bytes > STANDIN_BYTES or len(self._standins) > MEM_MISSES:
-                _, (_, evicted) = self._standins.popitem(last=False)
-                self._standin_bytes -= len(evicted or b"")
+        if entry is not None and time.monotonic() < entry[0]:
+            data = entry[1]
+        else:
+            try:
+                data = self.fetcher.get(url, kind=kind).body
+            except netfetch.NotFound:
+                data = None
+            with self._lock:
+                old = self._standins.pop(mk, None)
+                if old is not None:
+                    self._standin_bytes -= len(old[1] or b"")
+                self._standins[mk] = (time.monotonic() + STANDIN_TTL_S, data)
+                self._standin_bytes += len(data or b"")
+                while self._standin_bytes > STANDIN_BYTES or len(self._standins) > MEM_MISSES:
+                    _, (_, evicted) = self._standins.popitem(last=False)
+                    self._standin_bytes -= len(evicted or b"")
+            self._note(MAPTERHORN, mk[1], "standin" if data is not None else "standin404")
         self._count("mapterhorn:standin")
-        self._note(MAPTERHORN, mk[1], "standin" if data is not None else "standin404")
+        netfetch.note_detail("mapterhorn:standin")
         return data
 
     def _archives_out(self):

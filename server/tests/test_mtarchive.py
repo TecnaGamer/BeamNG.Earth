@@ -2,10 +2,12 @@
 Cooperative's mirror, then download.mapterhorn.com, the tile endpoint last). No network: a recorded fixture of the
 real archive 6-18-24 (its head, two leaf directories and three tiles, tests/fixtures/mt_6-18-24.npz: the tiles are
 the endpoint's bytes, checked equal to the archive's when recorded) and small archives written here."""
+import contextlib
 import gzip
 import io
 import json
 import os
+import runpy
 import struct
 import sys
 import tempfile
@@ -81,7 +83,7 @@ class ArchiveFetcher:
             with self.lock:
                 self.lanes.append((host, lane, kind))
         res = self._get(url, kind, headers, host)
-        if res.status in (200, 206) and host in (SRC, MTD, ENDPOINT) and url != demmod.COVERAGE_URL:
+        if res.status in (200, 206) and host in (SRC, MTD, ENDPOINT) and not url.endswith("/download_urls.json"):
             with self.lock:
                 self.served.append(host)
         return res
@@ -93,7 +95,7 @@ class ArchiveFetcher:
     def _get(self, url, kind, headers, host):
         with self.lock:
             self.calls.append((host, url, (headers or {}).get("Range"), kind, (headers or {}).get("If-Match")))
-        if url == demmod.COVERAGE_URL:
+        if url.endswith("/download_urls.json"):
             return R(200, json.dumps({"version": self.release, "items": self.items}).encode(), {})
         if url.endswith("/dem/mapterhorn/archives.json"):
             if self.binding is None:
@@ -130,7 +132,7 @@ class ArchiveFetcher:
 
     def hosts(self):
         with self.lock:
-            return [c[0] for c in self.calls if c[1] != demmod.COVERAGE_URL
+            return [c[0] for c in self.calls if not c[1].endswith("/download_urls.json")
                     and not c[1].endswith("/dem/mapterhorn/archives.json")]
 
     def reads(self, host=None):
@@ -287,8 +289,10 @@ class RealArchiveTest(_Base):
         f2 = self.fetcher()
         f2.mirror[SRC]["fail"] = f2.mirror[MTD]["fail"] = True
         d2 = self.dem(f2, "ep")
-        with self.assertRaises(netfetch.Deferred):
-            d2._download(demmod.MAPTERHORN, *k, kind="prefetch")
+        self.assertEqual(d2.prefetch([k]), (0, True), "retry the archive after a short outage")
+        with self.assertRaises(netfetch.Deferred) as refused:
+            d2._download(demmod.MAPTERHORN, *k, kind="background")
+        self.assertNotIsInstance(refused.exception, demmod.Unpinned)
         self.assertNotIn(ENDPOINT, f2.hosts(), "a prefetch never falls back to the endpoint")
         self.assertEqual(d2._download(demmod.MAPTERHORN, *k), self.ep[k], "a demand load: the endpoint, last")
         self.assertIn(ENDPOINT, f2.hosts())
@@ -318,7 +322,7 @@ class RealArchiveTest(_Base):
         k = (16, 18530, 24623)
         self.assertEqual(d._download(demmod.MAPTERHORN, *k), self.ep[k])
         self.assertEqual(f.served_hosts(), {ENDPOINT}, "multipart copies (ETag not the MD5): 412, never read")
-        self.assertTrue(all(c[1] == demmod.COVERAGE_URL or c[0] == ENDPOINT or c[1].endswith("archives.json")
+        self.assertTrue(all(c[1].endswith("/download_urls.json") or c[0] == ENDPOINT or c[1].endswith("archives.json")
                             or c[2] == "bytes=0-16383" for c in f.calls), "only the If-Match head tries")
         with self.assertRaises(demmod.Unpinned):
             d._download(demmod.MAPTERHORN, 16, 18531, 24623, kind="prefetch")
@@ -335,7 +339,7 @@ class RealArchiveTest(_Base):
         items[1].update(md5sum="b" * 32, size=self.meta["size"] + 1)
         f2 = ArchiveFetcher(self.arc, items, self.ep)
         f2.release = "0.0.14"
-        with mock.patch.object(demmod, "MT_CDN_RELEASE", f2.release):
+        with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", f2.release):
             d2 = self.dem(f2, "rel")
         self.assertEqual(d2._download(demmod.MAPTERHORN, *k), self.ep[k], "from the endpoint")
         self.assertFalse(d2.has(*k), "the stand-in never enters the new release folder")
@@ -508,6 +512,36 @@ class ReleaseIdentityTest(_Base):
 
 
 class ArchivesOfTest(unittest.TestCase):
+    def test_stage_metadata_and_check_live_version(self):
+        tool = Path(__file__).resolve().parents[2] / "tools" / "mirror_mt_release.py"
+        main = runpy.run_path(str(tool))["main"]
+        item = {"name": "6-18-24.pmtiles", "md5sum": "a" * 32, "size": 17, "min_zoom": 13, "max_zoom": 16}
+        doc = {"version": "0.0.13", "items": [item, {"name": "sources.json"}], "future_field": "preserve me"}
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            source = Path(root, "source.json")
+            args = ["--release", "0.0.13", "--source", str(source)]
+            good = json.dumps(doc, indent=4).encode()
+            source.write_bytes(good)
+            self.assertEqual(main(args + ["--out", root]), 0)
+            staged = Path(root, "bngmt/0.0.13/download_urls.json")
+            self.assertEqual(staged.read_bytes(), good)
+            self.assertEqual(main(args + ["--check"]), 0)
+
+            doc["version"] = "0.0.14"
+            source.write_text(json.dumps(doc))
+            with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(source.read_bytes())) as get:
+                self.assertEqual(main(["--release", "0.0.13", "--check"]), 1)
+                get.assert_called_once_with(demmod.COVERAGE_URL, timeout=30)
+            self.assertIn("0.0.14 differs from pin 0.0.13", err.getvalue())
+            self.assertEqual(main(args + ["--out", root]), 1)
+            doc.update(version="0.0.13", items=[dict(item, size=0)])
+            source.write_text(json.dumps(doc))
+            with self.assertRaises(SystemExit) as failed:
+                main(args + ["--out", root])
+            self.assertEqual(failed.exception.code, 2)
+            self.assertEqual(staged.read_bytes(), good)
+
     def test_archives_of(self):
         doc = {"items": [{"name": "planet.pmtiles", "md5sum": "0" * 32, "size": 5, "min_zoom": 0, "max_zoom": 12},
                          {"name": "6-18-24.pmtiles", "md5sum": "A" * 32, "size": 7, "min_zoom": 13, "max_zoom": 16},

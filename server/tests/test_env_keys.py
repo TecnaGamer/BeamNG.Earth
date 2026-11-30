@@ -172,7 +172,7 @@ class ElevationKeyTest(unittest.TestCase):
         old_plan = plan_key(dict(mapdata.MapData.versions(_md()), dem=default))
         old_cip = cip.build_id(dict(cip.code_inputs("test"), dem=[dem.ELEVATION_ID]))
         for pin, suffix in ((None, []), ("0.0.13", []), ("0.0.14", ["0.0.14"])):
-            with self.subTest(pin=pin), mock.patch.object(dem, "MT_CDN_RELEASE", pin):
+            with self.subTest(pin=pin), mock.patch.object(dem.mtrelease, "MT_CDN_RELEASE", pin):
                 versions, inputs = mapdata.MapData.versions(_md()), cip.code_inputs("test")
                 self.assertEqual(versions["dem"], default + suffix)
                 self.assertEqual(inputs["dem"], [dem.ELEVATION_ID] + suffix)

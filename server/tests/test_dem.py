@@ -13,6 +13,9 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import dem as demmod  # noqa: E402
+import imagery  # noqa: E402
+
+PINNED_LIST = f"{imagery.CDN_BASE}/bngmt/{demmod.MT_RELEASE}/download_urls.json"
 
 
 class TerrariumDecodeTest(unittest.TestCase):
@@ -68,7 +71,7 @@ class FakeFetcher:
 
     def get(self, url, *, kind="demand", headers=None):
         import netfetch
-        if url == demmod.COVERAGE_URL:      # (no file list here: every tile asked)
+        if url.endswith("/download_urls.json"):      # (no file list here: every tile asked)
             raise netfetch.HostUnavailable("no coverage list in this test")
         if kind == "prefetch" and sum(1 for _, k in self.calls if k == "prefetch") >= self.allow:
             raise netfetch.Deferred("no spare tokens")
@@ -203,7 +206,7 @@ class CoverageTest(unittest.TestCase):
 
         class Fetcher(LidarDepthFetcher):
             def get(self, url, *, kind="demand", headers=None):
-                if url == demmod.COVERAGE_URL:
+                if url.endswith("/download_urls.json"):
                     self.calls.append(url)
 
                     class R:
@@ -218,7 +221,7 @@ class CoverageTest(unittest.TestCase):
                 dem = demmod.Dem(d, fetcher=f)
                 self.assertIsNone(dem._download(demmod.MAPTERHORN, 16, (12 << 10) + 5, 22 << 10), "unlisted z6 tile")
                 self.assertIsNone(dem._download(demmod.MAPTERHORN, 14, (11 << 8) + 5, 22 << 8), "deeper than its file")
-                self.assertEqual(f.calls, [demmod.COVERAGE_URL], "neither asked; the list read once")
+                self.assertEqual(f.calls, [PINNED_LIST], "neither asked; the list read once")
                 self.assertIsNotNone(dem._download(demmod.MAPTERHORN, 14, (10 << 8) + 5, 22 << 8))
                 self.assertIsNotNone(dem._download(demmod.MAPTERHORN, 12, 12 << 6, 22 << 6), "the planet: every z12")
                 self.assertEqual(len(f.calls), 3)
@@ -238,7 +241,7 @@ class CoverageTest(unittest.TestCase):
 
         class Down(LidarDepthFetcher):
             def get(self, url, *, kind="demand", headers=None):
-                if url == demmod.COVERAGE_URL:
+                if url.endswith("/download_urls.json"):
                     self.calls.append(url)
                     raise OSError("offline")
                 return super().get(url, kind=kind, headers=headers)
@@ -255,9 +258,9 @@ class CoverageTest(unittest.TestCase):
                 f = Down()
                 dem = demmod.Dem(d, fetcher=f)
                 self.assertEqual(dem._coverage(), {(10, 22): 16, (11, 22): 13}, "the stale list, not none")
-                self.assertEqual(f.calls, [demmod.COVERAGE_URL], "a refresh was tried")
+                self.assertEqual(f.calls, [PINNED_LIST, demmod.COVERAGE_URL], "a refresh was tried")
                 self.assertEqual(dem._coverage(), {(10, 22): 16, (11, 22): 13})
-                self.assertEqual(len(f.calls), 1, "not asked again before COVERAGE_RETRY_S")
+                self.assertEqual(len(f.calls), 2, "not asked again before COVERAGE_RETRY_S")
                 self.assertIsNone(dem._download(demmod.MAPTERHORN, 16, (12 << 10) + 5, 22 << 10), "unlisted z6 tile")
         finally:
             demmod._coverage.clear()
@@ -276,7 +279,7 @@ class CoverageTest(unittest.TestCase):
             answer = netfetch.Offline
 
             def get(self, url, *, kind="demand", headers=None):
-                if url == demmod.COVERAGE_URL:
+                if url.endswith("/download_urls.json"):
                     self.calls.append(url)
                     a = self.answer
                     if isinstance(a, type):
@@ -306,7 +309,7 @@ class CoverageTest(unittest.TestCase):
                     f0 = revisit.faults()
                     with revisit.scope() as b:
                         self.assertEqual(dem._coverage(), {(10, 22): 16, (11, 22): 13}, "the stale list")
-                    self.assertEqual(f.calls, [demmod.COVERAGE_URL], "a refresh was tried")
+                    self.assertEqual(f.calls, [PINNED_LIST, demmod.COVERAGE_URL], "a refresh was tried")
                     self.assertTrue(b.complete, f"{answer}: the build is complete ({b.why_not()})")
                     self.assertEqual(revisit.faults(), f0, f"{answer}: no fault")
                     self.assertAlmostEqual(cov["at"] + demmod.COVERAGE_MAX_AGE_S - time.time(),
@@ -315,16 +318,16 @@ class CoverageTest(unittest.TestCase):
                 cov["at"] -= demmod.COVERAGE_RETRY_S + 1
                 f.answer = netfetch.Offline
                 self.assertEqual(dem._coverage(), {(10, 22): 16, (11, 22): 13})
-                self.assertEqual(len(f.calls), 2, "asked again")
+                self.assertEqual(len(f.calls), 4, "asked again")
                 self.assertAlmostEqual(cov["at"] + demmod.COVERAGE_MAX_AGE_S - time.time(),
                                        2 * demmod.COVERAGE_RETRY_S, delta=5, msg="then after twice as long")
                 self.assertEqual(dem._coverage(), {(10, 22): 16, (11, 22): 13})
-                self.assertEqual(len(f.calls), 2, "not before")
+                self.assertEqual(len(f.calls), 4, "not before")
                 # back online: the answer replaces the copy and the backoff starts over
                 cov["at"] -= 2 * demmod.COVERAGE_RETRY_S + 1
                 f.answer = json.dumps(dict(CoverageTest.DOC, items=CoverageTest.DOC["items"][:2])).encode()
                 self.assertEqual(dem._coverage(), {(10, 22): 16})
-                self.assertEqual(len(f.calls), 3)
+                self.assertEqual(len(f.calls), 5)
                 self.assertLess(time.time() - os.path.getmtime(path), 60, "the fresh list kept on disk")
                 self.assertEqual(cov["backoff"].failures, 0)
                 # no list at all: a failure is a missing input (a fault in the build), every tile asked
@@ -339,6 +342,60 @@ class CoverageTest(unittest.TestCase):
             cov.clear()
             cov.update(saved)
 
+    def test_cold_cache_after_upstream_advances_then_offline(self):
+        item = dict(self.DOC["items"][1], size=1234, md5sum="1" * 32)
+        body = json.dumps(dict(self.DOC, items=[item])).encode()
+        live = json.dumps(dict(self.DOC, version="0.0.14")).encode()
+        fetcher = mock.Mock()
+        fetcher.get.side_effect = lambda url, **kw: mock.Mock(body={PINNED_LIST: body, demmod.COVERAGE_URL: live}[url])
+        with tempfile.TemporaryDirectory() as root, mock.patch.dict(demmod._coverage, release=None):
+            reader = demmod.Dem(root, fetcher=fetcher)
+            tile = (14, 10 << 8, 22 << 8)
+            raw = Path(reader._path(demmod.MAPTERHORN, *tile))
+            raw.parent.mkdir(parents=True)
+            raw.write_bytes(b"pinned")
+            with demmod.revisit.scope() as build:
+                self.assertTrue(reader.coarse_at(0, 0))
+                self.assertFalse(reader._listed(14, 0, 0))
+                self.assertEqual(reader._archive_items()[(10, 22)]["md5"], item["md5sum"])
+            self.assertTrue(build.complete)
+            fetcher.get.assert_called_once_with(PINNED_LIST, kind="demand")
+
+            # A fresh release snapshot serves both hot callers even while a refresh holds the lock.
+            lock = mock.MagicMock()
+            lock.__enter__.side_effect = AssertionError("unexpected coverage lock")
+            with mock.patch.dict(demmod._coverage, lock=lock):
+                self.assertEqual(reader._download(demmod.MAPTERHORN, *tile), b"pinned")
+                self.assertTrue(reader.coarse_at(0, 0))
+            demmod._coverage.update(release=None)
+            offline = demmod.Dem(root, fetcher=fetcher)
+            with demmod.revisit.scope() as build:
+                self.assertTrue(offline.coarse_at(0, 0))
+                self.assertEqual(offline._download(demmod.MAPTERHORN, *tile), b"pinned")
+            self.assertTrue(build.complete)
+            self.assertEqual(fetcher.get.call_count, 1)
+
+    def test_pinned_list_falls_back_to_matching_live_list(self):
+        good = json.dumps(self.DOC).encode()
+        wrong = json.dumps(dict(self.DOC, version="0.0.14")).encode()
+        for first in (None, wrong, b"<html>", json.dumps(dict(self.DOC, items=[None])).encode()):
+            with self.subTest(first=first), tempfile.TemporaryDirectory() as root, mock.patch.dict(
+                    demmod._coverage, release=None):
+                def response(url, **kwargs):
+                    if url == PINNED_LIST and first is None:
+                        raise demmod.netfetch.HostUnavailable("CDN down")
+                    return mock.Mock(body=first if url == PINNED_LIST else good)
+
+                fetcher = mock.Mock()
+                fetcher.get.side_effect = response
+                reader = demmod.Dem(root, fetcher=fetcher)
+                with demmod.revisit.scope() as build:
+                    self.assertTrue(reader.coarse_at(0, 0))
+                self.assertTrue(build.complete)
+                self.assertEqual(fetcher.get.call_args_list,
+                                 [mock.call(url, kind="demand") for url in (PINNED_LIST, demmod.COVERAGE_URL)])
+                self.assertEqual(Path(reader._src_dir(demmod.MAPTERHORN), "download_urls.json").read_bytes(), good)
+
     def test_list_from_another_release_cannot_supply_archives_or_depths(self):
         item = dict(self.DOC["items"][1], size=1234, md5sum="1" * 32)
         body = json.dumps(dict(self.DOC, items=[item])).encode()
@@ -350,7 +407,7 @@ class CoverageTest(unittest.TestCase):
             good = Path(root, "mapterhorn", reader.release, "download_urls.json")
             self.assertEqual(good.read_bytes(), body)
 
-            with mock.patch.object(demmod, "MT_CDN_RELEASE", "0.0.14"):
+            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.14"):
                 other = demmod.Dem(root, fetcher=fetcher)
             bad = Path(root, "mapterhorn", other.release, "download_urls.json")
             bad.parent.mkdir()
@@ -364,7 +421,7 @@ class CoverageTest(unittest.TestCase):
                 self.assertFalse(build.complete)
                 self.assertEqual(bad.read_bytes(), body)
                 self.assertEqual(reader._coverage(), {(10, 22): 16})
-            self.assertEqual(fetcher.get.call_count, 3)
+            self.assertEqual(fetcher.get.call_count, 5)
 
 class FillHolesTest(unittest.TestCase):
     def test_small_hole_filled_sea_kept(self):
@@ -673,7 +730,7 @@ class TileSetFetcher:
         import io
         import netfetch
         from PIL import Image
-        if url == demmod.COVERAGE_URL:
+        if url.endswith("/download_urls.json"):
             raise netfetch.HostUnavailable("no coverage list in this test")
         with self.lock:
             self.calls.append(url)
@@ -922,7 +979,7 @@ class ReleaseIsolationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             folders = set()
             for pin in ("1.0", "1.0.", "1.0-RC", "1.0-rc", "1.0-Rc"):
-                with mock.patch.object(demmod, "MT_CDN_RELEASE", pin):
+                with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", pin):
                     reader = demmod.Dem(root, fetcher=FakeFetcher())
                     folder = Path(reader._src_dir(demmod.MAPTERHORN)).name
                     self.assertEqual(demmod.mapterhorn_cache_prefix(), f"dem/mapterhorn/{folder}/")
@@ -941,7 +998,7 @@ class ReleaseIsolationTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as root, mock.patch.dict(demmod._coverage, release=None):
             old = demmod.Dem(root, fetcher=fake)
-            with mock.patch.object(demmod, "MT_CDN_RELEASE", "0.0.14"):
+            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.14"):
                 new = demmod.Dem(root, fetcher=fake)
             mirror = Path(root, "decoded", f"v{demmod.DECODED_VERSION}m3", new.release)
             self.assertIn(mirror, Path(new._mirror_path(key)).parents)
@@ -986,6 +1043,8 @@ class ReleaseIsolationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             fake = TileSetFetcher(lambda z, x, y: x == 2)
             reader = demmod.Dem(root, fetcher=fake)
+            counter = "mapterhorn:standin"
+            before = demmod.netfetch.process_details().get(counter, 0)
             for x in (1, 2):
                 key = (11, x, 3)
                 for _ in range(2):
@@ -999,6 +1058,8 @@ class ReleaseIsolationTest(unittest.TestCase):
                     with self.assertRaises(demmod.Unpinned):
                         reader._download(src, *key, kind=kind)
             self.assertEqual(fake.asked(), [(11, 1, 3), (11, 2, 3)])
+            self.assertEqual(reader.stats_snapshot()[counter], 4)
+            self.assertEqual(demmod.netfetch.process_details()[counter] - before, 4)
 
     def test_endpoint_memory_expires_and_stays_bounded(self):
         with tempfile.TemporaryDirectory() as root:
