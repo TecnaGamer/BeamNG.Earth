@@ -4,7 +4,8 @@ The opt-in carriageway planner now solves its existing quadratic objective in
 Rust, with hard linear constraints for grade, vertical curvature, height bounds,
 junction equality and crossing clearance. Roads and bridge decks continue to
 consume the same region profiles. Network discovery, class limits, OSM layer
-ordering and bottom-up level staging remain in `server/grading.py`.
+ordering and bottom-up level staging remain in `server/grading.py`. Cross-level
+junction pins are bounds rather than high-weight targets.
 
 The previous penalty iteration could stop without satisfying its constraints.
 For example, a feasible synthetic five-level corridor left an 11.14 m height
@@ -39,9 +40,13 @@ Production solves have a 150-iteration cap. The former shared region deadline an
 `BNE_CW_BUDGET_S` no longer affect the solve. A failed solve returns its status
 and diagnostics with no heights. The Python carriageway wrapper raises
 `RuntimeError` after recording the diagnostics. The grading consumer falls back to its
-existing rules on an unsolved region, marks the build incomplete, and does not persist its region or
-dependent plans. Later reads of a failed memoized region also mark the build
-incomplete. Cross-level junction pins are bounds rather than high-weight targets.
+existing rules on an unsolved region and faults each dependent plan. When all
+inputs were complete, it shares a failed-region marker with other workers for the run.
+
+The region work cap is 3,000,000 units. Before each stage solve, including each
+preliminary solve to order decks, grading reserves 150 units per sample and per
+coupling. A stage that exceeds the remaining allowance fails before native setup.
+This conservative estimate charges every stage its full iteration allowance.
 
 ## Reproduction
 

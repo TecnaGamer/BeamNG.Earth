@@ -750,11 +750,12 @@ class PlanCache:
         return os.path.join(self.dir, "cw", tag, f"{int(home[0])}_{int(home[1])}_{int(home[2])}.npz")
 
     def region_load(self, tag, home):
-        """{"parts": [(key, line, is_bridge, cls, fid)], "prof": {key: (xy, z)}} of region home (planner frame tag) or
-        None."""
+        """Return the region's parts and profiles, its failed marker, or None on a cache miss."""
         try:
             with np.load(self._region_path(tag, home), allow_pickle=False) as f:
                 meta = json.loads(bytes(f["meta"]).decode("utf-8"))
+                if meta.get("failed"):
+                    return {"parts": [], "prof": {}, "failed": True}
                 lines, cx, cz = _split(f, "l"), _split(f, "x"), _split(f, "q")
         except (OSError, ValueError, KeyError, TypeError, EOFError, zipfile.BadZipFile):   # (damaged: planned again)
             return None
@@ -779,6 +780,8 @@ class PlanCache:
                            "half": float(q[6]) if len(q) > 6 else 5.0,
                            "chain": idx[id(got["prof"][q[0]][0])] if q[0] in got["prof"] else -1}
                           for q in got["parts"]]}
+        if got.get("failed"):
+            meta["failed"] = True
         arrays = {"meta": np.frombuffer(json.dumps(meta).encode("utf-8"), np.uint8)}
         try:
             _pack(arrays, "l", [np.asarray(q[1], np.float64) for q in got["parts"]])

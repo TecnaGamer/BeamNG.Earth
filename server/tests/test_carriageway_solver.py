@@ -2,6 +2,7 @@
 import concurrent.futures
 import os
 import sys
+import tempfile
 import unittest
 from unittest import mock
 
@@ -25,7 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import carriageways as cw
 import fast
 import grading
-import mapcells
+import plancache
 import revisit
 import test_carriageways as legacy
 import test_grading
@@ -172,28 +173,64 @@ class NativeProfilesTest(unittest.TestCase):
 
 
 class GradingConsumerTest(legacy.StackTest):
-    def test_failed_region_is_not_persisted(self):
+    def planner(self, root):
         f = test_roads.features([[(-200., 0.), (200., 0.)]], ["motorway"])
-        g = grading.Grader(test_roads.FRAME, test_grading.FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.))
-        planner = g.store.planners_of(np.array([test_roads.FRAME.lat0]),
-                                     np.array([test_roads.FRAME.lon0]))[0][0]
-        home = mapcells.cell_of(test_roads.FRAME.lat0, test_roads.FRAME.lon0)
-        shared = mock.Mock()
-        shared.region_claim.return_value = (None, True)
-        planner.shared = shared
-        faults = revisit.thread_faults()
-        with mock.patch.object(cw, "solve", side_effect=RuntimeError("carriageway solve failed (MaxIterations)")):
-            region = planner._cw_region(home)
-        self.assertTrue(region["failed"])
-        self.assertEqual(region["prof"], {})
-        self.assertGreater(revisit.thread_faults(), faults)
-        shared.region_store.assert_not_called()
-        shared.region_release.assert_called_once()
-        with mock.patch.object(planner, "_cw_region", return_value=region):
-            for _ in range(2):
-                faults = revisit.thread_faults()
-                self.assertIsNone(planner._cw_z_at(np.array([[0., 0.], [4., 0.]]), np.array([[2., 0.]])))
-                self.assertGreater(revisit.thread_faults(), faults)
+        planner = grading._Planner(test_roads.FRAME, test_grading.FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.))
+        planner.shared = plancache.PlanCache(root, "test")
+        return planner
+
+    def read_failed_road(self, planner):
+        line = np.array([[-200., 0.], [200., 0.]])
+        with revisit.scope() as plan:
+            self.assertIsNone(planner._cw_z_at(line, line))
+        self.assertFalse(plan.complete)
+
+    def test_failed_region_marker_faults_maker_and_readers(self):
+        with tempfile.TemporaryDirectory() as root:
+            writer = self.planner(root)
+            with mock.patch.object(cw, "solve", side_effect=cw.SolveFailure("MaxIterations")) as solve:
+                self.read_failed_road(writer)
+                solve.assert_called_once()
+            reader = self.planner(root)
+            with mock.patch.object(reader, "_cw_region_calc") as calc:
+                self.read_failed_road(reader)      # on disk
+                self.read_failed_road(reader)      # in memory
+                calc.assert_not_called()
+
+    def test_short_input_and_transient_exception_are_not_shared(self):
+        def short_solve(*args, **kwargs):
+            revisit.fault()
+            raise cw.SolveFailure("MaxIterations")
+
+        for failure in (short_solve, OSError("source unavailable")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as root:
+                with mock.patch.object(cw, "solve", side_effect=failure) as solve:
+                    self.read_failed_road(self.planner(root))
+                    self.read_failed_road(self.planner(root))
+                self.assertEqual(solve.call_count, 2)
+
+    def test_region_work_limit_is_inclusive_and_cumulative(self):
+        # Two independent levels, each a three-sample chain. Only the second exceeds a
+        # budget one unit below the total. A budget below the first skips the native solve entirely.
+        chains = []
+        for y, bridge in [(0., False), (100., True)]:
+            line = np.array([[0., y], [8., y]])
+            part = (("b" if bridge else "g", 0., y, 8., y), line, bridge, "motorway", str(y), float(bridge), 4.)
+            chains.append(([part], [(0, False)]))
+        cost = 3 * cw.ROUNDS
+        with tempfile.TemporaryDirectory() as root:
+            planner = self.planner(root)
+            planner.elev = planner.elev_raw
+            with mock.patch.object(planner, "_cell_enu", return_value={"bridges": [], "ground": []}):
+                for budget, calls in [(cost - 1, 0), (2 * cost - 1, 1), (2 * cost, 2)]:
+                    with self.subTest(budget=budget), mock.patch.object(cw, "REGION_WORK_LIMIT", budget), \
+                            mock.patch.object(cw, "solve", wraps=cw.solve) as solve:
+                        if calls == 2:
+                            self.assertEqual(len(planner._cw_cluster_solve(chains)), 2)
+                        else:
+                            with self.assertRaisesRegex(cw.SolveFailure, "region work limit"):
+                                planner._cw_cluster_solve(chains)
+                        self.assertEqual(solve.call_count, calls)
 
 
 if __name__ == "__main__": unittest.main()

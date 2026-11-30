@@ -54,6 +54,9 @@ GROUND_W = float(os.environ.get("BNE_CW_GROUND", "0.2"))
 ANCHOR_W = float(os.environ.get("BNE_CW_ANCHOR", "5"))
 END_W = ANCHOR_W        # (the name before)
 ROUNDS = 150            # sparse QP iterations at most
+# Across all stages of one region, reserve the full iteration allowance for every sample and
+# coupling before starting each solve. The 12,150-sample junction benchmark fits in a single stage.
+REGION_WORK_LIMIT = 3_000_000
 TOUCH_M = 0.75          # m: parts whose ends are this close are joined
 COUPLE_M = 2.5          # m: a chain's end this close to another chain meets it and is held to its height (a slip road's
                         # end lies up to ~2 m short of the node its overpass starts at: it stayed at the ground beside a
@@ -191,6 +194,10 @@ def weights(br, from_end, trust=TRUST_M):
     return np.where(br, 0.0, w)
 
 
+class SolveFailure(RuntimeError):
+    """The solver rejected a profile for these inputs and deterministic work limits."""
+
+
 def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None):
     """Profiles of coupled chains; the Rust kernel owns the numerical solve and releases the GIL.
 
@@ -233,5 +240,5 @@ def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None):
                     len(chains), len(cp), info["status"], info["rounds"], info["converged"], info["feasible"],
                     info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"], info["upper_excess_m"],
                     info["junction_gap_m"], info["clearance_shortfall_m"])
-        raise RuntimeError(f"carriageway solve failed ({info['status']})")
+        raise SolveFailure(f"carriageway solve failed ({info['status']})")
     return [z[a:b] for a, b in zip(offsets[:-1], offsets[1:])]
