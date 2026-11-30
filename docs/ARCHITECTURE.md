@@ -148,7 +148,10 @@ tiles prebuilt ahead along the velocity vector.
 Physics geometry always comes from open data:
 - **Elevation:** Mapterhorn (open, Terrarium WebP, z12 global, up to z18 where
   national lidar exists), with AWS Terrain Tiles as fallback. Above ±85° use
-  Copernicus GLO-30, because the Mercator sources stop there.
+  Copernicus GLO-30, because the Mercator sources stop there. Mapterhorn packs and
+  regional archives populate `dem/mapterhorn/<release>/`. The decoded mirror
+  also includes the release. On demand the live tile endpoint can supply
+  temporary heights in memory. Builds that use them are retried.
 - **Imagery:** Sentinel-2 far away (the project's packs of ESA WorldCover's 2021
   composite, CC BY 4.0; EOX Sentinel-2 cloudless 2016, CC BY, at sea and as the
   fallback; EOX's 2018+ mosaics are CC BY-NC-SA and not used), NAIP or

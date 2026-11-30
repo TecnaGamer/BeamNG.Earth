@@ -177,6 +177,7 @@ All paths are relative to the bucket root, which is also `https://tiles.tgforeve
 | `s2wc/v1/{z}/{px}/{py}.bngp` | Sentinel-2 photo packs | data repo `tiles` | by hand | `public, max-age=2592000, immutable` (30 days) | yes |
 | `dem/mapterhorn/<release>/{z}/{px}/{py}.bngp` | Mapterhorn elevation, z0-12 | data repo `dem` | by hand, per Mapterhorn release | `public, max-age=2592000, immutable` | yes |
 | `dem/mapterhorn/<release>/index.bin` | which packs exist | data repo `dem` | once per release | `public, max-age=86400` | yes |
+| `dem/mapterhorn/<release>/download_urls.json` | Mapterhorn's file list for that release (staged by `tools/mirror_mt_release.py`; the client reads the pinned copy before the live list) | data repo `dem` | once per release | `public, max-age=31536000, immutable` | yes |
 | `dem/mapterhorn/archives.json` | the binding of Mapterhorn's regional archive copies (each mirror's ETag) to the listed release's MD5 (`tools/build_mt_bindings.py`; the client reads z13+ only from a bound copy) | data repo `mt-bindings` | by hand, per Mapterhorn release (`--merge` keeps what still holds) | `public, max-age=86400` (the client reads it daily) | yes |
 | `aerial/v1/g<gen>/{z}/{px}/{py}.bngp` | 1 m aerial packs | data repo `aerial`; the builder box | by hand; on demand | `public, max-age=31536000, immutable` (1 year) | yes |
 | `aerial/v1/cov/<rx>/<ry>.json` | aerial coverage per region | the same | after every build | `public, max-age=300` | no (`.json`) |

@@ -442,6 +442,7 @@ class Areas:
         code key, Mapterhorn's file list not had yet): no re-check then. Deterministic (sorted JSON); never raises;
         takes no lock of this class (it reads the map data's and the DEM's)."""
         import hashlib
+        import dem as demmod
         mode = a.get("mode", DEFAULT_MODE)
         parts = {"store": STORE_VERSION, "mode": mode}
         try:
@@ -465,6 +466,7 @@ class Areas:
             hm = self._hm_zooms(box, strict=True)
             if hm is None:
                 return None
+            parts["dem_release"] = demmod.pinned_release()
             parts["dem"] = [hm(x, y) for x, y in tiles(6, 0)]
             im = self.s.imagery
             parts["img"] = ([[s.name for s in im.chain], self._img_zoom(box)] if im is not None
@@ -519,7 +521,7 @@ class Areas:
         hm = demmod.zoom_for(lat, 1.25, demmod.FINE_ZOOM)
         own = hasattr(self.s.dem, "_coverage")
         try:        # (Mapterhorn's file list: on disk, read again weekly; None when it cannot be had)
-            cov = self.s.dem._coverage() if own else demmod._coverage.get("index")
+            cov = self.s.dem._coverage() if own else demmod.cached_coverage()
         except Exception:
             cov = None
         if strict and own and cov is None:
@@ -929,7 +931,10 @@ class Areas:
         mask = fast._ef.keys_in_boxes(keys, boxes) if boxes else [False] * len(keys)
         if cover:
             mask = [a or b for a, b in zip(mask, fast._ef.keys_in_cover(keys, cover))]
-        return mask
+        # Saved areas use the active release. Superseded and unversioned raw tiles may age out.
+        import dem as demmod
+        prefix = demmod.mapterhorn_cache_prefix()
+        return [p and (not k.startswith("dem/mapterhorn/") or k.startswith(prefix)) for k, p in zip(keys, mask)]
 
     def count_pinned(self):
         cache = self.s.cache

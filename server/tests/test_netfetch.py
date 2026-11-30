@@ -912,11 +912,12 @@ class DemFailoverTest(unittest.TestCase):
         with self.assertRaises(demmod.DemUnavailable):
             d.tiles([(10, 1, 2)])
 
+    @mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE)
     def test_404_marker_ttl_and_400(self):
         mt = terrarium_png(50.0, 512)
         d, f, clock, tr = self.dem({MT: [(404, {}, b"", 0)], "amazonaws": [(200, {}, terrarium_png(7.0, 256), 0)]})
         d._download(demmod.MAPTERHORN, 10, 1, 2)
-        miss = os.path.join(self.tmp.name, "mapterhorn", "10", "1", "2.404")
+        miss = os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "1", "2.404")
         self.assertTrue(missindex.known(miss))
         self.assertFalse(os.path.exists(miss), "a line in the column's miss index, no marker file")
         n = len(tr.calls)
@@ -928,7 +929,7 @@ class DemFailoverTest(unittest.TestCase):
         self.assertEqual(d._download(demmod.MAPTERHORN, 10, 1, 2), mt)  # asked again: Mapterhorn has lidar now
         self.assertFalse(missindex.known(miss))
         # an old-style marker file works the same way, and goes when the data arrives
-        old_miss = os.path.join(self.tmp.name, "mapterhorn", "10", "3", "3.404")
+        old_miss = os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "3", "3.404")
         os.makedirs(os.path.dirname(old_miss))
         open(old_miss, "wb").close()
         n = len(tr.calls)
@@ -946,7 +947,7 @@ class DemFailoverTest(unittest.TestCase):
         tr.script[MT] = [(400, {}, b"", 0)]
         with self.assertRaises(nf.FetchFailed):
             d._download(demmod.MAPTERHORN, 10, 5, 5)
-        self.assertFalse(missindex.known(os.path.join(self.tmp.name, "mapterhorn", "10", "5", "5.404")))
+        self.assertFalse(missindex.known(os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "5", "5.404")))
 
     def test_undecodable_tile_fails_over_and_is_not_kept(self):
         """A 200 whose body is no image (empty, or cut short where the server sent no length): the tile
@@ -955,7 +956,7 @@ class DemFailoverTest(unittest.TestCase):
         d, f, clock, tr = self.dem({MT: [(200, {}, bad, 0)], "amazonaws": [(200, {}, terrarium_png(7.0, 256), 0)]})
         a = d.tiles([(10, 1, 2)])[(10, 1, 2)]
         self.assertTrue(np.allclose(a, 7.0))
-        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "mapterhorn", "10", "1", "2.webp")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "1", "2.webp")))
         tr.script["amazonaws"] = [(200, {}, b"", 0)]
         with self.assertRaises(demmod.DemUnavailable):          # AWS too: no exception from PIL
             d.tiles([(10, 3, 3)])
@@ -964,7 +965,7 @@ class DemFailoverTest(unittest.TestCase):
 
     def test_disk_hits_offline(self):
         f, clock, sleep, tr = fetcher(offline=True)
-        p = os.path.join(self.tmp.name, "mapterhorn", "10", "1", "2.webp")
+        p = os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "1", "2.webp")
         os.makedirs(os.path.dirname(p))
         buf = io.BytesIO()
         Image.open(io.BytesIO(terrarium_png(77.0, 512))).save(buf, "WEBP", lossless=True)

@@ -61,6 +61,7 @@ import time
 import aerialpacks as aerialpacksmod
 import imagery as imagerymod
 import netfetch
+from mtrelease import release_ok
 import overturepick
 
 log = logging.getLogger("earthd.cdn")
@@ -163,8 +164,13 @@ def chain(names, fetcher, cache_dir):
 def dem_release(fetcher, cache_dir):
     """The Mapterhorn pack release the switch turns on ("dem" -> "bngmt"), or None."""
     on = (switch(fetcher, cache_dir).get("dem") or {}).get("bngmt") or {}
-    rel = str(on.get("release") or "").strip()
-    if not on.get("enabled") or not rel or "/" in rel or ".." in rel:
+    if not isinstance(on, dict) or not on.get("enabled"):
+        return None
+    rel = on.get("release")
+    if isinstance(rel, str):
+        rel = rel.strip()
+    if not release_ok(rel):
+        log.warning("cdn: invalid Mapterhorn release %r", rel)
         return None
     log.info("cdn: Mapterhorn packs %s on (%s)", rel, CDN_BASE)
     return rel
