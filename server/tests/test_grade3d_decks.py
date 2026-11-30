@@ -63,6 +63,22 @@ def test_a_skewed_crossing_clears_the_open_lanes_with_square_ends():
     assert abs(float(np.hypot(*ne)) - H / s45) < 0.5
 
 
+def test_a_longer_end_stops_where_another_roads_band_begins():
+    # (as above, a road along y = -14 beside the tube: the street's carriageway, 4 m each side, reaches its 4 m half
+    # 8.5 m along from the crossing, short of the 11.8 m the open lanes ask; the south-west end stops there, where the
+    # junction sets the heights, the user's "Stop at other roads", #187)
+    ms = _tube(-600, 600, -6, 300) + [_m("street", _line(-200, -200, 200, 200)), _m("side", _line(-200, -14, 200, -14))]
+    got = [d for d in _decks(ms, lambda xy: np.full(len(xy), 10.0)) if d[0] == "street"]
+    (_fid, a, b), = got
+    sw, ne = (a, b) if a[0] < b[0] else (b, a)
+    s45 = np.sin(np.radians(45.0))
+    H = 4.0 + problem.CLEAR_PAD_M
+    far = 6.0 / s45
+    assert H / s45 < far < (H + 4.0 * s45) / s45
+    assert abs(float(np.hypot(*sw)) - far) <= decks.ALONE_STEP_M + 0.05, sw
+    assert abs(float(np.hypot(*ne)) - H / s45) < 0.5
+
+
 def test_a_street_over_the_middle_of_a_deep_tube_is_a_tunnel():
     # (a hill 15 m over the tube's line: the street over it has the cover, the portals far)
     def hill(xy):

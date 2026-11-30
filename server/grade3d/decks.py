@@ -19,7 +19,10 @@ bridge longer under the slanted decks"; reaching only the lower road's half and 
 deck at Popoli, 39 degrees over Via Aldo Moro by its portal, had a corner of an end 2.4 m inside its open lanes and the
 approach's ground a 5 m cliff there). An end whose corner lies over the tube stands on its roof as it is: made longer
 too, the decks over the Vienna lids' tubes, 20 to 140 m from their openings, ran 20 to 40 m on into the streets and
-junctions round them. One road's decks within
+junctions round them. A longer end goes on only as far as the upper road runs alone: it stops where another road's band
+at its level begins (_alone; the user, #187, "Stop at other roads": the junction there sets the heights), never short
+of the lower road's half and pad. Lengthened 12 m on, the S1's deck at Rautenweg ran into the 19 m wide road beside it
+and stood 0.4-0.5 m under that road's surface, a 2.5 g crest at its end. One road's decks within
 MOUTH_M of each other are one (a strip of ground that short between two decks is no more modelled than the opening). A
 crossing belongs to the block whose core holds it (lo..hi), as its heights do."""
 import numpy as np
@@ -50,6 +53,46 @@ def _to_portals(net, sm, p, i):
     return out[0], out[1]
 
 
+ALONE_STEP_M = 0.25          # m between the points of a longer end a band is looked for at
+
+
+def _bands(net, sm):
+    """(a (n, 2), b (n, 2), half (n,), path (n,), level (n,)) of every path's line out of a tube, segment by segment
+    between its samples: the band each road's carriageway covers."""
+    tube = np.array([_in_tube(m) for m in net.members], bool)
+    half = np.array([float(m.half) for m in net.members], np.float64)
+    level = np.array([float(m.level) for m in net.members], np.float64)
+    path = np.repeat(np.arange(len(sm.off) - 1), np.diff(sm.off))
+    i = np.flatnonzero(path[:-1] == path[1:])
+    i = i[~tube[np.asarray(sm.member, np.int64)[i]]]
+    mem = np.asarray(sm.member, np.int64)[i]
+    return sm.xy[i], sm.xy[i + 1], half[mem], path[i], level[mem]
+
+
+def _alone(bands, sm, pu, pl, level, s0, side, upto, wide):
+    """m along path pu from its arc s0, toward side (-1 back, +1 ahead), up to upto, that its carriageway (wide each side
+    of its line) runs clear of every other road's band at its level (bands: _bands), the lower road's path pl left out:
+    the first point within wide plus that road's half of its line, else upto."""
+    a_, b_, half, path, lvl = bands
+    sl = sm.of(pu)
+    s, xy = sm.s[sl], sm.xy[sl]
+    arcs = np.arange(0.0, upto + ALONE_STEP_M, ALONE_STEP_M)
+    at = np.clip(s0 + side * arcs, s[0], s[-1])
+    q = np.stack([np.interp(at, s, xy[:, 0]), np.interp(at, s, xy[:, 1])], axis=1)
+    reach = upto + wide + half + np.hypot(*(b_ - a_).T)
+    near = (path != pu) & (path != pl) & (lvl == level) & (np.minimum(np.hypot(*(a_ - q[0]).T),
+                                                                       np.hypot(*(b_ - q[0]).T)) <= reach)
+    if not near.any():
+        return upto
+    a_, b_, half = a_[near], b_[near], half[near]
+    d = b_ - a_
+    ll = np.maximum((d * d).sum(1), 1e-12)
+    t = np.clip(((q[:, None, :] - a_[None]) * d[None]).sum(2) / ll[None], 0.0, 1.0)
+    gap = np.hypot(*(q[:, None, :] - a_[None] - t[..., None] * d[None]).transpose(2, 0, 1)) - half[None]
+    hit = np.flatnonzero((gap < wide).any(1))
+    return float(arcs[hit[0]]) if len(hit) else upto
+
+
 def _at(sm, p, s0):
     """The point of path p at arc s0 (clipped to the path)."""
     sl = sm.of(p)
@@ -62,6 +105,7 @@ def find(net, sm, pr, z, lo=None, hi=None):
     """[(fid, xy_a, xy_b)] of the decks: the upper road's span over each tube it has no room to be a tunnel over."""
     from . import outputs
     spans = {}                  # (path, fid) -> [(s_a, s_b)]
+    bands = None                # (_bands, made when an end is made longer)
     for pa, ia, pb, ib, lay in sm.crossings:
         if lay.upper is None:
             continue
@@ -88,17 +132,21 @@ def find(net, sm, pr, z, lo=None, hi=None):
         # (square ends: each end's acute corner, at the upper's half width or its wider core, lies |cos| r + |sin| w
         # along the lower road from the crossing, its way along it the end's times the sign of the cosine; where the
         # lower road is out of its tube there (its opening that way no farther), its open lanes are cleared: that end
-        # reaches the cotangent times w further. Over the tube the corner stands on its roof)
+        # reaches the cotangent times w further, as far as the upper road runs alone (_alone). Over the tube the corner
+        # stands on its roof)
         H = float(mL.half) + _problem.CLEAR_PAD_M
         wide = max(float(mU.half), float(mU.core) if mU.core is not None else 0.0)
         cos = np.sqrt(1.0 - sin * sin)
         sgn = 1.0 if float(t1[0] * t2[0] + t1[1] * t2[1]) >= 0.0 else -1.0
         corner = H / sin * cos + wide * sin
         r = [H / sin, H / sin]
+        s0 = float(sm.s[ou + iu])
         for e, side in ((0, -1.0), (1, 1.0)):
             if corner >= portals[1 if side * sgn > 0 else 0]:
-                r[e] = (H + wide * cos) / sin
-        s0 = float(sm.s[ou + iu])
+                if bands is None:
+                    bands = _bands(net, sm)
+                far = _alone(bands, sm, pu, pl, float(mU.level), s0, side, (H + wide * cos) / sin, wide)
+                r[e] = max(r[e], far)
         spans.setdefault((pu, outputs.fid_of(mU)), []).append((s0 - r[0], s0 + r[1]))
     out = []
     for (p, fid), ss in sorted(spans.items(), key=lambda kv: (kv[0][0], kv[0][1])):
