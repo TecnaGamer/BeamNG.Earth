@@ -490,6 +490,47 @@ T.check(roads.collideRadius(0) == roads.COLLIDE_M[1] and roads.collideRadius(45)
   and roads.collideRadius(500) == roads.COLLIDE_M[2], 'the radius grows with speed, within its limits')
 roads.onDrop({ anchorId = 2, key = '9_0' })
 roads.update(gov, 2)
+-- An exact deck installed by a swap stays drawn while distance parking cycles its collision piece.
+do
+  local geotile = require('beamngEarth/geotile')
+  local gx, gy = geotile.tileOf(39, -76)
+  local lat, lon = geotile.centre(17, gx, gy)
+  local anchor = require('beamngEarth/geodesy').newAnchor(lat, lon)
+  local tile = {anchorId = 2, key = geotile.key(gx, gy), frame = {lat, lon}, h = 'old', data = {
+    deck = {shape = '/t/deck', pos = {0, 0, 0}}, deckCol1 = {shape = '/t/piece', pos = {0, 0, 0}}}}
+  local function frames()
+    for _ = 1, 4 do roads.update(gov, 2) end
+  end
+  local function shape(path)
+    for _, o in ipairs(statics()) do if o.fields.shapeName == path then return o end end
+  end
+  T.check(roads.onTile(tile, 2, anchor), 'load split geotile before swap')
+  frames()
+  roads.swapBegin(41)
+  T.check(roads.onStageDeck({anchorId = 2, key = tile.key, swap = 41, path = '/t/exact', h = 'new'}, 2),
+    'stage the replacement deck')
+  frames()
+  T.check(roads.swapStaged(41, 1) and roads.swapCommit(41), 'commit the staged deck')
+  local deck = shape('/t/exact')
+  T.check(deck and not deck:isHidden() and deck.fields.collisionType == 'None',
+    'committed split deck is visible without a whole-deck collider')
+  T.check(roads.swapFinish(41), 'finish the split deck swap')
+  local function checkParking()
+    car.pos.x = 10000
+    frames()
+    T.check(shape('/t/exact') == deck and not shape('/t/piece'), 'only the collision piece parks')
+    car.pos.x = 0
+    frames()
+    local piece = shape('/t/piece')
+    T.check(piece and piece.fields.collisionType == 'Collision Mesh', 'piece supplies collision on return')
+  end
+  checkParking()
+  tile.h, tile.exact = 'new', {deck = '/t/exact'}
+  T.check(roads.onTile(tile, 2, anchor), 'transfer the installed deck to the matching geotile')
+  checkParking()
+  roads.onDrop(tile)
+  frames()
+end
 -- a fast car: the road pieces along its path first (a tile 512 m ahead before one 512 m beside it), the ones behind
 -- it last; standing, by distance (the user, 2026-10-19: at 100+ mph the road texture went first)
 do
@@ -511,6 +552,11 @@ do
   car.pos = vec3(300, 128, 0.5)       -- (its centre 172 m behind: left behind)
   roads.update(gov, 2)
   T.check(q[roads.nextWalk(q)].key == '2:2_0', 'a tile left behind goes after the one ahead')
+  local legacy = { { key = '2:2_0', what = 'tunnel' }, { key = '2:0_0', what = 'deck' } }
+  car.pos.x = 250  -- both tile centres within the 400 m bonus, neither behind
+  roads.update(gov, 2)
+  local first, priority = roads.nextWalk(legacy)
+  T.check(first == 1 and priority == 0, 'nearby legacy tunnels and decks tie in queue order')
   car.pos = vec3(300, 128, 0.5)       -- (tile 2_0's centre 340 m ahead: within 6 s at 45 m/s)
   roads.update(gov, 2)
   q = { { key = '2:2_0', what = 'walkcol' }, { key = '2:0_2', what = 'deck' }, { key = '2:2_0', what = 'deck' },

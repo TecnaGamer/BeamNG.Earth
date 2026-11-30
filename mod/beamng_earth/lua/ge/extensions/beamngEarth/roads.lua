@@ -1146,6 +1146,16 @@ local function geoRenderOnly(what, t)
     or (parts.railcol ~= nil and isRailDrawn(what))
 end
 
+-- A swapped deck follows the same distance-parking rules as a freshly made deck.
+local function trackInstalledDeck(key, t)
+  local q = { key = key, tile = t, what = 'deck', geo = true, renderOnly = geoRenderOnly('deck', t) }
+  if not q.renderOnly then
+    t.cq = t.cq or {}
+    t.cq.deck = q
+    t.colWant.deck = true
+  end
+end
+
 -- The mesh parts of geotile t queued (each its placement's, made by update); t.exactShape[what]: its exact variant.
 local function queueGeoParts(key, t, data)
   for _, what in ipairs(M.CONTENT_WHATS) do
@@ -1260,8 +1270,7 @@ function M.onGeoTile(msg, currentAnchor, a)
   end
   if installed then
     t.deck = installed
-    t.cq = { deck = { key = key, tile = t, what = 'deck', geo = true } }
-    t.colWant.deck = true
+    trackInstalledDeck(key, t)
   end
   t.rowPivot = np > 0 and pivots / np or 0
   t.data = data
@@ -1441,7 +1450,7 @@ function M.onStageDeck(msg, currentAnchor)
   local deck = { path = msg.path, h = msg.h, anchor = currentAnchor, key = key }
   sw.decks[t] = deck
   walkQ[#walkQ + 1] = { key = key, tile = t, what = 'deck', stage = sw.gen, deckStage = deck,
-    walk = { shape = msg.path, pos = { x, y, z }, rot = pp.q } }
+    renderOnly = geoRenderOnly('deck', t), walk = { shape = msg.path, pos = { x, y, z }, rot = pp.q } }
   sw.expect, sw.skins = sw.expect + 1, sw.skins + 1
   return true
 end
@@ -1546,8 +1555,7 @@ function M.swapFinish(gen)
     slotDrop(deck.slot)
     if t.oldPart then t.oldPart.deck = nil end
     if t.oldPartSlot then slotDrop(t.oldPartSlot.deck); t.oldPartSlot.deck = nil end
-    t.cq = t.cq or {}
-    t.cq.deck = { key = deck.key, tile = t, what = 'deck', geo = true }
+    trackInstalledDeck(deck.key, t)
     t.deckFor = deck.h
   end
   for t in pairs(sw.tiles) do M.dropOldSkin(t) end       -- (deleted under the governor: hidden already)
@@ -3492,8 +3500,10 @@ function M.nextWalk(q)
     if (e.renderOnly or e.what == 'wire') and e.what ~= 'deck' and not (M.SURFACE_FIRST and (e.what == 'road' or e.what == 'walk')) then
       k = k + (M.RENDER_AFTER_M or 1e6)
     end
-    if not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel' or M.DECK_PIECE_SET[e.what]) then
+    if M.DECK_PIECE_SET[e.what] then
       k = k - M.DRIVE_FIRST_M
+    elseif not e.renderOnly and (e.what == 'deck' or e.what == 'tunnel') then
+      k = math.max(0, k - M.DRIVE_FIRST_M)
     end
     if k < bestKey then best, bestKey = i, k end
   end
