@@ -240,18 +240,52 @@ class GroundLineSurfaceTest(unittest.TestCase):
         np.testing.assert_allclose(surf[past], 6.0, atol=1e-9)
 
     def test_a_line_holds_no_point_round_past_its_segment(self):
-        """A road's plan stopping at a bridge's abutment (Prague 924's trunk, its line 6.57 m, its core's round end
-        reaching over the road under the deck 5.3 m lower): the road under keeps its level past the plan's end."""
+        """A road's plan stopping at a bridge's abutment, its line inside its core (a level wall's face at 6.0 m of
+        a 6.57 m core), its round end reaching over the road under the deck 5.3 m lower: the road under keeps its level
+        past the plan's end (the A61, Porte Maillot)."""
         x = np.arange(0.0, 41.0, 4.0)
         high = grading.Plan(np.c_[x, np.zeros(len(x))], np.full(len(x), 5.3), 6.57, road_half=5.57)
         high.rid, high.rank = 1, 116
         high.cut = np.full((len(x) - 1, 6), np.nan)
-        high.cut[:, 3] = 6.57
+        high.cut[:, 3] = 6.0
         y = np.arange(-20.0, 20.01, 1.0)
         low = grading.Plan(np.c_[np.full(len(y), 44.0), y], np.zeros(len(y)), 7.4, road_half=3.5)
         low.rid, low.rank = 2, 112
         py = np.arange(-3.0, 3.01, 0.5)
         surf, share = grading.lane_surface(np.full(len(py), 44.0), py, grading.PlanPack([high, low]))
+        np.testing.assert_allclose(surf, 0.0, atol=1e-9)
+        np.testing.assert_allclose(share, 1.0)
+
+    def test_a_line_holds_round_a_bend(self):
+        """Kennedy (#174): the secondary bends at (40, 0), its line toward the outside of the bend 2.05 m; a primary
+        2.6 m higher, its core reaching over the bend's outside with no line there. On the outside of the bend a point
+        lies past one segment's end and before the next one's start: the plan's inner vertex, not its end, and the
+        secondary keeps its lanes there."""
+        low = grading.Plan(np.array([[0.0, 0.0], [40.0, 0.0], [80.0, -40.0]]), np.zeros(3), 7.4, road_half=3.55)
+        low.rid, low.rank = 1, 112
+        low.cut = np.full((2, 6), np.nan)
+        low.cut[:, 0] = 2.05
+        x = np.arange(0.0, 81.0, 4.0)
+        high = grading.Plan(np.c_[x, np.full(len(x), 9.5)], np.full(len(x), 2.6), 8.95, road_half=5.95)
+        high.rid, high.rank = 2, 114
+        r = np.arange(0.25, 2.01, 0.25)        # (from the vertex out, along its outside's bisector)
+        u = np.array([np.sin(np.pi / 8), np.cos(np.pi / 8)])
+        surf, share = grading.lane_surface(40.0 + r * u[0], r * u[1], grading.PlanPack([low, high]))
+        np.testing.assert_allclose(surf, 0.0, atol=1e-9)
+        np.testing.assert_allclose(share, 1.0)
+
+    def test_a_line_past_the_core_holds_against_a_road_without_one(self):
+        """Storrow (#174): the trunk's left line past its core (10.80 m against 6.8 m) says its ground reaches its core;
+        a road 4.4 m higher, 6 m to its left, with no line there, does not take the trunk's lanes."""
+        x = np.arange(0.0, 81.0, 4.0)
+        low = grading.Plan(np.c_[x, np.zeros(len(x))], np.zeros(len(x)), 6.8, road_half=3.8)
+        low.rid, low.rank = 1, 116
+        low.cut = np.full((len(x) - 1, 6), np.nan)
+        low.cut[:, 0], low.cut[:, 3] = 10.8, 2.5
+        high = grading.Plan(np.c_[x, np.full(len(x), 6.0)], np.full(len(x), 4.4), 15.2, road_half=12.2)
+        high.rid, high.rank = 2, 116
+        y = np.arange(-2.0, 3.51, 0.25)
+        surf, share = grading.lane_surface(np.full(len(y), 40.0), y, grading.PlanPack([low, high]))
         np.testing.assert_allclose(surf, 0.0, atol=1e-9)
         np.testing.assert_allclose(share, 1.0)
 
