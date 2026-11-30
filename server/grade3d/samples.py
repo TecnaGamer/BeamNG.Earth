@@ -10,7 +10,7 @@ them in one call.
 
 A road is a volume, not a line (#155, the user: "a volume width as the road tall 4 mt and check on intersection where
 the volume is violated that the intersection clear the given max height + deck height"): as wide as what drives on it
-(Member.lane: a road's driving width, a track's train) and as tall as its headroom. Where the volumes of two paths at
+(Member.lane: a road's travel lanes, a track's train) and as tall as its headroom. Where the volumes of two paths at
 different levels intersect in plan (volumes), each sample there is paired with the other path's sample nearest it, the
 pair carrying its two members' Layer at that place (layers.layer, as a crossing's: the upper clears the lower by its
 headroom and the upper's structure, unless the map joins the two places too near: "joined", "merge", "open"). Two at

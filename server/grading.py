@@ -3586,7 +3586,7 @@ class _Planner:
                     out.append(_gsh.Member((str(f.ids[i]), "tunnel", int(round(mid[0])), int(round(mid[1]))), line,
                                            "tunnel", spec.cls + ("_link" if _is_link(spec) else ""), spec.kmh, -1.0,
                                            float(spec.width) / 2 + shoulder(spec), _signs_of(line, lims), ids,
-                                           node_xy=at, lane=roadsmod.lane_layout(spec)[0] / 2))
+                                           node_xy=at, lane=roadsmod.travel_width(spec) / 2))
         with self.lock:
             if len(memo) > 256:
                 memo.clear()
@@ -4023,7 +4023,7 @@ class _Planner:
         bridges, ground_l, ends, end_of, bcls, ground_ids, bids, blevels, bhalf = [], [], [], [], [], [], [], [], []
         bparts = []                     # (per bridge: its part key, roads.part_keys': _struct_parts' one copy a part)
         ground_link = []                # (per ground part: a freeway's link: the junction raise, _end_lift_raw)
-        ground_lane = []                # (per ground part: half its driving width, roads.lane_layout: its volume's,
+        ground_lane = []                # (per ground part: half its travel width, roads.travel_width: its volume's,
                                         # #155)
         blane = []                      # (per bridge: the same)
         gkmh, bkmh = [], []             # (per ground part / bridge: its speed limit, km/h or None)
@@ -4045,7 +4045,7 @@ class _Planner:
                 blevels.append(lv)
                 # (one half width a bridge: two merged changes each appended it, and bridge i got bridge i // 2's)
                 bhalf.append(float(getattr(sp, "width", None) or 8.0) / 2)
-                blane.append(roadsmod.lane_layout(sp)[0] / 2)
+                blane.append(roadsmod.travel_width(sp) / 2)
                 bkmh.append(getattr(sp, "kmh", None))
                 cls = getattr(sp, "cls", None)
                 bcls.append(cls + "_link" if cls is not None and _is_link(sp) else cls)
@@ -4053,7 +4053,7 @@ class _Planner:
                 ground_l.append((line, sp.width / 2 + shoulder(sp), sp.cls))
                 ground_ids.append((fid, j, profile_sigma(sp), profile_median(sp)))
                 ground_link.append(_is_link(sp))
-                ground_lane.append(roadsmod.lane_layout(sp)[0] / 2)
+                ground_lane.append(roadsmod.travel_width(sp) / 2)
                 gkmh.append(getattr(sp, "kmh", None))
         rail_xy, rail_gxy = [], []
         if rail or rail_g:

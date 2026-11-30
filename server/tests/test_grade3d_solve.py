@@ -248,6 +248,21 @@ def test_twin_tracks_beside_each_other_s_short_bridges_are_no_volumes_over_each_
     assert all(pa == pb and lay.why == "joined" for pa, _i, pb, _j, lay in sm.volumes)
 
 
+def test_two_roads_side_by_side_whose_bridges_ends_are_offset_are_beside_each_other():
+    # (#155, Porte Maillot: two tubes side by side, their portals 1 m apart along the road, each was asked 5.15 m over
+    # the other a few metres apart and its block had no answer. One stretch of two roads overlapping holds one order;
+    # asked both, the two are side by side ("beside"). Here two roads 3 m apart, each on a bridge of its own, the
+    # bridges' ends 2 m apart along them)
+    def road(way, y, x0, x1):
+        return [_m(way + "w", _line(-800, y, x0, y, 41)), _m(way + "b", _line(x0, y, x1, y, 5), "deck", level=1.0),
+                _m(way + "e", _line(x1, y, 800, y, 41))]
+    ms = road("a", 0.0, -10.0, 10.0) + road("b", 3.0, -8.0, 12.0)
+    _net, sm, _lw, pr, sol, _got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    between = [lay for pa, _i, pb, _j, lay in sm.volumes if pa != pb]
+    assert between and all(lay.upper is None and lay.why == "beside" for lay in between)
+
+
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
     _net, sm, _lw, pr = _pose(ms)
