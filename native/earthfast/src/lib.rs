@@ -2208,9 +2208,8 @@ macro_rules! grade_segs {
 }
 
 /// grading.grade_points by the reference traversal (gradebins::bucketed: segments outer, the points in BUCKET m
-/// squares): the binned one's twin for the identity tests and BNE_GRADE_BINNED=off. cut (segments, planset::NCUT): a
-/// cutting's wall, top and top offset, left then right, the fill walls' weights, the core's narrowing at the segment's
-/// ends left then right (planset::NCUT's); ba / bb: the cross slope at each segment's ends (m per m toward its left:
+/// squares): the binned one's twin for the identity tests and BNE_GRADE_BINNED=off. cut (segments, 6): a cutting's
+/// wall, top and top offset, left then right; ba / bb: the cross slope at each segment's ends (m per m toward its left:
 /// a banked curve, grading.bank); steep: flags, gradebins::STEEP a mountain pass road's (grading.Plan.steep: its sides
 /// fall to the natural ground at steep_run, from steep_t_min, between its retaining wall and its parapet),
 /// gradebins::OPEN_TUNNEL a tunnel's open section (grading.Plan.open_tunnel), gradebins::TUNNEL a covered tunnel's
@@ -7884,9 +7883,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 642: LineNet shared by the process's threads (a lock inside: lines only ever added), arclens / boxes / points
     // 643: carriageway_profiles' soft laws: parameters (chains, 9), a comfortable grade and curve each paid for past it
     // 644: its soft bounds: parameters (chains, 10), a sample under its floor or over its roof paid for (w_bound)
-    // 645: the plans' cut rows 12 wide (planset NCUT): columns 8 to 11 how much narrower than its core a road is built
-    // each side at a segment's ends (the 3D solve's shoulders, grading.core_edges), gradebins' core and carriageway on
-    // the point's side as built (#161, #173)
-    m.add("VERSION", 645)?;
+    m.add("VERSION", 644)?;
     Ok(())
 }

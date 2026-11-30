@@ -641,9 +641,8 @@ pub fn plan_pack<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: PyRe
 }
 
 /// A plan's cut row: a cutting's wall, top and top offset, left then right (grading.Plan.cut), then the fill walls' weights,
-/// left, right (gradebins), then how much narrower than the plan's core the road is built on its left at the segment's
-/// start and end, then on its right (the 3D solve's shoulders where they fit, grading.core_edges, #161; NaN: none).
-pub const NCUT: usize = 12;
+/// left, right (gradebins).
+pub const NCUT: usize = 8;
 
 /// plan_pack's per-plan inputs read: the plans' banks (bank_off: plan j's bank_off[j]..bank_off[j + 1], has_bank[j]
 /// false: none), widens the same, cut rows the same, and their other arrays.

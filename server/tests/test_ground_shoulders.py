@@ -1,7 +1,7 @@
 """A road's carriageway on the ground drawn where its shoulders fit after the solve (#161: "build shoulders only where
 they fit"; the user's decision on Bowker, "Paint first, then merge"): roads.cut_fn, cut_line, the dirt strips
-(_surface_pieces) and the ground's paint (surface.paint_roads), each side its own; and the grading's core and
-carriageway each side as built (#173: grading.core_edges, gradebins, lane_surface)."""
+(_surface_pieces) and the ground's paint (surface.paint_roads), each side its own; and the solved surface under a road
+ending each side at the grading's line (#173: grading.lane_surface)."""
 import sys
 import unittest
 from pathlib import Path
@@ -181,76 +181,87 @@ class GroundPaintTest(unittest.TestCase):
         self.assertAlmostEqual(hi2, hi - 1.0, delta=square)
 
 
-class GroundCoresTest(unittest.TestCase):
-    """The grading's core and carriageway each side as built (#173, after "Merge, then cores" on #170): two roads at other
-    levels, a 2-lane road on the ground along y = 0 (carriageway 4 m each side, core 5 m) and, 12 m to its left and 6 m
-    up, a ramp mapped 33.5 m wide (Bowker's: carriageway 16.75 m each side, core 17.75 m) whose shoulder toward the
-    lower road the 3D solve fits to 5 m. Equal ranks: the overlap law alone decides between them."""
+class GroundLineSurfaceTest(unittest.TestCase):
+    """The solved surface under a road (lane_surface, #154) ends each side at the road's line, the Plan.cut line the
+    kernel ends its core at, and the points inside a road's line are its own (#173). Vienna's S1 at Breitenleer: the S1
+    along y = 0 (carriageway 4.93 m each side, core 5.93 m) and, 6.44 m to its left and 6 m up, the primary 90d1d708
+    (carriageway 4.25 m, core 7.15 m), the 3D solve fitting the S1's left edge to its carriageway and the primary's
+    right edge to its lanes (2.40 m)."""
     X = np.arange(0.0, 121.0, 4.0)
+    BAND = grading.WALL_FLAT_M + grading.WALL_T_M
 
-    def _pair(self, narrow=True):
+    def _pair(self, walls=True):
         x = self.X
-        low = grading.Plan(np.c_[x, np.zeros(len(x))], np.zeros(len(x)), 5.0, road_half=4.0)
-        low.rid, low.rank = 1, 116
-        high = grading.Plan(np.c_[x, np.full(len(x), 12.0)], np.full(len(x), 6.0), 17.75, road_half=16.75)
-        high.rid, high.rank = 2, 116
-        plans = [("low", low), ("high", high)]
-        if narrow:          # (the high road's right side, toward the low road, built 5 m out; the low road as mapped)
-            edges = {0: np.full((len(x), 2), 5.0), 1: np.c_[np.full(len(x), 17.75), np.full(len(x), 5.0)]}
-            self.assertEqual(grading.core_edges(plans, [None, None], edges.__getitem__), 1)
+        low = grading.Plan(np.c_[x, np.zeros(len(x))], np.zeros(len(x)), 5.93, road_half=4.93)
+        low.rid, low.rank = 1, 118
+        high = grading.Plan(np.c_[x, np.full(len(x), 6.44)], np.full(len(x), 6.0), 7.15, road_half=4.25)
+        high.rid, high.rank = 2, 114
+        plans = [("s1", low), ("primary", high)]
+        if walls:
+            edges = {0: np.c_[np.full(len(x), 4.93), np.full(len(x), 5.93)],
+                     1: np.c_[np.full(len(x), 7.15), np.full(len(x), 2.40)]}
+            self.assertEqual(grading.level_walls(plans, [None, None], edges.__getitem__), 2)
         return plans
 
-    def test_the_narrowing_rides_in_the_cut_rows(self):
+    def face(self):
+        return (6.44 + 4.93 + self.BAND - 2.40) / 2 - self.BAND        # (the S1's face, its edge less the band's share)
+
+    def surface(self, plans, y):
+        return grading.lane_surface(np.full(len(y), 60.0), y, grading.PlanPack([p for _f, p in plans]))
+
+    def test_each_road_ends_at_its_line(self):
+        """The S1's surface up to its face, none over the wall's band, the primary's from its fall behind the band."""
         plans = self._pair()
-        low, high = plans[0][1], plans[1][1]
-        self.assertIsNone(low.cut)                       # (narrowed nowhere: as it was)
-        cut = np.asarray(high.cut)
-        self.assertEqual(cut.shape, (len(self.X) - 1, grading.CUT_COLS))
-        c = grading.CUT_NARROW
-        self.assertTrue(np.isnan(cut[:, :c]).all())
-        np.testing.assert_allclose(cut[:, c:c + 2], 0.0)            # (its left as mapped)
-        np.testing.assert_allclose(cut[:, c + 2:c + 4], 12.75)      # (its right 12.75 m narrower, at both ends)
-        pack = grading.PlanPack([p for _f, p in plans])
-        np.testing.assert_allclose(np.asarray(pack.cut)[len(self.X) - 1:, c + 2:c + 4], 12.75)
+        face = self.face()
+        np.testing.assert_allclose(np.asarray(plans[0][1].cut)[:, 0], face)
+        np.testing.assert_allclose(np.asarray(plans[1][1].cut)[:, 3], 6.44 - face - self.BAND)
+        y = np.arange(-3.5, 8.01, 0.25)
+        surf, share = self.surface(plans, y)
+        s1 = y <= face - 0.05
+        np.testing.assert_allclose(surf[s1], 0.0, atol=1e-9)
+        np.testing.assert_allclose(share[s1], 1.0)
+        band = (y > face + 0.05) & (y < face + self.BAND - 0.05)
+        np.testing.assert_allclose(share[band], 0.0)
+        primary = y >= face + self.BAND + 0.05
+        np.testing.assert_allclose(surf[primary], 6.0, atol=1e-9)
 
-    def test_each_road_keeps_its_ground_under_its_carriageway_as_built(self):
-        """The low road's lanes keep their level; the high road's from its edge as built. With the mapped widths the
-        high road's carriageway reached 4.75 m past the low road's centre, deeper there than the low road's own, and
-        the two blended over the low road's lanes: 1.1-3.0 m over its level."""
-        y = np.arange(-4.0, 14.01, 0.25)
+    def test_a_line_holds_the_lanes_against_a_road_without_one(self):
+        """The primary's line missing (Breitenleer: one of its two plans held none): its mapped core, the deeper from
+        2.61 m off the S1's centre, does not take the lanes inside the S1's face; past the face it holds its level."""
+        plans = self._pair()
+        plans[1][1].cut = None
+        face = self.face()
+        y = np.arange(-3.5, 8.01, 0.25)
+        surf, share = self.surface(plans, y)
+        s1 = y <= face - 0.05
+        np.testing.assert_allclose(surf[s1], 0.0, atol=1e-9)
+        np.testing.assert_allclose(share[s1], 1.0)
+        past = y >= face + 0.05
+        np.testing.assert_allclose(surf[past], 6.0, atol=1e-9)
 
-        def ground(plans):
-            return grading.grade_points(np.full(len(y), 60.0), y, np.full(len(y), 3.0), [p for _f, p in plans])
-        z = ground(self._pair())
-        lanes = np.abs(y) <= 3.5
-        self.assertLess(float(np.abs(z[lanes]).max()), 0.05, np.round(z, 2).tolist())
-        high = (y >= 12.0 - 5.0 + grading.YIELD_RAMP_M) & (y <= 14.0)
-        self.assertLess(float(np.abs(z[high] - 6.0).max()), 0.05, np.round(z, 2).tolist())
-        mapped = ground(self._pair(narrow=False))
-        self.assertGreater(float(np.abs(mapped[lanes]).min()), 1.0, np.round(mapped, 2).tolist())
-
-    def test_the_solved_surface_holds_each_side_as_built(self):
-        """lane_surface (#154): under the low road's lanes the surface is its own, not the high road's mapped one."""
-        y = np.arange(-3.5, 3.51, 0.5)
-        x = np.full(len(y), 60.0)
-        surf, share = grading.lane_surface(x, y, grading.PlanPack([p for _f, p in self._pair()]))
+    def test_a_line_holds_no_point_round_past_its_segment(self):
+        """A road's plan stopping at a bridge's abutment (Prague 924's trunk, its line 6.57 m, its core's round end
+        reaching over the road under the deck 5.3 m lower): the road under keeps its level past the plan's end."""
+        x = np.arange(0.0, 41.0, 4.0)
+        high = grading.Plan(np.c_[x, np.zeros(len(x))], np.full(len(x), 5.3), 6.57, road_half=5.57)
+        high.rid, high.rank = 1, 116
+        high.cut = np.full((len(x) - 1, 6), np.nan)
+        high.cut[:, 3] = 6.57
+        y = np.arange(-20.0, 20.01, 1.0)
+        low = grading.Plan(np.c_[np.full(len(y), 44.0), y], np.zeros(len(y)), 7.4, road_half=3.5)
+        low.rid, low.rank = 2, 112
+        py = np.arange(-3.0, 3.01, 0.5)
+        surf, share = grading.lane_surface(np.full(len(py), 44.0), py, grading.PlanPack([high, low]))
         np.testing.assert_allclose(surf, 0.0, atol=1e-9)
         np.testing.assert_allclose(share, 1.0)
-        surf, _share = grading.lane_surface(x, y, grading.PlanPack([p for _f, p in self._pair(narrow=False)]))
-        self.assertTrue((surf > 5.0).all(), surf)
 
-    def test_the_level_walls_columns_are_kept(self):
-        """core_edges after level_walls (the planner's order): the wall's line stays, the narrowing beside it."""
-        plans = self._pair(narrow=False)
-        e = {0: np.full((len(self.X), 2), 5.0), 1: np.c_[np.full(len(self.X), 17.75), np.full(len(self.X), 5.0)]}
-        self.assertEqual(grading.level_walls(plans, [None, None], e.__getitem__), 2)
-        before = [np.asarray(p.cut).copy() for _f, p in plans]
-        self.assertEqual({b.shape[1] for b in before}, {grading.CUT_COLS})     # (one width for every plan)
-        grading.core_edges(plans, [None, None], e.__getitem__)
-        c = grading.CUT_NARROW
-        for b, (_f, p) in zip(before, plans):
-            np.testing.assert_array_equal(np.asarray(p.cut)[:, :c], b[:, :c])
-        np.testing.assert_allclose(np.asarray(plans[1][1].cut)[:, c + 2:c + 4], 12.75)
+    def test_without_lines_the_deeper_core_decides(self):
+        """No line on either: the overlap law as before, the primary's mapped core the deeper from 2.61 m off the S1's
+        centre, its surface 6 m up over the S1's lanes at full share (the step drivability measured there on main)."""
+        y = np.arange(2.75, 3.51, 0.25)
+        surf, share = self.surface(self._pair(walls=False), y)
+        np.testing.assert_allclose(surf, 6.0, atol=1e-9)
+        np.testing.assert_allclose(share, 1.0)
 
 
 if __name__ == "__main__":

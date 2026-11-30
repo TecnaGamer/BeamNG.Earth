@@ -1217,7 +1217,7 @@ def _add_cuts(frame, plans, elev):
         if cut is not None:
             # (none at a tight bend: a hairpin's apex and approaches are graded smoothly, no wall into the turn)
             bend = bend_zone(p.xy[:, :2])
-            cut = _cut_cols(cut).copy()
+            cut = cut.copy()
             if bend.any():
                 cut[bend[:-1] | bend[1:]] = np.nan
             # (a cutting's wall at most WALL_MAX_H_M tall, the ground above it sloping back to the hill as real pass
@@ -2789,14 +2789,6 @@ class _Planner:
                 except Exception as e:      # the roads' own grading rather than none
                     _caught(e)
                     log.debug("grading: road corners of %s: %s: %s", key, type(e).__name__, e)
-            if plans:
-                # each road's core as built on each side: where its shoulder fits (core_edges, #173), after every pass
-                # that moves a plan's vertices (calming) and before the trim to the cell's box
-                try:
-                    core_edges(plans, pspecs, lambda i: self._plan_edges(*plans[i], key))
-                except Exception as e:      # the roads' mapped cores rather than no grading
-                    _caught(e)
-                    log.warning("grading: cores as built of %s: %s: %s", key, type(e).__name__, e)
             # a long road's piece (planned with CLIP_MARGIN_M of the road either side for its profile) kept only within
             # the cell's own box: every stretch of road in one cell's plans, once (overlapping pieces from neighbouring
             # cells counted a road up to 9 times, and every batch of points graded differently: patches of ground
@@ -7287,7 +7279,7 @@ def merge_plan_set(plans):
     plans): weld_continuations (WELD_ON; a failure logged, the plans left as they were), trim_side_mouths
     (TRIM_SIDE_MOUTHS_ON), each with the plans' own ranks, on plans (a plain [Plan], in place); returns PlanPack(plans)."""
     import fast
-    fast.require(645, "plan_merge")     # (the cores as built in the cut rows, 12 wide: 645; the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
+    fast.require(583, "plan_merge")     # (the fill walls' weights in the cut rows: 582; 217: the trimmed plans' banks / widens; 283: the plans' flags, _plan_flags; 305: TUNNEL; 560: surface widths)
     f64 = np.float64
     xy, off, z = _plan_lines(plans)
     wds = [getattr(p, "widen", None) for p in plans]
@@ -7298,7 +7290,7 @@ def merge_plan_set(plans):
         np.array([r if r is not None and r >= 0 else -1 for r in rids], np.int64), _plan_ranks(plans, None),
         np.array([getattr(p, "abut", (False, False)) for p in plans], bool).reshape(-1, 2),
         _plan_flags(plans), np.array([p.bbox for p in plans], f64).reshape(-1, 4),
-        *_per_plan([_cut_cols(getattr(p, "cut", None)) for p in plans], CUT_COLS),
+        *_per_plan([_cut8(getattr(p, "cut", None)) for p in plans], CUT_COLS),
         np.array([float(np.max(w)) if w is not None and len(w) else 0.0 for w in wds], f64), False,
         bool(TRIM_SIDE_MOUTHS_ON), float(CHAIN_JOIN_M), float(WELD_MAX_STEP_M), float(WELD_TAPER_M),
         float(JUNCTION_REACH_M), float(TRIM_RAMP_M), float(DUPE_XY_M), -dmath.cos(math.radians(CONT_TURN_DEG)),
@@ -7337,14 +7329,12 @@ def _plan_flags(plans):
                      | (PLAN_SURFACE_WIDTH if getattr(p, "surface_width", False) else 0) for p in plans], np.uint8)
 
 
-CUT_COLS = 12   # Plan.cut's columns, the pack's: a cutting's wall, top and top offset on the left, then the right, then the
-                # fill walls' weights left and right (fill_walls), then from CUT_NARROW how much narrower than its core
-                # the road is built on its left at the segment's start and end, then on its right (core_edges)
-CUT_NARROW = 8
+CUT_COLS = 8    # the pack's cut columns: a cutting's wall, top and top offset on the left, then the right (Plan.cut), then
+                # the fill walls' weights left and right (fill_walls)
 
 
-def _cut_cols(cut):
-    """Plan.cut (n - 1, 6 to CUT_COLS) CUT_COLS wide (NaN where a plan has none of the later columns); None as None."""
+def _cut8(cut):
+    """Plan.cut (n - 1, 6 or 8) as the pack takes it, CUT_COLS wide (NaN where a plan has no fill walls); None as None."""
     if cut is None:
         return None
     c = np.asarray(cut, np.float64).reshape(len(cut), -1)
@@ -7398,7 +7388,7 @@ class PlanPack:
 
     def __init__(self, plans):
         import fast
-        fast.require(645, "plan_pack")     # (the cores as built in the cut rows, 12 wide: 645; the fill walls' weights in the cut rows: 582; 283: the plans' flags, _plan_flags; 305: the TUNNEL flag; 560: surface widths)
+        fast.require(583, "plan_pack")     # (the fill walls' weights in the cut rows: 582; 283: the plans' flags, _plan_flags; 305: the TUNNEL flag; 560: surface widths)
         f64 = np.float64
         xy, off, z = _plan_lines(plans)
         rids = [getattr(p, "rid", -1) for p in plans]
@@ -7410,7 +7400,7 @@ class PlanPack:
             np.array([int(getattr(p, "rank", GRADE_RANK_NONE)) for p in plans], np.int64),
             np.array([getattr(p, "abut", (False, False)) for p in plans], bool).reshape(-1, 2),
             _plan_flags(plans), np.array([p.bbox for p in plans], f64).reshape(-1, 4),
-            *_per_plan([_cut_cols(getattr(p, "cut", None)) for p in plans], CUT_COLS), float(DUPE_XY_M),
+            *_per_plan([_cut8(getattr(p, "cut", None)) for p in plans], CUT_COLS), float(DUPE_XY_M),
             -dmath.cos(math.radians(CONT_TURN_DEG)), float(CONT_JOIN_M), -dmath.cos(math.radians(LINK_TURN_DEG)),
             float(ABUT_NEAR_M), float(T_MAX), int(LEG_RID_SHIFT), float(roadsmod.MOUNTAIN_SPAN_M),
             float(roadsmod.MOUNTAIN_TURN_DEG))
@@ -7445,13 +7435,13 @@ LANE_CELL_M = 16.0      # m: the grid lane_surface pairs points and segments on
 LANE_CHUNK = 1 << 18    # points lane_surface takes at a time (its point-segment pairs: ~200 MB at Porte Maillot's density)
 LANE_UNDER_M = 2.45     # m: surfaces further apart than this where carriageways overlap are two levels (the least headroom
                         # a road under another has: a car park aisle's 2.3 m and its margin, docs/solver_design_constraints.md)
+LANE_HELD = 1.0e6       # m added to a road's depth where its line holds the point (_lane_pick: before any core's depth)
 
 
 def lane_surface(px, py, pack, lift=0.0):
     """(surface (n,), share (n,)) of the roads at the points, or None (#154: the solve is the decision, the build only
-    realises it). Under a road plan's carriageway (road_half each side, as built: no wider than its core where the 3D
-    solve's shoulders narrow it, core_edges) the ground is its solved line, tilted by its bank, plus lift: share 1.
-    Over its shoulder (to its core's half width as built, round past its ends as the grading's core)
+    realises it). Under a road plan's carriageway (road_half each side) the ground is its solved line, tilted by its
+    bank, plus lift: share 1. Over its shoulder (to its core's half width, round past its ends as the grading's core)
     the share falls to 0, the grading round it taking over. A covered tube's section (PLAN_TUNNEL) and what is no road
     (a railway's bed) hold nothing.
     Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
@@ -7474,7 +7464,7 @@ def lane_surface(px, py, pack, lift=0.0):
 
 def _lane_segments(pack, px, py):
     """The road segments of the pack near the points, as lane_surface reads them: (a, b, za, zb, h, rh, rid, ba, bb,
-    narrow (k, 4): how much narrower than h its core is built, left at its start and end, then right (core_edges)),
+    ends (k, 2): where the grading ends the road's own ground on its left, then its right (Plan.cut's line; NaN: none)),
     or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
@@ -7488,10 +7478,10 @@ def _lane_segments(pack, px, py):
     use = (rk >= 0) & ((st & PLAN_TUNNEL) == 0) & np.isfinite(za) & np.isfinite(zb) & (rh > 0)
     if not use.any():
         return None
-    narrow = np.maximum(np.nan_to_num(np.asarray(cut, np.float64)[use][:, CUT_NARROW:CUT_NARROW + 4]), 0.0)
     return (np.asarray(a, np.float64)[use], np.asarray(b, np.float64)[use], np.asarray(za, np.float64)[use],
             np.asarray(zb, np.float64)[use], np.maximum(h[use], rh[use]), rh[use], np.asarray(rid)[use],
-            np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]), narrow)
+            np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]),
+            np.asarray(cut, np.float64)[use][:, [0, 3]])
 
 
 def _lane_pairs(px, py, a, b, reach):
@@ -7518,41 +7508,47 @@ def _lane_pick(px, py, segs, lift):
     """lane_surface's (surface, share) at the points from _lane_segments' segs."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
-    a, b, za, zb, h, rh, rid, ba, bb, narrow = segs
+    a, b, za, zb, h, rh, rid, ba, bb, ends = segs
     P, S = _lane_pairs(px, py, a, b, h)
     if not len(P):
         return None
     abx, aby = b[S, 0] - a[S, 0], b[S, 1] - a[S, 1]
     ln = np.sqrt(np.maximum(abx * abx + aby * aby, 1e-12))
     qx, qy = px[P] - a[S, 0], py[P] - a[S, 1]
-    tc = np.clip((qx * abx + qy * aby) / (ln * ln), 0.0, 1.0)
+    t = (qx * abx + qy * aby) / (ln * ln)
+    tc = np.clip(t, 0.0, 1.0)
     d = np.hypot(qx - tc * abx, qy - tc * aby)
-    # (the core and carriageway as built on the point's side, as gradebins reads them: the plan's less the 3D solve's
-    # narrowing there, along the segment from its start's to its end's, #173)
-    left = (qy * abx - qx * aby) > 0.0
-    k = np.where(left, 0, 2)
-    nw = narrow[S, k] + tc * (narrow[S, k + 1] - narrow[S, k])
-    hs = np.maximum(h[S] - nw, 0.0)
+    # (the core and carriageway on the point's side end at the road's line, as gradebins' hs = min(h, cwall) on the
+    # same side of the segment; beside the segment, inside its line, the point is the road's own, #173: not round past
+    # its ends, where a road's plan stops at a bridge's abutment and its round end reached over the road under the
+    # deck, 5 to 7 m lower: Prague 924, the A61, Porte Maillot)
+    line = np.where((qy * abx - qx * aby) > 0.0, ends[S, 0], ends[S, 1])
+    hs = np.where(np.isfinite(line), np.minimum(h[S], line), h[S])
     rs = np.minimum(rh[S], hs)
     on = d <= hs
     if not on.any():
         return None
-    P, S, tc, d, qx, qy, abx, aby, ln, hs, rs = (P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on], ln[on],
-                                                 hs[on], rs[on])
+    held = np.isfinite(line) & (t >= 0.0) & (t <= 1.0)
+    P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held = (P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on],
+                                                       ln[on], hs[on], rs[on], held[on])
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S]) + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r, hs, rs = P[order], z[order], d[order], S[order], r[order], hs[order], rs[order]
+    P, z, d, S, r, hs, rs, held = P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order]
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
-    P, z, S, deep, hs, rs = P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first]
+    P, z, S, deep, hs, rs, held = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
+                                   held[first])
+    # (the level the point keeps: a road's whose line holds it, before the deepest core's: a road at another level
+    # whose own line is missing there reached into the lanes of the road the line holds them for, #173)
+    rank = deep + np.where(held, LANE_HELD, 0.0)
     best = np.full(len(px), -np.inf)
-    np.maximum.at(best, P, deep)
-    win = deep >= best[P]
+    np.maximum.at(best, P, rank)
+    win = rank >= best[P]
     level = np.full(len(px), np.nan)
     level[P[win]] = z[win]
-    keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the deepest road's level; a road at another gives way)
+    keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the winner's level; a road at another gives way)
     P, z, S, deep, hs, rs = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep]
     w = np.maximum(deep, 1e-6)
     num = np.bincount(P, weights=w * z, minlength=len(px))
@@ -7794,7 +7790,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
         keep = pack.seg_keep(x0, y0, x1, y1)
         if keep is None:
             return out
-        fast.require(645, "grade_points_binned")    # (gradebins.rs; under_deck: 306, TUNNEL: 307, surface widths: 560, fill walls: 582, the cores as built: 645)
+        fast.require(583, "grade_points_binned")    # (gradebins.rs; under_deck: 306, TUNNEL: 307, surface widths: 560, fill walls: 582)
         return fast._ef.grade_points_binned(
             np.ascontiguousarray(px, f64), np.ascontiguousarray(py, f64), np.ascontiguousarray(base, f64), pack.a,
             pack.b, pack.za, pack.zb, pack.h, pack.rh, pack.rid, pack.rk, pack.ab, pack.cut, pack.ba, pack.bb, pack.st,
@@ -7812,7 +7808,7 @@ def _grade_points_today(px, py, base, pack, lift, out, box=None):
     delta = getattr(pack, "width_delta", None)
     if delta is not None and len(A) != len(delta):
         delta = delta[pack.seg_keep(x0, y0, x1, y1).astype(bool)]
-    fast.require(645, "grade_points")        # (the Rust loop: native/earthfast; the cores as built: 645; its segments' links: 125, yield_ramp: 126,
+    fast.require(583, "grade_points")        # (the Rust loop: native/earthfast; its segments' links: 125, yield_ramp: 126,
                                              # legs blend over each other's bands: 133, a pass road's core
                                              # given way to whole: 134, no carriageway past an abutment end: 169,
                                              # a lower road over a higher one's core, easing onto it: 181,
@@ -8484,37 +8480,10 @@ def level_walls(plans, specs, edges=None):
                         new[take, c0 + c] = v[take]
         if not np.isfinite(new[:, [0, 3]]).any():
             continue
-        cut = np.full((k, CUT_COLS), np.nan) if p.cut is None else _cut_cols(p.cut).copy()
+        cut = np.full((k, 6), np.nan) if p.cut is None else np.asarray(p.cut, f64).copy()
         for c0 in (0, 3):
             take = np.isfinite(new[:, c0]) & ~(cut[:, c0] <= new[:, c0])       # (a sharp cutting's nearer wall kept)
             cut[take, c0:c0 + 3] = new[take, c0:c0 + 3]
-        p.cut = cut
-        n_changed += 1
-    return n_changed
-
-
-def core_edges(plans, specs, edges):
-    """Plan.cut's columns from CUT_NARROW on the road plans the 3D solve's shoulders narrow (#161, #173): per segment how
-    much narrower than its core (Plan.half) the road is built on its left at the segment's start and end, then on its
-    right. The grading's core and carriageway on each side (gradebins, lane_surface) then end where the solve shares
-    the room between two roads, as the level walls (level_walls) and the paint (roads.cut_fn) do: two roads at other
-    levels whose mapped carriageways overlapped in plan met where a point lay deeper in one than in the other (Vienna's
-    S1 at Breitenleer stepped 6 m at 3.0 m from its centre, in its lanes, under a primary 6 m higher whose mapped
-    carriageway reached 0.9 m over them). plans [(fid, Plan)] in place, the first len(specs) the roads' (not a tunnel's
-    own plans: its tubes are built apart); edges(i): road plan i's half widths as built at its vertices ((n, 2) left,
-    right: _Planner._plan_edges). Returns how many plans changed."""
-    f64 = np.float64
-    n_changed = 0
-    for i in range(min(len(plans), len(specs))):
-        fid, p = plans[i]
-        if len(p.xy) < 2 or TUNNEL_TAG in str(fid):
-            continue
-        nar = np.maximum(float(p.half) - np.asarray(edges(i), f64), 0.0)
-        if not (nar > 0.0).any():
-            continue
-        cut = np.full((len(p.xy) - 1, CUT_COLS), np.nan) if p.cut is None else _cut_cols(p.cut).copy()
-        c = CUT_NARROW
-        cut[:, c], cut[:, c + 1], cut[:, c + 2], cut[:, c + 3] = nar[:-1, 0], nar[1:, 0], nar[:-1, 1], nar[1:, 1]
         p.cut = cut
         n_changed += 1
     return n_changed
@@ -8625,7 +8594,7 @@ def fill_walls(plans, specs, ground):
         depth = np.stack(side_c)                           # (the natural ground behind the strip over the road)
         near = np.stack(side_n)                            # (another road's core near the side)
         ok &= ~bend_zone(xy)[None, :]
-        cut = np.full((n - 1, CUT_COLS), np.nan) if p.cut is None else _cut_cols(p.cut).copy()
+        cut = np.full((n - 1, CUT_COLS), np.nan) if p.cut is None else _cut8(p.cut).copy()
         if len(cut) != n - 1:
             continue
         for s, c0 in ((0, 0), (1, 3)):
@@ -8763,7 +8732,7 @@ def abutment_walls(plans, specs, ground):
         if not np.isfinite(w[:, [0, 3]]).any():
             continue
         p = plans[j][1]
-        cut = np.full((len(w), CUT_COLS), np.nan) if p.cut is None else _cut_cols(p.cut).copy()
+        cut = np.full(w.shape, np.nan) if p.cut is None else np.asarray(p.cut, f64).copy()
         for c0 in (0, 3):
             take = np.isfinite(w[:, c0]) & ~(cut[:, c0] <= w[:, c0])           # (a nearer wall kept)
             cut[take, c0:c0 + 3] = w[take, c0:c0 + 3]

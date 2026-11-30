@@ -587,8 +587,7 @@ class SharpCutTest(unittest.TestCase):
             return 10.0 + 5.0 / (1.0 + np.exp(-(n - 8.0) / 0.8))
         grading._add_cuts(FRAME, [p], elev)
         self.assertIsNotNone(p.cut)
-        self.assertEqual(p.cut.shape, (10, grading.CUT_COLS))        # (every Plan.cut one width: #173)
-        self.assertTrue(np.isnan(p.cut[:, 6:]).all())                # (no fill walls, no narrowing)
+        self.assertEqual(p.cut.shape, (10, 6))
         wall, top, reach = p.cut[:, 0], p.cut[:, 1], p.cut[:, 2]
         self.assertTrue(np.isfinite(wall).all() and np.isfinite(top).all())
         np.testing.assert_allclose(wall, 8.0, atol=1.01)                # the half-way point of the climb
