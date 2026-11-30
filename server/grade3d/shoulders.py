@@ -1,0 +1,180 @@
+"""Step 10 of the 3D solve: the shoulders that fit, rebuilt from the solved heights (#161).
+
+    edges(network, pieces) -> [(left (k,), right (k,))]     per piece (outputs.pieces_on_paths' with their heights), the
+                                                             half width it is built to on each side of its own line
+
+A road is its travel lanes (Member.lane, the volume the solve keeps clear, #155) and, outside them on each side, a band
+out to its half width (Member.half: a paved shoulder or edge strip, parking, the flat verge, a sidewalk; a track's
+ballast). The user (#161): "reconstruct where a shoulder is even possible, and skip adding shoulder where it isn't",
+after the solve, each side its own. A band fits as far out from its travel edge as nothing else holds that place at its
+height:
+
+- going out from its travel edge square to its line, it meets another road's or track's travel lanes (_ray_capsule);
+- there the two hold the same height (_clash): a deck holds its slab under its road and its headroom over it, a tunnel
+  its headroom and its roof, a road or a track on the ground the earth under it too (a tunnel under it, below its roof,
+  excepted). A deck that clears the road beside it does not hold it: a road's band under a deck, or a deck's over a road,
+  stays whole;
+- the room between the two travel edges is then shared by the two bands in proportion to each one's own width (a band
+  that fits whole at its share leaves the other its own).
+
+A road's own path (network.Path: its chain through its decks and tunnels and the ways that go on from it) does not cut
+its band where it goes on (within the two half widths of the point, along the path): only another path, or the same
+path further along (a hairpin's other leg), does. Where a height is not known (the solve's NaN) the band is whole, as
+before.
+
+Left is the left of the piece's own direction (the member's line's), as its points are."""
+import numpy as np
+from scipy.spatial import cKDTree
+
+import gradeshapes as _gsh
+
+UNIT_EPS = 1e-9
+
+
+def _ray_capsule(p, d, a, b, r):
+    """The first distance u >= 0 along the rays p + u d (n, 2; d unit) at which each meets the capsule of its segment
+    a..b (n, 2) of radius r (n,): inf where it never does, 0 where p lies in it. Pure."""
+    e = b - a
+    L = np.hypot(e[:, 0], e[:, 1])
+    ok = L > UNIT_EPS
+    eh = e / np.where(ok, L, 1.0)[:, None]
+    m = np.stack([-eh[:, 1], eh[:, 0]], axis=1)
+    w = p - a
+    h0, dm = (w * m).sum(1), (d * m).sum(1)
+    t0, de = (w * eh).sum(1), (d * eh).sum(1)
+    big = np.inf
+
+    def slab(x0, dx, lo, hi):
+        """The u interval where lo <= x0 + u dx <= hi."""
+        flat = np.abs(dx) <= UNIT_EPS
+        sd = np.where(flat, 1.0, dx)
+        u1, u2 = (lo - x0) / sd, (hi - x0) / sd
+        a_ = np.where(flat, np.where((x0 >= lo) & (x0 <= hi), -big, big), np.minimum(u1, u2))
+        b_ = np.where(flat, np.where((x0 >= lo) & (x0 <= hi), big, -big), np.maximum(u1, u2))
+        return a_, b_
+
+    a1, b1 = slab(h0, dm, -r, r)
+    a2, b2 = slab(t0, de, 0.0, np.where(ok, L, 0.0))
+    lo, hi = np.maximum(a1, a2), np.minimum(b1, b2)
+    best = np.where((lo <= hi) & (hi >= 0.0) & ok, np.maximum(lo, 0.0), big)
+    for c in (a, b):
+        q = p - c
+        bq = (q * d).sum(1)
+        cq = (q * q).sum(1) - r * r
+        disc = bq * bq - cq
+        s = np.sqrt(np.maximum(disc, 0.0))
+        u1, u2 = -bq - s, -bq + s
+        hit = (disc >= 0.0) & (u2 >= 0.0)
+        best = np.minimum(best, np.where(hit, np.maximum(u1, 0.0), big))
+    return best
+
+
+def _depth(network, i):
+    """m of structure under member i's road where something passes under it (gradeshapes.structure_depth's)."""
+    m = network.members[i]
+    if m.kind == "deck":
+        return _gsh.deck_depth(float(network.net.L[i]))
+    return _gsh.RAIL_DECK_DEPTH_M if m.kind == "rail_deck" else _gsh.COVER_M
+
+
+def _span(deck, tunnel, z, head, depth, other_tunnel):
+    """(bottom, top) of what members hold at their places (arrays: deck / tunnel their kinds', other_tunnel whether the
+    one beside is a tunnel): a deck its slab under its road and its headroom over it, a tunnel its headroom and its roof,
+    a road or track on the ground the earth under it too, but a tube bored under it below its roof."""
+    bottom = np.where(deck, z - depth, np.where(tunnel | other_tunnel, z, -np.inf))
+    top = np.where(tunnel, z + head + _gsh.COVER_M, z + head)
+    return bottom, top
+
+
+def _clash(deck_a, tunnel_a, za, ha, da, deck_b, tunnel_b, zb, hb, db):
+    """Whether two members (arrays of each one's kind, height, headroom and depth) hold the same place: their spans
+    meet."""
+    a0, a1 = _span(deck_a, tunnel_a, za, ha, da, tunnel_b)
+    b0, b1 = _span(deck_b, tunnel_b, zb, hb, db, tunnel_a)
+    return (a0 < b1) & (b0 < a1)
+
+
+def edges(network, pieces):
+    """[(left (k,), right (k,))] per piece of pieces [(member, xy (k, 2), z (k,), path, s (k,))]: the half width it is
+    built to on each side, its lanes' and its band's that fits (the module's rule)."""
+    if not pieces:
+        return []
+    mem = network.members
+    lane = np.array([float(m.lane if m.lane is not None else m.half) for m in mem], np.float64)
+    half = np.maximum(np.array([float(m.half) for m in mem], np.float64), lane)
+    band = half - lane
+    head = np.array([_gsh.headroom(m) for m in mem], np.float64)
+    depth = np.array([_depth(network, i) for i in range(len(mem))], np.float64)
+    deck = np.array([m.kind in ("deck", "rail_deck") for m in mem], bool)
+    tunnel = np.array([m.kind == "tunnel" for m in mem], bool)
+    # every piece's points, and its segments (each point to the next of its piece)
+    P = np.concatenate([xy for _i, xy, _z, _p, _s in pieces])
+    Z = np.concatenate([np.asarray(z, np.float64) for _i, _xy, z, _p, _s in pieces])
+    S = np.concatenate([s for _i, _xy, _z, _p, s in pieces])
+    M = np.concatenate([np.full(len(xy), i) for i, xy, _z, _p, _s in pieces])
+    PA = np.concatenate([np.full(len(xy), p) for _i, xy, _z, p, _s in pieces])
+    off = np.r_[0, np.cumsum([len(xy) for _i, xy, _z, _p, _s in pieces])]
+    T = np.concatenate([_tangents(xy) for _i, xy, _z, _p, _s in pieces])
+    N = np.stack([-T[:, 1], T[:, 0]], axis=1)
+    sa = np.concatenate([np.arange(off[k], off[k + 1] - 1) for k in range(len(pieces))]).astype(np.int64)
+    sb = sa + 1
+    fit = np.repeat(band[M][:, None], 2, axis=1)            # (left, right) of every point
+    if not len(sa):
+        return _split(fit, M, lane, off)
+    mid = (P[sa] + P[sb]) / 2
+    seg_half = np.hypot(*(P[sb] - P[sa]).T) / 2
+    tree = cKDTree(mid)
+    reach = lane[M] + band[M] + band.max() + lane.max() + seg_half.max()
+    known = np.isfinite(Z)
+    for c0 in range(0, len(P), 2048):
+        rows = np.arange(c0, min(c0 + 2048, len(P)))
+        hits = tree.query_ball_point(P[rows], reach[rows])
+        k = np.repeat(rows, [len(h) for h in hits])
+        j = np.concatenate([np.asarray(h, np.int64) for h in hits]) if len(k) else np.zeros(0, np.int64)
+        if not len(k):
+            continue
+        a_, b_ = sa[j], sb[j]
+        mb = M[a_]
+        # (its own path where it goes on is not another's: the path's samples within the two half widths along it)
+        own = (PA[a_] == PA[k]) & (np.minimum(np.abs(S[a_] - S[k]), np.abs(S[b_] - S[k])) <= half[M[k]] + half[mb])
+        keep = ~own & known[k] & known[a_] & known[b_]
+        k, a_, b_, mb = k[keep], a_[keep], b_[keep], mb[keep]
+        if not len(k):
+            continue
+        ma = M[k]
+        for col, side in ((0, 1.0), (1, -1.0)):
+            u = _ray_capsule(P[k], side * N[k], P[a_], P[b_], lane[mb])
+            gap = u - lane[ma]                                    # (travel edge to travel edge, along the ray)
+            near = gap < band[ma] + band[mb]
+            if not near.any():
+                continue
+            kk, aa, bb, mm, uu, gg = k[near], a_[near], b_[near], mb[near], u[near], gap[near]
+            # (the other's height where the ray meets it: its segment's, at the nearest point to the hit)
+            hit = P[kk] + side * N[kk] * uu[:, None]
+            e = P[bb] - P[aa]
+            t = np.clip(((hit - P[aa]) * e).sum(1) / np.maximum((e * e).sum(1), 1e-12), 0.0, 1.0)
+            zb = Z[aa] + (Z[bb] - Z[aa]) * t
+            ia = M[kk]
+            clash = _clash(deck[ia], tunnel[ia], Z[kk], head[ia], depth[ia], deck[mm], tunnel[mm], zb, head[mm],
+                           depth[mm])
+            if not clash.any():
+                continue
+            kk, gg, mm = kk[clash], gg[clash], mm[clash]
+            na, nb = band[M[kk]], band[mm]
+            share = np.where(na + nb > 0.0, np.maximum(gg, 0.0) * na / np.where(na + nb > 0.0, na + nb, 1.0), 0.0)
+            np.minimum.at(fit[:, col], kk, share)
+    return _split(fit, M, lane, off)
+
+
+def _split(fit, M, lane, off):
+    w = lane[M][:, None] + fit
+    return [(w[off[k]:off[k + 1], 0].copy(), w[off[k]:off[k + 1], 1].copy()) for k in range(len(off) - 1)]
+
+
+def _tangents(xy):
+    xy = np.asarray(xy, np.float64)
+    if len(xy) < 2:
+        return np.tile([1.0, 0.0], (len(xy), 1))
+    d = np.gradient(xy, axis=0)
+    n = np.hypot(d[:, 0], d[:, 1])
+    return d / np.where(n > 0, n, 1.0)[:, None]

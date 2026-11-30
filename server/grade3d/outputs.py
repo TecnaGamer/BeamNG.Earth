@@ -32,6 +32,11 @@ def fid_of(m):
 
 def pieces(network, samples, z):
     """[(member, xy (k, 2), z (k,))]: each member's stretch of its path, its own ends included, in its own direction."""
+    return [(i, xy, zz) for i, xy, zz, _p, _s in pieces_on_paths(network, samples, z)]
+
+
+def pieces_on_paths(network, samples, z):
+    """pieces' [(member, xy, z, path, s (k,))]: with the path each is on and its points' arc lengths along it."""
     out = []
     net = network.net
     for p, path in enumerate(network.paths):
@@ -46,9 +51,10 @@ def pieces(network, samples, z):
             ends = (line[0], line[-1]) if forward else (line[-1], line[0])
             xy = np.concatenate([ends[0][None], xyp[inner], ends[1][None]])
             zz = np.concatenate([[np.interp(a, s, zp)], zp[inner], [np.interp(b, s, zp)]])
+            ss = np.concatenate([[a], s[inner], [b]])
             if not forward:
-                xy, zz = xy[::-1], zz[::-1]
-            out.append((i, np.ascontiguousarray(xy), np.ascontiguousarray(zz)))
+                xy, zz, ss = xy[::-1], zz[::-1], ss[::-1]
+            out.append((i, np.ascontiguousarray(xy), np.ascontiguousarray(zz), p, np.ascontiguousarray(ss)))
     return out
 
 

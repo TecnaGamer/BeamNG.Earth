@@ -82,15 +82,19 @@ def test_two_cells_agree_and_every_line_reads_its_height(monkeypatch):
         zz, modes = grading._Planner._shape_at(_Region(pl.frame, prof[home]), m.line, m.line, outputs.fid_of(m),
                                                (outputs.MODE[m.kind],))
         assert np.isfinite(zz).all(), m.key
-    # (where both cells have a road, one height)
-    diffs = []
+    # (where both cells have a road, one height, and one width each side: the shoulders that fit there, #161)
+    diffs, wdiffs = [], []
     for fid, lst in prof[home].items():
-        for xy, zz, mode in lst:
+        for xy, zz, mode, edges in lst:
             if fid in prof[east]:
                 zb, _ = grading._Planner._shape_at(_Region(pl.frame, prof[east]), xy, xy, fid, (mode,))
                 ok = np.isfinite(zb)
                 diffs.append(np.abs(zb[ok] - zz[ok]))
+                left, right = grading._Planner._shape_edges_at(_Region(pl.frame, prof[east]), xy, xy, fid, (mode,))
+                ok = np.isfinite(left)
+                wdiffs.append(np.abs(np.c_[left, right][ok] - edges[ok]))
     assert diffs and np.concatenate(diffs).max() < 0.02
+    assert wdiffs and np.concatenate(wdiffs).max() < 0.05
     # (each bridge clears the motorway, read where the build reads it)
     for k, y in enumerate(np.arange(float(lo[1]) - 200, float(hi[1]) + 300, 300.0)):
         if not lo[1] + 100 < y < hi[1] - 100:

@@ -1,0 +1,107 @@
+"""grade3d.shoulders: a road's band outside its travel lanes fits where nothing else holds that place at its height
+(#161: "reconstruct where a shoulder is even possible, and skip adding shoulder where it isn't", each side its own)."""
+import numpy as np
+
+import gradeshapes as gsh
+import linenet
+from gradeshapes import Member, TRAIN_HALF_M
+from grade3d import network, outputs, samples, shoulders
+
+
+def _line(x0, y0, x1, y1, n=41):
+    return np.stack([np.linspace(x0, x1, n), np.linspace(y0, y1, n)], axis=1)
+
+
+def _m(key, line, kind="ground", lane=4.0, half=6.0, level=0.0, cls="primary"):
+    rail = kind.startswith("rail")
+    return Member(key, np.asarray(line, np.float64), kind, "rail" if rail else cls, None, level, half, None, None,
+                  lane=lane)
+
+
+def setup_function(_f):
+    linenet.reset()
+
+
+def _edges(ms, z_of):
+    """{member key: (left, right) at its middle point}, every member's samples at z_of[its key]."""
+    net = network.build(ms)
+    sm = samples.sample(net)
+    z = np.array([z_of[net.members[int(i)].key] for i in sm.member], np.float64)
+    pcs = outputs.pieces_on_paths(net, sm, z)
+    out = {}
+    for (i, xy, _z, _p, _s), (left, right) in zip(pcs, shoulders.edges(net, pcs)):
+        k = len(xy) // 2
+        out.setdefault(net.members[i].key, (float(left[k]), float(right[k])))
+    return out
+
+
+def test_a_deck_shares_the_room_with_a_track_beside_it_and_keeps_its_band_where_there_is_none():
+    # (Mount Henry: a motorway's deck, 12 m of lanes and 3 m shoulders, a rail deck beside it 1 m from its lanes' edge)
+    y = 6.0 + 1.0 + TRAIN_HALF_M
+    ms = [_m("mw", _line(-100, 0, 100, 0), "deck", lane=6.0, half=9.0, level=1.0),
+          _m("tr", _line(-100, y, 100, y), "rail_deck", lane=TRAIN_HALF_M, half=2.0, level=1.0)]
+    got = _edges(ms, {"mw": 10.0, "tr": 10.0})
+    share = 1.0 * 3.0 / (3.0 + (2.0 - TRAIN_HALF_M))
+    assert np.isclose(got["mw"][0], 6.0 + share, atol=0.05), got
+    assert np.isclose(got["mw"][1], 9.0), got
+    assert np.isclose(got["tr"][1], TRAIN_HALF_M + 1.0 - share, atol=0.05), got
+
+
+def test_a_deck_clear_over_a_road_keeps_its_band_and_the_road_under_it_its_own():
+    # (lanes overlapping in plan, the deck 10 m up: each one's band is under or over the other, clear of it)
+    ms = [_m("deck", _line(-100, 0, 100, 0), "deck", lane=4.0, half=6.0, level=1.0),
+          _m("road", _line(-100, 7, 100, 7), "ground", lane=3.5, half=5.0)]
+    got = _edges(ms, {"deck": 20.0, "road": 10.0})
+    assert np.allclose(got["deck"], (6.0, 6.0)), got
+    assert np.allclose(got["road"], (5.0, 5.0)), got
+
+
+def test_a_deck_beside_a_road_it_does_not_clear_shares_the_room():
+    ms = [_m("deck", _line(-100, 0, 100, 0), "deck", lane=4.0, half=6.0, level=1.0),
+          _m("road", _line(-100, 9.5, 100, 9.5), "ground", lane=3.5, half=5.0)]
+    got = _edges(ms, {"deck": 12.0, "road": 10.0})
+    gap = 9.5 - 4.0 - 3.5
+    assert np.isclose(got["deck"][0], 4.0 + gap * 2.0 / 3.5, atol=0.05), got
+    assert np.isclose(got["road"][1], 3.5 + gap * 1.5 / 3.5, atol=0.05), got
+
+
+def test_two_roads_on_the_ground_share_the_room_whatever_their_heights():
+    # (a road in a trench beside one on the ground: the higher one's ground cannot hang over the lower one's lanes)
+    ms = [_m("top", _line(-100, 0, 100, 0)), _m("trench", _line(-100, 10, 100, 10))]
+    got = _edges(ms, {"top": 10.0, "trench": 2.0})
+    assert np.isclose(got["top"][0], 5.0, atol=0.05) and np.isclose(got["top"][1], 6.0), got
+    assert np.isclose(got["trench"][1], 5.0, atol=0.05) and np.isclose(got["trench"][0], 6.0), got
+
+
+def test_lanes_overlapping_at_one_level_leave_no_band_between_them():
+    ms = [_m("a", _line(-100, 0, 100, 0)), _m("b", _line(-100, 7, 100, 7))]
+    got = _edges(ms, {"a": 10.0, "b": 10.0})
+    assert np.isclose(got["a"][0], 4.0) and np.isclose(got["b"][1], 4.0), got
+
+
+def test_a_tunnel_below_the_ground_under_its_roof_leaves_the_road_over_it_its_band():
+    ms = [_m("road", _line(-100, 0, 100, 0)), _m("tube", _line(-100, 8, 100, 8), "tunnel", level=-1.0)]
+    deep = 10.0 - gsh.HEADROOM_M - gsh.HEADROOM_MARGIN_M - gsh.COVER_M - 1.0
+    got = _edges(ms, {"road": 10.0, "tube": deep})
+    assert np.allclose(got["road"], (6.0, 6.0)), got
+    got = _edges(ms, {"road": 10.0, "tube": 9.0})
+    assert got["road"][0] < 6.0 - 0.5, got
+
+
+def test_a_road_going_on_keeps_its_band_where_it_goes_on():
+    # (two ways end to end, one path: the next way's lanes are its own road's, not another's)
+    ms = [_m("w", _line(-100, 0, 0, 0)), _m("e", _line(0, 0, 100, 0))]
+    net = network.build(ms)
+    sm = samples.sample(net)
+    pcs = outputs.pieces_on_paths(net, sm, np.full(len(sm), 10.0))
+    for (_i, _xy, _z, _p, _s), (left, right) in zip(pcs, shoulders.edges(net, pcs)):
+        assert np.allclose(left, 6.0) and np.allclose(right, 6.0)
+
+
+def test_a_ray_meets_a_capsule_where_it_enters_it():
+    p = np.array([[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 5.0]])
+    d = np.array([[0.0, 1.0], [0.0, -1.0], [1.0, 0.0], [0.0, 1.0]])
+    a = np.array([[-10.0, 5.0], [-10.0, 5.0], [3.0, -1.0], [-10.0, 5.0]])
+    b = np.array([[10.0, 5.0], [10.0, 5.0], [3.0, 1.0], [10.0, 5.0]])
+    u = shoulders._ray_capsule(p, d, a, b, np.array([2.0, 2.0, 0.5, 2.0]))
+    assert np.allclose(u[[0, 2, 3]], [3.0, 2.5, 0.0]) and np.isinf(u[1]), u

@@ -58,7 +58,7 @@ The map gives these; the solve must meet every one exactly (#119).
      - Prague, Spořilovská: a road split on its bridge, its two ramps leaving it 5.3 m apart;
      - Bologna, Pertini: a trench beside the side street it splits from;
      - Boston, Bowker: two ramps on bridges side by side, merging.
-   - Where a shoulder can be built at all (not against another carriageway, a track or a wall) is #161.
+   - Where a shoulder can be built at all is reconstructed after the solve (section 4, #161).
    - **One order per overlap** (`samples.volumes`, the user agreed, #155). One stretch where two roads' volumes overlap, at any level, holds one order. Where the map's levels ask each over the other on it, the two are side by side, their structures' ends a few metres apart along them, and none of its pairs holds a clearance ("beside"). Porte Maillot's two tubes, portals 3.4 m apart and 1 m apart along the road, were each asked 5.15 m over the other. A road stacked over another keeps one order, and its clearance.
    - **A sample's pair is the other road's nearest sample, whatever its level** (`samples.volumes`, #155). If that nearest sample is at the same level, there is no pair. Perth: a ramp and a primary road leave one node and part, each onto a bridge of its own over the freeway. A sample of the primary still on its ground lay 4.6 m from the ramp's line, between the ramp's last ground sample and its first deck sample. With the same-level pairs dropped first, it was paired with the deck sample, and the ramp was asked to be 5.05 m over it, 2 m from its own abutment. (A road's nearest samples of itself are its neighbours, so a road's pairs with itself are at two levels only: a helix's turns.)
 4. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
@@ -75,6 +75,23 @@ The map gives these; the solve must meet every one exactly (#119).
   - Among those, a **free piece** sits with its mean height nearest its ground's (`solve._free`; the user agreed, #155). A free piece is a set of paths the map's joins hold together, all decks and tunnels, so no earthwork puts it at a height. A street mapped as an 80 m tunnel under a deck, joined to nothing, came out at whatever vertex HiGHS reached: 5.2 m (an open trench under the 8 m marsh), then 0.0 m (8 m down, a tube) once four rows were added elsewhere. It now sits as near its ground as the deck's clearance lets it.
 
 **Away from structures a road lies on the ground.** The user: "earthworks are to meet non ground layers" (#119).
+
+**The shoulders that fit** (`grade3d.shoulders`, step 10, #161). The user: "reconstruct where a shoulder is even possible, and skip adding shoulder where it isn't". After the solve, each side has its own shoulder (the user's two choices on #161).
+- Outside its travel lanes a road has a band on each side out to its half width (`Member.half`). The band holds a paved shoulder or edge strip, parking, the flat verge, a sidewalk; a track has its ballast.
+- **The band fits as far out as nothing else holds that place at its height.** Going out from its travel edge square to its line, it may meet another road's or track's travel lanes where the two hold the same height:
+  - a deck holds its slab under its road and its headroom over it;
+  - a tunnel holds its headroom and its roof;
+  - a road or a track on the ground holds the earth under it as well, except a tube bored under it below its roof.
+- A deck that clears the road beside it does not hold it. A road's band under a deck, or a deck's band over a road, stays whole.
+- **Where they meet,** the room between the two travel edges is shared by the two bands, each in proportion to its own width.
+- **A road's own path, where it goes on, never cuts its band.** Within the two half widths along the path, the next way's lanes are its own road's. Another path, or the same path further along (a hairpin's other leg), does cut it.
+- Where a height is unknown, the band is whole.
+- **Measured at the 30 drivability sites** (#161) before the fit, away from junctions:
+  - motorways side by side at one level on narrow medians, 5.6 km of road side;
+  - roads beside tracks, 1.9 km (Mount Henry's rail deck in the median: 0.1–2.7 m of room for 3 m);
+  - roads beside roads at another level, 3.8 km;
+  - town streets side by side, 9.5 km.
+- `cell_profiles` gives each piece its half widths left and right of its own direction (`edges`); the grader reads them with `_shape_edges_at`, as it reads heights with `_shape_at`. The builders drawing two edges from them (decks and tunnels, the grading's cores and walls, the painted carriageway) follow, one builder group a PR.
 
 ### How the build realises the solve
 
