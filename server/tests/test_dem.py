@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import dem as demmod  # noqa: E402
 import imagery  # noqa: E402
 
-PINNED_LIST = f"{imagery.CDN_BASE}/bngmt/{demmod.MT_RELEASE}/download_urls.json"
+PINNED_LIST = f"{imagery.CDN_BASE}/dem/mapterhorn/{demmod.MT_RELEASE}/download_urls.json"
 
 
 class TerrariumDecodeTest(unittest.TestCase):
@@ -1074,6 +1074,32 @@ class ReleaseIsolationTest(unittest.TestCase):
                 for _ in range(2):
                     reader._download(demmod.MAPTERHORN, 11, 3, 3)
             self.assertEqual(len(fake.calls), 5)
+
+    def test_endpoint_memory_entry_cap_and_expired_entries_leave_first(self):
+        with tempfile.TemporaryDirectory() as root:
+            fake = FakeFetcher()
+            reader = demmod.Dem(root, fetcher=fake)
+            with mock.patch.object(demmod, "STANDIN_ENTRIES", 2):
+                for x in (1, 2, 3):
+                    reader._download(demmod.MAPTERHORN, 11, x, 3)
+            self.assertEqual(len(reader._standins), 2)
+            with mock.patch.object(demmod, "STANDIN_TTL_S", 0):
+                reader._standins.clear()
+                reader._standin_bytes = 0
+                for x in (7, 8, 9):
+                    reader._download(demmod.MAPTERHORN, 11, x, 3)   # (each insert drops what expired)
+            self.assertEqual(len(reader._standins), 1)
+
+    def test_speculative_endpoint_only_tile_raises_before_the_lock(self):
+        with tempfile.TemporaryDirectory() as root:
+            fake = FakeFetcher()
+            reader = demmod.Dem(root, fetcher=fake)
+            with mock.patch.object(demmod.xproc, "once", side_effect=AssertionError("locked")):
+                for kind in ("prefetch", "background", "predownload"):
+                    with self.assertRaises(demmod.Unpinned):
+                        reader._fetch_raw(demmod.MAPTERHORN, 11, 1, 3, "https://x/11/1/3.webp", "p", "m",
+                                          ("k", 11, 1, 3), kind)
+            self.assertEqual(fake.calls, [])
 
     def test_bad_endpoint_answer_leaves_pinned_replacement_intact(self):
         src, key = demmod.MAPTERHORN, (12, 701, 1500)

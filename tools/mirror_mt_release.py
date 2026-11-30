@@ -15,6 +15,8 @@ import urllib.request
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
 import mtrelease
 
+MAX_LIST_BYTES = 64 << 20
+
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
@@ -29,7 +31,9 @@ def main(argv=None):
     try:
         if args.source is None:
             with urllib.request.urlopen(mtrelease.COVERAGE_URL, timeout=30) as response:
-                body = response.read()
+                body = response.read(MAX_LIST_BYTES + 1)
+            if len(body) > MAX_LIST_BYTES:
+                raise ValueError(f"list larger than {MAX_LIST_BYTES >> 20} MiB")
         else:
             body = args.source.read_bytes()
         doc = json.loads(body)

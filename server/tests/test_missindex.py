@@ -197,6 +197,19 @@ class LegacyTest(Base):
         self.assertEqual(c2.migrate_misses(), 0)
         self.assertTrue(os.path.exists(p))
 
+    def test_versioned_release_folder_is_flagged(self):
+        root = self.root
+        tile = col(root, "dem", "mapterhorn", "0.0.13", "12", "5", "7.webp")
+        os.makedirs(os.path.dirname(tile))
+        with open(tile, "wb") as f:
+            f.write(b"x")
+        os.makedirs(col(root, "dem", "mapterhorn", "15", "9"))      # (an old zoom folder: not a source)
+        c = cachemod.Cache(root, start=False)
+        c.scan()
+        c.migrate_misses()
+        self.assertTrue(os.path.exists(col(root, "dem", "mapterhorn", "0.0.13", missindex.MIGRATED)))
+        self.assertFalse(os.path.exists(col(root, "dem", "mapterhorn", "15", missindex.MIGRATED)))
+
 
 class CacheBookkeepingTest(Base):
     def test_miss_index_never_evicted_but_cleared(self):

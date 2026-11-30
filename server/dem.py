@@ -122,6 +122,8 @@ IDENTITY_RELEASE = "0.0.13"
 ENDPOINT_RELEASE = None     # tiles.mapterhorn.com publishes no verifiable release
 STANDIN_BYTES = 64 * 1024 * 1024
 STANDIN_TTL_S = 600.0
+STANDIN_ENTRIES = 4096
+_list_warned = set()      # pinned list URLs already warned about (once per process)
 MAX_ZOOM = 15               # AWS stops at z15 (the far field's zooms: zoom_for's default cap)
 # The near terrain and the road profiles read Mapterhorn's lidar one zoom deeper where it has it (the user, 2026-10-21:
 # "the terrain data gets smoothed ... sharper terrain features get lost": z16 is ~0.8 m a pixel at 48 N, z15 ~1.6 m, the
@@ -593,7 +595,9 @@ class Dem:
                 body = self.fetcher.get(url, kind="demand").body
                 doc, idx = self._read_coverage(body)
         except (OSError, ValueError) as e:
-            log.debug("dem: pinned Mapterhorn list %s: %s", url, e)
+            if url not in _list_warned:
+                _list_warned.add(url)
+                log.warning("dem: pinned Mapterhorn list %s unusable (%s); using the live list", url, e)
             with netfetch.stale_ok(stale is not None):
                 body = self.fetcher.get(COVERAGE_URL, kind="demand").body
                 doc, idx = self._read_coverage(body)
@@ -723,6 +727,10 @@ class Dem:
     def _fetch_raw(self, src, z, x, y, url, path, miss, mk, kind):
         """Raw tile (z, x, y) from src's host (_download's network part): one download on the machine at a time
         (SINGLE_FLIGHT); bytes, or None for a 404 (remembered)."""
+        if (src is MAPTERHORN and ENDPOINT_RELEASE != self.release and kind in SPECULATIVE + ("predownload",)
+                and not (self.archives is not None and z >= mtarchive.MIN_ZOOM)):
+            # (only the unversioned endpoint could serve it: no lock, no wait)
+            raise Unpinned(f"no pinned Mapterhorn tile for {self.release}", url, netfetch.host_of(url))
         # (one folder of their own: not among the tiles, whose folders the map's cache view counts by name)
         lock = self._raw_lock(mk)
         mine = False
@@ -806,7 +814,13 @@ class Dem:
                     self._standin_bytes -= len(old[1] or b"")
                 self._standins[mk] = (time.monotonic() + STANDIN_TTL_S, data)
                 self._standin_bytes += len(data or b"")
-                while self._standin_bytes > STANDIN_BYTES or len(self._standins) > MEM_MISSES:
+                now = time.monotonic()
+                while self._standins:       # (expired entries leave from the front: oldest fetched first)
+                    first = next(iter(self._standins))
+                    if self._standins[first][0] > now:
+                        break
+                    self._standin_bytes -= len(self._standins.pop(first)[1] or b"")
+                while self._standin_bytes > STANDIN_BYTES or len(self._standins) > STANDIN_ENTRIES:
                     _, (_, evicted) = self._standins.popitem(last=False)
                     self._standin_bytes -= len(evicted or b"")
             self._note(MAPTERHORN, mk[1], "standin" if data is not None else "standin404")

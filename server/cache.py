@@ -738,6 +738,11 @@ class Cache(NoCache):
                 failed.add(source)
             n += got or 0
         flags = sum(missindex.flag_sources(os.path.join(self.root, top), skip=failed | {unversioned}) for top in MISS_TOPS)
+        try:    # (versioned Mapterhorn release folders under the unversioned one; its zoom folders are not sources)
+            zooms = {os.path.join(unversioned, n) for n in os.listdir(unversioned) if n.isdigit()}
+        except OSError:
+            zooms = set()
+        flags += missindex.flag_sources(unversioned, skip=failed | zooms)
         if n or flags:
             log.info("cache: %d old 404 marker files moved into %d miss indexes in %.1f s (%d source folders "
                      "flagged%s)", n, len(legacy), time.monotonic() - t0, flags,

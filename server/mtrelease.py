@@ -7,7 +7,7 @@ from functools import lru_cache
 
 MT_RELEASE = "0.0.13"       # app pin when the CDN switch names no release
 LIST_NAME = "download_urls.json"
-LIST_PATH = "bngmt/{release}/" + LIST_NAME
+LIST_PATH = "dem/mapterhorn/{release}/" + LIST_NAME
 COVERAGE_URL = "https://download.mapterhorn.com/" + LIST_NAME
 
 

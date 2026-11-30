@@ -524,7 +524,7 @@ class ArchivesOfTest(unittest.TestCase):
             good = json.dumps(doc, indent=4).encode()
             source.write_bytes(good)
             self.assertEqual(main(args + ["--out", root]), 0)
-            staged = Path(root, "bngmt/0.0.13/download_urls.json")
+            staged = Path(root, "dem/mapterhorn/0.0.13/download_urls.json")
             self.assertEqual(staged.read_bytes(), good)
             self.assertEqual(main(args + ["--check"]), 0)
 
@@ -541,6 +541,16 @@ class ArchivesOfTest(unittest.TestCase):
                 main(args + ["--out", root])
             self.assertEqual(failed.exception.code, 2)
             self.assertEqual(staged.read_bytes(), good)
+
+    def test_mirror_tool_caps_the_download(self):
+        tool = Path(__file__).resolve().parents[2] / "tools" / "mirror_mt_release.py"
+        ns = runpy.run_path(str(tool))
+        ns["MAX_LIST_BYTES"] = 10
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"x" * 100)):
+            with self.assertRaises(SystemExit) as failed:
+                ns["main"](["--release", "0.0.13", "--check"])
+        self.assertEqual(failed.exception.code, 2)
 
     def test_archives_of(self):
         doc = {"items": [{"name": "planet.pmtiles", "md5sum": "0" * 32, "size": 5, "min_zoom": 0, "max_zoom": 12},
