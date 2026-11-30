@@ -105,7 +105,7 @@ def lake_side(frame, md, centres, normals):
 
 
 def path_sites(parts, cells, box, frame, md=None):
-    wanted = {fid for fid, _, _, _ in parts}
+    wanted = {part.fid for part in parts}
     profiles = {}
     for f in cells:
         if f is None or "osm_way_lit" not in f.attrs:
@@ -119,13 +119,21 @@ def path_sites(parts, cells, box, frame, md=None):
                 profiles[fid] = str(f.attrs["class"][i]), spans
     stride = furniture.lamp_stride()
     pending = []
-    for fid, xy, width, _ in parts:
+    for fid, xy, width, _, runs in parts:
         if fid not in profiles:
             continue
         kind, spans = profiles[fid]
         spacing = PROFILES[kind][0]
         phase = (.25 + .5 * furniture._h01(fid, "lighting")) * spacing
+        run = 0
         for k, _, (x,y), (dx,dy) in stations(xy, spacing * stride, phase, box):
+            distance = phase + k * spacing * stride
+            while run < len(runs) and distance >= runs[run][1]:
+                run += 1
+            if run == len(runs):
+                break
+            if distance < runs[run][0]:
+                continue
             if spans is not None and spans.at(np.array([x, y])) != "yes":
                 continue
             pending.append(((0, fid, k), (x, y), (-dy, dx), width / 2 + .75, kind))
@@ -208,7 +216,7 @@ def tile_rows(frame, box, cells, urban, widths, md, keys, elev, props, mapped, r
     candidates = [c for c in candidates if box[0]-20 <= c[1] <= box[2]+20 and box[1]-20 <= c[2] <= box[3]+20]
     if not candidates:
         return []
-    paths = [(xy, width / 2) for _, xy, width, _ in path_parts]
+    paths = [(xy, part.width / 2) for part in path_parts for _, _, xy in part.runs]
     # Include the mapped sidewalk on both sides in the footprint exclusion.
     for _, sp, line, _ in road_rows:
         walk = max((w.setback+w.width for _,w in sp.street.walks()), default=0.) if sp.street else sp.walk

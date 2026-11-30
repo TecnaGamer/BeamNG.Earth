@@ -1316,6 +1316,14 @@ def strict_lighting():
     return os.environ.get("BNE_STRICT_LIGHTING", "").lower() in {"on", "1", "true"}
 
 
+def highway_lamps(tag, strict, region, link, urban):
+    if tag == "yes":
+        return True
+    if tag == "no" or strict:
+        return False
+    return highway_lit(region, link, urban)
+
+
 def way_lighting(f, i, direct=False):
     column = "osm_way_lit" if direct or strict_lighting() else "osm_lit"
     values = f.attrs.get(column)
@@ -1562,8 +1570,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             continue            # (a racetrack's lit=yes is its floodlights: no street's poles, wires or lamps)
         # a street in built-up land (spec.urban: the land cover; the tile's `town` is only "not a dense core", true in
         # the countryside too) with no sidewalk run: lit from its edge; a country road: utility poles alone
-        highway = spec.cls in HIGHWAY_CLASSES and (lighting.get(fid) == "yes"
-                                                   or highway_lit(region, spec.link, spec.urban))
+        highway = spec.cls in HIGHWAY_CLASSES and highway_lamps(
+            lighting.get(fid), strict, region, spec.link, spec.urban)
         lamps = lighting.get(fid) != "no" and (highway or lighting.get(fid) == "yes"
                                                 or (spec.urban and spec.cls in TOWN_POLE_CLASSES))
         highway = highway and lamps

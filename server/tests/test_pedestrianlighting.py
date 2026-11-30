@@ -40,6 +40,42 @@ class LightingTest(unittest.TestCase):
             self.assertTrue(all(row in full for row in half))
             self.assertLessEqual(abs(len(half[::3]) * 2 - len(full[::3])), 1)
 
+    def test_blocker_visible_only_to_west_tile_keeps_canonical_stations(self):
+        west, east, whole = (-210, -20, 0, 60), (0, -20, 210, 60), (-210, -20, 210, 60)
+        path = [(-205, 20), (80, 20), (205, 48)]
+        f = features([path, [(-155, 22), (-90, 22)]], ["footway", "residential"])
+        f.attrs["osm_way_lit"] = np.array(["yes", "no"])
+        for half in ("off", "on"):
+            with self.subTest(half=half), patch.dict(os.environ, BNE_HALF_STREET_LAMPS=half):
+                rows = self.rows(f, whole)
+                posts = rows[::3]
+                self.assertTrue(any(p[1] < -155 for p in posts))
+                self.assertTrue(any(p[1] > 0 for p in posts))
+                self.assertFalse(any(-155 <= p[1] <= -90 for p in posts))
+                self.assertCountEqual(rows, self.rows(f, west) + self.rows(f, east))
+
+    def test_path_width_follows_mapped_width_then_class_default(self):
+        import pathlayout
+        for widths, expected in [([(0, 3.25)], 3.25), ([], pathlayout.WIDTH["footway"])]:
+            f = features([[(0, 0), (50, 0)]], ["footway"], widths=widths)
+            f.attrs["src_dataset"] = np.array(["OpenStreetMap"])
+            f.attrs["src_record"] = np.array(["w337675417@5"])
+            self.assertEqual(pathlayout.profile(f, 0)[0], expected)
+
+    def test_strict_nonlink_highway_uses_direct_tag_for_near_and_far(self):
+        import buildings
+        from test_furniture import road
+        f = features([[(-100, 50), (400, 50)]], ["motorway"])
+        r = road("highway", "motorway", False, -100, 400)
+        with patch.dict(os.environ, BNE_STRICT_LIGHTING="on"):
+            for tag in ("yes", "no", ""):
+                f.attrs["osm_way_lit"] = np.array([tag])
+                near = furniture.place([r], [], (0, 0, 256, 256), lighting={"highway": tag}, region="na:ramps")
+                self.assertEqual(any(row[0] == furniture.G_LAMP for row in near), tag == "yes")
+                for built in (set(), {(0, 0)}):
+                    far = buildings.far_lamps(FRAME, [f], 0., 0., 256., built, flat, region="na:ramps")
+                    self.assertEqual(bool(far), tag == "yes")
+
     def test_unknown_negative_and_conditional_tags(self):
         for value in ("no", "", "automatic", "yes;no"):
             f = self.route(tag=value)

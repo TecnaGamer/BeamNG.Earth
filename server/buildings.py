@@ -7161,7 +7161,8 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
     import furniture
     import roads as roadsmod
     import fast
-    if not built:
+    strict = furniture.strict_lighting()
+    if not built and not strict:
         return []
     stride = furniture.lamp_stride()
     table = furniture.lamp_spacing(region)
@@ -7181,12 +7182,14 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
             if sp is None:
                 continue
             spans = None
-            if furniture.strict_lighting():
+            tag = ""
+            if strict:
                 spans = lightingranges.ranges(f, i, frame)
-                if not (spans.has_yes if spans else furniture.way_lighting(f, i) == "yes"):
-                    continue
+                tag = ("yes" if spans.has_yes else "no") if spans else furniture.way_lighting(f, i)
             highway = sp.cls in furniture.HIGHWAY_CLASSES
-            if highway and not furniture.highway_lit(region, sp.link, True):
+            if highway and not furniture.highway_lamps(tag, strict, region, sp.link, True):
+                continue
+            if not highway and strict and tag != "yes":
                 continue
             if highway:
                 every = (furniture.LINK_LAMP_SPACING if sp.link else furniture.HIGHWAY_LAMP_SPACING)[hw]
@@ -7217,7 +7220,7 @@ def far_lamps(frame, road_layers, x0, y0, size, built, ground, region=None, sq=2
                     phase.append(ph0 * every + shift)
                     side.append(sd * reach)
                     span_by_line.append(spans)
-                    lit_any.append(bool(highway and sp.link))
+                    lit_any.append(tag == "yes" or (highway and sp.link))
     if not pts:
         return []
     fast.require(87, "lamp_stations")

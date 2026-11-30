@@ -1,23 +1,26 @@
 """Ground-level walking and cycling geometry for surfaces and lights."""
+from typing import NamedTuple
 import math
 
 import numpy as np
 
 import mapgeom
-import osmtags
 import roads
 
 
 WIDTH = {"footway": 1.4, "path": 1.2, "cycleway": 2.0, "pedestrian": 3.0}
-# Locally reported 4 m width for the Charzykowy waterfront, mapped as Jeziorna and Promenada.
-CHARZYKOWY_PROMENADE = {
-    176276386, 337675417, 173504090, 22967138, 276088780,  # Jeziorna
-    359931164, 125941065, 125810533, 22967104, 125954292,  # Promenada
-}
 EXCLUDE = {"sidewalk", "crossing", "crosswalk", "cycle_crossing", "traffic_island", "link", "stairs", "steps"}
 # An unlabelled line following the roadside can be a separately surveyed sidewalk.
 VERGE_M = 4.0
 PARALLEL = math.cos(math.radians(35))
+
+
+class PathPart(NamedTuple):
+    fid: str
+    xy: np.ndarray  # original ground path, including portions excluded by verges
+    width: float
+    material: str
+    runs: list[tuple[float, float, np.ndarray]]  # start and end chainage, accepted polyline
 
 
 def profile(f, i):
@@ -39,11 +42,6 @@ def profile(f, i):
             width = None
     if width is None or not .4 <= width <= 12.:
         width = WIDTH[cls]
-    source = f.attrs.get("src_dataset")
-    record = f.attrs.get("src_record")
-    if (source is not None and source[i] == "OpenStreetMap"
-            and record is not None and osmtags.way_id(str(record[i])) in CHARZYKOWY_PROMENADE):
-        width = 4.0
     raw = roads._map_surface_value(f, i)
     kind = roads.surface_kind("track" if cls == "path" else cls, raw)
     return width, kind
@@ -55,7 +53,7 @@ def _outside_verges(xy, width, starts, delta, lengths, radii, bounds):
     near = np.flatnonzero((bounds[:, 0] <= hi[0]) & (bounds[:, 1] <= hi[1])
                          & (bounds[:, 2] >= lo[0]) & (bounds[:, 3] >= lo[1]))
     if not len(near):
-        return [xy]
+        return [(0., math.inf, xy)]
     xyz = roads.densify(np.c_[xy, np.zeros(len(xy))], 1.)
     step = np.diff(xyz[:, :2], axis=0)
     mid = xyz[:-1, :2] + step * .5
@@ -76,9 +74,11 @@ def _outside_verges(xy, width, starts, delta, lengths, radii, bounds):
             parallel = np.abs(step[idx] @ unit.T) >= PARALLEL * size[idx, None]
             keep[idx] &= ~np.any(parallel & (across ** 2 + past_end ** 2 <= reach2), axis=1)
     if keep.all():
-        return [xy]
+        return [(0., math.inf, xy)]
     switches = np.flatnonzero(np.diff(np.r_[False, keep, False]))
-    return [xyz[a:b + 1, :2] for a, b in switches.reshape(-1, 2) if size[a:b].sum() >= 1.]
+    chain = np.r_[0., np.cumsum(size)]
+    return [(chain[a], chain[b], xyz[a:b + 1, :2]) for a, b in switches.reshape(-1, 2)
+            if chain[b] - chain[a] >= 1.]
 
 
 def keep_outside(points, blockers, radii=None):
@@ -111,7 +111,7 @@ def keep_outside(points, blockers, radii=None):
 
 
 def parts(frame, box, cells, urban=None, widths=None, quick=False):
-    """(feature id, ENU polyline, width, material) near a square. All callers share the same exclusions."""
+    """Ground paths near a square, with accepted runs measured from the original path origin."""
     parts_of = roads.quick_ground_parts if quick else roads.ground_parts
     candidates, segments, half = [], [], []
     seen = set()
@@ -146,15 +146,15 @@ def parts(frame, box, cells, urban=None, widths=None, quick=False):
                     segments.append(np.column_stack((xy[:-1], xy[1:])))
                     half.append(np.full(len(xy) - 1, radius))
     if not segments or not candidates:
-        return candidates
+        return [PathPart(fid, xy, width, kind, [(0., math.inf, xy)]) for fid, xy, width, kind in candidates]
     seg = np.concatenate(segments)
     delta = seg[:, 2:] - seg[:, :2]
     lengths = np.linalg.norm(delta, axis=1)
     valid = lengths > 1e-8
     a, b, delta, lengths, radii = seg[valid, :2], seg[valid, 2:], delta[valid], lengths[valid], np.concatenate(half)[valid]
     bounds = np.c_[np.minimum(a, b) - radii[:, None], np.maximum(a, b) + radii[:, None]]
-    return [(fid, run, width, kind) for fid, xy, width, kind in candidates
-            for run in _outside_verges(xy, width, a, delta, lengths, radii, bounds)]
+    return [PathPart(fid, xy, width, kind, _outside_verges(xy, width, a, delta, lengths, radii, bounds))
+            for fid, xy, width, kind in candidates]
 
 
 def cell_parts(bounds, cells, urban=None, widths=None):

@@ -99,6 +99,40 @@ class VegetationTest(unittest.TestCase):
         self.assertGreater(off, curb - 1.0, "beside the road")
         self.assertLess(off, curb + 3.0)                   # (whole CHM pixels, ~2 m here)
 
+    def test_pedestrian_density_cache_transitions_match_cold_cells(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        import furniture
+        import mapgeom
+
+        md = FakeMapData()
+        lon, lat = md.lonlat(100, 100)
+        with patch.dict(os.environ, BNE_PEDESTRIAN_LIGHTING="off"):
+            items = veg.Vegetation(md).cell(KEY)
+        trees = items.take(items.kind == veg.KIND_TREE)
+        free = np.argmin(np.hypot(trees.lon - lon, trees.lat - lat))
+        frame = geodesy.EnuFrame(trees.lat[free], trees.lon[free])
+        # Put the second full-density footway station at the free crown.
+        spacing = 20.
+        phase = (.25 + .5 * furniture._h01("walk", "lighting")) * spacing
+        x = np.array([-phase - spacing, 100.])
+        la, lo, _ = frame.enu_to_geodetic(x, np.full(2, -1.45), 0.)
+        path = mapgeom.build("roads", np.array(["walk"]), [(mapgeom.LINE, [[np.column_stack((lo, la))]])])
+        path.attrs.update({"class": np.array(["footway"]), "osm_way_lit": np.array(["yes"])})
+        md.cd.layers["roads"] = path
+        with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ, BNE_PEDESTRIAN_LIGHTING="on"):
+            counts = []
+            for half in ("off", "on", "off"):
+                with patch.dict(os.environ, BNE_HALF_STREET_LAMPS=half):
+                    cold = veg.Vegetation(md).cell(KEY)
+                    warm = veg.Vegetation(md, cache).cell(KEY)
+                    for name in vars(cold):
+                        np.testing.assert_array_equal(getattr(warm, name), getattr(cold, name))
+                    counts.append(sum(warm.kind == veg.KIND_TREE))
+            self.assertGreater(counts[1], counts[0])
+            self.assertEqual(counts[2], counts[0])
+
     def test_a_wider_drawn_road_pushes_its_tree_further(self):
         md = FakeMapData()
         v = veg.Vegetation(md, None)
