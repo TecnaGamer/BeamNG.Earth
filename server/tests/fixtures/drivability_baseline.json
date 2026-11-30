@@ -1,5 +1,5 @@
 {
- "_measured_on": "c24a51dc8c76",
+ "_measured_on": "d0e056c8a18f",
  "a20_921": {
   "steps": 0,
   "parts": {}
@@ -1056,6 +1056,61 @@
  "perth_mount_henry_520": {
   "steps": 0,
   "parts": {}
+ },
+ "popoli_sr17_aldo_moro": {
+  "steps": 16,
+  "parts": {
+   "bridge:08a77b6f-b0da-44b8-a38d-cf4e22f72950": {
+    "step_m": 0.1508,
+    "grade": 0.0512,
+    "lift_g": 1.0561
+   },
+   "bridge:a339c90b-7c86-446c-8308-2bbfeda8d0f1": {
+    "step_m": 0.0518,
+    "grade": 0.0923,
+    "lift_g": 0.3422
+   },
+   "bridge:ae40784f-ac2a-473f-984f-504dbb5fc02b": {
+    "step_m": 0.1074,
+    "grade": 0.0559,
+    "lift_g": 0.9112
+   },
+   "ground:00263913-074f-4ba3-b711-cdcb067ceb48": {
+    "step_m": 0.2799,
+    "grade": 0.0,
+    "lift_g": 0.0
+   },
+   "ground:a339c90b-7c86-446c-8308-2bbfeda8d0f1": {
+    "step_m": 0.1039,
+    "grade": 0.1963,
+    "lift_g": 0.2216
+   },
+   "ground:d615908c-37aa-423b-8b08-3cfe1a3ab38f": {
+    "step_m": 0.0729,
+    "grade": 0.0984,
+    "lift_g": 0.2765
+   },
+   "tunnel:08a77b6f-b0da-44b8-a38d-cf4e22f72950.3551280#2": {
+    "step_m": 0.0209,
+    "grade": 0.036,
+    "lift_g": 0.2192
+   },
+   "tunnel:08a77b6f-b0da-44b8-a38d-cf4e22f72950~lanes010373989-990688801.3453264#2": {
+    "step_m": 0.0298,
+    "grade": 0.036,
+    "lift_g": 0.2193
+   },
+   "tunnel:ae40784f-ac2a-473f-984f-504dbb5fc02b.11526512#0": {
+    "step_m": 0.0326,
+    "grade": 0.0342,
+    "lift_g": 0.295
+   },
+   "tunnel:ae40784f-ac2a-473f-984f-504dbb5fc02b~lanes007946971-992436171.11578992#0": {
+    "step_m": 0.0425,
+    "grade": 0.0342,
+    "lift_g": 0.2955
+   }
+  }
  },
  "prague_924": {
   "steps": 18,
