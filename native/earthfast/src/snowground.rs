@@ -1,5 +1,9 @@
-//! Static snowground/v1. A 4° shard is a single zstd frame. Its inflated layout,
-//! all little-endian, is "BSGR", version:u8=1, shard_x:u8, shard_y:u8, cells:u16.
+//! Static snowground/v2. A 4° shard is a single zstd frame. Its inflated layout,
+//! all little-endian, is "BSGR", version:u8=2, shard_x:u8, shard_y:u8, cells:u16,
+//! then the 32 raw bytes of manifest.json's ground_id (SHA-256, including the DEM
+//! and kernel identity). J5 must check this ID against its pinned manifest.
+//! Every cell uses S1 near ground (zoom 9, 0.002°). S1 far ground uses zoom 8,
+//! 0.004°. Whether to use the pack there is an open J5 decision.
 //! Each land cell in (cj,ci) order: ci:u16, cj:u16, zmin:i16, zmax:i16 (metres),
 //! followed by IMS then GIBS. Each layer: runs:u16, then for every contiguous
 //! horizontal run in row-major order: global_row:u16, first_col:u32, len:u16,
@@ -9,8 +13,9 @@
 use crate::snowobs::{band_of, ims_pixel, pixel_ground, GIBS_L7_DEG, GIBS_TILE_PX, IMS_N};
 
 pub const SIDE: usize = 129; // 125 inner samples, 2 halo samples on each side
-const RES: f64 = 0.002;
-const HALO: f64 = 2.0 * RES;
+pub const RES: f64 = 0.002;
+const HALO_SAMPLES: usize = 2;
+pub const HALO: f64 = HALO_SAMPLES as f64 * RES;
 
 #[derive(Clone, Copy)]
 struct Window {
@@ -108,7 +113,7 @@ impl Cell {
                     row: u16::try_from(row).map_err(|_| "global pixel row out of range")?,
                     col: u32::try_from(col).map_err(|_| "global pixel column out of range")?,
                     band: i8::try_from(band_of(g.z))
-                        .map_err(|_| "pixel band outside snowground/v1")?,
+                        .map_err(|_| "pixel band outside snowground/v2")?,
                     aspect: g.aspect,
                 });
             }
@@ -138,6 +143,7 @@ pub fn append_cell(out: &mut Vec<u8>, ci: u16, cj: u16, dem: &[f32]) -> Result<b
     }
     let mut lo = f32::INFINITY;
     let mut hi = f32::NEG_INFINITY;
+    let inner = HALO_SAMPLES..SIDE - HALO_SAMPLES;
     for (i, row) in dem.chunks_exact(SIDE).enumerate() {
         for (j, &z) in row.iter().enumerate() {
             if !z.is_finite() {
@@ -145,9 +151,9 @@ pub fn append_cell(out: &mut Vec<u8>, ci: u16, cj: u16, dem: &[f32]) -> Result<b
             }
             // Bound the input before rounding or band_of's integer arithmetic.
             if z < i16::MIN as f32 || z > i16::MAX as f32 {
-                return Err("DEM height outside snowground/v1".into());
+                return Err("DEM height outside snowground/v2".into());
             }
-            if (2..SIDE - 2).contains(&i) && (2..SIDE - 2).contains(&j) && z > 0.5 {
+            if inner.contains(&i) && inner.contains(&j) && z > 0.5 {
                 lo = lo.min(z);
                 hi = hi.max(z);
             }
