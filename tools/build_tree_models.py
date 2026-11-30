@@ -37,6 +37,14 @@ PROFILES = {
 }
 FOLIAGE = "bne_tree_europe_foliage"
 BARK = "bne_tree_europe_bark"
+FOREST_HEIGHTS = {"oak": 32., "maple": 29., "birch": 28., "beech": 36.}
+
+
+def model_specs():
+    for species in PROFILES:
+        for tall in ((False, True) if species in FOREST_HEIGHTS else (False,)):
+            for variant in range(2):
+                yield species, variant, tall, f"bne_tree_{species}{'_tall' if tall else ''}_{chr(97 + variant)}"
 
 
 def unit(v):
@@ -63,29 +71,92 @@ def tube(mesh, a, b, r0, r1, sides, caps=False):
         mesh.face(BARK, rings[1])
 
 
-def architecture(species, variant):
-    rng = random.Random(104729 * (list(PROFILES).index(species) + 1) + variant * 7919)
+def swept_trunk(mesh, points, radii, sides, lobes=0., caps=False):
+    """Continuous rings with transported frames: no cracks, reset UVs or tube joints at bends."""
+    tangents = [unit(points[min(i + 1, len(points) - 1)] - points[max(0, i - 1)]) for i in range(len(points))]
+    u = unit(np.cross(tangents[0], [0., 1., 0.]))
+    rings, normals, lengths = [], [], [0.]
+    for i, (p, r, tangent) in enumerate(zip(points, radii, tangents)):
+        u = unit(u - tangent * np.dot(u, tangent))
+        v = np.cross(tangent, u)
+        if i:
+            lengths.append(lengths[-1] + float(np.linalg.norm(p - points[i - 1])))
+        ring, nr = [], []
+        lo, hi = max(0, i - 1), min(len(points) - 1, i + 1)
+        dr = (radii[hi] - radii[lo]) / np.linalg.norm(points[hi] - points[lo])
+        for j in range(sides):
+            a = j * math.tau / sides
+            radial = math.cos(a) * u + math.sin(a) * v
+            # Root collar ribs fade into subtly oval, irregular trunk rings above the base.
+            shape = 1 + lobes * math.exp(-i * .7) * math.cos(5 * a + .3) + .035 * math.cos(2 * a + .7)
+            ring.append(p + radial * r * shape)
+            nr.append(unit(radial - dr * tangent))
+        rings.append(ring)
+        normals.append(nr)
+    # About one repeat per metre of circumference and length, shared by every ring.
+    repeats = max(1., math.tau * radii[len(radii) // 3])
+    for i in range(len(points) - 1):
+        for j in range(sides):
+            k, start = (j + 1) % sides, len(mesh.p)
+            mesh.face(BARK, [rings[i][j], rings[i][k], rings[i + 1][k], rings[i + 1][j]],
+                      [(j / sides * repeats, lengths[i]), ((j + 1) / sides * repeats, lengths[i]),
+                       ((j + 1) / sides * repeats, lengths[i + 1]), (j / sides * repeats, lengths[i + 1])])
+            for n, (row, side) in enumerate(((i, j), (i, k), (i + 1, k), (i + 1, j))):
+                mesh.n[start + n] = normals[row][side]
+    if caps:
+        mesh.face(BARK, rings[0][::-1])
+        mesh.face(BARK, rings[-1])
+
+
+def stem_at(stem, z):
+    points = stem["paths"][0][0]
+    i = min(len(points) - 2, max(0, int(np.searchsorted([p[2] for p in points], z)) - 1))
+    f = np.clip((z - points[i][2]) / (points[i + 1][2] - points[i][2]), 0., 1.)
+    return points[i] * (1 - f) + points[i + 1] * f
+
+
+def architecture(species, variant, tall=False):
+    rng = random.Random(104729 * (list(PROFILES).index(species) + 1) + variant * 7919 + 65537 * tall)
     h, width, base, radius, habit = PROFILES[species]
+    if tall:
+        h, width, base, radius = FOREST_HEIGHTS[species], width * .82, .52, radius * 1.22
     width *= .91 + .18 * rng.random()
     segments, anchors = [], []
-    # Continuous curved leader; low orchard leaders terminate before the open vase centre.
-    stem_top = h * (.40 if habit == "vase" else .65 if habit in ("spreading", "rounded") else .93)
-    stem = [np.array([.11 * math.sin(i * .8 + variant) * i / 6,
-                      .09 * math.sin(i * 1.3) * i / 6, stem_top * i / 6]) for i in range(7)]
-    for i in range(6):
-        segments.append((stem[i], stem[i + 1], radius * (1 - i / 7) ** 1.2,
-                         radius * (1 - (i + 1) / 7) ** 1.2, 0))
+    stem_top = h * (.40 if habit == "vase" else .88 if tall else .65 if habit in ("spreading", "rounded") else .93)
+    bend = h * (.035 if tall else .055 if habit != "vase" else .09)
+    phase = rng.uniform(0, math.tau)
+    direction = np.array([math.cos(phase), math.sin(phase)])
+    side = np.array([-direction[1], direction[0]])
+    points, radii = [], []
+    for t in np.linspace(0, 1, 17):
+        # Independent leaning / S-shaped leaders. Smooth at ground; no displacement of the planted origin.
+        along = (.72 * t * t + .32 * math.sin(math.pi * t)) if variant == 0 else (.38 * t + .65 * math.sin(2 * math.pi * t) * t)
+        offset = bend * (direction * along + side * (.26 * math.sin(math.pi * 1.5 * t) * t))
+        points.append(np.array([offset[0], offset[1], stem_top * t]))
+        radii.append(radius * ((1 - .88 * t) ** 1.12) * (1 + .55 * math.exp(-t * 20)))
+    paths = [(points, radii)]
+    stem = {"paths": paths, "height": h, "tall": tall}
+    # B variants have a separate living leader emerging within the trunk, not a detached branch.
+    if variant == 1 and species != "birch":
+        origin = stem_at(stem, stem_top * .45)
+        fork, rr = [], []
+        for t in np.linspace(0, 1, 11):
+            reach = width * (.23 if tall else .38) * (t + .15 * math.sin(math.pi * t))
+            fork.append(origin + np.array([direction[0] * reach, direction[1] * reach, h * .34 * t]))
+            rr.append(radius * .50 * (1 - .92 * t) ** 1.1)
+        paths.append((fork, rr))
     limbs = 12 if habit != "vase" else 7
     for i in range(limbs):
         az = i * 2.399963 + rng.uniform(-.65, .65) + variant
         band = i / (limbs - 1)
         attach_z = h * (base + (.28 * band if habit in ("spreading", "rounded") else .40 * band if habit != "vase" else .10 * band))
-        a = np.array([0., 0., min(attach_z, stem_top * .95)])
+        a = stem_at(stem, min(attach_z, stem_top * .95))
         spread = width * ((.55 + .42 * math.sin(math.pi * band)) if habit in ("spreading", "rounded") else
                           .88 - .40 * band if habit != "vase" else .85)
         spread *= rng.uniform(.85, 1.10)
-        end_z = h * (.52 + .36 * band + rng.uniform(-.06, .06) if habit != "vase" else .65 + .22 * rng.random())
-        end = np.array([math.cos(az) * spread, math.sin(az) * spread, end_z])
+        end_z = h * ((.63 + .29 * band if tall else .52 + .36 * band) + rng.uniform(-.04, .04) if habit != "vase" else .65 + .22 * rng.random())
+        leader = stem_at(stem, min(end_z, stem_top))
+        end = np.array([leader[0] + math.cos(az) * spread, leader[1] + math.sin(az) * spread, end_z])
         mid = a * .45 + end * .55
         mid[2] -= h * .04
         r = radius * (.48 - .16 * band)
@@ -121,8 +192,8 @@ def architecture(species, variant):
     return segments, cards, stem
 
 
-def meshes(species, variant):
-    segments, cards, stem = architecture(species, variant)
+def meshes(species, variant, tall=False):
+    segments, cards, stem = architecture(species, variant, tall)
     cell = list(PROFILES).index(species)
     col, row = cell % 4, cell // 4
     u0, u1 = col / 4 + .001, (col + 1) / 4 - .001
@@ -130,6 +201,11 @@ def meshes(species, variant):
     lods = []
     for size, sides, depth, stride, scale in ((160, 9, 3, 1, 1), (50, 6, 2, 3, 1.15), (8, 4, 1, 9, 1.55)):
         mesh = Mesh()
+        for points, radii in stem["paths"]:
+            step = 1 if size == 160 else 2 if size == 50 else 4
+            indices = list(range(0, len(points) - 1, step)) + [len(points) - 1]
+            swept_trunk(mesh, [points[i] for i in indices], [radii[i] for i in indices],
+                        sides + (3 if size == 160 else 0), lobes=.12)
         for a, b, r0, r1, level in segments:
             if level <= depth and np.linalg.norm(b - a) > .001:
                 tube(mesh, a, b, r0, r1, max(3, sides - level))
@@ -139,11 +215,11 @@ def meshes(species, variant):
                       [(u0, v0), (u1, v0), (u1, v1), (u0, v1)])
         lods.append((size, mesh))
     collision = Mesh()
-    radius = PROFILES[species][3]
-    # Three closed sections follow the entire leader; never collide with the alpha-card crown.
-    for i in (0, 2, 4):
-        tube(collision, stem[i], stem[i + 2], radius * (1 - i / 7) ** 1.2,
-             radius * (1 - (i + 2) / 7) ** 1.2, 6, caps=True)
+    # Curved closed colliders follow the same centre lines, radii and root flare as the visible trunks.
+    for path_index, (points, radii) in enumerate(stem["paths"]):
+        step, sides = (2, 6) if path_index == 0 else (2, 5)
+        indices = list(range(0, len(points) - 1, step)) + [len(points) - 1]
+        swept_trunk(collision, [points[i] for i in indices], [radii[i] for i in indices], sides, lobes=.12, caps=True)
     return lods, collision
 
 
@@ -195,22 +271,20 @@ def main():
     OUT.mkdir(parents=True, exist_ok=True)
     textures()
     report = []
-    for species in PROFILES:
-        for variant in range(2):
-            name = f"bne_tree_{species}_{chr(97 + variant)}"
-            lods, col = meshes(species, variant)
-            path = OUT / (name + ".dae")
-            write_dae(path, name, lods, col)
-            # Correct the reused serializer's authoring-tool attribution.
-            text = path.read_text(encoding="utf-8").replace("tools/build_rail_crossing_props.py", "tools/build_tree_models.py")
-            path.write_text(text, encoding="utf-8")
-            xyz = np.asarray(lods[0][1].p)
-            report.append({"name": name, "species_profile": species, "status": "prototype_not_botanically_certified",
-                           "height": float(xyz[:, 2].max()), "bounds": [xyz.min(axis=0).tolist(), xyz.max(axis=0).tolist()],
-                           "lod_triangles": {str(s): sum(map(len, m.tri.values())) for s, m in lods},
-                           "collision_triangles": sum(map(len, col.tri.values())),
-                           "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
-            print(name, report[-1]["lod_triangles"], flush=True)
+    for species, variant, tall, name in model_specs():
+        lods, col = meshes(species, variant, tall)
+        path = OUT / (name + ".dae")
+        write_dae(path, name, lods, col)
+        text = path.read_text(encoding="utf-8").replace("tools/build_rail_crossing_props.py", "tools/build_tree_models.py")
+        path.write_text(text, encoding="utf-8")
+        xyz = np.asarray(lods[0][1].p)
+        report.append({"name": name, "species_profile": species, "tall_forest": tall,
+                       "status": "prototype_not_botanically_certified",
+                       "height": float(xyz[:, 2].max()), "bounds": [xyz.min(axis=0).tolist(), xyz.max(axis=0).tolist()],
+                       "lod_triangles": {str(s): sum(map(len, m.tri.values())) for s, m in lods},
+                       "collision_triangles": sum(map(len, col.tri.values())),
+                       "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
+        print(name, round(report[-1]["height"], 1), "m", report[-1]["lod_triangles"], flush=True)
     (ROOT / "tools/tree_assets/models.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
 
 

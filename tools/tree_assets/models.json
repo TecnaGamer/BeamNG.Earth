@@ -2,401 +2,625 @@
   {
     "name": "bne_tree_oak_a",
     "species_profile": "oak",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 16.87904949742665,
+    "height": 16.991695477517318,
     "bounds": [
       [
-        -7.383540072157849,
-        -6.847944919776977,
-        -0.005066565773685229
+        -7.8175782146256,
+        -7.531087134621717,
+        -0.07161635443005482
       ],
       [
-        8.251909635348584,
-        7.920772598871052,
-        16.87904949742665
+        7.585448416944153,
+        7.712083059249181,
+        16.991695477517318
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9336,
+      "50": 2128,
+      "8": 550
     },
-    "collision_triangles": 60,
-    "sha256": "3af75a0b19698b84be7fb005499080b0e87e516efcc02a9036733c0af86f42dc"
+    "collision_triangles": 104,
+    "sha256": "e0595f5ea436c0f281302fa09f72f8cfb7b87e8a895e598834bbafafbf625254"
   },
   {
     "name": "bne_tree_oak_b",
     "species_profile": "oak",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 16.94592058374547,
+    "height": 17.14521594458149,
     "bounds": [
       [
-        -8.42549871993646,
-        -8.38724092943063,
-        -0.005763864950083512
+        -7.670478841353732,
+        -8.07508277050163,
+        -0.036512496132270256
       ],
       [
-        6.909974657234641,
-        8.68979929911601,
-        16.94592058374547
+        8.809975032602862,
+        8.424128841985786,
+        17.14521594458149
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9576,
+      "50": 2188,
+      "8": 574
     },
-    "collision_triangles": 60,
-    "sha256": "a6a00c4d0b32b4fe8e01d6d5a3c322b9bd7bf2888e8a529739066279724bd994"
+    "collision_triangles": 160,
+    "sha256": "58fb6cba6f82c2205a18c4e88ed2ecd55d962808ee53cc98f0be8148076e047f"
+  },
+  {
+    "name": "bne_tree_oak_tall_a",
+    "species_profile": "oak",
+    "tall_forest": true,
+    "status": "prototype_not_botanically_certified",
+    "height": 33.10813478333811,
+    "bounds": [
+      [
+        -8.679294644431627,
+        -7.313143755658544,
+        -0.0371299045146832
+      ],
+      [
+        6.477004913349977,
+        7.738988402067978,
+        33.10813478333811
+      ]
+    ],
+    "lod_triangles": {
+      "160": 9336,
+      "50": 2128,
+      "8": 550
+    },
+    "collision_triangles": 104,
+    "sha256": "2fcd9ac93a1f158a7550a569c8d31007927a91f9a087407cc576356962c9f393"
+  },
+  {
+    "name": "bne_tree_oak_tall_b",
+    "species_profile": "oak",
+    "tall_forest": true,
+    "status": "prototype_not_botanically_certified",
+    "height": 32.95015183942681,
+    "bounds": [
+      [
+        -6.359210476712447,
+        -5.5056108857212145,
+        -0.024407375427338708
+      ],
+      [
+        6.8325775030958305,
+        6.16349721058476,
+        32.95015183942681
+      ]
+    ],
+    "lod_triangles": {
+      "160": 9576,
+      "50": 2188,
+      "8": 574
+    },
+    "collision_triangles": 160,
+    "sha256": "a287f0a9fc5debc2c60b0c989eecd4478d8980dfe8d37beb939e25f5e74fbead"
   },
   {
     "name": "bne_tree_maple_a",
     "species_profile": "maple",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 15.936824786816116,
+    "height": 16.030716246107843,
     "bounds": [
       [
-        -8.264097323077085,
-        -7.328627221336333,
-        -0.0037595021754477454
+        -6.063618440979082,
+        -7.480878966933887,
+        -0.04860381255850717
       ],
       [
-        7.033027919948875,
-        7.317466153637272,
-        15.936824786816116
+        7.599490637977153,
+        7.390728965277427,
+        16.030716246107843
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9336,
+      "50": 2128,
+      "8": 550
     },
-    "collision_triangles": 60,
-    "sha256": "1595ec275efb953bc06a0ed1d4ffa1472d13df569565d3c1a82afd5957d45cd1"
+    "collision_triangles": 104,
+    "sha256": "a2f154b7715595fe0b0e0c932d759a9b085919b5b8eea508f87602c04210c8e6"
   },
   {
     "name": "bne_tree_maple_b",
     "species_profile": "maple",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 15.024727018189605,
+    "height": 15.744489543298299,
     "bounds": [
       [
-        -6.6691674345297765,
-        -6.912197652747889,
-        -0.004276911831899879
+        -7.06776748228448,
+        -6.614526455100424,
+        -0.027708105237149425
       ],
       [
-        6.2213344100547925,
-        6.485131646080396,
-        15.024727018189605
+        6.7908523423216485,
+        6.754617912455142,
+        15.744489543298299
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9576,
+      "50": 2188,
+      "8": 574
     },
-    "collision_triangles": 60,
-    "sha256": "606d2670b1f6a32144072a984a9d60a9d8c297628292ef4fb3843e728ba67ea1"
+    "collision_triangles": 160,
+    "sha256": "bcce5dc362407a386e1d2aa07b678d5b9fc7db5da0315a5adc8722f85825019b"
+  },
+  {
+    "name": "bne_tree_maple_tall_a",
+    "species_profile": "maple",
+    "tall_forest": true,
+    "status": "prototype_not_botanically_certified",
+    "height": 29.82313620275344,
+    "bounds": [
+      [
+        -4.636733433348782,
+        -5.623394763150427,
+        -0.024438038638022748
+      ],
+      [
+        5.33151550374082,
+        6.337690226772158,
+        29.82313620275344
+      ]
+    ],
+    "lod_triangles": {
+      "160": 9336,
+      "50": 2128,
+      "8": 550
+    },
+    "collision_triangles": 104,
+    "sha256": "03894a788dc9bb336c8436ce8e2092657a1a8d9907ef53485a81a277849a1740"
+  },
+  {
+    "name": "bne_tree_maple_tall_b",
+    "species_profile": "maple",
+    "tall_forest": true,
+    "status": "prototype_not_botanically_certified",
+    "height": 29.879350421516953,
+    "bounds": [
+      [
+        -6.013201455591674,
+        -5.525343242521621,
+        -0.015977097272028663
+      ],
+      [
+        5.460736264106756,
+        5.595623511619,
+        29.879350421516953
+      ]
+    ],
+    "lod_triangles": {
+      "160": 9576,
+      "50": 2188,
+      "8": 574
+    },
+    "collision_triangles": 160,
+    "sha256": "48583eb6a0110c45b416a52258e5fe9943662b0da1d5b6adb9475315b9cd2b6e"
   },
   {
     "name": "bne_tree_birch_a",
     "species_profile": "birch",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 15.94340698826963,
+    "height": 14.985523502685167,
     "bounds": [
       [
-        -5.310135950508784,
-        -4.226663716413751,
-        -0.0014627008385491172
+        -4.335174484215349,
+        -4.320142182427512,
+        -0.01998888244284094
       ],
       [
-        5.196663899251837,
-        4.311989127220537,
-        15.94340698826963
+        5.171724087681164,
+        4.71764206761324,
+        14.985523502685167
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9336,
+      "50": 2128,
+      "8": 550
     },
-    "collision_triangles": 60,
-    "sha256": "6ab34f864214e53a6b012c7320d15dfb1fb12d80bd5c744c3b1741b76559ccde"
+    "collision_triangles": 104,
+    "sha256": "f8e8983e765f07a96a3b8a0cbc2d69847514e208dfe61442d80fbd85270f0e5a"
   },
   {
     "name": "bne_tree_birch_b",
     "species_profile": "birch",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 14.882684456051225,
+    "height": 15.182007162494205,
     "bounds": [
       [
-        -4.300822319935261,
-        -4.399225918476382,
-        -0.0016640110123336577
+        -4.14210290295537,
+        -4.603715307607345,
+        -0.010595207741954039
       ],
       [
-        3.8437168123639003,
-        4.8782456512296655,
-        14.882684456051225
+        3.7413558369788067,
+        4.03698584236916,
+        15.182007162494205
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9336,
+      "50": 2128,
+      "8": 550
     },
-    "collision_triangles": 60,
-    "sha256": "c77b225c50f7306540ed17b8f007a431347e3b0ec1792f8236740bf3a22412e1"
+    "collision_triangles": 104,
+    "sha256": "a4c36dae3e8822184be6cb6c86a3d73f554fa299c5991394d380ff697c7741c9"
+  },
+  {
+    "name": "bne_tree_birch_tall_a",
+    "species_profile": "birch",
+    "tall_forest": true,
+    "status": "prototype_not_botanically_certified",
+    "height": 27.845770551626423,
+    "bounds": [
+      [
+        -2.9005462966813065,
+        -3.6101540061491275,
+        -0.013660704082511202
+      ],
+      [
+        4.003426984523686,
+        4.017286919268647,
+        27.845770551626423
+      ]
+    ],
+    "lod_triangles": {
+      "160": 9336,
+      "50": 2128,
+      "8": 550
+    },
+    "collision_triangles": 104,
+    "sha256": "c2540caeea8a2556f185b2b766714abaabbc6bacb19ffa9187d0abfe9f40c5cd"
+  },
+  {
+    "name": "bne_tree_birch_tall_b",
+    "species_profile": "birch",
+    "tall_forest": true,
+    "status": "prototype_not_botanically_certified",
+    "height": 28.256695136086158,
+    "bounds": [
+      [
+        -4.6157059014768915,
+        -3.7169658451675547,
+        -0.010031562373927307
+      ],
+      [
+        3.756610964769889,
+        4.467465913628247,
+        28.256695136086158
+      ]
+    ],
+    "lod_triangles": {
+      "160": 9336,
+      "50": 2128,
+      "8": 550
+    },
+    "collision_triangles": 104,
+    "sha256": "5833d7de661e042581967f1370ad846d699f18817786ded00b0f9466ba810875"
   },
   {
     "name": "bne_tree_beech_a",
     "species_profile": "beech",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 18.85925934855839,
+    "height": 19.96606711322759,
     "bounds": [
       [
-        -7.503720609112762,
-        -7.601566029342607,
-        -0.003524639707291199
+        -6.361918278141832,
+        -8.499982502515918,
+        -0.053896446563878785
       ],
       [
-        7.206968683481243,
-        7.337241973994049,
-        18.85925934855839
+        7.763372399585394,
+        6.865641350505055,
+        19.96606711322759
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9336,
+      "50": 2128,
+      "8": 550
     },
-    "collision_triangles": 60,
-    "sha256": "ec749c7434ee954753e7cf12c95702fa87096a6eb4b8f87d09b2335534814af0"
+    "collision_triangles": 104,
+    "sha256": "7f2477f915a88d7721fbfd0d50ff498240c0a1238edef40aa6d7f4bcf8727326"
   },
   {
     "name": "bne_tree_beech_b",
     "species_profile": "beech",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 19.473795956468994,
+    "height": 20.20553032089117,
     "bounds": [
       [
-        -7.767047716556341,
-        -6.644133559099508,
-        -0.004009730347792154
+        -6.89632791081685,
+        -7.554264805319043,
+        -0.032188043500027415
       ],
       [
-        8.775086546681402,
-        6.652781445203403,
-        19.473795956468994
+        7.480384041840148,
+        7.34926265535864,
+        20.20553032089117
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9576,
+      "50": 2188,
+      "8": 574
     },
-    "collision_triangles": 60,
-    "sha256": "72e2aee9bab8dbac8bef91e8092a0baaf9ce4dce5a9c130225930d72e988d5c2"
+    "collision_triangles": 160,
+    "sha256": "9d70f5501a063636a30990f2921dbf84a860df476694d32b63d928aae9f85ea6"
+  },
+  {
+    "name": "bne_tree_beech_tall_a",
+    "species_profile": "beech",
+    "tall_forest": true,
+    "status": "prototype_not_botanically_certified",
+    "height": 36.7680482916664,
+    "bounds": [
+      [
+        -6.228566446032972,
+        -4.120219812626049,
+        -0.030835514758497842
+      ],
+      [
+        4.481051814518356,
+        6.752355133704591,
+        36.7680482916664
+      ]
+    ],
+    "lod_triangles": {
+      "160": 9336,
+      "50": 2128,
+      "8": 550
+    },
+    "collision_triangles": 104,
+    "sha256": "dfb65b4484beb69046b60200047da2e0328dee652d087112be3b97e1d3ea29b4"
+  },
+  {
+    "name": "bne_tree_beech_tall_b",
+    "species_profile": "beech",
+    "tall_forest": true,
+    "status": "prototype_not_botanically_certified",
+    "height": 36.14556504248454,
+    "bounds": [
+      [
+        -4.969223265264645,
+        -5.985661755839705,
+        -0.02006106723577649
+      ],
+      [
+        5.10379836380929,
+        5.147110247177378,
+        36.14556504248454
+      ]
+    ],
+    "lod_triangles": {
+      "160": 9576,
+      "50": 2188,
+      "8": 574
+    },
+    "collision_triangles": 160,
+    "sha256": "dc64c4e184e67ced74596cb57128db6e019381593eb740b9571a801fa4fad39e"
   },
   {
     "name": "bne_tree_apple_a",
     "species_profile": "apple",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 5.0052307363531225,
+    "height": 5.200357778148598,
     "bounds": [
       [
-        -4.276317890548103,
-        -3.6728617787972913,
-        -0.009526696933093833
+        -3.8239967724704593,
+        -4.17700017663852,
+        -0.058797462471830306
       ],
       [
-        4.281186030316118,
-        3.662095958236223,
-        5.0052307363531225
+        3.656113984169785,
+        3.4154864179600217,
+        5.200357778148598
       ]
     ],
     "lod_triangles": {
-      "160": 5330,
-      "50": 1258,
-      "8": 350
+      "160": 5606,
+      "50": 1282,
+      "8": 334
     },
-    "collision_triangles": 60,
-    "sha256": "723727132bcf1c671972fc05b7ea7184a7b1a326d292365e15be47c83263bb28"
+    "collision_triangles": 104,
+    "sha256": "95dd889913ab1d9248d085f9b524281c2e71524a59b3c31c3434bcd5559d2260"
   },
   {
     "name": "bne_tree_apple_b",
     "species_profile": "apple",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 5.068743599713457,
+    "height": 5.055496092248364,
     "bounds": [
       [
-        -3.23791330927559,
-        -3.1143953278065815,
-        -0.010837050886847244
+        -3.83994098024322,
+        -3.058192048864676,
+        -0.03606218376083698
       ],
       [
-        3.2637617667540697,
-        3.4059868185289406,
-        5.068743599713457
+        3.0498428884648483,
+        3.918548998852414,
+        5.055496092248364
       ]
     ],
     "lod_triangles": {
-      "160": 5330,
-      "50": 1258,
-      "8": 350
+      "160": 5846,
+      "50": 1342,
+      "8": 358
     },
-    "collision_triangles": 60,
-    "sha256": "95a1949227751a49da6db4769063ca61c9003216c59bdcc0e2863dac3a573bf1"
+    "collision_triangles": 160,
+    "sha256": "67af6f7962716a503308c2caf3c987bb6ffaf21b5b742093c3e824389d0bd3ea"
   },
   {
     "name": "bne_tree_pear_a",
     "species_profile": "pear",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 6.914560267565082,
+    "height": 6.641711352641016,
     "bounds": [
       [
-        -2.9003621572245226,
-        -3.0198713435971114,
-        -0.0034104009754228363
+        -2.5763623870699646,
+        -2.6245312115179265,
+        -0.01887667531340419
       ],
       [
-        3.0667736905335095,
-        2.6933475878848583,
-        6.914560267565082
+        3.2215536135838017,
+        3.1830088960849254,
+        6.641711352641016
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9336,
+      "50": 2128,
+      "8": 550
     },
-    "collision_triangles": 60,
-    "sha256": "0240f815a7368c4463a156bed2125c78af3e9256a1b65aa7a4e1414ab22551b6"
+    "collision_triangles": 104,
+    "sha256": "c081ded496a5fe7d51033a3c383fb290945e006be62e86644e884be8c9d313e3"
   },
   {
     "name": "bne_tree_pear_b",
     "species_profile": "pear",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 6.9907672867813035,
+    "height": 6.973258491141105,
     "bounds": [
       [
-        -2.7498612712216732,
-        -3.2523751128592537,
-        -0.003879746572632393
+        -2.783959825157656,
+        -2.702606187040636,
+        -0.010839419895908023
       ],
       [
-        2.870390576091867,
-        2.958926133098584,
-        6.9907672867813035
+        3.7312475713259374,
+        2.7386116287166,
+        6.973258491141105
       ]
     ],
     "lod_triangles": {
-      "160": 9060,
-      "50": 2104,
-      "8": 566
+      "160": 9576,
+      "50": 2188,
+      "8": 574
     },
-    "collision_triangles": 60,
-    "sha256": "034c9bad6e430bc63cefa4c9581d4869de1d81a601768eb8f0456dabcc65d46a"
+    "collision_triangles": 160,
+    "sha256": "7b4c3b955ac445fe730395acf17a7b7da74f1f7d74e28e9b74b3a3972b59af11"
   },
   {
     "name": "bne_tree_cherry_a",
     "species_profile": "cherry",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 7.080957122628801,
+    "height": 6.7323334019018315,
     "bounds": [
       [
-        -4.633203503449716,
-        -4.427808406741684,
-        -0.008414609502940425
+        -3.7555034489131685,
+        -4.236453411709643,
+        -0.07241542873140908
       ],
       [
-        4.434830659858258,
-        4.670000419653049,
-        7.080957122628801
+        4.661208347934426,
+        3.956757355859089,
+        6.7323334019018315
       ]
     ],
     "lod_triangles": {
-      "160": 5330,
-      "50": 1258,
-      "8": 350
+      "160": 5606,
+      "50": 1282,
+      "8": 334
     },
-    "collision_triangles": 60,
-    "sha256": "888e20d9d904611c462be056f38d4af2ff94107ebb17ac041800bfc22474db62"
+    "collision_triangles": 104,
+    "sha256": "fab86edf03f6fb7712919d986d9e976b2770a3d0c87232d386a869c18b44cd50"
   },
   {
     "name": "bne_tree_cherry_b",
     "species_profile": "cherry",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 7.3052799879631864,
+    "height": 7.186240184244574,
     "bounds": [
       [
-        -5.171417458466724,
-        -4.3935424663353295,
-        -0.00957235726944033
+        -4.577081779933635,
+        -4.439435344373882,
+        -0.043441470359250466
       ],
       [
-        4.117924596655584,
-        4.401267220594947,
-        7.3052799879631864
+        5.1403405901325625,
+        5.092377400439121,
+        7.186240184244574
       ]
     ],
     "lod_triangles": {
-      "160": 5330,
-      "50": 1258,
-      "8": 350
+      "160": 5846,
+      "50": 1342,
+      "8": 358
     },
-    "collision_triangles": 60,
-    "sha256": "b81319105cb7fff85676e66174b64a1cf93f7fa672427a8c7e41efe54c7f9db3"
+    "collision_triangles": 160,
+    "sha256": "4e60b90fd1d40368a0b431d82ce85a3ed16fa471a6c86a84411569b19f6fbe55"
   },
   {
     "name": "bne_tree_plum_a",
     "species_profile": "plum",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 5.004136362240421,
+    "height": 5.1109816254301865,
     "bounds": [
       [
-        -3.2428107894985425,
-        -3.334115831699173,
-        -0.007696985780662473
+        -3.1846220805930123,
+        -2.7409883433961513,
+        -0.0494891957312992
       ],
       [
-        3.297461218140003,
-        3.070147179366511,
-        5.004136362240421
+        3.1083101937608646,
+        3.5169374928089483,
+        5.1109816254301865
       ]
     ],
     "lod_triangles": {
-      "160": 5330,
-      "50": 1258,
-      "8": 350
+      "160": 5606,
+      "50": 1282,
+      "8": 334
     },
-    "collision_triangles": 60,
-    "sha256": "b9ed7cf9494896e1e7a75923d27839007f9774a7fcac05196a6e960d08e20232"
+    "collision_triangles": 104,
+    "sha256": "c54ae1765d3b257bf97d0368607cfdf7bd1fdc1a6108705fd304a34552b3cba7"
   },
   {
     "name": "bne_tree_plum_b",
     "species_profile": "plum",
+    "tall_forest": false,
     "status": "prototype_not_botanically_certified",
-    "height": 5.23953411862323,
+    "height": 5.114845974824922,
     "bounds": [
       [
-        -2.9702897606575185,
-        -2.6946013509815403,
-        -0.008755766867580323
+        -3.5102753570824032,
+        -2.9899670344929308,
+        -0.032626836602961416
       ],
       [
-        2.941420046816184,
-        3.1522916702612522,
-        5.23953411862323
+        2.645137278257961,
+        3.1447211964459942,
+        5.114845974824922
       ]
     ],
     "lod_triangles": {
-      "160": 5330,
-      "50": 1258,
-      "8": 350
+      "160": 5846,
+      "50": 1342,
+      "8": 358
     },
-    "collision_triangles": 60,
-    "sha256": "3e63420aef978fafa36edd340ac0847dddfdcd0278b3748813dbdaf2549f6dcc"
+    "collision_triangles": 160,
+    "sha256": "b242020d32fe404f67e35ee217be45476ded762dcd90d2de9bfaea24173fedea"
   }
 ]

@@ -4,7 +4,8 @@
 local M = {}
 local made = {}
 local path = '/levels/beamng_earth/art/shapes/beamngEarth/trees_europe/'
-local species = { 'oak', 'maple', 'birch', 'beech', 'apple', 'pear', 'cherry', 'plum' }
+local species = { 'oak', 'maple', 'birch', 'beech', 'apple', 'pear', 'cherry', 'plum',
+                  'oak_tall', 'maple_tall', 'birch_tall', 'beech_tall' }
 
 function M.clear(noRebuild)
   local had = #made > 0
@@ -33,7 +34,7 @@ function M.spawn(origin)
       ob:setField('shapeName', 0, path .. 'bne_tree_' .. s .. '_' .. v .. '.dae')
       ob:setField('collisionType', 0, 'Collision Mesh')
       ob:setField('decalType', 0, 'None')
-      ob:setPosition(origin + vec3(((i - 1) % 4) * 22, math.floor((i - 1) / 4) * 38 + (j - 1) * 17, 0))
+      ob:setPosition(origin + vec3(((i - 1) % 4) * 26, math.floor((i - 1) / 4) * 48 + (j - 1) * 22, 0))
       ob:registerObject('bne_tree_gallery_' .. s .. '_' .. v)
       made[#made + 1] = ob
       if scenetree.MissionGroup then scenetree.MissionGroup:addObject(ob) end

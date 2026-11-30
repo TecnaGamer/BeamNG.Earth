@@ -1,6 +1,7 @@
 """Offline contact renders of actual exported DAE LOD0 meshes (Blender background)."""
 import bpy
 import math
+import sys
 from pathlib import Path
 from mathutils import Vector
 
@@ -25,10 +26,18 @@ def material(name, path, foliage=False):
     return m
 
 
-for species in ("oak", "maple", "birch", "beech", "apple", "pear", "cherry", "plum"):
+args = sys.argv[sys.argv.index('--') + 1:] if '--' in sys.argv else []
+if '--tall' in args:
+    specimens = [f'{s}_tall_{v}' for s in ('oak', 'maple', 'birch', 'beech') for v in ('a', 'b')]
+elif '--trunks' in args:
+    specimens = ['oak_a', 'oak_b', 'beech_tall_a', 'beech_tall_b']
+else:
+    specimens = [s + '_a' for s in ('oak', 'maple', 'birch', 'beech', 'apple', 'pear', 'cherry', 'plum')]
+
+for specimen in specimens:
     bpy.ops.object.select_all(action="SELECT")
     bpy.ops.object.delete(use_global=False)
-    bpy.ops.wm.collada_import(filepath=str(ASSETS / f"bne_tree_{species}_a.dae"))
+    bpy.ops.wm.collada_import(filepath=str(ASSETS / f"bne_tree_{specimen}.dae"))
     visible = []
     for ob in list(bpy.data.objects):
         if ob.type != "MESH":
@@ -43,6 +52,14 @@ for species in ("oak", "maple", "birch", "beech", "apple", "pear", "cherry", "pl
                 "dist/tree-textures/bark_willow/bark_willow_diff_2k.png"), leaf)
     points = [ob.matrix_world @ Vector(c) for ob in visible for c in ob.bound_box]
     h = max(p.z for p in points)
+    # A 1.8 m scale marker makes the tall variants' size readable in an individually framed render.
+    bpy.ops.mesh.primitive_cylinder_add(vertices=12, radius=.16, depth=1.4, location=(-1.7, -1.4, .7))
+    marker = bpy.context.object
+    marker_mat = bpy.data.materials.new('scale_marker')
+    marker_mat.diffuse_color = (.7, .15, .05, 1)
+    marker.data.materials.append(marker_mat)
+    bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=6, radius=.2, location=(-1.7, -1.4, 1.6))
+    bpy.context.object.data.materials.append(marker_mat)
     bpy.ops.mesh.primitive_plane_add(size=200)
     ground = bpy.context.object
     ground_mat = bpy.data.materials.new("preview_ground")
@@ -59,6 +76,10 @@ for species in ("oak", "maple", "birch", "beech", "apple", "pear", "cherry", "pl
     span = max(max(p.x for p in points) - min(p.x for p in points),
                max(p.y for p in points) - min(p.y for p in points))
     camera.data.ortho_scale = max(h * 1.35, span * 1.65)
+    if '--trunks' in args:
+        camera.location = (6, -12, 3.5)
+        camera.rotation_euler = (Vector((0, 0, 3.5)) - camera.location).to_track_quat('-Z', 'Y').to_euler()
+        camera.data.ortho_scale = 8
     scene = bpy.context.scene
     scene.camera = camera
     scene.render.engine = 'CYCLES'
@@ -70,6 +91,7 @@ for species in ("oak", "maple", "birch", "beech", "apple", "pear", "cherry", "pl
     scene.render.resolution_x, scene.render.resolution_y = 450, 550
     scene.render.resolution_percentage = 100
     scene.render.image_settings.file_format = 'PNG'
-    scene.render.filepath = str(OUT / (species + '.png'))
-    bpy.ops.wm.save_as_mainfile(filepath=str(OUT / (species + '.blend')))
+    filename = specimen + ('_trunk' if '--trunks' in args else '')
+    scene.render.filepath = str(OUT / (filename + '.png'))
+    bpy.ops.wm.save_as_mainfile(filepath=str(OUT / (filename + '.blend')))
     bpy.ops.render.render(write_still=True)

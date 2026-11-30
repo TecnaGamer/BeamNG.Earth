@@ -1,12 +1,13 @@
 """Structural checks on the actual exported BeamNG tree assets."""
 import hashlib
 import json
+from collections import Counter
 from pathlib import Path
 import unittest
 import xml.etree.ElementTree as ET
 
 import numpy as np
-from build_tree_models import OUT, ROOT, PROFILES
+from build_tree_models import OUT, ROOT, PROFILES, FOREST_HEIGHTS, model_specs, architecture, stem_at
 
 NS = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
 
@@ -15,7 +16,7 @@ class TreeModelsTest(unittest.TestCase):
     def test_exported_meshes_materials_lods_and_collision(self):
         reports = json.loads((ROOT / "tools/tree_assets/models.json").read_text())
         materials = json.loads((OUT / "main.materials.json").read_text())
-        self.assertEqual(len(reports), 2 * len(PROFILES))
+        self.assertEqual(len(reports), len(list(model_specs())))
         for r in reports:
             with self.subTest(model=r["name"]):
                 p = OUT / (r["name"] + ".dae")
@@ -40,10 +41,40 @@ class TreeModelsTest(unittest.TestCase):
                         self.assertIn(triangles.attrib["material"].removesuffix("-mat"), materials)
                     if "-col-g" in geo.attrib["id"]:
                         self.assertTrue(all("foliage" not in t.attrib["material"] for t in geo.findall("./c:mesh/c:triangles", NS)))
+                        edges = Counter()
+                        for t in geo.findall("./c:mesh/c:triangles", NS):
+                            indices = np.fromstring(t.find("c:p", NS).text, sep=" ", dtype=int).reshape(-1, 3)
+                            for tri in indices:
+                                vertices = [tuple(pos[i]) for i in tri]
+                                for a, b in ((0, 1), (1, 2), (2, 0)):
+                                    edges[tuple(sorted((vertices[a], vertices[b])))] += 1
+                        self.assertTrue(all(n == 2 for n in edges.values()), "open or non-manifold collision")
                 counts = list(r["lod_triangles"].values())
                 self.assertTrue(counts[0] > counts[1] > counts[2])
-                self.assertLess(counts[0], 10000)
-                self.assertLessEqual(r["collision_triangles"], 64)
+                self.assertLess(counts[0], 12000)
+                self.assertLessEqual(r["collision_triangles"], 160)
+
+    def test_tall_variants_are_tall_with_high_crowns(self):
+        reports = json.loads((ROOT / "tools/tree_assets/models.json").read_text())
+        tall = [r for r in reports if r["tall_forest"]]
+        self.assertEqual(len(tall), 8)
+        for r in tall:
+            self.assertGreater(r["height"], 26.)
+        for species in FOREST_HEIGHTS:
+            _, cards, stem = architecture(species, 0, True)
+            self.assertGreater(min(c[0][2] for c in cards), stem["height"] * .40)
+
+    def test_bent_stems_have_attached_limbs_and_root_flare(self):
+        for species, variant, tall, _ in model_specs():
+            segments, _, stem = architecture(species, variant, tall)
+            points, radii = stem["paths"][0]
+            self.assertTrue(np.allclose(points[0], 0))
+            self.assertGreater(np.linalg.norm(np.asarray(points)[:, :2], axis=1).max(), .15)
+            self.assertGreater(radii[0] / radii[2], 1.4)
+            # Primary branch segments come in ordered pairs, then their twig segments.
+            branches = [s for s in segments if s[4] == 1]
+            for a, _, _, _, _ in branches[::2]:
+                self.assertTrue(np.allclose(a, stem_at(stem, a[2]), atol=1e-8))
 
     def test_variants_are_distinct(self):
         for species in PROFILES:

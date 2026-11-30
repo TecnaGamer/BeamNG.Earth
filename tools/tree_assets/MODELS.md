@@ -1,13 +1,21 @@
 # European tree models — prototype set
 
-16 original DAE models: two independent deterministic variants each of oak, maple, birch, beech,
-apple, pear, sweet cherry and plum. Forest trees and low orchard vase crowns have different architecture.
+24 original DAE models: two independent deterministic variants each of oak, maple, birch, beech,
+apple, pear, sweet cherry and plum, plus two tall forest variants each of oak, maple, birch and beech.
+Tall exported models are approximately 28–37 m high, with narrower, raised forest crowns; they are
+regenerated from their own architecture, not scaled copies of the shorter trees.
+Forest trees and low orchard vase crowns have different architecture.
 These are authored visual approximations, not certified reconstructions of individual botanical species.
 
 Each model includes three mesh LODs (160 / 50 / 8 screen pixels), UVs, smooth trunk normals,
-branch-cluster cards and a dedicated closed trunk collision (60 triangles). Foliage is non-colliding.
-Forest LOD triangle counts: 9060 / 2104 / 566; vase orchard forms: 5330 / 1258 / 350.
-Pear uses the taller upright architecture. Heights/bounds and output SHA256 are in `models.json`.
+branch-cluster cards and dedicated closed trunk collision. Foliage is non-colliding.
+Continuous swept trunks have leaning / S-shaped leaders, root-collar flare and ribs, taper and oval
+cross-sections. B variants (except birch) also have a second living leader. Branch origins follow the
+curved centreline; transported frames and continuous arc-length UVs avoid cracks and texture resets
+at bends. Collision follows both leaders (104 triangles, 160 with a fork).
+Forest LOD counts: 9336–9576 / 2128–2188 / 550–574; vase orchard forms:
+5606–5846 / 1282–1342 / 334–358. Pear uses the taller upright architecture.
+Heights/bounds and output SHA256 are in `models.json`.
 
 Foliage uses one original image_gen atlas, shared across all models, with separate opacity (alpha-tested,
 double-sided, back-face normals inverted). It is generated artwork, not a leaf photograph or a CC0 scan.
@@ -31,6 +39,8 @@ python tools/build_tree_models.py
 python -m unittest discover -s tools -p test_tree_models.py
 python tools/package_tree_models.py
 D:/blender-4.5/blender.exe --background --python tools/blender/preview_tree_models.py
+D:/blender-4.5/blender.exe --background --python tools/blender/preview_tree_models.py -- --tall
+D:/blender-4.5/blender.exe --background --python tools/blender/preview_tree_models.py -- --trunks
 ```
 
 Standalone ZIP: `dist/beamng_europe_tree_models_prototype.zip`. This contains assets and an explicit gallery
@@ -41,7 +51,7 @@ After loading a level, run in the GE Lua console:
 require('beamngEarth/treegallery').spawn(getPlayerVehicle(0):getPosition() + vec3(0, 20, 0))
 ```
 
-The gallery covers about 80x70 metres on flat ground. It uses the explicit origin's height and does not
+The 24-model gallery covers about 100x140 metres on flat ground. It uses the explicit origin's height and does not
 sample terrain, teleport the car or alter the streamed forest. Remove the gallery with:
 
 ```lua
