@@ -185,6 +185,66 @@ class EndOnStackedParentTest(unittest.TestCase):
         self.assertGreater(abs(step), 1.0, "(the step the repeat is for)")
 
 
+class SkewTest(unittest.TestCase):
+    """A bridge spans the road crossing under it on the skew, its shoulders and the abutments' slopes (roads.SKEW_*,
+    the user on #182: the one exception to the map's own ranges, #118). Prague 924's trunk deck ended square across
+    the trunk while the secondary passed under at 50 degrees, the trunk's ground approach 4 m into its lanes."""
+
+    def test_a_skew_crossing_s_bridge_spans_the_road_under_it(self):
+        f = features([[(-200.0, 0.0), (200.0, 0.0)], [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"],
+                     flags=[(0, "is_bridge", 0.49, 0.51)])
+        a, b, kind = roads.level_ranges(f, 0)[0]
+        self.assertEqual(kind, "bridge")
+        specs = roads._road_specs_kept(f)
+        up, lo = specs[0].width / 2.0, specs[1].width / 2.0
+        want = 2 * ((lo + roads.SKEW_MARGIN_M + roads.SKEW_SLOPE_M) * 2 ** 0.5 + up)     # (over sin and tan 45)
+        self.assertAlmostEqual((b - a) * 400.0, want, delta=0.5)
+
+    def test_a_road_under_it_lengthens_it_onto_the_road_joined_at_its_end(self):
+        """A street crossing under the bridge 2 m before its end: the deck goes on over it, onto the road joined
+        there."""
+        line = [(0.0, -200.0), (3.0, -100.0), (1.0, 0.0)]
+        f = features([line, [(1.0, 0.0), (2.0, 80.0)], [(-60.0, -30.0), (60.0, 26.0)]],
+                     ["secondary", "secondary", "residential"], flags=[(0, "is_bridge", 0.94, 1.0)])
+        self.assertLess(roads.level_ranges(f, 0)[0][0], roads.tag_level_ranges(f, 0)[0][0] - 0.01)
+        self.assertEqual([k for _a, _b, k in roads.level_ranges(f, 1)], ["bridge"])
+        self.assertEqual(roads.level_ranges(f, 1)[0][0], 0.0)
+        self.assertEqual(roads.level_ranges(f, 2), [])
+
+    def test_a_tunnel_stays_the_map_s(self):
+        """Bridges only: the tunnel beside the deck keeps its mapped range, and the deck stops at its portal."""
+        f = features([[(-200.0, 0.0), (200.0, 0.0)], [(-25.0, -25.0), (25.0, 25.0)]], ["motorway", "track"],
+                     flags=[(0, "is_bridge", 0.49, 0.51), (0, "is_tunnel", 0.40, 0.48)])
+        got = roads.level_ranges(f, 0)
+        tun = [r for r in got if r[2] == "tunnel"]
+        self.assertEqual(tun, [r for r in roads.tag_level_ranges(f, 0) if r[2] == "tunnel"])
+        bridge = [r for r in got if r[2] == "bridge"]
+        self.assertAlmostEqual(bridge[0][0], tun[0][1], places=6)
+        self.assertGreater(bridge[0][1], 0.51)
+
+    def test_no_bridge_grows_over_a_road_joined_at_its_end(self):
+        """The roads joined at a bridge's end node are not roads crossing under it (earthfast levelrules END_EPS_M)."""
+        import random
+        rnd = random.Random(11)
+        grown = []
+        for k in range(60):
+            line, x, y = [], rnd.uniform(-5, 5), -200.0
+            for _ in range(rnd.randint(4, 9)):
+                line.append((x, y))
+                x, y = x + rnd.uniform(-9, 9), y + rnd.uniform(20, 60)
+            end = line[-1]
+            on = [end, (end[0] + rnd.uniform(-6, 6), end[1] + rnd.uniform(40, 90))]
+            side = [(end[0] - rnd.uniform(30, 70), end[1] - rnd.uniform(-30, 30)), end,
+                    (end[0] + rnd.uniform(30, 70), end[1] + rnd.uniform(-30, 30))]
+            length = float(np.hypot(*np.diff(np.array(line), axis=0).T).sum())
+            f = features([line, on, side], ["secondary", "secondary", "residential"],
+                         flags=[(0, "is_bridge", round(1.0 - 12.0 / length, 6), 1.0)])    # (its last 12 m a bridge)
+            raw, got = roads.tag_level_ranges(f, 0), roads.level_ranges(f, 0)
+            if len(got) != 1 or abs(got[0][0] - raw[0][0]) * length > 1e-3 or got[0][1:] != raw[0][1:]:
+                grown.append((k, raw, got))
+        self.assertEqual(grown, [])
+
+
 @unittest.skipUnless(NATIVE, "earthfast 105")
 class PinnedJointTest(unittest.TestCase):
     """Two decks leaving a joint a street goes on from on the ground (Charles Street over I-83: the decks' joint is
