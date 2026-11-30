@@ -6551,6 +6551,30 @@ def _deck_z_hook(frame, lines, fids=None):
 
 roadsmod.DECK_Z_HOOK = _deck_z_hook
 
+
+def _deck_edges_hook(frame, lines, fids):
+    """roads.DECK_EDGES_HOOK: per deck line (frame ENU (k, 2+)) of road fids[n], (left (k,), right (k,)): the half widths
+    the 3D solve's shoulders give its piece there on its left and right, in the line's own direction (_shape_edges_at,
+    grade3d.shoulders, #161), or None where it has none."""
+    store = _ACTIVE_STORE
+    if store is None:
+        return None
+    out = []
+    for fid, ln in zip(fids, lines):
+        ln = np.asarray(ln, np.float64)[:, :2]
+        la, lo, _ = frame.enu_to_geodetic(ln[:, 0], ln[:, 1], 0.0)
+        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        pl, _idx = store.planners_of(la[len(la) // 2:len(la) // 2 + 1], lo[len(lo) // 2:len(lo) // 2 + 1])[0]
+        e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
+        xy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
+        modes = ("deck", "set") if str(fid) in _SOLVED_DECK_FIDS else ("deck",)
+        left, right = pl._shape_edges_at(xy, xy, str(fid), modes)
+        out.append((left, right) if np.isfinite(left).any() else None)
+    return out
+
+
+roadsmod.DECK_EDGES_HOOK = _deck_edges_hook
+
 _SOLVED_DECK_FIDS = set()      # the roads a solve made a deck of (_solved_decks_hook): their decks' heights are "set"
 _TUBES_MEMO = "_solved_tubes"
 _NO_STORE_SAID = []         # (once a process: _solved_decks_hook asked with no plan store)

@@ -91,7 +91,10 @@ The map gives these; the solve must meet every one exactly (#119).
   - roads beside tracks, 1.9 km (Mount Henry's rail deck in the median: 0.1–2.7 m of room for 3 m);
   - roads beside roads at another level, 3.8 km;
   - town streets side by side, 9.5 km.
-- `cell_profiles` gives each piece its half widths left and right of its own direction (`edges`); the grader reads them with `_shape_edges_at`, as it reads heights with `_shape_at`. The builders drawing two edges from them (decks and tunnels, the grading's cores and walls, the painted carriageway) follow, one builder group a PR.
+- `cell_profiles` gives each piece its half widths left and right of its own direction (`edges`); the grader reads them with `_shape_edges_at`, as it reads heights with `_shape_at`.
+- **The builders, one group per PR:**
+  - **Decks** (`roads.DECK_EDGES_HOOK`, `deck_cut_fn`, `_deck_body`): the slab, its parapets and its sidewalks follow each side's edge. The lanes and their lines stay on the road's own line. A deck part narrowed on a side keeps no shared junction surface, as a tapered or shifted part does not. Mount Henry's freeway decks lose 2.3 and 2.9 m of their 3 m on the side the rail deck is on, along their whole length.
+  - Still to come: the tunnels' tubes, the grading's cores and level walls, and the painted carriageway.
 
 ### How the build realises the solve
 
