@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：世界地圖",
   "beamngEarth.controls.mapToggle.desc": "開啟或關閉 BeamNG.Earth 世界地圖，可查看目前位置和已儲存的地點，或點一下進行傳送。在專用關卡內，M 鍵和暫停選單的地圖選項也能開啟地圖。此操作預設未綁定按鍵。",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth：3D 地圖",
-  "beamngEarth.controls.map3dToggle.desc": "將鏡頭從車輛升至 3D 地圖，或返回車輛。用 WASD 或左類比搖桿移動、滑鼠或右類比搖桿旋轉及傾斜、滾輪縮放。此操作預設未綁定按鍵。若在「設定 > 介面」選擇 3D 地圖樣式，便可使用地圖鍵開啟。"
+  "beamngEarth.controls.map3dToggle.desc": "將鏡頭從車輛升至 3D 地圖，或返回車輛。用 WASD 或左類比搖桿移動、滑鼠或右類比搖桿旋轉及傾斜、滾輪縮放。此操作預設未綁定按鍵。若在「設定 > 介面」選擇 3D 地圖樣式，便可使用地圖鍵開啟。",
+  "beamngEarth.controls.airTrafficToggle.title": "Live air traffic: on / off",
+  "beamngEarth.controls.airTrafficToggle.desc": "Shows or hides the real aircraft round you (Ctrl+Alt+A). The first time it points to the settings page, which says what is sent and to whom before it is turned on.",
+  "beamngEarth.controls.airTrafficLabels.title": "Live air traffic: labels (full / flight number / type / off)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Cycles the labels over real aircraft (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Live air traffic: contrails on / off",
+  "beamngEarth.controls.airTrafficContrails.desc": "Shows or hides the contrails behind high-flying jets (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Live air traffic: what is that plane?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "The flight, type, registration, altitude, speed and destination of the aircraft nearest the middle of the screen (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Live air traffic: aircraft sounds on / off",
+  "beamngEarth.controls.airTrafficSounds.desc": "Turns the sounds of nearby aircraft on or off (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Live air traffic: follow an aircraft / sit inside it",
+  "beamngEarth.controls.airTrafficFollow.desc": "Once: the camera follows the aircraft nearest the middle of the screen. Again: sit inside it and look around with the mouse. A third time: the camera back (Ctrl+Alt+F)."
 }

@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：ワールドマップ",
   "beamngEarth.controls.mapToggle.desc": "現在地、保存した地点、クリックでのテレポートを利用できる BeamNG.Earth のワールドマップを開閉します。専用レベルでは M キーやポーズメニューの「マップ」でも開けます。この操作のキーは初期状態では未割り当てです。",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth：3Dマップ",
-  "beamngEarth.controls.map3dToggle.desc": "車両から3Dマップへカメラを上昇させるか、車両に戻ります。WASD または左スティックで移動し、マウスまたは右スティックで回転・傾斜、ホイールで拡大・縮小します。初期状態ではキー未割り当てです。「設定 > インターフェース」のマップ表示を3Dにすると、マップキーで開けます。"
+  "beamngEarth.controls.map3dToggle.desc": "車両から3Dマップへカメラを上昇させるか、車両に戻ります。WASD または左スティックで移動し、マウスまたは右スティックで回転・傾斜、ホイールで拡大・縮小します。初期状態ではキー未割り当てです。「設定 > インターフェース」のマップ表示を3Dにすると、マップキーで開けます。",
+  "beamngEarth.controls.airTrafficToggle.title": "Live air traffic: on / off",
+  "beamngEarth.controls.airTrafficToggle.desc": "Shows or hides the real aircraft round you (Ctrl+Alt+A). The first time it points to the settings page, which says what is sent and to whom before it is turned on.",
+  "beamngEarth.controls.airTrafficLabels.title": "Live air traffic: labels (full / flight number / type / off)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Cycles the labels over real aircraft (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Live air traffic: contrails on / off",
+  "beamngEarth.controls.airTrafficContrails.desc": "Shows or hides the contrails behind high-flying jets (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Live air traffic: what is that plane?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "The flight, type, registration, altitude, speed and destination of the aircraft nearest the middle of the screen (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Live air traffic: aircraft sounds on / off",
+  "beamngEarth.controls.airTrafficSounds.desc": "Turns the sounds of nearby aircraft on or off (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Live air traffic: follow an aircraft / sit inside it",
+  "beamngEarth.controls.airTrafficFollow.desc": "Once: the camera follows the aircraft nearest the middle of the screen. Again: sit inside it and look around with the mouse. A third time: the camera back (Ctrl+Alt+F)."
 }

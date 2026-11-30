@@ -4,11 +4,11 @@ Choose **Interface → Interface language** from the BeamNG.Earth settings page.
 
 The in-game preference lives in `settings/beamngEarth-language.json` in the current BeamNG user folder. The mod saves it separately from graphics, world, and server settings. Changing it updates the mod's open Vue views, the pause menu buttons, and Lua messages as they are redrawn. An already displayed game confirmation dialog retains the text with which it opened. The host game's HUD app library and key bindings follow the game's language. Route metadata is presented to BeamNG when the routes register.
 
-The launcher selects a language at process startup. Use `--language pl-PL` or `BNE_LANGUAGE=pl-PL` to override the operating system locale. `--language` takes priority over the environment variable. Server logs, command-line flags, protocol values and third-party content use their original conventions.
+The launcher selects a language at process startup: `--language pl-PL`, else `BNE_LANGUAGE=pl-PL`, else the language chosen in the game's options (`userLanguage` in the game's `settings/cloud/settings.json`, matched through `gameLocales`), else the operating system locale. Server logs, command-line flags, protocol values and third-party content use their original conventions.
 
 ## Supported languages
 
-The language picker covers the 13 official BeamNG.drive interface variants. The game locale IDs below match the translation folders shipped with BeamNG.drive 0.40.6. [Steam language list](https://store.steampowered.com/app/284160/BeamNGdrive/)
+The language picker covers the 13 official BeamNG.drive interface variants, plus Ukrainian and Czech, which the game offers through the community translations mod (`translations.zip`, folders `uk` and `cs`). The game locale IDs below match the translation folders shipped with BeamNG.drive 0.40.6 and that mod. [Steam language list](https://store.steampowered.com/app/284160/BeamNGdrive/)
 
 | Display name | BeamNG.Earth catalog | BeamNG.drive locale |
 | --- | --- | --- |
@@ -19,14 +19,16 @@ The language picker covers the 13 official BeamNG.drive interface variants. The 
 | Français (France) | `fr-FR` | `fr_FR` |
 | 日本語 (日本) | `ja-JP` | `ja_JP` |
 | 한국어 (대한민국) | `ko-KR` | `ko_KR` |
-| Polski | `pl-PL` | `pl_PL` |
+| Polski | `pl-PL` | `pl_PL`, `pl_com` |
 | Português (Brasil) | `pt-BR` | `pt_BR` |
 | Português (Portugal) | `pt-PT` | `pt_PT` |
-| Русский (Россия) | `ru-RU` | `ru_RU` |
+| Русский | `ru-RU` | `ru_RU`, `ru_community`, `ruru_com` |
 | 中文（简体） | `zh-Hans` | `zh_Hans` |
 | 中文（繁體） | `zh-Hant` | `zh_Hant` |
+| Українська | `uk-UA` | `uk` |
+| Čeština | `cs-CZ` | `cs` |
 
-All 13 languages cover the full shared catalog. The eleven newer catalogs were prepared with AI assistance and need community language review, especially for regional wording, specialist terminology and layout. The validator reports the exact coverage and missing keys for each language.
+Ukrainian, Czech, Polish and Russian cover the full shared catalog, including the settings, weather, air traffic and winter messages added since; the nine other catalogs cover the shared catalog of PR #1484 and fall back to English for newer messages. The newer catalogs were prepared with AI assistance and need community language review, especially for regional wording, specialist terminology and layout. The validator reports the exact coverage and missing keys for each language.
 
 Language IDs are matched case-insensitively and accept both hyphens and underscores. The manifest also records aliases. For example, `es-MX` selects `es-419`, `pt` selects `pt-BR`, `zh-CN` selects `zh-Hans`, and `zh-TW` or `zh-HK` selects `zh-Hant`. The unqualified `es` defaults to `es-ES`, and `zh` defaults to `zh-Hans`.
 
@@ -47,6 +49,7 @@ Labels in the host game's HUD app library and input binding screen have their ow
 2. Register it in `catalogs.json` with its name in that language and its direction (`ltr` or `rtl`). Declare an optional alias for an engine locale that should use that translation. For example, the supported alias `pl` resolves to `pl-PL`. A separate general-purpose `pl` catalog can take over that alias in the future.
 3. Add the entries you can translate. A partial file is enough to make the language selectable.
 4. For the HUD library and controls, put a complete game-owned catalog in the corresponding game locale folder and record its exact folder name in the manifest's `gameLocale` field.
+5. When the game uses language folder names that are not language tags (the community translations mod's `ru_community`, `ruru_com`, `pl_com`), list them in the manifest's `gameLocales`: an exact match there selects the catalog before any tag matching, in the UI, in Lua and in the launcher. A game-owned catalog in such a folder is checked too. Only add folders the game really has: every folder under `locales/translations` is a language in the game's own list.
 
 The sequence is the selected catalog, any explicitly registered parent catalog, and English. Generic aliases select a default variant when the requested locale has no match. An explicit regional or script selection keeps its own wording, with English filling its gaps when no parent catalog exists. For example, a missing Traditional Chinese message falls back to English. Invalid text or incompatible placeholders also fall through to the next catalog. Vue uses the selected language for display numbers and dates, with the source message's language for numbers embedded in a fallback message. Place names, coordinates, configuration keys, action IDs and values on the wire are separate from the messages. Game display settings still select the available metric or imperial units. Catalog metadata sets text direction at feature roots. A future RTL translation needs layout and input testing.
 

@@ -49,6 +49,33 @@ def _system_locale():
         return None
 
 
+def game_catalog(game_id, root=_CATALOGS):
+    """The catalog for the game's own language id (a folder name under the game's /locales/translations/, which need
+    not be a language tag: the community translation mod's "ru_community", "ruru_com", "pl_com"), matched exactly
+    (case aside) against each catalog's gameLocales; None when none claims it."""
+    if not isinstance(game_id, str) or not game_id.strip():
+        return None
+    wanted = game_id.strip().lower()
+    for tag, meta in _read(root / "catalogs.json").items():
+        games = meta.get("gameLocales") if isinstance(meta, dict) else None
+        if isinstance(games, list) and any(isinstance(g, str) and g.lower() == wanted for g in games):
+            return tag
+    return None
+
+
+def game_language(user_dir):
+    """The language chosen in the game's options (userLanguage in <user folder>/settings/cloud/settings.json, the
+    game's 0.40 settings file; settings/settings.json before), as a catalog tag or the game's own id; None when it is
+    Automatic or unreadable."""
+    if not user_dir:
+        return None
+    for name in (("cloud", "settings.json"), ("settings.json",)):
+        chosen = _read(Path(user_dir, "settings", *name)).get("userLanguage")
+        if isinstance(chosen, str) and chosen.strip():
+            return game_catalog(chosen) or chosen
+    return None
+
+
 def _parameters(value):
     if not isinstance(value, str) or not value.strip() or set(_PLACEHOLDER.sub("", value)) & set("{}"):
         return None
@@ -99,9 +126,11 @@ class Translator:
 _translator = None
 
 
-def configure(language=None):
+def configure(language=None, game=None):
+    """language (--language) first, then BNE_LANGUAGE, then the game's own language setting (game: a user folder),
+    then the system's."""
     global _translator
-    _translator = Translator(language or os.environ.get("BNE_LANGUAGE") or _system_locale())
+    _translator = Translator(language or os.environ.get("BNE_LANGUAGE") or game_language(game) or _system_locale())
 
 
 def t(key, **params):

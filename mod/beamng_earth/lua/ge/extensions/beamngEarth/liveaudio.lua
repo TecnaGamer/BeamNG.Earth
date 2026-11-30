@@ -160,19 +160,23 @@ end
 
 -- Pure: the Weather page's line.
 function M.statusText(m, st, now)
-  if m ~= 'live' then return 'Pre-recorded' end
+  local i18n = require('beamngEarth/i18n')
+  if m ~= 'live' then return i18n.tr('settings.option.prerecorded', 'Pre-recorded') end
   if M.liveNow(m, st, now) then
     local lat = tonumber(st.latencyMs)
-    return lat and string.format('Live (%d ms output latency)', math.floor(lat + 0.5)) or 'Live'
+    return lat and i18n.tr('weather.sound.liveLatency', 'Live ({ms} ms output latency)', { ms = math.floor(lat + 0.5) })
+      or i18n.tr('settings.option.live', 'Live')
   end
   if type(st) == 'table' and st.state == 'failed' then
-    return 'Pre-recorded (live failed: ' .. tostring(st.reason or 'unknown') .. ')'
+    return i18n.tr('weather.sound.failed', 'Pre-recorded (live failed: {reason})', { reason = tostring(st.reason or 'unknown') })
   end
-  if type(st) == 'table' and st.state == 'live' then return 'Pre-recorded (the live sound stopped answering)' end
+  if type(st) == 'table' and st.state == 'live' then
+    return i18n.tr('weather.sound.stopped', 'Pre-recorded (the live sound stopped answering)')
+  end
   if type(st) == 'table' and st.state == 'off' and st.reason then
-    return 'Pre-recorded (live not available: ' .. tostring(st.reason) .. ')'
+    return i18n.tr('weather.sound.unavailable', 'Pre-recorded (live not available: {reason})', { reason = tostring(st.reason) })
   end
-  return 'Pre-recorded (waiting for the live sound)'
+  return i18n.tr('weather.sound.waiting', 'Pre-recorded (waiting for the live sound)')
 end
 
 -- Pure: the game's volume for a channel 0..1, master x channel: the runtime channel volumes (they follow the options

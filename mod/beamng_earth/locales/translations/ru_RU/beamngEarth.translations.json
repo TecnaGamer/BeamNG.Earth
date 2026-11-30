@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: карта мира",
   "beamngEarth.controls.mapToggle.desc": "Открывает или закрывает карту мира BeamNG.Earth. На карте показаны ваше положение и сохранённые места, можно телепортироваться щелчком. На уровне карту также открывают клавиша M и пункт «Карта» в меню паузы. Для этого действия клавиша по умолчанию не назначена.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: 3D-карта",
-  "beamngEarth.controls.map3dToggle.desc": "Поднимает камеру от автомобиля к 3D-карте или возвращает к автомобилю. WASD или левый стик перемещают камеру, мышь или правый стик поворачивают и наклоняют её, колёсико меняет масштаб. Клавиша по умолчанию не назначена. Если в разделе «Настройки > Интерфейс» выбрана 3D-карта, её открывает клавиша карты."
+  "beamngEarth.controls.map3dToggle.desc": "Поднимает камеру от автомобиля к 3D-карте или возвращает к автомобилю. WASD или левый стик перемещают камеру, мышь или правый стик поворачивают и наклоняют её, колёсико меняет масштаб. Клавиша по умолчанию не назначена. Если в разделе «Настройки > Интерфейс» выбрана 3D-карта, её открывает клавиша карты.",
+  "beamngEarth.controls.airTrafficToggle.title": "Живой авиатрафик: вкл. / выкл.",
+  "beamngEarth.controls.airTrafficToggle.desc": "Показывает или скрывает настоящие самолёты вокруг вас (Ctrl+Alt+A). В первый раз указывает на страницу настроек, где перед включением сказано, что и кому отправляется.",
+  "beamngEarth.controls.airTrafficLabels.title": "Живой авиатрафик: подписи (полные / номер рейса / тип / выкл.)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Переключает подписи над настоящими самолётами (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Живой авиатрафик: инверсионные следы вкл. / выкл.",
+  "beamngEarth.controls.airTrafficContrails.desc": "Показывает или скрывает инверсионные следы за высоко летящими реактивными самолётами (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Живой авиатрафик: что это за самолёт?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "Рейс, тип, регистрация, высота, скорость и пункт назначения самолёта, ближайшего к центру экрана (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Живой авиатрафик: звуки самолётов вкл. / выкл.",
+  "beamngEarth.controls.airTrafficSounds.desc": "Включает или выключает звуки самолётов поблизости (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Живой авиатрафик: следить за самолётом / сесть внутрь",
+  "beamngEarth.controls.airTrafficFollow.desc": "Один раз: камера следит за самолётом, ближайшим к центру экрана. Ещё раз: сесть внутрь и осматриваться мышью. В третий раз: камера назад (Ctrl+Alt+F)."
 }

@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Mapa do mundo",
   "beamngEarth.controls.mapToggle.desc": "Abre ou fecha o mapa do mundo do BeamNG.Earth, com a sua posição, locais guardados e teletransporte com um clique. No nível, M e a opção Mapa no menu de pausa também abrem o mapa. Este atalho não tem tecla atribuída por omissão.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: Mapa 3D",
-  "beamngEarth.controls.map3dToggle.desc": "Eleva a câmara do carro até ao mapa 3D ou regressa ao carro. Use WASD ou o manípulo esquerdo para mover, o rato ou o manípulo direito para rodar e inclinar e a roda para ajustar o zoom. Sem tecla atribuída por omissão. A tecla do mapa abre esta vista se o estilo 3D estiver selecionado em Definições > Interface."
+  "beamngEarth.controls.map3dToggle.desc": "Eleva a câmara do carro até ao mapa 3D ou regressa ao carro. Use WASD ou o manípulo esquerdo para mover, o rato ou o manípulo direito para rodar e inclinar e a roda para ajustar o zoom. Sem tecla atribuída por omissão. A tecla do mapa abre esta vista se o estilo 3D estiver selecionado em Definições > Interface.",
+  "beamngEarth.controls.airTrafficToggle.title": "Live air traffic: on / off",
+  "beamngEarth.controls.airTrafficToggle.desc": "Shows or hides the real aircraft round you (Ctrl+Alt+A). The first time it points to the settings page, which says what is sent and to whom before it is turned on.",
+  "beamngEarth.controls.airTrafficLabels.title": "Live air traffic: labels (full / flight number / type / off)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Cycles the labels over real aircraft (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Live air traffic: contrails on / off",
+  "beamngEarth.controls.airTrafficContrails.desc": "Shows or hides the contrails behind high-flying jets (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Live air traffic: what is that plane?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "The flight, type, registration, altitude, speed and destination of the aircraft nearest the middle of the screen (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Live air traffic: aircraft sounds on / off",
+  "beamngEarth.controls.airTrafficSounds.desc": "Turns the sounds of nearby aircraft on or off (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Live air traffic: follow an aircraft / sit inside it",
+  "beamngEarth.controls.airTrafficFollow.desc": "Once: the camera follows the aircraft nearest the middle of the screen. Again: sit inside it and look around with the mouse. A third time: the camera back (Ctrl+Alt+F)."
 }

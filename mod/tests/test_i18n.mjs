@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import test from "node:test"
-import { createTranslator, localeChain } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
+import { createTranslator, gameCatalog, localeChain } from "../beamng_earth/ui/ui-vue/mods/beamngEarth/i18nCore.js"
 
 const catalogs = new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/locales/", import.meta.url)
 const read = name => JSON.parse(readFileSync(new URL(name + ".json", catalogs), "utf-8"))
@@ -69,7 +69,7 @@ const gameLocales = {
   en: "en-US", "de-DE": "de_DE", "es-ES": "es_ES", "es-419": "es_419",
   "fr-FR": "fr_FR", "ja-JP": "ja_JP", "ko-KR": "ko_KR", "pl-PL": "pl_PL",
   "pt-BR": "pt_BR", "pt-PT": "pt_PT", "ru-RU": "ru_RU",
-  "zh-Hans": "zh_Hans", "zh-Hant": "zh_Hant",
+  "zh-Hans": "zh_Hans", "zh-Hant": "zh_Hant", "uk-UA": "uk", "cs-CZ": "cs",
 }
 
 test("all bundled game IDs resolve to their catalogs and have matching native metadata", () => {
@@ -94,6 +94,22 @@ test("all bundled game IDs resolve to their catalogs and have matching native me
     "zh-CN": "zh-Hans", "zh_HK": "zh-Hant", "zh_TW": "zh-Hant", zh: "zh-Hans", "fr_CA": "fr-FR",
   })) assert.deepEqual(localeChain(tag, manifest), [expected, "en"])
   assert.deepEqual(ui.report().issues, [])
+})
+
+test("the community translation mod's game ids pick our catalogs exactly", async t => {
+  for (const [game, tag] of Object.entries({
+    uk: "uk-UA", cs: "cs-CZ", pl_com: "pl-PL", pl_PL: "pl-PL", ru_community: "ru-RU", ruru_com: "ru-RU", RU_RU: "ru-RU",
+  })) assert.equal(gameCatalog(game, manifest), tag, game)
+  assert.equal(gameCatalog("de_DE", manifest), "")
+  assert.equal(gameCatalog("", manifest), "")
+  const host = runtime(t, { fetchCatalog: locale => response(read(locale)) })
+  const ui = await host.copy()
+  for (const [game, tag] of [["ru_community", "ru-RU"], ["ruru_com", "ru-RU"], ["pl_com", "pl-PL"], ["uk", "uk-UA"], ["cs", "cs-CZ"]]) {
+    await ui.setGameLocale(game)
+    assert.equal(ui.localizationReport().active, tag, game)
+  }
+  await ui.setGameLocale("sv")
+  assert.equal(ui.localizationReport().active, "en")
 })
 
 test("regional defaults never fill missing messages from a sibling catalog", () => {
@@ -156,7 +172,7 @@ function runtime(t, { fetchCatalog, bridge, catalogsManifest = manifest } = {}) 
 
 const response = entries => ({ ok: true, json: async () => entries })
 
-test("the in-game selector lists all 13 catalogs and can override automatic language detection", async t => {
+test("the in-game selector lists all 15 catalogs and can override automatic language detection", async t => {
   const host = runtime(t, { fetchCatalog: locale => response(read(locale)) })
   const ui = await host.copy()
   assert.deepEqual(ui.languageOptions.value.map(option => option.value).sort(), Object.keys(gameLocales).sort())

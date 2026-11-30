@@ -20,9 +20,22 @@ export function localeRegistry(input) {
       name: meta.name,
       direction: meta.direction === "rtl" ? "rtl" : "ltr",
       aliases: Array.isArray(meta.aliases) ? meta.aliases.filter(normalizeLocale) : [],
+      gameLocales: Array.isArray(meta.gameLocales) ? meta.gameLocales.filter(g => typeof g === "string" && g.trim()) : [],
     }
   }
   return manifest
+}
+
+// The catalog for the game's own language id, matched exactly (case aside) against each catalog's gameLocales: the
+// game's folder names under /locales/translations/, which need not be language tags (the community translation mod's
+// "ru_community", "ruru_com", "pl_com"). "" when none claims it (then localeChain matches the tag itself).
+export function gameCatalog(tag, manifest) {
+  if (typeof tag !== "string" || !tag.trim()) return ""
+  const wanted = tag.trim().toLowerCase()
+  for (const [locale, meta] of Object.entries(manifest ?? {})) {
+    if ((meta?.gameLocales ?? []).some(g => g.toLowerCase() === wanted)) return locale
+  }
+  return ""
 }
 
 export function localeChain(tag, manifest) {

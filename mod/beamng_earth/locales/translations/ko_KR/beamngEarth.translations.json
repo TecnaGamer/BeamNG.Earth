@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: 세계 지도",
   "beamngEarth.controls.mapToggle.desc": "현재 위치와 저장한 장소를 확인하고 클릭으로 순간 이동할 수 있는 BeamNG.Earth 세계 지도를 열거나 닫습니다. 전용 레벨에서는 M 키나 일시 정지 메뉴의 지도 항목으로도 열 수 있습니다. 이 동작에는 기본 키가 없습니다.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: 3D 지도",
-  "beamngEarth.controls.map3dToggle.desc": "차량에서 3D 지도로 카메라를 올리거나 다시 차량으로 돌아갑니다. WASD 또는 왼쪽 스틱으로 이동하고, 마우스 또는 오른쪽 스틱으로 회전과 기울기를 조절하며, 휠로 확대합니다. 기본 키 지정은 없습니다. 설정 > 인터페이스에서 지도 형식을 3D로 설정하면 지도 키로 열 수 있습니다."
+  "beamngEarth.controls.map3dToggle.desc": "차량에서 3D 지도로 카메라를 올리거나 다시 차량으로 돌아갑니다. WASD 또는 왼쪽 스틱으로 이동하고, 마우스 또는 오른쪽 스틱으로 회전과 기울기를 조절하며, 휠로 확대합니다. 기본 키 지정은 없습니다. 설정 > 인터페이스에서 지도 형식을 3D로 설정하면 지도 키로 열 수 있습니다.",
+  "beamngEarth.controls.airTrafficToggle.title": "Live air traffic: on / off",
+  "beamngEarth.controls.airTrafficToggle.desc": "Shows or hides the real aircraft round you (Ctrl+Alt+A). The first time it points to the settings page, which says what is sent and to whom before it is turned on.",
+  "beamngEarth.controls.airTrafficLabels.title": "Live air traffic: labels (full / flight number / type / off)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Cycles the labels over real aircraft (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Live air traffic: contrails on / off",
+  "beamngEarth.controls.airTrafficContrails.desc": "Shows or hides the contrails behind high-flying jets (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Live air traffic: what is that plane?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "The flight, type, registration, altitude, speed and destination of the aircraft nearest the middle of the screen (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Live air traffic: aircraft sounds on / off",
+  "beamngEarth.controls.airTrafficSounds.desc": "Turns the sounds of nearby aircraft on or off (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Live air traffic: follow an aircraft / sit inside it",
+  "beamngEarth.controls.airTrafficFollow.desc": "Once: the camera follows the aircraft nearest the middle of the screen. Again: sit inside it and look around with the mouse. A third time: the camera back (Ctrl+Alt+F)."
 }
