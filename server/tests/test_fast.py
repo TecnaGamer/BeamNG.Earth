@@ -46,7 +46,7 @@ class RequireTest(unittest.TestCase):
 
     def test_startup_rejects_incomplete_673(self):
         for fields in ({}, {"road_swap_snapshot": lambda: None}, {"ROAD_SWAP_SNAPSHOT_VERSION": 2}):
-            module = types.SimpleNamespace(VERSION=673, **fields)
+            module = types.SimpleNamespace(VERSION=fast.MIN_VERSION, **fields)
             with self.subTest(fields=sorted(fields)), mock.patch.object(fast, "_ef", module), \
                     self.assertRaisesRegex(fast.NativeMissing, "road_swap_snapshot"):
                 fast.require(fast.MIN_VERSION, "the world server")
