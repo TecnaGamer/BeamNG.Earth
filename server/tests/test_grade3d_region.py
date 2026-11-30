@@ -82,17 +82,17 @@ def test_two_cells_agree_and_every_line_reads_its_height(monkeypatch):
         zz, modes = grading._Planner._shape_at(_Region(pl.frame, prof[home]), m.line, m.line, outputs.fid_of(m),
                                                (outputs.MODE[m.kind],))
         assert np.isfinite(zz).all(), m.key
-    # (where both cells have a road, one height, and one width each side: the shoulders that fit there, #161)
+    # (where both cells have a road, one height, and one narrowing each side: the shoulders that fit there, #161)
     diffs, wdiffs = [], []
     for fid, lst in prof[home].items():
-        for xy, zz, mode, edges in lst:
+        for xy, zz, mode, narrow in lst:
             if fid in prof[east]:
                 zb, _ = grading._Planner._shape_at(_Region(pl.frame, prof[east]), xy, xy, fid, (mode,))
                 ok = np.isfinite(zb)
                 diffs.append(np.abs(zb[ok] - zz[ok]))
-                left, right = grading._Planner._shape_edges_at(_Region(pl.frame, prof[east]), xy, xy, fid, (mode,))
+                left, right = grading._Planner._shape_narrow_at(_Region(pl.frame, prof[east]), xy, xy, fid, (mode,))
                 ok = np.isfinite(left)
-                wdiffs.append(np.abs(np.c_[left, right][ok] - edges[ok]))
+                wdiffs.append(np.abs(np.c_[left, right][ok] - narrow[ok]))
     assert diffs and np.concatenate(diffs).max() < 0.02
     assert wdiffs and np.concatenate(wdiffs).max() < 0.05
     # (each bridge clears the motorway, read where the build reads it)
@@ -146,7 +146,7 @@ class _Cell:
         self.lock = threading.RLock()
 
     def _cell_enu(self, _k):
-        return {"ground": [], "ground_lane": [], "bridges": [], "bridge_lane": [],
+        return {"ground": [], "ground_lane": [], "ground_core": [], "bridges": [], "bridge_lane": [],
                 "rail_ground": [_line(0, 0, 100, 0)], "rail_ground_ids": ["t1"],
                 "rail_bridges": [_line(100, 0, 200, 0)], "rail_bridge_ids": ["t1"], "rail_bridge_levels": [1.0]}
 
@@ -175,7 +175,7 @@ class _LinkCell(_Cell):
     def _cell_enu(self, _k):
         return {"ground": [(_line(0, 0, 100, 0), 5.0, "motorway"), (_line(0, 10, 100, 10), 3.0, "motorway")],
                 "ground_ids": [("m", 0, 1.0, 1.0), ("l", 0, 1.0, 1.0)], "ground_link": [False, True],
-                "ground_lane": [4.0, 2.0], "bridges": [], "bridge_lane": []}
+                "ground_lane": [4.0, 2.0], "ground_core": [5.0, 3.0], "bridges": [], "bridge_lane": []}
 
     def _cell_nodes(self, _k):
         return {}

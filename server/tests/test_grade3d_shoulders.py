@@ -12,10 +12,10 @@ def _line(x0, y0, x1, y1, n=41):
     return np.stack([np.linspace(x0, x1, n), np.linspace(y0, y1, n)], axis=1)
 
 
-def _m(key, line, kind="ground", lane=4.0, half=6.0, level=0.0, cls="primary"):
+def _m(key, line, kind="ground", lane=4.0, half=6.0, level=0.0, cls="primary", core=None):
     rail = kind.startswith("rail")
     return Member(key, np.asarray(line, np.float64), kind, "rail" if rail else cls, None, level, half, None, None,
-                  lane=lane)
+                  lane=lane, core=core)
 
 
 def setup_function(_f):
@@ -71,6 +71,13 @@ def test_two_roads_on_the_ground_share_the_room_whatever_their_heights():
     got = _edges(ms, {"top": 10.0, "trench": 2.0})
     assert np.isclose(got["top"][0], 5.0, atol=0.05) and np.isclose(got["top"][1], 6.0), got
     assert np.isclose(got["trench"][1], 5.0, atol=0.05) and np.isclose(got["trench"][0], 6.0), got
+
+
+def test_a_road_on_the_ground_is_fitted_out_to_its_graded_core():
+    # (a town's street graded wider than its volume: its carriageway as a town's, grading.plan_halves)
+    ms = [_m("a", _line(-100, 0, 100, 0), half=6.0, core=7.5), _m("b", _line(-100, 13, 100, 13), half=6.0, core=7.5)]
+    got = _edges(ms, {"a": 10.0, "b": 10.0})
+    assert np.isclose(got["a"][1], 7.5) and np.isclose(got["a"][0], 6.5, atol=0.05), got
 
 
 def test_lanes_overlapping_at_one_level_leave_no_band_between_them():

@@ -77,7 +77,7 @@ The map gives these; the solve must meet every one exactly (#119).
 **Away from structures a road lies on the ground.** The user: "earthworks are to meet non ground layers" (#119).
 
 **The shoulders that fit** (`grade3d.shoulders`, step 10, #161). The user: "reconstruct where a shoulder is even possible, and skip adding shoulder where it isn't". After the solve, each side has its own shoulder (the user's two choices on #161).
-- Outside its travel lanes a road has a band on each side out to its half width (`Member.half`). The band holds a paved shoulder or edge strip, parking, the flat verge, a sidewalk; a track has its ballast.
+- Outside its travel lanes a road has a band on each side out to the half width it is built to (`shoulders.built`: `Member.core`, a road on the ground's graded core, else `Member.half`). The band holds a paved shoulder or edge strip, parking, the flat verge, a sidewalk; a track has its ballast.
 - **The band fits as far out as nothing else holds that place at its height.** Going out from its travel edge square to its line, it may meet another road's or track's travel lanes where the two hold the same height:
   - a deck holds its slab under its road and its headroom over it;
   - a tunnel holds its headroom and its roof;
@@ -91,10 +91,16 @@ The map gives these; the solve must meet every one exactly (#119).
   - roads beside tracks, 1.9 km (Mount Henry's rail deck in the median: 0.1–2.7 m of room for 3 m);
   - roads beside roads at another level, 3.8 km;
   - town streets side by side, 9.5 km.
-- `cell_profiles` gives each piece its half widths left and right of its own direction (`edges`); the grader reads them with `_shape_edges_at`, as it reads heights with `_shape_at`.
+- **What the builders read is each side's narrowing,** not an edge. `cell_profiles` gives each piece, left and right of its own direction, what its band is narrowed by (`shoulders.narrowing`: built less the edge). The grader reads it with `_shape_narrow_at`, as it reads heights with `_shape_at`.
+  - Each builder takes the narrowing off the width it builds.
+  - Why: two cells can disagree on one road's width. At Torbole one way is 8.6 m wide in one cell and 10 m in the next. The solve's member is one copy's, along the whole region. With an edge, the 10 m road lost 0.7 m with nothing beside it.
 - **The builders, one group per PR:**
-  - **Decks** (`roads.DECK_EDGES_HOOK`, `deck_cut_fn`, `_deck_body`): the slab, its parapets and its sidewalks follow each side's edge. The lanes and their lines stay on the road's own line. A deck part narrowed on a side keeps no shared junction surface, as a tapered or shifted part does not. Mount Henry's freeway decks lose 2.3 and 2.9 m of their 3 m on the side the rail deck is on, along their whole length.
-  - Still to come: the tunnels' tubes, the grading's cores and level walls, and the painted carriageway.
+  - **Decks** (`roads.NARROW_HOOK`, `deck_cut_fn`, `_deck_body`): the slab, its parapets and its sidewalks follow each side's edge. The lanes and their lines stay on the road's own line. A deck part narrowed on a side keeps no shared junction surface, as a tapered or shifted part does not. Mount Henry's freeway decks lose 2.3 and 2.9 m of their 3 m on the side the rail deck is on, along their whole length.
+  - **Level walls** (`grading.level_boundary`, `level_walls`, `_Planner._plan_edges`; `roads._level_faces`): two roads side by side at other levels meet at the lower road's edge as built, each road's core less its narrowing. The ground past that edge is the higher road's. Where their travel lanes overlap in plan all the same, the line is as deep in one's edge as in the other's. It was the line as deep in one carriageway as in the other: a road mapped wide put it in the other road's lanes.
+    - The 30 sites have the same level-wall faces as before (Storrow / Mass Ave has 4 more), moved by 0 to 0.96 m on average per site.
+    - Bowker: the overpass approach, mapped 24.4 m wide with 3.3 m of lanes each side, runs 6.6 m over Storrow Drive's motorway, 7.2 m from its line. The wall stood 3.0 m from the motorway's centre, 5 m into its 8 m of lanes. It now stands at 7.56 m, where their lanes overlap in plan.
+    - Storrow / Mass Ave: beside a trunk mapped 30.5 m wide, the wall stood on the lower trunk's centre line. It now stands at 4.05 m, outside its 2.5 m of lanes.
+  - Still to come: the tunnels' tubes, the grading's cores, and the painted carriageway.
 
 ### How the build realises the solve
 

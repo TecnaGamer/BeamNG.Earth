@@ -1,7 +1,7 @@
 """Step 9 of the 3D solve: the solve in the build, what _Planner._shape_region gives a map cell.
 
-    cell_profiles(planner, home) -> {fid: [(xy, z, mode, edges)]}   a cell's heights (outputs' form), blended from the
-                                                                    blocks, and its sides' half widths (shoulders)
+    cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow)]}  a cell's heights (outputs' form), blended from the
+                                                                    blocks, and what its sides are narrowed by (shoulders)
     block(planner, bx, by) -> Block                             one block of the planning frame's grid, solved once
 
 The planning frame is cut into square cores of BLOCK_M on a grid fixed in the frame (block (bx, by): bx * BLOCK_M ..), so
@@ -12,9 +12,9 @@ network; its paths cut free MARGIN_M past where its heights are used) and keeps 
 A cell's heights: its members (over the cell and CELL_PAD_M round it) as pieces (outputs.pieces of its own sampling),
 each point's height the blend of the blocks whose core it is within RAMP_M of (solve.blend_weight: weights summing to 1),
 each block's height there read off that block's piece of the same feature and mode running the same way (DIR_COS) within
-NEAR_M. Two cells, and two blocks across a seam, give a point one height. Each piece then has the half width it is built
-to on each side (edges (k, 2): left, right of its own direction), its lanes' and the band that fits there at those
-heights (shoulders.edges, #161)."""
+NEAR_M. Two cells, and two blocks across a seam, give a point one height. Each piece then has what each side's band is
+narrowed by (narrow (k, 2): left, right of its own direction), the band less what fits there at those heights
+(shoulders.narrowing, #161)."""
 from dataclasses import dataclass
 import logging
 import threading
@@ -262,8 +262,8 @@ def cell_box(planner, home):
 
 
 def cell_profiles(planner, home):
-    """{fid: [(xy, z, mode, edges)]} of map cell home: its members' pieces, their heights the blocks' blended, and the
-    half width each is built to on its left and right there (shoulders.edges). The members as the solve has them, the
+    """{fid: [(xy, z, mode, narrow)]} of map cell home: its members' pieces, their heights the blocks' blended, and what
+    the band on its left and right is narrowed by there (shoulders.narrowing). The members as the solve has them, the
     map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there)."""
     import roads as _roads
     lo, hi = cell_box(planner, home)
@@ -304,9 +304,9 @@ def cell_profiles(planner, home):
             s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(xy, axis=0).T))]
             z = np.interp(s, s[ok], z[ok])
         solved.append((i, xy, z, p, ss))
-    # (step 10: each side's half width, its lanes' and the band that fits there at the heights: shoulders, #161)
+    # (step 10: what each side's band is narrowed by, at the heights: the shoulders that fit, #161)
     prof = {}
-    for (i, xy, z, _p, _s), (left, right) in zip(solved, shoulders.edges(net, solved)):
+    for (i, xy, z, _p, _s), (left, right) in zip(solved, shoulders.narrowing(net, solved)):
         if not np.isfinite(z).any():
             continue
         m = net.members[i]

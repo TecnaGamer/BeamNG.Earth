@@ -1722,6 +1722,20 @@ class LevelWallsTest(unittest.TestCase):
         link = (y >= line + 0.75) & (y <= 9.3 + 4.15)   # (the link's lanes from the face on, a yield ramp past it)
         self.assertLess(float(np.abs(z[link] - 7.2).max()), 0.05, np.round(z, 2).tolist())
 
+    def test_the_line_is_the_lower_roads_edge_as_built(self):
+        """The 3D solve's shoulders share the room between the two roads' travel lanes (grade3d.shoulders, #161): the
+        ramp's 6 m of lanes and 2 m band, the link's 3.5 m and 1.65 m, 11 m apart, 1.5 m between their lanes. The wall
+        stands at the ramp's edge as built, 6.82 m out, and the link's ground ends there; with no edges given each road
+        is its whole core, 6.925 m out, as deep in the one's as in the other's."""
+        share = 1.5 * 2.0 / 3.65
+        fitted = {0: (6.0 + share, 8.0), 1: (5.15, 3.5 + 1.5 - share)}   # (left, right: the link on the ramp's left)
+        for edges, line in ((None, (11.0 + 8.0 - 5.15) / 2), (lambda i: fitted[i], 6.0 + share)):
+            plans = self._pair(11.0)
+            got = None if edges is None else (lambda i, e=edges: np.tile(e(i), (len(plans[i][1].xy), 1)))
+            self.assertEqual(grading.level_walls(plans, [None, None], got), 2)
+            np.testing.assert_allclose(np.asarray(plans[0][1].cut)[:, 0], line)
+            np.testing.assert_allclose(np.asarray(plans[1][1].cut)[:, 3], 11.0 - line)
+
     def test_one_level_and_far_apart_unchanged(self):
         """The link 1.5 m over the ramp (one level: WALL_CUT_M), or 30 m from it (their grounds clear of each other): no
         line between them, the plans as they were."""

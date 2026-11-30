@@ -2,12 +2,17 @@
 
     edges(network, pieces) -> [(left (k,), right (k,))]     per piece (outputs.pieces_on_paths' with their heights), the
                                                              half width it is built to on each side of its own line
+    narrowing(network, pieces) -> the same, m less than its whole band (built): what the build takes off each side
+
+The builders read the narrowing and take it off the width they build (grading._Planner._shape_narrow_at): a road
+whose cells disagree on its width (two copies of one way, 8.6 and 10 m at Torbole) loses only what another road takes,
+not the difference between the copies.
 
 A road is its travel lanes (Member.lane, the volume the solve keeps clear, #155) and, outside them on each side, a band
-out to its half width (Member.half: a paved shoulder or edge strip, parking, the flat verge, a sidewalk; a track's
-ballast). The user (#161): "reconstruct where a shoulder is even possible, and skip adding shoulder where it isn't",
-after the solve, each side its own. A band fits as far out from its travel edge as nothing else holds that place at its
-height:
+out to the half width it is built to (built: Member.core, else Member.half: a paved shoulder or edge strip, parking, the
+flat verge, a sidewalk; a road on the ground's graded core; a track's ballast). The user (#161): "reconstruct where a
+shoulder is even possible, and skip adding shoulder where it isn't", after the solve, each side its own. A band fits as
+far out from its travel edge as nothing else holds that place at its height:
 
 - going out from its travel edge square to its line, it meets another road's or track's travel lanes (_ray_capsule);
 - there the two hold the same height (_clash): a deck holds its slab under its road and its headroom over it, a tunnel
@@ -94,6 +99,20 @@ def _clash(deck_a, tunnel_a, za, ha, da, deck_b, tunnel_b, zb, hb, db):
     return (a0 < b1) & (b0 < a1)
 
 
+def built(m):
+    """The half width member m is built to where its band fits whole: its core's (Member.core, else Member.half), never
+    less than its lanes'."""
+    lane = float(m.lane if m.lane is not None else m.half)
+    return max(float(m.core if m.core is not None else m.half), lane)
+
+
+def narrowing(network, pieces):
+    """[(left (k,), right (k,))] per piece of pieces (as edges): m each side's band is narrowed by, built less the
+    edge."""
+    return [(built(network.members[pc[0]]) - left, built(network.members[pc[0]]) - right)
+            for pc, (left, right) in zip(pieces, edges(network, pieces))]
+
+
 def edges(network, pieces):
     """[(left (k,), right (k,))] per piece of pieces [(member, xy (k, 2), z (k,), path, s (k,))]: the half width it is
     built to on each side, its lanes' and its band's that fits (the module's rule)."""
@@ -101,7 +120,7 @@ def edges(network, pieces):
         return []
     mem = network.members
     lane = np.array([float(m.lane if m.lane is not None else m.half) for m in mem], np.float64)
-    half = np.maximum(np.array([float(m.half) for m in mem], np.float64), lane)
+    half = np.array([built(m) for m in mem], np.float64)
     band = half - lane
     head = np.array([_gsh.headroom(m) for m in mem], np.float64)
     depth = np.array([_depth(network, i) for i in range(len(mem))], np.float64)

@@ -7710,9 +7710,10 @@ DECK_Z_HOOK = None      # grading sets it (BNE_INTERCHANGE + carriageways): hook
                         # deck line, in the frame's up metres
 ROAD_CORE_HOOK = None   # grading sets it: hook(spec) -> half m of the road's graded core (grading.plan_halves): what the
                         # ground under a road is graded over, and so what a tunnel's arch cover is read under (_over_arches)
-DECK_EDGES_HOOK = None  # grading sets it (the 3D solve's shoulders, #161): hook(frame, lines, fids) -> [(left (k,), right (k,))
-                        # or None] per deck line: the half width the deck is built to on its left and right there (its
-                        # lanes and the band that fits: grade3d.shoulders), in the line's own direction
+NARROW_HOOK = None      # grading sets it (the 3D solve's shoulders, #161): hook(frame, lines, fids, deck) -> [(left (k,),
+                        # right (k,)) or None] per line of a deck (deck True) or of a road on the ground: m its band is
+                        # narrowed by on its left and right there (its band less what fits: grade3d.shoulders), in the
+                        # line's own direction, NaN where the solve has none
 TUNNEL_Z_HOOK = None    # grading sets it (BNE_SHAPES): hook(frame, lines, fids) -> [z (k,) or None] per tunnel line: the
                         # road's height its interchange's shape solved (TunnelProfiles._shaped), in the frame's up metres
 SHAPED_PORTALS = False      # grading sets it (the 3D solve, BNE_GRADE3D): a shaped tunnel's portals at the shape's height
@@ -11923,11 +11924,13 @@ def hairpin_extra(frame, spec, xy):
     return None if ws is None else (ws - spec.width) / 2
 
 
-def _level_faces(info, roads, ground):
+def _level_faces(info, roads, ground, narrow_fn=None):
     """Per item of retaining_walls' info (a road's side: its sample line xy, the ground along it z, out_n, ..., fid at
     8): (the offset of the wall's face where another road beside it at another level meets it, NaN none; that road's
     fid per point, "" none), by grading.level_boundary on the graded ground: the line the grading's level_walls lays the
-    plans' ground to. Pure given ground."""
+    plans' ground to, from each road's edges as built: its core, less what the 3D solve's shoulders narrow it by
+    (narrow_fn(fid, its parts' lines) -> per part (m, 2) m left and right at their vertices, NaN where the solve has
+    none: NARROW_HOOK, #161; None: none). Pure given ground and narrow_fn."""
     import grading
     f64 = np.float64
     lines = []
@@ -11937,6 +11940,26 @@ def _level_faces(info, roads, ground):
             lines.append((fid, np.asarray(pts, f64)[:, :2], rh_o, h_o))
     halves = {fid: (rh_o, h_o) for fid, _l, rh_o, h_o in lines}
     near = grading.LevelLines([(f, ln, None) for f, ln, _r, _h in lines])
+    built = {}
+
+    def edges_of(f):            # [(line, (m, 2) its half widths as built)] of road f's parts (a deck or a tunnel between)
+        if f not in built:
+            h = halves[f][1]
+            parts = [ln for f_, ln, _r, _h in lines if f_ == f]
+            got = (narrow_fn(f, parts) if narrow_fn is not None else None) or [None] * len(parts)
+            built[f] = [(ln, np.full((len(ln), 2), h) if c is None else
+                         np.maximum(h - np.where(np.isfinite(c), np.maximum(c, 0.0), 0.0), 0.0))
+                        for ln, c in zip(parts, got)]
+        return built[f]
+
+    def edge_at(f, at, toward):     # (k,): road f's half width as built at its points at, on the side facing toward
+        best, w = np.full(len(at), np.inf), np.full(len(at), np.nan)
+        for ln, e in edges_of(f):
+            d = dnp.hypot(*(grading.nearest_on_line(at, ln)[0] - at).T)
+            b = d < best
+            if b.any():
+                best[b], w[b] = d[b], grading.edges_toward(ln, e, at[b], toward[b])
+        return w
     pairs = {}                  # per road (its two sides share a line): [(fid, signed offset (k,), nearest points)]
     asks = []
     for item in info:
@@ -11962,8 +11985,13 @@ def _level_faces(info, roads, ground):
             zq = np.full(len(xy), np.nan)
             zq[np.isfinite(off)] = zq_all[at[a0 + n_]:at[a0 + n_ + 1]]
             o = np.where(((q - xy) * out_n).sum(1) > 0.0, np.abs(off), np.nan)     # (this side's: across along out_n)
-            rh, h = halves[fid]
-            fc, _fall = grading.level_boundary(o, rh, h, *halves[f2], zq - z)
+            ok = np.isfinite(o)
+            if not ok.any():
+                continue
+            mine, theirs = np.full(len(xy), np.nan), np.full(len(xy), np.nan)
+            mine[ok] = edge_at(fid, xy[ok], xy[ok] + out_n[ok])
+            theirs[ok] = edge_at(f2, q[ok], xy[ok])
+            fc, _fall = grading.level_boundary(o, mine, halves[fid][1], theirs, halves[f2][1], zq - z)
             take = np.isfinite(fc) & ~(face <= fc)
             face[take] = fc[take]
             lfid[take] = f2
@@ -12038,7 +12066,12 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
     # level_walls gives the plans, the lower road's ground flat on behind it): the wall's face there, whatever its own
     # core's edge, on the lower road's carriageway or the higher one's (no other test of "another road comes in" for
     # that road: it is at another level). Per side: (face offset (k,) NaN none, the other road's fid per point)
-    level = _level_faces(info, roads, ground)
+    hook = NARROW_HOOK
+
+    def narrow_fn(f, parts):        # (the 3D solve's shoulders along road f's parts: grading._narrow_hook)
+        got = hook(frame, parts, [f] * len(parts), False) if hook is not None else None
+        return None if got is None else [None if g is None else np.stack(g, axis=1) for g in got]
+    level = _level_faces(info, roads, ground, narrow_fn)
     # the graded ground at the steps out from the road only where a wall or a parapet can stand: a side whose probe
     # finds no cutting (_wall_runs) and that gets no parapets has no use for them (most of a town's streets: 8 of 9 of
     # the ground lookups, 2026-10-25)
@@ -13152,18 +13185,16 @@ DECK_CUT_EPS_M = 0.01   # m: a side narrowed by less is not narrowed (deck_cut_f
 
 def deck_cut_fn(frame):
     """cut_of(fid, spec, pts (k, 2+)) -> (left (k,), right (k,)): m each side of deck part fid is narrowed by at each point
-    of its line pts, its carriageway's half width less the half width that fits there after the solve (DECK_EDGES_HOOK,
-    grade3d.shoulders: the user, #161, "build shoulders only where they fit"), or None where neither side is (no hook,
-    no solve of it)."""
+    of its line pts, what the solve's shoulders narrow its band by there (NARROW_HOOK, grade3d.shoulders: the user,
+    #161, "build shoulders only where they fit"), or None where neither side is (no hook, no solve of it)."""
     def cut_of(fid, spec, pts):
-        hook = DECK_EDGES_HOOK
+        hook = NARROW_HOOK
         if hook is None:
             return None
-        got = hook(frame, [np.asarray(pts, np.float64)[:, :2]], [fid])
+        got = hook(frame, [np.asarray(pts, np.float64)[:, :2]], [fid], True)
         if not got or got[0] is None:
             return None
-        half = float(spec.width) / 2
-        cl, cr = (np.where(np.isfinite(v), np.maximum(half - np.asarray(v, np.float64), 0.0), 0.0) for v in got[0])
+        cl, cr = (np.where(np.isfinite(v), np.maximum(np.asarray(v, np.float64), 0.0), 0.0) for v in got[0])
         if not ((cl > DECK_CUT_EPS_M).any() or (cr > DECK_CUT_EPS_M).any()):
             return None
         return cl, cr
