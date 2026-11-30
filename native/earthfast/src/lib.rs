@@ -8044,6 +8044,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 675: the finished road deck partitioned into bounded collision-only pieces.
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
     // 676: meshtrim deck_overlay_clamp (legacy deck sidewalk strips clamped to their own trimmed slab).
-    m.add("VERSION", 676)?;
+    // 677: deterministic carriageway solver (iteration cap, no wall-clock limit, diagnostics; carriageway_profiles returns None on failure).
+    m.add("VERSION", 677)?;
     Ok(())
 }

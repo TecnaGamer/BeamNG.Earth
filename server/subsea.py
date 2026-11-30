@@ -336,7 +336,7 @@ def _one_solve(owner, chains, active, ends, ext, mid):
                          local[b], spans[local[b]][0] + k, 0])
     if any(bool((lo > up + 1e-9).any()) for lo, up in zip(lowers, uppers)):
         return None
-    fast.require(156, "subsea profiles")
+    fast.require(677, "subsea profiles")
     # (the model's curve first; a network that cannot run through its portals on it (water close behind a portal with a
     # short approach: the floor has to be under the bed's cover there, the Harbor Tunnel's north end) on a tighter one,
     # APPROACH_K: still one curve through the mouth, 0.1 / 0.2 g at 70 mph for 10 / 5 m per %)
@@ -543,7 +543,7 @@ def _profiles(owner, comp, pool, roads_ground=None):
         selected = [(local[i], at) for i, at in adjacent if i in local]
         for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
-    fast.require(156, "subsea profiles")
+    fast.require(677, "subsea profiles")
     solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
         np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
     z, info = solve(pack(uppers))

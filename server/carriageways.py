@@ -208,7 +208,7 @@ def solve(chains, couplings=(), rounds=ROUNDS, deadline=None, diagnostics=None):
     Profiles retain input order. The legacy deadline argument has no effect on termination.
     """
     import fast
-    fast.require(156, "carriageway_profiles")
+    fast.require(677, "carriageway_profiles")
     target = [np.asarray(c["t"], np.float64) for c in chains]
     offsets = np.r_[0, np.cumsum([len(t) for t in target])].astype(np.int64)
     pack = lambda arrays: np.ascontiguousarray(np.concatenate(arrays) if arrays else np.zeros(0), np.float64)
