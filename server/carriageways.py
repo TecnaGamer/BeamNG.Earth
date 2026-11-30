@@ -54,8 +54,8 @@ GROUND_W = float(os.environ.get("BNE_CW_GROUND", "0.2"))
 ANCHOR_W = float(os.environ.get("BNE_CW_ANCHOR", "5"))
 END_W = ANCHOR_W        # (the name before)
 ROUNDS = 150            # sparse QP iterations at most
-# Across all stages of one region, reserve the full iteration allowance for every sample and
-# coupling before starting each solve. The 12,150-sample junction benchmark fits in a single stage.
+# Each solve must fit 150 rounds in the remaining region budget. Charge only completed rounds.
+# The 12,150-sample, 149-coupling benchmark reserves 1,844,850 units and uses 73,794 in six rounds.
 REGION_WORK_LIMIT = 3_000_000
 TOUCH_M = 0.75          # m: parts whose ends are this close are joined
 COUPLE_M = 2.5          # m: a chain's end this close to another chain meets it and is held to its height (a slip road's

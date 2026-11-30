@@ -4956,15 +4956,18 @@ class _Planner:
 
             def solve_stage():
                 nonlocal remaining_work
-                work = _cw.ROUNDS * (sum(len(d["t"]) for d in d_) + len(cp))
-                if work > remaining_work:
+                work_per_round = sum(len(d["t"]) for d in d_) + len(cp)
+                reservation = _cw.ROUNDS * work_per_round
+                if reservation > remaining_work:
                     raise _cw.SolveFailure(f"carriageway level {L}: region work limit "
-                                           f"({work} required, {remaining_work} remaining)")
-                remaining_work -= work
+                                           f"({reservation} required, {remaining_work} remaining)")
+                info = {}
                 try:
-                    return _cw.solve(d_, cp, rounds=_cw.ROUNDS)
+                    profiles = _cw.solve(d_, cp, rounds=_cw.ROUNDS, diagnostics=info)
                 except _cw.SolveFailure as e:
                     raise _cw.SolveFailure(f"carriageway level {L}: {e}") from e
+                remaining_work -= info["rounds"] * work_per_round
+                return profiles
 
             if mine:
                 pre = solve_stage()

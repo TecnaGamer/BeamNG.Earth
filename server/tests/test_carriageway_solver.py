@@ -209,24 +209,58 @@ class GradingConsumerTest(legacy.StackTest):
                     self.read_failed_road(self.planner(root))
                 self.assertEqual(solve.call_count, 2)
 
+    def chain(self, start, end, bridge):
+        line = np.array([start, end], np.float64)
+        key = ("b" if bridge else "g", *start, *end)
+        part = (key, line, bridge, "motorway", None, float(bridge), 4.)
+        return [part], [(0, False)]
+
+    def test_tied_stage_refunds_preliminary_rounds(self):
+        # Two same-level decks cross midway. The final call adds a clearance coupling.
+        for samples, over_budget in [(12_150, False), (20_000, True)]:
+            half_span = (samples // 2 - 1) * cw.STEP_M / 2
+            chains = [self.chain((-half_span, 0), (half_span, 0), True),
+                      self.chain((0, -half_span), (0, half_span), True)]
+            with self.subTest(samples=samples), tempfile.TemporaryDirectory() as root:
+                planner = self.planner(root)
+                planner.elev = planner.elev_raw
+                with mock.patch.object(planner, "_cell_enu", return_value={"bridges": [], "ground": []}), \
+                        mock.patch.object(cw, "solve", wraps=cw.solve) as solve:
+                    if over_budget:
+                        # The preliminary reservation fits exactly. Even one added coupling exceeds the cap.
+                        with self.assertRaisesRegex(cw.SolveFailure, "region work limit"):
+                            planner._cw_cluster_solve(chains)
+                        self.assertEqual(solve.call_count, 1)
+                    else:
+                        profiles = planner._cw_cluster_solve(chains)
+                        self.assertEqual(sum(len(z) for xy, z in profiles.values()), samples)
+                        self.assertEqual(solve.call_count, 2)
+                        final_rounds = solve.call_args.kwargs["diagnostics"]["rounds"]
+                        self.assertGreater(final_rounds, 0)
+                        self.assertLess(final_rounds, cw.ROUNDS)
+                    self.assertEqual(solve.call_args_list[0].kwargs["diagnostics"]["rounds"], 0)
+
     def test_region_work_limit_is_inclusive_and_cumulative(self):
-        # Two independent levels, each a three-sample chain. Only the second exceeds a
-        # budget one unit below the total. A budget below the first skips the native solve entirely.
-        chains = []
-        for y, bridge in [(0., False), (100., True)]:
-            line = np.array([[0., y], [8., y]])
-            part = (("b" if bridge else "g", 0., y, 8., y), line, bridge, "motorway", str(y), float(bridge), 4.)
-            chains.append(([part], [(0, False)]))
-        cost = 3 * cw.ROUNDS
+        # Six ground samples and a junction, then seven independent bridge samples.
+        chains = [self.chain((0, 0), (8, 0), False), self.chain((8, 0), (16, 0), False),
+                  self.chain((0, 100), (24, 100), True)]
+
+        def solve_level(data, couplings, *, rounds, diagnostics):
+            diagnostics["rounds"] = 2 if couplings else rounds
+            return [d["t"] for d in data]
+
+        reservation = 7 * cw.ROUNDS
+        ground_charge = 7 * 2
         with tempfile.TemporaryDirectory() as root:
             planner = self.planner(root)
             planner.elev = planner.elev_raw
             with mock.patch.object(planner, "_cell_enu", return_value={"bridges": [], "ground": []}):
-                for budget, calls in [(cost - 1, 0), (2 * cost - 1, 1), (2 * cost, 2)]:
+                for budget, calls in [(reservation - 1, 0), (ground_charge + reservation - 1, 1),
+                                      (ground_charge + reservation, 2)]:
                     with self.subTest(budget=budget), mock.patch.object(cw, "REGION_WORK_LIMIT", budget), \
-                            mock.patch.object(cw, "solve", wraps=cw.solve) as solve:
+                            mock.patch.object(cw, "solve", side_effect=solve_level) as solve:
                         if calls == 2:
-                            self.assertEqual(len(planner._cw_cluster_solve(chains)), 2)
+                            self.assertEqual(len(planner._cw_cluster_solve(chains)), len(chains))
                         else:
                             with self.assertRaisesRegex(cw.SolveFailure, "region work limit"):
                                 planner._cw_cluster_solve(chains)

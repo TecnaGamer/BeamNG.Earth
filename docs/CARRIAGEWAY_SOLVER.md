@@ -45,8 +45,15 @@ inputs were complete, it shares a failed-region marker with other workers for th
 
 The region work cap is 3,000,000 units. Before each stage solve, including each
 preliminary solve to order decks, grading reserves 150 units per sample and per
-coupling. A stage that exceeds the remaining allowance fails before native setup.
-This conservative estimate charges every stage its full iteration allowance.
+coupling in that call. A reservation that exceeds the remaining allowance fails
+before native setup. After a solve, grading charges only the native iteration
+count times that call's sample and coupling count. A banded solve reports zero
+iterations. The final solve includes any clearance couplings added after ordering.
+
+The recorded shared-junction benchmark has 12,150 samples and 149 couplings. It
+reserves 1,844,850 units and uses 73,794 in six iterations. A preliminary solve
+of that size taking six iterations would leave 2,926,206 units for the final
+solve and later stages.
 
 ## Reproduction
 
