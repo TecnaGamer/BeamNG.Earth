@@ -77,13 +77,14 @@ The map gives these; the solve must meet every one exactly (#119).
 **Away from structures a road lies on the ground.** The user: "earthworks are to meet non ground layers" (#119).
 
 **The shoulders that fit** (`grade3d.shoulders`, step 10, #161). The user: "reconstruct where a shoulder is even possible, and skip adding shoulder where it isn't". After the solve, each side has its own shoulder (the user's two choices on #161).
-- Outside its travel lanes a road has a band on each side out to its half width (`Member.half`). The band holds a paved shoulder or edge strip, parking, the flat verge, a sidewalk; a track has its ballast.
+- Outside its travel lanes a road has a band on each side out to the half width it is built to (`shoulders.built`: `Member.core`, a road on the ground's graded core, else `Member.half`). The band holds a paved shoulder or edge strip, parking, the flat verge, a sidewalk; a track has its ballast.
 - **The band fits as far out as nothing else holds that place at its height.** Going out from its travel edge square to its line, it may meet another road's or track's travel lanes where the two hold the same height:
   - a deck holds its slab under its road and its headroom over it;
   - a tunnel holds its headroom and its roof;
   - a road or a track on the ground holds the earth under it as well, except a tube bored under it below its roof.
 - A deck that clears the road beside it does not hold it. A road's band under a deck, or a deck's band over a road, stays whole.
 - **Where they meet,** the room between the two travel edges is shared by the two bands, each in proportion to its own width.
+- **Two roads on the ground at other levels** (more than `WALL_CUT_M` apart in height) meet at a wall. The wall's band behind its face (`shoulders.wall_band`: `WALL_FLAT_M + WALL_T_M`, the ground flat at the lower road's level, then its climb) is the lower road's. It is kept whole, and the two bands share the rest of the room. With less room than the band, neither has a band and the wall stands over their lanes alike. The user's choice on #169, "Wall in lower road's band": the higher road's asphalt had run over the wall's top, a 15 cm ledge before a 2 m drop. At Bowker, motorway aa8443a9 at 4.2 m was drawn 8.11 m out from its centre, beside one at 1.9 m, while its own level ended at 7.25 m.
 - **A road's own path, where it goes on, never cuts its band.** Within the two half widths along the path, the next way's lanes are its own road's. Another path, or the same path further along (a hairpin's other leg), does cut it.
 - Where a height is unknown, the band is whole.
 - **Measured at the 30 drivability sites** (#161) before the fit, away from junctions:
@@ -91,10 +92,27 @@ The map gives these; the solve must meet every one exactly (#119).
   - roads beside tracks, 1.9 km (Mount Henry's rail deck in the median: 0.1–2.7 m of room for 3 m);
   - roads beside roads at another level, 3.8 km;
   - town streets side by side, 9.5 km.
-- `cell_profiles` gives each piece its half widths left and right of its own direction (`edges`); the grader reads them with `_shape_edges_at`, as it reads heights with `_shape_at`.
+- **What the builders read is each side's narrowing,** not an edge. `cell_profiles` gives each piece, left and right of its own direction, what its band is narrowed by (`shoulders.narrowing`: built less the edge). The grader reads it with `_shape_narrow_at`, as it reads heights with `_shape_at`.
+  - Each builder takes the narrowing off the width it builds.
+  - Why: two cells can disagree on one road's width. At Torbole one way is 8.6 m wide in one cell and 10 m in the next. The solve's member is one copy's, along the whole region. With an edge, the 10 m road lost 0.7 m with nothing beside it.
 - **The builders, one group per PR:**
-  - **Decks** (`roads.DECK_EDGES_HOOK`, `deck_cut_fn`, `_deck_body`): the slab, its parapets and its sidewalks follow each side's edge. The lanes and their lines stay on the road's own line. A deck part narrowed on a side keeps no shared junction surface, as a tapered or shifted part does not. Mount Henry's freeway decks lose 2.3 and 2.9 m of their 3 m on the side the rail deck is on, along their whole length.
-  - Still to come: the tunnels' tubes, the grading's cores and level walls, and the painted carriageway.
+  - **Decks** (`roads.NARROW_HOOK`, `cut_fn`, `_deck_body`): the slab, its parapets and its sidewalks follow each side's edge. The lanes and their lines stay on the road's own line. A deck part narrowed on a side keeps no shared junction surface, as a tapered or shifted part does not. Mount Henry's freeway decks lose 2.3 and 2.9 m of their 3 m on the side the rail deck is on, along their whole length.
+  - **Level walls** (`grading.level_boundary`, `level_walls`, `_Planner._plan_edges`; `roads._level_faces`): two roads side by side at other levels meet at the lower road's edge as built, each road's core less its narrowing. The wall's band behind it is the lower road's too; the higher road's ground starts at the band's back, where its fall is (#169). Where they overlap all the same, the lower road's edge and band stand as deep in the higher road's edge as its edge in theirs. It was the line as deep in one carriageway as in the other: a road mapped wide put it in the other road's lanes.
+    - A level wall's top reaches over its band and no further (`retaining_walls`): it had run on over the higher road's asphalt.
+    - The 30 sites have the same level-wall faces as before (Storrow / Mass Ave has 4 more), moved by 0 to 0.96 m on average per site.
+    - Bowker: the overpass approach, mapped 24.4 m wide with 3.3 m of lanes each side, runs 6.6 m over Storrow Drive's motorway, 7.2 m from its line. The wall stood 3.0 m from the motorway's centre, 5 m into its 8 m of lanes. It now stands at 7.56 m, where their lanes overlap in plan.
+    - Storrow / Mass Ave: beside a trunk mapped 30.5 m wide, the wall stood on the lower trunk's centre line. It now stands at 4.05 m, outside its 2.5 m of lanes.
+  - **The carriageway on the ground** (`roads.cut_fn`, `cut_line`): the user's decision on Bowker, "Paint first, then merge".
+    - Each side of the carriageway is cut by its narrowing less the band's part outside the carriageway (the core's flat verge past it). A deck has no verge, so its cut is the whole narrowing. The line moves by half the difference of the two cuts, and the half width shrinks by half their sum.
+    - On the ground each side is also cut to where the grading ends the road's own ground (`grading._ground_ends`, read by `_narrow_hook`). Every `Plan.cut` line means that: a level wall's face, the higher road's fall behind the wall's band, a cutting's wall, an abutment's. The paint, the walls and drivability read the very line the terrain is laid to. The grading's line holds per 4 m plan segment, and the solve's edge can change several metres within that: at Bowker 64dc338c the drawn edge stood 1.9 m past the ground's line.
+    - The cut is drawn in the ground's physics paint (`surface.paint_roads`), its photo paint (`paintlist._build_roads`), and the dirt and gravel strips (`_surface_pieces`) and other carriageway ribbons (`build_tile`).
+    - A paint part drawn with the fit is cached apart from one drawn without it (`roads.fit_known`).
+    - Drivability lays each side's wheel track 0.8 m inside that side's drawn edge.
+    - A cut side's gutter, curb and sidewalks follow its drawn edge (`roads.extras`). Its edge line stays where it was
+      until the cut reaches it, then keeps `EDGE_LINE`'s inset from the drawn edge. The centre and lane lines stay.
+    - Each caller asks only for the segments it draws (a tile, a painted square and 40 m round it, a drivability
+      site): a long road's whole line had the solve read in every cell it runs through.
+  - Still to come: the tunnels' tubes and the grading's cores.
 
 ### How the build realises the solve
 

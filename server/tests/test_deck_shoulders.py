@@ -1,5 +1,5 @@
 """A deck's slab, parapets and sidewalks follow each side's shoulder where it fits after the solve (#161: "build
-shoulders only where they fit"; roads.deck_cut_fn, _deck_body, _deck_ws), its lanes and their lines on its own line."""
+shoulders only where they fit"; roads.cut_fn, _deck_body, _deck_ws), its lanes and their lines on its own line."""
 import sys
 import unittest
 from pathlib import Path
@@ -52,17 +52,17 @@ class DeckShouldersTest(unittest.TestCase):
         self.assertTrue(np.allclose(body[:, 1], -0.75))
 
     def test_no_cut_where_the_solve_fits_the_whole_shoulder(self):
-        hook = roads.DECK_EDGES_HOOK
+        hook = roads.NARROW_HOOK
         try:
-            roads.DECK_EDGES_HOOK = lambda frame, lines, fids: [(np.full(len(ln), 9.0), np.full(len(ln), 9.0))
-                                                                for ln in lines]
-            self.assertIsNone(roads.deck_cut_fn(None)("d", _deck()[1], _deck()[2]))
-            roads.DECK_EDGES_HOOK = lambda frame, lines, fids: [(np.full(len(ln), 9.0), np.full(len(ln), 6.5))
-                                                                for ln in lines]
-            cl, cr = roads.deck_cut_fn(None)("d", _deck()[1], _deck()[2])
+            roads.NARROW_HOOK = lambda frame, lines, fids, deck: [(np.zeros(len(ln)), np.zeros(len(ln)))
+                                                                 for ln in lines]
+            self.assertIsNone(roads.cut_fn(None, True)("d", _deck()[1], _deck()[2]))
+            roads.NARROW_HOOK = lambda frame, lines, fids, deck: [(np.zeros(len(ln)), np.full(len(ln), 2.5))
+                                                                 for ln in lines]
+            cl, cr = roads.cut_fn(None, True)("d", _deck()[1], _deck()[2])
             self.assertTrue(np.allclose(cl, 0.0) and np.allclose(cr, 2.5))
         finally:
-            roads.DECK_EDGES_HOOK = hook
+            roads.NARROW_HOOK = hook
 
 
 if __name__ == "__main__":

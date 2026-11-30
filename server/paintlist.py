@@ -480,7 +480,8 @@ def _build_roads(s, g, omit_v3=False):
     y1: the squares' bounds rounded out to BOUNDS_ROUND_M, group(); earthfast.PaintRoads): each feature once (its first
     copy in the cells' order, whether in the group or not, as the per-square loop's), its ground parts placed
     (roads.placement_context of all the cells) in the frame's metres, tapered half widths per vertex (each joint's taper
-    from its own cell: roads.joint_desc), its box; and the gores' paved wedges (surface._gore_fills of the roads within
+    from its own cell: roads.joint_desc), each side narrowed where its shoulder does not fit (roads.cut_fn, #161: the
+    line moved, the half width per vertex), its box; and the gores' paved wedges (surface._gore_fills of the roads within
     300 m of the group: the per-square loop's within 300 m of the square, a subset). A feature the group's box test
     leaves out fails every square's of the group (the square lies inside it): the same segments, in the same order and
     with the same road numbers, as the per-square loop's. (Whole cells were made at first: a far square of 1-2 km
@@ -499,6 +500,7 @@ def _build_roads(s, g, omit_v3=False):
 
         def taper_of(f):
             return roadsmod.road_tapers(f, urban_fn, widths)
+        cut_of = roadsmod.cut_fn(frame, False)
         for feats in feats_list:
             if feats is None or len(feats) == 0:
                 continue
@@ -528,14 +530,18 @@ def _build_roads(s, g, omit_v3=False):
                     if tp is None:
                         tp = roadsmod.joint_desc(copies.get(fid, [(feats, i)]), taper_of)
                     ws = roadsmod.taper_widths(sp.width, tp, ring[:, 0], ring[:, 1])
+                    hw = None if ws is None else np.asarray(ws / 2 + sf.PHOTO_ROAD_EDGE_M, np.float64)
+                    cut = cut_of(fid, sp, np.c_[e, n], (g[0] - sf.CUT_REACH_M, g[1] - sf.CUT_REACH_M,
+                                                        g[2] + sf.CUT_REACH_M, g[3] + sf.CUT_REACH_M))
+                    if cut is not None:
+                        moved, take = roadsmod.cut_line(np.c_[e, n, np.zeros(len(e))], cut)
+                        e, n = moved[:, 0], moved[:, 1]
+                        hw = (np.full(len(e), sp.width / 2 + sf.PHOTO_ROAD_EDGE_M) if hw is None else hw) - take
                     v.append(np.c_[e, n])
-                    if ws is None:
-                        hp.append(np.full(len(e), np.nan))
-                    else:
-                        hp.append(np.asarray(ws / 2 + sf.PHOTO_ROAD_EDGE_M, np.float64))
+                    hp.append(np.full(len(e), np.nan) if hw is None else hw)
                     ring_off.append(ring_off[-1] + len(e))
                     ring_kind.append(kinds.index(kname))
-                    ring_taper.append(ws is not None)
+                    ring_taper.append(hw is not None)
                     ring_ghost.append(ghost)
                 feat_ring.append(len(ring_kind))
                 feat_box.append(box[i])
@@ -695,5 +701,8 @@ def road_segments(frame, x0, y0, size, w, h, roads, urban=None, widths=None, omi
     s = cell_set(frame, list(roads or ()), (), urban, widths)
     v = s.view(roads, ())
     g = group(x0, y0, size)
-    part = s.part(("other_roads" if omit_v3 else "roads",) + g, lambda: _build_roads(v, g, omit_v3))
+    # (a part drawn with the 3D solve's shoulders, roads.cut_fn, is not one drawn without them: a process without a
+    # plan store paints the map's widths)
+    fit = ("fit",) if roadsmod.fit_known() else ()
+    part = s.part(("other_roads" if omit_v3 else "roads",) + fit + g, lambda: _build_roads(v, g, omit_v3))
     return part.segments(float(x0), float(y0), float(size), int(w), int(h))

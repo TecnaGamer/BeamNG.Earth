@@ -1830,34 +1830,49 @@ class RetainingWallTest(unittest.TestCase):
     def test_a_wall_where_two_roads_at_other_levels_meet(self):
         """A primary dug 6 m beside a residential street whose line runs 6.3 m from its own (Popoli's SR17 and Via
         Edoardo Corti, their carriageways overlapping in plan): the wall's face on the line the grading puts between
-        them (grading.level_boundary), on the primary's painted carriageway, its top at the street's level (its edge on
-        it: no 4 m cap, concrete behind the coping) over the band and the climb behind. Before: none, its face past the
-        primary's own edge stood on the street's carriageway, "another road comes in"."""
+        them (grading.level_boundary), on the primary's painted carriageway, its top at the street's level (no 4 m cap,
+        concrete behind the coping) over the band and the climb behind it and no further: the street's ground and
+        carriageway start there (the user's choice on #169, "Wall in lower road's band": the top had run on over the
+        street's asphalt). Before: none, its face past the primary's own edge stood on the street's carriageway,
+        "another road comes in". Each road as built: its whole core where the 3D solve has none, or that less what its
+        shoulders narrow it by (roads.NARROW_HOOK, #161: their travel lanes overlap 0.3 m in plan, so no band between
+        them, the primary's edge and its wall's band against the street's edge, as deep in the one's lanes as in the
+        other's)."""
         import grading
-        prim = roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        prim =roads.road_specs(features([[(0.0, 0.0), (200.0, 0.0)]], ["primary"]), None)[0]
         res = roads.road_specs(features([[(0.0, 6.3), (200.0, 6.3)]], ["residential"]), None)[0]
         rh, h = grading.plan_halves(prim)
-        rh_o, h_o = grading.plan_halves(res)
-        line = float(grading.level_boundary(6.3, rh, h, rh_o, h_o, 6.0)[0])
-        self.assertLess(line, rh)           # (the carriageways overlap: the face on the primary's)
+        _rh_o, h_o = grading.plan_halves(res)
+        lane, lane_o = roads.travel_width(prim) / 2, roads.travel_width(res) / 2
         x = np.arange(0.0, 201.0, 5.0)
         pts = np.c_[x, np.zeros(len(x)), np.zeros(len(x))]
         pts_r = np.c_[x, np.full(len(x), 6.3), np.full(len(x), 6.0)]
-        climb = line + grading.WALL_FLAT_M
+        narrowed = {"p": (h - lane, 0.0), "r": (0.0, h_o - lane_o)}     # (left: +y, right: -y, along x)
 
-        def elev(la, lo):           # (the grading's ground: the primary's, flat on behind the line, then the street's)
-            _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
-            return np.clip((np.asarray(n) - climb) / grading.WALL_T_M, 0.0, 1.0) * 6.0
-        ws = [w for w in roads.retaining_walls(FRAME, [("p", prim, pts, LON), ("r", res, pts_r, LON)], elev,
-                                               (0.0, -128.0, 256.0, 128.0)) if "base" in w]
-        mine = [w for w in ws if (np.asarray(w["base"])[:, 1] > 0).all() and (np.asarray(w["toward"])[:, 1] < 0).all()]
-        self.assertTrue(mine, "a wall on the primary's street side")
-        w = max(mine, key=lambda w: len(w["base"]))
-        mid = len(w["base"]) // 2
-        self.assertAlmostEqual(float(w["base"][mid, 1]), line, delta=0.05)
-        self.assertGreaterEqual(float(w["top"][mid]), 6.0)
-        self.assertGreaterEqual(float(w["thick"][mid]), grading.WALL_FLAT_M + grading.WALL_T_M)
-        self.assertTrue(w.get("carries"))
+        def hook(frame, lines, fids, deck):
+            return [tuple(np.full(len(ln), v) for v in narrowed[f]) for ln, f in zip(lines, fids)]
+        for built, edge, edge_o in ((None, h, h_o), (hook, lane, lane_o)):
+            line = float(grading.level_boundary(6.3, edge, h, edge_o, h_o, 6.0)[0])
+            self.assertLess(line, rh)           # (the carriageways overlap: the face on the primary's)
+            climb = line + grading.WALL_FLAT_M
+
+            def elev(la, lo):       # (the grading's ground: the primary's, flat on behind the line, then the street's)
+                _e, n, _ = FRAME.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(np.shape(la)))
+                return np.clip((np.asarray(n) - climb) / grading.WALL_T_M, 0.0, 1.0) * 6.0
+            with mock.patch.object(roads, "NARROW_HOOK", built):
+                ws = [w for w in roads.retaining_walls(FRAME, [("p", prim, pts, LON), ("r", res, pts_r, LON)], elev,
+                                                       (0.0, -128.0, 256.0, 128.0)) if "base" in w]
+            mine = [w for w in ws if (np.asarray(w["base"])[:, 1] > 0).all()
+                    and (np.asarray(w["toward"])[:, 1] < 0).all()]
+            self.assertTrue(mine, "a wall on the primary's street side")
+            w = max(mine, key=lambda w: len(w["base"]))
+            mid = len(w["base"]) // 2
+            self.assertAlmostEqual(float(w["base"][mid, 1]), line, delta=0.05)
+            self.assertGreaterEqual(float(w["top"][mid]), 6.0)
+            self.assertAlmostEqual(float(w["thick"][mid]), band, delta=1e-9)      # (the band, not the street past it)
+            self.assertTrue(w.get("carries"))
+        self.assertAlmostEqual(line, (6.3 + lane + band - lane_o) / 2 - band, delta=1e-9)
 
     def test_a_cutting_under_a_deck_is_walled_up_to_its_underside(self):
         """A road in a cutting 8 m deep with a deck across it 8 m over the road (Assaku: Tartu mnt over Jarve tee, whose

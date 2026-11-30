@@ -6164,14 +6164,17 @@ def section_lines(ex, feats, i, spec, pts, frame, lon, left_hand, country, ws):
 
 
 def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shift=None, defer_dashes=False, phase=0.,
-           lane_growth=None):
+           lane_growth=None, cut=None):
     """The sidewalk / gutter / marking polylines of one road: [(look dict with m / tl / p, width, pts)].
     pts: its centreline (k, 3) in the anchor frame (a whole ground part: its broken lines' dashes start their cycle at
     its start, so they meet across tiles); lon: its longitude; country: ISO code (markings.style: the country's line
     colours, widths and dash patterns; by longitude when unknown); osm: OpenStreetMap's lane tags of the road
     (railtags.LANE_COLUMNS: the lines lane by lane, markings.lane_plan); ws: its width at each point of pts where
     it tapers (taper_widths: its edges, curbs and lane lines follow); shift: its lines' shift (m, + left) at
-    each point at a merge or split (shift_at: its markings only). Pure."""
+    each point at a merge or split (shift_at: its markings only); cut: (left, right) per point of pts, m each side of its
+    carriageway is narrowed by where its shoulder does not fit (cut_fn, #161): its gutters, curbs and sidewalks on
+    that side follow, its edge line too where the cut reaches it (at its own place, or EDGE_LINE's inset in from the cut
+    edge, the nearer), its centre and lane lines stay. Pure."""
     import markings
     from europewalks import LOW_EDGE_HEIGHT
     out = []
@@ -6180,6 +6183,10 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     profile = roadmarkings.for_road(spec, country, lon)
     w, kind, urban, cls = spec[:4]
     wv = w if ws is None else np.asarray(ws, np.float64)     # (offsets: tapered; decisions: its width)
+
+    def half(side, base=None):      # (its half width on side, + left: base / 2, less that side's cut)
+        h = (wv if base is None else base) / 2
+        return h if cut is None else h - np.asarray(cut[0 if side > 0 else 1], np.float64)
     if kind not in BUILT:
         return out
     street = getattr(spec, "street", None)
@@ -6191,11 +6198,11 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             look = {**SIDEWALK, "side": side}
             if footway is not None:
                 look["footway"] = footway
-            out.append((look, width, offset_polyline(pts, side * (wv / 2 + setback + width / 2))))
+            out.append((look, width, offset_polyline(pts, side * (half(side) + setback + width / 2))))
             if not setback:
                 gutter = LOW_GUTTER if footway is not None and footway.height <= LOW_EDGE_HEIGHT else GUTTER
                 out.append(({**gutter, "side": side}, gutter["w"],
-                            offset_polyline(pts, side * (wv / 2 - gutter["w"] / 2))))
+                            offset_polyline(pts, side * (half(side) - gutter["w"] / 2))))
         ms = median_side(spec, left_hand)
         if ms is not None:
             # the median: a curbed band, lawn beyond it (two sidewalks back to back made a concrete strip, the user's
@@ -6204,14 +6211,14 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             # (each carriageway's half, a hair short of the middle: touching the other's carriageway where the gap
             # narrows, the band was cut away)
             band = max(0.3, mw / 2 - 0.15) if mw <= MEDIAN_SLAB_M else MEDIAN_CURB_W
-            out.append(({**SIDEWALK, "side": ms, "median": True}, band, offset_polyline(pts, ms * (wv / 2 + band / 2))))
+            out.append(({**SIDEWALK, "side": ms, "median": True}, band, offset_polyline(pts, ms * (half(ms) + band / 2))))
             if kind == "paved":     # a double yellow line along it (Boston Street, Mapillary 2026-10-17) ...
                 look = {"m": st.centre, "tl": CENTRE["tl"], "p": CENTRE["p"]}
                 # ... where centre lines are white one solid white edge line along the median's curb (PR #146)
                 for k in ((0,) if st.centre == "line_white" else (0, 1)):
                     out.append((look, st.w, offset_polyline(
-                        pts, ms * (wv / 2 - EDGE_LINE["inset"] - k * (st.w + st.double_gap)))))
-            out.append(({**GUTTER, "side": ms}, GUTTER["w"], offset_polyline(pts, ms * (wv / 2 - GUTTER["w"] / 2))))
+                        pts, ms * (half(ms) - EDGE_LINE["inset"] - k * (st.w + st.double_gap)))))
+            out.append(({**GUTTER, "side": ms}, GUTTER["w"], offset_polyline(pts, ms * (half(ms) - GUTTER["w"] / 2))))
     base = pts                              # (the asphalt's own line: its edge decal)
     if shift is not None:                   # (the markings from here on: shifted at a merge / split)
         pts = offset_polyline(pts, shift)
@@ -6254,7 +6261,7 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
         if kind == "paved" and not has_sidewalks(spec):
             dw = EDGE_DECAL["w"]
             for side in (1, -1):
-                line = offset_polyline(pts, side * (w / 2 + (EDGE_DECAL_AT - .5) * dw))
+                line = offset_polyline(pts, side * (half(side, w) + (EDGE_DECAL_AT - .5) * dw))
                 out.append(({**EDGE_DECAL, "side": side}, dw, line if side > 0 else line[::-1].copy()))
         return out
     # the driving width (a town street's parking lanes and a rural road's edge strips left out: three lanes on every
@@ -6343,7 +6350,7 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     if kind == "paved" and not has_sidewalks(spec):          # no curb: the asphalt's edge
         dw = EDGE_DECAL["w"]
         for side in (1, -1):
-            line = offset_polyline(base, side * (wv / 2 + (EDGE_DECAL_AT - 0.5) * dw))
+            line = offset_polyline(base, side * (half(side) + (EDGE_DECAL_AT - 0.5) * dw))
             # (u runs from the ribbon's left to its right: the road is on the right of the left side's, so the right
             # side's runs backwards)
             out.append(({**EDGE_DECAL, "side": side}, dw, line if side > 0 else line[::-1].copy()))
@@ -6363,13 +6370,13 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             inset = max(EDGE_LINE["inset"], edge_margin(spec, side)) if highway_shoulders(spec) else EDGE_LINE["inset"]
             mat = st.left_edge if (st.left_edge and spec.oneway and side == travel_left) else "line_white"
             mark("edge", mat, markings.MOTESFRI_EDGE_W if pair and side != travel_left else ew,
-                 offset_polyline(pts, side * (wv / 2 - inset)), epat, side=side)
+                 offset_polyline(pts, side * np.minimum(wv / 2 - inset, half(side) - EDGE_LINE["inset"])), epat, side=side)
     return out
     if has_sidewalks(spec):
         for side in walk_sides(spec, left_hand):
             out.append(({**SIDEWALK, "side": side}, spec.walk,
-                        offset_polyline(pts, side * (w / 2 + spec.walk / 2))))
-            out.append(({**GUTTER, "side": side}, GUTTER["w"], offset_polyline(pts, side * (w / 2 - GUTTER["w"] / 2))))
+                        offset_polyline(pts, side * (half(side, w) + spec.walk / 2))))
+            out.append(({**GUTTER, "side": side}, GUTTER["w"], offset_polyline(pts, side * (half(side, w) - GUTTER["w"] / 2))))
         ms = median_side(spec, left_hand)
         if ms is not None:
             # the median: a curbed band, lawn beyond it (two sidewalks back to back made a concrete strip, the user's
@@ -6378,14 +6385,14 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             # (each carriageway's half, a hair short of the middle: touching the other's carriageway where the gap
             # narrows, the band was cut away)
             band = max(0.3, mw / 2 - 0.15) if mw <= MEDIAN_SLAB_M else MEDIAN_CURB_W
-            out.append(({**SIDEWALK, "side": ms, "median": True}, band, offset_polyline(pts, ms * (w / 2 + band / 2))))
+            out.append(({**SIDEWALK, "side": ms, "median": True}, band, offset_polyline(pts, ms * (half(ms, w) + band / 2))))
             if kind == "paved":     # a double yellow line along it (Boston Street, Mapillary 2026-10-17) ...
                 look = {"m": centre_colour(lon), "tl": CENTRE["tl"], "p": CENTRE["p"]}
                 # ... outside the Americas one solid white edge line along the median's curb (PR #146)
                 for k in ((0,) if centre_colour(lon) == "line_white" else (0, 1)):
                     out.append((look, CENTRE["w"], offset_polyline(
-                        pts, ms * (w / 2 - EDGE_LINE["inset"] - 2 * k * CENTRE["gap"]))))
-            out.append(({**GUTTER, "side": ms}, GUTTER["w"], offset_polyline(pts, ms * (w / 2 - GUTTER["w"] / 2))))
+                        pts, ms * (half(ms, w) - EDGE_LINE["inset"] - 2 * k * CENTRE["gap"]))))
+            out.append(({**GUTTER, "side": ms}, GUTTER["w"], offset_polyline(pts, ms * (half(ms, w) - GUTTER["w"] / 2))))
     if kind == "paved" and cls in CENTRE_CLASSES and w >= 6.0 and not spec.oneway:   # no paint on cobbles
         if centre_colour(lon) == "line_white":
             # outside the Americas one broken white line (the Gotthard road on Mapillary, 2026-10-18: ours had the
@@ -6414,14 +6421,15 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
     if kind == "paved" and not has_sidewalks(spec):          # no curb: the asphalt's edge
         dw = EDGE_DECAL["w"]
         for side in (1, -1):
-            line = offset_polyline(pts, side * (w / 2 + (EDGE_DECAL_AT - 0.5) * dw))
+            line = offset_polyline(pts, side * (half(side, w) + (EDGE_DECAL_AT - 0.5) * dw))
             # (u runs from the ribbon's left to its right: the road is on the right of the left side's, so the right
             # side's runs backwards)
             out.append(({**EDGE_DECAL, "side": side}, dw, line if side > 0 else line[::-1].copy()))
     if kind == "paved" and (not urban or not has_sidewalks(spec)) and cls in EDGE_LINE_CLASSES:   # no curb: edge lines
         for side in (1, -1):
             inset = max(EDGE_LINE["inset"], edge_margin(spec, side)) if highway_shoulders(spec) else EDGE_LINE["inset"]
-            out.append((EDGE_LINE, EDGE_LINE["w"], offset_polyline(pts, side * (w / 2 - inset))))
+            out.append((EDGE_LINE, EDGE_LINE["w"], offset_polyline(pts, side * np.minimum(w / 2 - inset,
+                                                                                   half(side, w) - EDGE_LINE["inset"]))))
     return out
 
 
@@ -7149,19 +7157,33 @@ def _chunk(look, w, c):
     return out
 
 
-def _surface_pieces(look, width, line, box, ends=(True, True), s_off=0.0, s_len=None):
+def _surface_pieces(look, width, line, box, ends=(True, True), s_off=0.0, s_len=None, cut=None):
     """The carriageway chunks of `line` (k, 3) cut to box. A dirt or gravel strip (look "aspect", DIRT_LOOK) is rounded
     at its sharp bends first, the whole line (roadmesh.round_dirt_centerline, before the 12 m densify; every tile rounds
     the same arcs), and each chunk carries s0 / s1 (m along the line to its ends: the ruts run on across a tile's edge),
     slen (the line's length) and fends (ends: which of the line's ends are open, its strip fading out there:
     _strip_open_ends). From PR #455; the distance rides through the cut as a fourth column. s_off, s_len: a piece of a
     longer strip (strip_runs): its start's distance along the whole line and that line's length, so the ruts run on
-    across tiles whether or not a tile sees the cut. Pure."""
+    across tiles whether or not a tile sees the cut. cut: (left, right) per point of line, m each side is narrowed by
+    where its shoulder does not fit (cut_fn, #161), the strip's width per point ("ws") and its line moved; None: neither.
+    Pure."""
     line = np.asarray(line, np.float64)
     if not look.get("aspect") or len(line) < 2:
-        return [_chunk(look, width, c) for piece in clip_polyline(line, *box)
-                for c in split(densify(simplify(piece))) if len(c) >= 2]
-    rl = densify(roadmesh.round_dirt_centerline(simplify(line[:, :3]), float(width) / 2.0))
+        rl = line
+    else:
+        rl = densify(roadmesh.round_dirt_centerline(simplify(line[:, :3]), float(width) / 2.0))
+    ws = None
+    if cut is not None and len(line) >= 2:
+        rl, take = cut_line(rl[:, :3], (_bank_on(line, cut[0], rl)[0], _bank_on(line, cut[1], rl)[0]))
+        ws = float(width) - 2.0 * take
+
+    def chunk(c):
+        ch = _chunk(look, width, c)
+        if ws is not None:
+            ch["ws"] = [round(float(x), 3) for x in _bank_on(rl, ws, c)[0]]
+        return ch
+    if not look.get("aspect") or len(line) < 2:
+        return [chunk(c) for piece in clip_polyline(rl, *box) for c in split(densify(simplify(piece))) if len(c) >= 2]
     d = np.diff(rl[:, :2], axis=0)
     s = float(s_off) + np.r_[0.0, np.cumsum(dnp.hypot(d[:, 0], d[:, 1]))]
     slen = round(float(s[-1] if s_len is None else max(float(s_len), s[-1])), 2)
@@ -7170,7 +7192,7 @@ def _surface_pieces(look, width, line, box, ends=(True, True), s_off=0.0, s_len=
     for piece in clip_polyline(np.c_[rl, s], *box):
         for c in split(piece, DIRT_SPLIT):
             if len(c) >= 2:
-                ch = _chunk(look, width, c[:, :3])
+                ch = chunk(c[:, :3])
                 ch.update(s0=round(float(c[0, 3]), 3), s1=round(float(c[-1, 3]), 3), slen=slen, fends=fends)
                 out.append(ch)
     return out
@@ -7710,9 +7732,10 @@ DECK_Z_HOOK = None      # grading sets it (BNE_INTERCHANGE + carriageways): hook
                         # deck line, in the frame's up metres
 ROAD_CORE_HOOK = None   # grading sets it: hook(spec) -> half m of the road's graded core (grading.plan_halves): what the
                         # ground under a road is graded over, and so what a tunnel's arch cover is read under (_over_arches)
-DECK_EDGES_HOOK = None  # grading sets it (the 3D solve's shoulders, #161): hook(frame, lines, fids) -> [(left (k,), right (k,))
-                        # or None] per deck line: the half width the deck is built to on its left and right there (its
-                        # lanes and the band that fits: grade3d.shoulders), in the line's own direction
+NARROW_HOOK = None      # grading sets it (the 3D solve's shoulders, #161): hook(frame, lines, fids, deck) -> [(left (k,),
+                        # right (k,)) or None] per line of a deck (deck True) or of a road on the ground: m its band is
+                        # narrowed by on its left and right there (its band less what fits: grade3d.shoulders), in the
+                        # line's own direction, NaN where the solve has none
 TUNNEL_Z_HOOK = None    # grading sets it (BNE_SHAPES): hook(frame, lines, fids) -> [z (k,) or None] per tunnel line: the
                         # road's height its interchange's shape solved (TunnelProfiles._shaped), in the frame's up metres
 SHAPED_PORTALS = False      # grading sets it (the 3D solve, BNE_GRADE3D): a shaped tunnel's portals at the shape's height
@@ -11557,8 +11580,9 @@ def _on_carriageways(pts, others, gap):
 def _clear_depth(base, out, depth, others, own, skip=None):
     """Per point of a wall's face line base (k, 2): how far (up to depth (k,)) out from it along out (k, 2) stays off
     every other road's carriageway in others {fid: (centreline (m, 2), half width)} or a _Segs of them (less
-    WALL_OTHER_GAP_M); skip: roads' fids not counted (a wall where two roads at other levels meet: its top is the
-    higher one's edge, its face may stand on the lower one's own carriageway). Pure."""
+    WALL_OTHER_GAP_M); skip: roads' fids not counted (a wall where two roads at other levels meet: its top reaches the
+    higher one's edge, over the wall's band only, retaining_walls; its face may stand on the lower one's own
+    carriageway). Pure."""
     segs = others if isinstance(others, _Segs) else _Segs(others)
     steps = np.arange(0.5, float(np.max(depth)) + 0.51, 0.5)
     q = (base[:, None, :] + out[:, None, :] * steps[None, :, None]).reshape(-1, 2)
@@ -11923,11 +11947,13 @@ def hairpin_extra(frame, spec, xy):
     return None if ws is None else (ws - spec.width) / 2
 
 
-def _level_faces(info, roads, ground):
+def _level_faces(info, roads, ground, narrow_fn=None):
     """Per item of retaining_walls' info (a road's side: its sample line xy, the ground along it z, out_n, ..., fid at
     8): (the offset of the wall's face where another road beside it at another level meets it, NaN none; that road's
     fid per point, "" none), by grading.level_boundary on the graded ground: the line the grading's level_walls lays the
-    plans' ground to. Pure given ground."""
+    plans' ground to, from each road's edges as built: its core, less what the 3D solve's shoulders narrow it by
+    (narrow_fn(fid, its parts' lines) -> per part (m, 2) m left and right at their vertices, NaN where the solve has
+    none: NARROW_HOOK, #161; None: none). Pure given ground and narrow_fn."""
     import grading
     f64 = np.float64
     lines = []
@@ -11937,6 +11963,26 @@ def _level_faces(info, roads, ground):
             lines.append((fid, np.asarray(pts, f64)[:, :2], rh_o, h_o))
     halves = {fid: (rh_o, h_o) for fid, _l, rh_o, h_o in lines}
     near = grading.LevelLines([(f, ln, None) for f, ln, _r, _h in lines])
+    built = {}
+
+    def edges_of(f):            # [(line, (m, 2) its half widths as built)] of road f's parts (a deck or a tunnel between)
+        if f not in built:
+            h = halves[f][1]
+            parts = [ln for f_, ln, _r, _h in lines if f_ == f]
+            got = (narrow_fn(f, parts) if narrow_fn is not None else None) or [None] * len(parts)
+            built[f] = [(ln, np.full((len(ln), 2), h) if c is None else
+                         np.maximum(h - np.where(np.isfinite(c), np.maximum(c, 0.0), 0.0), 0.0))
+                        for ln, c in zip(parts, got)]
+        return built[f]
+
+    def edge_at(f, at, toward):     # (k,): road f's half width as built at its points at, on the side facing toward
+        best, w = np.full(len(at), np.inf), np.full(len(at), np.nan)
+        for ln, e in edges_of(f):
+            d = dnp.hypot(*(grading.nearest_on_line(at, ln)[0] - at).T)
+            b = d < best
+            if b.any():
+                best[b], w[b] = d[b], grading.edges_toward(ln, e, at[b], toward[b])
+        return w
     pairs = {}                  # per road (its two sides share a line): [(fid, signed offset (k,), nearest points)]
     asks = []
     for item in info:
@@ -11962,8 +12008,13 @@ def _level_faces(info, roads, ground):
             zq = np.full(len(xy), np.nan)
             zq[np.isfinite(off)] = zq_all[at[a0 + n_]:at[a0 + n_ + 1]]
             o = np.where(((q - xy) * out_n).sum(1) > 0.0, np.abs(off), np.nan)     # (this side's: across along out_n)
-            rh, h = halves[fid]
-            fc, _fall = grading.level_boundary(o, rh, h, *halves[f2], zq - z)
+            ok = np.isfinite(o)
+            if not ok.any():
+                continue
+            mine, theirs = np.full(len(xy), np.nan), np.full(len(xy), np.nan)
+            mine[ok] = edge_at(fid, xy[ok], xy[ok] + out_n[ok])
+            theirs[ok] = edge_at(f2, q[ok], xy[ok])
+            fc, _fall = grading.level_boundary(o, mine, halves[fid][1], theirs, halves[f2][1], zq - z)
             take = np.isfinite(fc) & ~(face <= fc)
             face[take] = fc[take]
             lfid[take] = f2
@@ -12038,7 +12089,12 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
     # level_walls gives the plans, the lower road's ground flat on behind it): the wall's face there, whatever its own
     # core's edge, on the lower road's carriageway or the higher one's (no other test of "another road comes in" for
     # that road: it is at another level). Per side: (face offset (k,) NaN none, the other road's fid per point)
-    level = _level_faces(info, roads, ground)
+    hook = NARROW_HOOK
+
+    def narrow_fn(f, parts):        # (the 3D solve's shoulders along road f's parts: grading._narrow_hook)
+        got = hook(frame, parts, [f] * len(parts), False) if hook is not None else None
+        return None if got is None else [None if g is None else np.stack(g, axis=1) for g in got]
+    level = _level_faces(info, roads, ground, narrow_fn)
     # the graded ground at the steps out from the road only where a wall or a parapet can stand: a side whose probe
     # finds no cutting (_wall_runs) and that gets no parapets has no use for them (most of a town's streets: 8 of 9 of
     # the ground lookups, 2026-10-25)
@@ -12162,6 +12218,10 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
                     m = at[sl] & (lfid[sl] == lf)
                     clear[m] = _clear_depth(base[m], out_n[sl][m], th[m], others, fid, (fid, lf))
                 th = np.minimum(th, clear)
+                # (where two roads at other levels meet, over its band and no further: the higher road's ground and
+                # carriageway start behind it, grading.level_boundary; the top had run on over the higher road's
+                # asphalt, a 15 cm ledge before the drop, Bowker, #169)
+                th = np.where(at[sl], np.minimum(th, grading.WALL_FLAT_M + grading.WALL_T_M), th)
                 # (no taller than that; under a deck up to its underside: no slope above the wall there to grade)
                 # (where two roads at other levels meet, up to the higher one: its edge is the top, no slope above)
                 cap = np.where(at[sl], np.inf, max_h)
@@ -12184,7 +12244,7 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
                             # the road: a minor road's cutting is stone, a piece has one look)
                             "concrete": concrete or bool(WALL_UNDER_DECK_ON and np.isfinite(floor[sl]).any())
                             or bool(at[sl].any()),
-                            # (where two roads at other levels meet the top carries the higher one's edge: concrete
+                            # (where two roads at other levels meet the top reaches the higher one's edge: concrete
                             # behind the coping, not soil, roadmesh._retaining_walls)
                             "carries": bool(at[sl].any()),
                             "rock": rural and tall,
@@ -12510,16 +12570,16 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
     chains found among the given cells (deck_heights; tests). context_m: surrounding decks to retain (default
     DECK_CONTEXT_M); furniture needs enough context to decide the next support of an owned wire span.
     sheet_marks: a list that gets deck_pads' skip (BNE_ROADSHAPE=sheet: _sheet_marks)."""
-    def marks_of(fid, spec, pts, lon, ws):
+    def marks_of(fid, spec, pts, lon, ws, cut=None):
         got = copies_of(cells).get(fid)
         if not got and fid in bseen:
             got = [bseen[fid][:2]]
         import lanesections
         tags = lane_tags(*got[0]) if got else None
         ex = extras(spec, pts, lon, left_hand, country, tags, ws, defer_dashes=True,
-                    phase=lanesections.phase(*got[0]) if got else 0.)
+                    phase=lanesections.phase(*got[0]) if got else 0., cut=cut)
         return section_lines(ex, *got[0], spec, pts, frame, lon, left_hand, country, ws) if got else ex
-    cut_of = deck_cut_fn(frame)                 # (each side's slab where its shoulder fits after the solve, #161)
+    cut_of = cut_fn(frame, True)                # (each side's slab where its shoulder fits after the solve, #161)
 
     if bridges is not None:
         margin = DECK_CONTEXT_M if context_m is None else float(context_m)
@@ -13147,32 +13207,69 @@ def _deck_frame(spec, walk):
     return float(spec.width) + wm * len(sides), wm / 2 * float(sum(sides))
 
 
-DECK_CUT_EPS_M = 0.01   # m: a side narrowed by less is not narrowed (deck_cut_fn)
+CUT_EPS_M = 0.01        # m: a side narrowed by less is not narrowed (cut_fn)
 
 
-def deck_cut_fn(frame):
-    """cut_of(fid, spec, pts (k, 2+)) -> (left (k,), right (k,)): m each side of deck part fid is narrowed by at each point
-    of its line pts, its carriageway's half width less the half width that fits there after the solve (DECK_EDGES_HOOK,
-    grade3d.shoulders: the user, #161, "build shoulders only where they fit"), or None where neither side is (no hook,
-    no solve of it)."""
-    def cut_of(fid, spec, pts):
-        hook = DECK_EDGES_HOOK
-        if hook is None:
+def fit_known():
+    """Whether this process reads the 3D solve's shoulders (NARROW_HOOK with a plan store): what cut_fn cuts depends on
+    it, so a cache of what is drawn from it keys on it (paintlist.road_segments)."""
+    return NARROW_HOOK is not None and NARROW_HOOK(None, [], [], False) is not None
+
+
+def cut_fn(frame, deck):
+    """cut_of(fid, spec, pts (k, 2+), box=None) -> (left (k,), right (k,)): m each side of the carriageway of road fid
+    (a deck part's,
+    deck True, or a ground part's) is narrowed by at each point of its line pts (frame ENU), or None where neither side
+    is (no hook, no solve of it). The user, #161: "build shoulders only where they fit". What the solve's shoulders
+    narrow its band by there (NARROW_HOOK, grade3d.shoulders), less the band's part outside the carriageway: none on a
+    deck (its band is its slab's half width), a ground road's core (ROAD_CORE_HOOK: grading.plan_halves, the flat verge
+    past its carriageway) less half its width."""
+    def cut_of(fid, spec, pts, box=None):
+        hook = NARROW_HOOK
+        if hook is None or (not deck and ROAD_CORE_HOOK is None):
             return None
-        got = hook(frame, [np.asarray(pts, np.float64)[:, :2]], [fid])
-        if not got or got[0] is None:
+        xy = np.asarray(pts, np.float64)[:, :2]
+        ask = np.ones(len(xy), bool)
+        if box is not None and len(xy) >= 2:
+            # (box: what the caller draws, (x0, y0, x1, y1) in the frame: only the segments reaching it are asked,
+            # both their ends, the rest no cut. A long road's whole line had the solve made of every cell it runs
+            # through, and a tile or a square drew a few metres of it)
+            a, b = xy[:-1], xy[1:]
+            seg = ((np.minimum(a[:, 0], b[:, 0]) <= box[2]) & (np.maximum(a[:, 0], b[:, 0]) >= box[0])
+                   & (np.minimum(a[:, 1], b[:, 1]) <= box[3]) & (np.maximum(a[:, 1], b[:, 1]) >= box[1]))
+            ask = np.zeros(len(xy), bool)
+            ask[:-1] |= seg
+            ask[1:] |= seg
+        idx = np.flatnonzero(ask)
+        runs = [r for r in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1) if len(r) >= 2]
+        if not runs:
             return None
-        half = float(spec.width) / 2
-        cl, cr = (np.where(np.isfinite(v), np.maximum(half - np.asarray(v, np.float64), 0.0), 0.0) for v in got[0])
-        if not ((cl > DECK_CUT_EPS_M).any() or (cr > DECK_CUT_EPS_M).any()):
+        got = hook(frame, [xy[r] for r in runs], [fid] * len(runs), deck)
+        if not got:
+            return None
+        out = 0.0 if deck else max(float(ROAD_CORE_HOOK(spec)) - float(spec.width) / 2, 0.0)
+        cl, cr = np.zeros(len(xy)), np.zeros(len(xy))
+        for r, g in zip(runs, got):
+            if g is not None:
+                for dst, v in ((cl, g[0]), (cr, g[1])):
+                    dst[r] = np.where(np.isfinite(v), np.maximum(np.asarray(v, np.float64) - out, 0.0), 0.0)
+        if not ((cl > CUT_EPS_M).any() or (cr > CUT_EPS_M).any()):
             return None
         return cl, cr
     return cut_of
 
 
+def cut_line(pts, cut):
+    """(the drawn centreline (k, 3), the half width taken off each side's (k,)) of a carriageway on its line pts (k, 3),
+    each side narrowed by cut ((left, right) per point of pts, cut_fn): the line moves by half the difference, the half
+    width by half the sum. Pure."""
+    cl, cr = (np.asarray(v, np.float64) for v in cut)
+    return offset_polyline(pts, (cr - cl) / 2.0), (cl + cr) / 2.0
+
+
 def _deck_body(spec, walk, pts, cut):
     """(the deck's drawn centreline (k, 3), its walks' offsets {side: (k,) or m}) of a deck part on its lanes' line pts
-    (k, 3): _deck_frame's, each side narrowed by cut ((left, right) per point of pts, deck_cut_fn; None: neither). The
+    (k, 3): _deck_frame's, each side narrowed by cut ((left, right) per point of pts, cut_fn; None: neither). The
     lanes and their lines stay on pts; the slab, its parapets and its sidewalks follow each side's edge."""
     dw, dc = _deck_frame(spec, walk)
     off = dc if cut is None else dc + (cut[1] - cut[0]) / 2.0
@@ -13859,7 +13956,7 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
     parapets ramp down there). walks: {fid: (sidewalk m, sides)} of the decks that carry sidewalks (deck_walks).
     shift_of(fid, pts): its lane lines' shift at each point (lane_shifts) or None. width_of(fid, pts): its carriageway's
     width at each point where it tapers into another deck (deck_width_fn) or None. cut_of(fid, spec, pts): what each side
-    of its slab is narrowed by where its shoulder does not fit (deck_cut_fn, #161) or None. shapes (BNE_ROADSHAPE=decks): per
+    of its slab is narrowed by where its shoulder does not fit (cut_fn, #161) or None. shapes (BNE_ROADSHAPE=decks): per
     deck its roadshape shape or None: a shaped deck's rows kept to the chord rule, its ends skewed and buried
     (_deck_shape_ends), no junction surface. sheet_marks (BNE_ROADSHAPE=sheet): a list that gets the forks' nodes round
     the tile, deck_pads' skip (_sheet_marks). profiled (BNE_ROADSHAPE=profile, P3b): the part ids at their chain's
@@ -13983,7 +14080,8 @@ def _deck_chunks(decks, exact, ground_fn=None, depths=None, walks=None, shift_of
         body, walks_off = _deck_body(spec, walks.get(fid), pts, cuts[i])
         lines = [({**_deck_look(spec), "deck": True}, dw, body)]
         ws = width_of(fid, pts) if width_of else None
-        ex = marks_of(fid, spec, pts, lon, ws) if marks_of else extras(spec, pts, lon, ws=ws, defer_dashes=True)
+        ex = marks_of(fid, spec, pts, lon, ws, cuts[i]) if marks_of else extras(spec, pts, lon, ws=ws, defer_dashes=True,
+                                                                            cut=cuts[i])
         for look, w, line in rampmerges.trim(fid, ex, layouts):
             if look["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"]):     # (no ground beside a deck)
                 lines.append((look, w, line))
@@ -14074,7 +14172,7 @@ def _deck_reach(decks, shifted, walks, width_of, sheet, exact, cuts=None, joints
     stations (earthfast deck_reach: s, reach left / right, flags), from the parts alone (in a canonical order), never
     from the tile's chunks: the two tiles either side of a seam agree on the cut row (seamprobe; per chunk, the median
     gaps' runs and the smoothing saw only their own side, 2 mm to 1.1 m steps). roadmesh.deck reads them (_reach_tag).
-    cuts: per part its sides' narrowing (deck_cut_fn) or None, as the chunks have it (_deck_body).
+    cuts: per part its sides' narrowing (cut_fn) or None, as the chunks have it (_deck_body).
     The gaps are measured from the edges as drawn: roadmesh.trim_overlaps' cuts on the stations (joints: the parts on a
     junction surface, roadmesh._junction_surfaces, not cut against each other: one group here); a branch's stations
     inside an exit's union (P2b, its "b" intervals: no slab of its own) face no median.
@@ -14619,6 +14717,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
     v3_on = v3 is not None and roadsurf3.ON
     if v3_on:
         v3["lane_memo"] = {}
+    ground_cut = cut_fn(frame, False)           # (each side of a carriageway where its shoulder fits, #161)
     for k_road, (fid, spec, pts, _) in enumerate(roads):
         # the carriageway painted into the ground (surface.photo_roads); a dirt or gravel road's strip over it
         # (DIRT_LOOK)
@@ -14632,19 +14731,28 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             for run, (cut0, cut1), s_off, s_len in strip_runs(pts, paved_segs):
                 # (cut at a paved carriageway: the strip ends there, not fading over the asphalt)
                 chunks.extend(_surface_pieces(look, spec.width, run, box,
-                                              (ends[0] and not cut0, ends[1] and not cut1), s_off, s_len))
+                                              (ends[0] and not cut0, ends[1] and not cut1), s_off, s_len,
+                                              ground_cut(fid, spec, run, near)))
             continue
         lanes = [(0.0, spec.width)]
         if look.get("strip"):                   # parallel strips across the width (see LOOK)
             n = max(1, int(round(spec.width / look["strip"])))
             sw = spec.width / n
             lanes = [((k + 0.5) * sw - spec.width / 2, sw) for k in range(n)]
+        cut = ground_cut(fid, spec, pts, near)
         for off, lw in lanes:
             line = pts if off == 0.0 else offset_polyline(pts, off)
+            ws = None
+            if cut is not None:                 # (each strip within the sides where they fit: cut_fn)
+                lo = np.maximum(off - lw / 2, -(spec.width / 2 - cut[1]))
+                hi = np.minimum(off + lw / 2, spec.width / 2 - cut[0])
+                line, ws = offset_polyline(pts, (lo + hi) / 2), np.maximum(hi - lo, 0.0)
             for piece in clip_polyline(line, *box):
                 for c in split(densify(simplify(piece))):
                     if len(c) >= 2:
                         ch = _chunk(look, lw, c)
+                        if ws is not None:
+                            ch["ws"] = [round(float(x), 3) for x in _bank_on(line, ws, c)[0]]
                         if v3_on and spec.cls in roadsurf3.V3_CLASSES and spec.kind == "paved":
                             # Retain the strip in its original order until its replacement succeeds.
                             ch["_v3_fallback"] = True
@@ -15033,7 +15141,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
         import lanesections
         phase = lanesections.phase(*seen[fid][:2]) if fid in seen else 0.
         ex = extras(spec, pts, lon, left_hand, line_country, lane_tags(*seen[fid][:2]) if fid in seen else None, ws,
-                    sh, defer_dashes=True, phase=phase) if fid not in jinternal or fid in whole else []    # inside a junction: none
+                    sh, defer_dashes=True, phase=phase, cut=ground_cut(fid, spec, pts, near)) \
+            if fid not in jinternal or fid in whole else []    # inside a junction: none
         if fid in jinternal:                    # (a through road's piece between two close junctions: its lines only)
             ex = [e for e in ex if e[0].get("kind")]
         if not ex:

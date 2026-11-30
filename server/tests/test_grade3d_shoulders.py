@@ -12,10 +12,10 @@ def _line(x0, y0, x1, y1, n=41):
     return np.stack([np.linspace(x0, x1, n), np.linspace(y0, y1, n)], axis=1)
 
 
-def _m(key, line, kind="ground", lane=4.0, half=6.0, level=0.0, cls="primary"):
+def _m(key, line, kind="ground", lane=4.0, half=6.0, level=0.0, cls="primary", core=None):
     rail = kind.startswith("rail")
     return Member(key, np.asarray(line, np.float64), kind, "rail" if rail else cls, None, level, half, None, None,
-                  lane=lane)
+                  lane=lane, core=core)
 
 
 def setup_function(_f):
@@ -65,12 +65,35 @@ def test_a_deck_beside_a_road_it_does_not_clear_shares_the_room():
     assert np.isclose(got["road"][1], 3.5 + gap * 1.5 / 3.5, atol=0.05), got
 
 
-def test_two_roads_on_the_ground_share_the_room_whatever_their_heights():
-    # (a road in a trench beside one on the ground: the higher one's ground cannot hang over the lower one's lanes)
+def test_two_roads_on_the_ground_within_a_walls_height_share_the_room():
+    # (a road 1 m under one beside it, less than grading.WALL_CUT_M: no wall, their bands share the room alike; the
+    # higher one's ground cannot hang over the lower one's lanes)
     ms = [_m("top", _line(-100, 0, 100, 0)), _m("trench", _line(-100, 10, 100, 10))]
-    got = _edges(ms, {"top": 10.0, "trench": 2.0})
+    got = _edges(ms, {"top": 10.0, "trench": 9.0})
     assert np.isclose(got["top"][0], 5.0, atol=0.05) and np.isclose(got["top"][1], 6.0), got
     assert np.isclose(got["trench"][1], 5.0, atol=0.05) and np.isclose(got["trench"][0], 6.0), got
+
+
+def test_the_lower_roads_wall_keeps_its_band_and_the_two_bands_share_the_rest():
+    # (the user's choice on #169, "Wall in lower road's band": 8 m apart in height, a wall between them; 4 m of room
+    # between their lanes, 1.8 m of it the wall's band, the rest shared by their 2 m bands alike)
+    wall = shoulders.wall_band()
+    ms = [_m("top", _line(-100, 0, 100, 0)), _m("trench", _line(-100, 12, 100, 12))]
+    got = _edges(ms, {"top": 10.0, "trench": 2.0})
+    rest = (12.0 - 8.0 - wall) / 2.0
+    assert np.isclose(got["top"][0], 4.0 + rest, atol=0.05) and np.isclose(got["top"][1], 6.0), got
+    assert np.isclose(got["trench"][1], 4.0 + rest, atol=0.05) and np.isclose(got["trench"][0], 6.0), got
+    # (less room than the wall: no band, their lanes whole here; the wall over them alike, grading.level_boundary)
+    ms = [_m("top", _line(-100, 0, 100, 0)), _m("trench", _line(-100, 9, 100, 9))]
+    got = _edges(ms, {"top": 10.0, "trench": 2.0})
+    assert np.isclose(got["top"][0], 4.0, atol=0.05) and np.isclose(got["trench"][1], 4.0, atol=0.05), got
+
+
+def test_a_road_on_the_ground_is_fitted_out_to_its_graded_core():
+    # (a town's street graded wider than its volume: its carriageway as a town's, grading.plan_halves)
+    ms = [_m("a", _line(-100, 0, 100, 0), half=6.0, core=7.5), _m("b", _line(-100, 13, 100, 13), half=6.0, core=7.5)]
+    got = _edges(ms, {"a": 10.0, "b": 10.0})
+    assert np.isclose(got["a"][1], 7.5) and np.isclose(got["a"][0], 6.5, atol=0.05), got
 
 
 def test_lanes_overlapping_at_one_level_leave_no_band_between_them():

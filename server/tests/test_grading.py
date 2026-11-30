@@ -1700,27 +1700,49 @@ class LevelWallsTest(unittest.TestCase):
         return [("ramp", low), ("link", high)]
 
     def test_neither_road_is_moved_by_the_other(self):
-        """Two carriageways overlapping in plan at heights no slope bridges in the room between them meet at one line
-        (as deep in the one as in the other, 6.075 m from the ramp's centre). Each road keeps its own ground on its own
-        side of it: the ramp's lanes up to the face, the link's from the face on to its far edge. Before, the ramp's
-        lanes (and its rank's hold) reached on past the face over the link's carriageway and the link road, on the
-        ground, was dug 7.3 m under itself at its own centre line (the survey's truth replay: 66 per mille of the roads'
-        points dug)."""
+        """Two carriageways overlapping in plan at heights no slope bridges in the room between them meet at one line:
+        the ramp's edge and its wall's band (grading's WALL_FLAT_M + WALL_T_M, its own: the user's choice on #169, "Wall
+        in lower road's band") against the link's edge, as deep in the one as in the other. Each road keeps its own
+        ground on its own side: the ramp's lanes up to the face and its level a grid step behind it, the link's from
+        the band's back on to its far edge. Before, the ramp's lanes (and its rank's hold) reached on past the face over
+        the link's carriageway and the link road, on the ground, was dug 7.3 m under itself at its own centre line (the
+        survey's truth replay: 66 per mille of the roads' points dug)."""
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
         plans = self._pair()
         self.assertEqual(grading.level_walls(plans, [None, None]), 2)
         low, high = plans[0][1], plans[1][1]
-        line = (9.3 + 7.0 - 4.15) / 2
+        line = (9.3 + 8.0 + band - 5.15) / 2 - band
         np.testing.assert_allclose(np.asarray(low.cut)[:, 0], line)            # (the link on its left)
         np.testing.assert_allclose(np.asarray(low.cut)[:, 1], 7.2)
         self.assertTrue(np.isnan(np.asarray(low.cut)[:, 3]).all())
-        np.testing.assert_allclose(np.asarray(high.cut)[:, 3], 9.3 - line)       # (its fall: the same line)
+        np.testing.assert_allclose(np.asarray(high.cut)[:, 3], 9.3 - line - band)  # (its fall: behind the band)
         self.assertTrue(np.isnan(np.asarray(high.cut)[:, 4]).all())
         y = np.arange(-6.0, 15.01, 0.25)
         z = grading.grade_points(np.full(len(y), 60.0), y, np.full(len(y), 7.2), [p for _f, p in plans], lift=0.0)
         ramp = (y <= line - 0.25) & (y >= -7.0)         # (the ramp's lanes: up to its face)
         self.assertLess(float(np.abs(z[ramp]).max()), 0.05, np.round(z, 2).tolist())
-        link = (y >= line + 0.75) & (y <= 9.3 + 4.15)   # (the link's lanes from the face on, a yield ramp past it)
+        flat = (y > line) & (y <= line + grading.WALL_FLAT_M - 0.25)    # (its level behind the face: the wall's top over it)
+        self.assertLess(float(np.abs(z[flat]).max()), 0.05, np.round(z, 2).tolist())
+        link = (y >= line + band + 0.75) & (y <= 9.3 + 4.15)   # (the link's lanes from the band's back, a yield ramp past)
         self.assertLess(float(np.abs(z[link] - 7.2).max()), 0.05, np.round(z, 2).tolist())
+
+    def test_the_line_is_the_lower_roads_edge_as_built(self):
+        """The 3D solve's shoulders share the room between the two roads' travel lanes (grade3d.shoulders, #161), the
+        ramp's wall's band kept whole in it (the user's choice on #169): the ramp's 6 m of lanes and 2 m band, the
+        link's 3.5 m and 1.65 m, 13 m apart, 3.5 m between their lanes, 1.7 m of it the bands'. The wall stands at the
+        ramp's edge as built and the link's ground ends at its own, the wall's band between them; with no edges given
+        each road is its whole core, the ramp's edge and band against the link's as deep in the one's as in the
+        other's."""
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        share = (3.5 - band) * 2.0 / 3.65
+        fitted = {0: (6.0 + share, 8.0), 1: (5.15, 3.5 + (3.5 - band) - share)}   # (left, right: the link on the left)
+        for edges, line in ((None, (13.0 + 8.0 + band - 5.15) / 2 - band), (lambda i: fitted[i], 6.0 + share)):
+            plans = self._pair(13.0)
+            got = None if edges is None else (lambda i, e=edges: np.tile(e(i), (len(plans[i][1].xy), 1)))
+            self.assertEqual(grading.level_walls(plans, [None, None], got), 2)
+            np.testing.assert_allclose(np.asarray(plans[0][1].cut)[:, 0], line)
+            np.testing.assert_allclose(np.asarray(plans[1][1].cut)[:, 3], 13.0 - line - band)
+        self.assertAlmostEqual(13.0 - (6.0 + share) - band, fitted[1][1])     # (the link's edge as built)
 
     def test_one_level_and_far_apart_unchanged(self):
         """The link 1.5 m over the ramp (one level: WALL_CUT_M), or 30 m from it (their grounds clear of each other): no
@@ -1733,13 +1755,15 @@ class LevelWallsTest(unittest.TestCase):
 
     def test_the_line_is_the_walls_one(self):
         """level_boundary, the grading's and the walls' (roads.retaining_walls) one line: from each road's centre, the
-        lower's face and the higher's fall at the same place, nothing at one level or apart."""
+        lower's face and the higher's fall behind the lower's wall band, nothing at one level or apart."""
+        band = grading.WALL_FLAT_M + grading.WALL_T_M
+        line = (9.3 + 7.0 + band - 4.15) / 2 - band
         face, fall = grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 7.2)
-        self.assertAlmostEqual(float(face), 6.075)
+        self.assertAlmostEqual(float(face), line)
         self.assertTrue(np.isnan(fall))
         face, fall = grading.level_boundary(9.3, 4.15, 5.15, 7.0, 8.0, -7.2)
         self.assertTrue(np.isnan(face))
-        self.assertAlmostEqual(float(fall), 9.3 - 6.075)
+        self.assertAlmostEqual(float(fall), 9.3 - line - band)
         self.assertTrue(np.isnan(grading.level_boundary(9.3, 7.0, 8.0, 4.15, 5.15, 1.5)).all())
         self.assertTrue(np.isnan(grading.level_boundary(30.0, 7.0, 8.0, 4.15, 5.15, 7.2)).all())
 

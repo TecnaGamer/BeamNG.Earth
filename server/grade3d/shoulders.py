@@ -2,12 +2,17 @@
 
     edges(network, pieces) -> [(left (k,), right (k,))]     per piece (outputs.pieces_on_paths' with their heights), the
                                                              half width it is built to on each side of its own line
+    narrowing(network, pieces) -> the same, m less than its whole band (built): what the build takes off each side
+
+The builders read the narrowing and take it off the width they build (grading._Planner._shape_narrow_at): a road
+whose cells disagree on its width (two copies of one way, 8.6 and 10 m at Torbole) loses only what another road takes,
+not the difference between the copies.
 
 A road is its travel lanes (Member.lane, the volume the solve keeps clear, #155) and, outside them on each side, a band
-out to its half width (Member.half: a paved shoulder or edge strip, parking, the flat verge, a sidewalk; a track's
-ballast). The user (#161): "reconstruct where a shoulder is even possible, and skip adding shoulder where it isn't",
-after the solve, each side its own. A band fits as far out from its travel edge as nothing else holds that place at its
-height:
+out to the half width it is built to (built: Member.core, else Member.half: a paved shoulder or edge strip, parking, the
+flat verge, a sidewalk; a road on the ground's graded core; a track's ballast). The user (#161): "reconstruct where a
+shoulder is even possible, and skip adding shoulder where it isn't", after the solve, each side its own. A band fits as
+far out from its travel edge as nothing else holds that place at its height:
 
 - going out from its travel edge square to its line, it meets another road's or track's travel lanes (_ray_capsule);
 - there the two hold the same height (_clash): a deck holds its slab under its road and its headroom over it, a tunnel
@@ -15,7 +20,12 @@ height:
   excepted). A deck that clears the road beside it does not hold it: a road's band under a deck, or a deck's over a road,
   stays whole;
 - the room between the two travel edges is then shared by the two bands in proportion to each one's own width (a band
-  that fits whole at its share leaves the other its own).
+  that fits whole at its share leaves the other its own). Two roads on the ground more than grading.WALL_CUT_M apart in
+  height meet at a wall (grading.level_boundary): its band behind the face (wall_band: the ground flat at the lower
+  one's level, then its climb to the higher one's) is the lower one's, kept whole, and the two bands share the rest of
+  the room; with less room than that, neither has a band and the wall stands over their lanes alike. The user's choice
+  on #169: "Wall in lower road's band", the shortfall shared in proportion, neither road's lanes taking it while room
+  exists (the higher road's asphalt had run over the wall's top, a 15 cm ledge before a 2 m drop, at Bowker).
 
 A road's own path (network.Path: its chain through its decks and tunnels and the ways that go on from it) does not cut
 its band where it goes on (within the two half widths of the point, along the path): only another path, or the same
@@ -94,6 +104,27 @@ def _clash(deck_a, tunnel_a, za, ha, da, deck_b, tunnel_b, zb, hb, db):
     return (a0 < b1) & (b0 < a1)
 
 
+def wall_band():
+    """m behind a wall's face that is the lower road's where two roads on the ground at other levels meet: the ground
+    flat at its level, then its climb (grading.WALL_FLAT_M + WALL_T_M: the grading kernel's band behind the face)."""
+    import grading
+    return float(grading.WALL_FLAT_M + grading.WALL_T_M)
+
+
+def built(m):
+    """The half width member m is built to where its band fits whole: its core's (Member.core, else Member.half), never
+    less than its lanes'."""
+    lane = float(m.lane if m.lane is not None else m.half)
+    return max(float(m.core if m.core is not None else m.half), lane)
+
+
+def narrowing(network, pieces):
+    """[(left (k,), right (k,))] per piece of pieces (as edges): m each side's band is narrowed by, built less the
+    edge."""
+    return [(built(network.members[pc[0]]) - left, built(network.members[pc[0]]) - right)
+            for pc, (left, right) in zip(pieces, edges(network, pieces))]
+
+
 def edges(network, pieces):
     """[(left (k,), right (k,))] per piece of pieces [(member, xy (k, 2), z (k,), path, s (k,))]: the half width it is
     built to on each side, its lanes' and its band's that fits (the module's rule)."""
@@ -101,12 +132,15 @@ def edges(network, pieces):
         return []
     mem = network.members
     lane = np.array([float(m.lane if m.lane is not None else m.half) for m in mem], np.float64)
-    half = np.maximum(np.array([float(m.half) for m in mem], np.float64), lane)
+    half = np.array([built(m) for m in mem], np.float64)
     band = half - lane
     head = np.array([_gsh.headroom(m) for m in mem], np.float64)
     depth = np.array([_depth(network, i) for i in range(len(mem))], np.float64)
     deck = np.array([m.kind in ("deck", "rail_deck") for m in mem], bool)
     tunnel = np.array([m.kind == "tunnel" for m in mem], bool)
+    ground = np.array([m.kind == "ground" for m in mem], bool)
+    import grading
+    wall, wall_cut = wall_band(), float(grading.WALL_CUT_M)
     # every piece's points, and its segments (each point to the next of its piece)
     P = np.concatenate([xy for _i, xy, _z, _p, _s in pieces])
     Z = np.concatenate([np.asarray(z, np.float64) for _i, _xy, z, _p, _s in pieces])
@@ -124,7 +158,7 @@ def edges(network, pieces):
     mid = (P[sa] + P[sb]) / 2
     seg_half = np.hypot(*(P[sb] - P[sa]).T) / 2
     tree = cKDTree(mid)
-    reach = lane[M] + band[M] + band.max() + lane.max() + seg_half.max()
+    reach = lane[M] + band[M] + band.max() + lane.max() + seg_half.max() + wall
     known = np.isfinite(Z)
     for c0 in range(0, len(P), 2048):
         rows = np.arange(c0, min(c0 + 2048, len(P)))
@@ -145,7 +179,7 @@ def edges(network, pieces):
         for col, side in ((0, 1.0), (1, -1.0)):
             u = _ray_capsule(P[k], side * N[k], P[a_], P[b_], lane[mb])
             gap = u - lane[ma]                                    # (travel edge to travel edge, along the ray)
-            near = gap < band[ma] + band[mb]
+            near = gap < band[ma] + band[mb] + np.where(ground[ma] & ground[mb], wall, 0.0)
             if not near.any():
                 continue
             kk, aa, bb, mm, uu, gg = k[near], a_[near], b_[near], mb[near], u[near], gap[near]
@@ -159,9 +193,14 @@ def edges(network, pieces):
                            depth[mm])
             if not clash.any():
                 continue
-            kk, gg, mm = kk[clash], gg[clash], mm[clash]
+            kk, gg, mm, dz = kk[clash], gg[clash], mm[clash], (zb - Z[kk])[clash]
+            # (a wall between two on the ground at other levels: its band, the lower one's, kept whole first, the rest
+            # of the room the two bands'; less room than the wall: no band, the wall over their lanes alike,
+            # grading.level_boundary)
+            walled = ground[M[kk]] & ground[mm] & (np.abs(dz) > wall_cut)
+            room = np.maximum(gg - np.where(walled, wall, 0.0), 0.0)
             na, nb = band[M[kk]], band[mm]
-            share = np.where(na + nb > 0.0, np.maximum(gg, 0.0) * na / np.where(na + nb > 0.0, na + nb, 1.0), 0.0)
+            share = np.where(na + nb > 0.0, room * na / np.where(na + nb > 0.0, na + nb, 1.0), 0.0)
             np.minimum.at(fit[:, col], kk, share)
     return _split(fit, M, lane, off)
 
