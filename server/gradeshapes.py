@@ -110,8 +110,9 @@ Member = namedtuple("Member", "key line kind cls kmh level half limit nodes held
 # ids) or None (not known: a track); held: a deck never raised (grading's UNDER_TUNNEL_FIXED: the map has the road
 # under it in a short tunnel), its chain at its ground and the roads under it dug, whatever its length; node_xy: where
 # each of its nodes lies ((connector id, x, y) frame ENU; None: not known), the place a join of its road is (_mapped_at);
-# lane: the half width of what drives on it (m): a road's carriageway, a track's train (TRAIN_HALF_M), its volume's
-# (grade3d.samples.strips, #155)
+# lane: the half width of what drives on it (m): a road's driving width (roads.lane_layout: its carriageway less its
+# shoulders, edge strips and parking lanes), a track's train (TRAIN_HALF_M); its volume's (grade3d.samples.volumes,
+# #155)
 
 PATHS = gradelaw.PATHS
 MINOR = {"residential", "service", "unclassified", "living_street", "road"}

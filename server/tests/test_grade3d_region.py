@@ -142,8 +142,8 @@ class _Cell:
         self.lock = threading.RLock()
 
     def _cell_enu(self, _k):
-        return {"ground": [], "ground_lane": [], "bridges": [], "rail_ground": [_line(0, 0, 100, 0)],
-                "rail_ground_ids": ["t1"],
+        return {"ground": [], "ground_lane": [], "bridges": [], "bridge_lane": [],
+                "rail_ground": [_line(0, 0, 100, 0)], "rail_ground_ids": ["t1"],
                 "rail_bridges": [_line(100, 0, 200, 0)], "rail_bridge_ids": ["t1"], "rail_bridge_levels": [1.0]}
 
     def _cell_nodes(self, _k):
@@ -171,7 +171,7 @@ class _LinkCell(_Cell):
     def _cell_enu(self, _k):
         return {"ground": [(_line(0, 0, 100, 0), 5.0, "motorway"), (_line(0, 10, 100, 10), 3.0, "motorway")],
                 "ground_ids": [("m", 0, 1.0, 1.0), ("l", 0, 1.0, 1.0)], "ground_link": [False, True],
-                "ground_lane": [4.0, 2.0], "bridges": []}
+                "ground_lane": [4.0, 2.0], "bridges": [], "bridge_lane": []}
 
     def _cell_nodes(self, _k):
         return {}

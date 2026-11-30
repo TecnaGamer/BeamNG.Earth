@@ -46,11 +46,19 @@ The map gives these; the solve must meet every one exactly (#119).
    - The headroom is the lower road's mapped `maxheight` where it has one. A car park aisle (`service=parking_aisle`, Overture's subclass `parking_aisle`) without a sign has a car's 2.3 m (the user, #135: car parks are signed 2.0–2.3 m). Otherwise 4.0 m for a road and 6.0 m for a track. Each gets a 0.15 m margin on top.
    - The structure is a deck's depth by its span, a rail deck's 1.68 m, or a tunnel's 1.0 m cover.
 3. **Roads are volumes.** The user (#155): "the proper way would be to have a volume width as the road tall 4 mt and check on intersection where the volume is violated that the intersection clear the given max height + deck height (so it creates a correct passable tunnel for car under that max height)".
-   - **The volume:** as wide as what drives on it (`Member.lane`: a road's carriageway, a track's train, 3.15 m), and as tall as its headroom (rule 2).
+   - **The volume:** as wide as what drives on it, and as tall as its headroom (rule 2). `Member.lane`: a road's driving width, its carriageway less its shoulders, edge strips and parking lanes (`roads.lane_layout`, the width its lanes are painted on and the AI drives); a track's train, 3.15 m.
    - **What is over what:** the map's levels (rule 2's order; the user: "if they are not on the same level"). Barcelona's trench is a road at `layer=-1` with its side streets at 0 and a bridge at 1.
    - **Where two volumes at two levels intersect in plan,** the upper clears the lower by its headroom and its structure, across the whole intersection (`samples.volumes`), not only where centre lines cross. As at a crossing, none where the map joins the two places too near to part them ("joined", "merge", "open").
    - **Two roads at one level get no constraint.** A rule of equal heights wherever two strips overlap at one level, tried first, was not the user's and contradicted the map: 25 of 30 drivability sites had a block with no answer, every portal or bridge end the map draws inside the other road's shoulders (the A5's underpass, 9 m from the motorway's line) was asked to be at its height (#155).
    - **Widths with shoulders** held twin tracks 3.4 m apart over each other wherever one was on its own bridge (Compiègne, 16 of 30 sites with no answer). A train's 3.15 m misses its twin.
+   - **A road's shoulders are not its volume.** The user: "we should probably ignore shoulder for this, then reconstruct where a shoulder is even possible, and skip adding shoulder where it isn't" (#155). With them (3 m each side on a motorway, 1.75 m on a ramp) seven sites had a block with no answer, every one two things side by side, none over the other:
+     - Mount Henry Bridge: the tracks share the southbound freeway's deck, 9 to 11.5 m from its line, inside its 18 m;
+     - Tonkin Highway at Morley Drive: the median's tracks on bridges beside the carriageways', 5.2 m from one;
+     - Porte Maillot: a ramp split into two tubes side by side, 3.4 m apart at their portals;
+     - Prague, Spořilovská: a road split on its bridge, its two ramps leaving it 5.3 m apart;
+     - Bologna, Pertini: a trench beside the side street it splits from;
+     - Boston, Bowker: two ramps on bridges side by side, merging.
+   - Where a shoulder can be built at all (not against another carriageway, a track or a wall) is #161.
 4. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
 
 ## 4. What is reconstructed
