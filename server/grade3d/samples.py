@@ -10,7 +10,7 @@ them in one call.
 
 A road is a volume, not a line (#155, the user: "a volume width as the road tall 4 mt and check on intersection where
 the volume is violated that the intersection clear the given max height + deck height"): as wide as what drives on it
-(Member.lane: a road's carriageway, a track's train) and as tall as its headroom. Where the volumes of two paths at
+(Member.lane: a road's driving width, a track's train) and as tall as its headroom. Where the volumes of two paths at
 different levels intersect in plan (volumes), each sample there is paired with the other path's sample nearest it, the
 pair carrying its two members' Layer at that place (layers.layer, as a crossing's: the upper clears the lower by its
 headroom and the upper's structure, unless the map joins the two places too near: "joined", "merge", "open"). Two at
@@ -167,10 +167,37 @@ def _to_line(sm, pid, a, b):
     return best
 
 
+def _stretches(sm, pid, a, b):
+    """(stretch of each pair (a[k], b[k]): an int), for pairs of samples a sample's line inside the other's volume: one
+    stretch where such pairs of two paths touch one another along those paths (a sample and the next on its path both
+    in pairs with the other path), whatever their levels."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    n, npath = len(sm.s), len(sm.h)
+    pid, a, b = pid.astype(np.int64), a.astype(np.int64), b.astype(np.int64)
+    pk = np.minimum(pid[a], pid[b]) * npath + np.maximum(pid[a], pid[b])     # (the two paths)
+    key, inv = np.unique(np.r_[pk * n + a, pk * n + b], return_inverse=True)
+    m = len(a)
+    ea, eb = [inv[:m]], [inv[m:]]
+    nxt = np.flatnonzero((key[1:] == key[:-1] + 1) & (pid[key[1:] % n] == pid[key[:-1] % n]))
+    ea.append(nxt)
+    eb.append(nxt + 1)
+    ea, eb = np.concatenate(ea), np.concatenate(eb)
+    _k, comp = connected_components(coo_matrix((np.ones(len(ea)), (ea, eb)), shape=(len(key), len(key))),
+                                    directed=False)
+    return comp[inv[:m]]
+
+
 def volumes(network, sm, reach):
     """[(path a, sample a, path b, sample b, Layer)]: where two paths' volumes at two levels intersect in plan (the
     module doc), each sample with the other path's nearest, the Layer that of their members there (reach:
-    layers.Reach(network))."""
+    layers.Reach(network)).
+
+    One stretch of two paths overlapping (_stretches: at any level) holds one order. Where the map's levels ask each
+    over the other on it, the two are side by side, their structures' ends a few metres apart along them, and no pair
+    of it holds a clearance ("beside"; the user agreed, #155: Porte Maillot's two tubes, their portals 3.4 m apart and
+    1 m apart along the road, each asked 5.15 m over the other there). A road stacked over another keeps one order."""
+    from dataclasses import replace
     from scipy.spatial import cKDTree
     from . import layers as _layers
     if len(sm.s) < 2:
@@ -183,18 +210,20 @@ def volumes(network, sm, reach):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
+    d = _to_line(sm, pid, a, b)
+    ok = d <= lane[b]
+    a, b, d = a[ok], b[ok], d[ok]
+    stretch = _stretches(sm, pid, a, b) if len(a) else np.zeros(0, np.int64)
     # (two levels: _over's order, (the kind's band, the level), differs)
     band = np.array([float(_gsh.LEVEL_BAND[m.kind]) for m in ms])[sm.member]
     level = np.array([float(m.level) for m in ms])[sm.member]
     ok = (band[a] != band[b]) | (level[a] != level[b])
-    a, b = a[ok], b[ok]
-    d = _to_line(sm, pid, a, b)
-    ok = d <= lane[b]
-    a, b, d = a[ok], b[ok], d[ok]
+    a, b, d, stretch = a[ok], b[ok], d[ok], stretch[ok]
     o = np.lexsort((d, pid[b], a))          # (one pair per sample and other path: its nearest sample)
-    a, b = a[o], b[o]
+    a, b, stretch = a[o], b[o], stretch[o]
     first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])] if len(a) else np.zeros(0, bool)
-    pairs = np.unique(np.sort(np.c_[a[first], b[first]], axis=1), axis=0)
+    pairs, at = np.unique(np.sort(np.c_[a[first], b[first]], axis=1), axis=0, return_index=True)
+    stretch = stretch[first][at]
     # (each sample's arc length on its own member, as layers.layer reads a place)
     start = np.zeros(len(ms))
     fwd = np.ones(len(ms), bool)
@@ -203,9 +232,15 @@ def volumes(network, sm, reach):
             start[i], fwd[i] = s0, f
     mem = sm.member
     ms_s = np.where(fwd[mem], sm.s - start[mem], np.asarray(network.net.L, np.float64)[mem] - (sm.s - start[mem]))
-    out = []
-    for ka, kb in pairs.tolist():
+    out, orders = [], {}
+    for (ka, kb), c in zip(pairs.tolist(), stretch.tolist()):
         pa, pb, ma, mb = int(pid[ka]), int(pid[kb]), int(mem[ka]), int(mem[kb])
         lay = _layers.layer(network, ma, float(ms_s[ka]), mb, float(ms_s[kb]), (sm.xy[ka] + sm.xy[kb]) / 2.0, reach)
         out.append((pa, ka - int(sm.off[pa]), pb, kb - int(sm.off[pb]), lay))
-    return out
+        if lay.upper is not None:
+            # (the order: which path is over; a path over itself, whether its later place is over its earlier one)
+            up, lo = (ka, kb) if lay.upper == "a" else (kb, ka)
+            orders.setdefault(c, set()).add(int(pid[up]) if pa != pb else -1 - int(sm.s[up] > sm.s[lo]))
+    return [(pa, ia, pb, ib, replace(lay, upper=None, need=0.0, why="beside")
+             if lay.upper is not None and len(orders[c]) > 1 else lay)
+            for (pa, ia, pb, ib, lay), c in zip(out, stretch.tolist())]

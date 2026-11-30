@@ -95,6 +95,8 @@ KEEP_M_SITE = {         # ... these differed (2026-11-11, against the whole capt
     "m1_ireland_960": 800.0,        # (691x the tolerance at 600 m, the same at 800 m)
     "tamar_bridge_1112": 1600.0,    # (12x at 600 m, 2.2x at 800 m, 1.2x at 1200 m)
     "a61_928": None,                # (144x even at 1600 m: a road there depends on map data farther off)
+    "bologna_929": 800.0,           # (#155: at 600 m the 7 m road into Pertini's split node, 645 m out, was cut, and
+                                    # the side street and the trench one path turning back 169 degrees there)
 }
 SPEED_MS = {"motorway": 36.0, "trunk": 28.0, "primary": 25.0, "secondary": 22.0}   # 130, 100, 90, 80 km/h
 G = 9.81

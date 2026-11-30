@@ -59,6 +59,7 @@ The map gives these; the solve must meet every one exactly (#119).
      - Bologna, Pertini: a trench beside the side street it splits from;
      - Boston, Bowker: two ramps on bridges side by side, merging.
    - Where a shoulder can be built at all (not against another carriageway, a track or a wall) is #161.
+   - **One order per overlap** (`samples.volumes`, the user agreed, #155). One stretch where two roads' volumes overlap, at any level, holds one order. Where the map's levels ask each over the other on it, the two are side by side, their structures' ends a few metres apart along them, and none of its pairs holds a clearance ("beside"). Porte Maillot's two tubes, portals 3.4 m apart and 1 m apart along the road, were each asked 5.15 m over the other. A road stacked over another keeps one order, and its clearance.
 4. **Grading laws.** Each road keeps its class's maximum grade and minimum vertical curve. A major road's vertical curve is the one it is driven over at its class's driving speed (`laws.DRIVE_KMH`, at most 0.2 g of lift). Each stretch is held to the laws of the road it is on, not to those of the fastest road its path joins (#133).
 
 ## 4. What is reconstructed

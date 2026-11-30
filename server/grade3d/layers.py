@@ -40,7 +40,7 @@ NEAR_END_M = 20.0       # m from a path's end within which an order by the level
 class Layer:
     """A crossing of members a and b (at sa, sb; at q): upper "a", "b" or None (no clearance); need (m) the upper's road
     over the lower's at least (0 without a clearance); why "kinds", "levels" (a clearance), "grade", "apart", "open",
-    "merge" or "joined" (none)."""
+    "merge", "joined" or "beside" (none; "beside": samples.volumes, one stretch asking each over the other)."""
     a: int
     sa: float
     b: int
