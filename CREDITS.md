@@ -10,6 +10,13 @@ Status: **in use** = used by the current main branch; **branch** = on a feature 
 yet; **planned** = in the roadmap, not used yet; **reference** = consulted for research or tuning
 only, nothing redistributed. Licence notes marked *(verify)* must be re-checked before any release.
 
+## Tree material preparation (feature branch)
+
+Tree-material preparation (**branch**, not active in game): Poly Haven's `pine_tree_01`, `fir_tree_01`,
+`pine_bark` and `bark_willow`, [CC0 1.0](https://polyhaven.com/license). Per-file authors, source URLs,
+sizes and checksums are in [the source lock](tools/tree_assets/sources.json). Original maps are fetched
+only by the offline developer tool; generated outputs carry their own provenance manifest.
+
 ## Regional furniture experiment (bundled, opt-in)
 
 - `server/data/country_bounds.zip`: worldwide territorial countries/dependencies,

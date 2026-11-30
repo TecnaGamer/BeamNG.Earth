@@ -17,6 +17,11 @@ BeamMP.Earth server (see [Multiplayer](#multiplayer-beammp)).
 
 You can help support development by reporting [issues](https://github.com/TecnaGamer/BeamNG.Earth/issues), contributing code and sending pull requests, or [donating](https://ko-fi.com/tecnagamer). Thank You!
 
+Tree asset development: [CC0 texture preparation](tools/tree_assets/README.md) downloads a pinned 2K
+source set and builds alpha-enabled colour / DirectX normal maps for future tree meshes. These assets
+are prepared offline and do not replace stock trees yet. Mapped-tree taxonomy now prefers precise
+species/taxon tags over genus; unrecognised names remain unknown unless leaf-type evidence is present.
+
 ## Features (working today)
 **The world**
 - The whole planet at 1:1 scale on real elevation: national lidar where it exists (Mapterhorn: much of
