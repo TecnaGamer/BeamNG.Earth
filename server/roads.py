@@ -17192,6 +17192,23 @@ class GeoTracker:
         velocity = (float(vel[0]), float(vel[1])) if vel else (0., 0.)
         fast._ef.road_geo(self, conn, aid, frame, (x, y), velocity, tuple(view) if view else None, foci, tree,
                           ground_busy, now, start, stuck, functools.partial(self._drop_tile, conn, aid))
+        if self.__dict__.get("short_due"):
+            self._forget_left_shorts(now)
+
+    def _forget_left_shorts(self, now):
+        """The short-build state (shorts, short_due) of a tile left without a drop: the native scheduler drops only sent
+        tiles (_drop_tile), so a tile built short and never sent (a local swap's short result) or taken out of sent by
+        again() kept its count and deadline until a clean build or a new anchor (Codex r205g #5). Gone once nothing
+        holds the tile any more: not sent, not building, not owned by a swap, its wait over (the scheduler's retry
+        expired it) and not wanted by this pose (road_geo's wanted_at); a later visit's first short build then waits
+        SHORT_RETRY_S, as after a drop. Scheduling state only (no plan, no key); only while there is some."""
+        wanted_at = self.__dict__.get("wanted_at") or {}
+        held = (self.sent, self.building, self.futs, self.retry, self.swap_required, self.redo)
+        for k in [k for k in self.short_due if wanted_at.get(k) != now and not any(k in h for h in held)]:
+            self.short_due.pop(k, None)
+            self.shorts.pop(k, None)
+        for k in [k for k in self.__dict__.get("shorts", ()) if k not in self.short_due]:
+            self.shorts.pop(k, None)     # (a count with no deadline: none is set without the other)
 
     def _drop_tile(self, conn, aid, k):
         import geotiles

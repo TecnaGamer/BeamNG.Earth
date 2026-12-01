@@ -1170,6 +1170,57 @@ class ReviewTest(unittest.TestCase):
             else:
                 self.assertIn(key, back, "the revisit builds it at once")
 
+    def test_short_tile_left_unsent_forgets_its_short_state(self):
+        """Codex r205g #5: a short tile taken out of sent by again() (or a local swap's short result never sent) that
+        the car leaves is never dropped by the native scheduler (it drops sent tiles only); its shorts / short_due go
+        once nothing holds it (not sent, not building, its wait over, not wanted by the pose), and stay while it is
+        wanted or its wait runs."""
+        import time
+        import roads
+        from concurrent.futures import Future
+        from unittest.mock import Mock
+
+        class Loop:
+            def __init__(self):
+                self.jobs = []
+
+            def now(self):
+                return time.monotonic()
+
+            def run_in_executor(self, _pool, _build, aid, gx, gy, content, skin, make):
+                self.jobs.append((gx, gy))
+                return Future()
+
+        got = self._tile(short=True)
+        key = self.tile.gx, self.tile.gy
+        conn = SimpleNamespace(s=None, send=Mock())
+
+        def pose(x, tracker):
+            loop = Loop()
+            tracker.on_pose(conn, 1, x, 0.0, loop, None, frame=self.frame)
+            tracker.building.clear()
+            tracker.futs.clear()
+            return loop.jobs
+
+        tracker = roads.GeoTracker()
+        tracker.pool = object()
+        self.assertIn(key, pose(0.0, tracker))
+        for _ in range(3):
+            self._deliver(tracker, got)
+        tracker.again([key])                    # (its inputs changed: out of sent, to be built again)
+        self.assertNotIn(key, tracker.sent)
+        pose(0.0, tracker)                      # (wanted, its wait running: kept)
+        self.assertEqual(tracker.shorts.get(key), 3)
+        far = roads.DROP_M + 4 * roads.TILE
+        pose(far, tracker)                      # (left, its wait still running: kept)
+        self.assertIn(key, tracker.short_due)
+        tracker.retry[key] = time.monotonic() - 1.0     # (its wait over)
+        pose(far, tracker)
+        self.assertNotIn(key, tracker.shorts)
+        self.assertNotIn(key, tracker.short_due)
+        self.assertNotIn(("roads_drop", 1), [(c.args[0]["type"], c.args[0]["anchorId"])
+                                             for c in conn.send.call_args_list])     # (never sent again: no drop)
+
     def test_short_retry_backoff_is_integer_shifts(self):
         import roads
         got = [roads.short_retry_s(n) for n in range(0, 10)]
