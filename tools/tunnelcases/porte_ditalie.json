@@ -2069,8 +2069,8 @@
     "field": "blocked",
     "tol": 0,
     "basis": "rule",
-    "reason": "rule 2; the prototype has 3 rows here (known rests)",
-    "value": 3
+    "reason": "rule 2, this carriageway only: of the prototype's 3 check_rows (kept as diagnostics) only the 3.9 m row at its own mouth (48.815573, 2.356272) is d6ccbd4d's; the 4.7 m and 1.8 m rows are its twin 2cd85e2b's (author to confirm: rule 2 held fully would make it 0)",
+    "value": 1
    }
   ]
  },
