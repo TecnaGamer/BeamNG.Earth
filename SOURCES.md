@@ -61,6 +61,11 @@ For the OpenStreetMap keys read by the server and weekly data builders, see the
 | IGN BD TOPO buildings | `data.geopf.fr` (WFS) | In France, the measured height, roof rise, storeys, wall and roof materials and use of each building, joined to the map's outlines (about 0.1-0.6 MB per map cell, once; kept as ~20-100 KB). Off with `BNE_BDTOPO=off`. | Heights, roofs and materials are predicted, as everywhere else. | optional |
 | LidarBC (Province of British Columbia) | `nrs.objectstore.gov.bc.ca` | British Columbia's 10-15 cm aerial photos (around Vancouver and Victoria); opt-in, its lidar terrain and measured tree heights. | Those places get the next photo source. | optional |
 
+The bundled z12 class map for Mapterhorn `0.0.13` was built in index-only mode from Mapterhorn's coverage index
+downloaded on 2026-11-30. The index SHA-256 is `b21777a5dd56af562fae1bc9fc965dd87f8b9aea081f16ee92e8849ea4163061`.
+The download ETag is unavailable. The bundled `class12.bin` SHA-256 is
+`13d9af370da8bbb0fa800ef391134166e7c4c110f22cdfce0b975c1360c498a1`. [Class map provenance](server/data/class12.NOTICE.md)
+
 ## Aerial and satellite photos (what the ground looks like)
 
 The ground's texture comes from the best photo available at each spot, in this order: a regional service, the US

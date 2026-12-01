@@ -59,7 +59,7 @@ NO_OUTPUT = {
     "BNGE_PRECACHE_LIDAR_WAIT": "a wait (an incomplete read is a revisit fault, never kept)",
     "BNGE_ROADZ_SESSION": "the run's session folder",
     "BNGE_DEM_ARCHIVES": "archive access; the unversioned endpoint faults every build that uses it",
-    "BNGE_DEM_CDN": "effective Mapterhorn release keyed by dem.identity_release()",
+    "BNGE_DEM_CDN": "effective Mapterhorn release and mode keyed by dem.SOURCE_ID and dem.source_cache_id()",
     "BNGE_DEM_MIRROR_MB": "the decoded tiles' disk budget",
     "BNGE_DEM_MIRROR_ZSTD": "the decoded tiles' on-disk packing (lossless)",
     "BNGE_DEM_SINGLE_FLIGHT": "one download per tile on the machine (scheduling)",
@@ -169,15 +169,30 @@ class ElevationKeyTest(unittest.TestCase):
             pc.persist = ("/nonexistent", (plancache.FRAMES, "w1s0", versions))
             return pc._revisit_key((14, 1, 2))
 
-        old_plan = plan_key(dict(mapdata.MapData.versions(_md()), dem=default))
-        old_cip = cip.build_id(dict(cip.code_inputs("test"), dem=[dem.ELEVATION_ID]))
-        for pin, suffix in ((None, []), ("0.0.13", []), ("0.0.14", ["0.0.14"])):
+        import lidarz
+        import mapcells
+        plan_keys, cip_ids, lidar_keys, lidar_paths = set(), set(), set(), set()
+        reader = roadz.RoadZ.__new__(roadz.RoadZ)
+        reader.dir = "/nonexistent"
+        for pin in (None, "0.0.13", "0.0.14"):
             with self.subTest(pin=pin), mock.patch.object(dem.mtrelease, "MT_CDN_RELEASE", pin):
                 versions, inputs = mapdata.MapData.versions(_md()), cip.code_inputs("test")
-                self.assertEqual(versions["dem"], default + suffix)
-                self.assertEqual(inputs["dem"], [dem.ELEVATION_ID] + suffix)
-                self.assertEqual(plan_key(versions) != old_plan, bool(suffix))
-                self.assertEqual(cip.build_id(inputs) != old_cip, bool(suffix))
+                source = [f"mt:{pin or dem.MT_RELEASE}", dem.source_cache_id()]
+                self.assertEqual(versions["dem"], default + source)
+                self.assertEqual(inputs["dem"], [dem.ELEVATION_ID] + source)
+                plan_keys.add(plan_key(versions))
+                cip_ids.add(cip.build_id(inputs))
+                lidar_keys.add(lidarz.lkey())
+                lidar_paths.add(reader._path("lidar", mapcells.CellKey(14, 1, 2)))
+        self.assertEqual(len(plan_keys), 3)
+        self.assertEqual(len(cip_ids), 3)
+        self.assertEqual(len(lidar_keys), 3)
+        self.assertEqual(len(lidar_paths), 3)
+
+        with mock.patch.object(dem, "SOURCE_ID", "base:fixture"):
+            versions = mapdata.MapData.versions(_md())
+            self.assertEqual(versions["dem"][3], "base:fixture")
+            self.assertNotIn(plan_key(versions), plan_keys)
 
     def test_versions_carry_the_elevation(self):
         v = mapdata.MapData.versions(_md())

@@ -1,7 +1,7 @@
 """The lidar road heights as a prebuilt input on the project's CDN ("lidarz", the user's go 2026-11-15; work plan
 .claude/work/expo-7s-nyc-2026-11-15.md step 0a): what roadz.RoadZ._lidar measures in the USGS 3DEP point clouds for a
 z14 map cell (its decks', elevated stretches' and approaches' lines, the stretches' answers: a Lines with .gaps, kept
-on disk as roadz/v<VERSION>/lidar/<z>/<x>/<y>.npz + .gaps.json), built once by the project's own machine
+on disk as roadz/v<VERSION>/<DEM key>/lidar/<z>/<x>/<y>.npz + .gaps.json), built once by the project's own machine
 (tools/build_lidarz.py, the server's own roadz code) and signed with the decision archives' key. A cold Manhattan read
 698 MB of EPT nodes in 2,538 requests for ~2 MB of answers, and its first plans were made without them (the rule) and
 made again once they came: with the product the answers are a few block reads.
@@ -30,7 +30,7 @@ change while it runs, and a cell is checked when it is read from disk into it.
 The key (staleness: nothing measured under other rules or another DEM may stand in). The version key (lkey: sha256
 of lkey_doc) holds this product's layout (FORMAT), roadz.VERSION (the local cells' folder: any change of what the lidar
 read gives bumps it), the roadz kernels' versions, every roadz constant the measuring reads (params), the ground
-stretches' switch (roads.LIDAR_GAPS_ON) and the DEM's decoding (dem.DECODED_VERSION) and sampling zoom. Not the
+stretches' switch (roads.LIDAR_GAPS_ON), the DEM's source identity and the sampling zoom. Not the
 Overture release, the weekly datasets or the server's version: each item's key holds the digest of the inputs this
 server's own map gives the cell (lz_inputs_digest), so a new map release misses exactly the cells whose bridges or
 candidates changed, and a server update keeps the product unless roadz.VERSION changes.
@@ -91,7 +91,8 @@ def lkey_doc():
     import roadz
     return {"lz": FORMAT, "roadz": roadz.VERSION, "native": [roadz.NATIVE, roadz.GAP_NATIVE],
             "params": {k: getattr(roadz, k) for k in PARAMS}, "gaps": bool(roads.LIDAR_GAPS_ON),
-            "dem": [dem.DECODED_VERSION, roadz.DEM_ZOOM], "cell": int(fast._ef.LZ_CELL_FORMAT)}
+            "dem": [dem.DECODED_VERSION, roadz.DEM_ZOOM, dem.SOURCE_ID, dem.source_cache_id()],
+            "cell": int(fast._ef.LZ_CELL_FORMAT)}
 
 
 def lkey():
