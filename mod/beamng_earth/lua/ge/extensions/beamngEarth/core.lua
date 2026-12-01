@@ -2309,7 +2309,13 @@ local function updateWorld(dt)
     end
   end
   if mapOpen and action == 'prefetch' then action = nil end
-  if (action == 'commit' or action == 'resync') and st.paused and not mapOpen then action = nil end -- vehicles move only with physics running
+  if (action == 'commit' or action == 'resync') and st.paused and not mapOpen then
+    -- vehicles move only with physics running. A guard pause gives way to it: updateGuard lets go this frame, the commit
+    -- runs in the first unpaused frame (urgent) and the guard pauses nothing before it (Codex stallfix #12: let go, the
+    -- edge rule paused the car again the next frame while the commit waited for a heavy slot, declined while paused...)
+    if st.guard.pausedByUs then st.guard.yieldWanted = p end
+    action = nil
+  end
   if action == 'prefetch' then
     if net.isConnected() then
       local aLat, aLon, cx, cy = M._rebaseRequest(pl)
@@ -2318,7 +2324,9 @@ local function updateWorld(dt)
   elseif action == 'commit' or action == 'resync' then
     -- a heavy op: it runs once the governor has ramped streaming down (asked again every frame);
     -- terrain-follow waits meanwhile, its state belongs to the frame that is about to change
-    if gov:requestHeavy() then
+    -- (urgent when the guard let go of its pause for it, or holds our car in BeamMP: the car waits at the edge for it)
+    local g = st.guard
+    if gov:requestHeavy(g.yieldTo == p or g.pausedByUs == true) then
       st.pending = nil
       commitAnchor(p.msg, p.purpose)
     end
@@ -2435,18 +2443,32 @@ local function guardBox()
   return box
 end
 
+M.YIELD_FRAMES = 5      -- unpaused frames a guard pause's let-go waits for its rebase / resync commit (updateGuard)
+M.YIELD_AGAIN_S = 5     -- s before the same commit is let through again, if it did not run in them
+
 -- After the frame's world update (a block commit has already moved the block): the guard runs only
 -- while the server cannot move the block, with physics running and the player placed (also on the
 -- level-start flat block, before any anchor: no server at all).
 local function updateGuard()
   local g = st.guard
-  -- a rebase / resync ready to commit moves the car with physics running: a guard pause gives way to it (it re-centres
-  -- the block on the car), and no new pause meanwhile (edgeguard.startGrace; the commit waits for the next unpaused
-  -- frame and its new frame ends the grace)
+  -- a rebase / resync updateWorld would commit but for the pause (yieldWanted): it moves the car with physics running, so
+  -- a guard pause gives way to it (it re-centres the block on the car) and the guard pauses nothing before it (g.yieldTo,
+  -- edgeguard.update): the commit runs in the first unpaused frame. Bounded: YIELD_FRAMES unpaused frames without the
+  -- commit (a frame that skips it: minimized, the 3D map) and the guard protects the edge again; the same commit is let
+  -- through again YIELD_AGAIN_S later at the soonest (never a pause / let-go flicker)
   local p = st.pending
-  if g.pausedByUs and p and p.ready and (p.purpose == 'rebase' or p.purpose == 'resync') then
+  if g.yieldTo then
+    if g.yieldTo ~= p then g.yieldTo = nil                   -- committed (or replaced, discarded)
+    elseif not st.paused then
+      g.yieldFrames = g.yieldFrames + 1
+      if g.yieldFrames > M.YIELD_FRAMES then g.yieldTo = nil end
+    end
+  end
+  local yw = g.yieldWanted
+  g.yieldWanted = nil
+  if yw and yw == p and p.ready and g.pausedByUs and st.clock >= (p.yieldAgainAt or -math.huge) then
     edgeguard.release(g)
-    edgeguard.startGrace(g, nil, nil, guardBox())
+    g.yieldTo, g.yieldFrames, p.yieldAgainAt = p, 0, st.clock + M.YIELD_AGAIN_S
   end
   -- a guard pause runs on until the car is well inside the (followed) block or the player resumes (edgeguard.update).
   -- With a healthy server too (2026-10-19, "I always want the ground ... to have collision ... going at high speeds"):

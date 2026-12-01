@@ -71,9 +71,9 @@ end
 
 -- The world frame changed (an anchor committed: teleport, rebase, resync): the ground height it
 -- remembers for the rescue is in the old frame's coordinates.
-function M.newFrame(g) g.lastGroundZ, g.lastGroundT, g.lastT, g.grace = nil, nil, nil, nil end
+function M.newFrame(g) g.lastGroundZ, g.lastGroundT, g.lastT, g.grace, g.yieldTo = nil, nil, nil, nil, nil end
 
--- A grace starts: the player resumed by hand (or a rebase / resync takes the car): no new pause until the car has driven
+-- A grace starts: the player resumed by hand: no new pause until the car has driven
 -- RESUME_GRACE_M, the block changed (box) or a rescue. x, y or box nil: taken at the next update.
 function M.startGrace(g, x, y, box)
   local gr = g.grace or {}
@@ -230,8 +230,9 @@ function M.update(g, veh, box, clock)
   end
   local mode, _, rescue, pause, edge = M.step(g, { clock = clock, x = p.x, y = p.y, z = p.z, vx = v.x, vy = v.y, box = box,
     ground = M.groundBelow(p), warnCap = g.warnCap })
-  -- (a grace never lets the car past the edge: EDGE_STOP_M pauses it regardless)
-  if pause and not simPaused() and (edge or not M.inGrace(g, box)) then
+  -- (a grace never lets the car past the edge: EDGE_STOP_M pauses it regardless. g.yieldTo: core.lua let go of the pause
+  -- for a rebase / resync commit that runs in the next unpaused frame; no pause before it, it is the car's ground)
+  if pause and not simPaused() and not g.yieldTo and (edge or not M.inGrace(g, box)) then
     simPause(true)
     g.pausedByUs = true
   end
