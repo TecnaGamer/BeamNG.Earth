@@ -13,6 +13,18 @@ NS = {"c": "http://www.collada.org/2005/11/COLLADASchema"}
 
 
 class TreeModelsTest(unittest.TestCase):
+    def test_every_collision_node_uses_existing_trailing_number_convention(self):
+        for path in OUT.glob('*.dae'):
+            doc = ET.parse(path)
+            nodes = doc.findall('.//c:node', NS)
+            collisions = [n.attrib['name'] for n in nodes if n.attrib.get('name','').startswith('Colmesh_')]
+            self.assertEqual(len(collisions), 1, path.name)
+            self.assertRegex(collisions[0], r'^Colmesh_.+-1$')
+            self.assertTrue(any(n.attrib.get('name') == 'collision-1' for n in nodes), path.name)
+            self.assertTrue(any(n.attrib.get('name') == 'bb_autobillboard25' for n in nodes), path.name)
+            config = json.loads(path.with_suffix('.dae.asset.json').read_text())['imposters'][0]
+            self.assertEqual((config['size'],config['detailLevel']),(25,2))
+
     def test_bark_profiles_are_distinct_with_valid_normals(self):
         maps = bark_maps()
         self.assertEqual(set(maps), {'oak', 'maple', 'birch', 'beech'})

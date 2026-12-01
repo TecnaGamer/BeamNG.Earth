@@ -39,7 +39,7 @@ FOLIAGE = "bne_tree_europe_foliage"
 BARK = "bne_tree_europe_bark"
 FOREST_HEIGHTS = {"oak": 32., "maple": 29., "birch": 28., "beech": 36.}
 BARK_PROFILES = ("oak", "maple", "birch", "beech")
-SHAPE_REVISION = '_bark_v2'  # new resource paths prevent BeamNG reusing a live cached old material binding
+SHAPE_REVISION = '_bark_v3'  # new resource paths prevent reuse of the pre-imposter shape cache
 
 
 def model_filename(name):
@@ -326,10 +326,17 @@ def main():
     report = []
     for species, variant, tall, name in model_specs():
         lods, col = meshes(species, variant, tall)
+        lods = [(size, mesh) for size, (_, mesh) in zip((600, 180, 60), lods)]
         path = OUT / model_filename(name)
         write_dae(path, name, lods, col)
         text = path.read_text(encoding="utf-8").replace("tools/build_rail_crossing_props.py", "tools/build_tree_models.py")
+        text = text.replace('<node id="start01" name="start01">',
+                            '<node id="bb_autobillboard25" name="bb_autobillboard25"/>'
+                            '<node id="start01" name="start01">')
         path.write_text(text, encoding="utf-8")
+        path.with_suffix('.dae.asset.json').write_text(json.dumps({'imposters': [{
+            'detailLevel': 2, 'dimension': 256, 'equatorSteps': 16, 'includePoles': False,
+            'polarAngle': 0, 'polarSteps': 0, 'size': 25}]}, indent=2) + '\n', encoding='utf-8')
         xyz = np.asarray(lods[0][1].p)
         report.append({"name": name, "asset_file": path.name, "species_profile": species, "tall_forest": tall,
                        "status": "prototype_not_botanically_certified",
@@ -339,6 +346,8 @@ def main():
                        "sha256": hashlib.sha256(path.read_bytes()).hexdigest()})
         print(name, round(report[-1]["height"], 1), "m", report[-1]["lod_triangles"], flush=True)
     (ROOT / "tools/tree_assets/models.json").write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    from update_tree_catalog import write_catalog
+    write_catalog(report)
 
 
 if __name__ == "__main__":

@@ -12,6 +12,11 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 
 ## Tree material preparation (feature branch)
 
+The 24 original tree meshes, original generated foliage and oak/maple/birch/beech bark artwork,
+including their derived maps, are contributed under the repository's **MIT License** ([LICENSE](LICENSE)).
+The orchard willow bark remains **CC0-1.0**, credited separately below.
+The asset [NOTICE](tools/tree_assets/NOTICE.txt) is included with the standalone package.
+
 Tree-material preparation (**branch**, not active in game): Poly Haven's `pine_tree_01`, `fir_tree_01`,
 `pine_bark` and `bark_willow`, [CC0 1.0](https://polyhaven.com/license). Per-file authors, source URLs,
 sizes and checksums are in [the source lock](tools/tree_assets/sources.json). Original maps are fetched

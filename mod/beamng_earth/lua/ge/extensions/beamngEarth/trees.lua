@@ -748,6 +748,8 @@ local foci = {}         -- other vehicles' collision foci { x, y, r, trees } (M.
 local dirty = true      -- a tree pass has work (M.update: a pass with none is skipped)
 local lastPass = nil    -- { anchor, x, y, vx, vy, clock } of the last full pass (M.update)
 local ghostSince = nil               -- since the last rebase that left ghost tiles (M.transform)
+-- Register names/heights only. Materials and TSForestItemData stay lazy until an eastern row is drawn.
+for group, list in pairs(require('beamngEarth/easterntrees').catalog) do M.CATALOG[group] = list end
 local types = {}        -- "shape" / "shape#n" (not solid) -> TSForestItemData
 local pop = {}          -- shape -> its items in the level
 local basePop = {}      -- a shape's items in the level, all its spellings (M.SPLIT_ITEMS); spellBase: spelling -> shape
@@ -979,6 +981,10 @@ function M.typeName(shape, solid)
 end
 
 local function itemType(shape, solid)
+  if shape:find('/trees_europe/', 1, true) then
+    local eastern = require('beamngEarth/easterntrees')
+    if not eastern.ensure() then return nil end
+  end
   local key = solid and shape or (shape .. '#n')
   local d = types[key]
   if d then return d end
@@ -991,7 +997,7 @@ local function itemType(shape, solid)
     local compiled = shape:sub(-5) == '.cdae'     -- (the cliff rocks, winter's bare trees: compiled copies)
     d:setField('shapeFile', 0, compiled and shape or (shape .. '.dae'))
     d:setField('collidable', 0, solid and '1' or '0')
-    local rock = shape:find('cliff_talus_', 1, true) ~= nil
+    local rock = shape:find('cliff_talus_', 1, true) ~= nil or shape:find('/trees_europe/', 1, true) ~= nil
     d:setField('windScale', 0, rock and '0' or '0.4')
     d:setField('branchAmp', 0, rock and '0' or '0.1'); d:setField('detailAmp', 0, rock and '0' or '0.2')
     d:registerObject(name)
@@ -1004,7 +1010,14 @@ end
 -- The variant of a group for an item of height h: those within 0.8 .. 1.25 of it (else 0.6 .. 1.6), picked by the
 -- item's rank; else the nearest. Returns shape, scale.
 function M.pick(group, h, rank)
-  local list = M.CATALOG[group] or M.CATALOG.deciduous
+  local list
+  if group:sub(1, 5) == 'east_' then
+    local eastern = require('beamngEarth/easterntrees')
+    list = eastern.catalog[group]
+    if list and FS and not FS:fileExists(list[1][1] .. '.dae') then list = nil end
+    group = group:sub(6)
+  end
+  list = list or M.CATALOG[group] or M.CATALOG.deciduous
   if (clifftalus.enabled and clifftalus.isGroup(group)) then return clifftalus.pick(group, list, h, rank) end
   local cands = {}
   for _, range in ipairs({ { 0.8, 1.25 }, { 0.6, 1.6 } }) do      -- near its size first, then wider

@@ -8,6 +8,7 @@ import zipfile
 
 import build_tree_models as models
 import modtextures
+from tree_asset_audit import audit
 
 ROOT = models.ROOT
 
@@ -19,6 +20,12 @@ def main():
     keep = modtextures.reusable(str(package), todo)
     print("DDS:", modtextures.build(str(package), todo, keep=keep, threads=2))
     files = []
+    art = package / models.REL
+    current = {p.name for p in models.OUT.iterdir()}
+    if art.exists():
+        for old in art.glob('bne_tree_*'):
+            if old.is_file() and old.name not in current:
+                old.unlink()  # only this tool's retired model revisions in its own staging folder
     for src in sorted(models.OUT.iterdir()):
         dst = package / models.REL / src.name
         dst.parent.mkdir(parents=True, exist_ok=True)
@@ -32,6 +39,7 @@ def main():
     provenance = {
         "status": "prototype_asset_review_not_streamed_species_replacement",
         "geometry": "Original deterministic authoring: tools/build_tree_models.py",
+        "original_assets_license": "MIT; see TREE_ASSETS_NOTICE.txt and LICENSE",
         "foliage": {"source": "OpenAI image_gen, generated transparent eight-cell branch atlas",
                     "generation_id": "01a22e24-bcde-7bf3-9bcf-5f0aafcace00",
                     "sha256": hashlib.sha256((ROOT / "tools/tree_assets/foliage_atlas.png").read_bytes()).hexdigest(),
@@ -49,6 +57,15 @@ def main():
     instructions = (ROOT / "tools/tree_assets/MODELS.md").read_text(encoding="utf-8")
     (package / "TREE_MODELS_README.txt").write_text(instructions, encoding="utf-8")
     files += [package / "tree-model-provenance.json", package / "TREE_MODELS_README.txt"]
+    for source, name in ((ROOT / 'tools/tree_assets/NOTICE.txt', 'TREE_ASSETS_NOTICE.txt'),
+                         (ROOT / 'LICENSE', 'LICENSE')):
+        shutil.copyfile(source, package / name)
+        files.append(package / name)
+    report = audit(package / models.REL)
+    report_path = ROOT / 'tools/tree_assets/installed-size.json'
+    report_path.write_text(json.dumps(report, indent=2) + '\n', encoding='utf-8')
+    shutil.copyfile(report_path, package / 'tree-installed-size.json')
+    files.append(package / 'tree-installed-size.json')
     target = ROOT / "dist/beamng_europe_tree_models_prototype.zip"
     with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
         for path in sorted(files):

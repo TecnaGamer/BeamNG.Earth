@@ -1,0 +1,21 @@
+{
+  "source": "Cached vegetation v30+parks generated broadleaf rows; not an individual-tree or species survey",
+  "source_cell": "8893/5549.npz",
+  "selection": "Densest 400 m grid square in cached candidate cells",
+  "candidate_cells": 223,
+  "items": 3968,
+  "latitude": 50.10267284566359,
+  "longitude": 15.407386819264072,
+  "bounds": [
+    15.405027001330144,
+    50.10061417586729,
+    15.41062864610266,
+    50.10420017069503
+  ],
+  "terrain": "cached DEM zoom 12, sampled at tree roots",
+  "elevation_range_m": [
+    245.5948521903006,
+    250.0
+  ],
+  "replay_sha256": "12316b969a1ce4fbfee582c3f6c743c92658a737389d5275f1e4df1cf0bf1376"
+}

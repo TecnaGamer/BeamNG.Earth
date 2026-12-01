@@ -7,7 +7,8 @@ regenerated from their own architecture, not scaled copies of the shorter trees.
 Forest trees and low orchard vase crowns have different architecture.
 These are authored visual approximations, not certified reconstructions of individual botanical species.
 
-Each model includes three mesh LODs (160 / 50 / 8 screen pixels), UVs, smooth trunk normals,
+Each v3 model includes three mesh LODs (600 / 180 / 60 screen pixels), a generated imposter at 25,
+UVs, smooth trunk normals,
 branch-cluster cards and dedicated closed trunk collision. Foliage is non-colliding.
 Continuous swept trunks have leaning / S-shaped leaders, root-collar flare and ribs, taper and oval
 cross-sections. B variants (except birch) also have a second living leader. Branch origins follow the
@@ -34,7 +35,48 @@ Trunk geometry also has local swellings and small irregularities beyond its main
 
 Orchard prototypes still share Poly Haven's temporary `bark_willow` (CC0, Dario Barresi / Dimitrios Savva).
 Seventeen maps use the existing install-time DDS source pipeline: BC7 sRGB colour, BC4 opacity/roughness,
-BC5 normals. Mesh files carry `_bark_v2` so a running engine cannot reuse the previous material bindings.
+BC5 normals. Current mesh files carry `_bark_v3` to bypass the pre-imposter shape cache.
+The original detailed geometry remains unchanged; only selection thresholds and the final imposter are new.
+The DAE `bb_autobillboard25` node and `.dae.asset.json` request a 256px, 16-angle engine-generated imposter
+from mesh detail 2, using the same schema as installed stock oak trees. These are generated from our own
+meshes/materials, not copied tree images. [Engine Forest/imposter documentation](https://documentation.beamng.com/modding/levels/level_classes/forest/).
+
+## Licence, installed size and regional Forest selection
+
+Original geometry and generated foliage/forest bark, including derived maps, are contributed under MIT;
+orchard willow bark remains Poly Haven CC0-1.0. See [NOTICE.txt](NOTICE.txt) and the repository LICENSE.
+The package includes both notices. Source PNG/WebP files are offline inputs; installed maps are DDS only.
+
+The [installed inventory](installed-size.json) records exact sizes, hashes and all collision node names:
+24 DAEs: 35,239,806 bytes; bark DDS: 17,478,820 bytes; all DDS including foliage: 21,673,476 bytes.
+DAE + bark is 52,718,626 bytes; complete installed DAE + DDS art is 56,913,282 bytes (54.28 MiB).
+These are disk payloads, not an estimate of runtime VRAM or engine shape-cache memory.
+The small imposter JSON descriptors and the engine's locally generated imposter/cache files are additional;
+the generated caches are not redistributed as stock art or counted as source DDS payload.
+Collision nodes are `Colmesh_<model>-1`, with the `collision-1` detail node, matching the existing
+trailing-number convention. [Three installed stock tree examples](stock-collision-convention.json)
+were inspected directly (names only, no stock meshes redistributed). All 24 original files are checked automatically.
+
+With experimental `BNE_EASTERN_TREES=on` (off by default), server/easterntrees.py uses the existing native
+country border index per eligible tree. The default stays stock while field/performance review is pending.
+Only UA/PL/CZ/SK rows gain `east_deciduous`, `east_oak`, `east_beech` or `east_birch` groups.
+Unknown borders, other countries, conifers, winter leafless groups and far clumps keep their original groups.
+Border-data identity is included in vegetation geotile revisit keys. The server never guesses a country
+from a rectangular region. Without reachable regional border data the stock models stay everywhere.
+
+The client registers catalogue names/heights without loading new meshes or textures. Only an eastern
+Forest item loads the new material file and creates its TSForestItemData. Stock catalogues remain unchanged;
+other regions acquire no new Forest items or new shape/texture GPU resources from this routing.
+Tiny catalogue metadata is shared Lua code, so this is not a claim of literally zero additional Lua bytes.
+After visiting the east the engine may retain previously loaded art in its ordinary caches; this change
+does not force GPU cache eviction when crossing a border. The isolation guarantee is no new eastern loads
+for a session that never draws an eastern row, not immediate reclamation of previously visited resources.
+Missing installed art falls back to the stock catalogue. New meshes have wind amplitudes disabled because
+authored wind weights are pending. The eight orchard models stay manual-review assets: this change does not
+invent fruit-tree species evidence. Generic eastern broadleaves use an authored visual mix of four profiles,
+not a measured species distribution. Explicit oak/beech/birch groups stay within their named profiles.
+
+See [A/B methodology and raw frame logs](perf_results/README.md) for the dense geographic Forest replay.
 
 ## Build and review
 
@@ -66,14 +108,14 @@ require('beamngEarth/treegallery').clear()
 
 ## Remaining work
 
-The 24 TSStatic models have been tested in an isolated BeamNG 0.40.6.0 Smallgrid gallery: import,
+The previous v2 versions were tested in an isolated BeamNG 0.40.6.0 Smallgrid gallery: import,
 material appearance, three forced visual LODs, native detail table (160 / 50 / 8 / collision -1),
 24 trunk ray hits and 24 clear-offset misses. See [runtime evidence](game_results/README.md).
 The automated car-impact attempt did not demonstrate a moving car and is not counted as passed.
 Offline preview JPGs outside `game_results` are earlier geometry snapshots; current material evidence
 is the in-game screenshots in `game_results`.
 
-Remaining: streamed Forest integration, automatic distance-transition/performance evaluation;
+Remaining: end-to-end streamed-world field validation, automatic distance-transition evaluation;
 photographic silhouette comparison; orchard-specific bark; wind weights; winter/flowering/fruit variants; additional forest/orchard species;
 far imposters; country-aware placement after compatibility review of upstream vegetation PR #1545.
 Offline Blender renders are checks of the exported DAE geometry and atlas UVs, not evidence of BeamNG performance.
