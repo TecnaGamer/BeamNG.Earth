@@ -196,6 +196,16 @@ def lidarz_on(fetcher, cache_dir):
     return got
 
 
+def snowpack_version(cache_dir):
+    """Read the snow switch from the shared CDN snapshot prepared at startup."""
+    doc = overturepick.read_switch_file(os.path.join(cache_dir, "cdn", "cdn.json")) or {}
+    on = doc.get("snowpack")
+    if not isinstance(on, dict) or on.get("enabled") is not True:
+        return None
+    version = on.get("version")
+    return version if isinstance(version, str) else ""
+
+
 def _word_ok(v):
     return isinstance(v, str) and bool(v) and "/" not in v and ".." not in v and v == v.strip()
 

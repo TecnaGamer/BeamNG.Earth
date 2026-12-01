@@ -758,7 +758,7 @@ impl Road {
 /// depth bin (hysteresis from prev_bin), cover 0..8, air and surface temperatures (0.01 degC).
 pub const GROUND_OUT: usize = 12;
 
-fn ground_out(g: &Ground, h: &Hour, prev_bin: i64) -> [i64; GROUND_OUT] {
+pub(crate) fn ground_out(g: &Ground, h: &Hour, prev_bin: i64) -> [i64; GROUND_OUT] {
     let d = g.depth();
     [d, g.swe as i64, g.rho as i64, g.liquid as i64, g.albedo as i64 / 100, g.age as i64, g.crust as i64,
      g.wet() as i64, depth_bin(d, prev_bin), cover(d), h.t, h.tsurf]

@@ -480,6 +480,8 @@ POLICIES["orthos.its.ny.gov"] = replace(POLICIES["orthos.its.ny.gov"], rate=2.0,
 _CDN_HOST = os.environ.get("BNGE_CDN_BASE", "https://tiles.tgforever.net").split("://", 1)[-1].split("/", 1)[0]
 POLICIES[_CDN_HOST] = HostPolicy(rate=50.0, burst=200.0, max_conc=16, daily_budget=60000, allow_prefetch=True,
                                  offline_ok=True, miss_ttl=30 * DAY, **TILE_HOST)
+POLICIES[_CDN_HOST + "#snowpack"] = replace(POLICIES[_CDN_HOST], max_attempts=1, timeout=5.0, connect_timeout=3.0,
+                                           miss_ttl=None, optional=True)
 # A self-hosted BeamMP collector gets the server list's limits too (keep existing policies for known hosts).
 _SERVER_LIST_HOST = urlsplit(os.environ.get("BNGE_SERVER_LIST_URL", "https://earth.tgforever.net/servers")).hostname
 if _SERVER_LIST_HOST:

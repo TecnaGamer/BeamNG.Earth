@@ -61,6 +61,7 @@ pub const INDEX_MAX: usize = 64 << 10;
 pub const MANIFEST_MAX: usize = 4 << 20;
 pub const SHARD_MAX: usize = 4 << 20;
 pub const INFLATE_MAX: usize = 16 << 20;
+const BUILD_MAX: u64 = 150_000_000;
 /// Builds an index lists at most (the design keeps 28: 7 days of 4 a day).
 pub const INDEX_BUILDS_MAX: usize = 64;
 /// Inputs a manifest lists at most.
@@ -74,6 +75,8 @@ pub const Z_MIN: i16 = -500;
 pub const Z_MAX: i16 = 9000;
 /// Maximum ground and road counters accepted in a saved state.
 const STATE_COUNT_MAX: i32 = 1_000_000;
+// Leave room for a full 42-hour replay at the forcing caps without wrapping stored i32 state.
+const STATE_MASS_MAX: i32 = 10_000_000;
 
 /// The physical range of each forcing field in kernel units (snow.rs F_*), and whether it may be MISSING. A shard
 /// outside them is refused; the encoder refuses to write one.
@@ -293,7 +296,8 @@ fn check_row(v: &[u8; ROW_VALS]) -> Result<(), String> {
 
 fn check_state(s: &RowState) -> Result<(), String> {
     for g in &s.ground {
-        if g.swe < 0 || !(0..=1000).contains(&g.rho) || g.liquid < 0 || !(0..=100_000).contains(&g.albedo)
+        if !(0..=STATE_MASS_MAX).contains(&g.swe) || !(0..=1000).contains(&g.rho)
+            || !(0..=STATE_MASS_MAX).contains(&g.liquid) || !(0..=100_000).contains(&g.albedo)
             || !(0..=STATE_COUNT_MAX).contains(&g.age) || !(0..=STATE_COUNT_MAX).contains(&g.cold)
             || (g.swe == 0 && (g.rho > 0 || g.liquid > 0)) {
             return err("ground state out of range");
@@ -308,7 +312,7 @@ fn check_state(s: &RowState) -> Result<(), String> {
     }
     for r in &s.roads {
         let v = road_ints(r);
-        if v.iter().any(|&x| x < 0) || r.passes > STATE_COUNT_MAX || r.polish > STATE_COUNT_MAX
+        if v.iter().any(|&x| !(0..=STATE_MASS_MAX).contains(&x)) || r.passes > STATE_COUNT_MAX || r.polish > STATE_COUNT_MAX
             || r.since_plow > STATE_COUNT_MAX {
             return err("road state out of range");
         }
@@ -708,6 +712,7 @@ pub fn decode_shard_unhashed(data: &[u8], x: u16, y: u16, h0: u32, hours: u16) -
         _ => return err("zstd frame size not the header's"),
     }
     let mut d = zstd::bulk::Decompressor::new().map_err(|e| format!("snowpack: zstd: {e}"))?;
+    d.window_log_max(24).map_err(|e| format!("snowpack: zstd: {e}"))?;
     let raw = d.decompress(frame, raw_len).map_err(|e| format!("snowpack: zstd: {e}"))?;
     if raw.len() != raw_len {
         return err("body shorter than declared");
@@ -866,6 +871,7 @@ pub fn parse_manifest_unhashed(data: &[u8]) -> Result<Manifest, String> {
         return err("too many shards");
     }
     let mut shards: Vec<ShardRef> = Vec::with_capacity(arr.len());
+    let mut size = 0;
     for s in arr {
         let so = obj(s, &SHARD_KEYS, "shard entry")?;
         let r = ShardRef { x: get_uint(so, "x", SHARDS_X as u64 - 1)? as u16,
@@ -873,6 +879,10 @@ pub fn parse_manifest_unhashed(data: &[u8]) -> Result<Manifest, String> {
                            size: get_uint(so, "size", SHARD_MAX as u64)? as u32, sha256: get_sha(so, "sha256")? };
         if (r.size as usize) <= HEADER {
             return err("shard size out of range");
+        }
+        size += r.size as u64;
+        if size > BUILD_MAX {
+            return err("build over the size cap");
         }
         if shards.last().is_some_and(|p| (p.x, p.y) >= (r.x, r.y)) {
             return err("shards not sorted by (x, y) and unique");
@@ -1020,6 +1030,37 @@ impl Cell {
         let (_g, roads, last) = self.replay(row, h)?;
         Some(road_outputs(&roads, &last))
     }
+
+    /// The closest saved elevation band supplies the initial state. From H0 on, replay at the site's
+    /// elevation, aspect and built fraction, with the forcing's six-hour forecast tail.
+    fn replay_site(&self, recs: &[&[i32]], h: usize, site: &snow::Site,
+                   mut output: impl FnMut(&Ground, &snow::Hour, &[RoadOut; ROADS])) {
+        let row = ((site.z + BAND_M / 2).div_euclid(BAND_M) - self.k_lo as i32)
+            .clamp(0, self.n_rows() as i32 - 1) as usize;
+        let st = &self.state[row];
+        let [pole, equator, _] = st.ground;
+        let mut ground = match site.aspect {
+            -1 => pole,
+            1 => equator,
+            _ => Ground {
+                swe: (pole.swe + equator.swe) / 2,
+                rho: if pole.rho == 0 || equator.rho == 0 { pole.rho.max(equator.rho) }
+                     else { (pole.rho + equator.rho) / 2 },
+                liquid: (pole.liquid + equator.liquid) / 2,
+                albedo: (pole.albedo + equator.albedo) / 2,
+                age: pole.age.min(equator.age),
+                cold: pole.cold.min(equator.cold),
+                crust: pole.crust && equator.crust,
+            },
+        };
+        let mut roads = st.roads;
+        for i in 0..=h {
+            let hour = snow::downscale(recs[i], site);
+            ground.step(&hour, false, snow::radiation_index(site.aspect, site.lat_e2, hour.month));
+            step_roads_at(&mut roads, recs, i, site, self.regime as i64, &hour);
+            output(&ground, &hour, &road_outputs(&roads, &hour));
+        }
+    }
 }
 
 fn road_outputs(roads: &[Road; ROADS], last: &snow::Hour) -> [RoadOut; ROADS] {
@@ -1033,9 +1074,14 @@ fn road_outputs(roads: &[Road; ROADS], last: &snow::Hour) -> [RoadOut; ROADS] {
 /// snow is ahead).
 pub fn step_roads(roads: &mut [Road; ROADS], recs: &[&[i32]], i: usize, site: &snow::Site, regime: i64) {
     let h = snow::downscale(recs[i], site);
+    step_roads_at(roads, recs, i, site, regime, &h);
+}
+
+fn step_roads_at(roads: &mut [Road; ROADS], recs: &[&[i32]], i: usize, site: &snow::Site, regime: i64,
+                 h: &snow::Hour) {
     let ahead = snow::snow_ahead(recs, i, site);
     for (k, road) in roads.iter_mut().enumerate() {
-        road.step(&h, k % CLASSES, k >= CLASSES, regime, ahead);
+        road.step(h, k % CLASSES, k >= CLASSES, regime, ahead);
     }
 }
 
@@ -1173,7 +1219,12 @@ pub fn sample_shard(seed: u64, cells: usize) -> Shard {
 
 /// A sample build with a one-entry shard inventory.
 pub fn sample_build(seed: u64, cells: usize) -> Result<(Shard, Vec<u8>, ShardRef, Vec<u8>, Vec<u8>), String> {
-    let s = sample_shard(seed, cells);
+    sample_build_at(seed, cells, SAMPLE_H0)
+}
+
+fn sample_build_at(seed: u64, cells: usize, h0: u32) -> Result<(Shard, Vec<u8>, ShardRef, Vec<u8>, Vec<u8>), String> {
+    let mut s = sample_shard(seed, cells);
+    s.h0 = h0;
     let file = encode_shard(&s, ZSTD_LEVEL)?;
     let r = ShardRef { x: s.x, y: s.y, size: file.len() as u32, sha256: sha256(&file) };
     let build = id_for_inventory(s.h0, &[r]);
@@ -1226,6 +1277,7 @@ pub fn selftest(seed: u64, cells: usize) -> u64 {
 pub mod py {
     //! The reader's calls (server/snowpack.py, J5) and the tests'.
     use super::*;
+    use crate::{roadstate, snowroad};
     use pyo3::exceptions::PyValueError;
     use pyo3::prelude::*;
     use pyo3::types::PyBytes;
@@ -1239,6 +1291,12 @@ pub mod py {
     }
 
     type EntryOut = (String, u32, u16, u32, String);
+    type PointOut = ([i64; snow::GROUND_OUT], Vec<[i64; 8]>);
+    type RoadLevels = (Vec<i64>, Vec<i64>, i64);
+
+    fn road_row(o: &RoadOut) -> [i64; 8] {
+        [o.cond as i64, o.depth, o.tp, o.edge_cond as i64, o.edge_depth, o.grit as i64, o.track, o.banks]
+    }
 
     fn entry_out(e: &IndexEntry) -> EntryOut {
         (e.build.clone(), e.h0, e.hours, e.manifest_size, hex(&e.manifest_sha256))
@@ -1332,8 +1390,62 @@ pub mod py {
         fn roads(&self, py: Python<'_>, ci: u16, cj: u16, row: usize, h: usize) -> Option<Vec<[i64; 8]>> {
             let c = self.s.cell(ci, cj)?;
             let out = py.detach(|| c.roads_out(row, h))?;
-            Some(out.iter().map(|o| [o.cond as i64, o.depth, o.tp, o.edge_cond as i64, o.edge_depth, o.grit as i64,
-                                     o.track, o.banks]).collect())
+            Some(out.iter().map(road_row).collect())
+        }
+
+        /// Point snow and road grip at a flat site.
+        fn point(&self, py: Python<'_>, ci: u16, cj: u16, h: usize, z: i32) -> Option<PointOut> {
+            let c = self.s.cell(ci, cj)?;
+            if h >= self.s.hours as usize {
+                return None;
+            }
+            Some(py.detach(|| {
+                let site = band_site(z.clamp(Z_MIN as i32, Z_MAX as i32), c.z_cell as i32, c.lat_e2());
+                let mut g = [0; snow::GROUND_OUT];
+                g[8] = -1;
+                let mut roads = [RoadOut::default(); ROADS];
+                c.replay_site(&c.records(), h, &site, |ground, hour, road| {
+                    g = snow::ground_out(ground, hour, g[8]);
+                    roads = *road;
+                });
+                (g, roads.iter().map(road_row).collect())
+            }))
+        }
+
+        /// L1's previous and current hourly skin levels and wetness for each 25 m site key.
+        fn road_levels(&self, py: Python<'_>, ci: u16, cj: u16, h: usize, keys: Vec<(i32, i32, i32)>)
+                       -> Option<Vec<RoadLevels>> {
+            let c = self.s.cell(ci, cj)?;
+            if h >= self.s.hours as usize {
+                return None;
+            }
+            Some(py.detach(|| {
+                let recs = c.records();
+                keys.iter().map(|&(band, aspect, built)| {
+                    let z = (band as i64 * roadstate::BAND_M as i64 + (roadstate::BAND_M / 2) as i64)
+                        .clamp(Z_MIN as i64, Z_MAX as i64) as i32;
+                    let mut site = band_site(z, c.z_cell as i32, c.lat_e2());
+                    site.aspect = aspect.signum();
+                    site.built = built.clamp(0, 1000);
+                    let mut previous = [0; roadstate::NL];
+                    let mut current = previous;
+                    let mut wet = 0;
+                    let mut first = true;
+                    c.replay_site(&recs, h, &site, |ground, hour, roads| {
+                        previous = current;
+                        let prev = if first { &[][..] } else { &previous[..] };
+                        let depth = ground.depth();
+                        let look = snowroad::look(roads, depth, snow::cover(depth), ground.age as i64, ground.crust,
+                                                  hour.t, c.regime as i64,
+                                                  prev.get(roadstate::P_BANK..roadstate::P_DIRT).unwrap_or(&[]));
+                        current = roadstate::levels_of(&look, prev);
+                        wet = roadstate::wet16(roads);
+                        first = false;
+                    });
+                    let previous = if h == 0 { current } else { previous };
+                    (previous.to_vec(), current.to_vec(), wet)
+                }).collect()
+            }))
         }
 
         /// A cell's forcing records [hours + 6][NF] (kernel units, MISSING = -2^31), or None.
@@ -1353,9 +1465,13 @@ pub mod py {
 
     /// A sample build (tests): (shard file, manifest, index) bytes.
     #[pyfunction]
-    pub fn snowpack_sample<'py>(py: Python<'py>, seed: u64, cells: usize)
+    #[pyo3(signature = (seed, cells, h0=None))]
+    pub fn snowpack_sample<'py>(py: Python<'py>, seed: u64, cells: usize, h0: Option<u32>)
                                 -> PyResult<(Bound<'py, PyBytes>, Bound<'py, PyBytes>, Bound<'py, PyBytes>)> {
-        let (_s, file, _r, mb, idx) = py.detach(|| sample_build(seed, cells.clamp(1, 16))).map_err(ve)?;
+        let (_s, file, _r, mb, idx) = py.detach(|| match h0 {
+            Some(h0) => sample_build_at(seed, cells.clamp(1, 16), h0),
+            None => sample_build(seed, cells.clamp(1, 16)),
+        }).map_err(ve)?;
         Ok((PyBytes::new(py, &file), PyBytes::new(py, &mb), PyBytes::new(py, &idx)))
     }
 

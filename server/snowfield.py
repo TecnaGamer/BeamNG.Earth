@@ -1,4 +1,4 @@
-"""Local weather S1: snow by elevation and aspect, with observed snow cover (BNE_LOCAL_WEATHER=snowfield, on the
+"""Local weather S1: snow by elevation and aspect, with observed snow cover (BNE_LOCAL_WEATHER=snowfield=om, on the
 Experimental page; ~/bnge-tests/localweather/PLAN_FINAL.md S-1 to S-9). Stage A: the test harness that feeds the
 S1 band tables from Open-Meteo per cell round the anchor; the shipped source is the planet pack (S1b).
 
@@ -22,7 +22,7 @@ S1 tables by 0.25-degree cell (the pack's cells, so S1b slots in).
                TABLE_TTL_S is dropped (S-6: yesterday's snow at the same place may show while today's loads, never
                another place's: a table is its own cell's)
 
-Off (the part not named): nothing here is imported by the server, nothing fetched, keyed or drawn.
+Real winter uses the pinned pack first. The live field is only selected when the Experimental part names it.
 Never in plans, cell facts or the decision archives (revisit.NOT_SWITCHES): the snow photos are keyed by their tables.
 """
 import datetime
@@ -43,7 +43,7 @@ log = logging.getLogger("earthd.snowfield")
 SWITCH = "BNE_LOCAL_WEATHER"
 PARTS = frozenset(p.strip() for p in os.environ.get("BNE_LOCAL_WEATHER", "").lower().replace(";", ",").split(",")
                   if p.strip())
-ON = "snowfield" in PARTS
+ON = "snowfield=om" in PARTS
 NATIVE = 655
 
 CELL_DEG = 0.25
@@ -66,6 +66,8 @@ GROUND_ZOOM = 9
 GROUND_RES = 0.002              # deg a DEM sample under the IMS pixels (~220 m: ~20 a 1 km pixel)
 FAR_GROUND_ZOOM = 8             # ... the far ring's cells (~1,000 of them: a quarter of the tiles, ~5 samples a pixel)
 FAR_GROUND_RES = 0.004
+PACK_VISIBLE_MAX = 128
+PACK_RETRY_S = 30.0
 RETRY_S = (15.0, 300.0)         # a failed ring's next try: from 15 s doubling to 5 min
 GROUND_VERSION = 1
 IMS_URL = "https://noaadata.apps.nsidc.org/NOAA/G02156/GIS/1km/{y}/ims{y}{doy:03d}_1km_GIS_v1.3.tif.gz"
@@ -94,6 +96,12 @@ def cell_box(ci, cj):
     """(south, west, north, east) of a cell."""
     west, north = ci * CELL_DEG - 180.0, 90.0 - cj * CELL_DEG
     return north - CELL_DEG, west, north, west + CELL_DEG
+
+
+def pack_cell_of(lat, lon):
+    """The finite planet grid, including the dateline and both poles."""
+    ci, cj = cell_of(lat, lon)
+    return ci % 1440, min(max(cj, 0), 719)
 
 
 def _km(lat0, lon0, lat1, lon1):
@@ -724,3 +732,115 @@ def make(dem, net, cache_dir):
             return None
 
     return SnowField(dem, fetch_json, fetch_bytes, os.path.join(cache_dir, "snowfield"))
+
+
+class PackField:
+    """Publish S1 tables from the pinned build as its shards arrive."""
+
+    def __init__(self, pack):
+        import snowcover
+
+        class Field(snowcover.Field):
+            def table(self, ci, cj):
+                return self.cells.get((ci % 1440, cj))
+
+        self.pack = pack
+        self.field_type = Field
+        self.snapshot = (None, {}, None)
+        self.refreshed = {}
+
+    def _read(self, key, hour, kind):
+        import snowcover
+
+        if key not in self.pack.refs:
+            return {}
+        shard = self.pack.shard(key, kind)
+        if shard is None:
+            return None
+        tables = {}
+        for cell in shard.cells():
+            rows = shard.look(*cell, hour)
+            if rows is not None:
+                tables[cell] = snowcover.Table(tuple(map(tuple, rows)), snowcover.NO_ROAD)
+        return tables
+
+    def anchor(self, lat, lon):
+        """Stage the anchor's shard alone, ahead of its first terrain and texture keys."""
+        hour = self.pack.hour()
+        key = self.pack.shard_of(*pack_cell_of(lat, lon))
+        known_hour, known, _ = self.snapshot
+        tables = {} if hour is None or (hour == known_hour and key in known) else {
+            key: self._read(key, hour, "urgent")}
+        return hour, tables, None
+
+    def due(self, lat, lon):
+        want = (pack_cell_of(lat, lon), self.pack.hour())
+        now = time.monotonic()
+        return any(want != known or now >= retry for known, retry in
+                   (self.refreshed.get(ring, (None, 0)) for ring in ("near", "far")))
+
+    def update(self, lat, lon, ring):
+        hour = self.pack.hour()
+        cell = pack_cell_of(lat, lon)
+        want = (cell, hour)
+        if hour is None:
+            return hour, {}, (ring, want, True)
+        old, retry_at = self.refreshed.get(ring, (None, 0))
+        if old == want and time.monotonic() < retry_at:
+            return None
+        home = self.pack.shard_of(*cell)
+        lon_scale = 111.2 * dmath.cos(math.radians(lat))
+
+        def distance(key):
+            x, y = key
+            # 4-degree shard bounds, with the longitudinal separation wrapped at the dateline.
+            dy = abs(lat - (88 - 4 * y))
+            dx = abs((lon - (-178 + 4 * x) + 180) % 360 - 180)
+            edge = math.hypot(max(dy - 2, 0) * 111.2, max(dx - 2, 0) * lon_scale)
+            centre = math.hypot(dy * 111.2, dx * lon_scale)
+            return edge, centre
+
+        known_hour, known, _ = self.snapshot
+        if known_hour != hour:
+            known = {}
+        tables = {}
+        keys = sorted((key != home, distance(key), key) for key in self.pack.refs)
+        for _, (edge, _centre), key in keys[:PACK_VISIBLE_MAX]:
+            near = edge <= NEAR_KM
+            if edge <= FAR_KM and near == (ring == "near"):
+                tables[key] = known[key] if key in known else self._read(key, hour, "urgent" if key == home else "demand")
+        return hour, tables, (ring, want, all(t is not None for t in tables.values()))
+
+    def publish(self, staged):
+        """The event loop publishes the new snapshot with its texture invalidations."""
+        from snowcover import FIELD_PAD_CELLS
+
+        hour, tables, refresh = staged
+        if hour != self.pack.hour():
+            return []
+        if refresh:
+            ring, want, complete = refresh
+            self.refreshed[ring] = (want, math.inf if complete else time.monotonic() + PACK_RETRY_S)
+        old_hour, old_tables, field = self.snapshot
+        if hour == old_hour and not tables:
+            return []
+        old = field.cells if field is not None else {}
+        visible = old_tables.copy() if hour == old_hour else {}
+        for key, value in tables.items():
+            if value is not None:
+                visible.pop(key, None)
+                visible[key] = value
+        # Keep a bounded number of visited shards in the visible snapshot, across teleports.
+        while len(visible) > PACK_VISIBLE_MAX:
+            visible.pop(next(iter(visible)))
+        cells = {cell: t for key in sorted(visible) for cell, t in visible[key].items()}
+        self.snapshot = (hour, visible, self.field_type(CELL_DEG, cells=cells) if cells else None)
+        changed = [cell for cell in sorted(old.keys() | cells.keys()) if old.get(cell) != cells.get(cell)]
+        # The server's invalidation prefilter uses unwrapped boxes.
+        pad = FIELD_PAD_CELLS + 1
+        changed += [(ci + 1440 if ci < pad else ci - 1440, cj)
+                    for ci, cj in changed if ci < pad or ci >= 1440 - pad]
+        return changed
+
+    def provider(self, south, west, north, east):
+        return self.snapshot[2]
