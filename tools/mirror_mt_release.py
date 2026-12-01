@@ -30,7 +30,8 @@ def main(argv=None):
         parser.error(f"invalid release {args.release!r}")
     try:
         if args.source is None:
-            with urllib.request.urlopen(mtrelease.COVERAGE_URL, timeout=30) as response:
+            request = urllib.request.Request(mtrelease.COVERAGE_URL, headers={"User-Agent": "BeamNG.Earth-mirror/1"})
+            with urllib.request.urlopen(request, timeout=30) as response:
                 body = response.read(MAX_LIST_BYTES + 1)
             if len(body) > MAX_LIST_BYTES:
                 raise ValueError(f"list larger than {MAX_LIST_BYTES >> 20} MiB")
