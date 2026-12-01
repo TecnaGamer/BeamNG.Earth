@@ -18,6 +18,7 @@ import hklamps  # noqa: E402
 import hklidar  # noqa: E402
 import mapcells  # noqa: E402
 import mapgeom as mg  # noqa: E402
+import netfetch  # noqa: E402
 import revisit  # noqa: E402
 import worldprops as wp  # noqa: E402
 from test_roads import features  # noqa: E402
@@ -52,7 +53,21 @@ class Layer:
         off, cnt = int(q["resultOffset"]), int(q["resultRecordCount"])
         feats = [{"attributes": {"OBJECTID": 100 + i, "LAMP_NO": p[2]}, "geometry": {"x": p[0], "y": p[1]}}
                  for i, p in enumerate(rows)][off:off + cnt]
-        return SimpleNamespace(body=json.dumps({"features": feats, "exceededTransferLimit": off + cnt < len(rows)}).encode())
+        body = json.dumps({"features": feats, "exceededTransferLimit": off + cnt < len(rows)}).encode()
+        if max_bytes is not None and len(body) > max_bytes:         # (as netfetch.Fetcher.get)
+            raise netfetch.TooLarge(f"{url}: body past {max_bytes} bytes", url, "portal.csdi.gov.hk")
+        return SimpleNamespace(body=body)
+
+
+class Answer:
+    """One made-up answer body for every page."""
+
+    def __init__(self, body):
+        self.body, self.urls = body, []
+
+    def get(self, url, kind="demand", max_bytes=None):
+        self.urls.append(url)
+        return SimpleNamespace(body=json.dumps(self.body).encode())
 
 
 class Down:
@@ -164,6 +179,54 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(src.prefetch([self.key]), [])
         self.assertEqual(len(net.urls), n)
         self.assertFalse(src.wait([self.key]))
+
+    def kept(self, src):
+        """Is there a cell file on disk (the file itself: a cell without lamps is one too)?"""
+        return os.path.exists(src.path(self.key))
+
+    def test_a_page_over_max_bytes_is_refused_and_no_cell_is_written(self):
+        net = Layer([(self.key.bounds()[0] + 0.0001 * i, self.key.bounds()[1] + 0.001, f"AA{i:04d}") for i in range(40)])
+        src = hklamps.Source(self.dir, net)
+        with mock.patch.object(hklamps, "MAX_BYTES", 2000, create=True):
+            self.assertIsNone(src.load(self.key))
+        self.assertFalse(self.kept(src), "no cell entry")
+        self.assertIsNone(src.cached(self.key))
+        self.assertEqual(net.max_bytes, [2000])
+        self.assertFalse(src.prefetch([self.key]), "asked again after RETRY_S, not at once")
+        with mock.patch.object(hklamps, "MAX_BYTES", 2000, create=True), self.assertRaises(netfetch.TooLarge):
+            hklamps.Source(self.dir, net).load(self.key, "predownload", raise_errors=True)
+
+    def test_a_cell_of_more_points_than_max_records_is_refused_with_no_cell_written(self):
+        src = hklamps.Source(self.dir, Layer(self.pts))
+        with mock.patch.object(hklamps, "MAX_RECORDS", 1, create=True), mock.patch.object(hklidar, "PAGE", 1):
+            self.assertIsNone(src.load(self.key))
+        self.assertFalse(self.kept(src))
+        self.assertEqual(hklamps.Source(self.dir, Layer(self.pts)).load(self.key).n, 2, "within the cap: kept")
+
+    def test_a_page_longer_than_the_page_asked_for_is_refused(self):
+        class Greedy(Layer):
+            def get(self, url, kind="demand", max_bytes=None):
+                return super().get(url.replace("resultRecordCount=1", "resultRecordCount=99"), kind, max_bytes)
+        with mock.patch.object(hklidar, "PAGE", 1):
+            src = hklamps.Source(self.dir, Greedy(self.pts))
+            self.assertIsNone(src.load(self.key))
+        self.assertFalse(self.kept(src))
+
+    def test_a_page_of_the_wrong_shape_is_not_kept_as_an_empty_cell(self):
+        point = {"attributes": {"OBJECTID": 1, "LAMP_NO": "AA0001"}, "geometry": {"x": 114.17, "y": 22.30}}
+        bad = ({}, [], "x", {"features": None}, {"features": "AA"}, {"features": {"a": 1}}, {"features": [1, 2]},
+               {"features": [point, "junk"]}, {"features": [{"attributes": {"OBJECTID": 3}}]},
+               {"features": [{"attributes": {}, "geometry": {"x": "x", "y": None}}]},
+               {"error": {"code": 400, "message": "Invalid query"}})
+        for body in bad:
+            with self.subTest(body=body), tempfile.TemporaryDirectory() as d:
+                src = hklamps.Source(d, Answer(body))
+                self.assertIsNone(src.load(self.key))
+                self.assertFalse(self.kept(src), "not kept as a cell without lamps")
+                self.assertIsNone(src.cached(self.key))
+        good = hklamps.Source(self.dir, Answer({"features": []}))
+        self.assertEqual(good.load(self.key).n, 0, "a cell the layer says has none is kept as that")
+        self.assertTrue(self.kept(good))
 
     def test_a_saved_area_reads_the_cell_ahead_and_is_told_why_not(self):
         """areas.py's step: on_disk says what is here, load(raise_errors=True) raises the request's error (a note says

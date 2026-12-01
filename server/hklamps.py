@@ -8,6 +8,9 @@ OpenStreetMap (OpenStreetMap has 8 in 95 test tiles of the city).
   (<cache>/hklamps/v1/<z>/<x>/<y>.npz: lon, lat, number; the points in the cell's box only, so a point is in one cell;
   points within SAME_M of an earlier one (by number) are one, made when the cell is read from the department: a cell's
   fact, so every tile agrees). A cell with none is kept as an empty record set; a failed request is not kept (RETRY_S).
+  A page is read with a byte cap (MAX_BYTES, netfetch's max_bytes) and kept only when it has a list of features, some of
+  them points, within the page asked for and MAX_RECORDS in all (hklidar.arcgis, page_checked): a page that is not is a
+  failed request, never an empty cell.
 - When: as for Hong Kong's buildings (hkbuildings.py, France's bdtopo.py): worldprops.tile_props starts a road tile's
   cells' downloads, then waits for them together (wait(), WAIT_S), and a tile whose records are not here yet is built
   without them and is a revisit fault (not kept: the next visit has them). A saved area asks the cells ahead as steps
@@ -72,6 +75,10 @@ SAME_M = 1.0                    # points this close are one lamp
 OSM_WINS_M = 5.0                # a mapped OpenStreetMap lamp this close to a point is the lamp
 FOOT_PAD_M = 2.0                # m past the half width of a bridge or tunnel that still count as on it (furniture.DECK_SIDE_M and the deck's
                                 # own sidewalks and parapets beyond the width the map's road has)
+# (measured 2026-12-01 on the whole layer, 73 pages of 2 000: 144 873 points in 271 cells, the most 3 410 in one; a
+# page 195 819 bytes decoded at most, 31 277 on the wire)
+MAX_BYTES = 512 << 10           # a page larger than this, on the wire or decoded, is refused (netfetch TooLarge)
+MAX_RECORDS = 8000              # points in all a cell's pages: more is refused
 THREADS = 2                     # background cell downloads at once per process (the host allows 2 at once: roadz's too)
 # (BNGE_: not part of the revisit cache's code key; the wait changes when a tile is built, not what)
 WAIT_S = float(os.environ.get("BNGE_HK_LAMPS_WAIT", "4"))
@@ -138,6 +145,23 @@ def parse(features, bounds):
     lon, lat, no = lon[order], lat[order], no[order]
     keep = one_each(metres(lon, lat, 0.5 * (lat0 + lat1)))
     return {"lon": lon[keep], "lat": lat[keep], "no": no[keep]}
+
+
+def page_checked(page):
+    """An ArcGIS page of this layer, or ValueError when it has features and none is a point (a changed layer: its cell
+    would be kept as one without lamps). hklidar.arcgis checks the rest of a page's shape."""
+    feats = page.get("features") if isinstance(page, dict) else None
+    if isinstance(feats, list) and feats and not any(_point(f) for f in feats):
+        raise ValueError("a page of features without points")
+    return page
+
+
+def _point(f):
+    g = f.get("geometry") if isinstance(f, dict) else None
+    try:
+        return math.isfinite(float(g["x"])) and math.isfinite(float(g["y"]))
+    except (KeyError, TypeError, ValueError):
+        return False
 
 
 class Records:
@@ -305,7 +329,7 @@ class Source:
             t0 = time.monotonic()
             try:
                 arrays = parse(self._features(key, kind), key.bounds())
-            except Exception as e:      # (offline, the host down, a bad answer: the guessed lamps meanwhile)
+            except Exception as e:      # (offline, the host down, a bad or oversized answer: the guessed lamps meanwhile)
                 log.debug("hklamps fetch %s: %s: %s", key, type(e).__name__, e)
                 with self._lock:
                     self._failed[k] = time.time()
@@ -333,15 +357,15 @@ class Source:
         lon0, lat0, lon1, lat1 = key.bounds()
 
         def get_json(url):
-            body = self.fetcher.get(url, kind=kind).body
+            body = self.fetcher.get(url, kind=kind, max_bytes=MAX_BYTES).body
             with self._lock:
                 self.stats["requests"] += 1
                 self.stats["bytes"] += len(body)
-            return json.loads(body.decode("utf-8"))
+            return page_checked(json.loads(body.decode("utf-8")))
         return hklidar.arcgis(get_json, URL, {
             "where": "1=1", "geometry": f"{lon0:.7f},{lat0:.7f},{lon1:.7f},{lat1:.7f}",
             "geometryType": "esriGeometryEnvelope", "inSR": 4326, "spatialRel": "esriSpatialRelIntersects",
-            "outSR": 4326, "geometryPrecision": 7, "outFields": FIELDS, "orderByFields": "OBJECTID"})
+            "outSR": 4326, "geometryPrecision": 7, "outFields": FIELDS, "orderByFields": "OBJECTID"}, MAX_RECORDS)
 
     # ---- a tile's wait ----
     def wait(self, keys):
