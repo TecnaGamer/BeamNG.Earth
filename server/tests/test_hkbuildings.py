@@ -24,6 +24,7 @@ import hkbuildings  # noqa: E402
 import hkdtm  # noqa: E402
 import mapcells  # noqa: E402
 import mapgeom  # noqa: E402
+import netfetch  # noqa: E402
 import revisit  # noqa: E402
 
 LOHAS = (22.2967, 114.2696)         # (lat, lon): a tower district
@@ -684,13 +685,36 @@ class FakeFetcher:
     def calls(self):
         return len(self.urls)
 
-    def get(self, url, kind="demand", lane=None, headers=None):
+    def get(self, url, kind="demand", lane=None, headers=None, max_bytes=None):
         self.urls.append(url)
         time.sleep(self.delay)
         if self.fail:
             raise IOError("offline")
         k = int(params(url).get("resultOffset", 0)) // hkbuildings.hklidar.PAGE
         return Res(json.dumps({"features": self.pages[k], "exceededTransferLimit": k + 1 < len(self.pages)}).encode())
+
+
+class Transport:
+    """netfetch's transport: page k's raw answer is bodies[k] (the last one repeats)."""
+
+    def __init__(self, bodies):
+        self.bodies, self.urls = bodies, []
+
+    def request(self, url, headers, timeout):
+        self.urls.append(url)
+        k = int(params(url).get("resultOffset", 0)) // hkbuildings.hklidar.PAGE
+        return 200, {}, self.bodies[min(k, len(self.bodies) - 1)]
+
+
+def net(bodies):
+    """The real fetcher over a Transport (its max_bytes is what the refusals under test rest on)."""
+    tr = Transport(bodies)
+    pol = netfetch.HostPolicy(rate=1e6, burst=1e6, max_conc=4)
+    return netfetch.Fetcher(transport=tr, policies={"portal.csdi.gov.hk": pol}), tr
+
+
+def page(features, more=False):
+    return json.dumps({"features": features, "exceededTransferLimit": more}).encode()
 
 
 def params(url):
@@ -812,6 +836,68 @@ class SourceTest(unittest.TestCase):
                 if t.name.startswith("hkbuildings"):
                     t.join(5.0)
             self.assertIsNotNone(s.cached(self.key))     # (there for the next build)
+
+    def test_an_oversized_answer_is_refused_and_no_cell_is_written(self):
+        # review of PR 1466: the request had no max_bytes, so a body of any size was read whole before parsing
+        with tempfile.TemporaryDirectory() as d:
+            body = page([TOWER] * 20)
+            f, tr = net([body])
+            with mock.patch.object(hkbuildings, "MAX_PAGE_BYTES", len(body) - 1, create=True), \
+                    mock.patch.object(hkbuildings, "MAX_CELL_BYTES", 10 * len(body), create=True):
+                s = hkbuildings.Source(d, f)
+                self.assertFalse(s.wait([self.key]))
+                self.assertIsNone(s.cached(self.key))
+                self.assertFalse(os.path.exists(s.path(self.key)))
+                self.assertEqual(len(tr.urls), 1)
+                with mock.patch.object(hkbuildings, "MAX_PAGE_BYTES", len(body), create=True), \
+                        mock.patch.object(hkbuildings, "RETRY_S", 0.0):
+                    self.assertTrue(s.wait([self.key]))     # (an answer of exactly the bound is taken)
+                self.assertEqual(s.cached(self.key).n, 20)
+
+    def test_the_pages_of_a_cell_together_are_held_to_a_budget_of_bytes(self):
+        with tempfile.TemporaryDirectory() as d:
+            one = page([TOWER] * 5, more=True)
+            f, tr = net([one, one, one, page([TOWER])])
+            with mock.patch.object(hkbuildings, "MAX_PAGE_BYTES", len(one) + 10, create=True), \
+                    mock.patch.object(hkbuildings, "MAX_CELL_BYTES", 2 * len(one) + 10, create=True):
+                s = hkbuildings.Source(d, f)
+                self.assertFalse(s.wait([self.key]))
+                self.assertFalse(os.path.exists(s.path(self.key)))
+                self.assertEqual(len(tr.urls), 3)           # (the third page read no further than what was left)
+
+    def test_outlines_past_the_budget_of_points_are_refused_before_the_native_join(self):
+        with tempfile.TemporaryDirectory() as d:
+            rows = [row(square(LON + 0.0001 * i, LAT), base=0.0, top=50.0) for i in range(30)]     # 5 points each
+            fx = FakeFetcher(pages=[rows[:15], rows[15:]])
+            with mock.patch.object(hkbuildings, "MAX_CELL_VERTICES", 100, create=True), \
+                    mock.patch.object(hkbuildings, "parse", wraps=hkbuildings.parse) as parsed:
+                s = hkbuildings.Source(d, fx)
+                self.assertFalse(s.wait([self.key]))
+                parsed.assert_not_called()
+                self.assertFalse(os.path.exists(s.path(self.key)))
+            with mock.patch.object(hkbuildings, "MAX_CELL_VERTICES", 150, create=True), \
+                    mock.patch.object(hkbuildings, "RETRY_S", 0.0):
+                self.assertTrue(s.wait([self.key]))         # (the count is of every ring: 30 x 5 = 150 is at the bound)
+            self.assertEqual(s.cached(self.key).n, 30)
+
+    def test_the_densest_cell_measured_is_not_refused(self):
+        # (Hong Kong's densest cell, measured 2026-12-01: 12 147 rows in 7 pages, 4.8 MB decoded, 118 519 outline
+        # points; the same shape in synthetic rows. load(), not wait(): the native join of 12 000 rows takes a few
+        # seconds, WAIT_S's)
+        with tempfile.TemporaryDirectory() as d:
+            ring = [[LON + 0.0001 * k, LAT + 0.0001 * (k % 2)] for k in range(10)] + [[LON, LAT]]
+            rows = [row(ring, base=0.0, top=30.0 + i % 7, storeys=10) for i in range(2000)]
+            f, tr = net([page(rows, more=True)] * 6 + [page(rows[:147])])
+            s = hkbuildings.Source(d, f)
+            self.assertEqual(s.load(self.key, raise_errors=True).n, 12147)
+            self.assertEqual(len(tr.urls), 7)
+            self.assertLess(s.stats["bytes"], hkbuildings.MAX_CELL_BYTES // 4)
+
+    def test_the_bounds_keep_a_wide_margin_over_the_densest_cells_measured(self):
+        # (2026-12-01, all of Hong Kong: the biggest page decoded, the biggest cell decoded, the most outline points)
+        for measured, bound in ((1842527, hkbuildings.MAX_PAGE_BYTES), (4805505, hkbuildings.MAX_CELL_BYTES),
+                                (118519, hkbuildings.MAX_CELL_VERTICES)):
+            self.assertGreaterEqual(bound, 4 * measured)
 
 
 class CreditTest(unittest.TestCase):

@@ -2,12 +2,12 @@
 Hong Kong SAR) joined to the map's footprints the way France's BD TOPO is (bdtopo.py: same flow, same native join).
 
 - What comes down: per z14 map cell, the layer's rows (an ArcGIS FeatureServer, portal.csdi.gov.hk: its host policy and
-  gzip in netfetch, 2 000 rows a page, ~5 500 in the densest cell) over the cell's box padded by PAD_M. A row is one
+  gzip in netfetch, 2 000 rows a page, 12 147 in the densest cell) over the cell's box padded by PAD_M. A row is one
   building PART (a tower on a podium is two rows) with a top and a base LEVEL in metres above the Hong Kong Principal
   Datum, not heights above the ground; many rows have none. Kept on disk as one record per usable row
   (<cache>/hkbuildings/v1/<z>/<x>/<y>.npz: a point inside its outline, the outline's area, height above ground,
-  storeys, Tower or not), the outlines dropped. A cell with none is kept as an empty record set; a failed request is
-  not kept (RETRY_S).
+  storeys, Tower or not), the outlines dropped. A cell with none is kept as an empty record set; a failed request, or
+  one past the cell's budget (MAX_PAGE_BYTES, MAX_CELL_BYTES, MAX_CELL_VERTICES), is not kept (RETRY_S).
 - When: as for France (bdtopo.py): MapData.warm / prefetch start a cell's download in the background, a building tile
   waits for its cells together (wait()), MapData.cell() joins the records as soon as they are there and never waits;
   a Hong Kong buildings layer handed out without its records is a revisit fault.
@@ -74,6 +74,16 @@ SLOW_FOR_S = 60.0
 RETRY_S = 600.0                 # a cell whose download failed is asked again after this
 LOCK_WAIT_S = 90.0              # another process downloading the same cell: waited for this long at most
 MEM_CELLS = 128
+# What one cell's download may bring, checked on each page before the native join runs on its outlines (a cell past
+# either is not kept and asked again after RETRY_S). Measured 2026-12-01 on every cell of Hong Kong that has a row
+# (345 of the 638 z14 cells over it; 412 320 rows, 2 000 to a page, 7 pages at most): the biggest page 1 842 527 bytes
+# decoded (64 028 outline points, 9 451 in its biggest row) and 390 244 on the wire at most; the biggest cell, the one
+# with the most rows (12 147; Mong Kok's has 5 286, Kwun Tong's 2 338), 4 805 505 bytes decoded (850 473 on the wire)
+# and 118 519 outline points. The bounds are 4.5 to 8.4 times those. A cell's byte budget is checked as each page is
+# asked for (the page's own bound is what is left of it), its points as each page is read.
+MAX_PAGE_BYTES = 8 << 20        # one page's answer, on the wire and decoded (netfetch max_bytes)
+MAX_CELL_BYTES = 32 << 20       # a cell's pages together, decoded
+MAX_CELL_VERTICES = 1000000     # the points of a cell's outlines, every ring of every row
 FIELDS_NPZ = ("lon", "lat", "area", "h", "floors", "tower")
 
 
@@ -86,6 +96,20 @@ def covers(bounds):
 
 def _key(key):
     return mapcells.CellKey(int(key[0]), int(key[1]), int(key[2]))
+
+
+class OverBudget(ValueError):
+    """A cell's answers past MAX_CELL_BYTES or MAX_CELL_VERTICES."""
+
+
+def _vertices(feats):
+    """The points of the outlines of an ArcGIS page's features (every ring), counted without building arrays."""
+    n = 0
+    for f in feats:
+        g = f.get("geometry") if isinstance(f, dict) else None
+        for r in (g.get("rings") if isinstance(g, dict) else None) or ():
+            n += len(r) if isinstance(r, list) else 0
+    return n
 
 
 def _num(v):
@@ -411,12 +435,24 @@ class Source:
         e, n = hkdtm.grid(np.array([lat0, lat0, lat1, lat1]), np.array([lon0, lon1, lon0, lon1]))
         env = f"{e.min() - PAD_M:.1f},{n.min() - PAD_M:.1f},{e.max() + PAD_M:.1f},{n.max() + PAD_M:.1f}"
 
+        spent = [0, 0]              # (the cell's bytes and outline points so far, over its pages)
+
         def get_json(url):
-            body = self.fetcher.get(url, kind=kind).body
+            left = MAX_CELL_BYTES - spent[0]
+            if left <= 0:
+                raise OverBudget(f"{key}: answers past {MAX_CELL_BYTES} bytes")
+            body = self.fetcher.get(url, kind=kind, max_bytes=min(MAX_PAGE_BYTES, left)).body
+            spent[0] += len(body)
             with self._lock:
                 self.stats["requests"] += 1
                 self.stats["bytes"] += len(body)
-            return json.loads(body.decode("utf-8"))
+            d = json.loads(body.decode("utf-8"))
+            page = d.get("features") if isinstance(d, dict) else None
+            if isinstance(page, list):
+                spent[1] += _vertices(page)
+                if spent[1] > MAX_CELL_VERTICES:
+                    raise OverBudget(f"{key}: outlines past {MAX_CELL_VERTICES} points")
+            return d
         # (the box in HK1980 Grid: given in WGS 84 it returned fewer rows; the outlines back in WGS 84)
         return hklidar.arcgis(get_json, URL, {
             "where": "1=1", "geometry": env, "geometryType": "esriGeometryEnvelope", "inSR": 2326,
