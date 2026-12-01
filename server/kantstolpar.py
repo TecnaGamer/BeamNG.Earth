@@ -122,7 +122,7 @@ def tile_rows(frame, near_roads, box, elev, country, mapped=()):
                   if f2 != fid and s2.cls != spec.cls and s2.cls in motesfri.OPEN_CLASSES and len(p2) >= 2]
         others += [(p2[:, :2], s2.width / 2 + PAVEMENT_M) for f2, s2, p2, *_ in near_roads      # the other carriageway
                    if f2 != fid and s2.cls == spec.cls and len(p2) >= 2]
-        fast.require(680, "lines_clear")
+        fast.require(682, "lines_clear")
         lines, reaches = [np.asarray(line, np.float64) for line, _ in others], [float(r) for _, r in others]
         p, t = (au_stations if au else stations)(np.asarray(pts, np.float64)[:, :2])
         for side in (1.0, -1.0):        # (+1 left of the geometry)

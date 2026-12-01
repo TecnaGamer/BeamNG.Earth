@@ -358,6 +358,10 @@ POLICIES = {
                                  timeout=30.0, max_attempts=1, optional=True, gzip=True),
     "github.com": HostPolicy(rate=0.2, burst=2.0, max_conc=1, daily_budget=10, daily_hard=20, max_wait=10.0,
                              timeout=60.0, max_attempts=1, optional=True),
+    # NVIS 7.0's raster zip (tools/build_au_vegetation.py, a maintainer's build only: one archive of ~148 MB, its digest
+    # pinned there; players never contact it)
+    "www.arcgis.com": HostPolicy(rate=0.1, burst=1.0, max_conc=1, daily_budget=4, daily_hard=8, max_wait=10.0,
+                                 timeout=600.0, max_attempts=1, optional=True, binary=True),
     # OSM US Layercake (osmtags.py): the OSM highways GeoParquet on Cloudflare, read in ranges (the footer once, a few
     # MB per new area); optional: without it roads keep their width guesses
     # (4 at once: ~1-5 MB/s a connection, uncached at Cloudflare's edge; a fresh place's first graded block waited ~20 s
@@ -609,6 +613,7 @@ ROLES = {
     "raw.githubusercontent.com": "the update check",
     "api.github.com": "one-click updates",
     "github.com": "one-click updates",
+    "www.arcgis.com": "the Australian vegetation map's rebuild (maintainers only)",
 }
 
 

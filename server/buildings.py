@@ -1904,7 +1904,7 @@ def _qld_brick_scale(spec, ring, P, UV, mid):
     and a material per quad): each wall's sheet laid at the first scale (QLD_BRICK_SCALES) at which no window is cut by
     a corner or stands closer than QLD_BRICK_MARGIN_M to one, the pattern placed as evenly as it can be (Rust:
     earthfast.qld_brick_uv)."""
-    fast.require(680, "qld_brick_uv")
+    fast.require(682, "qld_brick_uv")
     skip = spec.door[0] if spec.door and spec.roof == "flat" else -1       # (the kernel's door strip splits that wall)
     fast._ef.qld_brick_uv(np.ascontiguousarray(np.asarray(ring, np.float64)[:, :2]), P, UV, mid, float(spec.band[1]),
                           TILE_PX_M, int(skip), list(QLD_BRICK_SCALES), QLD_BRICK_WIN_M, QLD_BRICK_MARGIN_M)
@@ -6819,7 +6819,7 @@ DRIVEWAY = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 19}     # a road tile ch
 def _rect_hits(R, ring):
     """Does the convex counter-clockwise quad R touch the polygon ring (overlap, contain, or be inside)? (Rust:
     earthfast.rect_hits.)"""
-    fast.require(680, "rect_hits")
+    fast.require(682, "rect_hits")
     return fast._ef.rect_hits(np.asarray(R, np.float64), np.asarray(ring, np.float64))
 
 
@@ -7249,7 +7249,7 @@ def _au_side_fences(spec, ring, a, d, Le, out, z, others, cents, roads):
         pieces.append((k, P, dr, max(step, FENCE_SEG_M) / 2, round(math.degrees(dmath.atan2(dr[1], dr[0])) % 360.0, 1)))
     reach = max(float(length) for _, _, length in lines) + 2 * FENCE_SEG_M + 40.0
     near = np.flatnonzero(dnp.hypot(*(cents - (a + d * ((s0 + s1) / 2))).T) < reach + (s1 - s0) + depth)
-    fast.require(680, "au_fence_keep")
+    fast.require(682, "au_fence_keep")
     keep = fast._ef.au_fence_keep(np.ascontiguousarray(np.vstack([P for _, P, _, _, _ in pieces]), np.float64),
                                   np.ascontiguousarray(np.vstack([np.repeat(dr[None, :], len(P), 0)
                                                                   for _, P, dr, _, _ in pieces]), np.float64),

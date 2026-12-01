@@ -823,7 +823,11 @@ def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
         return _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat)
     tkey = geotiles.key(gx, gy)
     name = f"veg_{tkey}.flat.json" if flat else f"veg_{tkey}.json"
-    k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()))
+    import vegclass
+    _, _, s_, w_, n_, e_ = geotiles.info(gx, gy)
+    pal = vegclass.key_at((s_, n_, s_, n_), (w_, w_, e_, e_))     # (the palettes / NVIS where they cover the tile)
+    k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()),
+                    *((("palettes", pal),) if pal else ()))
     got = revisit.load(_s.cache_dir, "vegg", k)
     if got is not None:
         blobs, extra = got

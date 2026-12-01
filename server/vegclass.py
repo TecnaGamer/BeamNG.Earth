@@ -141,10 +141,26 @@ def wet_months(lat, lon):
     return list(d["wet_north"] if lat > d["north_lat"] else d["wet_south"])
 
 
+_digest = None
+
+
 def digest():
-    """A short hash of the palettes file and every layer's file: the vegetation cache's key (vegetation.Vegetation)."""
-    h = hashlib.sha1()
-    for p in [PALETTES_FILE] + [l.path for l in LAYERS]:
-        with open(p, "rb") as f:
-            h.update(f.read())
-    return h.hexdigest()[:12]
+    """A short hash of the palettes file and every layer's file (read once a process): the vegetation cells' folder
+    (vegetation.Vegetation) and, where a layer covers, the rendered trees' and terrain blocks' keys (key_at)."""
+    global _digest
+    if _digest is None:
+        h = hashlib.sha1()
+        for p in [PALETTES_FILE] + [l.path for l in LAYERS]:
+            with open(p, "rb") as f:
+                h.update(f.read())
+        _digest = h.hexdigest()[:12]
+    return _digest
+
+
+def key_at(lat, lon):
+    """digest() where a layer covers any of the points (lat, lon: arrays or scalars), else None: the palettes' and
+    rasters' part of an output's cache key (a geotile's trees, a terrain block's ground layers, surface.au_cover),
+    so a data-only update rebuilds those outputs there and nowhere else (keys elsewhere as before)."""
+    lat = np.atleast_1d(np.asarray(lat, np.float64))
+    lon = np.atleast_1d(np.asarray(lon, np.float64))
+    return digest() if any(l.covers(lat, lon) for l in LAYERS) else None

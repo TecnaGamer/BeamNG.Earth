@@ -12793,6 +12793,8 @@ async def main_async(args, restart=None):
                       args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
                       args.gas_stations == "on", args.regional_poles))
     log.info("startup: preparing world folders and services")
+    if args.trees == "on":
+        vegetationmod.Vegetation.prune(args.cache_dir)     # (old formats' and palettes' cell folders: here, once)
     server = Server(args.user_dir, args.cache_dir, max(args.workers, getattr(args, "far_max", args.workers)), kfun, args.hysteresis,
                     args.far_radius, fmt,
                     imagery=args.imagery, near_visual=args.near_visual, tex_near=args.tex_near,

@@ -170,7 +170,7 @@ def tile_rows(frame, near_roads, box, elev, country, mapped=()):
             continue
         others = [(p2[:, :2], s2.width / 2 + JUNCTION_CLEAR_M) for f2, s2, p2, *_ in near_roads
                   if f2 != fid and len(p2) >= 2]
-        fast.require(680, "lines_clear")
+        fast.require(682, "lines_clear")
         lines, reaches = [np.asarray(line, np.float64) for line, _ in others], [float(r) for _, r in others]
         for group, p, t in signs(spec, np.asarray(pts, np.float64)):
             q = (p + np.array([-t[1], t[0]]) * (spec.width / 2 + OUT_M))[None, :]     # (the driver's left)

@@ -46,7 +46,7 @@ log = logging.getLogger("earthd.vegetation")
 
 VERSION = 31          # (31: upstream dev's 30 with the AU groups after its vine_row; 26: palette crowns kept off roads
                       # (_crown_clear); 24: Australia's eucalypt / tropical / palm mix, australian_trees; 25: the NVIS
-                      # apply_palette, and a palette / map edit rebuilds: Vegetation._stamp)
+                      # apply_palette, and a palette / map edit rebuilds: its own folder, Vegetation.dir)
                       # (the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
@@ -460,7 +460,10 @@ class Vegetation:
         self.md = md
         self.dem = None                 # (set by the server: rocks on bare ground by slope, ROCK_SLOPE)
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
-        self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
+        # the cells' folder: the format and the palettes' / maps' digest (vegclass.digest) both in its name, so a
+        # palette or map edit reads a folder of its own and no process ever deletes one another may be writing
+        # (an obsolete folder goes with prune(), the server's start alone)
+        self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}-{vegclass.digest()}") if cache_dir else None
         self._mem = OrderedDict()
         self._lock = threading.Lock()
         self._cell_locks = {}
@@ -469,27 +472,29 @@ class Vegetation:
         self._warm_cv = threading.Condition()
         self._on_disk = set()           # cells whose file ready() found (the warm thread's: each file checked once)
         self._soon = OrderedDict()      # build_soon's cells (x, y), oldest first, at most BUILD_SOON_MAX
-        self._stamp()
 
-    def _stamp(self):
-        """cached cells built under other palettes or maps (vegclass.digest, kept in a file beside them) are dropped."""
-        if not self.dir:
+    @staticmethod
+    def prune(cache_dir, keep_days=7.0):
+        """Remove the vegetation cell folders of other formats or palettes (Vegetation.dir's siblings) untouched for
+        keep_days: the server's start (earthd) calls it, once, before any worker; never a Vegetation's own __init__."""
+        if not cache_dir:
             return
-        mark = os.path.join(self.dir, "palettes.sha")
+        import shutil
+        import time
+        root = os.path.join(cache_dir, "vegetation")
+        mine = f"v{VERSION}-{vegclass.digest()}"
         try:
-            now = vegclass.digest()
-            have = None
-            if os.path.exists(mark):
-                with open(mark, encoding="ascii") as f:
-                    have = f.read().strip()
-            if have != now:
-                import shutil
-                shutil.rmtree(self.dir, ignore_errors=True)
-                os.makedirs(self.dir, exist_ok=True)
-                with open(mark, "w", encoding="ascii") as f:
-                    f.write(now)
-        except OSError as e:            # (the cells are then kept as they are)
-            log.debug("vegetation: palette stamp: %s", e)
+            names = os.listdir(root)
+        except OSError:
+            return
+        for n in names:
+            p = os.path.join(root, n)
+            try:
+                if n != mine and n.startswith("v") and os.path.isdir(p) \
+                        and time.time() - os.path.getmtime(p) > keep_days * 86400:
+                    shutil.rmtree(p, ignore_errors=True)
+            except OSError as e:
+                log.debug("vegetation: prune %s: %s", n, e)
 
     def cell(self, key):
         """The Items of map-data cell key ((z, x, y) or CellKey)."""

@@ -18,8 +18,8 @@ most towns and cities (Ipswich, Caloundra, Maroochydore, Noosa Heads, Logan City
 The output has build_places.py's format (format 1; extra optional keys "src" and "pop_src" are ignored by the reader) and is
 sorted, so the file is the same bytes every run for the same inputs.
 
-    python tools/build_places_au.py --output server/data/places_au_<release>.json.gz [--wikidata-cache wd.json]
-                                    [--parquet divisions.parquet]
+    python tools/build_places_au.py --output server/data/places_au_<release>.json.gz --parquet divisions.parquet
+                                    [--wikidata-cache wd.json]
 
 Sources and licences: Overture Maps divisions (CDLA-Permissive-2.0 for the division names/populations' Overture-owned
 parts; the places are OpenStreetMap-derived, ODbL-1.0, (c) OpenStreetMap contributors); Wikidata (CC0 1.0): populations,
@@ -119,14 +119,15 @@ def fetch_wikidata(cache=None):
     return sorted(out, key=lambda i: i["q"])
 
 
-def fetch_overture(parquet=None):
+def fetch_overture(parquet):
+    """The AU divisions rows of a local copy of Overture's divisions/division file (no DuckDB extension is installed or
+    loaded: the copy is downloaded beforehand, e.g. aws s3 cp --no-sign-request of build_places.parquet_url())."""
     import duckdb
+    if not parquet or not Path(parquet).is_file():
+        raise SystemExit("--parquet: a local copy of Overture's divisions/division file is required "
+                         "(its URL: python -c \"import build_places; print(build_places.parquet_url())\" in tools/)")
     con = duckdb.connect()
-    if parquet:
-        src = "read_parquet('" + str(Path(parquet).resolve()).replace("'", "''") + "')"
-    else:
-        con.execute("INSTALL httpfs; LOAD httpfs;")
-        src = f"read_parquet('{build_places.parquet_url()}')"
+    src = "read_parquet('" + str(Path(parquet).resolve()).replace("'", "''") + "')"
     return con.execute(f"""
         SELECT id, subtype, class, names."primary", names.common['en'], population,
                (bbox.xmin + bbox.xmax) / 2, (bbox.ymin + bbox.ymax) / 2
@@ -214,7 +215,7 @@ def build_places_list(overture_rows, wikidata):
     return unique, stats
 
 
-def build(output, parquet=None, cache=None):
+def build(output, parquet, cache=None):
     places, stats = build_places_list(fetch_overture(parquet), fetch_wikidata(cache))
     doc = {"format": 1, "source": "Overture Maps divisions/division + Wikidata populations", "release": RELEASE,
            "license": "ODbL-1.0 (OpenStreetMap contributors) for the Overture places; CC0-1.0 (Wikidata) for populations and"
@@ -235,7 +236,8 @@ def build(output, parquet=None, cache=None):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--output", type=Path, required=True)
-    ap.add_argument("--parquet", type=Path, help="a downloaded copy of the divisions file (skips the range reads)")
+    ap.add_argument("--parquet", type=Path, required=True,
+                    help="a downloaded copy of Overture's divisions/division file (no remote read, no DuckDB extension)")
     ap.add_argument("--wikidata-cache", type=Path, help="read the Wikidata rows from here if it exists, else fetch and write")
     a = ap.parse_args()
     build(a.output, a.parquet, a.wikidata_cache)

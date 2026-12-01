@@ -16,9 +16,10 @@ sea). Cells hold the MVG number (LEGEND), 0 the sea, no data and the outside. Th
 north), lat0, lon0 (the grid's north-west corner), res.
 """
 import argparse
+import hashlib
 import os
+import shutil
 import sys
-import urllib.request
 import zipfile
 
 try:        # (first: numpy's AVX-512 kernels held back before anything imports numpy, tools/npyfirst.py)
@@ -30,6 +31,12 @@ import numpy as np
 URL = "https://www.arcgis.com/sharing/rest/content/items/5e70b5afc36a4c458a2cceb313eb3889/data"
 ZIP_NAME = "NVIS_V7_0_AUST_RASTERS_EXT_ALL.zip"
 GDB_REL = "NVIS_V7_0_AUST_RASTERS_EXT_ALL/NVIS_V7_0_AUST_EXT.gdb"
+# the archive pinned: its sha256 and size (a download that differs is refused, never unpacked)
+ZIP_SHA256 = None           # (pin: the digest of the NVIS 7.0 zip the committed au_mvg_v7.npz was built from)
+ZIP_MAX_BYTES = 256 << 20   # the download's cap (wire and decoded)
+# the unpacking's limits: members, their total expanded size, and paths kept inside the staging folder
+ZIP_MAX_MEMBERS = 2000
+ZIP_MAX_EXPANDED = 2 << 30
 LAYER = "NVIS7_0_AUST_EXT_MVG_ALB"
 OUT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server", "data", "au_mvg_v7.npz")
 LON0, LON1, LAT0, LAT1 = 112.0, 154.0, -9.0, -44.5      # the grid's west, east, north, south edges
@@ -82,19 +89,70 @@ def albers(lat, lon):
     return rho * np.sin(th), rho0 - rho * np.cos(th)
 
 
-def fetch(cache):
-    """The geodatabase's path: the zip downloaded into cache and unpacked there when it is not yet."""
-    gdb = os.path.join(cache, "gdb", GDB_REL)
-    if os.path.isdir(gdb):
-        return gdb
+def _sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def _download(zp):
+    """The zip through netfetch (www.arcgis.com's host policy: rate limited, ZIP_MAX_BYTES at most), written whole."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "server"))
+    import netfetch
+    print("downloading", URL)
+    r = netfetch.Fetcher().get(URL, max_bytes=ZIP_MAX_BYTES)
+    with open(zp + ".part", "wb") as f:
+        f.write(r.body)
+    os.replace(zp + ".part", zp)
+
+
+def _unpack(zp, dest):
+    """Unpack zp into a staging folder beside dest, its members checked (count, expanded size, paths inside), then
+    published as dest by one rename once GDB_REL is there: an interrupted run leaves only the staging folder, which
+    the next run removes, never a dest the next run takes for a finished one."""
+    stage = dest + ".staging"
+    shutil.rmtree(stage, ignore_errors=True)
+    with zipfile.ZipFile(zp) as z:
+        info = z.infolist()
+        if len(info) > ZIP_MAX_MEMBERS or sum(i.file_size for i in info) > ZIP_MAX_EXPANDED:
+            raise SystemExit(f"{zp}: {len(info)} members, {sum(i.file_size for i in info)} bytes unpacked: past the limits")
+        root = os.path.realpath(stage)
+        for i in info:
+            out = os.path.realpath(os.path.join(stage, i.filename))
+            if os.path.commonpath([root, out]) != root:
+                raise SystemExit(f"{zp}: member {i.filename!r} outside the archive's folder")
+        z.extractall(stage)
+    if not os.path.isdir(os.path.join(stage, GDB_REL)):
+        shutil.rmtree(stage, ignore_errors=True)
+        raise SystemExit(f"{zp}: no {GDB_REL} in the archive")
+    shutil.rmtree(dest, ignore_errors=True)
+    os.replace(stage, dest)
+
+
+def fetch(cache, sha256=None):
+    """The geodatabase's path: the zip downloaded into cache (netfetch), its digest checked against ZIP_SHA256 (or
+    sha256), unpacked there when it is not yet."""
+    want = (sha256 or ZIP_SHA256 or "").lower()
+    if not want:
+        raise SystemExit("no pinned digest for the NVIS zip: pass --sha256 (and pin it as ZIP_SHA256)")
     os.makedirs(cache, exist_ok=True)
     zp = os.path.join(cache, ZIP_NAME)
-    if not os.path.exists(zp):
-        print("downloading", URL)
-        urllib.request.urlretrieve(URL, zp + ".part")
-        os.replace(zp + ".part", zp)
-    with zipfile.ZipFile(zp) as z:
-        z.extractall(os.path.join(cache, "gdb"))
+    dest = os.path.join(cache, "gdb")
+    gdb = os.path.join(dest, GDB_REL)
+    stamp = os.path.join(dest, ".sha256")
+    if os.path.isdir(gdb) and os.path.exists(stamp) and open(stamp).read().strip() == want:
+        return gdb
+    if not os.path.exists(zp) or _sha256(zp) != want:
+        _download(zp)
+        got = _sha256(zp)
+        if got != want:
+            os.replace(zp, zp + ".rejected")
+            raise SystemExit(f"{URL}: sha256 {got}, pinned {want}: refused (kept as {zp}.rejected)")
+    _unpack(zp, dest)
+    with open(stamp, "w") as f:
+        f.write(want)
     return gdb
 
 
@@ -147,9 +205,10 @@ def main():
     ap.add_argument("--cache", default=os.path.join(os.environ.get("LOCALAPPDATA") or os.path.expanduser("~/.cache"),
                                                     "beamng_earth_cache", "nvis"))
     ap.add_argument("--res", type=float, default=0.01)
+    ap.add_argument("--sha256", help="the NVIS zip's expected sha256 (default: the pinned ZIP_SHA256)")
     ap.add_argument("--out", default=OUT)
     a = ap.parse_args()
-    grid = build(fetch(a.cache), a.res)
+    grid = build(fetch(a.cache, a.sha256), a.res)
     np.savez_compressed(a.out, grid=grid, lat0=LAT0, lon0=LON0, res=a.res)
     print("%s: %s, %.2f MB; cells by group:" % (a.out, grid.shape, os.path.getsize(a.out) / 1e6))
     codes, n = np.unique(grid, return_counts=True)

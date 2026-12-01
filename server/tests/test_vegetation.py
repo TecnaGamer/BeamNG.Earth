@@ -1258,19 +1258,41 @@ class PaletteTest(unittest.TestCase):
         self.assertAlmostEqual(len(grass) / n, 0.45, delta=0.03)
         self.assertLess(float(grass.rank.max()), 1.0)
 
-    def test_cache_stamp_empties_old_cells(self):
+    def test_cells_namespaced_by_palettes_never_deleted_at_init(self):
+        from unittest import mock
+        # the cells' folder names the format and the palettes' digest: a palette or map edit reads a folder of its
+        # own; constructing a Vegetation deletes nothing (another process may be writing), prune() drops old folders
         import os
         import tempfile
+        import time
         with tempfile.TemporaryDirectory() as d:
             v = veg.Vegetation(None, d)
+            self.assertTrue(v.dir.endswith(f"v{veg.VERSION}-{vegclass.digest()}"))
             cell = os.path.join(v.dir, "14", "1", "2.npz")
             os.makedirs(os.path.dirname(cell))
             open(cell, "wb").close()
+            old = os.path.join(d, "vegetation", f"v{veg.VERSION}-000000000000")
+            os.makedirs(os.path.join(old, "14"))
             veg.Vegetation(None, d)
-            self.assertTrue(os.path.exists(cell), "same palettes: the cells stay")
-            with open(os.path.join(v.dir, "palettes.sha"), "w") as f:
-                f.write("old")
-            veg.Vegetation(None, d)
-            self.assertFalse(os.path.exists(cell), "other palettes: the cells are dropped")
-            with open(os.path.join(v.dir, "palettes.sha")) as f:
-                self.assertEqual(f.read(), vegclass.digest())
+            self.assertTrue(os.path.exists(cell) and os.path.isdir(old), "init deletes nothing")
+            veg.Vegetation.prune(d)
+            self.assertTrue(os.path.isdir(old), "a recently used folder is kept")
+            t = time.time() - 30 * 86400
+            os.utime(old, (t, t))
+            veg.Vegetation.prune(d)
+            self.assertFalse(os.path.isdir(old), "an old one goes")
+            self.assertTrue(os.path.exists(cell), "the current one stays")
+            with mock.patch.object(vegclass, "_digest", "111111111111"):
+                self.assertNotEqual(veg.Vegetation(None, d).dir, v.dir, "other palettes: a folder of their own")
+
+    def test_palettes_key_only_where_a_layer_covers(self):
+        self.assertEqual(vegclass.key_at(-27.5, 153.0), vegclass.digest())
+        self.assertIsNone(vegclass.key_at(39.29, -76.61), "elsewhere the keys as before")
+        import blockcache
+        import geodesy
+        from unittest import mock
+        au, us = geodesy.EnuFrame(-27.5, 153.0), geodesy.EnuFrame(39.29, -76.61)
+        self.assertEqual(blockcache._palettes_key(au, 0.0, 0.0, 1024.0), vegclass.digest())
+        self.assertIsNone(blockcache._palettes_key(us, 0.0, 0.0, 1024.0))
+        with mock.patch.object(vegclass, "_digest", "222222222222"):     # (a data-only update: the AU block's key moves)
+            self.assertEqual(blockcache._palettes_key(au, 0.0, 0.0, 1024.0), "222222222222")

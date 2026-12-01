@@ -84,7 +84,7 @@ def _au_load():
                               max(e[:, 0].max(), e[:, 2].max()), max(e[:, 1].max(), e[:, 3].max())))
                 codes.append(code)
                 segs.append(np.ascontiguousarray(e.T))
-            fast.require(680, "AuStates")
+            fast.require(682, "AuStates")
             _au = (codes, fast._ef.AuStates(segs, np.array(boxes, np.float64)))
     return _au
 

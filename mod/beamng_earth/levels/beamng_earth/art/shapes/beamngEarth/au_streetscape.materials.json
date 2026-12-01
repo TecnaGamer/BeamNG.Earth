@@ -7,7 +7,7 @@
     "persistentId": "306bf01b-5c75-51bc-baff-48ca36642a08",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.dds",
         "baseColorFactor": [
           0.2,
           0.2,
@@ -30,7 +30,7 @@
     "persistentId": "b25e37ef-47e9-585d-ba1e-40d7d7e91213",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.dds",
         "baseColorFactor": [
           0.3,
           0.31,
@@ -53,7 +53,7 @@
     "persistentId": "a7833b32-bf00-5324-837c-0deba6c3b4ed",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.dds",
         "baseColorFactor": [
           0.89,
           0.88,
@@ -76,7 +76,7 @@
     "persistentId": "5ad4722b-38ae-5935-95a7-07ee91a069d9",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.dds",
         "baseColorFactor": [
           0.43,
           0.43,
@@ -99,7 +99,7 @@
     "persistentId": "0a2155cf-8cce-536e-b5c5-c14c4a19f31b",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.dds",
         "baseColorFactor": [
           0.73,
           0.74,
@@ -122,7 +122,7 @@
     "persistentId": "f483af65-3b4f-50a8-907b-9f2e265f99dd",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_colorbond.dds",
         "baseColorFactor": [
           0.64,
           0.62,
@@ -145,7 +145,7 @@
     "persistentId": "3186af6a-0239-5c09-ad3b-03bfe7d92cb5",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_paling.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_paling.dds",
         "baseColorFactor": [
           0.42,
           0.35,
@@ -190,7 +190,7 @@
     "persistentId": "149b68a6-9b9b-56c1-9686-b1436d62ad82",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_paling.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_paling.dds",
         "baseColorFactor": [
           0.46,
           0.44,

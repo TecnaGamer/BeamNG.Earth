@@ -211,7 +211,7 @@
     "persistentId": "73647bd3-e006-5c6e-9750-554bdb80b661",
     "Stages": [
       {
-        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_amen_icons.png",
+        "baseColorMap": "/levels/beamng_earth/art/shapes/beamngEarth/bne_au_amen_icons.dds",
         "metallicFactor": 0.0,
         "roughnessFactor": 0.4
       },
