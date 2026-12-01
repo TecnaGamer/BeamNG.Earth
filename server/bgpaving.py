@@ -41,6 +41,27 @@ def yellow(feats):
     return out
 
 
+def cell_digest(feats):
+    """A short digest of the listed ways among feats ("" when none): roads._facts_key adds it, so a cell's kept facts
+    are made again when the list (bg_yellow_paving.json) changes which of its ways are yellow, with no FACTS_FORMAT
+    bump, and every cell without one keeps its key (review of PR #1509). Kept on feats per list."""
+    listed = ways()
+    memo = feats.__dict__.get("_bg_yellow_digest") if hasattr(feats, "__dict__") else None
+    if memo is not None and memo[0] is listed:
+        return memo[1]
+    rec = feats.attrs.get("src_record") if hasattr(feats, "attrs") else None
+    out = ""
+    if listed and rec is not None and len(feats):
+        import hashlib
+        import railtags
+        hit = sorted({w for w in (railtags.way_id(str(rec[i])) for i in range(len(feats))) if w in listed})
+        if hit:
+            out = hashlib.sha1(",".join(hit).encode()).hexdigest()[:16]
+    if hasattr(feats, "__dict__"):
+        feats.__dict__["_bg_yellow_digest"] = (listed, out)
+    return out
+
+
 def apply(feats, specs):
     """specs with SURF on the listed ways' cobble roads (others untouched). Pure."""
     if not len(feats):

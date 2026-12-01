@@ -141,10 +141,13 @@ def _bulgaria(md, frame, tx, ty, elev, context, decks, left_hand, town_signs=Tru
     global _bg_warned
     try:
         box = roads.tile_bbox(tx, ty)
+        import navgraph
         return bgsigns.build_tile(frame, box, elev, bgsigns.roads_near(frame, box, context, left_hand),
                                   context.urban, bgsigns.places(md) if town_signs else None, decks,
-                                  rail_lines=bgsigns.rail_crossings(frame, box, context))
+                                  rail_lines=bgsigns.rail_crossings(frame, box, context),
+                                  country_at=navgraph.border_country)
     except Exception as error:
+        _short()                # (the tile without them is not kept: built again with them, as _speeds)
         now = time.monotonic()
         if now - _bg_warned >= 60.:
             _bg_warned = now

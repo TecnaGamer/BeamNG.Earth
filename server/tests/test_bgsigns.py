@@ -279,5 +279,73 @@ class RailBeaconTest(unittest.TestCase):
         self.assertEqual(set(mi.tolist()), {bgsigns.WHITE, bgsigns.RED, bgsigns.METAL})
 
 
+
+class ReviewTest(unittest.TestCase):
+    """Review of PR #1509."""
+
+    class Frame:
+        enu_to_geodetic = staticmethod(lambda x, y, z: (np.asarray(y) * 1e-5, np.asarray(x) * 1e-5, z))
+        geodetic_to_enu = staticmethod(lambda la, lo, z: (np.asarray(lo) * 1e5, np.asarray(la) * 1e5, z))
+
+    def test_signs_only_inside_bulgaria(self):
+        """The anchor's country picks the tile's signs: one reaching over the border drew Bulgarian boards there."""
+        sp = roads.Spec(7.0, "paved", False, "primary", False)
+        road = np.array([[0.0, 0.0], [600.0, 0.0]])
+        rail = RailBeaconTest.RAIL
+        build = lambda at: bgsigns.build_tile(self.Frame, (0.0, -50.0, 250.0, 50.0),  # noqa: E731
+                                              lambda la, lo: np.zeros_like(la), [("r", sp, road)], None, None,
+                                              rail_lines=[rail], country_at=at)
+        self.assertIsNotNone(build(lambda la, lo: "BG"))
+        self.assertIsNotNone(build(lambda la, lo: None), "no border data there: kept")
+        self.assertIsNone(build(lambda la, lo: "RO"), "across the border: none")
+        part = build(lambda la, lo: "BG" if lo * 1e5 < 120.0 else "RO")
+        self.assertIsNotNone(part)
+        self.assertLess(float(part[0][:, 0].max()), 125.0, "only the Bulgarian side's")
+
+    def test_places_not_on_disk_yet_fault_the_build(self):
+        """A place cell not ready gave "" (no town signs) and the tile was kept without them."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import placenames
+        import revisit
+        pn = mock.Mock()
+        pn.ready.return_value = False
+        with mock.patch.object(placenames, "PlaceNames", return_value=pn), \
+                mock.patch.object(revisit, "fault") as fault:
+            place = bgsigns.places(SimpleNamespace(cache_dir="/nonexistent-bg-test"))
+            self.assertEqual(place(42.69, 23.32), "")
+        fault.assert_called_once_with(here=True)
+        bgsigns._place_names.pop("/nonexistent-bg-test", None)
+
+    def test_a_failed_tile_is_not_kept(self):
+        from unittest import mock
+        import signstream
+        with mock.patch.object(bgsigns, "roads_near", side_effect=RuntimeError("boom")), \
+                mock.patch.object(signstream, "_short") as short:
+            self.assertIsNone(signstream._bulgaria(None, self.Frame, 0, 0, None, None, [], False))
+        short.assert_called_once()
+
+
+class PavingToolTest(unittest.TestCase):
+    def test_overpass_through_netfetch(self):
+        """Review of PR #1509: the tool asked Overpass with urllib, past netfetch's gate, backoff and size limit."""
+        import importlib.util
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location("build_bg_yellow_paving",
+                                                      ROOT / "tools" / "build_bg_yellow_paving.py")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        self.assertNotIn("urllib.request", (ROOT / "tools" / "build_bg_yellow_paving.py").read_text(encoding="utf-8"))
+        fx = mock.Mock()
+        fx.get.return_value.body = b'{"elements": []}'
+        self.assertEqual(tool.query(fx), {"elements": []})
+        u, = fx.get.call_args.args
+        self.assertTrue(u.startswith(tool.OVERPASS + "?data="))
+        self.assertEqual(fx.get.call_args.kwargs.get("max_bytes"), tool.MAX_BYTES)
+        pol = tool.fetcher().policies["overpass-api.de"]
+        self.assertGreaterEqual(pol.timeout, 160.0)
+        self.assertFalse(pol.interactive_only)
+
+
 if __name__ == "__main__":
     unittest.main()

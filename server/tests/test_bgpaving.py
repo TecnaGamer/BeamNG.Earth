@@ -40,6 +40,27 @@ class YellowPavingTest(unittest.TestCase):
         self.assertEqual([None if s is None else s.surf for s in got],
                          [bgpaving.SURF, "paving_stones", "paving_stones", None], "a paved one stays asphalt")
 
+    def test_the_kept_facts_follow_the_list(self):
+        """Review of PR #1509: the cell facts were kept by FACTS_FORMAT and the cell's map data alone, so a new
+        bg_yellow_paving.json left Sofia's streets as the old list had them until the next bump."""
+        from unittest import mock
+        import revisit
+
+        def key(records, listed):
+            feats = Feats(records)
+            feats._bnge_cell = ("c", "x", "{}")
+            with mock.patch.object(bgpaving, "ways", lambda: listed), mock.patch.object(revisit, "ON", True), \
+                    mock.patch.object(revisit, "CACHE_DIR", "/nonexistent"):
+                return roads._facts_key(feats, "specs", None), roads._facts_baked(feats, "specs", None)
+        sofia = [f"w{TSAR_OSVOBODITEL}@12", f"w{TOTLEBEN}@3"]
+        old, new = frozenset({TSAR_OSVOBODITEL}), frozenset({TSAR_OSVOBODITEL, TOTLEBEN})
+        self.assertNotEqual(key(sofia, old)[0], key(sofia, new)[0], "the list changed which ways are yellow")
+        self.assertEqual(key(sofia, new)[0], key(sofia, frozenset({TSAR_OSVOBODITEL, TOTLEBEN, "1"}))[0],
+                         "a way of another cell: the same key")
+        elsewhere = [f"w{TOTLEBEN}@3"]
+        self.assertEqual(key(elsewhere, old)[0], key(elsewhere, frozenset())[0], "a cell with none keeps its key")
+        self.assertIsNone(key(sofia, old)[1], "never a pack's or archive's facts for a yellow cell")
+
     def test_look(self):
         yellow = roads.look_of(spec()._replace(surf=bgpaving.SURF))
         self.assertEqual(yellow["m"], bgpaving.MATERIAL)

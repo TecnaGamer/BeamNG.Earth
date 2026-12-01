@@ -576,7 +576,9 @@ def roads_near(frame, box, context, left_hand=False):
 
 def places(md):
     """place(lat, lon) -> the local (primary) name of the town placenames.pick finds there, "" where none, from the
-    place cells already on disk (the status bar's: nothing is fetched here), or None without map data."""
+    place cells already on disk (the status bar's: nothing is fetched here), or None without map data. A place whose
+    cells are not on disk yet is "" for now and the build is said short (revisit.fault): the tile is not kept without
+    its town signs but built again once they are (review of PR #1509)."""
     import placenames
     cache_dir = getattr(md, "cache_dir", None)
     if cache_dir is None:
@@ -588,6 +590,8 @@ def places(md):
 
     def place(lat, lon):
         if not pn.ready(lat, lon):
+            import revisit
+            revisit.fault(here=True)
             return ""
         cells = [pn.cell(k) for k in placenames.cells_for(lat, lon)]
         towns = placenames._concat([c[0] for c in cells])
@@ -609,14 +613,25 @@ def merge(a, b):
             np.r_[np.asarray(ia, np.int64), remap[np.asarray(ib, np.int64)]])
 
 
-def build_tile(frame, box, elev, roads_xy, urban, places, decks=(), rail_lines=()):
+def build_tile(frame, box, elev, roads_xy, urban, places, decks=(), rail_lines=(), country_at=None):
     """The mesh (signstream's) of the С7 posts, Д11 / Д12 signs and А31–А33 beacons standing in box (x0, y0, x1, y1),
-    or None."""
+    or None. country_at(lat, lon): the territory at a point (navgraph.border_country; None: unknown): a sign standing
+    in another country is left out, a tile whose anchor is Bulgarian reaching over the border into Romania, Serbia,
+    North Macedonia, Greece or Turkey (review of PR #1509); None (no border data there) keeps it."""
     x0, y0, x1, y1 = box
     posts, towns = rows(roads_xy, frame, urban, places)
     beacons = rail_beacons(roads_xy, rail_lines, urban=urban, frame=frame) if rail_lines else []
     mesh = Mesh((float(x0), float(y0), 0.0))
-    inside = lambda q: x0 <= q[0] < x1 and y0 <= q[1] < y1 and not exitsigns._on_deck(q, decks, 1.5)  # noqa: E731
+
+    def here(q):
+        if country_at is None:
+            return True
+        la, lo, _ = frame.enu_to_geodetic(np.array([float(q[0])]), np.array([float(q[1])]), np.zeros(1))
+        c = country_at(float(np.asarray(la).ravel()[0]), float(np.asarray(lo).ravel()[0]))
+        return c is None or str(c).upper() in COUNTRIES
+
+    def inside(q):
+        return x0 <= q[0] < x1 and y0 <= q[1] < y1 and not exitsigns._on_deck(q, decks, 1.5) and here(q)
     for q, boards, outside in posts:
         if inside(q):
             g = _ground(frame, elev, q)

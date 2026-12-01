@@ -750,6 +750,10 @@ def _facts_key(feats, kind, extra):
     # (MAPPED_RANGES: the facts of the mapped ranges, apart from everyone else's)
     if MAPPED_RANGES():
         kind = f"{kind}.mapped"
+    import bgpaving             # (which of its ways Sofia's yellow paving list has: the list changes without a bump)
+    yellow = bgpaving.cell_digest(feats)
+    if yellow:
+        kind = f"{kind}.yellow:{yellow}"
     return revisit.format_key("cellfacts", FACTS_FORMAT, kind, cid, extra)
 
 
@@ -784,6 +788,9 @@ def _facts_baked(feats, kind, extra):
         return None
     cid = feats.__dict__.get("_bnge_cell")
     if cid is None or revisit.CACHE_DIR is None:
+        return None
+    import bgpaving             # (a cell with yellow-paved ways: its facts made here, from this server's list, never a
+    if bgpaving.cell_digest(feats):     # pack's or a shared archive's made from another; review of PR #1509)
         return None
     import bakepack
     try:
