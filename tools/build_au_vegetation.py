@@ -32,7 +32,8 @@ URL = "https://www.arcgis.com/sharing/rest/content/items/5e70b5afc36a4c458a2cceb
 ZIP_NAME = "NVIS_V7_0_AUST_RASTERS_EXT_ALL.zip"
 GDB_REL = "NVIS_V7_0_AUST_RASTERS_EXT_ALL/NVIS_V7_0_AUST_EXT.gdb"
 # the archive pinned: its sha256 and size (a download that differs is refused, never unpacked)
-ZIP_SHA256 = None           # (pin: the digest of the NVIS 7.0 zip the committed au_mvg_v7.npz was built from)
+ZIP_SHA256 = "9f5fb97802b10639f5e61e189652a15f02a391bed72c69569451159a9f85fe31"     # (read 2026-12-02)
+ZIP_BYTES = 147764807
 ZIP_MAX_BYTES = 256 << 20   # the download's cap (wire and decoded)
 # the unpacking's limits: members, their total expanded size, and paths kept inside the staging folder
 ZIP_MAX_MEMBERS = 2000
@@ -147,7 +148,7 @@ def fetch(cache, sha256=None):
     if not os.path.exists(zp) or _sha256(zp) != want:
         _download(zp)
         got = _sha256(zp)
-        if got != want:
+        if got != want or (want == ZIP_SHA256 and os.path.getsize(zp) != ZIP_BYTES):
             os.replace(zp, zp + ".rejected")
             raise SystemExit(f"{URL}: sha256 {got}, pinned {want}: refused (kept as {zp}.rejected)")
     _unpack(zp, dest)
