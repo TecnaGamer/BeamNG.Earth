@@ -4,31 +4,47 @@
 //! snowpack.rs), the private carry for the next build (BSNC) and the shard's stats; `finish` validates the whole build
 //! (fail closed) and writes manifest.json only when it is good, validation.json always.
 //!
-//! Interface with J2a (REPORT-j2a.md): a forcing record is J2a's `Forcing.fields` ([i32; NF], snow.rs order and
-//! kernel units, MISSING = i32::MIN), `Forcing.z_cell` is the cell's z_cell (constant per cell: the assembler refuses
-//! a cell whose orography changes). The BSNI file carries them as i16 (i16::MIN = MISSING, snowpack.rs's wire rule).
-//! J2a already quantized; `quantize_record` is the one float step for any other source (and the tests): NaN is refused
-//! in REQUIRED (T2M, PRECIP, HOUR, MONTH), where a kernel default would make up weather.
+//! Interface with J2a (REPORT-j2a.md, fix round 1): a forcing record is J2a's `Forcing.fields` ([i32; NF], snow.rs
+//! order and kernel units, MISSING = i32::MIN), `Forcing.z_cell` is the cell's z_cell (constant per cell: the
+//! assembler refuses a cell whose orography changes). The record at valid hour V is GFS's instant fields at V plus the
+//! PRATE / DSWRF mean over (V - 1, V]: V = H0 comes from cycle H0 - 6's f006, V = H0 + 1 .. H0 + 41 from cycle H0's
+//! f001 - f041, and every catch-up hour from an archived cycle's f001 - f006 (f000 has no PRATE / DSWRF and is never
+//! used). F_HOUR and F_MONTH are the cell's LOCAL hour and LOCAL month (J2a's `local_month`, from the local date of
+//! pinned tzdata), so sea cells and cells far from UTC carry their own clock. The BSNI file carries the fields as i16
+//! (i16::MIN = MISSING, snowpack.rs's wire rule). J2a already quantized; `quantize_record` is the one float step for
+//! any other source (and the tests): NaN is refused in REQUIRED (T2M, PRECIP, HOUR, MONTH), where a kernel default
+//! would make up weather. The clock rule (check_input): the local hour steps +1 (0 or +2 at a daylight-saving change)
+//! and the local month may change only on a step that crosses local midnight, to the next month.
 //!
 //! Hourly settling: the kernel is evaluated EVERY hour, snowfield::fuse_table with prev = the previous hour's bin
 //! states, from per-row runs stepped incrementally: step_band (3 Ground), snowpack::step_roads (10 roads, lookahead 6),
 //! BandRun { depth, age = min(pole, equator), fresh = the snow of the last FRESH_H records, this one included }. That
 //! is snowfield::run_band exactly, so the rows equal a cell_table chain over the same records (j2b_ tests).
 //!
-//! Carry (private, one per shard, `carry/<x>/<y>.bsc`, magic BSNC, zstd): the state at carry hour H0 + 6 (after the
-//! window's records 0..5): every input cell (absent ones too), RowState per row (S's layout), and a sparse history of
-//! (age 1..=35, record) for the records with PRECIP > 0 (snow is 0 when p is 0 or MISSING, so `fresh` is exact). A
-//! published shard can't continue a build (no history, bins after hour 5), hence the private carry.
+//! Carry (private, one per shard, magic BSNC v2, zstd): a header (pack format, kernel_sha256 = `metadata()`'s, the
+//! ground pack id of the input) and the state at carry hour H0 + 6 (after the window's records 0..5): every input cell
+//! (absent ones too), RowState per row (S's layout), and a sparse history of (age 1..=35, record) for the records with
+//! PRECIP > 0 (snow is 0 when p is 0 or MISSING, so `fresh` is exact). A published shard can't continue a build (no
+//! history, bins after hour 5), hence the private carry. A carry whose format, kernel or ground pack differs from this
+//! binary's and this input's is never continued: `shard` refuses it with COLD_REQUIRED (exit 3) and the assembler
+//! takes a cold start (a 240 h input, no --carry); `carry-check` answers the same question before the input is
+//! assembled.
 //!
-//! Input (BSNI, zstd): h0, hours (36), start hour; cells sorted (cj, ci), each: z_cell, zmin, zmax, regime, clear
-//! layer, the IMS today / day before and the clear day (day YYYYMMDD, k0, counts [u32; 4] per row from k0), then the
-//! forcing records from `start` to H0 + hours + 6; then halo seed points (ci, cj, z_cell, depth mm) outside the shard.
-//! catch = H0 - start. Warm: catch 0..=168 (a gap of up to 7 days, caught up from archived f000-f005 records) and the
-//! carry's hour == start. Cold (no carry): catch == 240, each row seeded Ground::seed(seed_at(profile, z), 0), bins
-//! NONE, clean roads; the profile is snowfield::seed_profile of (z_cell, first record F_DEPTH) of the cells within
-//! Chebyshev ring 3 (longitude wraps). During catch-up the evaluations use this build's observations. A carry cell
-//! whose rows differ is matched by row k (new rows start with no snow); such cells and missing ones are counted and
-//! fail the shard when over 1 % of its cells.
+//! Chain of custody: `shard` writes the carry to DIR/staging/carry/<x>/<y>.bsc only; `finish` promotes it to
+//! DIR/carry/<x>/<y>.bsc (the only carry an uploader may take) after the whole build validated, and lists every
+//! carry_out digest in validation.json (the list's SHA-256 is the manifest's `carry_out` input). A warm finish needs
+//! the last good build's manifest.json and validation.json: each warm shard's carry_in must be that build's listed
+//! carry_out for the shard, and the shard must start at that build's H0 + 6.
+//!
+//! Input (BSNI v2, zstd): h0, hours (36), start hour, the ground pack id; cells sorted (cj, ci), each: z_cell, zmin,
+//! zmax, regime, clear layer, the IMS today / day before and the clear day (day YYYYMMDD, k0, counts [u32; 4] per row
+//! from k0), then the forcing records from `start` to H0 + hours + 6; then halo seed points (ci, cj, z_cell, depth mm)
+//! outside the shard. catch = H0 - start. Warm: catch 0..=168 (a gap of up to 7 days, caught up from archived cycles'
+//! f001 - f006 records) and the carry's hour == start. Cold (no carry): catch == 240, each row seeded
+//! Ground::seed(seed_at(profile, z), 0), bins NONE, clean roads; the profile is snowfield::seed_profile of (z_cell,
+//! first record F_DEPTH) of the cells within Chebyshev ring 3 (longitude wraps). During catch-up the evaluations use
+//! this build's observations. A carry cell whose rows differ is matched by row k (new rows start with no snow); such
+//! cells and missing ones are counted and fail the shard when over 1 % of its cells.
 //!
 //! Shard: S = the state entering hour 0, T = the rows of evaluations catch .. catch + hours, F = the records
 //! catch .. catch + hours + 6. A cell is present when T has cover, S has snow (ground swe, bin > 0, road
@@ -40,9 +56,14 @@
 //!
 //! CLI:
 //!   shard --input X.bsi [--carry PREV.bsc] --out DIR    -> DIR/<x>/<y>.bsp (if any cell is present),
-//!                                                          DIR/carry/<x>/<y>.bsc, DIR/stats/<x>/<y>.json
-//!   finish --out DIR --h0 YYYYMMDDHH --code-ref REF --sources FILE --inputs-dir D [--carry-dir D]
-//!                                                       -> DIR/validation.json always, DIR/manifest.json when good
+//!                                                          DIR/staging/carry/<x>/<y>.bsc, DIR/stats/<x>/<y>.json;
+//!                                                          exit 3 when the carry must not be continued (cold start)
+//!   carry-check --carry PREV.bsc --ground ID             -> "warm <start hour>" or "cold <reason>"
+//!   finish --out DIR --h0 YYYYMMDDHH --code-ref REF --sources FILE --inputs-dir D --expect FILE
+//!          [--carry-dir D --prev-manifest FILE --prev-validation FILE]
+//!                                                       -> DIR/validation.json always; when good DIR/carry/... and
+//!                                                          DIR/manifest.json (last). --expect: the land shards, one
+//!                                                          "x y" per line; a gap or an extra input fails the build.
 //!   selftest | metadata
 #[allow(dead_code)]
 #[path = "../dm.rs"]
@@ -73,8 +94,11 @@ use std::path::{Path, PathBuf};
 
 const IN_MAGIC: [u8; 4] = *b"BSNI";
 const CARRY_MAGIC: [u8; 4] = *b"BSNC";
-const VERSION: u16 = 1;
-/// The longest warm catch-up (7 days of archived f000-f005 records).
+/// BSNI and BSNC version (2: the ground pack id in both, the carry's format and kernel header).
+const VERSION: u16 = 2;
+/// The prefix of a refusal that means "take a cold start" (`shard` exits 3 with it).
+pub const COLD_REQUIRED: &str = "cold start required";
+/// The longest warm catch-up (7 days of archived cycles' f001-f006 records).
 const CATCH_MAX: u32 = 168;
 /// A cold start's catch-up (the S-3 seed 240 h before H0).
 const COLD_CATCH: u32 = 240;
@@ -288,6 +312,8 @@ pub struct Input {
     pub h0: u32,
     pub hours: u16,
     pub start: u32,
+    /// The ground pack (J3 snowground) the cells' heights, regimes and observation rows come from.
+    pub ground: String,
     pub cells: Vec<InCell>,
     /// Halo seed points outside the shard: (ci, cj, z_cell m, the first record's depth mm or MISSING).
     pub seeds: Vec<(u16, u16, i16, i32)>,
@@ -335,6 +361,11 @@ pub fn encode_input(inp: &Input) -> Result<Vec<u8>, String> {
     w.u32(inp.h0);
     w.u16(inp.hours);
     w.u32(inp.start);
+    if !ground_ok(&inp.ground) {
+        return err("bad ground pack id");
+    }
+    w.u8(inp.ground.len() as u8);
+    w.0.extend_from_slice(inp.ground.as_bytes());
     w.u16(inp.cells.len() as u16);
     w.u16(inp.seeds.len() as u16);
     for c in &inp.cells {
@@ -373,10 +404,11 @@ pub fn decode_input(data: &[u8]) -> Result<Input, String> {
     let raw = inflate(data, INPUT_MAX)?;
     let mut rd = Rd { b: &raw, p: 0 };
     if rd.take(4)? != IN_MAGIC || rd.u16()? != VERSION {
-        return err("not a BSNI v1 input");
+        return err("not a BSNI v2 input");
     }
     let mut inp = Input { x: rd.u16()?, y: rd.u16()?, h0: rd.u32()?, hours: rd.u16()?, start: rd.u32()?,
                           ..Default::default() };
+    inp.ground = get_name(&mut rd)?;
     let (n, ns) = (rd.u16()? as usize, rd.u16()? as usize);
     check_window(&inp, n)?;
     let nrec = inp.catch() as usize + inp.hours as usize + SNOW_LOOKAHEAD;
@@ -404,7 +436,26 @@ pub fn decode_input(data: &[u8]) -> Result<Input, String> {
     Ok(inp)
 }
 
+/// A ground pack id: 1..=64 bytes, ASCII letters, digits, '_', '.', '-', starting with a letter or digit.
+fn ground_ok(s: &str) -> bool {
+    let b = s.as_bytes();
+    !b.is_empty() && b.len() <= 64 && b[0].is_ascii_alphanumeric()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'))
+}
+
+fn get_name(rd: &mut Rd) -> Result<String, String> {
+    let n = rd.u8()? as usize;
+    let s = String::from_utf8(rd.take(n)?.to_vec()).map_err(|_| "snowpack_build: ground pack id not UTF-8")?;
+    if !ground_ok(&s) {
+        return err("bad ground pack id");
+    }
+    Ok(s)
+}
+
 fn check_window(inp: &Input, n: usize) -> Result<(), String> {
+    if !ground_ok(&inp.ground) {
+        return err("bad ground pack id");
+    }
     if inp.x >= SHARDS_X || inp.y >= SHARDS_Y {
         return err("shard outside the grid");
     }
@@ -488,10 +539,13 @@ pub fn check_input(inp: &Input) -> Result<(), String> {
             }
             if i > 0 {
                 let p = &c.forcing[i - 1];
-                // local hour: +1, or 0 / +2 at a daylight-saving change; month: the same or the next
+                // Local hour: +1, or 0 / +2 at a daylight-saving change. Local month: the same, or the next one on a
+                // step that crosses local midnight (the hour wraps; with dh 1..=2 that is r < p). A month that turns
+                // at another local hour is a UTC (or wrong-zone) month: at UTC-5 it would turn at 19:00 local.
                 let dh = (r[F_HOUR] - p[F_HOUR]).rem_euclid(24);
                 let dm = (r[F_MONTH] - p[F_MONTH]).rem_euclid(12);
-                if dh > 2 || dm > 1 || (dm == 1 && r[F_HOUR] >= p[F_HOUR]) {
+                let midnight = r[F_HOUR] < p[F_HOUR];
+                if dh > 2 || dm > 1 || (dm == 1 && !midnight) {
                     return err(format!("{at} record {i} hour or month jumps"));
                 }
             }
@@ -563,6 +617,12 @@ pub struct CarryCell {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Carry {
+    /// The pack format (snowpack::FORMAT) whose RowState layout the rows follow.
+    pub format: u16,
+    /// kernel_sha256() of the binary that wrote it (the kernel sources and this file).
+    pub kernel: [u8; 32],
+    /// The ground pack id of the input it was built from.
+    pub ground: String,
     pub x: u16,
     pub y: u16,
     /// The hour the state enters (H0 + CARRY_AFTER of the build that wrote it).
@@ -576,6 +636,9 @@ fn rec_ok(r: &Rec) -> bool {
 }
 
 fn check_carry(c: &Carry) -> Result<(), String> {
+    if !ground_ok(&c.ground) {
+        return err("carry ground pack id");
+    }
     if c.x >= SHARDS_X || c.y >= SHARDS_Y || c.cells.len() > (SHARD_CELLS as usize).pow(2) {
         return err("carry outside the grid");
     }
@@ -608,6 +671,10 @@ pub fn encode_carry(c: &Carry) -> Result<Vec<u8>, String> {
     let mut w = Wr::default();
     w.0.extend_from_slice(&CARRY_MAGIC);
     w.u16(VERSION);
+    w.u16(c.format);
+    w.0.extend_from_slice(&c.kernel);
+    w.u8(c.ground.len() as u8);
+    w.0.extend_from_slice(c.ground.as_bytes());
     w.u16(c.x);
     w.u16(c.y);
     w.u32(c.hour);
@@ -631,13 +698,21 @@ pub fn encode_carry(c: &Carry) -> Result<Vec<u8>, String> {
     deflate(&w.0)
 }
 
+/// The carry's header: (format, kernel, ground), from the inflated bytes.
+fn carry_head(rd: &mut Rd) -> Result<(u16, [u8; 32], String), String> {
+    if rd.take(4)? != CARRY_MAGIC || rd.u16()? != VERSION {
+        return err(format!("{COLD_REQUIRED}: not a BSNC v{VERSION} carry"));
+    }
+    let format = rd.u16()?;
+    let kernel: [u8; 32] = rd.take(32)?.try_into().unwrap();
+    Ok((format, kernel, get_name(rd)?))
+}
+
 pub fn decode_carry(data: &[u8]) -> Result<Carry, String> {
     let raw = inflate(data, CARRY_MAX)?;
     let mut rd = Rd { b: &raw, p: 0 };
-    if rd.take(4)? != CARRY_MAGIC || rd.u16()? != VERSION {
-        return err("not a BSNC v1 carry");
-    }
-    let mut c = Carry { x: rd.u16()?, y: rd.u16()?, hour: rd.u32()?, cells: Vec::new() };
+    let (format, kernel, ground) = carry_head(&mut rd)?;
+    let mut c = Carry { format, kernel, ground, x: rd.u16()?, y: rd.u16()?, hour: rd.u32()?, cells: Vec::new() };
     let n = rd.u16()? as usize;
     if n > (SHARD_CELLS as usize).pow(2) {
         return err("too many carry cells");
@@ -668,6 +743,30 @@ pub fn decode_carry(data: &[u8]) -> Result<Carry, String> {
     rd.end()?;
     check_carry(&c)?;
     Ok(c)
+}
+
+/// Whether a carry may be continued by this binary on an input of ground pack `ground`: Ok(the hour the next input
+/// must start at), or Err(COLD_REQUIRED: why). Only the header decides: a carry this binary would not have written
+/// (another pack format, another kernel_sha256, another ground pack, another carry version) is never continued, so a
+/// kernel or ground change can't mix old state into a new world. A body that fails to decode stays a hard error in
+/// `shard` (a damaged private file is a fault to look at, not a reason to drop the state silently).
+pub fn carry_check(data: &[u8], ground: &str) -> Result<u32, String> {
+    let raw = inflate(data, CARRY_MAX).map_err(|e| format!("{COLD_REQUIRED}: carry unreadable: {e}"))?;
+    let mut rd = Rd { b: &raw, p: 0 };
+    let (format, kernel, g) = carry_head(&mut rd).map_err(|e| if e.contains(COLD_REQUIRED) { e }
+                                                              else { format!("{COLD_REQUIRED}: carry header: {e}") })?;
+    if format != snowpack::FORMAT {
+        return err(format!("{COLD_REQUIRED}: carry is pack format {format}, this binary writes {}", snowpack::FORMAT));
+    }
+    if kernel != kernel_sha256() {
+        return err(format!("{COLD_REQUIRED}: carry kernel_sha256 {} is not this binary's {}", snowpack::hex(&kernel),
+                           snowpack::hex(&kernel_sha256())));
+    }
+    if g != ground {
+        return err(format!("{COLD_REQUIRED}: carry ground pack {g} is not the input's {ground}"));
+    }
+    let (_x, _y, hour) = (rd.u16()?, rd.u16()?, rd.u32()?);
+    Ok(hour)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -842,17 +941,24 @@ fn out_cell(inp: &Input, c: &InCell, k_lo: i32, rows: Vec<Vec<[u8; ROW_VALS]>>, 
                      forcing: c.forcing[catch..catch + inp.hours as usize + SNOW_LOOKAHEAD].to_vec() }
 }
 
-/// finish's independent re-step of one cell, row-major (each row through every record, then the evaluations), with
-/// `fresh` summed directly over a list of every record's snow (no ring). Returns the cell and its present flag.
-fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -> (snowpack::Cell, bool) {
+/// finish's re-step of one cell, row-major (each row through every record, then the evaluations), with `fresh`
+/// summed directly over a list of every record's snow (no ring). Returns the cell, its present flag and its carry.
+///
+/// This is a CONSISTENCY check, not an independent one: it shares the step functions with run_cell (init_rows,
+/// step_band, snowpack::step_roads, snowfield::fuse_table, hist_at, out_cell), so a bug inside those is reproduced
+/// here and passes. What it catches is the build's own plumbing: loop order (hour-major vs row-major), the `fresh`
+/// ring, the S / carry snapshot hours, the shard and carry encode / decode round trip and files that changed after
+/// `shard` wrote them. The kernel itself is checked by the goldens and the j2b_ chain test (snowfield::cell_table).
+fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -> (snowpack::Cell, bool, CarryCell) {
     let (catch, hours) = (inp.catch() as usize, inp.hours as usize);
     let (k_lo, n) = band_rows(c.zmin as i32, c.zmax as i32);
     let recs: Vec<&[i32]> = c.forcing.iter().map(|r| &r[..]).collect();
     let (rows0, prev0, _) = init_rows(inp, c, init, cold);
     let nev = catch + hours;
     let mut runs = vec![vec![BandRun::default(); n]; nev];
-    let mut s_partial = Vec::with_capacity(n);
+    let (mut s_partial, mut c_partial) = (Vec::with_capacity(n), Vec::with_capacity(n));
     let mut snowing = false;
+    let carry_at = catch + CARRY_AFTER as usize;
     for (i, rr) in rows0.iter().enumerate() {
         let (mut g, mut roads) = (rr.g, rr.roads);
         // snows[j] is record j - HIST's snow (the first HIST from the carry's history)
@@ -870,6 +976,9 @@ fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -
             if r == catch {
                 s_partial.push((g, roads));
             }
+            if r == carry_at {
+                c_partial.push((g, roads));
+            }
             step_band(&mut g, recs[r], &rr.site);
             snowpack::step_roads(&mut roads, &recs, r, &rr.site, c.regime as i64);
             let fresh: i64 = snows[r..=r + HIST].iter().sum();
@@ -878,11 +987,14 @@ fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -
         }
     }
     let mut prev = prev0;
-    let mut s_bins = Vec::new();
+    let (mut s_bins, mut c_bins) = (Vec::new(), Vec::new());
     let mut t_rows = Vec::with_capacity(hours);
     for (r, run) in runs.iter().enumerate() {
         if r == catch {
             s_bins = prev.clone();
+        }
+        if r == carry_at {
+            c_bins = prev.clone();
         }
         let (t, st) = fuse(c, k_lo, run, &prev);
         prev = st;
@@ -893,9 +1005,13 @@ fn rebuild_cell(inp: &Input, c: &InCell, init: Option<&CarryCell>, cold: bool) -
     let state = rows0.iter().zip(s_partial).map(|(rr, (g, roads))| {
         RowState { ground: g, bins: bins_of(&s_bins, rr.k), roads }
     }).collect();
+    let carry_rows = rows0.iter().zip(c_partial).map(|(rr, (g, roads))| {
+        RowState { ground: g, bins: bins_of(&c_bins, rr.k), roads }
+    }).collect();
+    let carry = CarryCell { ci: c.ci, cj: c.cj, k_lo: k_lo as i16, rows: carry_rows, hist: hist_at(c, init, carry_at) };
     let cell = out_cell(inp, c, k_lo, t_rows, state);
     let present = is_present(&cell, c, snowing);
-    (cell, present)
+    (cell, present, carry)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -923,6 +1039,9 @@ fn opt_hex(v: Option<[u8; 32]>) -> String {
 /// A shard from its input and the previous build's carry (None: a cold start). Fails closed: an error writes nothing.
 pub fn build_shard(input: &[u8], carry: Option<&[u8]>) -> Result<Built, String> {
     let inp = decode_input(input)?;
+    if let Some(cb) = carry {
+        carry_check(cb, &inp.ground)?;
+    }
     let prev = carry.map(decode_carry).transpose()?;
     let catch = inp.catch();
     let cold = prev.is_none();
@@ -968,7 +1087,8 @@ pub fn build_shard(input: &[u8], carry: Option<&[u8]>) -> Result<Built, String> 
         }
         Some(file)
     };
-    let carry_out = encode_carry(&Carry { x: inp.x, y: inp.y, hour: inp.h0 + CARRY_AFTER, cells: carry_cells })?;
+    let carry_out = encode_carry(&Carry { format: snowpack::FORMAT, kernel: kernel_sha256(), ground: inp.ground.clone(),
+                                          x: inp.x, y: inp.y, hour: inp.h0 + CARRY_AFTER, cells: carry_cells })?;
     let sha = |b: &[u8]| snowpack::sha256(b);
     let stats = format!(
         "{{\"x\":{},\"y\":{},\"h0\":\"{}\",\"start\":{},\"catch\":{catch},\"cold\":{cold},\"cells\":{},\
@@ -1004,7 +1124,18 @@ fn remove(p: &Path) {
     let _ = std::fs::remove_file(p);
 }
 
-/// `shard`: the outputs of one input under `out`. The stats file goes last; a failure leaves none of the three.
+/// Where `shard` leaves a carry: staged, not for upload until `finish` promotes it.
+fn staged_carry(out: &Path, x: u16, y: u16) -> PathBuf {
+    xy_path(&out.join("staging").join("carry"), x, y, "bsc")
+}
+
+/// Where a good `finish` puts a carry: the only carry path an uploader may take.
+fn promoted_carry(out: &Path, x: u16, y: u16) -> PathBuf {
+    xy_path(&out.join("carry"), x, y, "bsc")
+}
+
+/// `shard`: the outputs of one input under `out`. The stats file goes last; a failure leaves none of the three. The
+/// carry is staged (DIR/staging/carry); any promoted carry of the shard from an earlier `finish` is removed first.
 pub fn shard_cmd(input: &Path, carry: Option<&Path>, out: &Path) -> Result<Built, String> {
     let ib = read_file(input, INPUT_MAX)?;
     let cb = carry.map(|p| read_file(p, CARRY_MAX)).transpose()?;
@@ -1015,8 +1146,9 @@ pub fn shard_cmd(input: &Path, carry: Option<&Path>, out: &Path) -> Result<Built
             if let Ok(inp) = inflate(&ib, INPUT_MAX) {
                 if inp.len() >= 10 {
                     let (x, y) = (u16::from_le_bytes([inp[6], inp[7]]), u16::from_le_bytes([inp[8], inp[9]]));
-                    for (d, ext) in [(out.to_path_buf(), "bsp"), (out.join("carry"), "bsc"), (out.join("stats"), "json")] {
-                        remove(&xy_path(&d, x, y, ext));
+                    for p in [xy_path(out, x, y, "bsp"), staged_carry(out, x, y), promoted_carry(out, x, y),
+                              xy_path(&out.join("stats"), x, y, "json")] {
+                        remove(&p);
                     }
                 }
             }
@@ -1025,11 +1157,12 @@ pub fn shard_cmd(input: &Path, carry: Option<&Path>, out: &Path) -> Result<Built
     };
     let (x, y) = (built.x, built.y);
     remove(&xy_path(&out.join("stats"), x, y, "json"));
+    remove(&promoted_carry(out, x, y));
     match &built.shard {
         Some(s) => write_file(&xy_path(out, x, y, "bsp"), s)?,
         None => remove(&xy_path(out, x, y, "bsp")),
     }
-    write_file(&xy_path(&out.join("carry"), x, y, "bsc"), &built.carry)?;
+    write_file(&staged_carry(out, x, y), &built.carry)?;
     write_file(&xy_path(&out.join("stats"), x, y, "json"), built.stats.as_bytes())?;
     Ok(built)
 }
@@ -1046,11 +1179,24 @@ pub fn goldens() -> Result<(), String> {
     Ok(())
 }
 
+/// The cap for a previous build's manifest.json and validation.json.
+const VALIDATION_MAX: usize = 4 << 20;
+
 #[derive(Default)]
 pub struct Report {
     pub good: bool,
     pub build: Option<String>,
     pub error: Option<String>,
+    pub code_ref: String,
+    /// kernel_sha256() of this binary (J4 counts consecutive good warm builds with the same one).
+    pub kernel: String,
+    pub ground: Option<String>,
+    /// The last good build this one continues (None: a cold build, or no warm shard).
+    pub prev_build: Option<String>,
+    /// The SHA-256 of the carry_in list (the manifest's `bsnc` input).
+    pub carry_in: Option<[u8; 32]>,
+    /// (x, y, SHA-256) of every carry this build wrote, in finish's walk order; empty unless good.
+    pub carry_out: Vec<(u16, u16, [u8; 32])>,
     pub shards_in: u64,
     pub shards_out: u64,
     pub cells: u64,
@@ -1063,13 +1209,25 @@ pub struct Report {
     pub goldens: bool,
 }
 
+/// The canonical text of a carry list ("x y sha256hex\n" per shard, in the given order) and its SHA-256.
+fn carry_list_sha(list: &[(u16, u16, [u8; 32])]) -> [u8; 32] {
+    let text: String = list.iter().map(|(x, y, h)| format!("{x} {y} {}\n", snowpack::hex(h))).collect();
+    snowpack::sha256(text.as_bytes())
+}
+
 impl Report {
     fn json(&self, h0: u32) -> String {
-        let s = |v: &Option<String>| v.as_ref().map_or("null".into(), |t| serde_json::Value::from(t.as_str()).to_string());
-        format!("{{\"good\":{},\"build\":{},\"h0\":\"{}\",\"error\":{},\"shards_in\":{},\"shards_out\":{},\
-                 \"cells\":{},\"present\":{},\"bytes\":{},\"agree\":{},\"agree_rows\":{},\"rebuilt\":{},\
-                 \"cold_start\":{},\"goldens\":{}}}\n",
-                self.good, s(&self.build), snowpack::h0_text(h0), s(&self.error), self.shards_in, self.shards_out,
+        let s = |v: Option<&str>| v.map_or("null".into(), |t| serde_json::Value::from(t).to_string());
+        let list: Vec<String> = self.carry_out.iter()
+            .map(|(x, y, h)| format!("[{x},{y},\"{}\"]", snowpack::hex(h))).collect();
+        let out_sha = if self.carry_out.is_empty() { None } else { Some(carry_list_sha(&self.carry_out)) };
+        format!("{{\"good\":{},\"build\":{},\"h0\":\"{}\",\"error\":{},\"code_ref\":{},\"kernel_sha256\":\"{}\",\
+                 \"ground\":{},\"prev_build\":{},\"carry_in_sha256\":{},\"carry_out_sha256\":{},\"carry_out\":[{}],\
+                 \"shards_in\":{},\"shards_out\":{},\"cells\":{},\"present\":{},\"bytes\":{},\"agree\":{},\
+                 \"agree_rows\":{},\"rebuilt\":{},\"cold_start\":{},\"goldens\":{}}}\n",
+                self.good, s(self.build.as_deref()), snowpack::h0_text(h0), s(self.error.as_deref()),
+                s(Some(self.code_ref.as_str())), self.kernel, s(self.ground.as_deref()), s(self.prev_build.as_deref()),
+                opt_hex(self.carry_in), opt_hex(out_sha), list.join(","), self.shards_in, self.shards_out,
                 self.cells, self.present, self.bytes, self.agree, self.agree_rows, self.rebuilt, self.cold_start,
                 self.goldens)
     }
@@ -1093,45 +1251,132 @@ pub struct FinishArgs<'a> {
     pub code_ref: &'a str,
     pub sources: Vec<(String, [u8; 32])>,
     pub inputs_dir: &'a Path,
+    /// The last good build's promoted carries (DIR/carry of that build).
     pub carry_dir: Option<&'a Path>,
+    /// The land shards: each must have an input, and no other shard may.
+    pub expect: &'a [(u16, u16)],
+    /// The last good build's manifest.json and validation.json (needed when any shard is warm).
+    pub prev: Option<(&'a Path, &'a Path)>,
     pub goldens: bool,
 }
 
-/// `finish`: validates every shard of the build (fail closed) and writes manifest.json when good; validation.json
-/// is written either way (J4 counts the good ones before the cdn.json key).
+/// `finish`: validates every shard of the build (fail closed). When good: promotes the staged carries to DIR/carry,
+/// writes validation.json, then manifest.json last. When not: no manifest, no promoted carry (the staged ones stay
+/// for a look), validation.json says why (J4 counts the good ones before the cdn.json key).
 pub fn finish(a: &FinishArgs) -> Report {
     remove(&a.out.join("manifest.json"));
     remove(&a.out.join("validation.json"));
-    let mut rep = Report::default();
-    if let Err(e) = finish_checks(a, &mut rep) {
+    // a promoted carry is only ever this finish's (shard_cmd removes its shard's too)
+    for y in 0..SHARDS_Y {
+        for x in 0..SHARDS_X {
+            remove(&promoted_carry(a.out, x, y));
+        }
+    }
+    let mut rep = Report { code_ref: a.code_ref.into(), kernel: snowpack::hex(&kernel_sha256()), ..Default::default() };
+    let res = finish_checks(a, &mut rep).and_then(|mb| {
+        write_file(&a.out.join("validation.json"), rep.json(a.h0).as_bytes())?;
+        write_file(&a.out.join("manifest.json"), &mb)
+    });
+    if let Err(e) = res {
+        remove(&a.out.join("manifest.json"));
+        for &(x, y, _) in &rep.carry_out {
+            remove(&promoted_carry(a.out, x, y));
+        }
         rep.good = false;
         rep.build = None;
+        rep.carry_out.clear();
         rep.error = Some(e);
+        let _ = write_file(&a.out.join("validation.json"), rep.json(a.h0).as_bytes());
     }
-    let _ = write_file(&a.out.join("validation.json"), rep.json(a.h0).as_bytes());
     rep
 }
 
-fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<(), String> {
+/// The last good build: its id, H0 and carry_out list, checked against its manifest's `carry_out` input.
+struct Prev {
+    build: String,
+    h0: u32,
+    carry: Vec<(u16, u16, [u8; 32])>,
+}
+
+fn load_prev(manifest: &Path, validation: &Path) -> Result<Prev, String> {
+    let m = snowpack::parse_manifest_unhashed(&read_file(manifest, VALIDATION_MAX)?)?;
+    let v: serde_json::Value = serde_json::from_slice(&read_file(validation, VALIDATION_MAX)?)
+        .map_err(|e| format!("snowpack_build: previous validation: {e}"))?;
+    if v.get("good") != Some(&serde_json::Value::Bool(true))
+        || v.get("build").and_then(|b| b.as_str()) != Some(m.build.as_str())
+        || v.get("h0").and_then(|b| b.as_str()) != Some(snowpack::h0_text(m.h0).as_str()) {
+        return err("the previous validation.json is not the good validation of the previous manifest");
+    }
+    let arr = v.get("carry_out").and_then(|a| a.as_array()).ok_or("snowpack_build: previous validation without carry_out")?;
+    let mut carry = Vec::with_capacity(arr.len());
+    for e in arr {
+        let got = e.as_array().filter(|t| t.len() == 3)
+            .and_then(|t| Some((t[0].as_u64()?, t[1].as_u64()?, snowpack::unhex32(t[2].as_str()?)?)));
+        match got {
+            Some((x, y, h)) if x < SHARDS_X as u64 && y < SHARDS_Y as u64 => carry.push((x as u16, y as u16, h)),
+            _ => return err("previous carry_out entry out of range"),
+        }
+    }
+    if carry.windows(2).any(|w| (w[0].1, w[0].0) >= (w[1].1, w[1].0)) {
+        return err("previous carry_out list unsorted or repeated");
+    }
+    let digest = carry_list_sha(&carry);
+    if v.get("carry_out_sha256").and_then(|s| s.as_str()).and_then(snowpack::unhex32) != Some(digest)
+        || m.inputs.iter().find(|i| i.0 == "carry_out").map(|i| i.1) != Some(digest) {
+        return err("the previous carry_out list is not the one its manifest names");
+    }
+    Ok(Prev { build: m.build, h0: m.h0, carry })
+}
+
+fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<Vec<u8>, String> {
     use sha2::{Digest, Sha256};
     if a.goldens {
         goldens()?;
         rep.goldens = true;
     }
+    let mut expect = vec![false; SHARDS_X as usize * SHARDS_Y as usize];
+    for &(x, y) in a.expect {
+        if x >= SHARDS_X || y >= SHARDS_Y
+            || std::mem::replace(&mut expect[y as usize * SHARDS_X as usize + x as usize], true) {
+            return err(format!("expected shard {x} {y} outside the grid or repeated"));
+        }
+    }
+    let prev = a.prev.map(|(m, v)| load_prev(m, v)).transpose()?;
+    rep.prev_build = prev.as_ref().map(|p| p.build.clone());
+    let kernel = kernel_sha256();
     let (mut bsni, mut bsnc) = (Sha256::new(), Sha256::new());
     let mut refs = Vec::new();
     let mut picks: Vec<([u8; 8], u16, u16, u16, u16)> = Vec::new();
+    // (x, y, carry_in) of every shard with an input, in walk order
+    let mut walked: Vec<(u16, u16, Option<[u8; 32]>)> = Vec::new();
+    let mut any_warm = false;
     for y in 0..SHARDS_Y {
         for x in 0..SHARDS_X {
             let ip = xy_path(a.inputs_dir, x, y, "bsi");
+            let land = expect[y as usize * SHARDS_X as usize + x as usize];
             if !ip.exists() {
+                if land {
+                    return err(format!("land shard {x}/{y} has no input"));
+                }
+                // the build's output holds exactly the files of its inputs (the manifest lists what is uploaded)
+                for p in [xy_path(a.out, x, y, "bsp"), staged_carry(a.out, x, y), xy_path(&a.out.join("stats"), x, y, "json")] {
+                    if p.exists() {
+                        return err(format!("{} has no input in this build", p.display()));
+                    }
+                }
                 continue;
+            }
+            if !land {
+                return err(format!("input {x}/{y} is not an expected land shard"));
             }
             rep.shards_in += 1;
             let ib = read_file(&ip, INPUT_MAX)?;
             let inp = decode_input(&ib)?;
             if inp.h0 != a.h0 || (inp.x, inp.y) != (x, y) {
                 return err(format!("input {x}/{y} is not this build's"));
+            }
+            if *rep.ground.get_or_insert_with(|| inp.ground.clone()) != inp.ground {
+                return err(format!("input {x}/{y} names another ground pack"));
             }
             let sp = xy_path(&a.out.join("stats"), x, y, "json");
             let st: serde_json::Value = serde_json::from_slice(&read_file(&sp, 1 << 16)?)
@@ -1145,28 +1390,37 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<(), String> {
             let carry_in = stat_sha(&st, "carry_in_sha256")?;
             bsni.update(format!("{x} {y} {}\n", snowpack::hex(&snowpack::sha256(&ib))));
             bsnc.update(format!("{x} {y} {}\n", carry_in.map_or("none".into(), |s| snowpack::hex(&s))));
-            if cold != carry_in.is_none() {
-                return err(format!("stats {x}/{y}: cold start and carry disagree"));
+            if cold != carry_in.is_none() || stat_u64(&st, "start")? != inp.start as u64 {
+                return err(format!("stats {x}/{y}: cold start, carry and start disagree"));
             }
-            let cb = match carry_in {
-                None => None,
-                Some(want) => {
-                    let d = a.carry_dir.ok_or("snowpack_build: a warm build needs --carry-dir")?;
-                    let b = read_file(&xy_path(d, x, y, "bsc"), CARRY_MAX)?;
-                    if snowpack::sha256(&b) != want {
-                        return err(format!("carry {x}/{y} is not the one the shard used"));
-                    }
-                    Some(b)
+            if let Some(want) = carry_in {
+                // chain of custody: the carry is the last good build's, for this shard, at its carry hour
+                any_warm = true;
+                let p = prev.as_ref().ok_or("snowpack_build: a warm build needs the last good build \
+                                             (--prev-manifest, --prev-validation)")?;
+                if inp.start != p.h0 + CARRY_AFTER {
+                    return err(format!("shard {x}/{y} does not start at {}'s carry hour", p.build));
                 }
-            };
-            let co = read_file(&xy_path(&a.out.join("carry"), x, y, "bsc"), CARRY_MAX)?;
-            if stat_sha(&st, "carry_sha256")? != Some(snowpack::sha256(&co)) {
+                match p.carry.binary_search_by_key(&(y, x), |c| (c.1, c.0)) {
+                    Ok(i) if p.carry[i].2 == want => {}
+                    _ => return err(format!("carry {x}/{y} is not the carry_out of the last good build {}", p.build)),
+                }
+                let d = a.carry_dir.ok_or("snowpack_build: a warm build needs --carry-dir")?;
+                if snowpack::sha256(&read_file(&xy_path(d, x, y, "bsc"), CARRY_MAX)?) != want {
+                    return err(format!("carry {x}/{y} is not the one the shard used"));
+                }
+            }
+            let co = read_file(&staged_carry(a.out, x, y), CARRY_MAX)?;
+            let co_sha = snowpack::sha256(&co);
+            if stat_sha(&st, "carry_sha256")? != Some(co_sha) {
                 return err(format!("carry out {x}/{y} differs from its stats"));
             }
             let cout = decode_carry(&co)?;
-            if cout.hour != a.h0 + CARRY_AFTER || cout.cells.len() != inp.cells.len() {
+            if cout.hour != a.h0 + CARRY_AFTER || cout.cells.len() != inp.cells.len() || cout.kernel != kernel
+                || cout.format != snowpack::FORMAT || cout.ground != inp.ground {
                 return err(format!("carry out {x}/{y} not the build's"));
             }
+            rep.carry_out.push((x, y, co_sha));
             let pp = xy_path(a.out, x, y, "bsp");
             let shard = match stat_sha(&st, "shard_sha256")? {
                 None => {
@@ -1197,11 +1451,14 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<(), String> {
                 let key = snowpack::sha256(format!("{}:{}:{}", a.h0, c.ci, c.cj).as_bytes());
                 picks.push((key[..8].try_into().unwrap(), x, y, c.ci, c.cj));
             }
-            let _ = cb;
+            walked.push((x, y, carry_in));
         }
     }
     if rep.shards_in == 0 {
         return err("no inputs");
+    }
+    if !any_warm {
+        rep.prev_build = None;
     }
     if rep.bytes > BUILD_MAX {
         return err("build over its size cap");
@@ -1209,49 +1466,99 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<(), String> {
     if rep.agree_rows >= AGREE_MIN_ROWS && rep.agree * 1000 < AGREE_PERMILLE * rep.agree_rows {
         return err(format!("IMS agreement {} of {} under {AGREE_PERMILLE} permille", rep.agree, rep.agree_rows));
     }
+    // the rebuild check (a consistency check, see rebuild_cell): the cell AND its carry cell, from re-read files whose
+    // bytes must still be the ones validated above
     picks.sort();
     picks.truncate(REBUILD_CELLS);
     picks.sort_by_key(|p| (p.2, p.1, p.4, p.3));
+    let mut cache: Option<((u16, u16), Input, Option<Carry>, Carry, Option<snowpack::Shard>)> = None;
     for &(_, x, y, ci, cj) in &picks {
-        let inp = decode_input(&read_file(&xy_path(a.inputs_dir, x, y, "bsi"), INPUT_MAX)?)?;
-        let carry = match a.carry_dir {
-            Some(d) if xy_path(d, x, y, "bsc").exists() && inp.catch() != COLD_CATCH => {
-                Some(decode_carry(&read_file(&xy_path(d, x, y, "bsc"), CARRY_MAX)?)?)
+        if cache.as_ref().map(|c| c.0) != Some((x, y)) {
+            let inp = decode_input(&read_file(&xy_path(a.inputs_dir, x, y, "bsi"), INPUT_MAX)?)?;
+            let carry_in = walked.iter().find(|w| (w.0, w.1) == (x, y)).and_then(|w| w.2);
+            let cin = match (carry_in, a.carry_dir) {
+                (Some(want), Some(d)) => {
+                    let b = read_file(&xy_path(d, x, y, "bsc"), CARRY_MAX)?;
+                    if snowpack::sha256(&b) != want {
+                        return err(format!("carry {x}/{y} changed during finish"));
+                    }
+                    Some(decode_carry(&b)?)
+                }
+                (Some(_), None) => return err("a warm build needs --carry-dir"),
+                (None, _) => None,
+            };
+            let co = read_file(&staged_carry(a.out, x, y), CARRY_MAX)?;
+            if rep.carry_out.iter().find(|c| (c.0, c.1) == (x, y)).map(|c| c.2) != Some(snowpack::sha256(&co)) {
+                return err(format!("carry out {x}/{y} changed during finish"));
             }
-            _ => None,
-        };
+            let pp = xy_path(a.out, x, y, "bsp");
+            let shard = match refs.iter().find(|r| (r.x, r.y) == (x, y)) {
+                Some(r) => {
+                    let b = read_file(&pp, SHARD_MAX)?;
+                    if snowpack::sha256(&b) != r.sha256 {
+                        return err(format!("shard {x}/{y} changed during finish"));
+                    }
+                    Some(snowpack::decode_shard_unhashed(&b, x, y, a.h0, WINDOW_HOURS)?)
+                }
+                None => None,
+            };
+            cache = Some(((x, y), inp, cin, decode_carry(&co)?, shard));
+        }
+        let (_, inp, cin, cout, shard) = cache.as_ref().unwrap();
         let c = inp.cells.iter().find(|c| (c.ci, c.cj) == (ci, cj)).ok_or("snowpack_build: rebuild cell")?;
-        let init = carry.as_ref().and_then(|p| find_carry(p, ci, cj));
-        let (cell, present) = rebuild_cell(&inp, c, init, carry.is_none());
-        let pp = xy_path(a.out, x, y, "bsp");
-        let got = if pp.exists() {
-            let s = snowpack::decode_shard_unhashed(&read_file(&pp, SHARD_MAX)?, x, y, a.h0, WINDOW_HOURS)?;
-            s.cell(ci, cj).cloned()
-        } else {
-            None
-        };
-        if got != if present { Some(cell) } else { None } {
+        let init = cin.as_ref().and_then(|p| find_carry(p, ci, cj));
+        let (cell, present, carry) = rebuild_cell(inp, c, init, cin.is_none());
+        let got = shard.as_ref().and_then(|s| s.cell(ci, cj));
+        if got != if present { Some(&cell) } else { None } {
             return err(format!("cell ({ci},{cj}) rebuilt differently"));
+        }
+        if find_carry(cout, ci, cj) != Some(&carry) {
+            return err(format!("carry cell ({ci},{cj}) rebuilt differently"));
         }
         rep.rebuilt += 1;
     }
+    drop(cache);
     refs.sort_by_key(|r| (r.x, r.y));
     rep.shards_out = refs.len() as u64;
     let build = snowpack::id_for_inventory(a.h0, &refs);
     let mut inputs = a.sources.clone();
-    if inputs.iter().any(|s| s.0 == "bsni" || s.0 == "bsnc") {
-        return err("sources may not name bsni or bsnc");
+    if inputs.iter().any(|s| s.0 == "bsni" || s.0 == "bsnc" || s.0 == "carry_out") {
+        return err("sources may not name bsni, bsnc or carry_out");
     }
+    let carry_in: [u8; 32] = bsnc.finalize().into();
+    rep.carry_in = Some(carry_in);
     inputs.push(("bsni".into(), bsni.finalize().into()));
-    inputs.push(("bsnc".into(), bsnc.finalize().into()));
+    inputs.push(("bsnc".into(), carry_in));
+    inputs.push(("carry_out".into(), carry_list_sha(&rep.carry_out)));
     inputs.sort();
     let m = snowpack::Manifest { build: build.clone(), h0: a.h0, hours: WINDOW_HOURS, cold_start: rep.cold_start,
                                  code_ref: a.code_ref.into(), inputs, shards: refs };
     let mb = snowpack::encode_manifest(&m)?;
+    // promote the carries last: a copy of the bytes validated (the staged file stays, so finish can be rerun;
+    // finish removes the copies again if a later write fails)
+    for &(x, y, h) in &rep.carry_out {
+        let b = read_file(&staged_carry(a.out, x, y), CARRY_MAX)?;
+        if snowpack::sha256(&b) != h {
+            return err(format!("carry out {x}/{y} changed during finish"));
+        }
+        write_file(&promoted_carry(a.out, x, y), &b)?;
+    }
     rep.good = true;
     rep.build = Some(build);
-    write_file(&a.out.join("manifest.json"), &mb)?;
-    Ok(())
+    Ok(mb)
+}
+
+/// --expect: the land shards, one "x y" per line (blank lines ignored).
+fn parse_expect(text: &str) -> Result<Vec<(u16, u16)>, String> {
+    let mut out = Vec::new();
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        let mut it = line.split_whitespace();
+        match (it.next().and_then(|v| v.parse().ok()), it.next().and_then(|v| v.parse().ok()), it.next()) {
+            (Some(x), Some(y), None) => out.push((x, y)),
+            _ => return err(format!("bad expect line {line:?}")),
+        }
+    }
+    Ok(out)
 }
 
 /// --sources: one "name sha256hex" per line (the GFS, IMS and GIBS inputs J2a logged).
@@ -1267,22 +1574,34 @@ fn parse_sources(text: &str) -> Result<Vec<(String, [u8; 32])>, String> {
     Ok(out)
 }
 
-fn metadata() -> String {
+/// The kernel's identity: SHA-256 over the kernel sources and this file (LF line ends, each followed by a 0 byte).
+/// The carry header holds it, so a carry from other code is never continued; validation.json reports it.
+pub fn kernel_sha256() -> [u8; 32] {
     use sha2::{Digest, Sha256};
-    let mut code = Sha256::new();
-    for source in [include_str!("../snow.rs"), include_str!("../snowfield.rs"), include_str!("../snowobs.rs"),
-                   include_str!("../snowpack.rs"), include_str!("snowpack_build.rs")] {
-        code.update(source.replace("\r\n", "\n").as_bytes());
-        code.update([0]);
-    }
+    static K: std::sync::OnceLock<[u8; 32]> = std::sync::OnceLock::new();
+    *K.get_or_init(|| {
+        let mut code = Sha256::new();
+        for source in [include_str!("../snow.rs"), include_str!("../snowfield.rs"), include_str!("../snowobs.rs"),
+                       include_str!("../snowpack.rs"), include_str!("snowpack_build.rs")] {
+            code.update(source.replace("\r\n", "\n").as_bytes());
+            code.update([0]);
+        }
+        code.finalize().into()
+    })
+}
+
+fn metadata() -> String {
     format!("{{\"format\":\"BSNP-v{}\",\"carry\":\"BSNC-v{VERSION}\",\"input\":\"BSNI-v{VERSION}\",\
-             \"kernel_sha256\":\"{:x}\",\"zstd\":\"{}\"}}", snowpack::FORMAT, code.finalize(),
+             \"kernel_sha256\":\"{}\",\"zstd\":\"{}\"}}", snowpack::FORMAT, snowpack::hex(&kernel_sha256()),
             zstd::zstd_safe::version_string())
 }
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let opt = |k: &str| args.iter().position(|a| a == k).and_then(|i| args.get(i + 1)).map(|s| s.as_str());
+    let text = |p: &str, cap: usize| -> Result<String, String> {
+        String::from_utf8(read_file(Path::new(p), cap)?).map_err(|_| format!("snowpack_build: {p} is not UTF-8"))
+    };
     let res: Result<(), String> = match args.first().map(|s| s.as_str()) {
         Some("metadata") => {
             println!("{}", metadata());
@@ -1293,26 +1612,40 @@ fn main() {
             (Some(i), Some(o)) => shard_cmd(Path::new(i), opt("--carry").map(Path::new), Path::new(o)).map(|_| ()),
             _ => err("shard --input X.bsi [--carry PREV.bsc] --out DIR"),
         },
+        Some("carry-check") => match (opt("--carry"), opt("--ground")) {
+            (Some(c), Some(g)) => read_file(Path::new(c), CARRY_MAX).map(|b| match carry_check(&b, g) {
+                Ok(h) => println!("warm {h}"),
+                Err(e) => println!("cold {e}"),
+            }),
+            _ => err("carry-check --carry PREV.bsc --ground ID"),
+        },
         Some("finish") => (|| {
-            let (out, h0, code_ref, sources, inputs) = match (opt("--out"), opt("--h0"), opt("--code-ref"),
-                                                               opt("--sources"), opt("--inputs-dir")) {
-                (Some(a), Some(b), Some(c), Some(d), Some(e)) => (a, b, c, d, e),
+            let (out, h0, code_ref, sources, inputs, expect) = match (opt("--out"), opt("--h0"), opt("--code-ref"),
+                                                                       opt("--sources"), opt("--inputs-dir"),
+                                                                       opt("--expect")) {
+                (Some(a), Some(b), Some(c), Some(d), Some(e), Some(f)) => (a, b, c, d, e, f),
                 _ => return err("finish --out DIR --h0 YYYYMMDDHH --code-ref REF --sources FILE --inputs-dir D \
-                                 [--carry-dir D]"),
+                                 --expect FILE [--carry-dir D --prev-manifest FILE --prev-validation FILE]"),
+            };
+            let prev = match (opt("--prev-manifest"), opt("--prev-validation")) {
+                (Some(m), Some(v)) => Some((Path::new(m), Path::new(v))),
+                (None, None) => None,
+                _ => return err("--prev-manifest and --prev-validation go together"),
             };
             let h0 = snowpack::h0_parse(h0).ok_or("snowpack_build: bad --h0")?;
-            let text = String::from_utf8(read_file(Path::new(sources), 1 << 20)?).map_err(|_| "snowpack_build: sources")?;
-            let rep = finish(&FinishArgs { out: Path::new(out), h0, code_ref, sources: parse_sources(&text)?,
+            let expect = parse_expect(&text(expect, 1 << 20)?)?;
+            let rep = finish(&FinishArgs { out: Path::new(out), h0, code_ref, sources: parse_sources(&text(sources, 1 << 20)?)?,
                                            inputs_dir: Path::new(inputs), carry_dir: opt("--carry-dir").map(Path::new),
-                                           goldens: true });
+                                           expect: &expect, prev, goldens: true });
             println!("{}", rep.json(h0).trim_end());
             if rep.good { Ok(()) } else { err(rep.error.unwrap_or_default()) }
         })(),
-        _ => err("usage: snowpack_build shard|finish|selftest|metadata"),
+        _ => err("usage: snowpack_build shard|carry-check|finish|selftest|metadata"),
     };
     if let Err(e) = res {
         eprintln!("{e}");
-        std::process::exit(1);
+        let cold = args.first().map(|s| s.as_str()) == Some("shard") && e.contains(COLD_REQUIRED);
+        std::process::exit(if cold { 3 } else { 1 });
     }
 }
 
@@ -1329,6 +1662,7 @@ mod j2b_tests {
     const CELLS: [(u16, u16, i16, i16, i16, u8); 3] =
         [(161, 130, 800, 500, 1300, 2), (165, 130, 300, 100, 600, 0), (162, 133, 1800, 1400, 2400, 4)];
     const HALO: (u16, u16, i16, i32) = (159, 130, 600, 250);
+    const GROUND: &str = "snowground-v2-test";
     /// The chain: (H0, start) per build; the last after a 12 h gap.
     const CHAIN: [(u32, u32); 4] = [(H0, BASE), (H0 + 6, H0 + 6), (H0 + 12, H0 + 12), (H0 + 30, H0 + 18)];
     const LEN: usize = (H0 + 30 + 36 + 6 - BASE) as usize;
@@ -1380,7 +1714,7 @@ mod j2b_tests {
             let forcing = all[k][(start - BASE) as usize..(h0 + 42 - BASE) as usize].to_vec();
             InCell { ci, cj, z_cell, zmin, zmax, regime, clear_layer, today, before, clear, forcing }
         }).collect();
-        Input { x: SX, y: SY, h0, hours: WINDOW_HOURS, start, cells, seeds: vec![HALO] }
+        Input { x: SX, y: SY, h0, hours: WINDOW_HOURS, start, ground: GROUND.into(), cells, seeds: vec![HALO] }
     }
 
     fn flat(recs: &[Rec]) -> Vec<i32> {
@@ -1492,11 +1826,13 @@ mod j2b_tests {
             let carry = if b == 0 { None } else { Some(decode_carry(&builds[2].carry).unwrap()) };
             let shard = snowpack::decode_shard_unhashed(builds[b].shard.as_ref().unwrap(), SX, SY, inp.h0,
                                                         WINDOW_HOURS).unwrap();
+            let cout = decode_carry(&builds[b].carry).unwrap();
             for c in &inp.cells {
                 let init = carry.as_ref().and_then(|p| find_carry(p, c.ci, c.cj));
-                let (cell, present) = rebuild_cell(&inp, c, init, carry.is_none());
+                let (cell, present, cc) = rebuild_cell(&inp, c, init, carry.is_none());
                 assert!(present);
                 assert_eq!(shard.cell(c.ci, c.cj), Some(&cell));
+                assert_eq!(find_carry(&cout, c.ci, c.cj), Some(&cc));
             }
         }
     }
@@ -1518,8 +1854,9 @@ mod j2b_tests {
         assert!(bad(&|r| r[0] = b'X'));
         assert!(bad(&|r| r.truncate(r.len() - 1)));
         assert!(bad(&|r| r.push(0)));
-        assert!(bad(&|r| r[16 + 7 + 24] = 2)); // the first ground's crust
-        assert!(bad(&|r| r[16 + 7 + 3] = 0x80)); // a negative swe
+        let hdr = 16 + 2 + 32 + 1 + GROUND.len();
+        assert!(bad(&|r| r[hdr + 7 + 24] = 2)); // the first ground's crust
+        assert!(bad(&|r| r[hdr + 7 + 3] = 0x80)); // a negative swe
         let mut c2 = carry.clone();
         let cell = c2.cells.iter_mut().find(|c| c.hist.len() >= 2).unwrap();
         cell.hist.swap(0, 1);
@@ -1670,6 +2007,21 @@ mod j2b_tests {
         d
     }
 
+    fn fin(out: &Path, ins: &Path, h0: u32, carry: Option<&Path>, expect: &[(u16, u16)], prev: Option<&Path>)
+           -> Report {
+        let (pm, pv) = prev.map(|p| (p.join("manifest.json"), p.join("validation.json"))).unzip();
+        finish(&FinishArgs { out, h0, code_ref: "v0.0.0-test",
+                             sources: vec![("gfs.2026112900.f001".to_string(), snowpack::sha256(b"x"))],
+                             inputs_dir: ins, carry_dir: carry, expect, prev: pm.as_deref().zip(pv.as_deref()),
+                             goldens: false })
+    }
+
+    fn validation(out: &Path) -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(out.join("validation.json")).unwrap()).unwrap()
+    }
+
+    const EX: [(u16, u16); 1] = [(SX, SY)];
+
     #[test]
     fn j2b_finish_fails_closed() {
         let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
@@ -1677,26 +2029,22 @@ mod j2b_tests {
         let (ins1, out1, ins2, out2) = (d.join("in1"), d.join("out1"), d.join("in2"), d.join("out2"));
         write_file(&xy_path(&ins1, SX, SY, "bsi"), &encode_input(&input(0, &all)).unwrap()).unwrap();
         write_file(&xy_path(&ins2, SX, SY, "bsi"), &encode_input(&input(1, &all)).unwrap()).unwrap();
-        let sources = vec![("gfs.2026112900.f000".to_string(), snowpack::sha256(b"x"))];
-        let args = |out: &'static str, ins: &PathBuf, h0: u32, carry: Option<PathBuf>| (d.join(out), ins.clone(), h0, carry);
-        let run = |(out, ins, h0, carry): (PathBuf, PathBuf, u32, Option<PathBuf>)| {
-            finish(&FinishArgs { out: &out, h0, code_ref: "v0.0.0-test", sources: sources.clone(), inputs_dir: &ins,
-                                 carry_dir: carry.as_deref(), goldens: false })
-        };
         shard_cmd(&xy_path(&ins1, SX, SY, "bsi"), None, &out1).unwrap();
-        let rep = run(args("out1", &ins1, H0, None));
+        let rep = fin(&out1, &ins1, H0, None, &EX, None);
         assert!(rep.good, "{:?}", rep.error);
         assert_eq!((rep.rebuilt, rep.present, rep.cold_start), (3, 3, true));
         let m = snowpack::parse_manifest_unhashed(&std::fs::read(out1.join("manifest.json")).unwrap()).unwrap();
         assert_eq!(Some(m.build.clone()), rep.build);
-        assert!(m.inputs.iter().any(|i| i.0 == "bsni") && m.inputs.iter().any(|i| i.0 == "bsnc"));
+        for k in ["bsni", "bsnc", "carry_out"] {
+            assert!(m.inputs.iter().any(|i| i.0 == k), "{k}");
+        }
         assert!(std::fs::read_to_string(out1.join("validation.json")).unwrap().starts_with("{\"good\":true"));
-        // warm, from the cold build's carry
-        shard_cmd(&xy_path(&ins2, SX, SY, "bsi"), Some(&xy_path(&out1.join("carry"), SX, SY, "bsc")), &out2).unwrap();
-        let rep = run(args("out2", &ins2, H0 + 6, Some(out1.join("carry"))));
+        // warm, from the cold build's promoted carry, continuing that good build
+        shard_cmd(&xy_path(&ins2, SX, SY, "bsi"), Some(&promoted_carry(&out1, SX, SY)), &out2).unwrap();
+        let rep = fin(&out2, &ins2, H0 + 6, Some(&out1.join("carry")), &EX, Some(&out1));
         assert!(rep.good && !rep.cold_start, "{:?}", rep.error);
         // without the carry it used, it fails
-        assert!(!run(args("out2", &ins2, H0 + 6, None)).good);
+        assert!(!fin(&out2, &ins2, H0 + 6, None, &EX, Some(&out1)).good);
         assert!(!out2.join("manifest.json").exists());
         // a tampered shard: no manifest, validation.json says why
         let sp = xy_path(&out1, SX, SY, "bsp");
@@ -1704,24 +2052,220 @@ mod j2b_tests {
         let n = b.len();
         b[n - 3] ^= 1;
         std::fs::write(&sp, &b).unwrap();
-        let rep = run(args("out1", &ins1, H0, None));
+        let rep = fin(&out1, &ins1, H0, None, &EX, None);
         assert!(!rep.good);
         assert!(!out1.join("manifest.json").exists());
-        let v: serde_json::Value = serde_json::from_slice(&std::fs::read(out1.join("validation.json")).unwrap()).unwrap();
+        let v = validation(&out1);
         assert_eq!(v["good"], serde_json::Value::Bool(false));
         assert!(v["error"].as_str().unwrap().contains("differs"));
         // a missing stats file (a shard that failed) fails the build
         shard_cmd(&xy_path(&ins1, SX, SY, "bsi"), None, &out1).unwrap();
-        assert!(run(args("out1", &ins1, H0, None)).good);
+        assert!(fin(&out1, &ins1, H0, None, &EX, None).good);
         std::fs::remove_file(xy_path(&out1.join("stats"), SX, SY, "json")).unwrap();
-        assert!(!run(args("out1", &ins1, H0, None)).good);
+        assert!(!fin(&out1, &ins1, H0, None, &EX, None).good);
         // a failing shard leaves no outputs
         assert!(shard_cmd(&xy_path(&ins2, SX, SY, "bsi"), None, &out1).is_err());
-        for p in [xy_path(&out1, SX, SY, "bsp"), xy_path(&out1.join("carry"), SX, SY, "bsc"),
+        for p in [xy_path(&out1, SX, SY, "bsp"), staged_carry(&out1, SX, SY), promoted_carry(&out1, SX, SY),
                   xy_path(&out1.join("stats"), SX, SY, "json")] {
             assert!(!p.exists(), "{}", p.display());
         }
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn j2b_kernel_mismatch_refuses_warm() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let cold = build_shard(&encode_input(&input(0, &all)).unwrap(), None).unwrap();
+        let i1 = encode_input(&input(1, &all)).unwrap();
+        assert_eq!(carry_check(&cold.carry, GROUND), Ok(H0 + CARRY_AFTER));
+        assert!(build_shard(&i1, Some(&cold.carry)).is_ok());
+        let c = decode_carry(&cold.carry).unwrap();
+        assert_eq!((c.kernel, c.format, c.ground.as_str()), (kernel_sha256(), snowpack::FORMAT, GROUND));
+        let tampered = |f: &dyn Fn(&mut Carry)| {
+            let mut t = c.clone();
+            f(&mut t);
+            encode_carry(&t).unwrap()
+        };
+        for (what, b) in [("kernel_sha256", tampered(&|t| t.kernel[0] ^= 1)),
+                          ("pack format", tampered(&|t| t.format += 1)),
+                          ("ground pack", tampered(&|t| t.ground = "snowground-v3".into()))] {
+            let e = build_shard(&i1, Some(&b)).unwrap_err();
+            assert!(e.contains(COLD_REQUIRED) && e.contains(what), "{e}");
+            assert!(carry_check(&b, GROUND).unwrap_err().contains(COLD_REQUIRED));
+        }
+        // an older carry version, or a new ground pack in the input: a cold start too
+        let mut raw = inflate(&cold.carry, CARRY_MAX).unwrap();
+        raw[4..6].copy_from_slice(&1u16.to_le_bytes());
+        assert!(build_shard(&i1, Some(&deflate(&raw).unwrap())).unwrap_err().contains(COLD_REQUIRED));
+        let mut i1g = input(1, &all);
+        i1g.ground = "snowground-v3".into();
+        assert!(build_shard(&encode_input(&i1g).unwrap(), Some(&cold.carry)).unwrap_err().contains(COLD_REQUIRED));
+        // a damaged body is a hard error, not a silent cold start
+        let mut raw = inflate(&cold.carry, CARRY_MAX).unwrap();
+        raw.push(0);
+        let e = build_shard(&i1, Some(&deflate(&raw).unwrap())).unwrap_err();
+        assert!(!e.contains(COLD_REQUIRED), "{e}");
+        // the input's ground id is checked like a name
+        let mut bad = input(0, &all);
+        bad.ground = "../x".into();
+        assert!(encode_input(&bad).is_err());
+    }
+
+    #[test]
+    fn j2b_expect_gap_fails() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let d = tmp("expect");
+        let (ins, out) = (d.join("in"), d.join("out"));
+        write_file(&xy_path(&ins, SX, SY, "bsi"), &encode_input(&input(0, &all)).unwrap()).unwrap();
+        shard_cmd(&xy_path(&ins, SX, SY, "bsi"), None, &out).unwrap();
+        let e = |r: Report| r.error.unwrap_or_default();
+        assert!(e(fin(&out, &ins, H0, None, &[(SX, SY), (SX + 1, SY)], None)).contains("land shard 11/8 has no input"));
+        assert!(!out.join("manifest.json").exists());
+        assert!(e(fin(&out, &ins, H0, None, &[(SX + 1, SY)], None)).contains("not an expected land shard"));
+        assert!(e(fin(&out, &ins, H0, None, &[], None)).contains("not an expected land shard"));
+        assert!(e(fin(&out, &ins, H0, None, &[(SX, SY), (SX, SY)], None)).contains("repeated"));
+        assert!(e(fin(&out, &ins, H0, None, &[(SHARDS_X, 0), (SX, SY)], None)).contains("outside the grid"));
+        // a file of a shard without an input in the output: the manifest must list exactly what is uploaded
+        let stray = xy_path(&out, SX + 1, SY, "bsp");
+        write_file(&stray, b"x").unwrap();
+        assert!(e(fin(&out, &ins, H0, None, &EX, None)).contains("has no input in this build"));
+        remove(&stray);
+        assert!(fin(&out, &ins, H0, None, &EX, None).good);
+        assert_eq!(parse_expect("10 8\n\n11 8\n").unwrap(), vec![(10, 8), (11, 8)]);
+        assert!(parse_expect("10\n").is_err() && parse_expect("a b\n").is_err() && parse_expect("1 2 3\n").is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn j2b_carry_staged_until_finish() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let d = tmp("staging");
+        let (ins, out) = (d.join("in"), d.join("out"));
+        write_file(&xy_path(&ins, SX, SY, "bsi"), &encode_input(&input(0, &all)).unwrap()).unwrap();
+        let built = shard_cmd(&xy_path(&ins, SX, SY, "bsi"), None, &out).unwrap();
+        let (staged, promoted) = (staged_carry(&out, SX, SY), promoted_carry(&out, SX, SY));
+        assert!(staged.exists() && !promoted.exists());
+        // a failed finish promotes nothing and lists no carry
+        let rep = fin(&out, &ins, H0, None, &[(SX, SY), (SX + 1, SY)], None);
+        assert!(!rep.good && staged.exists() && !promoted.exists() && !out.join("manifest.json").exists());
+        let v = validation(&out);
+        assert_eq!(v["carry_out"], serde_json::json!([]));
+        assert_eq!(v["carry_out_sha256"], serde_json::Value::Null);
+        assert_eq!(v["kernel_sha256"].as_str(), Some(snowpack::hex(&kernel_sha256()).as_str()));
+        assert_eq!(v["code_ref"].as_str(), Some("v0.0.0-test"));
+        // a good finish promotes the validated bytes and records them (item 15's fields)
+        let rep = fin(&out, &ins, H0, None, &EX, None);
+        assert!(rep.good, "{:?}", rep.error);
+        assert_eq!(std::fs::read(&promoted).unwrap(), built.carry);
+        let v = validation(&out);
+        let sha = snowpack::sha256(&built.carry);
+        assert_eq!(v["carry_out"], serde_json::json!([[SX, SY, snowpack::hex(&sha)]]));
+        let list_sha = carry_list_sha(&[(SX, SY, sha)]);
+        assert_eq!(v["carry_out_sha256"].as_str(), Some(snowpack::hex(&list_sha).as_str()));
+        let m = snowpack::parse_manifest_unhashed(&std::fs::read(out.join("manifest.json")).unwrap()).unwrap();
+        let input_of = |k: &str| m.inputs.iter().find(|i| i.0 == k).map(|i| snowpack::hex(&i.1));
+        assert_eq!(input_of("carry_out"), Some(snowpack::hex(&list_sha)));
+        assert_eq!(v["carry_in_sha256"].as_str().map(String::from), input_of("bsnc"));
+        assert_eq!((v["prev_build"].clone(), v["ground"].as_str()), (serde_json::Value::Null, Some(GROUND)));
+        assert_eq!(v["kernel_sha256"].as_str(), Some(snowpack::hex(&kernel_sha256()).as_str()));
+        // the rebuild check compares the carry cell: a staged carry changed (stats patched to match) fails late,
+        // and the promoted copy is taken back
+        let mut c = decode_carry(&built.carry).unwrap();
+        c.cells[0].rows[0].ground[0].swe += 1;
+        let cb = encode_carry(&c).unwrap();
+        std::fs::write(&staged, &cb).unwrap();
+        let sp = xy_path(&out.join("stats"), SX, SY, "json");
+        let mut st: serde_json::Value = serde_json::from_slice(&std::fs::read(&sp).unwrap()).unwrap();
+        st["carry_sha256"] = snowpack::hex(&snowpack::sha256(&cb)).into();
+        std::fs::write(&sp, serde_json::to_vec(&st).unwrap()).unwrap();
+        let rep = fin(&out, &ins, H0, None, &EX, None);
+        assert!(rep.error.as_deref().unwrap_or("").contains("carry cell"), "{:?}", rep.error);
+        assert!(!promoted.exists() && !out.join("manifest.json").exists());
+        // a new shard run takes back a promoted carry of its shard
+        shard_cmd(&xy_path(&ins, SX, SY, "bsi"), None, &out).unwrap();
+        assert!(fin(&out, &ins, H0, None, &EX, None).good && promoted.exists());
+        shard_cmd(&xy_path(&ins, SX, SY, "bsi"), None, &out).unwrap();
+        assert!(!promoted.exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn j2b_chain_of_custody() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let d = tmp("custody");
+        let (ins1, out1, ins2, out2, fake) = (d.join("in1"), d.join("out1"), d.join("in2"), d.join("out2"), d.join("fake"));
+        write_file(&xy_path(&ins1, SX, SY, "bsi"), &encode_input(&input(0, &all)).unwrap()).unwrap();
+        write_file(&xy_path(&ins2, SX, SY, "bsi"), &encode_input(&input(1, &all)).unwrap()).unwrap();
+        shard_cmd(&xy_path(&ins1, SX, SY, "bsi"), None, &out1).unwrap();
+        let first = fin(&out1, &ins1, H0, None, &EX, None);
+        assert!(first.good);
+        let carry = promoted_carry(&out1, SX, SY);
+        shard_cmd(&xy_path(&ins2, SX, SY, "bsi"), Some(&carry), &out2).unwrap();
+        // a warm finish needs the last good build
+        let rep = fin(&out2, &ins2, H0 + 6, Some(&out1.join("carry")), &EX, None);
+        assert!(rep.error.as_deref().unwrap_or("").contains("last good build"), "{:?}", rep.error);
+        let rep = fin(&out2, &ins2, H0 + 6, Some(&out1.join("carry")), &EX, Some(&out1));
+        assert!(rep.good, "{:?}", rep.error);
+        assert_eq!(rep.prev_build, first.build);
+        let v = validation(&out2);
+        assert_eq!(v["prev_build"].as_str(), first.build.as_deref());
+        assert_eq!(v["cold_start"], serde_json::Value::Bool(false));
+        // a valid carry that is not the last good build's (same kernel, ground, hour): refused
+        let mut c = decode_carry(&std::fs::read(&carry).unwrap()).unwrap();
+        c.cells[0].rows[0].ground[0].swe += 1;
+        write_file(&xy_path(&fake.join("carry"), SX, SY, "bsc"), &encode_carry(&c).unwrap()).unwrap();
+        shard_cmd(&xy_path(&ins2, SX, SY, "bsi"), Some(&xy_path(&fake.join("carry"), SX, SY, "bsc")), &out2).unwrap();
+        let rep = fin(&out2, &ins2, H0 + 6, Some(&fake.join("carry")), &EX, Some(&out1));
+        assert!(rep.error.as_deref().unwrap_or("").contains("not the carry_out"), "{:?}", rep.error);
+        assert!(!promoted_carry(&out2, SX, SY).exists());
+        // the previous validation must be its manifest's good one, with the listed carries
+        shard_cmd(&xy_path(&ins2, SX, SY, "bsi"), Some(&carry), &out2).unwrap();
+        let vp = out1.join("validation.json");
+        let good_v = std::fs::read(&vp).unwrap();
+        let mut pv: serde_json::Value = serde_json::from_slice(&good_v).unwrap();
+        pv["carry_out"][0][2] = snowpack::hex(&[7u8; 32]).into();
+        std::fs::write(&vp, serde_json::to_vec(&pv).unwrap()).unwrap();
+        assert!(!fin(&out2, &ins2, H0 + 6, Some(&out1.join("carry")), &EX, Some(&out1)).good);
+        pv = serde_json::from_slice(&good_v).unwrap();
+        pv["good"] = false.into();
+        std::fs::write(&vp, serde_json::to_vec(&pv).unwrap()).unwrap();
+        assert!(!fin(&out2, &ins2, H0 + 6, Some(&out1.join("carry")), &EX, Some(&out1)).good);
+        std::fs::write(&vp, &good_v).unwrap();
+        assert!(fin(&out2, &ins2, H0 + 6, Some(&out1.join("carry")), &EX, Some(&out1)).good);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn j2b_month_local_midnight_utc_minus_5() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let mut inp = input(0, &all);
+        let start = inp.start as i64;
+        let local = |i: usize| (start + i as i64 - 5).rem_euclid(24) as i32; // a UTC-5 cell's local hour
+        let n = inp.cells[0].forcing.len();
+        let midnight = (100..n).find(|&i| local(i) == 0).unwrap();
+        let utc0 = (100..n).find(|&i| (start + i as i64).rem_euclid(24) == 0).unwrap();
+        assert_eq!(local(utc0), 19);
+        let set = |inp: &mut Input, turn: usize, from: i32, to: i32| {
+            for (i, r) in inp.cells[0].forcing.iter_mut().enumerate() {
+                r[F_HOUR] = local(i);
+                r[F_MONTH] = if i < turn { from } else { to };
+            }
+        };
+        set(&mut inp, midnight, 1, 2);
+        assert!(check_input(&inp).is_ok());
+        assert!(build_shard(&encode_input(&inp).unwrap(), None).is_ok());
+        set(&mut inp, midnight, 12, 1);
+        assert!(check_input(&inp).is_ok());
+        // the UTC month turns at 19:00 local here; an hour after midnight is not midnight either
+        for turn in [utc0, midnight + 1, midnight - 1] {
+            set(&mut inp, turn, 1, 2);
+            assert!(check_input(&inp).unwrap_err().contains("hour or month jumps"), "turn at local {}", local(turn));
+        }
+        // two months in one step, or back a month: refused
+        set(&mut inp, midnight, 1, 3);
+        assert!(check_input(&inp).is_err());
+        set(&mut inp, midnight, 2, 1);
+        assert!(check_input(&inp).is_err());
     }
 
     #[test]
