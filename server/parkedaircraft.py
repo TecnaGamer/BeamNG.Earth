@@ -523,7 +523,7 @@ def _end_turn(pts, ds, h):
     right = np.flatnonzero((ds >= h - RADIAL_END_M) & (ds <= h))
     if len(left) < 8 or len(right) < 8:
         return None
-    dl, dr = _run_axis(pts[left[np.argsort(ds[left])]]), _run_axis(pts[right[np.argsort(ds[right])]])
+    dl, dr = _run_axis(pts[left[np.argsort(ds[left], kind="stable")]]), _run_axis(pts[right[np.argsort(ds[right], kind="stable")]])
     return dmath.atan2(float(dl[0] * dr[1] - dl[1] * dr[0]), float(dl[0] * dr[0] + dl[1] * dr[1]))
 
 

@@ -1,4 +1,4 @@
-﻿"""build_airfield_lights.py: the airfield lights' glow balls (mod/.../art/shapes/beamngEarth/bne_afl_<colour>.dae, one
+"""build_airfield_lights.py: the airfield lights' glow balls (mod/.../art/shapes/beamngEarth/bne_afl_<colour>.dae, one
 shape per colour: white, green, red, blue, yellow; airfield_lights.materials.json), night only, the street lamps' far
 glow (build_lamp_glow.py: the same ball in the engine's detail levels, one material per level) made small and tinted.
 server/airfieldlights.py emits one forest row per light in the group afl_<colour>; trees.lua catalogues the groups
@@ -16,6 +16,10 @@ by day.
 import json
 import os
 
+try:        # (first: numpy's AVX-512 kernels held back before anything imports numpy, tools/npyfirst.py)
+    import npyfirst  # noqa: E402,F401
+except ImportError:     # (loaded by its path into another process, a test: that process's entry point guards)
+    pass
 import build_lamp_glow as lg
 
 # each ball's size against the lamp glow's, at every level (0.6 drew pinpoints from 100 m off at night: the user,

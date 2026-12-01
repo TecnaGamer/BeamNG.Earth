@@ -590,7 +590,7 @@ def _turn_profile(xy):
     cum = np.r_[0.0, np.cumsum(dnp.hypot(d[:, 0], d[:, 1]))]
     n = max(int(math.floor(cum[-1])) + 1, 2)
     sf = np.minimum(np.arange(n, dtype=np.float64), cum[-1])
-    p = np.c_[np.interp(sf, cum, xy[:, 0]), np.interp(sf, cum, xy[:, 1])]
+    p = np.c_[dnp.interp(sf, cum, xy[:, 0]), dnp.interp(sf, cum, xy[:, 1])]
     v = np.diff(p, axis=0)
     v = v / np.maximum(dnp.hypot(v[:, 0], v[:, 1]), 1e-9)[:, None]
     w = max(1, int(round(TAXI_CURVE_WIN_M / 2.0)))
@@ -700,7 +700,7 @@ def _centre_points(sc, lit):
                         return False
         return True
     for s, xy, cum, col, kind in leads + regular:
-        x, y = float(np.interp(s, cum, xy[:, 0])), float(np.interp(s, cum, xy[:, 1]))
+        x, y = float(dnp.interp(s, cum, xy[:, 0])), float(dnp.interp(s, cum, xy[:, 1]))
         if free(x, y):
             grid.setdefault((int(math.floor(x / DEDUP_M)), int(math.floor(y / DEDUP_M))), []).append((x, y))
             out.append((x, y, col, KINDS.index(kind)))

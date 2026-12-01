@@ -950,23 +950,29 @@ def paint_square(rgb, frame, x0, y0, size, surface, widths=None, simple=False, p
     simple: the carriageways alone (a stand-in photo). pads: the gas station pads [(lat, lon)] (the server's, handed
     to a far-tile process with the square); None: the surface's own (_square_pads)."""
     h, w = rgb.shape[:2]
-    layers = square_paint_layers(frame, x0, y0, size, w, h, surface, widths, simple, pending, pads)
+    lots = None
+    if not simple and surface is not None and size / max(w, 1) <= PHOTO_ROADS_MAX_TEXEL:
+        lots = _square_lots(frame, x0, y0, size, surface)
+        # an airport's aprons, taxiways and runways, flat (photo_airfield), first: the native layers paint the lots and
+        # the carriageways after it (upstream's 1.10 call painted the car parks only, so the airfield was left the bare
+        # photo, shadows and all: the user, 2026-11-17)
+        rgb = photo_airfield(rgb, frame, x0, y0, size, lots)
+    layers = square_paint_layers(frame, x0, y0, size, w, h, surface, widths, simple, pending, pads, lots=lots)
     return rgb if layers is None else layers.paint(np.asarray(rgb, np.uint8))
 
 
-def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=False, pending=None, pads=None):
-    """Native paint inputs for the square, or None when there is nothing to paint."""
+def square_paint_layers(frame, x0, y0, size, w, h, surface, widths=None, simple=False, pending=None, pads=None,
+                        lots=None):
+    """Native paint inputs for the square, or None when there is nothing to paint. lots: _square_lots' when the caller
+    has them (paint_square). The airfield (photo_airfield) is the caller's: paint_square paints it into the photo first;
+    a far tile's photo finished natively (imagery.FarPhoto) goes without it."""
     if surface is None or size / max(w, 1) > PHOTO_ROADS_MAX_TEXEL:
         return None
     import paintlist
     roads = _square_roads(frame, x0, y0, size, surface, pending)
-    lots = []
     if not simple:          # (simple, a stand-in's: the carriageways alone, photo_roads)
-        lots = _square_lots(frame, x0, y0, size, surface)
-        # an airport's aprons, taxiways and runways, flat (photo_airfield), first: paintlist's native call paints the lots
-        # and the carriageways after it (upstream's 1.10 call painted the car parks only, so the airfield was left the bare
-        # photo, shadows and all: the user, 2026-11-17)
-        rgb = photo_airfield(rgb, frame, x0, y0, size, lots)
+        if lots is None:
+            lots = _square_lots(frame, x0, y0, size, surface)
         if pads is None:
             pads = _square_pads(frame, x0, y0, size, surface)
     if simple and not roads:
@@ -1462,6 +1468,16 @@ def _gate_strips(rings, gates_en):
         else:
             out.append((ri, q + inward * APRON_STAIN_START_M, q + inward * (APRON_STAIN_START_M + APRON_STAIN_LEN_M)))
     return out
+
+
+def _value_noise(x, y, seed):
+    """Smooth value noise in [-1, 1] at points (x, y) in lattice units (earthfast.value_noises: each lattice corner's hash,
+    smoothstep weights, bilinear): the apron stains' mottle (upstream's land-cover warp that shared it is gone)."""
+    fast.require(139, "value noise")
+    x = np.asarray(x, np.float64)
+    y = np.asarray(y, np.float64)
+    out = fast._ef.value_noises(np.ascontiguousarray(x.ravel()), np.ascontiguousarray(y.ravel()), [int(seed)])
+    return out[0].reshape(x.shape)
 
 
 def _stain_band(dark, p0, p1, e, n):

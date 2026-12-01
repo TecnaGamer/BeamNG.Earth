@@ -49,7 +49,9 @@ LIFT = {"base": 0.0, "edge": 0.001, "gutter": 0.0015, "mark": 0.002, "frontage":
         "apaint": 0.003,
         # the black lettering on the stand marks' yellow boxes (taxiwaymarks): clear of the paint (0.6 mm over it z-fought
         # in game and the yellow won: plain boxes; 1.5 mm held), in its own material, listed after the yellow's
-        "glyph": 0.0045}
+        # the boxes under the lettering (taxiwaymarks.LETTERED_BOX), opaque: clear of the yellow under them by depth
+        "abox": 0.0045,
+        "glyph": 0.006}
 # The wear strips may depart further from the drawn ground than the paint before follow_ground cuts them, lifted about
 # as far (a soft decal shows no parallax): a motorway tile's lanes of tyre polish (I-95, Baltimore) were +21k triangles
 # at FOLLOW_TOL, +9k at 4 cm. The spots (small quads) keep FOLLOW_TOL.
@@ -103,7 +105,7 @@ FADE_PREFIX = ("bne_dirt_", "bne_wear_")   # the materials that fade (dirtroad.m
 # is painted over what rests on the order, not on the 1-4.5 mm lifts (each triangle follows the ground to FOLLOW_TOL, 2 cm:
 # the black borders came out over the yellow on whole pieces and the stands' lettering under its yellow box, 2026-11-17)
 PAINT_ORDER = {"line_runway_black": 0, "line_runway_red": 1, "line_runway_yellow": 2, "line_runway_white": 2,
-               "line_runway_text": 3, "line_runway_font_black": 4, "line_runway_font_yellow": 4, "line_runway_font_white": 4}
+               "line_runway_text": 3, "line_runway_box": 3, "line_runway_font_black": 4, "line_runway_font_yellow": 4, "line_runway_font_white": 4}
 EDGE_FADE_M = 1.2
 EDGE_FADE_SHARE = 0.38
 END_FADE_M = 14.0

@@ -2792,7 +2792,7 @@ def _pieces(ex, ey, box):
             at = at[np.r_[True, np.diff(at) > 0.05]]
             if len(at) < 2:
                 continue
-            out.append((np.interp(at, s, px), np.interp(at, s, py)))
+            out.append((dnp.interp(at, s, px), dnp.interp(at, s, py)))
     return out
 
 
