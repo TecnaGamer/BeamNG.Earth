@@ -130,6 +130,17 @@ class ParseTest(unittest.TestCase):
         self.assertAlmostEqual(x.le.elev_m, 304.8)
         self.assertIn("le_elev_airport", x.flags)
 
+    def test_scheduled_near(self):
+        ap, mil = af.airport(1, "LXGB", 36.15, -5.35, type="large_airport"), af.airport(2, "MIL", 40.0, 10.0, type="medium_airport")
+        ap["scheduled_service"] = "yes"
+        rw = [af.runway(1, ap, 36.15, -5.36, 90, 1800), af.runway(2, mil, 40.0, 10.0, 90, 2000)]
+        db = airports.AirportDB.from_csv(af.to_csv([ap, mil], af.AIRPORT_COLS), af.to_csv(rw, af.RUNWAY_COLS))
+        self.assertTrue(db.airport("LXGB").scheduled)
+        self.assertEqual(db.scheduled_near(36.152, -5.35), "large_airport")
+        self.assertEqual(db.lean().scheduled_near(36.152, -5.35), "large_airport")     # (the workers' copy)
+        self.assertIsNone(db.scheduled_near(40.001, 10.005))                         # (no scheduled service)
+        self.assertIsNone(db.scheduled_near(30.0, 0.0))
+
     def test_inconsistent_ends_skipped(self):
         ap = af.airport(1, "BAD", 10, 10)
         row = af.runway(1, ap, 10, 10, 0, 3000, length_ft=1000)      # 3 km apart, "1000 ft" long
