@@ -501,8 +501,13 @@ def _under_pairs_calc(net, u, su, d, sd):
 
 def _road_of(m):
     """The map road member m is part of: its key's feature id (a deck's or a ground part's), else its key. A lane
-    section ("<road>~lanes<a>-<b>", lanesections.py: one road cut where its lane count changes) is its road's."""
-    return str(m.key[0] if isinstance(m.key, tuple) else m.key).partition("~lanes")[0]
+    section ("<road>~lanes<a>-<b>", lanesections.py: one road cut where its lane count changes) is its road's. A track's
+    is its own way's (way_of: its key is ("rail", kind, way, ...)). Read as its key's first part, every track was the
+    one road "rail", and any two tracks' ends within JOIN_M of each other were "two parts of one way end to end"
+    (_joins): at Saint-Denis a dead-end stub of the line under the yard's bridges ends 1.5 m from the end of a bridge
+    track over it, no node of both; joined to it, the lower line was held at the bridges' height 5 m from where two
+    other bridges cross 7.83 m over it, and its block had no answer (#201)."""
+    return way_of(m)[1]
 
 
 def way_of(m):
