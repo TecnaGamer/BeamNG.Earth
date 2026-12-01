@@ -43,7 +43,7 @@ def _adopt_legacy_mapterhorn(dem_dir):
     and only while that is the active pin: the player's cache and the code's lookups are untouched, and a tile is never
     read under another release than the one it is filed under."""
     import mtrelease
-    from dem import IDENTITY_RELEASE
+    IDENTITY_RELEASE = "0.0.13"  # the release the old layout is defined to be (dem.IDENTITY_RELEASE is gone since tq153)
     root = dem_dir / "mapterhorn"
     if mtrelease.pinned_release() != IDENTITY_RELEASE or not root.is_dir():
         return
