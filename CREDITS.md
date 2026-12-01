@@ -18,18 +18,18 @@ work used AI assistance. The Polish in-game check covered the interface and key 
 
 | Locale | Contributor | Translation source | Language review |
 |---|---|---|---|
-| `de-DE` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `es-ES` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `es-419` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `fr-FR` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `ja-JP` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `ko-KR` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `pl-PL` | ProGraMajster | AI-assisted translation from English | Manual in-game check by the contributor. Full catalog review welcome |
-| `pt-BR` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `pt-PT` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `ru-RU` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `zh-Hans` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
-| `zh-Hant` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `de-DE` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `es-ES` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `es-419` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `fr-FR` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `ja-JP` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `ko-KR` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `pl-PL` | ProGraMajster | AI-assisted translation from English | Manual in-game check by the contributor. Full catalog review pending |
+| `pt-BR` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `pt-PT` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `ru-RU` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `zh-Hans` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
+| `zh-Hant` | ProGraMajster | AI-assisted translation from English | Native-speaker review pending |
 
 ## Regional furniture experiment (bundled, opt-in)
 
