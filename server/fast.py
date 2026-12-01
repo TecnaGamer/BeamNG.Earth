@@ -291,16 +291,6 @@ def lane_parts(codes, feature, start, end, ids, idx, tags, ask):
                           np.ascontiguousarray(idx, np.int32), tags, ask)
 
 
-def rail_seam_couple(xy, z, half, rxy, rz, off, rh, reach, slope, tol, max_move, grade):
-    """railroadseam.couple's native work (railseam.rs): the moved bed heights (n,), or None when nothing moved. The
-    roads flattened: their points rxy (m, 2), heights rz (m,), road r = rows off[r]:off[r + 1], half widths rh."""
-    require(283, "rail_seam_couple")     # (283: a vertex keeps to its own band after the run-out)
-    return _ef.rail_seam_couple(np.ascontiguousarray(xy, np.float64), np.ascontiguousarray(z, np.float64), float(half),
-                                np.ascontiguousarray(rxy, np.float64), np.ascontiguousarray(rz, np.float64),
-                                np.ascontiguousarray(off, np.int64), np.ascontiguousarray(rh, np.float64), float(reach),
-                                float(slope), float(tol), float(max_move), float(grade))
-
-
 def _lines_flat(lines):
     """(off (n + 1,) int64, xy (m, 2), half (n,)) of [(line (k, 2+), half width)]."""
     xy = [np.asarray(ln, np.float64)[:, :2] for ln, _h in lines]

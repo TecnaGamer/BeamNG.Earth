@@ -49,9 +49,9 @@ AT_GRADE_END_M = 6.0        # m: a road crossing a bridge closer than this to it
                             # bridge rises (a 7 m rail bridge over a roundabout: the arms have no room to dip, the
                             # drivability ratchet's Compiegne, 3.9 -> 41.4 when they were asked to)
 GRADE = 0.05                # THE grade law of a track, read by everything that climbs one (the decks' and the approaches' ramps,
-                            # the lifts run along the line, the shapes' laws gradeshapes.max_grade, the seam's spread
-                            # railroadseam): 5 %, a car game's (the user, 2026-11-18: "rail grade to 5% is a car game after
-                            # all"). It was 2 % here (a main line's), 2.5 % in gradeshapes and 2 % in railroadseam: three
+                            # the lifts run along the line, the shapes' laws gradeshapes.max_grade): 5 %, a car game's
+                            # (the user, 2026-11-18: "rail grade to 5% is a car game after all"). It was 2 % here (a main
+                            # line's), 2.5 % in gradeshapes and 2 % in the rail-road seam (gone, #207): three
                             # laws for one track. The survey's tracks climb 2.5 % over 100 m at the 99th percentile, 2.8 % the
                             # steepest on the ground (the Gotthard line), 4.1 % on a bridge (Zurich's Letzigraben flyover ramps:
                             # Earth's, at 2 %, stood 3 m over the real one's climb). Light rail's own 5 % (LINE_GRADE, light
@@ -219,7 +219,8 @@ def _flushed(frame, cells, box, rails, prof, ground, tunnels):
 
 
 TRACK_Z_HOOK = None     # grading sets it (BNE_SHAPES): hook(frame, rails) -> [bed (k,) or None] per part: the bed an interchange's
-#                         solve gave the track (NaN where it gave none), in frame's heights. The tile draws what was solved.
+#                         solve gave the track (NaN where it gave none), an elevation: the solve's own heights, the lidar's and
+#                         the plans'. The tile draws what was solved, in its frame's heights (_read_back, frame_up).
 _OWN = threading.local()
 
 
@@ -234,9 +235,22 @@ class own_beds:
         _OWN.depth -= 1
 
 
-def _read_back(frame, rails, out):
+def frame_up(frame, xy, z):
+    """The elevations z (k,) at frame's points xy (k, 2) as frame's heights (its up: d^2 / 2R under the elevation d from
+    its centre): what is drawn in a frame is drawn at these."""
+    xy = np.asarray(xy, np.float64)[:, :2]
+    la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+    return np.asarray(frame.geodetic_to_enu(la, lo, np.asarray(z, np.float64))[2], np.float64)
+
+
+def _read_back(frame, rails, out, elevations=False):
     """out ([(bed, ground)] per part) with the beds an interchange's solve gave tracks (TRACK_Z_HOOK) in place of the
-    railways' own where it gave them."""
+    railways' own where it gave them. elevations: out's heights are elevations (track_beds': the grader's plans), and
+    the solve's beds are taken as they are; else they are frame's heights (the mesh's, drawn in frame) and the solve's
+    beds are taken to them (frame_up). One height in two scales: every bed was taken to the asking frame's up, the
+    grader's too, whose frame is a plane touching the Earth at its planning region's centre. At Compiegne (49.4224 N
+    2.8068 E, 14.8 km from that centre) the ground was graded to a bed 17.3 m under the track's, a trench 11 to 18 m
+    under the track along the whole line (#207)."""
     hook = TRACK_Z_HOOK
     if hook is None or getattr(_OWN, "depth", 0) or not rails:
         return out
@@ -244,17 +258,18 @@ def _read_back(frame, rails, out):
     if not got:
         return out
     res = []
-    for (zb, zg), z in zip(out, got):
+    for (zb, zg), z, (_fid, _c, _kind, xy) in zip(out, got, rails):
         if z is not None:
-            z = np.asarray(z, np.float64)
+            z = np.asarray(z, np.float64) if elevations else frame_up(frame, xy, z)
             zb = np.where(np.isfinite(z), z, np.asarray(zb, np.float64))
         res.append((zb, zg))
     return res
 
 
 def _beds(frame, rails, ground, underpasses, load=None, elev=None, raw=None):
-    """_beds_own, with the beds a solved interchange gave its tracks read back (_read_back)."""
-    return _read_back(frame, rails, _beds_own(frame, rails, ground, underpasses, load, elev, raw))
+    """_beds_own, with the beds a solved interchange gave its tracks read back (_read_back): as elevations where raw
+    is given (the grader's), in frame's heights without it (the mesh's)."""
+    return _read_back(frame, rails, _beds_own(frame, rails, ground, underpasses, load, elev, raw), raw is not None)
 
 
 def _beds_own(frame, rails, ground, underpasses, load=None, elev=None, raw=None):
@@ -1860,21 +1875,6 @@ def _flush(s, zb, blk, zroad):
 
 
 SEAM_FLUSH_ON = os.environ.get("BNE_RAIL_SEAM_FLUSH", "on") != "off"
-
-
-def seam_lowered(xy, zb, roads_):
-    """The indices of roads_ ([(xy (k, 2), z (k,), half width)]) railroadseam.couple takes SEAM_LOWER_M lower for the
-    track xy with bed zb: each road it crosses at grade (its line crossing the track's, CROSSING_DZ of the bed's rail
-    top), at the bed a flush crossing gives there (_flush: the road less RAIL_TOP_M): couple took the bed to the road's
-    own height, 0.55 m over the flush bed, for 25 m either side of the crossing, and the ground graded to it buried the
-    ballast and sleepers there (Nachod's Kladska, 2026-11-09). Pure."""
-    if not SEAM_FLUSH_ON or not roads_ or len(xy) < 2:
-        return ()
-    at = {id(r[0]) for r in seam_crossers(xy, zb, roads_)}
-    return tuple(k for k, r in enumerate(roads_) if id(r[0]) in at)
-
-
-SEAM_LOWER_M = RAIL_TOP_M - FLUSH_LIFT_M
 
 
 def flush_to_plans(xy, zb, roads_):

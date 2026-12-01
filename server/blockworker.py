@@ -3574,8 +3574,9 @@ def _station_collision(frame, box, elev, md):
 
 def _rail_beds(frame, box, md):
     """bed(track id or None, xy (k, 2)) -> (the rail's own bed there (railways.track_beds: the profile the track mesh draws, the
-    plans' heights), NaN where that line has no part; whether that part is a bridge): what a station's platforms stand by
-    (railstationmesh.reference, _slab). None without a map, a grader or a rail near the box."""
+    plans' heights, taken to frame's heights as the mesh's are: railways.frame_up), NaN where that line has no part;
+    whether that part is a bridge): what a station's platforms stand by (railstationmesh.reference, _slab). None without
+    a map, a grader or a rail near the box."""
     store = getattr(_s, "plan_store", None)
     if md is None or store is None or getattr(store, "elev", None) is None:
         return None
@@ -3585,6 +3586,7 @@ def _rail_beds(frame, box, md):
                                              store.elev, load)
     if not rails:
         return None
+    beds = [railways.frame_up(frame, xy, zb) for (_fid, _c, _kind, xy), zb in zip(rails, beds)]
     return lambda fid, xy: railways.bed_at(rails, beds, xy, fid, bridge=True)
 
 
