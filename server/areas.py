@@ -62,6 +62,10 @@ PIN_SHARE = 0.9             # saved areas may pin at most this share of the cach
 NAME_MAX = 60
 CELL_Z = 14                 # map data cells (mapcells.ZOOM)
 CELL_RING = 2               # cells round the box (roads, bridges and buildings reaching in)
+# The measured buildings that come per map cell, a step each (the MapData attribute is the step's kind): the label of
+# the area's note and the host (netfetch lane) their downloads count against.
+MEASURED = {"bdtopo": ("France's measured buildings", "data.geopf.fr#ign_wfs"),
+            "hkbuildings": ("Hong Kong's measured buildings", "portal.csdi.gov.hk")}
 DEM_ZOOMS_FAR = (12, 13, 14)    # the far rings' and the ground filter's zooms (dem.GLOBAL_ZOOM ..)
 DEM_RING = 1                # z12 tiles round the box (the ground filter's neighbours)
 IMG_PARENT_Z = 13           # the imagery is walked in squares of this zoom
@@ -458,8 +462,9 @@ class Areas:
                                for ly in area_layers()]
             cip = getattr(md, "cip", None)
             parts["cip"] = getattr(cip, "release", None) if cip is not None else None
-            src = getattr(md, "bdtopo", None)
-            parts["bdtopo"] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
+            for name in MEASURED:
+                src = getattr(md, name, None)
+                parts[name] = os.path.basename(src.dir) if src is not None and getattr(src, "dir", None) else None
         box = (a["s"], a["w"], a["n"], a["e"])
         tiles = route_tiles(a["route"]) if a.get("route") else box_tiles(box)
         try:
@@ -565,8 +570,9 @@ class Areas:
         """The data phase's optional per-cell records (after the cells), each a step of its own so one that cannot be
         had is asked again later without holding the cell's map data: the OSM road tags joined into the roads at their
         decode ("osmtags", CELL_Z, x, y: the run's weekly tag shard tile; a tag host down left the roads cell done
-        without them), France's measured buildings for the buildings cells there ("bdtopo"; GitHub #1573: asked inside
-        the buildings cell's step at a kind the WFS's policy refused, and that never told the area)."""
+        without them), the measured buildings for the buildings cells in France ("bdtopo") and Hong Kong ("hkbuildings";
+        GitHub #1573: asked inside the buildings cell's step at a kind the WFS's policy refused, and that never told
+        the area)."""
         md = self.s.mapdata
         if md is None:
             return []
@@ -575,10 +581,11 @@ class Areas:
         layers = area_layers()
         if "roads" in layers and hasattr(md, "osm_tags_predownload"):
             out += [("osmtags", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)]
-        src = getattr(md, "bdtopo", None)
-        if src is not None and "buildings" in layers:
-            out += [("bdtopo", CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
-                    if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
+        for name in MEASURED:
+            src = getattr(md, name, None)
+            if src is not None and "buildings" in layers:
+                out += [(name, CELL_Z, x, y) for x, y in tiles(CELL_Z, CELL_RING)
+                        if src.wanted(mapcells.CellKey(CELL_Z, x, y))]
         return out
 
     def steps(self, box, mode=DEFAULT_MODE, route=None):
@@ -604,9 +611,9 @@ class Areas:
             return self.s.geo_prebuilt(step[2], step[3]) is not None
         if kind == "lidar":
             return roadz.PROVIDER is None or roadz.PROVIDER.lidar_on_disk(step[1:4])
-        if kind == "bdtopo":
+        if kind in MEASURED:
             import mapcells
-            return self.s.mapdata.bdtopo.on_disk(mapcells.CellKey(step[1], step[2], step[3]))
+            return getattr(self.s.mapdata, kind).on_disk(mapcells.CellKey(step[1], step[2], step[3]))
         if kind == "osmtags":
             import mapcells
             return self.s.mapdata.osm_tags_on_disk(mapcells.CellKey(step[1], step[2], step[3]))
@@ -651,7 +658,8 @@ class Areas:
         im = self.s.imagery
         sizes = self._sizes()
         req = {}
-        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "osmtags": 0}
+        missing = {"cell": set(), "layer": 0, "dem": 0, "img": 0, "fuel": 0, "bdtopo": 0, "hkbuildings": 0,
+                   "osmtags": 0}
         dl = disk = 0.0
         for st in steps:
             if st[0] == "cell":
@@ -672,10 +680,11 @@ class Areas:
                 if not self._present(st):
                     missing["osmtags"] += 1
                     dl += 2e4
-            elif st[0] == "bdtopo":     # (France's measured buildings: a WFS page or two a cell, ~0.3 MB)
+            elif st[0] in MEASURED:     # (the measured buildings: a page or two a cell, ~0.3 MB)
                 if not self._present(st):
-                    missing["bdtopo"] += 1
-                    req["data.geopf.fr#ign_wfs"] = req.get("data.geopf.fr#ign_wfs", 0) + 1
+                    missing[st[0]] += 1
+                    host = MEASURED[st[0]][1]
+                    req[host] = req.get(host, 0) + 1
                     dl += 3e5
         cells = len(missing["cell"])
         if cells:
@@ -713,7 +722,7 @@ class Areas:
         seconds = n_req * REQUEST_S + cells * CELL_S + geo_missing * WORLD_TILE_S
         return {"ok": True, "km2": round(km2, 2), "items": len(steps),
                 "missing": missing["layer"] + missing["dem"] + missing["img"] + missing["fuel"] + missing["bdtopo"]
-                + missing["osmtags"],
+                + missing["hkbuildings"] + missing["osmtags"],
                 "downloadBytes": int(dl), "diskBytes": int(disk), "seconds": int(seconds), "days": round(days, 2),
                 "hosts": hosts, "excluded": sorted(excluded), "worldTiles": len(geo), "worldMissing": geo_missing}
 
@@ -1256,20 +1265,20 @@ class Areas:
                 import mapcells
                 fetch(mapcells.CellKey(st[1], st[2], st[3]), kind="predownload")
             return
-        if kind in ("bdtopo", "osmtags"):
+        if kind in MEASURED or kind == "osmtags":
             # (optional: a refusal that passes is waited for as any; any other failure leaves the cell short, its map
             # data kept, asked again later: never a reason for the whole area to wait)
             import mapcells
             key = mapcells.CellKey(st[1], st[2], st[3])
             try:
-                if kind == "bdtopo":
-                    self.s.mapdata.bdtopo.load(key, "predownload", raise_errors=True)
+                if kind in MEASURED:
+                    getattr(self.s.mapdata, kind).load(key, "predownload", raise_errors=True)
                 else:
                     self.s.mapdata.osm_tags_predownload(key)
             except (netfetch.Deferred, netfetch.RateLimited, netfetch.Offline):
                 raise
             except Exception as e:
-                what = "France's measured buildings" if kind == "bdtopo" else "OpenStreetMap road tags"
+                what = MEASURED[kind][0] if kind in MEASURED else "OpenStreetMap road tags"
                 raise Short(f"{what}: {reason(e)}") from e
             return
         if kind == "cell":
