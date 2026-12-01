@@ -418,6 +418,8 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_WINTER", "BNE_SNOW", "BNE_WET_ROADS",
                 # (the trees' leaf cycle, leafcycle.py: a field of the anchor's message only, the mod's trees by it)
                 "BNE_LEAF_CYCLE",
+                # SR16 vegetation adds its own cache-key part only to map cells in Norway.
+                "BNE_SR16",
                 # (the live air traffic's test switch, airtraffic.TEST_ON: a hello flag for the mod, nothing built)
                 "BNE_AIRTRAFFIC_TEST",
                 # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by

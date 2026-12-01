@@ -37,6 +37,7 @@ import dmath
 import dnp
 
 import mapcells
+import norway_sr16
 import pacer
 import staging
 
@@ -91,6 +92,13 @@ GROUPS = BASE_GROUPS + NATURAL_GROUPS
 CLUMP_OF = {G_CONIFER: G_CONIFER_CLUMP, G_PINE_WEST: G_CONIFER_CLUMP, G_DECIDUOUS: G_DECIDUOUS_CLUMP,
             G_OAK_WEST: G_OAK_WEST_CLUMP, G_MEDITERRANEAN: G_MEDITERRANEAN_CLUMP, G_EUCALYPTUS: G_EUCALYPTUS_CLUMP}
 CLUMP_GROUPS = tuple(sorted(set(CLUMP_OF.values())))
+SR16_SINGLE_GROUPS = (G_CONIFER, G_PINE_WEST, G_DECIDUOUS)
+SR16_CLUMP_GROUPS = (G_CONIFER_CLUMP, G_CONIFER_CLUMP, G_DECIDUOUS_CLUMP)
+SR16_GROUPS = {
+    **dict.fromkeys(SR16_SINGLE_GROUPS, SR16_SINGLE_GROUPS),
+    **dict.fromkeys(SR16_CLUMP_GROUPS, SR16_CLUMP_GROUPS),
+}
+SR16_GROUP_TABLE = tuple(SR16_GROUPS.get(g, (g, g, g)) for g in range(len(BASE_GROUPS)))
 CLUMP_CELL_M = 18.0
 CLUMP_MIN = 3
 CLUMP_ROWS_MAX = 2000       # clump rows a tile sends at most (beside TILE_ROWS_MAX's single items)
@@ -176,6 +184,7 @@ class Items:
     source: np.ndarray = None
     gsource: np.ndarray = None
     hsource: np.ndarray = None
+    sr16_incomplete: bool = False
 
     def __len__(self):
         return len(self.lon)
@@ -324,6 +333,8 @@ class Vegetation:
         self.dem = None                 # (set by the server: rocks on bare ground by slope, ROCK_SLOPE)
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
+        fetcher = getattr(md, "fetcher", None)
+        self._sr16 = norway_sr16.Source(fetcher, cache_dir) if norway_sr16.ON and fetcher is not None else None
         self._mem = OrderedDict()
         self._lock = threading.Lock()
         self._cell_locks = {}
@@ -439,6 +450,9 @@ class Vegetation:
 
     def _path(self, x, y):
         rel = f'{getattr(self.md, "release", "x")}{natural.veg_key()}'     # (a switch's cells their own folder)
+        tag = norway_sr16.cell_tag(x, y) if self._sr16 is not None else None
+        if tag:
+            rel += "-" + tag
         return os.path.join(self.dir, str(rel), str(x), f"{y}.npz") if self.dir else None
 
     def _load(self, x, y):
@@ -454,7 +468,7 @@ class Vegetation:
         # (a cell built while the DEM could not answer, offline or no tile, lacks its slope rocks: it serves this
         # session but is not kept, so the next one builds it whole. From cristivasile's PR #295. No DEM at all,
         # self.dem None, is a setting, not a failure)
-        if p and not self._tl.dem_failed:
+        if p and not self._tl.dem_failed and not items.sr16_incomplete:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
@@ -684,7 +698,32 @@ class Vegetation:
                 _sourced(part, S.S_DERIVED, S.S_DERIVED, S.S_DEFAULT)
             _sourced(bales, S.S_PRIOR)
             extra = [p if p.source is not None else _sourced(p, S.S_MAPPED) for p in extra]
-        return _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
+        complete = True
+        if self._sr16 is not None and norway_sr16.cell_tag(x, y):
+            complete = self._classify_sr16(key, (ex0, ey0, ex1, ey1), tree)
+        result = _concat_all([tree, scatter, edge, planted, hedges, rows, bales] + extra)
+        result.sr16_incomplete = not complete
+        return result
+
+    def _classify_sr16(self, key, bounds, tree):
+        """Refine only canopy group IDs after clumps have been placed, keeping mapped leaf types."""
+        eligible = (tree.kind == KIND_TREE) & np.isin(tree.group, tuple(SR16_GROUPS))
+        if tree.gsource is not None:
+            eligible &= tree.gsource == natural.S_PRIOR
+        if not eligible.any():
+            return True
+        lat, lon = tree.lat[eligible], tree.lon[eligible]
+        x, y = _to3857(lon, lat)
+        before = tree.group[eligible]
+        groups = self._sr16.groups(key, bounds, lat, lon, x, y, before, SR16_GROUP_TABLE)
+        if groups is None:
+            return False
+        tree.group[eligible] = groups
+        if tree.gsource is not None:
+            changed = np.flatnonzero(eligible)[groups != before]
+            tree.gsource = tree.gsource.copy()
+            tree.gsource[changed] = natural.S_MEASURED
+        return True
 
     # --- the mapped natural features (natural.py) ---------------------------------------------------------------
     def _land(self, key):
@@ -2063,6 +2102,9 @@ def geo_tile_items(gx, gy, veg, cell_ready, elev, sea=None, as_json=False, raw=N
     if not cell_ready(key):
         return None
     items = veg.cell(key)
+    if items.sr16_incomplete:
+        import revisit
+        revisit.fault(here=True)
     if len(items) == 0:
         return _no_items(as_json, clat, clon), 0.0
     tx, ty = geotiles.tile_of(items.lat, items.lon)
