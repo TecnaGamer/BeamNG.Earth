@@ -17200,10 +17200,13 @@ class GeoTracker:
         tiles (_drop_tile), so a tile built short and never sent (a local swap's short result) or taken out of sent by
         again() kept its count and deadline until a clean build or a new anchor (Codex r205g #5). Gone once nothing
         holds the tile any more: not sent, not building, not owned by a swap, its wait over (the scheduler's retry
-        expired it) and not wanted by this pose (road_geo's wanted_at); a later visit's first short build then waits
+        expired it), not wanted by this pose (road_geo's wanted_at) and not one the mod's deck guard waits on
+        (deck_first: the native scheduler makes those eligible whatever the pose, Codex r205h P2; a deck tile left
+        unbuilt while the build slots are full keeps its count); a later visit's first short build then waits
         SHORT_RETRY_S, as after a drop. Scheduling state only (no plan, no key); only while there is some."""
         wanted_at = self.__dict__.get("wanted_at") or {}
-        held = (self.sent, self.building, self.futs, self.retry, self.swap_required, self.redo)
+        held = (self.sent, self.building, self.futs, self.retry, self.swap_required, self.redo,
+                set(getattr(self, "deck_first", None) or ()))
         for k in [k for k in self.short_due if wanted_at.get(k) != now and not any(k in h for h in held)]:
             self.short_due.pop(k, None)
             self.shorts.pop(k, None)

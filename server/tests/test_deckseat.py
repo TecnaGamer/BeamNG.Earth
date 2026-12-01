@@ -1214,7 +1214,20 @@ class ReviewTest(unittest.TestCase):
         far = roads.DROP_M + 4 * roads.TILE
         pose(far, tracker)                      # (left, its wait still running: kept)
         self.assertIn(key, tracker.short_due)
-        tracker.retry[key] = time.monotonic() - 1.0     # (its wait over)
+        # (Codex r205h P2: a tile the deck guard waits on (deck_first) is eligible whatever the pose; its wait over
+        # while every build slot is taken, it is not started, and keeps its count for when it is)
+        tracker.retry[key] = time.monotonic() - 1.0
+        tracker.deck_first = (key,)
+        busy = {(10 ** 6 + i, 0) for i in range(roads.BUILD_PER_POSE)}
+        tracker.building.update(busy)
+        loop = Loop()
+        tracker.on_pose(conn, 1, far, 0.0, loop, None, frame=self.frame)
+        self.assertNotIn(key, loop.jobs)        # (the slots full)
+        self.assertEqual(tracker.shorts.get(key), 3)
+        self.assertIn(key, tracker.short_due)
+        tracker.building.difference_update(busy)
+        tracker.deck_first = None
+        tracker.retry[key] = time.monotonic() - 1.0     # (its wait over, nothing holds it)
         pose(far, tracker)
         self.assertNotIn(key, tracker.shorts)
         self.assertNotIn(key, tracker.short_due)
