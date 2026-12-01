@@ -17247,7 +17247,6 @@ class GeoTracker:
             self.retry[key] = time.monotonic() + TILE_RETRY_S
             return
         self.fails.pop(key, None)
-        getattr(self, "deck_retried", set()).discard(key)
         gkey = geotiles.key(*key)
         out_dir = getattr(s, "out_dir", None)
         snapshots = res.get("_swap_files")
@@ -17372,6 +17371,10 @@ class GeoTracker:
         elif "deck" in ex and "exact_deck_hash" in (self.info.get(key) or {}):
             self.info[key] = self.info[key].copy()
             self.info[key].pop("exact_deck_hash")
+        if not (content_short or exact_short):
+            # (its once-only immediate retry (on_pose, deck_retried) back only once its collision is whole for this
+            # anchor: a bridge that stays short waits out its cooldown, never rebuilt at every pose; round 2 #10)
+            getattr(self, "deck_retried", set()).discard(key)
         if exact_short:
             self.redo.add(key)
             self.retry[key] = time.monotonic() + TILE_RETRY_S

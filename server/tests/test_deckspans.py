@@ -243,6 +243,27 @@ class DeckFirstTest(unittest.TestCase):
         t.on_pose(conn, 1, 0.0, 0.0, loop, None, vel=(0.0, 0.0), frame=FRAME)
         self.assertNotIn(far, loop.jobs, "only once: its cooldown again")
 
+    def test_the_immediate_retry_comes_back_only_once_whole(self):
+        """Round 2 #10: a short result (its deck collision short) keeps the waited tile's immediate retry used up; a
+        whole one gives it back."""
+        from concurrent.futures import Future
+        from types import SimpleNamespace
+        import roads
+        t, key = roads.GeoTracker(), (2, 3)
+        t.aid = 1
+        t.deck_retried = {key}
+        conn = SimpleNamespace(send=lambda m: None, s=None)
+
+        def finish(exact_short):
+            f = Future()
+            f.set_result({"skin": ("p", {"h": "p", "complete": True, "names": {"road": "p"}}), "content": None,
+                          "exact_short": exact_short})
+            t._built(conn, 1, key, f, False, True, None, None)
+        finish(True)
+        self.assertIn(key, t.deck_retried)
+        finish(False)
+        self.assertNotIn(key, t.deck_retried)
+
     def test_the_waited_tile_while_terrain_is_built(self):
         """Terrain work narrows the eligible tiles to the send radius (ground_busy); a bridge the guard waits on
         beyond it is still built, first (codex-speedlod: bridges lagged at 130 mph)."""
