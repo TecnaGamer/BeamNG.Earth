@@ -1022,6 +1022,70 @@ class ReviewTest(unittest.TestCase):
         self.assertIn(key, tracker.skins)
         self.assertEqual([c.args[0]["type"] for c in conn.send.call_args_list], ["roads_tile", "roads_skin", "roads_skin"])
 
+    def _tile(self, short):
+        """A tile's worker result, built while the home cell's first roads read faults (short) or whole."""
+        import blockworker
+        from tests.test_blockworker import FakeMapData
+        real = self.layer([(-40., 0.), (40., 0.)], "tram")
+        ordinary = self.state.md = FakeMapData(real, self.home)
+        calls = []
+
+        def cell(key, layers, kind):
+            if short and "roads" in layers and key == self.home:
+                calls.append(key)
+                if len(calls) == 1:
+                    revisit.fault(here=True)
+            return FakeMapData.cell(ordinary, key, layers, kind)
+        with patch.object(ordinary, "cell", cell), patch.object(blockworker, "_roads_cell", return_value=[]):
+            return self.tile_build()
+
+    def _deliver(self, tracker, result):
+        from unittest.mock import Mock
+        key = self.tile.gx, self.tile.gy
+        fut = concurrent.futures.Future()
+        fut.set_result(result)
+        tracker._built(SimpleNamespace(send=Mock()), 1, key, fut, bool(result["content"]), True, None)
+        return key
+
+    def test_short_tile_backs_off_once_per_result(self):
+        """tq206: a tile built short stays due, its wait growing by one integer step per worker result (not per short
+        part of it: content and skin are both short here); a whole build and a new visit of the tile start from
+        SHORT_RETRY_S again."""
+        import time
+        import roads
+        from unittest.mock import Mock
+        got = self._tile(short=True)
+        self.assertIs(got["content"][2]["complete"], False)
+        tracker = roads.GeoTracker()
+        tracker.aid, tracker.frame = 1, self.frame
+        for n in (1, 2, 3):
+            t0 = time.monotonic()
+            key = self._deliver(tracker, got)
+            self.assertEqual(tracker.shorts[key], n)
+            wait = tracker.retry[key] - t0
+            self.assertGreaterEqual(wait, roads.short_retry_s(n) - 0.01)
+            self.assertLessEqual(tracker.retry[key] - time.monotonic(), roads.short_retry_s(n))
+        self.assertIn(key, tracker.redo)
+        self.assertIn(key, tracker.sent)
+        # (the tile left behind: its short builds in a row go with it)
+        tracker._drop_tile(SimpleNamespace(send=Mock()), 1, key)
+        self.assertNotIn(key, tracker.shorts)
+        self._deliver(tracker, got)
+        self.assertEqual(tracker.shorts[key], 1)
+        whole = self._tile(short=False)
+        self.assertIsNot(whole["content"][2].get("complete"), False)
+        self._deliver(tracker, whole)
+        self.assertNotIn(key, tracker.shorts)   # (a whole build: the next short one waits SHORT_RETRY_S again)
+        self._deliver(tracker, got)
+        self.assertEqual(tracker.shorts[key], 1)
+
+    def test_short_retry_backoff_is_integer_shifts(self):
+        import roads
+        got = [roads.short_retry_s(n) for n in range(0, 10)]
+        self.assertEqual(got, [3, 3, 6, 12, 24, 48, 96, 120, 120, 120])
+        self.assertTrue(all(isinstance(v, int) for v in got))
+        self.assertEqual(roads.short_retry_s(10 ** 6), 120)
+
     def test_clean_pack_after_provisional_rail_collider(self):
         import blockworker
         self.state.md.feats = self.layer([(-75., 0.), (75., 0.)])

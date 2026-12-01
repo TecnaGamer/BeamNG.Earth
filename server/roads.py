@@ -16629,6 +16629,22 @@ def fail_retry_s(fails, e):
     Scheduling only: what a build makes does not depend on it."""
     cap = TILE_RETRY_NET_MAX_S if isinstance(e, (OSError, TimeoutError)) else TILE_RETRY_BUG_MAX_S
     return min(cap, TILE_RETRY_S * (1 << min(max(int(fails), 1) - 1, 16)))
+
+
+# A road tile built short of something (its content, skin or exact variant: a fault, tq206) is built again after
+# SHORT_RETRY_S, doubled by an integer shift per short build in a row up to SHORT_RETRY_MAX_S (3, 6, 12 .. 96, 120 s):
+# a tile short for good (a source that stays out) was rebuilt every 3 s for good, its process busy with it (tq204: an
+# unbound elevation archive's tiles, 474 short plans in 11 min). Whole seconds: scheduling only, what a build makes
+# does not depend on it.
+SHORT_RETRY_S = 3
+SHORT_RETRY_MAX_S = 120
+
+
+def short_retry_s(n):
+    """s (an int) before a road tile built short n times in a row is built again (GeoTracker._built)."""
+    return min(SHORT_RETRY_MAX_S, SHORT_RETRY_S << min(max(int(n), 1) - 1, 16))
+
+
 TILE_STUCK_S = 90.0             # s a road tile's build may take before the log says it may be stuck
 TILE_FAILS_WARN = 5             # a tile's builds failed in a row before an expected kind of failure is logged as a warning
 _FAILS_SEEN = set()             # the kinds of road tile failures logged in full (Tracker._built)
@@ -16870,6 +16886,7 @@ class GeoTracker:
         self.futs = {}
         self.retry = {}
         self.fails = {}
+        self.shorts = {}        # (gx, gy) -> its builds short in a row (short_retry_s: the wait before the next)
         self.started = {}
         self.stuck_said = set()
         self.car = set()
@@ -17108,6 +17125,7 @@ class GeoTracker:
                 old = min(a for a in self.frames if a != aid)
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
+            self.shorts = {}            # (a new anchor: new inputs, its short tiles' waits from SHORT_RETRY_S again)
             self.need = {}
             self.deck_retried = set()
             self.__dict__.pop("tile_gen", None)
@@ -17194,6 +17212,9 @@ class GeoTracker:
         self.info.pop(k, None)
         self.shown.pop(k, None)
         self.need = {nk: v for nk, v in self.need.items() if nk[0] != k}
+        # (its short builds in a row go with it: a later visit's first short build waits SHORT_RETRY_S, not the
+        # departed tile's grown wait, and a long drive keeps no counter per tile it left)
+        self.__dict__.setdefault("shorts", {}).pop(k, None)
         conn.send({"type": "roads_drop", "anchorId": aid, "key": geotiles.key(*k)})
         gone = getattr(getattr(conn, "s", None), "geo_dropped", None)
         if callable(gone):              # (its session files: deleted once no game has it, GitHub #599)
@@ -17270,6 +17291,15 @@ class GeoTracker:
         c = res.get("content")
         content_short = c is not None and (c[2] or {}).get("complete") is False
         exact_short = aid == self.aid and res.get("exact_short")
+        short_wait = []
+        shorts = self.__dict__.setdefault("shorts", {})
+
+        def short_retry():
+            """The monotonic time of this short build's retry: one more short build in a row (once per result)."""
+            if not short_wait:
+                n = shorts[key] = shorts.get(key, 0) + 1
+                short_wait.append(time.monotonic() + short_retry_s(n))
+            return short_wait[0]
         if local_swap and (content_short or exact_short):
             # Do not replace the held bytes or their digest. A clean retry can have
             # the same content hash and different exact geometry or reservations.
@@ -17283,7 +17313,7 @@ class GeoTracker:
                 if exact_short:
                     self._remember_swap_tile(key, aid)
                     self.info[key] = dict(self.info.get(key) or {}, exact_short=True)
-            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            self.retry[key] = short_retry()
             return
         ex = (res.get("exact") or {}) if aid == self.aid else {}
         again = key in self.redo and not res.get("stale")
@@ -17374,7 +17404,9 @@ class GeoTracker:
                 conn.send(_geo_shape_message(conn, m, pool, files, snapshots))
         if content_short:
             self.redo.add(key)
-            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            self.retry[key] = short_retry()
+        elif c is not None and aid != self.aid:
+            shorts.pop(key, None)  # (an old anchor's whole content: its skin and variants are not this one's)
         if aid != self.aid:             # (an old anchor's skin and variants: the new anchor's come on their own)
             return
         if res.get("exact_deck_hash") is not None:
@@ -17388,7 +17420,7 @@ class GeoTracker:
             getattr(self, "deck_retried", set()).discard(key)
         if exact_short:
             self.redo.add(key)
-            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            self.retry[key] = short_retry()
             self.info[key] = dict(self.info.get(key) or {}, exact_short=True)
         elif ex and (self.info.get(key) or {}).get("exact_short"):
             self.info[key] = self.info[key].copy()
@@ -17442,7 +17474,9 @@ class GeoTracker:
         if skin_short:
             self.skins.discard(key)
             self.reskinning.add(key)
-            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            self.retry[key] = short_retry()
+        elif not (content_short or exact_short):
+            shorts.pop(key, None)  # (nothing of this build short: the next short one waits SHORT_RETRY_S again)
         if (local_swap or key in self.swap_held) and skin and sk0 is not None:
             # (the mod makes a tile anew for new content, its skin gone with the old one, roads.lua onGeoTile: this
             # version's skin again right after the held content; the same skin the swap committed, or the one the mod
