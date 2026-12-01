@@ -324,6 +324,11 @@ complete builds oldest first and binds each manifest by size and SHA-256. The pl
 with the index over HTTPS, construct paths from validated IDs and grid coordinates, and verify each
 manifest and shard against its parent entry.
 
+The build ID's suffix covers only the shard inventory, not the rest of the manifest (`code_ref`, `inputs`,
+`cold_start`, and `hours` for an empty inventory). A publisher that finds an existing `<build>/manifest.json` for
+the same build ID therefore reuses that file as it is and indexes its SHA-256, and never writes a second manifest
+under the same ID. This is safe because the shards of that build are byte-identical.
+
 Each shard spans 16 × 16 quarter-degree cells. The path is `<x>/<y>.bsp`, with `x = ci // 16` east from
 180° W and `y = cj // 16` south from 90° N. A 20-byte little-endian header carries the magic `BSNP`,
 format 1, x, y, hour count, H0 in hours since the Unix epoch, and inflated length. One zstd frame follows.
