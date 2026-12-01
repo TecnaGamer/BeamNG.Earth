@@ -61,6 +61,10 @@ NO_OUTPUT = {
     "BNGE_DEM_ARCHIVES": "archive access; the unversioned endpoint faults every build that uses it",
     "BNGE_DEM_CDN": "effective Mapterhorn release and mode keyed by dem.SOURCE_ID and dem.source_cache_id()",
     "BNGE_DEM_MIRROR_MB": "the decoded tiles' disk budget",
+    "BNGE_MT_START_BINDINGS": "the run's snapshot of the archives' binding (which copy of the file on disk, as unkeyed "
+                              "as that file)",
+    "BNGE_MT_START_LIST": "the run's snapshot of Mapterhorn's file list (which copy of the file on disk, as unkeyed as "
+                          "that file)",
     "BNGE_DEM_MIRROR_ZSTD": "the decoded tiles' on-disk packing (lossless)",
     "BNGE_DEM_SINGLE_FLIGHT": "one download per tile on the machine (scheduling)",
     "BNGE_PLANCACHE": "the within-run plan cache on or off (the same plans)",

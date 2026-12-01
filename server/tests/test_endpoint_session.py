@@ -6,6 +6,7 @@ import math
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -556,10 +557,11 @@ class StartPlaceTest(unittest.TestCase):
         self.assertEqual(demmod.start_tiles(10.0, 175.0), {(63, 30)})
 
     def test_no_archive_under_the_start_is_pinned(self):
-        self.disk([], listed=["6-20-20.pmtiles"])       # (no lidar there: the deeper zooms are nobody's)
+        # (no lidar there: the deeper zooms are nobody's; a binding of another region, one fixture: Codex r205h nit,
+        # an empty binding written first and overwritten before the choice)
         bp = self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
-        self.assertTrue(bp.exists())
-        self.assertEqual(self.decide()[0], (False, None))
+        self.assertTrue(mtarchive.bindings_of(bp.read_bytes()))
+        self.assertEqual(self.decide(), ((False, None), []))
 
     def test_bound_copies_all_marked_bad_are_unreadable(self):
         self.disk(["6-34-22.pmtiles"])
@@ -610,79 +612,154 @@ class StartPlaceTest(unittest.TestCase):
     def test_bound_fixture_place_is_in_its_archive(self):
         self.assertEqual(demmod.start_tiles(*LABRADOR), {(20, 20)})
 
-    def test_empty_binding_read_at_the_start_is_the_workers_snapshot(self):
-        """Codex r205g #1: an older binding tying the start's archive and a fresh answer that binds nothing: the start
-        uses the fresh (empty) answer and writes it, as a worker's Archives.bindings would, and the workers then read
-        that same file (no request): both see the archive unbound. A copy within START_FRESH_MARGIN_S of the workers'
-        refresh age is read again at the start (a worker would refresh it moments later)."""
+    def test_empty_binding_is_one_mode_on_every_launch(self):
+        """Codex r205h P1-2: an empty binding binds no archive anywhere: an endpoint session on every launch, whatever
+        copy was on disk before. A stale binding on disk and a fresh {} had stayed pinned (no archive in the start's
+        reach, or a one-part copy proven before), the next launch then chose endpoint by the absence check."""
         empty = json.dumps({"format": 1, "archives": {}}).encode()
-        for age in (mtarchive.BIND_MAX_AGE_S + 60.0, mtarchive.BIND_MAX_AGE_S - mtarchive.START_FRESH_MARGIN_S / 2):
-            bp = self.disk(["6-34-22.pmtiles"], age=age)
+
+        def one_part_proof():
+            d = Path(self.root, "mtarchive", mtarchive.NAMESPACE, f"{1:032x}")
+            d.mkdir(parents=True, exist_ok=True)
+            (d / "meta.json").write_text(json.dumps({"name": "6-34-22.pmtiles", "size": 1000,
+                                                     "etag": {"0": f'"{1:032x}"'}, "bad": []}))
+        for case, listed, setup in (("no archive in reach", ["6-20-20.pmtiles"], lambda: None),
+                                    ("one-part copy proven", self.NAMES, one_part_proof)):
+            setup()
+            bp = self.disk(["6-20-20.pmtiles"], listed=listed, age=mtarchive.BIND_MAX_AGE_S + 60.0)
             (ep, why), calls = self.decide(result=empty)
-            self.assertEqual(len(calls), 1, age)
-            self.assertTrue(ep, f"the start used the older binding ({age} s old)")
-            self.assertIn("6-34-22.pmtiles", why)
-            self.assertEqual(bp.read_bytes(), empty)
-        arcs = mtarchive.Archives(self.root, _Fetcher(AssertionError("a worker asked the network")), lambda: None)
-        self.addCleanup(arcs.pool.shutdown)
-        self.assertEqual(arcs.bindings(), {})
-        # (offline, as the unbound-place warning asks: the same snapshot)
-        self.assertEqual(mtarchive.start_bindings(self.root, None, offline=True), {})
+            self.assertEqual(len(calls), 1, case)
+            self.assertEqual(bp.read_bytes(), empty, case)
+            (ep2, why2), calls2 = self.decide()                 # (the next launch: the same server answer, on disk)
+            self.assertEqual(calls2, [], case)
+            self.assertTrue(ep, case)
+            self.assertEqual((ep, why), (ep2, why2), case)
+            self.assertIn("no binding", why, case)
 
     def test_old_file_list_is_read_again_at_the_start_as_a_worker_would(self):
-        """Codex r205g #1: a file list on disk past the workers' refresh age (less START_FRESH_MARGIN_S) that lacks the
-        start's archive: the start reads the list again and writes it, so it sees the archive a worker's first read
-        would find; the worker's Dem then reads that same file (no request)."""
+        """The start keeps a copy only while a worker would (COVERAGE_MAX_AGE_S), else reads it again and writes it: a
+        list lacking the start's archive, past its age, read again (the archive listed now)."""
         lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
         self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
-        t = lp.stat().st_mtime - (demmod.COVERAGE_MAX_AGE_S - mtarchive.START_FRESH_MARGIN_S / 2)
+        t = lp.stat().st_mtime - demmod.COVERAGE_MAX_AGE_S - 60.0
         os.utime(lp, (t, t))
         (ep, why), calls = self.decide(result=_list(self.NAMES))
         self.assertEqual(len(calls), 1)
         self.assertTrue(ep, "the start used the older list")
         self.assertIn("6-34-22.pmtiles", why)
         self.assertEqual(lp.read_bytes(), _list(self.NAMES))
-        with mock.patch.dict(demmod._coverage, release=None, index=None, archives=None, doc=None, at=-1e18,
-                             failed=False):
-            class NoNetwork(FakeFetcher):
-                def get(self, url, *a, **kw):
-                    raise AssertionError(f"a worker asked the network: {url}")
-            reader = demmod.Dem(self.root, fetcher=NoNetwork())
-            self.assertIn((34, 22), reader._coverage("archives"))
         # (its refresh failing: the older list kept, as Dem._coverage keeps it)
         self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
         os.utime(lp, (t, t))
         self.assertEqual(self.decide(result=netfetch.HostUnavailable("down"))[0], (False, None))
 
+    def test_start_age_reads_bytes_and_mtime_from_one_open_file(self):
+        """Codex r205h P1-1: a stale copy's age from the file it read (fstat), never a later stat of the path, which a
+        replacement meanwhile would make fresh (old bytes paired with a new mtime: no refresh)."""
+        bp = self.disk(["6-20-20.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        new = _binding(["6-34-22.pmtiles", "6-20-20.pmtiles"], self.NAMES)
+        with mock.patch.object(os.path, "getmtime", lambda p: time.time()):
+            (ep, _why), calls = self.decide(result=new)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(ep)
+        self.assertEqual(bp.read_bytes(), new)
+
+    def snap_decide(self, result, start=BREZICE):
+        env = {mtarchive.START_BINDINGS_ENV: "an older run's", mtarchive.START_LIST_ENV: "an older run's"}
+        f = _Fetcher(result)
+        got = demmod.start_endpoint_session(self.root, f, False, start, env=env)
+        return got, f.calls, env
+
+    def test_workers_read_the_starts_snapshot_for_the_whole_run(self):
+        """Codex r205h P1-1: the binding and the file list the start's choice read (here older copies whose refresh
+        failed at the start) are the run's snapshot: a worker reads those exact bytes, never refreshes them (not when
+        they age, not when another process replaces the files on disk) and never asks the network, so it cannot find
+        newer metadata than the choice used."""
+        bp = self.disk(["6-34-22.pmtiles", "6-20-20.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        t = lp.stat().st_mtime - demmod.COVERAGE_MAX_AGE_S - 60.0
+        os.utime(lp, (t, t))
+        old_b, old_l = bp.read_bytes(), lp.read_bytes()
+        with self.assertLogs(demmod.log, "INFO") as logs:
+            (ep, _why), calls, env = self.snap_decide(netfetch.HostUnavailable("down"))
+        self.assertFalse(ep)
+        self.assertTrue(calls)
+        self.assertTrue(any("binding and the file list on disk" in m and "next start" in m for m in logs.output))
+        self.assertEqual(Path(env[mtarchive.START_BINDINGS_ENV]).read_bytes(), old_b)
+        self.assertEqual(Path(env[mtarchive.START_LIST_ENV]).read_bytes(), old_l)
+        # (meanwhile another process writes newer copies, the start archive unbound and the list grown)
+        bp.write_bytes(json.dumps({"format": 1, "archives": {}}).encode())
+        lp.write_bytes(_list(self.NAMES + ["6-1-1.pmtiles"]))
+
+        class NoNetwork(FakeFetcher):
+            def get(self, url, *a, **kw):
+                raise AssertionError(f"a worker asked the network: {url}")
+        later = time.monotonic() + 10 * mtarchive.BIND_MAX_AGE_S
+        with mock.patch.dict(os.environ, env), \
+                mock.patch.dict(demmod._coverage, release=None, index=None, archives=None, doc=None, at=-1e18,
+                                failed=False):
+            arcs = mtarchive.Archives(self.root, NoNetwork(), lambda: None)
+            self.addCleanup(arcs.pool.shutdown)
+            self.assertEqual(arcs.bindings(), mtarchive.bindings_of(old_b))
+            with mock.patch.object(time, "monotonic", lambda: later):
+                self.assertEqual(arcs.bindings(), mtarchive.bindings_of(old_b))
+            reader = demmod.Dem(self.root, fetcher=NoNetwork())
+            want = mtarchive.archives_of(json.loads(old_l))
+            self.assertEqual(reader._coverage("archives"), want)
+            demmod._coverage["at"] = -1e18          # (aged past COVERAGE_MAX_AGE_S: still the snapshot)
+            self.assertEqual(reader._coverage("archives"), want)
+            # (the unbound-place warning's offline reads: the same snapshot)
+            self.assertEqual(mtarchive.start_bindings(self.root, None, offline=True), mtarchive.bindings_of(old_b))
+            self.assertEqual(demmod.start_archive_items(self.root, None, offline=True), want)
+        # (no start place: the list is not read, so it is not frozen; the binding is)
+        self.disk(["6-34-22.pmtiles", "6-20-20.pmtiles"])
+        (ep, _why), _calls, env = self.snap_decide(AssertionError("asked"), start=None)
+        self.assertNotIn(mtarchive.START_LIST_ENV, env)
+        self.assertIn(mtarchive.START_BINDINGS_ENV, env)
+
+    def test_snapshot_not_written_leaves_the_choice_unknown(self):
+        """Codex r205h P1-1: a snapshot the start cannot write is none (its workers read as before), and a place's
+        choice that would rest on it is unknown, a pinned session: never one resting on data the workers cannot see."""
+        self.disk(["6-20-20.pmtiles"])                  # (Brezice unbound: an endpoint session with its snapshot)
+        (ep, _why), calls, env = self.snap_decide(AssertionError("asked"))
+        self.assertTrue(ep)
+        self.assertEqual(calls, [])
+        self.assertEqual(set(env), {mtarchive.START_BINDINGS_ENV, mtarchive.START_LIST_ENV})
+        for p in Path(self.root, "mtarchive", mtarchive.NAMESPACE, "start").iterdir():
+            p.unlink()
+        with mock.patch.object(mtarchive, "_write", lambda path, data: False):
+            (ep, why), calls, env = self.snap_decide(AssertionError("asked"))
+        self.assertEqual((ep, why), (False, None))
+        self.assertEqual(env, {})                       # (an older run's paths gone too)
+
     def test_start_metadata_reads_share_one_deadline(self):
         """Codex r205g #3: the start's reads (here no file list on disk: the CDN's list, slow and failing, then
-        Mapterhorn's, hanging) share START_DEADLINE_S: past it the start is a pinned session (unknown), logged, well
-        before the launcher's SERVER_START_S."""
-        import time
+        Mapterhorn's, hanging) share START_DEADLINE_S: past it the start is a pinned session (unknown), logged. A
+        controlled clock (Codex r205h nit): both reads see the same absolute deadline, the start's clock plus
+        START_DEADLINE_S."""
         self.disk(["6-34-22.pmtiles"])
         Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json").unlink()
-        calls = []
+        clock = [1000.0]
+        deadlines = []
 
         class Slow:
             def get(self, url, *, kind="demand", headers=None):
-                calls.append(url)
                 window = netfetch._window.get()
                 if window is None:
                     raise AssertionError("a start read with no deadline")
-                if len(calls) == 1:             # (the CDN: slow, then down)
-                    time.sleep(0.3)
+                deadlines.append(window.deadline)
+                if len(deadlines) == 1:         # (the CDN: slow, then down)
+                    clock[0] += 0.3
                     window.remaining()
                     raise netfetch.HostUnavailable("down")
-                while True:                     # (Mapterhorn: never answers; the window ends it)
-                    window.cancel.wait(min(0.01, window.remaining()))
-        t0 = time.monotonic()
-        with mock.patch.object(demmod, "START_DEADLINE_S", 0.5, create=True), \
+                clock[0] += 1.0                 # (Mapterhorn: never answers; the window ends it)
+                window.remaining()
+                raise AssertionError("past the deadline and not cancelled")
+        with mock.patch.object(demmod, "START_DEADLINE_S", 0.5), mock.patch.object(time, "monotonic", lambda: clock[0]), \
                 self.assertLogs(demmod.log, "WARNING") as logs:
             got = demmod.start_endpoint_session(self.root, Slow(), False, BREZICE)
-        took = time.monotonic() - t0
         self.assertEqual(got, (False, None))
-        self.assertEqual(len(calls), 2)                 # (one budget: Mapterhorn had what the CDN left)
-        self.assertLess(took, 1.5)
+        self.assertEqual(deadlines, [1000.5, 1000.5])   # (one budget: Mapterhorn had what the CDN left)
         self.assertTrue(any("not read within" in m for m in logs.output))
         self.assertIsNone(netfetch._window.get())       # (the window ends with the start's choice)
 
@@ -758,6 +835,7 @@ class StartPlaceTest(unittest.TestCase):
         cache = Path(self.tmp.name, "cache")
         self.root = str(cache / "dem")
         user = Path(self.tmp.name, "user")
+        snaps = []
         lastpos = user / "settings" / "beamngEarth_lastpos.json"
         lastpos.parent.mkdir(parents=True)
         asked = []
@@ -781,12 +859,14 @@ class StartPlaceTest(unittest.TestCase):
 
             def main_async(args, *rest):
                 seen.append((args.cache_dir, os.environ.get(revisit.ENDPOINT_ENV), list(decided)))
+                snaps.append({k: os.environ.get(k) for k in (mtarchive.START_BINDINGS_ENV, mtarchive.START_LIST_ENV)})
 
                 async def nothing():
                     return None
                 return nothing()
             env = {k: v for k, v in os.environ.items() if k != revisit.ENDPOINT_ENV}
             env.update(BNGE_DEM_CDN="off", BNGE_DECISIONS="off", BNGE_LIDARZ="off")
+            env[mtarchive.START_BINDINGS_ENV] = "an older run's"    # (never inherited: this start's own or none)
             argv = ["earthd.py", "--nice", "0", "--pin", "off", "--sched", "normal", "--user-dir", str(user),
                     "--cache-dir", str(cache)]
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", argv), \
@@ -813,10 +893,16 @@ class StartPlaceTest(unittest.TestCase):
         self.disk(["6-34-22.pmtiles", "6-20-20.pmtiles"])   # (bound now: pinned, no token)
         _where, token, decided = start(BREZICE)
         self.assertIsNone(token)
+        # (the binding and list it read are the run's snapshot, in the environment the workers inherit: Codex r205h)
+        bp = Path(self.root, "mtarchive", mtarchive.NAMESPACE, "bindings.json")
+        self.assertEqual(Path(snaps[-1][mtarchive.START_BINDINGS_ENV]).read_bytes(), bp.read_bytes())
+        self.assertTrue(Path(snaps[-1][mtarchive.START_LIST_ENV]).is_file())
         self.assertEqual(decided[0][1], (False, None))
         self.disk(["6-20-20.pmtiles"])
         _where, token, decided = start(None)            # (no place known: pinned)
         self.assertIsNone(token)
+        self.assertIsNone(snaps[-1][mtarchive.START_LIST_ENV])
+        self.assertNotEqual(snaps[-1][mtarchive.START_BINDINGS_ENV], "an older run's")
         self.assertIsNone(decided[0][0][3])
         self.assertFalse([u for u in asked if "archives.json" in u or "download_urls" in u])
 

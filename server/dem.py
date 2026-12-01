@@ -226,36 +226,48 @@ def fetch_file_list(fetcher, release, stale, read=None):
     return body, doc, idx
 
 
-def start_archive_items(cache_dir, fetcher, offline=False):
-    """The pinned release's regional archives (mtarchive.archives_of) for the start's choice of its session
-    (start_endpoint_session), before any Dem exists. One snapshot with the workers (Codex r205g #1): Dem._coverage reads
-    this same file and keeps it while younger than COVERAGE_MAX_AGE_S, so the start keeps it only while younger than
-    COVERAGE_MAX_AGE_S - mtarchive.START_FRESH_MARGIN_S and otherwise reads the list again (the read Dem's first build
-    would make) and writes it there; a failed read keeps the older copy (stale-if-error, as Dem._coverage). Offline (the
-    unbound-place warning's question): the file on disk, any age. None: not to be had. It chooses a mode, it is in no
-    key. Left gap: a refresh failing at the start (the older list kept) that a worker's own refresh later gets through."""
+def start_read_list(cache_dir, fetcher, offline=False):
+    """(items, data, kept) of the pinned release's file list for the start's choice of its session
+    (start_endpoint_session), before any Dem exists: items its regional archives (mtarchive.archives_of) or None (not
+    to be had), data its exact bytes, kept: an older copy kept because its refresh failed. The copy on disk (bytes
+    and age from one open file) while younger than COVERAGE_MAX_AGE_S, as Dem._coverage keeps it; otherwise read again
+    (the read Dem's first build would make) and written there; a failed read keeps the older copy (stale-if-error, as
+    Dem._coverage). Offline (the unbound-place warning's question): the run's snapshot (mtarchive.START_LIST_ENV),
+    else the file on disk at any age; no network. It chooses a mode, it is in no key."""
     release = pinned_release()
-    path = os.path.join(cache_dir, MAPTERHORN["name"], release_dir(release), mtrelease.LIST_NAME)
-    stale = None
-    try:
-        age = time.time() - os.path.getmtime(path)
-        with open(path, "rb") as f:
-            doc = read_file_list(f.read(), release)[0]
-        if offline or 0.0 <= age < COVERAGE_MAX_AGE_S - mtarchive.START_FRESH_MARGIN_S:
-            return mtarchive.archives_of(doc)
-        stale = doc
-    except (OSError, ValueError):
-        pass
     if offline:
-        return None
+        snap = mtarchive.run_snapshot(mtarchive.START_LIST_ENV)
+        if snap is not None:
+            try:
+                return mtarchive.archives_of(read_file_list(snap, release)[0]), snap, False
+            except ValueError:
+                pass
+    path = os.path.join(cache_dir, MAPTERHORN["name"], release_dir(release), mtrelease.LIST_NAME)
+    stale = disk = None
+    data, age = mtarchive._read_aged(path)
+    if data is not None:
+        try:
+            doc = read_file_list(data, release)[0]
+            if offline or 0.0 <= age < COVERAGE_MAX_AGE_S:
+                return mtarchive.archives_of(doc), data, False
+            stale, disk = doc, data
+        except ValueError:
+            pass
+    if offline:
+        return None, None, False
     try:
         body, doc, _idx = fetch_file_list(fetcher, release, stale)
     except (OSError, ValueError) as e:
         log.info("dem: Mapterhorn's file list not read at the start (%s: %s)%s", type(e).__name__, e,
                  "; the older copy kept" if stale is not None else "")
-        return mtarchive.archives_of(stale) if stale is not None else None
+        return (mtarchive.archives_of(stale), disk, True) if stale is not None else (None, None, False)
     mtarchive._write(path, body)
-    return mtarchive.archives_of(doc)
+    return mtarchive.archives_of(doc), body, False
+
+
+def start_archive_items(cache_dir, fetcher, offline=False):
+    """start_read_list's items alone."""
+    return start_read_list(cache_dir, fetcher, offline)[0]
 
 
 # s: one wall budget for the start's metadata reads (start_endpoint_session), well inside launcher.SERVER_START_S
@@ -298,44 +310,89 @@ def start_tiles(lat, lon, reach_m=None):
     return out
 
 
-def start_endpoint_session(cache_dir, fetcher, offline=False, start=None):
+def start_endpoint_session(cache_dir, fetcher, offline=False, start=None, env=None):
     """(is this start an endpoint session, why (a log line's words) or None): revisit.ENDPOINT_ENV, asked once by
     earthd's start before any worker and any key. cache_dir: Dem's (<cache>/dem). Yes when the project's binding of
-    the archives is definitively absent (mtarchive.endpoint_session, tq187), or (tq205b) when an archive the start
-    place needs cannot be read: start (lat, lon), startplace.start_point's place, the file list's archives under
-    start_tiles of it, mtarchive.readable by the binding and the disk's records. One mode for the whole run: the
-    session's reader, keys and worker processes are all made after it and never change (a place reached later, a
-    binding published meanwhile: the next start's). Anything unknown (no start place, no file list, no binding to be
-    read now, offline) is no: a pinned session as before, so a blip never moves a start's keys. Its reads share one
-    deadline, START_DEADLINE_S (CDN and Mapterhorn, binding and list; Codex r205g #3: the launcher waits
-    launcher.SERVER_START_S for the server); past it the answer is unknown, a pinned session, logged. An empty binding
-    read at the start is used as the workers will use it (mtarchive.start_bindings): it ties no archive, so an archive
-    there counts as readable only where a one-part copy was proven (mtarchive.readable)."""
+    the archives is absent or empty (mtarchive.endpoint_session, tq187: an empty binding binds no archive anywhere, on
+    every launch alike), or (tq205b) when an archive the start place needs cannot be read: start (lat, lon),
+    startplace.start_point's place, the file list's archives under start_tiles of it, mtarchive.readable by the
+    binding and the disk's records. One mode for the whole run: the session's reader, keys and worker processes are
+    all made after it and never change (a place reached later, a binding published meanwhile: the next start's).
+    Anything unknown (no start place, no file list, no binding to be read now, offline) is no: a pinned session as
+    before, so a blip never moves a start's keys. Its reads share one deadline, START_DEADLINE_S (CDN and
+    Mapterhorn, binding and list; Codex r205g #3: the launcher waits launcher.SERVER_START_S for the server); past it
+    the answer is unknown, a pinned session, logged.
+
+    One snapshot (Codex r205h P1-1): env (earthd: os.environ, before the workers start) gets
+    mtarchive.START_BINDINGS_ENV / START_LIST_ENV, the paths of the exact bytes of the binding and the file list the
+    choice read (mtarchive.write_snapshot), which every process of the run then reads for the whole run and never
+    refreshes (Archives.bindings, Dem._coverage): no worker can see newer metadata than the choice. A refresh failing
+    at the start (the older copy kept) makes that copy the run's, logged once. A snapshot that cannot be written:
+    none for that file, and a place's choice that would have rested on it is unknown (a pinned session), the choice
+    made without data, as the workers will read it. env None (tests): no snapshot written."""
+    if env is not None:
+        env.pop(mtarchive.START_BINDINGS_ENV, None)
+        env.pop(mtarchive.START_LIST_ENV, None)
+    snaps = {}
     try:
         with netfetch.request_window(time.monotonic() + START_DEADLINE_S, threading.Event()):
-            return _start_endpoint_session(cache_dir, fetcher, offline, start)
+            got = _start_endpoint_session(cache_dir, fetcher, offline, start, env, snaps)
     except netfetch.RequestCancelled:
         log.warning("elevation: the start's metadata (Mapterhorn's archive binding and file list) not read within "
                     "%.0f s: a pinned session (unknown), as for a host down", START_DEADLINE_S)
         return False, None
+    if env is not None:
+        env.update(snaps)
+    return got
 
 
-def _start_endpoint_session(cache_dir, fetcher, offline, start):
-    if mtarchive.endpoint_session(cache_dir, fetcher, offline):
+def _start_endpoint_session(cache_dir, fetcher, offline, start, env, snaps):
+    if offline:
+        return False, None
+    if not mtarchive.ON:
+        return True, "Mapterhorn's regional archives switched off"
+    bindings, bdata, bkept = mtarchive.start_read_bindings(cache_dir, fetcher)
+    if bindings == {}:
         return True, "no binding of Mapterhorn's regional archives"
-    if offline or start is None or not ARCHIVES:
-        return False, None
-    items = start_archive_items(cache_dir, fetcher, offline)
-    if not items:
-        return False, None
-    bindings = mtarchive.start_bindings(cache_dir, fetcher, offline)
     if bindings is None:
+        return False, None
+    kept = ["binding"] if bkept else []
+
+    def snapshot(var, kind, data):
+        if env is None:
+            return True
+        path = mtarchive.write_snapshot(cache_dir, kind, data)
+        if path is None:
+            log.warning("elevation: the start's %s could not be kept for the run (%s): its workers read it as "
+                        "before", kind, mtarchive.START_BINDINGS_ENV if kind == "binding" else mtarchive.START_LIST_ENV)
+            return False
+        snaps[var] = path
+        return True
+    bound = snapshot(mtarchive.START_BINDINGS_ENV, "binding", bdata)
+    if start is None or not ARCHIVES:
+        _log_kept(kept)
+        return False, None
+    items, ldata, lkept = start_read_list(cache_dir, fetcher)
+    if items is None:
+        _log_kept(kept)
+        return False, None
+    if lkept:
+        kept.append("file list")
+    listed = snapshot(mtarchive.START_LIST_ENV, "list", ldata)
+    _log_kept(kept)
+    if not (bound and listed):      # (the choice may rest only on what the workers will read)
         return False, None
     names = mtarchive.unreadable(cache_dir, items, bindings, start_tiles(start[0], start[1]))
     if not names:
         return False, None
     return True, (f"the start place {start[0]:.5f}, {start[1]:.5f} needs Mapterhorn's regional "
                   f"archive{'s' if len(names) > 1 else ''} {', '.join(names)}, not bound to a readable copy")
+
+
+def _log_kept(kept):
+    if kept:
+        log.info("elevation: the %s on disk (its refresh failed at the start) is this run's: not read again until the "
+                 "next start", " and the ".join(kept))
 
 
 def unreadable_at(reader, lat, lon):
@@ -820,14 +877,25 @@ class Dem:
         # Read the release and its fields together even if another reader switches pins.
         snapshot = c.copy()
         if (snapshot.get("release") == self.release and snapshot["index"] is not None
-                and now - snapshot["at"] < COVERAGE_MAX_AGE_S):
+                and (snapshot.get("frozen") or now - snapshot["at"] < COVERAGE_MAX_AGE_S)):
             return snapshot.get(field)
 
         with c["lock"]:
             if c.get("release") != self.release:
-                c.update(release=self.release, index=None, archives=None, doc=None, at=-1e18, failed=False, backoff=None)
-            if c["index"] is not None and now - c["at"] < COVERAGE_MAX_AGE_S:
+                c.update(release=self.release, index=None, archives=None, doc=None, at=-1e18, failed=False, backoff=None,
+                         frozen=False)
+            if c["index"] is not None and (c.get("frozen") or now - c["at"] < COVERAGE_MAX_AGE_S):
                 return c.get(field)
+            # (the run's snapshot, mtarchive.START_LIST_ENV: the list the start's choice read, for the whole run, never
+            # read again; Codex r205h P1-1. Another release's reader reads its own list as before)
+            snap = mtarchive.run_snapshot(mtarchive.START_LIST_ENV)
+            if snap is not None:
+                try:
+                    doc, idx = self._read_coverage(snap)
+                    c.update(index=idx, at=now, failed=False, doc=doc, archives=mtarchive.archives_of(doc), frozen=True)
+                    return c.get(field)
+                except ValueError:
+                    pass
             if c["index"] is None and now - c["at"] < COVERAGE_RETRY_S and c.get("failed"):
                 return None
             path = os.path.join(self._src_dir(MAPTERHORN), mtrelease.LIST_NAME)

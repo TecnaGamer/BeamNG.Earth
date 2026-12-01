@@ -13780,6 +13780,9 @@ def run(ap, args):
             rel = None
         os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the block workers read it at their import of dem)
         mtrelease.MT_CDN_RELEASE = rel
+    import mtarchive as mtarchivemod   # (a run's metadata snapshot is this start's own: none inherited from another)
+    os.environ.pop(mtarchivemod.START_BINDINGS_ENV, None)
+    os.environ.pop(mtarchivemod.START_LIST_ENV, None)
     if revisitmod.ENDPOINT_ENV not in os.environ:  # (tq187: the archives' binding absent: an endpoint session, its items
         # keyed apart; before the workers start and any key is made. tq205b: also when the place this start will
         # load (startplace.start_point: the preloader's) lies in an archive with no readable copy, where a pinned
@@ -13791,8 +13794,11 @@ def run(ap, args):
             except Exception as e:  # (only the place's part of the choice is lost)
                 log.info("elevation: the start place not read (%s: %s)", type(e).__name__, e)
                 start = None
+            # (env: the binding and file list it read become the run's snapshot, read by every worker for the whole
+            # run and never refreshed: Codex r205h P1-1)
             ep, why = demmod.start_endpoint_session(os.path.join(args.cache_dir, "dem"),
-                                                    netfetch.Fetcher(offline=args.offline), args.offline, start)
+                                                    netfetch.Fetcher(offline=args.offline), args.offline, start,
+                                                    env=os.environ)
         except Exception as e:
             log.warning("mtarchive: %s: %s", type(e).__name__, e)
             ep, why = False, None

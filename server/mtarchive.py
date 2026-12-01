@@ -32,6 +32,7 @@ Tiles and remembered misses go under dem/mapterhorn/<release>/<z>/<x>/ after the
 Tiles next to each other in an archive (its tiles are stored in Hilbert order:
 neighbours on the ground are mostly neighbours in the file) are one range read (MAX_RUN at most).
 """
+import hashlib
 import json
 import logging
 import os
@@ -76,10 +77,15 @@ BIND_RETRY_S = 600.0
 # The reach of a start's own loading (the block, the road tiles, the route ahead: earthd ROUTE_AHEAD_MAX_M 20 km), not
 # the next archives over: a zoom-6 tile is hundreds of km, and a bound start beside an unbound archive stays pinned.
 START_REACH_M = 25000.0
-# The start's copies of the binding and of the file list are read again when they are within this of the age at which
-# the workers' readers (Archives.bindings, dem.Dem._coverage) read theirs again: the start and the workers' first
-# reads then use the same file (Codex r205g #1)
-START_FRESH_MARGIN_S = 3600.0
+# The run's snapshot of the metadata the start's choice read (Codex r205h P1-1): earthd's start writes the exact bytes
+# of the binding and of the file list it decided on (write_snapshot: content-named files under <root>/start/) and puts
+# their paths in these variables before any worker starts; every process of the run (they inherit them) then reads
+# those files (run_snapshot) and never refreshes either for the rest of the run, so no worker can find newer metadata
+# than the choice used. A file the start did not read (no start place: the list) has no variable and is refreshed as
+# before. Where, not what: the same bytes the files on disk hold, keyed as those are (in no key).
+START_BINDINGS_ENV = "BNGE_MT_START_BINDINGS"
+START_LIST_ENV = "BNGE_MT_START_LIST"
+SNAPSHOT_KEEP_S = 30 * 86400.0  # a start/ snapshot no start has used this long is removed
 _NAME = re.compile(r"^6-(\d+)-(\d+)\.pmtiles$")
 _MD5 = re.compile(r"^[0-9a-f]{32}$")
 
@@ -138,12 +144,14 @@ def _write(path, data):
         with open(tmp, "wb") as f:
             f.write(data)
         os.replace(tmp, path)
+        return True
     except OSError as e:
         log.debug("mtarchive: %s: %s", path, e)
         try:
             os.remove(tmp)
         except OSError:
             pass
+        return False
 
 
 def _bindings_body(fetcher):
@@ -159,42 +167,18 @@ def _bindings_body(fetcher):
 
 
 def endpoint_session(dem_dir, fetcher, offline=False):
-    """Is this start an endpoint session (revisit.ENDPOINT_ENV, tq187): the project's binding of the archives
-    definitively absent, so the live tile endpoint is the only source of the deeper tiles for the whole start? Asked once
-    by earthd's start, before any worker. A binding on disk (any age: Archives.bindings keeps it stale-if-error), or one
-    read now (written to disk for Archives): no. Its file answered 404 or is no binding, or the archives are switched
-    off: yes. Offline, or a failure that may pass (a host down, a timeout): no, the stand-ins fault as before, so a
-    blip at the start never moves a whole session's keys. Dem.Dem's archives folder is <dem_dir>/mtarchive/<NAMESPACE>."""
+    """Is this start an endpoint session (revisit.ENDPOINT_ENV, tq187) whatever its place: the project's binding of
+    the archives absent or empty (start_read_bindings' {}), or the archives switched off? An empty binding binds no
+    archive anywhere, so it is an endpoint session on every launch, whatever copy was on disk before (Codex r205h
+    P1-2: a stale binding on disk then a fresh {} had stayed pinned by the place's check, the next launch then chose
+    endpoint by this one). Offline, or no binding to be had now (a host down, none on disk): no, a pinned session as
+    before, so a blip at the start never moves a whole session's keys. Dem.Dem's archives folder is
+    <dem_dir>/mtarchive/<NAMESPACE>."""
     if offline:
         return False
     if not ON:
         return True
-    path = os.path.join(dem_dir, "mtarchive", NAMESPACE, "bindings.json")
-    disk = _read(path)
-    if disk is not None:
-        try:
-            if bindings_of(disk):
-                return False
-        except ValueError:
-            pass
-    try:
-        body = _bindings_body(fetcher)
-        doc = bindings_of(body)
-    except netfetch.NotFound:
-        return True
-    except netfetch.HtmlPage:
-        # (the production CDN answers a file it does not have with HTTP 200 and an HTML page, which the CDN host's
-        # binary policy raises before any parse: no binding there, as a 404; tq187 review. A captive portal's page
-        # reads the same: that start is an endpoint session too, its keys apart, nothing pinned mixed in)
-        return True
-    except ValueError:
-        return True
-    except (netfetch.FetchError, OSError):
-        return False
-    if not doc:
-        return True
-    _write(path, body)
-    return False
+    return start_read_bindings(dem_dir, fetcher)[0] == {}
 
 
 def _read(path):
@@ -251,38 +235,114 @@ def unreadable(dem_dir, items, bindings, tiles):
                   and not readable(dem_dir, it, bindings))
 
 
-def start_bindings(dem_dir, fetcher, offline=False):
-    """The binding for the start's choice (bindings_of's dict: {} for an empty one, which binds nothing), or None (none
-    to be had now). One snapshot with the workers (Codex r205g #1): Archives.bindings reads this same file and keeps it
-    while younger than BIND_MAX_AGE_S, so the start keeps its copy only while younger than BIND_MAX_AGE_S -
-    START_FRESH_MARGIN_S (a worker's first read, within the margin of the start, finds the same file fresh) and
-    otherwise reads it again and writes whatever it read, an empty binding ({"format": 1, "archives": {}}) included, as
-    Archives.bindings does: the fresh answer wins, never the older copy, and the workers then read that very file. An
-    endpoint session makes no Archives, so nothing else would refresh it: an archive bound since would keep its players
-    on the endpoint for good. A failed read keeps the older copy (stale-if-error, as Archives.bindings)."""
+def _read_aged(path):
+    """(bytes, age in s) of a file from one open file (its bytes and its fstat together: a replacement between a read
+    and a stat never pairs old bytes with a fresh mtime, Codex r205h P1-1), or (None, None)."""
+    try:
+        with open(path, "rb") as f:
+            mtime = os.fstat(f.fileno()).st_mtime
+            return f.read(), time.time() - mtime
+    except OSError:
+        return None, None
+
+
+_snap_warned = set()
+
+
+def run_snapshot(env):
+    """The bytes of this run's snapshot that variable env names (START_BINDINGS_ENV, START_LIST_ENV), or None: none
+    this run, or its file gone (logged once: the reader then reads as it did before the snapshot)."""
+    path = os.environ.get(env)
+    if not path:
+        return None
+    data = _read(path)
+    if data is None and env not in _snap_warned:
+        _snap_warned.add(env)
+        log.warning("mtarchive: the run's metadata snapshot %s (%s) is gone: read as before", env, path)
+    return data
+
+
+def write_snapshot(dem_dir, kind, data):
+    """The path of a run snapshot holding the bytes data (<root>/start/<kind>-<sha256>.json, written once per content,
+    touched at each start that uses it), or None when it cannot be written (the run then has none: its workers read
+    as before and the start's choice is the one it makes without data, a pinned session). Snapshots no start used for
+    SNAPSHOT_KEEP_S go."""
+    folder = os.path.join(dem_dir, "mtarchive", NAMESPACE, "start")
+    path = os.path.join(folder, f"{kind}-{hashlib.sha256(data).hexdigest()[:32]}.json")
+    if _read(path) == data:
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+    elif not _write(path, data) or _read(path) != data:
+        return None
+    try:
+        names = os.listdir(folder)
+    except OSError:
+        names = ()
+    now = time.time()
+    for n in names:
+        p = os.path.join(folder, n)
+        try:
+            if p != path and now - os.path.getmtime(p) > SNAPSHOT_KEEP_S:
+                os.remove(p)
+        except OSError:
+            continue
+    return path
+
+
+def start_read_bindings(dem_dir, fetcher, offline=False):
+    """(doc, data, kept) of the project's binding for the start's choice: doc bindings_of's dict ({} binds nothing:
+    absent or empty) or None (none to be had now), data its exact bytes (None when absent), kept: an older copy kept
+    because its refresh failed. The copy on disk (bytes and age from one open file) while younger than BIND_MAX_AGE_S,
+    as Archives.bindings keeps it; otherwise read again and written there, the fresh answer winning, {} included. A
+    404, the production CDN's HTML page for a missing file (netfetch.html_missing) or a file that is no binding:
+    absent, {} (tq187), unless an older copy is on disk, which is kept as Archives.bindings keeps one on any failed
+    refresh; a failure that may pass: the older copy, else None. Offline (the unbound-place warning's question): the
+    run's snapshot (run_snapshot), else the copy on disk at any age; no network."""
+    if offline:
+        snap = run_snapshot(START_BINDINGS_ENV)
+        if snap is not None:
+            try:
+                return bindings_of(snap), snap, False
+            except ValueError:
+                pass
     path = os.path.join(dem_dir, "mtarchive", NAMESPACE, "bindings.json")
-    disk = _read(path)
+    disk, age = _read_aged(path)
     old = None
     if disk is not None:
         try:
             old = bindings_of(disk)
         except ValueError:
             old = None
-    try:
-        age = time.time() - os.path.getmtime(path)
-    except OSError:
-        age = None
-    if offline or (old is not None and age is not None and 0.0 <= age < BIND_MAX_AGE_S - START_FRESH_MARGIN_S):
-        return old
+    if old is not None and (offline or 0.0 <= age < BIND_MAX_AGE_S):
+        return old, disk, False
+    if offline:
+        return None, None, False
     try:
         with netfetch.stale_ok(old is not None):
             body = _bindings_body(fetcher)
         doc = bindings_of(body)
-    except (netfetch.FetchError, OSError, ValueError) as e:
-        log.info("mtarchive: the archives' binding not read again at the start (%s: %s)", type(e).__name__, e)
-        return old
+    except (netfetch.NotFound, netfetch.HtmlPage, ValueError) as e:
+        # (the production CDN answers a file it does not have with HTTP 200 and an HTML page, which the CDN host's
+        # binary policy raises before any parse: no binding there, as a 404; tq187 review. A captive portal's page
+        # reads the same: that start is an endpoint session too, its keys apart, nothing pinned mixed in)
+        if old is None:
+            return {}, None, False
+        log.info("mtarchive: the archives' binding not read again at the start (%s: %s): the older copy kept",
+                 type(e).__name__, e)
+        return old, disk, True
+    except (netfetch.FetchError, OSError) as e:
+        log.info("mtarchive: the archives' binding not read at the start (%s: %s)%s", type(e).__name__, e,
+                 ": the older copy kept" if old is not None else "")
+        return (old, disk, True) if old is not None else (None, None, False)
     _write(path, body)
-    return doc
+    return doc, body, False
+
+
+def start_bindings(dem_dir, fetcher, offline=False):
+    """start_read_bindings' doc alone."""
+    return start_read_bindings(dem_dir, fetcher, offline)[0]
 
 
 def _meta_file(folder, name, size):
@@ -581,11 +641,20 @@ class Archives:
         when there is none (the archives are not used: the endpoint as before)."""
         st = self._bind
         now = time.monotonic()
-        if st["doc"] is not None and now - st["at"] < BIND_MAX_AGE_S:
+        if st["doc"] is not None and (st.get("frozen") or now - st["at"] < BIND_MAX_AGE_S):
             return st["doc"]
         with self._lock:
-            if st["doc"] is not None and now - st["at"] < BIND_MAX_AGE_S:
+            if st["doc"] is not None and (st.get("frozen") or now - st["at"] < BIND_MAX_AGE_S):
                 return st["doc"]
+            # (the run's snapshot, START_BINDINGS_ENV: the bytes the start's choice read, for the whole run, never
+            # read again; Codex r205h P1-1)
+            snap = run_snapshot(START_BINDINGS_ENV)
+            if snap is not None:
+                try:
+                    st["doc"], st["at"], st["frozen"] = bindings_of(snap), now, True
+                    return st["doc"]
+                except ValueError:
+                    pass
             path = os.path.join(self.root, "bindings.json")
             disk = _read(path)
             try:
