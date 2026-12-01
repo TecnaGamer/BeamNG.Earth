@@ -85,7 +85,7 @@ class GroundRulesTest(unittest.TestCase):
     def test_the_other_kept_kinds_hold_the_rules(self):
         import earthd
         import revisit
-        source = types.SimpleNamespace(version=lambda: "1")
+        source = types.SimpleNamespace(version=lambda *_args: "1", prepare_routes=lambda *_args: None)
         md = types.SimpleNamespace(highway_signs=source, versions=lambda: {})
         anchor = types.SimpleNamespace(lat=0., lon=0., zooms=[15])
         photo = types.SimpleNamespace(chain=[], leaf_on=True, season_mode="fixed")

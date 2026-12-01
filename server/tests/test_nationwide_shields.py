@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import sqlite3
 import sys
 import tempfile
@@ -64,10 +65,11 @@ class RelationIndexTest(unittest.TestCase):
             source.tags.version=lambda:('fixed',None)
             ways=[(123,[[-105.19,40.51],[-105.18,40.54]],dict(highway='primary'))]
             relation=dict(type='route',route='road',network='US:CO',ref='14')
-            with mock.patch.object(routerepeaters,'read_routes',return_value=ways), \
-                 mock.patch.object(source.relations,'query',return_value={123:[relation]}) as join, \
-                 mock.patch.object(source.relations,'prepare',return_value=None):
-                objects=source._cell(-1052,405)
+            join = mock.Mock(return_value={123: [relation]})
+            index = SimpleNamespace(digest='test', ready=True, query=join)
+            snapshot = routerelations.Snapshot(index, degraded=False)
+            with mock.patch.object(routerepeaters, 'read_routes', return_value=ways):
+                objects = source._cell(-1052, 405, snapshot)
             self.assertTrue(objects)
             self.assertTrue(all(o['roadside']['routes'][0]['network']=='US:CO' for o in objects))
             join.assert_called_once()

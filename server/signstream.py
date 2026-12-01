@@ -66,14 +66,30 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, meshes, dirs_faces=None):
     return f'{vfs_dir}/{name}', sum(1 for kind in KINDS if kind in data)
 
 
+def _tile_corners(frame, box):
+    x0, y0, x1, y1 = box
+    lat, lon, _ = frame.enu_to_geodetic(np.array([x0, x1]), np.array([y0, y1]), 0.)
+    return lat, lon
+
+
+def _in_us(lat, lon):
+    return bool((signstates.states(lat, lon) != '').any())
+
+
+def uses_us_guides(frame, tx, ty):
+    return WORLD or _in_us(*_tile_corners(frame, roads.tile_bbox(tx, ty)))
+
+
 def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, widths=None,
-               left_hand=False, mph=True, country=None, dirs=False, rsigns=False, dej=False, towns=None):
+               left_hand=False, mph=True, country=None, dirs=False, rsigns=False, dej=False, towns=None,
+               route_snapshot=None):
     source = getattr(md, 'highway_signs', None)
     if source is None:
         return None
-    x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
-    la, lo, _ = frame.enu_to_geodetic(np.array([x0, x1]), np.array([y0, y1]), 0.)
-    us = bool((signstates.states(la, lo) != '').any())
+    box = roads.tile_bbox(tx, ty)
+    x0, y0, x1, y1 = box
+    la, lo = _tile_corners(frame, box)
+    us = _in_us(la, lo)
     context = source.context(urban, widths)
     feats = context.around(np.c_[lo, la])
     # Conservative deck footprints exclude ground signs on/under overpasses without
@@ -122,7 +138,7 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
         # (not the US: no guide signs)
         return write_tile(out_dir, vfs_dir, aid, tx, ty, (None, None, None, speeds, dir_mesh, rsign_mesh, autobahn), dir_faces)
     exits, miles = highwaysigns.build_tile(md, frame, tx, ty, elev, decks, left_hand, mph, urban, widths, french=french,
-                                         out_dir=out_dir, vfs_dir=vfs_dir, faces=dir_faces)
+                                         out_dir=out_dir, vfs_dir=vfs_dir, faces=dir_faces, route_snapshot=route_snapshot)
     merges = None if french else mergesigns.build_tile(frame, tx, ty, [feats], elev, decks, urban, widths, left_hand, context)
     return write_tile(out_dir, vfs_dir, aid, tx, ty, (exits, miles, merges, speeds, dir_mesh, rsign_mesh, autobahn), dir_faces)
 

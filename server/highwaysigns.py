@@ -15,6 +15,7 @@ import routerepeaters
 import streamedroutes
 import plazas
 import railtags
+import revisit
 import roads
 import signroads
 import signlayout
@@ -41,14 +42,26 @@ class Source:
     def close(self):
         pass
 
-    def version(self):
+    def version(self, route_snapshot=None):
         """The sign data's build in use, or None (none yet)."""
         legacy = self.shields.version()
         version = self.tags.version()
         result = (version, legacy) if legacy else version
         if self.streamed is not None:
-            result=(result, self.streamed.relations.version())
+            digest = self.streamed.relations.version() if route_snapshot is None else route_snapshot.digest
+            result = (result, digest)
         return (result,travelboards.version()) if self.boards is not None else result
+
+    def prepare_routes(self, frame, tx, ty):
+        if self.streamed is None:
+            return None
+        box, _ = _query_boxes(tx, ty)
+        if routerepeaters.covered(_bounds(frame, box)):
+            # A failed mirror can still return a complete archive from Pages.
+            # The snapshot's status determines whether the sign tile can be kept.
+            with revisit.scope():
+                return self.streamed.relations.prepare()
+        return None
 
     def context(self, urban, widths):
         key = (urban, widths)
@@ -59,16 +72,15 @@ class Source:
                     urban, widths)
             return self.contexts[key]
 
-    def objects(self, frame, box, board_box=None):
+    def objects(self, frame, box, board_box=None, route_snapshot=None):
         """The sign records in box (x0, y0, x1, y1 of frame), in the sign modules' form."""
         # Bundled references remain available when the optional weekly index is
         # unpublished, empty here, or temporarily unavailable.
         objects = milemarkers.query(frame, box)
-        x0, y0, x1, y1 = box
-        lat, lon, _ = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), 0.)
-        objects += self.shields.query(float(np.min(lon)), float(np.min(lat)), float(np.max(lon)), float(np.max(lat)))
+        bounds = _bounds(frame, box)
+        objects += self.shields.query(*bounds)
         try:
-            objects += self.tags.query(float(np.min(lon)), float(np.min(lat)), float(np.max(lon)), float(np.max(lat)))
+            objects += self.tags.query(*bounds)
         except CancelledError:
             raise
         except Exception as error:
@@ -78,11 +90,7 @@ class Source:
                 log.warning('OSM signs unavailable; bundled mile markers remain: %s: %s', type(error).__name__, error)
         if self.boards is not None:
             try:
-                bla,blo=lat,lon
-                if board_box is not None:
-                    bx0,by0,bx1,by1=board_box
-                    bla,blo,_=frame.enu_to_geodetic(np.array([bx0,bx1,bx0,bx1]),np.array([by0,by0,by1,by1]),0.)
-                objects += self.boards.query(float(np.min(blo)),float(np.min(bla)),float(np.max(blo)),float(np.max(bla)))
+                objects += self.boards.query(*(bounds if board_box is None else _bounds(frame, board_box)))
             except CancelledError:
                 raise
             except Exception as error:
@@ -91,24 +99,25 @@ class Source:
                     self.warned=now
                     log.warning('Welcome/recreation source unavailable; other signs continue: %s',error)
         streamed_ready = False
-        if self.streamed is not None:
+        if self.streamed is not None and routerepeaters.covered(bounds):
             try:
-                found = self.streamed.query(float(np.min(lon)),float(np.min(lat)),
-                                           float(np.max(lon)),float(np.max(lat)), objects)
+                if route_snapshot is None:
+                    route_snapshot = self.streamed.relations.prepare()
+                found = self.streamed.query(*bounds, objects, snapshot=route_snapshot)
                 if found is not None:
                     objects += found
                     streamed_ready = True
             except CancelledError:
                 raise
             except Exception as error:
+                revisit.fault(here=True)
                 now = time.monotonic()
                 if now-self.warned>=60.:
                     self.warned=now
                     log.warning('Streamed route markers unavailable; using existing fallback: %s', error)
         if self.repeaters is not None and not streamed_ready:
             try:
-                objects += self.repeaters.query(float(np.min(lon)), float(np.min(lat)),
-                                                float(np.max(lon)), float(np.max(lat)), objects)
+                objects += self.repeaters.query(*bounds, objects, snapshot=route_snapshot)
             except CancelledError:
                 raise
             except Exception as error:
@@ -121,17 +130,27 @@ class Source:
 
 
 
-def tile_objects(source, frame, tx, ty):
-    """Guide-sign and mile-reference sources that may place a sign in this tile (an exit's signs stand up to
-    exitsigns.APPROACH_M before its junction)."""
+def _bounds(frame, box):
+    x0, y0, x1, y1 = box
+    lat, lon, _ = frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), 0.)
+    return float(np.min(lon)), float(np.min(lat)), float(np.max(lon)), float(np.max(lat))
+
+
+def _query_boxes(tx, ty):
     x0, y0, x1, y1 = roads.tile_bbox(tx, ty)
     m = max(exitsigns.QUERY_MARGIN + signlayout.MARGIN, routerepeaters.HALO_M)
     # Travel-board records own their upstream placement cell already; they do
     # not need the exit junction/reassurance-marker search radius. Expanding
     # forest scans by that radius was blocking the single sign-stream worker.
     b=signlayout.MARGIN
-    return source.objects(frame, (x0 - m, y0 - m, x1 + m, y1 + m),
-                          board_box=(x0-b,y0-b,x1+b,y1+b))
+    return (x0 - m, y0 - m, x1 + m, y1 + m), (x0 - b, y0 - b, x1 + b, y1 + b)
+
+
+def tile_objects(source, frame, tx, ty, route_snapshot=None):
+    """Guide-sign and mile-reference sources that may place a sign in this tile (an exit's signs stand up to
+    exitsigns.APPROACH_M before its junction)."""
+    box, board_box = _query_boxes(tx, ty)
+    return source.objects(frame, box, board_box=board_box, route_snapshot=route_snapshot)
 
 
 def guide_layout(frame, objects, context, box, elev, chunks=(), left_hand=False, mph=True):
@@ -178,14 +197,14 @@ def guide_layout(frame, objects, context, box, elev, chunks=(), left_hand=False,
 
 
 def build_tile(md, frame, tx, ty, elev, chunks=(), left_hand=False, mph=True, urban=None, widths=None, french=False,
-               out_dir=None, vfs_dir=None, faces=None):
+               out_dir=None, vfs_dir=None, faces=None, route_snapshot=None):
     """Return (exit mesh, mile-marker mesh); optional scenery cannot stop road generation."""
     source = getattr(md, 'highway_signs', None)
     if source is None:
         return None, None
     try:
         box = roads.tile_bbox(tx, ty)
-        objects = tile_objects(source, frame, tx, ty)
+        objects = tile_objects(source, frame, tx, ty, route_snapshot)
         objects = list({obj['id']: obj for obj in objects}.values())
         if not objects:
             return None, None

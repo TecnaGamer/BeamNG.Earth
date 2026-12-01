@@ -11,6 +11,7 @@ import exitsigns
 import highwayroutes
 import mapcells
 import railtags
+import revisit
 import routeindex
 import routerelations
 import routerepeaters
@@ -25,40 +26,55 @@ class Source:
         self.lock=threading.Lock()
         self.build=None
 
-    def _cell(self,key):
+    def _cell(self, key, index):
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
         rows={}
+        fallback = False
         # The source features are whole in every cell they cross. A fixed halo
         # sees the junction's other arms without depending on the requesting tile.
         for neighbour in [key, *key.neighbours()]:
             features=self.md.cell(neighbour,layers=('roads',),kind='demand').layers.get('roads')
             if features is None:
+                revisit.fault(here=True)
                 return None  # not ready: never freeze an incomplete junction graph
+            if getattr(features, '_bnge_fallback', None):
+                revisit.fault(here=True)
+                fallback = True
             for i,fid in enumerate(features.ids):
                 rows.setdefault(str(fid),(features,i))
-        result=stations(list(rows.values()),self.relations)
-        if result is None:return None
+        result=stations(list(rows.values()),index)
+        if result is None:
+            revisit.fault(here=True)
+            return None
         x0,y0,x1,y1=key.bounds()
         result=[o for o in result if x0<=o['lon']<x1 and y0<o['lat']<=y1]
-        self.cache[key]=result
-        while len(self.cache)>32:self.cache.popitem(last=False)
+        if not fallback:
+            self.cache[key] = result
+            while len(self.cache) > 32:
+                self.cache.popitem(last=False)
         return result
 
-    def query(self,lon0,lat0,lon1,lat1,existing=()):
-        if lon1 < -180 or lon0 > -60 or lat1 < 18 or lat0 > 72:return []
-        bounds=(lon0,lat0,lon1,lat1)
-        area=routerepeaters.expanded(bounds)
-        result={}
+    def query(self, lon0, lat0, lon1, lat1, existing=(), snapshot=None):
+        bounds = lon0, lat0, lon1, lat1
+        if not routerepeaters.covered(bounds):
+            return []
+        if snapshot is None:
+            snapshot = self.relations.prepare()
+        index = snapshot.index
+        if snapshot.degraded or index is None or not index.ready:
+            revisit.fault(here=True)
+        if index is None or not index.ready:
+            return None
+        area = routerepeaters.expanded(bounds)
+        result = {}
         with self.lock:
-            # Refresh the shared manifest even when geometry is already cached.
-            build=self.relations.prepare()
-            if build!=self.build:
+            if index is not self.build:
                 self.cache.clear()
-                self.build=build
+                self.build = index
             for key in mapcells.cells_for_bbox(area[1],area[0],area[3],area[2]):
-                objects=self._cell(key)
+                objects=self._cell(key, index)
                 if objects is None:return None
                 result.update((o['id'],o) for o in objects
                               if area[0]<=o['lon']<=area[2] and area[1]<=o['lat']<=area[3])

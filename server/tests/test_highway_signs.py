@@ -127,6 +127,54 @@ class PipelineTest(unittest.TestCase):
                 self.assertIn('mileposts', data)
                 self.assertIn('/temp/revisited/', data['exits']['shape'])
 
+    def test_sign_revisit_uses_the_prepared_route_snapshot(self):
+        with tempfile.TemporaryDirectory() as root:
+            md = fixture(root)
+            md.raw_dir = root
+            md.highway_signs = highwaysigns.Source(md, tags=md.highway_signs.tags)
+            first = SimpleNamespace(digest='first', degraded=False)
+            second = SimpleNamespace(digest='second', degraded=False)
+            degraded = SimpleNamespace(digest=second.digest, degraded=True)
+            state = SimpleNamespace(md=md, cache_dir=root)
+            events = []
+            prepared = iter((first, first, second, degraded, second))
+
+            def prepare(*_args):
+                snapshot = next(prepared)
+                events.append(('prepare', snapshot))
+                return snapshot
+
+            original_load = revisit.load
+
+            def load(cache_dir, kind, key):
+                events.append(('load', key))
+                return original_load(cache_dir, kind, key)
+
+            def build(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, *_args, route_snapshot):
+                events.append(('build', route_snapshot))
+                return signstream.write_tile(out_dir, vfs_dir, aid, tx, ty, ())
+
+            with mock.patch.object(blockworker, '_s', state), mock.patch.object(revisit, 'ON', True), \
+                    mock.patch.object(revisit, 'SKIP', set()), \
+                    mock.patch.object(md.highway_signs, 'prepare_routes', side_effect=prepare), \
+                    mock.patch.object(revisit, 'load', side_effect=load), \
+                    mock.patch.object(revisit, 'store', wraps=revisit.store) as store, \
+                    mock.patch.object(blockworker, '_signs_tile', side_effect=build):
+                for _ in range(5):
+                    blockworker.signs_tile(1, LAT, LON, 15, 0, 0, root, '/temp/test')
+
+            keys = [value for action, value in events if action == 'load']
+            self.assertEqual(len(keys), 4)
+            self.assertNotEqual(keys[0], keys[2])
+            self.assertEqual(events, [
+                ('prepare', first), ('load', keys[0]), ('build', first),
+                ('prepare', first), ('load', keys[0]),
+                ('prepare', second), ('load', keys[2]), ('build', second),
+                ('prepare', degraded), ('build', degraded),
+                ('prepare', second), ('load', keys[2]),
+            ])
+            self.assertEqual(store.call_count, 2)
+
     def test_the_town_signs_speed_rule_only_with_the_buildings(self):
         """The sign tiles leave Germany's general limits out (towns_on) only where the town signs stand: their road
         tiles' props, which come with the buildings; with --buildings off no Ortstafel stands, so the 50 does (Codex on

@@ -31,10 +31,12 @@ def corridor(two_way=False):
 
 class RouteRepeatersTest(unittest.TestCase):
     def setUp(self):
-        prepare=mock.patch.object(repeat.routerelations.Source,'prepare',return_value=None)
-        prepare.start();self.addCleanup(prepare.stop)
-        join=mock.patch.object(repeat.routerelations.Source,'query',return_value={})
-        join.start();self.addCleanup(join.stop)
+        index = SimpleNamespace(digest='test-memberships', ready=True, query=lambda ids: {})
+        snapshot = repeat.routerelations.Snapshot(index, degraded=False)
+        prepare = mock.patch.object(repeat.routerelations.Source, 'prepare', return_value=snapshot)
+        prepare.start()
+        self.addCleanup(prepare.stop)
+
     def test_spacing_directions_and_adjacent_queries_are_stable(self):
         for two in (False,True):
             candidates=repeat.candidates(corridor(two))
@@ -109,7 +111,7 @@ class RouteRepeatersTest(unittest.TestCase):
             source._cell(-852,349)
         self.assertEqual(read.call_count,2)
         source.tags._forget.assert_called_once()
-        self.assertEqual(list(source.cache),[('new',None,-852,349)])
+        self.assertEqual(list(source.cache),[('new', 'test-memberships', -852, 349)])
 
     def test_shield_mesh_places_clear_of_widened_pavement(self):
         with tempfile.TemporaryDirectory() as tmp:

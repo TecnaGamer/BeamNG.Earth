@@ -30,6 +30,12 @@ SEPARATION_M = routeindex.SHIELD_SPACING        # duplicate suppression only; st
 HALO_M = SEPARATION_M + 200.
 
 
+def covered(bounds):
+    """Whether this search can reach the US route data."""
+    lon0, lat0, lon1, lat1 = bounds
+    return lon1 >= -180 and lon0 <= -60 and lat1 >= 18 and lat0 <= 72
+
+
 def expanded(bounds):
     x0,y0,x1,y1=bounds
     dy=HALO_M/110000.
@@ -142,10 +148,11 @@ class Source:
         self.persisted = OrderedDict()
         self.warned = -float("inf")
 
-    def _saved_cell(self, path):
+    def _saved_cell(self, path, snapshot):
         try:
             data = json.loads(path.read_text(encoding='utf-8'))
-            if data['format'] != CANDIDATE_CACHE_VERSION:
+            if data['format'] != CANDIDATE_CACHE_VERSION or (
+                    snapshot.index is not None and data.get('membership') != snapshot.digest):
                 return None
             objects = data['objects']
             if not isinstance(objects, list):
@@ -158,18 +165,20 @@ class Source:
         except (OSError, ValueError, KeyError, TypeError):
             return None
 
-    def _cell(self, x, y):
+    def _cell(self, x, y, snapshot=None):
+        if snapshot is None:
+            snapshot = self.relations.prepare()
         path = self.saved/f'{x}_{y}.json'
         if time.monotonic() < self.retry_at.get((x,y), 0):
-            saved = self._saved_cell(path)
+            saved = self._saved_cell(path, snapshot)
             if saved is not None:
                 return saved
         try:
-            result = self._online_cell(x, y)
+            result = self._online_cell(x, y, snapshot)
         except CancelledError:
             raise
         except Exception:
-            saved = self._saved_cell(path)
+            saved = self._saved_cell(path, snapshot)
             if saved is None:
                 raise
             self.retry_at[(x,y)] = time.monotonic()+osmtags.RETRY_S
@@ -178,13 +187,16 @@ class Source:
             return saved
         # Persist semantic candidates, never mixed Parquet blocks from two releases.
         self.retry_at.pop((x,y), None)
+        if snapshot.degraded or snapshot.index is None or not snapshot.index.ready:
+            return result
         try:
             if self.persisted.get((x,y)) is not result:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 fd, temp = tempfile.mkstemp(prefix=path.stem+'-', suffix='.tmp', dir=path.parent)
                 try:
                     with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                        json.dump(dict(format=CANDIDATE_CACHE_VERSION, saved_at=time.time(), objects=result), f)
+                        json.dump(dict(format=CANDIDATE_CACHE_VERSION, saved_at=time.time(),
+                                       membership=snapshot.digest, objects=result), f)
                     os.replace(temp, path)
                     self.persisted[(x,y)] = result
                     self.persisted.move_to_end((x,y))
@@ -195,11 +207,11 @@ class Source:
             log.debug('Cannot save shield candidates: %s', error)
         return result
 
-    def _online_cell(self, x, y):
+    def _online_cell(self, x, y, snapshot):
+        index = snapshot.index
         for attempt in (0, 1):
-            self.relations.prepare()
             version, remote = self.tags.version()
-            key = version, self.relations.version(), x, y
+            key = version, snapshot.digest, x, y
             if key not in self.cache:
                 box = (x*CELL_DEG, y*CELL_DEG, (x+1)*CELL_DEG, (y+1)*CELL_DEG)
                 dy = HALO_M/110000.
@@ -207,9 +219,9 @@ class Source:
                 area = (box[0]-dx, box[1]-dy, box[2]+dx, box[3]+dy)
                 try:
                     ways=read_routes(self.tags,remote,area)
-                    relations=self.relations.query(wid for wid,_,_ in ways)
-                    result = thin(candidates(ways,relations), box)
-                    if not self.relations.ready:
+                    relations = index.query(wid for wid, _, _ in ways) if index is not None else {}
+                    result = thin(candidates(ways, relations), box)
+                    if index is None or not index.ready:
                         return result  # explicit refs work now; retry memberships on the next cell request
                     self.cache[key] = result
                 except osmtags.rangeread.Changed:
@@ -223,16 +235,18 @@ class Source:
                 self.cache.popitem(last=False)
             return result
 
-    def query(self, lon0, lat0, lon1, lat1, existing=()):
+    def query(self, lon0, lat0, lon1, lat1, existing=(), snapshot=None):
         # Explicit US refs only. Avoid an optional download outside US latitudes.
-        if lon1 < -180 or lon0 > -60 or lat1 < 18 or lat0 > 72:
+        if not covered((lon0, lat0, lon1, lat1)):
             return []
+        if snapshot is None:
+            snapshot = self.relations.prepare()
         result, answered, failure = [], 0, None
         with self.lock:
             for x in range(math.floor(lon0/CELL_DEG), math.floor(lon1/CELL_DEG)+1):
                 for y in range(math.floor(lat0/CELL_DEG), math.floor(lat1/CELL_DEG)+1):
                     try:
-                        objects = self._cell(x, y)
+                        objects = self._cell(x, y, snapshot)
                     except CancelledError:
                         raise
                     except Exception as error:

@@ -10,6 +10,8 @@ sys.path[:0]=[str(Path(__file__).resolve().parents[1]),str(Path(__file__).resolv
 import streamedroutes
 import highwaysigns
 import mapcells
+import revisit
+import routerelations
 from test_roads import features, rules, FRAME, M_LAT, M_LON, LAT, LON
 
 
@@ -21,6 +23,11 @@ def junction():
 
 def membership(ids):
     return {10:[dict(type='route',route='road',network='US:KS',ref='10')]}
+
+
+def ready_snapshot():
+    index = SimpleNamespace(digest='test', ready=True, query=membership)
+    return routerelations.Snapshot(index, degraded=False)
 
 
 class StreamedShieldsTest(unittest.TestCase):
@@ -37,7 +44,8 @@ class StreamedShieldsTest(unittest.TestCase):
             right=marker(-20,seam+.0005)
             owned={mapcells.cell_of(lat,left['lon']):[left],mapcells.cell_of(lat,right['lon']):[right]}
             source=streamedroutes.Source(SimpleNamespace(raw_dir=tmp))
-            with mock.patch.object(source,'_cell',side_effect=lambda k:owned.get(k,[])), \
+            with mock.patch.object(source.relations, 'prepare', return_value=ready_snapshot()), \
+                 mock.patch.object(source,'_cell',side_effect=lambda k, index:owned.get(k,[])), \
                  mock.patch.object(streamedroutes.routerepeaters.signstates,'states',
                                    side_effect=lambda a,b:np.full(len(a),'KS')):
                 whole=source.query(seam-.01,lat-.001,seam+.01,lat+.001)
@@ -85,8 +93,8 @@ class StreamedShieldsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             f=junction();cell=mock.Mock(return_value=SimpleNamespace(layers={'roads':f}))
             source=streamedroutes.Source(SimpleNamespace(raw_dir=tmp,cell=cell))
-            source.relations.query=membership
-            source.relations.prepare=lambda: None
+            snapshot = ready_snapshot()
+            source.relations.prepare = lambda: snapshot
             box=(LON-.001,LAT-.001,LON+.005,LAT+.003)
             first=source.query(*box);calls=cell.call_count
             self.assertEqual(len(first),1)
@@ -104,8 +112,33 @@ class StreamedShieldsTest(unittest.TestCase):
             cell=mock.Mock(return_value=SimpleNamespace(layers={}))
             source=streamedroutes.Source(SimpleNamespace(raw_dir=tmp,cell=cell))
             key=mapcells.cell_of(LAT,LON)
-            self.assertIsNone(source._cell(key))
+            self.assertIsNone(source._cell(key, ready_snapshot().index))
             self.assertNotIn(key,source.cache)
+
+    def test_fallback_neighborhood_is_retried_after_road_recovery(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            key = mapcells.cell_of(LAT, LON)
+            neighbor = next(iter(key.neighbours()))
+            fallback = junction()
+            fallback._bnge_fallback = True
+            complete = junction()
+            cell = mock.Mock(side_effect=lambda k, **kw:
+                             SimpleNamespace(layers={'roads': fallback if k == neighbor else complete}))
+            source = streamedroutes.Source(SimpleNamespace(raw_dir=tmp, cell=cell))
+            index = ready_snapshot().index
+
+            with revisit.scope() as scope:
+                source._cell(key, index)
+            self.assertFalse(scope.kept_until()[0])
+            self.assertNotIn(key, source.cache)
+
+            cell.side_effect = None
+            cell.return_value = SimpleNamespace(layers={'roads': complete})
+            with revisit.scope() as scope:
+                recovered = source._cell(key, index)
+            self.assertTrue(scope.kept_until()[0])
+            self.assertIs(source.cache[key], recovered)
+            self.assertGreater(cell.call_count, 1 + len(list(key.neighbours())))
 
     def test_normal_sign_pipeline_uses_streamed_roads_before_layercake(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -113,8 +146,8 @@ class StreamedShieldsTest(unittest.TestCase):
             md=SimpleNamespace(raw_dir=tmp,cache_dir=tmp,fetcher=None,cell=lambda *a,**kw:SimpleNamespace(layers={'roads':f}))
             tags=SimpleNamespace(query=lambda *a:[],version=lambda:None)
             source=highwaysigns.Source(md,tags=tags)
-            source.streamed.relations.query=membership
-            source.streamed.relations.prepare=lambda: None
+            snapshot = ready_snapshot()
+            source.streamed.relations.prepare = lambda: snapshot
             with mock.patch.object(source.repeaters,'query',side_effect=AssertionError('Layercake was queried')):
                 objects=source.objects(FRAME,(-200.,-200.,600.,300.))
             self.assertTrue(any(o.get('roadside',{}).get('source')=='streamed_roads' for o in objects))

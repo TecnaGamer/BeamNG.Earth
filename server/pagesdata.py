@@ -52,21 +52,21 @@ def data_url(m):
     return d.rstrip("/") if isinstance(d, str) and d.startswith("https://") and len(d) > 8 else None
 
 
-def fetch_data(fetcher, data, pages, rel, kind="demand"):
+def fetch_data(fetcher, data, pages, rel, kind="demand", **fetch_options):
     """rel's bytes from a dataset's data host (data: data_url's, or None) else its Pages folder (pages). The data
     host failing (not a 404: that answers for the build) is asked of Pages as well, while Pages still has the files
     (old clients read them there); that failing too raises the data host's error, never a NotFound (no "none
-    there" from a copy that may be gone)."""
+    there" from a copy that may be gone). Fetch options apply to both hosts."""
     if not data:
-        return fetcher.get(f"{pages}/{rel}", kind=kind).body
+        return fetcher.get(f"{pages}/{rel}", kind=kind, **fetch_options).body
     try:
-        return fetcher.get(f"{data}/{rel}", kind=kind).body
+        return fetcher.get(f"{data}/{rel}", kind=kind, **fetch_options).body
     except (netfetch.NotFound, netfetch.Deferred):
         raise
     except Exception as e:
         first = e
     try:
-        return fetcher.get(f"{pages}/{rel}", kind=kind).body
+        return fetcher.get(f"{pages}/{rel}", kind=kind, **fetch_options).body
     except Exception:
         raise first from None
 
