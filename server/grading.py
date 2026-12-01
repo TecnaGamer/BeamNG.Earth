@@ -782,18 +782,6 @@ RAIL_YIELD_ON = os.environ.get("BNE_RAIL_YIELD", "on") != "off"
 RAIL_YIELD_PAD_M = 0.5      # m past the road's carriageway + the bed plan's half width (its core's round end) the bed stops
 RAIL_YIELD_SKIP = {"motorway", "trunk"}     # classes a bed never yields to
 RAIL_YIELD_STEP_M = 2.0    # m between the cut bed line's points (the cut lands within this of where it should)
-# A rail bed coupled to the roads beside it (railroadseam.couple) allowing the ground's own slope between them (the road
-# revamp; the user's reports r61 / r62 / r80, 2026-11-17): couple asks the room between a road's band and the bed's for
-# SEAM_SLOPE : 1 of height difference, and a road up the hillside beside the track, 10 m higher 35 m away on the
-# natural slope, stood the bed 3.2 m over its ground for 140 m along Schleiden's Oleftalbahn (Poensgenstrasse: the
-# street, the parking and the track at grade there, the DEM and Street View agree); the E6 / Fv761 ramps at Vist
-# (Trondelag) stood the Nordlandsbanen's bed 3.3-4.9 m up for 130 m by its bridge (real: at the fields' level). The
-# drawn track (railprofile's bed on the DEM) lay buried in the mound. The ground's own difference past what the room
-# allows is taken off a road's height for the band (seam_on_ground, earthfast.rail_seam_couple_ground), while whether a
-# road crosses on a bridge is still told by its own height; within it, and what grading made of a road (a cut, a fill),
-# moves the bed as before. BNE_RAIL_SEAM_NATURAL=on (named anew after the separation test changed: plans kept under the
-# earlier BNE_RAIL_SEAM_DEM are never read for it); off by default until reviewed in game (the Revamped roads set).
-RAIL_SEAM_NATURAL = os.environ.get("BNE_RAIL_SEAM_NATURAL", "off") == "on"
 SEAMS_ON = os.environ.get("BNE_SEAMS", "on") != "off"
                             # level (a wider mouth than the carriageway's own) stands over the street's road no lower than this
                             # rest of their difference is shared between the two approaches (_grade_match) ...
@@ -2115,28 +2103,6 @@ def _caught(e):
 _CAUGHT_SAID = set()
 
 
-# A track's ground line coupled to the roads beside it (railroadseam.couple) is held at its own bed near a rail deck's ends:
-# the deck sets the track's height there, and the mesh (railways.tile_mesh) never takes the coupling. At Compiegne the ring
-# roads round the island pulled the line 6 m down between the two bridges: the ground graded to a trench 5-6 m under the
-# ballast. Within SEAM_DECK_HOLD_M of a deck's end the move is none, then it may grow at railways.GRADE per metre.
-SEAM_DECK_HOLD_ON = os.environ.get("BNE_SEAM_DECK_HOLD", "on") != "off"
-SEAM_DECK_HOLD_M = 30.0
-
-
-def _held_by_decks(xy, move, ends, hold=SEAM_DECK_HOLD_M):
-    """The coupling's moves (n,) of a track's points xy (n, 2), each at most railways.GRADE per metre past hold metres from
-    the nearest deck end (ends (m, 2)); unchanged with no deck end."""
-    import railways
-    move = np.asarray(move, np.float64)
-    if not len(ends) or not len(move):
-        return move
-    p = np.asarray(xy, np.float64)[:, :2]
-    dd = p[:, None, :] - np.asarray(ends, np.float64)[None, :, :]
-    d = dnp.hypot(dd[..., 0], dd[..., 1]).min(axis=1)
-    cap = railways.GRADE * np.maximum(d - hold, 0.0)
-    return np.clip(move, -cap, cap)
-
-
 def _deck_segments(decks, pad):
     """Every deck's segments as arrays once, for _under_decks: (a, b, reach: its half width + pad, the first of its
     deck's, the last of its deck's, its deck's first and last points); decks [(line (k, 2), half width)]."""
@@ -2823,28 +2789,17 @@ class _Planner:
                              for (_f, q), sp in zip(plans[:len(pspecs)], pspecs)
                              if TUNNEL_TAG not in _f and (getattr(sp, "cls", None) or "").removesuffix("_link")
                              not in RAIL_YIELD_SKIP] if RAIL_YIELD_ON else []
-                    rail_ends = None
-                    if SEAM_DECK_HOLD_ON and beside:     # (the decks' ends round: the track is theirs near them)
-                        ends_ = [np.asarray(r, np.float64)[[0, -1], :2] for kk in railways.cells_near(self.frame, own)
-                                 for r in self._cell_enu(kk, ground=False).get("rail_bridges", ()) if len(r) >= 2]
-                        rail_ends = np.concatenate(ends_) if ends_ else np.zeros((0, 2))
-                    seam = None
+                    # The ground under a track is laid to the bed the solve gave it, the one the mesh draws: the solve
+                    # is the decision (docs/solver_design_constraints.md, section 1; the user on #207: "there's one
+                    # solution to the roads/rails that is driveable, and terrain should conform to that"). The bed was
+                    # moved here toward the roads beside it, by up to 6 m (railroadseam.couple, held near a deck's
+                    # end), a move the mesh never took: at Compiegne the ground lay 0.3 to 1.7 m under the drawn
+                    # track over 60 m stretches either side of the roundabout's bridges.
                     for fid, xy, z in railways.grade_plans(
                             self.frame, rcells, own, self.elev,
                             load=lambda k: self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")):
-                        if beside:      # (the bed beside a road: where the ground between has room for its slope)
-                            import railroadseam
-                            if RAIL_SEAM_NATURAL:
-                                if seam is None:            # (the roads' points and their ground, once a cell)
-                                    seam = (seam_pack(self.frame, self.elev, beside),)
-                                moved = seam_on_ground(self.frame, self.elev, xy, z, beside, seam[0])
-                                z = z + _held_by_decks(xy, moved - z, rail_ends) if rail_ends is not None else moved
-                            else:
-                                moved = railroadseam.couple(xy, z, railways.GRADE_HALF_M, beside,
-                                                            railways.seam_lowered(xy, z, beside), railways.SEAM_LOWER_M)
-                                z = z + _held_by_decks(xy, moved - z, rail_ends) if rail_ends is not None else moved
-                            if railways.railxing.ENABLED:   # (flush with the roads' plans, as tile_mesh with the graded road)
-                                z = railways.flush_to_plans(xy, z, beside)
+                        if beside and railways.railxing.ENABLED:    # (flush with the roads' plans, as tile_mesh with the
+                            z = railways.flush_to_plans(xy, z, beside)      # graded road)
                         # (the carriageway of the bed's plan is the ballast's top, not the whole flat band: past it the band
                         # gives way to a road beside it. A track 3 m past a primary's edge, prospekt Heroiv in Nemiia, was
                         # blended with the road over the road's shoulder: a ditch at its edge; as upstream's #920)
@@ -6922,9 +6877,10 @@ roadsmod.SOLVED_DECKS_HOOK = _solved_decks_hook
 
 
 def _track_z_hook(frame, rails):
-    """railways.TRACK_Z_HOOK: per rail part of rails ([(fid, class, kind, xy (k, 2))] in frame), the bed (frame up m) an
-    interchange's solve gave its track (the profile "rail:<fid>" of its shapes: the rails' top less RAIL_TOP_M), NaN where
-    it gave none, or None for a part with none of it."""
+    """railways.TRACK_Z_HOOK: per rail part of rails ([(fid, class, kind, xy (k, 2))] in frame), the bed (an elevation,
+    as the solve's heights are) an interchange's solve gave its track (the profile "rail:<fid>" of its shapes: the rails'
+    top less RAIL_TOP_M), NaN where it gave none, or None for a part with none of it. Whoever draws it in a frame takes
+    it to that frame's heights (railways._read_back)."""
     store = _ACTIVE_STORE
     if store is None:
         return None
@@ -6940,8 +6896,7 @@ def _track_z_hook(frame, rails):
         e, n, _ = pl.frame.geodetic_to_enu(la, lo, 0.0)
         pxy = np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)
         z, _m = pl._shape_at(pxy, pxy, "rail:" + str(fid), ("track",))
-        z = solved_line(pxy, z, "track %s" % fid)
-        out.append(np.asarray(frame.geodetic_to_enu(la, lo, z)[2], np.float64))
+        out.append(np.asarray(solved_line(pxy, z, "track %s" % fid), np.float64))
     return out if any(o is not None for o in out) else None
 
 
@@ -7316,28 +7271,6 @@ def _ground_at(frame, elev, xy):
     xy = np.asarray(xy, np.float64)[:, :2]
     la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], np.zeros(len(xy)))
     return np.asarray(elev(np.asarray(la, np.float64), np.asarray(lo, np.float64)), np.float64).reshape(len(xy))
-
-
-def seam_pack(frame, elev, beside):
-    """RAIL_SEAM_NATURAL: the grader's DEM under the roads' points as railroadseam packs them (_packed(beside)[0]), once a
-    cell; None without a road of 2 points or more."""
-    import railroadseam
-    got = railroadseam._packed(beside)
-    return None if got is None else _ground_at(frame, elev, got[0])
-
-
-def seam_on_ground(frame, elev, xy, z, beside, rdem):
-    """RAIL_SEAM_NATURAL: railroadseam.couple of the bed z (n,) on xy (n, 2) beside the roads beside with the ground's own
-    slope between them allowed (railroadseam.couple_ground; rdem: seam_pack(beside)): a road up the hillside beside the
-    track asks nothing of the bed, a road graded off its ground still moves it as before; a road the track crosses on a
-    bridge is still told by its own height; the crossings at grade (railways.seam_lowered) as before. Pure given elev."""
-    import railroadseam
-    import railways
-    lowered = railways.seam_lowered(xy, z, beside)
-    if rdem is None:
-        return railroadseam.couple(xy, z, railways.GRADE_HALF_M, beside, lowered, railways.SEAM_LOWER_M)
-    return railroadseam.couple_ground(xy, z, _ground_at(frame, elev, xy), railways.GRADE_HALF_M, beside, rdem,
-                                      lowered, railways.SEAM_LOWER_M)
 
 
 def rail_yield_pieces(xy, z, roads_, half):

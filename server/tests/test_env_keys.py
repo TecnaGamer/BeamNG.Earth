@@ -29,7 +29,7 @@ OUTPUT_MODULES = (
     "roads", "grading", "roadmesh", "surface", "mapdata", "overture", "osmtags", "oneway_joins", "lanesections",
     "levelways", "roadsmooth", "railways", "railtags", "markings", "rampmerges", "neighbours", "roadz", "dem",
     "footbridges", "bridgetypes", "carriageways", "crossings", "roadlanes", "roadwidth", "navgraph", "plancache",
-    "decisions", "l0roads", "sidewalks", "guardrails", "tunnellids", "subsea", "deckspans", "railroadseam",
+    "decisions", "l0roads", "sidewalks", "guardrails", "tunnellids", "subsea", "deckspans",
     "junctions", "roadcorners", "medians", "medianbarriers", "railbridges", "portals", "germanroads",
     "franceroads", "europewalks", "roadsurf", "lidarz", "pmtiles", "hrdem", "lidarbc", "mtarchive", "polardem",
     "bdtopo", "blockworker", "specs", "tapers", "experimental")

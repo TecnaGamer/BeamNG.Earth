@@ -332,20 +332,13 @@ class PopoliTest(unittest.TestCase):
 
 class RailGradeLawTest(unittest.TestCase):
     """The steepest a track climbs was decided in three places (railways.GRADE 2 % for the decks' ramps, the approaches and
-    the lifts carried along the line; gradeshapes.max_grade 2.5 % for the shapes' laws; railroadseam.SPREAD_GRADE 2 %, a
-    literal with 'railways.GRADE' in its comment): one value now, read by all."""
+    the lifts carried along the line; gradeshapes.max_grade 2.5 % for the shapes' laws; the rail-road seam's 2 %, gone
+    with the seam, #207): one value now, read by all."""
 
     def test_one_grade_law_for_a_track(self):
-        import railroadseam
         track = SimpleNamespace(kind="rail", cls="rail", kmh=None)
         self.assertEqual(gradeshapes.max_grade(track), railways.GRADE)
         self.assertEqual(gradeshapes.max_grade(SimpleNamespace(kind="rail_deck", cls="rail", kmh=120)), railways.GRADE)
-        self.assertFalse(hasattr(railroadseam, "SPREAD_GRADE"), "a copy of the track's grade")
-        got = []
-        with mock.patch("fast.rail_seam_couple", lambda *a: got.append(a[-1]) or None):
-            railroadseam.couple(np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]), np.zeros(3), 2.0,
-                                [(np.array([[0.0, 5.0], [20.0, 5.0]]), np.ones(2), 3.0)])
-        self.assertEqual(got, [railways.GRADE], "the seam's move runs out along the track at the track's grade")
 
     def test_light_rail_climbs_the_same_law(self):
         # (railways.LINE_GRADE held light rail's 5 % apart from GRADE's 2 %: the law is one now, for every class)

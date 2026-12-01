@@ -298,9 +298,6 @@ class RailwayTest(unittest.TestCase):
         xy = np.c_[np.arange(0.0, 101.0, 2.0), np.zeros(51)]
         zb = np.full(51, 100.0)
         road = (np.array([[50.0, -20.0], [50.0, 20.0]]), np.array([100.5, 100.5]), 4.0)
-        beside = (np.array([[0.0, 10.0], [100.0, 10.0]]), np.array([101.0, 101.0]), 3.0)
-        self.assertEqual(railways.seam_lowered(xy, zb, [road, beside]), (0,), "a road beside the track is as it is")
-        self.assertAlmostEqual(railways.SEAM_LOWER_M, railways.RAIL_TOP_M - railways.FLUSH_LIFT_M)
         z = railways.flush_to_plans(xy, zb, [road])
         self.assertAlmostEqual(float(z[25]), 100.5 + railways.FLUSH_LIFT_M - railways.RAIL_TOP_M, places=6)
         self.assertEqual(float(z[0]), 100.0)
@@ -1252,5 +1249,65 @@ class BedAtBridgeTest(unittest.TestCase):
         np.testing.assert_allclose(zb[:2], [5.0, 7.0])
         self.assertEqual(deck.tolist(), [False, True, True])         # (the farthest point: the nearest part, the bridge's end)
         self.assertTrue(np.isnan(railways.bed_at(rails, beds, xy, "other")).all())
+
+
+class SolvedBedHeightsTest(unittest.TestCase):
+    """#207: the bed the 3D solve gives a track is an elevation. The ground is graded to it as it is, wherever the
+    track lies in its planning frame; only what is drawn in a frame takes it to that frame's heights. Every bed was
+    taken to the asking frame's up, the grader's too: at Compiegne, 14.8 km from its planning region's centre, the
+    ground was graded 17.3 m under the track. A site planned at its frame's centre, as every drivability site is,
+    cannot show it: the track here lies 15 km from the frame's centre."""
+    FAR_M = 15000.0
+    BED = 40.0
+
+    def _far_track(self):
+        x = self.FAR_M
+        return features([[(x, 60.0), (x + 250.0, 60.0)]], ["standard_gauge"], subtypes=["rail"])
+
+    def _hook(self, frame, rails):
+        return [np.full(len(xy), self.BED) for _f, _c, _k, xy in rails]
+
+    def _store(self):
+        """A plan store whose one planner (FRAME's own, as the grader's) has every track solved at BED."""
+        planner = types.SimpleNamespace(
+            frame=FRAME, _shape_at=lambda line, pts, fid, modes: (np.full(len(pts), self.BED), ["track"] * len(pts)))
+        return types.SimpleNamespace(planners_of=lambda la, lo: [(planner, None)])
+
+    def test_the_ground_is_graded_to_the_solved_bed_far_from_the_frames_centre(self):
+        import grading
+        f = self._far_track()
+        box = (self.FAR_M, 0.0, self.FAR_M + 250.0, 120.0)
+        with mock.patch.object(grading, "_ACTIVE_STORE", self._store()), \
+                mock.patch.object(railways, "TRACK_Z_HOOK", grading._track_z_hook):
+            plans = railways.grade_plans(FRAME, [f], box, lambda la, lo: np.full(np.shape(la), 36.0))
+        self.assertTrue(plans, "the track is graded")
+        for _fid, xy, z in plans:
+            self.assertGreater(float(xy[:, 0].min()), self.FAR_M - 100.0)
+            np.testing.assert_allclose(z, self.BED, atol=1e-9, err_msg="the plan's height is the solved elevation")
+
+    def test_the_mesh_takes_the_solved_bed_to_its_frames_heights(self):
+        xy = np.array([[self.FAR_M, 60.0], [self.FAR_M + 250.0, 60.0]])
+        rails = [("id000", "standard_gauge", "ground", xy)]
+        own = [(np.full(2, 36.0), np.full(2, 36.0))]
+        with mock.patch.object(railways, "TRACK_Z_HOOK", self._hook):
+            (drawn, _g), = railways._read_back(FRAME, rails, own)
+            (graded, _g), = railways._read_back(FRAME, rails, own, True)
+        la, lo, _ = FRAME.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        np.testing.assert_allclose(drawn, FRAME.geodetic_to_enu(la, lo, np.full(2, self.BED))[2], atol=1e-9)
+        np.testing.assert_allclose(graded, self.BED, atol=1e-9)
+        drop = self.BED - drawn         # (d^2 / 2R: 17.7 m at 15 km)
+        self.assertTrue(((drop > 17.0) & (drop < 18.5)).all(), drop)
+
+    def test_the_solves_hook_gives_elevations_whatever_frame_asks(self):
+        import geodesy
+        import grading
+        xy = np.array([[self.FAR_M, 60.0], [self.FAR_M + 100.0, 60.0], [self.FAR_M + 250.0, 60.0]])
+        planner = types.SimpleNamespace(
+            frame=geodesy.EnuFrame(FRAME.lat0 + 0.05, FRAME.lon0, 0.0),
+            _shape_at=lambda line, pts, fid, modes: (np.full(len(pts), self.BED), ["track"] * len(pts)))
+        store = types.SimpleNamespace(planners_of=lambda la, lo: [(planner, None)])
+        with mock.patch.object(grading, "_ACTIVE_STORE", store):
+            got = grading._track_z_hook(FRAME, [("id000", "standard_gauge", "ground", xy)])
+        np.testing.assert_allclose(got[0], self.BED, atol=1e-9)
 
 
