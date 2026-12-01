@@ -8,7 +8,9 @@ const FORMAT: u8 = 1;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EnvelopeKind {
+    /// BNCS authenticates the cloud sources catalogue.
     Sources,
+    /// BNCI authenticates the index that pins both MOD1 and CLD1 frame heads.
     Index,
 }
 

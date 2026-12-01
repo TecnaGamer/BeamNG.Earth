@@ -191,13 +191,17 @@ fn model_run_init_is_validated_on_both_encode_and_decode() {
             Err(Error::Header)
         );
     }
-    frame.header.run_init_unix = 1_800_000_000;
-    let encoded = frame.encode().unwrap();
-    assert_eq!(u32_at(&encoded.bytes, 64), 1_800_000_000);
-    assert_eq!(
-        Frame::decode(&encoded.bytes, &encoded.head_sha256),
-        Ok(frame)
-    );
+    // Frame validity accepts even the earliest run for this valid hour.
+    // The index policy applies any stricter freshness or lead-time limit.
+    for run_init_unix in [1, 1_800_000_000] {
+        frame.header.run_init_unix = run_init_unix;
+        let encoded = frame.encode().unwrap();
+        assert_eq!(u32_at(&encoded.bytes, 64), run_init_unix as usize);
+        assert_eq!(
+            Frame::decode(&encoded.bytes, &encoded.head_sha256),
+            Ok(frame.clone())
+        );
+    }
 
     blob = support::MOD.to_vec();
     blob[68] = 1;

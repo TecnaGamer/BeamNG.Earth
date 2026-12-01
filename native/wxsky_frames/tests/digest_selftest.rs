@@ -45,9 +45,11 @@ fn main() {
             }
         }
     }
+    // Preserve the sample coordinates and byte order from the previous golden.
+    // One global table now maps the noise values in all 120 sampled cells.
     check_digest(
         "EQ",
         eq.finalize(),
-        "7a0e20b742341f2f46fd91ea7ed65b86a1ad2852fbd0c425df51dadfb67e07f9",
+        "5e699052bfe6ac212cce288a7b61210ba1c439834951974eae2ffec1de7fd42f",
     );
 }

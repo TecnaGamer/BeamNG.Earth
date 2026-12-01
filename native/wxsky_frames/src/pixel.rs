@@ -1,5 +1,11 @@
 use crate::{Error, Result};
 
+mod noise;
+
+#[cfg(test)]
+#[path = "../tools/generate_eq.rs"]
+mod generate_eq;
+
 pub const MISSING: u8 = 255;
 
 fn fraction_or_missing(value: u8) -> bool {
@@ -57,17 +63,10 @@ pub fn satellite_quality(satellite: u8, quality: u8) -> Result<u8> {
     Ok(satellite | (quality << 3))
 }
 
-fn mix(mut value: u32) -> u32 {
-    value ^= value >> 16;
-    value = value.wrapping_mul(0x7feb_352d);
-    value ^= value >> 15;
-    value = value.wrapping_mul(0x846c_a68b);
-    value ^ (value >> 16)
-}
-
 pub const DITHER_ROWS: i32 = 10;
 pub const DITHER_COLS: i32 = 25;
 const DITHER_SAMPLES: usize = (DITHER_ROWS * DITHER_COLS) as usize;
+static EQ: &[u8; noise::EQ_BINS] = include_bytes!("pixel/eq.bin");
 
 /// Noise lattice spacing in world samples. CF1 maps its cloud types to these scales.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -78,52 +77,26 @@ pub enum DitherScale {
     Stratus = 32,
 }
 
-fn value_noise(row: i64, col: i64, scale: i64) -> u32 {
-    let corner_row = row.div_euclid(scale) as u32;
-    let corner_col = col.div_euclid(scale) as u32;
-    let dy = row.rem_euclid(scale) as u64;
-    let dx = col.rem_euclid(scale) as u64;
-    let span = scale as u64;
-    let corner = |r, c| u64::from(mix(r ^ mix(c ^ 0xa511_e9b3)));
-    let east = corner_col.wrapping_add(1);
-    let south = corner_row.wrapping_add(1);
-    let north_value = (span - dx) * corner(corner_row, corner_col) + dx * corner(corner_row, east);
-    let south_value = (span - dx) * corner(south, corner_col) + dx * corner(south, east);
-    let area = span * span;
-    (((span - dy) * north_value + dy * south_value + area / 2) / area) as u32
+fn equalised_rank(row: i64, col: i64, scale: DitherScale) -> u8 {
+    EQ[noise::bin(noise::value_noise(row, col, scale as i64))]
 }
 
-/// Row-major equalised noise ranks for the aligned cell containing (row, col).
-/// Pass canonical world lattice coordinates so longitude aliases agree.
-/// Each rank occurs once, so exactly f samples are cloudy for a known fraction f.
+/// Equalised noise rank (0..=249) at a canonical world-lattice sample.
+/// Cloud is placed where the rank is less than the measured fraction (0..=250).
+pub fn equalised_noise_rank(row: i32, col: i32, scale: DitherScale) -> u8 {
+    equalised_rank(i64::from(row), i64::from(col), scale)
+}
+
+/// Row-major samples of the same global rank field in the containing 10 × 25 cell.
 pub fn dither_ranks(row: i32, col: i32, scale: DitherScale) -> [u8; DITHER_SAMPLES] {
     let (row, col) = (i64::from(row), i64::from(col));
     let (rows, cols) = (i64::from(DITHER_ROWS), i64::from(DITHER_COLS));
     let origin_row = row.div_euclid(rows) * rows;
     let origin_col = col.div_euclid(cols) * cols;
-    // The cell's empirical CDF is the equaliser. Break ties by sample index
-    // so even repeated noise values receive one rank per covered sample.
-    let mut samples: [(u32, usize); DITHER_SAMPLES] = core::array::from_fn(|index| {
-        let index_in_cell = index as i64;
-        let noise = value_noise(
-            origin_row + index_in_cell / cols,
-            origin_col + index_in_cell % cols,
-            scale as i64,
-        );
-        (noise, index)
-    });
-    samples.sort_unstable();
-    let mut ranks = [0; DITHER_SAMPLES];
-    for (rank, (_, index)) in samples.into_iter().enumerate() {
-        ranks[index] = rank as u8;
-    }
-    ranks
-}
-
-/// Equalised noise rank at a single world sample. Cloud is placed where rank < f.
-pub fn dither_rank(row: i32, col: i32, scale: DitherScale) -> u8 {
-    let index = row.rem_euclid(DITHER_ROWS) * DITHER_COLS + col.rem_euclid(DITHER_COLS);
-    dither_ranks(row, col, scale)[index as usize]
+    core::array::from_fn(|index| {
+        let index = index as i64;
+        equalised_rank(origin_row + index / cols, origin_col + index % cols, scale)
+    })
 }
 
 mod sealed {
@@ -245,7 +218,17 @@ impl Pixel for CldPixel {
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
+
     use super::*;
+
+    #[test]
+    fn global_eq_table_matches_integer_generator_and_sha256() {
+        let expected = "7ae9916a562b82b50441ae3511ead626a70fc4bc52c80e76a023f263181f6d30";
+        let regenerated = generate_eq::generate_eq();
+        assert_eq!(format!("{:x}", Sha256::digest(regenerated)), expected);
+        assert_eq!(format!("{:x}", Sha256::digest(EQ)), expected);
+    }
 
     #[test]
     fn fraction_and_top_rounding() {

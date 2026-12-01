@@ -13,9 +13,9 @@ pub use frame::{
     MAX_FILE_BYTES, TILE_PIXELS,
 };
 pub use pixel::{
-    classification, dither_rank, dither_ranks, model_flags, quantize_fraction, quantize_top,
-    satellite_quality, CldPixel, DitherScale, ModPixel, Phase, Pixel, DITHER_COLS, DITHER_ROWS,
-    MISSING,
+    classification, dither_ranks, equalised_noise_rank, model_flags, quantize_fraction,
+    quantize_top, satellite_quality, CldPixel, DitherScale, ModPixel, Phase, Pixel, DITHER_COLS,
+    DITHER_ROWS, MISSING,
 };
 pub use signature::{open_envelope, EnvelopeKind, SignatureVerifier, StrictEd25519};
 

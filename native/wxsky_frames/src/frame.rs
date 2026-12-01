@@ -45,6 +45,7 @@ pub struct Header {
     pub domain: u8,
     pub bucket: u32,
     /// Nonzero and at or before the MOD1 valid hour. Zero for CLD1.
+    /// The consumer's index policy governs run freshness and forecast lead-time limits.
     pub run_init_unix: u32,
     pub grid: Grid,
 }
