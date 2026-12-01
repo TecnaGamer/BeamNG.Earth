@@ -24,7 +24,31 @@ INDEX_MAX = 64 << 10
 HOLD_HOURS = 24
 GET_S = 5.0
 RETRY_S = 30.0
-DECODED_MAX = 8
+DECODED_MAX = 48
+DECODED_BYTES_MAX = 128 << 20
+SHARD_BYTES_PER_S = 100_000
+
+
+class NativePanic(RuntimeError):
+    pass
+
+
+class ShardIntegrityError(ValueError):
+    pass
+
+
+class ShardSchemaError(ValueError):
+    pass
+
+
+def native_call(fn, *args):
+    try:
+        return fn(*args)
+    except BaseException as e:
+        # PyO3 panics bypass Exception. Let cancellation, interrupts and exits propagate.
+        if any(cls.__name__ == "PanicException" and cls.__module__ == "pyo3_runtime" for cls in type(e).__mro__):
+            raise NativePanic(str(e)) from e
+        raise
 
 
 def _read(path, limit):
@@ -52,17 +76,21 @@ def open_pack(net, cache_dir, *, clock=time.time):
         return None
     try:
         if override and not re.fullmatch(r"v[0-9]+", override):
-            local = Path(override).expanduser().resolve()
+            local = Path(override).expanduser()
+            if override.lower() in ("on", "1", "true") or not (local / "index.json").is_file():
+                raise ValueError(f"BNGE_SNOWPACK={override!r} needs a version or a directory containing index.json")
+            local = local.resolve()
             version = VERSION
         else:
-            version = override or cdn.snowpack_version(cache_dir)
+            version = override or cdn.snowpack_version(net, cache_dir)
         if version is None:
             return None
         if version != VERSION:
             raise ValueError("unsupported configured version")
         fast.require(NATIVE, "the snow pack")
-        if getattr(fast._ef, "SNOWPACK_FORMAT", None) != 1 or not hasattr(getattr(fast._ef, "SnowShard", None),
-                                                                         "road_levels"):
+        shard_type = getattr(fast._ef, "SnowShard", None)
+        if getattr(fast._ef, "SNOWPACK_FORMAT", None) != 1 or not all(
+                hasattr(shard_type, name) for name in ("point", "road_levels")):
             raise ValueError("missing v1 replay bindings")
         pack = Pack(net, cache_dir, local, cdn.CDN_BASE, clock)
         return pack if pack.pin(cache_dir) else None
@@ -82,6 +110,8 @@ class Pack:
         self.cache = Path(cache_dir) / "snowpack" / VERSION / self.namespace
         self.lock = threading.Lock()
         self.decoded = OrderedDict()
+        self.decoded_bytes = 0
+        self.home = None
         self.failed = {}
         self.inflight = {}
         self.warned = set()
@@ -93,10 +123,10 @@ class Pack:
             self.warned.add(file)
         log.warning("snow pack %s: %s", file, error)
 
-    def _get(self, rel, limit, kind):
+    def _get(self, rel, limit, kind, *, timeout=GET_S):
         if self.local is not None:
             return _read(self.local / rel, limit)
-        with netfetch.stale_ok(), netfetch.request_window(time.monotonic() + GET_S, threading.Event()):
+        with netfetch.stale_ok(), netfetch.request_window(time.monotonic() + timeout, threading.Event()):
             return self.net.get(f"{self.base}/{rel}", kind=kind, lane="snowpack", max_bytes=limit).body
 
     def _save(self, path, data):
@@ -109,10 +139,10 @@ class Pack:
     def _index(self, cached=False):
         try:
             data = _read(self.cache / "index.json", INDEX_MAX) if cached else self._get("index.json", INDEX_MAX, "demand")
-            return data, self.ef.snowpack_index(data)
+            return data, native_call(self.ef.snowpack_index, data)
         except (FileNotFoundError, netfetch.Offline):
             pass
-        except (OSError, ValueError, netfetch.RequestCancelled) as e:
+        except (OSError, ValueError, NativePanic, netfetch.RequestCancelled) as e:
             self._warn("index.json", e)
         return None, ()
 
@@ -123,20 +153,20 @@ class Pack:
         if self.local is None:
             try:
                 data = _read(path, size)
-                return self.ef.snowpack_manifest(data, entry)
+                return native_call(self.ef.snowpack_manifest, data, entry)
             except FileNotFoundError:
                 pass
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, NativePanic) as e:
                 self._warn(rel, e)
         if cache_only:
             return None
         try:
             data = self._get(rel, size, "demand")
-            manifest = self.ef.snowpack_manifest(data, entry)
+            manifest = native_call(self.ef.snowpack_manifest, data, entry)
             if self.local is None:
                 self._save(path, data)
             return manifest
-        except (OSError, ValueError, netfetch.RequestCancelled) as e:
+        except (OSError, ValueError, NativePanic, netfetch.RequestCancelled) as e:
             self._warn(rel, e)
             return None
 
@@ -147,28 +177,22 @@ class Pack:
         def decide():
             now = int(self.clock() // 3600)
             data, fresh = (None, ()) if offline else self._index()
-            entry = next((e for e in reversed(fresh) if e[1] <= now < e[1] + e[2]), None)
-            if entry is not None:
-                manifest = self._manifest(entry)
-                if manifest is not None:
-                    verified[entry] = manifest
-                    if self.local is None:
-                        self._save(self.cache / "index.json", data)
-                    return _pin_text(entry)
-            # A local export is already on disk. For HTTPS, an older build must already be cached.
-            _, cached = (None, fresh) if self.local is not None else self._index(cached=True)
-            eligible = (e for e in cached if e != entry and e[1] <= now < e[1] + e[2] + HOLD_HOURS)
-            for candidate in sorted(eligible, key=lambda e: (now < e[1] + e[2], e[1]), reverse=True):
-                manifest = self._manifest(candidate, cache_only=self.local is None)
+            _, cached = (None, ()) if self.local is not None else self._index(cached=True)
+            entries = dict.fromkeys((*fresh, *cached))
+            eligible = (e for e in entries if e[1] <= now < e[1] + e[2] + HOLD_HOURS)
+            for candidate in sorted(eligible, key=lambda e: (now < e[1] + e[2], e[1], e in fresh), reverse=True):
+                manifest = self._manifest(candidate, cache_only=offline)
                 if manifest is not None:
                     verified[candidate] = manifest
+                    if self.local is None and candidate in fresh:
+                        self._save(self.cache / "index.json", data)
                     return _pin_text(candidate)
             return None
 
         body, _ = pagesdata.session_take(cache_dir, f"snowpack|{self.namespace}", decide, who="snowpack")
         if body is None:
             return False
-        (entry,) = self.ef.snowpack_index(body.encode("utf-8"))
+        (entry,) = native_call(self.ef.snowpack_index, body.encode("utf-8"))
         manifest = verified.get(entry)
         if manifest is None:
             manifest = self._manifest(entry, cache_only=offline)
@@ -190,6 +214,26 @@ class Pack:
         with self.lock:
             return self.failed.get(key, 0) != float("inf")
 
+    def pin_home(self, key):
+        with self.lock:
+            self.home = key
+
+    def _remember(self, key, shard):
+        size = getattr(shard, "decoded_bytes", None)
+        if size is None:
+            # Earlier 679 builds lack the allocation count. Charge a conservative per-cell maximum.
+            size = 1024 + len(shard.cells()) * (4096 + 40 * (576 + 42 * 6))
+        if size > DECODED_BYTES_MAX:
+            return
+        self.decoded[key] = shard, size
+        self.decoded_bytes += size
+        while len(self.decoded) > DECODED_MAX or self.decoded_bytes > DECODED_BYTES_MAX:
+            evict = next((k for k in self.decoded if k != self.home), None)
+            if evict is None:
+                break
+            _, size = self.decoded.pop(evict)
+            self.decoded_bytes -= size
+
     def shard(self, key, kind="demand"):
         ref = self.refs.get(key)
         if ref is None:
@@ -198,7 +242,7 @@ class Pack:
             with self.lock:
                 if key in self.decoded:
                     self.decoded.move_to_end(key)
-                    return self.decoded[key]
+                    return self.decoded[key][0]
                 if self.failed.get(key, 0) > time.monotonic():
                     return None
                 event = self.inflight.get(key)
@@ -211,38 +255,56 @@ class Pack:
         try:
             shard = self._load_shard(ref, kind)
             return shard
-        except (ValueError, netfetch.TooLarge) as e:
+        except ShardSchemaError as e:
             retry = float("inf")
             self._warn(key, e)
-        except (OSError, netfetch.RequestCancelled) as e:
+        except (OSError, ValueError, NativePanic, netfetch.RequestCancelled) as e:
             self._warn(key, e)
         finally:
             with self.lock:
-                if shard is None:
-                    self.failed[key] = time.monotonic() + retry
-                else:
-                    self.failed.pop(key, None)
-                    self.decoded[key] = shard
-                    while len(self.decoded) > DECODED_MAX:
-                        self.decoded.popitem(last=False)
-                self.inflight.pop(key).set()
+                try:
+                    if shard is None:
+                        self.failed[key] = time.monotonic() + retry
+                    else:
+                        self.failed.pop(key, None)
+                        self._remember(key, shard)
+                finally:
+                    self.inflight.pop(key).set()
         return None
 
     def _load_shard(self, ref, kind):
         x, y, size, digest = ref
         rel = f"{self.build}/{x}/{y}.bsp"
         path = self.cache / self.build / str(x) / f"{y}-{digest}.bsp"
+
+        def decode(data):
+            if len(data) != size or hashlib.sha256(data).hexdigest() != digest:
+                raise ShardIntegrityError("shard SHA-256 or size not the manifest's")
+            try:
+                return native_call(self.ef.snowpack_shard, data, *ref, self.h0, self.hours)
+            except ValueError as e:
+                raise ShardSchemaError(str(e)) from e
+
         if self.local is None:
             try:
-                return self.ef.snowpack_shard(_read(path, size), *ref, self.h0, self.hours)
+                return decode(_read(path, size))
             except FileNotFoundError:
                 pass
-            except (ValueError, OSError) as e:
-                self._warn((x, y), e)
+            except ShardSchemaError:
+                raise
+            except (ValueError, OSError):
+                if getattr(self.net, "offline_flag", False):
+                    raise
             if getattr(self.net, "offline_flag", False):
                 return None
-        data = self._get(rel, size, kind)
-        shard = self.ef.snowpack_shard(data, *ref, self.h0, self.hours)
-        if self.local is None:
-            self._save(path, data)
-        return shard
+        for attempt in range(2):
+            try:
+                data = self._get(rel, size, kind, timeout=GET_S + size / SHARD_BYTES_PER_S)
+                shard = decode(data)
+            except ShardIntegrityError:
+                if attempt == 0:
+                    continue
+                raise
+            if self.local is None:
+                self._save(path, data)
+            return shard

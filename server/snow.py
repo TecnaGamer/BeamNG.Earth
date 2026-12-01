@@ -14,6 +14,7 @@ Neither set: no service, no tracker work, no message (the server's output is the
 
 Never in plans, cell facts or the decision archives (revisit.NOT_SWITCHES has both): the state is live.
 """
+import asyncio
 import logging
 import math
 import os
@@ -50,6 +51,7 @@ RETRY_S = 300.0             # ... or after a failed fetch: at most this long, ..
 RETRY_FAST_S = 15.0         # ... from this, doubling (netfetch's background requests: one per 10 s, dropped while a
                             # teleport loads: Pikes Peak's first state waited the whole 300 s, 2026-11-27)
 TIMEOUT_S = weather.TIMEOUT_S
+PACK_ANCHOR_WAIT_S = 1.0
 # A teleport: the player this far from its last pose AND from the place of the shared table (its state's site): the
 # table is that other place's, dropped until this place's state is in (no snow rather than another place's snow: Valdez,
 # Alaska's deep snow drawn over Pikes Peak for 5 min, 2026-11-27). A rebase or a short hop keeps it.
@@ -288,21 +290,17 @@ def make(dem, net, cache_dir, pack):
     """The runtime snow source. Wet roads and explicit presets also work on their own."""
     if not ON:
         return None
+    import snowcover
+
     field = None
-    winter = WINTER
-    if winter and MODE == "real":
+    if WINTER and snowcover.ON:
         import snowfield
         if pack is not None:
             field = snowfield.PackField(pack)
         elif snowfield.ON:
             field = snowfield.make(dem, net, cache_dir)
-        else:
-            import roadstate
-            winter = bool(roadstate.enabled() and roadstate.FIELD)
-            if not winter and not WET_ROADS:
-                return None
     return Service(fetch=lambda lat, lon, past, ahead: weather.fetch_hourly(lat, lon, past, ahead, net=net),
-                   relief=lambda lat, lon: cell_relief(dem, lat, lon), field=field, pack=pack, winter=winter)
+                   relief=lambda lat, lon: cell_relief(dem, lat, lon), field=field, pack=pack)
 
 
 class Service:
@@ -479,10 +477,20 @@ class Service:
         return True
 
     async def prepare_pack(self, conn, lat, lon):
-        if self.field is None:
+        field = self.field
+        if field is None:
             return
-        staged = await conn.loop.run_in_executor(None, self.field.anchor, lat, lon)
-        Service._publish(conn.s, self.field, staged)
+        field.pin_home(lat, lon)
+
+        async def load():
+            try:
+                staged = await conn.loop.run_in_executor(None, field.anchor, lat, lon)
+                Service._publish(conn.s, field, staged)
+            except Exception:
+                log.exception("snow pack anchor at %.3f, %.3f", lat, lon)
+
+        task = conn.loop.create_task(load())
+        await asyncio.wait({task}, timeout=PACK_ANCHOR_WAIT_S)
         self.field_tick(conn, lat, lon)
 
     def field_tick(self, conn, lat, lon, arrived=False):
@@ -493,6 +501,8 @@ class Service:
         f = self.field
         if f is None or self.field_busy or not (arrived or f.due(lat, lon)):
             return
+        if self.pack is not None:
+            f.pin_home(lat, lon)
         self.field_busy = True
         loop, server = conn.loop, conn.s
 
@@ -658,20 +668,31 @@ class Service:
 
     def _pack_message(self, lat, lon, z_site, raw):
         import snowfield
+        from snowpack import NativePanic, native_call
+
         pack = self.pack
         hour = pack.hour()
         cell = snowfield.pack_cell_of(lat, lon)
         key = pack.shard_of(*cell)
         shard = pack.shard(key, "urgent") if hour is not None else None
-        info = shard.info(*cell) if shard is not None else None
-        if info is None:
+        pending = hour is not None and key in pack.refs and shard is None and pack.retryable(key)
+        point = None
+        if shard is not None:
+            try:
+                info = native_call(shard.info, *cell)
+                if info is not None:
+                    point = native_call(shard.point, *cell, hour, int(z_site))
+            except NativePanic as e:
+                log.warning("snow pack point for shard %s: %s", key, e)
+                pending = True
+        if point is None:
             g, roads, t, z_cell, regime = [0] * 12, [[0] * 8] * 10, 0, 0, 0
         else:
             t, z_cell, regime = (pack.h0 + hour) * 3600, info[0], info[5]
-            g, roads = shard.point(*cell, hour, int(z_site))
+            g, roads = point
         if raw is not None:
             raw["site"] = (float(lat), float(lon), int(z_site))
-            raw["pack_pending"] = hour is not None and key in pack.refs and shard is None and pack.retryable(key)
+            raw["pack_pending"] = pending
         return _message_parts(g, roads, [], [], t, lat, lon, z_site, z_cell, regime, "pack", raw, True, None)
 
     def _synth_message(self, lat, lon, z_site, prev_bin, raw):

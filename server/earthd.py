@@ -10748,8 +10748,6 @@ class Connection:
             # until the map closes; a first block here was built at the clamped car spot, neither the car's nor the
             # view's ground, and took 13 s of a fresh place (Milan) before anything could be drawn
             t0 = time.perf_counter()
-            if snow is not None and snow.pack is not None:
-                await snow.prepare_pack(self, lat, lon)
             anchor = self.s.new_anchor(lat, lon)
             # (its height quantum without the survey: no block is ever driven on in this frame (the car goes back to
             # its own, 'carback'; Drive here is a teleport, a new anchor), and every far tile waited on the survey's
@@ -10795,7 +10793,7 @@ class Connection:
         anchor = self.s.new_anchor(lat, lon)
         anchor.ramp = teleport
         self.preparing_aid = anchor.id
-        if snow is not None and snow.pack is not None:
+        if msg.get("purpose") != "view" and snow is not None and snow.pack is not None:
             await snow.prepare_pack(self, lat, lon)
         if getattr(self, "road_geo", False) and getattr(self, "swap_gen", False) and Server.stale_allowed(self.s):
             # (its last version shown while this one is built, when this one has no first block yet: stale_run)
@@ -12796,7 +12794,7 @@ async def main_async(args, restart=None):
     if server.snow is not None:
         log.info("road surface state %s (winter %s, wet roads %s)", snowmod.MODE, snowmod.WINTER, snowmod.WET_ROADS)
         import roadstate as roadstatemod
-        if server.snow.winter and roadstatemod.enabled():   # (L1: snow and wet look per road geotile)
+        if roadstatemod.enabled():      # (the local road state L1: the road skins' snow and wet look per road geotile)
             server.roadstate = roadstatemod.RoadState(server.snow, server.dem, surface=server.surface)
             log.info("local road state on (field %s)", roadstatemod.FIELD or "real")
     if late_pool is not None:

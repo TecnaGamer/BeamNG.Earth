@@ -1,10 +1,13 @@
 """Exercise the BSNP reader through the earthfast Python bindings."""
+import asyncio
 import hashlib
 import json
 import os
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,6 +15,8 @@ from unittest.mock import patch
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 import fast
+import cdn
+import netfetch
 import pagesdata
 import revisit
 import roadstate
@@ -31,6 +36,7 @@ MISSING_BINDINGS.extend(f"SnowShard.{name}" for name in ("point", "road_levels")
 class RequiredSnowpackTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("BNE_REQUIRE_SNOWPACK") == "1", "set BNE_REQUIRE_SNOWPACK=1 to require bindings")
     def test_bindings_present(self):
+        self.assertGreaterEqual(getattr(fast._ef, "VERSION", 0), snowpack.NATIVE)
         self.assertEqual(MISSING_BINDINGS, [], "required earthfast snowpack bindings are missing")
 
 
@@ -111,22 +117,73 @@ class OffTest(unittest.TestCase):
     def test_absent_and_disabled_switches_make_no_requests(self):
         with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ), \
                 patch.multiple(snow, ON=True, WINTER=True, MODE="real", WET_ROADS=False), \
-                patch.multiple(snowfield, ON=False), patch.object(roadstate, "FIELD", None):
+                patch.multiple(snowcover, ON=True, _provider=None, _provider_climate=False), \
+                patch.multiple(snowfield, ON=False), patch.object(roadstate, "FIELD", None), \
+                patch.object(snow.weather, "fetch_hourly") as hourly:
             os.environ.pop("BNGE_SNOWPACK", None)
-            def unexpected(*args, **kwargs):
-                self.fail("the disabled snow sources made a request")
 
-            net = SimpleNamespace(get=unexpected)
+            def get(url, **kwargs):
+                self.assertEqual(url, cdn.SWITCH_URL)
+                return SimpleNamespace(body=b"{}")
+
+            net = SimpleNamespace(get=get)
             self.assertIsNone(snow.load_pack(net, cache))
             switch = Path(cache) / "cdn" / "cdn.json"
-            switch.parent.mkdir()
             for setting in ({}, {"snowpack": {"enabled": False, "version": "v1"}}):
                 switch.write_text(json.dumps(setting), encoding="utf-8")
                 self.assertIsNone(snow.load_pack(net, cache))
-                self.assertIsNone(snow.make(None, net, cache, None))
+                svc = snow.make(None, net, cache, None)
+                self.assertTrue(svc.winter)
+                self.assertEqual(svc.window, snow.WINDOW_WINTER)
+                self.assertIsNone(svc.field)
                 self.assertFalse((Path(cache) / "snowpack").exists())
+            hourly.assert_not_called()
+            self.assertIs(svc.fetch(10, 20, *svc.window), hourly.return_value)
+            hourly.assert_called_once_with(10, 20, *snow.WINDOW_WINTER, net=net)
             self.assertIn("BNGE_SNOWPACK", revisit.NOT_SWITCHES)
             self.assertFalse(revisit.keyed_env("BNGE_SNOWPACK"))
+
+    def test_stale_cdn_switch_is_refreshed_before_opening_pack(self):
+        with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ, {"BNGE_SNOWPACK": ""}), \
+                patch.dict(cdn._refresh, {"backoff": netfetch.Backoff(1, 5)}):
+            switch = Path(cache) / "cdn" / "cdn.json"
+            switch.parent.mkdir()
+            switch.write_text('{"snowpack":{"enabled":true,"version":"v1"}}', encoding="utf-8")
+            stale = time.time() - cdn.SWITCH_TTL_S - 1
+            os.utime(switch, (stale, stale))
+            requested = []
+
+            def get(url, **kwargs):
+                requested.append(url)
+                return SimpleNamespace(body=b'{"snowpack":{"enabled":false}}')
+
+            self.assertIsNone(snowpack.open_pack(SimpleNamespace(get=get), cache))
+            self.assertEqual(requested, [cdn.SWITCH_URL])
+
+    def test_wet_only_l1_remains_available(self):
+        from unittest.mock import Mock
+
+        with patch.multiple(snow, ON=True, WINTER=False, MODE="real", WET_ROADS=True), \
+                patch.multiple(roadstate, SWITCH=True, FIELD=None), patch.dict(os.environ, {"BNGE_SNOWPACK": "off"}):
+            self.assertIsNone(snow.load_pack(None, "."))
+            self.assertTrue(roadstate.enabled())
+            svc = snow.make(None, None, ".", None)
+            self.assertFalse(svc.winter)
+            self.assertEqual(svc.window, snow.WINDOW_WET)
+            state = roadstate.RoadState(svc, None)
+            state._forcing = Mock(return_value=(None, 1, 0, 0, 0, "hour", True))
+            site = ((10, 20), 0, 1, 0)
+            native = SimpleNamespace(roadstate_eval=Mock(return_value=[([1, 2], [2, 1], 8)]))
+            with patch.object(roadstate, "_ef", return_value=native):
+                self.assertEqual(state._outputs({(0, 0): site}, 3600), {site: ([0, 0], [0, 0], 8)})
+
+    def test_boolean_overrides_warn_instead_of_selecting_a_pack(self):
+        with tempfile.TemporaryDirectory() as cache:
+            for override in ("on", "1", "true"):
+                with self.subTest(override=override), patch.dict(os.environ, {"BNGE_SNOWPACK": override}), \
+                        self.assertLogs(snowpack.log, "WARNING") as logged:
+                    self.assertIsNone(snowpack.open_pack(None, cache))
+                self.assertIn("directory containing index.json", logged.output[0])
 
     def test_unsupported_configured_version_logs_once(self):
         with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ, {"BNGE_SNOWPACK": "v2"}), \
@@ -138,6 +195,10 @@ class OffTest(unittest.TestCase):
         import experimental
         self.assertEqual(experimental.env_for({"expWinter": True, "expLocalSnow": True})["BNE_LOCAL_WEATHER"],
                          "snowfield=om")
+        for spelling in ("snowfield=om", "snowfield"):
+            subprocess.run([sys.executable, "-c", "import snowfield; assert snowfield.ON"],
+                           cwd=Path(__file__).resolve().parents[2],
+                           env={**os.environ, "BNE_LOCAL_WEATHER": spelling}, check=True)
 
     def test_planning_imports_do_not_load_pack_reader(self):
         code = ("import sys; import plancache, decisions, mapdata; "
@@ -306,6 +367,147 @@ class ReaderTest(unittest.TestCase):
             self.assertIsNone(pack.shard((x, y), "urgent"))
         self.assertEqual(len(logged.records), 1)
         self.assertIn("shard SHA-256", logged.output[0])
+
+    def test_shard_integrity_retries_and_verified_schema_is_permanent(self):
+        pack = self.open()
+        key = self.ref[:2]
+        corrupt = b"X" + self.file[1:]
+        with patch.object(pack, "_get", side_effect=(corrupt, self.file)) as get:
+            self.assertIsNotNone(pack.shard(key))
+            self.assertEqual(get.call_count, 2)
+            self.assertAlmostEqual(get.call_args.kwargs["timeout"], 5 + len(self.file) / 100_000)
+
+        pagesdata.start_session(self.cache)
+        pack = self.open()
+        with patch.object(pack, "_get", return_value=corrupt) as get, self.assertLogs(snowpack.log, "WARNING"):
+            self.assertIsNone(pack.shard(key))
+            self.assertEqual(get.call_count, 2)
+            self.assertTrue(pack.retryable(key))
+
+        pack.failed.clear()
+        pack.refs[key] = (*self.ref[:3], hashlib.sha256(corrupt).hexdigest())
+        with patch.object(pack, "_get", return_value=corrupt) as get, self.assertLogs(snowpack.log, "WARNING"):
+            pack.warned.clear()
+            self.assertIsNone(pack.shard(key))
+            self.assertIsNone(pack.shard(key))
+            self.assertEqual(get.call_count, 1)
+            self.assertFalse(pack.retryable(key))
+
+    def test_binding_panic_releases_shard_waiters(self):
+        panic = type("PanicException", (BaseException,), {"__module__": "pyo3_runtime"})
+        pack = self.open()
+        pack.ef = SimpleNamespace(snowpack_shard=lambda *args: self.raise_error(panic("injected panic")))
+        key = self.ref[:2]
+        with self.assertLogs(snowpack.log, "WARNING") as logged:
+            self.assertIsNone(pack.shard(key))
+        self.assertIn("injected panic", logged.output[0])
+        self.assertTrue(pack.retryable(key))
+        self.assertEqual(pack.inflight, {})
+        with self.assertRaises(KeyboardInterrupt):
+            snowpack.native_call(self.raise_error, KeyboardInterrupt())
+
+    @staticmethod
+    def raise_error(error):
+        raise error
+
+    def test_online_hold_fetches_manifest_from_fresh_or_saved_index(self):
+        resources = {"index.json": self.index, f"{self.entry[0]}/manifest.json": self.manifest}
+        requested = []
+
+        def get(url, **kwargs):
+            rel = url.split("/snowpack/v1/")[1]
+            requested.append(rel)
+            return SimpleNamespace(body=resources[rel])
+
+        self.net = SimpleNamespace(get=get)
+        self.now = (self.h0 + self.hours + 12) * 3600
+        with patch.dict(os.environ, {"BNGE_SNOWPACK": "v1"}):
+            pack = self.open()
+            self.assertEqual(pack.hour(), self.hours - 1)
+            self.assertEqual(requested, list(resources))
+            (pack.cache / pack.build / f"{self.entry[-1]}.json").unlink()
+            requested.clear()
+            resources["index.json"] = b'{"format":"bsnp","version":1,"builds":[]}'
+            pagesdata.start_session(self.cache)
+            pack = self.open()
+            self.assertEqual(pack.hour(), self.hours - 1)
+            self.assertEqual(requested, list(resources))
+
+    def test_decoded_cache_bounds_keep_pinned_home(self):
+        pack = self.open()
+        home = self.ref[:2]
+        pack.pin_home(home)
+        shard = pack.shard(home)
+        self.assertGreater(shard.decoded_bytes, len(self.file))
+        fake = SimpleNamespace(decoded_bytes=shard.decoded_bytes)
+        with pack.lock:
+            for x in range(50):
+                pack._remember((x, 0), fake)
+        self.assertEqual(len(pack.decoded), 48)
+        self.assertIs(pack.shard(home), shard)
+        with pack.lock, patch.object(snowpack, "DECODED_BYTES_MAX", 2 * fake.decoded_bytes):
+            pack._remember((0, 1), fake)
+        self.assertEqual(set(pack.decoded), {home, (0, 1)})
+        self.assertEqual(pack.decoded_bytes, 2 * fake.decoded_bytes)
+
+    def test_pack_hour_roll_keeps_far_cells_until_replacement(self):
+        lat, lon = self.point((1144, 219))
+        pack = self.open()
+        field = snowfield.PackField(pack)
+        near, far = (71, 13), (71, 14)
+        near_cell, far_cell = (1144, 219), (1144, 224)
+        pack.refs = dict.fromkeys((near, far))
+        finished = True
+        read = []
+
+        def read_tables(key, hour, kind):
+            read.append((key, hour))
+            cell = near_cell if key == near else far_cell
+            return {cell: hour} if key == near or finished else None
+
+        with patch.object(field, "_read", side_effect=read_tables):
+            field.publish(field.update(lat, lon, "near"))
+            field.publish(field.update(lat, lon, "far"))
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 20, far_cell: 20})
+            self.now += 3600
+            self.assertEqual(field.publish(field.update(lat, lon, "near")), [near_cell])
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 20})
+            finished = False
+            self.assertEqual(field.publish(field.update(lat, lon, "far")), [])
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 20})
+            finished = True
+            with patch.object(snowfield, "PACK_RETRY_S", 0), patch.object(time, "monotonic", return_value=float("inf")):
+                self.assertEqual(field.publish(field.update(lat, lon, "far")), [far_cell])
+            self.assertEqual(field.snapshot[2].cells, {near_cell: 21, far_cell: 21})
+        self.assertEqual(read, [(near, 20), (far, 20), (near, 21), (far, 21), (far, 21)])
+
+    def test_anchor_wait_is_bounded_and_late_tables_still_invalidate(self):
+        pack = self.open()
+        svc = snow.make(None, self.net, self.cache, pack)
+        lat, lon = self.point((1144, 219))
+        release = threading.Event()
+        original = svc.field.anchor
+
+        def blocked(*args):
+            if not release.wait(3):
+                raise AssertionError("anchor worker did not resume")
+            return original(*args)
+
+        async def check():
+            changed = asyncio.Event()
+            server = SimpleNamespace(snow_changed=lambda **kw: changed.set())
+            conn = SimpleNamespace(loop=asyncio.get_running_loop(), s=server)
+            with patch.object(svc.field, "anchor", side_effect=blocked), patch.object(svc, "field_tick"), \
+                    patch.object(snow, "PACK_ANCHOR_WAIT_S", 0.01):
+                try:
+                    await asyncio.wait_for(svc.prepare_pack(conn, lat, lon), timeout=0.5)
+                    self.assertFalse(changed.is_set())
+                finally:
+                    release.set()
+                await asyncio.wait_for(changed.wait(), timeout=1)
+            self.assertEqual(pack.home, self.ref[:2])
+
+        asyncio.run(check())
 
     def test_index_is_bounded_and_unknown_formats_are_refused(self):
         index = self.local / "index.json"

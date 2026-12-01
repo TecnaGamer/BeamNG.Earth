@@ -32,12 +32,14 @@ RETRY_S = 30.0              # a cell whose forcing failed: asked again after thi
 
 
 def enabled():
-    """Is the local road state on (the switch, winter's roads)?"""
+    """Is local road state enabled for the active road weather source?"""
     if not SWITCH:
         return False
     import snow
     import snowroad
-    return bool(snow.WINTER and snow.MODE not in snow.PRESETS and snowroad.ON)
+    if snow.WINTER:
+        return bool(snow.MODE not in snow.PRESETS and snowroad.ON)
+    return snow.WET_ROADS
 
 
 def _ef():
@@ -75,7 +77,8 @@ class RoadState:
     def __init__(self, svc, dem, field=None, clock=None, sample=None, surface=None):
         self.svc, self.dem, self.surface = svc, dem, surface
         self.pack = getattr(svc, "pack", None)
-        self.field = None if self.pack is not None else (FIELD if field is None else (field or None))
+        self.winter = getattr(svc, "winter", True)
+        self.field = None if self.pack is not None or not self.winter else (FIELD if field is None else (field or None))
         self.clock = clock or time.monotonic
         self.sample = sample
         self.lock = threading.Lock()
@@ -275,6 +278,9 @@ class RoadState:
                 results = _ef().roadstate_eval(recs, upto, z, lat, regime, due, not self.field)
                 self.stats["evals"] += len(due)
                 for key, result in zip(due, results):
+                    if not self.winter:
+                        zero = [0] * len(result[0])
+                        result = (zero, zero, result[2])
                     site = (cell, *key)
                     outputs[site] = result
                     if complete and site in confirmed:
@@ -284,6 +290,8 @@ class RoadState:
         return outputs
 
     def _pack_outputs(self, sites, hour):
+        from snowpack import NativePanic, native_call
+
         zero = [0] * _ef().ROADSTATE_NL
         if hour is None:
             self.keys = {}
@@ -307,7 +315,11 @@ class RoadState:
                 continue
             shard_key = pack.shard_of(*cell)
             shard = pack.shard(shard_key)
-            results = shard.road_levels(*cell, hour, due) if shard is not None else None
+            try:
+                results = native_call(shard.road_levels, *cell, hour, due) if shard is not None else None
+            except NativePanic as e:
+                log.warning("snow pack road replay for shard %s: %s", shard_key, e)
+                shard, results = None, None
             if results is not None:
                 self.stats["evals"] += len(due)
             for i, key in enumerate(due):

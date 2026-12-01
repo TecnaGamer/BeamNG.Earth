@@ -61,6 +61,7 @@ pub const INDEX_MAX: usize = 64 << 10;
 pub const MANIFEST_MAX: usize = 4 << 20;
 pub const SHARD_MAX: usize = 4 << 20;
 pub const INFLATE_MAX: usize = 16 << 20;
+const WINDOW_LOG_MAX: u32 = 24;
 const BUILD_MAX: u64 = 150_000_000;
 /// Builds an index lists at most (the design keeps 28: 7 days of 4 a day).
 pub const INDEX_BUILDS_MAX: usize = 64;
@@ -320,6 +321,23 @@ fn check_state(s: &RowState) -> Result<(), String> {
     Ok(())
 }
 
+fn cap_saved_state(s: &mut RowState) {
+    for g in &mut s.ground {
+        g.swe = g.swe.min(STATE_MASS_MAX);
+        g.liquid = g.liquid.min(STATE_MASS_MAX);
+        g.age = g.age.min(STATE_COUNT_MAX);
+        g.cold = g.cold.min(STATE_COUNT_MAX);
+    }
+    for road in &mut s.roads {
+        let mut values = road_ints(road);
+        for (i, value) in values.iter_mut().enumerate() {
+            let cap = if (7..=9).contains(&i) { STATE_COUNT_MAX } else { STATE_MASS_MAX };
+            *value = (*value).min(cap);
+        }
+        *road = road_of(values);
+    }
+}
+
 fn check_date(v: u32, last: u32) -> Result<(), String> {
     if v != 0 && (ymd_day(v).is_none() || v > last) {
         return err("bad satellite day");
@@ -453,7 +471,7 @@ fn f32_of(v: i16) -> i32 {
     if v == i16::MIN { MISSING } else { v as i32 }
 }
 
-/// The shard's body (the bytes the zstd frame holds), after every check: the canonical encoding.
+/// The canonical body, with a builder diagnostic if saved state has to be capped for safe replay.
 pub fn encode_body(s: &Shard) -> Result<Vec<u8>, String> {
     check_window(s.x, s.y, s.h0, s.hours)?;
     if s.cells.is_empty() || s.cells.len() > (SHARD_CELLS as usize).pow(2) {
@@ -462,8 +480,21 @@ pub fn encode_body(s: &Shard) -> Result<Vec<u8>, String> {
     let mut out = Vec::new();
     out.extend_from_slice(&(s.cells.len() as u16).to_le_bytes());
     let mut prev: Option<(u16, u16)> = None;
-    for c in &s.cells {
-        check_cell(c, s.x, s.y, s.h0, s.hours)?;
+    for original in &s.cells {
+        let mut capped;
+        let c = match check_cell(original, s.x, s.y, s.h0, s.hours) {
+            Ok(()) => original,
+            Err(reason) => {
+                capped = original.clone();
+                for row in &mut capped.state {
+                    cap_saved_state(row);
+                }
+                check_cell(&capped, s.x, s.y, s.h0, s.hours)
+                    .map_err(|error| format!("cell ({}, {}): {error}", original.ci, original.cj))?;
+                eprintln!("snowpack: cell ({}, {}): capped saved state ({reason})", original.ci, original.cj);
+                &capped
+            }
+        };
         if prev.is_some_and(|p| p >= (c.cj, c.ci)) {
             return err("cells not sorted by (cj, ci) and unique");
         }
@@ -659,10 +690,28 @@ pub fn wrap(x: u16, y: u16, h0: u32, hours: u16, raw: &[u8], level: i32) -> Resu
     Ok(out)
 }
 
+fn check_frame_window(frame: &[u8]) -> Result<(), String> {
+    let size = match frame.get(4) {
+        // A single-segment zstd frame uses its content size as its window.
+        Some(flags) if flags & 0x20 != 0 => zstd::zstd_safe::get_frame_content_size(frame).ok().flatten(),
+        Some(_) => frame.get(5).map(|descriptor| {
+            let base = 1u64 << (10 + (descriptor >> 3));
+            base + (base / 8) * u64::from(descriptor & 7)
+        }),
+        None => None,
+    };
+    if size.is_some_and(|size| size <= 1 << WINDOW_LOG_MAX) {
+        Ok(())
+    } else {
+        err("zstd frame window exceeds the cap or is missing")
+    }
+}
+
 /// A shard file (the builder's): every check, the canonical body, zstd at `level`, at most SHARD_MAX bytes.
 pub fn encode_shard(s: &Shard, level: i32) -> Result<Vec<u8>, String> {
     let raw = encode_body(s)?;
     let out = wrap(s.x, s.y, s.h0, s.hours, &raw, level)?;
+    check_frame_window(&out[HEADER..])?;
     if out.len() > SHARD_MAX {
         return err("shard over the size cap");
     }
@@ -712,7 +761,7 @@ pub fn decode_shard_unhashed(data: &[u8], x: u16, y: u16, h0: u32, hours: u16) -
         _ => return err("zstd frame size not the header's"),
     }
     let mut d = zstd::bulk::Decompressor::new().map_err(|e| format!("snowpack: zstd: {e}"))?;
-    d.window_log_max(24).map_err(|e| format!("snowpack: zstd: {e}"))?;
+    d.window_log_max(WINDOW_LOG_MAX).map_err(|e| format!("snowpack: zstd: {e}"))?;
     let raw = d.decompress(frame, raw_len).map_err(|e| format!("snowpack: zstd: {e}"))?;
     if raw.len() != raw_len {
         return err("body shorter than declared");
@@ -1363,6 +1412,20 @@ pub mod py {
             self.s.hours
         }
 
+        /// Memory retained by this decoded shard, including the expanded hourly tables.
+        #[getter]
+        fn decoded_bytes(&self) -> usize {
+            use std::mem::size_of;
+
+            size_of::<Self>() + self.s.cells.capacity() * size_of::<Cell>() +
+                self.s.cells.iter().map(|c| {
+                    c.state.capacity() * size_of::<RowState>() +
+                        c.forcing.capacity() * size_of::<[i32; NF]>() +
+                        c.rows.capacity() * size_of::<Vec<[u8; ROW_VALS]>>() +
+                        c.rows.iter().map(|r| r.capacity() * size_of::<[u8; ROW_VALS]>()).sum::<usize>()
+                }).sum::<usize>()
+        }
+
         /// The cells present, sorted by (cj, ci): [(ci, cj)].
         fn cells(&self) -> Vec<(u16, u16)> {
             self.s.cells.iter().map(|c| (c.ci, c.cj)).collect()
@@ -1830,8 +1893,6 @@ mod tests {
         assert!(bad(&|t| { t.cells[0].rows.pop(); }));
         assert!(bad(&|t| { t.cells[0].state.pop(); }));
         assert!(bad(&|t| t.cells[0].state[0].ground[0].rho = 1001));
-        assert!(bad(&|t| t.cells[0].state[0].ground[0].age = i32::MAX));
-        assert!(bad(&|t| t.cells[0].state[0].ground[0].cold = 1_000_001));
         assert!(!bad(&|t| {
             t.cells[0].state[0].ground[0].age = 1_000_000;
             t.cells[0].state[0].ground[0].cold = 1_000_000;
@@ -1860,6 +1921,70 @@ mod tests {
         assert!(bad(&|t| t.hours = 0));
         assert!(bad(&|t| t.x = SHARDS_X));
         assert!(!bad(&|t| t.cells[0].forcing[0][snow::F_RH] = MISSING));
+    }
+
+    #[test]
+    fn saved_state_caps_and_replays_for_42_hours() {
+        let mut s = sample_shard(8, 2);
+        s.hours = 42;
+        for c in &mut s.cells {
+            c.rows.resize(42, c.rows.last().unwrap().clone());
+            let mut record = c.forcing[0];
+            record[snow::F_T2M] = -3000;
+            record[snow::F_TW] = -3000;
+            record[snow::F_TSURF] = -3000;
+            record[snow::F_PRECIP] = F_RANGE[snow::F_PRECIP].1;
+            record[snow::F_SNOWWE] = F_RANGE[snow::F_SNOWWE].1;
+            c.forcing = vec![record; 48];
+        }
+        s.cells[0].regime = 4; // Plowing transfers the road's stored snow to banks.
+        let state = &mut s.cells[0].state[0];
+        state.ground.fill(Ground {
+            swe: STATE_MASS_MAX + 1, rho: 300, liquid: STATE_MASS_MAX + 1, age: STATE_COUNT_MAX + 1,
+            cold: STATE_COUNT_MAX + 1, ..Ground::default()
+        });
+        state.roads.fill(road_of([STATE_MASS_MAX + 1; 12]));
+        assert!(check_cell(&s.cells[0], s.x, s.y, s.h0, s.hours).is_err());
+        let raw = encode_body(&s).unwrap();
+        let cells = decode_body(&raw, s.x, s.y, s.h0, s.hours).unwrap();
+        assert_eq!(cells[1], s.cells[1]);
+        let c = &cells[0];
+        assert_eq!(c.state[0].ground[0].swe, STATE_MASS_MAX);
+        assert_eq!(c.state[0].ground[0].cold, STATE_COUNT_MAX);
+        assert_eq!(c.state[0].roads[0].banks, STATE_MASS_MAX);
+        assert_eq!(c.state[0].roads[0].passes, STATE_COUNT_MAX);
+        let (ground, roads, _) = c.replay(0, 41).unwrap();
+        assert!(ground.iter().all(|g| g.swe > STATE_MASS_MAX && g.cold == STATE_COUNT_MAX + 42));
+        assert!(roads[0].banks > STATE_MASS_MAX);
+
+        let site = band_site(c.k_lo as i32 * BAND_M, c.z_cell as i32, c.lat_e2());
+        let mut steps = 0;
+        c.replay_site(&c.records(), 41, &site, |g, _, _| {
+            steps += 1;
+            assert!(g.swe > STATE_MASS_MAX);
+        });
+        assert_eq!(steps, 42);
+
+        // Replacing the first persisted SWE with its out-of-range value still fails decoding.
+        let n = c.n_rows();
+        let state_offset = 2 + 27 + n * ROW_VALS + c.rows.windows(2).map(|hours| {
+            1 + hours[0].iter().zip(&hours[1]).filter(|(a, b)| a != b).count() * (1 + ROW_VALS)
+        }).sum::<usize>();
+        let mut invalid = raw;
+        invalid[state_offset..state_offset + 4].copy_from_slice(&(STATE_MASS_MAX + 1).to_le_bytes());
+        assert!(decode_body(&invalid, s.x, s.y, s.h0, s.hours).unwrap_err().contains("ground state out of range"));
+    }
+
+    #[test]
+    fn encoder_checks_zstd_window_size() {
+        let s = sample_shard(1, 6);
+        let file = encode_shard(&s, ZSTD_LEVEL).unwrap();
+        assert!(check_frame_window(&file[HEADER..]).is_ok());
+
+        let mut header = [0x28, 0xb5, 0x2f, 0xfd, 0, ((WINDOW_LOG_MAX - 10) << 3) as u8];
+        assert!(check_frame_window(&header).is_ok());
+        header[5] += 1;
+        assert!(check_frame_window(&header).is_err());
     }
 
     #[test]

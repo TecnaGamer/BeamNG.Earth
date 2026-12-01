@@ -196,10 +196,9 @@ def lidarz_on(fetcher, cache_dir):
     return got
 
 
-def snowpack_version(cache_dir):
-    """Read the snow switch from the shared CDN snapshot prepared at startup."""
-    doc = overturepick.read_switch_file(os.path.join(cache_dir, "cdn", "cdn.json")) or {}
-    on = doc.get("snowpack")
+def snowpack_version(fetcher, cache_dir):
+    """The snow pack version enabled by the shared CDN switch."""
+    on = switch(fetcher, cache_dir).get("snowpack")
     if not isinstance(on, dict) or on.get("enabled") is not True:
         return None
     version = on.get("version")

@@ -43,7 +43,7 @@ log = logging.getLogger("earthd.snowfield")
 SWITCH = "BNE_LOCAL_WEATHER"
 PARTS = frozenset(p.strip() for p in os.environ.get("BNE_LOCAL_WEATHER", "").lower().replace(";", ",").split(",")
                   if p.strip())
-ON = "snowfield=om" in PARTS
+ON = bool(PARTS & {"snowfield=om", "snowfield"})
 NATIVE = 655
 
 CELL_DEG = 0.25
@@ -751,25 +751,33 @@ class PackField:
 
     def _read(self, key, hour, kind):
         import snowcover
+        from snowpack import NativePanic, native_call
 
         if key not in self.pack.refs:
             return {}
         shard = self.pack.shard(key, kind)
         if shard is None:
-            return None
+            return None if self.pack.retryable(key) else {}
         tables = {}
-        for cell in shard.cells():
-            rows = shard.look(*cell, hour)
-            if rows is not None:
-                tables[cell] = snowcover.Table(tuple(map(tuple, rows)), snowcover.NO_ROAD)
+        try:
+            for cell in native_call(shard.cells):
+                rows = native_call(shard.look, *cell, hour)
+                if rows is not None:
+                    tables[cell] = snowcover.Table(tuple(map(tuple, rows)), snowcover.NO_ROAD)
+        except NativePanic as e:
+            log.warning("snow pack look for shard %s: %s", key, e)
+            return None
         return tables
+
+    def pin_home(self, lat, lon):
+        self.pack.pin_home(self.pack.shard_of(*pack_cell_of(lat, lon)))
 
     def anchor(self, lat, lon):
         """Stage the anchor's shard alone, ahead of its first terrain and texture keys."""
         hour = self.pack.hour()
         key = self.pack.shard_of(*pack_cell_of(lat, lon))
-        known_hour, known, _ = self.snapshot
-        tables = {} if hour is None or (hour == known_hour and key in known) else {
+        _, known, _ = self.snapshot
+        tables = {} if hour is None or (key in known and known[key][0] == hour) else {
             key: self._read(key, hour, "urgent")}
         return hour, tables, None
 
@@ -800,15 +808,15 @@ class PackField:
             centre = math.hypot(dy * 111.2, dx * lon_scale)
             return edge, centre
 
-        known_hour, known, _ = self.snapshot
-        if known_hour != hour:
-            known = {}
+        _, known, _ = self.snapshot
         tables = {}
         keys = sorted((key != home, distance(key), key) for key in self.pack.refs)
         for _, (edge, _centre), key in keys[:PACK_VISIBLE_MAX]:
             near = edge <= NEAR_KM
             if edge <= FAR_KM and near == (ring == "near"):
-                tables[key] = known[key] if key in known else self._read(key, hour, "urgent" if key == home else "demand")
+                cached = known.get(key)
+                tables[key] = (cached[1] if cached is not None and cached[0] == hour
+                               else self._read(key, hour, "urgent" if key == home else "demand"))
         return hour, tables, (ring, want, all(t is not None for t in tables.values()))
 
     def publish(self, staged):
@@ -825,15 +833,16 @@ class PackField:
         if hour == old_hour and not tables:
             return []
         old = field.cells if field is not None else {}
-        visible = old_tables.copy() if hour == old_hour else {}
+        # At rollover each shard keeps its previous hour's tables until its replacement is ready.
+        visible = old_tables.copy() if hour is not None else {}
         for key, value in tables.items():
             if value is not None:
                 visible.pop(key, None)
-                visible[key] = value
+                visible[key] = hour, value
         # Keep a bounded number of visited shards in the visible snapshot, across teleports.
         while len(visible) > PACK_VISIBLE_MAX:
             visible.pop(next(iter(visible)))
-        cells = {cell: t for key in sorted(visible) for cell, t in visible[key].items()}
+        cells = {cell: t for key in sorted(visible) for cell, t in visible[key][1].items()}
         self.snapshot = (hour, visible, self.field_type(CELL_DEG, cells=cells) if cells else None)
         changed = [cell for cell in sorted(old.keys() | cells.keys()) if old.get(cell) != cells.get(cell)]
         # The server's invalidation prefilter uses unwrapped boxes.
