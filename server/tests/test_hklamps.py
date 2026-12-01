@@ -228,6 +228,34 @@ class SourceTest(unittest.TestCase):
         self.assertEqual(good.load(self.key).n, 0, "a cell the layer says has none is kept as that")
         self.assertTrue(self.kept(good))
 
+    def test_a_wait_that_ends_without_the_holders_records_builds_nothing(self):
+        """The saved area's download holds the cell's claim: a live tile's read (the holder less urgent than it) does not
+        wait, and fetches and writes nothing; a saved area's read waits LOCK_WAIT_S for a more urgent holder, then
+        raises Deferred (None without raise_errors). Only the claim's holder writes the cell."""
+        import xproc
+        net = Layer(self.pts)
+        src = hklamps.Source(self.dir, net)
+        lock = src.path(self.key) + ".lock"
+        os.makedirs(os.path.dirname(lock), exist_ok=True)
+        self.assertTrue(xproc.take(lock, "predownload"))
+        try:
+            self.assertIsNone(src.load(self.key, "demand"))
+            self.assertEqual(net.urls, [], "not fetched")
+            self.assertFalse(self.kept(src), "not written")
+        finally:
+            xproc.release(lock)
+        self.assertTrue(xproc.take(lock, "demand"))
+        try:
+            with mock.patch.object(hklamps, "LOCK_WAIT_S", 0.3):
+                with self.assertRaises(netfetch.Deferred):
+                    src.load(self.key, "predownload", raise_errors=True)
+                self.assertIsNone(src.load(self.key, "predownload"))
+        finally:
+            xproc.release(lock)
+        self.assertEqual((net.urls, self.kept(src)), ([], False))
+        self.assertEqual(src.load(self.key, "demand").n, 2, "the claim free: this process fetches and writes")
+        self.assertEqual(len(net.urls), 1)
+
     def test_a_saved_area_reads_the_cell_ahead_and_is_told_why_not(self):
         """areas.py's step: on_disk says what is here, load(raise_errors=True) raises the request's error (a note says
         why), without it None as the background downloads have it (as bdtopo.Source)."""
@@ -252,6 +280,81 @@ class SourceTest(unittest.TestCase):
             self.assertEqual(src.prefetch([self.key]), [])
             self.assertTrue(src.wait([self.key]))
         self.assertEqual(net.urls, [])
+
+
+class RevisionTest(unittest.TestCase):
+    """The lamp records a tile read are in its revisit key (blockworker._lamps_key; hklamps.revision): another snapshot
+    of a cell is another key, so a road tile built from one is never served for the other."""
+
+    def setUp(self):
+        import blockworker
+        import geotiles
+        self.bw = blockworker
+        self.cache = tempfile.TemporaryDirectory()
+        self.addCleanup(self.cache.cleanup)
+        self.dir = self.cache.name
+        self.tile = geotiles.key(*geotiles.tile_of(22.30, 114.17))
+        self.key = mapcells.cells_for_bbox(22.30, 114.17, 22.30, 114.17)[0]
+        w, s, e, n = self.key.bounds()
+        self.pts = [(w + 0.001, s + 0.001, "AA0001"), (w + 0.002, s + 0.003, "AA0002")]
+        old = blockworker._s
+        blockworker._s = SimpleNamespace(md=SimpleNamespace(cache_dir=self.dir), cache_dir=self.dir)
+        self.addCleanup(setattr, blockworker, "_s", old)
+
+    def geo_key(self, tile=None):
+        return self.bw._geo_content_key(tile or self.tile, 15, True, False, True, False, 0.0, None, "HK",
+                                        md={}, models_dir=self.dir, cache_dir=self.dir)
+
+    def road_parts(self, at=(22.30, 114.17)):
+        got = []
+        with mock.patch.object(revisit, "key", lambda *p: got.append(p) or "k"), \
+                mock.patch.object(self.bw, "_revisit_tile", lambda *a, **k: None), \
+                mock.patch.object(self.bw, "_md_versions", lambda *a: None), tempfile.TemporaryDirectory() as out:
+            self.bw._roads_tile_cached(1, at[0], at[1], 15, 0, 0, out, "/temp/x", True, 0.05, False, False, True,
+                                       None, False, 0.0, None, "HK", None)
+        return got[0]
+
+    def write(self, pts, into=None):
+        hklamps.Source(into or self.dir, Layer(pts)).load(self.key)
+
+    def test_another_snapshot_of_a_cell_is_another_key(self):
+        k0 = self.geo_key()
+        self.write(self.pts)
+        k1 = self.geo_key()
+        self.assertNotEqual(k0, k1, "the records came: not the key of a tile built without them")
+        self.assertEqual(self.geo_key(), k1)
+        path = hklamps.Source(self.dir, None).path(self.key)
+        os.remove(path)
+        self.write(self.pts[:1])
+        k2 = self.geo_key()
+        self.assertNotIn(k2, (k0, k1), "a changed lamp in the cell")
+        os.remove(path)
+        self.write(self.pts)
+        self.assertEqual(self.geo_key(), k1, "the same records again: the same key")
+
+    def test_a_road_tile_s_key_has_them_too(self):
+        before = self.road_parts()
+        self.write(self.pts)
+        after = self.road_parts()
+        self.assertNotEqual(before, after)
+        self.assertIn("hklamps", after)
+        os.remove(hklamps.Source(self.dir, None).path(self.key))
+        self.write(self.pts[:1])
+        self.assertNotEqual(self.road_parts(), after)
+
+    def test_far_from_hong_kong_or_with_the_lamps_off_the_key_is_as_before(self):
+        import geotiles
+        prague = geotiles.key(*geotiles.tile_of(50.0870, 14.4208))
+        k0 = self.geo_key(prague)
+        self.write(self.pts)
+        self.assertEqual(self.geo_key(prague), k0)
+        self.assertEqual(self.bw._lamps_key(PRAGUE, (-500, -500, 500, 500), self.dir), ())
+        with mock.patch.object(wp, "MAPPED_LAMPS", False):
+            self.assertEqual(self.bw._lamps_key(HK, (-500, -500, 500, 500), self.dir), ())
+        with mock.patch.object(hklamps, "ON", False):
+            self.assertEqual(self.bw._lamps_key(HK, (-500, -500, 500, 500), self.dir), ())
+        self.assertEqual(self.bw._lamps_key(HK, (-500, -500, 500, 500), None), self.bw._lamps_key(
+            HK, (-500, -500, 500, 500), self.dir))
 
 
 def net_of(*pieces):

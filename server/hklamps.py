@@ -10,11 +10,15 @@ OpenStreetMap (OpenStreetMap has 8 in 95 test tiles of the city).
   fact, so every tile agrees). A cell with none is kept as an empty record set; a failed request is not kept (RETRY_S).
   A page is read with a byte cap (MAX_BYTES, netfetch's max_bytes) and kept only when it has a list of features, some of
   them points, within the page asked for and MAX_RECORDS in all (hklidar.arcgis, page_checked): a page that is not is a
-  failed request, never an empty cell.
+  failed request, never an empty cell. Only the process holding the cell's xproc claim writes it: one whose wait ends
+  without the holder's records fetches and keeps nothing (None, asked again at the next read; a saved area's step
+  raises netfetch.Deferred and waits).
 - When: as for Hong Kong's buildings (hkbuildings.py, France's bdtopo.py): worldprops.tile_props starts a road tile's
   cells' downloads, then waits for them together (wait(), WAIT_S), and a tile whose records are not here yet is built
   without them and is a revisit fault (not kept: the next visit has them). A saved area asks the cells ahead as steps
-  of their own (areas.py "hklamps", GitHub #1573: on_disk(), load(raise_errors=True)).
+  of their own (areas.py "hklamps", GitHub #1573: on_disk(), load(raise_errors=True)). The records are named in the
+  keys of the road tiles and geotiles that read them (revision(), blockworker._lamps_key): a cell's content hash, so a
+  tile built from another snapshot of the department's points is another key.
 - Which points become lamps (choose; the rest are not drawn), in this order:
   * the points within SAME_M of another cell's are one lamp too (points(): the cells a tile reads together, in one
     order, before the tile's box is cut);
@@ -48,6 +52,7 @@ OpenStreetMap (OpenStreetMap has 8 in 95 test tiles of the city).
 
 Off: BNE_HK_LAMPS=off. Outside Hong Kong (hklidar.BOUNDS) nothing is asked and nothing changes.
 """
+import hashlib
 import json
 import logging
 import math
@@ -307,9 +312,12 @@ class Source:
             ev.set()
 
     def load(self, key, kind="demand", raise_errors=False):
-        """The cell's Records, downloaded now when not here (one process at a time: an xproc lock), or None when the
-        download failed (asked again after RETRY_S; raise_errors: its error raised instead, a saved area's step,
-        areas.py, says why). Blocks: the background threads and saved-area downloads only."""
+        """The cell's Records, downloaded now when not here (one process at a time: an xproc lock, and only the process
+        holding it writes the cell: a wait that ends without the holder's records builds nothing), or None when the
+        download failed or another process is still at it (the first asked again after RETRY_S, the second at the
+        next ask; raise_errors: the error raised instead, a saved area's step, areas.py, says why). Blocks: the
+        background threads and saved-area downloads only."""
+        import netfetch
         import xproc
         key = _key(key)
         got = self.cached(key)
@@ -325,6 +333,10 @@ class Source:
             got, mine = xproc.once(p + ".lock", lambda: self.cached(key), LOCK_WAIT_S, kind)
             if got is not None:
                 return got
+            if not mine:        # (a less urgent holder, or one past LOCK_WAIT_S: its records are the cell's, not ours)
+                if raise_errors:
+                    raise netfetch.Deferred(f"hklamps {key}: another process is downloading the cell")
+                return None
         try:
             t0 = time.monotonic()
             try:
@@ -412,6 +424,33 @@ def credited_near(cache_dir, lat, lon, near_m):
         except OSError:
             pass
     return False
+
+
+def revision(cache_dir, lat0, lon0, lat1, lon1):
+    """What a tile's key says of the lamp data it reads over this lat / lon box: () far from Hong Kong, with the source
+    off or without a cache folder (the key as before), else ("hklamps", digest) of the on-disk records of the cells
+    the box meets, as they are now (the points, not the file: a cell not here yet counts as absent, and the key changes
+    once it is). On-disk files only, never a download."""
+    if not ON or not cache_dir:
+        return ()
+    try:
+        keys = [k for k in mapcells.cells_for_bbox(lat0, lon0, lat1, lon1, max_cells=64) if covers(k.bounds())]
+    except ValueError:
+        return ()
+    if not keys:
+        return ()
+    d = os.path.join(cache_dir, "hklamps", f"v{VERSION}")
+    h = hashlib.sha1()
+    for k in keys:
+        p = os.path.join(d, str(k.z), str(k.x), f"{k.y}.npz")
+        h.update(f"{k.z}/{k.x}/{k.y}:".encode())
+        try:                    # (the points themselves, not the zip round them)
+            with np.load(p, allow_pickle=False) as z:
+                for f in FIELDS_NPZ:
+                    h.update(z[f].tobytes() if f in z.files else b"-")
+        except Exception:       # (absent, or cut short: the next read fetches it)
+            h.update(b"?")
+    return ("hklamps", h.hexdigest()[:16])
 
 
 # ---- the points of a tile ----

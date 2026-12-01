@@ -1555,6 +1555,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
+                    *_lamps_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)),
                     bool(de_junctions), *de)     # (the German junction parts last)
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
@@ -1603,6 +1604,23 @@ def _nyc_key(frame, box, cache_dir=None):
     # build there, nor waiting for a manifest)
     return nycshards.identity_near(cd, float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)),
                                    peek=cache_dir is not None)
+
+
+def _lamps_key(frame, box, cache_dir=None):
+    """() or ("hklamps", digest): Hong Kong's street lamp records (hklamps.revision) the tile over ENU box (x0, y0, x1,
+    y1) in frame reads, in its key: nothing far from Hong Kong, with the lamps off or without a cache folder (the key as
+    before). cache_dir: the folder, when it is not the map data's (the server's own guess of a worker's key,
+    earthd.Server.geo_content_key)."""
+    import worldprops
+    cd = cache_dir or getattr(_s.md, "cache_dir", None) if _s is not None else cache_dir
+    if not cd or not worldprops.MAPPED_LAMPS:
+        return ()
+    import hklamps
+    pad = worldprops.LAMP_NEAR_M
+    x0, y0, x1, y1 = (float(v) for v in tuple(box)[:4])
+    la, lo, _ = frame.enu_to_geodetic(np.array([x0 - pad, x1 + pad, x0 - pad, x1 + pad], np.float64),
+                                      np.array([y0 - pad, y0 - pad, y1 + pad, y1 + pad], np.float64), 0.0)
+    return hklamps.revision(cd, float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
 
 
 def _ground_rules():
@@ -2704,6 +2722,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)
                        ("rules", _ground_rules() if rules is None else rules),
                        _nyc_key(tile.frame, tile.box, cache_dir) if buildings else None,
+                       *_lamps_key(tile.frame, tile.box, cache_dir),
                        *deck_key, bool(de_junctions), *de)     # (the German junction parts last)
 
 
