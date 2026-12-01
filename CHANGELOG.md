@@ -231,6 +231,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Terrain blocks should be built a little faster on machines with several cores: more of the ground's per-point work
   (elevation, positions, water depth, land cover and the server's maths) is split over the world server's few threads,
   with the same ground as before.
+- Finish fading cirrus to zero when real weather reports no high cloud, so the renderer does not keep an invisible
+  cirrus layer active.
 
 ## 1.10.1 beta (2026-11-15)
 
