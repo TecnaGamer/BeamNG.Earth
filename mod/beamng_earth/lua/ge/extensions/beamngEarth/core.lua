@@ -230,7 +230,8 @@ local function resetState()
     serverNote = nil,        -- the network note in the server's last status ('offline' / 'degraded', banner.noteOf)
     serverNoteDetail = nil,
     terrainErrorAt = nil,    -- clock of the last terrain_error since the last terrain arrived
-    serverHeardAt = nil,     -- clock of the server's last message (terrainStuck: a silent server does not answer)
+    serverHeardAt = nil,     -- clock of the server's last message (updateBanner: a silent server does not answer)
+    serverProgressAt = nil,  -- ... of its last load_progress or terrain_* (terrainStuck: a late block still on its way)
     guard = edgeguard.new(), -- the edge guard's state (mode 'off' while the block can follow)
     deck = require('beamngEarth/deckguard').new(),   -- the deck guard's (bridges whose road tile has not come)
     guardBox = {},           -- the collidable area it guards (reused)
@@ -1312,7 +1313,11 @@ end
 
 local function onMessage(msg)
   local t = msg.type
-  st.serverHeardAt = st.clock    -- (the server answers: terrainStuck's silence)
+  if type(t) == 'string' and t:byte(1) ~= 95 then   -- (from the server: not our own '_connected' and kin)
+    st.serverHeardAt = st.clock                       -- (it answers: updateBanner's silence)
+    -- (it works on the world: a late terrain request is not stuck while these come, terrainStuck)
+    if t == 'load_progress' or t:sub(1, 8) == 'terrain_' then st.serverProgressAt = st.clock end
+  end
   if t == '_connected' then
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
     -- A restarted server keeps the session folders our terrain, roads and far tiles still use.
@@ -2375,18 +2380,22 @@ end
 ------------------------------------------------------------------------------------------
 -- robustness: the edge guard and the connection banner (docs/ROADMAP.md "Robustness" 1, 2)
 
--- A terrain request is stuck: a terrain_error within ERROR_HOLD_S, or one unanswered for STUCK_S (allowPending: never
--- for that alone). Silent: nothing at all came from the server for TERRAIN_SILENT_S since the request (nor since its
--- last message): it does not answer, allowPending or not (the banner's red edge line, updateBanner). A server that is
--- merely slow still sends its load_progress, tiles and status while it builds.
-M.TERRAIN_SILENT_S = 30
+-- A terrain request is stuck: a terrain_error within ERROR_HOLD_S, or (not allowPending) one unanswered for STUCK_S
+-- with no server progress (load_progress, terrain_*) in that time either: a first visit's 70 s block on a server that
+-- reports its downloads and tiles all along is late, not stuck (tq187, Brezice).
 local function terrainStuck(allowPending)
   if st.terrainErrorAt ~= nil and st.clock - st.terrainErrorAt < ERROR_HOLD_S then return true end
+  if allowPending then return false end
   local tp = st.terrainPending
-  if not tp or tp.ready or not tp.sentAt or st.clock - tp.sentAt <= STUCK_S then return false end
-  if st.clock - math.max(tp.sentAt, st.serverHeardAt or tp.sentAt) > M.TERRAIN_SILENT_S then return true end
-  return not allowPending
+  return (tp and not tp.ready and tp.sentAt and st.clock - math.max(tp.sentAt, st.serverProgressAt or tp.sentAt) > STUCK_S)
+    and true or false
 end
+-- updateBanner: a request pending this long with nothing at all from the server since (nor since it was sent) gets the
+-- red "does not answer" line in place of "still building". Long, and the wording only (Autodrive and the guard do not
+-- use it): load_progress comes only when its counts change and a terrain build holds the background loops
+-- (pacer.foreground_begin), so a working server can be silent for 30 s+ on a CPU-bound block once its downloads are
+-- done. (A server-side terrain_progress heartbeat, like anchor_progress, would make this exact.)
+M.TERRAIN_SILENT_S = 120
 
 -- Can the server move the physics block? Connected, its hello arrived, an anchor block committed
 -- (terrain-follow never moves the level-start flat block), no resync pending (a server that came
@@ -2526,7 +2535,9 @@ local function updateBanner(dt)
   -- gets the calm "still building" line: the edge line's "until the server answers terrain requests again" came on
   -- every late block of a slow first visit (tq187, Brezice: 70 s blocks on a server answering all along).
   -- (healthy: no warning, the block follows; a pause there waits for the late block)
-  local answering = serverHealthy(true)
+  local tp = st.terrainPending
+  local answering = serverHealthy(true) and not (tp and not tp.ready and tp.sentAt
+    and st.clock - math.max(tp.sentAt, st.serverHeardAt or tp.sentAt) > M.TERRAIN_SILENT_S)
   local late = (not g.healthy and (m == 'warn' or m == 'hold')) and m or nil
   i.edge = (late and not answering) and late or nil
   i.building = answering and (late or (g.pausedByUs and 'hold')) or nil
