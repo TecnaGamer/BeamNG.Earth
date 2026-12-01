@@ -647,6 +647,78 @@ class StartPlaceTest(unittest.TestCase):
         self.assertTrue(self.decide(result=netfetch.NotFound("404", status=404))[0][0])
         self.assertTrue(bp2.exists())
 
+    def test_earthd_run_chooses_the_mode_before_the_server_starts(self):
+        """Codex tq205b r1: earthd.run()'s wiring, driven for real (main()'s parser, run(), the start's choice, the
+        player's files): the place is startplace's (the car's last position in the user folder), the binding and the
+        file list the disk's; an endpoint start's token is in the environment when main_async begins (which warms the
+        caches and makes every worker pool), a bound start and a start with no place have none. Fakes: main_async /
+        asyncio.run, the CDN switches, logging; every network read refused."""
+        import earthd
+        cache = Path(self.tmp.name, "cache")
+        self.root = str(cache / "dem")
+        user = Path(self.tmp.name, "user")
+        lastpos = user / "settings" / "beamngEarth_lastpos.json"
+        lastpos.parent.mkdir(parents=True)
+        asked = []
+
+        def no_network(_self, url, *a, **kw):
+            asked.append(url)
+            raise netfetch.HostUnavailable("no network in this test")
+
+        def start(place):
+            if place is None:
+                lastpos.unlink(missing_ok=True)
+            else:
+                lastpos.write_text(json.dumps({"lat": place[0], "lon": place[1]}))
+            seen, decided = [], []
+            real = demmod.start_endpoint_session
+
+            def decide(*a, **kw):
+                got = real(*a, **kw)
+                decided.append((a, got))
+                return got
+
+            def main_async(args, *rest):
+                seen.append((args.cache_dir, os.environ.get(revisit.ENDPOINT_ENV), list(decided)))
+
+                async def nothing():
+                    return None
+                return nothing()
+            env = {k: v for k, v in os.environ.items() if k != revisit.ENDPOINT_ENV}
+            env.update(BNGE_DEM_CDN="off", BNGE_DECISIONS="off", BNGE_LIDARZ="off")
+            argv = ["earthd.py", "--nice", "0", "--pin", "off", "--sched", "normal", "--user-dir", str(user),
+                    "--cache-dir", str(cache)]
+            with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(sys, "argv", argv), \
+                    mock.patch.object(earthd.serverlog, "configure"), mock.patch.object(earthd.serverlog, "shutdown"), \
+                    mock.patch.object(earthd, "main_async", main_async), \
+                    mock.patch.object(earthd, "BELOW_GAME", earthd.BELOW_GAME), \
+                    mock.patch.object(netfetch.Fetcher, "get", no_network), \
+                    mock.patch("cdn.chain", lambda chain, *a, **kw: chain), \
+                    mock.patch.object(demmod, "start_endpoint_session", decide), \
+                    mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]):
+                earthd.main()
+            self.assertEqual(len(seen), 1)
+            return seen[0]
+
+        self.disk(["6-20-20.pmtiles"])                  # (tq204: a binding of another region, Brezice unbound)
+        where, token, decided = start(BREZICE)
+        self.assertEqual(where, str(cache))
+        self.assertTrue(token)                          # (set before main_async: its warm-up and pools inherit it)
+        (args, (ep, why)), = decided
+        self.assertEqual(args[0], str(cache / "dem"))
+        self.assertEqual(args[3][:2], BREZICE)          # (startplace.start_point's place: where the car was last)
+        self.assertTrue(ep)
+        self.assertIn("6-34-22.pmtiles", why)
+        self.disk(["6-34-22.pmtiles", "6-20-20.pmtiles"])   # (bound now: pinned, no token)
+        _where, token, decided = start(BREZICE)
+        self.assertIsNone(token)
+        self.assertEqual(decided[0][1], (False, None))
+        self.disk(["6-20-20.pmtiles"])
+        _where, token, decided = start(None)            # (no place known: pinned)
+        self.assertIsNone(token)
+        self.assertIsNone(decided[0][0][3])
+        self.assertFalse([u for u in asked if "archives.json" in u or "download_urls" in u])
+
     def test_absent_binding_is_still_an_endpoint_session(self):
         ep, why = demmod.start_endpoint_session(self.root, _Fetcher(netfetch.NotFound("404", status=404)), False, None)
         self.assertTrue(ep)

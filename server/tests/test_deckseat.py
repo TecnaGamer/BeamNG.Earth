@@ -1022,6 +1022,46 @@ class ReviewTest(unittest.TestCase):
         self.assertIn(key, tracker.skins)
         self.assertEqual([c.args[0]["type"] for c in conn.send.call_args_list], ["roads_tile", "roads_skin", "roads_skin"])
 
+    def test_clean_skin_only_result_clears_the_short_count(self):
+        """Codex tq205b r1: a short skin counts once per result (shorts 1, 2), and an accepted clean skin-only result
+        (content None, nothing of it short) clears the count and its short wait: the next short build waits
+        SHORT_RETRY_S again."""
+        import blockworker
+        import roads
+        from unittest.mock import Mock
+        self.state.md.feats = self.layer([(-40., 0.), (40., 0.)], "tram")
+        key = self.tile.gx, self.tile.gy
+        tracker = roads.GeoTracker()
+        tracker.aid, tracker.frame = 1, self.frame
+        conn = SimpleNamespace(send=Mock())
+
+        def deliver(result, content):
+            fut = concurrent.futures.Future()
+            fut.set_result(result)
+            tracker._built(conn, 1, key, fut, content, True, None)
+        original = blockworker._geo_skin_build
+
+        def skin(*args, **kw):
+            revisit.fault(lidar=True)
+            return original(*args, **kw)
+        with patch.object(blockworker, "_roads_cell", return_value=[]), patch.object(blockworker, "_geo_skin_build", skin):
+            first = self.tile_build()
+            again = self.tile_build(content=False)
+        self.assertFalse(first["skin"][1]["complete"])
+        self.assertIsNone(again["content"])
+        deliver(first, True)
+        deliver(again, False)
+        self.assertEqual(tracker.shorts[key], 2)
+        self.assertIn(key, tracker.short_due)
+        with patch.object(blockworker, "_roads_cell", return_value=[]):
+            clean = self.tile_build(content=False)
+        self.assertIsNone(clean["content"])
+        self.assertIsNot(clean["skin"][1].get("complete"), False)
+        deliver(clean, False)
+        self.assertIn(key, tracker.skins)
+        self.assertNotIn(key, tracker.shorts)
+        self.assertNotIn(key, tracker.short_due)
+
     def _tile(self, short):
         """A tile's worker result, built while the home cell's first roads read faults (short) or whole."""
         import blockworker
