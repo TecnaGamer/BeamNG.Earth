@@ -7,6 +7,9 @@ use std::sync::{
 };
 use std::time::Instant;
 
+#[allow(unsafe_code)]
+mod interfaces;
+
 pub struct SystemResolver;
 
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
@@ -57,6 +60,10 @@ where
 }
 
 impl Resolver for SystemResolver {
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+        interfaces::visit(report)
+    }
+
     #[expect(
         clippy::disallowed_methods,
         reason = "getaddrinfo only on the bounded DNS worker; every answer goes back through StreamUrl::check"

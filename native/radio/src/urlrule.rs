@@ -22,9 +22,11 @@ pub enum UrlError {
     Length,
     Syntax,
     Scheme,
+    Downgrade,
     Host,
     Port,
     NonPublic,
+    LocalAddresses,
     Dns,
     Timeout,
     TooManyAddresses,
@@ -42,6 +44,12 @@ impl std::error::Error for UrlError {}
 /// dot), or fail. The S3 resolver must return by the deadline and report an
 /// error on truncation. Yield addresses incrementally to bound storage.
 pub trait Resolver {
+    /// Visit the host's assigned interface addresses. Offline resolvers can
+    /// supply a fixture snapshot here.
+    fn local_addresses(&self, _: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+        Ok(())
+    }
+
     fn resolve(
         &self,
         absolute_name: &str,
@@ -122,6 +130,7 @@ fn public(ip: IpAddr) -> bool {
             v4.octets(),
             [0 | 10 | 127 | 224..=255, ..]
                 | [100, 64..=127, ..]
+                | [168, 63, 129, 16] // Azure platform virtual IP
                 | [169, 254, ..]
                 | [172, 16..=31, ..]
                 | [192, 0, 0 | 2, _]
@@ -357,7 +366,8 @@ impl StreamUrl {
     }
 
     /// Resolve a Location or playlist reference, preserving the base query for
-    /// empty references. Opening the result still requires a DNS/address check.
+    /// empty references and refusing HTTPS downgrades. Opening the result
+    /// still requires a DNS/address check.
     pub fn join(&self, location: &str) -> Result<Self, UrlError> {
         check_input(location)?;
         let reference = without_fragment(location)?;
@@ -369,7 +379,11 @@ impl StreamUrl {
             .next()
             .is_some_and(|first| first.contains(':'))
         {
-            return Self::parse(reference);
+            let next = Self::parse(reference)?;
+            if self.tls && !next.tls {
+                return Err(UrlError::Downgrade);
+            }
+            return Ok(next);
         }
         if reference.is_empty() {
             return Ok(self.clone());
@@ -394,20 +408,20 @@ impl StreamUrl {
     /// Pin a complete answer for a single connection. Neither DNS errors nor
     /// a later good record can turn a partial or mixed answer into a target.
     pub fn check(&self, resolver: &dyn Resolver) -> Result<CheckedTarget, UrlError> {
-        let mut addrs = Vec::new();
+        let mut ips = Vec::new();
         if let Ok(ip) = self.host.parse::<IpAddr>() {
             // The private fields guarantee this literal passed public_literal at parse.
-            addrs.push(CheckedAddr(SocketAddr::new(ip, self.port)));
+            ips.push(ip);
         } else {
             let deadline = Instant::now() + DNS_TIMEOUT;
             let mut refusal = None;
             resolver.resolve(&format!("{}.", self.host), deadline, &mut |ip| {
                 if !public(ip) {
                     refusal = Some(UrlError::NonPublic);
-                } else if addrs.len() == MAX_DNS_ADDRS {
+                } else if ips.len() == MAX_DNS_ADDRS {
                     refusal = Some(UrlError::TooManyAddresses);
                 } else {
-                    addrs.push(CheckedAddr(SocketAddr::new(ip, self.port)));
+                    ips.push(ip);
                 }
             })?;
             if Instant::now() >= deadline {
@@ -416,10 +430,19 @@ impl StreamUrl {
             if let Some(error) = refusal {
                 return Err(error);
             }
-            if addrs.is_empty() {
+            if ips.is_empty() {
                 return Err(UrlError::Dns);
             }
         }
+        let mut local = false;
+        resolver.local_addresses(&mut |ip| local |= ips.contains(&ip.to_canonical()))?;
+        if local {
+            return Err(UrlError::NonPublic);
+        }
+        let addrs = ips
+            .into_iter()
+            .map(|ip| CheckedAddr(SocketAddr::new(ip, self.port)))
+            .collect();
         Ok(CheckedTarget {
             url: self.clone(),
             addrs,

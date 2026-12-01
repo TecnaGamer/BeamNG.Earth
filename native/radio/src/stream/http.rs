@@ -59,10 +59,13 @@ impl<C: Connection> Wire<C> {
     }
 }
 
-// Limit the real resolver's caller deadline as well when a segment has less
-// than three seconds remaining. Resolver deadlines use the system clock.
+// Resolver deadlines use the system clock, including during bounded fetches.
 struct TimedResolver<'a, R>(&'a R, Option<Instant>);
 impl<R: Resolver> Resolver for TimedResolver<'_, R> {
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+        self.0.local_addresses(report)
+    }
+
     fn resolve(
         &self,
         name: &str,
@@ -78,10 +81,11 @@ pub struct Attempt<'g, T: Transport = TcpTransport, R = SystemResolver> {
     transport: T,
     resolver: R,
     idle: VecDeque<Wire<T::Connection>>,
-    slot: Slot<'g>,
+    slot: Arc<Slot<'g>>,
     budget: RequestBudget,
     rate: Rate,
     last_response: Option<Arc<ResponseUrls>>,
+    discovery_end: Option<Instant>,
     /// the rolling wire requests a minute this attempt may bring a destination host to (shared over all slots)
     request_ceiling: usize,
 }
@@ -103,17 +107,32 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         limits: &'g Mutex<Limits>,
         cancel: Arc<Cancel>,
     ) -> io::Result<Self> {
-        let rate = Rate::new(transport.now());
-        Ok(Self {
+        Ok(Self::with_permit(
             transport,
             resolver,
-            slot: Slot::acquire(limits, cancel)?,
+            request_quota,
+            Arc::new(Slot::acquire(limits, cancel)?),
+        ))
+    }
+
+    pub(super) fn with_permit(
+        transport: T,
+        resolver: R,
+        request_quota: u32,
+        slot: Arc<Slot<'g>>,
+    ) -> Self {
+        let rate = Rate::new(transport.now());
+        Self {
+            transport,
+            resolver,
+            slot,
             idle: VecDeque::new(),
             budget: RequestBudget(request_quota),
             rate,
             last_response: None,
+            discovery_end: None,
             request_ceiling: OPEN_REQUESTS_PER_MIN,
-        })
+        }
     }
     pub fn requests_left(&self) -> u32 {
         self.budget.0
@@ -147,10 +166,34 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
     pub(super) fn set_request_ceiling(&mut self, n: usize) {
         self.request_ceiling = n;
     }
+
+    pub(super) fn now(&self) -> Instant {
+        self.transport.now()
+    }
+
+    /// One budget across every candidate, nested playlist and redirect in this open.
+    pub(super) fn start_discovery(&mut self) {
+        self.discovery_end = Some(self.now() + PLAYLIST_TIME);
+    }
+
+    pub(super) fn finish_discovery(&mut self) -> io::Result<()> {
+        self.check_end(self.discovery_end)?;
+        self.discovery_end = None;
+        Ok(())
+    }
+
+    fn check_end(&self, end: Option<Instant>) -> io::Result<()> {
+        self.slot.cancel.check()?;
+        if let Some(end) = end {
+            before(self.now(), end)?;
+        }
+        Ok(())
+    }
     /// Charge one wire request to the destination host's shared rolling budget, waiting (on the transport's clock,
     /// within the request's deadline, waking on stop) while it is full.
     fn charge_wire(&self, url: &StreamUrl, end: Option<Instant>) -> io::Result<()> {
         loop {
+            self.check_end(end)?;
             let now = self.transport.now();
             let wait = self.slot.limits().charge_request(url.host(), now, self.request_ceiling);
             let Some(t) = wait else { return Ok(()) };
@@ -161,8 +204,11 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         }
     }
     /// Wait on the transport's clock (an HLS reload), waking early on stop.
-    pub(super) fn pause(&self, span: Duration) -> io::Result<()> {
-        self.wait_until(self.transport.now() + span)
+    pub(super) fn pause(&self, span: Duration, end: Option<Instant>) -> io::Result<()> {
+        let next = self.now() + span;
+        let wake = end.map_or(next, |end| end.min(next));
+        self.wait_until(wake)?;
+        self.check_end(end)
     }
     fn wait_until(&self, until: Instant) -> io::Result<()> {
         loop {
@@ -282,6 +328,7 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
                     .url()
                     .check(&self.dns(end)?)
                     .map_err(io::Error::other)?;
+                self.check_end(end)?;
                 self.dial(&fresh, end, hls)?
             }
             None => self.dial(target, end, hls)?,
@@ -324,13 +371,24 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
         Ok(head)
     }
     pub fn get(&mut self, url: &StreamUrl, kind: BodyKind) -> io::Result<Response<'_, 'g, T, R>> {
-        self.slot.cancel.check()?;
+        self.get_before(url, kind, None)
+    }
+
+    pub(super) fn get_before(
+        &mut self,
+        url: &StreamUrl,
+        kind: BodyKind,
+        end: Option<Instant>,
+    ) -> io::Result<Response<'_, 'g, T, R>> {
         let hls = matches!(kind, BodyKind::M3u8 | BodyKind::Segment { .. });
-        let end = kind.end(self.transport.now())?;
+        let started = self.now();
+        let end = earlier(earlier(end, self.discovery_end), kind.end(started)?);
+        self.check_end(end)?;
         self.budget.charge()?;
         self.slot.limits().check_url(url, self.transport.now())?;
         let mut target = url.check(&self.dns(end)?).map_err(io::Error::other)?;
         loop {
+            self.check_end(end)?;
             let (wire, head) = self.exchange(&target, end, hls).inspect_err(|e| {
                 if !self.slot.cancel.stopped() && e.kind() != io::ErrorKind::WouldBlock {
                     self.slot
@@ -395,6 +453,7 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
                 },
                 cap_left: cap,
                 kind,
+                started,
                 end,
                 stall_left: STALL,
                 progress: 0,
@@ -463,6 +522,7 @@ pub struct Response<'a, 'g, T: Transport, R> {
     framing: Framing,
     cap_left: Option<usize>,
     kind: BodyKind,
+    started: Instant,
     end: Option<Instant>,
     stall_left: Duration,
     progress: usize,
@@ -477,6 +537,12 @@ impl<T: Transport, R: Resolver> Response<'_, '_, T, R> {
     /// Final URL after redirects. Join S2 playlist and segment references here.
     pub fn url(&self) -> &StreamUrl {
         &self.urls.final_url
+    }
+
+    pub(super) fn start_audio(&mut self) -> io::Result<()> {
+        self.attempt.finish_discovery()?;
+        self.end = None;
+        Ok(())
     }
 
     /// Finish a live response identified as a playlist by the S2 sniffer.
@@ -494,6 +560,8 @@ impl<T: Transport, R: Resolver> Response<'_, '_, T, R> {
             Format::M3u | Format::Pls => BodyKind::Playlist,
             Format::M3u8 => BodyKind::M3u8,
         };
+        self.end = earlier(self.end, self.kind.end(self.started)?);
+        self.attempt.check_end(self.end)?;
         let cap = self
             .kind
             .cap()
@@ -641,4 +709,4 @@ impl<T: Transport, R: Resolver> Read for Response<'_, '_, T, R> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

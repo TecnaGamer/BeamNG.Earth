@@ -13,6 +13,7 @@ pub const CONNECT: Duration = Duration::from_secs(5);
 pub const TLS: Duration = Duration::from_secs(5);
 pub const FIRST_BYTE: Duration = Duration::from_secs(8);
 pub const STALL: Duration = Duration::from_secs(10);
+pub(super) const PLAYLIST_TIME: Duration = Duration::from_secs(30);
 pub const HEAD_BYTES: usize = 16 * 1024;
 pub const HEADER_COUNT: usize = 64;
 pub const HEADER_LINE: usize = 4096;
@@ -47,6 +48,13 @@ pub(super) fn before(now: Instant, deadline: Instant) -> io::Result<Duration> {
     }
 }
 
+pub(super) fn earlier(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        _ => a.or(b),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub enum BodyKind {
     /// Incremental, potentially endless, compressed audio.
@@ -74,6 +82,7 @@ impl BodyKind {
     }
     pub(super) fn end(self, now: Instant) -> io::Result<Option<Instant>> {
         match self {
+            Self::Playlist | Self::M3u8 => Ok(Some(now + PLAYLIST_TIME)),
             Self::Segment {
                 target_duration, ..
             } => {
@@ -113,7 +122,8 @@ struct Host {
 }
 #[derive(Default)]
 pub(super) struct Limits {
-    slots: Vec<Arc<AtomicBool>>,
+    /// Acquired permits, including stopped generations still unwinding.
+    slots: usize,
     connects: VecDeque<(Instant, Arc<()>)>,
     hosts: HashMap<String, Host>,
     bad_urls: HashMap<String, Instant>,
@@ -123,12 +133,11 @@ pub(super) struct Limits {
 }
 pub(super) static GLOBAL: LazyLock<Mutex<Limits>> = LazyLock::new(Default::default);
 
-/// One tuning generation. Stop invalidates its permits even during DNS or connect,
-/// before there is a connected socket to shut down.
+/// One tuning generation. Stop prevents further I/O and shuts down established sockets.
 #[derive(Default)]
 pub(super) struct Cancel {
     slot_id: Arc<()>,
-    stopped: Arc<AtomicBool>,
+    stopped: AtomicBool,
     sockets: Mutex<Vec<Weak<TcpStream>>>,
 }
 impl Cancel {
@@ -179,14 +188,13 @@ impl<'a> Slot<'a> {
     pub(super) fn acquire(shared: &'a Mutex<Limits>, cancel: Arc<Cancel>) -> io::Result<Self> {
         let mut limits = shared.lock().unwrap_or_else(|e| e.into_inner());
         cancel.check()?;
-        limits.slots.retain(|s| !s.load(Ordering::Acquire));
-        if limits.slots.len() >= 3 {
+        if limits.slots >= 3 {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "radio slots busy",
             ));
         }
-        limits.slots.push(cancel.stopped.clone());
+        limits.slots += 1;
         Ok(Self { shared, cancel })
     }
     pub(super) fn limits(&self) -> std::sync::MutexGuard<'_, Limits> {
@@ -195,14 +203,7 @@ impl<'a> Slot<'a> {
 }
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        let mut limits = self.limits();
-        if let Some(i) = limits
-            .slots
-            .iter()
-            .position(|s| Arc::ptr_eq(s, &self.cancel.stopped))
-        {
-            limits.slots.swap_remove(i);
-        }
+        self.limits().slots -= 1;
     }
 }
 
