@@ -16,8 +16,15 @@ pub const GED_CELL: f64 = 1.0 / 3600.0;
 pub const GED_SCALE_TAG: f64 = 0.1;
 pub const GED_RANGE: (f32, f32) = (-12_000.0, 10_000.0);
 pub const WC_CELL: f64 = 1.0 / 12_000.0;
+pub const WC_OPEN: [u8; 5] = [20, 30, 60, 70, 100];
+pub const WC_TREE: u8 = 10;
 pub const WC_BUILT: u8 = 50;
 pub const WC_NODATA: u8 = 0;
+pub const GED_MIN_VALID_CORNERS: usize = 2;
+pub const OPEN: usize = 0;
+pub const TREE: usize = 1;
+pub const BUILT: usize = 2;
+pub type Shares = [u16; 3];
 const MAX_CACHE: usize = 512 * 1024 * 1024;
 const MAX_FILES: usize = 16;
 const ALLOWANCE: f64 = 1e-11;
@@ -68,7 +75,7 @@ fn ifd(
     big: bool,
 ) -> Result<(BTreeMap<u16, Tag>, u64)> {
     let (count_width, entry_width, inline) = if big { (8, 20, 8) } else { (2, 12, 4) };
-    let count = endian.int(&read(file, offset, count_width, 8)?) as usize;
+    let count = usize::try_from(endian.int(&read(file, offset, count_width, 8)?))?;
     if count > 4096 {
         return Err("too many TIFF fields".into());
     }
@@ -106,7 +113,13 @@ fn ifd(
         let bytes = if len <= inline {
             field[..len].to_vec()
         } else {
-            read(file, endian.int(field), len, 32 << 20)?
+            // GEDTM30 with 256px blocks needs about 86 MB for its 64-bit offsets.
+            let cap = if matches!(id, 324 | 325) {
+                128 << 20
+            } else {
+                32 << 20
+            };
+            read(file, endian.int(field), len, cap)?
         };
         if tags.insert(id, Tag { kind, count, bytes }).is_some() {
             return Err("duplicate TIFF tag".into());
@@ -653,23 +666,36 @@ fn bilinear(
     at: impl Fn(usize, usize) -> f32,
 ) -> Result<Option<f32>> {
     let mut sum = 0.0;
-    for (y, wy) in [(rows[0], 1.0 - fy), (rows[1], fy)] {
-        for (x, wx) in [(cols[0], 1.0 - fx), (cols[1], fx)] {
+    let mut valid_weight = 0.0;
+    let mut valid = 0;
+    let mut missing = false;
+    for (j, (y, wy)) in [(rows[0], 1.0 - fy), (rows[1], fy)].into_iter().enumerate() {
+        for (i, (x, wx)) in [(cols[0], 1.0 - fx), (cols[1], fx)].into_iter().enumerate() {
             let w = wx * wy;
             if w == 0.0 {
                 continue;
             }
             let v = at(x, y);
             if !v.is_finite() || nodata == Some(v) {
-                return Ok(None);
+                missing = true;
+                continue;
             }
             if !(GED_RANGE.0..=GED_RANGE.1).contains(&v) {
                 return Err(format!("GEDTM30 sample {v} outside plausible range in metres").into());
             }
             sum += w * f64::from(v);
+            valid_weight += w;
+            // Clamped TIFF edges can point two corners at the same source cell.
+            valid += usize::from((j == 0 || y != rows[0]) && (i == 0 || x != cols[0]));
         }
     }
-    Ok(Some(sum as f32))
+    if !missing {
+        Ok(Some(sum as f32))
+    } else if valid >= GED_MIN_VALID_CORNERS {
+        Ok(Some((sum / valid_weight) as f32))
+    } else {
+        Ok(None)
+    }
 }
 
 enum Block {
@@ -779,10 +805,10 @@ impl WorldCover {
         Ok(result)
     }
 
-    pub fn shares(&self, cache: &mut Cache, rect: Rect) -> Result<Option<Vec<u16>>> {
+    pub fn shares(&self, cache: &mut Cache, rect: Rect) -> Result<Option<Vec<Shares>>> {
         let north = grid::lat(rect.y as f64);
         let south = grid::lat((rect.y + rect.h as i64) as f64);
-        let mut counts: Option<Vec<(u8, u8)>> = None;
+        let mut counts: Option<Vec<[u8; 4]>> = None;
         for (col, x, width) in rect.spans() {
             let west = grid::lon(x as f64);
             let east = grid::lon(x as f64 + width as f64);
@@ -812,7 +838,7 @@ impl WorldCover {
                     })
                     .collect();
                 let data = c.window(cache, (l, r), (t, b), Block::bytes, 0)?;
-                let counts = counts.get_or_insert_with(|| vec![(0u8, 0u8); rect.w * rect.h]);
+                let counts = counts.get_or_insert_with(|| vec![[0; 4]; rect.w * rect.h]);
                 for (j, src) in data.chunks_exact(r - l).enumerate() {
                     let lat = c.north - (t as f64 + j as f64 + 0.5) * c.sy;
                     let p = lat_edges.partition_point(|e| *e >= lat);
@@ -822,32 +848,31 @@ impl WorldCover {
                     let row = &mut counts[(p - 1) * rect.w..p * rect.w];
                     for (&val, &q) in src.iter().zip(&columns) {
                         if let Some(q) = q.filter(|_| val != WC_NODATA) {
-                            row[q].0 += u8::from(val == WC_BUILT);
-                            row[q].1 += 1;
+                            row[q][3] += 1;
+                            if row[q][3] > 9 {
+                                return Err("too many WorldCover centres in a z12 pixel".into());
+                            }
+                            row[q][OPEN] += u8::from(WC_OPEN.contains(&val));
+                            row[q][TREE] += u8::from(val == WC_TREE);
+                            row[q][BUILT] += u8::from(val == WC_BUILT);
                         }
                     }
                 }
             }
         }
-        let mut shares = Vec::new();
-        if let Some(counts) = counts {
-            if !counts.iter().any(|&(built, _)| built > 0) {
-                return Ok(None);
-            }
-            shares.reserve(counts.len());
-            for (built, valid) in counts {
-                if valid > 9 {
-                    return Err("too many WorldCover centres in a z12 pixel".into());
-                }
-                shares.push(if valid != 0 {
-                    (u64::from(built) * (SHARE_DENOM / u64::from(valid))) as u16
-                } else {
-                    0
-                });
-            }
-            return Ok(Some(shares));
-        }
-        Ok(None)
+        Ok(counts.map(|counts| {
+            counts
+                .into_iter()
+                .map(|[open, tree, built, valid]| {
+                    let scale = if valid == 0 {
+                        0
+                    } else {
+                        SHARE_DENOM / u64::from(valid)
+                    };
+                    [open, tree, built].map(|n| (u64::from(n) * scale) as u16)
+                })
+                .collect()
+        }))
     }
 }
 
@@ -1042,20 +1067,55 @@ pub(crate) mod fixture {
         let path = dir.path().join("wc.tif");
         write(
             &path,
-            (3, 3),
+            (4, 4),
             (0.0, 0.0, WC_CELL),
-            Pixels::Byte(vec![50, 0, 10, 10, 50, 50, 10, 50, 50]),
+            Pixels::Byte(vec![
+                20, 0, 30, 60, 10, 50, 70, 100, 80, 20, 50, 50, 30, 80, 10, 80,
+            ]),
             false,
         );
         let wc = WorldCover::new(vec![Cog::open(&path, 1)?])?;
         let rect = Rect {
             x: grid::WORLD / 2,
             y: grid::WORLD / 2,
-            w: 1,
-            h: 1,
+            w: 2,
+            h: 2,
         };
         let shares = wc.shares(&mut Cache::default(), rect)?.unwrap();
-        assert_eq!(shares, [(SHARE_DENOM * 2 / 3) as u16]);
+        let unit = SHARE_DENOM as u16;
+        assert_eq!(
+            shares,
+            [
+                [unit / 3; 3],
+                [unit, 0, 0],
+                [unit / 2, 0, 0],
+                [0, unit / 4, unit / 2]
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn bilinear_renormalizes_valid_positive_weight_corners() -> Result<()> {
+        let nodata = -32_768.0;
+        let samples = [[10.0, nodata], [50.0, nodata]];
+        let get = |x: usize, y: usize| samples[y][x];
+        assert_eq!(
+            bilinear([0, 1], [0, 1], 0.25, 0.75, Some(nodata), get)?,
+            Some(40.0)
+        );
+        assert_eq!(
+            bilinear([0, 1], [0, 1], 0.25, 0.0, Some(nodata), get)?,
+            None
+        );
+        assert_eq!(
+            bilinear([0, 1], [0, 0], 0.25, 0.75, Some(nodata), get)?,
+            None
+        );
+        assert_eq!(
+            bilinear([0, 1], [0, 1], 0.0, 0.0, Some(nodata), get)?,
+            Some(10.0)
+        );
         Ok(())
     }
 

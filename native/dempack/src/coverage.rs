@@ -99,7 +99,7 @@ fn parse_wkb(data: &mut Bytes<'_>, crs: Crs, depth: u8, out: &mut Vec<Shape>) ->
     let count = data.u32(little)? as usize;
     match tag % 1000 {
         3 => {
-            if count > data.0.len() / 4 {
+            if count > data.0.len() / (4 + 4 * stride * 8) {
                 return Err("invalid WKB ring count".into());
             }
             let mut rings: Shape = Vec::with_capacity(count);
@@ -110,6 +110,8 @@ fn parse_wkb(data: &mut Bytes<'_>, crs: Crs, depth: u8, out: &mut Vec<Shape>) ->
                 }
                 let mut ring: Ring = Vec::with_capacity(n);
                 let mut first = None;
+                let mut west = i64::MAX;
+                let mut east = i64::MIN;
                 for _ in 0..n {
                     let mut p = project(data.f64(little)?, data.f64(little)?, crs)?;
                     data.take((stride - 2) * 8)?;
@@ -133,6 +135,11 @@ fn parse_wkb(data: &mut Bytes<'_>, crs: Crs, depth: u8, out: &mut Vec<Shape>) ->
                     first.get_or_insert(raw);
                     if ring.len() + 1 == n && (Some(raw) != first || ring.first() != Some(&p)) {
                         return Err("non-closed or globe-winding WKB ring".into());
+                    }
+                    west = west.min(p[0]);
+                    east = east.max(p[0]);
+                    if east - west > PERIOD {
+                        return Err("WKB ring wraps the globe more than once".into());
                     }
                     ring.push(p);
                 }
@@ -335,12 +342,16 @@ impl Coverage {
         Ok(())
     }
 
-    pub fn load(&mut self, path: &Path, source: u16) -> Result<String> {
+    pub fn load(&mut self, path: &Path, source: u16, tarball_md5: &str) -> Result<String> {
         let mut file = BufReader::new(File::open(path)?);
-        let mut h = [0; 24];
+        let mut h = [0; 40];
         file.read_exact(&mut h)?;
-        if &h[..4] != b"DPC1" {
-            return Err("expected DPC1 GeoPackage export".into());
+        if &h[..4] != b"DPC2" {
+            return Err("expected DPC2 GeoPackage export".into());
+        }
+        let hex = |bytes: &[u8]| bytes.iter().map(|v| format!("{v:02x}")).collect::<String>();
+        if hex(&h[24..]) != tarball_md5 {
+            return Err(format!("source tarball MD5 mismatch in {}", path.display()).into());
         }
         let crs = match u32::from_le_bytes(h[4..8].try_into().unwrap()) {
             4326 => Crs::Wgs84,
@@ -376,7 +387,7 @@ impl Coverage {
         if self.polys.len() == start {
             return Err("empty coverage export".into());
         }
-        Ok(h[8..].iter().map(|v| format!("{v:02x}")).collect())
+        Ok(hex(&h[8..24]))
     }
 
     pub fn raster(&self, rect: Rect) -> Result<Option<Vec<u16>>> {
@@ -408,10 +419,14 @@ pub enum Kind {
 
 pub struct Inventory {
     pub dtms: BTreeSet<String>,
-    candidates: Vec<u8>,
+    flags: Vec<u8>,
 }
 
 impl Inventory {
+    const DTM: u8 = 1;
+    const GLO: u8 = 2;
+    const OTHER: u8 = 4;
+
     pub fn load(
         archive: &mut crate::archive::Archive,
         registry: &BTreeMap<String, Kind>,
@@ -421,48 +436,88 @@ impl Inventory {
         let end = zoom_start(Z + 1);
         let mut result = Self {
             dtms: BTreeSet::new(),
-            candidates: vec![0; (end - start) as usize / 8],
+            flags: vec![0; (end - start) as usize],
         };
         let mut seen = BTreeMap::new();
         archive.scan(start, end, |archive, entry| {
             let key = Archive::payload_key(entry);
-            let dtm = if let Some(&dtm) = seen.get(&key) {
-                dtm
+            let flags = if let Some(&flags) = seen.get(&key) {
+                flags
             } else {
                 let payload = archive.payload(entry)?;
                 let list: BTreeMap<String, serde_json::Value> = serde_json::from_slice(&payload)?;
-                let mut dtm = false;
+                let mut flags = 0;
                 for id in list.keys() {
                     let kind = registry
                         .get(id)
                         .ok_or_else(|| format!("unknown coverage source {id}"))?;
                     if *kind == Kind::Dtm {
                         result.dtms.insert(id.clone());
-                        dtm = true;
+                        flags |= Self::DTM;
+                    } else if id == "glo30" {
+                        flags |= Self::GLO;
+                    } else {
+                        flags |= Self::OTHER;
                     }
                 }
-                seen.insert(key, dtm);
-                dtm
+                seen.insert(key, flags);
+                flags
             };
-            if dtm {
-                for id in entry.id - start..entry.id - start + entry.run {
-                    result.candidates[(id >> 3) as usize] |= 1 << (id & 7);
-                }
-            }
+            let low = (entry.id - start) as usize;
+            result.flags[low..low + entry.run as usize].fill(flags);
             Ok(())
         })?;
         Ok(result)
     }
 
     pub fn candidate(&self, id: u64) -> bool {
-        let i = id - crate::archive::zoom_start(Z);
-        self.candidates[(i >> 3) as usize] & (1 << (i & 7)) != 0
+        self.flags(id) & Self::DTM != 0
+    }
+
+    pub fn glo(&self, id: u64) -> bool {
+        self.flags(id) & (Self::GLO | Self::OTHER) == Self::GLO
+    }
+
+    pub fn other(&self, id: u64) -> bool {
+        self.flags(id) & Self::OTHER != 0
+    }
+
+    fn flags(&self, id: u64) -> u8 {
+        self.flags[(id - crate::archive::zoom_start(Z)) as usize]
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_overwide_wkb_hole_before_it_can_wind_back() {
+        let outer: &[[f64; 2]] = &[[-5.0, 5.0], [5.0, 5.0], [5.0, -5.0], [-5.0, 5.0]];
+        let hole: &[[f64; 2]] = &[
+            [0.0, 0.0],
+            [120.0, 1.0],
+            [-120.0, 2.0],
+            [0.0, 3.0],
+            [120.0, 4.0],
+            [0.0, 2.0],
+            [-120.0, 1.0],
+            [120.0, 0.0],
+            [0.0, 0.0],
+        ];
+        let mut wkb = vec![1, 3, 0, 0, 0, 2, 0, 0, 0];
+        for ring in [outer, hole] {
+            wkb.extend((ring.len() as u32).to_le_bytes());
+            for &point in ring {
+                wkb.extend(point.into_iter().flat_map(f64::to_le_bytes));
+            }
+        }
+        let result = parse_wkb(&mut Bytes(&wkb), Crs::Wgs84, 0, &mut Vec::new());
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("ring wraps the globe"));
+    }
     fn ring(points: &[[f64; 2]]) -> Ring {
         points
             .iter()

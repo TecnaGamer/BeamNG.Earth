@@ -74,9 +74,10 @@ pub struct Entry {
 }
 
 fn directory(mut raw: &[u8]) -> Result<Vec<Entry>> {
+    const MAX_ENTRIES: usize = 1 << 20;
     let n = usize::try_from(varint(&mut raw)?)?;
-    if n > raw.len() / 4 {
-        return Err("PMTiles directory count exceeds data".into());
+    if n > MAX_ENTRIES || n > raw.len() / 4 {
+        return Err("PMTiles directory entry count exceeds limit or data".into());
     }
     let mut entries = vec![
         Entry {

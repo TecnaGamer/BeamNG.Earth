@@ -5,23 +5,26 @@ use crate::formats::{self, Class, Classes, PackKey, Tiles, K, TERRARIUM_ZERO};
 use crate::grid::{self, Rect, TILE, Z};
 use crate::terrain::{self, Windows, FEATHER_M};
 use crate::{md5, Result};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
-use std::io::BufReader;
+use std::io::{self, BufReader};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{mpsc::sync_channel, Arc};
 
 const PIXELS: usize = TILE * TILE;
 const GED_VERSION: &str = "1.2";
 const WC_VERSION: &str = "2021-v200";
 const GLO_ERROR_M: f64 = 1.0;
+const GLO_MIN_G_PIXELS: u64 = 1_000;
 const GLO_MAX_G_DIFFERENT_PCT: u64 = 5;
 const GLO_MIN_D_DIFFERENT_PCT: u64 = 5;
 const WORST_SEAMS: usize = 32;
 const SEAM_TARGET_PCT: f64 = 2.0;
+const GIT_HEAD: &str = env!("DEMPACK_GIT_HEAD");
+const GIT_DIRTY: bool = matches!(env!("DEMPACK_GIT_DIRTY").as_bytes(), b"true");
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +73,10 @@ struct PolygonInput {
 struct Config {
     release: String,
     builder_commit: String,
+    #[serde(default)]
+    builder_dirty: bool,
+    #[serde(default = "default_open_ground")]
+    open_ground: bool,
     gedtm30: Input,
     mapterhorn: Input,
     coverage_index: Input,
@@ -86,20 +93,33 @@ struct Source {
     kind: Kind,
 }
 
-fn recipe() -> Value {
+fn default_open_ground() -> bool {
+    true
+}
+
+fn recipe(open_ground: bool) -> Value {
     json!({
-        "schema": 1,
+        "schema": 2,
         "zoom": Z, "tile_pixels": TILE, "pack_k": K,
         "earth_radius_m": grid::RADIUS, "grid": "EPSG:3857 XYZ pixel-centres", "vertical_datum": "EGM2008",
         "gedtm30": {"version": GED_VERSION, "origin": cog::GED_ORIGIN, "dimensions": cog::GED_SIZE,
             "angular_pixel_degrees": cog::GED_CELL, "metadata_scale": cog::GED_SCALE_TAG, "sample_scale": 1.0,
-            "valid_metres": cog::GED_RANGE, "sampling": "f64 bilinear NW NE SW SE; nodata in a contributing corner falls back",
+            "valid_metres": cog::GED_RANGE, "sampling": "f64 bilinear NW NE SW SE; renormalize partial weights with at least two valid positive-weight corners, otherwise fall back to Mapterhorn",
+            "min_valid_corners_for_renormalization": cog::GED_MIN_VALID_CORNERS,
+            "coastal_fallback_count": "sea pixels requiring fallback in sampled land-bearing z12 tiles, excluding the halo",
             "longitude": "360-degree periodic; one canonical copy of duplicate dateline columns"},
         "worldcover": {"version": WC_VERSION, "angular_pixel_degrees": cog::WC_CELL,
-            "built_class": cog::WC_BUILT, "nodata": cog::WC_NODATA, "prefix_denominator": terrain::SHARE_DENOM,
+            "built_class": cog::WC_BUILT, "open_classes": cog::WC_OPEN, "tree_class": cog::WC_TREE,
+            "nodata": cog::WC_NODATA, "prefix_denominator": terrain::SHARE_DENOM,
             "share": "per-pixel fraction of valid source centres; zero for no valid centres",
             "gate": "smoothstep", "low": terrain::GATE_LOW, "high": terrain::GATE_HIGH,
             "window_m": terrain::WINDOW_M, "window": "2 * round_ties_even(200 / row_metres_per_pixel) + 1"},
+        "glo_open_ground": {"enabled": open_ground, "window_m": terrain::WINDOW_M,
+            "open_share_edges": [terrain::OPEN_LOW, terrain::OPEN_HIGH],
+            "tree_plus_built_share_edges": [terrain::TREE_BUILT_LOW, terrain::TREE_BUILT_HIGH],
+            "weight": "smoothstep(open_share) * (1 - smoothstep(tree_plus_built_share)); round_ties_even(255*w)",
+            "blend": "after built-up gate and before feather; byte / 255 in separate f32 products and add, with exact endpoints",
+            "eligibility": "non-sea with zero published feather weight outside the DTM core, valid GEDTM30 and glo30 as the only listed non-DTM source; use raw Mapterhorn GLO"},
         "dsmground": {"window_m": terrain::WINDOW_M, "threshold_m": terrain::THRESHOLD_M, "slope_k": terrain::SLOPE_K,
             "max_cut_m": terrain::MAX_CUT_M, "relief_m": terrain::RELIEF_M, "relief_open_m": terrain::RELIEF_OPEN_M,
             "relief_hills_m": terrain::HILLS_M, "relief_flat_m": terrain::FLAT_M,
@@ -108,13 +128,16 @@ fn recipe() -> Value {
         "coverage": {"subpixels": coverage::SUBPIXEL, "rule": "half-open pixel centres; union of dtm polygons",
             "feather_side": "base", "feather_m": FEATHER_M, "distance": "integer squared centre-to-centre Euclidean",
             "weight": "1-smoothstep(distance_m/feather_m); core=1; round_ties_even(255*w) in masks",
-            "blend": "separate f32 products and add; exact Mapterhorn values in the core; D tile payload copied"},
+            "blend": "mask byte / 255 in separate f32 products and add; 0 is exact base; 255 is exact Mapterhorn; D tile payload copied"},
         "glo_validation": {"reference": "independent z12 cubic-spline GLO-30", "threshold_m": GLO_ERROR_M,
+            "g_min_compared_pixels_per_tile": GLO_MIN_G_PIXELS,
             "g_max_percent_differing_per_tile": GLO_MAX_G_DIFFERENT_PCT,
-            "d_min_percent_differing_per_source": GLO_MIN_D_DIFFERENT_PCT},
+            "d_min_percent_differing_per_source": GLO_MIN_D_DIFFERENT_PCT,
+            "skip": "tiles listing any non-glo30 source of type dsm or mixed",
+            "g_samples": "non-sea, zero published feather weight"},
         "seam": {"target_percent": SEAM_TARGET_PCT, "worst_tile_count": WORST_SEAMS,
             "metric": "nearest-rank p95 of abs(MT-base)/150m in the band, in percent"},
-        "sea": "exact Mapterhorn zero preserved at z12; absent and all-zero source tiles implicit sea",
+        "sea": "exact Mapterhorn zero preserved at z12; absent and all-zero source tiles implicit sea. If a Mapterhorn land pixel rounds to zero, emit one tick in the sign of the unrounded f32 result; exactly zero emits a positive tick.",
         "pyramid": "NW NE SW SE 2x2 means of each child level's encoded ticks, ties to even, missing cells zero",
         "encoding": {"elevation": "lossless WebP RGB Terrarium", "mask": "lossless WebP replicated u8 in RGB",
             "webp": "image-webp 0.2.4", "software_math": "libm 0.2.16 without arch features",
@@ -205,58 +228,143 @@ impl Mt {
     }
 }
 
-#[derive(Clone, Copy, Default, serde::Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 struct ValidationCount {
     compared: u64,
     different: u64,
 }
 
-struct Check {
-    glo: Mt,
-    covered: Vec<ValidationCount>,
-}
-
-impl Check {
-    fn validate(
-        &mut self,
-        id: u64,
-        x: u32,
-        y: u32,
-        mt: &MtTile,
-        core: &[u16],
-        weights: &[f64],
-    ) -> Result<()> {
-        let other = self
-            .glo
-            .get(id)?
-            .ok_or_else(|| format!("missing GLO-30 reference tile {Z}/{x}/{y}"))?;
-        let mut global = ValidationCount::default();
-        for i in 0..PIXELS {
-            if mt.ticks[i] == TERRARIUM_ZERO {
-                continue;
-            }
-            let source = core.get(i).copied().unwrap_or(0);
-            let difference = (mt.ticks[i] - other.ticks[i]).abs();
-            let different =
-                f64::from(difference) > GLO_ERROR_M * f64::from(formats::TERRARIUM_SCALE);
-            if source != 0 {
-                let count = &mut self.covered[source as usize - 1];
-                count.compared += 1;
-                count.different += u64::from(different);
-            } else if weights.get(i).copied().unwrap_or(0.0) == 0.0 {
-                global.compared += 1;
-                global.different += u64::from(different);
-            }
-        }
-        if global.different * 100 > global.compared * GLO_MAX_G_DIFFERENT_PCT {
-            return Err(format!("GLO-30 check failed at {Z}/{x}/{y}: {} of {} uncovered non-sea pixels differ by more than {GLO_ERROR_M} m",
-                global.different, global.compared).into());
-        }
-        Ok(())
+impl ValidationCount {
+    fn add(&mut self, other: Self) {
+        self.compared += other.compared;
+        self.different += other.different;
     }
 }
 
-#[derive(Clone, Copy, serde::Serialize)]
+#[derive(Default, Deserialize, Serialize)]
+struct Validation {
+    global: ValidationCount,
+    small_g_tiles: u64,
+    failed_g_tiles: Vec<([u32; 2], ValidationCount)>,
+    skipped_non_glo_tiles: Vec<[u32; 2]>,
+    missing_reference_tiles: Vec<[u32; 2]>,
+    unreadable_reference_tiles: Vec<([u32; 2], String)>,
+    covered: BTreeMap<u16, ValidationCount>,
+}
+
+impl Validation {
+    fn add(&mut self, other: Self) {
+        self.global.add(other.global);
+        self.small_g_tiles += other.small_g_tiles;
+        self.failed_g_tiles.extend(other.failed_g_tiles);
+        self.skipped_non_glo_tiles
+            .extend(other.skipped_non_glo_tiles);
+        self.missing_reference_tiles
+            .extend(other.missing_reference_tiles);
+        self.unreadable_reference_tiles
+            .extend(other.unreadable_reference_tiles);
+        for (source, count) in other.covered {
+            self.covered.entry(source).or_default().add(count);
+        }
+    }
+
+    fn check(&mut self, glo: &mut Mt, id: u64, xy: [u32; 2], mt: &MtTile, footprint: &Footprint) {
+        let sample = |i| {
+            mt.ticks[i] != TERRARIUM_ZERO && (footprint.source(i) != 0 || footprint.weight(i) == 0)
+        };
+        if !(0..PIXELS).any(sample) {
+            return;
+        }
+        let other = match glo.get(id) {
+            Ok(Some(other)) => other,
+            Ok(None) => {
+                self.missing_reference_tiles.push(xy);
+                return;
+            }
+            Err(error) => {
+                self.unreadable_reference_tiles
+                    .push((xy, error.to_string()));
+                return;
+            }
+        };
+        let mut global = ValidationCount::default();
+        for i in (0..PIXELS).filter(|&i| sample(i)) {
+            let source = footprint.source(i);
+            let difference = (mt.ticks[i] - other.ticks[i]).abs();
+            let different =
+                f64::from(difference) > GLO_ERROR_M * f64::from(formats::TERRARIUM_SCALE);
+            let count = if source == 0 {
+                &mut global
+            } else {
+                self.covered.entry(source).or_default()
+            };
+            count.compared += 1;
+            count.different += u64::from(different);
+        }
+        self.global.add(global);
+        if global.compared >= GLO_MIN_G_PIXELS {
+            if global.different * 100 > global.compared * GLO_MAX_G_DIFFERENT_PCT {
+                self.failed_g_tiles.push((xy, global));
+            }
+        } else if global.compared != 0 {
+            self.small_g_tiles += 1;
+        }
+    }
+
+    fn report(&self, polygons: &[PolygonInput]) -> (Value, bool) {
+        let mut covered = BTreeMap::new();
+        let mut failed_sources = Vec::new();
+        for (i, source) in polygons.iter().enumerate() {
+            let count = self
+                .covered
+                .get(&((i + 1) as u16))
+                .copied()
+                .unwrap_or_default();
+            if count.compared != 0
+                && count.different * 100 < count.compared * GLO_MIN_D_DIFFERENT_PCT
+            {
+                failed_sources.push(&source.id);
+            }
+            covered.insert(&source.id, count);
+        }
+        let passed = failed_sources.is_empty()
+            && self.failed_g_tiles.is_empty()
+            && self.missing_reference_tiles.is_empty()
+            && self.unreadable_reference_tiles.is_empty();
+        (
+            json!({
+                "global": self.global, "small_g_tiles": self.small_g_tiles,
+                "failed_g_tiles": self.failed_g_tiles, "skipped_non_glo_tiles": self.skipped_non_glo_tiles,
+                "missing_reference_tiles": self.missing_reference_tiles, "covered": covered,
+                "unreadable_reference_tiles": self.unreadable_reference_tiles,
+                "failed_sources": failed_sources, "passed": passed
+            }),
+            passed,
+        )
+    }
+}
+
+struct Footprint {
+    class: Class,
+    core: Vec<u16>,
+    weights: Vec<u8>,
+}
+
+impl Footprint {
+    fn source(&self, i: usize) -> u16 {
+        self.core.get(i).copied().unwrap_or(0)
+    }
+
+    fn weight(&self, i: usize) -> u8 {
+        self.weights.get(i).copied().unwrap_or(0)
+    }
+
+    fn is_global(&self, i: usize) -> bool {
+        self.source(i) == 0 && self.weight(i) == 0
+    }
+}
+
+#[derive(Clone, Copy, Deserialize, Serialize)]
 struct Seam {
     x: u32,
     y: u32,
@@ -264,7 +372,7 @@ struct Seam {
     p95_added_grade_percent: f64,
 }
 
-#[derive(Default)]
+#[derive(Default, Deserialize, Serialize)]
 struct SeamStats {
     tiles: u64,
     over_target: u64,
@@ -288,96 +396,168 @@ impl SeamStats {
             p95_step_m: step,
             p95_added_grade_percent: grade,
         });
+        self.sort_worst();
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.tiles += other.tiles;
+        self.over_target += other.over_target;
+        self.worst.extend(other.worst);
+        self.sort_worst();
+    }
+
+    fn sort_worst(&mut self) {
         self.worst.sort_by(|a, b| {
             b.p95_step_m
                 .total_cmp(&a.p95_step_m)
                 .then_with(|| (a.y, a.x).cmp(&(b.y, b.x)))
         });
         self.worst.truncate(WORST_SEAMS);
-        eprintln!("seam {Z}/{x}/{y} p95 {step:.3} m ({grade:.3}%)");
     }
 }
 
-struct Builder {
-    mt: Mt,
-    check: Check,
-    ged: Cog,
-    wc: WorldCover,
-    rasters: Cache,
+struct Inputs {
+    conf: Config,
+    identity: Value,
+    mt_path: PathBuf,
+    glo_path: PathBuf,
     coverage: Coverage,
     inventory: Inventory,
-    seams: SeamStats,
+    packs: Vec<u64>,
 }
 
-struct TileOutput {
-    class: Class,
-    elevation: Vec<u8>,
-    mask: Option<Vec<u8>>,
-}
-
-impl Builder {
-    fn tile(&mut self, x: u32, y: u32, id: u64) -> Result<Option<TileOutput>> {
-        let Some(mt) = self.mt.get(id)? else {
-            return Ok(None);
-        };
-        if mt.sea {
-            return Ok(None);
-        }
+impl Inputs {
+    fn footprint(&self, x: u32, y: u32, id: u64) -> Result<Footprint> {
         let tile = Rect::tile(x, y);
         let last_y = tile.y + TILE as i64 - 1;
         let px = grid::metres_per_pixel(tile.y).min(grid::metres_per_pixel(last_y));
         let pad = tile.pad(libm::ceil(FEATHER_M / px) as usize);
-        let mut core = Vec::new();
-        let mut weights = Vec::new();
+        let mut footprint = Footprint {
+            class: Class::G,
+            core: Vec::new(),
+            weights: Vec::new(),
+        };
         if let Some(mask) = self.coverage.raster(pad)? {
-            core.reserve(PIXELS);
+            if !mask.iter().any(|&v| v != 0) {
+                return Ok(footprint);
+            }
+            footprint.core.reserve(PIXELS);
             for row in tile.y..=last_y {
                 let start = pad.index(tile.x, row);
-                core.extend_from_slice(&mask[start..start + TILE]);
+                footprint.core.extend_from_slice(&mask[start..start + TILE]);
             }
-            let has_core = core.iter().any(|&v| v != 0);
+            let has_core = footprint.core.iter().any(|&v| v != 0);
             if has_core && !self.inventory.candidate(id) {
                 return Err(format!(
                     "exact DTM coverage outside published candidate tile {Z}/{x}/{y}"
                 )
                 .into());
             }
-            if has_core && core.iter().all(|&v| v != 0) {
-                self.check.validate(id, x, y, &mt, &core, &[])?;
-                return Ok(Some(TileOutput {
-                    class: Class::D,
-                    elevation: mt.bytes.clone(),
-                    mask: None,
-                }));
-            }
-            if mask.iter().any(|&v| v != 0) {
+            if has_core && footprint.core.iter().all(|&v| v != 0) {
+                footprint.class = Class::D;
+            } else {
                 let distances = terrain::edt(&mask, pad);
-                weights.reserve(PIXELS);
+                footprint.weights.reserve(PIXELS);
                 for row in tile.y..=last_y {
                     let start = pad.index(tile.x, row);
                     let px = grid::metres_per_pixel(row);
-                    weights.extend(
+                    footprint.weights.extend(
                         distances[start..start + TILE]
                             .iter()
-                            .map(|&d| terrain::feather(d, px)),
+                            .map(|&d| terrain::quantize_weight(terrain::feather(d, px))),
                     );
                 }
-                if weights.iter().all(|&w| w == 0.0) {
-                    weights.clear();
+                if footprint.weights.iter().any(|&q| q != 0) {
+                    footprint.class = Class::P;
+                } else {
+                    footprint.weights.clear();
                 }
             }
         }
-        self.check.validate(id, x, y, &mt, &core, &weights)?;
+        Ok(footprint)
+    }
 
+    fn inspect(
+        &self,
+        mt: &mut Mt,
+        glo: &mut Mt,
+        x: u32,
+        y: u32,
+        id: u64,
+        validation: &mut Validation,
+    ) -> Result<Option<(Arc<MtTile>, Footprint)>> {
+        let Some(mt) = mt.get(id)? else {
+            return Ok(None);
+        };
+        let skip = self.inventory.other(id);
+        if skip {
+            validation.skipped_non_glo_tiles.push([x, y]);
+        }
+        if mt.sea {
+            return Ok(None);
+        }
+        let footprint = self.footprint(x, y, id)?;
+        if !skip {
+            validation.check(glo, id, [x, y], &mt, &footprint);
+        }
+        Ok(Some((mt, footprint)))
+    }
+}
+
+struct Worker<'a> {
+    inputs: &'a Inputs,
+    mt: Mt,
+    glo: Mt,
+    ged: &'a Cog,
+    wc: &'a WorldCover,
+    rasters: Cache,
+}
+
+struct TileOutput {
+    elevation: Vec<u8>,
+    mask: Option<Vec<u8>>,
+}
+
+fn land_ticks(m: i32, base: f32, weight: u8) -> Result<i32> {
+    if m == TERRARIUM_ZERO || weight == u8::MAX {
+        return Ok(m);
+    }
+    let blended = terrain::blend(formats::metres(m), base, weight);
+    let ticks = formats::ticks(blended)?;
+    Ok(if ticks == TERRARIUM_ZERO {
+        TERRARIUM_ZERO + if blended < 0.0 { -1 } else { 1 }
+    } else {
+        ticks
+    })
+}
+
+impl Worker<'_> {
+    fn tile(
+        &mut self,
+        [x, y]: [u32; 2],
+        id: u64,
+        mt: &MtTile,
+        footprint: &Footprint,
+        stats: &mut PackStats,
+    ) -> Result<TileOutput> {
+        if footprint.class == Class::D {
+            return Ok(TileOutput {
+                elevation: mt.bytes.clone(),
+                mask: None,
+            });
+        }
+        let tile = Rect::tile(x, y);
+        let last_y = tile.y + TILE as i64 - 1;
+        let use_open = self.inputs.conf.open_ground && self.inputs.inventory.glo(id);
         let gate_pad = tile.pad(terrain::gate_radius(tile.y).max(terrain::gate_radius(last_y)));
         let gates = self
             .wc
             .shares(&mut self.rasters, gate_pad)?
-            .map(|s| terrain::gates(&s, gate_pad, tile))
+            .map(|s| terrain::gates(&s, gate_pad, tile, use_open))
             .unwrap_or_default();
         let use_gate = |i: usize| {
-            gates.get(i).copied().unwrap_or(0.0) > 0.0
-                && weights.get(i).copied().unwrap_or(0.0) < 1.0
+            gates.get(i).is_some_and(|gate| gate.built > 0.0)
+                && footprint.weight(i) < u8::MAX
                 && mt.ticks[i] != TERRARIUM_ZERO
         };
         let (mut base, mut halo_groups) = (Vec::new(), Vec::new());
@@ -399,6 +579,16 @@ impl Builder {
             .unwrap_or(0);
         let ctx = tile.pad(halo);
         let mut b0 = self.ged.ged_patch(&mut self.rasters, ctx)?;
+        let mut fallback = Vec::with_capacity(PIXELS);
+        for row in tile.y..=last_y {
+            let start = ctx.index(tile.x, row);
+            fallback.extend(b0[start..start + TILE].iter().map(|v| v.is_nan()));
+        }
+        stats.coastal_fallback_pixels += fallback
+            .iter()
+            .zip(&mt.ticks)
+            .filter(|&(missing, m)| *missing && *m == TERRARIUM_ZERO)
+            .count() as u64;
         self.mt.fill_voids(ctx, &mut b0)?;
         for row in tile.y..=last_y {
             let start = ctx.index(tile.x, row);
@@ -422,34 +612,31 @@ impl Builder {
                 for col in 0..TILE {
                     let i = row * TILE + col;
                     if use_gate(i) {
-                        base[i] = terrain::gated(base[i], ground[offset + col], gates[i]);
+                        base[i] = terrain::gated(base[i], ground[offset + col], gates[i].built);
                     }
                 }
             }
         }
-        let partial = !weights.is_empty();
+        if use_open {
+            for (i, gate) in gates.iter().enumerate() {
+                if !fallback[i] && mt.ticks[i] != TERRARIUM_ZERO && footprint.is_global(i) {
+                    base[i] = terrain::blend(formats::metres(mt.ticks[i]), base[i], gate.open);
+                }
+            }
+        }
         let mut ticks = Vec::with_capacity(PIXELS);
         let mut steps = Vec::new();
         for i in 0..PIXELS {
             let m = mt.ticks[i];
-            let w = weights.get(i).copied().unwrap_or(0.0);
-            if m == TERRARIUM_ZERO || w == 1.0 {
-                ticks.push(m);
-            } else if w == 0.0 {
-                ticks.push(formats::ticks(base[i])?);
-            } else {
-                let m = formats::metres(m);
-                steps.push((f64::from(m) - f64::from(base[i])).abs());
-                ticks.push(formats::ticks(terrain::p_blend(m, base[i], w as f32))?);
+            let q = footprint.weight(i);
+            if m != TERRARIUM_ZERO && q != 0 && q != u8::MAX {
+                steps.push((f64::from(formats::metres(m)) - f64::from(base[i])).abs());
             }
+            ticks.push(land_ticks(m, base[i], q)?);
         }
-        let mask = if partial {
-            self.seams.add(x, y, &mut steps);
-            let quantized: Vec<_> = weights
-                .into_iter()
-                .map(|w| libm::rint(w * 255.0) as u8)
-                .collect();
-            Some(formats::mask_webp(&quantized)?)
+        let mask = if footprint.class == Class::P {
+            stats.seams.add(x, y, &mut steps);
+            Some(formats::mask_webp(&footprint.weights)?)
         } else {
             None
         };
@@ -458,43 +645,231 @@ impl Builder {
         } else {
             formats::encode(&ticks)?
         };
-        Ok(Some(TileOutput {
-            class: if partial { Class::P } else { Class::G },
-            elevation,
-            mask,
-        }))
+        Ok(TileOutput { elevation, mask })
     }
+
+    fn pack(&mut self, pack: u64) -> Result<(Tiles, Tiles, PackStats)> {
+        let mut stats = PackStats::default();
+        let (mut elevation, mut masks) = (Tiles::new(), Tiles::new());
+        for (x, y, id) in pack_tiles(pack) {
+            if let Some((mt, footprint)) =
+                self.inputs
+                    .inspect(&mut self.mt, &mut self.glo, x, y, id, &mut stats.validation)?
+            {
+                let out = self.tile([x, y], id, &mt, &footprint, &mut stats)?;
+                let i = formats::slot(Z, x, y);
+                stats.classes.push((i, footprint.class));
+                elevation.insert(i, out.elevation);
+                if let Some(mask) = out.mask {
+                    masks.insert(i, mask);
+                }
+            }
+        }
+        Ok((elevation, masks, stats))
+    }
+}
+
+fn pack_tiles(pack: u64) -> impl Iterator<Item = (u32, u32, u64)> {
+    (pack << (2 * K)..(pack + 1) << (2 * K)).map(|d| {
+        let (x, y) = archive::hilbert_xy(Z, d);
+        (x, y, archive::zoom_start(Z) + d)
+    })
+}
+
+fn pack_key(pack: u64) -> PackKey {
+    let (x, y) = archive::hilbert_xy(Z - K, pack);
+    (Z, x, y)
+}
+
+#[derive(Default, Deserialize, Serialize)]
+struct PackStats {
+    classes: Vec<(usize, Class)>,
+    coastal_fallback_pixels: u64,
+    seams: SeamStats,
+    validation: Validation,
+}
+
+#[derive(Deserialize, Serialize)]
+struct SavedPack {
+    elevation: Option<String>,
+    mask: Option<String>,
+    stats: PackStats,
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    let temp = path.with_extension("tmp");
+    fs::create_dir_all(path.parent().unwrap())?;
+    fs::write(&temp, bytes)?;
+    fs::rename(temp, path)?;
+    Ok(())
+}
+
+fn json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    match File::open(path) {
+        Ok(file) => Ok(Some(serde_json::from_reader(BufReader::new(file))?)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn pack_names(key: PackKey) -> (String, String) {
+    let elevation = formats::pack_path(key);
+    let mask = format!("mask/{elevation}");
+    (elevation, mask)
 }
 
 struct Release<'a> {
     dir: &'a Path,
     files: BTreeMap<String, String>,
     packs: BTreeSet<PackKey>,
+    _lock: File,
 }
 
-impl Release<'_> {
+impl<'a> Release<'a> {
+    fn open(dir: &'a Path, inputs: &Inputs) -> Result<Option<Self>> {
+        if dir.file_name().and_then(|name| name.to_str()) != Some(&inputs.conf.release) {
+            return Err("output directory name must match the configured release".into());
+        }
+        match fs::create_dir(dir) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e.into()),
+        }
+        let lock = File::open(dir)?;
+        lock.try_lock()?;
+        if let Some(manifest) = json_file::<Value>(&dir.join("manifest.json"))? {
+            let identity = inputs.identity.as_object().unwrap();
+            if identity
+                .iter()
+                .all(|(key, value)| manifest.get(key) == Some(value))
+            {
+                Self::clear_progress(dir)?;
+                return Ok(None);
+            }
+            return Err("output directory contains a different completed release".into());
+        }
+        let progress = dir.join("progress.json");
+        let identity = &inputs.identity;
+        match json_file::<Value>(&progress)? {
+            Some(saved) if &saved == identity => {}
+            Some(_) => return Err("progress belongs to different inputs or builder sources".into()),
+            None => {
+                for entry in fs::read_dir(dir)? {
+                    if entry?.file_name() != "progress.tmp" {
+                        return Err(
+                            "output directory has files but no release progress marker".into()
+                        );
+                    }
+                }
+                atomic_write(&progress, &serde_json::to_vec(identity)?)?;
+            }
+        }
+        Ok(Some(Self {
+            dir,
+            files: BTreeMap::new(),
+            packs: BTreeSet::new(),
+            _lock: lock,
+        }))
+    }
+
+    fn clear_progress(dir: &Path) -> Result<()> {
+        for result in [
+            fs::remove_dir_all(dir.join(".progress")),
+            fs::remove_file(dir.join("progress.json")),
+        ] {
+            if let Err(e) = result {
+                if e.kind() != io::ErrorKind::NotFound {
+                    return Err(e.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn write(&mut self, name: String, bytes: &[u8]) -> Result<()> {
-        let path = self.dir.join(&name);
-        fs::create_dir_all(path.parent().unwrap())?;
-        fs::write(path, bytes)?;
+        atomic_write(&self.dir.join(&name), bytes)?;
         self.files.insert(name, md5::digest(bytes)?);
         Ok(())
     }
 
-    fn write_pack(&mut self, key: PackKey, tiles: &Tiles, mask: bool) -> Result<()> {
-        if tiles.is_empty() {
-            return Ok(());
-        }
-        let mut path = formats::pack_path(key);
-        if mask {
-            path = format!("mask/{path}");
-        } else {
-            self.packs.insert(key);
-        }
-        self.write(path, &formats::pack(key, tiles)?)
+    fn marker(dir: &Path, key: PackKey) -> PathBuf {
+        dir.join(".progress")
+            .join(formats::pack_path(key))
+            .with_extension("json")
     }
 
-    fn pyramid(&mut self) -> Result<()> {
+    fn saved_pack(dir: &Path, key: PackKey) -> Result<Option<SavedPack>> {
+        let Some(saved) = json_file::<SavedPack>(&Self::marker(dir, key))? else {
+            return Ok(None);
+        };
+        let (elevation, mask) = pack_names(key);
+        for (name, hash) in [(elevation, &saved.elevation), (mask, &saved.mask)] {
+            let current = match File::open(dir.join(name)) {
+                Ok(file) => Some(md5::digest(file)?),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e.into()),
+            };
+            if &current != hash {
+                return Ok(None);
+            }
+        }
+        Ok(Some(saved))
+    }
+
+    fn record_pack(&mut self, key: PackKey, saved: SavedPack) -> PackStats {
+        let (elevation, mask) = pack_names(key);
+        if let Some(hash) = saved.elevation {
+            self.packs.insert(key);
+            self.files.insert(elevation, hash);
+        }
+        if let Some(hash) = saved.mask {
+            self.files.insert(mask, hash);
+        }
+        saved.stats
+    }
+
+    fn write_pack(
+        &self,
+        key: PackKey,
+        elevation: &Tiles,
+        masks: &Tiles,
+        stats: PackStats,
+    ) -> Result<SavedPack> {
+        let (elevation_name, mask_name) = pack_names(key);
+        let write = |tiles: &Tiles, name: String| -> Result<Option<String>> {
+            let path = self.dir.join(name);
+            if tiles.is_empty() {
+                match fs::remove_file(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(e.into()),
+                }
+                return Ok(None);
+            }
+            let bytes = formats::pack(key, tiles)?;
+            atomic_write(&path, &bytes)?;
+            Ok(Some(md5::digest(bytes.as_slice())?))
+        };
+        let saved = SavedPack {
+            elevation: write(elevation, elevation_name)?,
+            mask: write(masks, mask_name)?,
+            stats,
+        };
+        atomic_write(&Self::marker(self.dir, key), &serde_json::to_vec(&saved)?)?;
+        Ok(saved)
+    }
+
+    fn finish_pack(&mut self, key: PackKey, work: PackWork) -> Result<PackStats> {
+        let saved = match work {
+            PackWork::Saved(saved) => saved,
+            PackWork::New(elevation, mask, stats) => {
+                self.write_pack(key, &elevation, &mask, stats)?
+            }
+        };
+        Ok(self.record_pack(key, saved))
+    }
+
+    fn pyramid(&mut self, threads: usize) -> Result<()> {
         for z in (0..Z).rev() {
             let mut keys = BTreeMap::<u64, Vec<PackKey>>::new();
             let (k, child_k) = (z.min(K), (z + 1).min(K));
@@ -507,229 +882,394 @@ impl Release<'_> {
                     .or_default()
                     .push((child_z, x, y));
             }
-            for (id, mut children) in keys {
-                let (px, py) = archive::hilbert_xy(z - k, id - archive::zoom_start(z - k));
-                children.sort_by_key(|&(_, x, y)| archive::tile_id(z + 1 - child_k, x, y));
-                let mut output = BTreeMap::<usize, Vec<i32>>::new();
-                // Four child packs at most. Decode only one tile at a time and retain
-                // the small output pack of parent samples, never a zoom-wide raster.
-                for key @ (_, x, y) in children {
-                    let bytes = fs::read(self.dir.join(formats::pack_path(key)))?;
-                    let tiles = formats::unpack(key, &bytes)?;
-                    let side = 1 << child_k;
-                    for (i, data) in tiles {
-                        let tx = (x << child_k) + i as u32 % side;
-                        let ty = (y << child_k) + i as u32 / side;
-                        let parent = output
-                            .entry(formats::slot(z, tx >> 1, ty >> 1))
-                            .or_insert_with(|| vec![TERRARIUM_ZERO; PIXELS]);
-                        formats::downsample(
-                            &formats::decode(data)?,
-                            parent,
-                            (tx & 1) as usize,
-                            (ty & 1) as usize,
-                        );
+            let jobs: Vec<_> = keys
+                .into_iter()
+                .map(|(id, mut children)| {
+                    let (px, py) = archive::hilbert_xy(z - k, id - archive::zoom_start(z - k));
+                    children.sort_by_key(|&(_, x, y)| archive::tile_id(z + 1 - child_k, x, y));
+                    ((z, px, py), children)
+                })
+                .collect();
+            let dir = self.dir;
+            ordered_packs(
+                &jobs,
+                threads,
+                || Ok(()),
+                |_, (key, children)| {
+                    if let Some(saved) = Self::saved_pack(dir, *key)? {
+                        return Ok(PackWork::Saved(saved));
                     }
-                }
-                let mut all = Tiles::new();
-                for (i, pixels) in output {
-                    if pixels.iter().any(|&v| v != TERRARIUM_ZERO) {
-                        all.insert(i, formats::encode(&pixels)?);
-                    }
-                }
-                self.write_pack((z, px, py), &all, false)?;
-            }
+                    let tiles = parent_pack(dir, z, child_k, children)?;
+                    Ok(PackWork::New(tiles, Tiles::new(), PackStats::default()))
+                },
+                |(key, _), work| self.finish_pack(*key, work).map(|_| ()),
+            )?;
         }
         Ok(())
     }
 }
 
-pub fn build(config: &Path, output: &Path) -> Result<()> {
-    build_with_geometry_checks(config, output, true)
+fn parent_pack(dir: &Path, z: u8, child_k: u8, children: &[PackKey]) -> Result<Tiles> {
+    let mut output = BTreeMap::<usize, Vec<i32>>::new();
+    // Four child packs at most. Decode one tile at a time into the parent samples.
+    for &key @ (_, x, y) in children {
+        let bytes = fs::read(dir.join(formats::pack_path(key)))?;
+        let tiles = formats::unpack(key, &bytes)?;
+        let side = 1 << child_k;
+        for (i, data) in tiles {
+            let tx = (x << child_k) + i as u32 % side;
+            let ty = (y << child_k) + i as u32 / side;
+            let parent = output
+                .entry(formats::slot(z, tx >> 1, ty >> 1))
+                .or_insert_with(|| vec![TERRARIUM_ZERO; PIXELS]);
+            formats::downsample(
+                &formats::decode(data)?,
+                parent,
+                (tx & 1) as usize,
+                (ty & 1) as usize,
+            );
+        }
+    }
+    let mut all = Tiles::new();
+    for (i, pixels) in output {
+        if pixels.iter().any(|&v| v != TERRARIUM_ZERO) {
+            all.insert(i, formats::encode(&pixels)?);
+        }
+    }
+    Ok(all)
 }
 
-fn build_with_geometry_checks(config: &Path, output: &Path, strict: bool) -> Result<()> {
-    let input = config
-        .parent()
-        .ok_or("configuration needs a parent directory")?;
-    let mut conf: Config = serde_json::from_reader(BufReader::new(File::open(config)?))?;
-    if conf.release.is_empty()
-        || !conf
-            .release
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-        || conf.release == "."
-        || conf.release == ".."
-        || conf.builder_commit.len() != 40
-        || !conf.builder_commit.bytes().all(|b| b.is_ascii_hexdigit())
-    {
-        return Err("expected a release id and 40-digit builder commit".into());
-    }
-    if conf.gedtm30.version != GED_VERSION
-        || conf.worldcover.iter().any(|c| c.version != WC_VERSION)
-        || (strict && conf.worldcover.is_empty())
-    {
-        return Err("expected GEDTM30 v1.2 and WorldCover 2021-v200".into());
-    }
-    if conf.coverage_index.version != conf.mapterhorn.version
-        || conf.elevation_sources.version != conf.mapterhorn.version
-    {
-        return Err("coverage index and registry must target the pinned Mapterhorn release".into());
-    }
-    conf.worldcover.sort_by(|a, b| a.id.cmp(&b.id));
-    conf.polygons.sort_by(|a, b| a.id.cmp(&b.id));
-    if conf.worldcover.windows(2).any(|p| p[0].id == p[1].id)
-        || conf.polygons.windows(2).any(|p| p[0].id == p[1].id)
-    {
-        return Err("duplicate input source id".into());
-    }
+enum PackWork {
+    Saved(SavedPack),
+    New(Tiles, Tiles, PackStats),
+}
 
-    let ged_id = conf.gedtm30.verify(input, true)?;
-    let mt_id = conf.mapterhorn.verify(input, true)?;
-    let index_id = conf.coverage_index.verify(input, false)?;
-    let registry_id = conf.elevation_sources.verify(input, false)?;
-    let reference_id = conf.glo_reference.verify(input, false)?;
-    let ged = Cog::open(&input.join(&conf.gedtm30.path), 0)?;
-    ged.assert_gedtm(strict)?;
-    let mut worldcover_ids = Vec::new();
-    let mut wc_cogs = Vec::new();
-    for (i, source) in conf.worldcover.iter().enumerate() {
-        worldcover_ids.push(source.verify(input, false)?);
-        wc_cogs.push(Cog::open(&input.join(&source.path), i + 1)?);
-    }
-    let wc = WorldCover::new(wc_cogs)?;
-
-    let registry_bytes = fs::read(input.join(&conf.elevation_sources.path))?;
-    let mut registry = BTreeMap::new();
-    for row in serde_json::from_slice::<Vec<Source>>(&registry_bytes)? {
-        if row.id.is_empty() || registry.insert(row.id, row.kind).is_some() {
-            return Err("invalid elevation source registry".into());
+fn ordered_packs<Job: Sync, State, Out: Send>(
+    jobs: &[Job],
+    threads: usize,
+    init: impl Fn() -> Result<State> + Sync,
+    work: impl Fn(&mut State, &Job) -> Result<Out> + Sync,
+    mut write: impl FnMut(&Job, Out) -> Result<()>,
+) -> Result<()> {
+    let workers = threads.min(jobs.len());
+    if workers <= 1 {
+        if !jobs.is_empty() {
+            let mut state = init()?;
+            for job in jobs {
+                write(job, work(&mut state, job)?)?;
+            }
         }
+        return Ok(());
     }
-    if registry.get("glo30") != Some(&Kind::Dsm) {
-        return Err("registry must identify glo30 as dsm".into());
-    }
-    let file = input.join(&conf.coverage_index.path);
-    let inventory = Inventory::load(&mut Archive::open(&file)?, &registry)?;
-    if conf
-        .polygons
-        .iter()
-        .map(|p| &p.id)
-        .ne(inventory.dtms.iter())
-    {
-        return Err(
-            "supply exactly one polygon input for each national DTM in the coverage index".into(),
-        );
-    }
-    let mut coverage = Coverage::default();
-    let mut polygon_ids = Vec::new();
-    for (i, source) in conf.polygons.iter().enumerate() {
-        if source.tarball_md5.len() != 32
-            || !source.tarball_md5.bytes().all(|b| b.is_ascii_hexdigit())
-            || source.version.is_empty()
+    std::thread::scope(|scope| {
+        let mut receivers = Vec::with_capacity(workers);
+        for worker in 0..workers {
+            // Each worker can hold at most one result awaiting the ordered writer.
+            let (send, receive) = sync_channel(0);
+            receivers.push(receive);
+            let (init, work) = (&init, &work);
+            std::thread::Builder::new().spawn_scoped(scope, move || {
+                let mut state = match init() {
+                    Ok(state) => state,
+                    Err(error) => {
+                        let _ = send.send(Err(error));
+                        return;
+                    }
+                };
+                for job in jobs.iter().skip(worker).step_by(workers) {
+                    let result = work(&mut state, job);
+                    let failed = result.is_err();
+                    if send.send(result).is_err() || failed {
+                        break;
+                    }
+                }
+            })?;
+        }
+        for (job, receive) in jobs.iter().zip(receivers.iter().cycle()) {
+            write(job, receive.recv()??)?;
+        }
+        Ok(())
+    })
+}
+
+impl Inputs {
+    fn load(config: &Path) -> Result<Self> {
+        let input = config
+            .parent()
+            .ok_or("configuration needs a parent directory")?;
+        let mut conf: Config = serde_json::from_reader(BufReader::new(File::open(config)?))?;
+        if conf.release.is_empty()
+            || !conf
+                .release
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+            || conf.release == "."
+            || conf.release == ".."
+            || conf.builder_commit.len() != 40
+            || !conf.builder_commit.bytes().all(|b| b.is_ascii_hexdigit())
         {
-            return Err(format!("missing source tarball binding for {}", source.id).into());
+            return Err("expected a release id and 40-digit builder commit".into());
         }
-        let path = input.join(&source.path);
-        if source.export_md5 != md5::digest(File::open(&path)?)? {
-            return Err(format!("coverage export MD5 mismatch for {}", source.id).into());
+        if conf.builder_commit != GIT_HEAD || conf.builder_dirty != GIT_DIRTY {
+            return Err(format!("configuration builder provenance differs from compiled Git HEAD {GIT_HEAD} (dirty={GIT_DIRTY})").into());
         }
-        let gpkg_md5 = coverage.load(&path, u16::try_from(i + 1)?)?;
-        polygon_ids.push(
+        if conf.coverage_index.version != conf.mapterhorn.version
+            || conf.elevation_sources.version != conf.mapterhorn.version
+        {
+            return Err(
+                "coverage index and registry must target the pinned Mapterhorn release".into(),
+            );
+        }
+        conf.worldcover.sort_by(|a, b| a.id.cmp(&b.id));
+        conf.polygons.sort_by(|a, b| a.id.cmp(&b.id));
+        if conf.worldcover.windows(2).any(|p| p[0].id == p[1].id)
+            || conf.polygons.windows(2).any(|p| p[0].id == p[1].id)
+        {
+            return Err("duplicate input source id".into());
+        }
+
+        let mt_id = conf.mapterhorn.verify(input, true)?;
+        let index_id = conf.coverage_index.verify(input, false)?;
+        let registry_id = conf.elevation_sources.verify(input, false)?;
+        let reference_id = conf.glo_reference.verify(input, false)?;
+        let registry_bytes = fs::read(input.join(&conf.elevation_sources.path))?;
+        let mut registry = BTreeMap::new();
+        for row in serde_json::from_slice::<Vec<Source>>(&registry_bytes)? {
+            if row.id.is_empty() || registry.insert(row.id, row.kind).is_some() {
+                return Err("invalid elevation source registry".into());
+            }
+        }
+        if registry.get("glo30") != Some(&Kind::Dsm) {
+            return Err("registry must identify glo30 as dsm".into());
+        }
+        let file = input.join(&conf.coverage_index.path);
+        let inventory = Inventory::load(&mut Archive::open(&file)?, &registry)?;
+        if conf
+            .polygons
+            .iter()
+            .map(|p| &p.id)
+            .ne(inventory.dtms.iter())
+        {
+            return Err(
+                "supply exactly one polygon input for each national DTM in the coverage index"
+                    .into(),
+            );
+        }
+        let mut coverage = Coverage::default();
+        let mut polygon_ids = Vec::new();
+        for (i, source) in conf.polygons.iter().enumerate() {
+            if source.tarball_md5.len() != 32
+                || !source.tarball_md5.bytes().all(|b| b.is_ascii_hexdigit())
+                || source.version.is_empty()
+            {
+                return Err(format!("missing source tarball binding for {}", source.id).into());
+            }
+            let path = input.join(&source.path);
+            if source.export_md5 != md5::digest(File::open(&path)?)? {
+                return Err(format!("coverage export MD5 mismatch for {}", source.id).into());
+            }
+            let gpkg_md5 = coverage.load(&path, u16::try_from(i + 1)?, &source.tarball_md5)?;
+            polygon_ids.push(
             json!({"id": source.id, "version": source.version, "tarball_md5": source.tarball_md5,
             "coverage_gpkg_md5": gpkg_md5, "export_md5": source.export_md5}),
         );
+        }
+        let mt_path = input.join(&conf.mapterhorn.path);
+        let glo_path = input.join(&conf.glo_reference.path);
+        let mut mt = Mt::open(&mt_path)?;
+        let z12 = archive::zoom_start(Z);
+        let mut packs = BTreeSet::new();
+        mt.archive.scan(z12, archive::zoom_start(Z + 1), |_, e| {
+            let from = (e.id - z12) >> (2 * K);
+            let to = (e.id + e.run - 1 - z12) >> (2 * K);
+            packs.extend(from..=to);
+            Ok(())
+        })?;
+        if packs.is_empty() {
+            return Err("Mapterhorn planet has no z12 tiles".into());
+        }
+        let recipe = recipe(conf.open_ground);
+        let recipe_id = format!("{:x}", Sha256::digest(serde_json::to_vec(&recipe)?));
+        let identity = json!({
+            "release": conf.release, "builder_commit": GIT_HEAD, "builder_dirty": GIT_DIRTY,
+            "builder_sources_sha256": env!("DEMPACK_SOURCE_HASH"),
+            "recipe_id": recipe_id, "recipe": recipe,
+            "mapterhorn": mt_id, "coverage_index": index_id, "elevation_sources": registry_id,
+            "elevation_sources_sha256": format!("{:x}", Sha256::digest(registry_bytes)),
+            "source_tarballs": polygon_ids, "glo_reference": reference_id
+        });
+        Ok(Self {
+            conf,
+            identity,
+            mt_path,
+            glo_path,
+            coverage,
+            inventory,
+            packs: packs.into_iter().collect(),
+        })
     }
-    let mut mt = Mt::open(&input.join(&conf.mapterhorn.path))?;
-    let glo = Mt::open(&input.join(&conf.glo_reference.path))?;
-    let z12 = archive::zoom_start(Z);
-    let mut packs = BTreeSet::new();
-    mt.archive.scan(z12, archive::zoom_start(Z + 1), |_, e| {
-        let from = (e.id - z12) >> (2 * K);
-        let to = (e.id + e.run - 1 - z12) >> (2 * K);
-        packs.extend(from..=to);
-        Ok(())
-    })?;
-    if packs.is_empty() {
-        return Err("Mapterhorn planet has no z12 tiles".into());
+
+    fn open_rasters(&mut self, input: &Path, strict: bool) -> Result<(Cog, WorldCover)> {
+        if self.conf.gedtm30.version != GED_VERSION
+            || self.conf.worldcover.iter().any(|c| c.version != WC_VERSION)
+            || (strict && self.conf.worldcover.is_empty())
+        {
+            return Err("expected GEDTM30 v1.2 and WorldCover 2021-v200".into());
+        }
+        self.identity["gedtm30"] = self.conf.gedtm30.verify(input, true)?;
+        let ged = Cog::open(&input.join(&self.conf.gedtm30.path), 0)?;
+        ged.assert_gedtm(strict)?;
+        let mut worldcover_ids = Vec::new();
+        let mut wc_cogs = Vec::new();
+        for (i, source) in self.conf.worldcover.iter().enumerate() {
+            worldcover_ids.push(source.verify(input, false)?);
+            wc_cogs.push(Cog::open(&input.join(&source.path), i + 1)?);
+        }
+        self.identity["worldcover_version"] = json!(WC_VERSION);
+        self.identity["worldcover"] = json!(worldcover_ids);
+        Ok((ged, WorldCover::new(wc_cogs)?))
     }
-    let mut builder = Builder {
-        mt,
-        check: Check {
-            glo,
-            covered: vec![ValidationCount::default(); conf.polygons.len()],
+}
+
+fn print_validation(report: &Value) -> Result<()> {
+    println!("{}", serde_json::to_string_pretty(report)?);
+    Ok(())
+}
+
+pub fn validate_glo(config: &Path) -> Result<()> {
+    let inputs = Inputs::load(config)?;
+    let (report, passed) = glo_validation(&inputs)?;
+    print_validation(&report)?;
+    if !passed {
+        return Err("GLO-30 consistency check failed".into());
+    }
+    Ok(())
+}
+
+fn glo_validation(inputs: &Inputs) -> Result<(Value, bool)> {
+    let mut validation = Validation::default();
+    let mut mt = Mt::open(&inputs.mt_path)?;
+    let mut glo = Mt::open(&inputs.glo_path)?;
+    for &pack in &inputs.packs {
+        for (x, y, id) in pack_tiles(pack) {
+            inputs.inspect(&mut mt, &mut glo, x, y, id, &mut validation)?;
+        }
+    }
+    Ok(validation.report(&inputs.conf.polygons))
+}
+
+pub fn build(config: &Path, output: &Path, threads: usize) -> Result<()> {
+    build_with_geometry_checks(config, output, threads, true)
+}
+
+#[derive(Default)]
+struct BuildStats {
+    seams: SeamStats,
+    validation: Validation,
+    coastal_fallback_pixels: u64,
+}
+
+fn top_packs(
+    release: &mut Release<'_>,
+    inputs: &Inputs,
+    ged: &Cog,
+    wc: &WorldCover,
+    packs: &[u64],
+    threads: usize,
+    mut record: impl FnMut(PackKey, PackStats),
+) -> Result<()> {
+    let dir = release.dir;
+    ordered_packs(
+        packs,
+        threads,
+        || {
+            Ok(Worker {
+                inputs,
+                mt: Mt::open(&inputs.mt_path)?,
+                glo: Mt::open(&inputs.glo_path)?,
+                ged,
+                wc,
+                rasters: Cache::default(),
+            })
         },
-        ged,
-        wc,
-        rasters: Cache::default(),
-        coverage,
-        inventory,
-        seams: SeamStats::default(),
-    };
-    fs::create_dir(output)?;
-    let mut release = Release {
-        dir: output,
-        files: BTreeMap::new(),
-        packs: BTreeSet::new(),
+        |worker, &pack| {
+            if let Some(saved) = Release::saved_pack(dir, pack_key(pack))? {
+                return Ok(PackWork::Saved(saved));
+            }
+            let (elevation, masks, stats) = worker.pack(pack)?;
+            Ok(PackWork::New(elevation, masks, stats))
+        },
+        |&pack, work| {
+            let key = pack_key(pack);
+            let stats = release.finish_pack(key, work)?;
+            record(key, stats);
+            Ok(())
+        },
+    )
+}
+
+fn build_with_geometry_checks(
+    config: &Path,
+    output: &Path,
+    threads: usize,
+    strict: bool,
+) -> Result<()> {
+    let mut inputs = Inputs::load(config)?;
+    let (ged, wc) = inputs.open_rasters(config.parent().unwrap(), strict)?;
+    let Some(mut release) = Release::open(output, &inputs)? else {
+        return Ok(());
     };
     let mut classes = Classes::new();
     let mut class_totals = [1u64 << (2 * Z), 0, 0, 0];
-    for pack in packs {
-        let (px, py) = archive::hilbert_xy(Z - K, pack);
-        let key = (Z, px, py);
-        let (mut elevation, mut masks) = (Tiles::new(), Tiles::new());
-        for d in pack << (2 * K)..(pack + 1) << (2 * K) {
-            let (x, y) = archive::hilbert_xy(Z, d);
-            if let Some(out) = builder.tile(x, y, z12 + d)? {
+    let mut stats = BuildStats::default();
+    top_packs(
+        &mut release,
+        &inputs,
+        &ged,
+        &wc,
+        &inputs.packs,
+        threads,
+        |(_, x, y), pack| {
+            let side = 1 << K;
+            for (i, class) in pack.classes {
                 class_totals[0] -= 1;
-                class_totals[out.class as usize] += 1;
-                classes.set(x, y, out.class);
-                let i = formats::slot(Z, x, y);
-                elevation.insert(i, out.elevation);
-                if let Some(mask) = out.mask {
-                    masks.insert(i, mask);
-                }
+                class_totals[class as usize] += 1;
+                classes.set(
+                    (x << K) + i as u32 % side,
+                    (y << K) + i as u32 / side,
+                    class,
+                );
             }
-        }
-        release.write_pack(key, &elevation, false)?;
-        release.write_pack(key, &masks, true)?;
+            stats.coastal_fallback_pixels += pack.coastal_fallback_pixels;
+            stats.seams.merge(pack.seams);
+            stats.validation.add(pack.validation);
+        },
+    )?;
+    let (validation, passed) = stats.validation.report(&inputs.conf.polygons);
+    if !passed {
+        print_validation(&validation)?;
+        return Err("GLO-30 consistency check failed after processing all z12 packs".into());
     }
-    let mut validation = BTreeMap::new();
-    for (source, count) in conf.polygons.iter().zip(builder.check.covered) {
-        if count.compared != 0 && count.different * 100 < count.compared * GLO_MIN_D_DIFFERENT_PCT {
-            return Err(format!("coverage source {} is indistinguishable from GLO-30: {} of {} covered non-sea pixels differ by more than {GLO_ERROR_M} m",
-                source.id, count.different, count.compared).into());
-        }
-        validation.insert(&source.id, count);
-    }
-    release.pyramid()?;
+    release.pyramid(threads)?;
     release.write(
         "index.bin".into(),
         &formats::index(release.packs.iter().copied()),
     )?;
     let class_bytes = classes.encode();
     release.write("class12.bin".into(), &class_bytes)?;
-    let recipe = recipe();
-    let recipe_id = format!("{:x}", Sha256::digest(serde_json::to_vec(&recipe)?));
-    let manifest = json!({
-        "release": conf.release, "builder_commit": conf.builder_commit, "recipe_id": recipe_id, "recipe": recipe,
-        "gedtm30": ged_id, "mapterhorn": mt_id, "coverage_index": index_id, "elevation_sources": registry_id,
-        "elevation_sources_sha256": format!("{:x}", Sha256::digest(registry_bytes)),
-        "worldcover_version": WC_VERSION, "worldcover": worldcover_ids, "source_tarballs": polygon_ids,
-        "glo_reference": reference_id, "class12_sha256": format!("{:x}", Sha256::digest(&class_bytes)),
-        "files": release.files, "stats": {
-            "class12": {"sea_or_none": class_totals[0], "G": class_totals[1], "D": class_totals[2], "P": class_totals[3]},
-            "validation": validation, "seams": {"tiles_measured": builder.seams.tiles, "over_target": builder.seams.over_target,
-                "worst": builder.seams.worst}
-        }
+    let mut manifest = inputs.identity;
+    manifest["class12_sha256"] = json!(format!("{:x}", Sha256::digest(&class_bytes)));
+    manifest["files"] = json!(release.files);
+    manifest["stats"] = json!({
+        "class12": {"sea_or_none": class_totals[0], "G": class_totals[1], "D": class_totals[2], "P": class_totals[3]},
+        "coastal_fallback_pixels": stats.coastal_fallback_pixels,
+        "validation": validation, "seams": {"tiles_measured": stats.seams.tiles, "over_target": stats.seams.over_target,
+            "worst": stats.seams.worst}
     });
     let mut bytes = serde_json::to_vec_pretty(&manifest)?;
     bytes.push(b'\n');
-    fs::write(output.join("manifest.json.tmp"), bytes)?;
-    fs::rename(
-        output.join("manifest.json.tmp"),
-        output.join("manifest.json"),
-    )?;
+    atomic_write(&output.join("manifest.json"), &bytes)?;
+    Release::clear_progress(output)?;
     Ok(())
 }
 
@@ -764,12 +1304,13 @@ mod tests {
         json!({ "id": name, "version": version, "path": name, "md5": md5, "etag": "fixture-1" })
     }
 
-    fn make_fixture(root: &Path) -> Result<(Vec<u8>, Vec<u8>)> {
+    fn make_fixture(root: &Path, broken_reference: bool) -> Result<(Vec<u8>, Vec<u8>)> {
         let xy = 2048;
         let anchor = Rect::tile(xy, xy);
         let global_tick = formats::ticks(40.0)?;
         let dtm_tick = formats::ticks(50.0)?;
         let glo = formats::encode(&vec![global_tick; PIXELS])?;
+        let different = formats::encode(&vec![dtm_tick; PIXELS])?;
         let sea = formats::encode(&vec![TERRARIUM_ZERO; PIXELS])?;
         let mut d_tile = Vec::new();
         let mut encode = WebPEncoder::new(&mut d_tile);
@@ -800,20 +1341,38 @@ mod tests {
                 _ => glo.clone(),
             };
             raw.push((id, 1, bytes));
-            reference.push((id, 1, glo.clone()));
-            let ids = if (x - xy <= 2) && (y - xy <= 1) {
+            let expected = if broken_reference && matches!((x - xy, y - xy), (4, 0) | (7, 7)) {
+                &different
+            } else {
+                &glo
+            };
+            reference.push((id, 1, expected.clone()));
+            let ids = if (x - xy, y - xy) == (7, 0) {
+                br#"{"glo30":{},"fixture-mixed":{}}"#.as_slice()
+            } else if (x - xy <= 2) && (y - xy <= 1) {
                 br#"{"fixture-dtm":{},"glo30":{}}"#.as_slice()
             } else {
                 br#"{"glo30":{}}"#.as_slice()
             };
             buffered.push((id, 1, ids.to_vec()));
         }
+        let other_id = archive::tile_id(Z, xy + 8, xy);
+        // The skipped tile has no reference entry at all.
+        raw.push((other_id, 1, glo.clone()));
+        buffered.push((other_id, 1, br#"{"glo30":{},"fixture-dsm":{}}"#.to_vec()));
+        let small_id = archive::tile_id(Z, xy, xy + 8);
+        let mut small = vec![TERRARIUM_ZERO; PIXELS];
+        small[..GLO_MIN_G_PIXELS as usize - 1].fill(global_tick);
+        raw.push((small_id, 1, formats::encode(&small)?));
+        reference.push((small_id, 1, different));
+        buffered.push((small_id, 1, br#"{"glo30":{}}"#.to_vec()));
         pmt::write(&root.join("mt.pmtiles"), 4, raw)?;
         pmt::write(&root.join("glo.pmtiles"), 4, reference)?;
         pmt::write(&root.join("coverage-index.pmtiles"), 0, buffered)?;
         fs::write(
             root.join("sources.json"),
-            br#"[{"id":"fixture-dtm","type":"dtm"},{"id":"glo30","type":"dsm"}]"#,
+            br#"[{"id":"fixture-dtm","type":"dtm"},{"id":"glo30","type":"dsm"},
+                {"id":"fixture-mixed","type":"mixed"},{"id":"fixture-dsm","type":"dsm"}]"#,
         )?;
 
         let mut wkb = vec![1, 6, 0, 0, 0, 2, 0, 0, 0];
@@ -823,9 +1382,10 @@ mod tests {
             &[[120, 100, 240, 300], [140, 120, 160, 140]],
         );
         wkb_polygon(&mut wkb, anchor, &[[512, -20, 1024, 512]]);
-        let mut export = b"DPC1".to_vec();
+        let mut export = b"DPC2".to_vec();
         export.extend_from_slice(&4326u32.to_le_bytes());
         export.extend_from_slice(&[1; 16]);
+        export.extend(0..16);
         export.extend_from_slice(&(wkb.len() as u32).to_le_bytes());
         export.extend(wkb);
         export.extend_from_slice(&[0; 4]);
@@ -857,26 +1417,34 @@ mod tests {
             true,
         );
 
-        let wc_geo = (
-            (grid::lon((anchor.x + 3 * TILE as i64 + 180) as f64) / cog::WC_CELL).floor()
-                * cog::WC_CELL,
-            (grid::lat((anchor.y + 180) as f64) / cog::WC_CELL).ceil() * cog::WC_CELL,
-            cog::WC_CELL,
-        );
         let (cw, ch) = (320, 320);
-        tiff::write(
-            &root.join("wc.tif"),
-            (cw, ch),
-            wc_geo,
-            Pixels::Byte(vec![50; cw * ch]),
-            false,
-        );
+        let mut worldcover = Vec::new();
+        for (tile, class, name) in [
+            (3, 50, "built.tif"),
+            (5, 30, "open.tif"),
+            (7, 60, "mixed.tif"),
+        ] {
+            let wc_geo = (
+                (grid::lon((anchor.x + tile * TILE as i64 + 180) as f64) / cog::WC_CELL).floor()
+                    * cog::WC_CELL,
+                (grid::lat((anchor.y + 180) as f64) / cog::WC_CELL).ceil() * cog::WC_CELL,
+                cog::WC_CELL,
+            );
+            tiff::write(
+                &root.join(name),
+                (cw, ch),
+                wc_geo,
+                Pixels::Byte(vec![class; cw * ch]),
+                false,
+            );
+            worldcover.push(input(root, name, WC_VERSION));
+        }
         let config = json!({
-            "release": "synthetic-v1", "builder_commit": "0011223344556677889900112233445566778899",
+            "release": "synthetic-v1", "builder_commit": GIT_HEAD, "builder_dirty": GIT_DIRTY,
             "gedtm30": input(root, "ged.tif", GED_VERSION), "mapterhorn": input(root, "mt.pmtiles", "fixture-v1"),
             "coverage_index": input(root, "coverage-index.pmtiles", "fixture-v1"),
             "elevation_sources": input(root, "sources.json", "fixture-v1"),
-            "worldcover": [input(root, "wc.tif", WC_VERSION)],
+            "worldcover": worldcover,
             "glo_reference": input(root, "glo.pmtiles", "fixture-v1"),
             "polygons": [{"id":"fixture-dtm", "version":"fixture-v1", "path":"coverage.dpc",
                 "tarball_md5":"000102030405060708090a0b0c0d0e0f", "export_md5":md5::digest(&export[..])?}]
@@ -886,27 +1454,86 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_64_tile_release_is_reproducible_and_matches_goldens() -> Result<()> {
+    fn synthetic_release_matches_threads_resumption_and_goldens() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let root = dir.path();
-        let (d_bytes, fallback_bytes) = make_fixture(root)?;
-        let first = root.join("first");
-        let second = root.join("second");
+        let (d_bytes, fallback_bytes) = make_fixture(root, false)?;
+        for run in ["first", "second", "resumed"] {
+            fs::create_dir(root.join(run))?;
+        }
+        let first = root.join("first/synthetic-v1");
+        let second = root.join("second/synthetic-v1");
+        let resumed = root.join("resumed/synthetic-v1");
         let config = root.join("inputs.json");
-        build_with_geometry_checks(&config, &first, false)?;
-        build_with_geometry_checks(&config, &second, false)?;
+        build_with_geometry_checks(&config, &first, 1, false)?;
+        let mut inputs = Inputs::load(&config)?;
+        let (prepass, passed) = glo_validation(&inputs)?;
+        assert!(passed);
+        build_with_geometry_checks(&config, &second, 4, false)?;
+        let (ged, wc) = inputs.open_rasters(root, false)?;
+        assert_eq!(inputs.packs.len(), 3);
+        let mut release = Release::open(&resumed, &inputs)?.unwrap();
+        assert!(Release::open(&resumed, &inputs).is_err());
+        top_packs(
+            &mut release,
+            &inputs,
+            &ged,
+            &wc,
+            &inputs.packs[..2],
+            2,
+            |_, _| {},
+        )?;
+        drop(release);
+        assert!(resumed.join("progress.json").is_file());
+        assert!(!resumed.join("manifest.json").exists());
+        let intact = pack_key(inputs.packs[0]);
+        let damaged = pack_key(inputs.packs[1]);
+        let intact_path = resumed.join(formats::pack_path(intact));
+        let timestamp = fs::metadata(&intact_path)?.modified()?;
+        fs::write(resumed.join(formats::pack_path(damaged)), b"torn pack")?;
+        assert!(Release::saved_pack(&resumed, damaged)?.is_none());
+        build_with_geometry_checks(&config, &resumed, 4, false)?;
+        assert_eq!(fs::metadata(intact_path)?.modified()?, timestamp);
+        assert!(!resumed.join("progress.json").exists());
+        assert!(!resumed.join(".progress").exists());
         let manifest_bytes = fs::read(first.join("manifest.json"))?;
         assert_eq!(manifest_bytes, fs::read(second.join("manifest.json"))?);
+        assert_eq!(manifest_bytes, fs::read(resumed.join("manifest.json"))?);
         let manifest: Value = serde_json::from_slice(&manifest_bytes)?;
+        assert_eq!(manifest["builder_commit"], GIT_HEAD);
+        assert_eq!(manifest["builder_dirty"], GIT_DIRTY);
+        assert_eq!(
+            manifest["builder_sources_sha256"],
+            env!("DEMPACK_SOURCE_HASH")
+        );
+        assert_eq!(manifest["stats"]["validation"], prepass);
+        assert_eq!(prepass["small_g_tiles"], 1);
+        assert_eq!(
+            prepass["skipped_non_glo_tiles"].as_array().unwrap().len(),
+            2
+        );
+        assert!(prepass["skipped_non_glo_tiles"]
+            .as_array()
+            .unwrap()
+            .contains(&json!([2055, 2048])));
+        assert!(prepass["skipped_non_glo_tiles"]
+            .as_array()
+            .unwrap()
+            .contains(&json!([2056, 2048])));
+        assert_eq!(
+            manifest["stats"]["coastal_fallback_pixels"],
+            PIXELS as u64 - 999
+        );
         let files = manifest["files"].as_object().unwrap();
         for (name, hash) in files {
             let b = fs::read(first.join(name))?;
             assert_eq!(b, fs::read(second.join(name))?, "{name}");
+            assert_eq!(b, fs::read(resumed.join(name))?, "{name}");
             assert_eq!(md5::digest(b.as_slice())?, hash.as_str().unwrap(), "{name}");
         }
         assert!(files.contains_key("0/0/0.bngp"));
         assert!(files.contains_key("11/128/128.bngp"));
-        assert_eq!(manifest["stats"]["class12"]["G"], 57);
+        assert_eq!(manifest["stats"]["class12"]["G"], 59);
         assert_eq!(manifest["stats"]["class12"]["D"], 1);
         assert_eq!(manifest["stats"]["class12"]["P"], 5);
 
@@ -938,25 +1565,154 @@ mod tests {
         assert_eq!(&rgb[(200 * TILE + 200) * 3..][..3], &[255, 255, 255]);
         assert_eq!(&rgb[(130 * TILE + 150) * 3..][..3], &[0, 0, 0]);
         assert_eq!(&rgb[(200 * TILE + 119) * 3..][..3], &[244, 244, 244]);
+        let mut mt = Mt::open(&inputs.mt_path)?;
+        let raw = mt.get(archive::tile_id(Z, 2048, 2048))?.unwrap();
+        for (i, (&m, &actual)) in raw.ticks.iter().zip(&p).enumerate() {
+            let q = rgb[i * 3];
+            let w = f32::from(q) / 255.0;
+            let reconstructed = if m == TERRARIUM_ZERO || q == 255 {
+                m
+            } else {
+                let mt = formats::metres(m) * w;
+                let base = -4.0 * (1.0 - w);
+                let result = mt + base;
+                let ticks = formats::ticks(result)?;
+                if ticks == TERRARIUM_ZERO {
+                    ticks + if result < 0.0 { -1 } else { 1 }
+                } else {
+                    ticks
+                }
+            };
+            assert_eq!(actual, reconstructed, "z12 reconstruction at pixel {i}");
+        }
         let gated = formats::decode(tiles[&3])?;
         assert_eq!(formats::metres(gated[250 * TILE + 256]), -4.0);
         let ungated = formats::decode(tiles[&4])?;
         assert_eq!(formats::metres(ungated[250 * TILE + 256]), 16.0);
+        let open = formats::decode(tiles[&5])?;
+        assert_eq!(formats::metres(open[250 * TILE + 256]), 40.0);
+        let mixed = formats::decode(tiles[&7])?;
+        assert_eq!(formats::metres(mixed[250 * TILE + 256]), -4.0);
+        let toggle = root.join("inputs-open-off.json");
+        let mut toggled: Value = serde_json::from_slice(&fs::read(&config)?)?;
+        toggled["open_ground"] = json!(false);
+        fs::write(&toggle, serde_json::to_vec(&toggled)?)?;
+        let no_open = Inputs::load(&toggle)?;
+        let mut worker = Worker {
+            inputs: &no_open,
+            mt,
+            glo: Mt::open(&inputs.glo_path)?,
+            ged: &ged,
+            wc: &wc,
+            rasters: Cache::default(),
+        };
+        let id = archive::tile_id(Z, 2053, 2048);
+        let raw = worker.mt.get(id)?.unwrap();
+        let footprint = no_open.footprint(2053, 2048, id)?;
+        let disabled = worker.tile(
+            [2053, 2048],
+            id,
+            &raw,
+            &footprint,
+            &mut PackStats::default(),
+        )?;
+        assert_eq!(
+            formats::metres(formats::decode(&disabled.elevation)?[250 * TILE + 256]),
+            -4.0
+        );
+        assert_eq!(
+            no_open.identity["recipe"]["glo_open_ground"]["enabled"],
+            false
+        );
 
+        let mut golden_manifest = manifest.clone();
+        for key in ["builder_commit", "builder_dirty", "builder_sources_sha256"] {
+            golden_manifest.as_object_mut().unwrap().remove(key);
+        }
+        let mut canonical = serde_json::to_vec_pretty(&golden_manifest)?;
+        canonical.push(b'\n');
         for (name, expected_md5) in [
-            ("12/256/256.bngp", "fa247d07b1a3968bca5ff99d02edcb6a"),
+            ("12/256/256.bngp", "c55c2eaf0b72a73bb7397afcffd115c1"),
+            ("12/256/257.bngp", "3ea5b02bd97cb479fc214d0f9ec41fbf"),
+            ("12/257/256.bngp", "a07e573ec8bd98aec7887ba919c09804"),
             ("mask/12/256/256.bngp", "f3d69d0a139db5de3e0adc3acfb62c2b"),
-            ("11/128/128.bngp", "2b518056ca7d0e74909a606012cc6be3"),
-            ("0/0/0.bngp", "f6c2d784a82dc14181e924cdaf2c9bc4"),
-            ("index.bin", "1045e8c283da4c1e85a0146eb29b1c88"),
-            ("class12.bin", "2e0d140c07ad5df716480c6c20e54ff4"),
+            ("11/128/128.bngp", "31ec4f25df5f274aaf6af91075966284"),
+            ("0/0/0.bngp", "42ddcadf83e4e5e507d4b0183f3f73c5"),
+            ("index.bin", "fc0119a4333a336d63cbacbb85fccdae"),
+            ("class12.bin", "0273ed5bf99cb5e68830cf2423b29238"),
         ] {
             assert_eq!(manifest["files"][name], expected_md5, "{name}");
         }
         assert_eq!(
-            md5::digest(manifest_bytes.as_slice())?,
-            "0b23e1f9f9afba05a2114b003206efd3"
+            md5::digest(canonical.as_slice())?,
+            "09624120bda16306b3e75db23ffd7e9e",
+            "manifest golden"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn sea_sentinel_is_reserved_for_mapterhorn_sea() -> Result<()> {
+        let m = formats::ticks(4.0)?;
+        let z = TERRARIUM_ZERO;
+        assert_eq!(land_ticks(z, 400.0, 10)?, z);
+        assert_eq!(land_ticks(m, -0.001, 0)?, z - 1);
+        assert_eq!(land_ticks(m, 0.001, 0)?, z + 1);
+        assert_eq!(land_ticks(m, -0.0, 0)?, z + 1);
+        assert_eq!(land_ticks(m, 0.0, 0)?, z + 1);
+        let w = f32::from(128u8) / 255.0;
+        let base = (-4.0 * w) / (1.0 - w);
+        assert_eq!(terrain::blend(4.0, base, 128), 0.0);
+        assert_eq!(land_ticks(m, base, 128)?, z + 1);
+        assert_eq!(land_ticks(z - 1, 0.0, 255)?, z - 1);
+        Ok(())
+    }
+
+    #[test]
+    fn validation_collects_failures_before_rejecting_release_and_checks_provenance() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        make_fixture(root, true)?;
+        let config = root.join("inputs.json");
+        let original = fs::read(&config)?;
+        let mut altered: Value = serde_json::from_slice(&original)?;
+        altered["builder_commit"] = json!("0011223344556677889900112233445566778899");
+        fs::write(&config, serde_json::to_vec(&altered)?)?;
+        assert!(Inputs::load(&config)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("provenance"));
+        altered["builder_commit"] = json!(GIT_HEAD);
+        altered["builder_dirty"] = json!(!GIT_DIRTY);
+        fs::write(&config, serde_json::to_vec(&altered)?)?;
+        assert!(Inputs::load(&config)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("provenance"));
+        altered["builder_dirty"] = json!(GIT_DIRTY);
+        altered["polygons"][0]["tarball_md5"] = json!("010102030405060708090a0b0c0d0e0f");
+        fs::write(&config, serde_json::to_vec(&altered)?)?;
+        assert!(Inputs::load(&config)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("tarball MD5"));
+        fs::write(&config, original)?;
+        let inputs = Inputs::load(&config)?;
+        assert!(Release::open(&root.join("wrong-release"), &inputs).is_err());
+        let (report, passed) = glo_validation(&inputs)?;
+        assert!(!passed);
+        assert_eq!(report["failed_g_tiles"].as_array().unwrap().len(), 2);
+        assert_eq!(report["small_g_tiles"], 1);
+        let output = root.join("synthetic-v1");
+        let error = build_with_geometry_checks(&config, &output, 3, false).unwrap_err();
+        assert!(error.to_string().contains("after processing all z12 packs"));
+        assert!(!output.join("manifest.json").exists());
+        for &pack in &inputs.packs {
+            assert!(Release::saved_pack(&output, pack_key(pack))?.is_some());
+        }
         Ok(())
     }
 }

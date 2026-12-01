@@ -1,9 +1,14 @@
+use crate::cog::{Shares, BUILT, OPEN, TREE};
 use crate::grid::{self, Rect, WORLD};
 
 pub const FEATHER_M: f64 = 150.0;
 pub const GATE_LOW: f64 = 0.15;
 pub const GATE_HIGH: f64 = 0.40;
 pub const GATE_RANGE: f64 = 0.25;
+pub const OPEN_LOW: f64 = 0.50;
+pub const OPEN_HIGH: f64 = 0.80;
+pub const TREE_BUILT_LOW: f64 = 0.02;
+pub const TREE_BUILT_HIGH: f64 = 0.10;
 pub const WINDOW_M: f64 = 400.0;
 pub const THRESHOLD_M: f32 = 2.0;
 pub const SLOPE_K: f32 = 0.35;
@@ -29,14 +34,34 @@ pub fn gate_radius(row: i64) -> usize {
     libm::rint(WINDOW_M / 2.0 / grid::metres_per_pixel(row)) as usize
 }
 
-pub fn gates(shares: &[u16], patch: Rect, tile: Rect) -> Vec<f64> {
+pub fn quantize_weight(w: f64) -> u8 {
+    libm::rint(w * f64::from(u8::MAX)) as u8
+}
+
+fn open_weight(open: f64, tree_built: f64) -> f64 {
+    let open = smoothstep((open - OPEN_LOW) / (OPEN_HIGH - OPEN_LOW));
+    let tree_built = smoothstep((tree_built - TREE_BUILT_LOW) / (TREE_BUILT_HIGH - TREE_BUILT_LOW));
+    open * (1.0 - tree_built)
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Gates {
+    pub built: f64,
+    pub open: u8,
+}
+
+pub fn gates(shares: &[Shares], patch: Rect, tile: Rect, use_open: bool) -> Vec<Gates> {
     let pitch = patch.w + 1;
-    let mut sums = vec![0u64; pitch * (patch.h + 1)];
+    let mut sums = vec![[0u64; 3]; pitch * (patch.h + 1)];
     for row in 0..patch.h {
-        let mut sum = 0;
+        let mut sum = [0; 3];
         for col in 0..patch.w {
-            sum += u64::from(shares[row * patch.w + col]);
-            sums[(row + 1) * pitch + col + 1] = sum + sums[row * pitch + col + 1];
+            let share = shares[row * patch.w + col];
+            let above = sums[row * pitch + col + 1];
+            for i in 0..3 {
+                sum[i] += u64::from(share[i]);
+                sums[(row + 1) * pitch + col + 1][i] = sum[i] + above[i];
+            }
         }
     }
     let mut output = Vec::with_capacity(tile.w * tile.h);
@@ -44,13 +69,27 @@ pub fn gates(shares: &[u16], patch: Rect, tile: Rect) -> Vec<f64> {
         let r = gate_radius(y) as i64;
         let top = ((y - r).max(0) - patch.y) as usize * pitch;
         let bottom = ((y + r + 1).min(WORLD) - patch.y) as usize * pitch;
-        // Missing cells beyond the Mercator limits have zero built-up share.
+        // Missing cells beyond the Mercator limits have zero share in every group.
         let denom = ((2 * r + 1) * (2 * r + 1)) as f64 * SHARE_DENOM as f64;
         for x in tile.x..tile.x + tile.w as i64 {
             let l = (x - r - patch.x) as usize;
             let h = (x + r + 1 - patch.x) as usize;
-            let sum = (sums[bottom + h] - sums[bottom + l]) - (sums[top + h] - sums[top + l]);
-            output.push(gate(sum as f64 / denom));
+            let sum = |i: usize| {
+                (sums[bottom + h][i] - sums[bottom + l][i]) - (sums[top + h][i] - sums[top + l][i])
+            };
+            let built = sum(BUILT);
+            let open = if use_open {
+                quantize_weight(open_weight(
+                    sum(OPEN) as f64 / denom,
+                    (sum(TREE) + built) as f64 / denom,
+                ))
+            } else {
+                0
+            };
+            output.push(Gates {
+                built: gate(built as f64 / denom),
+                open,
+            });
         }
     }
     output
@@ -182,10 +221,17 @@ pub fn feather(distance_sq: i64, px: f64) -> f64 {
     1.0 - smoothstep(libm::sqrt(distance_sq as f64) * px / FEATHER_M)
 }
 
-pub fn p_blend(mt: f32, base: f32, weight: f32) -> f32 {
-    let dtm = mt * weight;
-    let global = base * (1.0 - weight);
-    dtm + global
+pub fn blend(source: f32, base: f32, weight: u8) -> f32 {
+    match weight {
+        0 => base,
+        u8::MAX => source,
+        _ => {
+            let w = f32::from(weight) / f32::from(u8::MAX);
+            let source = source * w;
+            let base = base * (1.0 - w);
+            source + base
+        }
+    }
 }
 
 #[cfg(test)]
@@ -206,8 +252,19 @@ mod tests {
             h: 1,
         };
         let patch = tile.pad(gate_radius(tile.y));
-        let share = vec![(SHARE_DENOM / 3) as u16; patch.w * patch.h];
-        assert_eq!(gates(&share, patch, tile), [gate(1.0 / 3.0)]);
+        let share = vec![[0, 0, (SHARE_DENOM / 3) as u16]; patch.w * patch.h];
+        assert_eq!(gates(&share, patch, tile, true)[0].built, gate(1.0 / 3.0));
+    }
+
+    #[test]
+    fn open_ground_smoothstep_edges_and_quantization() {
+        assert_eq!(open_weight(OPEN_LOW, 0.0), 0.0);
+        assert_eq!(open_weight(OPEN_HIGH, TREE_BUILT_LOW), 1.0);
+        assert_eq!(open_weight(1.0, TREE_BUILT_HIGH), 0.0);
+        assert!((open_weight(0.65, 0.06) - 0.25).abs() <= f64::EPSILON);
+        assert_eq!(quantize_weight(open_weight(0.65, 0.06)), 64);
+        assert_eq!(quantize_weight(0.5 / 255.0), 0);
+        assert_eq!(quantize_weight(1.5 / 255.0), 2);
     }
 
     #[test]
@@ -285,9 +342,12 @@ mod tests {
     }
 
     #[test]
-    fn p_blend_matches_separately_rounded_f32_operations() {
+    fn mask_and_open_ground_blend_use_exact_endpoints_and_separately_rounded_f32() {
+        assert_eq!(blend(10.0, -0.0, 0).to_bits(), (-0.0_f32).to_bits());
+        assert_eq!(blend(-0.0, 80.0, 255).to_bits(), (-0.0_f32).to_bits());
         let f32_round = |v: f64| (v as f32) as f64;
-        for byte in 0..=255u8 {
+        let mut distinguishes_fma = false;
+        for byte in 1..255u8 {
             let w = f32::from(byte) / 255.0;
             for (mt, base) in [
                 (1043.59375_f32, -21.00390625_f32),
@@ -297,8 +357,11 @@ mod tests {
             ] {
                 let a = f32_round(f64::from(mt) * f64::from(w));
                 let b = f32_round(f64::from(base) * f32_round(1.0 - f64::from(w)));
-                assert_eq!(p_blend(mt, base, w).to_bits(), ((a + b) as f32).to_bits());
+                let expected = ((a + b) as f32).to_bits();
+                distinguishes_fma |= mt.mul_add(w, b as f32).to_bits() != expected;
+                assert_eq!(blend(mt, base, byte).to_bits(), expected);
             }
         }
+        assert!(distinguishes_fma);
     }
 }

@@ -13,7 +13,7 @@ pub const TERRARIUM_ZERO: i32 = 32768 * 256;
 pub const TERRARIUM_SCALE: i32 = 256;
 pub const TERRARIUM_MAX: i32 = (1 << 24) - 1;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Deserialize, serde::Serialize)]
 #[repr(u8)]
 pub enum Class {
     Sea,
