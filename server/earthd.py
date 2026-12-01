@@ -13337,6 +13337,13 @@ def prune_own_caches(cache_dir, started=None):
                 log.info("cache: %s: %d older version folders removed (%.2f GB)", sub, n, freed / 1e9)
         except Exception as e:
             log.warning("cache: %s's older versions not removed: %s", sub, e)
+    try:        # (past endpoint sessions' lake cells and lidar fits: each start keys its own; round 2 #17)
+        n, freed = cachemod.prune_endpoint_namespaces([os.path.join(cache_dir, "seacarve"),
+                                                       os.path.join(cache_dir, "roadz")], revisitmod.endpoint_token())
+        if n:
+            log.info("cache: %d past endpoint sessions' folders removed (%.2f GB)", n, freed / 1e9)
+    except Exception as e:
+        log.warning("cache: past endpoint sessions' folders not removed: %s", e)
     try:
         kept = revisitmod.compact(cache_dir, started)
         if kept:
