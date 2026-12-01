@@ -1,11 +1,12 @@
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ed25519_dalek::{Signature, Signer, SigningKey};
 use flate2::{write::GzEncoder, Compression};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 use zstd::zstd_safe::{find_frame_compressed_size, get_frame_content_size};
 
 use super::*;
@@ -115,6 +116,16 @@ fn message(
 
 fn sample_message() -> Vec<u8> {
     message(Product::Reflectivity, 0, 2, 2, |_, _| 900)
+}
+
+fn conus_message(product: Product, minute: u8, data: impl Fn(u32, u32) -> u16) -> Vec<u8> {
+    message(product, minute, 7000, 3500, |y, x| {
+        if y < 128 && x < 128 {
+            data(y, x)
+        } else {
+            0
+        }
+    })
 }
 
 fn decode_error(grib: &[u8], expected: &str) {
@@ -229,7 +240,15 @@ fn integer_scale_and_rounding() {
     let mut grib = decode_gzip(&gzip(&raw)).unwrap();
     assert_eq!(quantize(&grib).unwrap().pixels(), [255, 0, 10, 250]);
     grib.meta.packing.decimal = -1;
-    assert_eq!(quantize(&grib).unwrap().pixels(), [0, 0, 100, 250]);
+    assert_eq!(quantize(&grib).unwrap().pixels(), [255, 255, 100, 250]);
+
+    let raw = message(Product::Reflectivity, 0, 5, 1, |_, x| {
+        [0, 900, 996, 998, 999][x as usize]
+    });
+    let mut grib = decode_gzip(&gzip(&raw)).unwrap();
+    grib.meta.product = Product::EchoTop18;
+    // -999, -99, -3, -1, and 0, respectively.
+    assert_eq!(quantize(&grib).unwrap().pixels(), [255, 255, 255, 0, 0]);
 
     let raw = message(Product::PrecipFlag, 0, 10, 1, |_, x| {
         [0, 3, 4, 6, 9, 10, 13, 94, 99, 16][x as usize]
@@ -246,7 +265,7 @@ fn le32(bytes: &[u8]) -> usize {
 
 fn inflate(bytes: &[u8], size: usize) -> Vec<u8> {
     assert_eq!(find_frame_compressed_size(bytes), Ok(bytes.len()));
-    assert_eq!(get_frame_content_size(bytes), Ok(Some(size as u64)));
+    assert_eq!(get_frame_content_size(bytes).unwrap(), Some(size as u64));
     assert_eq!(bytes[4] & 0b111, 0); // No dictionary id or checksum.
     zstd::bulk::decompress(bytes, size).unwrap()
 }
@@ -349,6 +368,78 @@ fn raw_envelope(bytes: &[u8], magic: &[u8; 4], key: Option<&SigningKey>) -> Vec<
     raw
 }
 
+fn radar_hashes(root: &Path) -> Vec<(String, String)> {
+    let mut pending = vec![root.to_path_buf()];
+    let mut paths = Vec::new();
+    while let Some(dir) = pending.pop() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
+            let kind = entry.file_type().unwrap();
+            let path = entry.path();
+            if kind.is_dir() {
+                pending.push(path);
+                continue;
+            }
+            assert!(kind.is_file());
+            let name = path
+                .strip_prefix(root)
+                .unwrap()
+                .iter()
+                .map(|part| part.to_str().unwrap())
+                .collect::<Vec<_>>()
+                .join("/");
+            paths.push((name, path));
+        }
+    }
+    paths.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    paths
+        .into_iter()
+        .map(|(name, path)| (name, hash(&fs::read(path).unwrap())))
+        .collect()
+}
+
+// SHA-256 of the complete unsigned CONUS replay, sorted by path under radar/.
+const GOLDEN: &[(&str, &str)] = &[
+    (
+        "README.txt",
+        "b3a7ce0b670273588e386413b0d22177f5b5cd19ce5b798ed030a283a0dc4f56",
+    ),
+    (
+        "r1/conus/f/14967360.c47acaef9a30faefa2ee7485d5df3450b3bcac727ea1e7d8e045dd07a6be758e",
+        "8cb6f6f47ee70ba67c9ddee7cc7a767642be09b3c322a1e6cd8cae48a82f869b",
+    ),
+    (
+        "r1/conus/f/14967361.f4bae55e134bdf237497c3818d05854371f8dbda2ed075639493899f46039f9c",
+        "d32306963ed6b56eeb77ff200802ffa804dc3a7c64d401ba6c90494e080d2170",
+    ),
+    (
+        "r1/conus/latest",
+        "692d6d5230ad1407400b63ccc283dfaaae965702541b968ad307d76fcd8101c1",
+    ),
+    (
+        "r1/sources",
+        "b40d404ded4bc910360690c7da795a0eed58e701f79161b8a6f1d390b4aaaa8d",
+    ),
+];
+
+#[test]
+fn replay_refuses_unpinned_and_mismatched_grids() {
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("output");
+    fs::write(root.path().join("wrong.grib2.gz"), gzip(&sample_message())).unwrap();
+    assert!(replay(root.path(), &output, Domain::Conus, None)
+        .unwrap_err()
+        .to_string()
+        .contains("does not match the pinned conus grid"));
+    for domain in [Domain::Alaska, Domain::Hawaii, Domain::Carib, Domain::Guam] {
+        assert!(replay(root.path(), &output, domain, None)
+            .unwrap_err()
+            .to_string()
+            .contains(&format!("no pinned MRMS grid for domain {}", domain.id())));
+    }
+    assert!(!output.exists());
+}
+
 #[test]
 fn replay_signed_and_unsigned_with_adjacent_motion() {
     let root = tempfile::tempdir().unwrap();
@@ -357,14 +448,14 @@ fn replay_signed_and_unsigned_with_adjacent_motion() {
     let out_b = root.path().join("signed-a");
     let out_c = root.path().join("signed-b");
     fs::create_dir(&input).unwrap();
-    let first = message(Product::Reflectivity, 0, 128, 128, |y, x| {
+    let first = conus_message(Product::Reflectivity, 0, |y, x| {
         if (24..64).contains(&y) && (24..64).contains(&x) {
             1049
         } else {
             900
         }
     });
-    let second = message(Product::Reflectivity, 2, 128, 128, |y, x| {
+    let second = conus_message(Product::Reflectivity, 2, |y, x| {
         if (20..60).contains(&y) && (32..72).contains(&x) {
             1049
         } else {
@@ -372,38 +463,56 @@ fn replay_signed_and_unsigned_with_adjacent_motion() {
         }
     });
     let second_gz = gzip(&second);
-    fs::write(input.join("00.grib2.gz"), gzip(&first)).unwrap();
+    let first_gz = gzip(&first);
+    fs::write(input.join("00.grib2.gz"), &first_gz).unwrap();
     fs::write(input.join("02-a.grib2.gz"), &second_gz).unwrap();
-    let dry = message(Product::Reflectivity, 2, 128, 128, |_, _| 900);
-    fs::write(input.join("02-z.grib2.gz"), gzip(&dry)).unwrap(); // Equal time loses the filename tie.
-    fs::write(input.join("00-z.grib2.gz"), gzip(&first)).unwrap();
-    let mut early = message(Product::Reflectivity, 0, 128, 128, |_, _| 900);
+    let mut early = conus_message(Product::Reflectivity, 0, |_, _| 900);
     early[16 + 18] = 1;
     fs::write(input.join("00-a.grib2.gz"), gzip(&early)).unwrap();
+    early[16 + 17] = 2;
+    early[16 + 18] = 0;
+    fs::write(input.join("02-z.grib2.gz"), gzip(&early)).unwrap(); // Equal time loses the filename tie.
+    fs::write(input.join("00-z.grib2.gz"), &first_gz).unwrap();
     let mut late = first;
     late[16 + 18] = 30;
-    fs::write(input.join("00-late.grib2.gz"), gzip(&late)).unwrap();
+    let late_gz = gzip(&late);
+    fs::write(input.join("00-late.grib2.gz"), &late_gz).unwrap();
+    let top_path = input.join("02-top.grib2.gz");
     fs::write(
-        input.join("02-top.grib2.gz"),
+        &top_path,
         gzip(&message(Product::EchoTop18, 2, 127, 128, |_, _| 2)),
+    )
+    .unwrap();
+    assert!(replay(&input, &out_a, Domain::Conus, None)
+        .unwrap_err()
+        .to_string()
+        .contains("does not match the pinned conus grid"));
+    assert!(!out_a.exists());
+    fs::write(
+        top_path,
+        gzip(&conus_message(Product::EchoTop18, 2, |y, x| {
+            if (y, x) == (20, 32) {
+                0
+            } else {
+                2
+            }
+        })),
     )
     .unwrap();
     fs::write(
         input.join("02-kind.grib2.gz"),
-        gzip(&message(Product::PrecipFlag, 2, 128, 128, |_, _| 3)),
+        gzip(&conus_message(Product::PrecipFlag, 2, |_, _| 3)),
     )
     .unwrap();
 
-    let mut seed = [0; 32];
-    getrandom::getrandom(&mut seed).unwrap();
+    let mut seed = Zeroizing::new([0; 32]);
+    getrandom::getrandom(&mut *seed).unwrap();
     let key = SigningKey::from_bytes(&seed);
     let sign = |msg: &[u8]| key.sign(msg).to_bytes();
-    for (dir, signer) in [
-        (&out_a, None),
-        (&out_b, Some(&sign as &EnvelopeSigner<'_>)),
-        (&out_c, Some(&sign as &EnvelopeSigner<'_>)),
-    ] {
-        let stats = replay(&input, dir, Domain::Conus, signer).unwrap();
+    let public = key.verifying_key();
+    let signed = Some((&public, &sign as &EnvelopeSigner<'_>));
+    for (dir, signing) in [(&out_a, None), (&out_b, signed), (&out_c, signed)] {
+        let stats = replay(&input, dir, Domain::Conus, signing).unwrap();
         assert_eq!(stats.frames, 2);
         assert_eq!(stats.max_echo_pixels, 1600);
     }
@@ -424,7 +533,7 @@ fn replay_signed_and_unsigned_with_adjacent_motion() {
     assert_eq!(hash(&raw), index["sources"]);
     assert_eq!(raw, raw_envelope(&r1(&out_a, "sources"), b"BNRS", None));
     let source: Value = serde_json::from_slice(&raw).unwrap();
-    assert_eq!(source["domains"][0]["grid"]["ny"], 128);
+    assert_eq!(source["domains"][0]["grid"]["ny"], 3500);
     assert_eq!(source["domains"][0]["num"], 1);
     let frames = index["frames"].as_array().unwrap();
     assert_eq!(frames.len(), 2);
@@ -446,15 +555,63 @@ fn replay_signed_and_unsigned_with_adjacent_motion() {
             &frame[128 + usize::from(frame[48]) * 40..head],
             le32(&frame[52..]),
         );
+        let block_entries = 7000usize.div_ceil(64) * 3500usize.div_ceil(64) * 32;
+        let motion = &table[block_entries..];
+        assert!(motion[2..].iter().all(|byte| *byte == 128));
         if i == 0 {
-            assert_eq!(&table[128..], &[128, 128]);
+            assert_eq!(&motion[..2], &[128, 128]);
             assert_eq!(frame[10], 1);
-            assert_eq!(&frame[136..168], Sha256::digest(gzip(&late)).as_slice());
+            assert_eq!(&frame[136..168], Sha256::digest(&late_gz).as_slice());
         } else {
-            assert_eq!(&table[128..], &[8, 252]); // East 8 and north 4.
-            assert_eq!(frame[10], 5); // Wrong-grid top is absent.
+            assert_eq!(&motion[..2], &[8, 252]); // East 8 and north 4.
+            assert_eq!(frame[10], 7);
             assert_eq!(&frame[136..168], Sha256::digest(&second_gz).as_slice());
+            let block = inflate(&frame[head..head + le32(&table[4..])], 20_480);
+            let echo_with_unknown_top = 20 * 64 + 32;
+            assert_eq!(block[echo_with_unknown_top], 164);
+            assert_eq!(block[4096 + echo_with_unknown_top], 255);
+            assert_eq!(block[4096 + echo_with_unknown_top + 1], 0);
         }
+    }
+    let hashes = radar_hashes(&out_a.join("radar"));
+    let actual: Vec<_> = hashes
+        .iter()
+        .map(|(path, hash)| (path.as_str(), hash.as_str()))
+        .collect();
+    assert_eq!(actual, GOLDEN);
+}
+
+#[test]
+fn replay_rejects_invalid_signatures_before_publication() {
+    let root = tempfile::tempdir().unwrap();
+    let key = SigningKey::from_bytes(&[0x41; 32]);
+    let other_key = SigningKey::from_bytes(&[0x42; 32]);
+    fs::write(
+        root.path().join("conus.grib2.gz"),
+        gzip(&conus_message(Product::Reflectivity, 0, |_, _| 0)),
+    )
+    .unwrap();
+    for magic in [b"BNRS", b"BNRI"] {
+        let signer = |message: &[u8]| {
+            if message.starts_with(magic) {
+                &other_key
+            } else {
+                &key
+            }
+            .sign(message)
+            .to_bytes()
+        };
+        let output = root.path().join("output");
+        let err = replay(
+            root.path(),
+            &output,
+            Domain::Conus,
+            Some((&key.verifying_key(), &signer)),
+        )
+        .unwrap_err();
+        assert!(err.to_string().contains("failed strict verification"));
+        assert!(!output.join("radar").exists());
+        assert_eq!(fs::read_dir(output).unwrap().count(), 0);
     }
 }
 
@@ -462,16 +619,21 @@ fn hash(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }
 
-#[test]
-fn noaa_fixture_reference_and_missing_value_witness() {
-    let directory = std::env::var_os("WXRELAY_FIXTURES").map_or_else(
+fn noaa_fixtures() -> PathBuf {
+    std::env::var_os("WXRELAY_FIXTURES").map_or_else(
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../s2/fixtures"),
         PathBuf::from,
-    );
+    )
+}
+
+#[test]
+fn noaa_fixture_reference_and_missing_value_witness() {
+    let directory = noaa_fixtures();
     // Reference dump from independent Python section walking, Pillow PNG
     // decoding and NumPy sample counting. Hashes cover every packed pixel.
     let cases = [
         (
+            Product::Reflectivity,
             "MergedReflectivityQCComposite_00.50_20261201-000040",
             "5a33a7a6f00000186d6d9887ba0bd1ed16e033fdbe71ea721b329c8a790c3976",
             40,
@@ -479,6 +641,7 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             14_493_989,
         ),
         (
+            Product::Reflectivity,
             "MergedReflectivityQCComposite_00.50_20261201-005038",
             "6362b11c8200321be3984641ffb21bff6bd0c86126cd615327a5d73c47933941",
             3038,
@@ -486,6 +649,7 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             14_613_229,
         ),
         (
+            Product::Reflectivity,
             "MergedReflectivityQCComposite_00.50_20261201-014034",
             "ea4e34f6d2a634fe16f7106d0df0542b30471cf15735084d92dcdc4283e8b88c",
             6034,
@@ -493,6 +657,7 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             14_738_578,
         ),
         (
+            Product::Reflectivity,
             "MergedReflectivityQCComposite_00.50_20261201-023039",
             "2ed39e7dd542f9df8d28c98a9f5e705701ef33481bb6f3aad53e51c233c80c5a",
             9039,
@@ -500,6 +665,7 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             14_747_974,
         ),
         (
+            Product::Reflectivity,
             "MergedReflectivityQCComposite_00.50_20261201-032038",
             "cd8c424c94bc4f9ecdd77dc72ad77bddeab4114148e0588fbfef7aef038f2fbc",
             12038,
@@ -507,6 +673,7 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             14_694_441,
         ),
         (
+            Product::EchoTop18,
             "EchoTop_18_00.50_20261201-000238",
             "77376866da8a418d41535669ae771788c896776d6cef85b726e4432861b2795c",
             158,
@@ -514,6 +681,7 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             0,
         ),
         (
+            Product::PrecipFlag,
             "PrecipFlag_00.00_20261201-000200",
             "4b115cf2e4a248fc54dcba5c4a030b4609517b6f5d87da4f917431cf46ed915a",
             120,
@@ -521,7 +689,8 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             0,
         ),
     ];
-    for (stem, packed_hash, seconds, echoes, no_echo) in cases {
+    let mut checked = 0;
+    for (product, stem, packed_hash, seconds, echoes, no_echo) in cases {
         let path = directory.join(format!("MRMS_{stem}.grib2.gz"));
         let download = match fs::read(&path) {
             Ok(bytes) => bytes,
@@ -534,7 +703,7 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             }
             Err(e) => panic!("{}: {e}", path.display()),
         };
-        let grib = decode_gzip(&download).unwrap();
+        let grib = decode_gzip(&download).unwrap_or_else(|error| panic!("{stem}: {error}"));
         assert_eq!(
             grib.grid(),
             Grid {
@@ -546,13 +715,26 @@ fn noaa_fixture_reference_and_missing_value_witness() {
                 ny: 3500
             }
         );
+        assert_eq!(grib.product(), product, "{stem}");
         assert_eq!(grib.valid_unix(), 1_796_083_200 + seconds);
         assert_eq!(hash(grib.packed_samples()), packed_hash, "{stem}");
+        checked += 1;
         let field = quantize(&grib).unwrap();
-        if echoes == 0 {
+        assert_eq!(field.unknown_flags, 0, "{stem}");
+        let expected_unknown = match product {
+            Product::EchoTop18 => Some(8_227_860),
+            Product::PrecipFlag => Some(8_313_611),
+            Product::Reflectivity => None,
+        };
+        if let Some(expected) = expected_unknown {
+            let unknown = field.pixels().iter().filter(|&&code| code == 255).count();
+            assert_eq!(unknown, expected, "{stem}");
+            eprintln!(
+                "MRMS {stem}: {unknown} quantised 255s, {} unknown_flags",
+                field.unknown_flags
+            );
             continue;
         }
-        assert_eq!(grib.product(), Product::Reflectivity);
         let samples = grib.packed_samples();
         let mut observed_echo = 0;
         let mut observed_no_echo = 0;
@@ -605,5 +787,41 @@ fn noaa_fixture_reference_and_missing_value_witness() {
             "MRMS {stem}: {observed_echo} echo pixels, {} measured reflectivity samples",
             count - observed_no_coverage - observed_no_echo
         );
+    }
+    eprintln!("MRMS packed references checked: {checked}/{}", cases.len());
+}
+
+#[test]
+#[ignore = "local CPU measurement using the NOAA CONUS fixture"]
+fn measure_conus_frame_encoding() {
+    let path =
+        noaa_fixtures().join("MRMS_MergedReflectivityQCComposite_00.50_20261201-000040.grib2.gz");
+    let field = quantize(&decode_gzip(&fs::read(path).unwrap()).unwrap()).unwrap();
+    let bucket = field.meta.valid_unix / u32::from(BUCKET_S);
+    let block_count = 7000usize.div_ceil(64) * 3500usize.div_ceil(64);
+
+    let mut inputs = [field];
+    for all_stored in [false, true] {
+        let label = if all_stored {
+            for code in &mut inputs[0].pixels {
+                *code = (*code).clamp(74, 254);
+            }
+            "synthetic all-stored blocks"
+        } else {
+            "NOAA reflectivity"
+        };
+        let start = std::time::Instant::now();
+        let frame = encode_frame(Domain::Conus, bucket, &inputs, None).unwrap();
+        let elapsed = start.elapsed();
+        let table = inflate(&frame.bytes[168..frame.head_len], le32(&frame.bytes[52..]));
+        let stored = table[..32 * block_count]
+            .chunks_exact(32)
+            .filter(|entry| le32(&entry[4..]) > 0)
+            .count();
+        if all_stored {
+            assert_eq!(stored, block_count);
+        }
+        eprintln!("{label}: {:.3} s wall per encode_frame, zstd level {}, {stored}/{block_count} blocks stored, {} bytes",
+            elapsed.as_secs_f64(), crate::frame::ZLEVEL, frame.bytes.len());
     }
 }

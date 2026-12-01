@@ -12,6 +12,8 @@ pub(crate) const ZLEVEL: i32 = 19;
 const NO_VECTOR: [u8; 2] = [128, 128];
 const SEARCH: usize = 12;
 const SOURCE: u8 = 1;
+// Proposed FORMAT.md §3.4 behavior, pending the r1 format ruling.
+const ALLOW_UNKNOWN_ECHO_TOP_ON_COVERED_PIXELS: bool = true;
 
 pub struct EncodedFrame {
     pub bytes: Vec<u8>,
@@ -96,12 +98,17 @@ pub fn encode_frame(
                 for c in 0..width {
                     let i = (y + r) * nx + x + c;
                     if dbz[i] != 255 {
+                        let echo_top = top.map_or(255, |plane| {
+                            if !ALLOW_UNKNOWN_ECHO_TOP_ON_COVERED_PIXELS && plane[i] == 255 {
+                                0
+                            } else {
+                                plane[i]
+                            }
+                        });
                         block.set(
                             r * BLOCK + c,
                             dbz[i],
-                            // When the top mask has a hole inside reflectivity coverage,
-                            // the r1 covered-pixel rule requires a present top to be 0..250.
-                            top.map_or(255, |plane| if plane[i] == 255 { 0 } else { plane[i] }),
+                            echo_top,
                             kind.map_or(255, |plane| plane[i]),
                         );
                     }

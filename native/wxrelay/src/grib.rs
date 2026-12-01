@@ -430,9 +430,13 @@ fn check_png_stream(mut chunks: &[u8], limit: usize) -> Result<()> {
             b"IDAT" if !ended_idat => {
                 seen_idat = true;
                 let mut data = &chunk[8..8 + len];
-                while !data.is_empty() {
+                // The inflater can consume a whole IDAT while it still has output buffered.
+                loop {
                     if finished {
-                        return Err("trailing bytes in GRIB2 PNG zlib stream".into());
+                        if !data.is_empty() {
+                            return Err("trailing bytes in GRIB2 PNG zlib stream".into());
+                        }
+                        break;
                     }
                     let before_in = inflater.total_in();
                     let before_out = inflater.total_out();
@@ -445,6 +449,9 @@ fn check_png_stream(mut chunks: &[u8], limit: usize) -> Result<()> {
                     }
                     finished = status == Status::StreamEnd;
                     if consumed == 0 && inflater.total_out() == before_out && !finished {
+                        if data.is_empty() {
+                            break;
+                        }
                         return Err("GRIB2 PNG zlib decoder made no progress".into());
                     }
                     data = &data[consumed..];

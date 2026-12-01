@@ -6,7 +6,7 @@
 //! pub fn encode_frame(domain: Domain, bucket: u32, inputs: &[Quantized],
 //!                     previous: Option<&MotionHistory>) -> Result<EncodedFrame>
 //! pub fn replay(input: &Path, output: &Path, domain: Domain,
-//!               signer: Option<&EnvelopeSigner<'_>>) -> Result<ReplayStats>
+//!               signing: Option<(&VerifyingKey, &EnvelopeSigner<'_>)>) -> Result<ReplayStats>
 //! pub type EnvelopeSigner<'a> = dyn Fn(&[u8]) -> [u8; 64] + 'a;
 //! pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 //! ```
@@ -15,7 +15,7 @@
 //! record. A frame supplies the motion history for the next bucket of the same
 //! domain and grid. Replay accepts a flat directory of `.grib2.gz` files and
 //! publishes a fresh `radar/` tree. Passing no signer fills envelope signatures
-//! with zeroes. Tests inject a signer with an ephemeral in-memory key.
+//! with zeroes. Signed replay verifies each envelope against the supplied public key.
 
 #![forbid(unsafe_code)]
 
@@ -43,6 +43,21 @@ pub enum Domain {
 }
 
 impl Domain {
+    pub(crate) fn expected_grid(self) -> Option<Grid> {
+        match self {
+            Self::Conus => Some(Grid {
+                lat0: 54_995_000,
+                lon0: -129_995_000,
+                dlat: 10_000,
+                dlon: 10_000,
+                nx: 7000,
+                ny: 3500,
+            }),
+            // Require a fixture-backed grid before enabling each additional domain.
+            Self::Alaska | Self::Hawaii | Self::Carib | Self::Guam => None,
+        }
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             Self::Conus => "conus",

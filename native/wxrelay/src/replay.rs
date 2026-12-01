@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::{Signature, VerifyingKey};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
@@ -45,7 +46,7 @@ fn read_download(path: &Path) -> Result<Vec<u8>> {
     )
 }
 
-fn recordings(input: &Path) -> Result<BTreeMap<u32, Bucket>> {
+fn recordings(input: &Path, domain: Domain, grid: Grid) -> Result<BTreeMap<u32, Bucket>> {
     let mut buckets: BTreeMap<u32, Bucket> = BTreeMap::new();
     let mut count = 0;
     for entry in fs::read_dir(input)? {
@@ -65,6 +66,16 @@ fn recordings(input: &Path) -> Result<BTreeMap<u32, Bucket>> {
         let (meta, sha256) = read_download(&path)
             .and_then(|bytes| inspect_gzip(&bytes))
             .map_err(|e| format!("{}: {e}", path.display()))?;
+        if meta.grid != grid {
+            return Err(format!(
+                "{}: GRIB2 grid {:?} does not match the pinned {} grid {:?}",
+                path.display(),
+                meta.grid,
+                domain.id(),
+                grid
+            )
+            .into());
+        }
         let slot = &mut buckets
             .entry(meta.valid_unix / u32::from(BUCKET_S))
             .or_default()[meta.product.slot()];
@@ -88,27 +99,20 @@ pub fn replay(
     input: &Path,
     output: &Path,
     domain: Domain,
-    signer: Option<&EnvelopeSigner<'_>>,
+    signing: Option<(&VerifyingKey, &EnvelopeSigner<'_>)>,
 ) -> Result<ReplayStats> {
+    let grid = domain
+        .expected_grid()
+        .ok_or_else(|| format!("no pinned MRMS grid for domain {}", domain.id()))?;
     let output_radar = output.join("radar");
     if output_radar.try_exists()? {
         return Err("replay needs a fresh output directory without a radar tree".into());
     }
-    let buckets = recordings(input)?;
-    let (&newest, last) = buckets
-        .last_key_value()
+    let buckets = recordings(input, domain, grid)?;
+    let &newest = buckets
+        .keys()
+        .next_back()
         .ok_or("replay input contains no reflectivity")?;
-    let grid = last[0]
-        .as_ref()
-        .ok_or("replay input contains no reflectivity")?
-        .meta
-        .grid;
-    if buckets
-        .values()
-        .any(|b| b[0].as_ref().is_some_and(|r| r.meta.grid != grid))
-    {
-        return Err("reflectivity grid changes within the replay domain".into());
-    }
     // Advancing time to the end of the last recorded bucket makes replay
     // deterministic without a wall clock or the live relay's arrival timeout.
     let generated = (u64::from(newest) + 1) * u64::from(BUCKET_S);
@@ -121,7 +125,7 @@ pub fn replay(
     let domain_dir = r1.join(domain.id());
     let frame_dir = domain_dir.join("f");
     fs::create_dir_all(&frame_dir)?;
-    fs::write(r1.join("sources"), envelope(b"BNRS", &sources, signer)?)?;
+    fs::write(r1.join("sources"), envelope(b"BNRS", &sources, signing)?)?;
     fs::write(
         radar.join("README.txt"),
         format!("{ATTRIBUTION}\nAs is, may be delayed or wrong; not for safety use.\n"),
@@ -132,11 +136,7 @@ pub fn replay(
     let mut previous = None;
     for (bucket, products) in buckets {
         let mut inputs = Vec::new();
-        for recording in products
-            .into_iter()
-            .flatten()
-            .filter(|r| r.meta.grid == grid)
-        {
+        for recording in products.into_iter().flatten() {
             let input = read_download(&recording.path)
                 .and_then(|bytes| decode_gzip(&bytes))
                 .and_then(|grib| {
@@ -167,7 +167,7 @@ pub fn replay(
     }));
     fs::write(
         domain_dir.join("latest"),
-        envelope(b"BNRI", &index, signer)?,
+        envelope(b"BNRI", &index, signing)?,
     )?;
     fs::rename(radar, output_radar)?;
     Ok(stats)
@@ -212,19 +212,29 @@ fn json_bytes(value: &Value) -> Vec<u8> {
     value.to_string().into_bytes()
 }
 
-fn envelope(magic: &[u8; 4], raw: &[u8], signer: Option<&EnvelopeSigner<'_>>) -> Result<Vec<u8>> {
+fn envelope(
+    magic: &[u8; 4],
+    raw: &[u8],
+    signing: Option<(&VerifyingKey, &EnvelopeSigner<'_>)>,
+) -> Result<Vec<u8>> {
     if raw.is_empty() || raw.len() > 65_536 {
         return Err("radar JSON length is outside the r1 envelope limit".into());
     }
     let mut envelope = Vec::new();
     envelope.extend(magic);
     envelope.extend([1, 0, 0, 0]);
-    let signature = signer.map_or([0; 64], |sign| {
+    let signature = if let Some((expected_key, sign)) = signing {
         let mut message = Vec::with_capacity(5 + raw.len());
         message.extend(&envelope[..5]);
         message.extend(raw);
-        sign(&message)
-    });
+        let signature = sign(&message);
+        expected_key
+            .verify_strict(&message, &Signature::from_bytes(&signature))
+            .map_err(|_| "radar envelope signature failed strict verification")?;
+        signature
+    } else {
+        [0; 64]
+    };
     envelope.extend(signature);
     envelope.extend((raw.len() as u32).to_le_bytes());
     envelope.extend(compressor()?.compress(raw)?);

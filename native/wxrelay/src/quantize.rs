@@ -130,8 +130,10 @@ impl Scale {
             Product::Reflectivity if whole < 5 => 0,
             Product::Reflectivity if whole >= 95 => 254,
             Product::Reflectivity => (round(2)? + 64) as u8,
-            Product::EchoTop18 if integer == Some(-3) => 255,
-            Product::EchoTop18 if whole < 0 => 0,
+            // The CONUS EchoTop_18 fixture carries -1 in covered areas without
+            // a top and -3 outside coverage. Other negatives give no usable top.
+            Product::EchoTop18 if integer == Some(-1) => 0,
+            Product::EchoTop18 if whole < 0 => 255,
             Product::EchoTop18 if whole >= 25 => 250,
             Product::EchoTop18 => round(10)? as u8,
             Product::PrecipFlag => match integer {
