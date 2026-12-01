@@ -585,6 +585,7 @@ fn digest_selftest() {
         header: Header {
             domain: 1,
             bucket: 1,
+            run_init_unix: 0, // CLD1 frames carry no model run
             grid: Grid {
                 lat0: center.lat,
                 lon0: center.lon,
