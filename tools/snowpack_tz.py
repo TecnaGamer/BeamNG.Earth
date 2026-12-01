@@ -14,6 +14,7 @@ import io
 import json
 import re
 import struct
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
@@ -63,6 +64,13 @@ def bake(names, root, raster, version, pin, first, last):
     }
 
 
+def write_atomic(path, data):
+    with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.name}.") as directory:
+        tmp = Path(directory) / path.name
+        tmp.write_bytes(data)
+        tmp.replace(path)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--zone-list", type=Path, required=True)
@@ -78,8 +86,8 @@ def main():
     table = bake(args.zone_list.read_text().splitlines(), args.tzif_root, raster, args.tzdata_version,
                  args.tzif_sha256, args.first, args.last)
     data = (json.dumps(table, sort_keys=True, separators=(",", ":")) + "\n").encode("ascii")
-    args.out.with_suffix(".u16").write_bytes(raster)
-    args.out.write_bytes(data)
+    write_atomic(args.out.with_suffix(".u16"), raster)
+    write_atomic(args.out, data)
     print(hashlib.sha256(data).hexdigest())
 
 

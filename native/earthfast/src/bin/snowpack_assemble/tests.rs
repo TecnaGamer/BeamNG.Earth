@@ -374,6 +374,40 @@ fn j2c_fill_neighbour_mean_and_failures() {
 }
 
 #[test]
+fn j2c_orography_upgrade_aborts_while_spooling() {
+    let h0 = snowpack::h0_parse("2027010100").unwrap();
+    let start = h0 - COLD_CATCH;
+    let last_archive = std::cell::Cell::new(start);
+    let run = run(|ci, cj, valid, hour, month| {
+        if valid <= h0 {
+            last_archive.set(valid);
+        }
+        let z = if valid <= h0 { 899 } else { 900 };
+        Some(gfs(ci, cj, valid, hour, month, z, false))
+    });
+    let n = 6 * (COLD_CATCH + u32::from(WINDOW_HOURS) + SNOW_LOOKAHEAD as u32);
+    let over = n / 100 + 1;
+    let error = run.result.unwrap_err();
+    assert!(
+        error.contains(&format!("{over} of {n} cell-records filled")),
+        "{error}"
+    );
+    assert!(error.contains("Orography"), "{error}");
+    assert_eq!(last_archive.get(), start + (over - 1) / 6);
+    // The reference is spooled out of order, but the failing archive row is never written.
+    let mut spool = File::open(run.d.0.join("spool")).unwrap();
+    spool
+        .seek(SeekFrom::Start(
+            u64::from(last_archive.get() - start) * 6 * RECORD_BYTES as u64,
+        ))
+        .unwrap();
+    let mut row = vec![255; 6 * RECORD_BYTES];
+    spool.read_exact(&mut row).unwrap();
+    assert!(row.iter().all(|&b| b == 0));
+    assert!(!run.d.0.join("inputs").exists());
+}
+
+#[test]
 fn j2c_sea_flag_and_change() {
     // The island keeps its sea forcing; an hour whose sea flag flips is a gap that holds the hour before.
     let r = run(|ci, cj, valid, hour, month| {
@@ -462,6 +496,7 @@ fn j2c_warm_gap_holds_before_its_start() {
     let h0 = snowpack::SAMPLE_H0;
     let floor = h0 - COLD_CATCH;
     let begin = h0 - 12;
+    let end = begin + 100; // One filled record is exactly the one-percent limit.
     let mut layout = Layout {
         plans: vec![Plan {
             x: 0,
@@ -482,11 +517,11 @@ fn j2c_warm_gap_holds_before_its_start() {
             .unwrap(),
         &layout,
         floor,
-        h0 + 1,
+        end,
     );
     assert_eq!(spool.start, begin - FILL_HOLD_H as u32);
     let reference = h0;
-    for valid in std::iter::once(reference).chain((spool.start..h0 + 1).filter(|&v| v != reference)) {
+    for valid in std::iter::once(reference).chain((spool.start..end).filter(|&v| v != reference)) {
         let local = [((valid % 24) as u8, 1u8)];
         spool
             .ingest(&mut layout, reference, valid, &local, |_, _, hour, _| {
@@ -503,11 +538,11 @@ fn j2c_warm_gap_holds_before_its_start() {
     assert!(spool.neighbours.is_empty());
     let plan = &layout.plans[0];
     let series = spool.records(plan).unwrap().remove(0);
-    assert_eq!(series.own.len(), (h0 + 1 - spool.start) as usize);
+    assert_eq!(series.own.len(), (end - spool.start) as usize);
     let lead = FILL_HOLD_H;
     let (forcing, filled) =
         crate::fill_gaps(&series.own, &spool.neighbour_series(0, spool.start), &series.clock, lead).unwrap();
-    assert_eq!((forcing.len(), filled), ((h0 + 1 - begin) as usize, 1));
+    assert_eq!((forcing.len(), filled), (100, 1));
     assert_eq!(forcing[0][F_T2M], (begin - 1) as i32 % 1000);
     assert_eq!(forcing[0][F_HOUR], (begin % 24) as i32);
 }

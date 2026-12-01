@@ -1,4 +1,15 @@
 //! Join the frozen J2a sources to the J3 land inventory and emit J2b inputs.
+//!
+//! J4 must decide whether to bump ADAPTER_VERSION or force a cold start (omit
+//! the previous-build inputs) when a GFS upgrade changes orography. A restart
+//! can still span the model transition: the ingest fill limit applies to those
+//! archived hours too.
+//!
+//! Replay requires source_files (the captured source-files.txt) and
+//! source_inventory_sha256. A live capture uses live_gibs_cache and keeps its
+//! responses directory for reruns of the same build. Use a fresh responses
+//! directory to capture a new build. The eccodes.dependencies object pins
+//! selected mapped libraries by ELF SONAME and SHA-256.
 mod clock;
 mod ground;
 mod http;
@@ -71,6 +82,19 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
 struct Sources(BTreeMap<String, [u8; 32]>);
 
 impl Sources {
+    fn load(path: &Path, pin: &str) -> Result<Self, String> {
+        let bytes = pinned(path, 32 << 20, pin)?;
+        let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+        let mut sources = Self::default();
+        for (key, digest) in crate::parse_sources(text)? {
+            if sources.0.contains_key(&key) {
+                return Err(format!("duplicate source key {key}"));
+            }
+            sources.add(&key, digest)?;
+        }
+        Ok(sources)
+    }
+
     fn add(&mut self, key: &str, digest: [u8; 32]) -> Result<(), String> {
         if key.is_empty() || key.bytes().any(|b| !b.is_ascii_graphic()) {
             return Err(format!("invalid source key {key:?}"));
@@ -168,7 +192,7 @@ impl Previous {
 }
 
 /// Why a cell-hour is a gap, indexed by `Gap as usize` in `Site::gaps` and filled-cells.txt.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug)]
 enum Gap {
     /// J2a returned None, or a record without a required field.
     Missing,
@@ -284,7 +308,9 @@ impl Layout {
                 debug_assert!(ring_dist_to_shard(ci, cj, plan.x, plan.y) <= SEED_RING);
                 if let Some(&idx) = self.by_coord.get(&(cj, ci)) {
                     let site = &self.sites[idx];
-                    // A halo cell whose record at this start is a gap seeds nothing.
+                    // A halo uses the original record at the receiving shard's start, which can precede
+                    // its own input window. A gap contributes no halo seed. In-shard seeds use the filled
+                    // beginning of their own window.
                     if let (Some(z), Some(d)) = (site.z, depth[idx]) {
                         seeds.push((ci, cj, z, d));
                     }
@@ -297,6 +323,7 @@ impl Layout {
 }
 
 const RECORD_BYTES: usize = NF * 2;
+const MAX_NEIGHBOUR_GAPS: usize = 1 << 21;
 
 /// One cell's series from its plan's first hour: the records (None: a gap) and the local clock at every hour.
 struct Series {
@@ -309,6 +336,21 @@ fn usable(value: Option<GfsCell>) -> Option<GfsCell> {
     value.filter(|v| REQUIRED.iter().all(|&f| v.forcing.fields[f] != MISSING))
 }
 
+/// Pre-average the stored neighbours with fill_gaps' rounding and MISSING rule.
+fn neighbour_mean(records: &[Rec]) -> Rec {
+    let mut mean = [MISSING; NF];
+    for (f, field) in mean.iter_mut().enumerate() {
+        let (sum, n) = records
+            .iter()
+            .filter(|r| r[f] != MISSING)
+            .fold((0i64, 0i64), |(sum, n), r| (sum + i64::from(r[f]), n + 1));
+        if n != 0 {
+            *field = (2 * sum + n).div_euclid(2 * n) as i32;
+        }
+    }
+    mean
+}
+
 struct ForcingSpool {
     file: File,
     start: u32,
@@ -317,15 +359,21 @@ struct ForcingSpool {
     floor: u32,
     sites: usize,
     depths: BTreeMap<u32, Vec<Option<i32>>>,
-    /// The valid ring-1 neighbour records at a gap with no record to hold, by (site, hour). fill_gaps reads a
-    /// neighbour only at such an hour, so the other hours stay None in the series it gets.
-    neighbours: BTreeMap<(usize, u32), Vec<Rec>>,
+    cell_records: u64,
+    filled: u64,
+    /// One rounded ring-1 mean per gap without a record to hold, by (site, hour).
+    neighbours: BTreeMap<(usize, u32), Rec>,
 }
 
 impl ForcingSpool {
     fn new(file: File, layout: &Layout, floor: u32, end: u32) -> Self {
         let depths: BTreeMap<_, _> = layout.plans.iter().map(|p| (p.start, Vec::new())).collect();
         let start = layout.plans.iter().map(|p| p.first(floor)).min().unwrap();
+        let cell_records = layout
+            .plans
+            .iter()
+            .map(|p| p.sites.len() as u64 * u64::from(end - p.start))
+            .sum();
         Self {
             file,
             start,
@@ -333,6 +381,8 @@ impl ForcingSpool {
             floor,
             sites: layout.sites.len(),
             depths,
+            cell_records,
+            filled: 0,
             neighbours: BTreeMap::new(),
         }
     }
@@ -364,6 +414,10 @@ impl ForcingSpool {
                 let mut fields = [MISSING; NF];
                 if needed || seeds.is_some() {
                     let (hour, month) = local[s.zone];
+                    if needed {
+                        fields[F_HOUR] = i32::from(hour);
+                        fields[F_MONTH] = i32::from(month);
+                    }
                     let value = usable(cell(s.ci, s.cj, hour, month)?);
                     if let (Some(v), true, None) = (&value, needed, s.z) {
                         s.z = Some(v.forcing.z_cell);
@@ -385,17 +439,22 @@ impl ForcingSpool {
                                 s.last_ok = Some(valid);
                             }
                         }
-                        (Some(why), _) if needed => {
-                            fields[F_HOUR] = i32::from(hour);
-                            fields[F_MONTH] = i32::from(month);
-                            if valid >= p.start {
-                                s.gaps[why as usize] += 1;
+                        // Lookback gaps are never filled, and only real records can be held.
+                        (Some(why), _) if valid >= p.start => {
+                            s.gaps[why as usize] += 1;
+                            self.filled += 1;
+                            if self.filled * 1000 > FILL_PERMILLE * self.cell_records {
+                                return Err(format!(
+                                    "{} of {} cell-records filled, over {FILL_PERMILLE} permille at {} (cell {},{}; {:?})",
+                                    self.filled, self.cell_records, snowpack::h0_text(valid), s.ci, s.cj, why
+                                ));
                             }
                             // The reference hour is out of order: last_ok does not bound it.
                             let held = valid != reference
                                 && s.last_ok.is_some_and(|l| valid - l <= FILL_HOLD_H as u32);
                             if !held {
-                                let mut found = Vec::with_capacity(8);
+                                let mut found = [[MISSING; NF]; 8];
+                                let mut n = 0;
                                 for dj in [-1i32, 0, 1] {
                                     let cj = i32::from(s.cj) + dj;
                                     if !(0..i32::from(CELLS_Y)).contains(&cj) {
@@ -405,13 +464,23 @@ impl ForcingSpool {
                                         if (di, dj) == (0, 0) {
                                             continue;
                                         }
-                                        let ci = (i32::from(s.ci) + di).rem_euclid(i32::from(CELLS_X));
-                                        if let Some(v) = usable(cell(ci as u16, cj as u16, hour, month)?) {
-                                            found.push(v.forcing.fields);
+                                        let ci =
+                                            (i32::from(s.ci) + di).rem_euclid(i32::from(CELLS_X));
+                                        if let Some(v) =
+                                            usable(cell(ci as u16, cj as u16, hour, month)?)
+                                        {
+                                            found[n] = v.forcing.fields;
+                                            n += 1;
                                         }
                                     }
                                 }
-                                self.neighbours.insert((idx, valid), found);
+                                if n != 0 {
+                                    if self.neighbours.len() >= MAX_NEIGHBOUR_GAPS {
+                                        return Err(format!("forcing neighbour map exceeds {MAX_NEIGHBOUR_GAPS} gaps"));
+                                    }
+                                    self.neighbours
+                                        .insert((idx, valid), neighbour_mean(&found[..n]));
+                                }
                             }
                         }
                         _ => {}
@@ -461,19 +530,20 @@ impl ForcingSpool {
         Ok(cells)
     }
 
-    /// The ring-1 neighbour series fill_gaps reads for one cell: Some only at the cell's gaps without a hold.
+    /// The pre-averaged ring-1 series. Averaging a single record in fill_gaps preserves its fields.
     fn neighbour_series(&self, idx: usize, first: u32) -> Vec<Vec<Option<Rec>>> {
-        let len = (self.end - first) as usize;
-        let mut series: Vec<Vec<Option<Rec>>> = Vec::new();
-        for (&(_, valid), found) in self.neighbours.range((idx, first)..(idx, self.end)) {
-            for (k, rec) in found.iter().enumerate() {
-                if series.len() <= k {
-                    series.push(vec![None; len]);
-                }
-                series[k][(valid - first) as usize] = Some(*rec);
-            }
+        let mut found = self
+            .neighbours
+            .range((idx, first)..(idx, self.end))
+            .peekable();
+        if found.peek().is_none() {
+            return Vec::new();
         }
-        series
+        let mut series = vec![None; (self.end - first) as usize];
+        for (&(_, valid), mean) in found {
+            series[(valid - first) as usize] = Some(*mean);
+        }
+        vec![series]
     }
 }
 
@@ -526,11 +596,14 @@ fn assemble(
             |ci, cj, hour, month| grid.cell(ci, cj, hour, month),
         )?;
     }
-    weather.finish(sources)?;
-    atomic(&out.join("gfs-hours.txt"), hours.into_values().collect::<String>().as_bytes())?;
+    atomic(
+        &out.join("gfs-hours.txt"),
+        hours.into_values().collect::<String>().as_bytes(),
+    )?;
     write_inputs(out, h0, ground, &layout, spool, |cell| {
         weather.observations(cell, sources)
     })?;
+    weather.finish(out, sources)?;
     fs::remove_file(spool_path).map_err(io)
 }
 
@@ -645,12 +718,8 @@ fn write_inputs(
         total.add(&shard);
     }
     stats.push_str(&total.line("total -"));
-    // J2b's finish refuses the same build: fail here, before anything is installed.
-    if total.filled * 1000 > FILL_PERMILLE * total.cell_records {
-        return Err(format!(
-            "{} of {} cell-records filled, over {FILL_PERMILLE} permille",
-            total.filled, total.cell_records
-        ));
+    if (total.cell_records, total.filled) != (spool.cell_records, spool.filled) {
+        return Err("forcing totals differ from ingest counts".into());
     }
     atomic(&out.join("expect.txt"), expected.as_bytes())?;
     atomic(&out.join("starts.txt"), decisions.as_bytes())?;
@@ -672,6 +741,19 @@ fn text<'a>(v: &'a Value, key: &str) -> Result<&'a str, String> {
         .ok_or_else(|| format!("missing {key}"))
 }
 
+fn replay_sources(cfg: &Value, root: &Path) -> Result<Option<(Sources, [u8; 32])>, String> {
+    if cfg["source_inventory_sha256"].is_null()
+        && cfg["live_gibs_cache"].is_string()
+        && cfg["source_files"].is_null()
+    {
+        return Ok(None);
+    }
+    let pin = text(cfg, "source_inventory_sha256")?;
+    let digest = snowpack::unhex32(pin).ok_or("invalid source inventory SHA-256 pin")?;
+    let sources = Sources::load(&root.join(text(cfg, "source_files")?), pin)?;
+    Ok(Some((sources, digest)))
+}
+
 pub fn command(args: &[String]) -> Result<(), String> {
     let [config, target] = args else {
         return Err("usage: snowpack_build assemble CONFIG.json OUTPUT_DIR".into());
@@ -680,13 +762,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let config = Path::new(config);
     let cfg: Value = serde_json::from_slice(&read(config, 1 << 20)?).map_err(|e| e.to_string())?;
     let root = config.parent().unwrap();
-    let expected_sources = if cfg["source_inventory_sha256"].is_null() {
-        None
-    } else {
-        Some(
-            snowpack::unhex32(text(&cfg, "source_inventory_sha256")?)
-                .ok_or("invalid source inventory SHA-256 pin")?,
-        )
+    let (replay, expected_sources) = match replay_sources(&cfg, root)? {
+        Some((sources, digest)) => (Some(sources), Some(digest)),
+        None => (None, None),
     };
     let h0 = snowpack::h0_parse(text(&cfg, "h0")?)
         .filter(|h| h % 6 == 0)
@@ -720,7 +798,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         return Err("pinned regime table SHA-256 mismatch".into());
     }
     sources.add("koppen_regime", digest)?;
-    let mut weather = weather::Weather::open(&cfg, root, h0, &mut sources)?;
+    let mut weather = weather::Weather::open(&cfg, root, h0, &mut sources, replay)?;
     if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent).map_err(io)?;
     }

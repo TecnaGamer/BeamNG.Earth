@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const GIBS: &str = "gibs.earthdata.nasa.gov";
+pub(super) const GIBS_URL: &str = "https://gibs.earthdata.nasa.gov/";
 const HOSTS: [&str; 3] = [
     "noaa-gfs-bdp-pds.s3.amazonaws.com",
     "noaadata.apps.nsidc.org",
@@ -20,6 +21,7 @@ const USER_AGENT: &str =
 
 pub struct Live {
     root: PathBuf,
+    cache_day: u64,
     #[cfg(test)]
     fake_server: Option<PathBuf>,
 }
@@ -27,8 +29,12 @@ pub struct Live {
 impl Live {
     pub fn new(root: &Path) -> Result<Self, String> {
         fs::create_dir_all(root).map_err(|e| e.to_string())?;
+        let _lane = lock(&root.join("gibs.lock"))?;
+        let cache_day = utc_day()?;
+        prune(root, cache_day).map_err(|e| e.to_string())?;
         Ok(Self {
             root: root.into(),
+            cache_day,
             #[cfg(test)]
             fake_server: None,
         })
@@ -71,21 +77,20 @@ impl Transport for Live {
             return self.exchange(req);
         }
         let _lane = lock(&self.root.join("gibs.lock"))?;
-        let day = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|e| e.to_string())?
-            .as_secs()
-            / 86_400;
-        self.gibs(req, day)
+        self.gibs(req, utc_day()?)
     }
 }
 
 impl Live {
-    // Caller holds the cross-process lock throughout the request and cooldown.
-    fn gibs(&self, req: &Request, day: u64) -> Result<Response, String> {
+    // Caller holds the cross-process lock throughout pruning, requests and cooldown.
+    fn gibs(&mut self, req: &Request, day: u64) -> Result<Response, String> {
+        if self.cache_day != day {
+            prune(&self.root, day).map_err(|e| e.to_string())?;
+            self.cache_day = day;
+        }
         let path = self.root.join(day.to_string()).join(request_id(req));
         if path.try_exists().map_err(|e| e.to_string())? {
-            return load(&path, req);
+            return load(&path, req, None).map(|(response, _)| response);
         }
         let response = self.exchange(req);
         std::thread::sleep(GAP);
@@ -97,7 +102,31 @@ impl Live {
     }
 }
 
-fn lock(path: &Path) -> Result<File, String> {
+fn utc_day() -> Result<u64, String> {
+    Ok(SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs()
+        / 86_400)
+}
+
+fn prune(root: &Path, day: u64) -> std::io::Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse::<u64>().ok())
+            .is_some_and(|old| old < day)
+            && entry.file_type()?.is_dir()
+        {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn lock(path: &Path) -> Result<File, String> {
     let f = File::options()
         .read(true)
         .write(true)

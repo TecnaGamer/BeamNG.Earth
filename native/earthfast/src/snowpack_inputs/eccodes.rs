@@ -26,6 +26,7 @@ const DEFINITION_PATH: &str = "ECCODES_DEFINITION_PATH";
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EccodesLibraryHash {
     pub path: PathBuf,
+    pub soname: Option<String>,
     pub sha256: [u8; 32],
 }
 
@@ -144,7 +145,7 @@ impl Eccodes {
         self.hashes.definitions_sha256
     }
 
-    /// Capture these hashes in the manifest after calling verify_after.
+    /// Decoder hashes and the mapped-library inventory for dependency pins and provenance.
     pub fn source_hashes(&self) -> &EccodesSourceHashes {
         &self.hashes
     }
@@ -363,10 +364,86 @@ fn mapped_libraries(library: &File) -> io::Result<Vec<EccodesLibraryHash>> {
             }
             Ok(EccodesLibraryHash {
                 path: path.to_path_buf(),
+                soname: elf_soname(&file)?,
                 sha256: file_sha256(&file)?,
             })
         })
         .collect()
+}
+
+/// Read DT_SONAME from the verified mapping's file. The loader uses program
+/// headers, so this also works for libraries with stripped section headers.
+#[cfg(target_os = "linux")]
+fn elf_soname(file: &File) -> io::Result<Option<String>> {
+    use std::os::unix::fs::FileExt;
+
+    let invalid = || io::Error::new(io::ErrorKind::InvalidData, "invalid ELF SONAME metadata");
+    let u16le = |b: &[u8]| u16::from_le_bytes(b.try_into().unwrap());
+    let u32le = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
+    let u64le = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
+    let mut header = [0; 64];
+    if file.read_at(&mut header, 0)? < 4 || &header[..4] != b"\x7fELF" {
+        return Ok(None);
+    }
+    file.read_exact_at(&mut header, 0)?;
+    if header[4..7] != [2, 1, 1] || u16le(&header[54..56]) != 56 {
+        return Err(invalid());
+    }
+    let phoff = u64le(&header[32..40]);
+    let mut loads = Vec::new();
+    let mut dynamic = None;
+    for i in 0..u64::from(u16le(&header[56..58])) {
+        let mut ph = [0; 56];
+        file.read_exact_at(&mut ph, phoff.checked_add(i * 56).ok_or_else(invalid)?)?;
+        let offset = u64le(&ph[8..16]);
+        let addr = u64le(&ph[16..24]);
+        let size = u64le(&ph[32..40]);
+        match u32le(&ph[..4]) {
+            1 => loads.push((offset, addr, size)), // PT_LOAD
+            2 => dynamic = Some((offset, size)),   // PT_DYNAMIC
+            _ => {}
+        }
+    }
+    let Some((offset, size)) = dynamic else {
+        return Ok(None);
+    };
+    let (mut strings, mut strings_len, mut soname) = (None, None, None);
+    for i in 0..size / 16 {
+        let mut entry = [0; 16];
+        file.read_exact_at(&mut entry, offset.checked_add(i * 16).ok_or_else(invalid)?)?;
+        let value = u64le(&entry[8..]);
+        match u64le(&entry[..8]) {
+            0 => break,                      // DT_NULL
+            5 => strings = Some(value),      // DT_STRTAB
+            10 => strings_len = Some(value), // DT_STRSZ
+            14 => soname = Some(value),      // DT_SONAME
+            _ => {}
+        }
+    }
+    let Some(soname) = soname else {
+        return Ok(None);
+    };
+    let addr = strings
+        .and_then(|a| a.checked_add(soname))
+        .ok_or_else(invalid)?;
+    let len = strings_len
+        .and_then(|len| len.checked_sub(soname))
+        .ok_or_else(invalid)?;
+    let (offset, available) = loads
+        .into_iter()
+        .find_map(|(off, start, size)| {
+            let delta = addr.checked_sub(start)?;
+            if delta >= size {
+                return None;
+            }
+            Some((off.checked_add(delta)?, size - delta))
+        })
+        .ok_or_else(invalid)?;
+    let mut name = [0; 256];
+    let n = len.min(available).min(name.len() as u64) as usize;
+    file.read_exact_at(&mut name[..n], offset)?;
+    let cstr = CStr::from_bytes_until_nul(&name[..n]).map_err(|_| invalid())?;
+    Ok(Some(cstr.to_str().map_err(|_| invalid())?.to_owned()))
 }
 
 fn file_sha256(mut file: &File) -> io::Result<[u8; 32]> {
@@ -552,7 +629,7 @@ mod tests {
         let before = mapped_libraries(&executable).unwrap();
         let index = before
             .iter()
-            .position(|dependency| dependency.path.file_name().unwrap() == "libc.so.6")
+            .position(|dependency| dependency.soname.as_deref() == Some("libc.so.6"))
             .unwrap();
         let dependency = &before[index];
         let root = env::temp_dir().join(format!("j2a-eccodes-loader-{}", std::process::id()));

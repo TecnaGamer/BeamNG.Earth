@@ -1,5 +1,5 @@
 use super::*;
-use crate::assemble::tests::temp;
+use crate::assemble::{http::Frozen, tests::temp, Sources};
 use std::time::Instant;
 
 // A local fake HTTP endpoint over subprocess pipes. It captures curl's
@@ -130,11 +130,48 @@ fn j2c_live_gibs_shared_cache_and_pacing() {
     assert_eq!(b.send(&first).unwrap().body, b"tile");
     assert_eq!(fs::read_to_string(d.0.join("next")).unwrap(), "1\n");
     assert_eq!(b.send(&second).unwrap().body, b"tile");
+    assert_eq!(fs::read_to_string(d.0.join("next")).unwrap(), "2\n");
+    assert!(started.elapsed() >= 2 * GAP);
+}
+
+#[test]
+fn j2c_live_gibs_keeps_first_absence_through_backfill_and_pruning() {
+    let d = temp();
+    let cache = d.0.join("cache");
+    let response_dir = d.0.join("frozen");
+    let absent = &b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"[..];
+    let present = &b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\ntile"[..];
+    let script = fake(&d.0, &[absent, present]);
+    let mut yesterday = Live::new(&cache).unwrap();
+    yesterday.fake_server = Some(script.clone());
+    let req = get("https://gibs.earthdata.nasa.gov/tile", 8);
+    let mut first = Frozen::new(&response_dir, Some(Box::new(yesterday)), None);
+    assert_eq!(first.send(&req).unwrap().status, 404);
+    let mut before = Sources::default();
+    first.record(&mut before).unwrap();
+
+    let expired = cache.join("0");
+    fs::create_dir(&expired).unwrap();
+    let mut today = Live::new(&cache).unwrap();
+    assert!(!expired.exists());
+    today.fake_server = Some(script);
+    let old = cache.join(today.cache_day.to_string());
+    fs::create_dir_all(&old).unwrap();
+    let next_day = today.cache_day + 1;
+    fs::create_dir(cache.join("keep")).unwrap();
     {
-        let _lock = lock(&cache.join("gibs.lock")).unwrap();
-        assert_eq!(a.gibs(&first, 0).unwrap().body, b"tile");
-        assert!(cache.join("0").join(request_id(&first)).is_file());
+        let _lane = lock(&cache.join("gibs.lock")).unwrap();
+        assert_eq!(today.gibs(&req, next_day).unwrap().status, 200);
     }
-    assert_eq!(fs::read_to_string(d.0.join("next")).unwrap(), "3\n");
-    assert!(started.elapsed() >= 3 * GAP);
+    assert!(!old.exists());
+    assert!(cache.join("keep").is_dir());
+    assert_eq!(first.send(&req).unwrap().status, 404);
+    let mut rerun = Frozen::new(&response_dir, Some(Box::new(today)), None);
+    assert_eq!(rerun.send(&req).unwrap().status, 404);
+    assert_eq!(fs::read_to_string(d.0.join("next")).unwrap(), "2\n");
+    let mut after = Sources::default();
+    rerun.record(&mut after).unwrap();
+    assert_eq!(before.0, after.0);
+    let mut replay = Frozen::new(&response_dir, None, Some(after));
+    assert_eq!(replay.send(&req).unwrap().status, 404);
 }

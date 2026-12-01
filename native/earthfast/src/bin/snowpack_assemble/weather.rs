@@ -1,9 +1,10 @@
-use super::{ground, http, read, text, Sources};
+use super::{atomic, ground, http, read, text, Sources};
 use crate::snowobs;
 use crate::snowpack::{self, CLEAR_LAYERS};
 use crate::snowpack_inputs::{
     fetch_gfs_hour, fetch_gibs_tile, gfs_source_hour, gibs_clear_day, ims_url, read_ims_raster,
-    Eccodes, GfsGrid, GfsHour, GibsKey, GibsTile, ImsWindow, InputSize, Method, Request, Transport,
+    Eccodes, EccodesLibraryHash, GfsGrid, GfsHour, GibsKey, GibsTile, ImsWindow, InputSize, Method,
+    Request, Transport,
 };
 use crate::Obs;
 use serde_json::Value;
@@ -26,14 +27,19 @@ pub struct Weather {
 }
 
 impl Weather {
-    pub fn open(cfg: &Value, root: &Path, h0: u32, sources: &mut Sources) -> Result<Self, String> {
+    pub fn open(
+        cfg: &Value,
+        root: &Path,
+        h0: u32,
+        sources: &mut Sources,
+        replay: Option<Sources>,
+    ) -> Result<Self, String> {
         let day: u32 = snowpack::h0_text(h0)[..8].parse().unwrap();
         let ims_dates = dates(cfg, h0)?;
         let responses = root.join(text(cfg, "responses")?);
-        let upstream: Option<Box<dyn Transport>> = match cfg["live_gibs_cache"].as_str() {
-            None if cfg["live_gibs_cache"].is_null() => None,
-            Some(cache) => Some(live(&root.join(cache))?),
-            _ => return Err("live_gibs_cache must be a path".into()),
+        let upstream = match replay {
+            Some(_) => None,
+            None => Some(live(&root.join(text(cfg, "live_gibs_cache")?))?),
         };
         let colors = read(&root.join(text(cfg, "gibs_colors")?), 128 << 10)?;
         if snowpack::unhex32(text(cfg, "gibs_colors_sha256")?) != Some(snowpack::sha256(&colors)) {
@@ -70,10 +76,15 @@ impl Weather {
         if want_defs != decoder.definitions_sha256() {
             return Err("ecCodes definitions SHA-256 mismatch".into());
         }
+        verify_dependencies(
+            &eccodes["dependencies"],
+            &decoder.source_hashes().shared_libraries,
+            sources,
+        )?;
         sources.add("eccodes_library", decoder.library_sha256())?;
         sources.add("eccodes_definitions", decoder.definitions_sha256())?;
         Ok(Self {
-            http: http::Frozen::new(&responses, upstream),
+            http: http::Frozen::new(&responses, upstream, replay),
             decoder,
             gfs_last: None,
             day,
@@ -110,14 +121,10 @@ impl Weather {
         Ok(grid)
     }
 
-    /// After the last GFS decode: recheck the ecCodes definitions (read lazily) and record the shared libraries
-    /// mapped into the process (J2a's provenance API) in the source inventory.
-    pub fn finish(&self, sources: &mut Sources) -> Result<(), String> {
+    pub fn finish(&self, out: &Path, sources: &mut Sources) -> Result<(), String> {
         self.decoder.verify_after()?;
-        for lib in &self.decoder.source_hashes().shared_libraries {
-            sources.add(&source_key("eccodes_mapped:", &lib.path), lib.sha256)?;
-        }
-        Ok(())
+        self.http.record(sources)?;
+        write_provenance(out, &self.decoder.source_hashes().shared_libraries)
     }
 
     fn fetch(&mut self, cycle: u32, lead: u8, sources: &mut Sources) -> Result<GfsHour, String> {
@@ -188,6 +195,55 @@ impl Weather {
         self.tiles.insert(key, (self.sequence, tile.clone()));
         Ok(tile)
     }
+}
+
+fn verify_dependencies(
+    pins: &Value,
+    mapped: &[EccodesLibraryHash],
+    sources: &mut Sources,
+) -> Result<(), String> {
+    for (soname, pin) in pins
+        .as_object()
+        .ok_or("eccodes.dependencies must be a SONAME-to-SHA-256 object")?
+    {
+        if soname.is_empty()
+            || !soname
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.+-".contains(&b))
+        {
+            return Err(format!("invalid ecCodes dependency SONAME {soname:?}"));
+        }
+        let expected = pin
+            .as_str()
+            .and_then(snowpack::unhex32)
+            .ok_or_else(|| format!("invalid ecCodes dependency SHA-256 for {soname}"))?;
+        let mut matches = mapped
+            .iter()
+            .filter(|lib| lib.soname.as_deref() == Some(soname));
+        let lib = matches
+            .next()
+            .ok_or_else(|| format!("ecCodes dependency {soname} is not mapped"))?;
+        if matches.next().is_some() {
+            return Err(format!("multiple mapped libraries have SONAME {soname}"));
+        }
+        if lib.sha256 != expected {
+            return Err(format!("ecCodes dependency {soname} SHA-256 mismatch"));
+        }
+        sources.add(&format!("eccodes_dependency:{soname}"), expected)?;
+    }
+    Ok(())
+}
+
+fn write_provenance(out: &Path, mapped: &[EccodesLibraryHash]) -> Result<(), String> {
+    let mut provenance = String::new();
+    for lib in mapped {
+        provenance.push_str(&format!(
+            "{} {}\n",
+            source_key("eccodes_mapped:", &lib.path),
+            snowpack::hex(&lib.sha256)
+        ));
+    }
+    atomic(&out.join("provenance.txt"), provenance.as_bytes())
 }
 
 #[cfg(all(feature = "snowpack-live", target_os = "linux"))]
@@ -287,4 +343,80 @@ fn source_key(prefix: &str, path: &Path) -> String {
         }
     }
     key
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assemble::tests::temp;
+    use std::fs;
+
+    #[test]
+    fn j2c_decoder_pins_are_portable_and_provenance_stays_separate() {
+        let a = temp();
+        let b = temp();
+        let codec = EccodesLibraryHash {
+            soname: Some("libopenjp2.so.7".into()),
+            path: "/runner-a/libopenjp2.so.2.5.0".into(),
+            sha256: [1; 32],
+        };
+        let system = EccodesLibraryHash {
+            soname: Some("libc.so.6".into()),
+            path: "/runner-a/libc.so.6".into(),
+            sha256: [2; 32],
+        };
+        let pins = serde_json::json!({ "libopenjp2.so.7": snowpack::hex(&codec.sha256) });
+        let mut relocated = codec.clone();
+        relocated.path = "/runner-b/renamed-codec.so".into();
+        let updated = EccodesLibraryHash {
+            path: "/runner-b/libc.so.6".into(),
+            sha256: [3; 32],
+            ..system.clone()
+        };
+        for (dir, libs) in [
+            (&a.0, [codec.clone(), system]),
+            (&b.0, [relocated.clone(), updated]),
+        ] {
+            let mut sources = Sources::default();
+            verify_dependencies(&pins, &libs, &mut sources).unwrap();
+            assert_eq!(
+                sources.0.keys().collect::<Vec<_>>(),
+                &["eccodes_dependency:libopenjp2.so.7"]
+            );
+            write_provenance(dir, &libs).unwrap();
+            sources.write(dir, None).unwrap();
+        }
+        for name in ["source-files.txt", "sources.txt"] {
+            assert_eq!(
+                fs::read(a.0.join(name)).unwrap(),
+                fs::read(b.0.join(name)).unwrap()
+            );
+        }
+        let provenance = fs::read_to_string(b.0.join("provenance.txt")).unwrap();
+        assert!(
+            provenance.contains("/runner-b/renamed-codec.so")
+                && provenance.contains("/runner-b/libc.so.6")
+        );
+        assert_ne!(
+            provenance,
+            fs::read_to_string(a.0.join("provenance.txt")).unwrap()
+        );
+        assert!(verify_dependencies(&pins, &[], &mut Sources::default())
+            .unwrap_err()
+            .contains("not mapped"));
+        assert!(
+            verify_dependencies(&pins, &[codec.clone(), relocated], &mut Sources::default())
+                .unwrap_err()
+                .contains("multiple mapped libraries")
+        );
+        let changed = EccodesLibraryHash {
+            sha256: [0; 32],
+            ..codec
+        };
+        assert!(
+            verify_dependencies(&pins, &[changed], &mut Sources::default())
+                .unwrap_err()
+                .contains("SHA-256 mismatch")
+        );
+    }
 }
