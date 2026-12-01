@@ -250,12 +250,17 @@ decision blocks (see below).
 - **Endpoint sessions (tq187, tq205b):** the elevation source of a server run is chosen once, at its start, before
   any worker process and any cache key (`dem.start_endpoint_session`), and never changes in the run. The run is an
   *endpoint session* (the live tile endpoint is its complete source of zooms 13 and deeper; no archive or mirror
-  is asked; everything it builds is keyed by a random token of that start, so nothing is found under the pinned
-  release's keys, shared, baked or mirrored, and every such start is cold) when
+  is asked; everything it builds is keyed by a random token of that start, so no built item, plan or block is found
+  under the pinned release's keys, shared, baked or mirrored, and every such start is cold for them; its heights
+  can still come from the pinned DEM cache: a decoded tile of the pinned release already in the local decoded-tile
+  cache, `dem/decoded/`, is read as a hit, only none is written) when
   - the binding file is definitively absent (404, the CDN's HTML page, not a binding, empty), or
   - the **start place** (`startplace.start_point`: the level select's place, else where the car was last, else the
     newest recent place) needs an archive with no readable copy: one of the file list's archives under the start
-    point or within 25 km of it (`mtarchive.START_REACH_M`) that the binding does not tie to the listed MD5 and
+    point or within about 25 km of it (`mtarchive.START_REACH_M`; an approximation: the great-circle distance on
+    the mean sphere to the nearest point of each neighbouring zoom-6 tile, ~0.5 %, `dem.start_tiles`), with a file
+    list of any age on disk (an archive a later list adds is not seen by that start), that the binding does not tie
+    to the listed MD5 and
     size, or whose bound copies an earlier run all found changed (`If-Match` answered 412, kept in the archive's
     `meta.json`). An unbound archive counts as readable only once a run has proven a one-part copy of it (ETag =
     MD5).
