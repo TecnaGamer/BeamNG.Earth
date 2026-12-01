@@ -413,10 +413,13 @@ fn deaverages_before_quantizing() {
     let before = previous.plane(Field::Sun).unwrap();
     let current = hour.planes[Field::Sun as usize].as_mut().unwrap();
     current.values[i] = 0.0;
-    assert_eq!(hourly_mean((current, Some(before), 6), i), None);
+    assert_eq!(hourly_mean((current, Some(before), 6), i, SUN_KERNEL), None);
     current.error = 0.25;
     current.values[i] = before.values[i] * 5.0 / 6.0 - 0.125;
-    assert_eq!(hourly_mean((current, Some(before), 6), i), Some(0.0));
+    assert_eq!(
+        hourly_mean((current, Some(before), 6), i, SUN_KERNEL),
+        Some(0.0)
+    );
     let grid = hour.quantize(Some(&previous)).unwrap();
     assert_eq!(grid.points[i].forcing.unwrap().fields[snow::F_SW], 0);
     assert_eq!(grid.failure_counts(), GfsFailureCounts::default());
@@ -653,24 +656,64 @@ fn real_gfs_object_quantizes() {
     }
 }
 
+#[test]
+fn shortfalls_under_half_an_output_step_read_as_zero() {
+    let previous = fixture_hour(5, 0);
+    let mut hour = fixture_hour(6, 0);
+    let i = 720;
+    for (field, kernel, step) in [
+        (Field::Sun, SUN_KERNEL, 1.0),
+        (Field::Precip, PRECIP_KERNEL, 0.01 / 3600.0),
+    ] {
+        let before = previous.plane(field).unwrap();
+        let current = hour.planes[field as usize].as_mut().unwrap();
+        assert_eq!((current.error, before.error), (0.0, 0.0));
+        for (shortfall, expected) in [(0.0, Some(0.0)), (0.49, Some(0.0)), (0.51, None)] {
+            current.values[i] = (before.values[i] * 5.0 - shortfall * step) / 6.0;
+            let mean = hourly_mean((current, Some(before), 6), i, kernel);
+            assert_eq!(mean, expected, "{} {shortfall}", SPECS[field as usize].name);
+        }
+        current.values[i] = (before.values[i] * 5.0 - 0.49 * step) / 6.0;
+    }
+    let grid = hour.quantize(Some(&previous)).unwrap();
+    let fields = grid.points[i].forcing.unwrap().fields;
+    assert_eq!([fields[snow::F_SW], fields[snow::F_PRECIP]], [0, 0]);
+    assert_eq!(grid.failure_counts(), GfsFailureCounts::default());
+}
+
 /// SHA-256 over every cell with a land corner (rejections included) in cell order, and
-/// the (valid, rejected) counts of land cells and all-sea cells.
+/// the (valid, rejected) counts of land cells and all-sea cells. With `relaxed`, a valid land
+/// cell with a relaxed contributing corner hashes as rejected (the ADAPTER_VERSION 4 view), and
+/// the last value counts those cells.
 #[cfg(all(feature = "snowpack-eccodes", target_arch = "x86_64"))]
-fn land_cell_digest(grid: &GfsGrid) -> (String, [usize; 4]) {
+fn land_cell_digest(grid: &GfsGrid, relaxed: Option<&[bool]>) -> (String, [usize; 4], usize) {
     use sha2::{Digest, Sha256};
 
     let mut hash = Sha256::new();
     let mut counts = [0; 4];
+    let mut changed = 0;
     for cj in 0..NJ - 1 {
         for ci in 0..NI {
             let all_sea = grid
                 .cell_points(ci, cj)
                 .iter()
                 .all(|point| point.land == Some(false));
-            let cell = grid.cell(ci as u16, cj as u16, 12, 12).unwrap();
+            let mut cell = grid.cell(ci as u16, cj as u16, 12, 12).unwrap();
             counts[usize::from(all_sea) * 2 + usize::from(cell.is_none())] += 1;
             if all_sea {
                 continue;
+            }
+            if let Some(relaxed) = relaxed {
+                let west = (ci + NI / 2) % NI;
+                let east = (west + 1) % NI;
+                let hit = [(cj, west), (cj, east), (cj + 1, west), (cj + 1, east)]
+                    .into_iter()
+                    .map(|(row, col)| row * NI + col)
+                    .any(|i| grid.points[i].land == Some(true) && relaxed[i]);
+                if hit && cell.is_some() {
+                    changed += 1;
+                    cell = None;
+                }
             }
             hash.update((ci as u32).to_le_bytes());
             hash.update((cj as u32).to_le_bytes());
@@ -687,7 +730,11 @@ fn land_cell_digest(grid: &GfsGrid) -> (String, [usize; 4]) {
         }
     }
     let digest = hash.finalize();
-    (digest.iter().map(|b| format!("{b:02x}")).collect(), counts)
+    (
+        digest.iter().map(|b| format!("{b:02x}")).collect(),
+        counts,
+        changed,
+    )
 }
 
 /// Cosine of the solar zenith angle at grid point i and UTC hour t (hours since the epoch).
@@ -778,7 +825,12 @@ fn real_gfs_catch_up_sequence() {
             "  land points {} sea points {sea_points}",
             POINTS - sea_points
         );
-        for (field, unit) in [(Field::Precip, 3600.0), (Field::Sun, 1.0)] {
+        // Points the ADAPTER_VERSION 4 rule (packing error only) rejected and this rule accepts.
+        let mut relaxed = vec![false; POINTS];
+        for (field, unit, kernel) in [
+            (Field::Precip, 3600.0, PRECIP_KERNEL),
+            (Field::Sun, 1.0, SUN_KERNEL),
+        ] {
             let current = hour.plane(field).unwrap();
             let hours = lead - current.start;
             let before = (hours > 1).then(|| {
@@ -795,7 +847,12 @@ fn real_gfs_catch_up_sequence() {
             let (mut night, mut night_lit, mut day, mut day_dark) = (0, 0, 0, 0);
             let (mut day_sum, mut toa_sum) = (0.0, 0.0);
             for i in 0..POINTS {
-                let Some(value) = hourly_mean((current, before, hours), i) else {
+                let strict = before.is_none_or(|b| {
+                    let raw =
+                        current.values[i] * f64::from(hours) - b.values[i] * f64::from(hours - 1);
+                    raw >= -(current.error * f64::from(hours) + b.error * f64::from(hours - 1))
+                });
+                let Some(value) = hourly_mean((current, before, hours), i, kernel) else {
                     rejected += 1;
                     match before {
                         Some(b) if current.values[i] >= 0.0 && b.values[i] >= 0.0 => {
@@ -807,6 +864,7 @@ fn real_gfs_catch_up_sequence() {
                     }
                     continue;
                 };
+                relaxed[i] |= !strict;
                 if let Some(before) = before {
                     let raw = current.values[i] * f64::from(hours)
                         - before.values[i] * f64::from(hours - 1);
@@ -900,12 +958,21 @@ fn real_gfs_catch_up_sequence() {
                     }
                 }
             }
-            let (digest, counts) = land_cell_digest(&grid);
+            let (digest, cell_counts, _) = land_cell_digest(&grid, None);
+            let (strict, _, changed) = land_cell_digest(&grid, Some(relaxed.as_slice()));
             println!("  cells {cells} MISSING per field {missing:?}");
             println!(
                 "  land cells {} rejected {}, all-sea cells {} rejected {}; land digest {digest}",
-                counts[0], counts[1], counts[2], counts[3]
+                cell_counts[0], cell_counts[1], cell_counts[2], cell_counts[3]
             );
+            println!(
+                "  relaxed points {} (land {}); land cells changed {changed}; v4-view digest {strict}",
+                relaxed.iter().filter(|&&r| r).count(),
+                (0..POINTS).filter(|&i| relaxed[i] && land[i]).count()
+            );
+            if counts.bad_cells * 10 > CELLS * MAX_BAD_PERMILLE / 1000 {
+                problems.push(format!("f{lead:03} {} bad land cells", counts.bad_cells));
+            }
         }
         previous = Some(hour);
     }

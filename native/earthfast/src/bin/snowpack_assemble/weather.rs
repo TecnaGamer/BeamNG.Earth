@@ -111,12 +111,13 @@ impl Weather {
         self.gfs_last = Some((cycle, lead, hour));
         let counts = grid.failure_counts();
         eprintln!(
-            "GFS {cycle} f{lead:03}, valid {}: {} bad points, {} bad cells ({} sea points, {} sea cells)",
+            "GFS {cycle} f{lead:03}, valid {}: {} bad points, {} bad cells ({} sea points, {} sea cells), {} sea SNOD read as 0 mm",
             snowpack::h0_text(valid),
             counts.bad_points,
             counts.bad_cells,
             counts.bad_sea_points,
-            counts.bad_sea_cells
+            counts.bad_sea_cells,
+            counts.sea_snod_zero_points
         );
         Ok(grid)
     }

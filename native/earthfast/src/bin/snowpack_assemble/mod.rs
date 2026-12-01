@@ -580,12 +580,13 @@ fn assemble(
         hours.insert(
             valid,
             format!(
-                "{} {} {} {} {}\n",
+                "{} {} {} {} {} {}\n",
                 snowpack::h0_text(valid),
                 c.bad_points,
                 c.bad_cells,
                 c.bad_sea_points,
-                c.bad_sea_cells
+                c.bad_sea_cells,
+                c.sea_snod_zero_points
             ),
         );
         spool.ingest(

@@ -292,7 +292,7 @@ fn input_seeds(r: &Run, x: u16, y: u16) -> Vec<(u16, u16, i16, i32)> {
 fn j2c_adapter_keys_the_carry() {
     let r = run(|ci, cj, valid, hour, month| Some(gfs(ci, cj, valid, hour, month, 900, false)));
     r.result.clone().unwrap();
-    assert_eq!(ADAPTER_VERSION, 4);
+    assert_eq!(ADAPTER_VERSION, 5);
     // A previous build made by another adapter: its carry is never continued.
     let mut other = input(&r, 0, 10);
     assert_eq!(other.adapter, ADAPTER_VERSION);
