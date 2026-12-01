@@ -6,8 +6,9 @@ Hong Kong SAR) joined to the map's footprints the way France's BD TOPO is (bdtop
   building PART (a tower on a podium is two rows) with a top and a base LEVEL in metres above the Hong Kong Principal
   Datum, not heights above the ground; many rows have none. Kept on disk as one record per usable row
   (<cache>/hkbuildings/v1/<z>/<x>/<y>.npz: a point inside its outline, the outline's area, height above ground,
-  storeys, Tower or not), the outlines dropped. A cell with none is kept as an empty record set; a failed request, or
-  one past the cell's budget (MAX_PAGE_BYTES, MAX_CELL_BYTES, MAX_CELL_VERTICES), is not kept (RETRY_S).
+  storeys, Tower or not), the outlines dropped. A cell with none (a valid answer: every page holds a features list,
+  hklidar.arcgis) is kept as an empty record set; a failed request, an answer that is not a query's or one past the
+  cell's budget (MAX_PAGE_BYTES, MAX_CELL_BYTES, MAX_CELL_VERTICES) is not kept (RETRY_S).
 - When: as for France (bdtopo.py): MapData.warm / prefetch start a cell's download in the background, a building tile
   waits for its cells together (wait()), MapData.cell() joins the records as soon as they are there and never waits;
   a Hong Kong buildings layer handed out without its records is a revisit fault.

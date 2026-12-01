@@ -899,6 +899,34 @@ class SourceTest(unittest.TestCase):
                                 (118519, hkbuildings.MAX_CELL_VERTICES)):
             self.assertGreaterEqual(bound, 4 * measured)
 
+    def test_an_answer_without_a_features_list_is_not_kept_as_empty_and_is_asked_again(self):
+        # review of PR 1466: an object with neither error nor features was a successful empty page, kept for good
+        for bad in ({"currentVersion": 11.1}, {"features": None}, {"features": {}}, [], {"exceededTransferLimit": False}):
+            with self.subTest(bad=bad), tempfile.TemporaryDirectory() as d:
+                f, tr = net([json.dumps(bad).encode()])
+                s = hkbuildings.Source(d, f)
+                self.assertFalse(s.wait([self.key]))
+                self.assertFalse(os.path.exists(s.path(self.key)))
+                tr.bodies = [page([TOWER])]
+                with mock.patch.object(hkbuildings, "RETRY_S", 0.0):
+                    self.assertTrue(s.wait([self.key]))
+                self.assertEqual(s.cached(self.key).n, 1)
+
+    def test_a_later_page_without_features_keeps_nothing_of_the_cell(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, tr = net([page([TOWER], more=True), b"{}"])
+            s = hkbuildings.Source(d, f)
+            self.assertFalse(s.wait([self.key]))
+            self.assertFalse(os.path.exists(s.path(self.key)))
+
+    def test_an_empty_features_list_is_a_valid_empty_cell(self):
+        with tempfile.TemporaryDirectory() as d:
+            f, _ = net([page([])])
+            s = hkbuildings.Source(d, f)
+            self.assertTrue(s.wait([self.key]))
+            self.assertTrue(s.on_disk(self.key))
+            self.assertEqual(s.cached(self.key).n, 0)
+
 
 class CreditTest(unittest.TestCase):
     def test_credited(self):
