@@ -11,7 +11,8 @@ Hong Kong SAR) joined to the map's footprints the way France's BD TOPO is (bdtop
   cell's budget (MAX_PAGE_BYTES, MAX_CELL_BYTES, MAX_CELL_VERTICES) is not kept (RETRY_S).
 - When: as for France (bdtopo.py): MapData.warm / prefetch start a cell's download in the background, a building tile
   waits for its cells together (wait()), MapData.cell() joins the records as soon as they are there and never waits;
-  a Hong Kong buildings layer handed out without its records is a revisit fault.
+  a Hong Kong buildings layer handed out without the records asked for is a revisit fault (a tile built then is not
+  kept). The ground photo's mask of the buildings (buildings.photo_mask) waits for them as a building tile does.
 - Ground: a row's height above ground is its top less the lowest base among the row itself, the rows whose outline
   holds its point and the rows whose point lies in its outline (a tower's base is its podium's top; measured 2026-11-18
   against the LiDAR: chaining on through those rows reached 81 rows and did worse). A row without a top still lends
@@ -307,6 +308,14 @@ class Source:
 
     def wanted(self, key):
         return ON and covers(_key(key).bounds())
+
+    def asked(self, key):
+        """Was the cell's download started and its records not kept (running now, or failed)? A cell no one asked
+        for (the rings of outlines a road tile's walls read) is not."""
+        key = _key(key)
+        k = (key.z, key.x, key.y)
+        with self._lock:
+            return k in self._pending or k in self._failed
 
     def on_disk(self, key):
         """Are the cell's records on disk (an empty record set too; not read)?"""

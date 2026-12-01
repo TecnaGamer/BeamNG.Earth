@@ -918,7 +918,8 @@ class MapData:
 
     def _hkbuildings(self, key, layer, feats):
         """A Hong Kong buildings layer with the Lands Department's heights and storeys (hkbuildings.py), joined as
-        _bdtopo does France's: once its cell's records are here, never waiting for them nor asking for them."""
+        _bdtopo does France's: once its cell's records are here, never waiting for them nor asking for them. Without
+        them, asked for or not, the layer is handed out as the map has it; a revisit fault when they were asked for."""
         src = getattr(self, "hkbuildings", None)
         if src is None or layer != "buildings" or feats is None or feats.__dict__.get("_hkbuildings") is not None:
             return feats
@@ -928,6 +929,10 @@ class MapData:
             return feats
         recs = src.cached(key)
         if recs is None:
+            # (asked for and not here: a build that takes the layer as the map has it is not kept, as with the
+            # fallback's cell. A cell no one asked for, the rings of outlines a road tile's walls read, is no fault)
+            if src.asked(key):
+                revisit.fault(here=True)
             return feats
         try:
             got = hkbuildings.join(feats, recs) if len(feats) else None

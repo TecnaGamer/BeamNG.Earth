@@ -958,6 +958,105 @@ class MapDataTest(unittest.TestCase):
             self.assertTrue(md.hkbuildings_wait([self.fr]))
             self.assertEqual(revisit.thread_faults(), before + 1)
 
+    def test_a_layer_handed_out_without_the_records_asked_for_is_a_revisit_fault(self):
+        # review of PR 1466: _hkbuildings returned the unjoined layer silently, so a build that read it was kept
+        with tempfile.TemporaryDirectory() as d:
+            md = mapdata_with(d, FakeFetcher([TOWER], delay=0.3), FakeFetcher())
+            f = layer([square(LON, LAT)])
+            before = revisit.thread_faults()
+            md._hkbuildings(self.hk, "buildings", f)        # (no one asked for the cell: an outlines' reader's)
+            self.assertEqual(revisit.thread_faults(), before)
+            self.assertTrue(md.hkbuildings.prefetch([self.hk]))
+            md._hkbuildings(self.hk, "buildings", f)        # (running: the layer is the map's alone)
+            self.assertEqual(revisit.thread_faults(), before + 1)
+            self.assertNotIn("_hkbuildings", f.__dict__)
+            self.assertTrue(md.hkbuildings_wait([self.hk]))
+            before = revisit.thread_faults()
+            md._hkbuildings(self.hk, "buildings", f)        # (joined now: nothing short)
+            self.assertEqual(revisit.thread_faults(), before)
+            self.assertEqual(f.__dict__["_hkbuildings"], 1)
+            for key, ly in ((self.fr, "buildings"), (self.hk, "roads")):   # (not Hong Kong's buildings: not its to fault)
+                md._hkbuildings(key, ly, layer([square(LON, LAT)]))
+            self.assertEqual(revisit.thread_faults(), before)
+
+    def test_a_failed_download_leaves_the_layer_a_fault_until_it_is_asked_again(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = mapdata_with(d, FakeFetcher([TOWER], fail=True), FakeFetcher())
+            f = layer([square(LON, LAT)])
+            self.assertFalse(md.hkbuildings_wait([self.hk]))
+            before = revisit.thread_faults()
+            md._hkbuildings(self.hk, "buildings", f)
+            self.assertEqual(revisit.thread_faults(), before + 1)
+
+    def test_a_scope_that_read_the_layer_without_its_records_is_not_complete(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = mapdata_with(d, FakeFetcher(fail=True), FakeFetcher())
+            md.hkbuildings.wait([self.hk])
+            b = revisit.begin()
+            try:
+                md._hkbuildings(self.hk, "buildings", layer([square(LON, LAT)]))
+            finally:
+                revisit.end(b)
+            self.assertFalse(b.complete)
+
+    # -- the ground photo's mask of the buildings, on a cold cache ---------------------------------------------
+
+    def cold(self, d, fetcher):
+        """Map data whose cell() hands out one Hong Kong buildings layer the way MapData.cell does (joined once its
+        records are here), the other cells none."""
+        md = mapdata_with(d, fetcher, FakeFetcher())
+        f = layer([square(LON, LAT)])
+
+        def cell(key, layers=(), kind="demand"):
+            import types
+            if key == self.hk:
+                md._hkbuildings(key, "buildings", f)
+            return types.SimpleNamespace(layers={"buildings": f if key == self.hk else None})
+        md.cell = cell
+        return md
+
+    @staticmethod
+    def mask(md):
+        import geodesy
+        return bld.photo_mask(geodesy.EnuFrame(*LOHAS), -100.0, -100.0, 200.0, 200, md)
+
+    def test_the_photo_mask_waits_for_the_records_of_a_cold_cache(self):
+        # review of PR 1466 (the cold-fetch test): the mask read the heights (its lean grows with them) without
+        # waiting for them, so a base photo was kept with the 8 m stand-in
+        with tempfile.TemporaryDirectory() as d:
+            fx = FakeFetcher([TOWER], delay=0.3)
+            md = self.cold(d, fx)
+            before = revisit.thread_faults()
+            m = self.mask(md)
+            self.assertEqual(revisit.thread_faults(), before)
+            self.assertGreaterEqual(fx.calls, 1)
+            self.assertTrue(os.path.exists(md.hkbuildings.path(self.hk)))       # (kept for the next visit)
+            f = md.cell(self.hk).layers["buildings"]
+            self.assertEqual((float(f.attrs["height"][0]), str(f.attrs["height_src"][0])), (100.0, "hk_landsd"))
+        with tempfile.TemporaryDirectory() as d:
+            short = self.mask(self.cold(d, FakeFetcher(fail=True)))
+        # (the 100 m tower's lean is capped at 6 m: its outline grown 7.5 m, not the stand-in's 2.5)
+        self.assertGreater(int(m.sum()), int(short.sum()) + 150)
+
+    def test_the_photo_mask_without_the_records_is_a_revisit_fault(self):
+        with tempfile.TemporaryDirectory() as d:
+            md = self.cold(d, FakeFetcher(fail=True))
+            before = revisit.thread_faults()
+            self.assertIsNotNone(self.mask(md))
+            self.assertGreater(revisit.thread_faults(), before)
+
+    def test_the_photo_mask_outside_hong_kong_asks_for_nothing(self):
+        import geodesy
+        import types
+        with tempfile.TemporaryDirectory() as d:
+            fx = FakeFetcher([TOWER])
+            md = mapdata_with(d, fx, FakeFetcher())
+            f = layer([square(AIX[1], AIX[0])])
+            md.cell = lambda key, layers=(), kind="demand": types.SimpleNamespace(layers={"buildings": f})
+            before = revisit.thread_faults()
+            self.assertIsNotNone(bld.photo_mask(geodesy.EnuFrame(*AIX), -100.0, -100.0, 200.0, 200, md))
+            self.assertEqual((fx.calls, revisit.thread_faults()), (0, before))
+
     def test_the_records_are_joined_once_and_the_layer_is_swapped(self):
         with tempfile.TemporaryDirectory() as d:
             md = mapdata_with(d, FakeFetcher([TOWER]), FakeFetcher())
