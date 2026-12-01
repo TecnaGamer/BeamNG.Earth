@@ -256,6 +256,54 @@ class ShortHeightsTest(unittest.TestCase):
                 self.assertIsNone(got[key])
                 self.assertGreater(revisit.thread_lidar_faults(), f0)
 
+    def test_short_fit_records_no_decision_and_is_measured_again(self):
+        """tq187 final review #1: a short fit faults this call to the rule but records no session decision (nor _off),
+        so the cell is measured again and takes its gaps once its heights are whole."""
+        import mapcells
+        import roadz
+        key = mapcells.CellKey(14, 1, 2)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            lines = roadz.Lines.build([], corrected=True)
+            lines.gaps = [("w1", (0.0, 0.0), (0.001, 0.001))]
+            dec = os.path.join(d, "lidar_14_1_2.json")
+            calls = []
+
+            def lidar(k):
+                calls.append(k)
+                if len(calls) == 1:
+                    revisit.fault(here=True)
+                got = roadz.Lines.build([], corrected=True)     # (each measurement its own, as _lidar's)
+                got.gaps = list(lines.gaps)
+                return got
+            with _session(True), mock.patch.object(rz, "_path", return_value=None), \
+                    mock.patch.object(rz, "lidar_sources", return_value=["lidar"], create=True), \
+                    mock.patch.object(rz, "_decision", return_value=dec, create=True), \
+                    mock.patch.object(roadz, "prefetched", return_value=False), \
+                    mock.patch.object(roadz, "SHORT_FIT_TTL_S", 0.0, create=True), \
+                    mock.patch.object(rz, "_lidar", side_effect=lidar):
+                self.assertIsNone(rz.gap_answers([key])[key])
+                self.assertFalse(os.path.exists(dec))
+                self.assertNotIn(("gapans", "lidar", str(key)), rz._off)
+                self.assertEqual(rz.gap_answers([key])[key], lines.gaps)
+                self.assertTrue(os.path.exists(dec))
+                self.assertEqual(len(calls), 2)
+
+    def test_prefetch_counts_a_short_fit_as_failed(self):
+        """tq187 final review #1: the server's prefetch never marks a cell done on a short fit (retried later)."""
+        import mapcells
+        import roadz
+        key = mapcells.CellKey(14, 1, 2)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            rz.lidar = True
+            ln = roadz.Lines.build([], corrected=True)
+            with mock.patch.object(roadz, "sources_at", return_value=["lidar"]), \
+                    mock.patch.object(rz, "lines", return_value=ln):
+                self.assertEqual(rz._pf_read(key), (True, False))
+                ln.short = True
+                self.assertEqual(rz._pf_read(key), (False, False))
+
     def test_endpoint_reads_no_pinned_fit(self):
         """Round 2 #3 / #15: an endpoint session reads no pinned (or legacy, unverified) lidar fit: not the pinned root's
         files, not a CIP build's (made on the pinned heights)."""

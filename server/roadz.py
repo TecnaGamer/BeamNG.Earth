@@ -1187,18 +1187,7 @@ class RoadZ:
                                      self.stats["bytes"] / 1e6)
                         st["cv"].wait(PREFETCH_POLL_S)
                 st["busy"].add(k)
-            ok, missing = True, False
-            try:
-                la, lo = k.center()
-                for src in sources_at(la, lo, self.lidar):
-                    _tl.failed = None
-                    if self.lines(src, k) is None:
-                        ok = False
-                        missing = missing or _not_found(getattr(_tl, "failed", None))
-            except Exception as e:      # (asked again after PREFETCH_RETRY_S, or by the planning processes)
-                log.debug("roadz prefetch %s: %s: %s", k, type(e).__name__, e)
-                ok = False
-                missing = missing or _not_found(e)
+            ok, missing = self._pf_read(k)
             with st["cv"]:
                 st["busy"].discard(k)
                 st["last"] = time.monotonic()
@@ -1214,6 +1203,25 @@ class RoadZ:
                             del st["wanted"][k]     # (a 404, or tried enough: the want ends)
                     st["failed"][k] = st["last"]
                     st["queue"].setdefault(k, st["seq"])    # (again once PREFETCH_RETRY_S is past)
+
+    def _pf_read(self, k):
+        """The prefetch's read of cell k's sources: (ok, missing: a 404, the want ends)."""
+        ok, missing = True, False
+        try:
+            la, lo = k.center()
+            for src in sources_at(la, lo, self.lidar):
+                _tl.failed = None
+                ln = self.lines(src, k)
+                if ln is None or getattr(ln, "short", False):
+                    # (a short fit, read on a stand-in for a failed elevation tile, is kept nowhere: a failure,
+                    # measured again after PREFETCH_RETRY_S, never the cell done; tq187 final review #1)
+                    ok = False
+                    missing = missing or _not_found(getattr(_tl, "failed", None))
+        except Exception as e:      # (asked again after PREFETCH_RETRY_S, or by the planning processes)
+            log.debug("roadz prefetch %s: %s: %s", k, type(e).__name__, e)
+            ok = False
+            missing = missing or _not_found(e)
+        return ok, missing
 
     def _want(self, src, key):
         """Ask the server's prefetch for cell key's src (a want file in the run's decisions folder: _pf_wants)."""
@@ -1899,21 +1907,28 @@ class RoadZ:
                 continue
             todo.append(key)
         if todo:
-            done = {}
+            done, short = {}, set()
 
             def build(key):
                 try:
                     ln = self.lines(src, key)
-                    # (a short fit's faults are this thread's, not the planner's: its gaps no answer, the rule and its
-                    # lidar fault below, and xproc never decides on them; round 2 #3)
-                    done[str(key)] = None if ln is None or getattr(ln, "short", False) else list(getattr(ln, "gaps", []))
+                    if getattr(ln, "short", False):
+                        # (a short fit's faults are this thread's, not the planner's: its gaps no answer, the rule
+                        # and its lidar fault below for this call alone, no decision recorded (short), so a later
+                        # call measures it again; round 2 #3, tq187 final review #1)
+                        short.add(str(key))
+                        done[str(key)] = None
+                    else:
+                        done[str(key)] = None if ln is None else list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s: %s: %s", src, key, type(e).__name__, e)
                     done[str(key)] = None
             def from_cdn(key):
                 try:
                     ln = self.lines(src, key, cdn_only=True)
-                    if ln is not None and not getattr(ln, "short", False):
+                    if getattr(ln, "short", False):
+                        short.add(str(key))
+                    elif ln is not None:
                         done[str(key)] = list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s from the CDN: %s: %s", src, key, type(e).__name__, e)
@@ -1964,6 +1979,17 @@ class RoadZ:
             for t in cdn:
                 t.join(max(0.0, t0 + max(wait, lidarz.WAIT_S) - time.monotonic()))
             for key in todo:
+                if str(key) in short and done.get(str(key)) is None:
+                    # (a short fit: the rule for this call, faulted, but no session decision and nothing in _off: a
+                    # brief elevation failure would otherwise leave the cell on the rule in every process for the
+                    # whole run; another process's decision, when there is one, is taken; tq187 final review #1)
+                    p = self._decision(src, key)
+                    got = self._decide(key, None, src) if p and os.path.exists(p) else None
+                    if got is None:
+                        import revisit
+                        revisit.fault(lidar=True)
+                    out[key] = got
+                    continue
                 got = self._decide(key, done.get(str(key)), src)    # (not built in time: None, the rule)
                 if got is None:
                     import revisit
