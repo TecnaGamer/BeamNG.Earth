@@ -1,4 +1,5 @@
-//! NOAA GFS 0.25 degree, one forecast hour at a time.
+//! NOAA GFS 0.25 degree. Each record at valid hour V combines snapshots at V
+//! with mean PRATE and DSWRF over (V-1,V].
 use crate::snow::{self, MISSING, NF};
 use crate::snowpack::{self, quantize, Z_MAX, Z_MIN};
 
@@ -10,8 +11,14 @@ const MESSAGE_MAX: u64 = 16 * 1024 * 1024;
 const OBJECT_MAX: u64 = 1024 * 1024 * 1024;
 pub(super) const NI: usize = 1440;
 pub(super) const NJ: usize = 721;
-// J1's 36 replay hours plus six road look-ahead hours are published in the same cycle.
+const POINTS: usize = NI * NJ;
+const CELLS: usize = NI * (NJ - 1);
+const CYCLE_HOURS: u32 = 6;
+// H0 comes from the previous cycle. The replay and look-ahead end at H0+41.
 const MAX_LEAD: u8 = 41;
+/// Maximum rejected points or cells per 1,000 of their respective global totals.
+/// Allow isolated bad values while refusing hours with widespread missing forcing.
+pub const MAX_BAD_PERMILLE: usize = 1;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(usize)]
@@ -93,12 +100,45 @@ impl GfsRange {
     }
 }
 
-pub fn gfs_url(cycle: u32, lead: u8) -> Result<String, String> {
+/// Select (cycle YYYYMMDDHH UTC, lead) for V, given the build cycle H0.
+/// H0 and V are UTC hours since the Unix epoch, as in snowpack::h0_parse.
+pub fn gfs_source_hour(h0: u32, valid: u32) -> Result<(u32, u8), String> {
+    if h0 % CYCLE_HOURS != 0 || valid.saturating_sub(h0) > u32::from(MAX_LEAD) {
+        return Err("invalid GFS build cycle or valid hour".into());
+    }
+    let forecast_cycle = if valid > h0 {
+        h0
+    } else {
+        // At a cycle boundary, use f006 of the cycle that ended there.
+        (valid.checked_sub(1).ok_or("invalid GFS valid hour")? / CYCLE_HOURS) * CYCLE_HOURS
+    };
+    let cycle = snowpack::h0_text(forecast_cycle)
+        .parse()
+        .map_err(|_| "invalid GFS source cycle date")?;
+    let lead = (valid - forecast_cycle) as u8;
+    validate_cycle_lead(cycle, lead)?;
+    if snowpack::h0_parse(&snowpack::h0_text(h0)) != Some(h0) {
+        return Err("invalid GFS build cycle date".into());
+    }
+    Ok((cycle, lead))
+}
+
+fn validate_cycle_lead(cycle: u32, lead: u8) -> Result<(), String> {
     let hour = cycle % 100;
     let day = cycle / 100;
-    if snowpack::ymd_day(day).is_none() || !matches!(hour, 0 | 6 | 12 | 18) || lead > MAX_LEAD {
+    if snowpack::ymd_day(day).is_none()
+        || !matches!(hour, 0 | 6 | 12 | 18)
+        || !(1..=MAX_LEAD).contains(&lead)
+    {
         return Err(format!("invalid GFS cycle {cycle} or lead {lead}"));
     }
+    Ok(())
+}
+
+pub fn gfs_url(cycle: u32, lead: u8) -> Result<String, String> {
+    validate_cycle_lead(cycle, lead)?;
+    let hour = cycle % 100;
+    let day = cycle / 100;
     Ok(format!(
         "https://noaa-gfs-bdp-pds.s3.amazonaws.com/gfs.{day}/{hour:02}/atmos/gfs.t{hour:02}z.pgrb2.0p25.f{lead:03}"
     ))
@@ -116,11 +156,7 @@ pub fn gfs_ranges(
     }
     let idx = std::str::from_utf8(idx).map_err(|_| "GFS inventory is not UTF-8")?;
     let stamp = format!("d={cycle}");
-    let instant = if lead == 0 {
-        "anl".into()
-    } else {
-        format!("{lead} hour fcst")
-    };
+    let instant = format!("{lead} hour fcst");
     let average_end = format!("-{lead} hour ave fcst");
     let mut offsets = Vec::new();
     let mut selected = Vec::new();
@@ -177,9 +213,6 @@ pub fn gfs_ranges(
     }
     let mut ranges = Vec::new();
     for (field, spec) in SPECS.iter().enumerate() {
-        if spec.average && lead == 0 {
-            continue;
-        }
         let (start_hour, i) = picks[field].ok_or_else(|| {
             format!(
                 "f{lead:03} has no GFS {} {} of the expected interval",
@@ -218,7 +251,28 @@ pub struct GfsHour {
 
 /// Land, orography and weather in the GFS 1440 x 721 point order.
 pub struct GfsGrid {
-    points: Vec<Option<Forcing>>,
+    points: Vec<Point>,
+    failures: GfsFailureCounts,
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    /// None means the land mask itself was invalid.
+    land: Option<bool>,
+    forcing: Option<Forcing>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GfsFailureCounts {
+    pub bad_points: usize,
+    pub bad_cells: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GfsCell {
+    pub forcing: Forcing,
+    /// True when all four corners are sea points.
+    pub is_sea: bool,
 }
 
 /// One point or one 0.25 degree cell in snow.rs's field order and units.
@@ -228,29 +282,37 @@ pub struct Forcing {
     pub fields: [i32; NF],
 }
 
-fn pack_value(field: usize, value: f64) -> Result<i32, String> {
+fn pack_value(field: usize, value: f64) -> Option<i32> {
+    if value.is_nan() {
+        return (field == snow::F_ZFREEZE).then_some(MISSING);
+    }
     let (lo, hi) = snowpack::F_RANGE[field];
     let scale = snowpack::F_SCALE[field];
-    if !value.is_nan() && (value < f64::from(lo) / scale || value > f64::from(hi) / scale) {
-        return Err(format!("GFS forcing field {field} out of range: {value}"));
+    if !(f64::from(lo) / scale..=f64::from(hi) / scale).contains(&value) {
+        return None;
     }
-    quantize(field, value)
+    quantize(field, value).ok()
 }
 
 impl GfsHour {
     /// Call in lead order. A multi-hour average requires the preceding lead from this
-    /// cycle with the same interval start. Analysis has no trailing interval.
+    /// cycle with the same interval start. Accepted grids expose their failure counts.
     pub fn quantize(&self, previous: Option<&GfsHour>) -> Result<GfsGrid, String> {
+        validate_cycle_lead(self.cycle, self.lead)?;
         if let Some(p) = previous {
             if p.cycle != self.cycle || p.lead.checked_add(1) != Some(self.lead) {
                 return Err("GFS predecessor is from a different cycle or lead".into());
             }
         }
         let interval = |field| {
-            let Some(current) = self.plane(field) else {
-                return Ok(None);
-            };
-            let hours = self.lead - current.start;
+            let current = self
+                .plane(field)
+                .ok_or("GFS hour lacks a required average")?;
+            let hours = self
+                .lead
+                .checked_sub(current.start)
+                .filter(|h| (1..=6).contains(h))
+                .ok_or("GFS hour has an invalid average interval")?;
             let before = if hours == 1 {
                 None
             } else {
@@ -261,25 +323,17 @@ impl GfsHour {
                         .ok_or("GFS multi-hour average requires a matching previous interval")?,
                 )
             };
-            Ok::<_, String>(Some((current, before, hours)))
+            Ok::<_, String>((current, before, hours))
         };
         let precip = interval(Field::Precip)?;
         let sun = interval(Field::Sun)?;
         let values = |field| &self.plane(field).expect("required GFS plane").values;
-        let mut points = Vec::with_capacity(NI * NJ);
-        for (i, &land) in values(Field::Land).iter().enumerate() {
-            if !(0.0..=1.0).contains(&land) {
-                return Err(format!("invalid GFS land mask at point {i}"));
-            }
-            if land < 0.5 {
-                points.push(None);
-                continue;
-            }
-            let height = values(Field::Height)[i];
-            if !(f64::from(Z_MIN)..=f64::from(Z_MAX)).contains(&height) {
-                return Err(format!("GFS orography at point {i} outside snowpack range"));
-            }
+        let forcing_at = |i: usize| {
             let at = |field| values(field)[i];
+            let height = at(Field::Height);
+            if !(f64::from(Z_MIN)..=f64::from(Z_MAX)).contains(&height) {
+                return None;
+            }
             let u = at(Field::U);
             let v = at(Field::V);
             let actual = [
@@ -297,19 +351,25 @@ impl GfsHour {
             let mut fields = [MISSING; NF];
             // TW and SNOWWE are absent: snow.rs estimates wet bulb and phases the precipitation.
             for (field, value) in actual {
-                let missing = field == snow::F_ZFREEZE
-                    || (self.lead == 0 && matches!(field, snow::F_PRECIP | snow::F_SW));
-                if value.is_nan() && !missing {
-                    return Err(format!("GFS forcing field {field} missing at point {i}"));
-                }
-                fields[field] = pack_value(field, value).map_err(|e| format!("point {i}: {e}"))?;
+                fields[field] = pack_value(field, value)?;
             }
-            points.push(Some(Forcing {
+            Some(Forcing {
                 z_cell: height.round() as i16,
                 fields,
-            }));
-        }
-        Ok(GfsGrid { points })
+            })
+        };
+        let points = values(Field::Land)
+            .iter()
+            .enumerate()
+            .map(|(i, &land)| {
+                let land = (0.0..=1.0).contains(&land).then_some(land >= 0.5);
+                Point {
+                    land,
+                    forcing: land.and_then(|_| forcing_at(i)),
+                }
+            })
+            .collect();
+        GfsGrid::new(points).map_err(|e| format!("GFS {} f{:03}: {e}", self.cycle, self.lead))
     }
 
     fn plane(&self, field: Field) -> Option<&Plane> {
@@ -317,64 +377,94 @@ impl GfsHour {
     }
 }
 
-fn hourly_mean(interval: Option<(&Plane, Option<&Plane>, u8)>, i: usize) -> Result<f64, String> {
-    let Some((current, before, hours)) = interval else {
-        return Ok(f64::NAN);
-    };
+fn hourly_mean((current, before, hours): (&Plane, Option<&Plane>, u8), i: usize) -> Option<f64> {
     let value = current.values[i];
     if !value.is_finite() || value < 0.0 {
-        return Err(format!("invalid GFS average at point {i}"));
+        return None;
     }
     let Some(before) = before else {
-        return Ok(value);
+        return Some(value);
     };
     let previous = before.values[i];
     let now_weight = f64::from(hours);
     let before_weight = f64::from(hours - 1);
     let value_hour = value * now_weight - previous * before_weight;
     let error = current.error * now_weight + before.error * before_weight;
-    if !previous.is_finite() || previous < 0.0 || value_hour < -error {
-        return Err(format!("invalid GFS hourly difference at point {i}"));
+    if !previous.is_finite() || previous < 0.0 || !value_hour.is_finite() || value_hour < -error {
+        return None;
     }
     // A cancellation smaller than the combined GRIB packing error can occur at dry/dark transitions.
-    Ok(value_hour.max(0.0))
+    Some(value_hour.max(0.0))
 }
 
 impl GfsGrid {
+    fn new(points: Vec<Point>) -> Result<Self, String> {
+        let bad_points = points.iter().filter(|p| p.forcing.is_none()).count();
+        let mut grid = Self {
+            points,
+            failures: GfsFailureCounts::default(),
+        };
+        let bad_cells = if bad_points == 0 {
+            0
+        } else {
+            (0..NJ - 1)
+                .map(|cj| {
+                    (0..NI)
+                        .filter(|&ci| grid.cell_corners(ci, cj).is_none())
+                        .count()
+                })
+                .sum()
+        };
+        if bad_points * 1000 > POINTS * MAX_BAD_PERMILLE
+            || bad_cells * 1000 > CELLS * MAX_BAD_PERMILLE
+        {
+            return Err(format!(
+                "{bad_points}/{POINTS} rejected points, {bad_cells}/{CELLS} rejected cells; limit {MAX_BAD_PERMILLE} per 1,000 each"
+            ));
+        }
+        grid.failures = GfsFailureCounts {
+            bad_points,
+            bad_cells,
+        };
+        Ok(grid)
+    }
+
+    /// Report these counts with the source cycle and lead, including on accepted grids.
+    pub fn failure_counts(&self) -> GfsFailureCounts {
+        self.failures
+    }
+
     /// Cell coordinates follow snowpack's NW origin at 90N, 180W. Average the
-    /// already-quantized land corners in NW, NE, SW, SE order, rounding ties away
-    /// from zero. Missing readings contribute no sample. A water-only cell is None.
+    /// quantized land corners, or all four corners at sea, in NW, NE, SW, SE order.
+    /// Round ties away from zero and skip allowed missing values for each field.
+    /// An invalid mask or rejected contributing point makes the cell None.
+    /// The hour and month both come from the cell's local date and time.
     pub fn cell(
         &self,
         ci: u16,
         cj: u16,
         local_hour: u8,
-        utc_month: u8,
-    ) -> Result<Option<Forcing>, String> {
+        local_month: u8,
+    ) -> Result<Option<GfsCell>, String> {
         let (ci, cj) = (usize::from(ci), usize::from(cj));
-        if ci >= NI || cj >= NJ - 1 || local_hour > 23 || !(1..=12).contains(&utc_month) {
+        if ci >= NI || cj >= NJ - 1 || local_hour > 23 || !(1..=12).contains(&local_month) {
             return Err("invalid GFS cell or local calendar".into());
         }
-        let west = (ci + NI / 2) % NI;
-        let east = (west + 1) % NI;
-        let corners = [(cj, west), (cj, east), (cj + 1, west), (cj + 1, east)];
+        let Some((is_sea, corners)) = self.cell_corners(ci, cj) else {
+            return Ok(None);
+        };
         let mut sums = [0; NF];
         let mut counts = [0; NF];
         let (mut count, mut height) = (0, 0);
-        for (row, col) in corners {
-            if let Some(point) = self.points[row * NI + col] {
-                count += 1;
-                height += i32::from(point.z_cell);
-                for (f, v) in point.fields.into_iter().enumerate() {
-                    if v != MISSING {
-                        sums[f] += v;
-                        counts[f] += 1;
-                    }
+        for point in corners.into_iter().flatten() {
+            count += 1;
+            height += i32::from(point.z_cell);
+            for (f, &v) in point.fields.iter().enumerate() {
+                if v != MISSING {
+                    sums[f] += v;
+                    counts[f] += 1;
                 }
             }
-        }
-        if count == 0 {
-            return Ok(None);
         }
         let mut fields = [MISSING; NF];
         for f in 0..NF {
@@ -383,11 +473,32 @@ impl GfsGrid {
             }
         }
         fields[snow::F_HOUR] = i32::from(local_hour);
-        fields[snow::F_MONTH] = i32::from(utc_month);
-        Ok(Some(Forcing {
-            z_cell: mean(height, count) as i16,
-            fields,
+        fields[snow::F_MONTH] = i32::from(local_month);
+        Ok(Some(GfsCell {
+            forcing: Forcing {
+                z_cell: mean(height, count) as i16,
+                fields,
+            },
+            is_sea,
         }))
+    }
+
+    fn cell_corners(&self, ci: usize, cj: usize) -> Option<(bool, [Option<&Forcing>; 4])> {
+        let west = (ci + NI / 2) % NI;
+        let east = (west + 1) % NI;
+        let corners = [(cj, west), (cj, east), (cj + 1, west), (cj + 1, east)]
+            .map(|(row, col)| &self.points[row * NI + col]);
+        if corners.iter().any(|point| point.land.is_none()) {
+            return None;
+        }
+        let is_sea = corners.iter().all(|point| point.land == Some(false));
+        let mut selected = [None; 4];
+        for (slot, point) in selected.iter_mut().zip(corners) {
+            if is_sea || point.land == Some(true) {
+                *slot = Some(point.forcing.as_ref()?);
+            }
+        }
+        Some((is_sea, selected))
     }
 }
 

@@ -90,6 +90,11 @@ name = "snowground_build"
 path = "src/bin/snowground_build.rs"
 required-features = ["snowground-build"]
 
+[[test]]
+name = "snowpack_inputs"
+path = "tests/snowpack_inputs.rs"
+required-features = ["snowpack-inputs"]
+
 [features]
 # Offline DEM release tool, built separately from the shipped server module.
 snowground-build = []

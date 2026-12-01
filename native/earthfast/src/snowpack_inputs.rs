@@ -7,13 +7,19 @@
 //! encoder writes them as i16 with its wire sentinel. Observations stay discrete.
 //!
 //! ```text
+//! gfs_source_hour(h0: u32, valid: u32) -> Result<(u32, u8), String>
 //! gfs_url(cycle: u32, lead: u8) -> Result<String, String>
 //! gfs_ranges(cycle: u32, lead: u8, idx: &[u8], object_len: u64) -> Result<Vec<GfsRange>, String>
-//! unsafe Eccodes::open(path: &Path, api_version: u64) -> Result<Eccodes, String>
+//! unsafe Eccodes::open(path: &Path, api_version: u64, expected_library_sha256: [u8; 32],
+//!     definitions_path: &Path) -> Result<Eccodes, String>
+//! Eccodes::library_sha256(&self) -> [u8; 32]
+//! Eccodes::definitions_sha256(&self) -> [u8; 32]
 //! fetch_gfs_hour(cycle: u32, lead: u8, http: &mut impl Transport, decoder: &Eccodes,
 //!     log: &mut impl FnMut(InputSize)) -> Result<GfsHour, String>
 //! GfsHour::quantize(&self, previous: Option<&GfsHour>) -> Result<GfsGrid, String>
-//! GfsGrid::cell(&self, ci: u16, cj: u16, local_hour: u8, utc_month: u8) -> Result<Option<Forcing>, String>
+//! GfsGrid::failure_counts(&self) -> GfsFailureCounts
+//! GfsGrid::cell(&self, ci: u16, cj: u16, local_hour: u8, local_month: u8)
+//!     -> Result<Option<GfsCell>, String>
 //! ims_url(file_day: u32) -> Result<String, String>
 //! read_ims(file_day: u32, gz: &[u8], windows: &[(usize, usize, usize, usize)],
 //!     log: &mut impl FnMut(InputSize)) -> Result<Vec<ImsWindow>, String>
@@ -26,10 +32,18 @@
 //! Transport::send(&mut self, request: &Request) -> Result<Response, String>
 //! ```
 //!
-//! Cycles are UTC YYYYMMDDHH. Dates are YYYYMMDD, including the date in an IMS filename.
-//! The caller provides the pinned local hour and UTC month and a synchronous HTTP or frozen-byte
-//! transport. Replay freezes the request keys and body SHA-256s, including the GIBS color
-//! map. There is no implicit source selection by the current date.
+//! A GFS record at V uses instantaneous fields at V and PRATE/DSWRF means over (V-1,V].
+//! Catch-up uses f001-f006 of each archived cycle. At H0 use f006 of H0-6, then use
+//! f001-f041 of H0 for V=H0+1 through H0+41. Call quantize with the preceding
+//! lead from the same cycle when recovering one hour from a multi-hour mean.
+//!
+//! Source cycles are UTC YYYYMMDDHH and dates are YYYYMMDD. The caller derives both
+//! local hour and local month from the valid hour with pinned tzdata. GfsCell adds
+//! an is_sea flag to the forcing; None signals a rejected cell. Report the per-lead
+//! failure counts and include both ecCodes hashes in the manifest sources.
+//!
+//! Replay freezes the full request keys and body SHA-256s, including the GIBS color
+//! map. Live transport implementations follow the J2c contract below.
 
 #[cfg(feature = "snowpack-eccodes")]
 #[path = "snowpack_inputs/eccodes.rs"]
@@ -43,7 +57,10 @@ mod observations;
 pub use eccodes::Eccodes;
 #[cfg(feature = "snowpack-eccodes")]
 pub use gfs::fetch_gfs_hour;
-pub use gfs::{gfs_ranges, gfs_url, Forcing, GfsGrid, GfsHour, GfsRange};
+pub use gfs::{
+    gfs_ranges, gfs_source_hour, gfs_url, Forcing, GfsCell, GfsFailureCounts, GfsGrid, GfsHour,
+    GfsRange, MAX_BAD_PERMILLE,
+};
 pub use observations::{
     fetch_gibs_tile, gibs_clear_day, ims_url, read_ims, ClearDay, GibsKey, GibsTile, ImsWindow,
 };
@@ -98,9 +115,15 @@ pub struct Response {
     pub body: Vec<u8>,
 }
 
+/// J2c live transport must use HTTPS and allow only the exact hosts
+/// noaa-gfs-bdp-pds.s3.amazonaws.com, noaadata.apps.nsidc.org, and gibs.earthdata.nasa.gov.
+/// Perform one exchange per call with redirects and automatic retries disabled.
+/// Enforce Request::max_bytes while streaming, before buffering more than the cap.
+/// Share a limit of at most four GIBS requests per second across the whole CI run,
+/// including across processes, and share the GIBS tile cache per UTC day.
+///
 /// Use the complete Request as a raw-cache key. For replay, use frozen responses and
-/// verify the manifest's content hashes. Live implementations must enforce max_bytes
-/// while reading and perform one exchange per call, with no redirects or automatic retries.
+/// verify the manifest's content hashes.
 pub trait Transport {
     fn send(&mut self, request: &Request) -> Result<Response, String>;
 }

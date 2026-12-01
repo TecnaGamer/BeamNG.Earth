@@ -1,8 +1,13 @@
-//! Native decoder loaded only by the offline builder. Pin the CI package and its
-//! definitions and pass its exact API version, e.g. 24600 for ecCodes 2.46.0.
+//! Native decoder for the offline x86_64 builder. Pin the CI package, its codec
+//! dependencies and definitions, and pass the exact API version and library hash.
 use super::gfs::{GfsRange, Plane, NI, NJ};
 use libloading::Library;
-use std::ffi::{c_char, c_double, c_int, c_long, c_void, CStr};
+use sha2::{Digest, Sha256};
+use std::env;
+use std::ffi::{c_char, c_double, c_int, c_long, c_void, CStr, OsString};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::marker::PhantomData;
 use std::path::Path;
 use std::ptr::{self, NonNull};
 
@@ -16,6 +21,10 @@ type GetArray =
     unsafe extern "C" fn(*const c_void, *const c_char, *mut c_double, *mut usize) -> c_int;
 type GetVersion = unsafe extern "C" fn() -> c_long;
 
+const DEFINITION_PATH: &str = "ECCODES_DEFINITION_PATH";
+
+/// Use on one thread in a dedicated builder process. ecCodes uses a process-wide
+/// default context, including the definitions path configured by open.
 pub struct Eccodes {
     new_handle: NewHandle,
     delete_handle: DeleteHandle,
@@ -24,16 +33,49 @@ pub struct Eccodes {
     set_double: SetDouble,
     get_size: GetSize,
     get_array: GetArray,
+    library_sha256: [u8; 32],
+    definitions_sha256: [u8; 32],
+    _single_thread: PhantomData<*const ()>,
     _library: Library,
 }
 
 impl Eccodes {
     /// # Safety
-    /// The path must name a trusted ecCodes library with its matching definitions and
-    /// dependencies installed by the builder environment. A library can execute on load.
-    pub unsafe fn open(path: &Path, api_version: u64) -> Result<Eccodes, String> {
+    /// Use a trusted, immutable CI installation for the library, definitions and
+    /// dependencies. Keep the files and paths stable through decoding. The process
+    /// must start with an unused ecCodes context. If ECCODES_DEFINITION_PATH is
+    /// absent, open sets it for the process lifetime. On Unix the caller must ensure
+    /// it is safe to mutate the process environment, by calling in a single-threaded
+    /// process before starting any other threads.
+    pub unsafe fn open(
+        path: &Path,
+        api_version: u64,
+        expected_library_sha256: [u8; 32],
+        definitions_path: &Path,
+    ) -> Result<Eccodes, String> {
+        assert!(
+            cfg!(target_arch = "x86_64"),
+            "ecCodes decoding is pinned to x86_64 to avoid cross-architecture FMA differences"
+        );
         if !path.is_absolute() {
             return Err("ecCodes library path must be absolute".into());
+        }
+        let library_sha256 =
+            file_sha256(path).map_err(|e| format!("hashing ecCodes library: {e}"))?;
+        if library_sha256 != expected_library_sha256 {
+            return Err("ecCodes library SHA-256 mismatch".into());
+        }
+        if !definitions_path.is_absolute()
+            || !env::split_paths(definitions_path).eq([definitions_path.to_path_buf()])
+        {
+            return Err("ecCodes definitions must be one absolute directory".into());
+        }
+        let configured = check_environment(definitions_path, env::vars_os())?;
+        let definitions_sha256 = definitions_sha256(definitions_path)
+            .map_err(|e| format!("hashing ecCodes definitions: {e}"))?;
+        if !configured {
+            // SAFETY: the caller ensures exclusive environment access when configuring ecCodes.
+            unsafe { env::set_var(DEFINITION_PATH, definitions_path) };
         }
         let library = unsafe { Library::new(path) }.map_err(|e| format!("loading ecCodes: {e}"))?;
         let version: GetVersion = unsafe { symbol(&library, b"codes_get_api_version\0") }?;
@@ -52,9 +94,22 @@ impl Eccodes {
                 set_double: symbol(&library, b"codes_set_double\0")?,
                 get_size: symbol(&library, b"codes_get_size\0")?,
                 get_array: symbol(&library, b"codes_get_double_array\0")?,
+                library_sha256,
+                definitions_sha256,
+                _single_thread: PhantomData,
                 _library: library,
             })
         }
+    }
+
+    /// SHA-256 of the library bytes verified before loading, for the manifest sources.
+    pub fn library_sha256(&self) -> [u8; 32] {
+        self.library_sha256
+    }
+
+    /// SHA-256 of the pinned definitions tree, for the manifest sources.
+    pub fn definitions_sha256(&self) -> [u8; 32] {
+        self.definitions_sha256
     }
 
     pub(super) fn decode(
@@ -162,6 +217,94 @@ impl Eccodes {
     }
 }
 
+fn check_environment(
+    definitions_path: &Path,
+    variables: impl Iterator<Item = (OsString, OsString)>,
+) -> Result<bool, String> {
+    let mut configured = false;
+    for (name, value) in variables {
+        let name = name.to_string_lossy();
+        let upper = name.to_ascii_uppercase();
+        if name == DEFINITION_PATH || (cfg!(windows) && upper == DEFINITION_PATH) {
+            if Path::new(&value) != definitions_path {
+                return Err(format!("ecCodes environment override {name} is forbidden"));
+            }
+            configured = true;
+        } else if upper.starts_with("ECCODES_")
+            || upper.starts_with("GRIB_")
+            || upper.starts_with("GRIBAPI_")
+        {
+            return Err(format!("ecCodes environment override {name} is forbidden"));
+        }
+    }
+    Ok(configured)
+}
+
+fn file_sha256(path: &Path) -> io::Result<[u8; 32]> {
+    if !fs::metadata(path)?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "expected a regular file",
+        ));
+    }
+    let mut file = File::open(path)?;
+    let mut bytes = [0; 16 * 1024];
+    let mut hash = Sha256::new();
+    loop {
+        let count = file.read(&mut bytes)?;
+        if count == 0 {
+            return Ok(hash.finalize().into());
+        }
+        hash.update(&bytes[..count]);
+    }
+}
+
+fn definitions_sha256(path: &Path) -> io::Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    hash.update(b"eccodes-definitions-v1\0");
+    hash_definitions(path, "", &mut hash)?;
+    Ok(hash.finalize().into())
+}
+
+// Hash sorted UTF-8 names in depth-first order. Each entry contributes a type byte,
+// the u64 LE length of its slash-separated relative path, and the path bytes.
+// A file also contributes its 32-byte content hash. Refuse links within the tree.
+fn hash_definitions(path: &Path, prefix: &str, hash: &mut Sha256) -> io::Result<()> {
+    let mut entries = fs::read_dir(path)?
+        .map(|entry| {
+            let entry = entry?;
+            let name = entry.file_name().into_string().map_err(|_| {
+                io::Error::new(io::ErrorKind::InvalidData, "non-UTF-8 definitions filename")
+            })?;
+            Ok((name, entry))
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (name, entry) in entries {
+        let relative = format!("{prefix}{name}");
+        let kind = entry.file_type()?;
+        let tag = if kind.is_dir() {
+            b'D'
+        } else if kind.is_file() {
+            b'F'
+        } else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unsupported entry in definitions tree: {relative}"),
+            ));
+        };
+        hash.update([tag]);
+        hash.update((relative.len() as u64).to_le_bytes());
+        hash.update(relative.as_bytes());
+        if kind.is_dir() {
+            hash_definitions(&entry.path(), &format!("{relative}/"), hash)?;
+        } else {
+            hash.update(file_sha256(&entry.path())?);
+        }
+    }
+    Ok(())
+}
+
 unsafe fn symbol<T: Copy>(library: &Library, name: &[u8]) -> Result<T, String> {
     unsafe { library.get::<T>(name) }
         .map(|symbol| *symbol)
@@ -246,10 +389,73 @@ impl Handle<'_> {
         for value in &mut values {
             if *value == absent {
                 *value = f64::NAN;
-            } else if !value.is_finite() {
-                return Err("non-finite GRIB2 value".into());
             }
         }
         Ok(values)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn rejects_unpinned_library_before_loading() {
+        let fixture =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/snowpack_inputs/fixtures/f001.grib2");
+        // The hash mismatch must be reported before trying to load this GRIB file.
+        let error = unsafe { Eccodes::open(&fixture, 24600, [0; 32], Path::new("")) }
+            .err()
+            .unwrap();
+        assert_eq!(error, "ecCodes library SHA-256 mismatch");
+    }
+
+    #[test]
+    fn rejects_environment_overrides() {
+        let definitions = env::temp_dir().join("definitions");
+        let check = |name: &str, value: OsString| {
+            check_environment(&definitions, [(name.into(), value)].into_iter())
+        };
+        assert!(!check_environment(&definitions, std::iter::empty()).unwrap());
+        assert!(check(DEFINITION_PATH, definitions.as_os_str().into()).unwrap());
+        assert!(check(DEFINITION_PATH, "elsewhere".into()).is_err());
+        for name in [
+            "ECCODES_EXTRA_DEFINITION_PATH",
+            "ECCODES_SAMPLES_PATH",
+            "ECCODES_GRIB_JPEG",
+            "GRIB_DEFINITION_PATH",
+            "GRIBAPI_SAMPLES_PATH",
+        ] {
+            assert!(check(name, "".into()).is_err());
+        }
+    }
+
+    #[test]
+    fn definitions_hash_covers_sorted_paths_and_contents() {
+        let root = env::temp_dir().join(format!("j2a-eccodes-test-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let sub = root.join("grib2");
+        let parameter = sub.join("params.def");
+        fs::create_dir(&sub).unwrap();
+        fs::write(&parameter, b"parameters\n").unwrap();
+        fs::write(root.join("boot.def"), b"definitions\n").unwrap();
+        let digest = definitions_sha256(&root).unwrap();
+        let expected = "7cc8e2bfb261a779dc2683ebf566ee755571bdd51202c355e3bdffe4b8dc2fdc";
+        assert_eq!(
+            format!("{:x}", sha2::digest::Output::<Sha256>::from(digest)),
+            expected
+        );
+        fs::rename(&parameter, sub.join("other.def")).unwrap();
+        assert_ne!(definitions_sha256(&root).unwrap(), digest);
+        fs::rename(sub.join("other.def"), &parameter).unwrap();
+        fs::write(parameter, b"changed\n").unwrap();
+        assert_ne!(definitions_sha256(&root).unwrap(), digest);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink("boot.def", root.join("alias.def")).unwrap();
+            assert!(definitions_sha256(&root).is_err());
+        }
+        fs::remove_dir_all(&root).unwrap();
     }
 }

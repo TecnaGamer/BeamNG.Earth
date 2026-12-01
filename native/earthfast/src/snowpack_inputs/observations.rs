@@ -1,4 +1,12 @@
 //! Daily IMS and clear-day GIBS observations in the snowobs.rs class layout.
+//!
+//! The J2c live transport uses HTTPS only, with the exact host allowlist
+//! noaa-gfs-bdp-pds.s3.amazonaws.com, noaadata.apps.nsidc.org, and
+//! gibs.earthdata.nasa.gov. It disables redirects and enforces each request's
+//! byte cap while streaming. GIBS traffic shares a limit of four requests per
+//! second across the whole CI run, even if the run has multiple processes.
+//! Cache GIBS tiles per UTC day with the full GibsKey and frozen source identity.
+//! The in-process lane below paces calls within a single builder process.
 use super::{record, InputSize, Request, Transport};
 use crate::{snowobs, snowpack};
 use std::collections::BTreeMap;
