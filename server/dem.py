@@ -9,14 +9,13 @@ Fallback: AWS Terrain Tiles, 256 px PNG, z<=15, global, includes bathymetry.
 All sampling happens on the Mapterhorn grid (512 px tiles). A fallback tile is
 assembled from AWS tiles of the same footprint and resampled to 512 px.
 
-Outside the lidar areas (no Mapterhorn tile deeper than z12) Mapterhorn is Copernicus GLO-30, a surface model:
-its z12 tiles get their buildings and small tree stands taken out (dsmground.ground, with the 8 neighbouring
-tiles as context so neighbours agree), and deeper zooms there are that ground upsampled, not AWS (SRTM there:
-25 m building bumps in Mexico City, a 28 m void fill over Botafogo's bay; 2026-10-15). Dem.ground_filter = False
-keeps the raw tiles and AWS (tests, comparisons).
+The pinned class12 map identifies global surface-model tiles (G). At z12 those tiles have their buildings and
+small tree stands taken out using eight neighbours as context. Tiles with possible national DTM coverage
+receive hole filling. Beyond z12, the deepest available Mapterhorn ancestor supplies any missing finer tiles.
+Dem.ground_filter = False keeps the raw tiles and the usual AWS fallback (tests, comparisons).
 
 Mapterhorn raw tiles and misses live in dem/mapterhorn/<release>/, and decoded tiles in
-dem/decoded/v<version>m<generation>/<release>/. Zooms 0-12 come from the release's CDN packs when enabled.
+dem/decoded/v<version>m<generation>/<source fingerprint>/. Zooms 0-12 come from the release's CDN packs when enabled.
 Deeper tiles come from checksum-bound regional archives listed in that release's download_urls.json.
 The live tile endpoint supplies temporary heights on demand. Its release is unknown, so every use faults
 the reading build and its bytes and misses stay in memory.
@@ -28,6 +27,8 @@ and expire after the host's miss_ttl (Mapterhorn 90 days: it adds lidar areas; A
 """
 from runtimeprofiler import step as profile_step
 import contextlib
+from functools import lru_cache
+import hashlib
 import io
 import json
 import logging
@@ -39,6 +40,7 @@ import sys
 import threading
 import time
 from collections import Counter, OrderedDict
+from pathlib import Path
 from runtimeprofiler import ThreadPoolExecutor
 
 import numpy as np
@@ -102,9 +104,7 @@ CLAIM_WAIT_S, CLAIM_POLL_S, CLAIM_STALE_S = 0.5, 0.01, 30.0     # (Dem._load_til
 MIRROR_PRUNE_S = 120.0  # the mirror pruned at most this often per process (each prune walks it all)
 MIRROR_MAX_AGE_S = 30 * 86400
 SHORT_RETRY_S = 30.0        # s a stand-in tile (made while a download failed) is kept in memory before it is made again
-DECODED_VERSION = 4          # 2: tiles past the lidar's depth upsampled from its deepest tile, not z12; its holes
-                             # filled (fill_holes); 3: Canada's HRDEM lidar (hrdem.py) from z13 down; 4: LidarBC,
-                             # and z12 / z13 shifted to its ground (BIAS_*)
+DECODED_VERSION = 5          # class12 decides which z12 tiles get dsmground
 # The mirror's own generation (its folder: decoded/v<DECODED_VERSION>m<MIRROR_GEN>), apart from DECODED_VERSION, which is
 # in the format-keyed caches' identity (mapdata.dem_identity: raising it plans every player's cells again). 2
 # (2026-11-18): before, a tile upsampled from a stand-in ancestor kept in memory (a Mapterhorn tile that failed, AWS's
@@ -116,9 +116,8 @@ DECODED_VERSION = 4          # 2: tiles past the lidar's depth upsampled from it
 # Generation 3 isolates releases and discards mirrors made with unversioned raw inputs.
 MIRROR_GEN = 3
 # Base identity of the elevation pipeline in plan and CIP keys. Raise for source or algorithm changes.
-# ELEVATION_ID 1 already represents IDENTITY_RELEASE. Other Mapterhorn pins carry their release explicitly.
-ELEVATION_ID = 1
-IDENTITY_RELEASE = "0.0.13"
+ELEVATION_ID = 2
+CLASS12_RELEASE = "0.0.13"     # release represented by the bundled map
 ENDPOINT_RELEASE = None     # tiles.mapterhorn.com publishes no verifiable release
 STANDIN_BYTES = 64 * 1024 * 1024
 STANDIN_TTL_S = 600.0
@@ -236,9 +235,52 @@ def cached_coverage():
     return snapshot["index"] if snapshot.get("release") == pinned_release() else None
 
 
-def identity_release():
-    release = pinned_release()
-    return [] if release == IDENTITY_RELEASE else [release]
+def __getattr__(name):
+    # Startup resolves the CDN switch after importing dem. Read the same pin as new Dem readers.
+    if name == "SOURCE_ID":
+        return f"mt:{pinned_release()}"
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+@lru_cache(maxsize=1)
+def _class12_bytes():
+    return Path(__file__).with_name("data").joinpath("class12.bin").read_bytes()
+
+
+@lru_cache(maxsize=1)
+def _class12_decoded():
+    fast.require(678, "the Mapterhorn z12 source classes")
+    return fast._ef.dem_class12(_class12_bytes())
+
+
+@lru_cache(maxsize=1)
+def _source_metadata():
+    return (
+        hashlib.sha256(_class12_bytes()).hexdigest(),
+        hashlib.sha256(Path(__file__).with_name("elevation_sources.json").read_bytes()).hexdigest(),
+    )
+
+
+@lru_cache(maxsize=32)
+def _source_cache_id(release, packs):
+    class_sha, registry_sha = _source_metadata()
+    inputs = (
+        "mt-packs" if packs else "mt-endpoint",
+        release,                     # immutable pack and checksum-bound archive namespace
+        class_sha if release == CLASS12_RELEASE else None,
+        registry_sha,
+        GROUND_MARGIN,
+        dsmground.WINDOW_M, dsmground.THRESHOLD_M, dsmground.SLOPE_K, dsmground.MAX_CUT_M,
+        dsmground.RELIEF_M, dsmground.RELIEF_OPEN_M, dsmground.RELIEF_HILLS_M, dsmground.RELIEF_FLAT_M,
+        dsmground.TERRAIN_CUT_M,
+    )
+    return hashlib.sha256(json.dumps(inputs, separators=(",", ":")).encode()).hexdigest()[:16]
+
+
+def source_cache_id():
+    """Source inputs used by a new Dem, after startup resolves the pack switch."""
+    cdn_release = mtrelease.MT_CDN_RELEASE
+    return _source_cache_id(cdn_release or MT_RELEASE, cdn_release is not None)
 
 
 def mt_cdn_base(release):
@@ -557,6 +599,10 @@ class Dem:
     @property
     def release(self):
         return self.cdn_release or MT_RELEASE
+
+    @property
+    def _class12(self):
+        return _class12_decoded() if self.release == CLASS12_RELEASE else None
 
     def _src_dir(self, src):
         root = os.path.join(self.cache_dir, src["name"])
@@ -1268,7 +1314,8 @@ class Dem:
         hk += ("b" if getattr(self, "lidarbc", None) is not None else "") + \
             ("n" if getattr(self, "hrdem_near", HRDEM_NEAR) else "")
         return os.path.join(self.cache_dir, "decoded", f"v{DECODED_VERSION}m{MIRROR_GEN}",
-                            release_dir(self.release), f"g{int(self.ground_filter)}{hk}", str(z), str(x),
+                            _source_cache_id(self.release, self.cdn_release is not None),
+                            f"g{int(self.ground_filter)}{hk}", str(z), str(x),
                             f"{y}{'.f32z' if MIRROR_ZSTD else '.npy'}")
 
     def _mirror_get(self, key, readback=False):
@@ -1432,7 +1479,7 @@ class Dem:
         return self._hongkong(key, self._canada(key, self._make_tile0(key)))
 
     def _make_tile0(self, key):
-        fast.require(565, "DEM source selection")
+        fast.require(678, "DEM source selection")
         return fast._ef.dem_source(self, sys.modules[__name__], key)
 
     # --- the ground under the surface model ------------------------------

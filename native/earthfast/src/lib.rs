@@ -8045,6 +8045,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
     // 676: meshtrim deck_overlay_clamp (legacy deck sidewalk strips clamped to their own trimmed slab).
     // 677: deterministic carriageway solver (iteration cap, no wall-clock limit, diagnostics; carriageway_profiles returns None on failure).
-    m.add("VERSION", 677)?;
+    // 678: class12 decode and class-based Mapterhorn ground filtering.
+    m.add("VERSION", 678)?;
     Ok(())
 }

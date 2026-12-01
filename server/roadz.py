@@ -836,9 +836,13 @@ class RoadZ:
 
     def _path(self, src, key, network=True):
         """The cell's answer file of source src (None: not kept). A German cell's measured decks (dedom.py, through the
-        "lidar" source) are kept under their build's folder (dedom.identity): an answer is never read for another
-        build. network false: None while the run's dedecks manifest is not decided."""
+        "lidar" source) are kept under their build's folder (dedom.identity). Lidar measurements also include the
+        elevation identity used for the datum fit. network false: None until the dedecks manifest is decided."""
         import roads
+        root = self.dir
+        if src == "lidar" and root:
+            import dem
+            root = os.path.join(root, f"dem{dem.ELEVATION_ID}-{dem.DECODED_VERSION}-{dem.source_cache_id()}")
         if src == "lidar" and DE_ON:
             la, lo = key.center()
             if dedom.service_at(la, lo) is not None:
@@ -855,7 +859,7 @@ class RoadZ:
                 return None                 # (BNE_ROADZ_TLM_DIR: read from that folder every run, never kept here,
                                             # so a cut finished, redone or replaced is what is read next)
             src = TLM_CELLS
-        return os.path.join(self.dir, src, str(key.z), str(key.x), f"{key.y}.npz") if self.dir else None
+        return os.path.join(root, src, str(key.z), str(key.x), f"{key.y}.npz") if root else None
 
     def lines(self, src, key, cdn_only=False):
         """The cell's Lines of source src (fetched and kept on disk the first time), or None when it could not be

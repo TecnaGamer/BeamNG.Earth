@@ -110,7 +110,7 @@ def code_inputs(release):
             "pmtiles": pmtiles.FORMAT, "worldcover": maprasters.WORLDCOVER_RELEASE, "canopy": maprasters.CHM_RELEASE,
             "osm_columns": list(osmtags.COLUMNS), "osm_poi": mapdata.OSM_POI_VERSION,
             "lidar": lidarz.lkey_doc(), "lidar_gaps": bool(roads.LIDAR_GAPS_ON),
-            "dem": [dem.ELEVATION_ID] + dem.identity_release()}
+            "dem": [dem.ELEVATION_ID, dem.SOURCE_ID, dem.source_cache_id()]}
 
 
 def build_id(inputs):

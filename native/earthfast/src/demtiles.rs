@@ -8,6 +8,36 @@ use pyo3::{
     types::{PyBytes, PyDict, PyList},
 };
 
+const CLASS12_SIDE: usize = 1 << 12;
+const CLASS12_BYTES: usize = CLASS12_SIDE * CLASS12_SIDE / 4;
+const CLASS_G: u8 = 1;
+const CLASS_D: u8 = 2;
+const CLASS_P: u8 = 3;
+
+#[pyfunction]
+fn dem_class12<'py>(py: Python<'py>, data: &[u8]) -> PyResult<Bound<'py, PyBytes>> {
+    let packed = zstd::bulk::decompress(data, CLASS12_BYTES)
+        .map_err(|e| PyValueError::new_err(format!("invalid class12 zstd frame: {e}")))?;
+    if packed.len() != CLASS12_BYTES {
+        return Err(PyValueError::new_err("class12 has the wrong length"));
+    }
+    Ok(PyBytes::new(py, &packed))
+}
+
+fn class12_at(reader: &Bound<'_, PyAny>, x: i64, y: i64) -> PyResult<u8> {
+    let table = reader.getattr("_class12")?;
+    let side = CLASS12_SIDE as i64;
+    if table.is_none() || !(0..side).contains(&y) {
+        return Ok(0);
+    }
+    let packed = table.cast::<PyBytes>()?.as_bytes();
+    let i = y as usize * CLASS12_SIDE + x.rem_euclid(side) as usize;
+    let byte = packed
+        .get(i >> 2)
+        .ok_or_else(|| PyValueError::new_err("class12 has the wrong length"))?;
+    Ok((byte >> (2 * (i & 3))) & 3)
+}
+
 fn native_size(data: &[u8]) -> Option<(usize, usize)> {
     // The providers publish 8-bit RGB(A) PNG and single-frame lossless WebP.
     // Other modes use Pillow's colour conversion and alpha-aware resampling.
@@ -227,24 +257,19 @@ fn dem_source<'py>(
             if !reader.getattr("ground_filter")?.is_truthy()? {
                 return Ok(a);
             }
-            let lidar = if z >= global {
-                z > global || reader.call_method1("_lidar", (x, y))?.is_truthy()?
-            } else {
+            if z == global && class12_at(reader, x, y)? == CLASS_G {
+                return reader.call_method1("_ground12", (x, y, a));
+            }
+            if z < global {
                 let shift = global - z;
                 let half = (1i64 << shift) / 2;
-                reader
-                    .call_method1("_lidar", ((x << shift) + half, (y << shift) + half))?
-                    .is_truthy()?
-            };
-            if lidar {
-                let rounds = module.call_method1("hole_px", (z, y))?;
-                return module.call_method1("fill_holes", (a, rounds));
+                let class = class12_at(reader, (x << shift) + half, (y << shift) + half)?;
+                if !matches!(class, CLASS_D | CLASS_P) {
+                    return Ok(a);
+                }
             }
-            return if z == global {
-                reader.call_method1("_ground12", (x, y, a))
-            } else {
-                Ok(a)
-            };
+            let rounds = module.call_method1("hole_px", (z, y))?;
+            return module.call_method1("fill_holes", (a, rounds));
         }
         Ok(_) => None,
         Err(e) if e.matches(py, &err)? => {
@@ -429,6 +454,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dem_xy, m)?)?;
     m.add_function(wrap_pyfunction!(dem_aws, m)?)?;
     m.add_function(wrap_pyfunction!(dem_hole_px, m)?)?;
+    m.add_function(wrap_pyfunction!(dem_class12, m)?)?;
     m.add_function(wrap_pyfunction!(dem_source, m)?)?;
     m.add_function(wrap_pyfunction!(dem_lidar, m)?)?;
     m.add_function(wrap_pyfunction!(dem_decode, m)?)?;
