@@ -281,6 +281,17 @@ def source_cache_id():
     return _source_cache_id(cdn_release or MT_RELEASE, cdn_release is not None)
 
 
+def provenance_id():
+    """The heights' provenance, for what is derived from them and kept outside the revisit keys (roadz's lidar datum
+    fits, seacarve's lake levels): the elevation's id, its decoded version, the pinned source; in an endpoint session
+    "-ep" and that start's token (revisit.endpoint_token: session-local, tq187 review #4)."""
+    ep = ""
+    if revisit.endpoint_session():
+        tok = revisit.endpoint_token()
+        ep = "-ep" + (f"-{tok}" if tok else "")
+    return f"dem{ELEVATION_ID}-{DECODED_VERSION}-{source_cache_id()}{ep}"
+
+
 def mt_cdn_base(release):
     import imagery as imagerymod
     return f"{imagerymod.CDN_BASE}/dem/mapterhorn/{release}"

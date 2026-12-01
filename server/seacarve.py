@@ -33,6 +33,7 @@ from polygon import Path
 import mapcells
 import natural
 import pacer
+import revisit
 import cache as cachemod
 import staging
 
@@ -278,6 +279,12 @@ def _concat_feats(feats):
         depth.append(np.asarray(f.attrs["depth"], np.float64))
     return _Parts(np.ascontiguousarray(np.concatenate(ll)), np.concatenate(co), np.concatenate(ro),
                   np.concatenate(po), np.concatenate(kind), np.concatenate(depth))
+
+
+def dem_provenance():
+    """dem.provenance_id (a function: dem is imported only where lakes are carved)."""
+    import dem
+    return dem.provenance_id()
 
 
 def _merc(lat, lon, z=PX_ZOOM):
@@ -568,7 +575,10 @@ class SeaCarver:
 
     def _path(self, x, y):
         rel = getattr(self.md, "release", "x")
-        lakes = "lakes" if self.dem is not None else "sea"
+        # (a lake's and river's levels come from the heights: their cells keyed by the heights' provenance, an endpoint
+        # session's per start, dem.provenance_id; the sea alone reads no heights. tq187 review #2: the endpoint's and
+        # the pinned release's cells shared one folder)
+        lakes = f"lakes-{dem_provenance()}" if self.dem is not None else "sea"
         lakes += natural.sea_key()      # (BNE_NATURAL_BATHY: the depth bands' cells their own folder)
         return os.path.join(self.dir, str(rel), lakes, str(x), f"{y}.npz") if self.dir else None
 
@@ -590,8 +600,8 @@ class SeaCarver:
                 if r is not None:       # (outside the read: its raw copy failing to write is no damaged cell file)
                     self._second_use(x, y, raw, r)
                 return _in_blocks(r), True
-        r = self._build(x, y, with_bathy)
-        complete = r is None or r[3]
+        r, short = self._build(x, y, with_bathy)
+        complete = (r is None or r[3]) and not short     # (heights read short: used, not kept, tq187 review #2)
         if r is not None:
             r = (np.round(r[0] * 100.0).astype(np.float32) / 100.0, r[1], r[2])   # as the file gives back
         if p and complete:              # an incomplete raster (no bathymetry yet) is built again later
@@ -620,16 +630,30 @@ class SeaCarver:
             seen.add((x, y))
 
     def _build(self, x, y, with_bathy=True):
+        """((depth, level, outline, complete) or None, short): short when its heights read anything short (a stand-in
+        for a failed elevation tile: its faults in this thread, dem._replay), then used, never kept (tq187 review #2)."""
         if with_bathy:
             with self._lock:
                 pre = self._pre.pop((x, y), None)
             if pre is not None:
-                return self._finish(*pre, with_bathy=True)
+                return self._finish(*pre, with_bathy=True), False
+        f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
+        r, pre = self._build_cell(x, y, with_bathy)
+        short = (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0
+        if pre is not None and not short:
+            with self._lock:
+                self._pre[(x, y)] = pre
+                while len(self._pre) > LAND_CELLS:
+                    self._pre.popitem(last=False)
+        return r, short
+
+    def _build_cell(self, x, y, with_bathy):
+        """_build's work: (its answer, the bathymetry-less steps kept for the full build or None)."""
         own = self._water((mapcells.ZOOM, x, y))
         if own is None or not (self._sea_rows(own).size
                                or (self.dem is not None and (self._lake_rows(own).size
                                                              or self._river_rows(own).size))):
-            return None                 # no water in the cell itself: nothing to carve here
+            return None, None           # no water in the cell itself: nothing to carve here
         n = CELL_PX + 2 * PAD_PX
         ox, oy = x * CELL_PX - PAD_PX, y * CELL_PX - PAD_PX      # z16 pixel of the raster's corner
         sea = np.zeros((n, n), bool)
@@ -721,14 +745,12 @@ class SeaCarver:
                 outline &= ~wide
         if self.dem is not None:        # streams and the rivers the DEM does not flatten: their lines
             self._carve_lines(x, y, ox, oy, n, px, depth, level, outline)
+        pre = None
         if not with_bathy and sea.any():
             # (kept for the build with the bathymetry, land_raster's in the background: only the sea's floor is left to
-            # do, not the whole cell twice)
-            with self._lock:
-                self._pre[(x, y)] = (sea.copy(), depth.copy(), level.copy(), outline.copy(), ox, oy, n, px)
-                while len(self._pre) > LAND_CELLS:
-                    self._pre.popitem(last=False)
-        return self._finish(sea, depth, level, outline, ox, oy, n, px, with_bathy)
+            # do, not the whole cell twice; _build keeps it unless its heights read short)
+            pre = (sea.copy(), depth.copy(), level.copy(), outline.copy(), ox, oy, n, px)
+        return self._finish(sea, depth, level, outline, ox, oy, n, px, with_bathy), pre
 
     def _finish(self, sea, depth, level, outline, ox, oy, n, px, with_bathy):
         """_build's last steps: the sea's floor (with its bathymetry when with_bathy and it can be had), the outline

@@ -839,9 +839,8 @@ class RoadZ:
         if not self.dir:
             return None
         import dem
-        import revisit
-        ep = "-ep" if revisit.endpoint_session() else ""    # (fitted on the live endpoint's heights: kept apart)
-        return os.path.join(self.dir, f"dem{dem.ELEVATION_ID}-{dem.DECODED_VERSION}-{dem.source_cache_id()}{ep}")
+        # (fitted on the live endpoint's heights: kept apart, and per start, dem.provenance_id)
+        return os.path.join(self.dir, dem.provenance_id())
 
     def _path(self, src, key, network=True):
         """The cell's answer file of source src (None: not kept). A German cell's measured decks (dedom.py, through the
@@ -917,8 +916,11 @@ class RoadZ:
                 except Exception as e:
                     log.debug("roadz read %s: %s", p, e)
                     got = None
+            short = False
             if got is None:
                 t0 = time.monotonic()
+                import revisit
+                f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
                 try:
                     try:
                         if src == "lidar":
@@ -943,6 +945,12 @@ class RoadZ:
                 with self._lock:
                     self.stats["cells"] += 1
                     self.stats["seconds"] += time.monotonic() - t0
+                # (a measurement whose datum fit read short heights, a stand-in for a failed elevation tile (its faults
+                # in this thread, dem._replay): this build's alone, neither kept on disk nor in memory, so a complete
+                # plan never takes it; tq187 review #3)
+                short = src == "lidar" and (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0
+                if short:
+                    p = None
                 if p:
                     try:
                         if src == "lidar":
@@ -959,6 +967,8 @@ class RoadZ:
                                           ignore_errors=True)
                     except Exception as e:
                         log.debug("roadz write %s: %s", p, e)
+            if short:
+                return got
             with self._lock:
                 self._mem[mk] = got
                 while len(self._mem) > MEM_CELLS:

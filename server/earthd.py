@@ -13684,7 +13684,7 @@ def run(ap, args):
             log.warning("mtarchive: %s: %s", type(e).__name__, e)
             ep = False
         if ep:
-            os.environ[revisitmod.ENDPOINT_ENV] = "on"
+            os.environ[revisitmod.ENDPOINT_ENV] = revisitmod.new_endpoint_session_value()  # (session-local keys)
             log.info("elevation: no binding of Mapterhorn's regional archives: an endpoint session (the live tile "
                      "endpoint's heights are complete, everything built is kept under keys of its own)")
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)

@@ -23,7 +23,7 @@ from test_dem import FakeFetcher  # noqa: E402
 
 def _session(on):
     """revisit's frozen endpoint session set to on (and the key caches made again)."""
-    return mock.patch.multiple(revisit, _endpoint=[on], _switches=[], _code=[])
+    return mock.patch.multiple(revisit, _endpoint=[(on, None)], _switches=[], _code=[])
 
 
 class StandinTest(unittest.TestCase):
@@ -110,6 +110,79 @@ class KeysTest(unittest.TestCase):
             pinned = rz.lidar_root()
         with _session(True):
             self.assertEqual(rz.lidar_root(), pinned + "-ep")
+
+
+class SessionLocalTest(unittest.TestCase):
+    """tq187 review #4: the endpoint has no verifiable release, so each start's items are keyed by its own token."""
+
+    def keys(self, value):
+        env = {k: v for k, v in os.environ.items() if k != revisit.ENDPOINT_ENV}
+        env[revisit.ENDPOINT_ENV] = value
+        import roadz
+        rz = roadz.RoadZ.__new__(roadz.RoadZ)
+        rz.dir = "/x"
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]):
+            self.assertTrue(revisit.endpoint_session())
+            return (revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key(), rz.lidar_root(),
+                    demmod.provenance_id())
+
+    def test_each_start_keys_apart(self):
+        a, b = revisit.new_endpoint_session_value(), revisit.new_endpoint_session_value()
+        self.assertNotEqual(a, b)
+        ka, kb, kon = self.keys(a), self.keys(b), self.keys("on")
+        for x, y, z in zip(ka, kb, kon):
+            self.assertNotEqual(x, y)
+            self.assertNotEqual(x, z)
+        self.assertEqual(ka, self.keys(a))          # (one start's processes agree)
+
+
+class ShortHeightsTest(unittest.TestCase):
+    """tq187 review #2 / #3: what is derived from short heights (a stand-in's faults) is never kept."""
+
+    def test_lake_cells_keyed_by_provenance_and_short_not_kept(self):
+        import seacarve
+        from test_seacarve import LakeMapData, LakeDem, LAKE_LAT, LAKE_LON
+
+        class ShortDem(LakeDem):
+            def sample(self, *a, **k):
+                revisit.fault(here=True)
+                return super().sample(*a, **k)
+        with tempfile.TemporaryDirectory() as d:
+            with _session(False):
+                pinned = seacarve.SeaCarver(LakeMapData(), d, dem=LakeDem())._path(1, 2)
+            with _session(True):
+                self.assertNotEqual(seacarve.SeaCarver(LakeMapData(), d, dem=LakeDem())._path(1, 2), pinned)
+                sc = seacarve.SeaCarver(LakeMapData(), d, dem=ShortDem())
+                sc.depth(np.array([LAKE_LAT + 0.0002]), np.array([LAKE_LON + 0.0002]))
+                self.assertEqual([p for p in Path(d).rglob("*.npz")], [])
+                sc = seacarve.SeaCarver(LakeMapData(), d, dem=LakeDem())
+                sc.depth(np.array([LAKE_LAT + 0.0002]), np.array([LAKE_LON + 0.0002]))
+                self.assertNotEqual([p for p in Path(d).rglob("*.npz")], [])
+
+    def test_short_lidar_fit_not_kept(self):
+        import mapcells
+        import roadz
+        rz = roadz.RoadZ.__new__(roadz.RoadZ)
+        import threading
+        from collections import OrderedDict
+        rz._lock, rz._mem, rz._cell_locks, rz.stats = threading.Lock(), OrderedDict(), {}, {"cells": 0, "seconds": 0.0}
+        lines = roadz.Lines.build([], corrected=True)
+        saved = []
+        key = mapcells.CellKey(14, 1, 2)
+        with tempfile.TemporaryDirectory() as d:
+            rz.dir = d
+            with _session(False), mock.patch.object(rz, "_path", return_value=os.path.join(d, "c.npz")), \
+                    mock.patch.object(roadz.Lines, "save", lambda self, p: saved.append(p)), \
+                    mock.patch.object(rz, "_cip_fill", return_value=False, create=True):
+                with mock.patch.object(rz, "_lidar", side_effect=lambda k: (revisit.fault(here=True), lines)[1]):
+                    self.assertIs(rz.lines("lidar", key), lines)
+                self.assertEqual(saved, [])
+                self.assertEqual(len(rz._mem), 0)
+                with mock.patch.object(rz, "_lidar", return_value=lines):
+                    self.assertIs(rz.lines("lidar", key), lines)
+                self.assertEqual(len(saved), 1)
+                self.assertEqual(len(rz._mem), 1)
 
 
 class _Fetcher:
