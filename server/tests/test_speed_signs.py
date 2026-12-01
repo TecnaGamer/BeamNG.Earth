@@ -255,8 +255,11 @@ class PolandTest(unittest.TestCase):
         self.assertEqual(speedsigns.style("pl", False), speedsigns.STYLE_POLAND)
         self.assertEqual(speedsigns._kernel_style(speedsigns.STYLE_POLAND), speedsigns.STYLE_VIENNA)
         posted = lambda kmh: speedsigns.posted(kmh / 1.609344, False, speedsigns.STYLE_POLAND)  # noqa: E731
-        self.assertEqual([posted(v) for v in (10, 20, 34, 35, 50, 90, 140, 150)],
-                         [0.0, 20.0, 30.0, 40.0, 50.0, 90.0, 140.0, 140.0])
+        self.assertEqual([posted(v) for v in (10, 20, 25, 34, 35, 50, 90, 140, 150)],
+                         [0.0, 20.0, 0.0, 0.0, 0.0, 50.0, 90.0, 140.0, 0.0])
+        # (review of 6588a0a: a mapped 25 km/h was posted 30 while the AI drives 25; never a number above the limit)
+        for kmh in range(5, 161):
+            self.assertLessEqual(posted(kmh), kmh + 1e-9, kmh)
 
     def test_disc_by_the_road(self):
         d = speedsigns.b33_diameter

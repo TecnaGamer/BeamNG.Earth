@@ -397,6 +397,35 @@ class Poland(unittest.TestCase):
         two_way = signs[1:]
         self.assertIs(roadsigns.crossing_left(two_way, rows), two_way, "none on a two-way road")
 
+    def test_d6_left_keeps_off_the_other_carriageway(self):
+        """Review of 6588a0a: the mirrored sign kept the right one's offset even where a divided road's median is narrower
+        than it, standing in the opposite carriageway."""
+        cross = self.rule("info.crossing_right")
+        signs = np.array([[5.0, -4.0, 1, 0, cross, 0, 5.0, 0.0, 1, 0, 0]])
+        rows = {"1": (None, np.array([[0.0, 0.0], [20.0, 0.0]]), [3.0, 1, 1, 1, 0])}
+
+        def outlines(*rings):
+            pts = np.concatenate([np.array(r, np.float64) for r in rings])
+            return pts, np.r_[0, np.cumsum([len(r) for r in rings])].astype(np.int64)
+        own = [[-10, -2], [30, -2], [30, 2], [-10, 2]]
+        poly, off = outlines(own, [[-10, 3.5], [30, 3.5], [30, 10], [-10, 10]])        # a 1.5 m median
+        got = roadsigns.crossing_left(signs, rows, poly, off)
+        self.assertEqual(len(got), 2)
+        np.testing.assert_allclose(got[1, :2], [5.0, 3.0], err_msg="moved in onto the median, 0.3 m off both edges")
+        poly, off = outlines(own, [[-10, 2.4], [30, 2.4], [30, 10], [-10, 10]])        # 0.4 m: no room
+        self.assertEqual(len(roadsigns.crossing_left(signs, rows, poly, off)), 1, "no left sign where none fits")
+        poly, off = outlines(own)                                                       # no other carriageway
+        np.testing.assert_allclose(roadsigns.crossing_left(signs, rows, poly, off)[1, :2], [5.0, 4.0])
+
+    def test_speed_signs_kept_clear_are_the_countrys(self):
+        """Review of 6588a0a: the road signs kept off speed signs placed in the Vienna style, which Poland (and Sweden)
+        never put up (a 30-to-35 change is no sign there)."""
+        seen = []
+        with patch.object(roadsigns.speedsigns, "place", lambda *a, **k: seen.append(a[-1]) or np.zeros((0, 9))):
+            roadsigns.speed_signs(None, (0.0, 0.0, 1.0, 1.0), None, False, False, roadsigns.speedsigns.STYLE_POLAND)
+            roadsigns.speed_signs(None, (0.0, 0.0, 1.0, 1.0), None, False, False)
+        self.assertEqual(seen, [roadsigns.speedsigns.STYLE_POLAND, roadsigns.speedsigns.STYLE_VIENNA])
+
     def test_the_shipped_atlas_has_the_polish_cells(self):
         """tools/build_sign_atlas.py --paint drew them into the shipped source (mod/texture_sources)."""
         from PIL import Image

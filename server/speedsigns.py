@@ -60,14 +60,16 @@ NO_SIGN_CLASSES = {"track"}     # in the AI's graph (navgraph.DRIVE, GitHub #756
 
 def posted(mph_value, mph=True, face=STYLE_VIENNA):
     """The number on the sign of a limit of mph_value mph: mph (to 5) where mph are posted, else km/h (to 5), in Sweden
-    to 10 from 30 to 120 (slower: no sign), in Poland to 10 from 20 to 140 (slower: none); 0 for none."""
+    to 10 from 30 to 120 (slower: no sign), in Poland the limit itself where it is one the B-33 has (a ten from 20 to
+    140; any other, a mapped 25 or 15: no sign, never a rounded number above the limit the AI drives); 0 for none."""
     if mph_value is None or not np.isfinite(mph_value) or mph_value <= 0:
         return 0.0
     v = mph_value if mph else mph_value * 1.609344
     if face == STYLE_SWEDEN:
         return min(120.0, float(int(v / 10.0 + 0.5) * 10)) if v >= 25.0 else 0.0
     if face == STYLE_POLAND:
-        return min(B33_MAX, max(B33_MIN, float(int(v / 10.0 + 0.5) * 10))) if v >= 15.0 else 0.0
+        k = float(int(v + 0.5))
+        return k if B33_MIN <= k <= B33_MAX and k % 10.0 == 0.0 else 0.0
     return float(max(5, int(v / 5.0 + 0.5) * 5))
 
 
