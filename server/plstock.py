@@ -2,6 +2,7 @@
 from collections import defaultdict
 from functools import lru_cache
 import dmath
+import dnp
 import os
 from pathlib import Path
 import sys
@@ -107,7 +108,7 @@ def ring_entries(roads, ring, frame, bounds):
             p = line[0 if start else -1, :2]
             if not (bounds[0]-10 <= p[0] <= bounds[2]+10 and bounds[1]-10 <= p[1] <= bounds[3]+10):
                 continue
-            if (spec.oneway and (spec.dir > 0) == start) or np.min(np.sum((nodes - p)**2, axis=1)) > 2.5**2:
+            if (spec.oneway and (spec.dir > 0) == start) or np.min(np.sum(dnp.sq(nodes - p), axis=1)) > 2.5 * 2.5:
                 continue
             arm = line if start else line[::-1]
             spot, direction = furniture._at(arm, np.array([min(8., furniture._arclen(arm)[-1] / 2)]))
@@ -288,8 +289,7 @@ def replacement(code, row, origin, mount=None):
 
 def split(frame, signs, table, codes, nearby, origin, stacked=False):
     """Resolve signs after the stock rules ran, retaining the stock artwork for unverified variants."""
-    import dezones
-    keep, extra = [], None
+    keep, parts = [], []
     ready = set(plsigns.supported_codes())
     for i, (s, row, code) in enumerate(zip(signs, table, codes)):
         if not code or not in_country(frame, s[0], s[1]):
@@ -307,5 +307,23 @@ def split(frame, signs, table, codes, nearby, origin, stacked=False):
         except (OSError, KeyError, ET.ParseError):
             keep.append(i)
             continue
-        extra = dezones._merged(extra, part)
-    return table[keep], extra
+        parts.append(part)
+    return table[keep], _merge_signs(parts)
+
+
+def _merge_signs(parts):
+    """Join signs in row order, copying each vertex and triangle a bounded number of times."""
+    if len(parts) < 2:
+        return parts[0] if parts else None
+    positions, triangles, uvs, face_materials = [], [], [], []
+    material_ids = {}
+    offset = 0
+    for pos, tri, uv, names, face_ids in parts:
+        indices = np.array([material_ids.setdefault(name, len(material_ids)) for name in names], dtype=np.int64)
+        positions.append(pos)
+        triangles.append(tri + offset)
+        uvs.append(uv)
+        face_materials.append(indices[face_ids])
+        offset += len(pos)
+    return (np.vstack(positions), np.vstack(triangles), np.vstack(uvs), list(material_ids),
+            np.concatenate(face_materials))

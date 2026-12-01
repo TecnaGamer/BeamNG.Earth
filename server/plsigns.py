@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import dmath
+import dnp
 import os
 from pathlib import Path
 
@@ -148,7 +149,7 @@ def inside_poland(lon, lat):
     delta = np.column_stack((bx[nearby] - ax[nearby], by[nearby] - ay[nearby]))
     length2 = (delta * delta).sum(axis=1)
     t = np.clip(-(start * delta).sum(axis=1) / np.maximum(length2, 1e-30), 0, 1)
-    return bool(np.all(((start + t[:, None] * delta) ** 2).sum(axis=1) > pad ** 2))
+    return bool(np.all(dnp.sq(start + t[:, None] * delta).sum(axis=1) > pad * pad))
 
 
 @lru_cache(maxsize=1024)
@@ -215,7 +216,7 @@ def road_segments(roads, box):
     a, b = np.concatenate(starts), np.concatenate(ends)
     low, high = np.minimum(a, b), np.maximum(a, b)
     vector = b - a
-    length = np.linalg.norm(vector, axis=1)
+    length = dnp.norm(vector, axis=1)
     keep = ((low[:, 0] <= box[2] + REACH) & (high[:, 0] >= box[0] - REACH) &
             (low[:, 1] <= box[3] + REACH) & (high[:, 1] >= box[1] - REACH) & (length > 0.01))
     if not keep.any():
@@ -237,7 +238,7 @@ def placement(point, angle, segments, measured=False):
     delta, unit, half, oneway = deltas[i], units[i], widths[i], directions[i]
     foot = point - delta
     right = np.array([unit[1], -unit[0]])
-    lateral = float(np.dot(delta, right))
+    lateral = float(dnp.dot(delta, right))
     if angle is None:
         if oneway:
             travel = unit if oneway > 0 else -unit
@@ -251,7 +252,7 @@ def placement(point, angle, segments, measured=False):
         r = dmath.radians(angle)
         travel = np.array([-dmath.sin(r), -dmath.cos(r)])
     if distance < half + 0.45:
-        side = lateral if abs(lateral) >= 0.8 else float(np.dot(travel, unit))
+        side = lateral if abs(lateral) >= 0.8 else float(dnp.dot(travel, unit))
         point = foot + right * dmath.copysign(half + 0.45, side)
     return point, travel
 

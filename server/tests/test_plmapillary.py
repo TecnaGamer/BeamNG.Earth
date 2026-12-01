@@ -38,7 +38,7 @@ class PolishMapillary(unittest.TestCase):
             path = Path(tmp, "settings", "beamngearth-mapillary.json")
             self.addCleanup(api.token.cache_clear)
             api.token.cache_clear()
-            self.assertEqual(api.token(), "legacy-test")
+            self.assertEqual(api.token(), "")
             for data, expected in [({"token":"game-test"}, "game-test"), ({"token":""}, ""), ({}, "")]:
                 api.atomic_write(path, json.dumps(data).encode())
                 api.token.cache_clear()

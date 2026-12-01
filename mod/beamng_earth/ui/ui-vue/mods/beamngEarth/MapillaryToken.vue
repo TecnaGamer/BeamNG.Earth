@@ -24,7 +24,7 @@ const busy = ref(false)
 const changed = ref(false)
 const message = ref("")
 const hints = {
-  default: "Optional. A token set in the launcher or environment also works.",
+  default: "Optional. Save a client token to enable Mapillary for this game profile.",
   saved: "A token is saved for this game profile.",
   rules: "Mapillary is disabled for this profile.",
 }

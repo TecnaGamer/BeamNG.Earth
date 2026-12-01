@@ -26,6 +26,16 @@ class PolishDefaults(unittest.TestCase):
         self.survey = plstock.Nearby([[guardrails.polish_groups().index("pl_c_12"), 3., 5., 0., 0.]])
         self.rules = roadsigns.tables()[1]["rules"]
 
+    def test_merge_signs_matches_stock_mesh_order(self):
+        import dezones
+        row = np.array([2., 4., 1., 1., 0., 1.])
+        parts = [plstock.replacement(code, row, (0., 0.)) for code in ("C-12", "A-7", "C-12")]
+        self.assertIsNone(plstock._merge_signs([]))
+        self.assertIs(plstock._merge_signs(parts[:1]), parts[0])
+        expected = dezones._merged(dezones._merged(parts[0], parts[1]), parts[2])
+        for actual, stock in zip(plstock._merge_signs(parts), expected):
+            np.testing.assert_array_equal(actual, stock)
+
     def test_direction_and_role_at_roundabout(self):
         self.assertTrue(self.survey.matched("C-12", 3., 0., 0.))
         self.assertFalse(self.survey.matched("C-12", 3., 0., 180.))

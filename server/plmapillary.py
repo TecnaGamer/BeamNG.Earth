@@ -23,11 +23,6 @@ TILE_MAX_ROWS = 8_000
 TILE_MAX_SECONDS = 8.
 
 
-def token_path():
-    root = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData/Local")) if os.name == "nt" else Path.home() / ".config"
-    return root / "beamng-earth" / "mapillary.token"
-
-
 @lru_cache(maxsize=1)
 def token():
     user = os.environ.get("BNGE_USER_DIR")
@@ -35,16 +30,9 @@ def token():
         try:
             value = json.loads((Path(user) / "settings" / "beamngearth-mapillary.json").read_bytes())["token"]
             return value if isinstance(value, str) and re.fullmatch(r"[!-~]{1,4096}", value) else ""
-        except FileNotFoundError:
-            pass  # Existing installations may have configured the launcher or environment.
         except (OSError, ValueError, TypeError, KeyError):
-            return ""
-    if value := os.environ.get("MAPILLARY_ACCESS_TOKEN", "").strip():
-        return value
-    try:
-        return token_path().read_text(encoding="utf8").strip()
-    except OSError:
-        return ""
+            pass
+    return ""
 
 
 def atomic_write(path, data):
@@ -64,15 +52,14 @@ def atomic_write(path, data):
 
 
 def configure(user_dir=None):
+    if not user_dir:
+        raise SystemExit("Nie znaleziono profilu gry. Zapisz token w ustawieniach BeamNG.Earth w grze.")
     value = getpass.getpass("Wklej token dostepu Mapillary i nacisnij Enter: ").strip()
     if not re.fullmatch(r"[!-~]{1,4096}", value):
         raise SystemExit("Nie zapisano tokenu. Potrzebny jest token dostepu klienta Mapillary.")
-    if user_dir:
-        atomic_write(Path(user_dir) / "settings" / "beamngearth-mapillary.json", json.dumps({"token": value}).encode())
-    else:
-        atomic_write(token_path(), value.encode("utf8"))
+    atomic_write(Path(user_dir) / "settings" / "beamngearth-mapillary.json", json.dumps({"token": value}).encode())
     token.cache_clear()
-    print("Token zapisany dla tego konta. Uruchom ponownie BeamNG.Earth.")
+    print("Token zapisany dla tego profilu gry. Uruchom ponownie BeamNG.Earth.")
 
 
 @lru_cache(maxsize=1)
