@@ -13612,6 +13612,18 @@ def run(ap, args):
             rel = None
         os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the block workers read it at their import of dem)
         mtrelease.MT_CDN_RELEASE = rel
+    if revisitmod.ENDPOINT_ENV not in os.environ:  # (tq187: the archives' binding absent: an endpoint session, its items
+        import mtarchive                        # keyed apart; before the workers start and any key is made)
+        try:
+            ep = mtarchive.endpoint_session(os.path.join(args.cache_dir, "dem"),
+                                            netfetch.Fetcher(offline=args.offline), args.offline)
+        except Exception as e:
+            log.warning("mtarchive: %s: %s", type(e).__name__, e)
+            ep = False
+        if ep:
+            os.environ[revisitmod.ENDPOINT_ENV] = "on"
+            log.info("elevation: no binding of Mapterhorn's regional archives: an endpoint session (the live tile "
+                     "endpoint's heights are complete, everything built is kept under keys of its own)")
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)
         import cdn as cdnmod
         try:

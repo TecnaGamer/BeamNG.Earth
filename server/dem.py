@@ -20,7 +20,8 @@ Mapterhorn raw tiles and misses live in dem/mapterhorn/<release>/, and decoded t
 dem/decoded/v<version>m<generation>/<source fingerprint>/. Zooms 0-12 come from the release's CDN packs when enabled.
 Deeper tiles come from checksum-bound regional archives listed in that release's download_urls.json.
 The live tile endpoint supplies temporary heights on demand. Its release is unknown, so every use faults
-the reading build and its bytes and misses stay in memory.
+the reading build and its bytes and misses stay in memory. A start whose archive binding is definitively absent is an
+endpoint session (revisit.ENDPOINT_ENV, tq187): its reads are complete, every item keyed apart, no mirror written.
 
 Requests go through a netfetch.Fetcher (rate limit, retries, circuit breaker per host). When
 Mapterhorn cannot be asked (circuit open, rate limited, failing) the same tile comes from AWS
@@ -841,7 +842,13 @@ class Dem:
         """An unversioned demand answer. Even a cached 404 can affect a ground filter or an ancestor choice."""
         if kind in SPECULATIVE + ("predownload",):
             raise Unpinned(f"no pinned Mapterhorn tile for {self.release}", url, netfetch.host_of(url))
-        self._partial()
+        if revisit.endpoint_session():
+            # (tq187: the archives' binding is absent for this whole start, so a retry would read the endpoint again
+            # and fault again, forever: the endpoint is this session's complete source, every item keyed apart by the
+            # switch (revisit.ENDPOINT_ENV); still never on disk, never mirrored)
+            self._local.partial = True
+        else:
+            self._partial()
         with self._lock:
             entry = self._standins.get(mk)
         if entry is not None and time.monotonic() < entry[0]:
@@ -1422,7 +1429,9 @@ class Dem:
         if got is not None:
             self.served.setdefault(key, MAPTERHORN["name"])
             return got
-        claim = self._mirror_claim(key) if MIRROR_MB > 0 else False
+        # (an endpoint session writes no mirror: the mirror is keyed by the pinned release alone, and a tile made from
+        # an ancestor read off the endpoint carries no mark that would keep it out, revisit.endpoint_session)
+        claim = self._mirror_claim(key) if MIRROR_MB > 0 and not revisit.endpoint_session() else False
         if claim is None:               # another process is making it
             end = time.monotonic() + CLAIM_WAIT_S
             while time.monotonic() < end:

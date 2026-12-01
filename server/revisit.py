@@ -450,7 +450,26 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_ROADSYS_TUNNELS",)
+ON_ONLY = ("BNE_ROADSYS_TUNNELS", "BNE_MT_ENDPOINT")
+# The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT=on before any worker starts when the
+# project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
+# invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
+# reads (dem.Dem._endpoint_standin) instead of faulting every build for good, and every item this process keeps is keyed
+# apart as a build switch (code_key, switches_key, plans_switches_key: the plans, facts, tiles, blocks and shared
+# archives' version key), so nothing made on the endpoint is ever found under the pinned release's keys. Frozen at its
+# first read in a process (endpoint_session), and keyed_env reads that frozen value, so a process's keys and its
+# elevation reader always agree.
+ENDPOINT_ENV = "BNE_MT_ENDPOINT"
+_endpoint = []
+_endpoint_lock = threading.Lock()       # (not _lock: code_key and _switch_keys call keyed_env holding it)
+
+
+def endpoint_session():
+    """Does this process read Mapterhorn's live endpoint as complete tiles, its items keyed apart (ENDPOINT_ENV)?"""
+    with _endpoint_lock:
+        if not _endpoint:
+            _endpoint.append(switch_on(ENDPOINT_ENV))
+        return _endpoint[0]
 
 
 def switch_on(name, log=None):
@@ -472,6 +491,8 @@ KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
 
 def keyed_env(k):
     """Is environment variable k part of the build switches' hash (code_key, switches_key)?"""
+    if k == ENDPOINT_ENV:
+        return endpoint_session()
     if k in ON_ONLY:
         return switch_on(k)
     if k in UNKEYED_VALUES:

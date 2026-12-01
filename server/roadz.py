@@ -839,7 +839,9 @@ class RoadZ:
         if not self.dir:
             return None
         import dem
-        return os.path.join(self.dir, f"dem{dem.ELEVATION_ID}-{dem.DECODED_VERSION}-{dem.source_cache_id()}")
+        import revisit
+        ep = "-ep" if revisit.endpoint_session() else ""    # (fitted on the live endpoint's heights: kept apart)
+        return os.path.join(self.dir, f"dem{dem.ELEVATION_ID}-{dem.DECODED_VERSION}-{dem.source_cache_id()}{ep}")
 
     def _path(self, src, key, network=True):
         """The cell's answer file of source src (None: not kept). A German cell's measured decks (dedom.py, through the
