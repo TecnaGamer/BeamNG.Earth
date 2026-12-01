@@ -440,8 +440,10 @@ class DecideTest(unittest.TestCase):
         tr = FakeTransport(script={r"archives\.json": [(200, {"content-type": "text/html"},
                                                          b"<!DOCTYPE html><html><body>app</body></html>", 0.0)]})
         f = netfetch.Fetcher(transport=tr, sleep=lambda s: None)
-        with tempfile.TemporaryDirectory() as root, mock.patch.object(mtarchive, "BINDINGS_URL", None):
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(mtarchive, "BINDINGS_URL", None), \
+                mock.patch.object(netfetch.Fetcher, "_failed") as failed:
             self.assertTrue(mtarchive.endpoint_session(root, f))
+        failed.assert_not_called()      # (no failure of the CDN host's breaker: a missing file; tq187 final review)
         self.assertEqual(len(tr.calls), 1)
         self.assertIn("/dem/mapterhorn/archives.json", tr.calls[0][1])
         tr = FakeTransport(script={r"archives\.json": [(503, {}, b"", 0.0)]})

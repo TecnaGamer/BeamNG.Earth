@@ -145,7 +145,8 @@ def _bindings_body(fetcher):
     if not url.startswith(("https://", "http://")):
         with open(url, "rb") as f:
             return f.read()
-    return fetcher.get(url, kind="demand").body
+    with netfetch.html_missing():    # (the CDN's page for a file it does not have: no host failure, as a 404)
+        return fetcher.get(url, kind="demand").body
 
 
 def endpoint_session(dem_dir, fetcher, offline=False):
