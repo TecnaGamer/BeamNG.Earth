@@ -990,7 +990,7 @@ local mapillaryFile = '/settings/beamngearth-mapillary.json'
 function M.uiMapillaryStatus()
   local ok, data = pcall(jsonReadFile, mapillaryFile)
   if ok and type(data) == 'table' and type(data.token) == 'string' then
-    return data.token ~= '' and 'saved' or 'rules'
+    return #data.token > 0 and #data.token <= 4096 and not data.token:find('[^!-~]') and 'saved' or 'rules'
   end
   return 'default'
 end
