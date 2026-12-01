@@ -727,9 +727,9 @@ fn cos_zenith(i: usize, t: f64) -> f64 {
     let lat = (90.0 - 0.25 * (i / NI) as f64).to_radians();
     let lon = 0.25 * (i % NI) as f64;
     let day = (t / 24.0).rem_euclid(365.2425);
-    let decl = (-23.44f64).to_radians() * (std::f64::consts::TAU / 365.2425 * (day + 10.0)).cos();
+    let decl = (-23.44f64).to_radians() * (std::f64::consts::TAU / 365.2425 * (day + 10.0)).cos(); // det-ok: test-only diagnostic replay, bits never reach an output
     let hour_angle = ((t.rem_euclid(24.0) + lon / 15.0 - 12.0) * 15.0).to_radians();
-    lat.sin() * decl.sin() + lat.cos() * decl.cos() * hour_angle.cos()
+    lat.sin() * decl.sin() + lat.cos() * decl.cos() * hour_angle.cos() // det-ok: test-only diagnostic replay, bits never reach an output
 }
 
 /// Replays one archived cycle's catch-up records f001-f006 (valid H0-5..H0 for H0 = cycle + 6)
@@ -752,7 +752,7 @@ fn real_gfs_catch_up_sequence() {
         .unwrap();
     let h0 = snowpack::h0_parse(&cycle.to_string()).unwrap() + CYCLE_HOURS;
     let weights: Vec<f64> = (0..POINTS)
-        .map(|i| (90.0 - 0.25 * (i / NI) as f64).to_radians().cos())
+        .map(|i| (90.0 - 0.25 * (i / NI) as f64).to_radians().cos()) // det-ok: test-only diagnostic replay, bits never reach an output
         .collect();
     let mut land: Option<Vec<bool>> = None;
     let mut previous: Option<GfsHour> = None;

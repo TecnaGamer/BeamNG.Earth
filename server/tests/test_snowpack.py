@@ -189,7 +189,7 @@ class OffTest(unittest.TestCase):
                          "snowfield=om")
         for spelling in ("snowfield=om", "snowfield"):
             subprocess.run([sys.executable, "-c", "import snowfield; assert snowfield.ON"],
-                           cwd=Path(__file__).resolve().parents[2],
+                           cwd=Path(__file__).resolve().parents[1],
                            env={**os.environ, "BNE_LOCAL_WEATHER": spelling}, check=True)
 
     def test_planning_imports_do_not_load_pack_reader(self):
