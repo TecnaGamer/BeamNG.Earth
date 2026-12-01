@@ -97,6 +97,9 @@ mod levels;
 mod levelrules;
 mod tapers;
 mod islands;
+mod aubuild;
+mod austates;
+mod aulines;
 mod ribbons;
 mod groundpaint;
 mod medians;
@@ -6822,6 +6825,15 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dual_side, m)?)?;
     m.add_function(wrap_pyfunction!(deck_crossings, m)?)?;
     m.add_function(wrap_pyfunction!(point_inside, m)?)?;
+    m.add_function(wrap_pyfunction!(aubuild::rect_hits, m)?)?;
+    m.add_function(wrap_pyfunction!(aubuild::rect_hits_any, m)?)?;
+    m.add_class::<austates::AuStates>()?;
+    m.add_function(wrap_pyfunction!(aubuild::qld_brick_uv, m)?)?;
+    m.add_function(wrap_pyfunction!(aubuild::au_fence_keep, m)?)?;
+    m.add_function(wrap_pyfunction!(aulines::line_dists, m)?)?;
+    m.add_function(wrap_pyfunction!(aulines::lines_clear, m)?)?;
+    m.add_function(wrap_pyfunction!(aulines::line_nearest, m)?)?;
+    m.add_function(wrap_pyfunction!(aulines::segs_min_dist, m)?)?;
     m.add_function(wrap_pyfunction!(geodetic_to_enu, m)?)?;
     m.add_function(wrap_pyfunction!(enu_to_geodetic, m)?)?;
     m.add_function(wrap_pyfunction!(geodetic_to_enu_c, m)?)?;
@@ -8057,6 +8069,12 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (675 and 676 went to deckpieces and meshtrim on dev). snowpack::py::register is the one call at the 655 block above.
     // 681 (680 is claimed by radio-s13a-impl): snowpack.rs v1 replay bindings SnowShard.point / road_levels, the
     // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
-    m.add("VERSION", 681)?;
+    // 682: Australian scenery, one number for the whole branch (the earlier 404-408 claims collided with dev's):
+    // aubuild::rect_hits / rect_hits_any (the AU side fences', carports' and awnings' clearance test), au_fence_keep
+    // (which fence pieces stand clear), qld_brick_uv (the QLD brick sheet per wall); austates::AuStates (the states'
+    // outlines, climate.au_state / in_australia); aulines (line_nearest, segs_min_dist, lines_clear, line_dists:
+    // aurails' / kantstolpar's / warnsigns' distance tests); bld_roof's au / gable options and bld_lid's uv_v (the AU
+    // eaves, rake, gable infill and roof sheet scale); credit_features' veg:nvis
+    m.add("VERSION", 682)?;
     Ok(())
 }

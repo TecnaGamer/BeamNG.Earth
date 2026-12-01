@@ -382,9 +382,9 @@ class AustralianTreesTest(unittest.TestCase):
     def test_group_ids_unchanged_eucalypt_last(self):
         self.assertEqual(veg.GROUPS[:11], ("deciduous", "conifer", "shrub", "rock", "pine_west", "palm", "juniper",
                                            "desert_shrub", "desert_rock", "oak_west", "tropical"))
-        # (the merge with upstream dev: its 25 groups are the Rust kernel's ids; the Australian ones follow them, Python only)
-        self.assertEqual((veg.GROUPS[25], veg.G_EUCALYPT), ("eucalypt", 25))
-        self.assertEqual(veg.GROUPS[26:], ("dry_rainforest", "mallee", "scrub", "mangrove"), "the palettes' groups follow it")
+        # (upstream dev's 26 groups, vine_row last, are the Rust kernel's ids; the Australian ones follow them)
+        self.assertEqual((veg.GROUPS[26], veg.G_EUCALYPT), ("eucalypt", 26))
+        self.assertEqual(veg.GROUPS[27:31], ("dry_rainforest", "mallee", "scrub", "mangrove"), "the palettes' groups follow it")
 
     def test_brisbane_mostly_eucalypt(self):
         for generic, want in ((veg.G_DECIDUOUS, 0.85), (veg.G_CONIFER, 0.85), (veg.G_OAK_WEST, 0.70)):

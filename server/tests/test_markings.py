@@ -413,10 +413,11 @@ class AustraliaPaintTest(unittest.TestCase):
         "tertiary": (S(6.5, "paved", False, "tertiary", False), None),
     }
     # digests of every country's rendered paint (both traffic sides) on the code before the Australian change
-    # upstream dev's own paint (39092fe0, computed there): the AU branch leaves every other country's as it is
-    UNCHANGED = {"US": "67f7c8830295", "CA": "41317c43b6a7", "GB": "0a2bcd23ee03", "IE": "0a2bcd23ee03",
+    # upstream dev's own paint (4a68d03d, computed there): the AU branch leaves every other country's as it is
+    UNCHANGED = {"US": "ac4843fbe008", "CA": "2e1fb101d561", "GB": "0a2bcd23ee03", "IE": "0a2bcd23ee03",
                  "DE": "cbad08c94838", "SE": "bb88c66c0541", "NZ": "e492a5d577be", "FR": "250a4d5f033b",
-                 "JP": "02c8339b6e27", "NL": "734f57cd04b4", "NO": "11ef7fee0730", "BR": "11ef7fee0730"}
+                 "JP": "02c8339b6e27", "NL": "734f57cd04b4", "NO": "8a0d3472e5b2", "BR": "11ef7fee0730",
+                 "HK": "afeb3996645e"}
 
     def digest(self, country):
         h = hashlib.sha1()

@@ -145,7 +145,7 @@ class RegionStyleTest(unittest.TestCase):
                     for k in (0, 1, 2, 3, 5):
                         h.update(np.ascontiguousarray(m[k]).tobytes())
                     h.update(repr((spec.roof_mat, spec.facade, spec.wall, spec.roof)).encode())
-        self.assertEqual(h.hexdigest(), "047ea103a59b555efe3ee2b9f9379e23f7927083a4ef548b1d1cf6fc5ca3f578")
+        self.assertEqual(h.hexdigest(), "f4f2a00790952a53ee0398348d983bdd0b622807ed045216f4602e8900577045")   # upstream dev's own (2026-12-01 rebase, checked there)
 
     def test_other_regions_gables_unchanged(self):
         """build() of buildings outside Queensland (gabled, hipped and flat; brick, wood and plain houses and barns, in
@@ -172,7 +172,7 @@ class RegionStyleTest(unittest.TestCase):
                         h.update(np.ascontiguousarray(m[k]).tobytes())
                     h.update(repr((spec.roof_mat, spec.facade, spec.wall, spec.roof)).encode())
         self.assertEqual(roofs, {"gabled", "hipped", "flat"})
-        self.assertEqual(h.hexdigest(), "1c6c6bf71de62b128d589c3e72783bdaf3d084920e3f84ee3c6058b1f594c967")
+        self.assertEqual(h.hexdigest(), "0b36ea167c3aa6a0a2401a575509d95fc2b85498351d3dd55c86b64f0b60da22")   # upstream dev's own (2026-12-01 rebase, checked there)
 
     @staticmethod
     def gable_ends(m):
@@ -594,7 +594,7 @@ class HighSetTest(unittest.TestCase):
                         h.update(np.ascontiguousarray(m[k]).tobytes())
                     h.update(np.ascontiguousarray(bld.collision_mesh([(spec, 0.0, 2.0)])[0]).tobytes())
                     h.update(repr(bld.collider_boxes([(spec, 0.0, 2.0)], 0.0, 0.0)).encode())
-        self.assertEqual(h.hexdigest(), "49c8b2067f43db59486bc01940218e3f54c10890cdd9883021c39346dec1be17")   # Port Moresby left Australia with the state borders; merge of upstream dev 2026-11-11: the digest is upstream dev's own (checked)
+        self.assertEqual(h.hexdigest(), "3c05a65b3a66d467a79805c613fc468166cfb100dda9a18aebae962b2e474273")   # upstream dev's own (2026-12-01 rebase, checked there)
 
 
 class QldDetailsTest(unittest.TestCase):
