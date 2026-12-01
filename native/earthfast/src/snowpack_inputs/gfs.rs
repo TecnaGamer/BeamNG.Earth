@@ -12,11 +12,13 @@ const OBJECT_MAX: u64 = 1024 * 1024 * 1024;
 pub(super) const NI: usize = 1440;
 pub(super) const NJ: usize = 721;
 const POINTS: usize = NI * NJ;
+const UNIQUE_POINTS: usize = NI * (NJ - 2) + 2;
 const CELLS: usize = NI * (NJ - 1);
 const CYCLE_HOURS: u32 = 6;
+const MAX_CATCH_UP: u32 = 240;
 // H0 comes from the previous cycle. The replay and look-ahead end at H0+41.
 const MAX_LEAD: u8 = 41;
-/// Maximum rejected points or cells per 1,000 of their respective global totals.
+/// Maximum budgeted failures per 1,000 of the global point or cell total.
 /// Allow isolated bad values while refusing hours with widespread missing forcing.
 pub const MAX_BAD_PERMILLE: usize = 1;
 
@@ -48,6 +50,13 @@ pub(super) struct Spec {
     pub grib: [i64; 4],
     pub height: i64,
     pub average: bool,
+}
+
+#[cfg(feature = "snowpack-eccodes")]
+impl Spec {
+    pub fn uses_packing_error(self) -> bool {
+        self.average || matches!(self.name, "LAND" | "RH" | "TCDC")
+    }
 }
 
 const SPECS: [Spec; FIELD_COUNT] = [
@@ -103,7 +112,10 @@ impl GfsRange {
 /// Select (cycle YYYYMMDDHH UTC, lead) for V, given the build cycle H0.
 /// H0 and V are UTC hours since the Unix epoch, as in snowpack::h0_parse.
 pub fn gfs_source_hour(h0: u32, valid: u32) -> Result<(u32, u8), String> {
-    if h0 % CYCLE_HOURS != 0 || valid.saturating_sub(h0) > u32::from(MAX_LEAD) {
+    if h0 % CYCLE_HOURS != 0
+        || valid < h0.saturating_sub(MAX_CATCH_UP)
+        || valid.saturating_sub(h0) > u32::from(MAX_LEAD)
+    {
         return Err("invalid GFS build cycle or valid hour".into());
     }
     let forecast_cycle = if valid > h0 {
@@ -262,10 +274,49 @@ struct Point {
     forcing: Option<Forcing>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Failure {
+    Sea,
+    // A corrupt mask or land point takes precedence when collapsing a pole row.
+    LandOrUnknown,
+}
+
+impl Point {
+    fn failure(&self) -> Option<Failure> {
+        match (self.land, self.forcing.as_ref()) {
+            (Some(false), None) => Some(Failure::Sea),
+            (Some(true), None) | (None, _) => Some(Failure::LandOrUnknown),
+            (Some(_), Some(_)) => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct FailureTally {
+    land_or_unknown: usize,
+    sea: usize,
+}
+
+impl FailureTally {
+    fn add(&mut self, failure: Option<Failure>) {
+        match failure {
+            Some(Failure::LandOrUnknown) => self.land_or_unknown += 1,
+            Some(Failure::Sea) => self.sea += 1,
+            None => {}
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct GfsFailureCounts {
+    /// Budgeted point failures, with each pole counted once.
     pub bad_points: usize,
+    /// Budgeted cell failures, with cells failing solely at a pole counted once per pole.
     pub bad_cells: usize,
+    /// Known sea point failures, with each pole counted once.
+    pub bad_sea_points: usize,
+    /// All-sea cell failures, with cells failing solely at a pole counted once per pole.
+    pub bad_sea_cells: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -282,16 +333,23 @@ pub struct Forcing {
     pub fields: [i32; NF],
 }
 
-fn pack_value(field: usize, value: f64) -> Option<i32> {
+fn clamp_packed(value: f64, lo: f64, hi: f64, error: f64) -> Option<f64> {
+    (lo - error..=hi + error)
+        .contains(&value)
+        .then(|| value.clamp(lo, hi))
+}
+
+fn pack_value(field: usize, value: f64, error: f64) -> Option<i32> {
     if value.is_nan() {
         return (field == snow::F_ZFREEZE).then_some(MISSING);
     }
     let (lo, hi) = snowpack::F_RANGE[field];
     let scale = snowpack::F_SCALE[field];
-    if !(f64::from(lo) / scale..=f64::from(hi) / scale).contains(&value) {
-        return None;
-    }
-    quantize(field, value).ok()
+    quantize(
+        field,
+        clamp_packed(value, f64::from(lo) / scale, f64::from(hi) / scale, error)?,
+    )
+    .ok()
 }
 
 impl GfsHour {
@@ -327,9 +385,12 @@ impl GfsHour {
         };
         let precip = interval(Field::Precip)?;
         let sun = interval(Field::Sun)?;
-        let values = |field| &self.plane(field).expect("required GFS plane").values;
+        let required = |field| self.plane(field).expect("required GFS plane");
+        let land_plane = required(Field::Land);
+        let humidity = required(Field::Humidity);
+        let cloud = required(Field::Cloud);
         let forcing_at = |i: usize| {
-            let at = |field| values(field)[i];
+            let at = |field| required(field).values[i];
             let height = at(Field::Height);
             if !(f64::from(Z_MIN)..=f64::from(Z_MAX)).contains(&height) {
                 return None;
@@ -337,32 +398,33 @@ impl GfsHour {
             let u = at(Field::U);
             let v = at(Field::V);
             let actual = [
-                (snow::F_T2M, at(Field::Air) - 273.15),
-                (snow::F_TD, at(Field::Dew) - 273.15),
-                (snow::F_WIND, (u * u + v * v).sqrt()),
-                (snow::F_TSURF, at(Field::Surface) - 273.15),
-                (snow::F_ZFREEZE, at(Field::Freezing)),
-                (snow::F_DEPTH, at(Field::Depth) * 1000.0),
-                (snow::F_RH, at(Field::Humidity)),
-                (snow::F_CLOUD, at(Field::Cloud)),
-                (snow::F_PRECIP, hourly_mean(precip, i)? * 3600.0),
-                (snow::F_SW, hourly_mean(sun, i)?),
+                (snow::F_T2M, at(Field::Air) - 273.15, 0.0),
+                (snow::F_TD, at(Field::Dew) - 273.15, 0.0),
+                (snow::F_WIND, (u * u + v * v).sqrt(), 0.0),
+                (snow::F_TSURF, at(Field::Surface) - 273.15, 0.0),
+                (snow::F_ZFREEZE, at(Field::Freezing), 0.0),
+                (snow::F_DEPTH, at(Field::Depth) * 1000.0, 0.0),
+                (snow::F_RH, humidity.values[i], humidity.error),
+                (snow::F_CLOUD, cloud.values[i], cloud.error),
+                (snow::F_PRECIP, hourly_mean(precip, i)? * 3600.0, 0.0),
+                (snow::F_SW, hourly_mean(sun, i)?, 0.0),
             ];
             let mut fields = [MISSING; NF];
             // TW and SNOWWE are absent: snow.rs estimates wet bulb and phases the precipitation.
-            for (field, value) in actual {
-                fields[field] = pack_value(field, value)?;
+            for (field, value, error) in actual {
+                fields[field] = pack_value(field, value, error)?;
             }
             Some(Forcing {
                 z_cell: height.round() as i16,
                 fields,
             })
         };
-        let points = values(Field::Land)
+        let points = land_plane
+            .values
             .iter()
             .enumerate()
             .map(|(i, &land)| {
-                let land = (0.0..=1.0).contains(&land).then_some(land >= 0.5);
+                let land = clamp_packed(land, 0.0, 1.0, land_plane.error).map(|v| v >= 0.5);
                 Point {
                     land,
                     forcing: land.and_then(|_| forcing_at(i)),
@@ -399,32 +461,66 @@ fn hourly_mean((current, before, hours): (&Plane, Option<&Plane>, u8), i: usize)
 
 impl GfsGrid {
     fn new(points: Vec<Point>) -> Result<Self, String> {
-        let bad_points = points.iter().filter(|p| p.forcing.is_none()).count();
+        let (north, rest) = points.split_at(NI);
+        let (interior, south) = rest.split_at(rest.len() - NI);
+        let mut point_tally = FailureTally::default();
+        for point in interior {
+            point_tally.add(point.failure());
+        }
+        for pole in [north, south] {
+            point_tally.add(pole.iter().filter_map(Point::failure).max());
+        }
+        let bad_points = point_tally.land_or_unknown;
+        let bad_sea_points = point_tally.sea;
         let mut grid = Self {
             points,
             failures: GfsFailureCounts::default(),
         };
-        let bad_cells = if bad_points == 0 {
-            0
-        } else {
-            (0..NJ - 1)
-                .map(|cj| {
-                    (0..NI)
-                        .filter(|&ci| grid.cell_corners(ci, cj).is_none())
-                        .count()
-                })
-                .sum()
-        };
-        if bad_points * 1000 > POINTS * MAX_BAD_PERMILLE
+        let mut cell_tally = FailureTally::default();
+        if bad_points + bad_sea_points > 0 {
+            for cj in 0..NJ - 1 {
+                let mut pole_failure = None;
+                for ci in 0..NI {
+                    let corners = grid.cell_points(ci, cj);
+                    let is_sea = corners.iter().all(|point| point.land == Some(false));
+                    let failure = |points: &[&Point]| {
+                        points
+                            .iter()
+                            .filter_map(|point| point.failure())
+                            .filter(|&failure| is_sea || failure == Failure::LandOrUnknown)
+                            .max()
+                    };
+                    let all = failure(&corners);
+                    let away_from_pole = match cj {
+                        0 => failure(&corners[2..]),
+                        row if row == NJ - 2 => failure(&corners[..2]),
+                        _ => all,
+                    };
+                    // Count a cell normally if its failure would survive without the pole.
+                    // Collapse the remaining copies of the same pole failure.
+                    if away_from_pole.is_some() {
+                        cell_tally.add(away_from_pole);
+                    } else {
+                        pole_failure = pole_failure.max(all);
+                    }
+                }
+                cell_tally.add(pole_failure);
+            }
+        }
+        let bad_cells = cell_tally.land_or_unknown;
+        let bad_sea_cells = cell_tally.sea;
+        if bad_points * 1000 > UNIQUE_POINTS * MAX_BAD_PERMILLE
             || bad_cells * 1000 > CELLS * MAX_BAD_PERMILLE
         {
             return Err(format!(
-                "{bad_points}/{POINTS} rejected points, {bad_cells}/{CELLS} rejected cells; limit {MAX_BAD_PERMILLE} per 1,000 each"
+                "{bad_points}/{UNIQUE_POINTS} rejected points, {bad_cells}/{CELLS} rejected cells; limit {MAX_BAD_PERMILLE} per 1,000 each ({bad_sea_points} sea points and {bad_sea_cells} sea cells excluded)"
             ));
         }
         grid.failures = GfsFailureCounts {
             bad_points,
             bad_cells,
+            bad_sea_points,
+            bad_sea_cells,
         };
         Ok(grid)
     }
@@ -483,11 +579,15 @@ impl GfsGrid {
         }))
     }
 
-    fn cell_corners(&self, ci: usize, cj: usize) -> Option<(bool, [Option<&Forcing>; 4])> {
+    fn cell_points(&self, ci: usize, cj: usize) -> [&Point; 4] {
         let west = (ci + NI / 2) % NI;
         let east = (west + 1) % NI;
-        let corners = [(cj, west), (cj, east), (cj + 1, west), (cj + 1, east)]
-            .map(|(row, col)| &self.points[row * NI + col]);
+        [(cj, west), (cj, east), (cj + 1, west), (cj + 1, east)]
+            .map(|(row, col)| &self.points[row * NI + col])
+    }
+
+    fn cell_corners(&self, ci: usize, cj: usize) -> Option<(bool, [Option<&Forcing>; 4])> {
+        let corners = self.cell_points(ci, cj);
         if corners.iter().any(|point| point.land.is_none()) {
             return None;
         }

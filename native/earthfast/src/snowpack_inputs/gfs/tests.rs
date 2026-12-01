@@ -59,6 +59,8 @@ fn source_selection_covers_archived_cycles_and_all_lookahead() {
     for lead in 1..=MAX_LEAD {
         assert_eq!(gfs_source_hour(h0, h0 + u32::from(lead)), Ok((CYCLE, lead)));
     }
+    assert_eq!(gfs_source_hour(h0, h0 - 240), Ok((2025122118, 6)));
+    assert!(gfs_source_hour(h0, h0 - 241).is_err());
     assert!(gfs_source_hour(h0, h0 + 42).is_err());
     assert!(gfs_source_hour(h0 + 1, h0 + 1).is_err());
     assert!(gfs_source_hour(h0, 0).is_err());
@@ -176,19 +178,21 @@ fn reference_fixture_quantizes_once_and_checks_ranges() {
 #[test]
 fn invalid_points_are_local_and_counted() {
     let mut hour = fixture_hour(1, 0);
-    hour.planes[Field::Cloud as usize].as_mut().unwrap().values[720] = 100.01;
-    hour.planes[Field::Height as usize].as_mut().unwrap().values[724] = f64::INFINITY;
-    hour.planes[Field::Land as usize].as_mut().unwrap().values[728] = f64::NAN;
+    hour.planes[Field::Cloud as usize].as_mut().unwrap().values[NI + 720] = 100.01;
+    hour.planes[Field::Height as usize].as_mut().unwrap().values[NI + 724] = f64::INFINITY;
+    hour.planes[Field::Land as usize].as_mut().unwrap().values[NI + 728] = f64::NAN;
     hour.planes[Field::Freezing as usize]
         .as_mut()
         .unwrap()
-        .values[732] = f64::NAN;
+        .values[NI + 732] = f64::NAN;
     let grid = hour.quantize(None).unwrap();
     assert_eq!(
         grid.failure_counts(),
         GfsFailureCounts {
-            bad_points: 3,
-            bad_cells: 6
+            bad_points: 2,
+            bad_cells: 8,
+            bad_sea_points: 1,
+            bad_sea_cells: 4,
         }
     );
     for ci in [0, 4, 8] {
@@ -198,13 +202,15 @@ fn invalid_points_are_local_and_counted() {
     assert!(grid.cell(12, 0, 0, 1).unwrap().is_some());
 
     // A corrupt sea reading is ignored in a coastal cell with valid land corners.
-    hour.planes[Field::Cloud as usize].as_mut().unwrap().values[722] = f64::NAN;
+    hour.planes[Field::Cloud as usize].as_mut().unwrap().values[NI + 722] = f64::NAN;
     let grid = hour.quantize(None).unwrap();
     assert_eq!(
         grid.failure_counts(),
         GfsFailureCounts {
-            bad_points: 4,
-            bad_cells: 7
+            bad_points: 2,
+            bad_cells: 8,
+            bad_sea_points: 2,
+            bad_sea_cells: 6,
         }
     );
     assert!(!grid.cell(1, 0, 0, 1).unwrap().unwrap().is_sea);
@@ -212,42 +218,133 @@ fn invalid_points_are_local_and_counted() {
 }
 
 #[test]
-fn bad_point_and_cell_limits_apply_independently() {
-    let sea = Point {
-        land: Some(false),
-        forcing: Some(GOLDEN),
-    };
+fn land_point_and_cell_limits_are_enforced() {
     let land = Point {
         land: Some(true),
-        ..sea
+        forcing: Some(GOLDEN),
     };
-    let bad_sea = Point {
-        land: Some(false),
+    let bad_land = Point {
         forcing: None,
+        ..land
     };
     let cell_limit = CELLS * MAX_BAD_PERMILLE / 1000;
-    let mut points = vec![sea; POINTS];
+    let mut points = vec![land; POINTS];
     for i in 0..cell_limit / 4 {
-        points[NI + 2 * i] = bad_sea;
+        points[NI + 2 * i] = bad_land;
     }
     let mut grid = GfsGrid::new(points).unwrap();
     assert_eq!(grid.failure_counts().bad_cells, cell_limit / 4 * 4);
-    grid.points[NI + 2 * (cell_limit / 4)] = bad_sea;
+    grid.points[NI + 2 * (cell_limit / 4)] = bad_land;
     let error = GfsGrid::new(grid.points).err().unwrap();
     assert!(error.contains(&format!("{}/{}", cell_limit / 4 * 4 + 4, CELLS)));
 
-    let point_limit = POINTS * MAX_BAD_PERMILLE / 1000;
+    let point_limit = UNIQUE_POINTS * MAX_BAD_PERMILLE / 1000;
     let mut points = vec![land; POINTS];
-    // Scatter the bad sea points on alternating columns of two non-adjacent rows.
-    for i in 0..=point_limit {
-        points[(i / (NI / 2)) * 2 * NI + (i % (NI / 2)) * 2] = bad_sea;
-    }
+    points[NI..NI + point_limit + 1].fill(bad_land);
     let error = GfsGrid::new(points).err().unwrap();
     assert!(error.contains(&format!(
-        "{}/{} rejected points, 0/",
-        point_limit + 1,
-        POINTS
+        "{}/{UNIQUE_POINTS} rejected points",
+        point_limit + 1
     )));
+}
+
+#[test]
+fn sea_only_failures_do_not_abort_an_hour() {
+    let mut hour = fixture_hour(1, 0);
+    hour.planes[Field::Land as usize]
+        .as_mut()
+        .unwrap()
+        .values
+        .fill(0.0);
+    hour.planes[Field::Air as usize]
+        .as_mut()
+        .unwrap()
+        .values
+        .fill(f64::NAN);
+    let grid = hour.quantize(None).unwrap();
+    assert_eq!(
+        grid.failure_counts(),
+        GfsFailureCounts {
+            bad_points: 0,
+            bad_cells: 0,
+            bad_sea_points: UNIQUE_POINTS,
+            bad_sea_cells: CELLS,
+        }
+    );
+    assert!(grid.cell(0, 0, 0, 1).unwrap().is_none());
+    assert!(grid.cell(10, 10, 0, 1).unwrap().is_none());
+}
+
+#[test]
+fn bad_poles_are_counted_once_per_row() {
+    let land = Point {
+        land: Some(true),
+        forcing: Some(GOLDEN),
+    };
+    let sea = Point {
+        land: Some(false),
+        ..land
+    };
+    let mut points = vec![land; POINTS];
+    points[..NI].fill(Point {
+        forcing: None,
+        ..land
+    });
+    points[NI + 720] = Point {
+        land: None,
+        forcing: None,
+    };
+    points[POINTS - 2 * NI..POINTS - NI].fill(sea);
+    points[POINTS - NI..].fill(Point {
+        forcing: None,
+        ..sea
+    });
+    let grid = GfsGrid::new(points).unwrap();
+    assert_eq!(
+        grid.failure_counts(),
+        GfsFailureCounts {
+            bad_points: 2,
+            bad_cells: 5,
+            bad_sea_points: 1,
+            bad_sea_cells: 1,
+        }
+    );
+    for ci in [0, 1439] {
+        assert!(grid.cell(ci, 0, 0, 1).unwrap().is_none());
+        assert!(grid.cell(ci, 1, 0, 1).unwrap().is_none());
+        assert!(grid.cell(ci, 719, 0, 1).unwrap().is_none());
+    }
+    assert!(grid.cell(10, 1, 0, 1).unwrap().is_some());
+    assert!(grid.cell(10, 718, 0, 1).unwrap().is_some());
+}
+
+#[test]
+fn bounded_fields_clamp_only_within_packing_error() {
+    let mut hour = fixture_hour(1, 0);
+    let high = NI + 720;
+    let low = high + 1;
+    for (field, bound, rejected) in [
+        (Field::Land, 1.0, high + 2),
+        (Field::Humidity, 100.0, high + 3),
+        (Field::Cloud, 100.0, high + 4),
+    ] {
+        let plane = hour.planes[field as usize].as_mut().unwrap();
+        plane.error = 0.01;
+        plane.values[high] = bound + plane.error;
+        plane.values[low] = -plane.error;
+        plane.values[rejected] = bound + 2.0 * plane.error;
+    }
+    let grid = hour.quantize(None).unwrap();
+    assert_eq!(grid.points[high].land, Some(true));
+    assert_eq!(grid.points[low].land, Some(false));
+    assert_eq!(grid.points[high + 2].land, None);
+    for field in [snow::F_RH, snow::F_CLOUD] {
+        assert_eq!(grid.points[high].forcing.unwrap().fields[field], 100);
+        assert_eq!(grid.points[low].forcing.unwrap().fields[field], 0);
+    }
+    for offset in 2..=4 {
+        assert!(grid.points[high + offset].forcing.is_none());
+    }
 }
 
 #[test]
@@ -373,7 +470,8 @@ fn eccodes_ci_decodes_jpeg2000_fixture() {
     assert_eq!(sha.len(), 64);
     assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
     let sha = std::array::from_fn(|i| u8::from_str_radix(&sha[i * 2..i * 2 + 2], 16).unwrap());
-    // Preset the exact path in the test runner environment, so open need not mutate it.
+    // Run the test binary directly in a clean loader environment. Cargo sets LD_LIBRARY_PATH.
+    // Preset the exact definitions path so open need not mutate the environment.
     let definitions =
         std::env::var_os("ECCODES_DEFINITION_PATH").expect("absolute definitions path");
     let decoder =
@@ -384,6 +482,8 @@ fn eccodes_ci_decodes_jpeg2000_fixture() {
         ranges: 0,
     };
     let hour = fetch_gfs_hour(CYCLE, 1, &mut transport, &decoder, &mut |_| {}).unwrap();
+    decoder.verify_after().unwrap();
+    assert_eq!(decoder.source_hashes().library_sha256, sha);
     let grid = hour.quantize(None).unwrap();
     assert_eq!(grid.cell(0, 0, 18, 12).unwrap().unwrap().forcing, GOLDEN);
 }

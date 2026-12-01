@@ -100,12 +100,24 @@ impl Weather {
         self.gfs_last = Some((cycle, lead, hour));
         let counts = grid.failure_counts();
         eprintln!(
-            "GFS {cycle} f{lead:03}, valid {}: {} bad points, {} bad cells",
+            "GFS {cycle} f{lead:03}, valid {}: {} bad points, {} bad cells ({} sea points, {} sea cells)",
             snowpack::h0_text(valid),
             counts.bad_points,
-            counts.bad_cells
+            counts.bad_cells,
+            counts.bad_sea_points,
+            counts.bad_sea_cells
         );
         Ok(grid)
+    }
+
+    /// After the last GFS decode: recheck the ecCodes definitions (read lazily) and record the shared libraries
+    /// mapped into the process (J2a's provenance API) in the source inventory.
+    pub fn finish(&self, sources: &mut Sources) -> Result<(), String> {
+        self.decoder.verify_after()?;
+        for lib in &self.decoder.source_hashes().shared_libraries {
+            sources.add(&source_key("eccodes_mapped:", &lib.path), lib.sha256)?;
+        }
+        Ok(())
     }
 
     fn fetch(&mut self, cycle: u32, lead: u8, sources: &mut Sources) -> Result<GfsHour, String> {
@@ -262,4 +274,17 @@ fn record(sources: &mut Sources, records: Vec<InputSize>) -> Result<(), String> 
         sources.add(&v.key, v.sha256)?;
     }
     Ok(())
+}
+
+/// A source key for a local path: bytes outside printable ASCII (and '%') percent-encoded.
+fn source_key(prefix: &str, path: &Path) -> String {
+    let mut key = String::from(prefix);
+    for &b in path.as_os_str().as_encoded_bytes() {
+        if b.is_ascii_graphic() && b != b'%' {
+            key.push(char::from(b));
+        } else {
+            key.push_str(&format!("%{b:02X}"));
+        }
+    }
+    key
 }

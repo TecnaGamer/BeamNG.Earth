@@ -7,6 +7,7 @@
 //! encoder writes them as i16 with its wire sentinel. Observations stay discrete.
 //!
 //! ```text
+//! ADAPTER_VERSION: u32
 //! gfs_source_hour(h0: u32, valid: u32) -> Result<(u32, u8), String>
 //! gfs_url(cycle: u32, lead: u8) -> Result<String, String>
 //! gfs_ranges(cycle: u32, lead: u8, idx: &[u8], object_len: u64) -> Result<Vec<GfsRange>, String>
@@ -14,6 +15,8 @@
 //!     definitions_path: &Path) -> Result<Eccodes, String>
 //! Eccodes::library_sha256(&self) -> [u8; 32]
 //! Eccodes::definitions_sha256(&self) -> [u8; 32]
+//! Eccodes::source_hashes(&self) -> &EccodesSourceHashes
+//! Eccodes::verify_after(&self) -> Result<(), String>
 //! fetch_gfs_hour(cycle: u32, lead: u8, http: &mut impl Transport, decoder: &Eccodes,
 //!     log: &mut impl FnMut(InputSize)) -> Result<GfsHour, String>
 //! GfsHour::quantize(&self, previous: Option<&GfsHour>) -> Result<GfsGrid, String>
@@ -33,14 +36,16 @@
 //! ```
 //!
 //! A GFS record at V uses instantaneous fields at V and PRATE/DSWRF means over (V-1,V].
-//! Catch-up uses f001-f006 of each archived cycle. At H0 use f006 of H0-6, then use
+//! Catch-up from H0-240 uses f001-f006 of each archived cycle. At H0 use f006 of H0-6, then use
 //! f001-f041 of H0 for V=H0+1 through H0+41. Call quantize with the preceding
 //! lead from the same cycle when recovering one hour from a multi-hour mean.
 //!
 //! Source cycles are UTC YYYYMMDDHH and dates are YYYYMMDD. The caller derives both
 //! local hour and local month from the valid hour with pinned tzdata. GfsCell adds
 //! an is_sea flag to the forcing; None signals a rejected cell. Report the per-lead
-//! failure counts and include both ecCodes hashes in the manifest sources.
+//! failure counts, including sea-only failures. Use ADAPTER_VERSION in the carry header.
+//! After the last decode, call Eccodes::verify_after and include Eccodes::source_hashes
+//! in the manifest sources.
 //!
 //! Replay freezes the full request keys and body SHA-256s, including the GIBS color
 //! map. Live transport implementations follow the J2c contract below.
@@ -54,7 +59,7 @@ mod gfs;
 mod observations;
 
 #[cfg(feature = "snowpack-eccodes")]
-pub use eccodes::Eccodes;
+pub use eccodes::{Eccodes, EccodesLibraryHash, EccodesSourceHashes};
 #[cfg(feature = "snowpack-eccodes")]
 pub use gfs::fetch_gfs_hour;
 pub use gfs::{
@@ -68,6 +73,9 @@ pub use observations::{
 pub use observations::read_ims_raster;
 
 use sha2::{Digest, Sha256};
+
+/// Version of the input adapter behavior recorded in the builder's carry header.
+pub const ADAPTER_VERSION: u32 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Method {

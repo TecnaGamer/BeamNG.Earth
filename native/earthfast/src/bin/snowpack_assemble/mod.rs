@@ -5,11 +5,13 @@ mod http;
 mod regime;
 mod weather;
 
-use crate::snow::{F_DEPTH, NF, SNOW_LOOKAHEAD};
+use crate::snow::{F_DEPTH, F_HOUR, F_MONTH, MISSING, NF, SNOW_LOOKAHEAD};
 use crate::snowpack::{self, CELLS_X, CELLS_Y, SHARD_CELLS, WINDOW_HOURS};
+use crate::snowpack_inputs::{GfsCell, ADAPTER_VERSION};
 use crate::{
-    carry_check, encode_input, load_prev, ring_dist_to_shard, xy_path, InCell, Input, Obs, Prev,
-    Rd, Wr, CARRY_AFTER, CARRY_MAX, CATCH_MAX, COLD_CATCH, SEED_RING,
+    carry_check, encode_input, fill_gaps, load_prev, ring_dist_to_shard, xy_path, InCell, Input,
+    Obs, Prev, Rd, Rec, Wr, CARRY_AFTER, CARRY_MAX, CATCH_MAX, COLD_CATCH, FILL_HOLD_H,
+    FILL_PERMILLE, REQUIRED, SEED_RING,
 };
 use clock::Clock;
 use ground::{Coord, Ground};
@@ -152,7 +154,7 @@ impl Previous {
         let path = xy_path(&self.dir, x, y, "bsc");
         let bytes = pinned(&path, CARRY_MAX, &snowpack::hex(&want))?;
         sources.add(&format!("carry/{x}/{y}.bsc"), want)?;
-        match carry_check(&bytes, ground) {
+        match carry_check(&bytes, ground, ADAPTER_VERSION) {
             Ok(start) if start == hour => Ok(Some(start)),
             Ok(_) => Err(format!(
                 "carry {x}/{y} hour differs from its last good build"
@@ -165,12 +167,42 @@ impl Previous {
     }
 }
 
+/// Why a cell-hour is a gap, indexed by `Gap as usize` in `Site::gaps` and filled-cells.txt.
+#[derive(Clone, Copy)]
+enum Gap {
+    /// J2a returned None, or a record without a required field.
+    Missing,
+    /// The record's z_cell differs from the cell's reference orography.
+    Orography,
+    /// The record's is_sea differs from the cell's reference.
+    SeaFlag,
+}
+
 struct Site {
     ci: u16,
     cj: u16,
     zone: usize,
+    /// The cell's orography and sea flag: from H0's f001, or the first valid record when that hour is a gap.
     z: Option<i16>,
-    rejected: Option<(u32, &'static str)>,
+    sea: Option<bool>,
+    /// The last valid record in the ascending pass (it bounds a hold, so a gap without one fetches neighbours).
+    last_ok: Option<u32>,
+    /// Gaps in the cell's window (start .. end), by cause; fill_gaps fills each of them.
+    gaps: [u32; 3],
+}
+
+impl Site {
+    fn new(ci: u16, cj: u16, zone: usize) -> Self {
+        Self {
+            ci,
+            cj,
+            zone,
+            z: None,
+            sea: None,
+            last_ok: None,
+            gaps: [0; 3],
+        }
+    }
 }
 
 struct Plan {
@@ -179,6 +211,14 @@ struct Plan {
     sites: Range<usize>,
     start: u32,
     warm: bool,
+}
+
+impl Plan {
+    /// The first hour read for this shard: up to FILL_HOLD_H hours before its start, so that a gap at the start can
+    /// hold an earlier record (J2b "Gaps"), never before the oldest hour J2a serves (`floor`, H0 - 240).
+    fn first(&self, floor: u32) -> u32 {
+        self.start.saturating_sub(FILL_HOLD_H as u32).max(floor)
+    }
 }
 
 struct Layout {
@@ -213,13 +253,7 @@ impl Layout {
             let first = layout.sites.len();
             for c in cells {
                 layout.by_coord.insert((c.cj, c.ci), layout.sites.len());
-                layout.sites.push(Site {
-                    ci: c.ci,
-                    cj: c.cj,
-                    zone: clock.zone(c.ci, c.cj),
-                    z: None,
-                    rejected: None,
-                });
+                layout.sites.push(Site::new(c.ci, c.cj, clock.zone(c.ci, c.cj)));
             }
             layout.plans.push(Plan {
                 x,
@@ -250,7 +284,8 @@ impl Layout {
                 debug_assert!(ring_dist_to_shard(ci, cj, plan.x, plan.y) <= SEED_RING);
                 if let Some(&idx) = self.by_coord.get(&(cj, ci)) {
                     let site = &self.sites[idx];
-                    if let (None, Some(z), Some(d)) = (site.rejected, site.z, depth[idx]) {
+                    // A halo cell whose record at this start is a gap seeds nothing.
+                    if let (Some(z), Some(d)) = (site.z, depth[idx]) {
                         seeds.push((ci, cj, z, d));
                     }
                 }
@@ -263,23 +298,42 @@ impl Layout {
 
 const RECORD_BYTES: usize = NF * 2;
 
+/// One cell's series from its plan's first hour: the records (None: a gap) and the local clock at every hour.
+struct Series {
+    own: Vec<Option<Rec>>,
+    clock: Vec<(i32, i32)>,
+}
+
+/// A record is valid when J2a returned one with every required field (a gap otherwise).
+fn usable(value: Option<GfsCell>) -> Option<GfsCell> {
+    value.filter(|v| REQUIRED.iter().all(|&f| v.forcing.fields[f] != MISSING))
+}
+
 struct ForcingSpool {
     file: File,
     start: u32,
     end: u32,
+    /// The oldest hour J2a serves (H0 - 240): no plan reads before it.
+    floor: u32,
     sites: usize,
     depths: BTreeMap<u32, Vec<Option<i32>>>,
+    /// The valid ring-1 neighbour records at a gap with no record to hold, by (site, hour). fill_gaps reads a
+    /// neighbour only at such an hour, so the other hours stay None in the series it gets.
+    neighbours: BTreeMap<(usize, u32), Vec<Rec>>,
 }
 
 impl ForcingSpool {
-    fn new(file: File, layout: &Layout, end: u32) -> Self {
+    fn new(file: File, layout: &Layout, floor: u32, end: u32) -> Self {
         let depths: BTreeMap<_, _> = layout.plans.iter().map(|p| (p.start, Vec::new())).collect();
+        let start = layout.plans.iter().map(|p| p.first(floor)).min().unwrap();
         Self {
             file,
-            start: *depths.keys().next().unwrap(),
+            start,
             end,
+            floor,
             sites: layout.sites.len(),
             depths,
+            neighbours: BTreeMap::new(),
         }
     }
 
@@ -287,18 +341,16 @@ impl ForcingSpool {
         (u64::from(valid - self.start) * self.sites as u64 + site as u64) * RECORD_BYTES as u64
     }
 
+    /// Spools hour `valid`. A gap (no record, or orography or sea flag changed from the cell's reference) is spooled
+    /// as MISSING fields with the cell's local clock and filled later by fill_gaps; no cell is ever dropped.
+    /// The reference hour comes first, then the hours in ascending order.
     fn ingest(
         &mut self,
         layout: &mut Layout,
         reference: u32,
         valid: u32,
         local: &[(u8, u8)],
-        mut cell: impl FnMut(
-            u16,
-            u16,
-            u8,
-            u8,
-        ) -> Result<Option<crate::snowpack_inputs::GfsCell>, String>,
+        mut cell: impl FnMut(u16, u16, u8, u8) -> Result<Option<GfsCell>, String>,
     ) -> Result<(), String> {
         let mut row = Wr(Vec::with_capacity(self.sites * RECORD_BYTES));
         let mut seeds = self
@@ -306,30 +358,61 @@ impl ForcingSpool {
             .contains_key(&valid)
             .then(|| vec![None; self.sites]);
         for p in &layout.plans {
+            let needed = valid >= p.first(self.floor);
             for idx in p.sites.clone() {
                 let s = &mut layout.sites[idx];
-                let mut fields = [crate::MISSING; NF];
-                let needed = valid >= p.start;
-                if s.rejected.is_none() && (needed || seeds.is_some()) {
+                let mut fields = [MISSING; NF];
+                if needed || seeds.is_some() {
                     let (hour, month) = local[s.zone];
-                    let value = cell(s.ci, s.cj, hour, month)?;
-                    if valid == reference {
-                        s.z = value.as_ref().map(|v| v.forcing.z_cell);
+                    let value = usable(cell(s.ci, s.cj, hour, month)?);
+                    if let (Some(v), true, None) = (&value, needed, s.z) {
+                        s.z = Some(v.forcing.z_cell);
+                        s.sea = Some(v.is_sea);
                     }
-                    match value {
-                        Some(v) if Some(v.forcing.z_cell) == s.z => {
+                    let gap = match &value {
+                        None => Some(Gap::Missing),
+                        Some(v) if Some(v.forcing.z_cell) != s.z => Some(Gap::Orography),
+                        Some(v) if Some(v.is_sea) != s.sea => Some(Gap::SeaFlag),
+                        Some(_) => None,
+                    };
+                    match (gap, value) {
+                        (None, Some(v)) => {
                             fields = v.forcing.fields;
                             if let Some(depths) = &mut seeds {
                                 depths[idx] = Some(fields[F_DEPTH]);
                             }
+                            if needed && valid != reference {
+                                s.last_ok = Some(valid);
+                            }
                         }
-                        _ if needed => {
-                            let reason = if value.is_some() {
-                                "orography_differs_from_h0"
-                            } else {
-                                "missing_gfs_cell"
-                            };
-                            s.rejected = Some((valid, reason));
+                        (Some(why), _) if needed => {
+                            fields[F_HOUR] = i32::from(hour);
+                            fields[F_MONTH] = i32::from(month);
+                            if valid >= p.start {
+                                s.gaps[why as usize] += 1;
+                            }
+                            // The reference hour is out of order: last_ok does not bound it.
+                            let held = valid != reference
+                                && s.last_ok.is_some_and(|l| valid - l <= FILL_HOLD_H as u32);
+                            if !held {
+                                let mut found = Vec::with_capacity(8);
+                                for dj in [-1i32, 0, 1] {
+                                    let cj = i32::from(s.cj) + dj;
+                                    if !(0..i32::from(CELLS_Y)).contains(&cj) {
+                                        continue;
+                                    }
+                                    for di in [-1i32, 0, 1] {
+                                        if (di, dj) == (0, 0) {
+                                            continue;
+                                        }
+                                        let ci = (i32::from(s.ci) + di).rem_euclid(i32::from(CELLS_X));
+                                        if let Some(v) = usable(cell(ci as u16, cj as u16, hour, month)?) {
+                                            found.push(v.forcing.fields);
+                                        }
+                                    }
+                                }
+                                self.neighbours.insert((idx, valid), found);
+                            }
                         }
                         _ => {}
                     }
@@ -348,13 +431,18 @@ impl ForcingSpool {
         self.file.write_all(&row.0).map_err(io)
     }
 
-    fn records(&mut self, plan: &Plan) -> Result<Vec<Vec<crate::Rec>>, String> {
+    fn records(&mut self, plan: &Plan) -> Result<Vec<Series>, String> {
         let len = plan.sites.len();
+        let first = plan.first(self.floor);
+        let hours = (self.end - first) as usize;
         let mut cells: Vec<_> = (0..len)
-            .map(|_| Vec::with_capacity((self.end - plan.start) as usize))
+            .map(|_| Series {
+                own: Vec::with_capacity(hours),
+                clock: Vec::with_capacity(hours),
+            })
             .collect();
         let mut block = vec![0u8; len * RECORD_BYTES];
-        for valid in plan.start..self.end {
+        for valid in first..self.end {
             self.file
                 .seek(SeekFrom::Start(self.offset(valid, plan.sites.start)))
                 .map_err(io)?;
@@ -365,10 +453,27 @@ impl ForcingSpool {
                 for field in &mut rec {
                     *field = rd.f()?;
                 }
-                c.push(rec);
+                c.clock.push((rec[F_HOUR], rec[F_MONTH]));
+                // A valid record always has its required fields; the spool marks a gap by leaving them MISSING.
+                c.own.push((rec[REQUIRED[0]] != MISSING).then_some(rec));
             }
         }
         Ok(cells)
+    }
+
+    /// The ring-1 neighbour series fill_gaps reads for one cell: Some only at the cell's gaps without a hold.
+    fn neighbour_series(&self, idx: usize, first: u32) -> Vec<Vec<Option<Rec>>> {
+        let len = (self.end - first) as usize;
+        let mut series: Vec<Vec<Option<Rec>>> = Vec::new();
+        for (&(_, valid), found) in self.neighbours.range((idx, first)..(idx, self.end)) {
+            for (k, rec) in found.iter().enumerate() {
+                if series.len() <= k {
+                    series.push(vec![None; len]);
+                }
+                series[k][(valid - first) as usize] = Some(*rec);
+            }
+        }
+        series
     }
 }
 
@@ -392,13 +497,27 @@ fn assemble(
             .open(&spool_path)
             .map_err(io)?,
         &layout,
+        h0 - COLD_CATCH,
         end,
     );
     // Orography is static within a cycle. Use H0's f001 as the reference:
     // the forcing record valid at H0 belongs to the previous cycle's f006.
     let reference = h0 + 1;
+    let mut hours = BTreeMap::new();
     for valid in std::iter::once(reference).chain((spool.start..end).filter(|&v| v != reference)) {
         let grid = weather.grid(h0, valid, sources)?;
+        let c = grid.failure_counts();
+        hours.insert(
+            valid,
+            format!(
+                "{} {} {} {} {}\n",
+                snowpack::h0_text(valid),
+                c.bad_points,
+                c.bad_cells,
+                c.bad_sea_points,
+                c.bad_sea_cells
+            ),
+        );
         spool.ingest(
             &mut layout,
             reference,
@@ -407,10 +526,39 @@ fn assemble(
             |ci, cj, hour, month| grid.cell(ci, cj, hour, month),
         )?;
     }
+    weather.finish(sources)?;
+    atomic(&out.join("gfs-hours.txt"), hours.into_values().collect::<String>().as_bytes())?;
     write_inputs(out, h0, ground, &layout, spool, |cell| {
         weather.observations(cell, sources)
     })?;
     fs::remove_file(spool_path).map_err(io)
+}
+
+/// Per-shard and build totals of the fills, in J2b's stats terms.
+#[derive(Default)]
+struct FillStats {
+    cells: u64,
+    cell_records: u64,
+    filled: u64,
+    filled_cells: u64,
+    sea_forcing: u64,
+}
+
+impl FillStats {
+    fn add(&mut self, o: &FillStats) {
+        self.cells += o.cells;
+        self.cell_records += o.cell_records;
+        self.filled += o.filled;
+        self.filled_cells += o.filled_cells;
+        self.sea_forcing += o.sea_forcing;
+    }
+
+    fn line(&self, name: &str) -> String {
+        format!(
+            "{name} {} {} {} {} {}\n",
+            self.cells, self.cell_records, self.filled, self.filled_cells, self.sea_forcing
+        )
+    }
 }
 
 fn write_inputs(
@@ -423,7 +571,9 @@ fn write_inputs(
 ) -> Result<(), String> {
     let mut expected = String::new();
     let mut decisions = String::new();
-    let mut rejected = String::new();
+    let mut stats = String::from("# x y cells cell_records filled filled_cells sea_forcing\n");
+    let mut fills = String::from("# ci cj filled missing_gfs_cell orography_differs sea_flag_differs\n");
+    let mut total = FillStats::default();
     for p in &layout.plans {
         let (x, y) = (p.x, p.y);
         let mut input = Input {
@@ -432,36 +582,52 @@ fn write_inputs(
             h0,
             hours: WINDOW_HOURS,
             start: p.start,
+            adapter: ADAPTER_VERSION,
             ground: ground.id.clone(),
             seeds: layout.seeds(p, &spool.depths[&p.start]),
             cells: Vec::new(),
         };
+        let first = p.first(spool.floor);
+        let lead = (p.start - first) as usize;
+        let mut shard = FillStats::default();
         let records = spool.records(p)?;
-        for ((idx, cell), forcing) in p.sites.clone().zip(ground.shard(x, y)?).zip(records) {
+        for ((idx, cell), series) in p.sites.clone().zip(ground.shard(x, y)?).zip(records) {
             let site = &layout.sites[idx];
-            if let Some((valid, why)) = site.rejected {
-                rejected.push_str(&format!(
-                    "{} {} {} {why}\n",
-                    site.ci,
-                    site.cj,
-                    snowpack::h0_text(valid)
-                ));
-                continue;
-            }
-            let (today, before, clear, clear_layer) = observations(&cell)?;
             let (ci, cj) = (cell.ci, cell.cj);
+            let at = || format!("shard {x}/{y} cell ({ci},{cj})");
+            let (Some(z_cell), Some(sea)) = (site.z, site.sea) else {
+                return Err(format!("{}: no valid GFS record in its window", at()));
+            };
+            let nb = spool.neighbour_series(idx, first);
+            let (forcing, filled) = fill_gaps(&series.own, &nb, &series.clock, lead)
+                .map_err(|e| format!("{}: {e}", at()))?;
+            if u32::from(filled) != site.gaps.iter().sum::<u32>() {
+                return Err(format!("{}: {filled} records filled, {:?} gaps spooled", at(), site.gaps));
+            }
+            if filled > 0 {
+                let [missing, orography, sea_flag] = site.gaps;
+                fills.push_str(&format!("{ci} {cj} {filled} {missing} {orography} {sea_flag}\n"));
+            }
+            shard.cells += 1;
+            shard.cell_records += forcing.len() as u64;
+            shard.filled += u64::from(filled);
+            shard.filled_cells += u64::from(filled > 0);
+            shard.sea_forcing += u64::from(sea);
+            let (today, before, clear, clear_layer) = observations(&cell)?;
             let regime = regime::TABLE[usize::from(cj) * usize::from(CELLS_X) + usize::from(ci)];
             input.cells.push(InCell {
                 ci,
                 cj,
-                z_cell: site.z.unwrap(),
+                z_cell,
                 zmin: cell.zmin,
                 zmax: cell.zmax,
                 regime,
+                clear_layer,
+                sea,
+                filled,
                 today,
                 before,
                 clear,
-                clear_layer,
                 forcing,
             });
         }
@@ -475,10 +641,21 @@ fn write_inputs(
             if p.warm { "warm" } else { "cold" },
             p.start
         ));
+        stats.push_str(&shard.line(&format!("{x} {y}")));
+        total.add(&shard);
+    }
+    stats.push_str(&total.line("total -"));
+    // J2b's finish refuses the same build: fail here, before anything is installed.
+    if total.filled * 1000 > FILL_PERMILLE * total.cell_records {
+        return Err(format!(
+            "{} of {} cell-records filled, over {FILL_PERMILLE} permille",
+            total.filled, total.cell_records
+        ));
     }
     atomic(&out.join("expect.txt"), expected.as_bytes())?;
     atomic(&out.join("starts.txt"), decisions.as_bytes())?;
-    atomic(&out.join("rejected-cells.txt"), rejected.as_bytes())
+    atomic(&out.join("forcing-stats.txt"), stats.as_bytes())?;
+    atomic(&out.join("filled-cells.txt"), fills.as_bytes())
 }
 
 struct Stage(PathBuf);
