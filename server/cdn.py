@@ -196,6 +196,15 @@ def lidarz_on(fetcher, cache_dir):
     return got
 
 
+def snowpack_version(fetcher, cache_dir):
+    """The snow pack version enabled by the shared CDN switch."""
+    on = switch(fetcher, cache_dir).get("snowpack")
+    if not isinstance(on, dict) or on.get("enabled") is not True:
+        return None
+    version = on.get("version")
+    return version if isinstance(version, str) else ""
+
+
 def _word_ok(v):
     return isinstance(v, str) and bool(v) and "/" not in v and ".." not in v and v == v.strip()
 

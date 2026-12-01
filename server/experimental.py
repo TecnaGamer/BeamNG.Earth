@@ -90,7 +90,7 @@ FEATURES = (
     ("expLeafCycle", {"BNE_LEAF_CYCLE": "on"}, "expWinter"),              # leafcycle.ON: the trees' leaf cycle (not a key)
     # local weather S1 (snowfield.py): the snow on the ground per 0.25-degree cell by height and aspect, with the
     # satellites' observed snow cover (not a key: the snow photos are keyed by their tables, snowcover.key_parts)
-    ("expLocalSnow", {"BNE_LOCAL_WEATHER": "snowfield"}, "expWinter"),
+    ("expLocalSnow", {"BNE_LOCAL_WEATHER": "snowfield=om"}, "expWinter"),
     # the local road state L1 (roadstate.py): the road skins' snow and the mesh roads' wet look per road geotile, by
     # the tile's own height and aspect (not a key: each skin's levels are in its own key, snowroad.skin_key)
     ("expLocalRoadState", {"BNE_ROAD_STATE": "local"}, "expWinter"),

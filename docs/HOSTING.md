@@ -351,10 +351,14 @@ and physical ranges. Include each land cell with non-default initial road or gro
 modeled or observed snow in the window. A cell with bare ground can still carry road ice.
 When both IMS dates are present they must be consecutive. Observation freshness is a builder input policy.
 
-The J5 reader will replay road state from S and F. Its integration will pass decoded tables to
+The J5 reader replays road state from S and F and passes decoded tables to
 `snowcover.spec_for_box`, whose signature uses the table bytes. A cell without cover contributes the
-existing empty snow key part. J5 will add guards to keep the build ID out of texture keys and snow pack
-data out of plans, cell facts, decision archives and revisit plan keys.
+existing empty snow key part. Snow pack data are independent of plans, cell facts, decision archives and
+revisit plan keys.
+
+For tq 108, budget about 25 edge-cached shard GETs and 5 MB for a cold place's near and far rings.
+The reader prioritizes the anchor shard, typically about 200 kB, and waits up to one second before
+continuing the drive anchor. Late shards invalidate the textures that use their tables.
 
 The separate `snowground/v1` dataset supplies the builder with static cell relief and satellite pixel bands
 and aspects. It is built once per DEM release and is used only during pack production.
