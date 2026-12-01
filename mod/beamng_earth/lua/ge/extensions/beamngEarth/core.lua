@@ -1656,8 +1656,12 @@ local function onMessage(msg)
     end
     -- committed by the distance rule in updateWorld(). A refresh of the block that came while it was unanswered is at
     -- least as new as this answer (a repaint sent before it; the answer can carry the revision it replaced): taken
-    -- instead (Codex stallfix #8: dropped, the older revision was committed)
-    p.ready, p.msg, p.refresh = true, p.refresh or msg, nil
+    -- instead (Codex stallfix #8: dropped, the older revision was committed). With tickets (the server's delivery
+    -- order) only a refresh delivered after the answer is newer: an answer that carries a later repaint is taken (tq187
+    -- final review #5: the refresh's revision, replaced meanwhile, was committed)
+    local r = p.refresh
+    if r and r.terrainTicket and msg.terrainTicket and r.terrainTicket <= msg.terrainTicket then r = nil end
+    p.ready, p.msg, p.refresh = true, r or msg, nil
     if p.sentAt then st.terrainLatency = st.clock - p.sentAt; pcall(M._psum.mod.block, st.terrainLatency) end
     st.terrainErrorAt = nil
   elseif t == 'terrain_refresh' then

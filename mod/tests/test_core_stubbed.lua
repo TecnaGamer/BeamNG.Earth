@@ -754,11 +754,28 @@ veh.pos = vec3(rs.cx + 320, rs.cy, 1200)
 veh.vel = vec3(20, 0, 0)
 T.check(pumpUntil(function() return last('prepare_terrain').anchorId == 6 end, 10), 'mesh: terrain-follow prepares')
 local pt6 = last('prepare_terrain')
-serverSend({ type = 'terrain_ready', requestId = pt6.requestId, anchorId = 6, cx = pt6.cx, cy = pt6.cy,
+-- tq187 final review #5: a refresh of the block kept for the request (ticket 41), then the answer delivered after it
+-- (ticket 42: it carries a later repaint the server swapped in meanwhile, the refresh's revision retired): the refresh's
+-- files are held while it waits (the release sweep freed them: the server deleted them), and the answer is committed, not the older refresh
+local function held(ticket)       -- (the tickets a hello would report held: terrainfiles.using)
+  for _, t in ipairs(core._terrainFiles.snapshot(core._state(), { head = 1, q = {} }, 's2', require('beamngEarth/terrain'))) do
+    if t == ticket then return true end
+  end
+  return false
+end
+serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 41,
+  heightmap = '/temp/beamngEarth/s2/hm_6r.png', size = 1024, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+frames(40)
+T.check(core._state().terrainPending.refresh and core._state().terrainPending.refresh.terrainTicket == 41
+  and held(41), 'a refresh kept for the request: its ticket held meanwhile')
+serverSend({ type = 'terrain_ready', requestId = pt6.requestId, anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 42,
   heightmap = '/temp/beamngEarth/s2/hm_6b.png', size = 1024, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64 })
 frames(5)
 veh.pos = vec3(rs.cx + 460, rs.cy, 1200)
 T.check(pumpUntil(function() return calls.importMaps == imp6 + 1 end, 100), 'mesh: commit without far tiles live (no gating)')
+T.check(tb.lastImport.path == '/temp/beamngEarth/s2/hm_6b.png',
+  'an answer delivered after the kept refresh (a newer ticket) is committed, not the refresh')
+T.check(not held(41) and held(42), '... the refresh not taken is held no more, the answer is')
 T.check(tb.renderEnabled == false and calls.setRenderEnabled > renderCalls, 'mesh: render disabled again after the follow commit')
 -- protocol-4 far tiles with satellite imagery: per-tile Material, attribution line
 local satName = 'bngEarthSat_6_1_9_0'
