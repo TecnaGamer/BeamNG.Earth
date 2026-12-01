@@ -40,12 +40,12 @@ def north(lonlat):
     return float(enu(np.array([lonlat[1]]), np.array([lonlat[0]]))[1][0])
 
 
-def provider(feats, surface, dsm=None):
+def provider(feats, surface, dsm=None, cache_dir=None):
     """A RoadZ over the map layer feats whose DSM is surface(north m) on the road (6 m either side of east 0) and the
-    DTM beside it, the DTM flat (dsm(x, y): the DSM itself)."""
+    DTM beside it, the DTM flat (dsm(x, y): the DSM itself); its cells kept under cache_dir."""
     md = FakeMDem(DTM)
     md.cell = lambda key, **_kw: SimpleNamespace(layers={"roads": feats})
-    rz = roadz.RoadZ(None, object(), md)
+    rz = roadz.RoadZ(cache_dir, object(), md)
 
     if dsm is None:
         def dsm(x, y):
@@ -67,7 +67,7 @@ class StretchTest(unittest.TestCase):
     def gaps(self, lines, surface, flags=((0, "is_bridge", 0.0, 1.0),), levels=(), dsm=None):
         f = features(lines, ["motorway"] * len(lines), flags=list(flags), levels=list(levels),
                      ids=[f"p{i}" for i in range(len(lines))])
-        self.rows, gaps, self.appr, self.decks = provider(f, surface, dsm)._hk_gaps(KEY)
+        self.rows, gaps, self.appr, self.decks, _ident = provider(f, surface, dsm)._hk_gaps(KEY)
         return gaps
 
     def test_untagged_pieces_in_a_row(self):
@@ -309,7 +309,7 @@ class StretchTest(unittest.TestCase):
                      ["motorway", "service"] + ["motorway"] * len(viaducts),
                      flags=[(0, "is_bridge", 0.0, 1.0)] + [(2 + i, "is_bridge", 0.0, 1.0) for i in range(len(viaducts))],
                      ids=[f"p{i}" for i in range(2 + len(viaducts))])
-        self.rows, gaps, self.appr, self.decks = provider(f, None, dsm)._hk_gaps(KEY)
+        self.rows, gaps, self.appr, self.decks, _ident = provider(f, None, dsm)._hk_gaps(KEY)
         return {fid for fid, _a, _b in gaps}
 
     def test_a_viaduct_over_the_piece_is_not_its_surface(self):
@@ -837,13 +837,195 @@ class HKCellFilesTest(unittest.TestCase):
             rz = roadz.RoadZ(d, object(), FakeMDem(DTM))
             p = rz._path("hk", KEY)
             os.makedirs(os.path.dirname(p))
-            roadz.Lines.build([(lonlat, np.full(len(y), DTM), 0, "", "")]).save(p)
+            kept = roadz.Lines.build([(lonlat, np.full(len(y), DTM), 0, "", "")])
+            kept.hkid = roadz._hk_identity(KEY, [], [], [])     # (no map: no bridge parts, no candidates)
+            kept.save(p)
             with open(p + ".gaps.json", "w", encoding="utf-8") as fh:
                 fh.write("[]")
             with mock.patch("cache.touch_once") as touch:
                 got = rz.lines("hk", KEY)
             self.assertEqual(len(got), 1)
             self.assertEqual(sorted(c.args[0] for c in touch.call_args_list), [p, p + ".gaps.json"])
+
+
+
+@unittest.skipUnless(NATIVE, "earthfast 107")
+class KeptCellIdentityTest(unittest.TestCase):
+    """A Hong Kong cell kept on disk is taken again only while this server's map gives its measurement the same inputs
+    (the bridge parts, every round's candidates, the covered roads: as lidarz.kept_ok's inputs digest) and the
+    stretches' switch is the one it was built with (its own folder, as "lidar-nogaps"); else it is measured again."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        for p in (mock.patch.object(roadz.hkdtm, "grid", enu), mock.patch.object(roadz.hklidar, "arcgis",
+                                                                                   lambda *a, **k: [])):
+            p.start()
+            self.addCleanup(p.stop)
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+
+    def start(self, ids=("p0", "p1"), flags=((0, "is_bridge", 0.0, 1.0),)):
+        """A server's start on the kept cells, its map (a viaduct p0 going on 60 m as the ground piece p1): its RoadZ."""
+        f = features([[(0, -100), (0, 0)], [(0, 0), (0, 60)]], ["motorway"] * 2, flags=list(flags), ids=list(ids))
+        return provider(f, lambda y: np.full(len(y), DTM + 8.0), cache_dir=self.dir)
+
+    def stretches(self, **kw):
+        return [g[0] for g in self.start(**kw).lines("hk", KEY).gaps]
+
+    def test_kept_while_the_map_gives_the_same(self):
+        self.assertEqual(self.stretches(), ["p1"])
+        with mock.patch.object(roadz.RoadZ, "_hk_gaps", side_effect=AssertionError("measured again")):
+            self.assertEqual(self.stretches(), ["p1"], "read from disk")
+
+    def test_map_release_with_other_ids(self):
+        self.assertEqual(self.stretches(), ["p1"])
+        self.assertEqual(self.stretches(ids=("p0", "q1")), ["q1"], "the new release's piece, not the old one's")
+
+    def test_map_release_tagging_the_piece(self):
+        self.assertEqual(self.stretches(), ["p1"])
+        self.assertEqual(self.stretches(flags=((0, "is_bridge", 0.0, 1.0), (1, "is_bridge", 0.0, 1.0))), [],
+                         "a bridge part now: no stretch on it")
+
+    def test_stretches_switched_on_after_a_run_without(self):
+        with mock.patch.object(roads, "LIDAR_GAPS_ON", False):
+            self.assertEqual(self.stretches(), [])
+        self.assertEqual(self.stretches(), ["p1"])
+        with mock.patch.object(roads, "LIDAR_GAPS_ON", False), \
+                mock.patch.object(roadz.RoadZ, "_hk_gaps", side_effect=AssertionError("measured again")):
+            self.assertEqual(self.stretches(), [], "the cell built without them, kept apart")
+
+    def test_a_planning_process_leaves_a_stale_cell_to_the_prefetch(self):
+        self.stretches()
+        with mock.patch.object(roadz, "prefetched", lambda: True), \
+                mock.patch.object(roadz.RoadZ, "_want") as want, \
+                mock.patch.object(roadz.RoadZ, "_hk_gaps", side_effect=AssertionError("measured here")):
+            self.assertIsNone(self.start(ids=("p0", "q1")).lines("hk", KEY), "no stretches of the old map")
+        want.assert_called_once()
+
+
+class BakedFactsTest(unittest.TestCase):
+    """A baked pack's facts (bakepack.py) are made with Hong Kong's sources off (bakepack.CELL_SCOPED: the switches a
+    pack is matched on leave them out): a Hong Kong cell's level ranges there are the rule's, without its stretches.
+    They are not read with the sources on, as a pack's plans are not (plancache._baked)."""
+
+    def setUp(self):
+        import shutil
+        import tempfile
+        self.old = (revisit.CACHE_DIR, revisit.ON)
+        self.dir = tempfile.mkdtemp()
+        revisit.CACHE_DIR, revisit.ON = self.dir, True
+        roads._FACTS_MEM.clear()
+
+        def done():
+            revisit.CACHE_DIR, revisit.ON = self.old
+            roads._FACTS_MEM.clear()
+            shutil.rmtree(self.dir, True)
+        self.addCleanup(done)
+
+    def baked(self, cell):
+        """A layer of cell whose rule-only level ranges a pack holds."""
+        import json
+        import bakepack
+        os.makedirs(os.path.join(self.dir, bakepack.SUBDIR), exist_ok=True)
+        w = bakepack.Writer(os.path.join(self.dir, bakepack.SUBDIR, cell.replace("/", "_") + bakepack.SUFFIX))
+        w.add(bakepack.facts_key("ranges", None, cell), b'{"rule": true}')
+        w.close({"bake_format": bakepack.BAKE_FORMAT, "facts_format": roads.FACTS_FORMAT, "versions": {},
+                 "switches": bakepack.switches()})
+        f = SimpleNamespace()
+        f.__dict__["_bnge_cell"] = (cell, "roads", json.dumps({}))
+        return f
+
+    def test_hong_kong_cell_with_its_sources_on(self):
+        f = self.baked("14/13389/7144")
+        with mock.patch.object(roadz, "ON", True), mock.patch.object(roadz, "HK_ON", True):
+            self.assertIsNone(roads._facts_load(f, "ranges", None))
+
+    def test_hong_kong_cell_with_its_sources_off(self):
+        f = self.baked("14/13389/7144")
+        with mock.patch.object(roadz, "HK_ON", False), mock.patch.object(roadz.hkdtm, "ON", False):
+            self.assertEqual(roads._facts_load(f, "ranges", None), {"rule": True}, "as the pack was made")
+
+    def test_cell_elsewhere(self):
+        f = self.baked("14/8000/5000")
+        with mock.patch.object(roadz, "ON", True), mock.patch.object(roadz, "HK_ON", True):
+            self.assertEqual(roads._facts_load(f, "ranges", None), {"rule": True})
+
+
+@unittest.skipUnless(NATIVE, "earthfast 107")
+class ChainAcrossCellsTest(unittest.TestCase):
+    """Two cells: a viaduct b0 ends in the north cell and goes on as the ground pieces p1 (in that cell) and p2, which
+    starts in the south cell (its home: its level ranges are made there) and ends at p1's end. The north cell's answer
+    holds the chained stretch on p2; the south cell's roads layer holds p2 alone, no bridge, so none of its candidates
+    leads to the north cell. A road r0 goes from the south cell into the east one, which has no bridge."""
+
+    def setUp(self):
+        self.old = (roadz.PROVIDER, os.environ.pop("BNGE_PLAN_RUN", None), revisit.CACHE_DIR)
+        revisit.CACHE_DIR = None
+        roads._FACTS_MEM.clear()
+        p = mock.patch.object(roadz, "sources_at", lambda lat, lon, lidar=None: ["hk"])
+        p.start()
+        self.addCleanup(p.stop)
+        lon0, lat0, lon1, lat1 = KEY.bounds()
+        self.edge = (lat1 - LAT) * 111320.0             # (north m of the cells' edge: test_roads' M_LAT)
+        self.east = (lon1 - LON) * 111320.0 * np.cos(np.radians(LAT))
+        self.north = mapcells.CellKey(KEY.z, KEY.x, KEY.y - 1)
+        self.side = mapcells.CellKey(KEY.z, KEY.x + 1, KEY.y)
+
+    def tearDown(self):
+        roadz.PROVIDER, run, revisit.CACHE_DIR = self.old
+        if run is not None:
+            os.environ["BNGE_PLAN_RUN"] = run
+        roads._FACTS_MEM.clear()
+
+    def layer(self, cell, keep):
+        e = self.edge
+        lines = {"b0": [(0, e + 300), (0, e + 150)], "p1": [(0, e + 150), (0, e + 60)], "p2": [(0, e - 50), (0, e + 60)],
+                 "r0": [(self.east - 80, e - 400), (self.east + 80, e - 400)]}
+        f = features([lines[k] for k in keep], ["motorway"] * len(keep),
+                     flags=[(keep.index("b0"), "is_bridge", 0.0, 1.0)] if "b0" in keep else [], ids=list(keep))
+        f.__dict__["_bnge_cell"] = (str(cell), "roads", "{}")
+        return f
+
+    def ll(self, n):
+        la, lo, _ = FRAME.enu_to_geodetic(np.array([0.0]), np.array([float(n)]), 0.0)
+        return float(lo[0]), float(la[0])
+
+    def south_ranges(self, north_answer, neighbours=None):
+        north, side = self.layer(self.north, ["b0", "p1", "p2"]), self.layer(self.side, ["r0"])
+        south = self.layer(KEY, ["p2", "r0"])
+        south.__dict__["_bnge_neighbours"] = neighbours or (lambda want=None: [north, side])
+        rz = roadz.RoadZ(None, object(), FakeMDem(DTM))
+        rz.enabled, self.asked = True, []
+
+        def gap_answers(keys, src="lidar"):
+            self.asked += [(str(k), src) for k in keys]
+            return {k: north_answer if k == self.north else [] for k in keys}
+        rz.gap_answers = gap_answers
+        roadz.PROVIDER = rz
+        return south, roads.level_ranges(south, 0)
+
+    def test_chained_stretch_found_from_the_cell_without_the_bridge(self):
+        e = self.edge
+        _south, got = self.south_ranges([("p1", self.ll(e + 150), self.ll(e + 60)), ("p2", self.ll(e + 60),
+                                                                                        self.ll(e - 40))])
+        self.assertEqual([k for _a, _b, k in got], ["bridge"], "p2's stretch, from the north cell's answer")
+        self.assertIn((str(self.north), "hk"), self.asked)
+        self.assertNotIn(str(self.side), {k for k, _s in self.asked}, "no bridge there: no stretch can reach r0")
+
+    def test_neighbours_not_read_are_each_asked(self):
+        def unread(want=None):
+            raise OSError("no answer")
+        e = self.edge
+        _south, got = self.south_ranges([("p1", self.ll(e + 150), self.ll(e + 60)), ("p2", self.ll(e + 60),
+                                                                                        self.ll(e - 40))], unread)
+        self.assertEqual([k for _a, _b, k in got], ["bridge"])
+        self.assertIn((str(self.side), "hk"), self.asked)
+
+    def test_north_cell_not_there_in_time_is_the_rule_and_a_fault(self):
+        south, got = self.south_ranges(None)
+        self.assertEqual(got, [])
+        self.assertTrue(south.__dict__.get("_lidar_rule"), "not kept: made again once the north cell is in")
 
 
 if __name__ == "__main__":

@@ -800,19 +800,21 @@ def _facts_baked(feats, kind, extra):
     if cid is None or revisit.CACHE_DIR is None:
         return None
     import bakepack
+    import decisions
+    import roadz
     try:
         versions = json.loads(cid[2])
+        if roadz.hk_cell(decisions._cell_tuple(cid[0])):
+            # (Hong Kong's measured heights: never shared, and the packs are made with them off, bakepack.CELL_SCOPED,
+            # so a pack's level ranges hold none of its stretches; as plancache._baked; review of PR 1449)
+            return None
     except (ValueError, IndexError, TypeError):
         return None
     got = bakepack.find(revisit.CACHE_DIR, bakepack.facts_key(kind, extra, cid[0]),
                         {"bake_format": bakepack.BAKE_FORMAT, "facts_format": FACTS_FORMAT, "versions": versions,
                          "switches": bakepack.switches()})
     if got is None:
-        import decisions        # (the shared decision archives: built by the project's builder, signed, checked)
-        if decisions.enabled():
-            import roadz
-            if roadz.hk_cell(decisions._cell_tuple(cid[0])):
-                return None     # (Hong Kong's measured heights: never shared, roadz.hk_cell)
+        if decisions.enabled():     # (the shared decision archives: built by the project's builder, signed, checked)
             got = decisions.facts(revisit.CACHE_DIR, cid, kind, extra)
             if got is not None:
                 k = _facts_key(feats, kind, extra)      # (kept under this server's own key: read from disk next time)
@@ -1321,19 +1323,23 @@ def _lidar_answers(feats):
                     if LIDAR_GAPS_ON and prov is not None and prov.enabled and cid is not None
                     and hasattr(prov, "gap_answers") else [])
             if srcs:
+                import mapcells
                 cands = lidar_gap_candidates(feats)
-                if cands:
-                    import mapcells
-                    owners = sorted({mapcells.cell_of(float(c[1][0, 1]), float(c[1][0, 0])) for c in cands}, key=str)
-                    fids = {c[0] for c in cands}
-                    for src in srcs:
-                        ans = prov.gap_answers(owners) if src == "lidar" else prov.gap_answers(owners, src)
-                        for _key, gaps in ans.items():
-                            if gaps is None:
-                                st["_lidar_rule"] = True
-                            for fid, a, b in gaps or ():
-                                if fid in fids or src != "lidar":       # (hk: the pieces going on too)
-                                    got.setdefault(fid, []).append((tuple(a), tuple(b)))
+                owners = {mapcells.cell_of(float(c[1][0, 1]), float(c[1][0, 0])) for c in cands}
+                fids = {c[0] for c in cands}
+                for src in srcs:
+                    # (hk: the pieces going on too, and the cells round whose stretches may go on to a road at home
+                    # here though no candidate of this cell's leads there, roadz.hk_chain_owners)
+                    ask = sorted(owners if src == "lidar" else owners | roadz.hk_chain_owners(feats), key=str)
+                    if not ask:
+                        continue
+                    ans = prov.gap_answers(ask) if src == "lidar" else prov.gap_answers(ask, src)
+                    for _key, gaps in ans.items():
+                        if gaps is None:
+                            st["_lidar_rule"] = True
+                        for fid, a, b in gaps or ():
+                            if fid in fids or src != "lidar":
+                                got.setdefault(fid, []).append((tuple(a), tuple(b)))
         except Exception as ex:             # (the rule rather than no ranges)
             log.debug("lidar gaps: %s: %s", type(ex).__name__, ex)
             got = {}
