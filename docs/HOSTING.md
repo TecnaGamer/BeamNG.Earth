@@ -247,7 +247,7 @@ decision blocks (see below).
   once per mirror per Mapterhorn release (8.9 TiB per mirror for release 0.0.13): start with the regions players
   visit; `--merge` keeps the entries still valid for a new release. `Cache-Control`: a day (`max-age=86400`); the
   client reads it again daily.
-- **Endpoint sessions (tq187, tq205b):** the elevation source of a server run is chosen once, at its start, before
+- **Endpoint sessions (tq187, tq205b/tq205c):** the elevation source of a server run is chosen once, at its start, before
   any worker process and any cache key (`dem.start_endpoint_session`), and never changes in the run. The run is an
   *endpoint session* (the live tile endpoint is its complete source of zooms 13 and deeper; no archive or mirror
   is asked; everything it builds is keyed by a random token of that start, so no built item, plan or block is found
@@ -269,11 +269,23 @@ decision blocks (see below).
   a pinned session, as before. A binding on disk older than a day is read again at the start (an endpoint session
   has no archive reader that would refresh it). A binding that gains the archive mid-run changes nothing until the
   next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
-  endpoint for that run (slower first visit there, nothing kept, heights consistent). The other way round is not
-  covered: a pinned session that reaches an unbound archive after its start (another place picked in the level
-  select than the last session's, a teleport, a long drive) still builds short there (the log names the archive:
-  "which this session cannot read"), until the server is started again at that place. **Binding an archive is what
-  ends its players' endpoint sessions**: bind the regions players start in first.
+  endpoint for that run (slower first visit there, nothing kept, heights consistent).
+
+  **Known limitation (tq205c, by decision): the mode is never changed in a run and the server is never restarted to
+  change it.** The start place is a prediction made before the game connects (the server starts before the level
+  select; the prediction is the last session's pick or position). A pinned session whose first place, or a later
+  teleport or long drive, lands in an unbound archive still builds short there for the rest of the run: its zoom 13
+  and deeper reads fault, and the roads wait out the short-retry backoff (`roads.short_retry_s`: 3 s doubling to
+  120 s, tq206) instead of looping. The log names the archive once ("which this session cannot read"; read from
+  the start's binding and file list on disk). The next start whose start place is there is an endpoint session.
+  The reverse (a predicted unbound start whose real first place is bound) is a cold endpoint session for that run.
+
+  **Publishing `archives.json`:** with this rule a published binding decides every start's mode, so republish it
+  only together with bound copies of the archives covering the regions players start in. A binding that covers few
+  regions makes every start outside them an endpoint session (cold, nothing shared or baked, all of zoom 13 and
+  deeper from the live endpoint), and players whose prediction is in a bound region but who pick an unbound one get
+  the short builds above. **Binding an archive is what ends its players' endpoint sessions**: bind the regions
+  players start in first.
   Removing an archive from the file once bound is unsafe for items already kept from it: bump the code key with it.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
 
