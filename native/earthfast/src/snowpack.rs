@@ -291,7 +291,7 @@ fn check_row(v: &[u8; ROW_VALS]) -> Result<(), String> {
     Ok(())
 }
 
-fn check_state(s: &RowState) -> Result<(), String> {
+pub fn check_state(s: &RowState) -> Result<(), String> {
     for g in &s.ground {
         if g.swe < 0 || !(0..=1000).contains(&g.rho) || g.liquid < 0 || !(0..=100_000).contains(&g.albedo)
             || !(0..=STATE_COUNT_MAX).contains(&g.age) || !(0..=STATE_COUNT_MAX).contains(&g.cold)
@@ -376,11 +376,11 @@ pub fn check_cell(c: &Cell, x: u16, y: u16, h0: u32, hours: u16) -> Result<(), S
     Ok(())
 }
 
-fn road_ints(r: &Road) -> [i32; 12] {
+pub fn road_ints(r: &Road) -> [i32; 12] {
     [r.loose, r.edge, r.packed, r.ice, r.water, r.salt, r.frost, r.passes, r.polish, r.since_plow, r.grit, r.banks]
 }
 
-fn road_of(v: [i32; 12]) -> Road {
+pub fn road_of(v: [i32; 12]) -> Road {
     Road { loose: v[0], edge: v[1], packed: v[2], ice: v[3], water: v[4], salt: v[5], frost: v[6], passes: v[7],
            polish: v[8], since_plow: v[9], grit: v[10], banks: v[11] }
 }
@@ -892,7 +892,7 @@ fn shard_inventory(shards: &[ShardRef]) -> String {
     format!("[{}]", sh.join(","))
 }
 
-fn id_for_inventory(h0: u32, shards: &[ShardRef]) -> String {
+pub fn id_for_inventory(h0: u32, shards: &[ShardRef]) -> String {
     let digest = sha256(shard_inventory(shards).as_bytes());
     format!("{}-{}", h0_text(h0), &hex(&digest)[..12])
 }
