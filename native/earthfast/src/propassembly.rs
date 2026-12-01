@@ -171,6 +171,33 @@ pub fn wire_cull<'py>(py: Python<'py>, ends: PyReadonlyArray2<'py, f64>, cut: Py
     out.into_pyarray(py)
 }
 
+/// Decide complete physical spans before tile ownership. Each edge attaches a stable
+/// support to a span. A support can carry several conductors and more than one span.
+#[pyfunction]
+pub fn wire_assembly_cull(mut span_hits: Vec<bool>, edges: Vec<(usize, usize)>,
+                          members: Vec<usize>, member_hits: Vec<bool>) -> PyResult<(Vec<bool>, Vec<bool>)> {
+    // Dense support indices are assigned only to attached supports. Bound both
+    // masks by the input length, including when a caller supplies a bad index.
+    let mut blocked = vec![false; edges.len()];
+    if members.len() != member_hits.len() || members.iter().any(|&i| i >= blocked.len())
+        || edges.iter().any(|&(span, pole)| span >= span_hits.len() || pole >= blocked.len()) {
+        return Err(pyo3::exceptions::PyValueError::new_err("invalid wire assembly indices"));
+    }
+    for (&pole, hit) in members.iter().zip(member_hits) {
+        blocked[pole] |= hit;
+    }
+    for &(span, pole) in &edges {
+        span_hits[span] |= blocked[pole];
+    }
+    let mut used = vec![false; blocked.len()];
+    for (span, pole) in edges {
+        if !span_hits[span] {
+            used[pole] = true;
+        }
+    }
+    Ok((span_hits, members.iter().map(|&pole| !used[pole]).collect()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

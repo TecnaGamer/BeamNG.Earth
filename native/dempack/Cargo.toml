@@ -1,0 +1,20 @@
+[package]
+name = "dempack"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+flate2 = { version = "=1.1.11", default-features = false, features = ["rust_backend"] }
+image-webp = "=0.2.4"
+libm = { version = "=0.2.16", default-features = false }
+serde = { version = "=1.0.229", features = ["derive"] }
+serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+sha2 = "=0.10.9"
+zstd = { version = "=0.13.5", default-features = false, features = ["no_asm"] }
+
+[build-dependencies]
+sha2 = "=0.10.9"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

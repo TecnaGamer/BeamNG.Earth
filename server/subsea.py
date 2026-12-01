@@ -5,6 +5,9 @@ optimization runs in the exact Rust QP core also proposed for carriageways in PR
 """
 import logging
 import math
+import os
+import threading
+from collections import Counter
 
 import numpy as np
 
@@ -13,7 +16,6 @@ import fast
 import dnp
 
 log = logging.getLogger("earthd.roads")
-import os
 
 GRADE = .08                # maximum modeled grade; an engineering bound, not a survey
 # BNE_SUBSEA_RELAX=on: a network whose bounds cannot be met is solved again with the dry ground within a pinned
@@ -23,35 +25,74 @@ RELAX = os.environ.get("BNE_SUBSEA_RELAX", "off").strip().lower() in ("on", "1",
 K = 20.                     # model vertical-curve parameter, metres per percent change in grade
 STEP = 4.
 COVER = 8.
+# (BNE_ROADSYS=surface, roads.UNDERWATER_BOX, t1j's _one_profile) On dry land inside the mapped tunnel the floor's target
+# is a box's height and its soil (roads.MAJOR_LOW_H + roads.ARCH_SOIL_MIN) under the ground: the box (never open,
+# tunnelchain.rs underwater_kinds) then lies under the ground, not in a mound over it (Fort McHenry's floor 1 m under
+# the lots for 100 m at its east portal, the box's vault 4 m over them, 2026-11-26).
+BOX_NEED_M = 5.6
+# (BNE_ROADSYS=surface, _one_profile) Bores side by side held at one floor (earthfast tunnel_twin_hold): near parallel
+# (25 deg), their lines apart by at most their half widths + TWIN_GAP_M (the mesher's twin reach, roads.twin_tunnels:
+# two shoulders and a metre), their solved floors within HOLD_DZ_FULL_M (fully) to HOLD_DZ_OFF_M (not at all: two
+# levels, roads.TWIN_DZ_M), the change eased in over TWIN_EASE_M from each chain's ends, as long as the full hold's
+# changes near that end ask over TWIN_EASE_GRADE (each less TWIN_EASE_GROW per metre from the end).
+TWIN_GAP_M = 3.4
+TWIN_COS = 0.9063077870366499
+TWIN_EASE_M = 40.0
+TWIN_EASE_GRADE = .01
+TWIN_EASE_GROW = .04
+# (t1j, BNE_ROADSYS=surface: the tunnel plan's 4.5) One profile through the portal: each bore's chain is carried on
+# outward along its mapped approach road for APPROACH_M (earthfast tunnel_approach_lines: the ground line passing within
+# APPROACH_JOIN_M of the portal, then the lines going on from its ends within APPROACH_NODE_M and APPROACH_COS of
+# straight on), the road's own surface there (the roads' plans alone: owner.ends) its upper bound, that less
+# APPROACH_CUT_M its lower, its target at APPROACH_W, at APPROACH_W_END over the outermost APPROACH_END_M (where the
+# grading hands the plan back to its own height, grading.APPROACH_BLEND_M). The portal of such an end is no pin: its
+# height is the solve's, the grade continuous through the mouth (the solver's own curve limit, K). The solved approach
+# goes to the grading in place of the ramp kernel, the portal sink and its guard (t1h / t1i: gone, with the portal rows'
+# and the staggered portals' pins). An end with no approach of APPROACH_MIN_M to carry it on stays pinned to its ground,
+# and on its side of the chain nothing of the box is built (tunnel_profile_bounds' old: the floor's bounds and the
+# sections as without roads.UNDERWATER_BOX); a network that cannot be solved so is solved as without it altogether.
+# So a mouth is the one profile's or, exactly, what it was.
+ONE_PROFILE = True
+APPROACH_M = 120.0
+APPROACH_MIN_M = 12.0
+APPROACH_JOIN_M = 2.0
+APPROACH_NODE_M = 1.0
+APPROACH_COS = 0.866
+APPROACH_CUT_M = 4.0
+APPROACH_W = 1.0
+APPROACH_W_END = 20.0
+APPROACH_END_M = 48.0
+# ... on a chain with an approach the dry floor's target is BOX_NEED_M under its ground at APPROACH_W_BOX (no bound from
+# the approach's portal: tunnel_profile_bounds); side-by-side bores are held at one floor inside the tunnel and each
+# approach solved again to its portal as held (_approaches_again; APPROACH_HOLD_M: the ease where that cannot be)
+APPROACH_W_BOX = 1.0
+APPROACH_SLOPE_M = 12.0     # m along an approach its road's surface may not be steeper than GRADE over (else: no approach)
+MID_JOIN_M = 0.5            # m past a bore's half width an end may lie to be a lane joining it inside the tunnel ...
+MID_JOIN_SKIP = 3           # ... its nearest sample at least this many (STEP m each) from the bore's ends
+APPROACH_K = (10., 5.)      # m per %: the curve limits tried after K where the network cannot be solved on it
+APPROACH_HOLD_M = 90.0
+HOLD_ROUNDS = 8             # the hold and the approaches' second solve at most this often, till nothing moves HOLD_DONE_M
+# (the floors apart the hold still makes one, fully / not at all: bores side by side in one row are one level whatever
+# each one's own ground asked (the Burnley Tunnel's west bores solved 1.9 m apart: held by halves, a 5 % ramp inside
+# the mouth); two levels of a stacked tunnel stand a tube's height apart)
+HOLD_DZ_FULL_M = 3.0
+HOLD_DZ_OFF_M = 4.0
+HOLD_DONE_M = 0.001
+PIN_MAX_M = 0.0            # m a portal moves to the line at most (0: all the way; 0.3 m: mouth steps 0.40 -> 0.16 m at Fort
+                            # McHenry W but its lips 34 -> 63, envelope 5 -> 30 m2: the approaches follow a moved portal only half)
 
 
 def node(p):
     return round(float(p[0]), 6), round(float(p[1]), 6)
 
 
-# What a network that cannot be solved for good answers: no floors, the parts' marks as they are (left out whole, as
-# an unsolved one's), and NO revisit.fault: a stub ending in the water, a loop, fewer than two portals, or bounds the
-# solver proves cannot be met. None (the caller faults: nothing built on it is kept) is for a network that may still
-# change: an input missing or short, map cells its resolve did not read, the solver out of time.
+# A complete network with no usable profile is omitted as a whole. The caller faults on None
+# while an input is short, a continuation may still exist, or a solver verdict warrants a retry.
 LEFT_OUT = ({}, {})
-
-# An unsolved network is final only on bounds that cross before the solver runs ("InconsistentBounds") or on Clarabel's
-# strict "PrimalInfeasible" with the bounds' own proof (_proven). Not its "Almost" statuses (reduced tolerances: a
-# numerically troubled solve) nor the dual ones (they prove nothing about the bounds): those stay awaiting (a fault).
-PROOF_M = .01               # m: how far out of a portal's grade reach a bound must be to prove the network infeasible
-
-
-def _proven(lowers, uppers, svals):
-    """Do the bounds prove the network infeasible without the solver: some chain's bound out of reach, by more than
-    PROOF_M, of a portal pinned on that chain at the grade (z_i >= p - GRADE |s_i - s_p| and z_i <= p + GRADE |s_i -
-    s_p| hold for every floor). A plain sum and comparison of the inputs: the same verdict on every platform, whatever
-    the solver's arithmetic. Only a check: a network infeasible for its curves alone is not proven (awaiting)."""
-    for lo, up, s in zip(lowers, uppers, svals):
-        for i in np.flatnonzero(np.isfinite(lo)):
-            reach = GRADE * np.abs(s - s[i])
-            if (lo[i] - reach - up).max() > PROOF_M or (lo - (lo[i] + reach)).max() > PROOF_M:
-                return True
-    return False
+_FINAL_SOLVE_STATUSES = {"InconsistentBounds", "PrimalInfeasible", "MaxIterations", "ConstraintViolation",
+                         "NumericalError", "InsufficientProgress"}
+_failure_counts = Counter()
+_failure_lock = threading.Lock()
 
 
 def _final(owner, points, why):
@@ -85,15 +126,269 @@ def _final(owner, points, why):
     return True
 
 
-def profiles(owner, comp, pool):
+def profiles(owner, comp, pool, ground=None):
+    """(floors, membership), or (floors, membership, approaches, joins, olds) (t1j: _one_profile solved it: the solved
+    approaches per end part, the part ends joined to another bore inside the tunnel, per part its points on a pinned
+    portal's side), LEFT_OUT, or None (awaiting).
+    ground: the network's ground roads ({(fid, "g"): [lines]}, roads.TunnelProfiles._resolve), for the approaches."""
     try:
-        return _profiles(owner, comp, pool)
+        return _profiles(owner, comp, pool, ground)
     except (ValueError, RuntimeError, OSError) as e:
         log.warning("subsea inputs/solver unavailable: %s", e)
         return None
 
 
-def _profiles(owner, comp, pool):
+def _survey(owner, c, s, wet, t, w, upper):
+    """(target, weight, upper) of a chain's samples with a road survey's heights over them (roadz.PROVIDER), else as
+    they are. Surveyed road heights take precedence over an inferred bathymetric bed. Do not infer a survey from OSM."""
+    import roadz
+    provider = roadz.PROVIDER
+    if provider is None or not provider.enabled:
+        return t, w, upper
+    try:
+        observed = provider.observed(owner.frame, c["xy"], c["width"] / 2, -1, c["name"])
+    except Exception as e:
+        log.debug("subsea survey unavailable: %s: %s", type(e).__name__, e)
+        observed = None
+    if observed is None:
+        return t, w, upper
+    observed = np.asarray(observed, np.float64)
+    ok = np.isfinite(observed)
+    if ok.mean() < .9:
+        return t, w, upper
+    observed = dnp.interp(s, s[ok], observed[ok])
+    la, lo, _ = owner.frame.enu_to_geodetic(c["xy"][:, 0], c["xy"][:, 1], 0.)
+    observed = np.asarray(owner.frame.geodetic_to_enu(la, lo, observed)[2])
+    upper = np.where(wet, np.minimum(c["level"] - COVER, np.maximum(c["ground"] - COVER, observed + .05)), upper)
+    return observed, np.full(len(s), 100.), upper
+
+
+def _one_profile(owner, chains, active, ends, ground, mid=None):
+    """(t1j, ONE_PROFILE) The network's floors solved with each free portal's approach road in the profile: (the
+    tunnels' floors, one array over the active chains' samples as the solves below give them; {(chain, end): (xy (n, 2)
+    from the portal outward, the solved heights there, the road's own surface there)}; the tunnels' samples on a pinned portal's side), or None: no free portal has an approach to carry it on, a
+    free end lies under water, or the network cannot be solved so (the caller solves it as before)."""
+    import roads
+    mid = mid or {}
+    lines = []
+    for gk in sorted(ground or {}, key=str):
+        if gk[1] != "g":
+            continue
+        for ln in ground[gk]:
+            ln = np.asarray(ln, np.float64).reshape(-1, 2)
+            if len(ln) >= 2 and np.isfinite(ln).all():
+                lines.append(ln)
+    if not lines:
+        return None
+    free = []
+    for i in active:
+        c = chains[i]
+        for e, (at, nb) in enumerate(((0, 1), (-1, -2))):
+            if len(ends[node(c["xy"][at])]) != 1 or (i, at) in mid:
+                continue
+            if c["depth"][at] > .5:
+                return None             # (a chain ending under water: the caller's verdict)
+            o = c["xy"][at] - c["xy"][nb]
+            free.append((i, e, [float(c["xy"][at][0]), float(c["xy"][at][1]), float(o[0]), float(o[1]),
+                                float(c["s"][1] - c["s"][0])]))
+    if not free:
+        return None
+    fast.require(667, "tunnel_approach_lines")
+    flat, offs = fast._ef.tunnel_approach_lines(
+        np.ascontiguousarray(np.asarray([f[2] for f in free], np.float64).reshape(-1)),
+        np.ascontiguousarray(np.concatenate(lines).reshape(-1)),
+        np.r_[0, np.cumsum([len(ln) for ln in lines])].astype(np.int64), float(APPROACH_M), float(APPROACH_JOIN_M),
+        float(APPROACH_NODE_M), float(APPROACH_COS))
+    flat, offs = np.asarray(flat, np.float64).reshape(-1, 2), np.asarray(offs, np.int64)
+    ext, steep = {}, set()  # (chain, end) -> (its approach's samples outward, the road's surface at the portal and them)
+    for n, (i, e, row) in enumerate(free):
+        pts = flat[offs[n]:offs[n + 1]]
+        if len(pts) * row[4] < APPROACH_MIN_M:
+            continue
+        q = np.concatenate([np.asarray([row[:2]], np.float64), pts])
+        g = np.asarray(owner._ends_ground(q), np.float64)
+        if not np.isfinite(g).all():
+            continue
+        ext[(i, e)] = (pts, g)
+        # (a road surface steeper than the model's grade over APPROACH_SLOPE_M: the plans' ground of something else
+        # across the approach, a railway's bed at grade over the Harbor Tunnel's north mouths, 12-17 % along the road
+        # for 40 m. Such an end is carried on all the same when the network can be solved so (Fort McHenry's east
+        # approaches out of a pit in the elevation); when it cannot, these ends stay pinned and the rest is solved)
+        k = max(1, int(round(APPROACH_SLOPE_M / row[4])))
+        if len(g) > k and float(np.abs(g[k:] - g[:-k]).max()) > GRADE * k * row[4]:
+            steep.add((i, e))
+    if not ext:
+        return None
+    for trial in ([ext] if not steep else [ext, {k: v for k, v in ext.items() if k not in steep}]):
+        if not trial:
+            break
+        got = _one_solve(owner, chains, active, ends, trial, mid)
+        if got is not None:
+            return got
+    return None
+
+
+def _approaches_again(z, held, k0, targets, weights, lowers, uppers, params, offsets, spans):
+    """_one_solve's floors with side-by-side bores held at one (held: tunnel_twin_hold's, the tunnels' samples alone)
+    and each approach solved once more to its portal as held: the approach's samples with the portal's and the next
+    one's inside it held at their heights (the floor's height and grade there), the approach's bounds and targets as
+    before, the curve limit from the one the network was solved on (k0) down APPROACH_K. An approach whose portal the
+    hold lowered must fall further to it: on its own curve, not by the hold's own ease (a slip lane's approach
+    turning away from the bore it joins stepped 0.4 m where the two stopped being side by side). Where that cannot be
+    solved the approach keeps its profile, lowered by the portal's change eased out over APPROACH_HOLD_M."""
+    out = held.copy()
+    jobs = []               # (chain, the approach's samples, the outermost first, then the portal's and the next inside)
+    for j, (n0, m) in enumerate(spans):
+        a, b = int(offsets[j]), int(offsets[j + 1])
+        for idx in ((np.arange(a, a + n0 + 2) if n0 > 0 and m >= 2 else None),
+                    (np.arange(b - 1, a + n0 + m - 3, -1) if b - a - n0 - m > 0 and m >= 2 else None)):
+            if idx is None:
+                continue
+            if len(idx) >= 3 and np.abs(held[idx] - z[idx]).max() > 1e-6:
+                jobs.append((j, idx))
+    if not jobs:
+        return out
+    cat = lambda v: np.concatenate([np.concatenate(v)[idx] for _j, idx in jobs])     # noqa: E731
+    t, w, lo, up = cat(targets), cat(weights), cat(lowers), cat(uppers)
+    offs = np.r_[0, np.cumsum([len(idx) for _j, idx in jobs])].astype(np.int64)
+    for n, (_j, idx) in enumerate(jobs):
+        a, e = offs[n], offs[n + 1]
+        # (the approach's own samples beside another bore's tunnel (portals staggered along the road: the hold's answer
+        # there is that bore's floor where it is the lower): under that floor, one surface across the row and the
+        # row's roof clear over it; no pin: the approach is one curve all along)
+        cap = held[idx[:-2]] < z[idx[:-2]] - 1e-6
+        up[a:e - 2] = np.where(cap, np.minimum(up[a:e - 2], held[idx[:-2]]), up[a:e - 2])
+        lo[a:e - 2] = np.minimum(lo[a:e - 2], up[a:e - 2])
+        t[a:e - 2] = np.minimum(t[a:e - 2], up[a:e - 2])
+        lo[e - 2:e] = up[e - 2:e] = t[e - 2:e] = held[idx[-2:]]
+    for n, (j, idx) in enumerate(jobs):         # (each approach on its own: one that cannot be solved is eased alone)
+        a, e = int(offs[n]), int(offs[n + 1])
+        solved = None
+        if bool((lo[a:e] <= up[a:e] + 1e-9).all()):
+            for k in [v for v in (K,) + tuple(APPROACH_K) if v <= k0]:
+                prm = np.asarray([params[j]], np.float64).copy()
+                prm[:, 1] = k
+                zz, info = fast._ef.carriageway_profiles(
+                    np.ascontiguousarray(t[a:e]), np.ascontiguousarray(w[a:e]), np.ascontiguousarray(lo[a:e]),
+                    np.ascontiguousarray(up[a:e]), np.asarray([0, e - a], np.int64), prm, np.zeros((0, 5), np.int64),
+                    np.zeros(0), carriageways.ROUNDS, math.inf)
+                if info["converged"] and info["feasible"]:
+                    solved = np.asarray(zz, np.float64)
+                    break
+                if info["timed_out"] or not info["infeasible"]:
+                    break
+        if solved is not None:
+            out[idx[:-2]] = solved[:-2]
+        else:
+            d = np.arange(len(idx) - 2, 0, -1) * params[j][3] / APPROACH_HOLD_M      # (m out of the portal / the reach)
+            d = np.clip(d, 0., 1.)
+            out[idx[:-2]] = z[idx[:-2]] + (held[idx[-2]] - z[idx[-2]]) * (1. - d * d * (3. - 2. * d))
+    return out
+
+
+def _one_solve(owner, chains, active, ends, ext, mid):
+    """_one_profile's solve with the approaches ext ({(chain, end): (samples outward, the road's surface at the portal
+    and them)}); a free end without one pinned. None: not solved so. chains' "portal" is not changed."""
+    local = {i: j for j, i in enumerate(active)}
+    portal = {i: np.asarray(chains[i]["portal"], np.float64).copy() for i in active}
+    fast.require(667, "tunnel_profile_bounds")
+    prm = np.asarray([COVER, BOX_NEED_M, GRADE, APPROACH_CUT_M, .2, APPROACH_W, APPROACH_W_END, APPROACH_END_M, 1.,
+                      APPROACH_W_BOX], np.float64)
+    targets, weights, lowers, uppers, params, xys, ss, spans, holds, olds = [], [], [], [], [], [], [], [], [], []
+    for i in active:
+        c = chains[i]; s = c["s"]; m = len(s)
+        h = float(s[1] - s[0])
+        a0, a1 = ext.get((i, 0)), ext.get((i, 1))
+        n0, n1 = (len(a0[0]) if a0 else 0), (len(a1[0]) if a1 else 0)
+        g = np.asarray(c["ground"], np.float64).copy()
+        pin = [np.nan, np.nan]
+        for e, (at, a) in enumerate(((0, a0), (-1, a1))):
+            if a is not None:
+                g[at] = a[1][0]         # (the portal on its road's own surface, as its approach's samples)
+            elif len(ends[node(c["xy"][at])]) == 1 and (i, at) not in mid:
+                pin[e] = float(portal[i][e])
+        gx = np.concatenate([a0[1][:0:-1] if a0 else g[:0], g, a1[1][1:] if a1 else g[:0]])
+        xy = np.concatenate([a0[0][::-1] if a0 else c["xy"][:0], c["xy"], a1[0] if a1 else c["xy"][:0]])
+        sx = (np.arange(n0 + m + n1) - n0) * h          # (the tunnel's own arcs from 0, as c["s"]: linspace's step)
+        wet = np.concatenate([np.zeros(n0, bool), np.asarray(c["wet"], bool), np.zeros(n1, bool)])
+        got = fast._ef.tunnel_profile_bounds(
+            np.ascontiguousarray(sx), np.ascontiguousarray(gx), np.ascontiguousarray(wet), int(n0), int(n1),
+            float(pin[0]), float(pin[1]), prm)
+        t, w, lo, up = (np.asarray(v, np.float64).copy() for v in got[:4])
+        sl = slice(n0, n0 + m)
+        olds.append(np.asarray(got[4], bool)[sl])
+        t[sl], w[sl], up[sl] = _survey(owner, c, s, np.asarray(c["wet"], bool), t[sl], w[sl], up[sl])
+        targets.append(t); weights.append(w); lowers.append(lo); uppers.append(up)
+        params.append([GRADE, K, 2.e4, h, 200.])
+        xys.append(xy); ss.append(sx); spans.append((n0, m))
+        holds.append(np.concatenate([np.zeros(n0), np.ones(m), np.zeros(n1)]))
+    offsets = np.r_[0, np.cumsum([len(t) for t in targets])].astype(np.int64)
+    pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
+    rows = []
+    for adjacent in ends.values():
+        selected = [(local[i], spans[local[i]][0] + (0 if at == 0 else spans[local[i]][1] - 1))
+                    for i, at in adjacent if i in local]
+        for a in selected[1:]:
+            rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
+    for (i, at), (b, k) in sorted(mid.items()):
+        if i in local and b in local:       # (a lane joining a bore inside the tunnel: at the bore's floor there)
+            rows.append([local[i], spans[local[i]][0] + (0 if at == 0 else spans[local[i]][1] - 1),
+                         local[b], spans[local[b]][0] + k, 0])
+    if any(bool((lo > up + 1e-9).any()) for lo, up in zip(lowers, uppers)):
+        return None
+    fast.require(677, "subsea profiles")
+    # (the model's curve first; a network that cannot run through its portals on it (water close behind a portal with a
+    # short approach: the floor has to be under the bed's cover there, the Harbor Tunnel's north end) on a tighter one,
+    # APPROACH_K: still one curve through the mouth, 0.1 / 0.2 g at 70 mph for 10 / 5 m per %)
+    for k in (K,) + tuple(APPROACH_K):
+        prm_k = np.asarray(params, np.float64).copy()
+        prm_k[:, 1] = k
+        z, info = fast._ef.carriageway_profiles(
+            pack(targets), pack(weights), pack(lowers), pack(uppers), offsets, prm_k,
+            np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
+        if info["converged"] and info["feasible"]:
+            break
+        if info["timed_out"] or not info["infeasible"]:
+            break
+    if not (info["converged"] and info["feasible"]):
+        log.info("subsea: one profile through the portals unsolved (%s) at %s: its portals pinned as before",
+                 info["status"], chains[active[0]]["name"] or "an unnamed tunnel")
+        return None
+    z = np.asarray(z, np.float64)
+    if len(active) >= 2:
+        # (side-by-side bores at one floor inside the tunnel, the lower: holds is 0 on every approach's samples. The
+        # held floors' approaches are then solved once more below, each to its own portal as held)
+        fast.require(667, "tunnel_twin_hold")
+        # (... and once more while that moves anything: a bore whose portal lies further out than its neighbour's runs
+        # beside the neighbour's approach for its first metres, and takes that approach's fall to its held portal: the
+        # Elbtunnel's west bores stepped 0.2 m in 8 m where their neighbours' tunnels began)
+        for _round in range(HOLD_ROUNDS):
+            held = np.asarray(fast._ef.tunnel_twin_hold(
+                pack([v.reshape(-1) for v in xys]), np.ascontiguousarray(z, np.float64), pack(ss), offsets,
+                np.asarray([chains[i]["width"] / 2 for i in active], np.float64),
+                float(TWIN_GAP_M), float(TWIN_COS), float(HOLD_DZ_FULL_M), float(HOLD_DZ_OFF_M), float(TWIN_EASE_M),
+                float(TWIN_EASE_GRADE), float(TWIN_EASE_GROW), pack(holds)), np.float64)
+            again = _approaches_again(z, held, k, targets, weights, lowers, uppers, params, offsets, spans)
+            done = float(np.abs(again - z).max()) <= HOLD_DONE_M
+            z = again
+            if done:
+                break
+    floors, approaches = [], {}
+    for j, i in enumerate(active):
+        n0, m = spans[j]
+        zc = z[offsets[j]:offsets[j + 1]]
+        floors.append(zc[n0:n0 + m])
+        c = chains[i]
+        # (each approach: its points from the portal outward, its solved heights, the road's own surface there)
+        if (i, 0) in ext:
+            approaches[(i, 0)] = (np.concatenate([c["xy"][:1], ext[(i, 0)][0]]), zc[n0::-1].copy(), ext[(i, 0)][1])
+        if (i, 1) in ext:
+            approaches[(i, 1)] = (np.concatenate([c["xy"][-1:], ext[(i, 1)][0]]), zc[n0 + m - 1:].copy(),
+                                  ext[(i, 1)][1])
+    return np.concatenate(floors), approaches, np.concatenate(olds)
+
+
+def _profiles(owner, comp, pool, roads_ground=None):
     """{part key: floor array} and actual wet-chain membership; None on an unsolved/missing-input bore."""
     if owner.water is None:
         return None
@@ -138,6 +433,7 @@ def _profiles(owner, comp, pool):
             log.warning("subsea profile has incomplete ground/water inputs")
             return None
         chains.append(dict(xy=q, s=s, ground=ground, depth=depth, level=level, portal=portal,
+                           keys=((parts[seq[0][0]][0], seq[0][1]), (parts[seq[-1][0]][0], seq[-1][1])),
                            name=next((pool[parts[i][0]][5] for i, _ in seq if len(pool[parts[i][0]]) > 5 and pool[parts[i][0]][5]), ""),
                            width=max(pool[parts[i][0]][0].width for i, _ in seq)))
     # The resolver can gather nearby parallel/crossing bores. Only coincident source ends are topology here.
@@ -148,9 +444,26 @@ def _profiles(owner, comp, pool):
         return i
     for adjacent in ends.values():
         for a, _ in adjacent[1:]: groups[root(a)] = root(adjacent[0][0])
+    # (t1j, BNE_ROADSYS=surface) a chain's end inside another chain's carriageway away from its ends: a lane joining a
+    # bore inside the tunnel (earthfast tunnel_mid_joins), no portal: {(chain, at): (the other chain, its sample)}; the
+    # two are one network
+    mid = {}
+    import roads
+    if roads.UNDERWATER_BOX and ONE_PROFILE and len(chains) >= 2:
+        fast.require(667, "tunnel_mid_joins")
+        got = np.asarray(fast._ef.tunnel_mid_joins(
+            np.ascontiguousarray(np.concatenate([c["xy"].reshape(-1) for c in chains]), np.float64),
+            np.r_[0, np.cumsum([len(c["s"]) for c in chains])].astype(np.int64),
+            np.asarray([c["width"] / 2 for c in chains], np.float64),
+            np.asarray([len(ends[node(c["xy"][at])]) == 1 for c in chains for at in (0, -1)], bool),
+            float(MID_JOIN_M), int(MID_JOIN_SKIP)), np.int64).reshape(-1, 2)
+        for n, (b, k) in enumerate(got.tolist()):
+            if b >= 0:
+                mid[(n // 2, 0 if n % 2 == 0 else -1)] = (int(b), int(k))
+                groups[root(n // 2)] = root(int(b))
     free = {root(i): [] for i in range(len(chains))}
     for adjacent in ends.values():
-        if len(adjacent) == 1:
+        if len(adjacent) == 1 and adjacent[0] not in mid:
             i, at = adjacent[0]; free[root(i)].append((i, at))
     eligible = set()
     for group in free:
@@ -174,32 +487,39 @@ def _profiles(owner, comp, pool):
         return {}, membership
     local = {i: j for j, i in enumerate(active)}
     offsets = np.r_[0, np.cumsum([len(chains[i]["s"]) for i in active])].astype(np.int64)
-    targets, weights, lowers, uppers, reaches, svals, params = [], [], [], [], [], [], []
+    pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
+    import roads
+    if roads.UNDERWATER_BOX and ONE_PROFILE and roads_ground is not None:
+        got = _one_profile(owner, chains, active, ends, roads_ground, mid)
+        if got is not None:
+            z, appr, old = got
+            result, olds = {}, {}
+            for k, (i, s) in locations.items():
+                if i in local:
+                    j = local[i]
+                    result[k] = dnp.interp(s, chains[i]["s"], z[offsets[j]:offsets[j + 1]])
+                    # (the part's points on a pinned portal's side: no box there, roads.TunnelProfiles._solve)
+                    olds[k] = dnp.interp(s, chains[i]["s"], old[offsets[j]:offsets[j + 1]].astype(np.float64)) > .5
+            # (each approach under the part its portal is an end of: (is it the part's last point, xy, z))
+            approaches = {}
+            for (i, e), (xy, za, ga) in sorted(appr.items()):
+                key, rev = chains[i]["keys"][e]
+                approaches.setdefault(key, []).append((bool((e == 1) != rev), xy, za, ga))
+            # (the ends joined to another bore inside the tunnel: no mouth there, roads.TunnelProfiles._solve)
+            joins = set()
+            for (i, at) in sorted(mid):
+                if i in local:
+                    key, rev = chains[i]["keys"][0 if at == 0 else 1]
+                    joins.add((key, bool((at != 0) != rev)))
+            return result, membership, approaches, joins, olds
+    targets, weights, lowers, uppers, reaches, params = [], [], [], [], [], []
     for i in active:
         c = chains[i]; s = c["s"]; wet = c["wet"]
         t = dnp.interp(s, [0., s[-1]], c["portal"])
         t = np.where(wet, c["ground"] - COVER, t)
         w = np.where(wet, 1., .2)
         upper = np.where(wet, c["ground"] - COVER, c["ground"])
-        # Surveyed road heights take precedence over an inferred bathymetric bed. Do not infer a survey from OSM.
-        import roadz
-        provider = roadz.PROVIDER
-        if provider is not None and provider.enabled:
-            try:
-                observed = provider.observed(owner.frame, c["xy"], c["width"] / 2, -1, c["name"])
-            except Exception as e:
-                log.debug("subsea survey unavailable: %s: %s", type(e).__name__, e)
-                observed = None
-            if observed is not None:
-                observed = np.asarray(observed, np.float64)
-                ok = np.isfinite(observed)
-                if ok.mean() >= .9:
-                    observed = dnp.interp(s, s[ok], observed[ok])
-                    la, lo, _ = owner.frame.enu_to_geodetic(c["xy"][:, 0], c["xy"][:, 1], 0.)
-                    observed = np.asarray(owner.frame.geodetic_to_enu(la, lo, observed)[2])
-                    t, w = observed, np.full(len(s), 100.)
-                    upper = np.where(wet, np.minimum(c["level"] - COVER,
-                                                    np.maximum(c["ground"] - COVER, observed + .05)), upper)
+        t, w, upper = _survey(owner, c, s, wet, t, w, upper)
         lower = np.full(len(s), -np.inf)
         for at, p in [(0, c["portal"][0]), (-1, c["portal"][1])]:
             if len(ends[node(c["xy"][at])]) == 1:
@@ -217,18 +537,16 @@ def _profiles(owner, comp, pool):
             if np.isfinite(lower[at]):
                 reach = np.where(wet, reach, np.maximum(reach, lower[at] - GRADE * np.abs(s - s[at])))
         targets.append(t); weights.append(w); lowers.append(lower); uppers.append(upper); reaches.append(reach)
-        svals.append(s)
         params.append([GRADE, K, 2.e4, s[-1] / (len(s) - 1), 200.])
     rows = []
     for adjacent in ends.values():
         selected = [(local[i], at) for i, at in adjacent if i in local]
         for a in selected[1:]: rows.append([a[0], a[1], selected[0][0], selected[0][1], 0])
     pack = lambda a: np.ascontiguousarray(np.concatenate(a), np.float64)
-    fast.require(156, "subsea profiles")
+    fast.require(677, "subsea profiles")
     solve = lambda up: fast._ef.carriageway_profiles(pack(targets), pack(weights), pack(lowers), up, offsets,
-        np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), 150, 30.)
+        np.asarray(params, np.float64), np.asarray(rows, np.int64).reshape(-1, 5), np.zeros(len(rows)), carriageways.ROUNDS, math.inf)
     z, info = solve(pack(uppers))
-    bounds = uppers                 # (the upper bounds of the solve whose verdict stands)
     ok = lambda info: info["converged"] and info["feasible"]
     if RELAX and not ok(info) and info["infeasible"] and not info["timed_out"]:
         # A dry ground falling inward from a portal faster than the grade (the Fort McHenry Tunnel's bore 2: its west
@@ -240,22 +558,19 @@ def _profiles(owner, comp, pool):
         up = pack(reaches)
         if not np.array_equal(up, pack(uppers)):
             z, info = solve(up)
-            bounds = reaches
             if ok(info):
                 log.info("subsea profile at %s solved with its dry ground under its portals' reach",
                          chains[active[0]]["name"] or "an unnamed tunnel")
     if not ok(info):
-        log.warning("subsea profile unsolved: %s; grade %.6g, curve %.6g, bounds %.3g/%.3g m", info["status"],
-                    info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"], info["upper_excess_m"])
-        # Infeasible is the same answer on every build of the same inputs: once the map holds no more of the network
-        # (_final), it is left out for good, as an unsolved one, and its cells kept. Infeasible here: bounds that
-        # cross, or the solver's strict primal infeasibility AND the bounds' own proof (_proven). Anything else (an
-        # "Almost" or dual status, a time or iteration limit, a numerical failure), or a cell or input still short:
-        # awaiting (None, a fault): a numerically troubled solve must never become an omission kept for good.
-        final = info["status"] == "InconsistentBounds" or (
-            info["status"] == "PrimalInfeasible" and _proven(lowers, bounds, svals))
-        if final and not info["timed_out"] and _final(
-                owner, [c["xy"][e] for c in chains for e in (0, -1)], f"its bores cannot be solved ({info['status']})"):
+        status = info["status"]
+        with _failure_lock:
+            _failure_counts[status] += 1
+            count = _failure_counts[status]
+        log.warning("subsea profile unsolved: %s (occurrence %d); grade %.6g, curve %.6g, bounds %.3g/%.3g m",
+                    status, count, info["grade_excess"], info["curve_excess"], info["lower_shortfall_m"],
+                    info["upper_excess_m"])
+        if status in _FINAL_SOLVE_STATUSES and not info["timed_out"] and _final(
+                owner, [c["xy"][e] for c in chains for e in (0, -1)], f"its bores cannot be solved ({status})"):
             return LEFT_OUT
         return None
     result = {}

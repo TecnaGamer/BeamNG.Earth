@@ -132,18 +132,24 @@ WEATHER_NESTED = {name.split(".", 1)[1]: keys for name, keys in NESTED.items() i
 EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises success/error/busy replies
                      "far_retex", "roads_tile", "roads_drop",   # roads: needs map data (roads tests)
                        "space_clouds",                               # the clouds from space: NASA GIBS (test_spaceclouds)
+                       "radio_state", "radio_list_result", "air_traffic_result",    # test_radio and test_airtraffic
                        "audio_state",                                # live weather sounds: a weathersynth child (test_liveaudio)
                        "tunnel_floor",                               # a tunnel at the spot: needs map data
                        "roads_skin", "roads_exact",                  # road geotiles (test_roadgeo)
+                       "roads_stage_deck",                           # changed swap collider (test_roadstate.SwapDelivery)
                        "terrain_refresh",                            # a provisional first block: --grading (map data)
                        "swap_begin", "swap_end", "swap_abort",       # a generation swap (test_stale_revisit.StaleSwapTest)
                        "runtime_profiler", "runtime_profiler_pong",  # opt-in feed/probe (test_runtimeprofiler_server)
                        "update_status",                              # the player's "Update now" (test_selfupdate)
+                       "roadpatch",                                  # negotiated local road skins (test_roadstate)
+                       "wet_packs",                                  # the wet look's packs ready later (test_terrainprefill)
                        "snow",                                       # winter's live state (BNE_WINTER: test_snowcover)
                        "catchup",                                    # the catch-up boost: a driving player behind (test_catchup)
                        "where_result",                               # the status bar: asked by the mod while driving
                        "map_labels_result",                          # the 3D map's labels: asked in map mode
                        "places_result",                              # the modding API's places (test_places_api)
+                       "towns_result",                               # the modding API's towns (test_places_api)
+                       "ground_result",                              # the modding API's ground heights (test_places_api)
                        "globe",                                      # the 3D map's globe: needs EOX tiles
                        "random_place_result", "place_previews_ready",  # the level select: map data / imagery
                                                                      # (test_randomplace)
@@ -152,6 +158,7 @@ EXERCISED_ELSEWHERE = {"debug_map_result",  # test_cliff_debuglayers exercises s
                        "deck_spans",                                 # the bridges round the car: map data (test_deckspans)
                        "veg_tile", "veg_drop",                       # --trees on: needs map data
                        "turbines_tile", "turbines_drop",             # turbineGeo: test_windturbine_farstream
+                       "plants_tile", "plants_drop", "plants_result",  # plantGeo, the map layer: test_powerplants and mod/tests test_plantstream
                        "user_dir_mismatch",                          # another user folder than the game's (test_user_dir)
                        "report_status", "report_context_done",       # the reporter's Send window: a player's click (test_reportsend)
                        "bldfar_tile", "bldfar_drop",                 # --buildings on: needs map data
@@ -224,14 +231,20 @@ def top_keys(table):
     return keys, nested
 
 
+# S10 adds the server before the separately reviewed S11 Lua extension. Once present
+# its sends and reads must satisfy the same exhaustive agreement checks as the other modules.
+RADIO_LUA = ("radio.lua",) if (LUA / "radio.lua").is_file() else ()
+RADIO_REQUESTS = {"radio_setup", "radio_ctl", "radio_cmd", "radio_list"}
+
+
 def mod_sends():
     """{type: (keys, nested)} of every net.send({...}) in core.lua, places.lua (the level select's pictures) and
     mpsession.lua (require('beamngEarth/net').send), and every send({...}) in terrainpatch.lua and spaceclouds.lua
     (core hands them net.send)."""
     out = {}
     for names, pattern in ((("core.lua", "places.lua", "mpsession.lua", "serverlist.lua", "trafficvisuals.lua", "map3d.lua",
-                              "addons.lua", "api.lua", "terrainfiles.lua", "winterlook.lua"), r"net(?:'\))?\.send\(\{"),
-                           (("terrainpatch.lua", "spaceclouds.lua", "globe.lua", "liveaudio.lua"), r"\bsend\(\{"),
+                              "addons.lua", "api.lua", "terrainfiles.lua", "winterlook.lua", "airtraffic.lua"), r"net(?:'\))?\.send\(\{"),
+                           (("terrainpatch.lua", "spaceclouds.lua", "globe.lua", "liveaudio.lua", "ground.lua", *RADIO_LUA), r"\bsend\(\{"),
                            (("profiler.lua",), r"\b(?:send|lastSend)\(\{"),
                            (("reportsend.lua",), r"\bnet\(\)\.send\(\{")):
         text = code_only("\n".join((LUA / n).read_text(encoding="utf-8") for n in names), "--")
@@ -246,11 +259,12 @@ def mod_sends():
 def mod_reads():
     """Fields the mod reads from server messages: msg.X / p.msg.X / tr.X (terrain) in its Lua."""
     out = set()
-    for name in ("core.lua", "farfield.lua", "lattice.lua", "weather.lua", "winter.lua", "credits.lua", "roads.lua", "mpsession.lua",
-                 "addons.lua", "api.lua", "reportsend.lua", "terrainfiles.lua", "liveaudio.lua"):
+    for name in ("core.lua", "farfield.lua", "lattice.lua", "weather.lua", "winter.lua", "roadstate.lua", "credits.lua", "roads.lua", "mpsession.lua",
+                 "addons.lua", "api.lua", "reportsend.lua", "terrainfiles.lua", "liveaudio.lua", "ground.lua", "airtraffic.lua", *RADIO_LUA):
         text = code_only((LUA / name).read_text(encoding="utf-8"), "--")
         out |= set(re.findall(r"\bmsg\.(\w+)", text))
-        out |= {"terrain." + f for f in re.findall(r"\btr\.(\w+)", text)}
+        if name != "airtraffic.lua":     # tr in airtraffic.lua is a contrail track
+            out |= {"terrain." + f for f in re.findall(r"\btr\.(\w+)", text)}
     return out
 
 
@@ -271,7 +285,13 @@ def lua_function(text, name):
 class AgreementTableTest(unittest.TestCase):
     def test_mod_sends_match_table(self):
         sends = mod_sends()
-        self.assertEqual(set(sends), set(MOD_TO_SERVER), "message types the mod sends")
+        expected = set(MOD_TO_SERVER)
+        if not RADIO_LUA:
+            server = Path(earthd.__file__).read_text(encoding="utf-8")
+            self.assertTrue(all(f'kind == "{k}"' in server for k in RADIO_REQUESTS))
+            self.assertLessEqual(RADIO_REQUESTS, expected)
+            expected -= RADIO_REQUESTS
+        self.assertEqual(set(sends), expected, "message types the mod sends")
         for kind, variants in sends.items():
             want = MOD_TO_SERVER[kind]
             required = {f for f, (_, flags) in want.items() if OPT not in flags}
@@ -475,7 +495,7 @@ class ConstantsTest(unittest.TestCase):
         self.assertIn("local k = l .. '_' .. floor(x / s) .. '_' .. floor(y / s)", lua_function(far, "shownAt"))
         self.assertEqual(ff.Tile(-2, 3, -1).key, "-2_3_-1")
         core = (LUA / "core.lua").read_text(encoding="utf-8")
-        self.assertIn("farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player)", core)
+        self.assertIn("farfield.update(gov, (gov.w1 or dtReal * 1000) / 1000, st.cam, st.player, cover or rebasePending)", core)
 
     @unittest.skipIf(shutil.which("luajit") is None, "luajit not installed")
     def test_default_err_and_exact_level_in_lua(self):

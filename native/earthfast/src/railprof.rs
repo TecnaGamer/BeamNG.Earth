@@ -101,6 +101,167 @@ fn envelope(s: &[f64], req: &[f64], grade: f64) -> Vec<f64> {
     out
 }
 
+/// The highest line under every cap (s ascending) falling or rising at most grade: envelope's mirror (forward, then
+/// backward). An infinite cap holds nothing down; a NaN one is no cap.
+fn floor_envelope(s: &[f64], cap: &[f64], grade: f64) -> Vec<f64> {
+    let mut out: Vec<f64> = cap.iter().map(|&v| if v.is_nan() { f64::INFINITY } else { v }).collect();
+    let m = s.len().min(out.len());
+    for k in 1..m {
+        let v = out[k - 1] + grade * (s[k] - s[k - 1]);
+        if v < out[k] {
+            out[k] = v;
+        }
+    }
+    for k in (0..m.saturating_sub(1)).rev() {
+        let v = out[k + 1] + grade * (s[k + 1] - s[k]);
+        if v < out[k] {
+            out[k] = v;
+        }
+    }
+    out
+}
+
+/// A rail tunnel's bed (BNE_RAIL_TUNNELS; the user's report #8, 2026-11-28, the Howard Street Tunnel in Baltimore drawn
+/// at the street as an open trench): its tube (need: the vault's top plus its cover over the bed) under the ground (g)
+/// wherever it can be. An end at a portal (a ground or bridge part's end there) is held at that part's bed (za / zb)
+/// and the bed leaves it at the grade at most; an end at nothing (the window's clip, another tunnel part) holds
+/// nothing, so a long tunnel seen in part is not a chord between two points of the street. Between two portals it is
+/// the straight chord where the chord has its cover (a tunnel through a hill as before), lower where the ground over it
+/// is not high enough (a valley over it, a river), at the grade (or the chord's own, if steeper). Where the cover cannot
+/// be had at all (the cut-and-cover approach next to a portal in flat ground), the bed runs down from the portal at the
+/// grade. Pure, point by point in order.
+fn tunnel_bed(s: &[f64], g: &[f64], za: Option<f64>, zb: Option<f64>, grade: f64, need: f64) -> Vec<f64> {
+    let n = s.len();
+    let last = s[n - 1];
+    let l = py_max(last, 1e-9);
+    // (both portals: the chord's own grade where it is steeper than the line's)
+    let ge = match (za, zb) {
+        (Some(a), Some(b)) => py_max(grade, (b - a).abs() / l),
+        _ => grade,
+    };
+    // the lowest the bed can be (down from each portal at ge) and the highest (up from each)
+    let lo: Vec<f64> = s.iter().map(|&si| {
+        let a = za.map_or(f64::NEG_INFINITY, |a| a - ge * si);
+        let b = zb.map_or(f64::NEG_INFINITY, |b| b - ge * (last - si));
+        if b > a { b } else { a }
+    }).collect();
+    let hi: Vec<f64> = s.iter().map(|&si| {
+        let a = za.map_or(f64::INFINITY, |a| a + ge * si);
+        let b = zb.map_or(f64::INFINITY, |b| b + ge * (last - si));
+        if b < a { b } else { a }
+    }).collect();
+    // the caps: the ground less the tube and its cover where that is reachable, under the chord between two portals;
+    // where the full cover cannot be had from the portals, the deepest bed their grades allow (lo, under the chord: a
+    // flat tunnel between two portals too near each other for the full cover still buries what it can of its vault,
+    // Codex's review of 61fc2e899); the chord where the ground is unknown (none without one)
+    let cap: Vec<f64> = (0..n).map(|i| {
+        let chord = match (za, zb) {
+            (Some(a), Some(b)) => a + ((b - a) * s[i]) / l,
+            _ => f64::INFINITY,
+        };
+        let t = g[i] - need;
+        if t.is_nan() {
+            chord
+        } else if t < lo[i] {
+            if lo[i] < chord { lo[i] } else { chord }
+        } else if t < chord {
+            t
+        } else {
+            chord
+        }
+    }).collect();
+    let f = floor_envelope(s, &cap, ge);
+    (0..n).map(|i| {
+        let v = f[i];
+        if !v.is_finite() {
+            // (no cap anywhere: a portal's ground a whole tunnel long, flat; down from the portal(s), else the ground)
+            return if lo[i].is_finite() { lo[i] } else { g[i] - need };
+        }
+        let v = if lo[i] > v { lo[i] } else { v };
+        if hi[i] < v { hi[i] } else { v }
+    }).collect()
+}
+
+/// tunnel_bed for Python (railprofile.tunnel_beds: a whole tunnel chain laid once for every window): s (n,) the arcs
+/// ascending, g (n,) the ground under each point, za / zb the portals' beds at its first / last point (None: no
+/// portal there), grade, need (railways.TUNNEL_NEED_M). (662)
+#[pyfunction]
+#[pyo3(signature = (s, g, za, zb, grade, need))]
+pub fn rail_tunnel_bed<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, g: PyReadonlyArray1<'py, f64>,
+                            za: Option<f64>, zb: Option<f64>, grade: f64, need: f64)
+                            -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let s: Vec<f64> = s.as_array().iter().copied().collect();
+    let g: Vec<f64> = g.as_array().iter().copied().collect();
+    if s.is_empty() || s.len() != g.len() {
+        return Err(PyValueError::new_err("rail_tunnel_bed: a ground height per arc, at least one"));
+    }
+    if s.windows(2).any(|w| !(w[1] >= w[0])) {
+        return Err(PyValueError::new_err("rail_tunnel_bed: the arcs ascending"));
+    }
+    Ok(tunnel_bed(&s, &g, za, zb, grade, need).into_pyarray(py))
+}
+
+/// The tunnel parts as chains, each [(part, reversed)] in order along it: parts joined end to end at a node where two
+/// tunnel parts end and nothing else does (one tunnel split into several segments, a window's clip between them) make
+/// one chain, laid as one by tunnel_bed (each part on its own stepped at the joint: its own ground's demand and ramps).
+/// In the parts' order, each chain from its lowest-numbered part, walked forward then backward: deterministic.
+fn tunnel_chains(edges: &[(usize, usize, Vec<f64>)], kinds: &[u8], n_nodes: usize) -> Vec<Vec<(usize, bool)>> {
+    let mut tun: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+    let mut other = vec![false; n_nodes];
+    for (q, e) in edges.iter().enumerate() {
+        for node in [e.0, e.1] {
+            if kinds[q] == TUNNEL {
+                tun[node].push(q);
+            } else {
+                other[node] = true;
+            }
+        }
+    }
+    let through = |node: usize| !other[node] && tun[node].len() == 2 && tun[node][0] != tun[node][1];
+    let mut done = vec![false; edges.len()];
+    let mut out = Vec::new();
+    for p in 0..edges.len() {
+        if kinds[p] != TUNNEL || done[p] {
+            continue;
+        }
+        done[p] = true;
+        // forward from p's end b, then backward from its end a
+        let mut fwd: Vec<(usize, bool)> = vec![(p, false)];
+        let mut node = edges[p].1;
+        let mut cur = p;
+        while through(node) {
+            let q = if tun[node][0] == cur { tun[node][1] } else { tun[node][0] };
+            if done[q] {
+                break;
+            }
+            done[q] = true;
+            let rev = edges[q].1 == node && edges[q].0 != node;
+            fwd.push((q, rev));
+            node = if rev { edges[q].0 } else { edges[q].1 };
+            cur = q;
+        }
+        let mut back: Vec<(usize, bool)> = Vec::new();
+        node = edges[p].0;
+        cur = p;
+        while through(node) {
+            let q = if tun[node][0] == cur { tun[node][1] } else { tun[node][0] };
+            if done[q] {
+                break;
+            }
+            done[q] = true;
+            // (walking backward: the part runs into node forward when its end b is node)
+            let rev = !(edges[q].1 == node);
+            back.push((q, rev));
+            node = if rev { edges[q].1 } else { edges[q].0 };
+            cur = q;
+        }
+        back.reverse();
+        back.extend(fwd);
+        out.push(back);
+    }
+    out
+}
+
 /// heapq's (distance, node) tuple order: the distances by ==, then the nodes.
 fn lt(a: (f64, usize), b: (f64, usize)) -> bool {
     if a.0 == b.0 { a.1 < b.1 } else { a.0 < b.0 }
@@ -287,6 +448,7 @@ struct Consts {
     ballast_h: f64,
     deck_raise: f64,
     seed_lift: f64,
+    tunnel_need: f64,
 }
 
 /// railways.profile of the parts (points xy end to end, off; kinds and classes per part): (the beds, one array per
@@ -297,7 +459,7 @@ struct Consts {
 /// ground at the first and last point of each underpass that has hits (ascending), end to end. counts: (the bed's
 /// smoothing half width, the first approach step, the level stretch's steps); consts: STEP_M, GRADE, APPROACH_FLAT_M,
 /// APPROACH_TOL_M, APPROACH_MIN_M, APPROACH_RAISE_MAX_M, UNDERPASS_CLEAR_M, DECK_D, BALLAST_H, DECK_RAISE_MAX_M,
-/// SEED_LIFT_MAX_M.
+/// SEED_LIFT_MAX_M, TUNNEL_NEED_M (a rail tunnel's vault top and cover over its bed: tunnel_bed; 662).
 #[pyfunction]
 #[pyo3(signature = (xy, off, kinds, classes, line_grade, zg, base, ray_z, d, ti, pi, ki, fr, mouth_z, counts, consts))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
@@ -331,13 +493,13 @@ pub fn rail_profile<'py>(py: Python<'py>, xy: PyReadonlyArray2<'py, f64>, off: P
     if pi.len() != ti.len() || ki.len() != ti.len() || fr.len() != ti.len() {
         return Err(PyValueError::new_err("rail_profile: the underpass hits' columns differ in length"));
     }
-    if consts.len() != 11 {
-        return Err(PyValueError::new_err("rail_profile: 11 constants"));
+    if consts.len() != 12 {
+        return Err(PyValueError::new_err("rail_profile: 12 constants"));
     }
     let c = Consts {
         smooth_r: counts.0, from_i: counts.1, flat_w: counts.2, step: consts[0], grade: consts[1], flat_m: consts[2],
         tol: consts[3], amin: consts[4], araise: consts[5], uclear: consts[6], deck_d: consts[7], ballast_h: consts[8],
-        deck_raise: consts[9], seed_lift: consts[10],
+        deck_raise: consts[9], seed_lift: consts[10], tunnel_need: consts[11],
     };
     let kc: Vec<u8> = kinds.iter().map(kind_of).collect();
     // (LINE_GRADE.get(class, GRADE): a class that is no str has no grade of its own)
@@ -507,7 +669,43 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
         }
     }
     let end_z = |node: usize, or: f64| if ends[node].is_empty() { or } else { np_mean(&ends[node]) };
-    // tunnels straight between their portals; decks between their ends, over the ground, clear of the roads under
+    // the tunnels' beds, a chain of tunnel parts at a time (tunnel_chains, tunnel_bed)
+    let mut tunnel_z: Vec<Option<Vec<f64>>> = vec![None; np_];
+    for chain in tunnel_chains(&edges, kinds, n_nodes) {
+        let mut cs: Vec<f64> = Vec::new();
+        let mut cg: Vec<f64> = Vec::new();
+        let mut at = 0.0f64;
+        for &(q, rev) in &chain {
+            let (s, g) = (&edges[q].2, zgs(q));
+            let last = s[s.len() - 1];
+            for i in 0..s.len() {
+                let k = if rev { s.len() - 1 - i } else { i };
+                cs.push(at + if rev { last - s[k] } else { s[k] });
+                cg.push(g[k]);
+            }
+            at += last;
+        }
+        let (q0, r0) = chain[0];
+        let (q1, r1) = chain[chain.len() - 1];
+        let n0 = if r0 { edges[q0].1 } else { edges[q0].0 };
+        let n1 = if r1 { edges[q1].0 } else { edges[q1].1 };
+        let portal = |node: usize| (0..np_).any(|q| kinds[q] != TUNNEL && (edges[q].0 == node || edges[q].1 == node));
+        let za = portal(n0).then(|| end_z(n0, cg[0]));
+        let zb_ = portal(n1).then(|| end_z(n1, cg[cg.len() - 1]));
+        // (the chain's grade: its first part's class; a chain is one line)
+        let z = tunnel_bed(&cs, &cg, za, zb_, grades[q0], c.tunnel_need);
+        let mut k = 0usize;
+        for &(q, rev) in &chain {
+            let m = edges[q].2.len();
+            let mut part: Vec<f64> = z[k..k + m].to_vec();
+            if rev {
+                part.reverse();
+            }
+            tunnel_z[q] = Some(part);
+            k += m;
+        }
+    }
+    // decks between their ends, over the ground, clear of the roads under
     let mut seeds: Vec<(usize, f64)> = Vec::new();
     let mut seed_at: Vec<Option<usize>> = vec![None; n_nodes];
     for p in 0..np_ {
@@ -522,8 +720,9 @@ fn profile(parts: &Parts, kinds: &[u8], grades: &[f64], zg_all: &[f64], base: &[
         let zb_ = end_z(b, g[g.len() - 1]);
         let last = s[s.len() - 1];
         if kind == TUNNEL {
-            let l = py_max(last, 1e-9);
-            zb[p] = s.iter().map(|&si| za + ((zb_ - za) * si) / l).collect();
+            if let Some(z) = tunnel_z[p].take() {
+                zb[p] = z;
+            }
             continue;
         }
         let za = if let Some((lv, _)) = level[a] { py_max(za, lv) } else { za };

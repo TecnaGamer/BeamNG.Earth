@@ -2,6 +2,7 @@
 store (resume after a restart, pause / resume / delete), the download thread's gates (never while the live pools are
 busy or a teleport waits, a refused request tried again, a host's daily share used up: waiting for tomorrow), the pins
 (cache keys in a saved area) and netfetch's PREDOWNLOAD_SHARE. No network: stub producers."""
+import json
 import os
 import sys
 import tempfile
@@ -279,7 +280,7 @@ class AreasTest(unittest.TestCase):
             self.assertIn("tiles.mapterhorn.com", m["msg"])
 
     def test_pins_and_room(self):
-        keys = ["dem/mapterhorn/16/18823/24979.webp", "dem/mapterhorn/16/1/1.webp", "mapdata/raw/x.blk"]
+        keys = ["dem/mapterhorn/0.0.13/16/18823/24979.webp", "dem/mapterhorn/0.0.13/16/1/1.webp", "mapdata/raw/x.blk"]
         s = StubServer(cap=20e9, keys=keys)
         a, _ = self.make(server=s, start=True)
         self.assertEqual(s.cache.pinned, a.pinned)
@@ -316,8 +317,8 @@ class AreasTest(unittest.TestCase):
                 areas.check_route(*bad)
         with self.assertRaisesRegex(ValueError, "square miles"):
             areas.check_route([30.0, 45.0], [-100.0, -80.0], 5000)     # ~2,400 km long, 10 km wide
-        a, s = self.make(server=StubServer(cap=20e9, keys=["dem/mapterhorn/16/18823/24979.webp",
-                                                           "dem/mapterhorn/16/1/1.webp"]), start=True)
+        a, s = self.make(server=StubServer(cap=20e9, keys=["dem/mapterhorn/0.0.13/16/18823/24979.webp",
+                                                           "dem/mapterhorn/0.0.13/16/1/1.webp"]), start=True)
         route = {"lat": lats, "lon": lons, "half": 800.0}
         box = areas.route_bounds(route)
         steps = a.steps(box, route=route)
@@ -342,9 +343,10 @@ class AreasTest(unittest.TestCase):
         self.assertEqual(m["route"][-1], [round(lats[-1], 6), round(lons[-1], 6)])
         # pins: a key under the corridor's cells, not one far off; a DEM tile containing them (an ancestor) too
         x, y = fast._ef.corridor_tiles(lats[:1], lons[:1], 0.0, 16, 0)[0][:2]
-        self.assertEqual(a.pinned([f"dem/mapterhorn/16/{x}/{y}.webp", "dem/mapterhorn/16/1/1.webp",
-                                   f"dem/mapterhorn/10/{x >> 6}/{y >> 6}.webp", "mapdata/raw/x.blk"]),
-                         [True, False, True, False])
+        self.assertEqual(a.pinned([f"dem/mapterhorn/0.0.13/16/{x}/{y}.webp", "dem/mapterhorn/0.0.13/16/1/1.webp",
+                                   f"dem/mapterhorn/0.0.13/10/{x >> 6}/{y >> 6}.webp", f"dem/mapterhorn/16/{x}/{y}.webp",
+                                   "mapdata/raw/x.blk"]),
+                         [True, False, True, False, False])
         a.close()
         # the store keeps the route
         b, _ = self.make(server=s)
@@ -517,6 +519,330 @@ class AreasTest(unittest.TestCase):
             self.assertEqual(len(prov.read), len(lidar) + 1, "each read once, the failed one twice")
             a.close()
 
+    # --- GitHub #1573 -------------------------------------------------------------------------------
+    def test_a_done_area_from_another_version_is_walked_again(self):
+        """A route done on 1.9.1 kept its done flag on 1.10, though its road cells were in a folder 1.10 no longer
+        reads: never pre-cached again, driving it downloaded and built everything. A done area's stamp (validity: the
+        code key, the cells' folders, ...) is this server's or the area is walked again: what is on disk counted, the
+        rest fetched, its imagery squares' list dropped; the same stamp next start: nothing walked."""
+        s = StubServer()
+        os.makedirs(os.path.join(self.tmp.name, areas.SUBDIR))
+        with open(os.path.join(self.tmp.name, areas.SUBDIR, areas.STORE), "w") as f:
+            json.dump({"v": 1, "next": 2, "areas": [{"id": "a1", "name": "Grenoble", "s": BOX[0], "w": BOX[1],
+                                                     "n": BOX[2], "e": BOX[3], "created": 1.0, "paused": False,
+                                                     "complete": True, "total": 99, "diskBytes": 1, "mode": "data"}]},
+                      f)
+        done = os.path.join(self.tmp.name, areas.SUBDIR, "a1.done")
+        with open(done, "w") as f:
+            f.write("13/1/2/17\n")
+        a, _ = self.make(server=s)
+        self.assertEqual(a.message()["areas"][0]["state"], "done", "as stored, until the thread looks")
+        a.start()
+        self.addCleanup(a.close)
+        self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done" and s.mapdata.got))
+        n_cells = sum(1 for st in a.steps(BOX) if st[0] == "cell")
+        self.assertEqual(len(s.mapdata.got), n_cells, "the missing cells fetched")
+        self.assertEqual(a.areas[0]["valid"], a.validity(a.areas[0]))
+        self.assertNotIn("13/1/2/17", a._done_set("a1"), "the old imagery squares' list dropped: looked at again")
+        a.close()
+        got = len(s.mapdata.got) + len(s.dem.got)
+        b, _ = self.make(server=s, start=True)
+        self.assertTrue(wait_for(lambda: b.areas[0].get("_checked")))
+        self.assertEqual(b.message()["areas"][0]["state"], "done")
+        self.assertEqual(len(s.mapdata.got) + len(s.dem.got), got, "the same stamp: not walked again")
+        # another code key (an update): walked again, nothing missing, done again
+        b.close()
+        import revisit
+        with mock.patch.object(revisit, "code_key", return_value="another build"):
+            c, _ = self.make(server=s)
+            self.assertNotEqual(c.validity(c.areas[0]), c.areas[0]["valid"])
+            self.assertTrue(c.recheck())
+            self.assertEqual(c.message()["areas"][0]["state"], "queued")
+            self.assertIn("checking again", c.message()["areas"][0]["msg"])
+
+    def test_an_undecided_stamp_rechecks_later(self):
+        """A stamp not decided yet (Mapterhorn's file list not had, no code key): the done area is left as it is
+        and looked at again later, never walked for it; decided, it is compared then."""
+        s = StubServer()
+        a, _ = self.make(server=s)
+        a.areas.append({"id": "a1", "name": "x", "route": None, "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3],
+                        "created": 1.0, "paused": False, "complete": True, "total": 9, "diskBytes": 1, "done": 9,
+                        "state": "done", "msg": "", "retry_at": 0.0, "mode": "data", "valid": "old"})
+        s.dem._coverage = lambda: None          # (a DEM with a file list it cannot have now)
+        self.assertIsNone(a.validity(a.areas[0]))
+        self.assertFalse(a.recheck(), "not decided: asked again later")
+        self.assertEqual(a.areas[0]["state"], "done")
+        import revisit
+        with mock.patch.object(revisit, "code_key", side_effect=OSError("no source")):
+            del s.dem._coverage
+            self.assertIsNone(a.validity(a.areas[0]))
+            self.assertFalse(a.recheck())
+        self.assertTrue(a.recheck())
+        self.assertEqual(a.areas[0]["state"], "queued", "decided and another: walked again")
+
+    def test_validity_keys_the_cells_folders_and_the_plan_inputs(self):
+        """The stamp changes with where a layer's cells live (a layer version, the map source's format, ...) and
+        with the area's plan inputs (the imagery chain, the DEM zooms under it from Mapterhorn's file list), never
+        with the mode's world settings (checked by the geotiles' own keys at each pass); deterministic."""
+        import dem as demmod
+        import mapdata as mapdatamod
+        with tempfile.TemporaryDirectory() as d:
+            md = mapdatamod.MapData(d, fetcher=netfetch.Fetcher(offline=True))
+            self.addCleanup(md.close)
+            s = StubServer()
+            s.mapdata = md
+            a = areas.Areas(self.tmp.name, s)
+            area = {"id": "a1", "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3], "route": None, "mode": "data"}
+            v = a.validity(area)
+            self.assertEqual(v, a.validity(dict(area)))
+            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.14"):
+                self.assertNotEqual(a.validity(area), v)
+            with mock.patch.dict(mapdatamod.LAYER_VERSIONS, {"roads": mapdatamod.LAYER_VERSIONS.get("roads", 0) + 1}):
+                self.assertNotEqual(a.validity(area), v)
+            self.assertNotEqual(a.validity(dict(area, mode="world")), v)
+            w = a.validity(dict(area, mode="world"))
+            s.world_signature = lambda: {"buildings": True}
+            self.assertEqual(a.validity(dict(area, mode="world")), w, "no settings in it")
+            s.imagery = mock.Mock(chain=(mock.Mock(), ))
+            s.imagery.chain[0].name = "eox2016"
+            self.assertNotEqual(a.validity(area), v, "the imagery chain")
+            s.imagery = None
+            x6, y6 = fast._ef.area_tiles(*BOX, 6, 0)[0]
+            s.dem._coverage = lambda: {(x6, y6): demmod.GLOBAL_ZOOM + 4}
+            self.assertNotEqual(a.validity(area), v, "Mapterhorn's deeper tiles there")
+
+    def test_the_stamp_is_the_one_the_pass_was_planned_with(self):
+        """The stamp stored when an area is done is the one taken before its walk was planned (a setting changed
+        meanwhile: not stamped with values its data was not fetched under)."""
+        a, s = self.make()
+        state = {"setting": "at the start"}
+        a.validity = lambda area: state["setting"]
+        real = a.steps
+
+        def steps(*args, **kw):         # (a setting changes once the pass's walk is planned)
+            out = real(*args, **kw)
+            if threading.current_thread().name == "areas":
+                state["setting"] = "changed meanwhile"
+            return out
+        a.steps = steps
+        ok, aid = a.add(*BOX)
+        a.start()
+        self.addCleanup(a.close)
+        self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done"))
+        self.assertEqual(a.areas[0]["valid"], "at the start")
+
+    def test_validity_is_the_same_across_starts_and_before_the_settings(self):
+        """A world area's stamp is the same for two fresh servers, and before and after the mod's settings came (its
+        switches: gas stations, German junction signs, town signs, road wear): a stamp with them walked every done
+        world area at every start (Codex review)."""
+        import earthd
+        import mapdata as mapdatamod
+        from test_server import FakeDem
+        area = {"id": "a1", "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3], "route": None, "mode": "world"}
+        got = []
+        for n in range(2):
+            root = os.path.join(self.tmp.name, f"srv{n}")
+            cache = os.path.join(self.tmp.name, "cache")
+            srv = earthd.Server(root, cache, tile_workers=1, imagery=None, near_visual="terrain")
+            srv.dem = FakeDem()
+            srv.mapdata = mapdatamod.MapData(cache, fetcher=netfetch.Fetcher(offline=True))
+            self.addCleanup(srv.mapdata.close)
+            a = areas.Areas(self.tmp.name, srv)
+            got.append(a.validity(area))
+            srv.set_gas_stations(not srv.gas_stations)
+            srv.set_dej(True)
+            srv.set_towns(True)
+            srv.set_road_wear("full")
+            got.append(a.validity(area))
+        self.assertIsNotNone(got[0])
+        self.assertEqual(len(set(got)), 1, got)
+
+    def test_osm_road_tags_are_steps_of_their_own(self):
+        """The roads cells' OSM tag tiles (joined at the roads' decode) were fetched beside the cell and not waited
+        for: a tag host down left the cell done without them. A step of their own per roads cell: one that cannot be
+        had is short (asked again later), done once on disk."""
+        s = StubServer()
+        tags = {"disk": set(), "fail": RuntimeError("OpenStreetMap road tags (osmtags shards) not reachable now")}
+
+        def on_disk(key):
+            return tuple(key) in tags["disk"]
+
+        def predownload(key):
+            if tags["fail"] is not None:
+                raise tags["fail"]
+            tags["disk"].add(tuple(key))
+        s.mapdata.osm_tags_on_disk, s.mapdata.osm_tags_predownload = on_disk, predownload
+        a, _ = self.make(server=s)
+        steps = a.steps(BOX)
+        ot = [st for st in steps if st[0] == "osmtags"]
+        self.assertEqual(sorted(st[1:4] for st in ot), sorted({st[1:4] for st in steps if st[0] == "cell"}))
+        with mock.patch.object(areas, "PASS_RETRY_S", 1e6), mock.patch.object(areas, "PASS_RETRY_MIN_S", 1e6):
+            a.start()
+            a.add(*BOX)
+            self.assertTrue(wait_for(lambda: "short" in a.message()["areas"][0]["msg"]))
+            a.close()
+        self.assertIn("OpenStreetMap road tags: OpenStreetMap road tags (osmtags shards) not reachable now",
+                      a.message()["areas"][0]["msg"])
+        tags["fail"] = None
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0):
+            b, _ = self.make(server=s, start=True)
+            self.assertTrue(wait_for(lambda: b.message()["areas"][0]["state"] == "done"))
+        self.assertEqual(b.message()["areas"][0]["msg"], "")
+        self.assertEqual(len(tags["disk"]), len(ot))
+
+    def test_the_estimate_counts_each_kind(self):
+        """France's measured buildings and the road tags missing are counted under their own names (not as fuel)."""
+        s = StubServer()
+        s.mapdata.osm_tags_on_disk = lambda key: False
+        s.mapdata.osm_tags_predownload = lambda key: None
+
+        class Src:
+            def wanted(self, key):
+                return True
+
+            def on_disk(self, key):
+                return False
+        s.mapdata.bdtopo = Src()
+        a, _ = self.make(server=s)
+        steps = a.steps(BOX)
+        p = a.plan(*BOX)
+        n = sum(1 for st in steps if st[0] in ("cell", "dem", "osmtags", "bdtopo"))
+        self.assertEqual(p["missing"], n)
+        self.assertIn(["data.geopf.fr#ign_wfs", sum(1 for st in steps if st[0] == "bdtopo"), 0.0],
+                      [[h, r, round(d, 1)] for h, r, d in p["hosts"]])
+
+
+    def test_failed_passes_say_why_and_back_off(self):
+        """Overture's tiles down (a circuit open) failed every cell of a route, and the area showed "queued" for
+        half an hour with no word of why. The note names the commonest reason and the next try; the next pass comes
+        after PASS_RETRY_MIN_S, 3x as long after each failed pass in a row, at most PASS_RETRY_S."""
+        s = StubServer()
+        for st in areas.Areas(self.tmp.name, s).steps(BOX):
+            if st[0] == "dem":
+                s.dem.have.add(st[1:4])
+
+        def down(key, layer):
+            raise netfetch.HostUnavailable("circuit open", "https://tiles.overturemaps.org/x", "tiles.overturemaps.org")
+        s.mapdata.predownload = down
+        a, _ = self.make(server=s, start=True)
+        a.add(*BOX)
+        self.assertTrue(wait_for(lambda: a.message()["areas"][0]["msg"].startswith(
+            f"{sum(1 for st in a.steps(BOX) if st[0] == 'cell')} items failed")))
+        m = a.message()["areas"][0]
+        self.assertEqual(m["state"], "queued")
+        self.assertIn("tiles.overturemaps.org not answering", m["msg"])
+        self.assertIn("trying again in 2 min", m["msg"])
+        self.assertAlmostEqual(a.areas[0]["retry_at"] - time.monotonic(), areas.PASS_RETRY_MIN_S, delta=5.0)
+        self.assertEqual([areas.pass_retry_s(n) for n in (1, 2, 3, 9)],
+                         [areas.PASS_RETRY_MIN_S, 3 * areas.PASS_RETRY_MIN_S, 9 * areas.PASS_RETRY_MIN_S,
+                          areas.PASS_RETRY_S])
+
+    def test_refused_steps_say_what_they_wait_for(self):
+        """A step refused again and again (no spare requests) names the host it waits for while it waits."""
+        s = StubServer()
+        for st in areas.Areas(self.tmp.name, s).steps(BOX):
+            if st[0] == "cell":
+                s.mapdata.have.add((st[1:4], st[4]))
+        hold = threading.Event()
+        real = s.dem.predownload
+
+        def busy(z, x, y):
+            if not hold.is_set():
+                raise netfetch.Deferred("no spare tokens", "https://tiles.mapterhorn.com/x", "tiles.mapterhorn.com")
+            return real(z, x, y)
+        s.dem.predownload = busy
+        with mock.patch.object(areas, "DEFER_WAIT_S", 0.05):
+            a, _ = self.make(server=s, start=True)
+            a.add(*BOX)
+            self.assertTrue(wait_for(lambda: "tiles.mapterhorn.com busy" in a.message()["areas"][0]["msg"]))
+            hold.set()
+            self.assertTrue(wait_for(lambda: a.message()["areas"][0]["state"] == "done"))
+        self.assertEqual(a.message()["areas"][0]["msg"], "")
+
+    def test_a_fallback_cell_is_short_and_asked_again(self):
+        """A cell stored from its source's fallback (MapData.predownload "fallback": Overture's tiles down, the
+        parquet files' cell) counts done but short: the area asks for it again later and, after MAX_FAILED_PASSES,
+        is done with the note."""
+        s = StubServer()
+        for st in areas.Areas(self.tmp.name, s).steps(BOX):
+            if st[0] == "dem":
+                s.dem.have.add(st[1:4])
+        s.mapdata.predownload = lambda key, layer: "fallback" if layer == "roads" else True
+        with mock.patch.object(areas, "PASS_RETRY_S", 1e6), mock.patch.object(areas, "PASS_RETRY_MIN_S", 1e6):
+            a, _ = self.make(server=s, start=True)
+            a.add(*BOX)
+            self.assertTrue(wait_for(lambda: "short" in a.message()["areas"][0]["msg"]))
+            m = a.message()["areas"][0]
+            self.assertEqual(m["state"], "queued")
+            self.assertEqual(m["done"], m["total"], "short cells count as done")
+            self.assertIn("map data from the fallback (roads)", m["msg"])
+            a.close()
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0):
+            b, _ = self.make(server=s, start=True)
+            self.assertTrue(wait_for(lambda: b.message()["areas"][0]["state"] == "done"))
+        self.assertIn("unavailable (map data from the fallback (roads)", b.message()["areas"][0]["msg"])
+
+    def test_frances_measured_buildings_are_steps_of_their_own(self):
+        """France's measured buildings (IGN BD TOPO) were asked inside the buildings cell's step, at a kind the WFS's
+        policy refused, and that never told the area. Now a step of their own per buildings cell there: one that
+        cannot be had is short (the cell's map data stored, the area asks again later), a refusal that passes is
+        waited for as any; done once they are on disk."""
+        s = StubServer()
+
+        class Src:
+            def __init__(self):
+                self.disk, self.calls, self.fail = set(), [], netfetch.PolicyDenied("no", "u", "data.geopf.fr#ign_wfs")
+
+            def wanted(self, key):
+                return True
+
+            def on_disk(self, key):
+                return tuple(key) in self.disk
+
+            def load(self, key, kind="demand", raise_errors=False):
+                self.calls.append((tuple(key), kind, raise_errors))
+                if self.fail is not None:
+                    raise self.fail
+                self.disk.add(tuple(key))
+        s.mapdata.bdtopo = src = Src()
+        a, _ = self.make(server=s)
+        steps = a.steps(BOX)
+        bd = [st for st in steps if st[0] == "bdtopo"]
+        cells = sorted({st[1:4] for st in steps if st[0] == "cell"})
+        self.assertEqual(sorted(st[1:4] for st in bd), cells, "one per buildings cell")
+        self.assertGreater(steps.index(bd[0]), max(i for i, st in enumerate(steps) if st[0] == "cell"))
+        with mock.patch.object(areas, "PASS_RETRY_S", 1e6), mock.patch.object(areas, "PASS_RETRY_MIN_S", 1e6):
+            a.start()
+            a.add(*BOX)
+            self.assertTrue(wait_for(lambda: "short" in a.message()["areas"][0]["msg"]))
+            a.close()
+        m = a.message()["areas"][0]
+        self.assertIn("France's measured buildings: data.geopf.fr#ign_wfs not allowed ahead of play", m["msg"])
+        self.assertEqual({(c[1], c[2]) for c in src.calls}, {("predownload", True)})
+        self.assertEqual(len(s.mapdata.got), sum(1 for st in steps if st[0] == "cell"), "the cells' data stored")
+        src.fail = None
+        with mock.patch.object(areas, "PASS_RETRY_S", 0.0):
+            b, _ = self.make(server=s, start=True)
+            self.assertTrue(wait_for(lambda: b.message()["areas"][0]["state"] == "done"))
+        self.assertEqual(b.message()["areas"][0]["msg"], "")
+        self.assertEqual(src.disk, set(cells))
+
+    def test_a_queued_area_says_what_it_waits_for(self):
+        """One area downloads at a time: one queued behind another says so, and a running one held by live play
+        says that (GitHub #1573: "Queued" and nothing else)."""
+        s = StubServer()
+        s.busy = True
+        a, _ = self.make(server=s, start=True)
+        a.add(*BOX, name="Grenoble")
+        self.assertTrue(wait_for(lambda: a.current == a.areas[0]["id"]))
+        a.add(*BOX, name="Crans-Montana")
+        self.assertTrue(wait_for(lambda: a.message()["areas"][0]["msg"] == "paused while the world round the car loads"))
+        self.assertEqual(a.message()["areas"][1]["state"], "queued")
+        self.assertEqual(a.message()["areas"][1]["msg"], "waiting for Grenoble (one at a time)")
+        s.busy = False
+        self.assertTrue(wait_for(lambda: all(m["state"] == "done" for m in a.message()["areas"])))
+        self.assertEqual([m["msg"] for m in a.message()["areas"]], ["", ""])
+
     def test_a_damaged_store_is_no_list(self):
         os.makedirs(os.path.join(self.tmp.name, areas.SUBDIR))
         with open(os.path.join(self.tmp.name, areas.SUBDIR, areas.STORE), "w") as f:
@@ -554,12 +880,58 @@ class ProducerHooksTest(unittest.TestCase):
         import dem as demmod
         from test_netfetch import fetcher
         f, _, _, tr = fetcher({"mapterhorn": [(200, {}, b"RIFF\x00\x00\x00\x00WEBPVP8 tile", 0.0)]})
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE):
             dm = demmod.Dem(d, fetcher=f)
             self.assertTrue(dm.predownload(12, 1176, 1561))
             self.assertTrue(dm.has(12, 1176, 1561))
             self.assertFalse(dm.predownload(12, 1176, 1561), "on disk: nothing asked")
             self.assertEqual(len(tr.calls), 1)
+
+    def test_osm_road_tags_ahead(self):
+        """MapData.osm_tags_predownload / osm_tags_on_disk: the run's tag shard tile at "predownload"; the shards in use
+        but unreachable now is an error (the area's cell short), not done; none in use for the run (the Layercake
+        file): nothing to fetch, done; the tile on disk only once this process knows the build's manifest."""
+        import mapcells
+        import mapdata as mapdatamod
+        import osmtagshards
+        with tempfile.TemporaryDirectory() as d:
+            md = mapdatamod.MapData(d, fetcher=netfetch.Fetcher(offline=True))
+            self.addCleanup(md.close)
+            key = mapcells.CellKey(14, 4705, 6244)
+            sh = mock.Mock(LABEL="osmtags shards")
+            md._osm_shards = lambda: sh
+            sh.build_in_use.return_value = ""
+            md.osm_tags_predownload(key)
+            self.assertTrue(md.osm_tags_on_disk(key))
+            sh.tile.assert_not_called()
+            sh.build_in_use.return_value = "2026-11-23"
+            sh.tile.side_effect = osmtagshards.NotInUse("unreachable a moment ago")
+            with self.assertRaises(RuntimeError):
+                md.osm_tags_predownload(key)
+            self.assertEqual(sh.tile.call_args[0][1], "predownload")
+            sh.tile.side_effect = netfetch.Deferred("busy", "u", "h")
+            with self.assertRaises(netfetch.Deferred):
+                md.osm_tags_predownload(key)
+            sh.tile.side_effect = None
+            md.osm_tags_predownload(key)
+            sh.on_disk.return_value = False
+            self.assertFalse(md.osm_tags_on_disk(key))
+            sh.on_disk.assert_called_with("2026-11-23", key)
+            sh.build_in_use.return_value = None             # (not known yet: not on disk)
+            self.assertFalse(md.osm_tags_on_disk(key))
+            # the shards' own test of the tile file (the run's build, its manifest's zoom)
+            real = osmtagshards.TagShards.__new__(osmtagshards.TagShards)
+            real._lock = threading.Lock()
+            real._man = None
+            real.pages = mock.Mock(dir=d)
+            self.assertFalse(real.on_disk("b1", key), "no manifest read yet")
+            real._man = ("b1", {"zoom": 10})
+            p = os.path.join(real._dir("b1"), "tiles", f"{key.x >> 4}_{key.y >> 4}.otg")
+            self.assertFalse(real.on_disk("b1", key))
+            os.makedirs(os.path.dirname(p))
+            open(p, "wb").close()
+            self.assertTrue(real.on_disk("b1", key))
+            self.assertFalse(real.on_disk("b2", key), "another build")
 
     def test_map_data_cell_ahead(self):
         import numpy as np
@@ -664,6 +1036,33 @@ class PredownloadShareTest(unittest.TestCase):
         f.get("https://tiles.example/10.png")            # demand still goes
         with self.assertRaises(netfetch.PolicyDenied):
             f.get("https://closed.example/1.png", kind="predownload")
+
+    def test_frances_measured_buildings_may_be_downloaded_ahead(self):
+        """GitHub #1573: IGN's WFS lane (BD TOPO, open data) refused "predownload", so a saved area's French records
+        never came. Allowed now (within PREDOWNLOAD_SHARE of its day); IGN's photo tiles still are not."""
+        f = netfetch.Fetcher(offline=True)
+        f._check_policy(f.host("data.geopf.fr#ign_wfs"), "https://data.geopf.fr/wfs/ows?x", "predownload")
+        with self.assertRaises(netfetch.PolicyDenied):
+            f._check_policy(f.host("data.geopf.fr"), "https://data.geopf.fr/wmts?x", "predownload")
+
+    def test_bdtopo_load_says_why_for_a_saved_area(self):
+        """bdtopo.Source.load(raise_errors=True) raises the request's error (the area's note says why); without it,
+        None as before (the background downloads)."""
+        import bdtopo
+        import mapcells
+
+        class Down:
+            def get(self, url, **kw):
+                raise netfetch.HostUnavailable("down", url, "data.geopf.fr#ign_wfs")
+        with tempfile.TemporaryDirectory() as d:
+            src = bdtopo.Source(d, Down())
+            key = mapcells.cell_of(45.1885, 5.7245)         # (in France: a benchmark place)
+            self.assertTrue(src.wanted(key))
+            with netfetch.stale_ok(True):
+                self.assertIsNone(src.load(key, "predownload"))
+                with self.assertRaises(netfetch.HostUnavailable):
+                    src.load(key, "predownload", raise_errors=True)
+            self.assertFalse(src.on_disk(key))
 
 
 

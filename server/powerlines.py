@@ -492,13 +492,19 @@ def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance):
         subs = _substations(frame, cells, md)
     fast.require(496, "power_line_layout")
     ends = np.zeros((0, 7))
+    bands = getattr(elev, "content_bands", None)
+    # Decide each span with both voltage classes' conductors and supports. An
+    # unrelated line can make a tile-wide envelope exceed an individual span's budget.
+    context = [] if bands is not None and (lines or poles) else None
     for group, h, arms, clear_m, wire_r, these in ((G_PYLON, PYLON_H, ARMS, TOWER_ROAD_CLEAR_M, WIRE_R, lines),
                                                   (G_POLE, POLE_H, POLE_ARMS, POLE_ROAD_CLEAR_M, POLE_WIRE_R, poles)):
         got = _lay(frame, md, elev, subs, these, group, h, arms, clear_m, wire_r, (x0, y0, x1, y1), props, wires,
-                   clearance)
+                   clearance, context=context)
         if len(got):
             ends = np.vstack([ends, got])
     _yards(frame, elev, subs, ends, (x0, y0, x1, y1), props)
+    if context:
+        bands.clear_wires(props, wires, context)
 
 
 def _placed(frame, md, ll, clear_m, box):
@@ -543,7 +549,7 @@ def _cell_box(frame, key, margin):
     return (float(e.min()) - margin, float(n.min()) - margin, float(e.max()) + margin, float(n.max()) + margin)
 
 
-def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, props, wires, clearance):
+def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, props, wires, clearance, context=None):
     """The towers (group, h m tall; conductors at arms) and conductors of lines [(fid, lon/lat ring)] (tile_lines);
     returns their ends (n, 7: power_line_layout's, the last their yard: the index into subs) at the substations."""
     from polygon import Path
@@ -569,16 +575,26 @@ def _lay(frame, md, elev, subs, lines, group, h, arms, clear_m, wire_r, box, pro
         yard_id = np.array([k for k, (_, rs) in enumerate(subs) for _ in rs] if YARDS_ON else [], np.int64)
         yard_pts = np.ascontiguousarray(np.concatenate(rings) if rings else np.zeros((0, 2)), np.float64)
         yard_off = np.cumsum([0] + [len(r) for r in rings]).astype(np.int64)
-        towers, ends, wp, wo, sup = fast._ef.power_line_layout(
-            pts, off, stop, arms, SAG, SEG_M, MIN_SPAN_M, MAX_SPAN_M, DEDUPE_M, END_MERGE_M, GANTRY_FRONT,
-            [x0, y0, x1, y1], yard_pts, yard_off, yard_id, list(ANCHOR_AT), GANTRIES,
-            ground_at(frame, elev) if YARDS_ON else None, ground_at(frame, elev), SPAN_CLEAR_M)
+
+        def layout(bounds):
+            return fast._ef.power_line_layout(
+                pts, off, stop, arms, SAG, SEG_M, MIN_SPAN_M, MAX_SPAN_M, DEDUPE_M, END_MERGE_M, GANTRY_FRONT,
+                bounds, yard_pts, yard_off, yard_id, list(ANCHOR_AT), GANTRIES,
+                ground_at(frame, elev) if YARDS_ON else None, ground_at(frame, elev), SPAN_CLEAR_M)
+
+        towers, ends, wp, wo, sup = layout(box)
+        if context is not None:
+            # The native layout emits a span only for its mapped midpoint's owner.
+            # A support's owner needs the same conductors, including moved gantries.
+            margin = MAX_SPAN_M / 2 + FEED_REACH_M
+            _, _, points, offsets, supports = layout([x0 - margin, y0 - margin, x1 + margin, y1 + margin])
+            context.extend(span_wires(points, offsets, supports, group, h, wire_r, frame))
         for x, y, zz, yaw, s in towers:
             row = tower_row(group, round(h * s, 2), x, y, zz, yaw)
             if clearance is None or clearance.clear(row):
                 props.append(row)
-        if YARDS_ON:
-            wires.extend(span_wires(wp, wo, sup, group, h, wire_r))
+        if YARDS_ON or getattr(elev, "content_bands", None):
+            wires.extend(span_wires(wp, wo, sup, group, h, wire_r, frame if context is not None else None))
         else:
             wires.extend((np.asarray(wp[a:b]), wire_r) for a, b in zip(wo[:-1], wo[1:]))
     return np.asarray(ends, np.float64).reshape(-1, 7)
@@ -598,7 +614,7 @@ def tower_row(group, h, x, y, z, yaw):
     return [group, round(float(x), 2), round(float(y), 2), round(float(z), 2), round(yaw, 1), 1.0, h, 0.0]
 
 
-def span_wires(wp, wo, sup, group, h, wire_r):
+def span_wires(wp, wo, sup, group, h, wire_r, frame=None):
     """power_line_layout's conductors (points wp, offsets wo), each with the rows of the towers at its ends (sup: its
     supports: a tower's row, or at a line end the yard's row of the gantry it hangs on): a span is drawn by one tile,
     the support at its other end by the next, and the wire goes with that support wherever it is culled
@@ -611,9 +627,26 @@ def span_wires(wp, wo, sup, group, h, wire_r):
         if q[0] == 2:                   # (the gantry it hangs on: the yard's row of it)
             return tower_row("gantry", PARTS["gantry"], *q[1:5])
         return None
+    pairs = [None] * len(sup)
+    spans = [None] * len(sup)
+    if frame is not None and len(sup):
+        # All conductors of a span carry the layout's same two support sites.
+        sites = np.asarray(sup).reshape(-1, 6)
+        lat, lon, _ = frame.enu_to_geodetic(sites[:, 1], sites[:, 2], 0.)
+        kinds = np.where(sites[:, 0] == 2, "gantry", group)
+        keys = list(zip(kinds, np.round(lat, 7), np.round(lon, 7)))
+        pairs = list(zip(keys[::2], keys[1::2]))
+        # power_line_layout writes every arm of one physical span consecutively.
+        # At a substation the arms terminate on two different gantries.
+        arms = len(POLE_ARMS if group == G_POLE else ARMS)
+        for start in range(0, len(sup), arms):
+            stop = min(start + arms, len(sup))
+            assembly = (group, tuple(sorted(set(keys[2 * start:2 * stop]))))
+            spans[start:stop] = [assembly] * (stop - start)
     out = []
     for j, (a, b) in enumerate(zip(wo[:-1], wo[1:])):
-        out.extend(furniture.with_ends([(np.asarray(wp[a:b]), wire_r)], row(sup[j, 0:6]), row(sup[j, 6:12])))
+        out.extend(furniture.with_ends([(np.asarray(wp[a:b]), wire_r)], row(sup[j, 0:6]), row(sup[j, 6:12]),
+                                       support_ids=pairs[j], span_id=spans[j]))
     return out
 
 
@@ -656,6 +689,9 @@ def _yards(frame, elev, subs, ends, box, props):
         got, fence = fast._ef.substation_yard(rp, ro, kits, parts, YARD_GAP, anchors, 0, list(ANCHOR_AT),
                                               YARD_MAX_KITS, FENCE_LEN, [x0, y0, x1, y1])
         rows += [(groups[int(g)], x, y, yaw, PARTS[groups[int(g)]], gz) for g, x, y, yaw, gz in got]
+        bands = getattr(elev, "content_bands", None)
+        if bands and any(bands.intersects(ring, FENCE_LEN) for ring in rings):
+            continue
         rows += [("sub_fence", x, y, yaw, 1.76, np.nan) for x, y, yaw in fence]
     if not rows:
         return

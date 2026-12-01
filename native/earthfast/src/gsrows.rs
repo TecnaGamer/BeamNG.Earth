@@ -36,6 +36,65 @@ fn us(a: &ArrayView1<i64>) -> Vec<i64> {
     a.iter().copied().collect()
 }
 
+/// The style of each mapped crossing line. Query cycle streets only if a built road needs them,
+/// then query drawn rails in feature order, before the caller reads the layer's tag ranges.
+#[pyfunction]
+pub fn gradesep_styles<'py>(py: Python<'py>, f: &Bound<'py, PyAny>, styles: &Bound<'py, pyo3::types::PyDict>,
+                            unbuilt: &Bound<'py, PyAny>, cycle_streets: &Bound<'py, PyAny>,
+                            drawn: &Bound<'py, PyAny>, race_dig: bool, rail_half: f64)
+                            -> PyResult<(Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<f64>>)> {
+    use std::collections::BTreeMap;
+    let n = f.len()?;
+    let attrs = f.getattr("attrs")?;
+    let attrs = attrs.cast::<pyo3::types::PyDict>()?;
+    let strings = |col: Bound<'py, PyAny>| -> PyResult<Vec<String>> {
+        let rows = if col.hasattr("tolist")? { col.call_method0("tolist")? } else { col };
+        rows.try_iter()?.map(|v| crate::roadnet::pyobj::py_str(&v?)).collect()
+    };
+    let subs = strings(attrs.get_item("subtype")?.ok_or_else(|| pyo3::exceptions::PyKeyError::new_err("subtype"))?)?;
+    let classes = attrs.get_item("class")?.map(strings).transpose()?;
+    let mask = unbuilt.call1((f,))?;
+    let np = py.import("numpy")?;
+    let unbuilt: Vec<bool> = np.call_method1("asarray", (mask, np.getattr("bool_")?))?.call_method0("tolist")?.extract()?;
+    if subs.len() != n || unbuilt.len() != n || classes.as_ref().is_some_and(|a| a.len() != n) {
+        return Err(PyValueError::new_err("gradesep_styles: inconsistent feature columns"));
+    }
+    let mut roads = BTreeMap::<&str, Vec<usize>>::new();
+    let mut rails = Vec::new();
+    for (i, sub) in subs.iter().enumerate() {
+        match sub.as_str() {
+            "road" if !unbuilt[i] => {
+                let class = classes.as_ref().map_or("unknown", |a| a[i].as_str());
+                roads.entry(class).or_default().push(i);
+            }
+            "rail" => rails.push(i),
+            _ => {}
+        }
+    }
+    let mut kinds = vec![-1; n];
+    let mut halves = vec![0.0; n];
+    for (class, rows) in roads {
+        let Some(style) = styles.get_item(class)? else { continue; };
+        if style.is_none() || (class == "raceway" && race_dig) { continue; }
+        let cycle = if class == "cycleway" { Some(cycle_streets.call1((f,))?) } else { None };
+        let half = style.get_item(0)?.extract::<f64>()? / 2.0;
+        for i in rows {
+            if let Some(ref c) = cycle {
+                if !c.get_item(i)?.is_truthy()? { continue; }
+            }
+            kinds[i] = 0;
+            halves[i] = half;
+        }
+    }
+    for i in rails {
+        if !drawn.call1((f, i))?.is_none() {
+            kinds[i] = 1;
+            halves[i] = rail_half;
+        }
+    }
+    Ok((kinds.into_pyarray(py), halves.into_pyarray(py)))
+}
+
 /// gradesep._layer_rows' pieces of every feature (gradesep._pieces): kinds (n,) a feature's crossing line kind (-1
 /// none, 0 a drawn road, 1 a drawn railway); its map ranges (roads.tag_level_ranges: tag_off (n + 1,), tag_rng (m, 2),
 /// tag_kind (m,): 1 bridge, 2 tunnel). Ground pieces of its kind, its bridges as decks (-1), a railway's short tunnels

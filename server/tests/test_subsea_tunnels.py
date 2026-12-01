@@ -96,6 +96,130 @@ class SubseaProfileTest(unittest.TestCase):
         self.assertFalse(any(fid.startswith(str(f.ids[1]) + ".0#") for fid, _p in mouths),
                          "source joints must not cut new mouths")
 
+    def test_side_by_side_bores_share_one_floor_eased_to_their_own_portals(self):
+        # (BNE_ROADSYS=surface, subsea TWIN_*, earthfast 640) two 14 m bores 13 m apart under a bay, the ground over the
+        # second 0.3 m higher on land: each floor solved under its own ground line came apart at their meeting floors
+        # (Fort McHenry's 12-14 cm lips, 2026-11-26); held at the lower, each portal at its own height
+        lines = [[(-1200., 0.), (1200., 0.)], [(-1200., 13.), (1200., 13.)],
+                 [(-1500., 0.), (-1200., 0.)], [(1200., 0.), (1500., 0.)],
+                 [(-1500., 13.), (-1200., 13.)], [(1200., 13.), (1500., 13.)]]      # (t1j: their approach roads)
+        f = features(lines, ["motorway"] * 6, widths=[(i, 14.0) for i in range(6)],
+                     flags=[(0, "is_tunnel"), (1, "is_tunnel")])
+
+        def ground(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            y = (np.asarray(lat) - 39.2834) * 111320.0
+            return np.where(np.abs(x) < 600., -30., 5. + .3 * (y > 6.5) + .002 * np.abs(x))
+
+        def water(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            d = np.where(np.abs(x) < 600., 30., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def floors(box_on):
+            with patch.object(roads, "UNDERWATER_BOX", box_on):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+                parts = tp.parts([f], (-1300., -100., 1300., 100.))
+            out = {}
+            for fid, _sp, xy, z, _lo in parts:
+                out.setdefault(1 if float(np.mean(xy[:, 1])) > 6.5 else 0, []).append((xy, z))
+            ret = []
+            for b in (0, 1):
+                xy = np.concatenate([p[0] for p in sorted(out[b], key=lambda p: p[0][0, 0])])
+                z = np.concatenate([p[1] for p in sorted(out[b], key=lambda p: p[0][0, 0])])
+                o = np.argsort(xy[:, 0], kind="stable")
+                ret.append((xy[o, 0], z[o]))
+            return ret
+
+        (xa, za), (xb, zb) = floors(True)
+        # (t1j: solved as one profile through the portals, each bore's approach with it, held at one floor right
+        # through the mouths)
+        xs = np.linspace(-1200., 1200., 49)
+        fa, fb = np.interp(xs, xa, za), np.interp(xs, xb, zb)
+        self.assertLess(float(np.abs(fa - fb).max()), 1e-3, "one floor all along")
+        self.assertAlmostEqual(float(zb[0] - za[0]), 0.0, delta=1e-3)       # (the solver's tolerance)
+        (xa0, za0), (xb0, zb0) = floors(False)
+        self.assertGreater(float(np.abs(np.interp(xs, xa0, za0) - np.interp(xs, xb0, zb0)).max()), .05)
+        self.assertGreater(float(zb0[0] - za0[0]), .25)                     # (off: each portal at its own ground)
+
+    def test_one_profile_through_the_portal(self):
+        # (t1j, subsea.ONE_PROFILE) a motorway tunnel under a bay, its approach roads mapped on from both portals: each
+        # approach is solved with the floor as one profile (no pin at the portal: its height is an output, under the
+        # road's own surface), the grade continuous through the mouth, back on the road's own height at its outer end
+        import subsea
+        lines = [[(-1500., 0.), (-1200., 0.)], [(-1200., 0.), (1200., 0.)], [(1200., 0.), (1500., 0.)]]
+        f = features(lines, ["motorway"] * 3, widths=[(i, 14.0) for i in range(3)], flags=[(1, "is_tunnel")])
+
+        def ground(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            return np.where(np.abs(x) < 600., -30., 5. + .002 * np.abs(x))
+
+        def water(lat, lon):
+            x = (np.asarray(lon) - LON) * M_LON
+            d = np.where(np.abs(x) < 600., 30., 0.)
+            return d, np.where(d > 0, 0., np.nan)
+
+        def solve(on):
+            with patch.object(roads, "UNDERWATER_BOX", True), patch.object(subsea, "ONE_PROFILE", on):
+                tp = roads.TunnelProfiles(FRAME, lambda key: f, ground)
+                tp.raw, tp.wet, tp.water = ground, (lambda la, lo: water(la, lo)[0]), water
+                parts = tp.parts([f], (-1600., -100., 1600., 100.))
+            xy = np.concatenate([p[2] for p in parts])
+            z = np.concatenate([p[3] for p in parts])
+            o = np.argsort(xy[:, 0], kind="stable")
+            return tp, xy[o, 0], z[o]
+
+        tp, x, z = solve(True)
+        self.assertEqual(len(tp.approaches), 1)
+        got = next(iter(tp.approaches.values()))
+        self.assertEqual(len(got), 2)
+        for last, ala, alo, ah, _ag in got:
+            ae, an, az = (np.asarray(v, np.float64) for v in FRAME.geodetic_to_enu(ala, alo, ah))
+            axy = np.c_[ae, an]
+            sign = 1.0 if last else -1.0
+            px = float(x[-1] if last else x[0])
+            self.assertAlmostEqual(float(axy[0, 0]), px, delta=0.01)                         # (from its portal ...)
+            self.assertAlmostEqual(float(abs(axy[-1, 0] - px)), subsea.APPROACH_M, delta=subsea.STEP)    # (... outward)
+            g = 5. + .002 * np.abs(axy[:, 0])
+            self.assertLessEqual(float((az - g).max()), 1e-3)                                # (never over the road)
+            self.assertGreaterEqual(float((az - g).min()), -subsea.APPROACH_CUT_M - 1e-3)    # (the cut bounded)
+            self.assertLess(abs(float(az[-1] - g[-1])), 0.25)        # (its outer end: near the road's own; the grading
+                                                                     # eases the rest over grading.APPROACH_BLEND_M)
+            self.assertLess(float(az[0]), float(g[0]) - 0.5)                                 # (the portal: under the ground)
+            fz = z[-1] if last else z[0]
+            self.assertAlmostEqual(float(az[0]), float(fz), delta=1e-6)                      # (the floor's height there)
+            # (the grade out of the portal against the floor's into it, over 8 m each side: one curve, the solver's K)
+            fin = np.interp(px - sign * 8.0, x, z)
+            gin = (float(fz) - float(fin)) / 8.0
+            gout = (float(az[2]) - float(az[0])) / float(np.hypot(*(axy[2] - axy[0])))
+            self.assertLess(abs(gout - gin), 16.0 / (subsea.K * 100.0) + 1e-3)
+            self.assertGreater(gout, 0.02)                                                   # (the approach falls to it)
+        # (off: the portal pinned to the ground there, nothing solved outside)
+        tp0, x0, z0 = solve(False)
+        self.assertFalse(tp0.approaches)
+        self.assertFalse(tp0.subsea)                    # (... and nothing of the box: built as without it)
+        self.assertTrue(tp.subsea)
+
+    def test_side_by_side_bores_take_one_set_of_sections(self):
+        # (t1g, UNDERWATER_BOX) two bores 11 m apart under dry ground, the first with 10 m over its floor for its first
+        # 100 m, the other 6 m: alone, the first a full tube there, the other a box; together both a box
+        x = np.arange(0.0, 400.1, 4.0)
+        xy_a, xy_b = np.c_[x, np.zeros_like(x)], np.c_[x, np.full_like(x, 11.0)]
+        floor = np.full(len(x), -5.0)
+        g_a = np.where(x < 100.0, 5.0, 1.0)
+        g_b = np.full(len(x), 1.0)
+        spec = SimpleNamespace(width=10.0)
+        pool = {"a": (spec, xy_a), "b": (spec, xy_b)}
+        gfn = lambda xy: g_a if float(np.mean(xy[:, 1])) < 5.0 else g_b      # noqa: E731
+        tp = SimpleNamespace(frame=FRAME, water=lambda la, lo: (np.zeros(np.shape(la)), np.full(np.shape(la), np.nan)))
+        alone = roads.TunnelProfiles._underwater_kinds(tp, ["a"], pool, gfn, {"a": floor})
+        self.assertEqual(alone, {})                                     # (one part: _solve as before)
+        got = roads.TunnelProfiles._underwater_kinds(tp, ["a", "b"], pool, gfn, {"a": floor, "b": floor})
+        self.assertTrue((got["a"][1] == got["b"][1]).all())
+        self.assertTrue((got["a"][1] == 1).all(), got["a"][1])
+        np.testing.assert_array_equal(got["a"][0], g_a)                 # (the ground it read, for _solve)
+
     def test_missing_surface_datum_keeps_the_safe_exclusion(self):
         tp, f = self.setup_bay()
         water = tp.water

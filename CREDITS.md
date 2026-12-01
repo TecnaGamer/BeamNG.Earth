@@ -71,6 +71,7 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 | LidarBC orthophotos (10-15 cm GeoTIFFs, same bucket, product `orthophoto`; the streamable ones: JPEG or with overviews; index `server/lidarbc_ortho_index.json.gz`) | Province of British Columbia (LidarBC) | the near ground imagery where flown (`--imagery` source "bcortho", `server/bcortho.py`) | Open Government Licence - British Columbia | "Contains information licensed under the Open Government Licence - British Columbia (LidarBC orthophotos)" | branch (2026-10-23) |
 | HRDEM mosaic, 1 m DTM (Cloud-Optimised GeoTIFFs, https://canelevation-dem.s3.ca-central-1.amazonaws.com/hrdem-mosaic-1m/) | Natural Resources Canada (CanElevation series) | terrain from z13 down in Canada where LidarBC has none (`server/hrdem.py`) | Open Government Licence - Canada | "Contains information licensed under the Open Government Licence - Canada (Natural Resources Canada, HRDEM - CanElevation Series)" (credits.py) | branch (2026-10-23) |
 | Open-Meteo forecast API | Open-Meteo.com (weather models from national weather services) | real weather, time zone | CC BY 4.0 data, free non-commercial API use | "Weather data by Open-Meteo.com" | in use |
+| NOAA IMS Daily Northern Hemisphere Snow and Ice Analysis (G02156) | U.S. National Ice Center / NOAA, distributed by NSIDC (`noaadata.apps.nsidc.org`) | where snow lies (Experimental "Local snow", one file a day) | NOAA product. Licence not named, citation required as a condition of use, no rate limit listed, no availability guarantee, and NSIDC downloads are not for operational use. The NSIDC Data Policies page has yet to be reviewed. [G02156 dataset page](https://nsidc.org/data/g02156/versions/1) (read 2026-11-30). | "U.S. National Ice Center. 2008. IMS Daily Northern Hemisphere Snow and Ice Analysis (G02156, Version 1). NSIDC. DOI 10.7265/N52R3PMC. Subset: daily 1 km snow cover." | in use (Experimental) |
 | EGM2008 / EGM96 geopotential model | U.S. National Geospatial-Intelligence Agency (via GeographicLib data files) | real gravity incl. regional anomalies | public domain (NGA) *(verify the mirror's terms)* | "Gravity model: EGM2008, NGA" | in use |
 | OpenStreetMap | OpenStreetMap contributors | roads, buildings, water, signs, places | ODbL 1.0 | "© OpenStreetMap contributors" | planned |
 | Overture Maps GeoParquet, release 2026-11-18.0 (transportation, buildings, base: water, land use, infrastructure; places; divisions), via its STAC index | Overture Maps Foundation (from OpenStreetMap, TomTom, Microsoft, Google, Esri Community Maps, USGS 3DEP and others) | the map-data pipeline (`server/mapdata.py`): roads, buildings, water, land use, infrastructure, gas stations (places, `server/gasstations.py`); street widths measured between building footprints (`server/roadwidth.py`); the status bar's town, state and country names (divisions: localities' points and the regions' and countries' names, `server/placenames.py`) | per theme (https://docs.overturemaps.org/attribution/, read 2026-10-11): transportation "ODbL. © OpenStreetMap contributors. Available under the Open Database License. Data from TomTom."; buildings "ODbL. © OpenStreetMap contributors. Available under the Open Database License. Esri Community Maps contributors. Available under CC BY 4.0. Global ML Building Footprints. Licensed by Microsoft under the Open Database License. Google Open Buildings. Available under CC BY 4.0. USGS 3D Elevation Program Digital Elevation Program. Qian Shi, et al. A First High-quality Vector Data of Buildings in East Asian Countries Based on a Comprehensive Large-scale Mapping Framework. Zenodo, 22 July 2023, doi:10.5281/zenodo.8174931. Available under CC BY 4.0. Work derived from BTN 2024 ign.es. Available under CC BY 4.0"; base "ODbL. © OpenStreetMap contributors. Available under the Open Database License. Data from the Daylight Map Distribution. ESA WorldCover. © ESA WorldCover project 2020 / Contains modified Copernicus Sentinel data (2020) processed by ESA WorldCover consortium. Available under CC BY 4.0 DEED. Data products from ETOPO1. Available under Open Data Commons Public Domain Dedication and License. Data from GLOBathy. Available under CC0 1.0 (assumed)."; places (read 2026-10-23) "Data from Meta. Available under CDLA Permissive 2.0. Data from Microsoft. Available under CDLA Permissive 2.0. Data from PinMeTo. Available under CDLA Permissive 2.0. Data from Krick. Available under CDLA Permissive 2.0. Data from RenderSEO. Available under CDLA Permissive 2.0. Data from DAC. Available under CDLA Permissive 2.0. Data from BrightQuery. Available under CDLA Permissive 2.0. Data from Birdeye. Available under CDLA Permissive 2.0. Data from Uberall. Available under CDLA Permissive 2.0. Data from OpenTravel Alliance. Available under CDLA Permissive 2.0. Data from Foursquare. Copyright 2024 Foursquare Labs, Inc. All rights reserved. Available under Apache 2.0. Foursquare data was transformed to the Overture schema. Changed: 2026-03-18. NOTICE.txt. Data from AllThePlaces. Available under CC0 1.0." (`overture.THEME_LICENCES`, whole). Each cell's provenance lists the source datasets and licences of its features; the CC BY ones (Esri Community Maps, Google Open Buildings, the East Asia buildings, BTN) need their credit in the overlay where they are shown (`CellData.provenance` names them). The local cache is a derivative database kept on the player's disk, not redistributed | "© OpenStreetMap contributors, Overture Maps Foundation" (Overture's own wording) | branch (feature/mapdata) |
@@ -84,6 +85,8 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 | JRC Global Surface Water v1.5 (1984-2024), occurrence (30 m, the provider's open listing), condensed by the data repo's `tools/build_water_pack.py` to the share of water at 0.004° in 2° shards, on the project's tile host (`watershare/<version>/`) | European Commission Joint Research Centre / Google (Pekel, Cottam, Gorelick, Belward) | the far views' water share for the winter looks (`server/winterpacks.py`) | produced under the Copernicus Programme, "provided free of charge, without restriction of use"; products credit the dataset and the article (read 2026-11-24) | "Source: EC JRC/Google"; full: "Pekel, J.-F., Cottam, A., Gorelick, N., Belward, A. S. High-resolution mapping of global surface water and its long-term changes. Nature 540, 418-422 (2016)" | branch (2026-11-24) |
 | OpenStreetMap oil wells (man_made=petroleum_well / pumping_rig), one Overpass API export (2026-10-26, in 30° longitude bands) kept as `server/oil_wells.npz` (positions to 1e-6°, flags: gas, pump=no; closed wells left out) by `tools/build_oilwells.py` | OpenStreetMap contributors | the pump jacks at oil wells (`server/oilwells.py`, the mod's `pumpjacks.lua`) | ODbL 1.0 (https://opendatacommons.org/licenses/odbl/): `oil_wells.npz` is a derived database of OpenStreetMap and is itself available under the ODbL | "© OpenStreetMap contributors" (the overlay's Map line names OpenStreetMap wherever its data is shown) | dev |
 | OpenStreetMap refineries and petrochemical plants (industrial=refinery / petrochemical areas), one Overpass API export (2026-10-26) kept as `server/refineries.npz` (rings to 1e-6°) by `tools/build_refineries.py` | OpenStreetMap contributors | the refinery sounds (`server/industry.py`, the mod's `ambience.lua`) | ODbL 1.0: `refineries.npz` is a derived database of OpenStreetMap and is itself available under the ODbL | "© OpenStreetMap contributors" | dev |
+| Thermal power plants and their mapped cooling towers and chimneys, merged by `tools/build_powerplants.py` into `server/power_plants.npz` (provenance, inputs and hashes: `server/power_plants.provenance.json`): OpenStreetMap's power=plant through [GMWID](https://gmwid.geomermaids.com/) (with the EIA-860M plants it adds in the US), OSM's man_made=chimney / cooling_tower from one Overpass API export (2026-11-27), WRI's Global Power Plant Database v1.3.0, Global Energy Monitor's Global Coal Plant Tracker (GreenInfo Network's copy, Aug 2023), GeoNuclearData (from IAEA PRIS, Mar 2024), powerplantmatching (PyPSA) and the hand-checked list `tools/data/power_plants_manual.json` | OpenStreetMap contributors; World Resources Institute, Global Energy Observatory, Google, KTH, Enipedia; Global Energy Monitor; Cristian Stoica (GeoNuclearData); PyPSA; U.S. EIA | the Power plants feature: the map layer, the plants' steam plumes, lights and generic buildings, the mapped cooling towers and chimneys (`server/powerplants.py`, the mod's `plantstream.lua` / `plumes.lua`) | ODbL 1.0: `power_plants.npz` is a derived database of OpenStreetMap and GeoNuclearData and is itself available under the ODbL; GPPD, GEM and powerplantmatching data CC BY 4.0 | "© OpenStreetMap contributors; Global Power Plant Database (WRI et al.); Global Energy Monitor; GeoNuclearData; powerplantmatching" | dev |
+| Earth Power Plants add-on v2.1.0 (its plant rules and status list, generic plant layout, plume maths, generated kit models and textures) | devo343 | the Power plants feature (`tools/build_powerplants.py`, earthfast `powerplants.rs`, `tools/build_powerplant_kit.py`, `tools/build_plume_assets.py`, the mod's `plumes.lua`, `plantstream.lua`) | used and built in with the author's permission (2026-11-27) | "Power plants based on devo343's Earth Power Plants" | dev |
 | Gemeindeverzeichnis GV100AD (Gebietsstand 30.09.2026), its Gemeinden (Satzart 60: name, Kreis, Textkennzeichen Stadt / Markt / Gemeinde) kept as `server/data/de_gemeinden.json.gz` by `tools/build_de_gemeinden.py` | Statistisches Bundesamt (Destatis), for the statistical offices of the Bund and the Länder | German town signs: "Stadt", "Markt" or "Gemeinde" before an Ortsteil's Gemeinde on its small line, and which of a village's places is its Gemeinde (`server/townentry.py` de_kind, de_town) | reproduction and distribution, also in extracts, permitted with the source given (the file's own notice) | "© Statistisches Bundesamt (Destatis), 2026" | in use |
 | OurAirports (airports.csv, runways.csv; the nightly dump at https://davidmegginson.github.io/ourairports-data/, read 2026-10-11) | OurAirports (David Megginson and contributors) | airports and runways: positions, lengths, widths, surfaces, elevations, headings, displaced thresholds, helipads (`server/airports.py`; graded runways and markings) | Public domain. The terms of use at https://ourairports.com/data/, verbatim: "All data is released to the Public Domain, and comes with no guarantee of accuracy or fitness for use." (read 2026-10-11 from the Internet Archive capture of 2026-09-29: ourairports.com's TLS certificate had expired that day). The download repository github.com/davidmegginson/ourairports-data is under The Unlicense. Credit is welcome, not required | "Airports: OurAirports (public domain)" (`airports.CREDIT`) | branch (feature/airports) |
 | NLCD | U.S. Geological Survey / MRLC | US land cover detail | public domain | "NLCD, USGS/MRLC" | planned |
@@ -161,6 +164,7 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 | Python 3 | companion server and tools | PSF License | in use |
 | NumPy | terrain, mesh and imagery processing | BSD-3-Clause | in use |
 | Pillow | image decoding and encoding | MIT-CMU (HPND) | in use |
+| Unicode Character Database (Unicode, Inc.) | Earth Radio text normalization and hostname validation tables | Unicode-3.0 ([licence notice](native/radio/src/unicode_data.LICENSE)) | bundled |
 | LuaJIT | offline tests of the mod's Lua | MIT | in use (tests) |
 | GeographicLib (data files) | gravity model data | MIT (library) / NGA data public domain | in use |
 | Leaflet | world map page | BSD-2-Clause | not used: the in-game world map (`EarthMap.vue`, `mapmath.js`) is our own code. Its tiles come from the imagery chain above (USGS, the Sentinel-2 packs, EOX Sentinel-2 cloudless 2016) through `server/maptiles.py` and show that same attribution, plus the EOX Terrain Light / Overlay layers above |
@@ -180,6 +184,8 @@ only, nothing redistributed. Licence notes marked *(verify)* must be re-checked 
 | Intel ISPC Texture Compressor (https://github.com/GameTechDev/ISPCTextureCompressor) through `intel_tex_2` 0.5.0 (Traverse Research, https://github.com/Traverse-Research/intel-tex-rs-2; its prebuilt kernels) and `ispc_rt` 2.0.4 (https://github.com/Twinklebear/ispc-rs) | the far textures' and ground photos' BC1 blocks on the CPU (`native/earthfast/src/bc1fast.rs`) | MIT (ISPC Texture Compressor, ispc_rt) / MIT OR Apache-2.0 (intel_tex_2) | branch (2026-11-13) |
 | pyosmium | the weekly OpenStreetMap shards' builders (`tools/build_rail_tags.py`, `build_lane_tags.py`, `build_sign_tags.py`), run in the data repo's GitHub Action only; not part of the app | BSD-2-Clause | in use (data repo) |
 | Streets GL (https://github.com/StrandedKitty/streets-gl, `CurvedRoofBuilder`) | the domes' build ported to Rust (`native/earthfast/src/domes.rs`, called by `server/buildings.py` `_dome`): the dome's centre at the outline's centroid, or its pole of inaccessibility where the centroid lies outside it, and every corner joined to it up the dome's profile. Its licence notice is kept in full at the top of `domes.rs` | MIT, Copyright (c) 2020-2023 StrandedKitty | buildings-landmark-rules (2026-11-14) |
+| Symphonia 0.6.1 (https://github.com/pdeljanov/Symphonia; crates symphonia, -core, -common, -metadata, -bundle-mp3, -codec-aac, -codec-vorbis, -format-ogg, -bundle-flac, unmodified from crates.io) | Earth Radio: decoding station streams (MP3, AAC, Ogg Vorbis, FLAC) in `native/weathersynth`'s live process (`native/radio/src/stream/decode.rs`) | MPL-2.0 (file-level copyleft; the source of every file is the published crate) | weathersynth release builds (Earth Radio R1 S6), off until the radio is turned on |
+| rustls 0.23.46, rustls-webpki 0.103.16, ring 0.17.14, webpki-roots 1.0.11 (Mozilla's CA list) | Earth Radio: TLS to station streams in `native/weathersynth`'s live process (`native/radio/src/stream/http`) | Apache-2.0 / ISC / MIT (rustls), ISC (rustls-webpki), Apache-2.0 AND ISC (ring), CDLA-Permissive-2.0 (webpki-roots data) | weathersynth release builds (Earth Radio R1 S6), off until the radio is turned on |
 | Git, GitHub, GitHub CLI | version control and hosting | GPL-2.0 (git) / MIT (gh) | in use |
 
 ## Tools
@@ -271,12 +277,12 @@ weather). The pause-menu integration follows the pattern of the TAA Standalone m
   their agency badges are simple drawn shapes (no NPS arrowhead or Forest Service shield). Names come from the map
   data (Overture Maps, © OpenStreetMap contributors, ODbL).
 
-## Weather sounds (bundled, weather phase B)
+## Weather sounds (bundled, weather phase B and the recorded mix)
 
 The sounds are in `mod/beamng_earth/levels/beamng_earth/art/sound/weather/`; how each was made, its seed and its
 loudness are in `SOURCES.md` there.
 
-- **The rain and the Generated thunder (`bne_rain_*`, `bne_thunder_<class>N`, the default):** generated, no
+- **The Generated rain and thunder (`bne_rain_<kind>` without `_rec_`, `bne_thunder_<class>N`, the defaults):** generated, no
   third-party audio. BeamNG.Earth's own synthesiser, `native/weathersynth` (Rust, MIT, like the rest of the
   repository), renders the thunder from a physical model of a lightning channel and the rain from drop impacts and
   bubbles. Its only outside code is the `libm` crate (MIT / Apache-2.0) and ffmpeg's libvorbis encoder for the Ogg
@@ -316,6 +322,67 @@ loudness are in `SOURCES.md` there.
 
 23 recordings, 97 grains, 173.1 s. Source files: the Freesound originals (downloaded 2026-11-25, aligned to the screened previews, every grain checked: normalised correlation >= 0.999, lag 0); each grain's source sha256 is in manifest.json.
 
+- **The Recorded rain, the Recorded wind and the hail (`bne_rain_rec_*`, `bne_wind_light/moderate/strong`, `bne_hail`;
+  the Weather page's Rain sound and Wind sound: Recorded; the hail always), and the live Recorded rain:** stretches
+  of the field recordings below, released under Creative Commons Zero (CC0 1.0, public domain dedication) on
+  Freesound. CC0 needs no attribution; we credit the recordists anyway, with thanks. Each recording was screened in
+  5 s windows (thunder, traffic, voices, birds, hum, clipping, patter in the wind), its clean stretches cut,
+  high-passed and levelled, never denoised; weathersynth's texture renderer crossfades them into loops (`texmix.rs`),
+  the hail as single ice hits cut from the hail takes over a little of the rain. Licences were checked on each sound
+  page on the date shown.
+- **The Generated wind and the drips (`bne_wind_gen_*`, `bne_drips_1/2/3`):** generated by weathersynth (`windsynth.rs`:
+  gusts, rumble, whistling off wires and edges, tree roar; the drips from its rain drop model), no third-party audio.
+
+| Freesound sound | title | recordist | licence | checked | used in |
+|---|---|---|---|---|---|
+| [708557](https://freesound.org/s/708557/) | Moderate_rain_ext | AMCINGSOUNDS | CC0 1.0 | 2026-11-25 | bne_hail.ogg, bne_rain_rec_medium.ogg, bne_rain_rec_muffled.ogg |
+| [640655](https://freesound.org/s/640655/) | Soft rain.WAV | barkenov | CC0 1.0 | 2026-11-26 | bne_rain_rec_light.ogg |
+| [651189](https://freesound.org/s/651189/) | Heavy Rain Regen Starkregen Raining Atmosphere Ambient Forest Wald | Borgory | CC0 1.0 | 2026-11-26 | bne_rain_rec_heavy.ogg |
+| [855678](https://freesound.org/s/855678/) | Rain_insideCar | Brikaro | CC0 1.0 | 2026-11-25 | bne_rain_rec_roof_cabin_heavy.ogg, bne_rain_rec_roof_heavy.ogg |
+| [838007](https://freesound.org/s/838007/) | rain variations on car 1 | bruno.auzet | CC0 1.0 | 2026-11-25 | bne_rain_rec_roof.ogg, bne_rain_rec_roof_cabin.ogg, bne_rain_rec_roof_cabin_heavy.ogg, bne_rain_rec_roof_cabin_light.ogg, bne_rain_rec_roof_heavy.ogg, bne_rain_rec_roof_light.ogg |
+| [838008](https://freesound.org/s/838008/) | rain variations on car 2 | bruno.auzet | CC0 1.0 | 2026-11-25 | bne_rain_rec_roof.ogg, bne_rain_rec_roof_cabin.ogg, bne_rain_rec_roof_cabin_heavy.ogg, bne_rain_rec_roof_cabin_light.ogg, bne_rain_rec_roof_heavy.ogg, bne_rain_rec_roof_light.ogg |
+| [870823](https://freesound.org/s/870823/) | Rain, Heavy in Woods | CHallSmith | CC0 1.0 | 2026-11-26 | bne_rain_rec_heavy.ogg |
+| [488363](https://freesound.org/s/488363/) | Heavy Rain on Car Roof Thirroul SLC North Carpark - Hooke Verse binaural.wav | ChrisHancock | CC0 1.0 | 2026-11-26 | bne_rain_rec_roof_cabin_heavy.ogg, bne_rain_rec_roof_heavy.ogg |
+| [672703](https://freesound.org/s/672703/) | Rain on the roof of car inside 5 | Cinetony | CC0 1.0 | 2026-11-25 | bne_rain_rec_roof.ogg, bne_rain_rec_roof_cabin.ogg |
+| [851610](https://freesound.org/s/851610/) | Hail Storm | codgold2 | CC0 1.0 | 2026-11-26 | bne_hail.ogg |
+| [352281](https://freesound.org/s/352281/) | Hail Stones hitting tin | corkyburger | CC0 1.0 | 2026-11-26 | bne_hail.ogg |
+| [192441](https://freesound.org/s/192441/) | Light rain to drizzle | CraigSnedeker | CC0 1.0 | 2026-11-25 | bne_rain_rec_light.ogg |
+| [448125](https://freesound.org/s/448125/) | Inside a car in the rain | derjuli | CC0 1.0 | 2026-11-25 | bne_rain_rec_roof_cabin_heavy.ogg, bne_rain_rec_roof_cabin_light.ogg, bne_rain_rec_roof_heavy.ogg, bne_rain_rec_roof_light.ogg |
+| [567564](https://freesound.org/s/567564/) | Medium Rain Under Porch | e9118586020 | CC0 1.0 | 2026-11-25 | bne_rain_rec_muffled_open.ogg |
+| [110919](https://freesound.org/s/110919/) | Forest in Tierra del Fuego (Argentina). Trees are cracking, wind is strong... | felix.blume | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [167684](https://freesound.org/s/167684/) | Strong wind blowing in the plain in Anatolia (Turkey) | felix.blume | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [215853](https://freesound.org/s/215853/) | Wind blowing in dry grass, in a field in Texas, USA. | felix.blume | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [217506](https://freesound.org/s/217506/) | Wind blowing in a field in Texas, USA | felix.blume | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [655504](https://freesound.org/s/655504/) | Light rain and thunderstorm. Rain drops with slight bird singing, road traffic far away in a field in Dekalb, Illinois suburbs. | felix.blume | CC0 1.0 | 2026-11-26 | bne_rain_rec_light.ogg |
+| [818934](https://freesound.org/s/818934/) | woodlands downpour Ekelund part 3 | forestfjord | CC0 1.0 | 2026-11-25 | bne_rain_rec_heavy.ogg |
+| [536843](https://freesound.org/s/536843/) | rain in the forest atmo field recording | Garuda1982 | CC0 1.0 | 2026-11-26 | bne_hail.ogg, bne_rain_rec_medium.ogg, bne_rain_rec_muffled.ogg |
+| [757474](https://freesound.org/s/757474/) | Strong Wind in Trees with Suburban Atmosphere | Garuda1982 | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [553733](https://freesound.org/s/553733/) | wind open field | Globofonia | CC0 1.0 | 2026-11-26 | bne_wind_moderate.ogg |
+| [243586](https://freesound.org/s/243586/) | heavy-rain_outside_2014.wav | jalbrecht_d | CC0 1.0 | 2026-11-26 | bne_rain_rec_heavy.ogg |
+| [704395](https://freesound.org/s/704395/) | Rain at night medium.wav | jgxxx | CC0 1.0 | 2026-11-26 | bne_hail.ogg, bne_rain_rec_medium.ogg, bne_rain_rec_muffled.ogg |
+| [440514](https://freesound.org/s/440514/) | 180916-103446 Typhoon.wav | jumpbug99 | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [571965](https://freesound.org/s/571965/) | Rain next door.wav | Kosmoso | CC0 1.0 | 2026-11-26 | bne_hail.ogg, bne_rain_rec_medium.ogg, bne_rain_rec_muffled.ogg |
+| [454360](https://freesound.org/s/454360/) | wind light calm soft breeze deep big gusty.flac | kyles | CC0 1.0 | 2026-11-26 | bne_wind_light.ogg |
+| [454373](https://freesound.org/s/454373/) | wind strong winter through big maple trees with no leaves in suburbs BIG Montreal, Canada.flac | kyles | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [849916](https://freesound.org/s/849916/) | Light Rain inside a car, driver seat | leocb | CC0 1.0 | 2026-11-25 | bne_rain_rec_roof_cabin_light.ogg, bne_rain_rec_roof_light.ogg |
+| [607070](https://freesound.org/s/607070/) | Light rain | morsine | CC0 1.0 | 2026-11-25 | bne_rain_rec_light.ogg |
+| [849019](https://freesound.org/s/849019/) | Hail_car_indoor | nicotep | CC0 1.0 | 2026-11-26 | bne_hail.ogg |
+| [162448](https://freesound.org/s/162448/) | Drops Of Rain Inside a Car | philipecp | CC0 1.0 | 2026-11-26 | bne_rain_rec_roof_cabin_light.ogg, bne_rain_rec_roof_light.ogg |
+| [849799](https://freesound.org/s/849799/) | Rain falling - Awning | prtsfr | CC0 1.0 | 2026-11-25 | bne_rain_rec_muffled_open.ogg |
+| [162572](https://freesound.org/s/162572/) | Mild rain | remcovs | CC0 1.0 | 2026-11-26 | bne_rain_rec_light.ogg |
+| [499791](https://freesound.org/s/499791/) | Rain as heard from inside parked car | richwise | CC0 1.0 | 2026-11-26 | bne_rain_rec_roof.ogg, bne_rain_rec_roof_cabin.ogg, bne_rain_rec_roof_cabin_heavy.ogg, bne_rain_rec_roof_cabin_light.ogg, bne_rain_rec_roof_heavy.ogg, bne_rain_rec_roof_light.ogg |
+| [505473](https://freesound.org/s/505473/) | Storm Force Winds #1 | richwise | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [522901](https://freesound.org/s/522901/) | Heavy rain from inside car | richwise | CC0 1.0 | 2026-11-26 | bne_rain_rec_roof_cabin_heavy.ogg, bne_rain_rec_roof_heavy.ogg |
+| [502523](https://freesound.org/s/502523/) | Stormy winds through the trees.mp3 | Simon Spiers | CC0 1.0 | 2026-11-26 | bne_wind_strong.ogg |
+| [555321](https://freesound.org/s/555321/) | Rain.wav | theStorm666 | CC0 1.0 | 2026-11-25 | bne_rain_rec_light.ogg |
+| [157433](https://freesound.org/s/157433/) | Medium Rain.aif | timgormly | CC0 1.0 | 2026-11-25 | bne_hail.ogg, bne_rain_rec_medium.ogg, bne_rain_rec_muffled.ogg |
+| [18413](https://freesound.org/s/18413/) | tg_on windshield from inside car.wav | Tristan | CC0 1.0 | 2026-11-25 | bne_rain_rec_roof_cabin_light.ogg, bne_rain_rec_roof_light.ogg |
+| [573336](https://freesound.org/s/573336/) | Medium Rain Ambience_edlarez_vsnr.wav | visionear | CC0 1.0 | 2026-11-25 | bne_hail.ogg, bne_rain_rec_medium.ogg, bne_rain_rec_muffled.ogg |
+| [467173](https://freesound.org/s/467173/) | FIELD_LA Rain_Park_Under stone bridge_04.wav | WilliamJMeyer | CC0 1.0 | 2026-11-26 | bne_rain_rec_muffled_open.ogg |
+
+44 recordings. Source files: the Freesound originals (downloaded 2026-11-25 and 2026-11-26, each checked
+against its sha256 before decoding); each block's source, time span and level are in weathersynth's bank manifest.
+
 The lightning bolts, the cloud glow and the rain streak textures and meshes are original (tools/make_weather_assets.py,
 MIT).
 
@@ -332,6 +399,31 @@ MIT).
 Stock BeamNG rock models and contact-detail maps are read from the player's own
 installation. They and their derivatives are not redistributed in this repository
 or the optional texture pack.
+
+## Live air traffic (bundled, off by default)
+
+Built in from **devo343**'s [Live Air Traffic add-on](https://github.com/TecnaGamer/BeamNG.Earth/pull/1580) (2.10.3),
+used with the author's permission (confirmed by the project owner, 2026-11-27): its aircraft prediction, lights,
+contrails, sounds, follow and seat cameras, the airline colour schemes, the 25 airframe models and their gear, cabins,
+propellers, rotors and letters (made by the author's own model generator), and the synthesised engine sounds. Our
+changes: the fetching moved into the app (no companion window), the models got detail levels and one tinted livery
+each (`tools/build_airtraffic_shapes.py`), the sounds were re-made from the author's synthesiser and stored as OGG
+(`tools/build_airtraffic_sounds.py`), contrails follow the real weather.
+
+| What | Source | Licence / terms |
+|---|---|---|
+| Aircraft positions (first choice) | [adsb.lol](https://adsb.lol), from its volunteer feeders | Open Database License (ODbL): "Aircraft data © adsb.lol contributors (ODbL)" |
+| Aircraft positions (stand-in while adsb.lol is busy) | [airplanes.live](https://airplanes.live) | its terms: free, non-commercial, no uptime guarantee; credited in game |
+| Aircraft positions (stand-in while adsb.lol is busy) | [adsb.fi](https://adsb.fi) | its terms: personal, non-commercial use, a credit with a link to https://adsb.fi (in game and here) |
+| Flight routes (only with Flight routes on) | [adsbdb.com](https://www.adsbdb.com) | kept in memory only, never saved (its routes may not be copied into other databases) |
+| Close-up jet sound (`lat_jet_close.ogg`) | [Pixabay](https://pixabay.com), "big plane sound effect" by tanweraman, made into a 15 s loop by devo343 | Pixabay Content License (use inside a project allowed); credited here |
+| Every other aircraft sound | synthesised by devo343's generator (seeded numpy), ported to `tools/build_airtraffic_sounds.py` | the add-on's, with permission |
+| Letters painted on the followed aircraft | outlines from DejaVu Sans Bold, by devo343's glyph generator | DejaVu fonts licence (free) |
+
+The add-on's distant-jet recording (`lat_jet_distant.wav`) is **not** included (its source's terms forbid hosting it
+elsewhere); the add-on's own synthesised distant-jet sound is used instead.
+
+If you can, support these networks by feeding them with an ADS-B receiver.
 
 ## JPEG encoding in the companion server
 

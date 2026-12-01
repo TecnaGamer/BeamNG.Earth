@@ -50,10 +50,9 @@ class RuleTable:
         """Row indices of feature i, ascending (built once: a scan of the whole table per feature made
         the road tile builds quadratic in a cell's features, 2026-10-13 profile)."""
         if self._rows is None:
-            order = np.argsort(self.feature, kind="stable")
-            f = self.feature[order]
-            cut = np.flatnonzero(np.diff(f)) + 1
-            self._rows = {int(g[0]): r for g, r in zip(np.split(f, cut), np.split(order, cut))} if len(f) else {}
+            import fast
+            fast.require(664, "rule_row_index")
+            self._rows = fast._ef.rule_row_index(self.feature)
         return self._rows.get(int(i), _NO_ROWS)
 
     def major(self, i):

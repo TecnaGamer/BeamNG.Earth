@@ -45,6 +45,9 @@ def runs(frame, rows, blockers, box, elev):
             if len(group) < 2:
                 continue
             source = np.c_[centres[group], z[group], normals[group], station[group]]
+            bands = getattr(elev, "content_bands", None)
+            if bands and bands.intersects(centres[group], .5):
+                continue
             for piece in roads.clip_polyline(source, *box):
                 piece = piece[np.r_[True, dnp.norm(np.diff(piece[:, :2], axis=0), axis=1) > 1e-6]]
                 if len(piece) < 2:
