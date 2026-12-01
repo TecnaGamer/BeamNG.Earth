@@ -456,5 +456,193 @@ class DecideTest(unittest.TestCase):
             self.assertTrue(self.decide(BINDING)[0])
 
 
+BREZICE = (45.89028, 15.56291)      # (tq204's start: Mapterhorn's archive 6-34-22)
+
+
+def _list(names, release=None):
+    return json.dumps({"version": release or demmod.pinned_release(), "items": [
+        {"name": n, "md5sum": f"{i + 1:032x}", "size": 1000 + i, "min_zoom": 13, "max_zoom": 16}
+        for i, n in enumerate(names)]}).encode()
+
+
+def _binding(names, all_names):
+    return json.dumps({"format": 1, "archives": {
+        n: {"md5": f"{all_names.index(n) + 1:032x}", "size": 1000 + all_names.index(n),
+            "mirrors": {mtarchive.HOSTS[0]: f'"tag-{n}"'}} for n in names}}).encode()
+
+
+class StartPlaceTest(unittest.TestCase):
+    """tq205b: the start's place chooses the session's mode: an archive it needs with no readable copy makes the whole
+    start an endpoint session (tq187's, unchanged); once per start, never again."""
+    NAMES = ["6-34-22.pmtiles", "6-33-22.pmtiles", "6-34-21.pmtiles", "6-20-20.pmtiles"]
+
+    def setUp(self):
+        if not (demmod.fast.AVAILABLE and demmod.fast._ef is not None):
+            self.skipTest("native earthfast")
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = self.tmp.name
+        p = mock.patch.object(mtarchive, "BINDINGS_URL", "https://cdn.example/archives.json")
+        p.start()
+        self.addCleanup(p.stop)
+
+    def disk(self, bound, listed=None, age=0.0):
+        listed = self.NAMES if listed is None else listed
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        lp.parent.mkdir(parents=True, exist_ok=True)
+        lp.write_bytes(_list(listed))
+        bp = Path(self.root, "mtarchive", mtarchive.NAMESPACE, "bindings.json")
+        bp.parent.mkdir(parents=True, exist_ok=True)
+        bp.write_bytes(_binding(bound, self.NAMES))
+        if age:
+            t = bp.stat().st_mtime - age
+            os.utime(bp, (t, t))
+        return bp
+
+    def decide(self, start=BREZICE, result=AssertionError("asked the network"), offline=False):
+        f = _Fetcher(result)
+        got = demmod.start_endpoint_session(self.root, f, offline, start)
+        return got, f.calls
+
+    def test_start_tile_is_the_tq204_archive(self):
+        self.assertIn((34, 22), demmod.start_tiles(*BREZICE))
+
+    def test_unbound_start_archive_is_an_endpoint_session(self):
+        self.disk(["6-20-20.pmtiles"])                  # (a binding exists, of another region: tq204's case)
+        (ep, why), calls = self.decide()
+        self.assertTrue(ep)
+        self.assertIn("6-34-22.pmtiles", why)
+        self.assertEqual(calls, [])                     # (both files on disk and fresh: no request at the start)
+
+    def test_bound_start_archive_is_pinned(self):
+        self.disk(["6-34-22.pmtiles", "6-33-22.pmtiles", "6-34-21.pmtiles"])
+        self.assertEqual(self.decide(), ((False, None), []))
+
+    def test_only_the_start_reach_counts_not_the_next_archives(self):
+        # (Brezice sits well inside 6-34-22: its unbound neighbours, hundreds of km on, do not take its pinned cache)
+        self.disk(["6-34-22.pmtiles"])
+        tiles = demmod.start_tiles(*BREZICE)
+        self.assertEqual(tiles, {(34, 22)})
+        self.assertEqual(self.decide()[0], (False, None))
+        # (a start within START_REACH_M of the archive's edge needs the neighbour too: 6-33-22 ends at 11.25 E)
+        edge = (45.9, 11.25 + 0.1)
+        self.assertEqual(demmod.start_tiles(*edge), {(34, 22), (33, 22)})
+        (ep, why), _ = self.decide(edge)
+        self.assertTrue(ep)
+        self.assertIn("6-33-22.pmtiles", why)
+        self.assertNotIn("6-34-22.pmtiles", why)
+
+    def test_no_archive_under_the_start_is_pinned(self):
+        self.disk([], listed=["6-20-20.pmtiles"])       # (no lidar there: the deeper zooms are nobody's)
+        bp = self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
+        self.assertTrue(bp.exists())
+        self.assertEqual(self.decide()[0], (False, None))
+
+    def test_bound_copies_all_marked_bad_are_unreadable(self):
+        self.disk(["6-34-22.pmtiles"])
+        d = Path(self.root, "mtarchive", mtarchive.NAMESPACE, f"{1:032x}")
+        d.mkdir(parents=True)
+        meta = {"name": "6-34-22.pmtiles", "size": 1000, "etag": {}, "bad": ['0:"tag-6-34-22.pmtiles"']}
+        (d / "meta.json").write_text(json.dumps(meta))
+        self.assertTrue(self.decide()[0][0])            # (a 412 an earlier run met: the pinned loop again otherwise)
+        meta["bad"] = ['0:"an older tag"']
+        (d / "meta.json").write_text(json.dumps(meta))
+        self.assertFalse(self.decide()[0][0])
+
+    def test_unbound_one_part_copy_proven_before_is_readable(self):
+        self.disk(["6-20-20.pmtiles"])
+        d = Path(self.root, "mtarchive", mtarchive.NAMESPACE, f"{1:032x}")
+        d.mkdir(parents=True)
+        tag = f'"{1:032x}"'
+        (d / "meta.json").write_text(json.dumps({"name": "6-34-22.pmtiles", "size": 1000, "etag": {"1": tag},
+                                                 "bad": [f"0:{tag}"]}))
+        self.assertFalse(self.decide()[0][0])
+
+    def test_unknowns_keep_the_pinned_session(self):
+        self.disk(["6-20-20.pmtiles"])
+        self.assertEqual(self.decide(start=None), ((False, None), []))      # (a random start, a first run)
+        self.assertEqual(self.decide(offline=True), ((False, None), []))
+        # (no file list on disk and none to be read now)
+        Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json").unlink()
+        (ep, _why), calls = self.decide(result=netfetch.HostUnavailable("down"))
+        self.assertFalse(ep)
+        self.assertTrue(calls)
+        with mock.patch.object(demmod, "ARCHIVES", False):
+            self.assertFalse(self.decide()[0][0])
+
+    def test_file_list_read_at_the_start_is_written_for_dem(self):
+        self.disk(["6-20-20.pmtiles"])
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        lp.unlink()
+        (ep, _why), calls = self.decide(result=_list(self.NAMES))
+        self.assertTrue(ep)
+        self.assertEqual(lp.read_bytes(), _list(self.NAMES))
+
+    def test_old_binding_is_read_again_at_the_start(self):
+        # (an endpoint session makes no Archives, so nothing else refreshes the binding: an archive bound since the
+        # copy on disk was read must end the endpoint sessions at the next start)
+        bp = self.disk(["6-20-20.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        new = _binding(["6-34-22.pmtiles", "6-20-20.pmtiles"], self.NAMES)
+        (ep, _why), calls = self.decide(result=new)
+        self.assertFalse(ep)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(bp.read_bytes(), new)
+        self.assertEqual(self.decide(), ((False, None), []))                # (fresh now: no request)
+
+    def test_old_binding_kept_when_its_refresh_fails(self):
+        bp = self.disk(["6-34-22.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        old = bp.read_bytes()
+        (ep, _why), calls = self.decide(result=netfetch.HostUnavailable("down"))
+        self.assertFalse(ep)
+        self.assertEqual(bp.read_bytes(), old)
+        bp2 = self.disk(["6-20-20.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        self.assertTrue(self.decide(result=netfetch.NotFound("404", status=404))[0][0])
+        self.assertTrue(bp2.exists())
+
+    def test_absent_binding_is_still_an_endpoint_session(self):
+        ep, why = demmod.start_endpoint_session(self.root, _Fetcher(netfetch.NotFound("404", status=404)), False, None)
+        self.assertTrue(ep)
+        self.assertIn("no binding", why)
+
+    def test_mode_is_chosen_once_and_never_changes_in_the_run(self):
+        """The choice only sets ENDPOINT_ENV before the first read; the process then holds it for good: a binding that
+        gains the archive, a place in another archive, the variable itself changing: nothing moves the reader or the
+        keys (revisit's frozen state, tq187)."""
+        self.disk(["6-20-20.pmtiles"])
+        with mock.patch.dict(os.environ), mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]):
+            os.environ.pop(revisit.ENDPOINT_ENV, None)
+            (ep, _why), _ = self.decide()
+            self.assertTrue(ep)
+            os.environ[revisit.ENDPOINT_ENV] = revisit.new_endpoint_session_value()     # (earthd.run)
+            self.assertTrue(revisit.endpoint_session())
+            token, key = revisit.endpoint_token(), revisit.switches_key()
+            reader = demmod.Dem(self.root, fetcher=FakeFetcher())
+            self.assertIsNone(reader.archives)
+            # (mid-run: the binding gains the archive; a later choice would say pinned, but nothing asks again)
+            self.disk(self.NAMES)
+            self.assertFalse(self.decide()[0][0])
+            os.environ.pop(revisit.ENDPOINT_ENV)
+            self.assertTrue(revisit.endpoint_session())
+            self.assertEqual((revisit.endpoint_token(), revisit.switches_key()), (token, key))
+            self.assertIsNone(demmod.Dem(self.root, fetcher=FakeFetcher()).archives)
+            self.assertEqual(demmod.unreadable_at(reader, *BREZICE), [])
+        # (and a pinned start stays pinned when it reaches an unbound place: only a log line, earthd unbound_place)
+        with mock.patch.dict(os.environ), mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]), \
+                mock.patch.dict(demmod._coverage, index=None, archives=None, doc=None, at=-1e18, failed=False):
+            os.environ.pop(revisit.ENDPOINT_ENV, None)
+            self.disk(["6-20-20.pmtiles"])
+            self.assertFalse(self.decide(start=(40.0, -67.0))[0][0])
+            key = revisit.switches_key()
+            self.assertFalse(revisit.endpoint_session())
+            reader = demmod.Dem(self.root, fetcher=FakeFetcher())
+            self.assertIsNotNone(reader.archives)
+            self.assertEqual(demmod.unreadable_at(reader, *BREZICE), [])    # (nothing read yet: unknown, no network)
+            self.assertIsNotNone(reader._archive_items())
+            reader.archives.bindings()
+            self.assertEqual(demmod.unreadable_at(reader, *BREZICE), ["6-34-22.pmtiles"])
+            self.assertFalse(revisit.endpoint_session())
+            self.assertEqual(revisit.switches_key(), key)
+
+
 if __name__ == "__main__":
     unittest.main()

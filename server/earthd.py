@@ -2158,6 +2158,28 @@ class Server:
             self.colormatch.prepare(lat, lon)
         return a
 
+    def unbound_place(self, lat, lon):
+        """The names of Mapterhorn's regional archives the place (lat, lon) needs that this pinned session cannot read
+        (dem.unreadable_at: what the start's choice asks of its own place, tq205b), logged once each; [] in an endpoint
+        session and while unknown. A place a pinned session reaches after its start (another pick in the level select,
+        a teleport, a long drive): its roads stay provisional there until the next start, which is then an endpoint
+        session. Never raises; no network (the list and the binding already in memory, a few small files)."""
+        try:
+            names = demmod.unreadable_at(self.dem, lat, lon)
+        except Exception as e:
+            log.debug("elevation: unbound place: %s: %s", type(e).__name__, e)
+            return []
+        seen = self.__dict__.setdefault("_unbound_warned", set())
+        new = [n for n in names if n not in seen]
+        if new:
+            seen.update(new)
+            log.warning("elevation: %.5f, %.5f needs Mapterhorn's regional archive%s %s, which this session cannot read "
+                        "(no bound copy): roads and ground stay provisional there. The session's elevation source is "
+                        "chosen once at the server's start, by its start place: restart the world server at this "
+                        "place and it reads the tile endpoint for the whole session", lat, lon,
+                        "s" if len(new) > 1 else "", ", ".join(new))
+        return names
+
     def anchor_q(self, anchor):
         """The anchor's height quantum, surveyed once (worker threads)."""
         with anchor.q_lock:
@@ -10925,6 +10947,8 @@ class Connection:
             self.abandon_old(prev)
         anchor = self.s.new_anchor(lat, lon)
         anchor.ramp = teleport
+        if teleport:
+            Server.unbound_place(self.s, lat, lon)   # (a log line only: the session's mode is its start's, tq205b)
         self.preparing_aid = anchor.id
         if msg.get("purpose") != "view" and snow is not None and snow.pack is not None:
             await snow.prepare_pack(self, lat, lon)
@@ -13749,17 +13773,25 @@ def run(ap, args):
         os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the block workers read it at their import of dem)
         mtrelease.MT_CDN_RELEASE = rel
     if revisitmod.ENDPOINT_ENV not in os.environ:  # (tq187: the archives' binding absent: an endpoint session, its items
-        import mtarchive                        # keyed apart; before the workers start and any key is made)
+        # keyed apart; before the workers start and any key is made. tq205b: also when the place this start will
+        # load (startplace.start_point: the preloader's) lies in an archive with no readable copy, where a pinned
+        # session's deeper reads fault for good (tq204's 94 % loop). One mode per run, chosen here, never again)
         try:
-            ep = mtarchive.endpoint_session(os.path.join(args.cache_dir, "dem"),
-                                            netfetch.Fetcher(offline=args.offline), args.offline)
+            import startplace
+            try:
+                start = startplace.start_point(args.user_dir)
+            except Exception as e:  # (only the place's part of the choice is lost)
+                log.info("elevation: the start place not read (%s: %s)", type(e).__name__, e)
+                start = None
+            ep, why = demmod.start_endpoint_session(os.path.join(args.cache_dir, "dem"),
+                                                    netfetch.Fetcher(offline=args.offline), args.offline, start)
         except Exception as e:
             log.warning("mtarchive: %s: %s", type(e).__name__, e)
-            ep = False
+            ep, why = False, None
         if ep:
             os.environ[revisitmod.ENDPOINT_ENV] = revisitmod.new_endpoint_session_value()  # (session-local keys)
-            log.info("elevation: no binding of Mapterhorn's regional archives: an endpoint session (the live tile "
-                     "endpoint's heights are complete, everything built is kept under keys of its own)")
+            log.info("elevation: %s: an endpoint session (the live tile endpoint's heights are complete, everything "
+                     "built is kept under keys of its own)", why)
     elif revisitmod.mint_endpoint_token():     # (BNE_MT_ENDPOINT=on given: per start too, round 2 #4)
         log.info("elevation: endpoint session asked for: keys of this start's own")
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)

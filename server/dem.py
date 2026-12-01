@@ -20,8 +20,9 @@ Mapterhorn raw tiles and misses live in dem/mapterhorn/<release>/, and decoded t
 dem/decoded/v<version>m<generation>/<source fingerprint>/. Zooms 0-12 come from the release's CDN packs when enabled.
 Deeper tiles come from checksum-bound regional archives listed in that release's download_urls.json.
 The live tile endpoint supplies temporary heights on demand. Its release is unknown, so every use faults
-the reading build and its bytes and misses stay in memory. A start whose archive binding is definitively absent is an
-endpoint session (revisit.ENDPOINT_ENV, tq187): its reads are complete, every item keyed apart, no mirror written.
+the reading build and its bytes and misses stay in memory. A start whose archive binding is definitively absent, or
+whose start place needs an archive with no readable copy (start_endpoint_session, tq205b), is an endpoint session
+(revisit.ENDPOINT_ENV, tq187) for its whole run: its reads are complete, every item keyed apart, no mirror written.
 
 Requests go through a netfetch.Fetcher (rate limit, retries, circuit breaker per host). When
 Mapterhorn cannot be asked (circuit open, rate limited, failing) the same tile comes from AWS
@@ -187,6 +188,124 @@ def coverage_index(doc):
     """{(x, y) of a z6 tile: the deepest zoom Mapterhorn has under it} from its download_urls.json. Pure."""
     fast.require(565, "Mapterhorn coverage index")
     return fast._ef.dem_coverage(doc.get("items", ()), COVERAGE_ZOOM)
+
+
+def read_file_list(body, release):
+    """(the document, coverage_index of it) of Mapterhorn's file list body for release. Raises ValueError."""
+    doc = json.loads(body)
+    if not isinstance(doc, dict) or doc.get("version") != release:
+        raise ValueError(f"file list does not identify Mapterhorn release {release}")
+    items = doc.get("items")
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValueError("invalid Mapterhorn archive list")
+    idx = coverage_index(doc)
+    if not idx:
+        raise ValueError("no z6 files listed")
+    return doc, idx
+
+
+def fetch_file_list(fetcher, release, stale, read=None):
+    """(body, document, index) of release's file list from the project's host, else Mapterhorn's live list (stale: an
+    older list in hand, so a failure faults no build). read: read_file_list for the release (Dem._read_coverage)."""
+    import imagery
+    if read is None:
+        def read(body):
+            return read_file_list(body, release)
+    url = f"{imagery.CDN_BASE}/{mtrelease.LIST_PATH.format(release=release)}"
+    try:
+        with netfetch.stale_ok():  # A failed CDN read can still be satisfied by the live list.
+            body = fetcher.get(url, kind="demand").body
+            doc, idx = read(body)
+    except (OSError, ValueError) as e:
+        if url not in _list_warned:
+            _list_warned.add(url)
+            log.warning("dem: pinned Mapterhorn list %s unusable (%s); using the live list", url, e)
+        with netfetch.stale_ok(stale is not None):
+            body = fetcher.get(COVERAGE_URL, kind="demand").body
+            doc, idx = read(body)
+    return body, doc, idx
+
+
+def start_archive_items(cache_dir, fetcher, offline=False):
+    """The pinned release's regional archives (mtarchive.archives_of) for the start's choice of its session
+    (start_endpoint_session), before any Dem exists: the file list on disk (Dem._coverage's file, any age: it chooses
+    a mode, it is in no key), else read now and written there (the read Dem's first build would make). None: not to
+    be had."""
+    release = pinned_release()
+    path = os.path.join(cache_dir, MAPTERHORN["name"], release_dir(release), mtrelease.LIST_NAME)
+    try:
+        with open(path, "rb") as f:
+            return mtarchive.archives_of(read_file_list(f.read(), release)[0])
+    except (OSError, ValueError):
+        pass
+    if offline:
+        return None
+    try:
+        body, doc, _idx = fetch_file_list(fetcher, release, None)
+    except (OSError, ValueError) as e:
+        log.info("dem: Mapterhorn's file list not read at the start (%s: %s)", type(e).__name__, e)
+        return None
+    mtarchive._write(path, body)
+    return mtarchive.archives_of(doc)
+
+
+START_TILE_ZOOM = 14        # start_tiles: the reach counted in tiles of this zoom (a few km each)
+
+
+def start_tiles(lat, lon, reach_m=None):
+    """The zoom-6 tiles (COVERAGE_ZOOM) under (lat, lon) and under the 8 points reach_m (mtarchive.START_REACH_M) to
+    its north, south, east, west and between. Whole tiles of START_TILE_ZOOM: Web Mercator keeps shapes, so the reach
+    is as many tiles east-west as the tile rows its latitude span crosses (integers after two tile lookups; chooses a
+    session's mode only, in no key and no plan)."""
+    reach_m = mtarchive.START_REACH_M if reach_m is None else reach_m
+    z = START_TILE_ZOOM
+    n = 1 << z
+    x, y = _tile_xy(lat, lon, z)
+    up = _tile_xy(min(MAX_LAT, lat + reach_m / 111320.0), lon, z)[1]
+    down = _tile_xy(max(-MAX_LAT, lat - reach_m / 111320.0), lon, z)[1]
+    r = max(1, y - up, down - y) + 1
+    d = z - COVERAGE_ZOOM
+    return {(((x + i * r) % n) >> d, min(n - 1, max(0, y + j * r)) >> d) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+
+
+def start_endpoint_session(cache_dir, fetcher, offline=False, start=None):
+    """(is this start an endpoint session, why (a log line's words) or None): revisit.ENDPOINT_ENV, asked once by
+    earthd's start before any worker and any key. cache_dir: Dem's (<cache>/dem). Yes when the project's binding of
+    the archives is definitively absent (mtarchive.endpoint_session, tq187), or (tq205b) when an archive the start
+    place needs cannot be read: start (lat, lon), startplace.start_point's place, the file list's archives under
+    start_tiles of it, mtarchive.readable by the binding and the disk's records. One mode for the whole run: the
+    session's reader, keys and worker processes are all made after it and never change (a place reached later, a
+    binding published meanwhile: the next start's). Anything unknown (no start place, no file list, no binding to be
+    read now, offline) is no: a pinned session as before, so a blip never moves a start's keys."""
+    if mtarchive.endpoint_session(cache_dir, fetcher, offline):
+        return True, "no binding of Mapterhorn's regional archives"
+    if offline or start is None or not ARCHIVES:
+        return False, None
+    items = start_archive_items(cache_dir, fetcher, offline)
+    if not items:
+        return False, None
+    bindings = mtarchive.start_bindings(cache_dir, fetcher, offline)
+    if not bindings:
+        return False, None
+    names = mtarchive.unreadable(cache_dir, items, bindings, start_tiles(start[0], start[1]))
+    if not names:
+        return False, None
+    return True, (f"the start place {start[0]:.5f}, {start[1]:.5f} needs Mapterhorn's regional "
+                  f"archive{'s' if len(names) > 1 else ''} {', '.join(names)}, not bound to a readable copy")
+
+
+def unreadable_at(reader, lat, lon):
+    """The archives (names) the place (lat, lon) needs that Dem reader's pinned session cannot read: start_tiles of it,
+    mtarchive.unreadable by the file list and the binding this process holds already (no network: [] while either is
+    not read yet, and in an endpoint session, which has no archives)."""
+    arcs = reader.archives
+    if arcs is None:
+        return []
+    items = _coverage.get("archives") if _coverage.get("release") == reader.release else None
+    bindings = arcs._bind["doc"]
+    if not items or not bindings:
+        return []
+    return mtarchive.unreadable(reader.cache_dir, items, bindings, start_tiles(lat, lon))
 
 
 AWS = dict(name="aws-terrarium", ext="png", size=256,
@@ -635,32 +754,10 @@ class Dem:
         return os.path.join(self.cache_dir, "locks", "-".join(map(str, mk)) + ".lock")
 
     def _read_coverage(self, body):
-        doc = json.loads(body)
-        if not isinstance(doc, dict) or doc.get("version") != self.release:
-            raise ValueError(f"file list does not identify Mapterhorn release {self.release}")
-        items = doc.get("items")
-        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-            raise ValueError("invalid Mapterhorn archive list")
-        idx = coverage_index(doc)
-        if not idx:
-            raise ValueError("no z6 files listed")
-        return doc, idx
+        return read_file_list(body, self.release)
 
     def _fetch_coverage(self, stale):
-        import imagery
-        url = f"{imagery.CDN_BASE}/{mtrelease.LIST_PATH.format(release=self.release)}"
-        try:
-            with netfetch.stale_ok():  # A failed CDN read can still be satisfied by the live list.
-                body = self.fetcher.get(url, kind="demand").body
-                doc, idx = self._read_coverage(body)
-        except (OSError, ValueError) as e:
-            if url not in _list_warned:
-                _list_warned.add(url)
-                log.warning("dem: pinned Mapterhorn list %s unusable (%s); using the live list", url, e)
-            with netfetch.stale_ok(stale is not None):
-                body = self.fetcher.get(COVERAGE_URL, kind="demand").body
-                doc, idx = self._read_coverage(body)
-        return body, doc, idx
+        return fetch_file_list(self.fetcher, self.release, stale, self._read_coverage)
 
     def _coverage(self, field="index"):
         """coverage_index of Mapterhorn's file list (the copy on disk, read again from the net when old), or None when

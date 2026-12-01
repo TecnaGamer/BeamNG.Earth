@@ -247,6 +247,29 @@ decision blocks (see below).
   once per mirror per Mapterhorn release (8.9 TiB per mirror for release 0.0.13): start with the regions players
   visit; `--merge` keeps the entries still valid for a new release. `Cache-Control`: a day (`max-age=86400`); the
   client reads it again daily.
+- **Endpoint sessions (tq187, tq205b):** the elevation source of a server run is chosen once, at its start, before
+  any worker process and any cache key (`dem.start_endpoint_session`), and never changes in the run. The run is an
+  *endpoint session* (the live tile endpoint is its complete source of zooms 13 and deeper; no archive or mirror
+  is asked; everything it builds is keyed by a random token of that start, so nothing is found under the pinned
+  release's keys, shared, baked or mirrored, and every such start is cold) when
+  - the binding file is definitively absent (404, the CDN's HTML page, not a binding, empty), or
+  - the **start place** (`startplace.start_point`: the level select's place, else where the car was last, else the
+    newest recent place) needs an archive with no readable copy: one of the file list's archives under the start
+    point or within 25 km of it (`mtarchive.START_REACH_M`) that the binding does not tie to the listed MD5 and
+    size, or whose bound copies an earlier run all found changed (`If-Match` answered 412, kept in the archive's
+    `meta.json`). An unbound archive counts as readable only once a run has proven a one-part copy of it (ETag =
+    MD5).
+
+  Anything unknown at the start (no start place yet, no file list, no binding to be read, offline, a host down) is
+  a pinned session, as before. A binding on disk older than a day is read again at the start (an endpoint session
+  has no archive reader that would refresh it). A binding that gains the archive mid-run changes nothing until the
+  next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
+  endpoint for that run (slower first visit there, nothing kept, heights consistent). The other way round is not
+  covered: a pinned session that reaches an unbound archive after its start (another place picked in the level
+  select than the last session's, a teleport, a long drive) still builds short there (the log names the archive:
+  "which this session cannot read"), until the server is started again at that place. **Binding an archive is what
+  ends its players' endpoint sessions**: bind the regions players start in first.
+  Removing an archive from the file once bound is unsafe for items already kept from it: bump the code key with it.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
 
 ### 1 m aerial packs: `aerial/v1/`

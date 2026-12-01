@@ -71,6 +71,11 @@ READ_THREADS = 4
 BINDINGS_URL = os.environ.get("BNGE_MT_BINDINGS") or None
 BIND_MAX_AGE_S = 86400.0
 BIND_RETRY_S = 600.0
+# The start's choice of an endpoint session by its place (tq205b, dem.start_endpoint_session): the archives under the
+# start point and this far around it must be readable (readable), else the whole start reads the tile endpoint.
+# The reach of a start's own loading (the block, the road tiles, the route ahead: earthd ROUTE_AHEAD_MAX_M 20 km), not
+# the next archives over: a zoom-6 tile is hundreds of km, and a bound start beside an unbound archive stays pinned.
+START_REACH_M = 25000.0
 _NAME = re.compile(r"^6-(\d+)-(\d+)\.pmtiles$")
 _MD5 = re.compile(r"^[0-9a-f]{32}$")
 
@@ -194,6 +199,82 @@ def _read(path):
             return f.read()
     except OSError:
         return None
+
+
+def bound_of(it, bindings):
+    """({mirror index: the ETag its copy of the file list's archive it must answer with}, tied by the binding?): the
+    project's binding's ETags when it has this release of the archive (its MD5 and size the list's); without one, an
+    ETag that is the listed MD5 itself (a file stored in one part: S3's and R2's ETag is then its MD5), asked for with
+    If-Match, so another copy answers 412 and is never read. Pure."""
+    b = (bindings or {}).get(it["name"])
+    if b is not None and b["md5"] == it["md5"] and b["size"] == it["size"]:
+        return {i: b["mirrors"][h] for i, h in enumerate(HOSTS) if b["mirrors"].get(h)}, True
+    return {i: f'"{it["md5"]}"' for i in range(len(HOSTS))}, False
+
+
+class _Root:
+    """An Archives' folder alone (Region's disk records, no network)."""
+
+    def __init__(self, dem_dir):
+        self.root = os.path.join(dem_dir, "mtarchive", NAMESPACE)
+
+
+def readable(dem_dir, it, bindings):
+    """Can the file list's archive it be read from a mirror, as far as the disk tells (no network; the start's choice
+    of its session, tq205b)? Tied by the binding: yes, unless every bound copy was found not to be the release
+    (Region.dead: a 412 an earlier run met, kept in its meta.json). Not tied: only when an earlier run proved a copy
+    stored in one part (its ETag the list's MD5, Region._checked's record); otherwise no: such a copy is multipart on
+    the mirrors, every read of it a 412 and the tile endpoint's stand-in."""
+    bound, tied = bound_of(it, bindings)
+    if not bound:
+        return False
+    try:
+        r = Region(_Root(dem_dir), it["name"], it["md5"], it["size"], bound)
+        if tied:
+            return not r.dead()
+        etags = r._meta().get("etag") or {}
+        return any(etags.get(str(i)) == t and f"{i}:{t}" not in r._bad for i, t in bound.items())
+    except (KeyError, TypeError, AttributeError, ValueError):   # (a meta.json of another shape: nothing proven)
+        return tied
+
+
+def unreadable(dem_dir, items, bindings, tiles):
+    """The names (sorted) of the file list's archives (items: archives_of) under the zoom-6 tiles `tiles` that
+    readable() says cannot be read; a tile no archive lists is nobody's (its deeper zooms are not Mapterhorn's)."""
+    return sorted(it["name"] for it in (items.get(t) for t in set(tiles)) if it is not None
+                  and not readable(dem_dir, it, bindings))
+
+
+def start_bindings(dem_dir, fetcher, offline=False):
+    """The binding for the start's choice (bindings_of's dict), or None (none to be had now). The copy on disk while
+    younger than BIND_MAX_AGE_S; an older one is read again here and written (an endpoint session makes no Archives,
+    so nothing else would ever refresh it: an archive bound since would keep its players on the endpoint for good),
+    kept as it is when that read fails (stale-if-error, as Archives.bindings)."""
+    path = os.path.join(dem_dir, "mtarchive", NAMESPACE, "bindings.json")
+    disk = _read(path)
+    old = None
+    if disk is not None:
+        try:
+            old = bindings_of(disk) or None
+        except ValueError:
+            old = None
+    try:
+        age = time.time() - os.path.getmtime(path)
+    except OSError:
+        age = None
+    if offline or (old is not None and age is not None and 0.0 <= age < BIND_MAX_AGE_S):
+        return old
+    try:
+        with netfetch.stale_ok(old is not None):
+            body = _bindings_body(fetcher)
+        doc = bindings_of(body)
+    except (netfetch.FetchError, OSError, ValueError) as e:
+        log.info("mtarchive: the archives' binding not read again at the start (%s: %s)", type(e).__name__, e)
+        return old
+    if not doc:
+        return old
+    _write(path, body)
+    return doc
 
 
 class Region:
@@ -459,11 +540,7 @@ class Archives:
         # (only copies tied to the listed release: the project's binding's ETags; without one, an ETag that is the
         # listed MD5 itself (a file stored in one part: S3's and R2's ETag is then its MD5), asked for with If-Match,
         # so another copy answers 412 and is never read. No copy left: the archive is not this module's)
-        b = (self.bindings() or {}).get(it["name"])
-        if b is not None and b["md5"] == it["md5"] and b["size"] == it["size"]:
-            bound = {i: b["mirrors"][h] for i, h in enumerate(HOSTS) if b["mirrors"].get(h)}
-        else:
-            bound = {i: f'"{it["md5"]}"' for i in range(len(HOSTS))}
+        bound, _tied = bound_of(it, self.bindings())
         if not bound:
             return None
         with self._lock:
