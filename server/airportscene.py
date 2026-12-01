@@ -150,6 +150,11 @@ class Airport:
             if self._stands is not None:
                 return self._stands[0], self._stands[1], True
             stands, site, complete = [], None, True
+            faults0, short = revisit.thread_faults(), []
+            # (a read the map data served short or as a stand-in, _bnge_fallback: these stands are this tile's, not kept;
+            # the review of PR #1588: a kept airport skips the building reads, so a fallback's stands would stay)
+            buildings_fn = self._watch(buildings_fn, short)
+            infra_fn = self._watch(infra_fn, short)
             if any(pa.has_stands(f) for f in self.feats):
                 if load is not None:
                     try:
@@ -169,9 +174,23 @@ class Airport:
                     except Exception as ex:     # (the stands' marks are worth more than the roads and the red boxes)
                         log.warning("stand marks' site: %s: %s", type(ex).__name__, ex)
                         site, complete = None, False
+            if short or revisit.thread_faults() != faults0:
+                complete = False
+                if revisit.thread_faults() == faults0:
+                    revisit.fault()             # (a stand-in read: the tile is not stored either)
             if complete:
                 self._stands = (stands, site)
             return stands, site, complete
+
+    @staticmethod
+    def _watch(fn, short):
+        """fn, noting in `short` each answer that is a stand-in (a Features, or a list of them)."""
+        def read(k):
+            got = fn(k)
+            if any(_stand_in(f) for f in (got if isinstance(got, (list, tuple)) else (got,))):
+                short.append(k)
+            return got
+        return read
 
     def marks(self, infra_fn, buildings_fn, load=None):
         """(lines, boxes, polys, pboxes) of taxiwaymarks._all_marks for the whole airport with its stands and site: made once

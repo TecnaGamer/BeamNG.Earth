@@ -2133,6 +2133,31 @@ class OneSceneAirport(unittest.TestCase):
         self.assertEqual(len(airportscene._AIRPORTS), 1)
         self.assertEqual({(-3, 0): after}, self.clean([(-3, 0)]))
 
+    def test_stands_from_a_stand_in_building_read_are_not_kept_and_are_made_again(self):
+        """The follow-up review of PR #1588: a kept airport skips the building reads, so stands made from the map data's
+        fallback buildings (_bnge_fallback) stayed. Now they are this tile's alone (a fault: not stored), and the next tile,
+        with the real buildings back, makes them again from those."""
+        import time
+        import revisit
+        ap = airportscene.Airport([self.a, self.b], [self.fa, self.fb])
+        fallback = types.SimpleNamespace(_bnge_fallback=time.monotonic())
+        real = types.SimpleNamespace()
+        layers = {"now": fallback}
+        with mock.patch.object(airportscene.pa, "has_stands", lambda f: True), \
+                mock.patch.object(airportscene.pa, "lead_stands", lambda cells, near, bfn: [bfn(c) for c in cells] and ["stand"]), \
+                mock.patch.object(airportscene.tm, "site_of", lambda feats, b, p: "site"):
+            with revisit.scope() as b1:
+                got = ap.stands_site(lambda k: None, lambda k: [layers["now"], layers["now"]])
+            self.assertEqual(got, (["stand"], "site", False))
+            self.assertFalse(b1.complete, "the tile built on the fallback's stands: not stored")
+            self.assertIsNone(ap._stands, "nothing kept")
+            layers["now"] = real
+            with revisit.scope() as b2:
+                got = ap.stands_site(lambda k: None, lambda k: [layers["now"], layers["now"]])
+            self.assertEqual(got, (["stand"], "site", True))
+            self.assertTrue(b2.complete)
+            self.assertEqual(ap._stands, (["stand"], "site"), "made again from the real buildings, then kept")
+
     def test_a_kept_airport_is_not_taken_for_a_tile_that_reads_a_stand_in(self):
         import time
         self.mark()
