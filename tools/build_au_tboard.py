@@ -13,6 +13,10 @@ import json
 import os
 import uuid
 
+try:        # (first: numpy's AVX-512 kernels held back before anything imports numpy, tools/npyfirst.py)
+    import npyfirst  # noqa: E402,F401
+except ImportError:     # (loaded by its path into another process, a test: that process's entry point guards)
+    pass
 from build_rail_crossing_props import OUT, Mesh, write_dae
 
 WIDTH, HEIGHT = 4.8, 0.9            # m: the board (the rural size: Outback and Qld T boards in photos ~5 m)

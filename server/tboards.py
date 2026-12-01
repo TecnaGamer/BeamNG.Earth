@@ -47,7 +47,7 @@ def _tangent_at_end(xy, first):
     """Unit direction of the road at its last point (first: its first, running outward) read over DIR_M, pointing out of it."""
     p = xy[::-1] if first else xy
     cum = _cum(p)
-    back = np.array([np.interp(max(cum[-1] - DIR_M, 0.0), cum, p[:, 0]), np.interp(max(cum[-1] - DIR_M, 0.0), cum, p[:, 1])])
+    back = np.array([dnp.interp(max(cum[-1] - DIR_M, 0.0), cum, p[:, 0]), dnp.interp(max(cum[-1] - DIR_M, 0.0), cum, p[:, 1])])
     d = p[-1] - back
     n = float(dnp.hypot(*d))
     return d / n if n > 1e-9 else None

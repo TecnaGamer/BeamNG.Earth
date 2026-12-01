@@ -102,7 +102,7 @@ def _grid(xy):
 
     def at(d):
         d = np.clip(d, 0.0, cum[-1])
-        return np.c_[np.interp(d, cum, xy[:, 0]), np.interp(d, cum, xy[:, 1])]
+        return np.c_[dnp.interp(d, cum, xy[:, 0]), dnp.interp(d, cum, xy[:, 1])]
     p = at(s)
     d = at(s + 1.0) - at(s - 1.0)
     t = d / np.maximum(dnp.hypot(*d.T), 1e-9)[:, None]

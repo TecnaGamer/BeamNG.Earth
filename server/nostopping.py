@@ -28,10 +28,10 @@ def _piece(pts, at_start, length):
     length = min(length, total * 0.5)
     if at_start:
         keep = cum < length
-        end = np.array([np.interp(length, cum, pts[:, i]) for i in range(pts.shape[1])])
+        end = np.array([dnp.interp(length, cum, pts[:, i]) for i in range(pts.shape[1])])
         return np.vstack([pts[keep], end])
     keep = cum > total - length
-    begin = np.array([np.interp(total - length, cum, pts[:, i]) for i in range(pts.shape[1])])
+    begin = np.array([dnp.interp(total - length, cum, pts[:, i]) for i in range(pts.shape[1])])
     return np.vstack([begin, pts[keep]])
 
 

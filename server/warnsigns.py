@@ -85,7 +85,7 @@ def bends(xy, radius_m=SHARP_RADIUS_M, min_deflection=MIN_DEFLECTION_DEG):
 
     def at(d):
         d = np.clip(d, 0.0, length)
-        return np.c_[np.interp(d, cum, xy[:, 0]), np.interp(d, cum, xy[:, 1])]
+        return np.c_[dnp.interp(d, cum, xy[:, 0]), dnp.interp(d, cum, xy[:, 1])]
     p = at(s)
     a, b = p - at(s - WINDOW_M), at(s + WINDOW_M) - p
     turn = dnp.arctan2(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0], (a * b).sum(1))      # + left, over WINDOW_M of road

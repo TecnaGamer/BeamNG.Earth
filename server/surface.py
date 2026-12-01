@@ -145,7 +145,7 @@ def cane_belt(lat, lon):
     lat = np.asarray(lat, np.float64)
     lon = np.asarray(lon, np.float64)
     inside = (lat >= CANE_LAT[0]) & (lat <= CANE_LAT[1]) & (lon <= 154.0)
-    coast = np.interp(lat, CANE_COAST[0], CANE_COAST[1])
+    coast = dnp.interp(lat, CANE_COAST[0], CANE_COAST[1])
     km = (coast - lon) * 111.32 * dnp.cos(np.radians(lat))       # inland of the coast: > 0
     near = (km <= CANE_COAST_KM) & (km >= -10.0)
     north = (lat > CANE_NORTH[0]) & (lon > CANE_NORTH[1])
