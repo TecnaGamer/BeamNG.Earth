@@ -160,6 +160,30 @@ class ShortHeightsTest(unittest.TestCase):
                 sc.depth(np.array([LAKE_LAT + 0.0002]), np.array([LAKE_LON + 0.0002]))
                 self.assertNotEqual([p for p in Path(d).rglob("*.npz")], [])
 
+    def test_background_short_heights_fault_every_reader(self):
+        """Round 2 #2: a cell built short in another thread (land_raster's background build, a prefetch) makes each
+        later reader short too, not only its builder."""
+        import seacarve
+        import threading
+        from test_seacarve import LakeMapData, LakeDem, LAKE_LAT, LAKE_LON
+
+        class ShortDem(LakeDem):
+            def sample(self, *a, **k):
+                revisit.fault(here=True)
+                return super().sample(*a, **k)
+        lat, lon = np.array([LAKE_LAT + 0.0002]), np.array([LAKE_LON + 0.0002])
+        with tempfile.TemporaryDirectory() as d, _session(True), \
+                mock.patch.object(seacarve.SeaCarver, "_full_bg", lambda self, x, y: None):
+            sc = seacarve.SeaCarver(LakeMapData(), d, dem=ShortDem())
+            t = threading.Thread(target=sc.depth, args=(lat, lon))
+            t.start()
+            t.join()
+            for read in (lambda: sc.water(lat, lon), lambda: sc.water(lat, lon, wait=False),
+                         lambda: sc.outline_at(lat, lon)):
+                f0 = revisit.thread_faults()
+                read()
+                self.assertGreater(revisit.thread_faults(), f0)
+
     def test_short_lidar_fit_not_kept(self):
         import mapcells
         import roadz
@@ -183,6 +207,66 @@ class ShortHeightsTest(unittest.TestCase):
                     self.assertIs(rz.lines("lidar", key), lines)
                 self.assertEqual(len(saved), 1)
                 self.assertEqual(len(rz._mem), 1)
+
+
+    def _short_rz(self, d):
+        import roadz
+        import threading
+        from collections import OrderedDict
+        rz = roadz.RoadZ.__new__(roadz.RoadZ)
+        rz._lock, rz._mem, rz._cell_locks, rz.stats = threading.Lock(), OrderedDict(), {}, {"cells": 0, "seconds": 0.0}
+        rz._enu, rz._off, rz._dropped, rz.dir = OrderedDict(), {}, set(), d
+        return rz
+
+    def test_short_fit_gaps_not_an_answer(self):
+        """Round 2 #3: gap_answers' build thread takes a short fit for no answer (the rule, a lidar fault in the
+        planner's thread), never its gaps."""
+        import mapcells
+        import roadz
+        key = mapcells.CellKey(14, 1, 2)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            lines = roadz.Lines.build([], corrected=True)
+            lines.gaps = [("w1", (0.0, 0.0), (0.001, 0.001))]
+            with _session(True), mock.patch.object(rz, "_path", return_value=None), \
+                    mock.patch.object(rz, "lidar_sources", return_value=["lidar"], create=True), \
+                    mock.patch.object(rz, "_decision", return_value=None, create=True), \
+                    mock.patch.object(roadz, "prefetched", return_value=False), \
+                    mock.patch.object(rz, "_lidar", side_effect=lambda k: (revisit.fault(here=True), lines)[1]):
+                f0 = revisit.thread_lidar_faults()
+                got = rz.gap_answers([key])
+                self.assertIsNone(got[key])
+                self.assertGreater(revisit.thread_lidar_faults(), f0)
+
+    def test_endpoint_reads_no_pinned_fit(self):
+        """Round 2 #3 / #15: an endpoint session reads no pinned (or legacy, unverified) lidar fit: not the pinned root's
+        files, not a CIP build's (made on the pinned heights)."""
+        import cip
+        import roadz
+
+        class R:
+            def one(self, key, name):
+                return {"z": np.zeros(1)} if name.startswith("z:") and not name.endswith(".gaps") else None
+        with _session(False):
+            self.assertIsNotNone(cip.roadz_files(R(), "lidar", "14/1/2"))
+            with tempfile.TemporaryDirectory() as d:
+                rz = roadz.RoadZ.__new__(roadz.RoadZ)
+                rz.dir = d
+                pinned = rz.lidar_root()
+                with _session(True):
+                    self.assertIsNone(cip.roadz_files(R(), "lidar", "14/1/2"))
+                    self.assertNotEqual(rz.lidar_root(), pinned)
+
+    def test_short_fit_segments_not_memoised(self):
+        import roadz
+        import geodesy
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            ln = roadz.Lines.build([], corrected=True)
+            ln.short = True
+            frame = geodesy.EnuFrame(47.0, 8.0, 0.0)
+            rz._segments(frame, "lidar", "14/1/2", ln)
+            self.assertEqual(len(rz._enu), 0)
 
 
 class _Fetcher:

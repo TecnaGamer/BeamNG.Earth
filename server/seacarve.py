@@ -438,6 +438,7 @@ class SeaCarver:
         self._land = OrderedDict()      # (x, y) -> raster without the sea's bathymetry (land_raster)
         self._pre = OrderedDict()       # (x, y) -> such a cell's state before its sea floor (_build, _finish)
         self._band_short = set()        # (x, y) built without a neighbour's depth bands (natural.py): not kept
+        self._heights_short = set()     # (x, y) whose _mem / _land entry read short heights: each lookup faults
         self._full_ex = None            # (land_raster's background builds with it)
         self._prefetch_ex = None        # (prefetch_full's)
         self._full_asked = set()
@@ -475,7 +476,7 @@ class SeaCarver:
                 hit = self._mem.get(k)
                 if hit is not None and (hit[1] or now - hit[2] < BATHY_RETRY_S):
                     return _short(hit)
-            r, complete = self._load(x, y)
+            r, complete, short = self._load(x, y)
             if not complete:
                 _short((r, False))
             with self._lock:
@@ -485,7 +486,24 @@ class SeaCarver:
                     self._mem.popitem(last=False)
                 self._land.pop(k, None)
                 self._full_asked.discard(k)
+                self._mark_short(k, short)
             return r
+
+    def _mark_short(self, k, short):
+        """(under self._lock) Cell k's entry now in _mem / _land read short heights or not. A short one (built in
+        whatever thread: a land_raster background build, a prefetch) makes every reader short (_replay), not only its
+        builder: tq187 review round 2 #2, a planning thread used a background build's short lake levels and kept its
+        output as complete."""
+        if short:
+            self._heights_short.add(k)
+        else:
+            self._heights_short.discard(k)
+
+    def _replay(self, k):
+        """The fault of cell k's short heights, in the reader's thread (see _mark_short)."""
+        if k in self._heights_short:
+            import revisit
+            revisit.fault(here=True)
 
     def land_raster(self, x, y):
         """(raster, full) of cell (x, y) without waiting for the sea's bathymetry (NOAA's server: 1-22 s a request, two
@@ -499,10 +517,12 @@ class SeaCarver:
             hit = self._mem.get(k)
             if hit is not None and (hit[1] or now - hit[2] < BATHY_RETRY_S):
                 self._mem.move_to_end(k)
+                self._replay(k)
                 return hit[0], bool(hit[1])     # (without its bathymetry: not full, water() asks raster() by the sea)
             got = self._land.get(k)
             if got is not None:
                 self._land.move_to_end(k)
+                self._replay(k)
                 return got, False
             # (the cell's own lock, raster()'s: the warm loop's or a far tile's raster() and this never build one
             # cell at once, each the whole of it; the second takes the first's)
@@ -514,12 +534,15 @@ class SeaCarver:
             with self._lock:
                 hit = self._mem.get(k)
                 if hit is not None and (hit[1] or time.monotonic() - hit[2] < BATHY_RETRY_S):
+                    self._replay(k)
                     return hit[0], bool(hit[1])
                 got = self._land.get(k)
                 if got is not None:
+                    self._replay(k)
                     return got, False
-            r, complete = self._load(x, y, with_bathy=False)
+            r, complete, short = self._load(x, y, with_bathy=False)
             with self._lock:
+                self._mark_short(k, short)
                 if complete:                    # (no sea in it: whole, and kept as raster() keeps it)
                     self._mem[k] = (r, True, time.monotonic())
                     self._mem.move_to_end(k)
@@ -589,7 +612,7 @@ class SeaCarver:
             try:
                 got = _open_raw(raw)
                 cachemod.touch_once(raw)        # (recent for the start-up prune: cache.prune_dir, RAW_MB)
-                return got, True
+                return got, True, False
             except (OSError, ValueError) as e:      # (a damaged file: the npz, or a build, again)
                 log.debug("sea: %s: %s", raw, e)
         if p and os.path.exists(p):
@@ -599,7 +622,7 @@ class SeaCarver:
                 r = got[0]
                 if r is not None:       # (outside the read: its raw copy failing to write is no damaged cell file)
                     self._second_use(x, y, raw, r)
-                return _in_blocks(r), True
+                return _in_blocks(r), True, False
         r, short = self._build(x, y, with_bathy)
         complete = (r is None or r[3]) and not short     # (heights read short: used, not kept, tq187 review #2)
         if r is not None:
@@ -616,7 +639,7 @@ class SeaCarver:
             staging.replace_cached(tmp, p)
             if r is not None:
                 self._second_use(x, y, raw, r)
-        return _in_blocks(r), complete
+        return _in_blocks(r), complete, short
 
     def _second_use(self, x, y, raw, r):
         """The uncompressed raster (memory-mapped, shared) written only once this process needs the cell a second time
@@ -1315,6 +1338,8 @@ class SeaCarver:
             else:
                 with self._lock:
                     r = self._land.get((int(kx), int(ky)))
+                    if r is not None:
+                        self._replay((int(kx), int(ky)))
                 if r is None:
                     later.append((int(kx), int(ky)))
                     known[(cx == kx) & (cy == ky)] = False
@@ -1373,6 +1398,8 @@ class SeaCarver:
         for kx, ky in _cells_of(cx, cy):
             with self._lock:            # (the outlines are the same without the sea's bathymetry: land_raster)
                 land = self._land.get((int(kx), int(ky)))
+                if land is not None:
+                    self._replay((int(kx), int(ky)))
             if land is None and not self.ready(kx, ky):
                 later.append((kx, ky))
                 continue

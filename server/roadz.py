@@ -968,6 +968,9 @@ class RoadZ:
                     except Exception as e:
                         log.debug("roadz write %s: %s", p, e)
             if short:
+                # (marked: another thread's reader, gap_answers' build threads, takes it for no answer, and _segments
+                # does not memoise its heights; round 2 #3)
+                got.short = True
                 return got
             with self._lock:
                 self._mem[mk] = got
@@ -1884,7 +1887,7 @@ class RoadZ:
                                 lines = self.lines(src, key, cdn_only=True)
                             except OSError:
                                 lines = None
-                            if lines is not None:
+                            if lines is not None and not getattr(lines, "short", False):
                                 got = list(getattr(lines, "gaps", ()))
                                 with self._lock:
                                     self._off[mk] = got
@@ -1901,14 +1904,16 @@ class RoadZ:
             def build(key):
                 try:
                     ln = self.lines(src, key)
-                    done[str(key)] = None if ln is None else list(getattr(ln, "gaps", []))
+                    # (a short fit's faults are this thread's, not the planner's: its gaps no answer, the rule and its
+                    # lidar fault below, and xproc never decides on them; round 2 #3)
+                    done[str(key)] = None if ln is None or getattr(ln, "short", False) else list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s: %s: %s", src, key, type(e).__name__, e)
                     done[str(key)] = None
             def from_cdn(key):
                 try:
                     ln = self.lines(src, key, cdn_only=True)
-                    if ln is not None:
+                    if ln is not None and not getattr(ln, "short", False):
                         done[str(key)] = list(getattr(ln, "gaps", []))
                 except Exception as e:
                     log.debug("roadz %s gaps %s from the CDN: %s: %s", src, key, type(e).__name__, e)
@@ -2033,6 +2038,8 @@ class RoadZ:
         a = a[line_of_v[a] == line_of_v[a + 1]] if len(a) else a
         got = (np.ascontiguousarray(np.hstack([xy[a], xy[a + 1]])),
                np.ascontiguousarray(np.stack([ln.z[a], ln.z[a + 1]], 1)), line_of_v[a], xy)
+        if getattr(ln, "short", False):
+            return got                  # (a short fit's heights: this call's alone, never memoised; round 2 #3)
         with self._lock:
             self._enu[fk] = got
             while len(self._enu) > MEM_CELLS * 2:
