@@ -1105,6 +1105,10 @@ def classify_generic_crops(idx, lat, lon, feats_list, *, land=None):
         return idx
     out = idx.copy()
     out[generic] = GENERIC_CROP
+    # A partial replacement adds a layer. Count the actual .ter materials,
+    # including reserved photo replacements, before keeping the split.
+    if (out == CROP).any() and len(used_materials(out)) > LAYER_CAP:
+        return idx
     return out
 
 

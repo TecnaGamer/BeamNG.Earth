@@ -148,7 +148,37 @@ class GenericCropEligibilityTest(unittest.TestCase):
 
 
 class CropGenerationPathsTest(unittest.TestCase):
-    """Run both real material passes, including a fold that restores crop soil."""
+    """Exercise the crop pass with the terrain layer fold."""
+
+    def test_crop_split_respects_the_final_terrain_material_budget(self):
+        lat, lon = grids()
+        orchard = fields(["orchard"], [[ring(0.25, 1.25, 4.25, 13.25)]])
+        idx = np.full(lat.shape, sf.CROP, np.uint8)
+        for column, material in enumerate(
+                (sf.ASPHALT, sf.GRASS, sf.LOOSE, sf.ROCK, sf.COBBLE, sf.LAWN, sf.MUD), start=9):
+            idx[:, column] = material
+
+        with mock.patch.object(sf, "FOLD_ON", True):
+            folded = sf.fold_layers(idx, idx, 1)
+            self.assertEqual(len(sf.used_materials(folded)), sf.LAYER_CAP)
+            self.assertIn(sf.DIRT, sf.used_materials(folded), "lawn reserves a soil slot")
+
+            paint = sf.BlockPaint(idx, lat, lon, [orchard])
+            out = sf.fold_layers(paint, idx, 1)
+            self.assertLessEqual(len(sf.used_materials(out)), sf.LAYER_CAP)
+            self.assertEqual(out[6, 3], sf.CROP, "protected crop soil stays plant-free")
+            self.assertEqual(out[6, 5], sf.CROP, "the adjacent generic planting would add a tenth layer")
+
+            unprotected = sf.fold_layers(sf.BlockPaint(idx, lat, lon, []), idx, 1)
+            self.assertEqual(len(sf.used_materials(unprotected)), sf.LAYER_CAP)
+            self.assertEqual(unprotected[6, 5], sf.GENERIC_CROP, "a one-for-one replacement still fits")
+
+            idx[idx == sf.ROCK] = sf.GRASS
+            out = sf.fold_layers(paint, idx, 1)
+            self.assertEqual(len(sf.used_materials(out)), sf.LAYER_CAP)
+            self.assertEqual(out[6, 3], sf.CROP)
+            self.assertEqual(out[6, 5], sf.GENERIC_CROP, "the split fits when a slot is available")
+
     def test_worker_and_server_guard_the_final_folded_samples(self):
         lat, lon = grids()
         planted = fields(["orchard"], [[ring(1.25, 1.25, 10.25, 10.25)]])
