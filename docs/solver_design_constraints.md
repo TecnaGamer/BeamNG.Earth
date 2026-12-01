@@ -131,6 +131,13 @@ The map gives these; the solve must meet every one exactly (#119).
   - Roads at that road's level (within the least headroom, a car park aisle's 2.3 m and its margin) blend: the ground goes from one to the other across the overlap, so it has no ledge. The solve leaves roads at one level free of each other (section 3).
   - A road at another level gives way: one terrain cannot hold two levels. Where their volumes intersect the solve holds them apart (section 3); the step is where they meet.
   - Measured (#154): against main's 933.1, letting the higher surface win instead scored 836.7, and this rule 827.7.
+- **The ground is nowhere over a deck's road** (`grading.under_decks`, #195; the user: "sometime the road graded solution cut below ground level, ground need to be lowered when that happens"). A deck costs the solve no earthwork, so it may run through a rise of the ground, and no plan grades under a deck.
+  - The ground under each deck the solve laid is at most 0.1 m under its top. That holds across its slab and 1.5 m past its sides, and the ground rises again beside it at 1 in 2, as a cutting's side. Past its ends the road it goes on into is graded by its own plan; only the gap to a deck it goes on into is under it too.
+  - The deck's structure may lie in the ground, as it does at every abutment. Lowering the ground under the whole structure (the bridge rewrite's G5, `roadsys` ceil.rs) also digs a pit under each deck's ends on flat ground: tried and not kept, nobody asked for it.
+  - It is 0.1 m and no deeper because a road on the ground drives on the terrain: a lattice square dug deeper where the deck leaves the road is a pothole before the deck.
+  - Each carriageway on the ground keeps its solved surface (`lane_surface`, applied after). The rule holds over a covered tube too, as a road crossing over the tube keeps its own cutting there: the solve holds the deck clear of the tube's roof.
+  - The decks are kept with each cell's plans (`_Planner._deck_unders`, `plancache`), so the terrain reads them without solving again.
+  - Not covered: a railway's deck (its pieces are "track", as its bed on the ground is).
 - **Not realised yet: decisions the build still takes after the solve.**
   - It rebuilds decks' and tunnels' profiles: depths, abutments, leads (`roads.BridgeProfiles`, `TunnelProfiles`).
   - It chooses bridge or tunnel where a road on the ground crosses over a tube (`decks.find`: the cover left, `MOUTH_M`).

@@ -2204,6 +2204,7 @@ class _Planner:
         self.keeps = {}         # cell key -> [(xy (k, 2), half width)]: the UNGRADED roads' carriageways
         self.opens = {}         # cell key -> [(xy (k, 2), Spec)]: the tunnels' open sections (roads in the open)
         self.dgcells = {}       # cell key -> the corrected decks within reach of it (_cell_deck_patches)
+        self.unders = {}        # cell key -> its roads' decks as the 3D solve laid them (_deck_unders)
         # (cell keys whose plans / road stage were made short of something, this session's: whatever reads them is not
         # kept either, _short_read; their own plans not kept for later visits)
         self.short = set()
@@ -2250,6 +2251,7 @@ class _Planner:
                     self.short.add(key)
             keeps, covers, opens = src.keeps.get(key, []), src.covers.get(key, []), src.opens.get(key, [])
             dg = src.dgcells.get(key, [])
+        un = src._cell_unders(key)
         import geotiles
 
         def m(xy):
@@ -2263,6 +2265,8 @@ class _Planner:
             self.covers.setdefault(key, got[2])
             self.opens.setdefault(key, got[3])
             self.dgcells.setdefault(key, got[4])
+            if un is not None:
+                self.unders.setdefault(key, [(np.c_[m(ln[:, :2]), ln[:, 2]], half) for ln, half in un])
             return self.cells[key]
 
     def _marks_at(self, memo, key):
@@ -2353,7 +2357,7 @@ class _Planner:
                     finally:
                         stack.pop()
                     if got is not None:
-                        got = tuple(got) + (dg,)
+                        got = tuple(got) + (dg, self._deck_unders(key))
                         with self.lock:
                             theirs = self.__dict__.get("_stage_decks", {}).pop(key, None)
                         if theirs is not None and theirs != deck_patches_id(dg):
@@ -2396,7 +2400,10 @@ class _Planner:
         plans, keeps, covers, opens = got[:4]
         # (plans kept without their corrected decks, a pinned bundle's: made here, from the map's road data)
         dg = got[4] if len(got) > 4 and got[4] is not None else self._cell_deck_patches(key)
+        # (and without the decks the solve laid: made here too)
+        un = got[5] if len(got) > 5 and got[5] is not None else self._deck_unders(key)
         with self.lock:
+            self.unders.setdefault(key, un)
             self.cells.setdefault(key, plans)
             self.keeps.setdefault(key, keeps)
             self.covers.setdefault(key, covers)
@@ -3863,6 +3870,87 @@ class _Planner:
             done = True
         return done
 
+
+    def _deck_unders(self, key):
+        """[(line (k, 3): x, y and its top's height in the frame, half width of its slab)] of the decks of cell key's
+        roads as the 3D solve laid them (its "deck" pieces, _shape_region): what the ground stays under (under_decks,
+        #195), kept with the cell's plans (_plan_cell, plancache). The slab is the deck builder's (the road's width
+        and roadmesh.PARAPET_W each side)."""
+        from grade3d import outputs as _g3o
+        half = {}       # (by the road: the solve lays its lane sections, the cell may list its unsplit copy)
+        for m in self._shape_members(key):
+            if m.kind == "deck":
+                road = _g3o.fid_of(m).partition("~lanes")[0]
+                half[road] = max(half.get(road, 0.0), float(m.half))
+        if not half:
+            return []
+        reg = self._shape_region(key)
+        out = []
+        for fid in sorted(reg):
+            road = fid.partition("~lanes")[0]
+            if road not in half:
+                continue
+            for it in reg[fid]:
+                xy, z = np.asarray(it[0], np.float64)[:, :2], np.asarray(it[1], np.float64)
+                if it[2] != "deck" or len(xy) < 2 or not np.isfinite(z).all():
+                    continue
+                if float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) > 0.0:
+                    out.append((np.ascontiguousarray(np.c_[xy, z]), half[road] + roadsmod.roadmesh.PARAPET_W))
+        return out
+
+    def _cell_unders(self, key):
+        """_deck_unders of cell key: its plans' own (kept with them; another region's cell: that region's, in this
+        frame), made here for a cell not planned (a portal's roads_only read). None when it cannot be made (the
+        cell's roads not at hand: no ground lowered rather than no ground; who reads it is short of it)."""
+        with self.lock:
+            got = self.unders.get(key)
+            failed = self.failed.get(key)
+        if got is not None:
+            return got
+        if failed is not None and time.monotonic() - failed < RETRY_S:
+            return None             # (its road data failed: asked for again after RETRY_S, as its plans are)
+        try:
+            src = self._foreign(key)
+            if src is not None:
+                un = src._cell_unders(key)
+                if un is None:
+                    return None
+                import geotiles
+                got = [(np.c_[geotiles.world_xy_map(src.frame, self.frame, ln[:, :2]), ln[:, 2]], half)
+                       for ln, half in un]
+            else:
+                got = self._deck_unders(key)
+        except Exception as e:
+            _caught(e)
+            log.debug("grading: the decks over cell %s's ground: %s: %s", key, type(e).__name__, e)
+            import revisit
+            revisit.fault(here=True)
+            return None
+        with self.lock:
+            return self.unders.setdefault(key, got)
+
+    def _under_pack(self, keys):
+        """The DeckPack of the decks the solve laid in cells keys (_cell_unders), each once, in their own order
+        whatever the cells', or None (none there). Kept per cell set."""
+        mk = tuple(sorted(str(k) for k in keys))
+        memo = self.__dict__.setdefault("_under_packs", OrderedDict())
+        with self.lock:
+            if mk in memo:
+                memo.move_to_end(mk)
+                return memo[mk]
+        recs = [self._cell_unders(k) for k in keys]
+        seen = {}
+        for r in recs:
+            for ln, half in (r or ()):
+                seen.setdefault((round(float(ln[0, 0]), 2), round(float(ln[0, 1]), 2), round(float(ln[-1, 0]), 2),
+                                 round(float(ln[-1, 1]), 2), len(ln)), (ln, half))
+        pack = DeckPack([seen[k] for k in sorted(seen)]) if seen else None
+        if all(r is not None for r in recs):
+            with self.lock:
+                memo[mk] = pack
+                while len(memo) > DECK_GROUND_PACKS_KEPT:
+                    memo.popitem(last=False)
+        return pack
 
     def _plan_edges(self, fid, p, key=None):
         """(n, 2): road plan p's (of feature fid) half widths as built left and right at its vertices: its core's, less
@@ -6026,6 +6114,8 @@ class _Planner:
             graded = bool(plans) or (RACEWAY_SMOOTH_ON and bool(self._raceway_lines(lat.ravel(), lon.ravel())))
         else:
             graded = bool(plans) or (RACEWAY_SMOOTH_ON and self._has_keeps())
+        decks = self._under_pack(keys)      # (the decks the solve laid: the ground stays under them, #195)
+        graded = graded or decks is not None
         e = n = None
         if graded:
             e, n, _ = self.frame.geodetic_to_enu(lat.ravel(), lon.ravel(), 0.0)
@@ -6086,6 +6176,11 @@ class _Planner:
                 if keep is not None:
                     d[keep] = 0.0
                 out = out + d
+        if decks is not None:
+            # (the solve is the decision: the ground is nowhere over a deck's road, #195. Over a tunnel's cover too, as
+            # a road crossing over the tube keeps its own cutting there: the solve holds the deck clear of the tube's
+            # roof, and the cover kept whole stood 1.2 to 1.6 m over the deck of Rue du General Anselin over Voie AX)
+            out = under_decks(e, n, out, decks)
         if plans:
             # (the solve is the decision: under a road's carriageway the ground is that road's solved surface, #154)
             lanes = lane_surface(e, n, pack, lift)
@@ -7576,6 +7671,132 @@ def _lane_pick(px, py, segs, lift):
     ok = den > 0
     surf[ok] = num[ok] / den[ok]
     return surf, share
+
+
+# The ground under the decks (#195: "sometime the road graded solution cut below ground level, ground need to be lowered
+# when that happens"). A deck costs the 3D solve no earthwork, so it lays one wherever its laws and its ends put it,
+# through a rise of the ground too, and no plan grades under a deck: Popoli's A25 viaduct ran its last 80 m 0.2 to 1.4 m
+# under the ground, which stood over its asphalt on 808 m2. Under each deck the solve laid the ground is at most
+# DECK_UNDER_M under its top (as under a road on the ground it is that road's surface, lane_surface: the deck's own
+# structure may lie in it, as at every abutment, never the ground over its road), across its slab and DECK_UNDER_PAST_M
+# past it (a square and a half of the terrain's lattice: every square its slab touches), rising again beside it at
+# DECK_UNDER_RAMP (1 in 2, a cutting's side) for DECK_UNDER_REACH_M. Not past its ends: the road it goes on into is
+# graded by its own plan, and drives on the terrain (lowered 1.5 m before two decks at Prague, the shoulders there
+# stepped 0.17 and 0.27 m; two decks forking from one point, each read as going on from the other, lowered the ground
+# behind it 0.9 m off the shoulder of the road beside them). Only the gap to a deck it goes on into, where that one
+# starts a little ahead or beside it, is under it too: no row of the lattice left standing between two decks.
+# DECK_UNDER_M is small for the same reason: a square of the lattice dug deeper where the deck leaves its road is a
+# pothole before the deck.
+DECK_UNDER_M = 0.1
+DECK_UNDER_RAMP = 0.5
+DECK_UNDER_PAST_M = 1.5
+DECK_UNDER_REACH_M = 30.0
+
+
+class DeckPack:
+    """The decks the solve laid, [(line (k, 3): x, y and its top's height, half width of its slab)], as under_decks
+    reads them: every segment's a, b (m, 2), za, zb, flat (the half width the ground is held under its top over), of
+    (its deck), first / last (the deck starts / ends with it), before / after (m its band goes on before its start /
+    past its end: to the deck it goes on into); box (x0, y0, x1, y1): the points it can lower."""
+
+    def __init__(self, decks):
+        f64 = np.float64
+        lines = [np.asarray(ln, f64) for ln, _h in decks]
+        if not lines:
+            raise ValueError("DeckPack: no decks")
+        halves = np.array([float(h) for _l, h in decks], f64) + DECK_UNDER_PAST_M
+        # each deck's two ends, the way its line runs on past each (out), and how far past it the deck it goes on
+        # into starts: a deck whose end lies ahead within DECK_UNDER_PAST_M, beside this one's line within its band,
+        # and which runs on from there the same way (not back along it: two decks forking from one point)
+        ends = np.array([ln[k, :2] for ln in lines for k in (0, -1)], f64)
+        out = np.array([ln[k, :2] - ln[j, :2] for ln in lines for k, j in ((0, 1), (-1, -2))], f64)
+        out /= np.maximum(dnp.hypot(out[:, 0], out[:, 1]), 1e-12)[:, None]
+        own = np.repeat(np.arange(len(lines)), 2)
+        gap = np.zeros(len(ends))
+        for c0 in range(0, len(ends), 1024):
+            r = slice(c0, c0 + 1024)
+            wx, wy = ends[None, :, 0] - ends[r, None, 0], ends[None, :, 1] - ends[r, None, 1]
+            along = wx * out[r, None, 0] + wy * out[r, None, 1]
+            beside = np.abs(wx * out[r, None, 1] - wy * out[r, None, 0])
+            onward = -(out[None, :, 0] * out[r, None, 0] + out[None, :, 1] * out[r, None, 1]) > 0.0
+            ok = (onward & (along > 0.0) & (along <= DECK_UNDER_PAST_M) & (beside <= halves[own[r], None])
+                  & (own[None, :] != own[r, None]))
+            gap[r] = np.where(ok, along, 0.0).max(1)
+        flat, of, first, last, before, after = [], [], [], [], [], []
+        for i, ln in enumerate(lines):
+            m = len(ln) - 1
+            flat.append(np.full(m, halves[i]))
+            of.append(np.full(m, i, np.int64))
+            f0, f1 = np.zeros(m, bool), np.zeros(m, bool)
+            f0[0], f1[-1] = True, True
+            first.append(f0)
+            last.append(f1)
+            before.append(np.where(f0, gap[2 * i], 0.0))
+            after.append(np.where(f1, gap[2 * i + 1], 0.0))
+        self.before, self.after = np.concatenate(before), np.concatenate(after)
+        self.n = len(lines)
+        self.a = np.ascontiguousarray(np.concatenate([ln[:-1, :2] for ln in lines]), f64)
+        self.b = np.ascontiguousarray(np.concatenate([ln[1:, :2] for ln in lines]), f64)
+        self.za = np.concatenate([ln[:-1, 2] for ln in lines])
+        self.zb = np.concatenate([ln[1:, 2] for ln in lines])
+        self.flat = np.concatenate(flat)
+        self.of, self.first, self.last = np.concatenate(of), np.concatenate(first), np.concatenate(last)
+        r = float(self.flat.max()) + DECK_UNDER_REACH_M
+        lo, hi = np.minimum(self.a, self.b).min(0), np.maximum(self.a, self.b).max(0)
+        self.box = (float(lo[0]) - r, float(lo[1]) - r, float(hi[0]) + r, float(hi[1]) + r)
+
+
+def under_decks(px, py, z, decks):
+    """The ground z (n,) at the points (px, py) lowered under the decks (a DeckPack, or None: none; the rule above).
+    Never raised; a point's height is its own whatever other points are asked with it. Pure."""
+    px = np.asarray(px, np.float64).ravel()
+    py = np.asarray(py, np.float64).ravel()
+    out = np.array(z, np.float64, copy=True).ravel()
+    if decks is None or not len(px):
+        return out
+    x0, y0, x1, y1 = decks.box
+    idx = np.flatnonzero(np.isfinite(out) & (px >= x0) & (px <= x1) & (py >= y0) & (py <= y1))
+    for k in range(0, len(idx), LANE_CHUNK):
+        sub = idx[k:k + LANE_CHUNK]
+        got = _under_pick(px[sub], py[sub], out[sub], decks)
+        if got is not None:
+            out[sub] = got
+    return out
+
+
+def _under_pick(px, py, z, decks):
+    """under_decks' heights at the points, or None where no deck lowers any."""
+    reach = decks.flat + DECK_UNDER_REACH_M
+    P, S = _lane_pairs(px, py, decks.a, decks.b, reach)
+    if not len(P):
+        return None
+    abx, aby = decks.b[S, 0] - decks.a[S, 0], decks.b[S, 1] - decks.a[S, 1]
+    ln = np.sqrt(np.maximum(abx * abx + aby * aby, 1e-12))
+    qx, qy = px[P] - decks.a[S, 0], py[P] - decks.a[S, 1]
+    t = (qx * abx + qy * aby) / (ln * ln)
+    tc = np.clip(t, 0.0, 1.0)
+    near = dnp.hypot(qx - tc * abx, qy - tc * aby)
+    dk = decks.of[S]
+    order = np.lexsort((near, dk, P))               # (each deck once per point: its nearest segment)
+    P, S, t, tc, near, dk, qx, qy, abx, aby, ln = (v[order] for v in (P, S, t, tc, near, dk, qx, qy, abx, aby, ln))
+    first = np.r_[True, (P[1:] != P[:-1]) | (dk[1:] != dk[:-1])]
+    P, S, t, tc, near, qx, qy, abx, aby, ln = (v[first] for v in (P, S, t, tc, near, qx, qy, abx, aby, ln))
+    # (past the deck's own end: only as far as the deck it goes on into starts, its band straight on, square-ended)
+    before, after = decks.first[S] & (t < 0.0), decks.last[S] & (t > 1.0)
+    past = np.where(before, -t, np.where(after, t - 1.0, 0.0)) * ln
+    d = np.where(before | after, np.abs(qy * abx - qx * aby) / ln, near)
+    on = (d <= reach[S]) & (past <= np.where(before, decks.before[S], decks.after[S]))
+    P, S, tc, d = P[on], S[on], tc[on], d[on]
+    if not len(P):
+        return None
+    top = decks.za[S] + tc * (decks.zb[S] - decks.za[S])
+    held = top - DECK_UNDER_M + DECK_UNDER_RAMP * np.maximum(d - decks.flat[S], 0.0)
+    hit = held < z[P]
+    if not hit.any():
+        return None
+    out = np.array(z, np.float64, copy=True)
+    np.minimum.at(out, P[hit], held[hit])
+    return out
 
 
 def grade_points(px, py, base, plans, lift=0.0, batter=None):

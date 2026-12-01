@@ -139,7 +139,8 @@ class PlanCacheTest(unittest.TestCase):
         c.release(KEY)
         t.join(5)
         self.assertEqual(got[0][1], False)
-        self.assertEqual(got[0][0], ([], [], [], [], []))     # (the corrected decks last: grading.DECK_GROUND_*)
+        # (then the corrected decks, grading.DECK_GROUND_*, and the solve's decks, none stored: grading._deck_unders)
+        self.assertEqual(got[0][0], ([], [], [], [], [], None))
         self.assertEqual(other.stats["waited"], 1)
 
     def test_long_wait_logged_with_its_holder(self):
