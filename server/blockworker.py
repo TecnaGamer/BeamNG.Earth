@@ -2278,7 +2278,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         def tower_ground(la, lo):
             return ground(frame, la, lo, _s.dem.sample(la, lo, zoom))
         tower_ground.content_bands = bands
-        powerlines.tile_lines(frame, tx, ty, _s.md, tower_ground, props, wires, clearance=clearance[0] if clearance else None)
+        remote_clear = powerlines.adjacent_clearance(frame, tx, road_cell, elev, bridges, urban, _s.widths,
+                                                     left_hand, country, pole_profile)
+        powerlines.tile_lines(frame, tx, ty, _s.md, tower_ground, props, wires,
+                              clearance=clearance[0] if clearance else None, remote_clear=remote_clear)
         mappedpoles.tile_poles(frame, tx, ty, _s.md, elev, props, wires, pole_profile, urban,
                                clearance=clearance[0] if clearance else None)
         import fences

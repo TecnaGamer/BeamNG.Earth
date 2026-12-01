@@ -1,6 +1,8 @@
 """Placement from Polish survey points, including the unmapped side of a border tile."""
+import json
 from pathlib import Path
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -117,3 +119,103 @@ class PolishPolesTest(unittest.TestCase):
                           props, wires, None, everywhere=True, clearance=clearance)
         self.assertEqual([r[1:3] for r in props], [[50., 10.]])
         self.assertEqual(wires, [])
+
+    def test_infrastructure_read_error_keeps_fallback_road_tile(self):
+        import revisit
+        import roads
+        from earthd import Server
+        from test_blockworker import FakeMapData
+        from test_highway_signs import server
+        from test_roadsmooth import _features
+
+        frame = geodesy.EnuFrame(52.23, 21.01)
+        f = _features(frame, [[(0., 100.), (256., 100.)]], ["residential"])
+        md = FakeMapData(f, roads.cells_of_tile(frame, 0, 0)[0])
+        with tempfile.TemporaryDirectory() as root:
+            srv = server(md, root)
+            srv.buildings = True
+            srv.country = lambda anchor: "PL"
+            anchor = srv.anchors[1]
+            anchor.lat, anchor.lon, anchor.frame = frame.lat0, frame.lon0, frame
+            with patch.object(mappedpoles, "EVERYWHERE", True), \
+                    patch.object(mappedpoles, "_layers", side_effect=PermissionError("infrastructure unavailable")) as read, \
+                    self.assertLogs("earthd", "WARNING") as logged, revisit.scope() as reads:
+                path, count = Server.build_roads_tile(srv, 1, 0, 0)
+            read.assert_called_once()
+            self.assertTrue(any("mapped poles: tile 0_0 left out: PermissionError" in entry for entry in logged.output))
+            self.assertEqual(reads.n, 1)
+            self.assertGreater(count, 0)
+            self.assertIn("road", json.loads(Path(root, Path(path).name).read_bytes()))
+
+    def test_rejected_remote_support_has_no_conductors_or_bridge_context(self):
+        import roads
+        from test_roadsmooth import _features
+
+        frame = geodesy.EnuFrame(52.23, 21.01)
+        xy = [(40., 90.), (400., 90.), (470., 90.), (510., 90.)]
+        layer = infrastructure(frame, [pole(f"n{i}", *p) for i, p in enumerate(xy)] +
+                               [line(xy, "power_line", voltage="15000")])
+        md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"infrastructure": layer}))
+        service = _features(frame, [[(400., 0.), (400., 250.)]], ["service"])
+
+        def flat(lat, lon):
+            return np.zeros_like(lat)
+
+        def cell_fn(key):
+            return service
+
+        target = powerlines.tower_row(powerlines.G_POLE, powerlines.POLE_H, 400., 90., 0., 0.)
+        indexes = [roads.build_tile(frame, tx, 0, [service], flat, clearance_only=True) for tx in range(2)]
+        self.assertTrue(indexes[0].clear(target))  # The span's tile cannot see the service road.
+        self.assertFalse(indexes[1].clear(target))
+        for with_bands in (False, True):
+            with self.subTest(with_bands=with_bands):
+                drawn = []
+                for tx, clearance in enumerate(indexes):
+                    props, wires = [], []
+                    box = roads.tile_bbox(tx, 0)
+                    evidence = polishpoles.Supports(frame, polishpoles.bounds(frame, box, polishpoles.LIVE_MARGIN), [layer])
+                    remote = powerlines.adjacent_clearance(frame, tx, cell_fn, flat, None, None, None, False, "PL", None)
+                    bands = deckseat.ContentBands(frame, None) if with_bands else None
+                    flat.content_bands = bands
+                    if bands is not None:
+                        bands.nearby = True
+                        # A rejected span must not make the bands remove its clear endpoint.
+                        bands.window = lambda xy, pad: (frame, [(210., 80., 230., 100.)])
+                    with patch.object(polishpoles, "Supports", return_value=evidence):
+                        powerlines.tile_lines(frame, tx, 0, md, flat, props, wires, clearance, remote_clear=remote)
+                    expected = [[40., 90.]] if tx == 0 else [[470., 90.], [510., 90.]]
+                    self.assertEqual([row[1:3] for row in props], expected)
+                    self.assertEqual(len(wires), 0 if tx == 0 else len(powerlines.POLE_ARMS))
+                    drawn.extend((round(evidence.points[key][0]), round(evidence.points[key][1]))
+                                 for key in evidence.drawn)
+                self.assertEqual(set(drawn), {(40, 90), (470, 90), (510, 90)})
+
+    def test_geotile_checks_the_tower_in_its_own_frame(self):
+        import geotiles
+        import roads
+        from test_roadsmooth import _features
+
+        gx, gy = geotiles.tile_of(52.23, 21.01)
+        start, middle, end = [geotiles.geobox(x, gy) for x in range(gx, gx + 3)]
+        end_xy = geotiles.world_xy_map(end.frame, start.frame, [[0., 0.]])[0]
+        xy = [(0., 0.), end_xy]
+        line_layer = infrastructure(start.frame, [pole("a", *xy[0]), pole("b", *xy[1]),
+                                                  line(xy, "power_line", voltage="15000")])
+        md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={"infrastructure": line_layer}))
+        service = _features(end.frame, [[(0., -60.), (0., 60.)]], ["service"])
+
+        def flat(lat, lon):
+            return np.zeros_like(lat)
+
+        def cell_fn(key):
+            return service
+
+        with patch.object(polishpoles, "survey_points", return_value=[]):
+            for tile, count in [(start, 1), (middle, 0), (end, 0)]:
+                clearance, props, wires = [], [], []
+                roads.build_tile(tile.frame, tile, None, [service], flat, clearance_out=clearance)
+                remote = powerlines.adjacent_clearance(tile.frame, tile, cell_fn, flat, None, None, None, False, "PL", None)
+                powerlines.tile_lines(tile.frame, tile, None, md, flat, props, wires, clearance[0], remote_clear=remote)
+                self.assertEqual(len(props), count, tile.key)
+                self.assertEqual(wires, [], tile.key)

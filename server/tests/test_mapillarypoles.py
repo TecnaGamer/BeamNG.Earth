@@ -19,7 +19,7 @@ class MapillaryPolesTest(unittest.TestCase):
         self.addCleanup(mapillarypoles.token.cache_clear)
         with tempfile.TemporaryDirectory() as directory, patch.dict(
                 os.environ, BNGE_USER_DIR=directory, HOME=directory, LOCALAPPDATA=directory,
-                MAPILLARY_ACCESS_TOKEN="env-token"):
+                MAPILLARY_ACCESS_TOKEN="env-token", MAPILLARY_TOKEN="research-token"):
             config = Path(directory) if os.name == "nt" else Path(directory) / ".config"
             research = config / "beamng-earth" / "mapillary.token"
             research.parent.mkdir(parents=True)
@@ -34,7 +34,6 @@ class MapillaryPolesTest(unittest.TestCase):
                 self.assertEqual(mapillarypoles.token(), expected)
 
             path.unlink()
-            del os.environ["MAPILLARY_ACCESS_TOKEN"]
             mapillarypoles.token.cache_clear()
             self.assertFalse(mapillarypoles.enabled())
 
@@ -67,7 +66,7 @@ class MapillaryPolesTest(unittest.TestCase):
                 self.assertEqual(mapillarypoles.points(extent), [b])
             missing = mapillarypoles.signature(extent)
             self.assertFalse(missing[1])
-            self.assertFalse(read.call_args.args[1])  # Main-process probe is disk-only.
+            self.assertFalse(read.call_args.args[1])  # A main-process probe does not fill a cold miss.
             self.assertEqual(read.call_count, 3)
 
     def test_shared_disk_probe_and_expiry(self):
@@ -84,26 +83,28 @@ class MapillaryPolesTest(unittest.TestCase):
             self.assertTrue(key[1])
             self.assertEqual(key, mapillarypoles.signature(extent))
             path = Path(folder) / "mapillary-poles-v1" / str(cell.x) / f"{cell.y}.bin"
-            tile_key = revisit.key("roads", *key)
+            tile_key = revisit.key("roadsg", *key)
             blobs = {"tile.json": b"complete road tile"}
-            self.assertTrue(revisit.store(folder, "roads", tile_key, blobs))
+            self.assertTrue(revisit.store(folder, "roadsg", tile_key, blobs))
             os.utime(path, (1, 1))
             with patch.object(mapillarypoles, "_retry_after", 0.):
-                with mapillarypoles.build_inputs():
-                    self.assertEqual(mapillarypoles.signature(extent), key)
+                # The saved-area probe has no build_inputs scope and still hits its old road tile.
+                self.assertEqual(mapillarypoles.signature(extent), key)
+                self.assertTrue(revisit.has(folder, "roadsg", tile_key))
                 mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
                 self.assertEqual(download.call_count, 2)
                 offline = mapillarypoles.signature(extent)
                 self.assertEqual(offline, key)
                 self.assertEqual(mapillarypoles.points(extent), [(21., 52.2)])
-                self.assertEqual(revisit.load(folder, "roads", revisit.key("roads", *offline))[0], blobs)
-            with mapillarypoles.build_inputs():
+                self.assertEqual(revisit.load(folder, "roadsg", revisit.key("roadsg", *offline))[0], blobs)
+            with patch.object(mapillarypoles, "_retry_after", 0.):
                 self.assertEqual(mapillarypoles.signature(extent), key)
-            mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
+                mapillarypoles._refresh_pool.submit(lambda: None).result(timeout=5)
             changed = mapillarypoles.signature(extent)
             with self.subTest("refreshed"):
                 self.assertNotEqual(key, changed)
                 self.assertTrue(changed[1])
+                self.assertFalse(revisit.has(folder, "roadsg", revisit.key("roadsg", *changed)))
             self.assertEqual(download.call_count, 3)
 
 

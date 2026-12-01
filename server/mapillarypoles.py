@@ -59,8 +59,8 @@ def _tile(cell):
     return tuple(points)
 
 
-# Pin the inputs of nested content and skin builds together. Disk probes on the
-# server thread only inspect the cache; a cache miss is fetched by a road worker.
+# Pin the inputs of nested content and skin builds together. Cache probes can
+# refresh expired observations in the background. Road workers also fetch misses.
 _job = ContextVar("mapillary_pole_cells", default=None)
 MAX_AGE = 7 * 86400
 COORD = struct.Struct("<dd")
@@ -121,7 +121,7 @@ def _refresh(cell, path):
             _pending.discard((cell, path))
 
 
-def _cell_points(cell, fetch):
+def _cell_points(cell, fetch_missing):
     root = netfetch.SHARED_DIR
     path = Path(root) / "mapillary-poles-v1" / str(cell.x) / f"{cell.y}.bin" if root else None
     cached = None
@@ -136,7 +136,7 @@ def _cell_points(cell, fetch):
             pass
     if cached is not None and time.time() - cached[0] < MAX_AGE:
         return cached[1]
-    if fetch:
+    if cached is not None or fetch_missing:
         key = cell, path
         with _lock:
             if key not in _pending and len(_pending) < 32 and time.monotonic() >= _retry_after:
@@ -150,6 +150,7 @@ def _cell_points(cell, fetch):
 
 
 def observations(extent, *, fetch):
+    """Use the latest decoded cells and schedule stale refreshes. fetch also allows cold misses."""
     south, west, north, east = extent
     positions = set()
     complete = True
