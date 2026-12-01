@@ -1259,6 +1259,30 @@ class LockTest(unittest.TestCase):
             h.wait()
         self.assertTrue(xproc.holds_none())
 
+    def test_a_block_has_one_owner(self):
+        # (#210: a 3D block's owner is waited for whatever its urgency and whatever the waiter holds, never solved again
+        # beside it: at Compiègne 14 of 233 solves were a block another process was solving, 17 % of the solving)
+        c = plancache.PlanCache(self.dir, "s")
+        self.lock = c._block_path("1_2", 3, 4) + ".lock"
+        os.makedirs(os.path.dirname(self.lock), exist_ok=True)
+        h, ready = self.holder(None)
+        other = os.path.join(self.dir, "other.lock")
+        done = self.finish_after(h, ready, 1.5)         # (the owner done 1.5 s into the wait)
+        try:
+            self.assertTrue(self.take(other))           # (the waiter holds a lock of its own: a cell's plans')
+            with mock.patch.object(xproc, "PRIORITY", -1), \
+                    mock.patch.object(c, "block_load", lambda tag, bx, by: done()):
+                self.assertEqual(xproc._rank("demand"), (1, -1), "the owner is less urgent than the waiter")
+                t0 = time.monotonic()
+                got = c.block_claim("1_2", 3, 4)
+                waited = time.monotonic() - t0
+        finally:
+            xproc.release(other)
+            h.go()
+            h.wait()
+        self.assertEqual(got, ("done", False))
+        self.assertGreater(waited, 1.0)
+
     def test_a_holder_without_heartbeat_keeps_wait_s(self):
         # (a lock not touched lately: its holder not known to be at work)
         h, ready = self.holder(None, heartbeat=600.0)

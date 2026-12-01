@@ -20,9 +20,14 @@ HiGHS gave such a tunnel whatever vertex it reached (a street mapped as a tunnel
 5.2 m, an open trench under the 8 m marsh, then 0.0 m, 8 m down in a tube, with four more rows elsewhere; the user
 agreed, #155). A thousandth of TIE: it moves the piece whole rather than bend it.
 
-With no answer the problem contradicts itself and nothing is made of it (NotSolved): an irreducible set of its laws and
-clearances that cannot hold together with the joins is named, each by its place and its paths, for the map's data
-there to be read."""
+With no answer the problem contradicts itself and nothing is made of it (NotSolved, naming where it is: the block, its
+region and its place, #210). What contradicts is searched on the test and eval side, never where a player waits for
+the ground (conflict: an irreducible set of its laws and clearances that cannot hold together with the joins, each by
+its place and its paths, for the map's data there to be read; server/evals/block_conflict.py, the eval's and
+drivability's failures). The search solves the problem again and again: a Boston block's ground waited 4 min for it,
+its neighbour's whole solve took 30 s (#206).
+
+    conflict(problem[, block]) -> [str]   the contradiction of a problem (or of one of its blocks) with no answer"""
 from concurrent.futures import Future
 from dataclasses import dataclass, field
 import os
@@ -319,16 +324,15 @@ def _named(chains, couplings, why, names, core):
 
 
 def _solve(chains, couplings, why, names, what):
-    """(z, diagnostics) of the chains and couplings; NotSolved with the contradiction named when there is no answer."""
-    c, A, b, A_eq, b_eq, bounds, groups, n = program(chains, couplings, why)
+    """(z, diagnostics) of the chains and couplings; NotSolved naming what (where it is) when there is no answer."""
+    c, A, b, A_eq, b_eq, bounds, _groups, n = program(chains, couplings, why)
     if n == 0:
         return np.zeros(0), dict(status="Solved", rows=0)
     res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
     if res.status == 2:
-        xy = np.concatenate([np.asarray(ch["xy"], np.float64).reshape(-1, 2) for ch in chains])
-        core = _irreducible(A, b, A_eq, b_eq, bounds, groups, xy)
-        raise NotSolved("grade3d: %s has no answer: these cannot hold together with the map's joins:\n  %s" % (
-            what, "\n  ".join(_named(chains, couplings, why, names, core))))
+        raise NotSolved("grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins "
+                        "(%d paths, %d rows; what contradicts: server/evals/block_conflict.py)" % (
+                            what, len(chains), int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0]))))
     if res.status != 0:
         raise NotSolved("grade3d: %s not solved: %s" % (what, res.message))
     return res.x[:n], dict(status="Solved", rows=int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
@@ -340,6 +344,22 @@ def solve(problem):
     t0 = time.perf_counter()
     z, d = _solve(problem.chains, problem.couplings, problem.why, problem.names, "the area")
     return Solution(z, time.perf_counter() - t0, d)
+
+
+def conflict(problem, block=None):
+    """The contradiction of the problem (or of its block b, block_of) when it has no answer: an irreducible set of its
+    laws and clearances that cannot hold together with its joins, each named by its place and its paths; [] when it has
+    an answer. The test and eval side's search (NotSolved names only where): it solves the problem many times."""
+    if block is None:
+        chains, couplings, why, names = problem.chains, problem.couplings, problem.why, problem.names
+    else:
+        chains, couplings, why = _chains_of(problem, block), block.couplings, block.why
+        names = [problem.names[p] for p, _a, _e in block.runs]
+    c, A, b, A_eq, b_eq, bounds, groups, n = program(chains, couplings, why)
+    if n == 0 or highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds).status != 2:
+        return []
+    xy = np.concatenate([np.asarray(ch["xy"], np.float64).reshape(-1, 2) for ch in chains])
+    return _named(chains, couplings, why, names, _irreducible(A, b, A_eq, b_eq, bounds, groups, xy))
 
 
 def _value(z, off, c):
@@ -466,8 +486,8 @@ def blocks(problem, samples, block_m=BLOCK_M, ramp_m=RAMP_M, margin_m=MARGIN_M):
     return out
 
 
-def solve_block(problem, b):
-    """(z (len(b.idx),), diagnostics, seconds) of block b of the problem."""
+def _chains_of(problem, b):
+    """The problem's chains cut to block b's runs."""
     chains = []
     for p, a, e in b.runs:
         ch = dict(problem.chains[p])
@@ -476,9 +496,16 @@ def solve_block(problem, b):
         for key in ("ds", "glim"):
             ch[key] = np.asarray(ch[key])[a:e]
         chains.append(ch)
+    return chains
+
+
+def solve_block(problem, b, what=None):
+    """(z (len(b.idx),), diagnostics, seconds) of block b of the problem. what: the block as a NotSolved names it (its
+    core by default)."""
+    chains = _chains_of(problem, b)
     s0 = time.perf_counter()
     z, d = _solve(chains, b.couplings, b.why, [problem.names[p] for p, _a, _e in b.runs],
-                  "block %s" % (np.round(np.asarray(b.core, np.float64).ravel(), 0).tolist(),))
+                  what or "block %s" % (np.round(np.asarray(b.core, np.float64).ravel(), 0).tolist(),))
     return z, d, time.perf_counter() - s0
 
 

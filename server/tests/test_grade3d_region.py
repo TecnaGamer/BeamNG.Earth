@@ -216,3 +216,72 @@ def test_a_road_the_solve_makes_a_deck_of_is_read_as_that_deck_or_as_the_road_on
     assert np.allclose(read(pl, pts[::-1], pts[::-1], "r", ("deck", "set"), ["k"], True), [[2.5] * 4, [3.0] * 4])
     far = pts + [0.0, 50.0]
     assert np.allclose(read(pl, far, far, "q", ("deck", "set"), ["k"], True), [[4.2] * 4, [0.0] * 4])
+
+
+def _z_at_every_segment(blk, fid, mode, pts, tan):
+    """z_at as it was before its index: every point measured against every segment of the piece (the oracle)."""
+    out = np.full(len(pts), np.nan)
+    got = blk.prof.get((fid, mode))
+    if got is None or not len(pts):
+        return out
+    a, b, za, zb = got
+    ab = b - a
+    L2 = np.maximum((ab * ab).sum(1), 1e-12)
+    u = ab / np.sqrt(L2)[:, None]
+    q = pts[:, None, :]
+    t = np.clip(((q - a) * ab).sum(2) / L2, 0.0, 1.0)
+    d = np.hypot(*(a + t[..., None] * ab - q).transpose(2, 0, 1))
+    d = np.where(np.abs(tan @ u.T) >= region.DIR_COS, d, np.inf)
+    j = np.argmin(d, axis=1)
+    r = np.arange(len(j))
+    return np.where(d[r, j] <= region.NEAR_M, za[j] + (zb[j] - za[j]) * t[r, j], np.nan)
+
+
+def test_z_at_reads_what_every_segment_would_give():
+    # (#210: a cell's every point met every segment of its road in every block, 12.8 million distances a cell at
+    # Compiegne; indexed, each meets the segments that can lie within NEAR_M of it, with the same answer)
+    rng = np.random.default_rng(7)
+    s = np.linspace(0.0, 900.0, 181)
+    line = np.c_[s, 40.0 * np.sin(s / 120.0)]
+    back = line[::-1] + [0.0, 2.0]          # (the road over itself the other way, 2 m off: never its height)
+    a = np.r_[line[:-1], back[:-1], line[10:60:7] + [0.5, 1.0]]
+    b = np.r_[line[1:], back[1:], line[11:61:7] + [0.5, 1.0]]
+    za, zb = rng.uniform(0, 30, len(a)), rng.uniform(0, 30, len(a))
+    blk = region.Block((np.zeros(2), np.full(2, 1500.0)), {("r", "set"): (a, b, za, zb)}, 0.0, {})
+    pts = np.r_[line + rng.normal(0, 2.0, line.shape), rng.uniform(-50, 950, (400, 2)), line[:40]]
+    tan = rng.normal(size=pts.shape)
+    tan[:181] = region._tangents(line)
+    tan /= np.hypot(*tan.T)[:, None]
+    want = _z_at_every_segment(blk, "r", "set", pts, tan)
+    got = region.z_at(blk, "r", "set", pts, tan)
+    assert np.isfinite(want).sum() > 150 and np.isnan(want).sum() > 150     # (both: heights found and none found)
+    assert np.array_equal(np.isnan(got), np.isnan(want))
+    assert np.allclose(got[np.isfinite(want)], want[np.isfinite(want)], rtol=0, atol=1e-9)
+    assert np.isnan(region.z_at(blk, "q", "set", pts, tan)).all()
+
+
+def test_a_block_with_no_answer_names_where_and_the_test_side_what():
+    # (#210: the server names the block and its place, no player waiting minutes for the search; the test and eval
+    # side search what contradicts there: region.conflict, server/evals/block_conflict.py)
+    import pytest
+    from grade3d import solve
+    # (a level-2 deck, and a road under it at level 1 that turns and comes back over it at level 3 20 m on, in the
+    # middle of block (0, 0): two clearances that cannot both hold, as test_grade3d_solve's)
+    c = 750.0
+    ms = [Member(("mid", "deck", "0"), _line(c - 300, c, c + 300, c, 10.0), "deck", "secondary", None, 2.0, 4.0, None,
+                 None, lane=4.0),
+          Member(("lo", "deck", "0"), np.array([[c - 10, c - 300], [c - 10, c + 10], [c + 10, c + 10]]), "deck",
+                 "secondary", None, 1.0, 4.0, None, None, lane=4.0),
+          Member(("hi", "deck", "0"), _line(c + 10, c + 10, c + 10, c - 300, 10.0), "deck", "secondary", None, 3.0, 4.0,
+                 None, None, lane=4.0)]
+    pl = _Planner(ms)
+    pl.region = (12, -3)
+    with pytest.raises(solve.NotSolved) as e:
+        region.block(pl, 0, 0)
+    msg = str(e.value)
+    la, lo, _ = pl.frame.enu_to_geodetic(np.array([c]), np.array([c]), 0.0)
+    assert region.where_of(msg) == [((12, -3), (0, 0), (round(float(la[0]), 5), round(float(lo[0]), 5)))], msg
+    assert "\n" not in msg
+    named = "\n".join(region.conflict(pl, 0, 0))
+    assert "clearance" in named and "mid" in named, named
+    assert region.conflict(_Planner(_city(-800, 800)), 0, 0) == []

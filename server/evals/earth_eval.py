@@ -31,7 +31,8 @@ junction at a time; with --history <json> the junctions red last time run first,
 that run as they are (an upstream capture made once: python server/evals/earth_eval.py --before <upstream tree> --after <tree>
 --out <capture> --labels upstream,latest; then each run --before-from <capture>, only the after tree built), and
 server/evals/eval_page.py makes one page of a run. --reuse draws from the data a former run left (no build). A build
-fetches the map data the cache lacks, as the game does.
+fetches the map data the cache lacks, as the game does. An after side that stopped at a 3D block with no answer has what
+contradicts there searched (<out>/<name>/after/conflict.log, server/evals/block_conflict.py): Earth names only where.
 """
 import argparse
 import json
@@ -66,6 +67,7 @@ DIFF_FULL_M = 2.0               # m of rise or fall drawn at the full colour
 FAIL_LINES = re.compile(r"infeasible system|infeasible network|Traceback \(most recent call last\)|"
                         r"memory allocation of \d+ bytes failed")
 WATCH_S = 2.0                   # s between two reads of a watched build's log
+CONFLICT_S = 3600               # s a stopped side's search for what contradicts may take (name_conflict)
 
 
 def load_set(path):
@@ -124,11 +126,38 @@ def build_side(j, side, tree, a, log):
     t = time.time()
     watch = FAIL_LINES if side == "after" and getattr(a, "fail_fast", False) else None
     rc, line = run_watched(cmd, os.path.join(out, "view.log"), env, REPO, watch)
+    if side == "after" and (line is not None or rc != 0):
+        name_conflict(out, tree, a, env, log)
     if line is not None:
         log(f"  {side}: stopped after {time.time() - t:.0f} s at: {line[:200]}")
         return f"failed early: {line[:300]}"
     log(f"  {side}: {time.time() - t:.0f} s{'' if rc == 0 else f', failed ({rc}): see {out}/view.log'}")
     return None if rc == 0 else f"earth_view exited {rc} (see {side}/view.log)"
+
+
+def name_conflict(out, tree, a, env, log):
+    """An after side's build that stopped at a 3D block with no answer: what contradicts there, searched by the after
+    tree's own server/evals/block_conflict.py into <side>/conflict.log (eval_page shows it under the error). Earth's
+    NotSolved names only where the block is: the search solves it again and again, never where a player waits (#210)."""
+    p = os.path.join(out, "view.log")
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            named = "has no answer" in f.read()
+    except OSError:
+        return
+    tool = os.path.join(tree, "server", "evals", "block_conflict.py")
+    if not named or not os.path.isfile(tool):
+        return
+    cmd = [sys.executable, tool, "--log", p, "--out", os.path.join(out, "conflict.log")]
+    if a.cache:
+        cmd += ["--cache", a.cache]
+    t = time.time()
+    try:
+        rc = subprocess.run(cmd, env=env, cwd=tree, timeout=CONFLICT_S, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL).returncode
+    except subprocess.TimeoutExpired:
+        rc = f"stopped at its {CONFLICT_S} s limit"
+    log(f"  after: what contradicts searched in {time.time() - t:.0f} s ({'ok' if rc == 0 else rc}): {out}/conflict.log")
 
 
 def kill_tree(p):
