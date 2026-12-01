@@ -334,9 +334,44 @@ T.check(not core.serverHealthy(), 'late terrain prefetch still marks normal serv
 T.check(core.autodriveReady(), 'late prefetch leaves the existing block usable by Autodrive')
 T.check(core._state().guard.mode ~= 'hold' and calls.importMaps == imports,
   'the existing terrain stays loaded and the distant edge guard does not hold')
+-- the guard at the edge while the block is late: the server answers (connected, no terrain_error), so the banner says
+-- the ground is still building (info), never the red "until the server answers terrain requests again" (tq187)
+local edgeguardM, bannerM = require('beamngEarth/edgeguard'), require('beamngEarth/banner')
+local egUpdate = edgeguardM.update
+local function guardAs(mode)
+  edgeguardM.update = function(g) g.mode = mode; return mode end
+  frames(1)
+  edgeguardM.update = egUpdate
+  return bannerM.current()
+end
+local bs = guardAs('hold')
+T.check(bs.level == 'info' and bs.text:find('Next ground is still building', 1, true) ~= nil
+  and not bs.text:find('answers terrain requests', 1, true) and not bs.text:find('resume', 1, true),
+  'late block, server answering, held: the calm building line (' .. tostring(bs.level) .. ': ' .. tostring(bs.text) .. ')')
+bs = guardAs('warn')
+T.check(bs.level == 'info' and bs.text == 'Next ground is still building',
+  'late block, server answering, near the edge: info (' .. tostring(bs.text) .. ')')
+-- ... a server that sent nothing at all for TERRAIN_SILENT_S since the request does not answer: the red edge line
+do
+  local s_ = core._state()
+  local tp = s_.terrainPending
+  local sent, heard = tp.sentAt, s_.serverHeardAt
+  tp.sentAt, s_.serverHeardAt = s_.clock - core.TERRAIN_SILENT_S - 10, s_.clock - core.TERRAIN_SILENT_S - 5
+  T.check(not core.autodriveReady(), 'a silent server: not answering (Autodrive held)')
+  bs = guardAs('hold')
+  T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1, true) ~= nil,
+    'a silent server at the edge: the red edge line (' .. tostring(bs.text) .. ')')
+  tp.sentAt, s_.serverHeardAt = sent, heard
+  frames(1)
+  T.check(core.autodriveReady(), '... a message since the request: answering again')
+end
 serverSend({ type = 'terrain_error', requestId = pt.requestId, error = 'fixture terrain failure' })
-frames(1)
+-- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one frame to arrive)
+T.check(pumpUntil(function() return core._state().terrainErrorAt ~= nil end, 20), 'the terrain_error arrives')
 T.check(not core.autodriveReady(), 'an actual terrain error still holds Autodrive')
+bs = guardAs('hold')
+T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1, true) ~= nil,
+  'a terrain error at the edge: the red edge line (' .. tostring(bs.text) .. ')')
 T.check(pumpUntil(function() return last('prepare_terrain').requestId ~= pt.requestId end, 120),
   'terrain error is retried through the normal request lifecycle')
 pt = last('prepare_terrain')
