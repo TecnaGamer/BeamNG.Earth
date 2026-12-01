@@ -82,7 +82,8 @@ function M.startGrace(g, x, y, box)
   g.grace = gr
 end
 
--- Does the grace still hold (asked only when a pause would trigger)? Once it does not, it is gone.
+-- Does the grace still hold (asked only when a pause would trigger)? Once it does not, it is gone. (update ends it
+-- too, the first frame it has run out or the block changed.)
 function M.inGrace(g, box)
   local gr = g.grace
   if not gr then return false end
@@ -207,6 +208,10 @@ function M.update(g, veh, box, clock)
     if gr.x then gr.m = gr.m + sqrt((p.x - gr.x) ^ 2 + (p.y - gr.y) ^ 2) end
     gr.x, gr.y = p.x, p.y
     if gr[1] == nil then gr[1], gr[2], gr[3], gr[4] = box[1], box[2], box[3], box[4] end
+    -- ended (driven RESUME_GRACE_M, or the block changed): gone at once, no distance work in the frames after
+    if gr.m >= M.RESUME_GRACE_M or gr[1] ~= box[1] or gr[2] ~= box[2] or gr[3] ~= box[3] or gr[4] ~= box[4] then
+      g.grace = nil
+    end
   end
   if g.pausedByUs then
     if not simPaused() then                       -- the player resumed: let them drive on

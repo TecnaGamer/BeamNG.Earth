@@ -295,6 +295,21 @@ do
   edgeguard.update(g, v, BOX, clock + 0.1)
   T.check(#teleports == nt + 1 and g.grace == nil, 'grace: a rescue ends it')
   T.check(edgeguard.new().grace == nil, 'grace: none on a new guard (its work runs only while one is on)')
+  -- the grace ends the first frame it has run out or the block changed, with no pause check needed (far inside, driving
+  -- inwards): no distance work after it (Codex stallfix #11)
+  do
+    simTimeAuthority.pause(false)
+    local gi = edgeguard.new()
+    local vi = newVeh(0, 0, GROUND_Z + 0.5, 30, 0)
+    edgeguard.startGrace(gi, nil, nil, nil)
+    for _ = 1, 60 * 5 do tick(gi, vi, BOX) end     -- 150 m driven far inside: 'clear' every frame
+    T.check(gi.grace == nil and not simTimeAuthority.paused, 'grace: driven RESUME_GRACE_M far inside: ended')
+    edgeguard.startGrace(gi, nil, nil, nil)
+    tick(gi, vi, BOX)
+    T.check(gi.grace ~= nil, 'grace: just started: runs')
+    tick(gi, vi, { BOX[1] + 128, BOX[2], BOX[3] + 128, BOX[4] })
+    T.check(gi.grace == nil, 'grace: the block changed far inside: ended')
+  end
   -- resumed pointing outwards: the grace lets it drive on inside the loaded ground, never past the edge (Codex stallfix
   -- #6: it crossed the edge ~20 m later with most of the 128 m grace left)
   do
