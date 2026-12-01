@@ -258,16 +258,22 @@ decision blocks (see below).
   - the **start place** (`startplace.start_point`: the level select's place, else where the car was last, else the
     newest recent place) needs an archive with no readable copy: one of the file list's archives under the start
     point or within about 25 km of it (`mtarchive.START_REACH_M`; an approximation: the great-circle distance on
-    the mean sphere to the nearest point of each neighbouring zoom-6 tile, ~0.5 %, `dem.start_tiles`), with a file
-    list of any age on disk (an archive a later list adds is not seen by that start), that the binding does not tie
-    to the listed MD5 and
+    the mean sphere to the nearest point of each neighbouring zoom-6 tile, ~0.5 %, `dem.start_tiles`), by the file
+    list and the binding the workers will read (below), that the binding does not tie to the listed MD5 and
     size, or whose bound copies an earlier run all found changed (`If-Match` answered 412, kept in the archive's
     `meta.json`). An unbound archive counts as readable only once a run has proven a one-part copy of it (ETag =
     MD5).
 
   Anything unknown at the start (no start place yet, no file list, no binding to be read, offline, a host down) is
-  a pinned session, as before. A binding on disk older than a day is read again at the start (an endpoint session
-  has no archive reader that would refresh it). A binding that gains the archive mid-run changes nothing until the
+  a pinned session, as before. The start's reads (binding, file list; CDN, then Mapterhorn) share one 20 s budget
+  (`dem.START_DEADLINE_S`, inside the launcher's 120 s wait for the server); past it the start is unknown, a pinned
+  session, and says so in the log. **One snapshot with the workers (r205g):** the start keeps its copy of the
+  binding or the file list only while it is younger than the age at which the workers read theirs again (a day,
+  seven days) less an hour (`mtarchive.START_FRESH_MARGIN_S`); otherwise it reads it again and writes it where the
+  workers read it, so their first reads use the same file. The fresh answer wins: an empty binding
+  (`{"format": 1, "archives": {}}`) replaces an older one for the start as for the workers (an archive then counts
+  as readable only where a one-part copy was proven). A read that fails keeps the older copy (stale-if-error, as
+  the workers); a worker whose own refresh later gets through can still see a newer answer than the start did. A binding that gains the archive mid-run changes nothing until the
   next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
   endpoint for that run (slower first visit there, nothing kept, heights consistent).
 
@@ -286,7 +292,14 @@ decision blocks (see below).
   deeper from the live endpoint), and players whose prediction is in a bound region but who pick an unbound one get
   the short builds above. **Binding an archive is what ends its players' endpoint sessions**: bind the regions
   players start in first.
-  Removing an archive from the file once bound is unsafe for items already kept from it: bump the code key with it.
+  Removing an archive from the binding changes no kept item: what was kept from it is the listed release's bytes
+  (MD5-checked), under that release's keys.
+  **Known gap (pre-existing, not from tq205):** the file list's coverage is in no key. A deeper tile the list does not
+  name is made from its parent and kept in the decoded-tile cache (keyed by release) and in plans (keyed by
+  `PLANS_FORMAT` and `mapdata.dem_identity`, which hold the release, not the list). If Mapterhorn adds coverage to the
+  same release, kept tiles and plans keep the upsampled heights while new ones use the new data. A code-key bump
+  does not reach those keys; only `dem.DECODED_VERSION` (in both) does. The fix would be a coverage revision (for
+  example a hash of the list's z6 coverage index) in the DEM identity and the decoded cache's folder.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
 
 ### 1 m aerial packs: `aerial/v1/`
