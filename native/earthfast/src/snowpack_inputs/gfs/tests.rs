@@ -193,6 +193,7 @@ fn invalid_points_are_local_and_counted() {
             bad_cells: 8,
             bad_sea_points: 1,
             bad_sea_cells: 4,
+            sea_snod_zero_points: 0,
         }
     );
     for ci in [0, 4, 8] {
@@ -211,6 +212,7 @@ fn invalid_points_are_local_and_counted() {
             bad_cells: 8,
             bad_sea_points: 2,
             bad_sea_cells: 6,
+            sea_snod_zero_points: 0,
         }
     );
     assert!(!grid.cell(1, 0, 0, 1).unwrap().unwrap().is_sea);
@@ -269,10 +271,53 @@ fn sea_only_failures_do_not_abort_an_hour() {
             bad_cells: 0,
             bad_sea_points: UNIQUE_POINTS,
             bad_sea_cells: CELLS,
+            sea_snod_zero_points: 0,
         }
     );
     assert!(grid.cell(0, 0, 0, 1).unwrap().is_none());
     assert!(grid.cell(10, 10, 0, 1).unwrap().is_none());
+}
+
+#[test]
+fn bitmap_missing_sea_snow_depth_reads_as_zero() {
+    let mut hour = fixture_hour(1, 0);
+    let (sea, land) = (NI + 730, NI + 720);
+    let depth = hour.planes[Field::Depth as usize].as_mut().unwrap();
+    depth.values[sea] = f64::NAN;
+    let grid = hour.quantize(None).unwrap();
+    assert_eq!(grid.points[sea].land, Some(false));
+    let filled = grid.points[sea].forcing.unwrap();
+    assert_eq!(filled.fields[snow::F_DEPTH], 0);
+    assert_ne!(GOLDEN.fields[snow::F_DEPTH], 0);
+    assert_eq!(
+        grid.failure_counts(),
+        GfsFailureCounts {
+            sea_snod_zero_points: 1,
+            ..GfsFailureCounts::default()
+        }
+    );
+    // The all-sea cells around the filled point stay valid and average its 0 mm.
+    for ci in [9, 10] {
+        let cell = grid.cell(ci, 0, 0, 1).unwrap().unwrap();
+        assert!(cell.is_sea);
+        let depth = mean(3 * GOLDEN.fields[snow::F_DEPTH], 4);
+        assert_eq!(cell.forcing.fields[snow::F_DEPTH], depth);
+    }
+    // The land cell is unchanged.
+    assert_eq!(grid.cell(0, 0, 18, 12).unwrap().unwrap().forcing, GOLDEN);
+
+    // A missing land depth stays a budgeted failure, and the pole rows count once each.
+    let depth = hour.planes[Field::Depth as usize].as_mut().unwrap();
+    depth.values[land] = f64::NAN;
+    depth.values[..700].fill(f64::NAN);
+    depth.values[POINTS - 3..].fill(f64::NAN);
+    let grid = hour.quantize(None).unwrap();
+    assert!(grid.points[land].forcing.is_none());
+    assert_eq!(grid.points[0].forcing.unwrap().fields[snow::F_DEPTH], 0);
+    let counts = grid.failure_counts();
+    assert_eq!((counts.bad_points, counts.bad_cells), (1, 4));
+    assert_eq!((counts.bad_sea_points, counts.sea_snod_zero_points), (0, 3));
+    assert!(grid.cell(0, 0, 18, 12).unwrap().is_none());
 }
 
 #[test]
@@ -307,6 +352,7 @@ fn bad_poles_are_counted_once_per_row() {
             bad_cells: 5,
             bad_sea_points: 1,
             bad_sea_cells: 1,
+            sea_snod_zero_points: 0,
         }
     );
     for ci in [0, 1439] {
@@ -529,13 +575,9 @@ impl Transport for SavedObject {
     }
 }
 
-/// Decodes a real NOAA lead (template 5.3, no packingError key) end to end.
-/// BNGE_TEST_GFS_DIR holds f{lead:03}.idx and obj.grib2 for BNGE_TEST_GFS_CYCLE
-/// and BNGE_TEST_GFS_LEAD (1 only: later leads need their predecessor).
+/// Opens the pinned ecCodes library named by the BNGE_TEST_ECCODES_* variables.
 #[cfg(all(feature = "snowpack-eccodes", target_arch = "x86_64"))]
-#[test]
-#[ignore = "requires the pinned ecCodes library and a saved GFS object"]
-fn real_gfs_object_quantizes() {
+fn real_decoder() -> Eccodes {
     use std::path::Path;
 
     let path = std::env::var_os("BNGE_TEST_ECCODES_LIB").unwrap();
@@ -546,11 +588,26 @@ fn real_gfs_object_quantizes() {
     let sha = std::env::var("BNGE_TEST_ECCODES_SHA256").unwrap();
     let sha = std::array::from_fn(|i| u8::from_str_radix(&sha[i * 2..i * 2 + 2], 16).unwrap());
     let definitions = std::env::var_os("ECCODES_DEFINITION_PATH").unwrap();
-    let decoder =
-        unsafe { Eccodes::open(Path::new(&path), version, sha, Path::new(&definitions)) }.unwrap();
+    unsafe { Eccodes::open(Path::new(&path), version, sha, Path::new(&definitions)) }.unwrap()
+}
+
+/// Decodes a real NOAA lead (template 5.3, no packingError key) end to end.
+/// BNGE_TEST_GFS_DIR holds f{lead:03}.idx and obj.grib2 for BNGE_TEST_GFS_CYCLE
+/// and BNGE_TEST_GFS_LEAD (1 only: later leads need their predecessor).
+#[cfg(all(feature = "snowpack-eccodes", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires the pinned ecCodes library and a saved GFS object"]
+fn real_gfs_object_quantizes() {
+    let decoder = real_decoder();
     let dir = std::path::PathBuf::from(std::env::var_os("BNGE_TEST_GFS_DIR").unwrap());
-    let cycle = std::env::var("BNGE_TEST_GFS_CYCLE").unwrap().parse().unwrap();
-    let lead: u8 = std::env::var("BNGE_TEST_GFS_LEAD").unwrap().parse().unwrap();
+    let cycle = std::env::var("BNGE_TEST_GFS_CYCLE")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let lead: u8 = std::env::var("BNGE_TEST_GFS_LEAD")
+        .unwrap()
+        .parse()
+        .unwrap();
     let object = std::fs::File::open(dir.join("obj.grib2")).unwrap();
     let mut transport = SavedObject {
         idx: std::fs::read(dir.join(format!("f{lead:03}.idx"))).unwrap(),
@@ -559,7 +616,13 @@ fn real_gfs_object_quantizes() {
     };
     let hour = fetch_gfs_hour(cycle, lead, &mut transport, &decoder, &mut |_| {})
         .unwrap_or_else(|e| panic!("{e}"));
-    for field in [Field::Land, Field::Humidity, Field::Cloud, Field::Precip, Field::Sun] {
+    for field in [
+        Field::Land,
+        Field::Humidity,
+        Field::Cloud,
+        Field::Precip,
+        Field::Sun,
+    ] {
         let error = hour.plane(field).unwrap().error;
         println!("{} packing error {error:e}", SPECS[field as usize].name);
         assert!(error > 0.0 && error <= 0.5);
@@ -588,4 +651,265 @@ fn real_gfs_object_quantizes() {
             assert_eq!(n, 0, "field {f}");
         }
     }
+}
+
+/// SHA-256 over every cell with a land corner (rejections included) in cell order, and
+/// the (valid, rejected) counts of land cells and all-sea cells.
+#[cfg(all(feature = "snowpack-eccodes", target_arch = "x86_64"))]
+fn land_cell_digest(grid: &GfsGrid) -> (String, [usize; 4]) {
+    use sha2::{Digest, Sha256};
+
+    let mut hash = Sha256::new();
+    let mut counts = [0; 4];
+    for cj in 0..NJ - 1 {
+        for ci in 0..NI {
+            let all_sea = grid
+                .cell_points(ci, cj)
+                .iter()
+                .all(|point| point.land == Some(false));
+            let cell = grid.cell(ci as u16, cj as u16, 12, 12).unwrap();
+            counts[usize::from(all_sea) * 2 + usize::from(cell.is_none())] += 1;
+            if all_sea {
+                continue;
+            }
+            hash.update((ci as u32).to_le_bytes());
+            hash.update((cj as u32).to_le_bytes());
+            match cell {
+                None => hash.update([0]),
+                Some(cell) => {
+                    hash.update([1, u8::from(cell.is_sea)]);
+                    hash.update(cell.forcing.z_cell.to_le_bytes());
+                    for v in cell.forcing.fields {
+                        hash.update(v.to_le_bytes());
+                    }
+                }
+            }
+        }
+    }
+    let digest = hash.finalize();
+    (digest.iter().map(|b| format!("{b:02x}")).collect(), counts)
+}
+
+/// Cosine of the solar zenith angle at grid point i and UTC hour t (hours since the epoch).
+#[cfg(all(feature = "snowpack-eccodes", target_arch = "x86_64"))]
+fn cos_zenith(i: usize, t: f64) -> f64 {
+    let lat = (90.0 - 0.25 * (i / NI) as f64).to_radians();
+    let lon = 0.25 * (i % NI) as f64;
+    let day = (t / 24.0).rem_euclid(365.2425);
+    let decl = (-23.44f64).to_radians() * (std::f64::consts::TAU / 365.2425 * (day + 10.0)).cos();
+    let hour_angle = ((t.rem_euclid(24.0) + lon / 15.0 - 12.0) * 15.0).to_radians();
+    lat.sin() * decl.sin() + lat.cos() * decl.cos() * hour_angle.cos()
+}
+
+/// Replays one archived cycle's catch-up records f001-f006 (valid H0-5..H0 for H0 = cycle + 6)
+/// from saved sparse objects. BNGE_TEST_GFS_SEQ_DIR holds fNNN/fNNN.idx and fNNN/obj.grib2 for
+/// BNGE_TEST_GFS_CYCLE; absent messages are zero-filled holes. A lead holding all 13 messages is
+/// quantized with its predecessor. A lead holding only the PRATE and DSWRF means still carries
+/// the de-averaging chain. Prints bitmap-missing counts per field over land and sea points,
+/// hourly mean sanity, failure and fill counts, MISSING per field and a digest of the land cells.
+#[cfg(all(feature = "snowpack-eccodes", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires the pinned ecCodes library and saved GFS objects"]
+fn real_gfs_catch_up_sequence() {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let decoder = real_decoder();
+    let dir = std::path::PathBuf::from(std::env::var_os("BNGE_TEST_GFS_SEQ_DIR").unwrap());
+    let cycle: u32 = std::env::var("BNGE_TEST_GFS_CYCLE")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let h0 = snowpack::h0_parse(&cycle.to_string()).unwrap() + CYCLE_HOURS;
+    let weights: Vec<f64> = (0..POINTS)
+        .map(|i| (90.0 - 0.25 * (i / NI) as f64).to_radians().cos())
+        .collect();
+    let mut land: Option<Vec<bool>> = None;
+    let mut previous: Option<GfsHour> = None;
+    let mut quantized = 0;
+    let mut problems = Vec::new();
+    for lead in 1..=CYCLE_HOURS as u8 {
+        let valid = h0 - CYCLE_HOURS + u32::from(lead);
+        assert_eq!(gfs_source_hour(h0, valid), Ok((cycle, lead)));
+        let sub = dir.join(format!("f{lead:03}"));
+        let idx = std::fs::read(sub.join(format!("f{lead:03}.idx"))).unwrap();
+        let mut object = std::fs::File::open(sub.join("obj.grib2")).unwrap();
+        let len = object.metadata().unwrap().len();
+        let mut planes: [Option<Plane>; FIELD_COUNT] = std::array::from_fn(|_| None);
+        for range in gfs_ranges(cycle, lead, &idx, len).unwrap() {
+            let mut body = vec![0; (range.last - range.first + 1) as usize];
+            object.seek(SeekFrom::Start(range.first)).unwrap();
+            object.read_exact(&mut body).unwrap();
+            if body.starts_with(b"GRIB") {
+                planes[range.field] = Some(decoder.decode(cycle, lead, &range, &body).unwrap());
+            }
+        }
+        let hour = GfsHour {
+            cycle,
+            lead,
+            planes,
+        };
+        if let Some(plane) = hour.plane(Field::Land) {
+            land = Some(plane.values.iter().map(|&v| v >= 0.5).collect());
+        }
+        let land = land.as_ref().expect("the first lead holds LAND");
+        let present: Vec<_> = (0..FIELD_COUNT)
+            .filter(|&f| hour.planes[f].is_some())
+            .collect();
+        println!(
+            "== {cycle} f{lead:03} valid {}: {} of {FIELD_COUNT} messages",
+            snowpack::h0_text(valid),
+            present.len()
+        );
+        for &f in &present {
+            let values = &hour.planes[f].as_ref().unwrap().values;
+            let (mut on_land, mut on_sea) = (0, 0);
+            for (i, v) in values.iter().enumerate() {
+                if v.is_nan() {
+                    *if land[i] { &mut on_land } else { &mut on_sea } += 1;
+                }
+            }
+            println!(
+                "  {} {}: bitmap-missing land {on_land} sea {on_sea}",
+                SPECS[f].name, SPECS[f].level
+            );
+        }
+        let sea_points = land.iter().filter(|&&l| !l).count();
+        println!(
+            "  land points {} sea points {sea_points}",
+            POINTS - sea_points
+        );
+        for (field, unit) in [(Field::Precip, 3600.0), (Field::Sun, 1.0)] {
+            let current = hour.plane(field).unwrap();
+            let hours = lead - current.start;
+            let before = (hours > 1).then(|| {
+                previous
+                    .as_ref()
+                    .and_then(|p| p.plane(field))
+                    .filter(|p| p.start == current.start)
+                    .expect("the previous lead's matching mean")
+            });
+            let (mut rejected, mut clamped, mut max) = (0, 0, 0.0f64);
+            // Rejected cancellations below -error: (raw hourly value in output units, on land).
+            let (mut negative_input, mut cancelled) = (0, Vec::new());
+            let (mut sum, mut weight) = (0.0, 0.0);
+            let (mut night, mut night_lit, mut day, mut day_dark) = (0, 0, 0, 0);
+            let (mut day_sum, mut toa_sum) = (0.0, 0.0);
+            for i in 0..POINTS {
+                let Some(value) = hourly_mean((current, before, hours), i) else {
+                    rejected += 1;
+                    match before {
+                        Some(b) if current.values[i] >= 0.0 && b.values[i] >= 0.0 => {
+                            let raw = current.values[i] * f64::from(hours)
+                                - b.values[i] * f64::from(hours - 1);
+                            cancelled.push((raw * unit, land[i]));
+                        }
+                        _ => negative_input += 1,
+                    }
+                    continue;
+                };
+                if let Some(before) = before {
+                    let raw = current.values[i] * f64::from(hours)
+                        - before.values[i] * f64::from(hours - 1);
+                    clamped += usize::from(raw < 0.0);
+                }
+                let value = value * unit;
+                max = max.max(value);
+                sum += value * weights[i];
+                weight += weights[i];
+                if field == Field::Sun {
+                    let t = f64::from(valid);
+                    let (a, b) = (cos_zenith(i, t - 1.0), cos_zenith(i, t));
+                    if a < -0.05 && b < -0.05 {
+                        night += 1;
+                        night_lit += usize::from(value > 1.0);
+                    } else if a > 0.2 && b > 0.2 {
+                        day += 1;
+                        day_dark += usize::from(value <= 0.0);
+                        day_sum += value;
+                        toa_sum += 1361.0 * cos_zenith(i, t - 0.5);
+                    }
+                }
+            }
+            let mean = sum / weight;
+            println!(
+                "  hourly {}: rejected {rejected} clamped-to-0 {clamped} max {max:.3} area mean {mean:.4} {}",
+                SPECS[field as usize].name,
+                if field == Field::Sun { "W/m2" } else { "mm/h" }
+            );
+            if rejected != 0 {
+                cancelled.sort_by(|a, b| a.0.total_cmp(&b.0));
+                // Half and one quantum of the kernel unit (0.01 mm or 1 W/m2).
+                let quantum = if field == Field::Sun { 1.0 } else { 0.01 };
+                let within = |q: f64| cancelled.iter().filter(|c| c.0 >= -q).count();
+                println!(
+                    "    rejected: negative input {negative_input}, cancellations {} (land {}), min {:.4} median {:.4}, within half quantum {} within one quantum {}",
+                    cancelled.len(),
+                    cancelled.iter().filter(|c| c.1).count(),
+                    cancelled.first().map_or(0.0, |c| c.0),
+                    cancelled.get(cancelled.len() / 2).map_or(0.0, |c| c.0),
+                    within(quantum / 2.0),
+                    within(quantum)
+                );
+            }
+            if field == Field::Sun {
+                println!(
+                    "  DSWRF night points {night} with >1 W/m2 {night_lit}; day points {day} with 0 W/m2 {day_dark}; day mean / TOA {:.3}",
+                    day_sum / toa_sum
+                );
+                if night == 0 || day == 0 || night_lit * 1000 > night || day_dark * 1000 > day {
+                    problems.push(format!("f{lead:03} DSWRF day/night pattern"));
+                }
+            } else if !(0.02..0.5).contains(&mean) {
+                problems.push(format!("f{lead:03} global precipitation {mean} mm/h"));
+            }
+        }
+        if present.len() == FIELD_COUNT {
+            let grid = match hour.quantize(previous.as_ref()) {
+                Ok(grid) => grid,
+                Err(e) => {
+                    problems.push(e);
+                    previous = Some(hour);
+                    continue;
+                }
+            };
+            quantized += 1;
+            let counts = grid.failure_counts();
+            println!("  {counts:?}");
+            let depth = &hour.plane(Field::Depth).unwrap().values;
+            let sea_nan = |i: usize| !land[i] && depth[i].is_nan();
+            let pole = |row: usize| usize::from((row..row + NI).any(sea_nan));
+            let expected =
+                (NI..POINTS - NI).filter(|&i| sea_nan(i)).count() + pole(0) + pole(POINTS - NI);
+            if counts.sea_snod_zero_points != expected {
+                problems.push(format!("f{lead:03} sea SNOD fills {expected}"));
+            }
+            let land_nan = (0..POINTS)
+                .filter(|&i| land[i] && depth[i].is_nan())
+                .count();
+            if land_nan != 0 {
+                problems.push(format!("f{lead:03} {land_nan} land points lack SNOD"));
+            }
+            let (mut cells, mut missing) = (0, [0usize; NF]);
+            for cj in 0..(NJ - 1) as u16 {
+                for ci in 0..NI as u16 {
+                    if let Some(cell) = grid.cell(ci, cj, 12, 12).unwrap() {
+                        cells += 1;
+                        for (f, &v) in cell.forcing.fields.iter().enumerate() {
+                            missing[f] += usize::from(v == MISSING);
+                        }
+                    }
+                }
+            }
+            let (digest, counts) = land_cell_digest(&grid);
+            println!("  cells {cells} MISSING per field {missing:?}");
+            println!(
+                "  land cells {} rejected {}, all-sea cells {} rejected {}; land digest {digest}",
+                counts[0], counts[1], counts[2], counts[3]
+            );
+        }
+        previous = Some(hour);
+    }
+    decoder.verify_after().unwrap();
+    assert!(quantized >= 2, "a full f001 and a full later lead");
+    assert!(problems.is_empty(), "{problems:?}");
 }
