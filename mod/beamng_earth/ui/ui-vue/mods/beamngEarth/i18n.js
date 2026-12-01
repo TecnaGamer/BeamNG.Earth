@@ -25,6 +25,7 @@ export const direction = computed(() => {
 const ROOT = "/ui/ui-vue/mods/beamngEarth/locales/"
 const LOAD_TIMEOUT_MS = 1800
 const RETRY_DELAY_MS = 2500
+const ENGLISH_STARTUP_RETRIES = 2
 
 function load(locale) {
   const previous = catalogs.get(locale)
@@ -170,7 +171,15 @@ export function startLocalization() {
   }
   shared.mountedBefore = true
   let active = true
-  void receivePreference(preference.value)
+  let retryTimer
+  async function applyOnStartup(retriesLeft) {
+    await applyLocale()
+    if (!active || shared.baseReady || !retriesLeft) return
+    retryTimer = setTimeout(() => {
+      if (active && !shared.baseReady) void applyOnStartup(retriesLeft - 1)
+    }, RETRY_DELAY_MS)
+  }
+  void applyOnStartup(ENGLISH_STARTUP_RETRIES)
   const settings = useSettings()
   const stopWatch = watch(() => settings.values.uiLanguage, setGameLocale, { immediate: true })
   const writesAtRequest = shared.writes
@@ -183,6 +192,7 @@ export function startLocalization() {
   return () => {
     if (!active) return
     active = false
+    clearTimeout(retryTimer)
     shared.sequence++
     stopWatch()
     if (window.beamngEarthLocalization === localizationReport) delete window.beamngEarthLocalization

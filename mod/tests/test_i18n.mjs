@@ -125,13 +125,27 @@ function runtime(t, { fetchCatalog, bridge, catalogsManifest = manifest } = {}) 
     .replace(/import catalogManifest[^\n]+/, 'const catalogManifest = ' + JSON.stringify(catalogsManifest))
     .replace('fetch(ROOT', 'globalThis.__earthFetch(ROOT')
     .replaceAll("performance.now()", "globalThis.__earthNow()")
+    .replaceAll("setTimeout(", "globalThis.__earthSetTimeout(")
+    .replaceAll("clearTimeout(", "globalThis.__earthClearTimeout(")
     .replace("LOAD_TIMEOUT_MS = 1800", "LOAD_TIMEOUT_MS = 40")
   const symbol = Symbol.for("beamngEarth.localization")
   const originalWindow = globalThis.window
   const requested = []
   const writes = []
+  const retries = new Map()
+  const stops = []
   let now = 0
   globalThis.__earthNow = () => now
+  globalThis.__earthSetTimeout = (callback, delay) => {
+    if (delay < 2500) return setTimeout(callback, delay)
+    const timer = Symbol()
+    retries.set(timer, { at: now + delay, callback })
+    return timer
+  }
+  globalThis.__earthClearTimeout = timer => {
+    if (typeof timer === "symbol") retries.delete(timer)
+    else clearTimeout(timer)
+  }
   globalThis.__earthFetch = (url, options) => {
     const locale = url.split("/").at(-1).slice(0, -5)
     requested.push(locale)
@@ -143,14 +157,26 @@ function runtime(t, { fetchCatalog, bridge, catalogsManifest = manifest } = {}) 
     else callback(true)
   } } }
   t.after(() => {
+    for (const stop of stops) stop()
     delete globalThis[symbol]
     delete globalThis.__earthFetch
     delete globalThis.__earthNow
+    delete globalThis.__earthSetTimeout
+    delete globalThis.__earthClearTimeout
     globalThis.window = originalWindow
   })
   return {
     copy: () => import("data:text/javascript," + encodeURIComponent(source + "\n// runtime " + ++runtimeId)),
-    advance: () => { now += 2501 }, requested, writes,
+    start(ui) { stops.push(ui.startLocalization()) },
+    advance: () => {
+      now += 2501
+      for (const [timer, task] of [...retries]) {
+        if (task.at > now) continue
+        retries.delete(timer)
+        task.callback()
+      }
+    },
+    requested, writes,
   }
 }
 
@@ -255,6 +281,130 @@ test("English failure leaves a safe placeholder and recovers both English and th
   assert.equal(ui.t("settings.language.label"), "Język interfejsu")
   await ui.chooseLanguage("en")
   assert.equal(ui.t("settings.language.label"), "Interface language")
+})
+
+const settle = () => new Promise(resolve => setImmediate(resolve))
+
+for (const [label, failure] of [
+  ["404", () => ({ ok: false, status: 404 })],
+  ["503", () => ({ ok: false, status: 503 })],
+  ["invalid JSON", () => ({ ok: true, json: async () => { throw new SyntaxError("invalid JSON") } })],
+  ["timeout", () => new Promise(() => {})],
+]) {
+  test(`the mounted UI retries a failed English catalog (${label}) without language input`, async t => {
+    let recover = false
+    const host = runtime(t, { fetchCatalog: locale => locale === "en" ? (recover ? response(en) : failure()) : response(pl) })
+    const ui = await host.copy()
+    host.start(ui)
+    await ui.setGameLocale("pl_PL")
+    await settle()
+    assert.deepEqual(host.requested, ["en"])
+    assert.equal(ui.t("settings.language.label"), "—")
+    recover = true
+    host.advance()
+    await settle()
+    assert.deepEqual(host.requested, ["en", "en", "pl-PL"])
+    assert.equal(ui.t("settings.language.label"), "Język interfejsu")
+  })
+}
+
+test("English startup retries are bounded and unmount cancels the next retry", async t => {
+  const host = runtime(t, { fetchCatalog: () => ({ ok: false, status: 503 }) })
+  const ui = await host.copy()
+  const stop = ui.startLocalization()
+  await settle()
+  for (let i = 0; i < 4; i++) {
+    host.advance()
+    await settle()
+  }
+  assert.deepEqual(host.requested, ["en", "en", "en"])
+  stop()
+  const stopAgain = ui.startLocalization()
+  await settle()
+  stopAgain()
+  host.advance()
+  await settle()
+  assert.deepEqual(host.requested, ["en", "en", "en", "en"])
+})
+
+test("the welcome screen requires visible disclosure before recording telemetry, even without English", async t => {
+  let recover = false
+  let replyPrivacy
+  const host = runtime(t, {
+    fetchCatalog: locale => locale === "en" && !recover ? { ok: false, status: 503 } : response(locale === "en" ? en : pl),
+    bridge(command, callback) {
+      if (command.includes("uiPrivacy")) replyPrivacy = callback
+      else callback?.(null)
+    },
+  })
+  const ui = await host.copy()
+  host.start(ui)
+  await ui.setGameLocale("pl_PL")
+  await settle()
+
+  // Run the real setup and event handlers with a small stand-in for the DOM and Vue's post-render effect.
+  const raw = readFileSync(new URL("../beamng_earth/ui/ui-vue/mods/beamngEarth/EarthWelcome.vue", import.meta.url), "utf-8")
+  const script = raw.match(/<script setup>([\s\S]*?)<\/script>/)[1].replace(/^import .*$/gm, "")
+  const template = raw.slice(0, raw.indexOf("<script setup>"))
+  const escape = template.match(/@keydown\.esc(?:\.\w+)*="(\w+)"/)[1]
+  const drive = template.match(/<button[^>]*@click="(done)"/)[1]
+  const map = template.match(/<button[^>]*@click="(openMap)"/)[1]
+  let mount, postRender
+  const run = new Function("t", "ref", "reactive", "computed", "onMounted", "onUnmounted", "nextTick",
+                           "watchPostEffect", "setInterval", `${script}\nreturn { rootEl, privacy, escape: ${escape}, drive: ${drive}, map: ${map},
+    get copy() { return consentCopy.value }, get ready() { return disclosureReady.value } }`)
+  const view = run(ui.t, value => ({ value }), value => value, get => ({ get value() { return get() } }),
+                   fn => { mount = fn }, () => {}, fn => fn(), fn => { postRender = fn }, () => 1)
+  const nodes = new Map()
+  view.rootEl.value = {
+    isConnected: true, focus() {},
+    querySelector(selector) { return nodes.get(selector.match(/="([^"]+)"/)[1]) },
+  }
+  mount()
+  const choices = () => host.writes.filter(command => command.includes("uiWelcomeDone({"))
+  view.escape()
+  view.drive()
+  view.map()
+  assert.equal(choices().length, 0, "no input can save before disclosure or the privacy settings are rendered")
+  replyPrivacy({ known: true, needed: true, telemetry: true, perf: true, net: true })
+  view.drive()
+  assert.equal(choices().length, 0, "reading preselected values does not imply consent")
+
+  const slots = [...template.matchAll(/data-consent-text="(\w+)"[^>]*>\s*\{\{ consentCopy\.(\w+) \}\}/g)]
+  function render() {
+    for (const [, marker, field] of slots) nodes.set(marker, { textContent: view.copy[field] })
+    postRender()
+  }
+  render()
+  assert.equal(view.ready, true)
+  assert.equal(slots.length, Object.keys(view.copy).length)
+  for (const label of template.matchAll(/<label class="tick[^"]*"[^>]*>([\s\S]*?)<\/label>/g)) {
+    const fields = [...label[1].matchAll(/data-consent-text="(\w+)"/g)].map(match => nodes.get(match[1])?.textContent)
+    assert.equal(fields.length, 2)
+    assert.ok(fields.every(text => text?.trim() && text !== "—"))
+  }
+  assert.equal(nodes.get("heading").textContent, en["welcome.anonymousStatistics"])
+  assert.ok(nodes.get("summary").textContent.startsWith(en["welcome.beamNGEarthCanSendSmall"].split("Choose what to send")[0]))
+  assert.match(nodes.get("summary").textContent, /Choose whether and what to send/)
+
+  view.escape()
+  assert.equal(choices().length, 0, "Escape is not an affirmative choice")
+  view.privacy.perf = false
+  view.map()
+  assert.match(choices().at(-1), /telemetry = true, perf = false, net = true/)
+  assert.match(choices().at(-1), /navigate\('beamngEarthMap'\)/)
+
+  recover = true
+  host.advance()
+  await settle()
+  assert.deepEqual(host.requested, ["en", "en", "pl-PL"])
+  view.drive()
+  assert.equal(choices().length, 1, "stale DOM cannot count as a newly rendered disclosure")
+  render()
+  assert.equal(nodes.get("heading").textContent, pl["welcome.anonymousStatistics"])
+  view.drive()
+  assert.equal(choices().length, 2)
+  assert.match(choices().at(-1), /navigate\('play'\)/)
 })
 
 test("an English selection overtakes a pending Polish fetch without reordering persistence", async t => {
