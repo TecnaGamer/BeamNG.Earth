@@ -40,7 +40,7 @@ struct Events {
     now: Cell<Instant>,
     replies: RefCell<VecDeque<Reply>>,
     answers: RefCell<VecDeque<Vec<IpAddr>>>,
-    local: RefCell<Vec<IpAddr>>,
+    local: RefCell<Vec<(IpAddr, u8)>>,
     queries: RefCell<Vec<String>>,
     dials: RefCell<Vec<CheckedAddr>>,
     names: RefCell<Vec<String>>,
@@ -81,8 +81,10 @@ impl Script {
     }
 }
 impl Resolver for Script {
-    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
-        self.0.local.borrow().iter().copied().for_each(report);
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+        for &(ip, prefix) in self.0.local.borrow().iter() {
+            report(ip, prefix);
+        }
         Ok(())
     }
 
@@ -336,7 +338,7 @@ fn a_fresh_interface_snapshot_can_refuse_an_idle_connection() {
     let mut attempt = s.attempt(&limits, 2);
     let response = attempt.get(&url(), BodyKind::Playlist).unwrap();
     assert_eq!(response.into_bytes().unwrap(), b"first");
-    s.0.local.borrow_mut().push("8.8.8.8".parse().unwrap());
+    s.0.local.borrow_mut().push(("8.8.8.1".parse().unwrap(), 24));
     let error = attempt.get(&url(), BodyKind::Playlist).err().unwrap();
     assert_eq!(error.get_ref().unwrap().downcast_ref(), Some(&UrlError::NonPublic));
     assert_eq!(s.requests().len(), 1);
@@ -1147,6 +1149,10 @@ fn rapid_retune_keeps_admission_while_old_dns_is_stalled() {
 
     struct StalledDns(mpsc::Sender<()>, mpsc::Receiver<()>);
     impl Resolver for StalledDns {
+        fn local_addresses(&self, _: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+            Ok(())
+        }
+
         fn resolve(
             &self,
             _: &str,

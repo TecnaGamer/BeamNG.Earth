@@ -62,7 +62,7 @@ impl<C: Connection> Wire<C> {
 // Resolver deadlines use the system clock, including during bounded fetches.
 struct TimedResolver<'a, R>(&'a R, Option<Instant>);
 impl<R: Resolver> Resolver for TimedResolver<'_, R> {
-    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
         self.0.local_addresses(report)
     }
 
@@ -254,6 +254,7 @@ impl<'g, T: Transport, R: Resolver> Attempt<'g, T, R> {
                 before(next, deadline)?;
                 self.wait_until(next)?;
             }
+            // Not cancellable: a retune waits for the rest of this connect (README, retune wait).
             let connected = self.transport.connect(addr, deadline);
             self.slot.cancel.check()?;
             let mut conn = match connected {

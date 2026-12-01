@@ -679,6 +679,7 @@ pub(super) fn collect(
             add(r)?;
         }
     }
+    let mut refused_redirects = 0usize;
     for v in input.mounts {
         if !v.probe.available() {
             continue;
@@ -696,18 +697,23 @@ pub(super) fn collect(
         let Ok(url) = StreamUrl::parse(&base) else {
             continue;
         };
-        if v.probe.status != 200
-            && !v
-                .probe
-                .location
-                .as_deref()
-                .is_some_and(|s| url.join(s).is_ok())
-        {
-            continue;
+        if v.probe.status != 200 {
+            match v.probe.location.as_deref().map(|s| url.join(s)) {
+                Some(Ok(_)) => {}
+                Some(Err(_)) => {
+                    // An https -> http downgrade or an invalid target (urlrule::join).
+                    refused_redirects += 1;
+                    continue;
+                }
+                None => continue,
+            }
         }
         // Keep the stable mount; the playback client checks its live redirect.
         r.urls.push((9, url.to_string()));
         add(r)?;
+    }
+    if refused_redirects > 0 {
+        eprintln!("radio db: dropped {refused_redirects} StreamTheWorld mounts whose redirect the URL rule refuses");
     }
 
     // First collapse cell overlap by source identity. Copy missing fields and

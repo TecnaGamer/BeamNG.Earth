@@ -44,11 +44,9 @@ impl std::error::Error for UrlError {}
 /// dot), or fail. The S3 resolver must return by the deadline and report an
 /// error on truncation. Yield addresses incrementally to bound storage.
 pub trait Resolver {
-    /// Visit the host's assigned interface addresses. Offline resolvers can
-    /// supply a fixture snapshot here.
-    fn local_addresses(&self, _: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
-        Ok(())
-    }
+    /// Visit each assigned interface address and its on-link prefix length.
+    /// Offline resolvers can supply a fixture snapshot here.
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError>;
 
     fn resolve(
         &self,
@@ -157,6 +155,20 @@ fn public_literal(ip: IpAddr) -> Result<String, UrlError> {
         Ok(ip.to_string())
     } else {
         Err(UrlError::NonPublic)
+    }
+}
+
+fn on_link(local: IpAddr, prefix: u32, dest: IpAddr) -> bool {
+    if local.to_canonical() == dest {
+        return true;
+    }
+    match (local, dest) {
+        (IpAddr::V4(a), IpAddr::V4(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros() >= prefix,
+        (IpAddr::V6(a), IpAddr::V6(b)) => (a.to_bits() ^ b.to_bits()).leading_zeros() >= prefix,
+        (IpAddr::V6(a), IpAddr::V4(b)) if a.to_ipv4_mapped().is_some() => {
+            (a.to_bits() ^ b.to_ipv6_mapped().to_bits()).leading_zeros() >= prefix
+        }
+        _ => false,
     }
 }
 
@@ -435,7 +447,14 @@ impl StreamUrl {
             }
         }
         let mut local = false;
-        resolver.local_addresses(&mut |ip| local |= ips.contains(&ip.to_canonical()))?;
+        let mut invalid_prefix = false;
+        resolver.local_addresses(&mut |address, prefix| {
+            invalid_prefix |= prefix > if address.is_ipv4() { 32 } else { 128 };
+            local |= ips.iter().any(|&ip| on_link(address, u32::from(prefix), ip));
+        })?;
+        if invalid_prefix {
+            return Err(UrlError::LocalAddresses);
+        }
         if local {
             return Err(UrlError::NonPublic);
         }

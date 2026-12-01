@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 struct Mock {
     answers: RefCell<VecDeque<Result<Vec<IpAddr>, UrlError>>>,
     calls: RefCell<Vec<String>>,
-    local: Vec<IpAddr>,
+    local: Vec<(IpAddr, u8)>,
 }
 
 impl Mock {
@@ -29,8 +29,10 @@ impl Mock {
 }
 
 impl Resolver for Mock {
-    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
-        self.local.iter().copied().for_each(report);
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+        for &(ip, prefix) in &self.local {
+            report(ip, prefix);
+        }
         Ok(())
     }
 
@@ -284,16 +286,70 @@ fn cloud_metadata_and_platform_addresses_are_refused() {
 
 #[test]
 fn assigned_public_ipv4_and_ipv6_are_refused_as_answers_and_literals() {
-    for (ip, literal) in [("8.8.8.8", "8.8.8.8"), ("2606:4700::1", "[2606:4700::1]")] {
+    for (ip, literal, prefix) in [
+        ("8.8.8.8", "8.8.8.8", 32),
+        ("2606:4700::1", "[2606:4700::1]", 128),
+        ("8.8.8.8", "8.8.8.8", 128),
+    ] {
         let mut mock = Mock::new(&[&["93.184.216.34", ip], &["93.184.216.34"]]);
         assert!(open(&format!("https://{literal}"), &mock).is_ok());
-        mock.local.push(ip.parse().unwrap());
+        let local = if ip == "8.8.8.8" && prefix == 128 {
+            "::ffff:8.8.8.8"
+        } else {
+            ip
+        };
+        mock.local.push((local.parse().unwrap(), prefix));
         for url in ["https://radio.example".to_owned(), format!("https://{literal}")] {
             assert_eq!(open(&url, &mock).unwrap_err(), UrlError::NonPublic);
         }
         assert!(open("https://radio.example", &mock).is_ok());
         assert_eq!(*mock.calls.borrow(), ["radio.example.", "radio.example."]);
     }
+}
+
+#[test]
+fn assigned_public_subnets_refuse_neighbours_but_allow_off_link_addresses() {
+    for (local, prefix, neighbour, literal, off_link) in [
+        ("8.8.8.130", 25, "8.8.8.129", "8.8.8.129", "8.8.8.127"),
+        (
+            "2606:4700:1:2::42",
+            64,
+            "2606:4700:1:2::1",
+            "[2606:4700:1:2::1]",
+            "2606:4700:1:3::1",
+        ),
+        ("::ffff:8.8.8.130", 121, "8.8.8.129", "8.8.8.129", "8.8.8.127"),
+    ] {
+        let mut mock = Mock::new(&[&[off_link, neighbour], &[off_link]]);
+        mock.local.push((local.parse().unwrap(), prefix));
+        assert_eq!(open("https://radio.example", &mock).unwrap_err(), UrlError::NonPublic);
+        assert_eq!(open(&format!("https://{literal}"), &mock).unwrap_err(), UrlError::NonPublic);
+        assert_eq!(
+            open("https://radio.example", &mock).unwrap().addrs()[0].socket_addr().ip(),
+            off_link.parse::<IpAddr>().unwrap()
+        );
+    }
+}
+
+#[test]
+fn unavailable_interface_prefixes_fail_closed() {
+    struct Unavailable;
+    impl Resolver for Unavailable {
+        fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+            report("1.1.1.1".parse().unwrap(), 32);
+            Err(UrlError::LocalAddresses)
+        }
+
+        fn resolve(&self, _: &str, _: Instant, _: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+            unreachable!("a literal needs no DNS answer")
+        }
+    }
+
+    let url = "https://8.8.8.8";
+    assert_eq!(open(url, &Unavailable).unwrap_err(), UrlError::LocalAddresses);
+    let mut mock = Mock::new(&[]);
+    mock.local.push(("1.1.1.1".parse().unwrap(), 33));
+    assert_eq!(open(url, &mock).unwrap_err(), UrlError::LocalAddresses);
 }
 
 #[test]
@@ -453,6 +509,10 @@ fn transport_uses_pinned_addresses_and_the_next_open_resolves_again() {
 fn timeout_or_partial_dns_error_refuses_the_target() {
     struct Timeout(Instant);
     impl Resolver for Timeout {
+        fn local_addresses(&self, _: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+            Ok(())
+        }
+
         fn resolve(
             &self,
             _: &str,

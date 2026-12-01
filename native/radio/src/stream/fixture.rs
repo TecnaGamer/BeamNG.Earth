@@ -151,6 +151,10 @@ impl FixtureTransport {
 pub struct FixtureResolver;
 
 impl Resolver for FixtureResolver {
+    fn local_addresses(&self, _: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+        Ok(())
+    }
+
     fn resolve(&self, _: &str, _: Instant, report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
         report(FIXTURE_ADDR);
         Ok(())

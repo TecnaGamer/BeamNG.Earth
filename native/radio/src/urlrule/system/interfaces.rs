@@ -1,9 +1,9 @@
-//! Enumerate assigned addresses without opening a connection.
+//! Enumerate assigned addresses and on-link prefixes without opening a connection.
 use crate::urlrule::UrlError;
 use std::net::IpAddr;
 
 #[cfg(unix)]
-pub(super) fn visit(report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+pub(super) fn visit(report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
     struct List(*mut libc::ifaddrs);
     impl Drop for List {
         fn drop(&mut self) {
@@ -29,14 +29,28 @@ pub(super) fn visit(report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
             let Some(addr) = entry.ifa_addr.as_ref() else {
                 continue;
             };
-            match i32::from(addr.sa_family) {
+            let family = i32::from(addr.sa_family);
+            if !matches!(family, libc::AF_INET | libc::AF_INET6) {
+                continue;
+            }
+            let mask = entry.ifa_netmask.as_ref().ok_or(UrlError::LocalAddresses)?;
+            if mask.sa_family != addr.sa_family {
+                return Err(UrlError::LocalAddresses);
+            }
+            match family {
                 libc::AF_INET => {
                     let addr = &*entry.ifa_addr.cast::<libc::sockaddr_in>();
-                    report(IpAddr::from(addr.sin_addr.s_addr.to_ne_bytes()));
+                    let mask = &*entry.ifa_netmask.cast::<libc::sockaddr_in>();
+                    let bits = u32::from_be(mask.sin_addr.s_addr);
+                    let prefix = prefix_length(bits.leading_ones(), bits.count_ones())?;
+                    report(IpAddr::from(addr.sin_addr.s_addr.to_ne_bytes()), prefix);
                 }
                 libc::AF_INET6 => {
                     let addr = &*entry.ifa_addr.cast::<libc::sockaddr_in6>();
-                    report(IpAddr::from(addr.sin6_addr.s6_addr));
+                    let mask = &*entry.ifa_netmask.cast::<libc::sockaddr_in6>();
+                    let bits = u128::from_be_bytes(mask.sin6_addr.s6_addr);
+                    let prefix = prefix_length(bits.leading_ones(), bits.count_ones())?;
+                    report(IpAddr::from(addr.sin6_addr.s6_addr), prefix);
                 }
                 _ => {}
             }
@@ -45,8 +59,17 @@ pub(super) fn visit(report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
     Ok(())
 }
 
+#[cfg(unix)]
+fn prefix_length(leading: u32, total: u32) -> Result<u8, UrlError> {
+    if leading == total {
+        Ok(leading as u8)
+    } else {
+        Err(UrlError::LocalAddresses)
+    }
+}
+
 #[cfg(windows)]
-pub(super) fn visit(report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+pub(super) fn visit(report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
     use windows_sys::Win32::{
         Foundation::ERROR_NOT_FOUND,
         NetworkManagement::IpHelper::{
@@ -78,10 +101,17 @@ pub(super) fn visit(report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
         let count = (*table.0).NumEntries as usize;
         let rows = std::ptr::addr_of!((*table.0).Table).cast::<MIB_UNICASTIPADDRESS_ROW>();
         for i in 0..count {
-            let addr = (*rows.add(i)).Address;
+            let row = &*rows.add(i);
+            let addr = row.Address;
+            let prefix = row.OnLinkPrefixLength;
             match addr.si_family {
-                AF_INET => report(IpAddr::from(addr.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes())),
-                AF_INET6 => report(IpAddr::from(addr.Ipv6.sin6_addr.u.Byte)),
+                AF_INET if prefix <= 32 => {
+                    report(IpAddr::from(addr.Ipv4.sin_addr.S_un.S_addr.to_ne_bytes()), prefix);
+                }
+                AF_INET6 if prefix <= 128 => {
+                    report(IpAddr::from(addr.Ipv6.sin6_addr.u.Byte), prefix);
+                }
+                AF_INET | AF_INET6 => return Err(UrlError::LocalAddresses),
                 _ => {}
             }
         }
@@ -90,6 +120,6 @@ pub(super) fn visit(report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
 }
 
 #[cfg(not(any(unix, windows)))]
-pub(super) fn visit(_: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
+pub(super) fn visit(_: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
     Err(UrlError::LocalAddresses)
 }

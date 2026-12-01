@@ -3,7 +3,7 @@ use super::{Resolver, UrlError, DNS_TIMEOUT, MAX_DNS_ADDRS, MAX_URL_BYTES};
 use std::net::{IpAddr, ToSocketAddrs};
 use std::sync::{
     atomic::{AtomicUsize, Ordering},
-    mpsc,
+    mpsc, Once,
 };
 use std::time::Instant;
 
@@ -60,8 +60,18 @@ where
 }
 
 impl Resolver for SystemResolver {
-    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr)) -> Result<(), UrlError> {
-        interfaces::visit(report)
+    fn local_addresses(&self, report: &mut dyn FnMut(IpAddr, u8)) -> Result<(), UrlError> {
+        static WARN: Once = Once::new();
+        interfaces::visit(report).inspect_err(|_| {
+            WARN.call_once(|| {
+                // A diagnostic failure must leave the original refusal intact.
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "Earth Radio could not enumerate local interface prefixes. Station connections are refused until enumeration succeeds."
+                );
+            });
+        })
     }
 
     #[expect(
