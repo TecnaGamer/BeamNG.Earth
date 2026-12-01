@@ -1465,5 +1465,21 @@ class LatLonBboxTest(unittest.TestCase):
         self.assertIn("{bbox4326}", imagery.SOURCES["poland"].url)
 
 
+class BelgiumTest(unittest.TestCase):
+    def test_regions_in_the_chain(self):
+        """Belgium's three regional orthophoto services: Brussels (an enclave in Flanders' box, and finer) is asked
+        before Flanders; Wallonia's ArcGIS WMS gets its layer's own style (it refuses a GetMap without one)."""
+        chain = list(imagery.DEFAULT_CHAIN)
+        for name in ("brussels", "flanders", "wallonia"):
+            self.assertIn(name, chain)
+            self.assertEqual(imagery.SOURCES[name].nodata, "white")
+        self.assertLess(chain.index("brussels"), chain.index("flanders"))
+        self.assertIn("STYLES=default&", imagery.SOURCES["wallonia"].url)
+        s, w, n, e = imagery.SOURCES["brussels"].bounds
+        self.assertTrue(s < 50.8467 < n and w < 4.3525 < e, "Grand-Place")
+        s, w, n, e = imagery.SOURCES["wallonia"].bounds
+        self.assertTrue(s < 50.4669 < n and w < 4.8675 < e, "Namur")
+
+
 if __name__ == "__main__":
     unittest.main()

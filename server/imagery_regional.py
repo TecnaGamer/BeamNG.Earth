@@ -27,7 +27,8 @@ PLACE = {
     "swiss": "Switzerland", "france": "France", "pt_dgt2021": "Portugal", "pt_dgt2018": "Portugal",
     "spain": "Spain", "netherlands": "the Netherlands",
     "luxembourg": "Luxembourg", "austria": "Austria", "it_bolzano": "South Tyrol", "it_pcn": "Italy",
-    "poland": "Poland", "czechia": "Czechia", "estonia": "Estonia", "flanders": "Flanders (Belgium)",
+    "poland": "Poland", "czechia": "Czechia", "estonia": "Estonia", "brussels": "Brussels (Belgium)",
+    "flanders": "Flanders (Belgium)", "wallonia": "Wallonia (Belgium)",
     "de_bayern": "Bavaria", "de_nrw": "North Rhine-Westphalia", "de_bw": "Baden-Wurttemberg",
     "de_nds": "Lower Saxony", "de_berlin": "Berlin", "de_hessen": "Hesse", "japan": "Japan",
     "hongkong": "Hong Kong",
@@ -104,8 +105,22 @@ REGIONAL = {
                 "(c) CUZK ortofoto (CC BY 4.0)", (48.55, 12.09, 51.06, 18.86), "xyz", False),
     "estonia": ("https://tiles.maaamet.ee/tm/tms/1.0.0/foto@GMC/{z}/{x}/{ty}.jpg", "Ortofoto: Maa-amet",
                 (57.50, 21.70, 59.70, 28.30), "xyz", False),
+    # Belgium: one service per region (docs/research/2026-10-10-imagery-sources-world.md, BE-BRU / BE-VLG / BE-WAL).
+    # Brussels first: an enclave inside Flanders' box, and finer (UrbIS, 5 cm; CC0 in the service's own GetCapabilities
+    # Fees, 2026-12-01). Outside its region each WMS answers white (nodata "white"), and the next source fills in.
+    "brussels": ("https://geoservices-urbis.irisnet.be/geoserver/urbisgrid/ows?LAYERS=Ortho&" + WMS,
+                 "UrbIS orthophoto, Brussels Region (CC0)", (50.76, 4.23, 50.92, 4.49), "export", False),
     "flanders": ("https://geo.api.vlaanderen.be/omw/wms?LAYERS=OMWRGB25VL&" + WMS, "Digitaal Vlaanderen orthophoto",
                  (50.68, 2.54, 51.51, 5.92), "export", True),
+    # Wallonia: SPW's latest campaign (ORTHO_LAST, 25 cm, the 2026 flight per its catalogue record 385d8e9c; Wallonia's
+    # orthophoto datasets are CC BY 4.0, e.g. INSPIRE record b73f0c68; the viewing service's own terms: SPW's
+    # "Conditions d'acces et d'utilisation des services web", which ask that its credit is kept). Box from its
+    # GetCapabilities (49.47-50.82 N, 2.84-6.44 E). Season not stated (SPW flies early spring and summer): not leaf-off.
+    # Its ArcGIS WMS answered a 2026-12-01 GetMap test with "Parameter 'styles' is required" (StylesNotDefined): ask
+    # for the layer's own style, "default" in its GetCapabilities.
+    "wallonia": ("https://geoservices.wallonie.be/arcgis/services/IMAGERIE/ORTHO_LAST/MapServer/WMSServer?LAYERS=0&"
+                 + WMS.replace("STYLES=&", "STYLES=default&"), "Service public de Wallonie (SPW) orthophoto (CC BY 4.0)",
+                 (49.47, 2.83, 50.83, 6.44), "export", False),
     "de_bayern": ("https://geoservices.bayern.de/od/wms/dop/v1/dop20?LAYERS=by_dop20c&" + WMS,
                   "Bayerische Vermessungsverwaltung DOP20 (CC BY 4.0)", (47.27, 8.97, 50.57, 13.84), "export", False),
     "de_nrw": ("https://www.wms.nrw.de/geobasis/wms_nw_dop?LAYERS=nw_dop_rgb&" + WMS, "Geobasis NRW DOP (dl-de/zero-2-0)",
