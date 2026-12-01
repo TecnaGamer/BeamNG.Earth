@@ -1682,7 +1682,11 @@ local function onMessage(msg)
     elseif msg.anchorId ~= st.anchorId then
       st.refreshLater = msg
     elseif st.block and msg.cx == st.block.cx and msg.cy == st.block.cy and msg.size == terrain.SIZE then
-      if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
+      -- (not the block loaded already, its .ter a revision's own path: a refresh repeated after its answer took it imported
+      -- it again, an extra reloadCollision hitch, tq187 final review #6)
+      if not (type(msg.ter) == 'string' and st.blockMsg and st.blockMsg.ter == msg.ter) then
+        if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
+      end
     elseif p and p.ready and p.msg and msg.cx == p.cx and msg.cy == p.cy and msg.size == terrain.SIZE then
       p.msg = msg
     elseif p and not p.ready and p.anchorId == msg.anchorId and msg.cx == p.cx and msg.cy == p.cy

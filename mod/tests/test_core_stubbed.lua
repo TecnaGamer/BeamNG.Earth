@@ -776,6 +776,25 @@ T.check(pumpUntil(function() return calls.importMaps == imp6 + 1 end, 100), 'mes
 T.check(tb.lastImport.path == '/temp/beamngEarth/s2/hm_6b.png',
   'an answer delivered after the kept refresh (a newer ticket) is committed, not the refresh')
 T.check(not held(41) and held(42), '... the refresh not taken is held no more, the answer is')
+-- tq187 final review #6: the same revision again as a refresh (a repeat after its answer took it): not loaded again (no
+-- extra reloadCollision hitch); a refresh with another revision still is
+do
+  local function loads() return core._state().followCount end
+  serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 43,
+    heightmap = '/temp/beamngEarth/s2/hm_6c.png', ter = '/temp/beamngEarth/s2/hm_6c.ter', size = 1024, squareSize = SQ,
+    zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+  local n = loads()
+  T.check(pumpUntil(function() return loads() == n + 1 end, 40) and core._state().blockMsg.ter == '/temp/beamngEarth/s2/hm_6c.ter',
+    'a refresh with another revision of the block: loaded')
+  n = loads()
+  local coll = calls.reloadCollision or 0
+  serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 44,
+    heightmap = '/temp/beamngEarth/s2/hm_6c.png', ter = '/temp/beamngEarth/s2/hm_6c.ter', size = 1024, squareSize = SQ,
+    zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+  frames(40)
+  T.check(loads() == n and (calls.reloadCollision or 0) == coll and held(43) and not held(44),
+    '... the same revision again: not loaded again, its repeat\'s ticket let go')
+end
 T.check(tb.renderEnabled == false and calls.setRenderEnabled > renderCalls, 'mesh: render disabled again after the follow commit')
 -- protocol-4 far tiles with satellite imagery: per-tile Material, attribution line
 local satName = 'bngEarthSat_6_1_9_0'
