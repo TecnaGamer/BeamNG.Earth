@@ -1562,6 +1562,19 @@ class GermanStatesTest(unittest.TestCase):
                             ("de_berlin", "de_bb"), ("de_saarland", "de_rp")):
             self.assertLess(chain.index(first), chain.index(then), (first, then))
 
+    def test_each_states_credit_shown(self):
+        # (review of #1542) each state's own wording: in the app's credit line (hello.attribution: the settings page,
+        # and the data credits overlay's full label) and in CREDITS.md
+        import credits
+        md = (Path(__file__).resolve().parents[2] / "CREDITS.md").read_text(encoding="utf-8")
+        line = imagery.ATTRIBUTION
+        for n in self.STATES:
+            attr = imagery.SOURCES[n].attribution
+            self.assertIn(attr, line, n)
+            self.assertEqual(credits.full_label(f"img:{n}"), attr, n)
+            self.assertIn(f"img:{n}", credits.SHORT, n)
+            self.assertIn(attr, md, n)
+
     def test_hamburg_pinned_to_its_2024_flight(self):
         # (its time series also holds Pleiades 2022 and Maxar 2023 under closed licences)
         self.assertIn("&TIME=2024&", imagery.SOURCES["de_hamburg"].url)
@@ -1589,7 +1602,9 @@ class ExportMarginTest(ImageryCase):
         a[..., 2] = 90
         a[:12, :100] = (255, 0, 0)              # the burnt-in copyright, whatever the size
         a[-8:, -8:] = (0, 0, 250)               # a mark at the box's bottom-right corner
-        return 200, {}, png(a)
+        b = io.BytesIO()
+        Image.fromarray(a).save(b, "JPEG", quality=98)      # (the format the WMS asks for: export_format)
+        return 200, {}, b.getvalue()
 
     def fetch(self, name, lat, lon):
         self.asked = []
@@ -1633,6 +1648,139 @@ class ExportMarginTest(ImageryCase):
         for got, want in zip((x0, y0, x1, y1), mb):
             self.assertAlmostEqual(got, want, delta=0.001)
         self.assertGreater(int(tiles[0, 0][0, 0, 0]) - int(tiles[0, 0][0, 0, 2]), 100, "the mark is in this one")
+
+
+def jpeg_with_size(w, h):
+    """A small JPEG whose header says w x h px (its SOF0 frame patched): an answer that would take w * h * 3 bytes to
+    decode, without making one."""
+    b = io.BytesIO()
+    Image.new("RGB", (8, 8), (40, 90, 140)).save(b, "JPEG")
+    d = bytearray(b.getvalue())
+    i = d.index(bytes((0xFF, 0xC0)))
+    d[i + 5:i + 7] = h.to_bytes(2, "big")
+    d[i + 7:i + 9] = w.to_bytes(2, "big")
+    return bytes(d)
+
+
+class ExportGuardTest(ImageryCase):
+    """An export answer is read up to EXPORT_MAX_BYTES and decoded only when it is the asked format at a sane size
+    (review of #1542: a faulty or hostile WMS must not exhaust the server's memory)."""
+
+    def fetch(self, name, lat, lon, body):
+        self.asked = []
+        transport = mock.Mock()
+        transport.request.side_effect = lambda url, headers, timeout: self.asked.append(url) or (200, {}, body)
+        net = netfetch.Fetcher(transport=transport, sleep=lambda s: None, policies=FAST)
+        im = imagery.Imagery(self.tmp.name, (name,), fetcher=net, tone=0.0)
+        src = imagery.SOURCES[name]
+        fx, fy = imagery.mercator_px(np.array([lat]), np.array([lon]), 17)
+        x, y = int(fx[0]) // imagery.TILE, int(fy[0]) // imagery.TILE
+        return im, src, x, y
+
+    def assert_refused(self, name, lat, lon, body, why):
+        im, src, x, y = self.fetch(name, lat, lon, body)
+        convert = mock.patch.object(Image.Image, "convert", side_effect=AssertionError("decoded"))
+        with convert, self.assertRaisesRegex(imagery.ImageryError, why):
+            im._download(src, 17, x, y)
+        path, miss = im._paths(src, 17, x, y)
+        self.assertFalse(os.path.exists(path), "no tile written")
+        self.assertFalse(missindex.known(miss), "a refused answer is not a missing tile")
+
+    def test_oversized_body_refused(self):
+        body = bytes((0xFF, 0xD8, 0xFF)) + bytes(imagery.EXPORT_MAX_BYTES + 1)
+        self.assert_refused("de_th", 50.98, 11.03, body, "past")
+
+    def test_oversized_header_refused_before_decoding(self):
+        # (4000 px: under PIL's own decompression bomb limit, past EXPORT_MAX_SIDE)
+        self.assert_refused("de_th", 50.98, 11.03, jpeg_with_size(4000, 4000), "4000x4000")
+
+    def test_wrong_format_refused(self):
+        self.assert_refused("de_th", 50.98, 11.03, png(np.zeros((1024, 1024, 3))), "PNG where JPEG")
+
+    def test_formats_asked(self):
+        self.assertEqual(imagery.export_format(imagery.SOURCES["pt_dgt2021"].url), "PNG")
+        for n in ("de_th", "de_mv", "naip", "virginia"):
+            self.assertEqual(imagery.export_format(imagery.SOURCES[n].url), "JPEG", n)
+
+    def test_sane_answer_still_split(self):
+        b = io.BytesIO()
+        Image.new("RGB", (1024, 1024), (40, 90, 140)).save(b, "JPEG")
+        im, src, x, y = self.fetch("de_th", 50.98, 11.03, b.getvalue())
+        self.assertIsNotNone(im._download(src, 17, x, y))
+
+
+class WarmRetryTest(ImageryCase):
+    """warm()'s thread and a failing source (review of #1542): Hamburg's host failing at a place Lower Saxony's box also
+    covers. Lower Saxony's photo there is fetched meanwhile, Hamburg's key is asked again only after its deadline,
+    and its failure is not remembered as a missing tile."""
+    LAT, LON = 53.55, 10.0              # Hamburg (inside Lower Saxony's box)
+
+    def serve(self, url, headers, timeout):
+        name = "de_hamburg" if "hamburg" in url else "de_nds"
+        self.asked.append(name)
+        if name == "de_hamburg" and self.hamburg_down:
+            return 500, {}, b"down"
+        b = io.BytesIO()
+        Image.new("RGB", (1024, 1024), (40, 90, 140) if name == "de_nds" else (90, 40, 140)).save(b, "JPEG")
+        return 200, {}, b.getvalue()
+
+    def make(self):
+        self.asked, self.hamburg_down = [], True
+        transport = mock.Mock()
+        transport.request.side_effect = self.serve
+        net = netfetch.Fetcher(transport=transport, sleep=lambda s: None, policies=FAST)
+        im = imagery.Imagery(self.tmp.name, ("de_hamburg", "de_nds"), fetcher=net, tone=0.0)
+        self.frame = g.EnuFrame(self.LAT, self.LON)
+        return im
+
+    def until(self, cond, s=6.0):
+        for _ in range(int(s / 0.02)):
+            if cond():
+                return True
+            time.sleep(0.02)
+        return False
+
+    def test_failing_first_source_then_healthy_one(self):
+        im = self.make()
+        im.warm(self.frame, [(0.0, 0.0)], 300.0, 1.0)
+        keys = list(im._warm_want)
+        ham = [k for k in keys if k[0].name == "de_hamburg"]
+        nds = [k for k in keys if k[0].name == "de_nds"]
+        self.assertTrue(ham and nds)
+        self.assertTrue(self.until(lambda: all(im._warm_done(k) for k in nds)), "Lower Saxony fetched meanwhile")
+        self.assertTrue(all(k in im._warm_failed for k in ham))
+        time.sleep(0.3)
+        n = self.asked.count("de_hamburg")
+        time.sleep(0.5)
+        self.assertEqual(self.asked.count("de_hamburg"), n, "not asked again before its deadline")
+        for k in ham:
+            src, z, x, y = k
+            last = (1 << src.export) - 1
+            self.assertFalse(missindex.known(im._paths(src, z, x | last, y | last)[1]), "transient, not a miss")
+        # the deadline passed and the host is back: Hamburg's photo is fetched
+        self.hamburg_down = False
+        im._warm_host_wait.clear()
+        for k in ham:
+            im._warm_failed[k] = (1, 0.0)
+        with im._warm_cv:
+            im._warm_cv.notify()
+        self.assertTrue(self.until(lambda: all(im._warm_done(k) for k in ham)), "asked again after the deadline")
+        self.assertFalse(any(k in im._warm_failed for k in ham))
+
+    def test_given_up_after_the_last_retry(self):
+        im = self.make()
+        src = imagery.SOURCES["de_hamburg"]
+        key = (src, 17, 0, 0)
+        e = imagery.ImageryError("x")
+        for _ in imagery.WARM_RETRY_S:
+            im._warm_fail(key, e)
+        now = time.monotonic()
+        self.assertEqual(im._warm_not_before(key, now), math.inf)
+        self.assertIsNone(im._warm_not_before(key, now + imagery.WARM_RETRY_S[-1] + 1), "asked again later")
+        down = imagery.ImageryError("y", unavailable=True)
+        other = (src, 17, 4, 0)
+        im._warm_fail(other, down)
+        self.assertGreater(im._warm_not_before((src, 17, 8, 0), now) or 0, now, "the host's other keys wait too")
 
 
 if __name__ == "__main__":
