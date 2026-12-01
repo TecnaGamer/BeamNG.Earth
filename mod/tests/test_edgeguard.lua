@@ -345,6 +345,100 @@ end
 simTimeAuthority.pause(false)
 
 ------------------------------------------------------------------------------------------
+-- Codex stallfix #6: a creep outwards (at most PAUSE_MIN_SPEED) never crosses the edge, in a grace or not; a resume by
+-- hand is not paused again at once on the same velocity, and braking or turning inwards after it is never paused
+do
+  local clock = 500
+  -- one 60 Hz frame; decel: m/s^2 the car brakes at (its speed towards +y cut, never below 0)
+  local function tick(g, v, decel)
+    clock = clock + 1 / 60
+    if not simTimeAuthority.paused then
+      if decel then v.vel = vec3(v.vel.x, math.max(0, v.vel.y - decel / 60), 0) end
+      v.pos = v.pos + vec3(v.vel.x / 60, v.vel.y / 60, 0)
+    end
+    edgeguard.update(g, v, BOX, clock)
+  end
+  local function creepTo(g, v)
+    local maxY = v.pos.y
+    for _ = 1, 60 * 120 do
+      tick(g, v)
+      maxY = math.max(maxY, v.pos.y)
+      if simTimeAuthority.paused or v.pos.y > BOX[4] then break end
+    end
+    return maxY
+  end
+  -- creeping outwards at 0.2 m/s, 8 m from the north edge: no grace
+  simTimeAuthority.pause(false)
+  local gc = edgeguard.new()
+  local vc = newVeh(0, BOX[4] - 8, GROUND_Z + 0.5, 0, 0.2)
+  edgeguard.update(gc, vc, BOX, clock)
+  local maxY = creepTo(gc, vc)
+  T.check(simTimeAuthority.paused and gc.pausedByUs and maxY <= BOX[4] - edgeguard.EDGE_STOP_M + 0.05,
+    string.format('a creep outwards: paused EDGE_STOP_M inside the edge (%.2f m inside)', BOX[4] - maxY))
+  -- ... and in a grace (resumed by hand at 8 m: past the reaction time, the creep is held at the edge margin)
+  simTimeAuthority.pause(false)
+  gc = edgeguard.new()
+  vc = newVeh(0, BOX[4] - 8, GROUND_Z + 0.5, 0, 0.2)
+  edgeguard.update(gc, vc, BOX, clock)
+  edgeguard.startGrace(gc, vc.pos.x, vc.pos.y, BOX)
+  maxY = creepTo(gc, vc)
+  T.check(simTimeAuthority.paused and maxY <= BOX[4] - edgeguard.EDGE_STOP_M + 0.05,
+    string.format('a creep outwards in a grace: paused EDGE_STOP_M inside the edge (%.2f m inside)', BOX[4] - maxY))
+  -- 12 m/s outwards from 60 m: held at the stop line, resumed by hand, held again by the edge rule (in the grace); the
+  -- player resumes with the same velocity
+  local function heldAt20()
+    simTimeAuthority.pause(false)
+    local g = edgeguard.new()
+    local v = newVeh(0, BOX[4] - 60, GROUND_Z + 0.5, 0, 12)
+    edgeguard.update(g, v, BOX, clock)
+    for n = 1, 2 do
+      for _ = 1, 60 * 5 do
+        tick(g, v)
+        if simTimeAuthority.paused then break end
+      end
+      T.check(simTimeAuthority.paused and g.pausedByUs, 'outwards at 12 m/s: held ' .. n)
+      simTimeAuthority.pause(false)
+    end
+    T.check(g.grace ~= nil and BOX[4] - v.pos.y < edgeguard.STOP_M, string.format(
+      '... the second time by the edge rule in a grace (%.1f m inside)', BOX[4] - v.pos.y))
+    return g, v
+  end
+  local g, v = heldAt20()
+  tick(g, v)
+  tick(g, v)
+  T.check(not simTimeAuthority.paused, 'resumed by hand on the same outward velocity: not paused again at once')
+  -- ... braking hard after the resume: never paused again (it is the recovery; the rescue catches a car that still
+  -- leaves the block)
+  local again = false
+  for _ = 1, 60 * 5 do
+    tick(g, v, 8)
+    if simTimeAuthority.paused then again = true; break end
+    if v.vel.y <= 0 then break end
+  end
+  T.check(not again, string.format('braking after the resume: not paused again (stopped %.1f m inside)', BOX[4] - v.pos.y))
+  -- ... turning inwards after the resume: never paused again
+  g, v = heldAt20()
+  tick(g, v)
+  v.vel = vec3(0, -5, 0)
+  again = false
+  for _ = 1, 60 * 2 do
+    tick(g, v)
+    if simTimeAuthority.paused then again = true; break end
+  end
+  T.check(not again and not g.pausedByUs, 'turning inwards after the resume: not paused again')
+  -- ... coasting on outwards after the resume (no braking): paused again once the reaction time is up, inside the edge
+  g, v = heldAt20()
+  maxY, again = v.pos.y, false
+  for _ = 1, 60 * 2 do
+    tick(g, v)
+    maxY = math.max(maxY, v.pos.y)
+    if simTimeAuthority.paused then again = true; break end
+  end
+  T.check(again and maxY < BOX[4], string.format('no braking after the resume: paused again inside (%.1f m)', BOX[4] - maxY))
+end
+simTimeAuthority.pause(false)
+
+------------------------------------------------------------------------------------------
 -- the ground ray
 
 castRayStatic = nil
