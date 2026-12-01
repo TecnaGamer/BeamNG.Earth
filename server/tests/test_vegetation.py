@@ -71,9 +71,13 @@ def cell_data():
 
 class FakeMapData:
     release = "t"
+    osm_build = "weekly-test"
 
     def __init__(self):
         self.cd, self.crowns, self.lonlat = cell_data()
+
+    def osm_tags_build(self, network=True):
+        return self.osm_build
 
     def cell(self, key, layers=None, kind="demand"):
         if tuple(key)[1:] == (KEY.x, KEY.y):
@@ -99,9 +103,8 @@ class VegetationTest(unittest.TestCase):
         self.assertGreater(off, curb - 1.0, "beside the road")
         self.assertLess(off, curb + 3.0)                   # (whole CHM pixels, ~2 m here)
 
-    def test_pedestrian_density_cache_transitions_match_cold_cells(self):
+    def map_with_lit_footway(self):
         import os
-        import tempfile
         from unittest.mock import patch
         import furniture
         import mapgeom
@@ -121,6 +124,14 @@ class VegetationTest(unittest.TestCase):
         path = mapgeom.build("roads", np.array(["walk"]), [(mapgeom.LINE, [[np.column_stack((lo, la))]])])
         path.attrs.update({"class": np.array(["footway"]), "osm_way_lit": np.array(["yes"])})
         md.cd.layers["roads"] = path
+        return md
+
+    def test_pedestrian_density_cache_transitions_match_cold_cells(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        md = self.map_with_lit_footway()
         with tempfile.TemporaryDirectory() as cache, patch.dict(os.environ, BNE_PEDESTRIAN_LIGHTING="on"):
             counts = []
             for half in ("off", "on", "off"):
@@ -129,9 +140,62 @@ class VegetationTest(unittest.TestCase):
                     warm = veg.Vegetation(md, cache).cell(KEY)
                     for name in vars(cold):
                         np.testing.assert_array_equal(getattr(warm, name), getattr(cold, name))
+                    self.assertTrue(veg.Vegetation(md, cache).ready(KEY))
                     counts.append(sum(warm.kind == veg.KIND_TREE))
             self.assertGreater(counts[1], counts[0])
             self.assertEqual(counts[2], counts[0])
+
+    def test_weekly_lighting_build_moves_clearings_with_changed_tags(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+
+        md = self.map_with_lit_footway()
+        tags = md.cd.layers["roads"].attrs["osm_way_lit"]
+        with tempfile.TemporaryDirectory() as cache, patch.dict(
+                os.environ, BNE_PEDESTRIAN_LIGHTING="on", BNE_HALF_STREET_LAMPS="off"):
+            counts = []
+            for build, tag in [("week-1", "no"), ("week-2", "yes"), ("week-3", "no")]:
+                md.osm_build, tags[0] = build, tag
+                v = veg.Vegetation(md, cache)
+                self.assertFalse(v.ready(KEY))
+                items = v.cell(KEY)
+                cold = veg.Vegetation(md).cell(KEY)
+                for name in vars(cold):
+                    np.testing.assert_array_equal(getattr(items, name), getattr(cold, name))
+                self.assertTrue(veg.Vegetation(md, cache).ready(KEY))
+                counts.append(sum(items.kind == veg.KIND_TREE))
+            self.assertLess(counts[1], counts[0])
+            self.assertEqual(counts[2], counts[0])
+
+    def test_fallback_lighting_tags_do_not_leave_a_cached_cell(self):
+        import os
+        import tempfile
+        from unittest.mock import patch
+        import revisit
+
+        md = self.map_with_lit_footway()
+        cell = md.cell
+        tags = md.cd.layers["roads"].attrs["osm_way_lit"]
+
+        def fallback(key, **kwargs):
+            if tuple(key) == tuple(KEY):
+                revisit.fault(here=True)  # MapData reports a stand-in when the pinned shard cannot be read.
+            return cell(key, **kwargs)
+
+        with tempfile.TemporaryDirectory() as cache, patch.dict(
+                os.environ, BNE_PEDESTRIAN_LIGHTING="on", BNE_HALF_STREET_LAMPS="off"):
+            v = veg.Vegetation(md, cache)
+            tags[0] = "no"
+            with patch.object(md, "cell", fallback), revisit.scope() as read:
+                incomplete = v.cell(KEY)
+            self.assertFalse(read.complete)
+            self.assertFalse(v.ready(KEY))
+            self.assertFalse(veg.Vegetation(md, cache).ready(KEY))
+            tags[0] = "yes"
+            complete = v.cell(KEY)
+            self.assertLess(sum(complete.kind == veg.KIND_TREE), sum(incomplete.kind == veg.KIND_TREE))
+            self.assertTrue(veg.Vegetation(md, cache).ready(KEY))
 
     def test_a_wider_drawn_road_pushes_its_tree_further(self):
         md = FakeMapData()
@@ -665,7 +729,7 @@ class WarmTest(unittest.TestCase):
             def load(x, y):
                 built.append((x, y))
                 open(v._path(x, y), "wb").close()
-                return veg.Items(*(np.zeros(0) for _ in range(9)))
+                return veg.Items(*(np.zeros(0) for _ in range(9))), True
             v._load = load
             checks, threads, real = collections.Counter(), set(), os.path.exists
 

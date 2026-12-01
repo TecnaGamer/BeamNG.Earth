@@ -4,6 +4,8 @@ import math
 
 import numpy as np
 
+import dmath
+import dnp
 import mapgeom
 import roads
 
@@ -12,7 +14,7 @@ WIDTH = {"footway": 1.4, "path": 1.2, "cycleway": 2.0, "pedestrian": 3.0}
 EXCLUDE = {"sidewalk", "crossing", "crosswalk", "cycle_crossing", "traffic_island", "link", "stairs", "steps"}
 # An unlabelled line following the roadside can be a separately surveyed sidewalk.
 VERGE_M = 4.0
-PARALLEL = math.cos(math.radians(35))
+PARALLEL = dmath.cos(dmath.radians(35))
 
 
 class PathPart(NamedTuple):
@@ -57,22 +59,23 @@ def _outside_verges(xy, width, starts, delta, lengths, radii, bounds):
     xyz = roads.densify(np.c_[xy, np.zeros(len(xy))], 1.)
     step = np.diff(xyz[:, :2], axis=0)
     mid = xyz[:-1, :2] + step * .5
-    size = np.linalg.norm(step, axis=1)
+    size = dnp.norm(step, axis=1)
     keep = size > 1e-8
     # Test segments in batches, with bounded temporary arrays even for long paths.
     # Rounded ends still exclude parallel sidewalks at street bends and junctions.
     for first in range(0, len(near), 32):
         j = near[first:first + 32]
         unit = delta[j] / lengths[j, None]
-        reach2 = (radii[j] + width / 2) ** 2
+        reach2 = dnp.sq(radii[j] + width / 2)
         for offset in range(0, len(mid), 1024):
             idx = np.flatnonzero(keep[offset:offset + 1024]) + offset
             rel = mid[idx, None, :] - starts[j]
             along = rel[:, :, 0] * unit[:, 0] + rel[:, :, 1] * unit[:, 1]
             across = rel[:, :, 0] * unit[:, 1] - rel[:, :, 1] * unit[:, 0]
             past_end = np.maximum(np.maximum(-along, along - lengths[j]), 0.)
-            parallel = np.abs(step[idx] @ unit.T) >= PARALLEL * size[idx, None]
-            keep[idx] &= ~np.any(parallel & (across ** 2 + past_end ** 2 <= reach2), axis=1)
+            dot = step[idx, 0, None] * unit[:, 0] + step[idx, 1, None] * unit[:, 1]
+            parallel = np.abs(dot) >= PARALLEL * size[idx, None]
+            keep[idx] &= ~np.any(parallel & (dnp.sq(across) + dnp.sq(past_end) <= reach2), axis=1)
     if keep.all():
         return [(0., math.inf, xy)]
     switches = np.flatnonzero(np.diff(np.r_[False, keep, False]))
@@ -149,7 +152,7 @@ def parts(frame, box, cells, urban=None, widths=None, quick=False):
         return [PathPart(fid, xy, width, kind, [(0., math.inf, xy)]) for fid, xy, width, kind in candidates]
     seg = np.concatenate(segments)
     delta = seg[:, 2:] - seg[:, :2]
-    lengths = np.linalg.norm(delta, axis=1)
+    lengths = dnp.norm(delta, axis=1)
     valid = lengths > 1e-8
     a, b, delta, lengths, radii = seg[valid, :2], seg[valid, 2:], delta[valid], lengths[valid], np.concatenate(half)[valid]
     bounds = np.c_[np.minimum(a, b) - radii[:, None], np.maximum(a, b) + radii[:, None]]

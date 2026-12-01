@@ -3,6 +3,7 @@ from functools import cached_property
 
 import numpy as np
 
+import dnp
 import mapgeom
 
 
@@ -18,8 +19,8 @@ class LightingRanges:
         lines = mapgeom.enu_rings(self.feats, self.frame, self.lines) if self.frame is not None else self.lines
         starts = np.concatenate([line[:-1] for line in lines])
         delta = np.concatenate([np.diff(line, axis=0) for line in lines])
-        lengths = np.linalg.norm(delta, axis=1)
-        length2 = np.maximum(lengths ** 2, 1e-20)
+        lengths = dnp.norm(delta, axis=1)
+        length2 = np.maximum(dnp.sq(lengths), 1e-20)
         chain = np.r_[0., np.cumsum(lengths)]
         total = max(chain[-1], 1e-10)
         return starts, delta, length2, chain[:-1] / total, lengths / total
@@ -30,7 +31,7 @@ class LightingRanges:
         starts, delta, length2, start, width = self._projection
         rel = point[:2] - starts
         t = np.clip(np.sum(rel * delta, axis=1) / length2, 0., 1.)
-        k = np.argmin(np.sum((rel - t[:, None] * delta) ** 2, axis=1))
+        k = np.argmin(np.sum(dnp.sq(rel - t[:, None] * delta), axis=1))
         fraction = start[k] + width[k] * t[k]
         yes = False
         for value, start, end in self.spans:

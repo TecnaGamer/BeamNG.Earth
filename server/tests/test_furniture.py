@@ -421,6 +421,23 @@ class PoleTest(unittest.TestCase):
                          if any(x[0] == furniture.G_POLE for x in furniture.place([r], [], (0, 0, 256, 256), buried=0.5)))
         self.assertTrue(70 <= with_poles <= 130, with_poles)
 
+    def test_strict_lighting_keeps_poles_and_wires_on_an_untagged_street(self):
+        r = road("untagged", "residential", True)
+        bounds = (0, 0, 256, 256)
+        ordinary_wires, strict_wires, coverage = [], [], []
+        with mock.patch.object(furniture, "strict_lighting", return_value=False):
+            ordinary = furniture.place([r], [], bounds, wires=ordinary_wires)
+        with mock.patch.object(furniture, "strict_lighting", return_value=True):
+            strict = furniture.place([r], [], bounds, wires=strict_wires, lamp_coverage=coverage)
+
+        self.assertIn(furniture.G_POLELAMP, [row[0] for row in ordinary])
+        poles = [row for row in ordinary if row[0] == furniture.G_POLE]
+        self.assertTrue(poles)
+        self.assertTrue(ordinary_wires)
+        self.assertEqual(strict, poles)
+        self.assertFalse(coverage)
+        np.testing.assert_array_equal(strict_wires, ordinary_wires)
+
     def test_buried_town_street_gets_lamps(self):
         r = road("t", "residential", True)
         rows = []

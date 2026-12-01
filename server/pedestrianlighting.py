@@ -6,6 +6,7 @@ import os
 import numpy as np
 
 import citylamps
+import dnp
 import fast
 import furniture
 import mapcells
@@ -36,9 +37,10 @@ class Neighbors:
         self.cells[math.floor(x / self.size), math.floor(y / self.size)].append((x, y))
 
     def near(self, x, y, radius):
+        reach2 = radius * radius
         for i in range(math.floor((x-radius)/self.size), math.floor((x+radius)/self.size)+1):
             for j in range(math.floor((y-radius)/self.size), math.floor((y+radius)/self.size)+1):
-                if any((a-x)**2 + (b-y)**2 < radius**2 for a,b in self.cells.get((i,j), ())):
+                if any(dnp.sq(a-x) + dnp.sq(b-y) < reach2 for a,b in self.cells.get((i,j), ())):
                     return True
         return False
 

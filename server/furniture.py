@@ -1184,7 +1184,7 @@ def _opposite_lamp_exclusions(roads, lamps):
         for head in ids[ambiguous[ids]]:
             point = xy[head:head + 1]
             centre, tangent = _at(line, _project(line, point))
-            distance = np.linalg.norm(centre[0, :2] - point[0])
+            distance = dnp.norm(centre[0, :2] - point[0])
             if distance <= reach and abs(centre[0, 2] - lamps[poles[head]][3]) <= 4:
                 matches[head].append((distance, fid, tangent[0] * sp.dir))
     excluded, served = {}, {}
@@ -1194,7 +1194,7 @@ def _opposite_lamp_exclusions(roads, lamps):
         _, nearest, forward = min(candidates, key=lambda c: (c[0], c[1]))
         served.setdefault(nearest, set()).add(pole)
         for _, fid, direction in candidates:
-            if direction @ forward < -.85:
+            if dnp.dot(direction, forward) < -.85:
                 excluded.setdefault(fid, set()).add(pole)
     return {fid: ids - served.get(fid, set()) for fid, ids in excluded.items()}
 
@@ -1355,14 +1355,13 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
     kit_at = poleprofiles.kit_selector(pole_profile, pole_frame)
     stride = lamp_stride()
     spacing_of = lamp_spacing(region, dense=not town)
+    strict = strict_lighting()
     lighting = lighting or {}  # OSM way lighting; absent/unknown keeps the inferred rule
-    if strict_lighting():
-        lighting = {fid: "yes" if lighting.get(fid) == "yes" else "no" for fid, *_ in roads}
     light_ranges = light_ranges or {}
     if light_ranges:
         lighting = dict(lighting)
     for fid, spans in light_ranges.items():
-        lighting[fid] = "yes" if spans.has_yes else ("no" if strict_lighting() else "")
+        lighting[fid] = "yes" if spans.has_yes else ""
     mapped_lamps = list(mapped_lamps or ())
     # (the mapped lamps stand instead of guessed ones along their road, which keeps its utility poles, without their
     # lamps; the other roads keep their rules)
@@ -1370,7 +1369,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
 
     mapped_cover = None
     carriageway_cover = {}
-    if mapped_lamps and (lamp_coverage is not None or strict_lighting()):
+    if mapped_lamps and (lamp_coverage is not None or strict):
         from pedestrianlighting import Neighbors
         mapped_cover = Neighbors()
         for row in mapped_lamps:
@@ -1390,8 +1389,6 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
                 if fid in lamps_mapped and not roads_with_points([r], own, MAPPED_ALONG_M):
                     lamps_mapped.remove(fid)
         lamps_mapped = {fid for fid in lamps_mapped if lighting.get(fid) != "yes"}
-
-    strict = strict_lighting()
 
     def site_open(fid, centre, q):
         spans = light_ranges.get(fid)
@@ -1415,7 +1412,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             lamp_coverage.append((float(q[0]), float(q[1])))
 
     def lamp_ok(fid):           # may this road get guessed lamps (posts or on its poles)?
-        return lighting.get(fid) != "no" and fid not in lamps_mapped
+        tag = lighting.get(fid)
+        return (tag == "yes" if strict else tag != "no") and fid not in lamps_mapped
     x0, y0, x1, y1 = box
     by_fid = {fid: (spec, pts) for fid, spec, pts, _ in roads}
     poles_along = roads_with_points(roads, mapped_poles, MAPPED_ALONG_M)
@@ -1532,7 +1530,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             if both or side == lamp_side:
                 lit.add(fid)            # (a mapped-lamp road too: lit by its own, nothing at its edge)
                 phase = _h01(fid, "phase") * spacing + (spacing / 2 if (both and side < 0) else 0.0)
-                if fid not in lamps_mapped:
+                if lamp_ok(fid):
                     put(G_LAMP, spacing * stride, phase, LAMP_CURB_M, 9.0, lambda out: _yaw(-out[0], -out[1]))
         if (development is not None or spec.urban) and spec.cls in STREET_TREE_CLASSES \
                 and _h01(fid, "trees") < STREET_TREE_SHARE:
@@ -1570,14 +1568,13 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
             continue            # (a racetrack's lit=yes is its floodlights: no street's poles, wires or lamps)
         # a street in built-up land (spec.urban: the land cover; the tile's `town` is only "not a dense core", true in
         # the countryside too) with no sidewalk run: lit from its edge; a country road: utility poles alone
-        highway = spec.cls in HIGHWAY_CLASSES and highway_lamps(
-            lighting.get(fid), strict, region, spec.link, spec.urban)
-        lamps = lighting.get(fid) != "no" and (highway or lighting.get(fid) == "yes"
-                                                or (spec.urban and spec.cls in TOWN_POLE_CLASSES))
-        highway = highway and lamps
-        poles = not highway and overhead(fid) and (lamps or (not spec.urban and spec.cls in POLE_CLASSES)) \
+        # Choose the roadside layout before strict lighting filters the fixtures at its stations.
+        tag = lighting.get(fid)
+        highway = spec.cls in HIGHWAY_CLASSES and highway_lamps(tag, False, region, spec.link, spec.urban)
+        town_stations = tag != "no" and (tag == "yes" or (spec.urban and spec.cls in TOWN_POLE_CLASSES))
+        poles = not highway and overhead(fid) and (town_stations or (not spec.urban and spec.cls in POLE_CLASSES)) \
             and not getattr(spec, "mountain", False)        # (a pass road's: none, as in town above)
-        drawn = lamps and fid not in lamps_mapped     # (its guessed lamps; a mapped-lamp road keeps its poles' places)
+        drawn = (highway or town_stations) and lamp_ok(fid)
         if not (drawn or poles):
             continue
         side = 1 if _h01(fid, "pside") < 0.5 else -1
@@ -1586,7 +1583,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
         if highway:
             spacing = (LINK_LAMP_SPACING if spec.link else HIGHWAY_LAMP_SPACING)["na" if _na(region) else None]
         else:
-            spacing = ((TOWN_POLE_SPACING if lamps else POLE_SPACING) if poles
+            spacing = ((TOWN_POLE_SPACING if town_stations else POLE_SPACING) if poles
                        else spacing_of.get(spec.cls, (HIGHWAY_LAMP_SPACING[None], False))[0])
         phase = _h01(fid, "pphase") * spacing
         L = _arclen(line)[-1]
@@ -1647,7 +1644,8 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
     if poleprofiles.kit_enabled(pole_profile):
         import regionalmarkers
         country_at=poleprofiles.country_selector(pole_profile,pole_frame)
-        rows.extend(regionalmarkers.place(roads, box, country_at, lighting=lighting, bands=bands))
+        marker_lighting = {fid: "yes" for fid, tag in lighting.items() if tag == "yes"} if strict else lighting
+        rows.extend(regionalmarkers.place(roads, box, country_at, lighting=marker_lighting, bands=bands))
         import regionalstops
         rows=regionalstops.localize(rows,pole_profile,pole_frame,country_at)
         import regionaltraffic

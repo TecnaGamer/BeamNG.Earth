@@ -7,6 +7,8 @@ is not its rendered footprint: the 1.8 m generibush reaches 3.31 m sideways.
 """
 import numpy as np
 
+import dnp
+
 CATALOG = {
     'shrub': ((1.8, 3.31), (2.2, 1.098), (2.7, 1.176), (3.1, 1.773), (3.3, 1.504), (3.9, 1.826), (4.1, 1.333)),
     'desert_shrub': ((0.7, 0.426), (0.7, 0.426), (1.0, 0.694), (1.0, 0.694), (1.2, 0.979), (2.0, 1.435),
@@ -45,7 +47,7 @@ def radii(group, heights, fallback=0.4):
     candidates = np.zeros(h.shape + (len(base),), bool)
     for low, high in ((0.8, 1.25), (0.6, 1.6)):
         candidates |= (~candidates.any(-1))[..., None] & (base >= h[..., None] * low) & (base <= h[..., None] * high)
-    nearest = np.argmin(np.abs(np.log(base / np.maximum(h[..., None], .1))), axis=-1)
+    nearest = np.argmin(np.abs(dnp.log(base / np.maximum(h[..., None], .1))), axis=-1)
     candidates |= (~candidates.any(-1))[..., None] & (np.arange(len(base)) == nearest[..., None])
     sizes = radius * np.clip(h[..., None] / base, .3, 2.5)
     return np.maximum(out, np.where(candidates, sizes, 0.).max(-1))

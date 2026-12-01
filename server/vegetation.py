@@ -20,6 +20,7 @@ cell's map data and VERSION; its random choices (species, yaw, size, thinning ra
 - Farmland: shrubs in a line down the gap between the dirt crop rows.
 """
 import functools
+import hashlib
 import logging
 import math
 import os
@@ -38,6 +39,7 @@ import dnp
 
 import mapcells
 import pacer
+import revisit
 import staging
 
 log = logging.getLogger("earthd.vegetation")
@@ -328,7 +330,8 @@ class Vegetation:
         self._lock = threading.Lock()
         self._cell_locks = {}
         import pedestrianlighting
-        if self.dir and pedestrianlighting.enabled():
+        self._pedestrian_lighting = pedestrianlighting.enabled()
+        if self.dir and self._pedestrian_lighting:
             from furniture import lamp_stride
             self.dir = os.path.join(self.dir, f"osm-pedestrian-lighting-stride-{lamp_stride()}")
         self._tl = threading.local()    # per build thread: .dem_failed (the DEM could not answer: _load keeps no cell)
@@ -349,7 +352,9 @@ class Vegetation:
             with self._lock:
                 if k in self._mem:
                     return self._mem[k]
-            items = self._load(*k)
+            items, complete = self._load(*k)
+            if not complete:
+                return items
             with self._lock:
                 self._mem[k] = items
                 while len(self._mem) > MEM_CELLS:
@@ -441,31 +446,51 @@ class Vegetation:
             return True
         return False
 
+    def _lighting_build(self, network):
+        source = getattr(self.md, "osm_tags_build", None)
+        built = source(network=network) if source is not None else None
+        return built if built not in ("layercake", "none") else None
+
     def _path(self, x, y):
+        if self.dir is None:
+            return None
+        root = self.dir
+        if self._pedestrian_lighting:
+            built = self._lighting_build(network=False)
+            if built is None:
+                return None
+            stamp = hashlib.sha256(built.encode()).hexdigest()[:20]
+            root = os.path.join(root, f"osmtags-{stamp}")
         rel = f'{getattr(self.md, "release", "x")}{natural.veg_key()}'     # (a switch's cells their own folder)
-        return os.path.join(self.dir, str(rel), str(x), f"{y}.npz") if self.dir else None
+        return os.path.join(root, rel, str(x), f"{y}.npz")
 
     def _load(self, x, y):
-        p = self._path(x, y)
         fields = ("lon", "lat", "height", "radius", "kind", "group", "rank", "yaw", "scale")
-        if p and os.path.exists(p):
-            # (a damaged file, empty or cut short after a crash: removed and built again, staging.read_npz)
-            got = staging.read_npz(p, lambda f: _with_sources(Items(*(f[n] for n in fields)), f), "trees cell")
-            if got is not None:
-                return got
-        self._tl.dem_failed = False
-        items = self._build(x, y)
+        with revisit.scope() as read:
+            # Pin the run's lighting inputs before looking for a cell. ready() only checks a known build.
+            if self._pedestrian_lighting and self._lighting_build(network=True) is None:
+                revisit.fault(here=True)
+            p = self._path(x, y)
+            if p and os.path.exists(p):
+                # (a damaged file, empty or cut short after a crash: removed and built again, staging.read_npz)
+                got = staging.read_npz(p, lambda f: _with_sources(Items(*(f[n] for n in fields)), f), "trees cell")
+                if got is not None:
+                    return got, True
+            self._tl.dem_failed = False
+            items = self._build(x, y)
+        # MapData reports fallback tags in the caller's revisit scope, including on a memory hit.
+        complete = not self._pedestrian_lighting or read.complete
         # (a cell built while the DEM could not answer, offline or no tile, lacks its slope rocks: it serves this
         # session but is not kept, so the next one builds it whole. From cristivasile's PR #295. No DEM at all,
         # self.dem None, is a setting, not a failure)
-        if p and not self._tl.dem_failed:
+        if p and complete and not self._tl.dem_failed:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
                 extra = {n: getattr(items, n) for n in SOURCE_FIELDS} if items.source is not None else {}
                 np.savez_compressed(fh, **{n: getattr(items, n) for n in fields}, **extra)
             staging.replace_cached(tmp, p)
-        return items
+        return items, complete
 
     # --- the build ------------------------------------------------------------------------------
     def _specs(self, f):
@@ -516,6 +541,8 @@ class Vegetation:
                     c2 = cd if (dx, dy) == (0, 0) else self.md.cell(kk, layers=("buildings", "roads", "water"))
                 except Exception as e:          # a neighbour not at hand: its features unmasked
                     log.debug("vegetation: neighbour %s: %s", kk, e)
+                    if self._pedestrian_lighting:
+                        revisit.fault(here=True)
                     continue
                 _mask_polys(c2.layers.get("buildings"), blocked, chm, 1.0)
                 _mask_polys(c2.layers.get("water"), blocked, chm, 0.0, kind=3)
@@ -570,7 +597,7 @@ class Vegetation:
         solid = blocked.copy()              # (buildings, water, decks: no mapped tree there, natural_trees)
         blocked |= road
         import pedestrianlighting
-        if pedestrianlighting.enabled():
+        if self._pedestrian_lighting:
             if path_frame is None:
                 path_frame, path_box, path_parts = pathlayout.cell_parts(
                     cd.bounds, road_cells, getattr(self.surface, "urban", None), self.widths)
