@@ -317,6 +317,9 @@ pub struct GfsFailureCounts {
     pub bad_sea_points: usize,
     /// All-sea cell failures, with cells failing solely at a pole counted once per pole.
     pub bad_sea_cells: usize,
+    /// Not a failure and outside every budget: sea points whose bitmap-missing SNOD was
+    /// read as 0 mm (see `sea_snow_depth`), with each pole counted once.
+    pub sea_snod_zero_points: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -331,6 +334,29 @@ pub struct GfsCell {
 pub struct Forcing {
     pub z_cell: i16,
     pub fields: [i32; NF],
+}
+
+/// GFS SNOD carries a bitmap that omits open water (2026-12-01 f001-f006: 552,105 points, all
+/// with LAND < 0.5 and none on land). Snow depth over water without land is physically zero, so a
+/// bitmap-missing SNOD at a sea point (the same LAND < 0.5 rule as `GfsCell::is_sea`) reads as
+/// 0 m. Sea ice points carry a decoded depth. A missing SNOD at a land point stays a failure.
+/// No other forcing field is bitmapped over sea in those leads, so no other field is filled.
+fn sea_snow_depth(land: bool, depth: f64) -> f64 {
+    if depth.is_nan() && !land {
+        0.0
+    } else {
+        depth
+    }
+}
+
+/// Count the points matching `hit`, with each pole row counted at most once.
+fn count_once_per_pole(hit: impl Fn(usize) -> bool) -> usize {
+    let interior = (NI..POINTS - NI).filter(|&i| hit(i)).count();
+    let poles = [0, POINTS - NI]
+        .into_iter()
+        .filter(|&row| (row..row + NI).any(&hit))
+        .count();
+    interior + poles
 }
 
 fn clamp_packed(value: f64, lo: f64, hi: f64, error: f64) -> Option<f64> {
@@ -389,7 +415,7 @@ impl GfsHour {
         let land_plane = required(Field::Land);
         let humidity = required(Field::Humidity);
         let cloud = required(Field::Cloud);
-        let forcing_at = |i: usize| {
+        let forcing_at = |i: usize, land: bool| {
             let at = |field| required(field).values[i];
             let height = at(Field::Height);
             if !(f64::from(Z_MIN)..=f64::from(Z_MAX)).contains(&height) {
@@ -403,7 +429,11 @@ impl GfsHour {
                 (snow::F_WIND, (u * u + v * v).sqrt(), 0.0),
                 (snow::F_TSURF, at(Field::Surface) - 273.15, 0.0),
                 (snow::F_ZFREEZE, at(Field::Freezing), 0.0),
-                (snow::F_DEPTH, at(Field::Depth) * 1000.0, 0.0),
+                (
+                    snow::F_DEPTH,
+                    sea_snow_depth(land, at(Field::Depth)) * 1000.0,
+                    0.0,
+                ),
                 (snow::F_RH, humidity.values[i], humidity.error),
                 (snow::F_CLOUD, cloud.values[i], cloud.error),
                 (snow::F_PRECIP, hourly_mean(precip, i)? * 3600.0, 0.0),
@@ -419,7 +449,7 @@ impl GfsHour {
                 fields,
             })
         };
-        let points = land_plane
+        let points: Vec<Point> = land_plane
             .values
             .iter()
             .enumerate()
@@ -427,11 +457,17 @@ impl GfsHour {
                 let land = clamp_packed(land, 0.0, 1.0, land_plane.error).map(|v| v >= 0.5);
                 Point {
                     land,
-                    forcing: land.and_then(|_| forcing_at(i)),
+                    forcing: land.and_then(|land| forcing_at(i, land)),
                 }
             })
             .collect();
-        GfsGrid::new(points).map_err(|e| format!("GFS {} f{:03}: {e}", self.cycle, self.lead))
+        let depth = required(Field::Depth);
+        let sea_snod_zero_points =
+            count_once_per_pole(|i| points[i].land == Some(false) && depth.values[i].is_nan());
+        let mut grid = GfsGrid::new(points)
+            .map_err(|e| format!("GFS {} f{:03}: {e}", self.cycle, self.lead))?;
+        grid.failures.sea_snod_zero_points = sea_snod_zero_points;
+        Ok(grid)
     }
 
     fn plane(&self, field: Field) -> Option<&Plane> {
@@ -521,6 +557,7 @@ impl GfsGrid {
             bad_cells,
             bad_sea_points,
             bad_sea_cells,
+            sea_snod_zero_points: 0,
         };
         Ok(grid)
     }
