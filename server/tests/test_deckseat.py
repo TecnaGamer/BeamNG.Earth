@@ -1079,6 +1079,57 @@ class ReviewTest(unittest.TestCase):
         self._deliver(tracker, got)
         self.assertEqual(tracker.shorts[key], 1)
 
+    def test_dropped_short_tile_revisited_before_its_wait_is_built(self):
+        """Codex tq205b r1 #2: a short tile the car leaves (the native scheduler drops it) and comes back to before its
+        short wait ran out is built again at once on the revisit, through on_pose's scheduler, not held for up to
+        SHORT_RETRY_MAX_S by the departed tile's retry deadline. A failure's cooldown is not a short wait: kept."""
+        import time
+        import roads
+        from concurrent.futures import Future
+        from unittest.mock import Mock
+
+        class Loop:
+            def __init__(self):
+                self.jobs = []
+
+            def now(self):
+                return time.monotonic()
+
+            def run_in_executor(self, _pool, _build, aid, gx, gy, content, skin, make):
+                self.jobs.append((gx, gy))
+                return Future()             # (never done: the tile's result is delivered by hand)
+
+        got = self._tile(short=True)
+        key = self.tile.gx, self.tile.gy
+        conn = SimpleNamespace(s=None, send=Mock())
+
+        def pose(x, tracker):
+            loop = Loop()
+            tracker.on_pose(conn, 1, x, 0.0, loop, None, frame=self.frame)
+            tracker.building.clear()
+            tracker.futs.clear()
+            return loop.jobs
+
+        for fail in (False, True):
+            tracker = roads.GeoTracker()
+            tracker.pool = object()
+            self.assertIn(key, pose(0.0, tracker))
+            for _ in range(3):          # (three short builds in a row: a 12 s wait)
+                self._deliver(tracker, got)
+            if fail:                    # (then a failed build: its cooldown over the short wait)
+                tracker.retry[key] = time.monotonic() + 300.
+            self.assertNotIn(key, pose(0.0, tracker), "cooling down")
+            far = roads.DROP_M + 4 * roads.TILE
+            pose(far, tracker)
+            self.assertIn(("roads_drop", 1), [(c.args[0]["type"], c.args[0]["anchorId"])
+                                              for c in conn.send.call_args_list])
+            self.assertNotIn(key, tracker.sent)
+            back = pose(0.0, tracker)
+            if fail:
+                self.assertNotIn(key, back, "a failure's cooldown stays")
+            else:
+                self.assertIn(key, back, "the revisit builds it at once")
+
     def test_short_retry_backoff_is_integer_shifts(self):
         import roads
         got = [roads.short_retry_s(n) for n in range(0, 10)]
