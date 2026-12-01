@@ -1445,9 +1445,8 @@ def roads_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, b
 STACK_DUMP_S = float(os.environ.get("BNGE_STACK_DUMP_S", "") or 75.0)   # s before a slow tile's stacks go to the log
 
 
-@plmapillary.build_inputs()
 def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, mph=True, country=None, dirs=False,
-               rsigns=False, dej=False, towns_on=False):
+               rsigns=False, dej=False, towns_on=False, replacements=()):
     """signstream.build_tile here: the highway signs of a road tile the mod has (from cody196's PR #363), in a road
     process: its map cells are warm there (and its town signs' towns: towns_on, the speed-limit signs then without
     Germany's general limits). Returns (vfs path of the sign tile's JSON, number of meshes)."""
@@ -1457,7 +1456,7 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     src = getattr(_s.md, "highway_signs", None) if _s.md is not None else None
     if src is None or not revisit.ON or getattr(_s, "cache_dir", None) is None:
         return _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country, dirs, rsigns, dej,
-                           towns_on)
+                           towns_on, replacements)
     de = ()
     if dej:
         import designs
@@ -1467,12 +1466,15 @@ def signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, m
     except Exception:
         sv = None
     import plsigns
+    polish = ()
+    if replacements or (rsigns and plsigns.covers(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty))):
+        polish = (("pl_road_replacements", plsigns.signature(), replacements),)
     k = revisit.key("signs", *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(left_hand), bool(mph),
                     country, bool(dirs), bool(rsigns), bool(dej), bool(towns_on), _md_versions(), repr(sv),
-                    ("rules", _ground_rules()), *_radar_key(), *de, *plsigns.cache_parts((lat, lon), roadsmod_tile_bbox(tx, ty), rsigns, _s.md))
+                    ("rules", _ground_rules()), *_radar_key(), *de, *polish)
     return _revisit_tile("signs", k, aid, tx, ty, out_dir, vfs_dir, f"signs_{aid}_{tx}_{ty}.json",
                          lambda: _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand, mph, country,
-                                             dirs, rsigns, dej, towns_on),
+                                             dirs, rsigns, dej, towns_on, replacements),
                          lambda res: {"n": int(res[1])}, lambda path, extra: (path, int(extra.get("n", 0))),
                          files_of=_vfs_files)
 
@@ -1485,7 +1487,7 @@ def _vfs_files(text, vfs_dir):
 
 
 def _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, mph=True, country=None, dirs=False,
-                rsigns=False, dej=False, towns_on=False):
+                rsigns=False, dej=False, towns_on=False, replacements=()):
     """signs_tile's build."""
     import signstream
     g, _ = _s.anchor(aid, lat, lon)
@@ -1502,7 +1504,7 @@ def _signs_tile(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, left_hand=False, 
         towns = _s.towns.town_state(frame, roadsmod.cells_of_tile(frame, tx, ty, TOWNS_MARGIN_M))
     return signstream.build_tile(_s.md, frame, aid, tx, ty, elev, out_dir, vfs_dir,
                                  _s.surface.urban if _s.surface is not None else None, _s.widths, left_hand, mph,
-                                 country, dirs, rsigns, dej, towns)
+                                 country, dirs, rsigns, dej, towns, replacements)
 
 
 def _stack_watch(what):
@@ -1536,6 +1538,8 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
         import designs
         de = designs.cache_parts(True, geodesy.EnuFrame(lat, lon), designs.tile_reach(roadsmod_tile_bbox(tx, ty)))
     seat = _tile_seat(aid, lat, lon, zoom, (tx, ty), q)
+    with revisit.scope() as sign_inputs:
+        polish = plsigns.cache_parts((lat, lon), roadsmod_tile_bbox(tx, ty), rsigns, _s.md)
     k = revisit.key("roads", *(() if seat is None else (seat.key,)), *revisit.frame_parts(lat, lon), zoom, tx, ty, bool(sidewalks), float(lift),
                     bool(buildings), bool(left_hand), bool(mph), None if q is None else float(q), bool(gas_stations),
                     _md_versions(bool(buildings)), float(buried), lamp_region, country, *cliff_settings.cache_parts,
@@ -1543,7 +1547,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
-                    bool(de_junctions), *de, *plsigns.cache_parts((lat, lon), roadsmod_tile_bbox(tx, ty), rsigns, _s.md))     # (the German junction parts last)
+                    bool(de_junctions), *de, *polish)     # (the German junction parts last)
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
                     **cliff_settings.cache_options,
@@ -1559,7 +1563,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                          lambda path, extra: (path, int(extra.get("n", 0)),
                                               [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs])
                                                for sid, rs in extra.get("pads", [])]), wh,
-                         cacheable=seat is None or seat.cacheable)
+                         cacheable=not (sign_inputs.n or sign_inputs.lidar) and (seat is None or seat.cacheable))
 
 
 def _md_versions(buildings=False):
@@ -2647,7 +2651,12 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
             # A skin may be built later, in another process. Carry the content fault with its inputs.
             inputs["surface_short"] = True
         _write_bytes(os.path.join(out_dir, names["inputs"]), pickle.dumps(inputs, protocol=4))
-        return f"{vfs_dir}/{names['json']}", n, {"h": h, "parts": parts}
+        info = {"h": h, "parts": parts}
+        import plstock
+        replacements = plstock.published_rows(data)
+        if replacements:
+            info["pl_signs"] = replacements
+        return f"{vfs_dir}/{names['json']}", n, info
     finally:
         import shutil
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -2815,34 +2824,47 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
     import revisit
     tile = geotiles.geobox(gx, gy)
     names = geo_names(tile.key)
-    k = _geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
-                         pole_profile=pole_profile, models_dir=os.path.dirname(out_dir), de_junctions=de_junctions, towns_on=towns_on, wear=wear, rsigns=rsigns)
-    got = revisit.load(_s.cache_dir, "roadsg", k)
-    if got is not None:
-        blobs, extra = got
-        for name in sorted(blobs, key=lambda name: (name == names["json"], name)):
-            data = blobs[name]
-            if name.endswith(".json"):
-                data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
-            _write_bytes(os.path.join(out_dir, name), data)
-        _geo_stats["content_hits"] += 1
-        return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), extra.get("info") or {},
-                [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs]) for sid, rs in extra.get("pads", [])])
     import tempfile
-    # A sibling keeps custom model caches and material roots at their ordinary locations.
-    with tempfile.TemporaryDirectory(prefix=".roadsg-", dir=os.path.dirname(os.path.abspath(out_dir))) as private:
+    # Resolving the key can read a fall-back Mapillary snapshot, including from an enclosing build_inputs scope.
+    with ExitStack() as cleanup, revisit.scope() as f0:
+        k = _geo_content_key(tile.key, zoom, buildings, left_hand, mph, gas_stations, buried, lamp_region, country,
+                             pole_profile=pole_profile, models_dir=os.path.dirname(out_dir), de_junctions=de_junctions,
+                             towns_on=towns_on, wear=wear, rsigns=rsigns)
+        got = revisit.load(_s.cache_dir, "roadsg", k)
+        if got is not None:
+            blobs, extra = got
+            info = dict(extra.get("info") or {})
+            if "pl_signs" in info:
+                info["pl_signs"] = tuple(tuple(row) for row in info["pl_signs"])
+            elif b'"pl_' in blobs.get(names["json"], b""):   # older entries may only have the published road rows
+                import json
+                import plstock
+                replacements = plstock.published_rows(json.loads(blobs[names["json"]]))
+                if replacements:
+                    info["pl_signs"] = replacements
+            for name in sorted(blobs, key=lambda name: (name == names["json"], name)):
+                data = blobs[name]
+                if name.endswith(".json"):
+                    data = data.decode("utf-8").replace("@V@/", f"{vfs_dir}/").encode("utf-8")
+                _write_bytes(os.path.join(out_dir, name), data)
+            _geo_stats["content_hits"] += 1
+            if f0.n or f0.lidar:
+                info["complete"] = False
+            return (f"{vfs_dir}/{names['json']}", int(extra.get("n", 0)), info,
+                    [(sid, [(np.asarray(la), np.asarray(lo)) for la, lo in rs]) for sid, rs in extra.get("pads", [])])
+        # A sibling keeps custom model caches and material roots at their ordinary locations.
+        private = cleanup.enter_context(tempfile.TemporaryDirectory(prefix=".roadsg-", dir=os.path.dirname(os.path.abspath(out_dir))))
         _stages, mark = _stage_clock()
-        with revisit.scope() as f0:         # (this build's faults alone: revisit.scope)
-            g = _frame_grader(tile.frame)
-            walks_raw = []
-            P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
-                            country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
-                            pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
-                            vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear, rsigns=rsigns)
-            P.walks_raw = walks_raw
-            P.surface_short = getattr(P, "surface_short", False) or bool(f0.n or f0.lidar)
-            P.surface_until = f0.until
-            path, n, info = _write_geo_content(private, vfs_dir, tile, P)
+        g = _frame_grader(tile.frame)
+        walks_raw = []
+        P = _tile_parts(mark, tile.frame, tile, zoom, g, buildings, left_hand, mph, gas_stations, buried, lamp_region,
+                        country, None, ("g", tile.key), geotiles.centre(gx, gy), GEO_SKIN_MARGIN_M, walks_raw,
+                        pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
+                        vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear, rsigns=rsigns)
+        P.walks_raw = walks_raw
+        P.surface_short = getattr(P, "surface_short", False) or bool(f0.n or f0.lidar)
+        P.surface_until = f0.until
+        path, n, info = _write_geo_content(private, vfs_dir, tile, P)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)
         mark("write")
         _geo_stats["content_built"] += 1

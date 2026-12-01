@@ -47,8 +47,10 @@ class Nearby:
         import guardrails
         self.rows = rows
         self.items = defaultdict(list)
+        groups = guardrails.polish_groups()
         for row in (*rows, *anchors):
-            self.items[guardrails.polish_groups()[row[0]]].append(row)
+            name = row[0] if isinstance(row[0], str) else groups[row[0]]
+            self.items[name].append(row)
 
     def matched(self, code, x, y, yaw):
         # Yield/stop and posted speed values describe one control on this approach.
@@ -66,6 +68,15 @@ class Nearby:
                 if dmath.isfinite(approach_distance(r, x, y, yaw, MATCH_M, 2.5, 30.)):
                     return True
         return False
+
+
+def published_rows(data):
+    """Positions and headings of the Polish replacements carried in a road tile's Forest rows."""
+    layer = data.get("guardrails") or {}
+    groups = {i: name for i, name in enumerate(layer.get("groups", ())) if name.startswith("pl_")}
+    if not groups:
+        return ()
+    return tuple(sorted((groups[row[0]], *row[1:5]) for row in layer.get("items", ()) if row[0] in groups))
 
 
 def furniture(rows, frame, nearby):
@@ -196,7 +207,7 @@ def roads_in_window(feats, raw, window):
 
 
 def post_layout(md, frame, bounds, elev, context, left_hand, mph, local_roads=()):
-    """Use the same road geometry and survey matching for Forest instances and streamed mesh suppression."""
+    """Place the Polish Forest instances using the road geometry and survey matching."""
     import mapcells
     import roadsigns
     import speedsigns
@@ -234,11 +245,6 @@ def post_layout(md, frame, bounds, elev, context, left_hand, mph, local_roads=()
             ring = islands.ring_fids(roads)
     found = plsigns.tile_rows(frame, window, roads, elev, getattr(md, "cache_dir", None), getattr(md, "fetcher", None))
     return roundabout_layout(ring_entries(roads, ring, frame, window), found, frame, elev)
-
-
-def sign_stream(md, frame, box, elev, context, left_hand, mph):
-    # This layer suppresses duplicate meshes using only position and heading.
-    return post_layout(md, frame, box, None, context, left_hand, mph)
 
 
 @lru_cache(maxsize=128)

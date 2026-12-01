@@ -72,7 +72,7 @@ class PolishDefaults(unittest.TestCase):
                 for box in ((-10., -20., 20., 0.), (-10., 0., 20., 20.)):
                     self.assertFalse(plsigns.road_layer(self.frame, box, [], self.ground, None, props, placed))
                 self.assertEqual([groups[r[0]] for r in placed], [plstock.POST])
-                near = plstock.sign_stream(None, self.frame, (-20., -20., 20., 20.), self.ground, None, False, False)
+                near = plstock.Nearby(placed)
                 signs = np.array([[3, -4, 0, 1, self.rules.index(role), 0, 0, 0, 1, i, 0]
                                   for i, role in enumerate(("mand.roundabout", "prio.give_way", "warn.roundabout"))],
                                  dtype=float)
@@ -139,7 +139,7 @@ class PolishDefaults(unittest.TestCase):
         self.assertEqual(len(ground.call_args.args[0]), 2)
         with mock.patch.object(plstock, "ring_entries", return_value=entries), \
                 mock.patch.object(plsigns, "tile_rows", return_value=[]):
-            index = plstock.sign_stream(None, self.frame, (-20., -20., 60., 60.), ground, None, False, False)
+            index = plstock.post_layout(None, self.frame, (-20., -20., 60., 60.), None, None, False, False)
         ground.assert_called_once()
         self.assertTrue(index.matched("C-12", 0., 0., 0.))
 
@@ -166,5 +166,5 @@ class PolishDefaults(unittest.TestCase):
             rows = plsigns.road_layer(self.frame, box, [], self.ground, md, props, measured)
             self.assertEqual([r[0] for r in rows], ["pl_a_7"])
             self.assertFalse(measured)
-            self.assertFalse(plstock.sign_stream(md, self.frame, box, self.ground, None, False, False).items)
+            self.assertFalse(plstock.post_layout(md, self.frame, box, None, None, False, False).items)
             self.assertEqual(plsigns.cache_parts(self.frame, box)[0][-1], "road-rules")

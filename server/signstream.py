@@ -67,7 +67,7 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, meshes, dirs_faces=None):
 
 
 def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, widths=None,
-               left_hand=False, mph=True, country=None, dirs=False, rsigns=False, dej=False, towns=None):
+               left_hand=False, mph=True, country=None, dirs=False, rsigns=False, dej=False, towns=None, replacements=()):
     source = getattr(md, 'highway_signs', None)
     if source is None:
         return None
@@ -91,14 +91,9 @@ def build_tile(md, frame, aid, tx, ty, elev, out_dir, vfs_dir, urban=None, width
     autobahn = _autobahn(md, frame, tx, ty, elev, context, left_hand) if german else None
     import plsigns
     pl = None
-    if rsigns and plsigns.covers(frame, (x0, y0, x1, y1)):
+    if replacements or (rsigns and plsigns.covers(frame, (x0, y0, x1, y1))):
         import plstock
-        try:
-            pl = plstock.sign_stream(md, frame, (x0, y0, x1, y1), elev, context, left_hand, mph)
-        except (OSError, ValueError) as error:
-            _short()
-            pl = plstock.Nearby([])
-            log.warning("Using the road rules for Polish signs on this tile: %s", error)
+        pl = plstock.Nearby(replacements)
     speeds = _speeds(frame, tx, ty, elev, context, decks, left_hand, mph, speedsigns.style(country, us), dej, towns, pl)
     dir_mesh, dir_faces = (_dirs(md, frame, tx, ty, elev, context, decks, left_hand, mph, out_dir, vfs_dir, aid,
                                  autobahn=german) if dirs else (None, {}))
@@ -243,6 +238,28 @@ def _autobahn(md, frame, tx, ty, elev, context, left_hand):
         return None
 
 
+def _replacements_by_tile(published, frame):
+    import dmath
+    import dnp
+    import geotiles
+    import plstock
+
+    buckets = {}
+    for key, rows in sorted(published.items()):
+        if frame is not None:
+            # The Forest rows use the geotile frame. Match in the sign tile's current anchor frame.
+            rot, offset, shear = geotiles.placement(geotiles.frame(*key), frame, (0., 0., 0.))
+            points = np.asarray([row[1:4] for row in rows])
+            placed = dnp.matmul(points, rot.T) + offset + np.outer(points[:, 2], shear)
+            yaw = dmath.degrees(dmath.atan2(rot[1, 0], rot[0, 0]))
+            rows = [(row[0], round(float(x), 3), round(float(y), 3), 0., round(row[4] + yaw, 2))
+                    for row, (x, y, _) in zip(rows, placed)]
+        for row in rows:
+            for tile in roads.tiles_near(row[1], row[2], plstock.POST_REACH):
+                buckets.setdefault(tile, []).append(row)
+    return {key: tuple(rows) for key, rows in buckets.items()}
+
+
 class Tracker:
     """Bounded sign jobs for ready road tiles; old results cannot survive reset/rebase."""
     def __init__(self):
@@ -254,6 +271,8 @@ class Tracker:
         self.closed = False
         self.wanted = set()
         self.version = None
+        self.road_rows = {}
+        self.replacements = {}
 
     def close(self):
         self.closed = True
@@ -268,10 +287,26 @@ class Tracker:
         self.stale.update(self.sent)
         self.retry.clear()
 
+    def _sync_road_signs(self, conn, aid):
+        tracker = getattr(conn, 'roads', None)
+        read_rows = getattr(tracker, 'published_polish_signs', None)
+        published = read_rows() if read_rows is not None else {}
+        if aid == self.aid and published == self.road_rows:
+            return
+        before = self.replacements
+        self.road_rows = published
+        self.replacements = _replacements_by_tile(published, getattr(tracker, 'frame', None)) if published else {}
+        for key in before.keys() | self.replacements.keys():
+            if before.get(key) != self.replacements.get(key):
+                if key in self.sent:
+                    self.stale.add(key)
+                self.retry.pop(key, None)
+
     def on_pose(self, conn, aid, x, y, loop, build, ready, version=None):
         """ready: the road tiles the mod has (roads.Tracker.sent); version: the sign data's build known now
         (SignTags.known(): no network): a new one rebuilds the tiles sent."""
         fast.require(551, "sign_tiles")
+        self._sync_road_signs(conn, aid)
         jobs, drops = fast._ef.sign_tiles(self, aid, (x, y), ready, version, roads.TILE, roads.DROP_M,
                                           WORKERS, time.monotonic())
         for key in drops:
@@ -279,14 +314,21 @@ class Tracker:
         if jobs and self.pool is None:
             self.pool = TileJobs(WORKERS, 'highway-signs')
         for key in jobs:
-            future = loop.run_in_executor(self.pool, build, aid, *key)
+            rows = self.replacements.get(key, ())
+            args = (*key, rows) if rows else key
+            future = loop.run_in_executor(self.pool, build, aid, *args)
             self.jobs[aid, key] = future
-            future.add_done_callback(lambda f, a=aid, k=key, r=self.revision: self._built(conn, a, k, r, f))
+            future.add_done_callback(lambda f, a=aid, k=key, r=self.revision, p=rows: self._built(conn, a, k, r, f, p))
 
-    def _built(self, conn, aid, key, revision, future):
+    def _built(self, conn, aid, key, revision, future, replacements=()):
         self.jobs.pop((aid, key), None)
         if future.cancelled():
             return
+        if not self.closed and aid == self.aid:
+            self._sync_road_signs(conn, aid)
+            if self.replacements.get(key, ()) != replacements:
+                future.exception()
+                return
         try:
             result = future.result()
         except Exception:

@@ -86,6 +86,7 @@ def live_cells(bounds):
     return [key for key in mapcells.cells_for_bbox(south, west, north, east) if intersects_poland(key.bounds())]
 
 
+@plmapillary.build_inputs()
 def cache_parts(frame=None, box=None, rsigns=True, md=None, cache_dir=None):
     if not rsigns or not ON:
         return ()
@@ -255,6 +256,7 @@ def placement(point, angle, segments, measured=False):
     return point, travel
 
 
+@plmapillary.build_inputs()
 def tile_rows(frame, box, roads, elev, cache_dir=None, fetcher=None):
     if not ON or not plmapillary.token():
         return []

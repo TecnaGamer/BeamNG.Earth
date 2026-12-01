@@ -18,6 +18,9 @@ DATA = Path(__file__).with_name("data") / "pl_signs"
 log = logging.getLogger("earthd.plmapillary")
 _locks = [threading.Lock() for _ in range(31)]
 _retry_after = 0.
+TILE_MAX_REQUESTS = 12
+TILE_MAX_ROWS = 8_000
+TILE_MAX_SECONDS = 8.
 
 
 def token_path():
@@ -106,7 +109,8 @@ def read_pages(bounds, read, depth=0):
                     for bottom, top in ((south, midy), (midy, north)):
                         yield from read_pages((left, bottom, right, top), read, depth + 1)
             return
-        cursor = paging.get("cursors", {}).get("after")
+        cursors = paging.get("cursors")
+        cursor = cursors.get("after") if isinstance(cursors, dict) else None
         if not isinstance(cursor, str) or not cursor or cursor in seen:
             raise ValueError("Invalid Mapillary page cursor")
         seen.add(cursor)
@@ -120,12 +124,41 @@ def epoch():
 _pinned = ContextVar("pl_sign_cells", default=None)
 
 
+class _BudgetExhausted(Exception):
+    pass
+
+
+class _FetchBudget:
+    def __init__(self):
+        self.deadline = time.monotonic() + TILE_MAX_SECONDS
+        self.cancel = threading.Event()
+        self.requests = TILE_MAX_REQUESTS
+        self.rows = TILE_MAX_ROWS
+
+    def check(self):
+        if self.requests <= 0 or self.rows <= 0 or time.monotonic() >= self.deadline:
+            raise _BudgetExhausted
+
+    def take_rows(self, count):
+        if count > self.rows:
+            self.rows = 0
+            raise _BudgetExhausted
+        self.rows -= count
+
+
+class _TileInputs:
+    def __init__(self):
+        self.cells = {}
+        self.budget = None
+
+
 @contextmanager
 def build_inputs():
+    """Share a tile's snapshots and fetch budget across key calculation and placement."""
     if _pinned.get() is not None:
         yield
         return
-    reset = _pinned.set({})
+    reset = _pinned.set(_TileInputs())
     try:
         yield
     finally:
@@ -133,14 +166,20 @@ def build_inputs():
 
 
 def snapshot(key, cache_dir, fetcher):
+    import revisit
     pinned = _pinned.get()
     cache_key = (cache_dir, key)
-    if pinned is not None and cache_key in pinned:
-        return pinned[cache_key]
+    if pinned is not None and cache_key in pinned.cells:
+        rows, short = pinned.cells[cache_key]
+        if short:
+            # A prebuild or skin lookup can resolve this fallback before the content scope opens.
+            revisit.fault(here=True)
+        return rows
+    faults = revisit.thread_faults()
     rows = fetch_cell(key, cache_dir, fetcher)
     frozen = None if rows is None else tuple(sorted(tuple(row) for row in rows))
     if pinned is not None:
-        pinned[cache_key] = frozen
+        pinned.cells[cache_key] = frozen, revisit.thread_faults() != faults
     return frozen
 
 
@@ -159,24 +198,47 @@ def _saved_cell(path):
 
 def fetch_cell(key, cache_dir, fetcher):
     global _retry_after
+    import netfetch
     import revisit
     path = Path(cache_dir) / "pl-mapillary-v1" / str(key.z) / str(key.x) / f"{key.y}.json"
     month = epoch()
-    with _locks[hash(key) % len(_locks)]:
-        stamp, old = _saved_cell(path)
-        if stamp == month:
-            return old
-        if fetcher is None:
-            return None  # disk-only probe: a worker resolves a missing or expired cell
-        if fetcher.offline_flag or time.monotonic() < _retry_after:
-            revisit.fault(here=True)
-            return old
+    stamp, old = _saved_cell(path)
+    if stamp == month:
+        return old
+    if fetcher is None:
+        return None  # disk-only probe: a worker resolves a missing or expired cell
+    if fetcher.offline_flag or time.monotonic() < _retry_after:
+        revisit.fault(here=True)
+        return old
 
-        def read(url):
-            result = fetcher.get(url, headers={"Authorization": "OAuth " + token()}, max_bytes=4*1024*1024)
-            return json.loads(result.body)
+    pinned = _pinned.get()
+    budget = pinned.budget if pinned is not None else None
+    if budget is None:
+        budget = _FetchBudget()
+        if pinned is not None:
+            pinned.budget = budget
 
-        try:
+    try:
+        budget.check()
+        with (netfetch.request_window(budget.deadline, budget.cancel) as window,
+              netfetch.request_lock(_locks[hash(key) % len(_locks)])):
+            stamp, old = _saved_cell(path)
+            if stamp == month:
+                return old
+            if time.monotonic() < _retry_after:
+                revisit.fault(here=True)
+                return old
+
+            def read(url):
+                budget.check()
+                budget.requests -= 1
+                result = fetcher.get(url, headers={"Authorization": "OAuth " + token()}, max_bytes=4*1024*1024)
+                page = json.loads(result.body)
+                window.remaining()
+                if isinstance(page, dict) and isinstance(page.get("data"), list):
+                    budget.take_rows(len(page["data"]))
+                return page
+
             rows = {}
             for f in read_pages(key.bounds(), read):
                 geom = f.get("geometry") or {}
@@ -195,7 +257,8 @@ def fetch_cell(key, cache_dir, fetcher):
             # Concurrent workers may finish different pages. Use the first complete
             # snapshot published for this refresh period in every layer.
             import xproc
-            with xproc._guard(path) as guard:
+            with xproc._guard(path, wait_s=min(xproc.GUARD_WAIT_S, window.remaining())) as guard:
+                window.remaining()
                 if not guard.ok:
                     raise OSError("Mapillary cell publication busy")
                 stamp, winner = _saved_cell(path)
@@ -203,9 +266,12 @@ def fetch_cell(key, cache_dir, fetcher):
                     return winner
                 atomic_write(path, json.dumps({"epoch": month, "rows": result}, separators=(",", ":")).encode())
             return result
-        except (OSError, ValueError) as exc:
-            revisit.fault(here=True)
-            delay = max(30., float(getattr(exc, "retry_after", 0.) or 0.))
-            _retry_after = time.monotonic() + delay
-            log.warning("Mapillary unavailable for %s (HTTP %s); using saved signs", key, getattr(exc, "status", None))
-            return old
+    except (_BudgetExhausted, netfetch.RequestCancelled):
+        revisit.fault(here=True)
+        return _saved_cell(path)[1]
+    except (OSError, ValueError) as exc:
+        revisit.fault(here=True)
+        delay = max(30., float(getattr(exc, "retry_after", 0.) or 0.))
+        _retry_after = time.monotonic() + delay
+        log.warning("Mapillary unavailable for %s (HTTP %s); using saved signs", key, getattr(exc, "status", None))
+        return old

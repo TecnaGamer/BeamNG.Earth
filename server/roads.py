@@ -16477,12 +16477,34 @@ def kit_town_boards(rows, roads, box, signs, props, ground=None, left_hand=False
                         "layout": plan.profile.family})
 
 
+def _anchor_tile_inline(build, out_dir, *args):
+    """Read the published Polish rows in the worker, including tiles sent by path."""
+    tile = staging.build_inline(build, out_dir, False, *args)
+    if tile.res is None or not out_dir:
+        return tile
+    try:
+        if tile.data is None:
+            with open(os.path.join(out_dir, os.path.basename(tile.res[0])), encoding="utf-8") as f:
+                text = f.read()
+        else:
+            text = tile.data.text
+        if '"pl_' in text:
+            import plstock
+            data = tile.data.value() if tile.data is not None else json.loads(text)
+            if isinstance(data, dict) and (rows := plstock.published_rows(data)):
+                tile.res = (*tile.res, rows)
+    except (OSError, ValueError):
+        pass
+    return tile
+
+
 class Tracker:
     """Per connection: which road tiles the mod has, building and announcing the ones it needs."""
 
     def __init__(self):
         self.aid = None
         self.sent = set()       # (tx, ty) announced for self.aid
+        self.polish_signs = {}
         self.building = set()
         self.pool = None        # its own BUILD_PER_POSE threads (vegetation.Tracker)
         self.futs = {}
@@ -16528,6 +16550,7 @@ class Tracker:
             for f in self.futs.values():
                 f.cancel()
             self.aid, self.sent, self.building, self.futs = aid, set(), set(), {}
+            self.polish_signs.clear()
             self.empty, self.retry, self.fails = set(), {}, {}
             self.started, self.stuck_said = {}, set()
         if self.pool is None:
@@ -16541,8 +16564,7 @@ class Tracker:
             self.started[(tx, ty)] = now
             # (the tile's file read in the worker, not on the event loop: staging.build_inline; the build's own
             # arguments as before)
-            job = functools.partial(staging.build_inline, build, getattr(getattr(conn, "s", None), "out_dir", None),
-                                    False)
+            job = functools.partial(_anchor_tile_inline, build, getattr(getattr(conn, "s", None), "out_dir", None))
             if hasattr(getattr(conn, "s", None), "matslots"):
                 job = functools.partial(staging.prepare_shapes, conn.s, "roads", False, aid, key, job)
             fut = self.futs[(tx, ty)] = loop.run_in_executor(self.pool, job, aid, tx, ty)
@@ -16563,6 +16585,11 @@ class Tracker:
         velocity = (float(vel[0]), float(vel[1])) if vel else (0., 0.)
         fast._ef.anchor_tiles(self, conn, aid, (x, y), tuple(view) if view else None, foci, velocity,
                               ground_busy, now, start, stuck)
+        for key in self.polish_signs.keys() - self.sent:
+            del self.polish_signs[key]
+
+    def published_polish_signs(self):
+        return dict(self.polish_signs)
 
     def _built(self, conn, aid, key, fut):
         if self.closed or aid != self.aid:  # (an old anchor's: the same key may be in flight for the new one)
@@ -16594,7 +16621,11 @@ class Tracker:
         if res is None:                     # no roads there: not built again while it stays within reach
             self.empty.add(key)
             return
-        path, n = res
+        path, n = res[:2]
+        if len(res) > 2:
+            self.polish_signs[key] = res[2]
+        else:
+            self.polish_signs.pop(key, None)
         self.sent.add(key)
         m = {"type": "roads_tile", "anchorId": aid, "key": f"{key[0]}_{key[1]}", "path": path, "n": n}
         out_dir = getattr(getattr(conn, "s", None), "out_dir", None)
@@ -16964,6 +16995,16 @@ class GeoTracker:
             return fast._ef.road_ready(self, frame, (x, y), r, TILE)
         finally:
             self.skins = skins
+
+    def published_polish_signs(self):
+        """A held geotile still has its previous rows on the client until the swap commits."""
+        published = {}
+        for key, info in self.info.items():
+            prior = self.swap_prior.get(key) if key in self.swap_held else None
+            active = prior.info if prior is not None else info
+            if active and (rows := active.get("pl_signs")):
+                published[key] = rows
+        return published
 
     def again(self, keys):
         """The sent geotiles among keys built again (content and this anchor's skin) at the next pose and sent again

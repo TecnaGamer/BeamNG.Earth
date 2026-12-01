@@ -2809,7 +2809,7 @@ class Server:
                                      urban_fn=self.surface.urban if getattr(self.surface, "urban", None) else None,
                                      widths=self.road_widths, left_hand=self.left_hand(anchor))
 
-    def build_signs_tile(self, aid, tx, ty):
+    def build_signs_tile(self, aid, tx, ty, replacements=()):
         """signstream.build_tile: the highway signs of road tile (tx, ty) of anchor aid (its roads are with the mod
         already), or None. Worker threads (signstream.Tracker)."""
         anchor = self.anchors.get(aid)
@@ -2821,22 +2821,23 @@ class Server:
             return None
         if self.sign_pool is not None:
             try:
-                return Server._signs_in_pool(self, aid, anchor, tx, ty)
+                return Server._signs_in_pool(self, aid, anchor, tx, ty, replacements)
             except poolsmod.Abandoned:
                 return None                     # (a teleport left its anchor)
-        return Server._signs_here(self, aid, anchor, tx, ty)
+        return Server._signs_here(self, aid, anchor, tx, ty, replacements)
 
-    def _signs_in_pool(self, aid, anchor, tx, ty):
+    def _signs_in_pool(self, aid, anchor, tx, ty, replacements=()):
         """build_signs_tile in the sign process (pools.Abandoned when a teleport leaves aid while it is queued)."""
         st = Server.stale_of(self, anchor)      # (an older version's signs with its roads, where there are)
         return poolsmod.result_running(self.sign_pool.submit(
             revisitmod.StaleJob(blockworker.signs_tile, st) if st else blockworker.signs_tile,
             aid, anchor.lat, anchor.lon, anchor.zooms[0], tx, ty, self.out_dir,
             self.vfs_dir, self.left_hand(anchor), self.mph(anchor), self.country(anchor), dirsignsmod.enabled(self),
-            roadsignsmod.enabled(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self)),
+            roadsignsmod.enabled(self), designsmod.enabled(self.dej_on), Server.towns_enabled(self),
+            *((replacements,) if replacements else ())),
             ROAD_TILE_TIMEOUT_S, abandon=lambda: Server.is_abandoned(self, aid))
 
-    def _signs_here(self, aid, anchor, tx, ty):
+    def _signs_here(self, aid, anchor, tx, ty, replacements=()):
         """build_signs_tile in this process (no sign process)."""
         g = self.grader_for(anchor)
         zoom = anchor.zooms[0]
@@ -2854,7 +2855,7 @@ class Server:
         return signstream.build_tile(self.mapdata, anchor.frame, aid, tx, ty, elev, self.out_dir, self.vfs_dir,
                                      urban, self.road_widths, self.left_hand(anchor), self.mph(anchor),
                                      self.country(anchor), dirsignsmod.enabled(self), roadsignsmod.enabled(self),
-                                     designsmod.enabled(self.dej_on), towns)
+                                     designsmod.enabled(self.dej_on), towns, replacements)
 
     def build_sky_tile(self, aid, ux, uy):
         """buildings.skyline_tile: a skyline (render-only) tile of anchor aid, or None (its cells not at hand: asked

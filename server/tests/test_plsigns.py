@@ -33,7 +33,7 @@ class PolishSigns(unittest.TestCase):
                 frame = geodesy.EnuFrame(52., lon)
                 self.assertFalse(plsigns.covers(frame, box))
                 self.assertEqual(plsigns.tile_rows(frame, box, [], None), [])
-                self.assertEqual(plstock.sign_stream(None, frame, box, None, object(), False, False).rows, [])
+                self.assertEqual(plstock.post_layout(None, frame, box, None, object(), False, False).rows, [])
 
     def test_originals_and_models_agree(self):
         art = ROOT / "tools/sign_art/pl"
