@@ -458,6 +458,7 @@ class DecideTest(unittest.TestCase):
 
 
 BREZICE = (45.89028, 15.56291)      # (tq204's start: Mapterhorn's archive 6-34-22)
+LABRADOR = (54.2, -64.7)            # (inside archive 6-20-20 alone; Codex r205g: (40, -67) is zoom-6 tile 20/24, no archive)
 
 
 def _list(names, release=None):
@@ -606,6 +607,106 @@ class StartPlaceTest(unittest.TestCase):
             self.assertFalse(mtarchive.readable(self.root, it, bindings))
         self.assertEqual(len(reads), 1)
 
+    def test_bound_fixture_place_is_in_its_archive(self):
+        self.assertEqual(demmod.start_tiles(*LABRADOR), {(20, 20)})
+
+    def test_empty_binding_read_at_the_start_is_the_workers_snapshot(self):
+        """Codex r205g #1: an older binding tying the start's archive and a fresh answer that binds nothing: the start
+        uses the fresh (empty) answer and writes it, as a worker's Archives.bindings would, and the workers then read
+        that same file (no request): both see the archive unbound. A copy within START_FRESH_MARGIN_S of the workers'
+        refresh age is read again at the start (a worker would refresh it moments later)."""
+        empty = json.dumps({"format": 1, "archives": {}}).encode()
+        for age in (mtarchive.BIND_MAX_AGE_S + 60.0, mtarchive.BIND_MAX_AGE_S - mtarchive.START_FRESH_MARGIN_S / 2):
+            bp = self.disk(["6-34-22.pmtiles"], age=age)
+            (ep, why), calls = self.decide(result=empty)
+            self.assertEqual(len(calls), 1, age)
+            self.assertTrue(ep, f"the start used the older binding ({age} s old)")
+            self.assertIn("6-34-22.pmtiles", why)
+            self.assertEqual(bp.read_bytes(), empty)
+        arcs = mtarchive.Archives(self.root, _Fetcher(AssertionError("a worker asked the network")), lambda: None)
+        self.addCleanup(arcs.pool.shutdown)
+        self.assertEqual(arcs.bindings(), {})
+        # (offline, as the unbound-place warning asks: the same snapshot)
+        self.assertEqual(mtarchive.start_bindings(self.root, None, offline=True), {})
+
+    def test_old_file_list_is_read_again_at_the_start_as_a_worker_would(self):
+        """Codex r205g #1: a file list on disk past the workers' refresh age (less START_FRESH_MARGIN_S) that lacks the
+        start's archive: the start reads the list again and writes it, so it sees the archive a worker's first read
+        would find; the worker's Dem then reads that same file (no request)."""
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
+        t = lp.stat().st_mtime - (demmod.COVERAGE_MAX_AGE_S - mtarchive.START_FRESH_MARGIN_S / 2)
+        os.utime(lp, (t, t))
+        (ep, why), calls = self.decide(result=_list(self.NAMES))
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(ep, "the start used the older list")
+        self.assertIn("6-34-22.pmtiles", why)
+        self.assertEqual(lp.read_bytes(), _list(self.NAMES))
+        with mock.patch.dict(demmod._coverage, release=None, index=None, archives=None, doc=None, at=-1e18,
+                             failed=False):
+            class NoNetwork(FakeFetcher):
+                def get(self, url, *a, **kw):
+                    raise AssertionError(f"a worker asked the network: {url}")
+            reader = demmod.Dem(self.root, fetcher=NoNetwork())
+            self.assertIn((34, 22), reader._coverage("archives"))
+        # (its refresh failing: the older list kept, as Dem._coverage keeps it)
+        self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
+        os.utime(lp, (t, t))
+        self.assertEqual(self.decide(result=netfetch.HostUnavailable("down"))[0], (False, None))
+
+    def test_start_metadata_reads_share_one_deadline(self):
+        """Codex r205g #3: the start's reads (here no file list on disk: the CDN's list, slow and failing, then
+        Mapterhorn's, hanging) share START_DEADLINE_S: past it the start is a pinned session (unknown), logged, well
+        before the launcher's SERVER_START_S."""
+        import time
+        self.disk(["6-34-22.pmtiles"])
+        Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json").unlink()
+        calls = []
+
+        class Slow:
+            def get(self, url, *, kind="demand", headers=None):
+                calls.append(url)
+                window = netfetch._window.get()
+                if window is None:
+                    raise AssertionError("a start read with no deadline")
+                if len(calls) == 1:             # (the CDN: slow, then down)
+                    time.sleep(0.3)
+                    window.remaining()
+                    raise netfetch.HostUnavailable("down")
+                while True:                     # (Mapterhorn: never answers; the window ends it)
+                    window.cancel.wait(min(0.01, window.remaining()))
+        t0 = time.monotonic()
+        with mock.patch.object(demmod, "START_DEADLINE_S", 0.5, create=True), \
+                self.assertLogs(demmod.log, "WARNING") as logs:
+            got = demmod.start_endpoint_session(self.root, Slow(), False, BREZICE)
+        took = time.monotonic() - t0
+        self.assertEqual(got, (False, None))
+        self.assertEqual(len(calls), 2)                 # (one budget: Mapterhorn had what the CDN left)
+        self.assertLess(took, 1.5)
+        self.assertTrue(any("not read within" in m for m in logs.output))
+        self.assertIsNone(netfetch._window.get())       # (the window ends with the start's choice)
+
+    def test_malformed_meta_json_one_rule_for_readable_and_region(self):
+        """Codex r205g #4: a meta.json of the right size missing "bad" (or with "etag" of another shape) is no record,
+        for readable() and Region alike: no KeyError in Region.__init__, and both agree."""
+        items = mtarchive.archives_of(json.loads(_list(self.NAMES)))
+        it = next(v for v in items.values() if v["name"] == "6-34-22.pmtiles")
+        d = Path(self.root, "mtarchive", mtarchive.NAMESPACE, it["md5"])
+        d.mkdir(parents=True)
+        arcs = mock.Mock(root=str(Path(self.root, "mtarchive", mtarchive.NAMESPACE)))
+        tag = f'"{it["md5"]}"'
+        for meta in ({"name": it["name"], "size": it["size"], "etag": {}},
+                     {"name": it["name"], "size": it["size"], "etag": {"1": tag}},
+                     {"name": it["name"], "size": it["size"], "etag": [], "bad": []},
+                     {"name": it["name"], "size": it["size"], "etag": {"1": tag}, "bad": [1]}):
+            (d / "meta.json").write_text(json.dumps(meta))
+            for names in (["6-34-22.pmtiles"], ["6-20-20.pmtiles"]):
+                bindings = mtarchive.bindings_of(_binding(names, self.NAMES))
+                bound, tied = mtarchive.bound_of(it, bindings)
+                region = mtarchive.Region(arcs, it["name"], it["md5"], it["size"], bound)
+                self.assertEqual(mtarchive.readable(self.root, it, bindings), tied and not region.dead(), meta)
+                self.assertEqual(region._bad, set())
+
     def test_unknowns_keep_the_pinned_session(self):
         self.disk(["6-20-20.pmtiles"])
         self.assertEqual(self.decide(start=None), ((False, None), []))      # (a random start, a first run)
@@ -751,7 +852,7 @@ class StartPlaceTest(unittest.TestCase):
                 mock.patch.dict(demmod._coverage, index=None, archives=None, doc=None, at=-1e18, failed=False):
             os.environ.pop(revisit.ENDPOINT_ENV, None)
             self.disk(["6-20-20.pmtiles"])
-            self.assertFalse(self.decide(start=(40.0, -67.0))[0][0])
+            self.assertFalse(self.decide(start=LABRADOR)[0][0])
             key = revisit.switches_key()
             self.assertFalse(revisit.endpoint_session())
             reader = demmod.Dem(self.root, fetcher=FakeFetcher())
@@ -762,7 +863,7 @@ class StartPlaceTest(unittest.TestCase):
             self.assertIsNotNone(reader._archive_items())
             reader.archives.bindings()
             self.assertEqual(demmod.unreadable_at(reader, *BREZICE), ["6-34-22.pmtiles"])
-            self.assertEqual(demmod.unreadable_at(reader, 40.0, -67.0), [])     # (a bound place: nothing to warn of)
+            self.assertEqual(demmod.unreadable_at(reader, *LABRADOR), [])     # (a bound place: nothing to warn of)
         # (no file list and no binding on disk, nothing in memory: unknown, no warning, no network)
         with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ), \
                 mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]), \

@@ -76,6 +76,10 @@ BIND_RETRY_S = 600.0
 # The reach of a start's own loading (the block, the road tiles, the route ahead: earthd ROUTE_AHEAD_MAX_M 20 km), not
 # the next archives over: a zoom-6 tile is hundreds of km, and a bound start beside an unbound archive stays pinned.
 START_REACH_M = 25000.0
+# The start's copies of the binding and of the file list are read again when they are within this of the age at which
+# the workers' readers (Archives.bindings, dem.Dem._coverage) read theirs again: the start and the workers' first
+# reads then use the same file (Codex r205g #1)
+START_FRESH_MARGIN_S = 3600.0
 _NAME = re.compile(r"^6-(\d+)-(\d+)\.pmtiles$")
 _MD5 = re.compile(r"^[0-9a-f]{32}$")
 
@@ -248,23 +252,27 @@ def unreadable(dem_dir, items, bindings, tiles):
 
 
 def start_bindings(dem_dir, fetcher, offline=False):
-    """The binding for the start's choice (bindings_of's dict), or None (none to be had now). The copy on disk while
-    younger than BIND_MAX_AGE_S; an older one is read again here and written (an endpoint session makes no Archives,
-    so nothing else would ever refresh it: an archive bound since would keep its players on the endpoint for good),
-    kept as it is when that read fails (stale-if-error, as Archives.bindings)."""
+    """The binding for the start's choice (bindings_of's dict: {} for an empty one, which binds nothing), or None (none
+    to be had now). One snapshot with the workers (Codex r205g #1): Archives.bindings reads this same file and keeps it
+    while younger than BIND_MAX_AGE_S, so the start keeps its copy only while younger than BIND_MAX_AGE_S -
+    START_FRESH_MARGIN_S (a worker's first read, within the margin of the start, finds the same file fresh) and
+    otherwise reads it again and writes whatever it read, an empty binding ({"format": 1, "archives": {}}) included, as
+    Archives.bindings does: the fresh answer wins, never the older copy, and the workers then read that very file. An
+    endpoint session makes no Archives, so nothing else would refresh it: an archive bound since would keep its players
+    on the endpoint for good. A failed read keeps the older copy (stale-if-error, as Archives.bindings)."""
     path = os.path.join(dem_dir, "mtarchive", NAMESPACE, "bindings.json")
     disk = _read(path)
     old = None
     if disk is not None:
         try:
-            old = bindings_of(disk) or None
+            old = bindings_of(disk)
         except ValueError:
             old = None
     try:
         age = time.time() - os.path.getmtime(path)
     except OSError:
         age = None
-    if offline or (old is not None and age is not None and 0.0 <= age < BIND_MAX_AGE_S):
+    if offline or (old is not None and age is not None and 0.0 <= age < BIND_MAX_AGE_S - START_FRESH_MARGIN_S):
         return old
     try:
         with netfetch.stale_ok(old is not None):
@@ -273,18 +281,21 @@ def start_bindings(dem_dir, fetcher, offline=False):
     except (netfetch.FetchError, OSError, ValueError) as e:
         log.info("mtarchive: the archives' binding not read again at the start (%s: %s)", type(e).__name__, e)
         return old
-    if not doc:
-        return old
     _write(path, body)
     return doc
 
 
 def _meta_file(folder, name, size):
-    """A Region's meta.json in folder (one read): its record of the mirrors' copies, or an empty one for another size."""
+    """A Region's meta.json in folder (one read): its record of the mirrors' copies, or an empty one for another size or
+    another shape ("bad" not a list of strings, "etag" not a dict of strings: Codex r205g #4, a record of the right
+    size missing "bad" passed readable() and then raised KeyError in Region.__init__; one rule for both now)."""
     try:
         with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
             m = json.load(f)
-        if isinstance(m, dict) and m.get("size") == size:
+        if (isinstance(m, dict) and m.get("size") == size
+                and isinstance(m.get("bad"), list) and all(isinstance(b, str) for b in m["bad"])
+                and isinstance(m.get("etag"), dict)
+                and all(isinstance(k, str) and isinstance(v, str) for k, v in m["etag"].items())):
             return m
     except (OSError, ValueError):
         pass
