@@ -324,6 +324,21 @@ class ShortHeightsTest(unittest.TestCase):
                     self.assertIsNot(rz.lines("lidar", key), first)
                 self.assertEqual(len(calls), 2)
 
+    def test_short_datum_offset_not_kept(self):
+        """tq187 final review #3: a cell's datum offset read on short DEM heights is this call's alone (not in _off)."""
+        import roadz
+        lonlat = np.stack([np.linspace(8.0, 8.001, 20), np.full(20, 47.0)], 1)
+        ln = roadz.Lines.build([(lonlat, np.full(20, 102.0), 0, "", "")], corrected=True)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            with mock.patch.object(rz, "_dem_raw",
+                                   side_effect=lambda la, lo: (revisit.fault(here=True), np.full(len(la), 100.0))[1]):
+                self.assertAlmostEqual(rz._cell_offset("lidar", "14/1/2", ln), 2.0)
+            self.assertNotIn(("lidar", "14/1/2"), rz._off)
+            with mock.patch.object(rz, "_dem_raw", side_effect=lambda la, lo: np.full(len(la), 99.0)):
+                self.assertAlmostEqual(rz._cell_offset("lidar", "14/1/2", ln), 3.0)
+            self.assertEqual(rz._off[("lidar", "14/1/2")], 3.0)
+
     def test_prefetch_counts_a_short_fit_as_failed(self):
         """tq187 final review #1: the server's prefetch never marks a cell done on a short fit (retried later)."""
         import mapcells

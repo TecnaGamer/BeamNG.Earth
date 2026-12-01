@@ -2068,6 +2068,8 @@ class RoadZ:
         with self._lock:
             if mk in self._off:
                 return self._off[mk]
+        import revisit
+        f0 = (revisit.thread_faults(), revisit.thread_lidar_faults())
         off = None
         if ln is not None and len(ln):
             ground = np.repeat(ln.level == 0, np.diff(ln.off)) & np.isfinite(ln.z)
@@ -2078,6 +2080,8 @@ class RoadZ:
                 d = ln.z[gi] - self._dem_raw(ln.lonlat[gi, 1], ln.lonlat[gi, 0])
                 d = d[np.isfinite(d)]
                 off = float(np.median(d)) if len(d) >= DATUM_NEAR_MIN else None
+        if getattr(ln, "short", False) or (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0:
+            return off      # (read on short heights, its faults this thread's: this call's alone, as lines'; final #3)
         with self._lock:
             self._off[mk] = off
         return off
