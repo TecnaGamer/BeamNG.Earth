@@ -422,5 +422,11 @@ class StandalonePathsTest(unittest.TestCase):
         self.assertEqual(len(drive("residential")), 1)
         self.assertFalse(drive("trunk"))
         self.assertFalse(drive("residential", [(np.array([[14., 6.], [14., 22.]]), 1.5, "service", True)]))
+        # Both representations of the distant diagonal have the same closest point.
+        for points in ([[-40., 22.], [12., 74.]], [[-40., 22.], [-14., 48.], [12., 74.]]):
+            self.assertEqual(len(drive("residential", [(np.array(points), 1.5, "service", True)])), 1)
+        ring = rect(0, 20, 24, 20)
+        self.assertTrue(buildings._service_near_house(np.array([[-20., 30.], [50., 30.]]), ring))
+        self.assertTrue(buildings._service_near_house(np.array([[6., 28.], [8., 28.]]), ring))
         with patch.dict(os.environ, BNE_STANDALONE_PATHS="off"):
             self.assertFalse(drive("residential"))

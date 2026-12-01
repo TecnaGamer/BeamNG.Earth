@@ -5879,6 +5879,9 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     A, D = np.ascontiguousarray(A), np.ascontiguousarray(D)
     rows = []
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
+    if infer_drives:
+        footprints = _DriveIndex(others)
+        services = _DriveIndex((None, line[j:j+2]) for line in service_lines for j in range(len(line)-1))
     for spec, gmin, gmax in items:
         if (spec.min_h or 0.0) > 0.5:
             continue            # (off the ground: a bridge's building over the street, a passage's part over its way; its
@@ -5975,7 +5978,7 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
                 p1 = q + v / dl * (SHALF[kseg] + 0.1)
                 n = max(2, int(dl // 4.0) + 1)
                 pts = [p0 + (p1 - p0) * (j / (n - 1)) for j in range(n)]
-                if stock_drive or _free_house_drive(spec, ring, p0, p1, service_lines, others):
+                if stock_drive or _free_house_drive(spec, ring, p0, p1, services, footprints):
                     drives.append({"m": DRIVEWAY["m"], "w": DRIVEWAY_W, "tl": DRIVEWAY["tl"], "p": DRIVEWAY["p"],
                                    "n": [[round(float(pp[0]), 3), round(float(pp[1]), 3), 0.0] for pp in pts]})
                     made_drive = True
@@ -6004,21 +6007,75 @@ WALL_SIGN_SHARE = 0.6
 RESTAURANT_CLASSES = {"restaurant", "fast_food", "cafe"}
 
 
-def _free_house_drive(spec, ring, start, end, service_lines, others):
-    """Prefer an existing service way by the house. Skip an inferred strip through a neighbouring building."""
+class _DriveIndex:
+    """Tile-local bounds of footprints or service segments used by inferred driveways."""
+    def __init__(self, shapes):
+        self.entries = []
+        self.bins = {}
+        self.large = []
+        for owner, shape in shapes:
+            lo, hi = shape.min(axis=0), shape.max(axis=0)
+            idx = len(self.entries)
+            self.entries.append((lo, hi, owner, shape))
+            keys = self._bins(lo, hi)
+            if keys is None:
+                self.large.append(idx)
+            else:
+                for key in keys:
+                    self.bins.setdefault(key, []).append(idx)
+
+    @staticmethod
+    def _bins(lo, hi):
+        x0, y0 = (math.floor(q / 32.) for q in lo)
+        x1, y1 = (math.floor(q / 32.) for q in hi)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 64:
+            return None
+        return ((x, y) for x in range(x0, x1+1) for y in range(y0, y1+1))
+
+    def near(self, lo, hi):
+        keys = self._bins(lo, hi)
+        if keys is None:
+            candidates = range(len(self.entries))
+        else:
+            candidates = set(self.large)
+            for key in keys:
+                candidates.update(self.bins.get(key, ()))
+        for idx in candidates:
+            low, high, owner, shape = self.entries[idx]
+            if high[0] >= lo[0] and high[1] >= lo[1] and low[0] <= hi[0] and low[1] <= hi[1]:
+                yield owner, shape
+
+
+def _service_near_house(segment, ring):
+    """Segment enters a footprint or comes within five metres of one of its walls."""
+    a, b = segment
+    if _inside(ring, a) or _inside(ring, b):
+        return True
+    closed = np.vstack((ring, ring[0]))
+    walls = np.diff(closed, axis=0)
+    direction = b - a
+    # A proper crossing can be far from all four endpoints. Touches and collinear
+    # overlaps are covered by the endpoint distances below.
+    def cross(u, v):
+        return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+    across = cross(direction, closed - a)
+    if np.any((across[:-1] * across[1:] < 0) & (cross(walls, a - ring) * cross(walls, b - ring) < 0)):
+        return True
+    return np.any(_edge_dist(segment, closed) <= 5.) or np.any(_edge_dist(ring, segment) <= 5.)
+
+
+def _free_house_drive(spec, ring, start, end, services, footprints):
+    """Prefer a mapped service way near the actual house. Keep the strip clear of other buildings."""
     low, high = ring.min(axis=0) - 5., ring.max(axis=0) + 5.
-    for line in service_lines:
-        overlaps = ((np.maximum(line[:-1], line[1:]) >= low).all(1)
-                    & (np.minimum(line[:-1], line[1:]) <= high).all(1))
-        if overlaps.any():
-            return False
+    if any(_service_near_house(segment, ring) for _, segment in services.near(low, high)):
+        return False
     direction = end - start
     side = np.array([-direction[1], direction[0]]) * (DRIVEWAY_W / (2 * dnp.norm(direction)))
     strip = np.array([start - side, end - side, end + side, start + side])
     edges = [np.vstack((strip, strip[0]))]
     low, high = strip.min(axis=0), strip.max(axis=0)
-    for other, footprint in others:
-        if other is spec or (footprint.max(axis=0) < low).any() or (footprint.min(axis=0) > high).any():
+    for other, footprint in footprints.near(low, high):
+        if other is spec:
             continue
         if any(_inside(strip, p) for p in footprint) or _inside(footprint, start) or road_through(footprint, edges, .25):
             return False
