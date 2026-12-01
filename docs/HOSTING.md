@@ -267,17 +267,20 @@ decision blocks (see below).
 
   Anything unknown at the start (no start place yet, no file list, no binding to be read, offline, a host down) is
   a pinned session, as before. The start's reads (binding, file list; CDN, then Mapterhorn) share one 20 s budget
-  (`dem.START_DEADLINE_S`, inside the launcher's 120 s wait for the server); past it the start is unknown, a pinned
-  session, and says so in the log. A read the budget cuts short is one more failed read: an older copy on disk is
-  kept (stale-if-error) as for any other failure, and a snapshot already saved (the binding, when the budget runs
-  out on the file list) stays the run's (r205i). **One snapshot per run (r205h):** the start keeps its copy of the binding
+  (`dem.START_DEADLINE_S`, inside the launcher's 120 s wait for the server). A read the budget cuts short is one
+  more failed read: an older copy on disk is kept (stale-if-error) as for any other failure and the choice rests on
+  it (either mode, an endpoint session included); with no older copy to keep the start is unknown, a pinned
+  session, and says so in the log. A snapshot already saved (the binding, when the budget runs out on the file
+  list) stays the run's (r205i). **One snapshot per run (r205h):** the start keeps its copy of the binding
   or the file list while it is younger than the age at which a worker would read it again (a day, seven days),
   otherwise reads it again and writes it there (a copy's bytes and age come from one open file). The exact bytes the
-  choice read are then this run's snapshot: written content-named under `dem/mtarchive/<ns>/start/` and named to
+  choice read are then this run's snapshot: written under `dem/mtarchive/<ns>/start/` in files of
+  that launch's own (a per-launch token in the name, never another launch's file, even with the same bytes; r205j)
+  and named to
   every worker by `BNGE_MT_START_BINDINGS` / `BNGE_MT_START_LIST` (set by the start, never inherited; the cache
   never evicts nor clears that folder, `cache.RUN_KEEP`, and the server's main process touches its snapshots every
-  10 minutes and writes one again if it is gone, so the 30-day prune any start makes there never removes a running
-  server's; r205i), and every
+  10 minutes and writes one again if it is gone, so the 30-day prune any start makes there, by the age it reads
+  just before each removal, never removes a running server's; r205i), and every
   process of the run reads them and never refreshes either for the rest of the run, so no worker sees newer
   metadata than the choice (another server sharing the cache and rewriting the files changes nothing either). A
   read that fails at the start keeps the older copy (stale-if-error) and that copy is the run's, logged once; a
