@@ -10,6 +10,27 @@ Status: **in use** = used by the current main branch; **branch** = on a feature 
 yet; **planned** = in the roadmap, not used yet; **reference** = consulted for research or tuning
 only, nothing redistributed. Licence notes marked *(verify)* must be re-checked before any release.
 
+## Interface translations
+
+These are BeamNG.Earth translations contributed in PR #1484, based on the mod's English text.
+The locale codes match BeamNG.drive so language selection works with the game. The translation
+work used AI assistance. The Polish in-game check covered the interface and key gameplay flows.
+
+| Locale | Contributor | Translation source | Language review |
+|---|---|---|---|
+| `de-DE` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `es-ES` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `es-419` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `fr-FR` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `ja-JP` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `ko-KR` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `pl-PL` | ProGraMajster | AI-assisted translation from English | Manual in-game check by the contributor. Full catalog review welcome |
+| `pt-BR` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `pt-PT` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `ru-RU` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `zh-Hans` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+| `zh-Hant` | ProGraMajster | AI-assisted translation from English | Native-speaker review welcome |
+
 ## Regional furniture experiment (bundled, opt-in)
 
 - `server/data/country_bounds.zip`: worldwide territorial countries/dependencies,
