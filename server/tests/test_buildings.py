@@ -321,6 +321,54 @@ class NewZealandStyleTest(unittest.TestCase):
                     np.testing.assert_allclose(P[:, :2].max(0), (14.9, 13.9), atol=0.05)
                     self.check_faces(P, T, M)
 
+    @staticmethod
+    def u_house(recess):
+        """An 8 x 10 m footprint with an 8 m deep recess, recess m wide: a U (too far from its box to be drawn as one)."""
+        a, b = 4 - recess / 2, 4 + recess / 2
+        return np.array([(0, 0), (8, 0), (8, 10), (b, 10), (b, 2), (a, 2), (a, 10), (0, 10)], np.float64)
+
+    @staticmethod
+    def court_house(mouth):
+        """A court 8 x 5 m inside a footprint, open through a mouth mouth m wide: no edge as short as it is narrow."""
+        a, b = 7 - mouth / 2, 7 + mouth / 2
+        return np.array([(0, 0), (14, 0), (14, 10), (b, 10), (b, 8), (11, 8), (11, 3), (3, 3), (3, 8), (a, 8), (a, 10),
+                         (0, 10)], np.float64)
+
+    def test_eave_clear(self):
+        ell = np.array([(0, 0), (14, 0), (14, 7), (7, 7), (7, 13), (0, 13)], np.float64)
+        for ring in (rect(0, 0, 8, 12), ell, self.u_house(3.0), self.u_house(1.9), self.court_house(3.0)):
+            self.assertTrue(bld.eave_clear(ring, 0.9), ring.tolist())
+            self.assertTrue(bld.eave_clear(np.vstack([ring, ring[:1]])[::-1], 0.9), "closed and clockwise")
+        for ring in (self.u_house(1.7), self.u_house(0.5), self.court_house(1.7), self.court_house(1.2),
+                     self.court_house(1.8)):        # (1.8: the two sides' eaves just touch)
+            self.assertFalse(bld.eave_clear(ring, 0.9), ring.tolist())
+        self.assertIsNotNone(bld.eave_ring(self.court_house(1.2), 0.9), "eave_ring alone takes the narrow mouth")
+        self.assertTrue(bld.eave_clear(self.court_house(1.2), bld.EAVE_M))
+
+    def drawn_roof(self, ring, roof, skel, eave):
+        for k in range(400):
+            s = bld.plan(ring, {"class": "house", "seed_id": f"u{k}", "roof_shape": roof}, 0, *self.WELLINGTON)
+            if s.eave:
+                break
+        self.assertTrue(s.hf, "its roof is on its outline")
+        s.eave, s.skel = eave, skel
+        m = bld.Mesh()
+        bld._roof(m, s, ring, 3.0, bld._Looks(s.seed))
+        self.assertEqual(s.eave, eave, "the Spec as it was")
+        return [np.asarray(v) for v in m.arrays()[:4]]
+
+    def test_no_wide_eaves_where_they_would_overlap(self):
+        """A recess or a court's mouth narrower than two eaves: the roof as without wide eaves."""
+        for ring in (self.u_house(1.2), self.court_house(1.2)):
+            for roof in ("hipped", "gabled"):
+                for skel in (True, False):
+                    with self.subTest(corners=len(ring), roof=roof, skel=skel):
+                        wide, plain = self.drawn_roof(ring, roof, skel, 0.9), self.drawn_roof(ring, roof, skel, None)
+                        for got, want in zip(wide, plain):
+                            np.testing.assert_array_equal(got, want)
+        P = self.drawn_roof(self.u_house(3.0), "gabled", False, 0.9)[0]
+        np.testing.assert_allclose(P[:, :2].min(0), (-0.9, -0.9), atol=0.05)        # (a wide recess keeps them)
+
     def test_elsewhere_unchanged(self):
         self.assertEqual([k for k, s in bld.STYLES.items()
                           if s.one_storey or s.wall_paints or s.roof_paints or s.eaves],

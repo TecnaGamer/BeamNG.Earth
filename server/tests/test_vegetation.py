@@ -1,6 +1,8 @@
 """vegetation: tree tops from a canopy height model (one per crown, the tallest), never on buildings or roads,
 deterministic; tiles of items in the anchor frame."""
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,6 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geodesy  # noqa: E402
 import mapcells  # noqa: E402
+import revisit  # noqa: E402
 import vegetation as veg  # noqa: E402
 
 LAT, LON = 39.29, -76.58
@@ -83,6 +86,32 @@ class FakeMapData:
 
 
 class VegetationTest(unittest.TestCase):
+    def test_no_cell_kept_that_was_built_on_a_stand_in(self):
+        """A DEM whose download failed answers with stand-in heights and says only revisit.fault: the cell serves this
+        session and is not written."""
+        class Dem:
+            def __init__(self, short):
+                self.short = short
+
+            def sample(self, lat, lon, zoom):
+                if self.short:
+                    revisit.fault(here=True)
+                return np.zeros(np.shape(lat))
+        for short in (False, True):
+            with self.subTest(short=short), tempfile.TemporaryDirectory() as d:
+                v = veg.Vegetation(FakeMapData(), d)
+                v.dem = Dem(short)
+                build = v._build
+
+                def read_heights(x, y):         # (a cell that asks for heights, as its rocks or palms do)
+                    v._heights(np.zeros(1), np.zeros(1))
+                    return build(x, y)
+                v._build = read_heights
+                with revisit.scope() as outer:
+                    self.assertGreater(len(v.cell(KEY)), 0)
+                self.assertEqual(os.path.exists(v._path(KEY.x, KEY.y)), not short)
+                self.assertEqual(outer.complete, not short, "the reader's build hears of it too")
+
     def test_one_tree_per_free_crown(self):
         md = FakeMapData()
         it = veg.Vegetation(md, None).cell(KEY)

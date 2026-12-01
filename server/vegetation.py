@@ -38,11 +38,12 @@ import dnp
 
 import mapcells
 import pacer
+import revisit
 import staging
 
 log = logging.getLogger("earthd.vegetation")
 
-VERSION = 32          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
+VERSION = 33          #(the cached cells hold their groups: 14 for the regional rules of GitHub #110; 16: the roads'
                       # drawn widths and sidewalks kept clear; 17: BC's lidar canopy heights, mapdata's canopy layer 2;
                       # 18: the rounded junction corners kept clear, roadcorners.py; 19: one tree per flat crown,
                       # thin_tops; 20: none on or beside a bridge deck, _mask_decks; 21: orchard rows, canopy trees
@@ -54,7 +55,8 @@ VERSION = 32          #(the cached cells hold their groups: 14 for the regional 
                       # 29: the far clumps kept off the carriageways, CLUMP_ROAD_MARGIN_M; 30: the vineyards' rows
                       # down the slope, _row_axis, carried on to the field's edge and roads by single rows,
                       # _row_fill, a group's outer rows inside the field and off the roads too, the groups end to
-                      # end on a slope, _row_cos; 32: New Zealand's own mix of trees and bushes, nz_groups)
+                      # end on a slope, _row_cos; 32: New Zealand's own mix of trees and bushes, nz_groups; 33: no cell
+                      # kept that was built on a stand-in, _load)
 TREE_MIN_M = 3.0
 # The canopy raster, the scatter grids and the crown radii are in Web Mercator units (EPSG:3857: a metre there is
 # cos(lat) metres on the ground) and were tuned by eye at mid latitudes. Past them the same pixel counts covered less
@@ -497,11 +499,13 @@ class Vegetation:
             if got is not None:
                 return got
         self._tl.dem_failed = False
-        items = self._build(x, y)
+        with revisit.scope() as read:
+            items = self._build(x, y)
         # (a cell built while the DEM could not answer, offline or no tile, lacks its slope rocks: it serves this
         # session but is not kept, so the next one builds it whole. From cristivasile's PR #295. No DEM at all,
-        # self.dem None, is a setting, not a failure)
-        if p and not self._tl.dem_failed:
+        # self.dem None, is a setting, not a failure. Nor is a cell kept that read short without an error: the DEM's
+        # stand-in heights for a download that failed say only revisit.fault, as does land cover not at hand yet)
+        if p and not (self._tl.dem_failed or read.n or read.lidar):
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:

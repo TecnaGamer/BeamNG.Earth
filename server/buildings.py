@@ -2152,6 +2152,7 @@ def _porch(m, spec, base, mat_idx):
     posts and a shallow roof, the house's trim white and its roof's colour."""
     edge, sd = spec.door
     ring = drawn_ring(spec)
+    spec = drawn_eave_spec(spec, ring)
     a, b = ring[edge], ring[(edge + 1) % len(ring)]
     L = float(math.hypot(*(b - a)))
     if L < 4.0:
@@ -2612,6 +2613,43 @@ def eave_ring(ring, d):
     return out
 
 
+def eave_clear(ring, d):
+    """Whether a roof on outline ring (k, 2; either way round) can overhang it by d (m) all round without covering
+    itself: eave_ring takes it (no corner too sharp, no edge turned over: a recess narrower than 2 d) and no two edges
+    of that eave line meet but neighbours (a court's narrow mouth: no edge turns over, its two sides' eaves cross).
+    Pure."""
+    r = np.asarray(ring, np.float64)[:, :2]
+    if len(r) > 3 and np.allclose(r[0], r[-1]):
+        r = r[:-1]
+    if _area2(r) < 0:
+        r = r[::-1]
+    a = eave_ring(r, d)
+    if a is None:
+        return False
+    b = np.roll(a, -1, 0)
+    e = b - a                                                   # edge i: a[i] -> b[i]
+
+    def side(p):        # [i, j]: the side of edge i that point p[j] lies on (0: on its line)
+        c = e[:, 0, None] * (p[None, :, 1] - a[:, 1, None]) - e[:, 1, None] * (p[None, :, 0] - a[:, 0, None])
+        return np.where(np.abs(c) <= 1e-9, 0.0, np.sign(c))
+    across = side(a) * side(b) <= 0.0                           # edge j's ends not both on one side of edge i
+    lo, hi = np.minimum(a, b), np.maximum(a, b)
+    near = ((lo[:, None] <= hi[None] + 1e-9) & (lo[None] <= hi[:, None] + 1e-9)).all(2)     # (edges in one line)
+    i, j = np.triu_indices(len(a), 2)
+    apart = ~((i == 0) & (j == len(a) - 1))
+    i, j = i[apart], j[apart]
+    return not (across[i, j] & across[j, i] & near[i, j]).any()
+
+
+def drawn_eave_spec(spec, ring):
+    """spec, or a copy without its wide eaves where its roof on its own outline ring cannot take them (eave_clear):
+    drawn then as a roof without them (a hipped skeleton's overhangs EAVE_M, the others stop at the walls). Asked when
+    drawn: road_clearance may cut an outline after plan()."""
+    if spec.eave and (spec.skel or spec.hf) and not eave_clear(ring, spec.eave):
+        return _spec_copy(spec, eave=None)
+    return spec
+
+
 def _soffit(m, inner, outer, mat):
     """The underside of an overhang between two matching runs of 3D points, inner at the walls and outer at the roof's
     edge, both counter-clockwise seen from above: a strip facing down, SOFFIT_DOWN_M under the roof's own face."""
@@ -2952,6 +2990,7 @@ def _box_eaves(m, spec, c, u, hl, hw, z_eave, e, fac, soffit):
 
 
 def _roof(m, spec, ring, z_eave, mat_idx, lite=False):
+    spec = drawn_eave_spec(spec, ring)
     rm = mat_idx[spec.roof_mat]
     soffit = mat_idx[SOFFIT_MAT] if spec.eave and not lite else None    # (wide eaves are seen from below)
     e = spec.eave or EAVE_M

@@ -82,6 +82,9 @@ M.DEFS = {
   { source = 'jri', src = 'Forest_bushes2', layer = 'bngEarthGroundBush', share = 0.12 },
   { source = 'hirochi_floor', src = 'fern1', layer = 'bngEarthGroundBush', share = 0.08 },
 }
+-- The bush floor's layer: its definitions are read only once a block lists it (New Zealand's tree cover alone), and one
+-- that cannot be made leaves the rest of the ground cover as it is.
+M.BUSH = 'bngEarthGroundBush'
 M.PREFIX = 'bngEarthGC_'
 -- set on every object after the stock fields (see the header)
 M.PLACEMENT = { { 'useNewPlacement', '1' }, { 'useNewPlacementGpu', '0' } }
@@ -104,6 +107,9 @@ local layered = false     -- a block with surface layers was loaded this level (
 local defsCache = {}      -- source -> stock definitions by name (read once per level)
 local loadedMaterials = {} -- materials file -> true
 local lastError = nil
+local bushSeen = false     -- a block of this level listed the bush layer
+local bushMade = false     -- the bush definitions made (or tried) for the objects there are
+local unreadable = {}      -- source -> why, a bush definition's file that could not be read (tried once a level)
 
 local SKIP = { name = true, class = true, persistentId = true, __parent = true, position = true, Types = true,
   internalName = true, canSave = true }
@@ -167,58 +173,85 @@ local function removeAll()
     if o then pcall(function() o:delete() end) end
   end
   created = {}
+  bushMade = false
 end
 
--- Create the GroundCovers (once per level; the surface layers exist). Returns true if made.
-function M.ensure()
+-- One of M.DEFS as an object (its source's materials loaded and definitions read first). Raises when they cannot be.
+local function make(d)
+  local defs = defsCache
+  if not defs[d.source] then
+    local file = M.SOURCES[d.source].materials       -- (two sources may share a materials file)
+    if not loadedMaterials[file] then
+      loadJsonMaterialsFile(file)
+      loadedMaterials[file] = true
+    end
+    local e
+    defs[d.source], e = readDefs(d.source)
+    if not defs[d.source] then error(e) end
+  end
+  local def = defs[d.source][d.src]
+  if not def then
+    log('W', 'beamngEarth', 'ground cover: no ' .. d.src .. ' in ' .. d.source)
+    return
+  end
+  local name = M.PREFIX .. (d.name or d.src)
+  -- one left by an earlier module instance (a GE Lua reload keeps the level's objects) may
+  -- have older fields, e.g. GPU placement: made again from the current definition
+  local old = scenetree.findObject(name)
+  if old then old:delete() end
+  local gc = createObject('GroundCover')
+  local dist = M.distance
+  for _, c in ipairs(M.fieldsFor(def, d.layer, d.share * M.density * M.snow * dist * dist, dist)) do
+    gc:setField(c[1], c[2], c[3])
+  end
+  for k, v in pairs(d.fields or {}) do
+    gc:setField(k, 0, tostring(M.RADIUS_FIELDS[k] and tonumber(v) and tonumber(v) * dist or v))
+  end
+  for _, f in ipairs(M.PLACEMENT) do gc:setField(f[1], 0, f[2]) end
+  gc.canSave = false
+  gc:registerObject(name)
+  scenetree.MissionGroup:addObject(gc)
+  pcall(function() gc:postApply() end) -- the first layered GroundCover once showed nothing until this
+  created[#created + 1] = name
+end
+
+local function warn(err)
+  lastError = tostring(err)
+  log('W', 'beamngEarth', 'ground cover: ' .. lastError)
+end
+
+-- Create the GroundCovers (once per level; the surface layers exist), the bush floor's when a block first lists its
+-- layer. materials (optional): the block's layers { { name, groundmodel }, ... }. Returns true if there are any.
+function M.ensure(materials)
   layered = true
-  if not M.enabled or #created > 0 then return #created > 0 end
-  if not scenetree.MissionGroup then return false end
-  local ok, err = pcall(function()
-    local defs = defsCache
-    for _, d in ipairs(M.DEFS) do
-      if not defs[d.source] then
-        local file = M.SOURCES[d.source].materials       -- (two sources may share a materials file)
-        if not loadedMaterials[file] then
-          loadJsonMaterialsFile(file)
-          loadedMaterials[file] = true
-        end
-        local e
-        defs[d.source], e = readDefs(d.source)
-        if not defs[d.source] then error(e) end
+  for _, m in ipairs(materials or {}) do
+    if m[1] == M.BUSH then bushSeen = true end
+  end
+  if not M.enabled then return #created > 0 end
+  if not scenetree.MissionGroup then return #created > 0 end
+  if #created == 0 then
+    local ok, err = pcall(function()
+      for _, d in ipairs(M.DEFS) do
+        if d.layer ~= M.BUSH then make(d) end
       end
-      local def = defs[d.source][d.src]
-      if def then
-        local name = M.PREFIX .. (d.name or d.src)
-        -- one left by an earlier module instance (a GE Lua reload keeps the level's objects) may
-        -- have older fields, e.g. GPU placement: made again from the current definition
-        local old = scenetree.findObject(name)
-        if old then old:delete() end
-        do
-          local gc = createObject('GroundCover')
-          local dist = M.distance
-          for _, c in ipairs(M.fieldsFor(def, d.layer, d.share * M.density * M.snow * dist * dist, dist)) do
-            gc:setField(c[1], c[2], c[3])
-          end
-          for k, v in pairs(d.fields or {}) do
-            gc:setField(k, 0, tostring(M.RADIUS_FIELDS[k] and tonumber(v) and tonumber(v) * dist or v))
-          end
-          for _, f in ipairs(M.PLACEMENT) do gc:setField(f[1], 0, f[2]) end
-          gc.canSave = false
-          gc:registerObject(name)
-          scenetree.MissionGroup:addObject(gc)
-          pcall(function() gc:postApply() end) -- the first layered GroundCover once showed nothing until this
+    end)
+    if not ok then
+      warn(err)
+      removeAll()
+      return false
+    end
+  end
+  if bushSeen and not bushMade and #created > 0 then
+    bushMade = true
+    for _, d in ipairs(M.DEFS) do
+      if d.layer == M.BUSH and not unreadable[d.source] then
+        local ok, err = pcall(make, d)
+        if not ok then
+          unreadable[d.source] = err
+          warn(err)
         end
-        created[#created + 1] = name
-      else
-        log('W', 'beamngEarth', 'ground cover: no ' .. d.src .. ' in ' .. d.source)
       end
     end
-  end)
-  if not ok then
-    lastError = tostring(err)
-    log('W', 'beamngEarth', 'ground cover: ' .. lastError)
-    removeAll()
   end
   return #created > 0
 end
@@ -282,6 +315,7 @@ function M.reset()
   defsCache = {}
   loadedMaterials = {}
   layered = false
+  bushSeen, bushMade, unreadable = false, false, {}
 end
 
 -- A teleport or a floating-origin rebase moved the world under the grass: make the objects again
