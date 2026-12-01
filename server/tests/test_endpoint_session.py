@@ -486,7 +486,7 @@ class StartPlaceTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.root = os.path.join(self.tmp.name, "dem")     # (Dem's folder in a cache: cache.Cache(self.tmp.name))
         os.makedirs(self.root)
-        self.addCleanup(mtarchive.keep_snapshots, {})       # (a run's snapshots kept alive: none past the test)
+        self.addCleanup(mtarchive.stop_keeper)              # (a run's snapshots kept alive: none past the test)
         p = mock.patch.object(mtarchive, "BINDINGS_URL", "https://cdn.example/archives.json")
         p.start()
         self.addCleanup(p.stop)
@@ -814,8 +814,10 @@ class StartPlaceTest(unittest.TestCase):
         self.disk(["6-20-20.pmtiles"])
         (ep, _why), _calls, env = self.snap_decide(AssertionError("asked"))
         self.assertTrue(ep)
+        mtarchive.stop_keeper()                 # (no thread races the explicit passes below)
         paths = [env[mtarchive.START_BINDINGS_ENV], env[mtarchive.START_LIST_ENV]]
         data = [Path(p).read_bytes() for p in paths]
+        mtarchive.keep_snapshots(dict(zip(paths, data)), thread=False)
         long_ago = time.time() - 40 * 86400.0
         for p in paths:
             os.utime(p, (long_ago, long_ago))
@@ -833,22 +835,72 @@ class StartPlaceTest(unittest.TestCase):
         # own meanwhile, so they stay)
         self.assertEqual(mtarchive.keep_snapshots_once(), [])
         self.assertLess(time.time() - os.path.getmtime(paths[0]), mtarchive.SNAPSHOT_KEEP_S)
-        other = mtarchive.write_snapshot(self.root, "binding", b'{"format": 1, "archives": {}}')
+        other = mtarchive.write_snapshot(self.root, "binding", b'{"format": 1, "archives": {}}',
+                                         mtarchive.launch_token())
         self.assertNotIn(other, paths)
         self.assertEqual([Path(p).read_bytes() for p in paths], data, "pruned under a running server")
         # (a snapshot a run no longer keeps, untouched that long, goes; one of a live run removed by hand meanwhile is
         # written again by its keeper)
-        mtarchive.keep_snapshots({})
+        mtarchive.keep_snapshots({}, thread=False)
         os.utime(paths[0], (long_ago, long_ago))
-        mtarchive.write_snapshot(self.root, "binding", b'{"format": 1, "archives": {}}')
+        mtarchive.write_snapshot(self.root, "binding", b'{"format": 1, "archives": {}}', mtarchive.launch_token())
         self.assertFalse(os.path.exists(paths[0]))
-        mtarchive.keep_snapshots(dict(zip(paths, data)))
+        mtarchive.keep_snapshots(dict(zip(paths, data)), thread=False)
         self.assertEqual(mtarchive.keep_snapshots_once(), [paths[0]])
         self.assertEqual(Path(paths[0]).read_bytes(), data[0])
 
+    def test_launches_never_share_a_snapshot_file(self):
+        """Codex r205j P1: two launches with the same bytes write files of their own, so one launch's prune of an old
+        file can never take a file another launch has adopted (no byte-identical reuse), and a live launch's own,
+        touched, is never old enough to be pruned."""
+        data = b'{"format": 1, "archives": {}}'
+        dead = mtarchive.write_snapshot(self.root, "binding", data, mtarchive.launch_token())
+        long_ago = time.time() - 40 * 86400.0
+        os.utime(dead, (long_ago, long_ago))        # (an ended launch's, untouched for 40 days)
+        b = mtarchive.write_snapshot(self.root, "binding", data, mtarchive.launch_token())
+        self.assertNotEqual(b, dead, "launch B adopted an old file of the same bytes")
+        self.assertFalse(os.path.exists(dead), "B's prune took the ended launch's file")
+        os.utime(b, (long_ago + 86400.0, long_ago + 86400.0))      # (B older still than the keep, but alive:)
+        mtarchive.keep_snapshots({b: data}, thread=False)
+        mtarchive.keep_snapshots_once()                             # (... its keeper touched it)
+        a = mtarchive.write_snapshot(self.root, "binding", data, mtarchive.launch_token())
+        self.assertNotEqual(a, b)
+        self.assertEqual(Path(b).read_bytes(), data, "launch A's prune took live launch B's file")
+
+    def test_keeper_writes_again_a_file_gone_between_read_and_touch(self):
+        """Codex r205j P1: a snapshot that vanishes at the keeper's touch is written again in the same pass (its
+        error not swallowed until the next one)."""
+        data = b'{"format": 1, "archives": {}}'
+        path = mtarchive.write_snapshot(self.root, "binding", data, mtarchive.launch_token())
+        mtarchive.keep_snapshots({path: data}, thread=False)
+        real = os.utime
+
+        def vanish(p, *a, **kw):
+            if p == path and os.path.exists(p):
+                os.remove(p)
+            return real(p, *a, **kw)
+        with mock.patch.object(os, "utime", vanish), self.assertLogs(mtarchive.log, "WARNING"):
+            self.assertEqual(mtarchive.keep_snapshots_once(), [path])
+        self.assertEqual(Path(path).read_bytes(), data)
+
+    def test_keeper_thread_start_failure_is_tried_again(self):
+        """Codex r205j nit: a keeper thread that cannot start leaves nothing registered, so the next call starts one;
+        stop_keeper stops it."""
+        import threading
+        with mock.patch.object(threading.Thread, "start", side_effect=RuntimeError("can't start new thread")), \
+                self.assertLogs(mtarchive.log, "WARNING"):
+            mtarchive.keep_snapshots({"x": b"y"})
+        self.assertEqual(mtarchive._keeper, [])
+        mtarchive.keep_snapshots({"x": b"y"})
+        self.assertEqual(len(mtarchive._keeper), 1)
+        t = mtarchive._keeper[0][0]
+        mtarchive.stop_keeper()
+        self.assertFalse(t.is_alive())
+        self.assertEqual((mtarchive._keeper, mtarchive._KEPT), ([], {}))
+
     def test_run_keep_names_the_snapshot_folder(self):
         import cache as cachemod
-        folder = os.path.dirname(mtarchive.write_snapshot(self.root, "binding", b"{}"))
+        folder = os.path.dirname(mtarchive.write_snapshot(self.root, "binding", b"{}", mtarchive.launch_token()))
         rel = os.path.relpath(folder, self.tmp.name).replace(os.sep, "/") + "/"
         self.assertIn(rel, cachemod.RUN_KEEP)
 

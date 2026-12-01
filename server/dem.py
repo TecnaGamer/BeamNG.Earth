@@ -324,8 +324,9 @@ def start_endpoint_session(cache_dir, fetcher, offline=False, start=None, env=No
     all made after it and never change (a place reached later, a binding published meanwhile: the next start's).
     Anything unknown (no start place, no file list, no binding to be read now, offline) is no: a pinned session as
     before, so a blip never moves a start's keys. Its reads share one deadline, START_DEADLINE_S (CDN and
-    Mapterhorn, binding and list; Codex r205g #3: the launcher waits launcher.SERVER_START_S for the server); past it
-    the answer is unknown, a pinned session, logged.
+    Mapterhorn, binding and list; Codex r205g #3: the launcher waits launcher.SERVER_START_S for the server); a read
+    it cuts short is a failed refresh (an older copy kept, on which the choice may rest, endpoint included), and with
+    no older copy the answer is unknown, a pinned session, logged.
 
     One snapshot (Codex r205h P1-1): env (earthd: os.environ, before the workers start) gets
     mtarchive.START_BINDINGS_ENV / START_LIST_ENV, the paths of the exact bytes of the binding and the file list the
@@ -338,8 +339,10 @@ def start_endpoint_session(cache_dir, fetcher, offline=False, start=None, env=No
     Each snapshot is published as soon as it is saved (Codex r205i P1-2): the deadline passing while the list is read
     keeps the binding's snapshot in env (the workers read what the start read, the choice unknown: pinned), and a
     refresh the deadline cuts short keeps the older copy on disk as any failed refresh does (stale-if-error: it is the
-    run's snapshot then). The main process keeps the published snapshots alive for the run (mtarchive.keep_snapshots:
-    no start's prune removes them; the cache never evicts them, cache.RUN_KEEP)."""
+    run's snapshot then). The snapshot files are this start's own (mtarchive.launch_token in their names; Codex r205j
+    P1: never another launch's file, so another start's prune cannot take one it adopted) and the main process keeps
+    them alive for the run (mtarchive.keep_snapshots: no start's prune removes them; the cache never evicts them,
+    cache.RUN_KEEP)."""
     if env is not None:
         env.pop(mtarchive.START_BINDINGS_ENV, None)
         env.pop(mtarchive.START_LIST_ENV, None)
@@ -369,11 +372,12 @@ def _start_endpoint_session(cache_dir, fetcher, offline, start, env, snaps):
     if bindings is None:
         return False, None
     kept = ["binding"] if bkept else []
+    token = mtarchive.launch_token()    # (this start's own snapshot files, never another launch's: Codex r205j P1)
 
     def snapshot(var, kind, data):
         if env is None:
             return True
-        path = mtarchive.write_snapshot(cache_dir, kind, data)
+        path = mtarchive.write_snapshot(cache_dir, kind, data, token)
         if path is None:
             log.warning("elevation: the start's %s could not be kept for the run (%s): its workers read it as "
                         "before", kind, mtarchive.START_BINDINGS_ENV if kind == "binding" else mtarchive.START_LIST_ENV)

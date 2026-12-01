@@ -78,7 +78,7 @@ BIND_RETRY_S = 600.0
 # the next archives over: a zoom-6 tile is hundreds of km, and a bound start beside an unbound archive stays pinned.
 START_REACH_M = 25000.0
 # The run's snapshot of the metadata the start's choice read (Codex r205h P1-1): earthd's start writes the exact bytes
-# of the binding and of the file list it decided on (write_snapshot: content-named files under <root>/start/) and puts
+# of the binding and of the file list it decided on (write_snapshot: its own files under <root>/start/) and puts
 # their paths in these variables before any worker starts; every process of the run (they inherit them) then reads
 # those files (run_snapshot) and never refreshes either for the rest of the run, so no worker can find newer metadata
 # than the choice used. A file the start did not read (no start place: the list) has no variable and is refreshed as
@@ -273,29 +273,33 @@ def run_snapshot(env):
     return data
 
 
-def write_snapshot(dem_dir, kind, data):
-    """The path of a run snapshot holding the bytes data (<root>/start/<kind>-<sha256>.json, written once per content,
-    touched at each start that uses it), or None when it cannot be written (the run then has none: its workers read
-    as before and the start's choice is the one it makes without data, a pinned session). Snapshots untouched for
-    SNAPSHOT_KEEP_S go (no start used them and no live run keeps them, keep_snapshots)."""
+def launch_token():
+    """A token of this launch for its snapshots' names (write_snapshot): the process, the clock and 8 random bytes."""
+    return f"{os.getpid()}-{time.time_ns()}-{os.urandom(8).hex()}"
+
+
+def write_snapshot(dem_dir, kind, data, token):
+    """The path of a run snapshot holding the bytes data (<root>/start/<kind>-<token>.json: token, launch_token, is the
+    launch's own, so no launch ever adopts another's file, whatever its bytes; Codex r205j P1), or None when it cannot
+    be written (the run then has none: its workers read as before and the start's choice is the one it makes without
+    data, a pinned session). Other snapshots untouched for SNAPSHOT_KEEP_S go: no live launch's is ever that old (its
+    keeper touches them, keep_snapshots), and the age is the one of the stat made just before the unlink."""
     folder = os.path.join(dem_dir, "mtarchive", NAMESPACE, "start")
-    path = os.path.join(folder, f"{kind}-{hashlib.sha256(data).hexdigest()[:32]}.json")
-    if _read(path) == data:
-        try:
-            os.utime(path)
-        except OSError:
-            pass
-    elif not _write(path, data) or _read(path) != data:
+    path = os.path.join(folder, f"{kind}-{token}.json")
+    if not _write(path, data) or _read(path) != data:
         return None
     try:
         names = os.listdir(folder)
     except OSError:
         names = ()
-    now = time.time()
+    with _KEPT_LOCK:
+        mine = set(_KEPT)
     for n in names:
         p = os.path.join(folder, n)
+        if p == path or p in mine:
+            continue
         try:
-            if p != path and now - os.path.getmtime(p) > SNAPSHOT_KEEP_S:
+            if time.time() - os.stat(p).st_mtime >= SNAPSHOT_KEEP_S:
                 os.remove(p)
         except OSError:
             continue
@@ -304,45 +308,71 @@ def write_snapshot(dem_dir, kind, data):
 
 _KEPT = {}                      # this run's snapshots (keep_snapshots): {path: bytes}
 _KEPT_LOCK = threading.Lock()
-_keeper = []
+_keeper = []                    # [(thread, stop event)] while the keeper runs
+_kept_warned = set()
 
 
-def keep_snapshots(snaps):
+def keep_snapshots(snaps, thread=True):
     """earthd's main process, the run's snapshots published ({path: bytes}, replacing any earlier run's in this
-    process): kept alive for the whole run by a daemon thread (keep_snapshots_once every SNAPSHOT_TOUCH_S)."""
+    process): kept alive for the whole run by a daemon thread (keep_snapshots_once every SNAPSHOT_TOUCH_S; thread
+    False, tests: registered only, the test calls keep_snapshots_once itself)."""
     with _KEPT_LOCK:
         _KEPT.clear()
         _KEPT.update(snaps)
-        if snaps and not _keeper:
-            t = threading.Thread(target=_keep_loop, name="mtarchive-snapshots", daemon=True)
-            _keeper.append(t)
+        if not snaps or _keeper or not thread:
+            return
+        stop = threading.Event()
+        t = threading.Thread(target=_keep_loop, args=(stop,), name="mtarchive-snapshots", daemon=True)
+        try:
             t.start()
+        except RuntimeError as e:   # (no thread to be had: the next call tries again)
+            log.warning("mtarchive: the run's metadata snapshots not kept alive (%s)", e)
+            return
+        _keeper.append((t, stop))
 
 
-def _keep_loop():
-    while True:
-        time.sleep(SNAPSHOT_TOUCH_S)
+def stop_keeper():
+    """Stop the keeper thread and forget the run's snapshots (tests; a server that returns in-process)."""
+    with _KEPT_LOCK:
+        _KEPT.clear()
+        keeper = list(_keeper)
+        _keeper.clear()
+    for t, stop in keeper:
+        stop.set()
+        t.join()
+
+
+def _keep_loop(stop):
+    while not stop.wait(SNAPSHOT_TOUCH_S):
         try:
             keep_snapshots_once()
         except Exception as e:      # (never ends the thread)
-            log.debug("mtarchive: snapshot keeper: %s", e)
+            log.warning("mtarchive: snapshot keeper: %s", e)
 
 
 def keep_snapshots_once():
     """Touch each of this run's snapshots (so no start's prune, SNAPSHOT_KEEP_S, removes it while the run lives) and
-    write one that is gone or changed again from the bytes the start read. -> the paths written again."""
+    write one that is gone or not its bytes again from the bytes the start read (logged once per file; a write that
+    fails is tried again at once, then logged and left to the next pass). -> the paths written again."""
     with _KEPT_LOCK:
         snaps = dict(_KEPT)
     again = []
     for path, data in snaps.items():
-        if _read(path) == data:
-            try:
-                os.utime(path)
-            except OSError:
-                pass
-        elif _write(path, data):
-            again.append(path)
+        try:
+            os.utime(path)
+            ok = _read(path) == data        # (after the touch: a file gone between the two is written below)
+        except OSError:
+            ok = False
+        if ok:
+            continue
+        if path not in _kept_warned:
+            _kept_warned.add(path)
             log.warning("mtarchive: the run's metadata snapshot %s was gone: written again", path)
+        if _write(path, data) or _write(path, data):
+            again.append(path)
+        else:
+            log.warning("mtarchive: the run's metadata snapshot %s could not be written again: tried at the next "
+                        "pass", path)
     return again
 
 
