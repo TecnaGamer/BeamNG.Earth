@@ -2526,7 +2526,7 @@ def beammp_install(user_dir, dd, ask=None):
         answer = ask(question + t("launcher.multiplayer.installChoices"))
     except (EOFError, OSError):
         return None                         # (no console to ask in: asked next time)
-    answer = (answer or "").strip().lower()
+    answer = (answer or "").strip().casefold()
     if answer in ("h", "have", "have it", "have it already"):
         # (a player's own launcher in a folder of their own: they did not want a second one, Discord 2026-10-24)
         exe = apppaths.ask_path(t("launcher.multiplayer.pickLauncher", program=bmplaunch.EXE), "file",
@@ -2541,7 +2541,8 @@ def beammp_install(user_dir, dd, ask=None):
         say("  Not installed, and not asked again. To use multiplayer later, turn on \"Start BeamMP with BeamNG.Earth\"")
         say("  in the game: Pause menu, Mods, BeamNG.Earth.")
         return None
-    if answer in ("n", "no"):
+    # A translated refusal or any other unrecognized input must leave setup untouched.
+    if answer not in ("y", "yes", "ja", "s", "sí", "oui", "はい", "예", "tak", "sim", "да", "是"):
         say(t("launcher.multiplayer.skipInstall"))
         return None
     import install

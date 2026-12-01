@@ -10,6 +10,8 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 from localization import Translator, configure, _system_locale
 from apppaths import ask_path
+import bmplaunch
+import launcher
 
 spec = importlib.util.spec_from_file_location("check_locales", ROOT / "tools/check_locales.py")
 check_locales = importlib.util.module_from_spec(spec)
@@ -102,6 +104,68 @@ class LocalizationTests(unittest.TestCase):
             self.assertTrue(any("duplicate key" in issue for issue in check_locales.report(root)["issues"]))
             (root / "pl-PL.json").write_text("{", encoding="utf8")
             self.assertEqual(Translator("pl", root).t("launcher.test"), "Hello —")
+
+
+class BeamMPConsentTests(unittest.TestCase):
+    def setUp(self):
+        self.addCleanup(configure, "en")
+        for module, name in ((bmplaunch, "download"), (bmplaunch, "build_linux"),
+                             (bmplaunch, "set_on_launch"), (launcher, "say")):
+            patcher = patch.object(module, name)
+            setattr(self, name, patcher.start())
+            self.addCleanup(patcher.stop)
+
+    def ask(self, tag, answer, windows):
+        configure(tag)
+        question = Mock(side_effect=answer) if isinstance(answer, Exception) else Mock(return_value=answer)
+        with patch.object(launcher, "IS_WIN", windows):
+            return launcher.beammp_install("profile", "launcher-data", ask=question)
+
+    def test_explicit_affirmatives_on_windows_and_linux(self):
+        manifest = json.loads((check_locales.CATALOGS / "catalogs.json").read_text(encoding="utf-8"))
+        for tag in manifest:
+            prompt = Translator(tag).t("launcher.multiplayer.installChoices")
+            yes = prompt.split("[Y]", 1)[1].split("/", 1)[0].strip()
+            if tag == "en":
+                yes = "y" + yes
+            answers = ["y", "yes", yes]
+            if tag in ("pt-BR", "pt-PT"):
+                answers += ["s", "  SIM  "]
+            for answer in answers:
+                for windows in (True, False):
+                    with self.subTest(tag=tag, answer=answer, windows=windows):
+                        self.download.reset_mock()
+                        self.build_linux.reset_mock()
+                        install = self.download if windows else self.build_linux
+                        other = self.build_linux if windows else self.download
+                        self.assertIs(self.ask(tag, answer, windows), install.return_value)
+                        install.assert_called_once()
+                        other.assert_not_called()
+
+    def test_every_localized_no_and_unknown_answers_skip_installation(self):
+        manifest = json.loads((check_locales.CATALOGS / "catalogs.json").read_text(encoding="utf-8"))
+        for tag in manifest:
+            prompt = Translator(tag).t("launcher.multiplayer.installChoices")
+            negative = prompt.split("[N]", 1)[1].split("/", 1)[0].strip()
+            if tag == "en":
+                negative = "n" + negative
+            for answer in ("n", "no", negative, negative.upper(), f"  {negative.upper()}  ", negative.lower(),
+                           "", "   ", "maybe", EOFError()):
+                for windows in (True, False):
+                    with self.subTest(tag=tag, answer=answer, windows=windows):
+                        self.assertIsNone(self.ask(tag, answer, windows))
+                        self.download.assert_not_called()
+                        self.build_linux.assert_not_called()
+        self.set_on_launch.assert_not_called()
+
+    def test_can_disable_future_prompts_or_choose_an_existing_launcher(self):
+        self.assertIsNone(self.ask("en", " D ", True))
+        self.set_on_launch.assert_called_once_with("profile", False)
+        with patch.object(launcher.apppaths, "ask_path", return_value="existing-launcher") as pick:
+            self.assertEqual(self.ask("en", " H ", False), "existing-launcher")
+            pick.assert_called_once()
+        self.download.assert_not_called()
+        self.build_linux.assert_not_called()
 
 
 if __name__ == "__main__":
