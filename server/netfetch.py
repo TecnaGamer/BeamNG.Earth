@@ -682,6 +682,11 @@ class BadResponse(FetchFailed):
     """A 200 that is not the data (an HTML error page from a tile host)."""
 
 
+class HtmlPage(BadResponse):
+    """A 2xx answer that is an HTML page where a binary policy's host should send data (_classify): the host answered,
+    with no file at that address (a CDN's fallback page; tq187: mtarchive.endpoint_session reads it as no binding)."""
+
+
 class TooLarge(BadResponse):
     """A body past the caller's max_bytes (Fetcher.get), on the wire or decoded: not read further, not asked again."""
 
@@ -2086,7 +2091,7 @@ class Fetcher:
             head = (body or b"")[:64].lstrip().lower()
             if p.binary and ("text/html" in ctype or head.startswith((b"<!doctype html", b"<html"))):
                 self._failed(h)
-                return BadResponse(f"{url}: an HTML page instead of data", url, h.name, status=status)
+                return HtmlPage(f"{url}: an HTML page instead of data", url, h.name, status=status)
             if p.slow_ms is not None and elapsed * 1000 > p.slow_ms:
                 self._failed(h)
             else:

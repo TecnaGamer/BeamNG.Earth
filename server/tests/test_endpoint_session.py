@@ -68,6 +68,24 @@ class StandinTest(unittest.TestCase):
                         reader._load_tile(key)
 
 
+class ArchivesOffTest(unittest.TestCase):
+    def test_endpoint_session_asks_no_archive_or_mirror(self):
+        # (tq187 review: a mirror's 412 faulted builds the endpoint answered, and a binding published mid-session would
+        # have changed the source halfway: no Archives at all in an endpoint session)
+        import types
+        made = []
+        ef = types.SimpleNamespace(VERSION=10 ** 6)
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(demmod, "ARCHIVES", True), \
+                mock.patch.object(demmod.fast, "AVAILABLE", True), mock.patch.object(demmod.fast, "_ef", ef), \
+                mock.patch.object(demmod.mtarchive, "Archives", side_effect=lambda *a: made.append(a) or object()):
+            with _session(False):
+                self.assertIsNotNone(demmod.Dem(root, fetcher=FakeFetcher()).archives)
+            n = len(made)
+            with _session(True):
+                self.assertIsNone(demmod.Dem(root, fetcher=FakeFetcher()).archives)
+            self.assertEqual(len(made), n)
+
+
 class KeysTest(unittest.TestCase):
     def test_switch_moves_every_key_and_is_frozen(self):
         env = {k: v for k, v in os.environ.items() if k != revisit.ENDPOINT_ENV}
@@ -140,6 +158,23 @@ class DecideTest(unittest.TestCase):
     def test_passing_failure_or_offline_keeps_the_pinned_keys(self):
         self.assertFalse(self.decide(netfetch.HostUnavailable("down"))[0])
         self.assertFalse(self.decide(netfetch.NotFound("404"), offline=True)[0])
+
+    def test_production_cdn_html_page_is_an_endpoint_session(self):
+        # (tq187 review: the production CDN answers a missing file with HTTP 200 and an HTML page; the CDN host's
+        # binary policy makes that an error before any parse, which the start took for a passing failure. Through the
+        # production fetcher and policies, BINDINGS_URL unset: the CDN's own address)
+        from test_netfetch import FakeTransport
+        tr = FakeTransport(script={r"archives\.json": [(200, {"content-type": "text/html"},
+                                                         b"<!DOCTYPE html><html><body>app</body></html>", 0.0)]})
+        f = netfetch.Fetcher(transport=tr, sleep=lambda s: None)
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(mtarchive, "BINDINGS_URL", None):
+            self.assertTrue(mtarchive.endpoint_session(root, f))
+        self.assertEqual(len(tr.calls), 1)
+        self.assertIn("/dem/mapterhorn/archives.json", tr.calls[0][1])
+        tr = FakeTransport(script={r"archives\.json": [(503, {}, b"", 0.0)]})
+        f = netfetch.Fetcher(transport=tr, sleep=lambda s: None)
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(mtarchive, "BINDINGS_URL", None):
+            self.assertFalse(mtarchive.endpoint_session(root, f))       # (a host in trouble: pinned, as before)
 
     def test_archives_off_is_an_endpoint_session(self):
         with mock.patch.object(mtarchive, "ON", False):

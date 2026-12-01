@@ -172,6 +172,11 @@ def endpoint_session(dem_dir, fetcher, offline=False):
         doc = bindings_of(body)
     except netfetch.NotFound:
         return True
+    except netfetch.HtmlPage:
+        # (the production CDN answers a file it does not have with HTTP 200 and an HTML page, which the CDN host's
+        # binary policy raises before any parse: no binding there, as a 404; tq187 review. A captive portal's page
+        # reads the same: that start is an endpoint session too, its keys apart, nothing pinned mixed in)
+        return True
     except ValueError:
         return True
     except (netfetch.FetchError, OSError):

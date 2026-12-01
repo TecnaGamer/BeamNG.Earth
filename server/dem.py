@@ -418,9 +418,13 @@ class Dem:
         # zoom 13 and deeper from Mapterhorn's regional archives (mtarchive.py), the endpoint only when they cannot
         # be read
         self._arch_bad_since = None     # (monotonic: the first archive read since the last one that answered)
+        # (none in an endpoint session, revisit.endpoint_session: no archive or mirror is asked for the whole start, so a
+        # mirror's 412 never faults a build that the endpoint answered, and a binding published meanwhile never changes
+        # a session's source halfway; tq187 review)
         self.archives = (mtarchive.Archives(cache_dir, self.fetcher, self._archive_items)
                          if ARCHIVES and fast.AVAILABLE and fast._ef is not None
-                         and getattr(fast._ef, "VERSION", 0) >= mtarchive.NATIVE else None)
+                         and getattr(fast._ef, "VERSION", 0) >= mtarchive.NATIVE and not revisit.endpoint_session()
+                         else None)
         import multiprocessing
         if SINGLE_FLIGHT and multiprocessing.current_process().name == "MainProcess":
             self._prune_locks()
