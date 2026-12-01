@@ -60,6 +60,7 @@ FEATURES = (
     ("expSurfaceOverlay", {"BNE_SURFACE_V2": "on"}, None),                # roadsurf: the second surface layer (P1c)
     ("expNewSidewalks", {"BNE_SIDEWALK_V2": "on"}, None),                 # sidewalks_v2: town sidewalks (P1d, S5)
     ("expEuScenery", {"BNE_EU_ROAD_DETAILS": "on", "BNE_FR_ROADS": "on", "BNE_FR_HOUSES": "on"}, None),
+    ("standalonePaths", {"BNE_STANDALONE_PATHS": "on"}, None),
     ("expDropRails", {"BNE_DROP_RAILS": "on"}, None),                     # droprails.enabled
     ("halfStreetLamps", {"BNE_HALF_STREET_LAMPS": "on"}, None),
     ("osmPedestrianLighting", {"BNE_PEDESTRIAN_LIGHTING": "on"}, None),
@@ -93,7 +94,7 @@ FEATURES = (
     ("expLeafCycle", {"BNE_LEAF_CYCLE": "on"}, "expWinter"),              # leafcycle.ON: the trees' leaf cycle (not a key)
     # local weather S1 (snowfield.py): the snow on the ground per 0.25-degree cell by height and aspect, with the
     # satellites' observed snow cover (not a key: the snow photos are keyed by their tables, snowcover.key_parts)
-    ("expLocalSnow", {"BNE_LOCAL_WEATHER": "snowfield"}, "expWinter"),
+    ("expLocalSnow", {"BNE_LOCAL_WEATHER": "snowfield=om"}, "expWinter"),
     # the local road state L1 (roadstate.py): the road skins' snow and the mesh roads' wet look per road geotile, by
     # the tile's own height and aspect (not a key: each skin's levels are in its own key, snowroad.skin_key)
     ("expLocalRoadState", {"BNE_ROAD_STATE": "local"}, "expWinter"),

@@ -391,7 +391,8 @@ def all_source_id(here):
 # its workers start, so every worker's keys held the cache folder's path and whether telemetry was on; the telemetry
 # switch itself; the lidar's wait (a complete item is the same however long it waited). None may keep two computers'
 # keys apart (decisions.py: items built on the project's machine are found under the player's own keys).
-NOT_SWITCHES = ("BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
+NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
+                "BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
@@ -421,7 +422,7 @@ NOT_SWITCHES = ("BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_
                 "BNE_AIRTRAFFIC_TEST",
                 # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by
                 # their tables as W2's, snowcover.key_parts with the S1 tables' own marker)
-                "BNE_LOCAL_WEATHER",
+                "BNE_LOCAL_WEATHER", "BNGE_SNOWPACK",
                 # (the local road state L1, roadstate.py, and its dev-only synthetic fields: a skin's winter part is
                 # in its own key, every level it read, snowroad.skin_key; nothing else reads them)
                 "BNE_ROAD_STATE", "BNE_RS_FIELD")
@@ -465,7 +466,8 @@ def switch_on(name, log=None):
 # Switches keyed only when off, and then as "off" whatever its spelling ("OFF", " 0 ", "false"): BNE_GEN_GROUND
 # (genground.py, its OFF_VALUES the same): the generated ground is the default since 2026-11-27, so unset and every
 # other value ("on", "1", "enabled") are the default's keys, and the settings page's Aerial photos one namespace.
-KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false")}
+KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
+                  "BNE_DECK_PIECES": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
@@ -775,6 +777,7 @@ _switches = []
 # (the static guard), and the portcheck corpus's plans and facts byte-identical with it on (build.py, plancmp, factcmp).
 # A change that makes one of these reach the plans or facts must take it off this list in the same commit.
 PLAN_NEUTRAL = {
+    "BNE_DECK_PIECES": "roads.write_tile: partitions the finished bridge mesh for collision, after planning",
     "BNE_ROADSIGNS": "roadsigns.ON: the sign tiles' road signs (signstream), never the roads layer, plans or facts",
     "BNE_NL_ROADSIGNS": "roadsigns.NL_ON: the Dutch sign system in the sign tiles (roadsigns.system), as above",
     "BNE_WATERTIGHT": "shells.ON: closed collision / building / deck meshes (cdae, buildings, roadmesh): tiles only",

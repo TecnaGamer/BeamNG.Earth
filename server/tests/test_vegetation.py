@@ -578,7 +578,7 @@ class DemFailedTest(unittest.TestCase):
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             v = veg.Vegetation(None, cache_dir=tmp)
-            v._path = lambda x, y: os.path.join(tmp, f"{x}_{y}.npz")
+            v._path = lambda x, y, namespace=None: os.path.join(tmp, f"{x}_{y}.npz")
 
             def build(x, y, fail):
                 v._tl.dem_failed = fail
@@ -723,12 +723,12 @@ class WarmTest(unittest.TestCase):
         from unittest import mock
         with tempfile.TemporaryDirectory() as tmp:
             v = veg.Vegetation(None, cache_dir=tmp)
-            v._path = lambda x, y: os.path.join(tmp, f"{x}_{y}.npz")
+            v._path = lambda x, y, namespace=None: os.path.join(tmp, f"{x}_{y}.npz")
             built = []
 
-            def load(x, y):
+            def load(x, y, namespace):
                 built.append((x, y))
-                open(v._path(x, y), "wb").close()
+                open(v._path(x, y, namespace), "wb").close()
                 return veg.Items(*(np.zeros(0) for _ in range(9))), True
             v._load = load
             checks, threads, real = collections.Counter(), set(), os.path.exists

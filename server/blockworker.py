@@ -20,6 +20,7 @@ import collections
 import json
 import math
 import logging
+import multiprocessing
 import os
 import queue
 import sys
@@ -427,7 +428,9 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     except (OSError, AttributeError):
         pass
     serverlog.configure(log_level)
-    threading.Thread(target=_watch_parent, args=(os.getppid(),), daemon=True, name="parent-watch").start()
+    ppid = _parent_pid()
+    if ppid:
+        threading.Thread(target=_watch_parent, args=(ppid,), daemon=True, name="parent-watch").start()
     budget.apply()              # (this process's caches: smaller on a small machine)
     if os.environ.get("BNGE_TRACEMALLOC"):      # debug: this worker's memory (earthd's trace_mem)
         _trace_memory()
@@ -548,6 +551,20 @@ def _watch_parent(ppid):
             time.sleep(PARENT_POLL_S)
     serverlog.shutdown()
     os._exit(0)
+
+
+def _parent_pid():
+    """The server's process id, None where it cannot be known. Windows: multiprocessing's record of the process that
+    started this one (the parent wrote its own id), not os.getppid(): CPython makes that of PssCaptureSnapshot, which
+    Wine does not have, so under Wine / CrossOver the call killed the worker at once (GitHub #1389). A process that
+    multiprocessing did not start still asks os.getppid(), so its parent guard keeps working there."""
+    if os.name == "nt":
+        parent = multiprocessing.parent_process()
+        if parent is not None:
+            return parent.pid
+        # Not a multiprocessing child (a server or test that started this process itself): only os.getppid() knows
+        # the parent. Real Windows has PssCaptureSnapshot; under Wine this path is not reached by the block pools.
+    return os.getppid()
 
 
 def _wait_process(pid):
@@ -2401,6 +2418,9 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
             oil_wells = [r for r, hit in zip(oil_wells, bands.points([r[:2] for r in oil_wells])) if not hit]
         if turbine_rows:
             turbine_rows = [r for r, hit in zip(turbine_rows, bands.points([(r["x"], r["y"]) for r in turbine_rows])) if not hit]
+    import standalonepaths
+    surface_parts = standalonepaths.surface_parts(path_parts) if path_parts is not None and standalonepaths.enabled() else None
+    props = standalonepaths.finish_props(props, frame, box, cells, urban, _s.widths, path_parts=surface_parts)
     P.bld, P.props, P.wires, P.park, P.fuel, P.fuel_pads = bld, props, wires, park, fuel, fuel_pads
     P.fuel_tried = fuel_tried
     P.guardrail_rows, P.garage_sound, P.wells = guardrail_rows, garage_sound, oil_wells
@@ -2530,9 +2550,9 @@ def geo_names(key, aid=None):
     return out
 
 
-def _shape_info(path, pos, what, data=None):
+def _shape_info(path, pos, what, data=None, pivot=None):
     """{shape, pos, pivot, relief, col} of a written content shape (earthfast.cdae_zstats: pivot the median height of
-    its vertices in the tile's frame, relief the farthest one from it)."""
+    its vertices in the tile's frame unless supplied, relief the farthest one from that pivot)."""
     import fast
     import geotiles
     fast.require(geotiles.NEED_CONTENT, "cdae_zstats")
@@ -2542,7 +2562,7 @@ def _shape_info(path, pos, what, data=None):
             data = f.read()
     n, med, lo, hi = fast._ef.cdae_zstats(data)
     oz = float(pos[2])
-    piv = oz + float(med) if n else oz
+    piv = pivot if pivot is not None else (oz + float(med) if n else oz)
     rel = max(abs(oz + float(hi) - piv), abs(piv - oz - float(lo))) if n else 0.0
     info = {"pivot": round(piv, 3), "relief": round(rel, 3)}
     if content or what.startswith("cliff") or what in GEO_COLLIDING:
@@ -2603,7 +2623,10 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
             dst = names[what]
             with open(src, "rb") as fh:
                 shape = fh.read()
-            info = _shape_info(src, e["pos"], what, shape)
+            # Pieces follow the drawn deck's rigid placement. Their own z range
+            # determines whether that placement needs an exact variant.
+            pivot = parts["deck"]["pivot"] if what.startswith("deckCol") else None
+            info = _shape_info(src, e["pos"], what, shape, pivot)
             _write_bytes(os.path.join(out_dir, dst), shape)
             e["shape"] = f"{vfs_dir}/{dst}"
             e.update(info)
@@ -2622,7 +2645,8 @@ def _write_geo_content(out_dir, vfs_dir, tile, P):
         lean = "bldcol" in parts
         import cliffscene
         for what, info in parts.items():
-            info["col"] = what in GEO_COLLIDING or cliffscene.is_collision(what) or (what.startswith("bld") and not lean)
+            info["col"] = (what in GEO_COLLIDING or what.startswith("deckCol") or cliffscene.is_collision(what)
+                           or (what.startswith("bld") and not lean))
         import roadsys
         if roadsys.STRUCTURES and "deck" in parts:
             # (its ends hand over to each anchor's own terrain lattice: always its variant for the anchor, never the base
@@ -3465,24 +3489,10 @@ def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=N
             names.index(roadmeshmod.DECK_SIDE) if roadsmod.MOUTH_HANDOVER and roadmeshmod.DECK_SIDE in names else None)
     if not meshes or tops == (None, None):
         return None
-    P, UV, T, M = [], [], [], []
-    nv = 0
-    for m in meshes:
-        a = cdae.mesh_arrays(m)
-        v = np.asarray(a["verts"], np.float64)
-        tv = np.asarray(a["tverts"], np.float64)
-        if len(tv) != len(v):
-            return None
-        idx = np.asarray(a["indices"], np.int64)
-        for start, count, flags in np.asarray(a["primitives"]).reshape(-1, 3):
-            tri = idx[start:start + count].reshape(-1, 3)[:, ::-1]      # (stored clockwise: cdae's convention)
-            T.append(tri + nv)
-            M.append(np.full(len(tri), int(flags) & cdae.PRIM_MATERIAL_MASK, np.int64))
-        P.append(v)
-        UV.append(np.column_stack((tv[:, 0], 1.0 - tv[:, 1])))
-        nv += len(v)
-    P, UV = np.vstack(P), np.vstack(UV)
-    T, M = np.vstack(T), np.concatenate(M)
+    geometry = cdae.drawn_triangles(meshes)
+    if geometry is None:
+        return None
+    P, UV, T, M = geometry
     rot, off, _c = geotiles.placement(tile.frame, frame, (0.0, 0.0, piv))
     W = dnp.matmul(P + np.asarray(pos, np.float64), rot.T) + off
     x0, y0 = float(W[:, 0].min()), float(W[:, 1].min())

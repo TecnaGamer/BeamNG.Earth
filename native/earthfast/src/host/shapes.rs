@@ -195,9 +195,17 @@ pub(super) fn prepare_shapes(
         let k = py.import("geotiles")?.call_method1("key", (x, y))?;
         let names = py.import("blockworker")?.getattr("geo_names")?;
         let exact = res.call_method1("get", ("exact",))?;
-        if res.call_method1("get", ("content",))?.is_truthy()? {
+        let content = res.call_method1("get", ("content",))?;
+        if content.is_truthy()? {
+            let parts = content.get_item(2)?.call_method1("get", ("parts",))?;
             for (what, name) in names.call1((&k,))?.cast::<PyDict>()? {
                 // A late build may still send base content without its previous anchor's exact parts.
+                // Only prepare pieces actually delivered to this connection.
+                if what.extract::<&str>()?.starts_with("deckCol")
+                    && (parts.is_none() || !parts.contains(&what)?)
+                {
+                    continue;
+                }
                 if !what.eq("inputs")? && !what.eq("json")? {
                     stage(&name)?;
                 }

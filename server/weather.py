@@ -4,12 +4,11 @@ docs/research/2026-10-10-weather-probe-results.md).
 
 Open-Meteo (https://open-meteo.com/en/docs) is keyless and free for non-commercial use (< 600
 calls/min, 10,000/day); its data are CC BY 4.0, so every place that shows them carries CREDIT
-(Server.attribution). One GET per fetch through netfetch (kind "background": 1 at a time, at most
-one per 10 s, a hard cap of 500 requests = 1,000 calls a day; the project User-Agent, no personal
-data). Its
-`current` block is 15-minutely (`interval` 900 s): precipitation, rain, showers and snowfall are
-sums over that interval, so a rate per hour is value * 3600 / interval. `timezone=auto` adds the
-real UTC offset of the place (the mod's clock uses it instead of its longitude guess).
+(Server.attribution). Each fetch uses one background GET through netfetch (one at a time, token
+bucket at 0.25/s with burst 4, daily caps of 1,000 soft and 1,500 hard requests). Requests use the
+project User-Agent without personal details. The `current` block is 15-minutely (`interval` 900 s):
+precipitation, rain, showers and snowfall are sums over that interval, so a rate per hour is
+value * 3600 / interval. `timezone=auto` adds the place's real UTC offset for the mod's clock.
 
 Per connection (Tracker): fetch at the player's lat/lon when there is no weather yet, every
 REFRESH_S, or once the player moved REFETCH_M from the last fetch point; one request in flight; a

@@ -139,6 +139,7 @@ import designs as designsmod  # noqa: E402
 import dirsigns as dirsignsmod  # noqa: E402
 import mapdata as mapdatamod  # noqa: E402
 import dem as demmod  # noqa: E402
+import mtrelease  # noqa: E402
 import mapcells  # noqa: E402
 import pacer  # noqa: E402
 import deshadow as deshadowmod  # noqa: E402
@@ -3494,6 +3495,7 @@ class Server:
         wires = [] if self.buildings else None
         park = [] if self.buildings else None
         signs = [] if self.buildings and poleprofiles.kit_enabled(Server.pole_profile(self, anchor)) else None
+        import standalonepaths
         items = town = None
         wrows, mapped_lamps = [], None
         path_parts = None
@@ -3717,9 +3719,11 @@ class Server:
             self.country(anchor), tx, ty, wide)
         for finish in roadside_jobs:
             finish(guardrail_rows, [(np.asarray(ch['n']), ch['w'] / 2) for ch in drives if 'n' in ch and 'w' in ch])
+        import roadsys
         mesh = roadmeshmod.build(anchor.frame, chunks, elev, (x0, y0, 0.0),
                                  DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
-                                 clip=box, follow=True, q=self.anchor_q(anchor), drawn=drawn)
+                                 clip=box, follow=True, q=self.anchor_q(anchor), drawn=drawn,
+                                 context=() if roadsys.STRUCTURES else ctx)
         if self.near_visual != "detail":        # (detail mode: the drawn block paints the squares)
             mesh = blockworker._with_plazas(mesh, anchor.frame, roadsmod.tile_bbox(tx, ty), elev, (x0, y0, 0.0),
                                             self.surface)
@@ -3867,8 +3871,11 @@ class Server:
                 path_parts=path_parts))
         import racedig              # (BNE_RACEWAY_DIG: no prop, pole or wire end on a racetrack's band)
         racedig.tile_clear(anchor.frame, cells, props, wires, elev, self.mapdata)
+        surface_parts = standalonepaths.surface_parts(path_parts) if path_parts is not None and standalonepaths.enabled() else None
         return roadsmod.write_tile(self.out_dir, self.vfs_dir, aid, tx, ty, chunks, walks if self.sidewalks else None,
-                                   mesh, dmesh, bld, props, wires, park, tunnel_mesh=tmesh, fuel=fuel,
+                                   mesh, dmesh, bld, standalonepaths.finish_props(
+                                       props, anchor.frame, box, cells, urban, self.road_widths, path_parts=surface_parts),
+                                   wires, park, tunnel_mesh=tmesh, fuel=fuel,
                                    rail_mesh=rmesh, guardrail_rows=guardrail_rows, garage_sound=garage_sound,
                                    custom_entries=custom_entries, signs=signs, wells=oil_wells, bld_none=bool(self.buildings),
                                    barrier_mesh=barrier_mesh, barrier_chunks=barrier_chunks,
@@ -6464,8 +6471,10 @@ class Server:
         return sum(h) >= FIN_WORKER_SHARE * len(h) or self.fin_worker_tries % FIN_WORKER_PROBE == 0
 
     def attribution_rest(self):
-        """The credit line's sources other than the imagery (weather, elevation)."""
+        """The credit line's sources other than imagery (weather, local snow, elevation)."""
         parts = [weathermod.CREDIT] if self.weather is not None else []
+        if getattr(self.snow, "field", None) is not None:
+            parts.append(creditsmod.full_label(creditsmod.IMS_ID))
         return "; ".join(parts + [ELEVATION_CREDIT])
 
     def restart_refusal(self, conn, msg):
@@ -6497,11 +6506,9 @@ class Server:
             asyncio.get_running_loop().call_later(delay_s, lambda: fut.done() or fut.set_result("restart"))
 
     def attribution(self):
-        """The credit line the mod shows: imagery (if on) and elevation sources."""
+        """The full credit line shown in the mod's settings."""
         parts = [self.imagery.attribution()] if self.imagery is not None else []
-        if self.weather is not None:
-            parts.append(weathermod.CREDIT)
-        return "; ".join(parts + [ELEVATION_CREDIT])
+        return "; ".join(parts + [self.attribution_rest()])
 
     def net_note(self):
         """The network state for the status text: "" when all is well, "Offline - using cached data"
@@ -8483,6 +8490,7 @@ class Connection:
         self.zmax_region = None
         self.weather = weathermod.Tracker()     # real weather: fetch rule, last message sent
         self.snow = snowmod.Tracker()           # winter W1 (BNE_WINTER): the snow state's rule, last message sent
+        self.deck_pieces = False                # hello.deckPieces, including anchor road tiles
         self.road_geo = False                   # road tiles as geotiles (hello.geoTiles, Server.roads_geo_ok)
         self.roads = roadsmod.Tracker()         # road tiles sent to the mod (--roads on)
         self.signs = signstream.Tracker()       # their highway signs (key "s<tx>_<ty>")
@@ -9939,6 +9947,9 @@ class Connection:
                  "overtureRelease": _overture_release(),
                  "farFormat": self.s.far_format, "material": farfield.MATERIAL,
                  "nearVisual": self.s.near_visual, "attribution": self.s.attribution()}
+            self.cloudctl = msg.get("cloudCtl") == 1
+            if self.cloudctl:
+                m["clouds"] = self.clouds_flag()
             if getattr(self, "terrain_files", False):
                 m["terrainFiles"] = 1
             if radiomod.TEST in ("on", "fixture"):
@@ -10028,6 +10039,7 @@ class Connection:
             # ... and the road tiles too when it places those (hello.roadGeo: roads.lua's ROAD_GEO; content kept across
             # rebases, a skin per anchor: roads.GeoTracker)
             # (the commit barrier of a generation swap, roads.lua swapCommit: without it no older version is shown)
+            deck_pieces = type(msg.get("deckPieces")) is int and msg["deckPieces"] == 1
             self.swap_gen = msg.get("swapGen") == 1
             road_geo = geo and msg.get("roadGeo") == roadsmod.ROAD_GEO and self.s.roads_geo_ok()
             if getattr(self.s, "roadstate", None) is not None:
@@ -10039,7 +10051,8 @@ class Connection:
                     m["roadPatch"] = 1
                 else:
                     self.s.roadstate.drop_connection(self)
-            if road_geo != self.road_geo:
+            if road_geo != self.road_geo or deck_pieces != self.deck_pieces:
+                self.deck_pieces = deck_pieces
                 self.road_geo = road_geo
                 self.roads.close()
                 self.roads = road_tracker(self)
@@ -10130,6 +10143,10 @@ class Connection:
         elif kind == "commit_terrain":
             self.commit_terrain(msg)
         elif kind == "pose":
+            if getattr(self, "cloudctl", False) and time.monotonic() >= self.clouds_check_at:
+                was = self.clouds_on
+                if self.clouds_flag() != was:
+                    self.send({"type": "cdn_clouds", "on": self.clouds_on})
             sched = v2host.active()
             if sched is not None:       # (BNE_V2_HOST: the CPU target follows the game's frame time)
                 sched.note_frame(msg.get("frameMs"), msg.get("frameMaxMs"), bool(msg.get("guardHold")))
@@ -10744,6 +10761,7 @@ class Connection:
             self.send({"type": "anchor_error", "requestId": req, "error": "invalid lat/lon/cx/cy"})
             return
         lon = (lon + 180.0) % 360.0 - 180.0
+        snow = self.s.snow
         old = self.s.anchors.get(self.active)
         if msg.get("purpose") == "view" and old is not None:
             # the 3D map's origin at the view (mod map3d.lua; the user, 2026-11-07: zooming into a spot far from the
@@ -10796,6 +10814,8 @@ class Connection:
         anchor = self.s.new_anchor(lat, lon)
         anchor.ramp = teleport
         self.preparing_aid = anchor.id
+        if msg.get("purpose") != "view" and snow is not None and snow.pack is not None:
+            await snow.prepare_pack(self, lat, lon)
         if getattr(self, "road_geo", False) and getattr(self, "swap_gen", False) and Server.stale_allowed(self.s):
             # (its last version shown while this one is built, when this one has no first block yet: stale_run)
             self.veg.digests = True
@@ -11277,6 +11297,13 @@ class Connection:
     def far_loading(self):
         """Is the far field round the active anchor still being built or sent (far_done not owed yet)?"""
         return self.far.dirty or self.far.has_inflight()
+
+    def clouds_flag(self):
+        from cdn import clouds_on
+        self.clouds_check_at = time.monotonic() + 15
+        # (the server's own fetcher: a copy of the switch past its TTL is refreshed in the background, cdn.clouds_on)
+        self.clouds_on = clouds_on(getattr(self.s, "cache_dir", None), getattr(self.s, "net", None))
+        return self.clouds_on
 
     def on_pose(self, msg):
         fast.require(557, "connection_pose")
@@ -12640,6 +12667,9 @@ async def main_async(args, restart=None):
     block_pools, far_pool, photo_pool = [], None, None
     if manifests_wait is not None:              # (the weekly builds decided before any worker can ask: freeze_manifests)
         await asyncio.get_running_loop().run_in_executor(None, manifests_wait)
+    snow_pack = None
+    if snowmod.WINTER and snowmod.MODE == "real":
+        snow_pack = await asyncio.get_running_loop().run_in_executor(None, snowmod.load_pack, net, args.cache_dir)
     plancachemod.start_run(args.cache_dir)      # (before the workers: they inherit the run's id)
     if not sharing_machine() and not os.environ.get("BNE_STAGE_SHARE"):
         # (likewise: no shared road stages on a small machine, here and in the workers; sharing_machine)
@@ -12787,16 +12817,9 @@ async def main_async(args, restart=None):
                     sea=seacarvemod.SeaCarver(mapdata, args.cache_dir) if args.sea == "on" else None,
                     vegetation=(vegetationmod.Vegetation(mapdata, args.cache_dir) if args.trees == "on" else None))
     server.make_fast_pool = make_fast_pool
-    if snowmod.ON:      # (BNE_WINTER / BNE_WET_ROADS: from the weather's source, or a winter preset, no network)
-        # (the band table cut to each forcing cell's real relief in our DEM: snow.cell_relief)
-        field = None
-        if snowmod.WINTER and snowcovermod.ON:
-            import snowfield
-            if snowfield.ON:        # (local weather S1, the Experimental "Local snow": the photos' snow by cell)
-                field = snowfield.make(server.dem, net, args.cache_dir)
-        server.snow = snowmod.Service(fetch=lambda lat, lon, past, ahead: weathermod.fetch_hourly(lat, lon, past, ahead,
-                                                                                                 net=net),
-                                      relief=lambda lat, lon: snowmod.cell_relief(server.dem, lat, lon), field=field)
+    if snowmod.ON:
+        server.snow = snowmod.make(server.dem, net, args.cache_dir, snow_pack)
+    if server.snow is not None:
         log.info("road surface state %s (winter %s, wet roads %s)", snowmod.MODE, snowmod.WINTER, snowmod.WET_ROADS)
         import roadstate as roadstatemod
         if roadstatemod.enabled():      # (the local road state L1: the road skins' snow and wet look per road geotile)
@@ -13602,7 +13625,7 @@ def run(ap, args):
             log.warning("cdn: %s: %s", type(e).__name__, e)
             rel = None
         os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the block workers read it at their import of dem)
-        demmod.MT_CDN_RELEASE = rel
+        mtrelease.MT_CDN_RELEASE = rel
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)
         import cdn as cdnmod
         try:

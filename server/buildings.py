@@ -767,6 +767,9 @@ MAST_SLENDER = 8.0
 MAST_TOP_SHARE = 0.9        # a building part is a mast only reaching this share of its building's top (or mapped metal)
 CROWN_MIN_M = 60.0          # m: a part of a building this tall with a sloped or curved top and no roof material: metal
 MAST_RGB = (0.62, 0.64, 0.66)
+# (a heightless part fills to the building's height, unless that height is just the parts' own top: within this many m
+# of the tallest known part's top, BNE_PART_FILL_TOL_M)
+PART_FILL_TOL_M = float(os.environ.get("BNE_PART_FILL_TOL_M", "1.0"))
 GREENHOUSE_CLASSES = {"greenhouse", "glasshouse"}
 GREENHOUSE_H = 6.0          # m to the gutter of a commercial block (no height mapped)
 GREENHOUSE_SMALL_M2 = 150.0     # m2: a garden greenhouse this small at most ...
@@ -1164,7 +1167,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                      and (not part or (float(attrs.get("_part_min") or 0.0) > 0.0
                                        and float(attrs.get("_part_min") or 0.0) + h
                                        >= MAST_TOP_SHARE * float(attrs["building_height"]))))):
-        look = custom_look(METALWALL, MAST_RGB)
+        # (a mast keeps the colour mapped on it: the Palace of Culture's spire, Warsaw, is mapped gold, #F2C200, and was
+        # grey steel, 2026-11-17)
+        look = custom_look(METALWALL, parse_color(attrs.get("facade_color")) or MAST_RGB)
         mroof = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())
         rh_m = mapped_roof_h(mroof, attrs.get("roof_height")) if mroof == "pyramidal" else None
         walls = max(h - rh_m, 1.0) if rh_m else h
@@ -5224,8 +5229,13 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 # without a height takes the building's (else its lowest known part's)
                 look = _hash01(str(key), "look")
                 bh = at.get("height")
-                fill = float(bh) if bh is not None and np.isfinite(bh) and bh > 0 else \
-                    min(p[1][0] + p[1][1] for p in bparts if p[1] is not None)
+                known_tops = [p[1][0] + p[1][1] for p in bparts if p[1] is not None]
+                # (... but not where the building's height is just its parts' top: Overture's outline of the Palace of
+                # Culture, Warsaw, is 237 m, its spire's, and its 606 m2 roof part west of the tower, mapped with no
+                # height, was drawn a 0-237 m prism; it takes the lowest part's top, as with no building height, while
+                # a church's heightless tower under a taller outline still takes the outline's, 2026-11-17)
+                fill = float(bh) if bh is not None and np.isfinite(bh) and bh > 0 \
+                    and abs(float(bh) - max(known_tops)) > PART_FILL_TOL_M else min(known_tops)
                 top = max([fill] + [p[1][0] + p[1][1] for p in bparts if p[1] is not None])
                 # (a part with no material or colour of its own takes its siblings' most common: half of New York by
                 # Gehry's parts are "metal", the others mapped bare; of equally common ones the first part's: a set's
@@ -5840,6 +5850,9 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     tile chunk dicts, draped by roadmesh) from each detached house's front to the road's edge."""
     if not lines:
         return []
+    import standalonepaths
+    infer_drives = drives is not None and standalonepaths.enabled()
+    local_streets, service_lines = [], []
     segs, smain, shalf, sminor = [], [], [], []
     for ln in lines:
         pts, half = ln[0], ln[1]
@@ -5847,6 +5860,11 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         p = np.asarray(pts, np.float64)
         if len(p) >= 2:
             segs.append(np.concatenate([p[:-1], p[1:]], 1))
+            if infer_drives:
+                cls = ln[2] if len(ln) > 2 else None
+                local_streets.extend([cls in {"residential", "living_street", "unclassified", "tertiary"}] * (len(p) - 1))
+                if cls == "service":
+                    service_lines.append(p)
             smain.append(np.full(len(p) - 1, bool(main)))
             shalf.append(np.full(len(p) - 1, float(half)))
             sminor.append(np.full(len(p) - 1, len(ln) > 2 and ln[2] in BACK_ROAD_CLASSES))
@@ -5861,6 +5879,9 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     A, D = np.ascontiguousarray(A), np.ascontiguousarray(D)
     rows = []
     others = [(spec, spec.ring + np.array([x0, y0])) for spec, _, _ in items if (spec.min_h or 0.0) <= 0.5]
+    if infer_drives:
+        footprints = _DriveIndex(others)
+        services = _DriveIndex((None, line[j:j+2]) for line in service_lines for j in range(len(line)-1))
     for spec, gmin, gmax in items:
         if (spec.min_h or 0.0) > 0.5:
             continue            # (off the ground: a bridge's building over the street, a passage's part over its way; its
@@ -5941,7 +5962,11 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
         # brick row houses (an eastern city's): white marble steps up to the door
         if narrow and spec.band == BAND_BRICK and spec.roof == "flat" and _hash01(spec.seed, "stoop") < STOOP_SHARE:
             spec.stoop = (edge, Le * f)
-        if drives is not None and spec.wall and Le >= 7.0:
+        stock_drive = drives is not None and spec.wall and Le >= 7.0
+        house_drive = (infer_drives and not stock_drive and spec.cls in {"house", "detached", "bungalow"}
+                       and Le >= 7.0 and local_streets[kseg] and DK[edge] - SHALF[kseg] <= 14.)
+        made_drive = False
+        if stock_drive or house_drive:
             # the driveway beside the door, straight out to the road's edge
             g = 0.82 if f <= 0.5 else 0.18
             p0 = a + d * (Le * g) + out * 0.2
@@ -5953,11 +5978,13 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
                 p1 = q + v / dl * (SHALF[kseg] + 0.1)
                 n = max(2, int(dl // 4.0) + 1)
                 pts = [p0 + (p1 - p0) * (j / (n - 1)) for j in range(n)]
-                drives.append({"m": DRIVEWAY["m"], "w": DRIVEWAY_W, "tl": DRIVEWAY["tl"], "p": DRIVEWAY["p"],
-                               "n": [[round(float(pp[0]), 3), round(float(pp[1]), 3), 0.0] for pp in pts]})
+                if stock_drive or _free_house_drive(spec, ring, p0, p1, services, footprints):
+                    drives.append({"m": DRIVEWAY["m"], "w": DRIVEWAY_W, "tl": DRIVEWAY["tl"], "p": DRIVEWAY["p"],
+                                   "n": [[round(float(pp[0]), 3), round(float(pp[1]), 3), 0.0] for pp in pts]})
+                    made_drive = True
         if infer_fences and spec.roof != "flat" and not narrow and _hash01(spec.seed, "fence") < FENCE_SHARE:
             fence = _front_fence(spec, a, d, Le, f, A[kseg], D[kseg], L2[kseg], SHALF[kseg], gmin,
-                                     drives is not None and spec.wall and Le >= 7.0, (A, B, SHALF))
+                                 stock_drive or made_drive, (A, B, SHALF))
             if not bands or not bands.intersects([r[1:3] for r in fence], FENCE_SEG_M / 2):
                 rows.extend(fence)
         p = a + d * (Le * f) + out * DOOR_OUT_M
@@ -5978,6 +6005,81 @@ WALL_SIGNS = {"logistics": ("wallsign_logistics", 10.8, 5.8, True), "rentabox": 
               "lemon": ("wallsign_lemon", 11.5, 3.6, True), "burger": ("wallsign_turboburger", 5.8, 2.4, False)}
 WALL_SIGN_SHARE = 0.6
 RESTAURANT_CLASSES = {"restaurant", "fast_food", "cafe"}
+
+
+class _DriveIndex:
+    """Tile-local bounds of footprints or service segments used by inferred driveways."""
+    def __init__(self, shapes):
+        self.entries = []
+        self.bins = {}
+        self.large = []
+        for owner, shape in shapes:
+            lo, hi = shape.min(axis=0), shape.max(axis=0)
+            idx = len(self.entries)
+            self.entries.append((lo, hi, owner, shape))
+            keys = self._bins(lo, hi)
+            if keys is None:
+                self.large.append(idx)
+            else:
+                for key in keys:
+                    self.bins.setdefault(key, []).append(idx)
+
+    @staticmethod
+    def _bins(lo, hi):
+        x0, y0 = (math.floor(q / 32.) for q in lo)
+        x1, y1 = (math.floor(q / 32.) for q in hi)
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > 64:
+            return None
+        return ((x, y) for x in range(x0, x1+1) for y in range(y0, y1+1))
+
+    def near(self, lo, hi):
+        keys = self._bins(lo, hi)
+        if keys is None:
+            candidates = range(len(self.entries))
+        else:
+            candidates = set(self.large)
+            for key in keys:
+                candidates.update(self.bins.get(key, ()))
+        for idx in candidates:
+            low, high, owner, shape = self.entries[idx]
+            if high[0] >= lo[0] and high[1] >= lo[1] and low[0] <= hi[0] and low[1] <= hi[1]:
+                yield owner, shape
+
+
+def _service_near_house(segment, ring):
+    """Segment enters a footprint or comes within five metres of one of its walls."""
+    a, b = segment
+    if _inside(ring, a) or _inside(ring, b):
+        return True
+    closed = np.vstack((ring, ring[0]))
+    walls = np.diff(closed, axis=0)
+    direction = b - a
+    # A proper crossing can be far from all four endpoints. Touches and collinear
+    # overlaps are covered by the endpoint distances below.
+    def cross(u, v):
+        return u[..., 0] * v[..., 1] - u[..., 1] * v[..., 0]
+    across = cross(direction, closed - a)
+    if np.any((across[:-1] * across[1:] < 0) & (cross(walls, a - ring) * cross(walls, b - ring) < 0)):
+        return True
+    return np.any(_edge_dist(segment, closed) <= 5.) or np.any(_edge_dist(ring, segment) <= 5.)
+
+
+def _free_house_drive(spec, ring, start, end, services, footprints):
+    """Prefer a mapped service way near the actual house. Keep the strip clear of other buildings."""
+    low, high = ring.min(axis=0) - 5., ring.max(axis=0) + 5.
+    if any(_service_near_house(segment, ring) for _, segment in services.near(low, high)):
+        return False
+    direction = end - start
+    side = np.array([-direction[1], direction[0]]) * (DRIVEWAY_W / (2 * dnp.norm(direction)))
+    strip = np.array([start - side, end - side, end + side, start + side])
+    edges = [np.vstack((strip, strip[0]))]
+    low, high = strip.min(axis=0), strip.max(axis=0)
+    for other, footprint in footprints.near(low, high):
+        if other is spec:
+            continue
+        if any(_inside(strip, p) for p in footprint) or _inside(footprint, start) or road_through(footprint, edges, .25):
+            return False
+    return True
 
 
 def _sign_in_open(rows, spec, d, out, others):

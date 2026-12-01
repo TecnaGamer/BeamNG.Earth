@@ -116,6 +116,13 @@ def read_switch_file(path):
     return parse_switch(body)
 
 
+def radar_clouds(doc):
+    """The switch's {"radar": {"clouds": true}}: the volumetric cloud settings opt-in (only a boolean true; cdn.py
+    clouds_on, the launcher's status)."""
+    radar = doc.get("radar") if isinstance(doc, dict) else None
+    return isinstance(radar, dict) and radar.get("clouds") is True
+
+
 def get_switch(get):
     """The switch file from the net as a dict through get(url), None when past SWITCH_MAX_BYTES or not an object
     (get's own errors raised)."""

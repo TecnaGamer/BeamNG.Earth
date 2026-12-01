@@ -34,6 +34,20 @@ minute, shared by all slots and kept across reopens (limits.rs): 60 a minute out
 from the stream's cadence (`station::hls_ceiling`: 2 x (segments + reloads a minute) + 30, e.g. 510 for 0.5 s
 segments, 90 for 6 s), never above 600. A full budget waits within the request's deadline, never fails a stream.
 
+Each open checks its destination against the machine's assigned addresses and on-link prefixes,
+including globally routable IPv6 prefixes and public IPv4 subnets. A router's public IPv4 address
+may be absent from the host's interface snapshot. The check cannot detect hairpin NAT through that
+address back to a service on the user's own network.
+If the interface snapshot fails, every open is refused (`UrlError::LocalAddresses`) and the
+process writes one line to stderr the first time. The station DB build writes one stderr line
+with the number of StreamTheWorld mounts whose redirect the URL rule refuses (an https to http
+downgrade or an invalid target).
+
+Retuning immediately stops the old PCM queue and shuts down any established socket. The replacement
+worker can start when the old worker exits. The accepted wait is up to the remainder of a 5-second
+TCP connect or a 3-second DNS lookup. Portable `TcpStream::connect_timeout` supplies a socket for
+shutdown only after it returns, and system DNS lookup is also blocking.
+
 ## Directory and tuner limits
 
 Request radio-browser pages of at most 5,000 rows. The parser also accepts cached

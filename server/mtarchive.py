@@ -28,8 +28,8 @@ head and ETag alone prove nothing (Codex review 2026-11-15: two copies with the 
 tile bytes of the same lengths). No proven copy: the archive is not used, the endpoint as before. A mirror that fails
 is skipped for DEMOTE_S.
 
-Tiles go into the same raw cache as the endpoint's (dem/mapterhorn/<z>/<x>/<y>.webp, a missing one a remembered 404):
-everything downstream is unchanged. Tiles next to each other in an archive (its tiles are stored in Hilbert order:
+Tiles and remembered misses go under dem/mapterhorn/<release>/<z>/<x>/ after the file list matches the pin.
+Tiles next to each other in an archive (its tiles are stored in Hilbert order:
 neighbours on the ground are mostly neighbours in the file) are one range read (MAX_RUN at most).
 """
 import json

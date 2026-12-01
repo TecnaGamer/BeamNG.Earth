@@ -400,8 +400,10 @@ class Builder:
                         rz.lines(src, key)
                     except Exception as e:
                         lacks.append((f"z:{src}", f"{type(e).__name__}: {e}"))
+            lidar_root = rz.lidar_root()
             for src in cip.ROADZ_SRCS:
-                p = os.path.join(rz.dir, src, str(key.z), str(key.x), f"{key.y}.npz") if rz.dir else None
+                root = lidar_root if src in ("lidar", "lidar-nogaps") else rz.dir
+                p = os.path.join(root, src, str(key.z), str(key.x), f"{key.y}.npz") if root else None
                 if p and os.path.exists(p):
                     with np.load(p, allow_pickle=False) as z:
                         secs[f"z:{src}"] = {k: z[k] for k in z.files}

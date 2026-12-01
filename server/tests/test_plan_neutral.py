@@ -76,6 +76,8 @@ NAME_TABLES = {("revisit", "PLAN_NEUTRAL"), ("revisit", "NOT_SWITCHES"), ("exper
 # The settings page's switches outside Experimental (the Graphics page's Ground, srvrestart.ground_source: its
 # "Aerial photos" is BNE_GEN_GROUND=off); proven plan-neutral like the Experimental ones
 PAGE_SWITCHES = {"BNE_GEN_GROUND": {"BNE_GEN_GROUND": "off"}}
+# Operator switches with the same tile-only key semantics.
+TILE_SWITCHES = {"BNE_DECK_PIECES": {"BNE_DECK_PIECES": "off"}}
 # What a listed switch's gated code may write or hand on beyond its locals, with why the planning never sees it; each
 # entry is checked (test_allowed_gated_state_is_never_planning_input): a written attribute or module name is never
 # loaded by a planning function, a call's callee or item kind never runs or is read in the planning.
@@ -127,6 +129,7 @@ NOT_LISTED = {
     "BNE_PEDESTRIAN_LIGHTING": "selects direct-source lighting road cells and changes generated props",
     "BNE_HALF_STREET_LAMPS": "changes generated lamp assemblies and distant lamp tiles",
     "BNE_STRICT_LIGHTING": "selects direct-source lighting road cells",
+    "BNE_STANDALONE_PATHS": "changes path surfaces and vegetation cells",
     "BNE_ROAD_STATE": "local levels are keyed per road skin, outside generation plans",
     "BNE_SURFACE_V2": "road tiles' surface overlays and marking lift only (roadmesh / roadwear, revamp v2 P1c); comes with the Revamped roads setting, whose other switches the plans read, so it stays keyed with it",
     "BNE_FR_HOUSES": "comes only with BNE_FR_ROADS and BNE_EU_ROAD_DETAILS (the EU scenery setting), which the plans "
@@ -515,13 +518,13 @@ def _clean_env():
 
 
 EXPERIMENTAL_VARS = sorted({k for _sid, env, _n in experimental.FEATURES for k in env})
-if "BNE_STANDALONE_PATHS" in EXPERIMENTAL_VARS:
-    NOT_LISTED["BNE_STANDALONE_PATHS"] = "changes path surfaces and vegetation cells"
 
 
 def _switch_env(var):
     """The environment the settings page gives for the Experimental switch that sets var (with the switch it needs), or
     for one of PAGE_SWITCHES its non-default choice."""
+    if var in TILE_SWITCHES:
+        return dict(TILE_SWITCHES[var])
     if var in PAGE_SWITCHES:
         return dict(PAGE_SWITCHES[var])
     for sid, env, needs in experimental.FEATURES:
@@ -584,12 +587,13 @@ class StaticGuardTest(unittest.TestCase):
 
     def test_every_experimental_switch_is_accounted_for(self):
         listed = set(revisit.PLAN_NEUTRAL)
-        self.assertTrue(listed <= set(EXPERIMENTAL_VARS) | set(PAGE_SWITCHES),
-                        "only the settings page's switches (each proven)")
+        switches = set(EXPERIMENTAL_VARS) | set(PAGE_SWITCHES) | set(TILE_SWITCHES)
+        self.assertTrue(listed <= switches,
+                        "each listed switch needs a tested non-default setting")
         self.assertFalse(listed & set(revisit.NOT_SWITCHES))
         self.assertFalse(listed & set(PLANS_READ))
         self.assertFalse(listed & set(NOT_LISTED))
-        self.assertEqual(set(EXPERIMENTAL_VARS) | set(PAGE_SWITCHES), listed | set(PLANS_READ) | set(NOT_LISTED),
+        self.assertEqual(switches, listed | set(PLANS_READ) | set(NOT_LISTED),
                          "a new Experimental switch: prove it plan-neutral (both ways) or add it to PLANS_READ / "
                          "NOT_LISTED")
         for env, why in revisit.PLAN_NEUTRAL.items():
@@ -862,6 +866,18 @@ class KeysTest(unittest.TestCase):
             self.assertEqual(off[k], base[k], k)
         for k in ("switches", "code", "other_kind"):
             self.assertNotEqual(off[k], base[k], k)
+
+    def test_deck_piece_keys(self):
+        base = self.keys({})
+        off = self.keys({"BNE_DECK_PIECES": "off"})
+        for key in ("plans_switches", "plans", "cellfacts", "vkey", "bake"):
+            self.assertEqual(off[key], base[key], key)
+        for key in ("switches", "code", "other_kind"):
+            self.assertNotEqual(off[key], base[key], key)
+        for spelling in ("on", "1", ""):
+            self.assertEqual(self.keys({"BNE_DECK_PIECES": spelling}), base)
+        for spelling in ("0", " NO ", "false"):
+            self.assertEqual(self.keys({"BNE_DECK_PIECES": spelling}), off)
 
     def test_the_settings_page_neutral_ones(self):
         """The settings page's switches whose variables are all listed keep the archives (the user's tester)."""

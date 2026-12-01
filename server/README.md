@@ -528,7 +528,8 @@ built in `main_async` and handed to `Dem`, `Imagery`, `weather.fetch` and `gravi
 | `tiles.maps.eox.at` (both EOX layers) | 6/s, 30 | 4 | 20,000 | above half a bucket | 90 days |
 | `tiles.mapterhorn.com` | 20/s, 80 | 8 | 30,000 | above half a bucket | 90 days |
 | `s3.amazonaws.com` (AWS Terrain Tiles) | 50/s, 100 | 8 | — | above half a bucket | never |
-| `api.open-meteo.com` | 0.1/s, 2 | 1 | 500 (500 = 1,000 calls) | no | — |
+| `api.open-meteo.com` | 0.25/s, 4 | 1 | 1,000 (1,500) requests, or 2,000 (3,000) forecast calls | no | — |
+| `noaadata.apps.nsidc.org` (NOAA IMS snow cover, on demand) | 0.2/s, 2 | 1 | 24 (48) requests | no | — |
 | `downloads.sourceforge.net` (EGM2008) | 1/s, 1 | 1 | — | no | — |
 | `stac.overturemaps.org` (map data: the Overture STAC index) | 5/s, 10 | 2 | 5,000 | above half a bucket | 30 days |
 | `overturemaps-us-west-2.s3.us-west-2.amazonaws.com`, `overturemapswestus2.blob.core.windows.net` (Overture GeoParquet, AWS then the Azure mirror), `esa-worldcover.s3.eu-central-1.amazonaws.com`, `dataforgood-fb-data.s3.amazonaws.com` (canopy height) | 20/s, 40 | 4 | — | above half a bucket | never |

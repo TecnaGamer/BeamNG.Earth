@@ -1,11 +1,10 @@
 """Ground-level walking and cycling geometry for surfaces and lights."""
-from typing import NamedTuple
 import math
+from typing import NamedTuple
 
 import numpy as np
 
 import dmath
-import dnp
 import mapgeom
 import roads
 
@@ -59,29 +58,33 @@ def _outside_verges(xy, width, starts, delta, lengths, radii, bounds):
     xyz = roads.densify(np.c_[xy, np.zeros(len(xy))], 1.)
     step = np.diff(xyz[:, :2], axis=0)
     mid = xyz[:-1, :2] + step * .5
-    size = dnp.norm(step, axis=1)
+    step_x, step_y = step.T
+    size = np.sqrt(step_x * step_x + step_y * step_y)
     keep = size > 1e-8
     # Test segments in batches, with bounded temporary arrays even for long paths.
     # Rounded ends still exclude parallel sidewalks at street bends and junctions.
     for first in range(0, len(near), 32):
         j = near[first:first + 32]
-        unit = delta[j] / lengths[j, None]
-        reach2 = dnp.sq(radii[j] + width / 2)
+        unit_x, unit_y = (delta[j] / lengths[j, None]).T
+        reach = radii[j] + width / 2
+        reach2 = reach * reach
         for offset in range(0, len(mid), 1024):
             idx = np.flatnonzero(keep[offset:offset + 1024]) + offset
-            rel = mid[idx, None, :] - starts[j]
-            along = rel[:, :, 0] * unit[:, 0] + rel[:, :, 1] * unit[:, 1]
-            across = rel[:, :, 0] * unit[:, 1] - rel[:, :, 1] * unit[:, 0]
+            rel_x = mid[idx, None, 0] - starts[j, 0]
+            rel_y = mid[idx, None, 1] - starts[j, 1]
+            along = rel_x * unit_x + rel_y * unit_y
+            across = rel_x * unit_y - rel_y * unit_x
             past_end = np.maximum(np.maximum(-along, along - lengths[j]), 0.)
-            dot = step[idx, 0, None] * unit[:, 0] + step[idx, 1, None] * unit[:, 1]
+            # Keep the two products and the addition separate at the angular cutoff.
+            dot = step_x[idx, None] * unit_x + step_y[idx, None] * unit_y
             parallel = np.abs(dot) >= PARALLEL * size[idx, None]
-            keep[idx] &= ~np.any(parallel & (dnp.sq(across) + dnp.sq(past_end) <= reach2), axis=1)
+            keep[idx] &= ~np.any(parallel & (across * across + past_end * past_end <= reach2), axis=1)
     if keep.all():
         return [(0., math.inf, xy)]
     switches = np.flatnonzero(np.diff(np.r_[False, keep, False]))
     chain = np.r_[0., np.cumsum(size)]
-    return [(chain[a], chain[b], xyz[a:b + 1, :2]) for a, b in switches.reshape(-1, 2)
-            if chain[b] - chain[a] >= 1.]
+    return [(chain[a], chain[b], xyz[a:b + 1, :2])
+            for a, b in switches.reshape(-1, 2) if size[a:b].sum() >= 1.]
 
 
 def keep_outside(points, blockers, radii=None):
@@ -152,12 +155,17 @@ def parts(frame, box, cells, urban=None, widths=None, quick=False):
         return [PathPart(fid, xy, width, kind, [(0., math.inf, xy)]) for fid, xy, width, kind in candidates]
     seg = np.concatenate(segments)
     delta = seg[:, 2:] - seg[:, :2]
-    lengths = dnp.norm(delta, axis=1)
+    dx, dy = delta.T
+    lengths = np.sqrt(dx * dx + dy * dy)
     valid = lengths > 1e-8
     a, b, delta, lengths, radii = seg[valid, :2], seg[valid, 2:], delta[valid], lengths[valid], np.concatenate(half)[valid]
     bounds = np.c_[np.minimum(a, b) - radii[:, None], np.maximum(a, b) + radii[:, None]]
     return [PathPart(fid, xy, width, kind, _outside_verges(xy, width, a, delta, lengths, radii, bounds))
             for fid, xy, width, kind in candidates]
+
+
+def blockers(parts):
+    return [(xy, part.width / 2) for part in parts for _, _, xy in part.runs]
 
 
 def cell_parts(bounds, cells, urban=None, widths=None):
