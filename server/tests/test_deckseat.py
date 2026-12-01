@@ -980,7 +980,11 @@ class ReviewTest(unittest.TestCase):
             self.assertFalse(first["seatComplete"])
             self.assertEqual(server.roads_need[(1, 0, 0)], "seat")
             path.touch()
-            second = await server.terrain(anchor, 0, 0)
+            # (the mod's request keeps the short block; the retry is a background build once its backoff is over, tq187)
+            self.assertIs(await server.terrain(anchor, 0, 0), first)
+            self.assertIs(await server.terrain(anchor, 0, 0, lane=earthd.LANE_PREFETCH), first)
+            server.hm[(1, 0, 0)]["seatRetryAt"] = 0.
+            second = await server.terrain(anchor, 0, 0, lane=earthd.LANE_PREFETCH)
             self.assertNotIn("seatComplete", second)
             self.assertFalse(server.roads_rebuild)
             self.assertIs(await server.terrain(anchor, 0, 0), second)

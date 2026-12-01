@@ -1,0 +1,170 @@
+"""A block whose deck seat was built from stand-in inputs (seatComplete False) is built again with a backoff, sooner only
+once a new input is in, and a block the mod asks for never waits behind such a rebuild (tq187: one block was built 23
+times in 30 min, every ~70 s, each queued 38-72 s in the late pool ahead of the follow requests)."""
+import asyncio
+import sys
+import time
+import types
+import unittest
+from collections import OrderedDict
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import earthd  # noqa: E402
+
+KEY = (1, 128.0, 256.0)
+
+
+def _done(info):
+    return types.SimpleNamespace(cancelled=lambda: False, exception=lambda: None, result=lambda: dict(info))
+
+
+SHORT = {"ter": "t.ter", "zoom": 16, "seconds": 1.0, "zBase": 0.0, "maxHeight": 100.0, "q": 1 / 64,
+         "seatComplete": False}
+FULL = {k: v for k, v in SHORT.items() if k != "seatComplete"}
+
+
+def _server():
+    s = earthd.Server.__new__(earthd.Server)
+    s.hm, s.hm_inflight, s.hm_removing = OrderedDict(), {}, {}
+    s.hm_pool, s.block_pools = None, None
+    s.roads_rebuild, s.roads_need = set(), {}
+    s.evict_heightmaps = lambda **kw: None
+    s.retire_terrain = lambda files: None
+    return s
+
+
+class Clock:
+    """earthd's time.monotonic (only earthd's: the event loop keeps the real clock)."""
+
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def _clocked(clock):
+    fake = types.SimpleNamespace(**{k: getattr(time, k) for k in dir(time) if not k.startswith("_")})
+    fake.monotonic = clock
+    return patch.object(earthd, "time", fake)
+
+
+class SeatRetryTest(unittest.TestCase):
+    def test_backoff_grows_capped_and_resets_when_complete(self):
+        s, clock = _server(), Clock()
+        waits = []
+        with _clocked(clock):
+            for _ in range(8):
+                s._hm_done(KEY, _done(SHORT), clock.t)
+                waits.append(s.hm[KEY]["seatRetryAt"] - clock.t)
+                clock.t += 1.0
+            self.assertEqual(waits[0], earthd.SEAT_RETRY_S)
+            self.assertTrue(all(b >= a for a, b in zip(waits, waits[1:])))
+            self.assertGreater(waits[3], 8 * waits[0])
+            self.assertEqual(waits[-1], earthd.SEAT_RETRY_MAX_S)
+            s._hm_done(KEY, _done(FULL), clock.t)
+            self.assertNotIn(KEY, s.seat_tries)
+            s._hm_done(KEY, _done(SHORT), clock.t)
+            self.assertEqual(s.hm[KEY]["seatRetryAt"] - clock.t, earthd.SEAT_RETRY_S)
+
+    def test_a_handful_of_retries_in_30_minutes(self):
+        # (the player's log: each rebuild ~70 s; the block stays short for good)
+        for build_s in (5.0, 70.0):
+            s, clock = _server(), Clock()
+            builds = 0
+            with _clocked(clock):
+                t_end = clock.t + 1800.0
+                s._hm_done(KEY, _done(SHORT), clock.t)
+                while clock.t < t_end:
+                    clock.t += 1.0          # (roads_refresh asks at every pose)
+                    if s.seat_retry_due(KEY):
+                        started = clock.t
+                        clock.t += build_s
+                        builds += 1
+                        s._hm_done(KEY, _done(SHORT), started)
+            self.assertLessEqual(builds, 7, build_s)
+            self.assertGreaterEqual(builds, 3, build_s)     # (still retried: an input may come back on its own)
+
+    def test_new_input_retries_sooner(self):
+        s, clock = _server(), Clock()
+        with _clocked(clock):
+            for _ in range(5):
+                s._hm_done(KEY, _done(SHORT), clock.t)
+            self.assertGreater(s.hm[KEY]["seatRetryAt"] - clock.t, 100.0)
+            clock.t += earthd.SEAT_INPUT_MIN_S + 1
+            self.assertFalse(s.seat_retry_due(KEY))         # (no new input: backing off)
+            s.seat_input()
+            self.assertTrue(s.seat_retry_due(KEY))
+            s._hm_done(KEY, _done(SHORT), clock.t)          # (built again after it, still short)
+            self.assertFalse(s.seat_retry_due(KEY))         # (that input was seen: backing off again)
+            s.seat_input()
+            clock.t += 1.0
+            self.assertFalse(s.seat_retry_due(KEY))         # (a new one, but not before SEAT_INPUT_MIN_S)
+
+    def test_requested_block_keeps_short_seat_block(self):
+        s, clock = _server(), Clock()
+        calls = []
+
+        def make(anchor, cx, cy, progress, lane, *a):
+            calls.append(lane)
+            return dict(SHORT, ter=f"t{len(calls)}.ter")
+        s.make_heightmap = make
+        anchor = types.SimpleNamespace(id=KEY[0])
+
+        async def go():
+            first = await s.terrain(anchor, KEY[1], KEY[2])
+            clock.t += 3600.0                               # (its retry long due)
+            again = await s.terrain(anchor, KEY[1], KEY[2])
+            return first, again
+        with _clocked(clock):
+            first, again = asyncio.run(go())
+            self.assertIs(again, first)
+            self.assertEqual(len(calls), 1)
+
+            async def prefetch():
+                return await s.terrain(anchor, KEY[1], KEY[2], lane=earthd.LANE_PREFETCH)
+            s.hm[KEY]["seatRetryAt"] = clock.t + 10.0
+            self.assertIs(asyncio.run(prefetch()), first)    # (not due: kept)
+            clock.t += 11.0
+            self.assertIsNot(asyncio.run(prefetch()), first)  # (due: built again)
+            self.assertEqual(len(calls), 2)
+
+    def test_requested_block_never_routed_to_the_late_pool(self):
+        s = _server()
+        req, pre, late = object(), object(), object()
+        s.block_pools, s.late_pool = {earthd.LANE_REQUEST: [req], earthd.LANE_PREFETCH: [pre]}, late
+        s.roads_need[KEY] = "seat"
+        self.assertIs(s.block_pool(KEY, earthd.LANE_REQUEST, None), req)
+        self.assertIs(s.block_pool(KEY, earthd.LANE_PREFETCH, None), late)    # (roads_refresh's replacement)
+        s.roads_need[KEY] = "roads"
+        self.assertIs(s.block_pool(KEY, earthd.LANE_PREFETCH, None), pre)
+
+    def test_roads_refresh_honours_the_backoff(self):
+        s, clock = _server(), Clock()
+        s.mapdata = types.SimpleNamespace(has=lambda *a: True)
+        s.hm_committed = [KEY]
+        s.hm_sent = []
+        s.anchors = {}
+        with _clocked(clock):
+            for _ in range(4):
+                s._hm_done(KEY, _done(SHORT), clock.t)
+            self.assertEqual(s.roads_need[KEY], "seat")
+            anchor = types.SimpleNamespace(id=KEY[0], stale=(), swap_gate=None,
+                                           frame=types.SimpleNamespace(enu_to_geodetic=lambda e, n, h: (
+                                               [36.0, 36.01], [138.0, 138.01], h)))
+            s.anchors[KEY[0]] = anchor
+            s.layout = types.SimpleNamespace(block=1024)
+            spawned = []
+            c = types.SimpleNamespace(s=s, roads_busy=False, spawn=lambda coro: (spawned.append(1), coro.close()))
+            clock.t += 60.0
+            earthd.Connection.roads_refresh(c, KEY[0])
+            self.assertEqual(spawned, [])                   # (backing off)
+            clock.t = s.hm[KEY]["seatRetryAt"]
+            earthd.Connection.roads_refresh(c, KEY[0])
+            self.assertEqual(spawned, [1])
+
+
+if __name__ == "__main__":
+    unittest.main()

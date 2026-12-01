@@ -701,6 +701,22 @@ FIRST_FANOUT_CPUS = 8       # threads the server's processes may run on (server_
 WARM_SPLIT = os.environ.get("BNE_WARM_SPLIT", "on") != "off"     # (Server.warm_roads; off: both lanes plan ahead)
 PLAN_ELSEWHERE_S = 120.0    # s a cell's plans are waited for from there before they are made here after all
 LANE_REQUEST, LANE_PREFETCH = 0, 1     # Server.block_pools: the blocks the mod asks for / the prefetch
+# A block whose deck seat was built from stand-in inputs (seatComplete False) is built again later (Server._hm_done,
+# Connection.roads_refresh): SEAT_RETRY_S after the first such build, SEAT_RETRY_GROWTH times longer after each further
+# one, at most SEAT_RETRY_MAX_S; sooner (SEAT_INPUT_MIN_S after the last build) once a new input is in (Server.seat_input).
+# tq187: retried every 3 s for good, one block was built 23 times in 30 min, each queued 38-72 s in the late pool
+# ahead of the next block the mod asked for. Scheduling only: what a build makes does not depend on it.
+SEAT_RETRY_S = 3.0
+SEAT_RETRY_GROWTH = 4
+SEAT_RETRY_MAX_S = 600.0
+SEAT_INPUT_MIN_S = 30.0
+
+
+def seat_retry_s(n):
+    """s before a block whose deck seat was short n builds in a row is built again (Server._hm_done)."""
+    return min(SEAT_RETRY_MAX_S, SEAT_RETRY_S * SEAT_RETRY_GROWTH ** min(max(int(n), 1) - 1, 16))
+
+
 FAR_SPARE_THREADS = 32      # far threads beyond the far workers (Server.tile_pool; compute sharing v1's helper slots before)
 HM_BUSY_TILE_WORKERS = 1    # far tiles built at once while a physics block is building in the server process (an
                             # anchor's first, or every one with --block-process off; the block processes' blocks do
@@ -1537,6 +1553,8 @@ class Server:
         self.pads_rebuild = set()       # blocks built without gas station pads that lie on them (pads_stale)
         self.roads_rebuild = set()      # blocks built before every road cell under them was on disk (roads_refresh)
         self.roads_need = {}            # ... and what each waits for: "roads" (its roads painted) or "landcover"
+        self.seat_tries = {}            # block -> [incomplete-seat builds in a row, last build's start, its end] (_hm_done)
+        self.seat_input_at = float("-inf")  # (time.monotonic) the latest input a short seat may have lacked (seat_input)
         self.pads_changed_at = 0.0      # (time.monotonic) the last new pad: Connection.pads_refresh waits a little
         self.fast = False               # the player faster than FAST_BASE_V (the latest pose): photos follow blocks
         self.base_pending = {}          # block -> the analysis regions its base photo was rendered without
@@ -3404,6 +3422,8 @@ class Server:
         except Exception as e:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
             return None
+        if got:
+            self.seat_input()           # (kept: a short deck seat may read it now)
         return None if got is None and item[0] == "c" else bool(got)
 
     def late_focus(self, anchor, x, y):
@@ -4662,6 +4682,15 @@ class Server:
         self.quick_early = s.executor(s.lane("quick-early", 2, True), v2host.P1, None, 0)
         self.v2_io = s.executor(s.lane("server-io", 1), v2host.P0)    # (file writes never on the event loop)
 
+    def block_pool(self, key, lane, progress):
+        """The process pool block key's build goes to (None: built in this process). A short seat's replacement goes
+        to the late pool, its lidar waited for; never a block the mod asks for, which waited 38-72 s there behind the
+        late work (tq187)."""
+        if (lane != LANE_REQUEST and getattr(self, "roads_need", {}).get(key) == "seat"
+                and getattr(self, "late_pool", None) is not None):
+            return self.late_pool
+        return self.block_pools[lane][0] if self.block_pools and progress is None else None
+
     def make_heightmap(self, anchor, cx, cy, progress, lane=LANE_REQUEST, queued_at=None):
         """Worker thread: build and write one 1024² terrain. The follow / prefetch blocks (no progress
         callback) build in the block process when there is one; the anchor's first block here, so its
@@ -4714,10 +4743,8 @@ class Server:
                 # (its stand-in photo now, beside the heights, in the other lane's process: made after them it took
                 # 1.3-5 s more of every block at 100-200 mph down Manhattan, nyc_speed.py 2026-11-02)
                 self.quick_futs[(anchor.id, cx, cy)] = self.quick_early.submit(self._stand_in, anchor, cx, cy)
-        pool = self.block_pools[lane][0] if self.block_pools and progress is None else None
         key = (anchor.id, cx, cy)
-        if getattr(self, "roads_need", {}).get(key) == "seat" and getattr(self, "late_pool", None) is not None:
-            pool = self.late_pool
+        pool = Server.block_pool(self, key, lane, progress)
         try:
             if pool is not None:
                 self.hm_stage[key] = "the block process"
@@ -6269,9 +6296,14 @@ class Server:
         """Info of the (anchorId, cx, cy) terrain, generating it once (deduplicated). lane: the block
         process that builds it (LANE_PREFETCH for the prefetch)."""
         key = (anchor.id, cx, cy)
-        if key in self.hm and self.hm[key].get("seatComplete") is not False:
+        cached = self.hm.get(key)
+        # (a block built with a short deck seat: kept until its retry is due (seat_retry_due), and always for a block
+        # the mod asks for, which never waits behind a rebuild in the late pool; the block in use is built again by
+        # roads_refresh, tq187)
+        if cached is not None and (cached.get("seatComplete") is not False or lane == LANE_REQUEST
+                                   or not Server.seat_retry_due(self, key, cached)):
             self.hm.move_to_end(key)
-            return self.hm[key]
+            return cached
         fut = self.hm_inflight.get(key)
         if fut is None:
             loop = asyncio.get_running_loop()
@@ -6292,10 +6324,29 @@ class Server:
                 make = self.make_heightmap
             fut = self.hm_inflight[key] = loop.run_in_executor(
                 pool, make, anchor, cx, cy, progress, lane, time.perf_counter())
-            fut.add_done_callback(lambda f: self._hm_done(key, f))
+            fut.add_done_callback(lambda f, t=time.monotonic(): self._hm_done(key, f, t))
         return await asyncio.shield(fut)
 
-    def _hm_done(self, key, fut):
+    def seat_retry_due(self, key, info=None, now=None):
+        """May block key, built with a short deck seat (seatComplete False), be built again now? Once its backoff is
+        over (seatRetryAt: _hm_done), or SEAT_INPUT_MIN_S after its last build when an input came after that build
+        started (seat_input)."""
+        info = self.hm.get(key) if info is None else info
+        if not info or info.get("seatComplete") is not False:
+            return True
+        now = time.monotonic() if now is None else now
+        if now >= info.get("seatRetryAt", 0.):
+            return True
+        tries = getattr(self, "seat_tries", {}).get(key)
+        return (tries is not None and getattr(self, "seat_input_at", float("-inf")) > tries[1]
+                and now >= tries[2] + SEAT_INPUT_MIN_S)
+
+    def seat_input(self):
+        """An input a short deck seat may have lacked is in (a late build kept: latework): short seats retried sooner
+        (seat_retry_due). Any thread."""
+        self.seat_input_at = time.monotonic()
+
+    def _hm_done(self, key, fut, started=None):
         self.hm_inflight.pop(key, None)
         if fut.cancelled() or fut.exception() is not None:
             return
@@ -6307,8 +6358,19 @@ class Server:
         self.hm[key] = info
         if old and old.get("ter") != info.get("ter"):
             self.retire_terrain(block_files(old))
+        tries = getattr(self, "seat_tries", None)
+        if tries is None:               # (tests hand in a stand-in server)
+            tries = self.seat_tries = {}
         if info.get("seatComplete") is False:
-            info["seatRetryAt"] = time.monotonic() + roadsmod.TILE_RETRY_S
+            now = time.monotonic()
+            n = tries[key][0] + 1 if key in tries else 1
+            tries[key] = [n, now if started is None else started, now]
+            info["seatRetryAt"] = now + seat_retry_s(n)
+            if n > 1:
+                log.info("block %s: its deck seat still short after %d builds, built again in %.0f s at the latest",
+                         key, n, seat_retry_s(n))
+        else:
+            tries.pop(key, None)
         # (its roads and land cover painted once their cells are here: Connection.roads_refresh. A first visit's blocks
         # came before the land cover and kept bare dirt for good, no grass, Harz 2026-10-27, GitHub #316)
         if any(info.get(k) is False for k in ("roadsComplete", "surfaceComplete", "seatComplete")):
@@ -6373,6 +6435,7 @@ class Server:
             self.base_stale.discard(key)
             self.base_pending.pop(key, None)
             Server._none_tries(self).pop(key, None)
+            getattr(self, "seat_tries", {}).pop(key, None)
             # its photos (the base, a refreshed one, the stand-in) with their packed copies in the game's terrain
             # texture cache
             for name in sorted({self.base_name(key), info.get("base") or self.base_name(key), self.quick_base_name(key),
@@ -11803,8 +11866,8 @@ class Connection:
                                                  np.array([key[2] - half, key[2] + half]), 0.0)
         cells = mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
         need = s.roads_need.get(key, "landcover")
-        if need == "seat" and time.monotonic() < (s.hm.get(key) or {}).get("seatRetryAt", 0.):
-            return
+        if need == "seat" and not Server.seat_retry_due(s, key):
+            return                          # (backing off: _hm_done)
         if need != "seat" and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
                    for k in cells):
             return                          # (not here yet: asked again at the next pose)
@@ -13612,6 +13675,18 @@ def run(ap, args):
             rel = None
         os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the block workers read it at their import of dem)
         mtrelease.MT_CDN_RELEASE = rel
+    if revisitmod.ENDPOINT_ENV not in os.environ:  # (tq187: the archives' binding absent: an endpoint session, its items
+        import mtarchive                        # keyed apart; before the workers start and any key is made)
+        try:
+            ep = mtarchive.endpoint_session(os.path.join(args.cache_dir, "dem"),
+                                            netfetch.Fetcher(offline=args.offline), args.offline)
+        except Exception as e:
+            log.warning("mtarchive: %s: %s", type(e).__name__, e)
+            ep = False
+        if ep:
+            os.environ[revisitmod.ENDPOINT_ENV] = "on"
+            log.info("elevation: no binding of Mapterhorn's regional archives: an endpoint session (the live tile "
+                     "endpoint's heights are complete, everything built is kept under keys of its own)")
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)
         import cdn as cdnmod
         try:
