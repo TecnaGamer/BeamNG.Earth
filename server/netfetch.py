@@ -49,6 +49,7 @@ import logging
 import missindex
 import os
 import random
+import re
 import ssl
 import threading
 import weakref
@@ -134,10 +135,20 @@ def _caller(depth=2):
     return (me + "<<" + tag if tag else me + "@@" + multiprocessing.current_process().name.replace(" ", "_"))
 
 
+_SECRET_PARAM = re.compile(r"([?&;](?:key|api_?key|access_?token|token|auth|secret|sig|signature)=)[^&;#]*", re.I)
+
+
+def redact(url):
+    """url for a log: the values of its credential parameters (key=, apikey=, token= ...) as ***; the request itself
+    keeps them (Trafiklab's key in the Västtrafik feed's URL went into BNGE_NETLOG's 0644 file and the proxy debug
+    log, review of PR #1483)."""
+    return _SECRET_PARAM.sub(r"\1***", str(url))
+
+
 def _netlog(url, headers, status, body):
     """Append "<unix time> <pid> <status> <bytes> <url> <range>[ <caller>]" to the BNGE_NETLOG file (one write per
-    line: whole lines from every process)."""
-    line = (f"{time.time():.3f} {os.getpid()} {status} {len(body or b'')} {url} "
+    line: whole lines from every process), the url's credentials redacted."""
+    line = (f"{time.time():.3f} {os.getpid()} {status} {len(body or b'')} {redact(url)} "
             f"{(headers or {}).get('Range', '-')}{(' ' + _caller()) if NETLOG_STACK else ''}\n")
     try:
         fd = os.open(NETLOG, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
@@ -1007,7 +1018,7 @@ class HttpsTransport:
         if proxy is None:
             key = (u.scheme, u.netloc, None)
         else:
-            log.debug("net: %s -> proxy %s:%d", url, proxy[0], proxy[1])
+            log.debug("net: %s -> proxy %s:%d", redact(url), proxy[0], proxy[1])
             key = (u.scheme, u.netloc, proxy[0], proxy[1])
         fresh = False                   # (once a reused connection failed: a new one)
         while True:
@@ -1071,7 +1082,7 @@ class HttpsTransport:
                     # a range asked for and the whole file coming (the CDN's osmtags archive, 2,366 MB for a 9-80 KB
                     # range, twice on 2026-11-11, read into memory beside a teleport): not read, the connection
                     # dropped; the caller sees a 200 with no body (a range error to it, as before, without the file)
-                    log.warning("net: %s: HTTP 200 with %s bytes for %s: not read", url, rh.get("content-length"),
+                    log.warning("net: %s: HTTP 200 with %s bytes for %s: not read", redact(url), rh.get("content-length"),
                                 headers.get("Range"))
                     conn.close()
                     return r.status, rh, b""

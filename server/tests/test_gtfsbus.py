@@ -91,10 +91,11 @@ class IndexTest(unittest.TestCase):
 
 class Net:
     def __init__(self, body=None, error=None):
-        self.body, self.error, self.urls = body, error, []
+        self.body, self.error, self.urls, self.kw = body, error, [], []
 
-    def get(self, url, kind=None, **_kw):
+    def get(self, url, kind=None, **kw):
         self.urls.append(url)
+        self.kw.append(kw)
         if self.error:
             raise self.error(f"{url}: HTTP 403")
         return mock.Mock(body=self.body)
@@ -126,6 +127,19 @@ class DownloadTest(unittest.TestCase):
         self.assertEqual(net.urls, [gtfsbus.TRAFIKLAB_URL.format(key="s3cret-key")])
         self.assertNotIn("s3cret-key", str(raised.exception))
         self.assertIn("<key>", str(raised.exception))
+
+    def test_a_feed_past_the_limits_is_refused_and_the_old_index_kept(self):
+        """Review of PR #1483: the download had no size cap and the parser no limit on what the zip unpacks to."""
+        net = Net(self.zip)
+        gtfsbus.refresh(self.cache, net)
+        self.assertEqual(net.kw[0].get("max_bytes"), gtfsbus.FEED_MAX_BYTES, "the download capped")
+        before = gtfsbus.index_path(self.cache).read_bytes()
+        with zipfile.ZipFile(self.cache / "feed.zip") as z:
+            unpacked = sum(i.file_size for i in z.infolist())
+        with mock.patch.object(gtfsbus, "FEED_MAX_UNPACKED", unpacked - 1):
+            with self.assertRaisesRegex(ValueError, "over the"):
+                gtfsbus.refresh(self.cache, Net(self.zip))
+        self.assertEqual(gtfsbus.index_path(self.cache).read_bytes(), before, "the index in use kept")
 
     def test_first_lookup_waits_for_the_download_then_reads_the_disk(self):
         net = Net(self.zip)

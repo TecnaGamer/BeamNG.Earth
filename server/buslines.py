@@ -49,7 +49,7 @@ _ROUTE_MODES = ("bus", "trolleybus")
 DEFAULT_COLOUR = "#ff6600"      # the stock bus mode's route colour (missionTypes/busMode/constructor.lua)
 ATTRIBUTION = "Bus lines: © OpenStreetMap contributors (Overpass)"
 
-_cache = {}
+_cache = {}         # url -> (when its answer was fetched, the answer): CACHE_TTL_S from then, as on disk (_mem_get)
 
 
 def overpass_url(lat, lon):
@@ -313,6 +313,26 @@ def _cache_path(cache_dir, url):
     return Path(cache_dir) / "buslines" / (hashlib.sha256(url.encode()).hexdigest() + ".json")
 
 
+def _mem_get(url):
+    """The answer kept in memory for url while it is within CACHE_TTL_S of its fetch, else None (and dropped): a
+    server running for weeks no longer serves an area's lines from its first lookup forever (review of PR #1483)."""
+    got = _cache.get(url)
+    if got is None:
+        return None
+    at, data = got
+    if not 0 <= time.time() - at <= CACHE_TTL_S:
+        _cache.pop(url, None)
+        return None
+    return data
+
+
+def _mtime(path):
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return time.time()
+
+
 def _read_cache(path):
     try:
         if not 0 <= time.time() - path.stat().st_mtime <= CACHE_TTL_S:
@@ -376,12 +396,12 @@ def attribution(lines):
 
 def _overpass(lat, lon, net, cache_dir=None):
     url = overpass_url(lat, lon)
-    data = _cache.get(url)
+    data = _mem_get(url)
     path = _cache_path(cache_dir, url) if cache_dir is not None else None
     if data is None and path is not None:
         data = _read_cache(path)
         if data is not None:
-            _cache[url] = data
+            _cache[url] = (_mtime(path), data)      # (the disk's age kept: its TTL runs from the fetch, not the read)
     if data is None:
         failures = []
         for endpoint in (OVERPASS_URL, OVERPASS_FALLBACK_URL):
@@ -413,7 +433,7 @@ def _overpass(lat, lon, net, cache_dir=None):
             if not isinstance(data, dict) or not isinstance(data.get("elements"), list):
                 raise ValueError("Overpass returned no elements list")
             parse(data, float(lat), float(lon))
-            _cache[url] = data
+            _cache[url] = (time.time(), data)
             if path is not None:
                 _write_cache(path, data)
             break
@@ -440,7 +460,7 @@ def _nearby(lat, lon, cache_dir=None):
     """The lines with a stop within RADIUS_M of lat, lon from the saved lookups (this session's and the disk's, within
     CACHE_TTL_S) that have the most of them, each marked "saved": for when every Overpass server fails (all of them
     overloaded on 2026-11-17 for an hour). [] when none has such a line."""
-    found = list(_cache.values())
+    found = [d for d in (_mem_get(u) for u in list(_cache)) if d is not None]
     folder = Path(cache_dir) / "buslines" if cache_dir is not None else None
     if folder is not None and folder.is_dir():
         for path in sorted(folder.glob("*.json")):

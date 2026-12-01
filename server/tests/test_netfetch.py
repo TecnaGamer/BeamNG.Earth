@@ -110,6 +110,29 @@ def fetcher(script=None, policies=None, **kw):
     return f, clock, sleep, tr
 
 
+class RedactTest(unittest.TestCase):
+    """Review of PR #1483: Trafiklab's key in the feed's URL went into BNGE_NETLOG's file and the proxy debug log."""
+
+    def test_credentials_out_of_logged_urls(self):
+        r = nf.redact
+        self.assertEqual(r("https://opendata.samtrafiken.se/gtfs/vt/vt.zip?key=s3cret"),
+                         "https://opendata.samtrafiken.se/gtfs/vt/vt.zip?key=***")
+        self.assertEqual(r("https://x.org/a?b=1&apikey=K&c=2&access_token=T#f"),
+                         "https://x.org/a?b=1&apikey=***&c=2&access_token=***#f")
+        q = "https://overpass-api.de/api/interpreter?data=node"
+        self.assertEqual(r(q), q)
+
+    def test_the_net_log_line_has_no_key(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "net.log")
+            with mock.patch.object(nf, "NETLOG", path):
+                nf._netlog("https://opendata.samtrafiken.se/gtfs/vt/vt.zip?key=s3cret", {}, 200, b"zip")
+            with open(path) as f:
+                line = f.read()
+        self.assertNotIn("s3cret", line)
+        self.assertIn("vt.zip?key=***", line)
+
+
 class ThroughputTest(unittest.TestCase):
     """GitHub #241: map data at a crawl looked like stuck road workers; the status says the connection is slow."""
 

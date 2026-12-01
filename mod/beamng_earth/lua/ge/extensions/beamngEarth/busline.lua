@@ -266,12 +266,28 @@ function M.onBusUpdate(state)
   end
 end
 
+-- Whether the BeamNG.Earth level is the one loaded (core's state; true where core does not say: a test's stub)
+function M.inOurLevel()
+  local core = M.core()
+  local ok, st = pcall(function() return core and core._state and core._state() end)
+  if not (ok and type(st) == 'table') then return true end
+  return st.inOurLevel ~= false
+end
+
 -- The world moved (a rebase) or the player took another car: the stops' places on the bus again
 function M.onBeamNGEarthRebased() sendLine() end
-function M.onVehicleSwitched() if run then run.bus = isBus() sendLine() end end
+function M.onVehicleSwitched() if run and M.inOurLevel() then run.bus = isBus() sendLine() end end
 function M.onVehicleSpawned(vid)
   local veh = M.vehicle()
-  if run and veh and veh.getID and veh:getID() == vid then run.bus = isBus() sendLine() end
+  if run and M.inOurLevel() and veh and veh.getID and veh:getID() == vid then run.bus = isBus() sendLine() end
+end
+
+-- Leaving the level: the extension stays loaded across levels (manual mode) and core resets the GPS at mission end,
+-- so the run, the lines found and the pending lookup go too; a late answer to that lookup is then no one's (onLines
+-- ignores an id that is not pending) and no vehicle of the next level gets the old line (review of PR #1483)
+function M.onClientEndMission()
+  pcall(M.stop)
+  M._reset()
 end
 
 -- A city bus in place of the player's car (the stock replaceVehicle), the line on its signs once it is there
@@ -340,7 +356,7 @@ function M.onUpdate(dtReal)
     end
   end
   if winOpen then draw() end
-  if not run then return end
+  if not run or not M.inOurLevel() then return end
   tick = tick + (dtReal or 0)
   if tick >= M.TICK_S then
     local dt = tick

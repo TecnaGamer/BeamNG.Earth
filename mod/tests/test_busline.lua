@@ -145,4 +145,30 @@ B.stop()
 jbeam = 'citybus'
 B._reset()
 
+-- leaving the level ends the run, forgets the lines and the pending lookup, and keeps the old line off the next
+-- level's vehicles (review of PR #1483: the extension stays loaded across levels)
+local level = true
+asked = {}
+B.core = function() return { requestBusLines = function(id) asked[#asked + 1] = id return true end,
+  _state = function() return { sessionId = 's', inOurLevel = level } end } end
+T.check(B.request() and B.start(line(), 1), 'a run and a lookup under way')
+local sent = heard('bus_setLineInfo')
+B.onClientEndMission()
+T.check(B.running() == nil and B.lines() == nil and not select(3, B.lines()), 'mission end: run, lines, lookup gone')
+B.onLines({ id = asked[1], lines = { line() } })
+T.check(B.lines() == nil, 'the late answer to the old lookup: ignored')
+level = false
+B.start(line(), 1)
+sent = heard('bus_setLineInfo')
+B.onVehicleSwitched()
+B.onVehicleSpawned(7)
+T.check(heard('bus_setLineInfo') == sent, 'another level: no line sent to its vehicles')
+local idx = B.running().idx
+B.onUpdate(B.TICK_S * 4)
+T.check(B.running().idx == idx and B.running().time == 0, 'another level: the run does not tick')
+level = true
+B.onVehicleSwitched()
+T.check(heard('bus_setLineInfo') == sent + 1, 'back in the level: the line goes to the bus')
+B._reset()
+
 T.done('test_busline')

@@ -46,6 +46,12 @@ FIRST_WAIT_S = 45.0             # the first lookup waits this long for the first
 INDEX_VERSION = 1
 BUS_TYPES = {"3", "700"}        # (GTFS's bus, and the extended types' bus service; 1501 communal taxi is not a line)
 SNAP_MAX_M = 40.0
+# Limits on a feed (review of PR #1483: an oversized or highly compressed answer from either source must not exhaust
+# the companion): Västtrafik's zip was ~70 MB, its text files ~560 MB unpacked (stop_times.txt 230, shapes.txt 277,
+# 2026-11-17); a feed past either limit is refused and the index in use kept (_build_in_background).
+FEED_MAX_BYTES = 400 * 1024 * 1024          # the download
+FEED_MAX_UNPACKED = 3 * 1024 * 1024 * 1024  # the files build_index reads, unpacked, together
+INDEX_FILES = ("agency.txt", "routes.txt", "trips.txt", "stops.txt", "stop_times.txt", "shapes.txt", "feed_info.txt")
 ATTRIBUTION = "Bus lines: Västtrafik (Trafiklab GTFS Regional, CC0)"
 
 _lock = threading.Lock()
@@ -93,11 +99,22 @@ def _rows(z, name):
         yield from r
 
 
+def _check_size(z, limit=None):
+    """Raise ValueError when the files build_index reads unpack to more than limit (FEED_MAX_UNPACKED) bytes together:
+    their sizes as the zip declares them, which zipfile never reads past (a member claiming less than it holds fails
+    its length check instead)."""
+    limit = FEED_MAX_UNPACKED if limit is None else limit
+    total = sum(i.file_size for i in z.infolist() if i.filename in INDEX_FILES)
+    if total > limit:
+        raise ValueError(f"the feed unpacks to {total / 2**20:.0f} MB, over the {limit / 2**20:.0f} MB limit")
+
+
 def build_index(zip_path):
     """The index of a GTFS zip: {"version", "feed", "lines": [{"id", "ref", "from", "to", "operator", "stops": [[name,
     lat, lon, on_road]...]}]}. Pure but for reading the file; streams stop_times.txt and shapes.txt (230 and 277 MB
     in Västtrafik's), whose rows come trip by trip and shape by shape."""
     z = zipfile.ZipFile(zip_path)
+    _check_size(z)
     rows = _rows(z, "agency.txt")
     c = next(rows)
     agency = {r[c["agency_id"]]: r[c["agency_name"]] for r in rows}
@@ -238,7 +255,7 @@ def refresh(cache_dir, net):
     url = TRAFIKLAB_URL.format(key=key) if key else MIRROR_URL
     t0 = time.time()
     try:
-        body = net.get(url, kind="demand").body
+        body = net.get(url, kind="demand", max_bytes=FEED_MAX_BYTES).body
     except Exception as e:      # (its message holds the URL: the key out of it)
         raise RuntimeError(_scrub(f"{type(e).__name__}: {e}", key)) from None
     folder = index_path(cache_dir).parent

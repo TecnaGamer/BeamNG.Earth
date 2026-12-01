@@ -297,6 +297,25 @@ class ParseTest(OverpassOnly, unittest.TestCase):
         buslines.near(57.7, 11.97, Net())
         self.assertEqual(len(calls), 1)
 
+    def test_kept_answers_expire_in_memory_too(self):
+        """Review of PR #1483: a hit in memory skipped the TTL, so a server running for weeks kept an area's first answer."""
+        calls = []
+
+        class Net:
+            def get(self, url, kind):
+                calls.append(url)
+                return type("R", (), {"body": b'{"elements": []}'})()
+        buslines._cache.clear()
+        buslines.near(57.7, 11.97, Net())
+        url = next(iter(buslines._cache))
+        at, data = buslines._cache[url]
+        buslines._cache[url] = (at - buslines.CACHE_TTL_S - 1, data)
+        self.assertEqual(buslines._nearby(57.7, 11.97), [], "an expired answer is no outage fallback either")
+        buslines.near(57.7, 11.97, Net())
+        self.assertEqual(len(calls), 2, "past the TTL: asked again")
+        buslines.near(57.7, 11.97, Net())
+        self.assertEqual(len(calls), 2)
+
     def test_incomplete_answers_get_a_fallback_and_are_not_cached(self):
         buslines._cache.clear()
         partial = {"remark": "runtime error: Query timed out", **self.data()}
