@@ -1,0 +1,460 @@
+"""tq187: an endpoint session (revisit.ENDPOINT_ENV). A start whose Mapterhorn archive binding is definitively absent
+(archives.json 404) reads the live tile endpoint as complete tiles instead of faulting every build for good. What it
+builds is keyed apart as a build switch, and it never writes the release-keyed mirror or lidar answers' root."""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import dem as demmod  # noqa: E402
+import mtarchive  # noqa: E402
+import netfetch  # noqa: E402
+import revisit  # noqa: E402
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_dem import FakeFetcher  # noqa: E402
+
+
+def _session(on):
+    """revisit's frozen endpoint session set to on (and the key caches made again)."""
+    return mock.patch.multiple(revisit, _endpoint=[(on, None)], _switches=[], _code=[])
+
+
+class StandinTest(unittest.TestCase):
+    def test_endpoint_session_standin_is_complete_and_kept_nowhere(self):
+        src = demmod.MAPTERHORN
+        with tempfile.TemporaryDirectory() as root, _session(True):
+            reader = demmod.Dem(root, fetcher=FakeFetcher())
+            for _ in range(2):
+                with revisit.scope() as build:
+                    self.assertEqual(reader._download(src, 11, 1, 3), b"png")
+                self.assertTrue(build.complete, build.why_not())
+            self.assertTrue(reader._local.partial)          # (never mirrored)
+            self.assertFalse(Path(reader._path(src, 11, 1, 3)).exists())
+            for kind in ("predownload", "background", "prefetch"):  # (a guess still never reads the endpoint)
+                with self.assertRaises(demmod.Unpinned):
+                    reader._download(src, 11, 1, 3, kind=kind)
+
+    def test_pinned_session_standin_still_faults(self):
+        with tempfile.TemporaryDirectory() as root, _session(False):
+            reader = demmod.Dem(root, fetcher=FakeFetcher())
+            with revisit.scope() as build:
+                reader._download(demmod.MAPTERHORN, 11, 1, 3)
+            self.assertFalse(build.complete)
+
+    def test_endpoint_session_writes_no_mirror(self):
+        key = (12, 920, 1822)
+        with tempfile.TemporaryDirectory() as root:
+            reader = demmod.Dem(root, fetcher=FakeFetcher())
+            tile = np.zeros((demmod.TILE, demmod.TILE), np.float32)
+
+            def make(k):
+                reader.served[k] = demmod.MAPTERHORN["name"]
+                return tile
+            with mock.patch.object(reader, "_make_tile", side_effect=make), \
+                    mock.patch.object(reader, "_mirror_put", side_effect=AssertionError("mirrored")) as put:
+                with _session(True):
+                    self.assertIs(reader._load_tile(key), tile)
+                self.assertFalse(put.called)
+                self.assertFalse(Path(reader._mirror_path(key) + ".claim").exists())
+                with _session(False), mock.patch.object(reader, "_mirror_claim", return_value=True):
+                    with self.assertRaises(AssertionError):     # (a pinned session's complete tile is mirrored)
+                        reader._load_tile(key)
+
+
+class ArchivesOffTest(unittest.TestCase):
+    def test_endpoint_session_asks_no_archive_or_mirror(self):
+        # (tq187 review: a mirror's 412 faulted builds the endpoint answered, and a binding published mid-session would
+        # have changed the source halfway: no Archives at all in an endpoint session)
+        import types
+        made = []
+        ef = types.SimpleNamespace(VERSION=10 ** 6)
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(demmod, "ARCHIVES", True), \
+                mock.patch.object(demmod.fast, "AVAILABLE", True), mock.patch.object(demmod.fast, "_ef", ef), \
+                mock.patch.object(demmod.mtarchive, "Archives", side_effect=lambda *a: made.append(a) or object()):
+            with _session(False):
+                self.assertIsNotNone(demmod.Dem(root, fetcher=FakeFetcher()).archives)
+            n = len(made)
+            with _session(True):
+                self.assertIsNone(demmod.Dem(root, fetcher=FakeFetcher()).archives)
+            self.assertEqual(len(made), n)
+
+
+class KeysTest(unittest.TestCase):
+    def test_switch_moves_every_key_and_is_frozen(self):
+        env = {k: v for k, v in os.environ.items() if k != revisit.ENDPOINT_ENV}
+        with mock.patch.dict(os.environ, env, clear=True):
+            with _session(False):
+                off = (revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key())
+            os.environ[revisit.ENDPOINT_ENV] = "on"
+            with mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]):
+                self.assertTrue(revisit.endpoint_session())
+                on = (revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key())
+                os.environ[revisit.ENDPOINT_ENV] = "off"    # (later changes: the process keeps its first answer)
+                self.assertTrue(revisit.endpoint_session())
+                self.assertTrue(revisit.keyed_env(revisit.ENDPOINT_ENV))
+        for a, b in zip(off, on):
+            self.assertNotEqual(a, b)
+
+    def test_lidar_answers_root_kept_apart(self):
+        import roadz
+        rz = roadz.RoadZ.__new__(roadz.RoadZ)
+        rz.dir = "/x"
+        with _session(False):
+            pinned = rz.lidar_root()
+        with _session(True):
+            self.assertEqual(rz.lidar_root(), pinned + "-ep")
+
+
+class SessionLocalTest(unittest.TestCase):
+    """tq187 review #4: the endpoint has no verifiable release, so each start's items are keyed by its own token."""
+
+    def keys(self, value):
+        env = {k: v for k, v in os.environ.items() if k != revisit.ENDPOINT_ENV}
+        env[revisit.ENDPOINT_ENV] = value
+        import roadz
+        rz = roadz.RoadZ.__new__(roadz.RoadZ)
+        rz.dir = "/x"
+        with mock.patch.dict(os.environ, env, clear=True), \
+                mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]):
+            self.assertTrue(revisit.endpoint_session())
+            return (revisit.code_key(), revisit.switches_key(), revisit.plans_switches_key(), rz.lidar_root(),
+                    demmod.provenance_id())
+
+    def test_each_start_keys_apart(self):
+        a, b = revisit.new_endpoint_session_value(), revisit.new_endpoint_session_value()
+        self.assertNotEqual(a, b)
+        ka, kb, kon = self.keys(a), self.keys(b), self.keys("on")
+        for x, y, z in zip(ka, kb, kon):
+            self.assertNotEqual(x, y)
+            self.assertNotEqual(x, z)
+        self.assertEqual(ka, self.keys(a))          # (one start's processes agree)
+
+    def test_explicit_on_mints_this_starts_token(self):
+        """Round 2 #4: BNE_MT_ENDPOINT=on given by hand is per start too; a worker's inherited token is kept."""
+        firsts = []
+        for _ in range(2):
+            with mock.patch.dict(os.environ, {revisit.ENDPOINT_ENV: "on"}):
+                self.assertTrue(revisit.mint_endpoint_token())
+                v = os.environ[revisit.ENDPOINT_ENV]
+                self.assertRegex(v, revisit._ENDPOINT_TOKEN)
+                self.assertFalse(revisit.mint_endpoint_token())     # (the token kept: one start, one namespace)
+                self.assertEqual(os.environ[revisit.ENDPOINT_ENV], v)
+                firsts.append(v)
+        self.assertNotEqual(*firsts)
+        with mock.patch.dict(os.environ, {revisit.ENDPOINT_ENV: "off"}):
+            self.assertFalse(revisit.mint_endpoint_token())
+        import inspect
+        import earthd
+        self.assertIn("revisitmod.mint_endpoint_token()", inspect.getsource(earthd))
+
+
+class ShortHeightsTest(unittest.TestCase):
+    """tq187 review #2 / #3: what is derived from short heights (a stand-in's faults) is never kept."""
+
+    def test_lake_cells_keyed_by_provenance_and_short_not_kept(self):
+        import seacarve
+        from test_seacarve import LakeMapData, LakeDem, LAKE_LAT, LAKE_LON
+
+        class ShortDem(LakeDem):
+            def sample(self, *a, **k):
+                revisit.fault(here=True)
+                return super().sample(*a, **k)
+        with tempfile.TemporaryDirectory() as d:
+            with _session(False):
+                pinned = seacarve.SeaCarver(LakeMapData(), d, dem=LakeDem())._path(1, 2)
+            with _session(True):
+                self.assertNotEqual(seacarve.SeaCarver(LakeMapData(), d, dem=LakeDem())._path(1, 2), pinned)
+                sc = seacarve.SeaCarver(LakeMapData(), d, dem=ShortDem())
+                sc.depth(np.array([LAKE_LAT + 0.0002]), np.array([LAKE_LON + 0.0002]))
+                self.assertEqual([p for p in Path(d).rglob("*.npz")], [])
+                sc = seacarve.SeaCarver(LakeMapData(), d, dem=LakeDem())
+                sc.depth(np.array([LAKE_LAT + 0.0002]), np.array([LAKE_LON + 0.0002]))
+                self.assertNotEqual([p for p in Path(d).rglob("*.npz")], [])
+
+    def test_background_short_heights_fault_every_reader(self):
+        """Round 2 #2: a cell built short in another thread (land_raster's background build, a prefetch) makes each
+        later reader short too, not only its builder."""
+        import seacarve
+        import threading
+        from test_seacarve import LakeMapData, LakeDem, LAKE_LAT, LAKE_LON
+
+        class ShortDem(LakeDem):
+            def sample(self, *a, **k):
+                revisit.fault(here=True)
+                return super().sample(*a, **k)
+        lat, lon = np.array([LAKE_LAT + 0.0002]), np.array([LAKE_LON + 0.0002])
+        with tempfile.TemporaryDirectory() as d, _session(True), \
+                mock.patch.object(seacarve.SeaCarver, "_full_bg", lambda self, x, y: None):
+            sc = seacarve.SeaCarver(LakeMapData(), d, dem=ShortDem())
+            t = threading.Thread(target=sc.depth, args=(lat, lon))
+            t.start()
+            t.join()
+            for read in (lambda: sc.water(lat, lon), lambda: sc.water(lat, lon, wait=False),
+                         lambda: sc.outline_at(lat, lon)):
+                f0 = revisit.thread_faults()
+                read()
+                self.assertGreater(revisit.thread_faults(), f0)
+
+    def test_short_lidar_fit_not_kept(self):
+        import mapcells
+        import roadz
+        rz = roadz.RoadZ.__new__(roadz.RoadZ)
+        import threading
+        from collections import OrderedDict
+        rz._lock, rz._mem, rz._cell_locks, rz.stats = threading.Lock(), OrderedDict(), {}, {"cells": 0, "seconds": 0.0}
+        lines = roadz.Lines.build([], corrected=True)
+        saved = []
+        key = mapcells.CellKey(14, 1, 2)
+        with tempfile.TemporaryDirectory() as d:
+            rz.dir = d
+            with _session(False), mock.patch.object(rz, "_path", return_value=os.path.join(d, "c.npz")), \
+                    mock.patch.object(roadz.Lines, "save", lambda self, p: saved.append(p)), \
+                    mock.patch.object(rz, "_cip_fill", return_value=False, create=True):
+                with mock.patch.object(rz, "_lidar", side_effect=lambda k: (revisit.fault(here=True), lines)[1]):
+                    self.assertIs(rz.lines("lidar", key), lines)
+                self.assertEqual(saved, [])
+                self.assertEqual(len(rz._mem), 0)
+                with mock.patch.object(rz, "_lidar", return_value=lines), \
+                        mock.patch.object(roadz, "SHORT_FIT_TTL_S", 0.0):   # (past the short fit's memo, final #2)
+                    self.assertIs(rz.lines("lidar", key), lines)
+                self.assertEqual(len(saved), 1)
+                self.assertEqual(len(rz._mem), 1)
+
+
+    def _short_rz(self, d):
+        import roadz
+        import threading
+        from collections import OrderedDict
+        rz = roadz.RoadZ.__new__(roadz.RoadZ)
+        rz._lock, rz._mem, rz._cell_locks, rz.stats = threading.Lock(), OrderedDict(), {}, {"cells": 0, "seconds": 0.0}
+        rz._enu, rz._off, rz._dropped, rz.dir = OrderedDict(), {}, set(), d
+        return rz
+
+    def test_short_fit_gaps_not_an_answer(self):
+        """Round 2 #3: gap_answers' build thread takes a short fit for no answer (the rule, a lidar fault in the
+        planner's thread), never its gaps."""
+        import mapcells
+        import roadz
+        key = mapcells.CellKey(14, 1, 2)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            lines = roadz.Lines.build([], corrected=True)
+            lines.gaps = [("w1", (0.0, 0.0), (0.001, 0.001))]
+            with _session(True), mock.patch.object(rz, "_path", return_value=None), \
+                    mock.patch.object(rz, "lidar_sources", return_value=["lidar"], create=True), \
+                    mock.patch.object(rz, "_decision", return_value=None, create=True), \
+                    mock.patch.object(roadz, "prefetched", return_value=False), \
+                    mock.patch.object(rz, "_lidar", side_effect=lambda k: (revisit.fault(here=True), lines)[1]):
+                f0 = revisit.thread_lidar_faults()
+                got = rz.gap_answers([key])
+                self.assertIsNone(got[key])
+                self.assertGreater(revisit.thread_lidar_faults(), f0)
+
+    def test_short_fit_records_no_decision_and_is_measured_again(self):
+        """tq187 final review #1: a short fit faults this call to the rule but records no session decision (nor _off),
+        so the cell is measured again and takes its gaps once its heights are whole."""
+        import mapcells
+        import roadz
+        key = mapcells.CellKey(14, 1, 2)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            lines = roadz.Lines.build([], corrected=True)
+            lines.gaps = [("w1", (0.0, 0.0), (0.001, 0.001))]
+            dec = os.path.join(d, "lidar_14_1_2.json")
+            calls = []
+
+            def lidar(k):
+                calls.append(k)
+                if len(calls) == 1:
+                    revisit.fault(here=True)
+                got = roadz.Lines.build([], corrected=True)     # (each measurement its own, as _lidar's)
+                got.gaps = list(lines.gaps)
+                return got
+            with _session(True), mock.patch.object(rz, "_path", return_value=None), \
+                    mock.patch.object(rz, "lidar_sources", return_value=["lidar"], create=True), \
+                    mock.patch.object(rz, "_decision", return_value=dec, create=True), \
+                    mock.patch.object(roadz, "prefetched", return_value=False), \
+                    mock.patch.object(roadz, "SHORT_FIT_TTL_S", 0.0, create=True), \
+                    mock.patch.object(rz, "_lidar", side_effect=lidar):
+                self.assertIsNone(rz.gap_answers([key])[key])
+                self.assertFalse(os.path.exists(dec))
+                self.assertNotIn(("gapans", "lidar", str(key)), rz._off)
+                self.assertEqual(rz.gap_answers([key])[key], lines.gaps)
+                self.assertTrue(os.path.exists(dec))
+                self.assertEqual(len(calls), 2)
+
+    def test_short_fit_taken_again_briefly_with_its_faults(self):
+        """tq187 final review #2: a short fit is taken again for SHORT_FIT_TTL_S (its faults replayed in the reader's
+        thread), not measured on every call; measured anew after it."""
+        import mapcells
+        import roadz
+        import threading
+        key = mapcells.CellKey(14, 1, 2)
+        calls = []
+
+        def lidar(k):
+            calls.append(k)
+            revisit.fault(here=True)
+            return roadz.Lines.build([], corrected=True)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            with _session(True), mock.patch.object(rz, "_path", return_value=None), \
+                    mock.patch.object(rz, "_lidar", side_effect=lidar):
+                first = rz.lines("lidar", key)
+                self.assertTrue(first.short)
+                got = []
+
+                def read():         # (another thread: the replayed fault is the reader's)
+                    f0 = revisit.thread_faults()
+                    got.append((rz.lines("lidar", key), revisit.thread_faults() - f0))
+                t = threading.Thread(target=read)
+                t.start()
+                t.join()
+                self.assertIs(got[0][0], first)
+                self.assertGreater(got[0][1], 0)
+                self.assertEqual(len(calls), 1)
+                with mock.patch.object(roadz, "SHORT_FIT_TTL_S", 0.0):
+                    self.assertIsNot(rz.lines("lidar", key), first)
+                self.assertEqual(len(calls), 2)
+
+    def test_short_datum_offset_not_kept(self):
+        """tq187 final review #3: a cell's datum offset read on short DEM heights is this call's alone (not in _off)."""
+        import roadz
+        lonlat = np.stack([np.linspace(8.0, 8.001, 20), np.full(20, 47.0)], 1)
+        ln = roadz.Lines.build([(lonlat, np.full(20, 102.0), 0, "", "")], corrected=True)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            with mock.patch.object(rz, "_dem_raw",
+                                   side_effect=lambda la, lo: (revisit.fault(here=True), np.full(len(la), 100.0))[1]):
+                self.assertAlmostEqual(rz._cell_offset("lidar", "14/1/2", ln), 2.0)
+            self.assertNotIn(("lidar", "14/1/2"), rz._off)
+            with mock.patch.object(rz, "_dem_raw", side_effect=lambda la, lo: np.full(len(la), 99.0)):
+                self.assertAlmostEqual(rz._cell_offset("lidar", "14/1/2", ln), 3.0)
+            self.assertEqual(rz._off[("lidar", "14/1/2")], 3.0)
+
+    def test_prefetch_counts_a_short_fit_as_failed(self):
+        """tq187 final review #1: the server's prefetch never marks a cell done on a short fit (retried later)."""
+        import mapcells
+        import roadz
+        key = mapcells.CellKey(14, 1, 2)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            rz.lidar = True
+            ln = roadz.Lines.build([], corrected=True)
+            with mock.patch.object(roadz, "sources_at", return_value=["lidar"]), \
+                    mock.patch.object(rz, "lines", return_value=ln):
+                self.assertEqual(rz._pf_read(key), (True, False))
+                ln.short = True
+                self.assertEqual(rz._pf_read(key), (False, False))
+
+    def test_endpoint_reads_no_pinned_fit(self):
+        """Round 2 #3 / #15: an endpoint session reads no pinned (or legacy, unverified) lidar fit: not the pinned root's
+        files, not a CIP build's (made on the pinned heights)."""
+        import cip
+        import roadz
+
+        class R:
+            def one(self, key, name):
+                return {"z": np.zeros(1)} if name.startswith("z:") and not name.endswith(".gaps") else None
+        with _session(False):
+            self.assertIsNotNone(cip.roadz_files(R(), "lidar", "14/1/2"))
+            with tempfile.TemporaryDirectory() as d:
+                rz = roadz.RoadZ.__new__(roadz.RoadZ)
+                rz.dir = d
+                pinned = rz.lidar_root()
+                with _session(True):
+                    self.assertIsNone(cip.roadz_files(R(), "lidar", "14/1/2"))
+                    self.assertNotEqual(rz.lidar_root(), pinned)
+
+    def test_short_fit_segments_not_memoised(self):
+        import roadz
+        import geodesy
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            ln = roadz.Lines.build([], corrected=True)
+            ln.short = True
+            frame = geodesy.EnuFrame(47.0, 8.0, 0.0)
+            rz._segments(frame, "lidar", "14/1/2", ln)
+            self.assertEqual(len(rz._enu), 0)
+
+
+class _Fetcher:
+    def __init__(self, result):
+        self.result, self.calls = result, []
+
+    def get(self, url, *, kind="demand", headers=None):
+        self.calls.append(url)
+        if isinstance(self.result, Exception):
+            raise self.result
+
+        class R:
+            body = self.result
+        return R()
+
+
+BINDING = json.dumps({"format": 1, "archives": {"6-34-22.pmtiles": {
+    "md5": "0" * 32, "size": 10, "mirrors": {mtarchive.HOSTS[0]: '"etag"'}}}}).encode()
+
+
+class DecideTest(unittest.TestCase):
+    def decide(self, result, offline=False, disk=None):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root, "mtarchive", mtarchive.NAMESPACE, "bindings.json")
+            if disk is not None:
+                path.parent.mkdir(parents=True)
+                path.write_bytes(disk)
+            f = _Fetcher(result)
+            with mock.patch.object(mtarchive, "BINDINGS_URL", "https://cdn.example/archives.json"):
+                got = mtarchive.endpoint_session(root, f, offline)
+            return got, f.calls, path.read_bytes() if path.exists() else None
+
+    def test_404_or_invalid_binding_is_an_endpoint_session(self):
+        self.assertTrue(self.decide(netfetch.NotFound("404", status=404))[0])
+        self.assertTrue(self.decide(b"<html>")[0])
+        self.assertTrue(self.decide(json.dumps({"format": 1, "archives": {}}).encode())[0])
+
+    def test_binding_read_or_on_disk_is_pinned(self):
+        got, calls, disk = self.decide(BINDING)
+        self.assertFalse(got)
+        self.assertEqual(disk, BINDING)             # (written for Archives.bindings)
+        got, calls, _ = self.decide(AssertionError("asked"), disk=BINDING)
+        self.assertFalse(got)
+        self.assertEqual(calls, [])
+
+    def test_passing_failure_or_offline_keeps_the_pinned_keys(self):
+        self.assertFalse(self.decide(netfetch.HostUnavailable("down"))[0])
+        self.assertFalse(self.decide(netfetch.NotFound("404"), offline=True)[0])
+
+    def test_production_cdn_html_page_is_an_endpoint_session(self):
+        # (tq187 review: the production CDN answers a missing file with HTTP 200 and an HTML page; the CDN host's
+        # binary policy makes that an error before any parse, which the start took for a passing failure. Through the
+        # production fetcher and policies, BINDINGS_URL unset: the CDN's own address)
+        from test_netfetch import FakeTransport
+        tr = FakeTransport(script={r"archives\.json": [(200, {"content-type": "text/html"},
+                                                         b"<!DOCTYPE html><html><body>app</body></html>", 0.0)]})
+        f = netfetch.Fetcher(transport=tr, sleep=lambda s: None)
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(mtarchive, "BINDINGS_URL", None), \
+                mock.patch.object(netfetch.Fetcher, "_failed") as failed:
+            self.assertTrue(mtarchive.endpoint_session(root, f))
+        failed.assert_not_called()      # (no failure of the CDN host's breaker: a missing file; tq187 final review)
+        self.assertEqual(len(tr.calls), 1)
+        self.assertIn("/dem/mapterhorn/archives.json", tr.calls[0][1])
+        tr = FakeTransport(script={r"archives\.json": [(503, {}, b"", 0.0)]})
+        f = netfetch.Fetcher(transport=tr, sleep=lambda s: None)
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(mtarchive, "BINDINGS_URL", None):
+            self.assertFalse(mtarchive.endpoint_session(root, f))       # (a host in trouble: pinned, as before)
+
+    def test_archives_off_is_an_endpoint_session(self):
+        with mock.patch.object(mtarchive, "ON", False):
+            self.assertTrue(self.decide(BINDING)[0])
+
+
+if __name__ == "__main__":
+    unittest.main()

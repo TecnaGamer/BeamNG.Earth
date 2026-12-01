@@ -331,15 +331,118 @@ local pt = received('prepare_terrain')[1]
 T.check(pt.anchorId == 1 and pt.cx == 256 and pt.cy == 0, 'target = snap256(player + 4 s * v) = (256, 0)')
 frames(101) -- a real pending request passes the five-second health threshold
 T.check(not core.serverHealthy(), 'late terrain prefetch still marks normal server health unhealthy')
+-- (the STUCK_S guess is the guard's own: a CPU-bound build sends no progress. The warning distance Autodrive and the banner
+-- go by keeps its healthy cap until the request is TERRAIN_LATE_MAX_S old or an error came, Codex stallfix #9)
+T.check(core._state().guard.warnCap ~= nil, 'a block late past STUCK_S without progress: the warning keeps its healthy cap')
 T.check(core.autodriveReady(), 'late prefetch leaves the existing block usable by Autodrive')
 T.check(core._state().guard.mode ~= 'hold' and calls.importMaps == imports,
   'the existing terrain stays loaded and the distant edge guard does not hold')
-serverSend({ type = 'terrain_error', requestId = pt.requestId, error = 'fixture terrain failure' })
-frames(1)
+-- the guard at the edge while the block is late: the server answers (connected, no terrain_error), so the banner says
+-- the ground is still building (info), never the red "until the server answers terrain requests again" (tq187)
+local edgeguardM, bannerM = require('beamngEarth/edgeguard'), require('beamngEarth/banner')
+local egUpdate = edgeguardM.update
+local function guardAs(mode)
+  edgeguardM.update = function(g) g.mode = mode; return mode end
+  frames(1)
+  edgeguardM.update = egUpdate
+  return bannerM.current()
+end
+local bs = guardAs('hold')
+T.check(bs.level == 'info' and bs.text:find('Next ground is still building', 1, true) ~= nil
+  and not bs.text:find('answers terrain requests', 1, true) and not bs.text:find('resume', 1, true),
+  'late block, server answering, held: the calm building line (' .. tostring(bs.level) .. ': ' .. tostring(bs.text) .. ')')
+bs = guardAs('warn')
+T.check(bs.level == 'info' and bs.text == 'Next ground is still building',
+  'late block, server answering, near the edge: info (' .. tostring(bs.text) .. ')')
+-- ... a server that sent nothing at all for TERRAIN_SILENT_S since the request does not answer: the red edge line (the
+-- wording only: Autodrive and the guard's health do not use the silence)
+do
+  local s_ = core._state()
+  local tp = s_.terrainPending
+  local sent, heard = tp.sentAt, s_.serverHeardAt
+  tp.sentAt, s_.serverHeardAt = s_.clock - core.TERRAIN_SILENT_S - 10, s_.clock - core.TERRAIN_SILENT_S - 5
+  bs = guardAs('hold')
+  T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1, true) ~= nil,
+    'a silent server at the edge: the red edge line (' .. tostring(bs.text) .. ')')
+  tp.sentAt, s_.serverHeardAt = sent, heard
+  frames(1)
+  T.check(core.autodriveReady(), '... a message since the request: answering again')
+end
+-- a late block on a server that reports progress (load_progress, terrain_*) is not stuck: normal health holds while it
+-- comes; it ends STUCK_S after the last one (tq187 C2)
+local ptFirstId
+do
+  local function progress()
+    serverSend({ type = 'load_progress', anchorId = 1, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 2, 1.5, 0.4, '', false } })
+  end
+  for _ = 1, 8 do progress(); frames(20) end
+  T.check(core.serverHealthy(), 'late block with load_progress every second: healthy (late, not stuck)')
+  frames(120)
+  T.check(not core.serverHealthy(), '... six seconds after the last progress: unhealthy again')
+  -- only the request's own progress counts (Codex stallfix #9): far tiles and roads counting (no downloads), another
+  -- anchor's progress, other terrain_* messages keep a hung request unhealthy
+  for _ = 1, 8 do
+    serverSend({ type = 'load_progress', anchorId = 1, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 0, 0, 0, '', false } })
+    serverSend({ type = 'load_progress', anchorId = 7, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 2, 1.5, 0.4, '', false } })
+    serverSend({ type = 'terrain_ready_set', anchorId = 1, centres = {} })
+    frames(20)
+  end
+  T.check(not core.serverHealthy(), 'unrelated progress (no downloads, another anchor, terrain_ready_set): still stuck')
+  -- ... and a request unanswered for TERRAIN_LATE_MAX_S is stuck whatever comes
+  local tp = core._state().terrainPending
+  local sent = tp.sentAt
+  tp.sentAt = core._state().clock - (core.TERRAIN_LATE_MAX_S or 120) - 1
+  local nPt9 = #received('prepare_terrain')
+  for _ = 1, 3 do progress(); frames(20) end
+  T.check(not core.serverHealthy(), 'unanswered for TERRAIN_LATE_MAX_S with downloads reported: stuck')
+  T.check(core._state().guard.warnCap == nil, '... the warning loses its healthy cap')
+  -- bounded recovery: a request unanswered for TERRAIN_LATE_MAX_S is sent again once (a new id, the same block), never
+  -- more for it (here already by the silence check above set its age past the limit)
+  local function since()
+    local n, found = 0, false
+    for _, m in ipairs(received('prepare_terrain')) do
+      if found then n = n + 1 end
+      if m.requestId == pt.requestId then found = true end
+    end
+    return n
+  end
+  local re = last('prepare_terrain')
+  T.check(since() == 1 and re.requestId ~= pt.requestId and re.cx == pt.cx and re.cy == pt.cy
+    and tp.requestId == re.requestId and tp.prevId == pt.requestId,
+    string.format('unanswered for TERRAIN_LATE_MAX_S: sent again once, the same block (%d)', since()))
+  frames(60)
+  T.check(since() == 1 and #received('prepare_terrain') == nPt9, '... once only')
+  ptFirstId, pt = pt.requestId, re
+  tp.sentAt = sent
+end
+-- (to its first id: an answer to the request before its re-send is taken)
+serverSend({ type = 'terrain_error', requestId = ptFirstId, error = 'fixture terrain failure' })
+-- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one frame to arrive)
+T.check(pumpUntil(function() return core._state().terrainErrorAt ~= nil end, 20), 'the terrain_error arrives')
 T.check(not core.autodriveReady(), 'an actual terrain error still holds Autodrive')
+bs = guardAs('hold')
+T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1, true) ~= nil,
+  'a terrain error at the edge: the red edge line (' .. tostring(bs.text) .. ')')
 T.check(pumpUntil(function() return last('prepare_terrain').requestId ~= pt.requestId end, 120),
   'terrain error is retried through the normal request lifecycle')
 pt = last('prepare_terrain')
+-- the retry still unanswered past ERROR_HOLD_S: the error hold stays until usable terrain arrives (Codex stallfix #9)
+do
+  local errAt = core._state().terrainErrorAt
+  T.check(pumpUntil(function() return core._state().clock - errAt > 12 end, 400), 'twelve seconds after the error')
+  T.check(core._state().terrainPending and core._state().terrainPending.requestId == pt.requestId,
+    '... its retry still pending')
+  T.check(not core.autodriveReady(), 'terrain error, retry unanswered past ERROR_HOLD_S: Autodrive still held')
+end
+-- a refresh of the block (a repaint, the graded one) before the request's answer: kept for it, not dropped; the answer
+-- that follows (an older revision it captured) does not replace it (Codex stallfix #8, client half)
+serverSend({ type = 'terrain_refresh', anchorId = 1, cx = 256, cy = 0,
+  heightmap = '/temp/beamngEarth/s1/hm_1_256_0r.png', size = 1024, squareSize = SQ, zBase = 1110, maxHeight = 1024, q = 1 / 64 })
+frames(10)
+T.check(core._state().terrainPending and not core._state().terrainPending.ready, 'a refresh is no answer: still pending')
 serverSend({ type = 'terrain_ready', requestId = pt.requestId, anchorId = 1, cx = 256, cy = 0,
   heightmap = '/temp/beamngEarth/s1/hm_1_256_0.png', size = 1024, squareSize = SQ, zBase = 1110, maxHeight = 1024, q = 1 / 64 })
 frames(40)
@@ -386,7 +489,8 @@ T.check(core._governor():isHeavyFrame(), 'the commit ran in a governor heavy slo
 T.check(colObj.pos.z == 1100 and not colObj.hidden, 'uncovered strip tile at true height in the commit frame')
 T.check(tb.lastImport.maxH == 1024, 'maxHeight = q * 65536')
 T.check(tb.pos.x == 256 - 1024 and tb.pos.y == -1024 and tb.pos.z == 1110, 'block moved to (cx-1024, cy-1024, zBase)')
-T.check(tb.lastImport.path == '/temp/beamngEarth/s1/hm_1_256_0.png', 'imported the prepared heightmap')
+T.check(tb.lastImport.path == '/temp/beamngEarth/s1/hm_1_256_0r.png',
+  'imported the prepared heightmap (the refresh that came before its answer)')
 ct = last('commit_terrain')
 T.check(ct.anchorId == 1 and ct.cx == 256 and ct.cy == 0, 'commit_terrain sent')
 T.check(calls.setClusterPosRelRot == clusterMoves and veh.pos.x == 451, 'terrain-follow does not move vehicles')
@@ -650,11 +754,47 @@ veh.pos = vec3(rs.cx + 320, rs.cy, 1200)
 veh.vel = vec3(20, 0, 0)
 T.check(pumpUntil(function() return last('prepare_terrain').anchorId == 6 end, 10), 'mesh: terrain-follow prepares')
 local pt6 = last('prepare_terrain')
-serverSend({ type = 'terrain_ready', requestId = pt6.requestId, anchorId = 6, cx = pt6.cx, cy = pt6.cy,
+-- tq187 final review #5: a refresh of the block kept for the request (ticket 41), then the answer delivered after it
+-- (ticket 42: it carries a later repaint the server swapped in meanwhile, the refresh's revision retired): the refresh's
+-- files are held while it waits (the release sweep freed them: the server deleted them), and the answer is committed, not the older refresh
+local function held(ticket)       -- (the tickets a hello would report held: terrainfiles.using)
+  for _, t in ipairs(core._terrainFiles.snapshot(core._state(), { head = 1, q = {} }, 's2', require('beamngEarth/terrain'))) do
+    if t == ticket then return true end
+  end
+  return false
+end
+serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 41,
+  heightmap = '/temp/beamngEarth/s2/hm_6r.png', size = 1024, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+frames(40)
+T.check(core._state().terrainPending.refresh and core._state().terrainPending.refresh.terrainTicket == 41
+  and held(41), 'a refresh kept for the request: its ticket held meanwhile')
+serverSend({ type = 'terrain_ready', requestId = pt6.requestId, anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 42,
   heightmap = '/temp/beamngEarth/s2/hm_6b.png', size = 1024, squareSize = SQ, zBase = 1120, maxHeight = 1024, q = 1 / 64 })
 frames(5)
 veh.pos = vec3(rs.cx + 460, rs.cy, 1200)
 T.check(pumpUntil(function() return calls.importMaps == imp6 + 1 end, 100), 'mesh: commit without far tiles live (no gating)')
+T.check(tb.lastImport.path == '/temp/beamngEarth/s2/hm_6b.png',
+  'an answer delivered after the kept refresh (a newer ticket) is committed, not the refresh')
+T.check(not held(41) and held(42), '... the refresh not taken is held no more, the answer is')
+-- tq187 final review #6: the same revision again as a refresh (a repeat after its answer took it): not loaded again (no
+-- extra reloadCollision hitch); a refresh with another revision still is
+do
+  local function loads() return core._state().followCount end
+  serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 43,
+    heightmap = '/temp/beamngEarth/s2/hm_6c.png', ter = '/temp/beamngEarth/s2/hm_6c.ter', size = 1024, squareSize = SQ,
+    zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+  local n = loads()
+  T.check(pumpUntil(function() return loads() == n + 1 end, 40) and core._state().blockMsg.ter == '/temp/beamngEarth/s2/hm_6c.ter',
+    'a refresh with another revision of the block: loaded')
+  n = loads()
+  local coll = calls.reloadCollision or 0
+  serverSend({ type = 'terrain_refresh', anchorId = 6, cx = pt6.cx, cy = pt6.cy, terrainTicket = 44,
+    heightmap = '/temp/beamngEarth/s2/hm_6c.png', ter = '/temp/beamngEarth/s2/hm_6c.ter', size = 1024, squareSize = SQ,
+    zBase = 1120, maxHeight = 1024, q = 1 / 64 })
+  frames(40)
+  T.check(loads() == n and (calls.reloadCollision or 0) == coll and held(43) and not held(44),
+    '... the same revision again: not loaded again, its repeat\'s ticket let go')
+end
 T.check(tb.renderEnabled == false and calls.setRenderEnabled > renderCalls, 'mesh: render disabled again after the follow commit')
 -- protocol-4 far tiles with satellite imagery: per-tile Material, attribution line
 local satName = 'bngEarthSat_6_1_9_0'
@@ -1003,7 +1143,8 @@ local okClear, whyClear = core.cacheClear()
 T.check(not okClear and whyClear == 'the server has no download cache' and #sentCaches() == nCache + 1,
   'clear: not sent to a server without a cache (no answer would come; the page would wait 2 min)')
 serverSend({ type = 'cache', v = 1, usedBytes = 1234567890, capBytes = 50000000000, files = 321, ready = true, managed = true })
-frames(2)
+-- (the fake socket delivers a random 0..40-byte slice per frame: a message can take more than two frames to arrive)
+pumpUntil(function() return core.cacheState() ~= nil end, 40)
 local cs = core.cacheState()
 T.check(cs and cs.usedBytes == 1234567890 and cs.capBytes == 50e9 and cs.files == 321 and cs.ready and cs.managed
   and cs.clears == 0 and cs.clearedBytes == nil, 'cache message kept for the page')
@@ -1180,11 +1321,19 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   local ordinaryUpdate = roadsMod.update
   hello.roadPatch = 1
   serverSend(hello)
-  core.onUpdate(0.05, 0.05)
+  -- (the fake socket delivers a random 0..40-byte slice per frame: the hello can take more than one update to arrive)
+  for _ = 1, 40 do
+    core.onUpdate(0.05, 0.05)
+    if #toasts > 0 then break end
+  end
   T.check(#toasts == 1 and toasts[1].msg == hello.memoryNote and toasts[1].type == 'warning',
     'emergency memory tier: a warning toast with the server\'s note')
   serverSend({ type = 'roadpatch', v = 1, steps = 16, tiles = {} })
-  core.onUpdate(0.05, 0.05)
+  -- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one update to arrive)
+  for _ = 1, 20 do
+    core.onUpdate(0.05, 0.05)
+    if core._roadstate and core._roadstate.isActive() then break end
+  end
   T.check(core._roadstate and core._roadstate.isActive(), 'capable hello accepts its roadpatch')
   T.check(roadsMod.update ~= ordinaryUpdate, 'only a negotiated patch installs local frame work')
   hello.roadPatch = nil

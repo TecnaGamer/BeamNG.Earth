@@ -137,6 +137,57 @@ def _write(path, data):
             pass
 
 
+def _bindings_body(fetcher):
+    url = BINDINGS_URL
+    if url is None:
+        import imagery as imagerymod
+        url = f"{imagerymod.CDN_BASE}/dem/mapterhorn/archives.json"
+    if not url.startswith(("https://", "http://")):
+        with open(url, "rb") as f:
+            return f.read()
+    with netfetch.html_missing():    # (the CDN's page for a file it does not have: no host failure, as a 404)
+        return fetcher.get(url, kind="demand").body
+
+
+def endpoint_session(dem_dir, fetcher, offline=False):
+    """Is this start an endpoint session (revisit.ENDPOINT_ENV, tq187): the project's binding of the archives
+    definitively absent, so the live tile endpoint is the only source of the deeper tiles for the whole start? Asked once
+    by earthd's start, before any worker. A binding on disk (any age: Archives.bindings keeps it stale-if-error), or one
+    read now (written to disk for Archives): no. Its file answered 404 or is no binding, or the archives are switched
+    off: yes. Offline, or a failure that may pass (a host down, a timeout): no, the stand-ins fault as before, so a
+    blip at the start never moves a whole session's keys. Dem.Dem's archives folder is <dem_dir>/mtarchive/<NAMESPACE>."""
+    if offline:
+        return False
+    if not ON:
+        return True
+    path = os.path.join(dem_dir, "mtarchive", NAMESPACE, "bindings.json")
+    disk = _read(path)
+    if disk is not None:
+        try:
+            if bindings_of(disk):
+                return False
+        except ValueError:
+            pass
+    try:
+        body = _bindings_body(fetcher)
+        doc = bindings_of(body)
+    except netfetch.NotFound:
+        return True
+    except netfetch.HtmlPage:
+        # (the production CDN answers a file it does not have with HTTP 200 and an HTML page, which the CDN host's
+        # binary policy raises before any parse: no binding there, as a 404; tq187 review. A captive portal's page
+        # reads the same: that start is an endpoint session too, its keys apart, nothing pinned mixed in)
+        return True
+    except ValueError:
+        return True
+    except (netfetch.FetchError, OSError):
+        return False
+    if not doc:
+        return True
+    _write(path, body)
+    return False
+
+
 def _read(path):
     try:
         with open(path, "rb") as f:
@@ -482,14 +533,7 @@ class Archives:
             return st["doc"]
 
     def _bindings_body(self):
-        url = BINDINGS_URL
-        if url is None:
-            import imagery as imagerymod
-            url = f"{imagerymod.CDN_BASE}/dem/mapterhorn/archives.json"
-        if not url.startswith(("https://", "http://")):
-            with open(url, "rb") as f:
-                return f.read()
-        return self.fetcher.get(url, kind="demand").body
+        return _bindings_body(self.fetcher)
 
     def _group(self, keys):
         by = {}
