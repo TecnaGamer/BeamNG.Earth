@@ -115,8 +115,23 @@ class WordingTest(unittest.TestCase):
         self.assertIn(f'"{credits.IMAGERY["eox2016"]}"', text)
         self.assertIn(f'"{credits.full_label("dem:aws-terrarium")}"', text)
         self.assertIn(f'"{weather.CREDIT}"', text)
+        self.assertIn(f'"{credits.full_label(credits.IMS_ID)}"', text)
         for name in (demmod.MAPTERHORN["name"], demmod.AWS["name"]):
             self.assertIn(credits.ELEVATION[name], earthd.ELEVATION_CREDIT, name)
+
+    def test_local_snow_credit(self):
+        server = earthd.Server.__new__(earthd.Server)
+        server.imagery = None
+        server.weather = object()
+        server.snow = types.SimpleNamespace(field=None)
+        citation = credits.full_label(credits.IMS_ID)
+        self.assertIn("DOI 10.7265/N52R3PMC", citation)
+        self.assertEqual(credits.label(credits.IMS_ID), "NOAA IMS")
+        self.assertNotIn(citation, server.attribution())
+        server.snow.field = object()
+        expected = "; ".join((weather.CREDIT, citation, earthd.ELEVATION_CREDIT))
+        self.assertEqual(server.attribution_rest(), expected)
+        self.assertEqual(server.attribution(), expected)
 
     def test_ascii_only(self):
         """The game's UI font lacks most non-ASCII glyphs (the settings page found it): the overlay

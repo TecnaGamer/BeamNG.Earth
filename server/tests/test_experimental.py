@@ -217,6 +217,7 @@ class KeysTest(unittest.TestCase):
         def path(lidarbc=None, near=False):
             d = dem.Dem.__new__(dem.Dem)
             d.cache_dir, d.hkdtm, d.lidarbc, d.hrdem_near = "/c", None, lidarbc, near
+            d.cdn_release = None
             return d._mirror_path((15, 5000, 11000))
         base = path()
         self.assertIn(os.sep + "g1" + os.sep, base, "off: the mirror's tiles as before")

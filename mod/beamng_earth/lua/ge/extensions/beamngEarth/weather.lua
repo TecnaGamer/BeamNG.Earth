@@ -804,6 +804,8 @@ local preset = nil                      -- a BeamMP server's weather (setPreset)
 local hostMsg = nil                     -- ... 'real-host': the weather the server relays from its weather host
 local serverHost = false                -- ... 'real-host' and this player is the host (its own real weather is sent)
 local lastGravity = nil                 -- the latest 'gravity' message (server), kept the same way
+local cloudctl                          -- lazy: no module or control file work until the CDN flag opts in
+local cloudsEnabled = false
 local applying = false                  -- our own core_environment calls (their hook is not a change)
 -- the player's choices (the settings' Weather page: settings.lua applies them through the setters below)
 local choice = {
@@ -1431,8 +1433,16 @@ local function apply(e)
   else
     restoreExposure()
   end
-  setIf(e.getCloudCirrusCoverage, e.setCloudCirrusCoverage, c.cirrusCoverage, 0.005)
-  setIf(e.getCloudCirrusDensity, e.setCloudCirrusDensity, c.cirrusDensity, 0.005)
+  -- A positive residue keeps the renderer's cirrus pass active even when
+  -- real weather reports no high cloud. Finish the fade at exactly zero.
+  local eps = 0.005
+  if S.tgt.cirrusCoverage == 0 and c.cirrusCoverage <= eps and c.cirrusDensity <= eps then
+    setIf(e.getCloudCirrusCoverage, e.setCloudCirrusCoverage, 0, 0)
+    setIf(e.getCloudCirrusDensity, e.setCloudCirrusDensity, 0, 0)
+  else
+    setIf(e.getCloudCirrusCoverage, e.setCloudCirrusCoverage, c.cirrusCoverage, eps)
+    setIf(e.getCloudCirrusDensity, e.setCloudCirrusDensity, c.cirrusDensity, eps)
+  end
   local l = math.sqrt(c.cloudDirX ^ 2 + c.cloudDirY ^ 2)
   if l > 1e-3 then
     local x, y = c.cloudDirX / l, c.cloudDirY / l
@@ -1736,6 +1746,15 @@ local function update(dt)
     end
     hideOthersInMap(mapOn)
     viewFog(e, mapOn)
+    if cloudctl then
+      if cloudsEnabled and not mapOn and not S.mission and S.clock >= S.graceUntil
+        and not cloudsHidden and not bigMapBusy() then
+        cloudctl.update(S.traffic and S.traffic.deck)
+      else
+        cloudctl.clear()
+        if not cloudsEnabled and not cloudctl.pendingClear() then cloudctl = nil end
+      end
+    end
   end
   -- rain and snow: their one owner, in every state (grace, missions, the big map: hidden there) but Off with nothing
   -- left shown (Off: no work at all)
@@ -1774,6 +1793,15 @@ end
 
 ------------------------------------------------------------------------------------------
 -- hooks and console API
+
+function M.setCloudCtl(on)
+  cloudsEnabled = on == true
+  if cloudsEnabled and not cloudctl then cloudctl = require('beamngEarth/cloudctl') end
+  if not cloudsEnabled and cloudctl then
+    cloudctl.clear()
+    if not cloudctl.pendingClear() then cloudctl = nil end
+  end
+end
 
 -- (the hook for the plan's time-lapse and forecast, WX6: a player of the hourly records hands each one in here with the
 -- change speed shortened, setChangeSpeed, and the sky clock moved through sky.setServerClock when Sun = Real,
@@ -1878,6 +1906,7 @@ end
 function M.onAnyMissionChanged(state)
   if state == 'started' then
     S.mission = true
+    if cloudctl then cloudctl.clear() end
     pcall(releaseTrafficWind)
     pcall(restoreSun)
     pcall(restoreExposure)
@@ -1909,6 +1938,7 @@ function M.onTeleport()
 end
 
 local function onLevel()
+  if cloudctl then cloudctl.clear() end
   pcall(storm.reset); pcall(streaks.reset); pcall(wetlook.reset); pcall(aquaplane.reset)
   resetState()
   S.inOurLevel = getCurrentLevelIdentifier and getCurrentLevelIdentifier() == M.LEVEL_ID
@@ -1917,13 +1947,18 @@ local function onLevel()
 end
 M.onClientStartMission = onLevel
 function M.onClientEndMission()
+  if cloudctl then cloudctl.clear() end
   pcall(wxtraffic.reset)
   pcall(storm.reset); pcall(streaks.reset); pcall(wetlook.reset); pcall(aquaplane.reset)
   resetState()
 end
+function M.onExtensionUnloaded() M.setCloudCtl(false) end
+
 -- A Lua reload mid-level: settings.lua loads (and applies) before this extension, and no level
 -- start follows to apply again, so the saved mode is read here.
 function M.onExtensionLoaded()
+  local core = rawget(_G, 'beamngEarth_core')
+  M.setCloudCtl(core and core._cloudsEnabled)
   pcall(M.onQuickAccessLoaded)
   local st = rawget(_G, 'beamngEarth_settings')
   if st and st.get then M.loadChoices(st.get) end
@@ -1952,6 +1987,7 @@ function M.setMode(m)
     if mode == 'real' then S.gravityOverride = nil end
     retarget()
   else
+    if cloudctl then cloudctl.clear() end
     hidePrecip()
     S.traffic = nil
     pcall(releaseTrafficWind)

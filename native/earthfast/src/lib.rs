@@ -19,6 +19,7 @@ mod cliffselect;
 mod clifflod;
 mod cliffdetail;
 mod cliffstream;
+mod deckpieces;
 mod cliffstrips;
 mod clifftransition;
 use crate::dm::Dm;
@@ -121,6 +122,11 @@ mod phenology;
 mod snowfield; // local weather S1 (BNE_LOCAL_WEATHER=snowfield): band tables on the absolute 150 m grid, fused with snowobs
 mod snowlook;
 mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS / VIIRS NDSI) per band and aspect
+mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
+#[cfg(feature = "snowpack-inputs")]
+pub mod snowpack_inputs;
+#[cfg(feature = "cloudmodel")]
+pub mod cloudmodel;
 mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;
@@ -3565,9 +3571,8 @@ pub(crate) fn season_grade_core(img: numpy::ndarray::ArrayView3<u8>, nv_: numpy:
             let mut nvv = vv * (1.0f32 + (tv - 1.0f32) * w);
             if winter > 0.0 {
                 let bare = vg * cg * wi * sm_f32(nn, 0.25, 0.4);
-                let grass = vg * (1.0f32 - cg) * wi;
-                nh = nh + (30.0f32 - nh) * bare + (45.0f32 - nh) * grass;
-                ns = ns * (1.0f32 - wd * bare) * (1.0f32 - 0.45f64 as f32 * grass);
+                nh = nh + (30.0f32 - nh) * bare;
+                ns = ns * (1.0f32 - wd * bare);
                 nvv = nvv * (1.0f32 + 0.15f64 as f32 * bare);
             }
             if spring > 0.0 {
@@ -7220,6 +7225,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(levelways::level_ways_promote, m)?)?;
     // (and roadmesh's per-ribbon rounds: deck_trim_overlaps, keep_up_mask, shared_points)
     m.add_function(wrap_pyfunction!(meshtrim::deck_trim_overlaps, m)?)?;
+    m.add_function(wrap_pyfunction!(meshtrim::deck_overlay_clamp, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::deck_trim_coplanar, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::keep_up_mask, m)?)?;
     m.add_function(wrap_pyfunction!(meshtrim::shared_points, m)?)?;
@@ -7997,6 +8003,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // observed cover; server/snowfield.py, tools/snowobs_probe.py)
     snowobs::py::register(m)?;
     snowfield::py::register(m)?;
+    snowpack::py::register(m)?;
     // 656 (642 at first; 643-655 taken): snow.rs road water: the film a drained pavement keeps (texture 0.5 mm +
     // Gallaway's rain film), the sun's evaporation at the Penman radiation share, the air's by the vapour deficit,
     // black ice from a 0.05 mm film (grip pass 2)
@@ -8040,6 +8047,16 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 672 (670-671 are the deck seat's): roadstate.rs (roadstate_eval / site / smooth / ease / delay_s / synth /
     // edge_wet: the road state per road geotile, server/roadstate.py; the local road state L1, first claimed as 665)
     roadstate::py::register(m)?;
-    m.add("VERSION", 673)?;
+    // 675: the finished road deck partitioned into bounded collision-only pieces.
+    m.add_function(wrap_pyfunction!(deckpieces::deck_pieces, m)?)?;
+    // 676: meshtrim deck_overlay_clamp (legacy deck sidewalk strips clamped to their own trimmed slab).
+    // 677: deterministic carriageway solver (iteration cap, no wall-clock limit, diagnostics; carriageway_profiles returns None on failure).
+    // 678: class12 decode and class-based Mapterhorn ground filtering.
+    // 678 is reserved for D2 T1/T2 (class12 Mapterhorn source classes, branch d2-t12-sources); it is not on dev yet.
+    // 679 (snowpack.rs, the planet snow pack's format: decode, replay, canonical encoder). It was first claimed as 676
+    // (675 and 676 went to deckpieces and meshtrim on dev). snowpack::py::register is the one call at the 655 block above.
+    // 681 (680 is claimed by radio-s13a-impl): snowpack.rs v1 replay bindings SnowShard.point / road_levels, the
+    // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
+    m.add("VERSION", 681)?;
     Ok(())
 }

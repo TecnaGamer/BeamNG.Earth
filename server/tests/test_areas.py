@@ -280,7 +280,7 @@ class AreasTest(unittest.TestCase):
             self.assertIn("tiles.mapterhorn.com", m["msg"])
 
     def test_pins_and_room(self):
-        keys = ["dem/mapterhorn/16/18823/24979.webp", "dem/mapterhorn/16/1/1.webp", "mapdata/raw/x.blk"]
+        keys = ["dem/mapterhorn/0.0.13/16/18823/24979.webp", "dem/mapterhorn/0.0.13/16/1/1.webp", "mapdata/raw/x.blk"]
         s = StubServer(cap=20e9, keys=keys)
         a, _ = self.make(server=s, start=True)
         self.assertEqual(s.cache.pinned, a.pinned)
@@ -317,8 +317,8 @@ class AreasTest(unittest.TestCase):
                 areas.check_route(*bad)
         with self.assertRaisesRegex(ValueError, "square miles"):
             areas.check_route([30.0, 45.0], [-100.0, -80.0], 5000)     # ~2,400 km long, 10 km wide
-        a, s = self.make(server=StubServer(cap=20e9, keys=["dem/mapterhorn/16/18823/24979.webp",
-                                                           "dem/mapterhorn/16/1/1.webp"]), start=True)
+        a, s = self.make(server=StubServer(cap=20e9, keys=["dem/mapterhorn/0.0.13/16/18823/24979.webp",
+                                                           "dem/mapterhorn/0.0.13/16/1/1.webp"]), start=True)
         route = {"lat": lats, "lon": lons, "half": 800.0}
         box = areas.route_bounds(route)
         steps = a.steps(box, route=route)
@@ -343,9 +343,10 @@ class AreasTest(unittest.TestCase):
         self.assertEqual(m["route"][-1], [round(lats[-1], 6), round(lons[-1], 6)])
         # pins: a key under the corridor's cells, not one far off; a DEM tile containing them (an ancestor) too
         x, y = fast._ef.corridor_tiles(lats[:1], lons[:1], 0.0, 16, 0)[0][:2]
-        self.assertEqual(a.pinned([f"dem/mapterhorn/16/{x}/{y}.webp", "dem/mapterhorn/16/1/1.webp",
-                                   f"dem/mapterhorn/10/{x >> 6}/{y >> 6}.webp", "mapdata/raw/x.blk"]),
-                         [True, False, True, False])
+        self.assertEqual(a.pinned([f"dem/mapterhorn/0.0.13/16/{x}/{y}.webp", "dem/mapterhorn/0.0.13/16/1/1.webp",
+                                   f"dem/mapterhorn/0.0.13/10/{x >> 6}/{y >> 6}.webp", f"dem/mapterhorn/16/{x}/{y}.webp",
+                                   "mapdata/raw/x.blk"]),
+                         [True, False, True, False, False])
         a.close()
         # the store keeps the route
         b, _ = self.make(server=s)
@@ -594,6 +595,8 @@ class AreasTest(unittest.TestCase):
             area = {"id": "a1", "s": BOX[0], "w": BOX[1], "n": BOX[2], "e": BOX[3], "route": None, "mode": "data"}
             v = a.validity(area)
             self.assertEqual(v, a.validity(dict(area)))
+            with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", "0.0.14"):
+                self.assertNotEqual(a.validity(area), v)
             with mock.patch.dict(mapdatamod.LAYER_VERSIONS, {"roads": mapdatamod.LAYER_VERSIONS.get("roads", 0) + 1}):
                 self.assertNotEqual(a.validity(area), v)
             self.assertNotEqual(a.validity(dict(area, mode="world")), v)
@@ -877,7 +880,7 @@ class ProducerHooksTest(unittest.TestCase):
         import dem as demmod
         from test_netfetch import fetcher
         f, _, _, tr = fetcher({"mapterhorn": [(200, {}, b"RIFF\x00\x00\x00\x00WEBPVP8 tile", 0.0)]})
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE):
             dm = demmod.Dem(d, fetcher=f)
             self.assertTrue(dm.predownload(12, 1176, 1561))
             self.assertTrue(dm.has(12, 1176, 1561))

@@ -5066,20 +5066,28 @@ def _curve_grade(lines, zs):
     return g
 
 
+END_STEP_RUN_M = 5.0    # m from a free end _end_step measures its grade over (the part's length when shorter)
+
+
 def _end_step(lines, zs):
-    """The steepest grade of a deck's first or last segment at a free end (an abutment: no other part ends within
-    0.75 m), where a curve that cannot meet its end leaves a step. Pure."""
+    """The steepest grade over a deck's first or last END_STEP_RUN_M at a free end (an abutment: no other part ends
+    within 0.75 m), where a curve that cannot meet its end leaves a step. Over its first segment alone, 0.59 m long on
+    one of the Shuto's 76 parts, 1 m of ground there chose between the curve and the ground envelope for the whole
+    chain, 23 m apart over 4 km (2026-11-17). Pure."""
     ends = [np.asarray(ln, np.float64)[k, :2] for ln in lines for k in (0, -1)]
     g = 0.0
     for ln, z in zip(lines, zs):
         ln = np.asarray(ln, np.float64)
         if len(ln) < 2:
             continue
-        for a, b in ((0, 1), (-1, -2)):
+        z = np.asarray(z, np.float64)
+        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(ln[:, :2], axis=0).T))]
+        run = max(min(END_STEP_RUN_M, float(s[-1])), 0.5)
+        for a in (0, -1):
             if sum(dnp.hypot(*(e - ln[a, :2])) < 0.75 for e in ends) > 1:
                 continue
-            run = max(float(dnp.hypot(*(ln[b, :2] - ln[a, :2]))), 0.5)
-            g = max(g, abs(float(z[b]) - float(z[a])) / run)
+            zr = float(dnp.interp(run, s, z)) if a == 0 else float(dnp.interp(s[-1] - run, s, z))
+            g = max(g, abs(zr - float(z[a])) / run)
     return g
 
 
@@ -6781,7 +6789,8 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             elif how == "double" or (sweden and lanes >= 4 and how is None):     # (TSFS 2010:171 2 kap. 17 §)
                 if st.warning and w < markings.WARNING_BELOW_M:
                     mark("centre", st.centre, lw_, at(off), st.warning)
-                elif st.centre == "line_yellow" or sweden or st is markings.STYLES.get("GB"):
+                elif st.centre == "line_yellow" or sweden or st is markings.STYLES.get("GB") \
+                        or st is markings.STYLES.get("PL"):      # (P-4: two continuous 0.12 m lines)
                     for sd in (1, -1):
                         mark("centre", st.centre, lw_, at(off + sd * d))
                 else:
@@ -6831,7 +6840,9 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
         # the right edge white; a one-way carriageway's left edge yellow where the country says so (MUTCD 3B.09:
         # divided roads, ramps); wider on motorways (TSRGD 1012, RMS: 0.20-0.30 m)
         # Sweden: broken except on motorways, a dual carriageway and a 2+1 road
-        wide = motorway or (st.edge_pattern is not None and spec.oneway and not urban)
+        # Poland (P-7b): 0.24 m on dual carriageways of any class too (one carriageway of a divided road: its median)
+        wide = motorway or (st.edge_pattern is not None and spec.oneway and not urban) \
+            or (st is markings.STYLES.get("PL") and spec.oneway and bool(spec.median))
         ew = markings.MOTESFRI_EDGE_W if barrier else st.edge_motorway if wide else (st.w_urban or st.edge) if urban \
             else st.edge
         epat = None if wide or barrier else st.edge_pattern
@@ -16564,9 +16575,7 @@ class Tracker:
             self.started[(tx, ty)] = now
             # (the tile's file read in the worker, not on the event loop: staging.build_inline; the build's own
             # arguments as before)
-            job = functools.partial(_anchor_tile_inline, build, getattr(getattr(conn, "s", None), "out_dir", None))
-            if hasattr(getattr(conn, "s", None), "matslots"):
-                job = functools.partial(staging.prepare_shapes, conn.s, "roads", False, aid, key, job)
+            job = functools.partial(_anchor_publish, getattr(conn, "s", None), getattr(conn, "deck_pieces", False), build)
             fut = self.futs[(tx, ty)] = loop.run_in_executor(self.pool, job, aid, tx, ty)
             fut.add_done_callback(lambda f, k=(tx, ty), a=aid: self._built(conn, a, k, f))
 
@@ -16612,7 +16621,7 @@ class Tracker:
                 log.warning("roads tile %s of anchor %d: %d builds failed in a row, the last: %s", key, aid, fails, kind)
             else:
                 log.debug("roads tile %s: %s: %s", key, type(e).__name__, e)
-            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            self.retry[key] = time.monotonic() + fail_retry_s(fails, e)
             return
         self.fails.pop(key, None)
         pre = res if isinstance(res, staging.Inlined) else None
@@ -16634,13 +16643,24 @@ class Tracker:
             m["data"] = data
         pool = pre.pool if pre and pre.prepared is not None else getattr(getattr(conn, "s", None), "pool_shapes", None)
         if pool is not None:                # its meshes at pooled shape paths (matslots.py)
-            slots = pool(conn, shape_files(aid, *key))
+            slots = pool(conn, shape_files(aid, *key, deck_pieces=getattr(conn, "deck_pieces", False)))
             if slots:
                 m["slots"] = slots
         conn.send(m)
 
 
 TILE_RETRY_S = 3.0              # s before a road tile whose build failed is built again (Tracker._built)
+TILE_RETRY_NET_MAX_S = 30.0     # the longest wait after failed builds from network trouble (OSError / TimeoutError)
+TILE_RETRY_BUG_MAX_S = 300.0    # ... and after any other exception: a bug fails the same way every time
+
+
+def fail_retry_s(fails, e):
+    """s before a road tile whose build failed `fails` times in a row is built again: TILE_RETRY_S doubled per failure,
+    capped (tq188: a tile failing on a bug was rebuilt every 3 s forever, a road process busy with it for good and the
+    tile counted done for the loading progress only during the 3 s wait: 6 of 320 player report logs, 2026-11).
+    Scheduling only: what a build makes does not depend on it."""
+    cap = TILE_RETRY_NET_MAX_S if isinstance(e, (OSError, TimeoutError)) else TILE_RETRY_BUG_MAX_S
+    return min(cap, TILE_RETRY_S * (1 << min(max(int(fails), 1) - 1, 16)))
 TILE_STUCK_S = 90.0             # s a road tile's build may take before the log says it may be stuck
 TILE_FAILS_WARN = 5             # a tile's builds failed in a row before an expected kind of failure is logged as a warning
 _FAILS_SEEN = set()             # the kinds of road tile failures logged in full (Tracker._built)
@@ -16702,7 +16722,60 @@ class SwapManifestLimit(ValueError):
     """The same road publication cannot succeed on a retry."""
 
 
-def _geo_publish(server, key, snapshot, build, *args):
+def _without_deck_pieces(parts):
+    return {w: v for w, v in parts.items() if not w.startswith("deckCol")}
+
+
+def _legacy_deck_manifest(directory, path, raw):
+    """Worker-side view of a split tile for an older connection, including path-only delivery."""
+    import protocol
+    if raw is None:
+        try:
+            with open(os.path.join(directory, os.path.basename(path)), encoding="utf-8") as f:
+                data = json.load(f)
+        except FileNotFoundError:
+            return path, raw
+    else:
+        data = raw.value()
+    if "deckCol1" not in data:
+        return path, raw
+    data = _without_deck_pieces(data)
+    if "colliders" in data:
+        data["colliders"] = _without_deck_pieces(data["colliders"])
+    text = json.dumps(data, separators=(",", ":"), ensure_ascii=False)
+    path = path.removesuffix(".json") + "_legacy.json"
+    encoded = text.encode("utf-8")
+    with staging.staged_write(os.path.join(directory, os.path.basename(path))) as tmp:
+        with open(tmp, "wb") as f:
+            f.write(encoded)
+    return path, protocol.RawJson(text) if len(encoded) <= staging.INLINE_MAX else None
+
+
+def _anchor_publish(server, deck_pieces, build, aid, tx, ty):
+    directory = getattr(server, "out_dir", None)
+    pre = _anchor_tile_inline(build, directory, aid, tx, ty)
+    if pre.res and directory:
+        path = pre.res[0]
+        if not deck_pieces and (pre.data is None or '"deckCol1"' in pre.data.text):
+            path, pre.data = _legacy_deck_manifest(directory, path, pre.data)
+            pre.files[path], pre.res = pre.data, (path, *pre.res[1:])
+        if hasattr(server, "matslots"):
+            files = shape_files(aid, tx, ty, deck_pieces=deck_pieces)
+            if "deckCol1" in files:
+                # A retry can leave files from an older successful split. Only
+                # lease colliders belonging to this manifest.
+                if pre.data is not None:
+                    parts = pre.data.value() if '"deckCol1"' in pre.data.text else {}
+                elif os.path.isfile(os.path.join(directory, files["deckCol1"])):
+                    parts = staging.inline_json(directory, path, max_bytes=math.inf) or {}
+                else:
+                    parts = {}
+                files = {w: f for w, f in files.items() if not w.startswith("deckCol") or w in parts}
+            pre.prepared = staging.prepare_shape_files(server, files)
+    return pre
+
+
+def _geo_publish(server, key, snapshot, build, *args, deck_pieces=False):
     directory = server.out_dir
     with _geo_writers_lock:
         tile = (directory, key)
@@ -16720,6 +16793,21 @@ def _geo_publish(server, key, snapshot, build, *args):
                     raise SwapManifestLimit(str(e)) from e
         else:
             pre = staging.build_inline_paths(build, directory, _geo_inline_paths, *args)
+        if pre.res and not deck_pieces:
+            res = pre.res = dict(pre.res)
+            if res.get("exact"):
+                res["exact"] = _without_deck_pieces(res["exact"])
+            c = res.get("content")
+            if c and "deckCol1" in c[2].get("parts", {}):
+                path, raw = c[0], pre.files.get(c[0])
+                # A held swap must use the same checked, immutable shape paths
+                # even if another writer replaces the shared tile before commit.
+                captured = (res.get("_swap_files") or {}).get(path)
+                if captured:
+                    path, _, raw = captured
+                path, raw = _legacy_deck_manifest(directory, path, raw)
+                pre.files[path] = raw
+                res["content"] = (path, c[1], dict(c[2], parts=_without_deck_pieces(c[2]["parts"])), *c[3:])
         if hasattr(server, "matslots"):
             pre.prepared = staging._native.prepare_shapes(server, "roads", True, args[0], key, pre.res)
         return pre
@@ -17063,6 +17151,7 @@ class GeoTracker:
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
             self.need = {}
+            self.deck_retried = set()
             self.__dict__.pop("tile_gen", None)
             self.reskinning = set()
             self.deck_follow.clear()
@@ -17072,6 +17161,14 @@ class GeoTracker:
             self.pool = TileJobs(BUILD_PER_POSE, "roads-geo")
         self.clock = getattr(loop, "now", None) or time.monotonic
         now = self.clock()
+        # (a tile the mod's deck guard waits on (deck_first: its bridge's collision) that is cooling down after a failed
+        # build, most often one built speculatively: retried at once the first time it is waited on, not after up to
+        # fail_retry_s's 5 min; once per tile until it builds or the anchor changes, Codex stallfix #10)
+        retried = self.__dict__.setdefault("deck_retried", set())
+        for k in getattr(self, "deck_first", None) or ():
+            if k not in retried and self.retry.get(k, 0.) > now:
+                self.retry.pop(k, None)
+                retried.add(k)
 
         def start(k, content, skin, make):
             if (self.swap is not None and skin and getattr(conn, "road_patch", False)
@@ -17093,7 +17190,8 @@ class GeoTracker:
             if directory:
                 snapshot = self.swap is not None and (getattr(conn, "road_patch", False)
                                                        or getattr(conn.s, "roadstate", None) is not None)
-                job = functools.partial(_geo_publish, conn.s, k, snapshot, tile_build)
+                job = functools.partial(_geo_publish, conn.s, k, snapshot, tile_build,
+                                        deck_pieces=getattr(conn, "deck_pieces", False))
             else:
                 job = functools.partial(staging.build_inline_paths, tile_build, directory, _geo_inline_paths)
                 if hasattr(getattr(conn, "s", None), "matslots"):
@@ -17190,7 +17288,7 @@ class GeoTracker:
             else:
                 log.debug("road geotile %s: %s: %s", key, type(e).__name__, e)
             if aid == self.aid:
-                self.retry[key] = time.monotonic() + TILE_RETRY_S
+                self.retry[key] = time.monotonic() + fail_retry_s(fails, e)
             return
         pre = res if isinstance(res, staging.Inlined) else None
         if pre is not None:
@@ -17298,7 +17396,7 @@ class GeoTracker:
                 names = blockworker.geo_names(gkey)
                 parts = info.get("parts", {})
                 files = {w: name for w, name in names.items()
-                         if w not in ex and (w in parts if managed else w not in ("json", "inputs"))}
+                         if w not in ex and (w in parts if managed or w.startswith("deckCol") else w not in ("json", "inputs"))}
                 files.update({f"x:{w}": os.path.basename(p) for w, p in ex.items()
                               if w != "deck" or not (stage_deck and held_content)})
             if self.swap is not None and not held_content:
@@ -17326,6 +17424,10 @@ class GeoTracker:
         elif "deck" in ex and "exact_deck_hash" in (self.info.get(key) or {}):
             self.info[key] = self.info[key].copy()
             self.info[key].pop("exact_deck_hash")
+        if not (content_short or exact_short):
+            # (its once-only immediate retry (on_pose, deck_retried) back only once its collision is whole for this
+            # anchor: a bridge that stays short waits out its cooldown, never rebuilt at every pose; round 2 #10)
+            getattr(self, "deck_retried", set()).discard(key)
         if exact_short:
             self.redo.add(key)
             self.retry[key] = time.monotonic() + TILE_RETRY_S
@@ -17439,7 +17541,16 @@ def geo_exact_auto(tile_frame, frame, parts):
     return out
 
 
-def shape_files(aid, tx, ty):
+DECK_PARTS = 48
+
+
+def _deck_pieces_enabled():
+    # The structures hand-over and surface seat rebuild the drawn deck per anchor.
+    return not roadsys.STRUCTURES and os.environ.get("BNE_DECK_PIECES", "on").strip().lower() not in (
+        "off", "0", "false", "no")
+
+
+def shape_files(aid, tx, ty, deck_pieces=True):
     """The shape files write_tile may write for a tile, by the field naming them in the tile ({what: file name})."""
     out = {"road": f"road_{aid}_{tx}_{ty}.cdae", "deck": f"deck_{aid}_{tx}_{ty}.cdae",
            "walk": f"walks_{aid}_{tx}_{ty}.cdae", "walkcol": f"walkcol_{aid}_{tx}_{ty}.cdae",
@@ -17447,6 +17558,9 @@ def shape_files(aid, tx, ty):
            "bld": f"bld_{aid}_{tx}_{ty}.cdae", "tunnel": f"tunnel_{aid}_{tx}_{ty}.cdae",
            "rail": f"rail_{aid}_{tx}_{ty}.cdae", "signs": f"signs_{aid}_{tx}_{ty}.cdae", "railcol": f"railcol_{aid}_{tx}_{ty}.cdae",
            "barrier": f"barrier_{aid}_{tx}_{ty}.cdae", "buscol": f"buscol_{aid}_{tx}_{ty}.cdae"}
+    if deck_pieces and _deck_pieces_enabled():
+        for k in range(1, DECK_PARTS + 1):
+            out[f"deckCol{k}"] = f"deckCol{k}_{aid}_{tx}_{ty}.cdae"
     for k in range(2, BLD_PARTS_MAX + 1):
         out[f"bld{k}"] = f"bld_{aid}_{tx}_{ty}_{k}.cdae"
     for k in range(2, RAIL_PARTS_MAX + 1):
@@ -17520,6 +17634,42 @@ def sound_boxes(chunks):
     rows[:, 1:7] = np.round(rows[:, 1:7], 2)
     rows[:, 7] = np.round(rows[:, 7], 4)
     return out + rows.ravel().tolist()
+
+
+def _write_deck_pieces(out_dir, vfs_dir, files, deck, chunks):
+    """Partition the finished deck, including its closing faces and unalignment offsets."""
+    from contextlib import ExitStack
+    import cdae
+    lines = [c for c in chunks if c.get("deck") and len(c["n"]) > 1]
+    if not lines:
+        return {}, {}
+    shape = cdae.read(os.path.join(out_dir, files["deck"]))
+    meshes = [m for m in shape["meshes"] if m["type"] == 0]
+    geometry = cdae.drawn_triangles(meshes)
+    if geometry is None:
+        return {}, {}
+    pos, uv, tris, materials = geometry
+    origin = deck["pos"]
+    names = [mat["name"] for mat in shape["materials"]]
+    fast.require(675, "deck_pieces")
+    pieces = fast._ef.deck_pieces(pos + origin, tris, [np.asarray(c["n"], np.float64) for c in lines],
+                                  [float(c["w"]) / 2 + 1.0 for c in lines], COLLIDER_PIECE_M, DECK_PARTS,
+                                  -roadmesh.DECK_DEPTH - 1.0, 2.0, COLLIDER_MARGIN_M)
+    entries, boxes = {}, {}
+    # Finish every encode before publishing any piece. A failed cut cannot
+    # remove a previous generation's file while a client still uses it.
+    with ExitStack() as writes:
+        for k, (indices, bounds, hull) in enumerate(pieces, 1):
+            what = f"deckCol{k}"
+            vertices, local = np.unique(tris[indices], return_inverse=True)
+            blob = cdae.encode(pos[vertices], local.reshape(-1, 3), uvs=uv[vertices], material=names,
+                               tri_materials=materials[indices], collision_only=True, close=False, unaligned=False)
+            tmp = writes.enter_context(staging.staged_write(os.path.join(out_dir, files[what])))
+            with open(tmp, "wb") as f:
+                f.write(blob)
+            entries[what] = {"shape": f"{vfs_dir}/{files[what]}", "pos": origin}
+            boxes[what] = [[*bounds, hull]]
+    return entries, boxes
 
 
 def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None, deck_mesh=None, bld=None,
@@ -17618,6 +17768,14 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
             b.write_collision(os.path.join(out_dir, shape))
             data["walkcol"] = {"shape": f"{vfs_dir}/{shape}", "pos": [x0, y0, 0.0]}
     boxes = collider_boxes(walks if data.get("walk") else None, chunks if data.get("deck") else None)
+    if deck_mesh is not None and _deck_pieces_enabled():
+        try:
+            entries, piece_boxes = _write_deck_pieces(out_dir, vfs_dir, shape_files(aid, tx, ty), data["deck"], chunks)
+        except Exception:
+            log.warning("deck pieces for %s failed, using the whole colliding deck", name, exc_info=True)
+        else:
+            data.update(entries)
+            boxes.update(piece_boxes)
     if barrier_mesh is not None:
         import medianbarriers
         x0, y0, _, _ = tile_bbox(tx, ty)

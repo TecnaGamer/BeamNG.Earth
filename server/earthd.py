@@ -139,6 +139,7 @@ import designs as designsmod  # noqa: E402
 import dirsigns as dirsignsmod  # noqa: E402
 import mapdata as mapdatamod  # noqa: E402
 import dem as demmod  # noqa: E402
+import mtrelease  # noqa: E402
 import mapcells  # noqa: E402
 import pacer  # noqa: E402
 import deshadow as deshadowmod  # noqa: E402
@@ -700,6 +701,33 @@ FIRST_FANOUT_CPUS = 8       # threads the server's processes may run on (server_
 WARM_SPLIT = os.environ.get("BNE_WARM_SPLIT", "on") != "off"     # (Server.warm_roads; off: both lanes plan ahead)
 PLAN_ELSEWHERE_S = 120.0    # s a cell's plans are waited for from there before they are made here after all
 LANE_REQUEST, LANE_PREFETCH = 0, 1     # Server.block_pools: the blocks the mod asks for / the prefetch
+# A block whose deck seat was built from stand-in inputs (seatComplete False) is built again later (Server._hm_done,
+# Connection.roads_refresh): SEAT_RETRY_S after the first such build, 2 ** SEAT_RETRY_SHIFT (4) times longer after each
+# further one, at most SEAT_RETRY_MAX_S; sooner (SEAT_INPUT_MIN_S after the last build) once a new input is in
+# (Server.seat_input). tq187: retried every 3 s for good, one block was built 23 times in 30 min, each queued 38-72 s in
+# the late pool ahead of the next block the mod asked for. Scheduling only: what a build makes does not depend on it.
+# Whole seconds and integer shifts (no pow: the project's no-platform-maths rule, test_determinism).
+SEAT_RETRY_S = 3
+SEAT_RETRY_SHIFT = 2
+SEAT_RETRY_MAX_S = 600
+SEAT_INPUT_MIN_S = 30.0
+# a repaint of the block in use (Connection.roads_refresh / pads_refresh) that failed or was abandoned: its mark back, asked
+# again after REPAINT_RETRY_S, doubling to REPAINT_RETRY_MAX_S (Server.repaint_failed; Codex stallfix #7: the old short
+# revision stayed for good)
+REPAINT_RETRY_S = 5           # (whole seconds, doubled by an integer shift: repaint_retry_s)
+REPAINT_RETRY_MAX_S = 120
+
+
+def seat_retry_s(n):
+    """s (an int) before a block whose deck seat was short n builds in a row is built again (Server._hm_done)."""
+    return min(SEAT_RETRY_MAX_S, SEAT_RETRY_S << (SEAT_RETRY_SHIFT * min(max(int(n), 1) - 1, 16)))
+
+
+def repaint_retry_s(n):
+    """s (an int) before a repaint that failed n times in a row is asked again (Server.repaint_failed)."""
+    return min(REPAINT_RETRY_MAX_S, REPAINT_RETRY_S << min(max(int(n), 1) - 1, 16))
+
+
 FAR_SPARE_THREADS = 32      # far threads beyond the far workers (Server.tile_pool; compute sharing v1's helper slots before)
 HM_BUSY_TILE_WORKERS = 1    # far tiles built at once while a physics block is building in the server process (an
                             # anchor's first, or every one with --block-process off; the block processes' blocks do
@@ -1536,6 +1564,10 @@ class Server:
         self.pads_rebuild = set()       # blocks built without gas station pads that lie on them (pads_stale)
         self.roads_rebuild = set()      # blocks built before every road cell under them was on disk (roads_refresh)
         self.roads_need = {}            # ... and what each waits for: "roads" (its roads painted) or "landcover"
+        self.seat_tries = {}            # block -> [incomplete-seat builds in a row, last build's start, its end] (_hm_done)
+        self.repaint_retry = {}         # block -> (failed repaints in a row, time.monotonic it may be tried again)
+        self.hm_repainting = {}         # block -> repaints under way: its cached revision kept (evict_heightmaps)
+        self.seat_input_at = float("-inf")  # (time.monotonic) the latest input a short seat may have lacked (seat_input)
         self.pads_changed_at = 0.0      # (time.monotonic) the last new pad: Connection.pads_refresh waits a little
         self.fast = False               # the player faster than FAST_BASE_V (the latest pose): photos follow blocks
         self.base_pending = {}          # block -> the analysis regions its base photo was rendered without
@@ -3404,6 +3436,8 @@ class Server:
         except Exception as e:
             log.info("late work: %s: %s: %s", latework._name(item), type(e).__name__, e)
             return None
+        if got:
+            self.seat_input()           # (kept: a short deck seat may read it now)
         return None if got is None and item[0] == "c" else bool(got)
 
     def late_focus(self, anchor, x, y):
@@ -3715,9 +3749,11 @@ class Server:
             self.country(anchor), tx, ty, wide)
         for finish in roadside_jobs:
             finish(guardrail_rows, [(np.asarray(ch['n']), ch['w'] / 2) for ch in drives if 'n' in ch and 'w' in ch])
+        import roadsys
         mesh = roadmeshmod.build(anchor.frame, chunks, elev, (x0, y0, 0.0),
                                  DETAIL_ROAD_LIFT if self.near_visual == "detail" else 0.0,
-                                 clip=box, follow=True, q=self.anchor_q(anchor), drawn=drawn)
+                                 clip=box, follow=True, q=self.anchor_q(anchor), drawn=drawn,
+                                 context=() if roadsys.STRUCTURES else ctx)
         if self.near_visual != "detail":        # (detail mode: the drawn block paints the squares)
             mesh = blockworker._with_plazas(mesh, anchor.frame, roadsmod.tile_bbox(tx, ty), elev, (x0, y0, 0.0),
                                             self.surface)
@@ -4664,6 +4700,15 @@ class Server:
         self.quick_early = s.executor(s.lane("quick-early", 2, True), v2host.P1, None, 0)
         self.v2_io = s.executor(s.lane("server-io", 1), v2host.P0)    # (file writes never on the event loop)
 
+    def block_pool(self, key, lane, progress):
+        """The process pool block key's build goes to (None: built in this process). A short seat's replacement goes
+        to the late pool, its lidar waited for; never a block the mod asks for, which waited 38-72 s there behind the
+        late work (tq187)."""
+        if (lane != LANE_REQUEST and getattr(self, "roads_need", {}).get(key) == "seat"
+                and getattr(self, "late_pool", None) is not None):
+            return self.late_pool
+        return self.block_pools[lane][0] if self.block_pools and progress is None else None
+
     def make_heightmap(self, anchor, cx, cy, progress, lane=LANE_REQUEST, queued_at=None):
         """Worker thread: build and write one 1024² terrain. The follow / prefetch blocks (no progress
         callback) build in the block process when there is one; the anchor's first block here, so its
@@ -4716,10 +4761,8 @@ class Server:
                 # (its stand-in photo now, beside the heights, in the other lane's process: made after them it took
                 # 1.3-5 s more of every block at 100-200 mph down Manhattan, nyc_speed.py 2026-11-02)
                 self.quick_futs[(anchor.id, cx, cy)] = self.quick_early.submit(self._stand_in, anchor, cx, cy)
-        pool = self.block_pools[lane][0] if self.block_pools and progress is None else None
         key = (anchor.id, cx, cy)
-        if getattr(self, "roads_need", {}).get(key) == "seat" and getattr(self, "late_pool", None) is not None:
-            pool = self.late_pool
+        pool = Server.block_pool(self, key, lane, progress)
         try:
             if pool is not None:
                 self.hm_stage[key] = "the block process"
@@ -6267,13 +6310,19 @@ class Server:
     def terrain_cached(self, key):
         return key in self.hm or key in self.hm_inflight
 
-    async def terrain(self, anchor, cx, cy, progress=None, lane=LANE_REQUEST):
+    async def terrain(self, anchor, cx, cy, progress=None, lane=LANE_REQUEST, force=False):
         """Info of the (anchorId, cx, cy) terrain, generating it once (deduplicated). lane: the block
-        process that builds it (LANE_PREFETCH for the prefetch)."""
+        process that builds it (LANE_PREFETCH for the prefetch). force: built again even when cached (repaint_terrain:
+        the cached revision stays for every other caller until the new one replaces it in _hm_done)."""
         key = (anchor.id, cx, cy)
-        if key in self.hm and self.hm[key].get("seatComplete") is not False:
+        cached = self.hm.get(key)
+        # (a block built with a short deck seat: kept until its retry is due (seat_retry_due), and always for a block
+        # the mod asks for, which never waits behind a rebuild in the late pool; the block in use is built again by
+        # roads_refresh, tq187)
+        if cached is not None and not force and (cached.get("seatComplete") is not False or lane == LANE_REQUEST
+                                                 or not Server.seat_retry_due(self, key, cached)):
             self.hm.move_to_end(key)
-            return self.hm[key]
+            return cached
         fut = self.hm_inflight.get(key)
         if fut is None:
             loop = asyncio.get_running_loop()
@@ -6294,10 +6343,29 @@ class Server:
                 make = self.make_heightmap
             fut = self.hm_inflight[key] = loop.run_in_executor(
                 pool, make, anchor, cx, cy, progress, lane, time.perf_counter())
-            fut.add_done_callback(lambda f: self._hm_done(key, f))
+            fut.add_done_callback(lambda f, t=time.monotonic(): self._hm_done(key, f, t))
         return await asyncio.shield(fut)
 
-    def _hm_done(self, key, fut):
+    def seat_retry_due(self, key, info=None, now=None):
+        """May block key, built with a short deck seat (seatComplete False), be built again now? Once its backoff is
+        over (seatRetryAt: _hm_done), or SEAT_INPUT_MIN_S after its last build when an input came after that build
+        started (seat_input)."""
+        info = self.hm.get(key) if info is None else info
+        if not info or info.get("seatComplete") is not False:
+            return True
+        now = time.monotonic() if now is None else now
+        if now >= info.get("seatRetryAt", 0.):
+            return True
+        tries = getattr(self, "seat_tries", {}).get(key)
+        return (tries is not None and getattr(self, "seat_input_at", float("-inf")) > tries[1]
+                and now >= tries[2] + SEAT_INPUT_MIN_S)
+
+    def seat_input(self):
+        """An input a short deck seat may have lacked is in (a late build kept: latework): short seats retried sooner
+        (seat_retry_due). Any thread."""
+        self.seat_input_at = time.monotonic()
+
+    def _hm_done(self, key, fut, started=None):
         self.hm_inflight.pop(key, None)
         if fut.cancelled() or fut.exception() is not None:
             return
@@ -6309,8 +6377,19 @@ class Server:
         self.hm[key] = info
         if old and old.get("ter") != info.get("ter"):
             self.retire_terrain(block_files(old))
+        tries = getattr(self, "seat_tries", None)
+        if tries is None:               # (tests hand in a stand-in server)
+            tries = self.seat_tries = {}
         if info.get("seatComplete") is False:
-            info["seatRetryAt"] = time.monotonic() + roadsmod.TILE_RETRY_S
+            now = time.monotonic()
+            n = tries[key][0] + 1 if key in tries else 1
+            tries[key] = [n, now if started is None else started, now]
+            info["seatRetryAt"] = now + seat_retry_s(n)
+            if n > 1:
+                log.info("block %s: its deck seat still short after %d builds, built again in %.0f s at the latest",
+                         key, n, seat_retry_s(n))
+        else:
+            tries.pop(key, None)
         # (its roads and land cover painted once their cells are here: Connection.roads_refresh. A first visit's blocks
         # came before the land cover and kept bare dirt for good, no grass, Harz 2026-10-27, GitHub #316)
         if any(info.get(k) is False for k in ("roadsComplete", "surfaceComplete", "seatComplete")):
@@ -6328,25 +6407,70 @@ class Server:
             self.roads_need.pop(key, None)
         self.evict_heightmaps(fresh=key)
 
-    async def repaint_terrain(self, anchor, key):
-        """Finish the cache replacement even if the connection awaiting its refresh disconnects."""
-        old = self.hm.pop(key, None)
+    def repaint_failed(self, key, marks):
+        """A repaint of block key (roads_refresh / pads_refresh) failed or was abandoned: the old revision stays, and so
+        does its mark (marks: roads_rebuild or pads_rebuild), tried again after a bounded cooldown (repaint_due). The
+        mark was dropped before: the old short revision was kept and never painted again (Codex stallfix #7)."""
+        if key not in self.hm:          # (its anchor pruned, the block evicted: nothing to repaint, nothing kept; round 2 #14)
+            return
+        retry = self.__dict__.setdefault("repaint_retry", {})
+        n = retry[key][0] + 1 if key in retry else 1
+        retry[key] = (n, time.monotonic() + repaint_retry_s(n))
+        if marks is not None:
+            marks.add(key)
+
+    def repaint_due(self, key, now=None):
+        """Is block key's cooldown after a failed repaint over (repaint_failed)?"""
+        r = getattr(self, "repaint_retry", {}).get(key)
+        return r is None or (time.monotonic() if now is None else now) >= r[1]
+
+    def repainting(self, key):
+        """Is a repaint of block key under way (repaint_terrain)? Then roads_refresh / pads_refresh leave their marks
+        for after it: one repaint a block at a time, each finalized once and sent once (round 2 #13: roads and pads
+        joined one build, sent it twice and backed off twice on its one failure)."""
+        return key in getattr(self, "hm_repainting", {})
+
+    def current_revision(self, key, info):
+        """The revision of block key to deliver now: the cached one (hm) when there is one, else info. At delivery, in
+        the same event loop step as the claim on its files (Connection.terrain_msg): a request that captured the old
+        revision before a repaint swapped it in and retired its files (_hm_done) is answered with the new one, never
+        with retired files (round 2 #8); so the game never gets a refresh newer than the answer that follows it."""
+        cur = getattr(self, "hm", {}).get(key)
+        return info if cur is None else cur
+
+    async def repaint_terrain(self, anchor, key, marks=None):
+        """Build block key again (roads_refresh / pads_refresh), finishing the cache replacement even if the connection
+        awaiting its refresh disconnects. Its cached revision stays in hm, pinned against eviction, while the new one
+        builds: a request for that centre meanwhile is answered with it at once, not made to wait on the late pool's
+        build (Codex stallfix #8; it was popped first). _hm_done swaps the new one in and retires the old one, whose
+        files a delivery's ticket keeps until the game releases them (BlockFiles). marks (roads_rebuild / pads_rebuild):
+        the mark given back on a failure, here in the server's task (shielded), so a connection gone meanwhile loses
+        neither the mark nor the cooldown (round 2 #7)."""
+        pins = self.__dict__.setdefault("hm_repainting", {})
+        pins[key] = pins.get(key, 0) + 1
         try:
-            info = await self.terrain(anchor, key[1], key[2], lane=LANE_PREFETCH)
-        except Exception:
-            if old is not None:
-                self.hm[key] = old
+            info = await self.terrain(anchor, key[1], key[2], lane=LANE_PREFETCH, force=True)
+            getattr(self, "repaint_retry", {}).pop(key, None)
+            return info
+        except poolsmod.Abandoned:      # (a teleport left it: the old one stays, quietly; asked again later)
+            Server.repaint_failed(self, key, marks)
             raise
-        if old and old.get("ter") != info.get("ter"):
-            self.retire_terrain(block_files(old))
-        return info
+        except Exception:
+            log.exception("block %s built again (the old one stays)", key)
+            Server.repaint_failed(self, key, marks)
+            raise
+        finally:
+            if pins.get(key, 0) > 1:
+                pins[key] -= 1
+            else:
+                pins.pop(key, None)
 
     def evict_heightmaps(self, fresh=None):
         """Keep at most HM_CACHE entries (HM_CACHE_TIER's on a smaller machine; the least recently used go first), never
         deleting the current terrain, the
         last two committed ones, the last two handed to the mod, or `fresh` (the terrain
         just built: a request about to be answered, or the prefetch the mod asks for next)."""
-        keep = set(self.hm_committed) | set(self.hm_sent)
+        keep = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
         if fresh is not None:
             keep.add(fresh)
         # The first terrain of an anchor no connection has committed yet: anchor_ready
@@ -6375,6 +6499,8 @@ class Server:
             self.base_stale.discard(key)
             self.base_pending.pop(key, None)
             Server._none_tries(self).pop(key, None)
+            getattr(self, "seat_tries", {}).pop(key, None)
+            getattr(self, "repaint_retry", {}).pop(key, None)
             # its photos (the base, a refreshed one, the stand-in) with their packed copies in the game's terrain
             # texture cache
             for name in sorted({self.base_name(key), info.get("base") or self.base_name(key), self.quick_base_name(key),
@@ -6459,8 +6585,10 @@ class Server:
         return sum(h) >= FIN_WORKER_SHARE * len(h) or self.fin_worker_tries % FIN_WORKER_PROBE == 0
 
     def attribution_rest(self):
-        """The credit line's sources other than the imagery (weather, elevation)."""
+        """The credit line's sources other than imagery (weather, local snow, elevation)."""
         parts = [weathermod.CREDIT] if self.weather is not None else []
+        if getattr(self.snow, "field", None) is not None:
+            parts.append(creditsmod.full_label(creditsmod.IMS_ID))
         return "; ".join(parts + [ELEVATION_CREDIT])
 
     def restart_refusal(self, conn, msg):
@@ -6492,11 +6620,9 @@ class Server:
             asyncio.get_running_loop().call_later(delay_s, lambda: fut.done() or fut.set_result("restart"))
 
     def attribution(self):
-        """The credit line the mod shows: imagery (if on) and elevation sources."""
+        """The full credit line shown in the mod's settings."""
         parts = [self.imagery.attribution()] if self.imagery is not None else []
-        if self.weather is not None:
-            parts.append(weathermod.CREDIT)
-        return "; ".join(parts + [ELEVATION_CREDIT])
+        return "; ".join(parts + [self.attribution_rest()])
 
     def net_note(self):
         """The network state for the status text: "" when all is well, "Offline - using cached data"
@@ -8222,6 +8348,9 @@ class Server:
                 if key not in self.hm_committed and key not in self.hm_sent:
                     del self.hm[key]
                     getattr(self.hm_sent, "ever", set()).discard(key)
+            retry = getattr(self, "repaint_retry", {})      # (the blocks gone with it: no retry state; round 2 #14)
+            for key in [k for k in retry if k[0] == aid and k not in self.hm]:
+                del retry[key]
             keep = {name for info in self.hm.values() for name in block_files(info)}
             doomed = []
             for p in starting(self.out_dir, "far", aid):
@@ -8478,6 +8607,7 @@ class Connection:
         self.zmax_region = None
         self.weather = weathermod.Tracker()     # real weather: fetch rule, last message sent
         self.snow = snowmod.Tracker()           # winter W1 (BNE_WINTER): the snow state's rule, last message sent
+        self.deck_pieces = False                # hello.deckPieces, including anchor road tiles
         self.road_geo = False                   # road tiles as geotiles (hello.geoTiles, Server.roads_geo_ok)
         self.roads = roadsmod.Tracker()         # road tiles sent to the mod (--roads on)
         self.signs = signstream.Tracker()       # their highway signs (key "s<tx>_<ty>")
@@ -9934,6 +10064,9 @@ class Connection:
                  "overtureRelease": _overture_release(),
                  "farFormat": self.s.far_format, "material": farfield.MATERIAL,
                  "nearVisual": self.s.near_visual, "attribution": self.s.attribution()}
+            self.cloudctl = msg.get("cloudCtl") == 1
+            if self.cloudctl:
+                m["clouds"] = self.clouds_flag()
             if getattr(self, "terrain_files", False):
                 m["terrainFiles"] = 1
             if radiomod.TEST in ("on", "fixture"):
@@ -10023,6 +10156,7 @@ class Connection:
             # ... and the road tiles too when it places those (hello.roadGeo: roads.lua's ROAD_GEO; content kept across
             # rebases, a skin per anchor: roads.GeoTracker)
             # (the commit barrier of a generation swap, roads.lua swapCommit: without it no older version is shown)
+            deck_pieces = type(msg.get("deckPieces")) is int and msg["deckPieces"] == 1
             self.swap_gen = msg.get("swapGen") == 1
             road_geo = geo and msg.get("roadGeo") == roadsmod.ROAD_GEO and self.s.roads_geo_ok()
             if getattr(self.s, "roadstate", None) is not None:
@@ -10034,7 +10168,8 @@ class Connection:
                     m["roadPatch"] = 1
                 else:
                     self.s.roadstate.drop_connection(self)
-            if road_geo != self.road_geo:
+            if road_geo != self.road_geo or deck_pieces != self.deck_pieces:
+                self.deck_pieces = deck_pieces
                 self.road_geo = road_geo
                 self.roads.close()
                 self.roads = road_tracker(self)
@@ -10125,6 +10260,10 @@ class Connection:
         elif kind == "commit_terrain":
             self.commit_terrain(msg)
         elif kind == "pose":
+            if getattr(self, "cloudctl", False) and time.monotonic() >= self.clouds_check_at:
+                was = self.clouds_on
+                if self.clouds_flag() != was:
+                    self.send({"type": "cdn_clouds", "on": self.clouds_on})
             sched = v2host.active()
             if sched is not None:       # (BNE_V2_HOST: the CPU target follows the game's frame time)
                 sched.note_frame(msg.get("frameMs"), msg.get("frameMaxMs"), bool(msg.get("guardHold")))
@@ -10745,6 +10884,7 @@ class Connection:
             self.send({"type": "anchor_error", "requestId": req, "error": "invalid lat/lon/cx/cy"})
             return
         lon = (lon + 180.0) % 360.0 - 180.0
+        snow = self.s.snow
         old = self.s.anchors.get(self.active)
         if msg.get("purpose") == "view" and old is not None:
             # the 3D map's origin at the view (mod map3d.lua; the user, 2026-11-07: zooming into a spot far from the
@@ -10797,6 +10937,8 @@ class Connection:
         anchor = self.s.new_anchor(lat, lon)
         anchor.ramp = teleport
         self.preparing_aid = anchor.id
+        if msg.get("purpose") != "view" and snow is not None and snow.pack is not None:
+            await snow.prepare_pack(self, lat, lon)
         if getattr(self, "road_geo", False) and getattr(self, "swap_gen", False) and Server.stale_allowed(self.s):
             # (its last version shown while this one is built, when this one has no first block yet: stale_run)
             self.veg.digests = True
@@ -10975,6 +11117,7 @@ class Connection:
         except Exception as e:
             fast._ef.terrain_failed(self, req, aid, (cx, cy), e, log)
             return
+        info = Server.current_revision(self.s, (aid, cx, cy), info)     # (claimed in this step: round 2 #8)
         fast._ef.terrain_ready(self, req, aid, (cx, cy), info, False, log, t0)
 
     def _send_terrain_ready(self, req, key, info):
@@ -11278,6 +11421,13 @@ class Connection:
     def far_loading(self):
         """Is the far field round the active anchor still being built or sent (far_done not owed yet)?"""
         return self.far.dirty or self.far.has_inflight()
+
+    def clouds_flag(self):
+        from cdn import clouds_on
+        self.clouds_check_at = time.monotonic() + 15
+        # (the server's own fetcher: a copy of the switch past its TTL is refreshed in the background, cdn.clouds_on)
+        self.clouds_on = clouds_on(getattr(self.s, "cache_dir", None), getattr(self.s, "net", None))
+        return self.clouds_on
 
     def on_pose(self, msg):
         fast.require(557, "connection_pose")
@@ -11790,27 +11940,28 @@ class Connection:
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([key[1] - half, key[1] + half]),
                                                  np.array([key[2] - half, key[2] + half]), 0.0)
         cells = mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
+        if (not Server.repaint_due(s, key) or Server.repainting(s, key)
+                or (getattr(self, "pads_busy", False) and getattr(self, "pads_key", None) == key)):
+            return                          # (its last repaint failed: cooling down, repaint_failed; or one under way)
         need = s.roads_need.get(key, "landcover")
-        if need == "seat" and time.monotonic() < (s.hm.get(key) or {}).get("seatRetryAt", 0.):
-            return
+        if need == "seat" and not Server.seat_retry_due(s, key):
+            return                          # (backing off: _hm_done)
         if need != "seat" and not all(s.mapdata.has(k, "roads") and (need == "roads" or s.surface is None or s.mapdata.has(k, "landcover"))
                    for k in cells):
             return                          # (not here yet: asked again at the next pose)
-        self.roads_busy = True
+        self.roads_busy, self.roads_key = True, key
         s.roads_rebuild.discard(key)
 
         async def run():
             try:
                 # (the prefetch lane's process: a correction of the block in use must not hold up the next one the
                 # mod asks for, a first visit's rebuilds queued the follow requests, 2026-11-01)
-                info = await asyncio.shield(s.repaint_terrain(anchor, key))
-            except poolsmod.Abandoned:          # (a teleport left it: the old one stays, quietly)
-                return
-            except Exception:
-                log.exception("block %s again with its roads (the old one stays)", key)
+                info = await asyncio.shield(s.repaint_terrain(anchor, key, s.roads_rebuild))
+            except Exception:                   # (its mark back and its cooldown: repaint_terrain, logged there)
                 return
             finally:
                 self.roads_busy = False
+            info = Server.current_revision(s, key, info)
             s.hm_sent.append(key)
             log.info("block %s built again with its roads (their map cells came after it was built)", key)
             self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, info)})
@@ -11901,21 +12052,22 @@ class Connection:
             return
         if getattr(anchor, "stale", ()) or getattr(anchor, "swap_gate", None) is not None:
             return                          # (an older version's block, or a swap under way: only the swap replaces it)
-        self.pads_busy = True
+        if (not Server.repaint_due(s, key, now) or Server.repainting(s, key)
+                or (getattr(self, "roads_busy", False) and getattr(self, "roads_key", None) == key)):
+            return                          # (its last repaint failed: cooling down, repaint_failed; or one under way)
+        self.pads_busy, self.pads_key = True, key
         s.pads_rebuild.discard(key)
 
         async def run():
             try:
                 # (the prefetch lane's process: a correction of the block in use must not hold up the next one the
                 # mod asks for, a first visit's rebuilds queued the follow requests, 2026-11-01)
-                info = await asyncio.shield(s.repaint_terrain(anchor, key))
-            except poolsmod.Abandoned:          # (a teleport left it: the old one stays, quietly)
-                return
-            except Exception:
-                log.exception("block %s again with its gas station pads (the old one stays)", key)
+                info = await asyncio.shield(s.repaint_terrain(anchor, key, s.pads_rebuild))
+            except Exception:                   # (its mark back and its cooldown: repaint_terrain, logged there)
                 return
             finally:
                 self.pads_busy = False
+            info = Server.current_revision(s, key, info)
             s.base_stale.discard(key)           # (its photo built with them too)
             s.hm_sent.append(key)
             log.info("block %s built again with its gas station pads", key)
@@ -12641,6 +12793,9 @@ async def main_async(args, restart=None):
     block_pools, far_pool, photo_pool = [], None, None
     if manifests_wait is not None:              # (the weekly builds decided before any worker can ask: freeze_manifests)
         await asyncio.get_running_loop().run_in_executor(None, manifests_wait)
+    snow_pack = None
+    if snowmod.WINTER and snowmod.MODE == "real":
+        snow_pack = await asyncio.get_running_loop().run_in_executor(None, snowmod.load_pack, net, args.cache_dir)
     plancachemod.start_run(args.cache_dir)      # (before the workers: they inherit the run's id)
     if not sharing_machine() and not os.environ.get("BNE_STAGE_SHARE"):
         # (likewise: no shared road stages on a small machine, here and in the workers; sharing_machine)
@@ -12788,16 +12943,9 @@ async def main_async(args, restart=None):
                     sea=seacarvemod.SeaCarver(mapdata, args.cache_dir) if args.sea == "on" else None,
                     vegetation=(vegetationmod.Vegetation(mapdata, args.cache_dir) if args.trees == "on" else None))
     server.make_fast_pool = make_fast_pool
-    if snowmod.ON:      # (BNE_WINTER / BNE_WET_ROADS: from the weather's source, or a winter preset, no network)
-        # (the band table cut to each forcing cell's real relief in our DEM: snow.cell_relief)
-        field = None
-        if snowmod.WINTER and snowcovermod.ON:
-            import snowfield
-            if snowfield.ON:        # (local weather S1, the Experimental "Local snow": the photos' snow by cell)
-                field = snowfield.make(server.dem, net, args.cache_dir)
-        server.snow = snowmod.Service(fetch=lambda lat, lon, past, ahead: weathermod.fetch_hourly(lat, lon, past, ahead,
-                                                                                                 net=net),
-                                      relief=lambda lat, lon: snowmod.cell_relief(server.dem, lat, lon), field=field)
+    if snowmod.ON:
+        server.snow = snowmod.make(server.dem, net, args.cache_dir, snow_pack)
+    if server.snow is not None:
         log.info("road surface state %s (winter %s, wet roads %s)", snowmod.MODE, snowmod.WINTER, snowmod.WET_ROADS)
         import roadstate as roadstatemod
         if roadstatemod.enabled():      # (the local road state L1: the road skins' snow and wet look per road geotile)
@@ -13206,6 +13354,13 @@ def prune_own_caches(cache_dir, started=None):
                 log.info("cache: %s: %d older version folders removed (%.2f GB)", sub, n, freed / 1e9)
         except Exception as e:
             log.warning("cache: %s's older versions not removed: %s", sub, e)
+    try:        # (past endpoint sessions' lake cells and lidar fits: each start keys its own; round 2 #17)
+        n, freed = cachemod.prune_endpoint_namespaces([os.path.join(cache_dir, "seacarve"),
+                                                       os.path.join(cache_dir, "roadz")], revisitmod.endpoint_token())
+        if n:
+            log.info("cache: %d past endpoint sessions' folders removed (%.2f GB)", n, freed / 1e9)
+    except Exception as e:
+        log.warning("cache: past endpoint sessions' folders not removed: %s", e)
     try:
         kept = revisitmod.compact(cache_dir, started)
         if kept:
@@ -13603,7 +13758,21 @@ def run(ap, args):
             log.warning("cdn: %s: %s", type(e).__name__, e)
             rel = None
         os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the block workers read it at their import of dem)
-        demmod.MT_CDN_RELEASE = rel
+        mtrelease.MT_CDN_RELEASE = rel
+    if revisitmod.ENDPOINT_ENV not in os.environ:  # (tq187: the archives' binding absent: an endpoint session, its items
+        import mtarchive                        # keyed apart; before the workers start and any key is made)
+        try:
+            ep = mtarchive.endpoint_session(os.path.join(args.cache_dir, "dem"),
+                                            netfetch.Fetcher(offline=args.offline), args.offline)
+        except Exception as e:
+            log.warning("mtarchive: %s: %s", type(e).__name__, e)
+            ep = False
+        if ep:
+            os.environ[revisitmod.ENDPOINT_ENV] = revisitmod.new_endpoint_session_value()  # (session-local keys)
+            log.info("elevation: no binding of Mapterhorn's regional archives: an endpoint session (the live tile "
+                     "endpoint's heights are complete, everything built is kept under keys of its own)")
+    elif revisitmod.mint_endpoint_token():     # (BNE_MT_ENDPOINT=on given: per start too, round 2 #4)
+        log.info("elevation: endpoint session asked for: keys of this start's own")
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)
         import cdn as cdnmod
         try:

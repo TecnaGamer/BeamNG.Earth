@@ -530,11 +530,13 @@ dependencies = [
 name = "radio"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "libm",
  "ring",
  "rustls",
  "symphonia",
  "webpki-roots",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

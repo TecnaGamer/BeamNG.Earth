@@ -28,8 +28,8 @@ head and ETag alone prove nothing (Codex review 2026-11-15: two copies with the 
 tile bytes of the same lengths). No proven copy: the archive is not used, the endpoint as before. A mirror that fails
 is skipped for DEMOTE_S.
 
-Tiles go into the same raw cache as the endpoint's (dem/mapterhorn/<z>/<x>/<y>.webp, a missing one a remembered 404):
-everything downstream is unchanged. Tiles next to each other in an archive (its tiles are stored in Hilbert order:
+Tiles and remembered misses go under dem/mapterhorn/<release>/<z>/<x>/ after the file list matches the pin.
+Tiles next to each other in an archive (its tiles are stored in Hilbert order:
 neighbours on the ground are mostly neighbours in the file) are one range read (MAX_RUN at most).
 """
 import json
@@ -135,6 +135,57 @@ def _write(path, data):
             os.remove(tmp)
         except OSError:
             pass
+
+
+def _bindings_body(fetcher):
+    url = BINDINGS_URL
+    if url is None:
+        import imagery as imagerymod
+        url = f"{imagerymod.CDN_BASE}/dem/mapterhorn/archives.json"
+    if not url.startswith(("https://", "http://")):
+        with open(url, "rb") as f:
+            return f.read()
+    with netfetch.html_missing():    # (the CDN's page for a file it does not have: no host failure, as a 404)
+        return fetcher.get(url, kind="demand").body
+
+
+def endpoint_session(dem_dir, fetcher, offline=False):
+    """Is this start an endpoint session (revisit.ENDPOINT_ENV, tq187): the project's binding of the archives
+    definitively absent, so the live tile endpoint is the only source of the deeper tiles for the whole start? Asked once
+    by earthd's start, before any worker. A binding on disk (any age: Archives.bindings keeps it stale-if-error), or one
+    read now (written to disk for Archives): no. Its file answered 404 or is no binding, or the archives are switched
+    off: yes. Offline, or a failure that may pass (a host down, a timeout): no, the stand-ins fault as before, so a
+    blip at the start never moves a whole session's keys. Dem.Dem's archives folder is <dem_dir>/mtarchive/<NAMESPACE>."""
+    if offline:
+        return False
+    if not ON:
+        return True
+    path = os.path.join(dem_dir, "mtarchive", NAMESPACE, "bindings.json")
+    disk = _read(path)
+    if disk is not None:
+        try:
+            if bindings_of(disk):
+                return False
+        except ValueError:
+            pass
+    try:
+        body = _bindings_body(fetcher)
+        doc = bindings_of(body)
+    except netfetch.NotFound:
+        return True
+    except netfetch.HtmlPage:
+        # (the production CDN answers a file it does not have with HTTP 200 and an HTML page, which the CDN host's
+        # binary policy raises before any parse: no binding there, as a 404; tq187 review. A captive portal's page
+        # reads the same: that start is an endpoint session too, its keys apart, nothing pinned mixed in)
+        return True
+    except ValueError:
+        return True
+    except (netfetch.FetchError, OSError):
+        return False
+    if not doc:
+        return True
+    _write(path, body)
+    return False
 
 
 def _read(path):
@@ -482,14 +533,7 @@ class Archives:
             return st["doc"]
 
     def _bindings_body(self):
-        url = BINDINGS_URL
-        if url is None:
-            import imagery as imagerymod
-            url = f"{imagerymod.CDN_BASE}/dem/mapterhorn/archives.json"
-        if not url.startswith(("https://", "http://")):
-            with open(url, "rb") as f:
-                return f.read()
-        return self.fetcher.get(url, kind="demand").body
+        return _bindings_body(self.fetcher)
 
     def _group(self, keys):
         by = {}

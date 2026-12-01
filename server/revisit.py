@@ -391,7 +391,8 @@ def all_source_id(here):
 # its workers start, so every worker's keys held the cache folder's path and whether telemetry was on; the telemetry
 # switch itself; the lidar's wait (a complete item is the same however long it waited). None may keep two computers'
 # keys apart (decisions.py: items built on the project's machine are found under the player's own keys).
-NOT_SWITCHES = ("BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
+NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
+                "BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_SEND_M", "BNE_ROADS_DROP_M",
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
@@ -421,7 +422,7 @@ NOT_SWITCHES = ("BNE_REVISIT", "BNE_REVISIT_MB", "BNE_REVISIT_SKIP", "BNE_ROADS_
                 "BNE_AIRTRAFFIC_TEST",
                 # (local weather, snowfield.py and the later parts: live weather only; S1's snow photos are keyed by
                 # their tables as W2's, snowcover.key_parts with the S1 tables' own marker)
-                "BNE_LOCAL_WEATHER",
+                "BNE_LOCAL_WEATHER", "BNGE_SNOWPACK",
                 # (the local road state L1, roadstate.py, and its dev-only synthetic fields: a skin's winter part is
                 # in its own key, every level it read, snowroad.skin_key; nothing else reads them)
                 "BNE_ROAD_STATE", "BNE_RS_FIELD")
@@ -449,7 +450,63 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_ROADSYS_TUNNELS",)
+ON_ONLY = ("BNE_ROADSYS_TUNNELS", "BNE_MT_ENDPOINT")
+# The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
+# project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
+# invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
+# reads (dem.Dem._endpoint_standin) instead of faulting every build for good, and every item this process keeps is keyed
+# apart as a build switch (code_key, switches_key, plans_switches_key: the plans, facts, tiles, blocks and shared
+# archives' version key), so nothing made on the endpoint is ever found under the pinned release's keys. Frozen at its
+# first read in a process (endpoint_session), and keyed_env reads that frozen value, so a process's keys and its
+# elevation reader always agree.
+# Session-local (tq187 review #4): the endpoint publishes no verifiable release, so a later start could meet another
+# release's heights under the same keys (old plans and datum fits against fresh terrain at the seams). earthd's start
+# sets the switch to a token of its own (new_endpoint_session_value: "s" and random hex), which keyed_value hashes as it
+# is: every start's items have keys of their own, found again only within that start (its block processes inherit the
+# token). The cost: an endpoint session starts cold each time (its cache's leftovers pruned with the rest); publishing
+# the archives' binding ends endpoint sessions. A plain on value (tests, by hand) keys as "on": not session-local.
+ENDPOINT_ENV = "BNE_MT_ENDPOINT"
+_ENDPOINT_TOKEN = re.compile(r"s[0-9a-f]{16,64}")
+_endpoint = []                          # [(on, token or None)] once read: frozen for the process
+_endpoint_lock = threading.Lock()       # (not _lock: code_key and _switch_keys call keyed_env holding it)
+
+
+def new_endpoint_session_value():
+    """ENDPOINT_ENV's value for a new endpoint session: on, with this start's own token (its keys session-local).
+    Random, never the time: it is in keys only, never in what a build makes."""
+    return "s" + os.urandom(12).hex()
+
+
+def mint_endpoint_token():
+    """An explicit plain on ENDPOINT_ENV (BNE_MT_ENDPOINT=on) made this start's own token, as an auto-detected session's
+    (new_endpoint_session_value): its keys session-local too, never another start's namespace (tq187 review round 2
+    #4). A token value (a worker's, inherited) and off are kept. The server's start, before any key is made. Returns
+    whether it changed."""
+    v = os.environ.get(ENDPOINT_ENV, "").strip().lower()
+    if _ENDPOINT_TOKEN.fullmatch(v) or v not in ON_VALUES:
+        return False
+    os.environ[ENDPOINT_ENV] = new_endpoint_session_value()
+    return True
+
+
+def _endpoint_state():
+    with _endpoint_lock:
+        if not _endpoint:
+            v = os.environ.get(ENDPOINT_ENV, "").strip().lower()
+            tok = v if _ENDPOINT_TOKEN.fullmatch(v) else None
+            _endpoint.append((tok is not None or switch_on(ENDPOINT_ENV), tok))
+        return _endpoint[0]
+
+
+def endpoint_session():
+    """Does this process read Mapterhorn's live endpoint as complete tiles, its items keyed apart (ENDPOINT_ENV)?"""
+    return _endpoint_state()[0]
+
+
+def endpoint_token():
+    """This endpoint session's token (session-local keys), or None (no session, or a plain on value)."""
+    st = _endpoint_state()
+    return st[1] if st[0] else None
 
 
 def switch_on(name, log=None):
@@ -465,11 +522,14 @@ def switch_on(name, log=None):
 # Switches keyed only when off, and then as "off" whatever its spelling ("OFF", " 0 ", "false"): BNE_GEN_GROUND
 # (genground.py, its OFF_VALUES the same): the generated ground is the default since 2026-11-27, so unset and every
 # other value ("on", "1", "enabled") are the default's keys, and the settings page's Aerial photos one namespace.
-KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false")}
+KEYED_ONLY_OFF = {"BNE_GEN_GROUND": ("off", "0", "no", "false"),
+                  "BNE_DECK_PIECES": ("off", "0", "no", "false")}
 
 
 def keyed_env(k):
     """Is environment variable k part of the build switches' hash (code_key, switches_key)?"""
+    if k == ENDPOINT_ENV:
+        return endpoint_session()
     if k in ON_ONLY:
         return switch_on(k)
     if k in UNKEYED_VALUES:
@@ -653,7 +713,9 @@ SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER
 def keyed_value(k, v):
     """The text a set build switch k = v is hashed as (code_key, switches_key, bakepack.switches): k=v, its
     SWITCH_VERSIONS version after it when it has one."""
-    if k in ON_ONLY:            # (keyed only when on: one spelling for every on value)
+    if k == ENDPOINT_ENV:       # (the frozen value: a session's token keyed as it is, endpoint_token)
+        v = endpoint_token() or "on"
+    elif k in ON_ONLY:          # (keyed only when on: one spelling for every on value)
         v = "on"
     if k in KEYED_ONLY_OFF:
         v = "off"                       # (keyed only when off: one spelling, KEYED_ONLY_OFF)
@@ -775,6 +837,7 @@ _switches = []
 # (the static guard), and the portcheck corpus's plans and facts byte-identical with it on (build.py, plancmp, factcmp).
 # A change that makes one of these reach the plans or facts must take it off this list in the same commit.
 PLAN_NEUTRAL = {
+    "BNE_DECK_PIECES": "roads.write_tile: partitions the finished bridge mesh for collision, after planning",
     "BNE_ROADSIGNS": "roadsigns.ON: ordinary and surveyed sign graphics, after roads and ground have been planned",
     "BNE_NL_ROADSIGNS": "roadsigns.NL_ON: the Dutch sign system in the sign tiles (roadsigns.system), as above",
     "BNE_WATERTIGHT": "shells.ON: closed collision / building / deck meshes (cdae, buildings, roadmesh): tiles only",

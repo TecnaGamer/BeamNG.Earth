@@ -591,21 +591,47 @@ def tex_kind(px):
 
 # --- edgeguard.lua, core.lua serverHealthy ------------------------------------------------
 class EdgeGuard:
-    """edgeguard.lua: new() and step() (docs/ROADMAP.md "Robustness" 2): the game's pause when a car on the
-    ground would reach STOP_M inside the block's collidable edge within PAUSE_LEAD_S, the warning before it,
-    the rescue of a car that left the block and dropped below its last ground; nothing for a vehicle off the
-    ground. update()'s pause bookkeeping (resume once the car is RESUME_INSIDE_M past the stop line, the
-    player's own resume and its grace) is the caller's (test_restart.py)."""
+    """edgeguard.lua: new(), newFrame, startGrace, inGrace and step() (docs/ROADMAP.md "Robustness" 2): the game's
+    pause when a car on the ground would reach STOP_M inside the block's collidable edge within PAUSE_LEAD_S (or
+    EDGE_STOP_M, or creep on within it: a pause even in a grace), the warning before it, the rescue of a car that left
+    the block and dropped below its last ground; nothing for a vehicle off the ground. After a resume by hand
+    (grace["manualAt"]): no pause within RESUME_REACT_S, none from the edge rule for a car braking at BRAKE_DECEL or more
+    (over the last 3 samples) that stops EDGE_STOP_M inside the edge. update()'s pause bookkeeping (resume once the car is
+    RESUME_INSIDE_M past the stop line, the player's own resume, its grace's distance driven) is the caller's
+    (test_restart.py). Same operation order as the Lua (LuaJIT doubles: Python floats); Lua's truthy 0 is `is not
+    None` here."""
 
     def __init__(self):
         self.mode = "off"
         self.last_ground_z = self.last_ground_t = None
         self.last_rescue = -math.inf
         self.holds = self.rescues = 0
+        self.grace = None           # {"x", "y", "m", "manualAt", "box"} (edgeguard.lua g.grace; box None: gr[1] nil)
+        self.yield_to = None
+        self.samples = [None, None, None]      # (vx, vy, t): s1 (the latest), s2, s3
 
     def new_frame(self):
         """edgeguard.lua newFrame: an anchor committed, the remembered ground height is the old frame's."""
         self.last_ground_z = self.last_ground_t = None
+        self.grace = self.yield_to = None
+        self.samples = [None, None, None]
+
+    def start_grace(self, x, y, box=None):
+        """edgeguard.lua startGrace: the player resumed by hand (manualAt: the caller's, as update sets it)."""
+        gr = self.grace if self.grace is not None else {}
+        gr["x"], gr["y"], gr["m"], gr["manualAt"] = x, y, 0, None
+        gr["box"] = tuple(box) if box else None
+        self.grace = gr
+
+    def in_grace(self, box):
+        """edgeguard.lua inGrace: does the grace still hold? Once it does not, it is gone."""
+        gr = self.grace
+        if gr is None:
+            return False
+        if gr["m"] < EDGE["RESUME_GRACE_M"] and (gr["box"] is None or gr["box"] == tuple(box)):
+            return True
+        self.grace = None
+        return False
 
     @staticmethod
     def cap(d):
@@ -626,9 +652,25 @@ class EdgeGuard:
         """edgeguard.lua step's soon: moving towards an edge, the stop line reached within PAUSE_LEAD_S."""
         return s > EDGE["PAUSE_MIN_SPEED"] and d_edge - EDGE["STOP_M"] <= s * EDGE["PAUSE_LEAD_S"] + 1
 
-    def step(self, clock, x, y, z, vx, vy, box, ground):
+    @staticmethod
+    def edge_soon(d_edge, s, ps, dt, manual, react):
+        """edgeguard.lua edgeSoon: EDGE_STOP_M reached soon, or a creep on within it; after a resume by hand (manual)
+        not in its reaction time, nor braking hard enough (ps: the speed towards the edge dt s ago, or None)."""
+        if not ((s > EDGE["PAUSE_MIN_SPEED"] and d_edge - EDGE["EDGE_STOP_M"] <= s * EDGE["PAUSE_LEAD_S"] + 1)
+                or (s > EDGE["CREEP_MIN"] and d_edge <= EDGE["EDGE_STOP_M"])):
+            return False
+        if manual:
+            if react:
+                return False
+            if ps is not None:
+                decel = (ps - s) / dt
+                if decel >= EDGE["BRAKE_DECEL"] and s * s / (2 * decel) <= d_edge - EDGE["EDGE_STOP_M"]:
+                    return False
+        return True
+
+    def step(self, clock, x, y, z, vx, vy, box, ground, warn_cap=None):
         """One frame: (mode, None (the velocity is no longer set), (x, y, z) to set the car down at or None,
-        pause: True to pause the game)."""
+        pause: True to pause the game (falsy: none), edge: the pause is the edge rule's (a pause even in a grace))."""
         x0, y0, x1, y1 = box
         inside = x0 <= x <= x1 and y0 <= y <= y1
         grounded = ground is not None and ground <= EDGE["NEAR_GROUND_M"]
@@ -639,20 +681,44 @@ class EdgeGuard:
                     and z < self.last_ground_z - EDGE["RESCUE_DROP"] and clock - self.last_rescue >= EDGE["RESCUE_GAP_S"]):
                 self.last_rescue = clock
                 self.rescues += 1
+                self.grace = None
                 m = min(EDGE["STOP_M"], (x1 - x0) / 2, (y1 - y0) / 2)
-                return "hold", None, (min(max(x, x0 + m), x1 - m), min(max(y, y0 + m), y1 - m), self.last_ground_z + 1), False
-            return "air", None, None, False
+                return ("hold", None, (min(max(x, x0 + m), x1 - m), min(max(y, y0 + m), y1 - m), self.last_ground_z + 1),
+                        None, None)
+            return "air", None, None, None, None
         if not grounded:
-            return "air", None, None, False
+            return "air", None, None, None, None
+        now = clock
+        s1, s2, s3 = self.samples
+        pvx = pvy = pdt = None
+        if s3 is not None and now - s3[2] <= EDGE["SAMPLE_MAX_S"]:
+            pvx, pvy, pdt = s3[0], s3[1], now - s3[2]
+        elif s2 is not None and now - s2[2] <= EDGE["SAMPLE_MAX_S"]:
+            pvx, pvy, pdt = s2[0], s2[1], now - s2[2]
+        elif s1 is not None:
+            pvx, pvy, pdt = s1[0], s1[1], now - s1[2]
+        self.samples = [(vx, vy, now), s1, s2]
+        if not (pdt is not None and pdt > 0 and pdt <= EDGE["SAMPLE_MAX_S"]):
+            pvx, pdt = None, None
+        gr = self.grace
+        manual = gr["manualAt"] if gr is not None else None
+        react = manual is not None and now - manual < EDGE["RESUME_REACT_S"]
+        manual = manual is not None
         d = min(x - x0, x1 - x, y - y0, y1 - y)
-        if self.soon(x1 - x, vx) or self.soon(x - x0, -vx) or self.soon(y1 - y, vy) or self.soon(y - y0, -vy):
-            self.holds += 1
-            return "hold", None, None, True
+        if d <= EDGE["STOP_M"] + EDGE["RESUME_INSIDE_M"]:
+            has = pvx is not None
+            edge = (self.edge_soon(x1 - x, vx, pvx, pdt, manual, react)
+                    or self.edge_soon(x - x0, -vx, -pvx if has else None, pdt, manual, react)
+                    or self.edge_soon(y1 - y, vy, pvy if has else None, pdt, manual, react)
+                    or self.edge_soon(y - y0, -vy, -pvy if has else None, pdt, manual, react))
+            if edge or self.soon(x1 - x, vx) or self.soon(x - x0, -vx) or self.soon(y1 - y, vy) or self.soon(y - y0, -vy):
+                self.holds += 1
+                return "hold", None, None, not react, edge
         if d <= EDGE["STOP_M"] + 1:
-            return "hold", None, None, False
-        if d < self.warn_distance(math.sqrt(vx * vx + vy * vy)):
-            return "warn", None, None, False
-        return "clear", None, None, False
+            return "hold", None, None, None, None
+        if d < self.warn_distance(math.sqrt(vx * vx + vy * vy), warn_cap):
+            return "warn", None, None, None, None
+        return "clear", None, None, None, None
 
 
 def server_healthy(connected, session, pending, clock, error_at, block=True, resync=False):

@@ -36,6 +36,26 @@ jobs:
         run: |
           export RUSTFLAGS="-L native=$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))') -C link-arg=-lpython3.12 -C link-arg=-lstdc++"
           cargo test --locked --manifest-path native/earthfast/Cargo.toml --lib --features radio
+          cargo build --locked --manifest-path native/earthfast/Cargo.toml --features snowground-build --bin snowground_build
+      - name: Test the offline snowpack input fixtures
+        run: >-
+          cargo test --locked --manifest-path native/earthfast/Cargo.toml
+          --features snowpack-eccodes --test snowpack_inputs -- snowpack_inputs::
+      - name: Test the offline snowpack builder
+        run: >-
+          cargo test --locked --manifest-path native/earthfast/Cargo.toml
+          --features snowpack-live --bin snowpack_build -- j2b_ j2c_
+      - name: Test the offline cloud model input fixtures
+        run: >-
+          cargo test --locked --manifest-path native/earthfast/Cargo.toml
+          --features cloudmodel --test snowpack_inputs
+      - name: Replay the offline snowground builder
+        env:
+          BNE_REQUIRE_SNOWGROUND: "1"
+          SNOWGROUND_KERNEL: native/earthfast/target/debug/snowground_build
+        run: |
+          python -m pip install -r server/requirements.txt
+          python -m unittest discover -s server/tests -p test_snowground_build.py
 
   # Earth Radio's crate (native/radio) and weathersynth's radio feature (rustls with ring, webpki-roots, symphonia) on
   # both platforms: ring's C and assembly under gcc and MSVC (release.yml's toolchains). No network in any of these
@@ -81,6 +101,19 @@ jobs:
           # the tests, with the test-only offline fixture stations (never in a release build)
           cargo test --release --locked --features audio,radio,radio-fixture --target ${{ matrix.target }}
 
+  wxrelay:
+    name: wxrelay crate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test offline radar replay
+        run: cargo test --release --locked --manifest-path native/wxrelay/Cargo.toml -- --nocapture
+
   regression:
     strategy:
       fail-fast: false
@@ -111,6 +144,8 @@ jobs:
         working-directory: server/tests
         run: python -m unittest test_plstock.PolishDefaults.test_serialized_post_basis
       - name: Foundation regression and package gate
+        env:
+          BNE_REQUIRE_SNOWPACK: "1"
         run: python tools/quality_gate.py
       - uses: actions/upload-artifact@v7
         if: always()
