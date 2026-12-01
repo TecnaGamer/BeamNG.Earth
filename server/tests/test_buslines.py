@@ -316,6 +316,21 @@ class ParseTest(OverpassOnly, unittest.TestCase):
         buslines.near(57.7, 11.97, Net())
         self.assertEqual(len(calls), 2)
 
+    def test_a_kept_answer_past_the_source_age_is_asked_again(self):
+        def stamped(days_old):
+            t = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - days_old * 86400))
+            return mock.Mock(body=json.dumps(dict(self.data(), osm3s={"timestamp_osm_base": t})).encode())
+        buslines._cache.clear()
+        net = mock.Mock()
+        net.get.side_effect = [stamped(1), stamped(0.01)]
+        buslines.near(57.7, 11.97, net)
+        url = next(iter(buslines._cache))
+        at, data = buslines._cache[url]
+        data["osm3s"]["timestamp_osm_base"] = time.strftime(
+            "%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - buslines.STALE_S - 86400))
+        self.assertEqual(len(buslines.near(57.7, 11.97, net)), 3)
+        self.assertEqual(net.get.call_count, 2, "its map data aged past STALE_S: asked again")
+
     def test_incomplete_answers_get_a_fallback_and_are_not_cached(self):
         buslines._cache.clear()
         partial = {"remark": "runtime error: Query timed out", **self.data()}

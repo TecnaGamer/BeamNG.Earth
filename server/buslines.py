@@ -402,6 +402,9 @@ def _overpass(lat, lon, net, cache_dir=None):
         data = _read_cache(path)
         if data is not None:
             _cache[url] = (_mtime(path), data)      # (the disk's age kept: its TTL runs from the fetch, not the read)
+    if data is not None and (_data_age(data) or 0.0) > STALE_S:
+        data = None         # (a kept answer whose map data has aged past STALE_S: asked again, as a fresh answer that
+        # old is refused; it stays the outage fallback within CACHE_TTL_S, marked "saved": review of PR #1483)
     if data is None:
         failures = []
         for endpoint in (OVERPASS_URL, OVERPASS_FALLBACK_URL):
