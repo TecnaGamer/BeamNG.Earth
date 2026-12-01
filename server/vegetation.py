@@ -710,6 +710,8 @@ class Vegetation:
         self._tl.rs = []
         with revisit.scope() as b:
             items = self._build(x, y)
+            if self._standalone_paths and self._folder() != folder:
+                self._short()  # A first road read can pin a new revision during the build.
         cells = list(getattr(self._tl, "rs", []))
         items.rs = (cells, rs_tag(cells))
         # (a cell built short of an input: offline, a layer or the DEM not at hand, a failed read (_short, or any fault
