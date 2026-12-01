@@ -49,28 +49,24 @@ python3 tools/build_native.py
 It ends with `built .../server/earthfast.abi3.so`. The warnings about unused variables and
 "built for newer macOS version" are harmless.
 
-## 4. Point the server's BeamNG folder at the bottle
+## 4. Find the bottle's BeamNG folder
 
-The server writes tile files under `~/.local/share/BeamNG/BeamNG.drive/current/`, but the game inside
-CrossOver reads from the bottle's own copy of that folder. Link them. Without this the game connects but the
-ground never renders.
+The game inside CrossOver reads and writes the bottle's own copy of the BeamNG user folder, not the one under
+`~/.local/share`. The installer saves the folder you give it, and the launcher passes it to the server, so the
+server writes its tile files where the game looks. Without this the game connects but the ground never renders.
 
-Set `BOTTLE` to your bottle's name:
+Set `BOTTLE` to your bottle's name and check that the folder exists (launch BeamNG once in the bottle if not):
 
 ```
 BOTTLE="Steam"
 BOTTLE_CUR="$HOME/Library/Application Support/CrossOver/Bottles/$BOTTLE/drive_c/users/crossover/AppData/Local/BeamNG/BeamNG.drive/current"
-mkdir -p "$HOME/.local/share/BeamNG/BeamNG.drive"
-# if a real "current" folder already exists there, move it aside first
-[ -d "$HOME/.local/share/BeamNG/BeamNG.drive/current" ] && [ ! -L "$HOME/.local/share/BeamNG/BeamNG.drive/current" ] \
-  && mv "$HOME/.local/share/BeamNG/BeamNG.drive/current" "$HOME/.local/share/BeamNG/BeamNG.drive/current.bak"
-ln -s "$BOTTLE_CUR" "$HOME/.local/share/BeamNG/BeamNG.drive/current"
+[ -d "$BOTTLE_CUR" ] && echo "found" || echo "not found: launch BeamNG once in the bottle"
 ```
 
 ## 5. Install the mod
 
 ```
-python3 install.py
+python3 install.py --user-dir "$BOTTLE_CUR"
 ```
 
 Don't copy `mod/beamng_earth` by hand. The installer also generates the mod's DDS textures from
@@ -105,8 +101,8 @@ Don't run `BeamNG.Earth-<version>.exe`. That's the Windows launcher this guide r
 | Symptom | Cause / fix |
 |---|---|
 | Build fails with `Undefined symbols ... "_Py..."` | Set `RUSTFLAGS` as in step 3 |
-| Game connects but the ground never renders | The folder link from step 4 is missing or points at the wrong bottle |
-| Many `Failed to create resource ... .dds` lines in `beamng.log` | Run `python3 install.py` (step 5) |
+| Game connects but the ground never renders | The server is not writing to the bottle's folder: re-run `python3 install.py --user-dir "$BOTTLE_CUR"` (steps 4 and 5) |
+| Many `Failed to create resource ... .dds` lines in `beamng.log` | Run `python3 install.py --user-dir "$BOTTLE_CUR"` (step 5) |
 | Roads and terrain but no buildings | Server was started with `earthd.py` instead of `run_server.sh` |
 | Everything see-through, no trees or car body; `beamng.log` shows `d3d12 ... failed to create draw-indexed command signature` | The game is on the D3D12 renderer. Use D3D11 |
 | Spawned inside a building | Open the map (M) and teleport to a road, or wait for loading to finish before moving |
