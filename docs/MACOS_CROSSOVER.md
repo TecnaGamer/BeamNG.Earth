@@ -38,11 +38,10 @@ pip install -r server/requirements.txt
 
 ## 3. Build the native module
 
-The build needs one extra linker flag on macOS, otherwise it fails with many
-`Undefined symbols ... "_Py..."` errors:
+The build script adds the linker flags macOS needs by itself (do not set `RUSTFLAGS`
+for it):
 
 ```
-export RUSTFLAGS="-C link-arg=-undefined -C link-arg=dynamic_lookup"
 python3 tools/build_native.py
 ```
 
@@ -100,7 +99,7 @@ Don't run `BeamNG.Earth-<version>.exe`. That's the Windows launcher this guide r
 
 | Symptom | Cause / fix |
 |---|---|
-| Build fails with `Undefined symbols ... "_Py..."` | Set `RUSTFLAGS` as in step 3 |
+| Build fails with `Undefined symbols ... "_Py..."` | Use `tools/build_native.py` (it adds the macOS linker flags); unset a `RUSTFLAGS` you set yourself |
 | Game connects but the ground never renders | The server is not writing to the bottle's folder: re-run `python3 install.py --user-dir "$BOTTLE_CUR"` (steps 4 and 5) |
 | Many `Failed to create resource ... .dds` lines in `beamng.log` | Run `python3 install.py --user-dir "$BOTTLE_CUR"` (step 5) |
 | Roads and terrain but no buildings | Server was started with `earthd.py` instead of `run_server.sh` |
