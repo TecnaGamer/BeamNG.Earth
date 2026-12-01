@@ -1196,7 +1196,9 @@ def background(k32, sleep=None, rounds=None, start=None):
     def run():
         # (above every thread of the server: it has to run to give the process its share when nothing else of it runs)
         k32.SetThreadPriority(k32.GetCurrentThread(), WIN_THREAD_TIME_CRITICAL)
-        sleep((os.getpid() % 16) / 16.0 * BACKGROUND_PERIOD_S)
+        # (Windows' process ids are multiples of 4: by pid % 16 the workers had 4 moments, not 16, and a quarter of
+        # them the moment 0, back in their class before lower_priority had returned. The middle of a sixteenth: never 0)
+        sleep(((os.getpid() // 4) % 16 + 0.5) / 16.0 * BACKGROUND_PERIOD_S)
         n = 0
         while rounds is None or n < rounds:
             n += 1

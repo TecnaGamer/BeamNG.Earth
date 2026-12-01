@@ -231,9 +231,10 @@ class CgroupMemoryTest(unittest.TestCase):
         for name, mx, cur, inactive in limits:
             d = os.path.join(d, name)
             os.makedirs(d)
-            open(os.path.join(d, "memory.max"), "w").write(mx + "\n")
-            open(os.path.join(d, "memory.current"), "w").write(f"{cur}\n")
-            open(os.path.join(d, "memory.stat"), "w").write(f"anon {cur}\ninactive_file {inactive}\n")
+            for f, text in (("memory.max", mx + "\n"), ("memory.current", f"{cur}\n"),
+                            ("memory.stat", f"anon {cur}\ninactive_file {inactive}\n")):
+                with open(os.path.join(d, f), "w") as fh:
+                    fh.write(text)
         return d, base
 
     def test_tightest_limit(self):
@@ -284,8 +285,13 @@ class PriorityTest(unittest.TestCase):
                    "print(budget.lower_priority({n}, {w}), hex(k.GetPriorityClass(k.GetCurrentProcess())))")
             self.assertEqual(self.run_child(get.format(n=10, w=False)), "below normal 0x4000")
             self.assertTrue(self.run_child(get.format(n=3, w=True)).startswith("None "), "a worker: as inherited")
-            for n in (4, 6, 9):     # (the work for later: idle, its own class a share of the time)
-                self.assertEqual(self.run_child(get.format(n=n, w=True)), "idle, its class 1/8 of the time 0x40")
+            # (the work for later: idle, its own class a share of the time. Its share's thread not started here: it
+            # raises the class again at its own moment of the period, which BackgroundTest checks without a clock race)
+            unstarted = ("import types; budget.threading = types.SimpleNamespace("
+                         "Thread=lambda **kw: types.SimpleNamespace(start=lambda: None))\n")
+            for n in (4, 6, 9):
+                self.assertEqual(self.run_child(unstarted + get.format(n=n, w=True)),
+                                 "idle, its class 1/8 of the time 0x40")
         elif hasattr(os, "nice"):
             # (+3, or up to the ceiling of 19 when the test itself already runs nice: a niced shell's gate run)
             got = self.run_child("import os; b=os.nice(0); budget.lower_priority(3); print(os.nice(0)-b, b)").split()
@@ -331,7 +337,20 @@ class BackgroundTest(unittest.TestCase):
                          [("class", budget.WIN_BELOW_NORMAL), ("sleep", high), ("class", budget.WIN_IDLE),
                           ("sleep", budget.BACKGROUND_PERIOD_S - high)] * 2)
         self.assertLess(slept[0], budget.BACKGROUND_PERIOD_S)
+        self.assertGreater(slept[0], 0, "idle first: never back in its class before background has returned")
         self.assertEqual(k.cls, budget.WIN_IDLE)
+
+    def test_the_processes_moments_spread_over_the_period(self):
+        # (Windows' process ids are multiples of 4: 16 of them in a row, 16 moments)
+        moments = set()
+        for pid in range(4, 68, 4):
+            slept, runs = [], []
+            with mock.patch.object(budget, "_DUE_NOW", []), mock.patch.object(budget.os, "getpid", lambda: pid):
+                budget.background(self.K32(budget.WIN_BELOW_NORMAL), sleep=slept.append, rounds=0, start=runs.append)
+                runs[0]()
+            moments.add(slept[0])
+        self.assertEqual(len(moments), 16)
+        self.assertGreater(min(moments), 0)
 
     def test_work_the_car_is_about_to_need_keeps_its_class(self):
         k, runs, now = self.K32(budget.WIN_BELOW_NORMAL), [], [1000.0]
@@ -351,7 +370,7 @@ class BackgroundTest(unittest.TestCase):
                 with mock.patch.object(budget.os, "getpid", lambda: 0):
                     runs[0]()
             classes = [c[1] for c in k.calls if c[0] == "class"]
-            # (its share of rounds 1 and 2 ends at 1000.25 and 1002.25: idle again; round 3's at 1004.25: urgent)
+            # (its share of rounds 1 and 2 ends at 1000.3125 and 1002.3125: idle again; round 3's at 1004.3125: urgent)
             self.assertEqual(classes, [budget.WIN_BELOW_NORMAL, budget.WIN_IDLE, budget.WIN_BELOW_NORMAL,
                                        budget.WIN_IDLE, budget.WIN_BELOW_NORMAL])
             self.assertFalse(budget.pressed(), "done: work for later again")
