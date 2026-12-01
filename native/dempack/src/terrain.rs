@@ -47,7 +47,7 @@ fn open_weight(open: f64, tree_built: f64) -> f64 {
 #[derive(Clone, Copy, Default)]
 pub struct Gates {
     pub built: f64,
-    pub open: u8,
+    pub open: f64,
 }
 
 pub fn gates(shares: &[Shares], patch: Rect, tile: Rect, use_open: bool) -> Vec<Gates> {
@@ -79,12 +79,9 @@ pub fn gates(shares: &[Shares], patch: Rect, tile: Rect, use_open: bool) -> Vec<
             };
             let built = sum(BUILT);
             let open = if use_open {
-                quantize_weight(open_weight(
-                    sum(OPEN) as f64 / denom,
-                    (sum(TREE) + built) as f64 / denom,
-                ))
+                open_weight(sum(OPEN) as f64 / denom, (sum(TREE) + built) as f64 / denom)
             } else {
-                0
+                0.0
             };
             output.push(Gates {
                 built: gate(built as f64 / denom),
@@ -219,6 +216,12 @@ pub fn edt(mask: &[u16], rect: Rect) -> Vec<i64> {
 
 pub fn feather(distance_sq: i64, px: f64) -> f64 {
     1.0 - smoothstep(libm::sqrt(distance_sq as f64) * px / FEATHER_M)
+}
+
+pub fn feather_pad(tile: Rect) -> Rect {
+    let last_y = tile.y + tile.h as i64 - 1;
+    let px = grid::metres_per_pixel(tile.y).min(grid::metres_per_pixel(last_y));
+    tile.pad(libm::ceil(FEATHER_M / px) as usize)
 }
 
 pub fn blend(source: f32, base: f32, weight: u8) -> f32 {

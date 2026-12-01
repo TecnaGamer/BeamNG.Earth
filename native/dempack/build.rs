@@ -15,7 +15,16 @@ fn git(args: &[&str]) -> String {
 
 fn main() {
     let head = git(&["rev-parse", "HEAD"]);
-    let dirty = !git(&["status", "--porcelain", "--untracked-files=normal"]).is_empty();
+    let paths = ["./", "../earthfast/src/dsm_kernel.rs"];
+    let dirty = !git(&[
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+        "--",
+        paths[0],
+        paths[1],
+    ])
+    .is_empty();
     println!("cargo:rustc-env=DEMPACK_GIT_HEAD={}", head.trim());
     println!("cargo:rustc-env=DEMPACK_GIT_DIRTY={dirty}");
     for item in ["HEAD", "index", "packed-refs"] {
@@ -37,7 +46,9 @@ fn main() {
         }
     }
     let root = git(&["rev-parse", "--show-toplevel"]);
-    for path in git(&["ls-files", "--full-name", "-z", ":/"]).split_terminator('\0') {
+    for path in
+        git(&["ls-files", "--full-name", "-z", "--", paths[0], paths[1]]).split_terminator('\0')
+    {
         let path = Path::new(root.trim()).join(path);
         if path.is_file() {
             println!("cargo:rerun-if-changed={}", path.display());

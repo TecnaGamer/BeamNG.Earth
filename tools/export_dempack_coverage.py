@@ -16,6 +16,9 @@ import tarfile
 import tempfile
 
 
+MAX_GPKG_BYTES = 1 << 30
+
+
 def quote(identifier):
     return '"' + identifier.replace('"', '""') + '"'
 
@@ -92,13 +95,15 @@ def main():
     args = parser.parse_args()
     if not re.fullmatch(r"[0-9a-f]{32}", args.tarball_md5):
         parser.error("--tarball-md5 expects a lowercase 32-digit MD5")
-    with tempfile.TemporaryDirectory(prefix="dempack-coverage-") as work:
+    with tempfile.TemporaryDirectory(prefix="dempack-coverage-", dir=args.output.parent) as work:
         gpkg = Path(work) / "coverage.gpkg"
         with args.source.open("rb") as raw:
             stream = HashingReader(raw)
             with tarfile.open(fileobj=stream, mode="r|*") as source:
                 for member in source:
                     if member.isfile() and PurePosixPath(member.name).name == "coverage.gpkg":
+                        if not 0 <= member.size <= MAX_GPKG_BYTES:
+                            raise ValueError("coverage.gpkg exceeds the 1 GiB extraction limit or has an invalid size")
                         with gpkg.open("xb") as out, source.extractfile(member) as content:
                             shutil.copyfileobj(content, out)
                         break

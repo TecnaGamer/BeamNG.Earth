@@ -3,29 +3,34 @@
 Dempack builds the D2 z0–12 elevation release from pinned local files. It reads
 tiled TIFF and BigTIFF blocks and PMTiles v3 ranges as needed. Workers use
 separate caches, and a single writer publishes each zoom's packs in Hilbert
-order. Release bytes are independent of the worker count.
+order. Release bytes are independent of the worker count. The builder
+supports Linux and macOS only.
 
 ```sh
 cargo run --release --offline --locked --manifest-path native/dempack/Cargo.toml -- \
     build inputs.json /staging/dem/base/release-id --threads 4
 ```
 
-The default uses up to four available workers. Each active z12 worker can
-cache up to 512 MiB of raster blocks. The output's parent must exist and its
-final component must match `release`. Start with an empty or absent release
+The default uses up to four available workers. Plan for about 2.5 GB of memory
+at four threads, with up to 512 MiB of raster blocks per active z12 worker.
+The output's parent must exist and its final component must match `release`.
+Start with an empty or absent release
 directory. To resume an interrupted build, rerun with the same inputs,
 builder sources and release directory. The worker count may change.
 `progress.json` pins the build identity, and the per-pack records under
 `.progress/` let the builder reuse packs whose files still match their
-checksums. The builder holds a lock on the output directory while writing.
-`manifest.json` marks a complete release. Temporary progress files are removed
-after publication.
+checksums. An unreadable JSON pack record triggers a rebuild of that pack. A
+malformed `progress.json` triggers a full rebuild of the generated release files.
+The builder holds a lock on the output directory while writing. It stages
+temporary files under `.progress/` and removes them after publishing
+`manifest.json`.
 
 ## Input configuration
 
 Set `release` to the destination's release ID and `builder_commit` to the Git
 HEAD used to compile the builder. Set `builder_dirty` to match the compiled
-worktree status. It defaults to `false`. The binary checks both values and
+status of tracked files in `native/dempack` and `native/earthfast/src/dsm_kernel.rs`.
+It defaults to `false`. The binary checks both values and
 records a digest of its sources in the manifest and progress marker. All input
 paths can be absolute or relative to the configuration file. Keep inputs
 immutable during the build and supply their exact lowercase file MD5s.
@@ -37,6 +42,8 @@ immutable during the build and supply their exact lowercase file MD5s.
 | `coverage_index` | The corresponding `coverage-index.pmtiles`. Use the pinned Mapterhorn release as its version. |
 | `elevation_sources` | The registry JSON array with an `id` and explicit `type` for each listed source. Use the pinned Mapterhorn release as its version. |
 | `worldcover` | Array of WorldCover 10 m class COGs. Give each COG a distinct source ID and use `"version": "2021-v200"`. |
+| `worldcover_expected_tiles` | Required, nonempty array of tile IDs from the pinned WorldCover inventory. Use the same IDs as in `worldcover`, for example `N00E000`. |
+| `worldcover_ocean_only_tiles` | Optional array of IDs from the expected list that may omit their COG because they cover only ocean. |
 | `glo_reference` | Pinned, independently prepared GLO-30 z12 Terrarium WebP PMTiles reference on the same grid, sampled with Mapterhorn's cubic-spline rule. Used to check the raw planet tiles. |
 | `polygons` | Array of exported GeoPackages, one per national DTM listed in the coverage index. |
 
@@ -54,10 +61,15 @@ the other files.
 }
 ```
 
+Take the expected WorldCover IDs from the pinned inventory, including IDs
+whose COGs are missing locally. The builder rejects unexpected COG IDs and
+requires a COG for each expected ID outside the ocean-only list.
+
 Pass the local source tarball and its pinned MD5 to the exporter. The exporter
 hashes the entire tarball as it streams and verifies the hash before opening
-its GeoPackage. The DPC2 header includes both checksums. Dempack verifies the
-tarball binding and rasterizes the exported geometry.
+its GeoPackage. It stages the extracted GeoPackage next to the output and
+limits the member to 1 GiB. The DPC2 header includes both checksums. Dempack
+verifies the tarball binding and rasterizes the exported geometry.
 
 ```sh
 python3 tools/export_dempack_coverage.py source.tar source.dpc --tarball-md5 "$TARBALL_MD5"
@@ -80,24 +92,28 @@ their source tarballs.
 
 ## Terrain and verification
 
-Set `open_ground` to `false` to disable the open-ground blend. It defaults to
-`true`. Over the same 400 m WorldCover box as the built-up gate, the open-ground
-rule applies smoothstep over 0.50–0.80 open share and suppresses the weight as
-tree plus built-up share rises over 0.02–0.10. The builder applies the
+Set the required `open_ground` field to `true` to enable the open-ground blend
+or `false` to disable it. The open-ground rule uses the same 400 m WorldCover
+box as the built-up gate. It applies smoothstep over 0.50–0.80 open share and
+suppresses the weight as tree plus built-up share rises over 0.02–0.10. The builder applies the
 quantized weight after the built-up gate and before the DTM feather. It uses
-raw Mapterhorn GLO where the feather weight is zero, GEDTM30 has a valid
-sample, and the coverage index lists GLO-30 as the only DSM or mixed source.
+raw Mapterhorn GLO on land outside the DTM core with a feather weight below
+255, a valid GEDTM30 sample, and GLO-30 as the only DSM or mixed source in the
+coverage index. This includes the DTM feather band. The open-ground weight
+tapers to zero over 150 m toward ineligible tiles, using centre-to-centre
+distances and smoothstep before rounding to a byte.
 
 Run the GLO-30 consistency check as a standalone pre-pass to get a JSON report
 without opening the terrain COGs or writing to a release directory.
 
 ```sh
 cargo run --release --offline --locked --manifest-path native/dempack/Cargo.toml -- \
-    validate-glo inputs.json
+    validate-glo inputs.json --skipped-output skipped_non_glo_tiles.json
 ```
 
-The check reports skipped coordinates for any tile listing another DSM or
-mixed source. It judges the GLO comparison where at least 1,000 non-sea
+The check counts skipped land-bearing tiles that list another DSM or mixed
+source. The optional `--skipped-output` writes up to 1,024 skipped coordinates
+in Hilbert order. It judges the GLO comparison where at least 1,000 non-sea
 pixels with zero feather weight can be compared, and also checks the covered
 DTM samples by source. A build aggregates failures across all z12 packs before
 returning an error. A failed check leaves the progress records in place.
@@ -113,7 +129,12 @@ returning an error. A failed check leaves the progress records in place.
   same 8-bit weight in each RGB channel. Class12 identifies the mask tiles.
   Dempack uses that byte divided by 255 for the z12 feather. Exact sea stays
   zero. Land that would round to zero keeps the sign of the blended height
-  with one Terrarium tick, with a positive tick for an exact zero.
+  with one Terrarium tick, with a positive tick for an exact zero. The
+  `TERRARIUM_ZERO` sea sentinel applies only at z12. At z0–11 the same tick in a
+  stored tile can be an exact zero elevation from averaging.
+- `skipped_non_glo_tiles.json` lists up to 1,024 skipped z12 coordinates
+  as `[x, y]` pairs in Hilbert order and flags truncation. The manifest records
+  the full count.
 - `manifest.json` records input identities, recipe constants, output file
   checksums, source validation counts, coastal fallback pixels and the worst
   feather seams. GEDTM30 renormalizes bilinear weights when at least two

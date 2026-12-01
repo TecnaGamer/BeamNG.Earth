@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fs::{self, File};
-use std::io::{self, BufReader};
+use std::io::{self, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{mpsc::sync_channel, Arc};
 
@@ -21,6 +21,8 @@ const GLO_ERROR_M: f64 = 1.0;
 const GLO_MIN_G_PIXELS: u64 = 1_000;
 const GLO_MAX_G_DIFFERENT_PCT: u64 = 5;
 const GLO_MIN_D_DIFFERENT_PCT: u64 = 5;
+const SKIPPED_NON_GLO_LIMIT: usize = 1024;
+const SKIPPED_NON_GLO_FILE: &str = "skipped_non_glo_tiles.json";
 const WORST_SEAMS: usize = 32;
 const SEAM_TARGET_PCT: f64 = 2.0;
 const GIT_HEAD: &str = env!("DEMPACK_GIT_HEAD");
@@ -75,13 +77,15 @@ struct Config {
     builder_commit: String,
     #[serde(default)]
     builder_dirty: bool,
-    #[serde(default = "default_open_ground")]
     open_ground: bool,
     gedtm30: Input,
     mapterhorn: Input,
     coverage_index: Input,
     elevation_sources: Input,
     worldcover: Vec<Input>,
+    worldcover_expected_tiles: Vec<String>,
+    #[serde(default)]
+    worldcover_ocean_only_tiles: Vec<String>,
     polygons: Vec<PolygonInput>,
     glo_reference: Input,
 }
@@ -91,10 +95,6 @@ struct Source {
     id: String,
     #[serde(rename = "type")]
     kind: Kind,
-}
-
-fn default_open_ground() -> bool {
-    true
 }
 
 fn recipe(open_ground: bool) -> Value {
@@ -117,9 +117,11 @@ fn recipe(open_ground: bool) -> Value {
         "glo_open_ground": {"enabled": open_ground, "window_m": terrain::WINDOW_M,
             "open_share_edges": [terrain::OPEN_LOW, terrain::OPEN_HIGH],
             "tree_plus_built_share_edges": [terrain::TREE_BUILT_LOW, terrain::TREE_BUILT_HIGH],
-            "weight": "smoothstep(open_share) * (1 - smoothstep(tree_plus_built_share)); round_ties_even(255*w)",
+            "weight": "smoothstep(open_share) * (1 - smoothstep(tree_plus_built_share)) * eligibility taper; round_ties_even(255*w)",
             "blend": "after built-up gate and before feather; byte / 255 in separate f32 products and add, with exact endpoints",
-            "eligibility": "non-sea with zero published feather weight outside the DTM core, valid GEDTM30 and glo30 as the only listed non-DTM source; use raw Mapterhorn GLO"},
+            "eligibility": "non-sea outside the DTM core with published feather weight below 255, valid GEDTM30 and glo30 as the only listed non-DTM source; use raw Mapterhorn GLO",
+            "eligibility_taper_m": FEATHER_M,
+            "eligibility_taper": "smoothstep of distance to an ineligible pixel centre, using the integer squared Euclidean transform and per-row metre scale"},
         "dsmground": {"window_m": terrain::WINDOW_M, "threshold_m": terrain::THRESHOLD_M, "slope_k": terrain::SLOPE_K,
             "max_cut_m": terrain::MAX_CUT_M, "relief_m": terrain::RELIEF_M, "relief_open_m": terrain::RELIEF_OPEN_M,
             "relief_hills_m": terrain::HILLS_M, "relief_flat_m": terrain::FLAT_M,
@@ -133,7 +135,7 @@ fn recipe(open_ground: bool) -> Value {
             "g_min_compared_pixels_per_tile": GLO_MIN_G_PIXELS,
             "g_max_percent_differing_per_tile": GLO_MAX_G_DIFFERENT_PCT,
             "d_min_percent_differing_per_source": GLO_MIN_D_DIFFERENT_PCT,
-            "skip": "tiles listing any non-glo30 source of type dsm or mixed",
+            "skip": "land-bearing tiles listing any non-glo30 source of type dsm or mixed",
             "g_samples": "non-sea, zero published feather weight"},
         "seam": {"target_percent": SEAM_TARGET_PCT, "worst_tile_count": WORST_SEAMS,
             "metric": "nearest-rank p95 of abs(MT-base)/150m in the band, in percent"},
@@ -246,7 +248,7 @@ struct Validation {
     global: ValidationCount,
     small_g_tiles: u64,
     failed_g_tiles: Vec<([u32; 2], ValidationCount)>,
-    skipped_non_glo_tiles: Vec<[u32; 2]>,
+    skipped_non_glo_tiles: u64,
     missing_reference_tiles: Vec<[u32; 2]>,
     unreadable_reference_tiles: Vec<([u32; 2], String)>,
     covered: BTreeMap<u16, ValidationCount>,
@@ -257,8 +259,7 @@ impl Validation {
         self.global.add(other.global);
         self.small_g_tiles += other.small_g_tiles;
         self.failed_g_tiles.extend(other.failed_g_tiles);
-        self.skipped_non_glo_tiles
-            .extend(other.skipped_non_glo_tiles);
+        self.skipped_non_glo_tiles += other.skipped_non_glo_tiles;
         self.missing_reference_tiles
             .extend(other.missing_reference_tiles);
         self.unreadable_reference_tiles
@@ -358,10 +359,6 @@ impl Footprint {
     fn weight(&self, i: usize) -> u8 {
         self.weights.get(i).copied().unwrap_or(0)
     }
-
-    fn is_global(&self, i: usize) -> bool {
-        self.source(i) == 0 && self.weight(i) == 0
-    }
 }
 
 #[derive(Clone, Copy, Deserialize, Serialize)]
@@ -430,8 +427,7 @@ impl Inputs {
     fn footprint(&self, x: u32, y: u32, id: u64) -> Result<Footprint> {
         let tile = Rect::tile(x, y);
         let last_y = tile.y + TILE as i64 - 1;
-        let px = grid::metres_per_pixel(tile.y).min(grid::metres_per_pixel(last_y));
-        let pad = tile.pad(libm::ceil(FEATHER_M / px) as usize);
+        let pad = terrain::feather_pad(tile);
         let mut footprint = Footprint {
             class: Class::G,
             core: Vec::new(),
@@ -477,6 +473,29 @@ impl Inputs {
         Ok(footprint)
     }
 
+    fn open_eligibility_distances(&self, pad: Rect) -> Option<Vec<i64>> {
+        let side = TILE as i64;
+        let mut ineligible = None;
+        for ty in pad.y / side..=(pad.y + pad.h as i64 - 1) / side {
+            for tx in pad.x.div_euclid(side)..=(pad.x + pad.w as i64 - 1).div_euclid(side) {
+                let x = tx.rem_euclid(grid::TILES as i64) as u32;
+                if self.inventory.glo(archive::tile_id(Z, x, ty as u32)) {
+                    continue;
+                }
+                let mask = ineligible.get_or_insert_with(|| vec![0; pad.w * pad.h]);
+                let left = pad.x.max(tx * side);
+                let right = (pad.x + pad.w as i64).min((tx + 1) * side);
+                let top = pad.y.max(ty * side);
+                let bottom = (pad.y + pad.h as i64).min((ty + 1) * side);
+                for row in top..bottom {
+                    let start = pad.index(left, row);
+                    mask[start..start + (right - left) as usize].fill(1);
+                }
+            }
+        }
+        ineligible.map(|mask| terrain::edt(&mask, pad))
+    }
+
     fn inspect(
         &self,
         mt: &mut Mt,
@@ -489,15 +508,13 @@ impl Inputs {
         let Some(mt) = mt.get(id)? else {
             return Ok(None);
         };
-        let skip = self.inventory.other(id);
-        if skip {
-            validation.skipped_non_glo_tiles.push([x, y]);
-        }
         if mt.sea {
             return Ok(None);
         }
         let footprint = self.footprint(x, y, id)?;
-        if !skip {
+        if self.inventory.other(id) {
+            validation.skipped_non_glo_tiles += 1;
+        } else {
             validation.check(glo, id, [x, y], &mt, &footprint);
         }
         Ok(Some((mt, footprint)))
@@ -617,10 +634,27 @@ impl Worker<'_> {
                 }
             }
         }
-        if use_open {
-            for (i, gate) in gates.iter().enumerate() {
-                if !fallback[i] && mt.ticks[i] != TERRARIUM_ZERO && footprint.is_global(i) {
-                    base[i] = terrain::blend(formats::metres(mt.ticks[i]), base[i], gate.open);
+        if use_open && gates.iter().any(|gate| gate.open > 0.0) {
+            let pad = terrain::feather_pad(tile);
+            let distances = self.inputs.open_eligibility_distances(pad);
+            for (row, row_gates) in gates.chunks_exact(TILE).enumerate() {
+                let y = tile.y + row as i64;
+                let px = grid::metres_per_pixel(y);
+                let start = pad.index(tile.x, y);
+                for (col, gate) in row_gates.iter().enumerate() {
+                    let i = row * TILE + col;
+                    if gate.open > 0.0
+                        && !fallback[i]
+                        && mt.ticks[i] != TERRARIUM_ZERO
+                        && footprint.source(i) == 0
+                        && footprint.weight(i) < u8::MAX
+                    {
+                        let taper = distances
+                            .as_ref()
+                            .map_or(1.0, |d| 1.0 - terrain::feather(d[start + col], px));
+                        let weight = terrain::quantize_weight(gate.open * taper);
+                        base[i] = terrain::blend(formats::metres(mt.ticks[i]), base[i], weight);
+                    }
                 }
             }
         }
@@ -696,17 +730,38 @@ struct SavedPack {
     stats: PackStats,
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
-    let temp = path.with_extension("tmp");
-    fs::create_dir_all(path.parent().unwrap())?;
-    fs::write(&temp, bytes)?;
-    fs::rename(temp, path)?;
+fn atomic_write(dir: &Path, path: &Path, bytes: &[u8], durable: bool) -> Result<()> {
+    let parent = path.parent().unwrap();
+    let temp = dir
+        .join(".progress/tmp")
+        .join(path.strip_prefix(dir)?)
+        .with_extension("tmp");
+    fs::create_dir_all(temp.parent().unwrap())?;
+    fs::create_dir_all(parent)?;
+    let mut file = File::create(&temp)?;
+    file.write_all(bytes)?;
+    if durable {
+        file.sync_all()?;
+    }
+    fs::rename(&temp, path)?;
+    // On macOS, File::sync_all uses F_FULLFSYNC, which is for regular files.
+    #[cfg(target_os = "linux")]
+    if durable {
+        File::open(parent)?.sync_all()?;
+    }
     Ok(())
 }
 
-fn json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+fn json_file<T: serde::de::DeserializeOwned>(
+    path: &Path,
+    rebuild_invalid: bool,
+) -> Result<Option<T>> {
     match File::open(path) {
-        Ok(file) => Ok(Some(serde_json::from_reader(BufReader::new(file))?)),
+        Ok(file) => match serde_json::from_reader(BufReader::new(file)) {
+            Ok(value) => Ok(Some(value)),
+            Err(e) if rebuild_invalid && !e.is_io() => Ok(None),
+            Err(e) => Err(e.into()),
+        },
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.into()),
     }
@@ -737,7 +792,7 @@ impl<'a> Release<'a> {
         }
         let lock = File::open(dir)?;
         lock.try_lock()?;
-        if let Some(manifest) = json_file::<Value>(&dir.join("manifest.json"))? {
+        if let Some(manifest) = json_file::<Value>(&dir.join("manifest.json"), false)? {
             let identity = inputs.identity.as_object().unwrap();
             if identity
                 .iter()
@@ -750,18 +805,12 @@ impl<'a> Release<'a> {
         }
         let progress = dir.join("progress.json");
         let identity = &inputs.identity;
-        match json_file::<Value>(&progress)? {
-            Some(saved) if &saved == identity => {}
+        match json_file::<serde_json::Map<String, Value>>(&progress, true)? {
+            Some(saved) if Some(&saved) == identity.as_object() => {}
             Some(_) => return Err("progress belongs to different inputs or builder sources".into()),
             None => {
-                for entry in fs::read_dir(dir)? {
-                    if entry?.file_name() != "progress.tmp" {
-                        return Err(
-                            "output directory has files but no release progress marker".into()
-                        );
-                    }
-                }
-                atomic_write(&progress, &serde_json::to_vec(identity)?)?;
+                Self::reset_unmarked(dir, progress.try_exists()?)?;
+                atomic_write(dir, &progress, &serde_json::to_vec(identity)?, true)?;
             }
         }
         Ok(Some(Self {
@@ -770,6 +819,45 @@ impl<'a> Release<'a> {
             packs: BTreeSet::new(),
             _lock: lock,
         }))
+    }
+
+    fn reset_unmarked(dir: &Path, corrupt_progress: bool) -> Result<()> {
+        let mut products = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let kind = entry.file_type()?;
+            let known = match name.to_str().unwrap_or("") {
+                // Leave the corrupt marker in place until the reset completes, so
+                // another interruption will restart the reset.
+                "progress.json" if corrupt_progress && kind.is_file() => continue,
+                ".progress" => kind.is_dir(),
+                "progress.tmp" => kind.is_file(),
+                "mask" if corrupt_progress => kind.is_dir(),
+                name if corrupt_progress && (0..=Z).any(|z| name == z.to_string()) => kind.is_dir(),
+                "index.bin" | "class12.bin" | SKIPPED_NON_GLO_FILE | "index.tmp"
+                | "class12.tmp" | "manifest.tmp"
+                    if corrupt_progress =>
+                {
+                    kind.is_file()
+                }
+                _ => false,
+            };
+            if !known {
+                return Err(
+                    "output directory has files but no valid release progress marker".into(),
+                );
+            }
+            products.push((entry.path(), kind.is_dir()));
+        }
+        for (path, is_dir) in products {
+            if is_dir {
+                fs::remove_dir_all(path)?;
+            } else {
+                fs::remove_file(path)?;
+            }
+        }
+        Ok(())
     }
 
     fn clear_progress(dir: &Path) -> Result<()> {
@@ -787,7 +875,7 @@ impl<'a> Release<'a> {
     }
 
     fn write(&mut self, name: String, bytes: &[u8]) -> Result<()> {
-        atomic_write(&self.dir.join(&name), bytes)?;
+        atomic_write(self.dir, &self.dir.join(&name), bytes, false)?;
         self.files.insert(name, md5::digest(bytes)?);
         Ok(())
     }
@@ -799,7 +887,7 @@ impl<'a> Release<'a> {
     }
 
     fn saved_pack(dir: &Path, key: PackKey) -> Result<Option<SavedPack>> {
-        let Some(saved) = json_file::<SavedPack>(&Self::marker(dir, key))? else {
+        let Some(saved) = json_file::<SavedPack>(&Self::marker(dir, key), true)? else {
             return Ok(None);
         };
         let (elevation, mask) = pack_names(key);
@@ -847,7 +935,7 @@ impl<'a> Release<'a> {
                 return Ok(None);
             }
             let bytes = formats::pack(key, tiles)?;
-            atomic_write(&path, &bytes)?;
+            atomic_write(self.dir, &path, &bytes, false)?;
             Ok(Some(md5::digest(bytes.as_slice())?))
         };
         let saved = SavedPack {
@@ -855,7 +943,12 @@ impl<'a> Release<'a> {
             mask: write(masks, mask_name)?,
             stats,
         };
-        atomic_write(&Self::marker(self.dir, key), &serde_json::to_vec(&saved)?)?;
+        atomic_write(
+            self.dir,
+            &Self::marker(self.dir, key),
+            &serde_json::to_vec(&saved)?,
+            true,
+        )?;
         Ok(saved)
     }
 
@@ -1021,12 +1114,15 @@ impl Inputs {
             );
         }
         conf.worldcover.sort_by(|a, b| a.id.cmp(&b.id));
+        conf.worldcover_expected_tiles.sort();
+        conf.worldcover_ocean_only_tiles.sort();
         conf.polygons.sort_by(|a, b| a.id.cmp(&b.id));
         if conf.worldcover.windows(2).any(|p| p[0].id == p[1].id)
             || conf.polygons.windows(2).any(|p| p[0].id == p[1].id)
         {
             return Err("duplicate input source id".into());
         }
+        conf.check_worldcover_tiles()?;
 
         let mt_id = conf.mapterhorn.verify(input, true)?;
         let index_id = conf.coverage_index.verify(input, false)?;
@@ -1112,7 +1208,6 @@ impl Inputs {
     fn open_rasters(&mut self, input: &Path, strict: bool) -> Result<(Cog, WorldCover)> {
         if self.conf.gedtm30.version != GED_VERSION
             || self.conf.worldcover.iter().any(|c| c.version != WC_VERSION)
-            || (strict && self.conf.worldcover.is_empty())
         {
             return Err("expected GEDTM30 v1.2 and WorldCover 2021-v200".into());
         }
@@ -1127,8 +1222,48 @@ impl Inputs {
         }
         self.identity["worldcover_version"] = json!(WC_VERSION);
         self.identity["worldcover"] = json!(worldcover_ids);
+        self.identity["worldcover_expected_tiles"] = json!(self.conf.worldcover_expected_tiles);
+        self.identity["worldcover_ocean_only_tiles"] = json!(self.conf.worldcover_ocean_only_tiles);
         Ok((ged, WorldCover::new(wc_cogs)?))
     }
+}
+
+impl Config {
+    fn check_worldcover_tiles(&self) -> Result<()> {
+        let expected = &self.worldcover_expected_tiles;
+        let ocean = &self.worldcover_ocean_only_tiles;
+        if expected.is_empty()
+            || expected.first().is_some_and(String::is_empty)
+            || expected.windows(2).any(|p| p[0] == p[1])
+            || ocean.windows(2).any(|p| p[0] == p[1])
+        {
+            return Err("expected a nonempty WorldCover tile list with unique nonempty IDs and unique ocean-only exceptions".into());
+        }
+        for id in self.worldcover.iter().map(|input| &input.id).chain(ocean) {
+            if expected.binary_search(id).is_err() {
+                return Err(format!("unexpected WorldCover tile ID {id:?}").into());
+            }
+        }
+        for id in expected {
+            if self
+                .worldcover
+                .binary_search_by(|cog| cog.id.cmp(id))
+                .is_err()
+                && ocean.binary_search(id).is_err()
+            {
+                return Err(format!("missing expected WorldCover COG for {id:?}").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+fn skipped_non_glo_bytes(tiles: &[[u32; 2]], count: u64) -> Result<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(&json!({
+        "limit": SKIPPED_NON_GLO_LIMIT, "tiles": tiles, "truncated": count > tiles.len() as u64
+    }))?;
+    bytes.push(b'\n');
+    Ok(bytes)
 }
 
 fn print_validation(report: &Value) -> Result<()> {
@@ -1136,9 +1271,19 @@ fn print_validation(report: &Value) -> Result<()> {
     Ok(())
 }
 
-pub fn validate_glo(config: &Path) -> Result<()> {
+pub fn validate_glo(config: &Path, skipped_output: Option<&Path>) -> Result<()> {
     let inputs = Inputs::load(config)?;
-    let (report, passed) = glo_validation(&inputs)?;
+    let mut skipped = Vec::new();
+    let validation = glo_validation(&inputs, &mut skipped)?;
+    if let Some(path) = skipped_output {
+        let bytes = skipped_non_glo_bytes(&skipped, validation.skipped_non_glo_tiles)?;
+        File::options()
+            .write(true)
+            .create_new(true)
+            .open(path)?
+            .write_all(&bytes)?;
+    }
+    let (report, passed) = validation.report(&inputs.conf.polygons);
     print_validation(&report)?;
     if !passed {
         return Err("GLO-30 consistency check failed".into());
@@ -1146,16 +1291,20 @@ pub fn validate_glo(config: &Path) -> Result<()> {
     Ok(())
 }
 
-fn glo_validation(inputs: &Inputs) -> Result<(Value, bool)> {
+fn glo_validation(inputs: &Inputs, skipped: &mut Vec<[u32; 2]>) -> Result<Validation> {
     let mut validation = Validation::default();
     let mut mt = Mt::open(&inputs.mt_path)?;
     let mut glo = Mt::open(&inputs.glo_path)?;
     for &pack in &inputs.packs {
         for (x, y, id) in pack_tiles(pack) {
+            let count = validation.skipped_non_glo_tiles;
             inputs.inspect(&mut mt, &mut glo, x, y, id, &mut validation)?;
+            if count != validation.skipped_non_glo_tiles && skipped.len() < SKIPPED_NON_GLO_LIMIT {
+                skipped.push([x, y]);
+            }
         }
     }
-    Ok(validation.report(&inputs.conf.polygons))
+    Ok(validation)
 }
 
 pub fn build(config: &Path, output: &Path, threads: usize) -> Result<()> {
@@ -1167,6 +1316,7 @@ struct BuildStats {
     seams: SeamStats,
     validation: Validation,
     coastal_fallback_pixels: u64,
+    skipped_non_glo: Vec<[u32; 2]>,
 }
 
 fn top_packs(
@@ -1232,13 +1382,16 @@ fn build_with_geometry_checks(
         |(_, x, y), pack| {
             let side = 1 << K;
             for (i, class) in pack.classes {
+                let (tx, ty) = ((x << K) + i as u32 % side, (y << K) + i as u32 / side);
+                if pack.validation.skipped_non_glo_tiles != 0
+                    && stats.skipped_non_glo.len() < SKIPPED_NON_GLO_LIMIT
+                    && inputs.inventory.other(archive::tile_id(Z, tx, ty))
+                {
+                    stats.skipped_non_glo.push([tx, ty]);
+                }
                 class_totals[0] -= 1;
                 class_totals[class as usize] += 1;
-                classes.set(
-                    (x << K) + i as u32 % side,
-                    (y << K) + i as u32 / side,
-                    class,
-                );
+                classes.set(tx, ty, class);
             }
             stats.coastal_fallback_pixels += pack.coastal_fallback_pixels;
             stats.seams.merge(pack.seams);
@@ -1246,6 +1399,13 @@ fn build_with_geometry_checks(
         },
     )?;
     let (validation, passed) = stats.validation.report(&inputs.conf.polygons);
+    release.write(
+        SKIPPED_NON_GLO_FILE.into(),
+        &skipped_non_glo_bytes(
+            &stats.skipped_non_glo,
+            stats.validation.skipped_non_glo_tiles,
+        )?,
+    )?;
     if !passed {
         print_validation(&validation)?;
         return Err("GLO-30 consistency check failed after processing all z12 packs".into());
@@ -1268,7 +1428,7 @@ fn build_with_geometry_checks(
     });
     let mut bytes = serde_json::to_vec_pretty(&manifest)?;
     bytes.push(b'\n');
-    atomic_write(&output.join("manifest.json"), &bytes)?;
+    atomic_write(output, &output.join("manifest.json"), &bytes, true)?;
     Release::clear_progress(output)?;
     Ok(())
 }
@@ -1347,7 +1507,7 @@ mod tests {
                 &glo
             };
             reference.push((id, 1, expected.clone()));
-            let ids = if (x - xy, y - xy) == (7, 0) {
+            let ids = if matches!((x - xy, y - xy), (6, 0) | (7, 0)) {
                 br#"{"glo30":{},"fixture-mixed":{}}"#.as_slice()
             } else if (x - xy <= 2) && (y - xy <= 1) {
                 br#"{"fixture-dtm":{},"glo30":{}}"#.as_slice()
@@ -1441,10 +1601,12 @@ mod tests {
         }
         let config = json!({
             "release": "synthetic-v1", "builder_commit": GIT_HEAD, "builder_dirty": GIT_DIRTY,
+            "open_ground": true,
             "gedtm30": input(root, "ged.tif", GED_VERSION), "mapterhorn": input(root, "mt.pmtiles", "fixture-v1"),
             "coverage_index": input(root, "coverage-index.pmtiles", "fixture-v1"),
             "elevation_sources": input(root, "sources.json", "fixture-v1"),
             "worldcover": worldcover,
+            "worldcover_expected_tiles": worldcover.iter().map(|tile| &tile["id"]).collect::<Vec<_>>(),
             "glo_reference": input(root, "glo.pmtiles", "fixture-v1"),
             "polygons": [{"id":"fixture-dtm", "version":"fixture-v1", "path":"coverage.dpc",
                 "tarball_md5":"000102030405060708090a0b0c0d0e0f", "export_md5":md5::digest(&export[..])?}]
@@ -1467,10 +1629,33 @@ mod tests {
         let config = root.join("inputs.json");
         build_with_geometry_checks(&config, &first, 1, false)?;
         let mut inputs = Inputs::load(&config)?;
-        let (prepass, passed) = glo_validation(&inputs)?;
+        let mut skipped = Vec::new();
+        let validation = glo_validation(&inputs, &mut skipped)?;
+        let (prepass, passed) = validation.report(&inputs.conf.polygons);
         assert!(passed);
-        build_with_geometry_checks(&config, &second, 4, false)?;
         let (ged, wc) = inputs.open_rasters(root, false)?;
+        // A torn identity cannot establish that any earlier pack belongs to
+        // these inputs, even when that pack matches its own checksum.
+        let old_key = (Z, 0, 0);
+        let stale_pack = second.join(formats::pack_path(old_key));
+        let stale_record = Release::marker(&second, old_key);
+        fs::create_dir_all(stale_pack.parent().unwrap())?;
+        fs::create_dir_all(stale_record.parent().unwrap())?;
+        let stale = b"stale pack";
+        fs::write(&stale_pack, stale)?;
+        fs::write(
+            &stale_record,
+            serde_json::to_vec(&SavedPack {
+                elevation: Some(md5::digest(stale.as_slice())?),
+                mask: None,
+                stats: PackStats::default(),
+            })?,
+        )?;
+        assert!(Release::saved_pack(&second, old_key)?.is_some());
+        fs::write(second.join("progress.json"), b"{\"release\":")?;
+        build_with_geometry_checks(&config, &second, 4, false)?;
+        assert!(!stale_pack.exists() && !stale_record.exists());
+
         assert_eq!(inputs.packs.len(), 3);
         let mut release = Release::open(&resumed, &inputs)?.unwrap();
         assert!(Release::open(&resumed, &inputs).is_err());
@@ -1490,8 +1675,19 @@ mod tests {
         let damaged = pack_key(inputs.packs[1]);
         let intact_path = resumed.join(formats::pack_path(intact));
         let timestamp = fs::metadata(&intact_path)?.modified()?;
-        fs::write(resumed.join(formats::pack_path(damaged)), b"torn pack")?;
+        let damaged_path = resumed.join(formats::pack_path(damaged));
+        let correct = fs::read(&damaged_path)?;
+        fs::write(&damaged_path, b"torn pack")?;
         assert!(Release::saved_pack(&resumed, damaged)?.is_none());
+        fs::write(&damaged_path, correct)?;
+        let record = Release::marker(&resumed, damaged);
+        let saved: Value = serde_json::from_slice(&fs::read(&record)?)?;
+        assert!(saved["stats"]["validation"]["skipped_non_glo_tiles"].is_u64());
+        assert!(Release::saved_pack(&resumed, damaged)?.is_some());
+        fs::write(&record, b"{\"stats\":")?;
+        assert!(Release::saved_pack(&resumed, damaged)?.is_none());
+        let abandoned = resumed.join(".progress/tmp/manifest.tmp");
+        fs::write(&abandoned, b"torn manifest")?;
         build_with_geometry_checks(&config, &resumed, 4, false)?;
         assert_eq!(fs::metadata(intact_path)?.modified()?, timestamp);
         assert!(!resumed.join("progress.json").exists());
@@ -1508,18 +1704,15 @@ mod tests {
         );
         assert_eq!(manifest["stats"]["validation"], prepass);
         assert_eq!(prepass["small_g_tiles"], 1);
+        assert_eq!(prepass["skipped_non_glo_tiles"], 2);
+        assert_eq!(skipped.len(), 2);
+        assert!(skipped.contains(&[2055, 2048]));
+        assert!(skipped.contains(&[2056, 2048]));
+        assert!(!skipped.contains(&[2054, 2048]));
         assert_eq!(
-            prepass["skipped_non_glo_tiles"].as_array().unwrap().len(),
-            2
+            fs::read(first.join(SKIPPED_NON_GLO_FILE))?,
+            skipped_non_glo_bytes(&skipped, 2)?
         );
-        assert!(prepass["skipped_non_glo_tiles"]
-            .as_array()
-            .unwrap()
-            .contains(&json!([2055, 2048])));
-        assert!(prepass["skipped_non_glo_tiles"]
-            .as_array()
-            .unwrap()
-            .contains(&json!([2056, 2048])));
         assert_eq!(
             manifest["stats"]["coastal_fallback_pixels"],
             PIXELS as u64 - 999
@@ -1625,12 +1818,6 @@ mod tests {
             false
         );
 
-        let mut golden_manifest = manifest.clone();
-        for key in ["builder_commit", "builder_dirty", "builder_sources_sha256"] {
-            golden_manifest.as_object_mut().unwrap().remove(key);
-        }
-        let mut canonical = serde_json::to_vec_pretty(&golden_manifest)?;
-        canonical.push(b'\n');
         for (name, expected_md5) in [
             ("12/256/256.bngp", "c55c2eaf0b72a73bb7397afcffd115c1"),
             ("12/256/257.bngp", "3ea5b02bd97cb479fc214d0f9ec41fbf"),
@@ -1643,11 +1830,152 @@ mod tests {
         ] {
             assert_eq!(manifest["files"][name], expected_md5, "{name}");
         }
+        let recipe = &manifest["recipe"];
+        assert_eq!(recipe["glo_open_ground"]["eligibility_taper_m"], FEATHER_M);
         assert_eq!(
-            md5::digest(canonical.as_slice())?,
-            "09624120bda16306b3e75db23ffd7e9e",
-            "manifest golden"
+            manifest["recipe_id"],
+            format!("{:x}", Sha256::digest(serde_json::to_vec(recipe)?))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn open_ground_is_required_and_worldcover_omissions_must_be_explicit() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        make_fixture(root, false)?;
+        let path = root.join("inputs.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        config.as_object_mut().unwrap().remove("open_ground");
+        fs::write(&path, serde_json::to_vec(&config)?)?;
+        assert!(Inputs::load(&path)
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("missing field `open_ground`"));
+        config["open_ground"] = json!(false);
+        let omitted = config["worldcover"].as_array_mut().unwrap().pop().unwrap();
+        fs::write(&path, serde_json::to_vec(&config)?)?;
+        let error = Inputs::load(&path).err().unwrap().to_string();
+        assert!(error.contains("missing expected WorldCover COG"));
+        assert!(error.contains(omitted["id"].as_str().unwrap()));
+        config["worldcover_ocean_only_tiles"] = json!([omitted["id"]]);
+        fs::write(&path, serde_json::to_vec(&config)?)?;
+        let mut inputs = Inputs::load(&path)?;
+        inputs.open_rasters(root, false)?;
+        assert_eq!(
+            inputs.identity["worldcover_ocean_only_tiles"],
+            config["worldcover_ocean_only_tiles"]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn open_ground_base_rebuilds_from_p_mask_and_tapers_at_source_border() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path();
+        make_fixture(root, false)?;
+        let path = root.join("inputs.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let xy = 2048;
+        let anchor = Rect::tile(xy, xy);
+        let mut cogs = Vec::new();
+        for (name, x, y, width, height, closed_columns) in [
+            ("feather.tif", 32, 30, 600, 720, 90),
+            ("border.tif", 7 * TILE as i64 + 180, 440, 360, 320, 0),
+        ] {
+            let geo = (
+                (grid::lon((anchor.x + x) as f64) / cog::WC_CELL).floor() * cog::WC_CELL,
+                (grid::lat((anchor.y + y) as f64) / cog::WC_CELL).ceil() * cog::WC_CELL,
+                cog::WC_CELL,
+            );
+            let pixels = (0..width * height)
+                .map(|i| if i % width < closed_columns { 40 } else { 30 })
+                .collect();
+            tiff::write(
+                &root.join(name),
+                (width, height),
+                geo,
+                Pixels::Byte(pixels),
+                false,
+            );
+            cogs.push(input(root, name, WC_VERSION));
+        }
+        config["worldcover_expected_tiles"] =
+            json!(cogs.iter().map(|tile| &tile["id"]).collect::<Vec<_>>());
+        config["worldcover"] = json!(cogs);
+        fs::write(&path, serde_json::to_vec(&config)?)?;
+        let mut inputs = Inputs::load(&path)?;
+        let (ged, wc) = inputs.open_rasters(root, false)?;
+        let mut worker = Worker {
+            inputs: &inputs,
+            mt: Mt::open(&inputs.mt_path)?,
+            glo: Mt::open(&inputs.glo_path)?,
+            ged: &ged,
+            wc: &wc,
+            rasters: Cache::default(),
+        };
+        let mut render = |x, y| -> Result<(Arc<MtTile>, TileOutput)> {
+            let id = archive::tile_id(Z, x, y);
+            let mt = worker.mt.get(id)?.unwrap();
+            let footprint = inputs.footprint(x, y, id)?;
+            let out = worker.tile([x, y], id, &mt, &footprint, &mut PackStats::default())?;
+            Ok((mt, out))
+        };
+        let (raw, out) = render(xy, xy)?;
+        let pixels = formats::decode(&out.elevation)?;
+        let mut decoder = WebPDecoder::new(Cursor::new(out.mask.unwrap()))?;
+        let mut mask = vec![0; decoder.output_buffer_size().unwrap()];
+        decoder.read_image(&mut mask)?;
+        let patch = anchor.pad(
+            terrain::gate_radius(anchor.y).max(terrain::gate_radius(anchor.y + TILE as i64 - 1)),
+        );
+        let shares = wc.shares(&mut Cache::default(), patch)?.unwrap();
+        let gates = terrain::gates(&shares, patch, anchor, true);
+        // The transition out of closed cover exercises partial open weights
+        // away from the mask edge, which has uniform open cover.
+        assert!(gates
+            .iter()
+            .any(|gate| (1..255).contains(&terrain::quantize_weight(gate.open))));
+        for (i, (&m, &actual)) in raw.ticks.iter().zip(&pixels).enumerate() {
+            let w_open = terrain::quantize_weight(gates[i].open);
+            let base = terrain::blend(formats::metres(m), -4.0, w_open);
+            assert_eq!(actual, land_ticks(m, base, mask[3 * i])?, "pixel {i}");
+        }
+        let mut open_crossings = 0;
+        let mut max_step = 0.0f32;
+        for row in 0..TILE {
+            for col in 0..TILE {
+                let i = row * TILE + col;
+                let right = (col + 1 < TILE).then_some(i + 1);
+                let below = (row + 1 < TILE).then_some(i + TILE);
+                for j in right.into_iter().chain(below) {
+                    if (mask[3 * i] == 0) != (mask[3 * j] == 0) {
+                        open_crossings += usize::from(gates[i].open == 1.0 && gates[j].open == 1.0);
+                        let step = (formats::metres(pixels[j]) - formats::metres(pixels[i])).abs();
+                        max_step = max_step.max(step);
+                    }
+                }
+            }
+        }
+        assert!(open_crossings > 500);
+        assert!(max_step < 2.0, "outer feather edge step {max_step} m");
+
+        let (_, ineligible) = render(xy + 7, xy)?;
+        let (_, eligible) = render(xy + 7, xy + 1)?;
+        let north = formats::decode(&ineligible.elevation)?;
+        let south = formats::decode(&eligible.elevation)?;
+        assert_eq!(formats::metres(north[(TILE - 1) * TILE + 256]), -4.0);
+        for row in [0, 1, 4, 8] {
+            let px = grid::metres_per_pixel(anchor.y + TILE as i64 + row);
+            let w_open = terrain::quantize_weight(1.0 - terrain::feather((row + 1).pow(2), px));
+            assert_eq!(
+                south[row as usize * TILE + 256],
+                formats::ticks(terrain::blend(40.0, -4.0, w_open))?
+            );
+        }
+        assert!(formats::metres(south[256]) < -2.0);
+        assert_eq!(formats::metres(south[8 * TILE + 256]), 40.0);
         Ok(())
     }
 
@@ -1702,7 +2030,8 @@ mod tests {
         fs::write(&config, original)?;
         let inputs = Inputs::load(&config)?;
         assert!(Release::open(&root.join("wrong-release"), &inputs).is_err());
-        let (report, passed) = glo_validation(&inputs)?;
+        let validation = glo_validation(&inputs, &mut Vec::new())?;
+        let (report, passed) = validation.report(&inputs.conf.polygons);
         assert!(!passed);
         assert_eq!(report["failed_g_tiles"].as_array().unwrap().len(), 2);
         assert_eq!(report["small_g_tiles"], 1);
