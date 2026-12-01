@@ -125,6 +125,8 @@ mod snowobs; // local weather S1: observed snow cover (NOAA IMS 1 km, GIBS MODIS
 mod snowpack; // local weather S1b: the planet snow pack's format (decode, checks, replay, the builder's encoder)
 #[cfg(feature = "snowpack-inputs")]
 pub mod snowpack_inputs;
+#[cfg(feature = "cloudmodel")]
+pub mod cloudmodel;
 mod roadstate; // local road state L1 (BNE_ROAD_STATE=local): road state per road geotile (server/roadstate.py)
 mod snowroad; // winter W3 (BNE_WINTER): snowy roads by plow class, sidewalks, snowbanks (server/snowroad.py)
 mod photomesh;

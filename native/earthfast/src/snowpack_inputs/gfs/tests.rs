@@ -459,23 +459,7 @@ fn fetch_uses_conditional_ranges_and_records_frozen_inputs() {
 #[test]
 #[ignore = "requires the pinned CI ecCodes library"]
 fn eccodes_ci_decodes_jpeg2000_fixture() {
-    use std::path::Path;
-
-    let path = std::env::var_os("BNGE_TEST_ECCODES_LIB").expect("absolute ecCodes library path");
-    let version = std::env::var("BNGE_TEST_ECCODES_API")
-        .unwrap()
-        .parse()
-        .unwrap();
-    let sha = std::env::var("BNGE_TEST_ECCODES_SHA256").expect("pinned library SHA-256 in hex");
-    assert_eq!(sha.len(), 64);
-    assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
-    let sha = std::array::from_fn(|i| u8::from_str_radix(&sha[i * 2..i * 2 + 2], 16).unwrap());
-    // Run the test binary directly in a clean loader environment. Cargo sets LD_LIBRARY_PATH.
-    // Preset the exact definitions path so open need not mutate the environment.
-    let definitions =
-        std::env::var_os("ECCODES_DEFINITION_PATH").expect("absolute definitions path");
-    let decoder =
-        unsafe { Eccodes::open(Path::new(&path), version, sha, Path::new(&definitions)) }.unwrap();
+    let (decoder, sha) = crate::snowpack_inputs::fixture_decoder();
     assert_eq!(decoder.library_sha256(), sha);
     let mut transport = FixtureTransport {
         ignore_range: false,

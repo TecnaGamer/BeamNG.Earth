@@ -164,7 +164,7 @@ impl Eccodes {
     ) -> Result<Plane, String> {
         let info = format!("GFS f{lead:03} {} {}", range.parameter, range.level);
         let result = (|| {
-            let grib = self.message(body)?;
+            let grib = self.message(GribMessage::parse(body)?)?;
             let spec = range.spec();
             let [discipline, category, parameter, surface] = spec.grib;
             for (key, expected) in [
@@ -217,7 +217,7 @@ impl Eccodes {
                 return Err("invalid GRIB packing error".into());
             }
             Ok(Plane {
-                values: grib.values()?,
+                values: grib.values(NI * NJ)?,
                 start: range.start_hour,
                 error,
             })
@@ -225,7 +225,24 @@ impl Eccodes {
         result.map_err(|e: String| format!("{info}: {e}"))
     }
 
-    fn message(&self, body: &[u8]) -> Result<Handle<'_>, String> {
+    pub(crate) fn message(&self, message: GribMessage<'_>) -> Result<Handle<'_>, String> {
+        let body = message.body;
+        // ecCodes copies the message and owns it until Handle is dropped.
+        let ptr = unsafe { (self.new_handle)(ptr::null_mut(), body.as_ptr().cast(), body.len()) };
+        let ptr = NonNull::new(ptr).ok_or("ecCodes could not parse GRIB2")?;
+        Ok(Handle { ptr, api: self })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct GribMessage<'a> {
+    body: &'a [u8],
+    #[cfg(feature = "cloudmodel")]
+    sections: [&'a [u8]; 8],
+}
+
+impl<'a> GribMessage<'a> {
+    pub(crate) fn parse(body: &'a [u8]) -> Result<Self, String> {
         if body.len() < 20
             || &body[..4] != b"GRIB"
             || body[7] != 2
@@ -237,6 +254,8 @@ impl Eccodes {
         // An idx range must contain exactly one field. Reject multiple data sections
         // before handing the message to the C decoder, which reads the first field.
         let mut sections = &body[16..body.len() - 4];
+        #[cfg(feature = "cloudmodel")]
+        let mut parts: [&[u8]; 8] = [&[]; 8];
         for id in 1..=7 {
             if id == 2 && sections.get(4) != Some(&2) {
                 continue;
@@ -248,15 +267,30 @@ impl Eccodes {
             if size < 5 || size > sections.len() || sections[4] != id {
                 return Err("invalid GRIB2 section layout".into());
             }
+            #[cfg(feature = "cloudmodel")]
+            {
+                parts[id as usize] = &sections[..size];
+            }
             sections = &sections[size..];
         }
         if !sections.is_empty() {
             return Err("multiple GRIB2 fields in one byte range".into());
         }
-        // ecCodes copies the message and owns it until Handle is dropped.
-        let ptr = unsafe { (self.new_handle)(ptr::null_mut(), body.as_ptr().cast(), body.len()) };
-        let ptr = NonNull::new(ptr).ok_or("ecCodes could not parse GRIB2")?;
-        Ok(Handle { ptr, api: self })
+        Ok(Self {
+            body,
+            #[cfg(feature = "cloudmodel")]
+            sections: parts,
+        })
+    }
+
+    #[cfg(feature = "cloudmodel")]
+    pub(crate) fn section(self, id: usize) -> &'a [u8] {
+        self.sections[id]
+    }
+
+    #[cfg(feature = "cloudmodel")]
+    pub(crate) fn discipline(self) -> u8 {
+        self.body[6]
     }
 }
 
@@ -448,7 +482,7 @@ unsafe fn symbol<T: Copy>(library: &Library, name: &[u8]) -> Result<T, String> {
         .map_err(|e| format!("ecCodes symbol: {e}"))
 }
 
-struct Handle<'a> {
+pub(crate) struct Handle<'a> {
     ptr: NonNull<c_void>,
     api: &'a Eccodes,
 }
@@ -477,7 +511,7 @@ impl Handle<'_> {
         Ok(out as i64)
     }
 
-    fn double(&self, key: &CStr) -> Result<f64, String> {
+    pub(crate) fn double(&self, key: &CStr) -> Result<f64, String> {
         let mut out = 0.0;
         check(
             unsafe { (self.api.get_double)(self.ptr.as_ptr(), key.as_ptr(), &mut out) },
@@ -497,15 +531,15 @@ impl Handle<'_> {
         Ok(())
     }
 
-    fn values(&self) -> Result<Vec<f64>, String> {
+    pub(crate) fn values(&self, expected: usize) -> Result<Vec<f64>, String> {
         let key = c"values";
         let mut n = 0;
         check(
             unsafe { (self.api.get_size)(self.ptr.as_ptr(), key.as_ptr(), &mut n) },
             key,
         )?;
-        if n != NI * NJ {
-            return Err(format!("GFS GRIB2 has {n} values, expected {}", NI * NJ));
+        if n != expected {
+            return Err(format!("GRIB2 has {n} values, expected {expected}"));
         }
         let absent = -1.0e100;
         let missing = c"missingValue";
@@ -530,6 +564,26 @@ impl Handle<'_> {
         }
         Ok(values)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn fixture_decoder() -> (Eccodes, [u8; 32]) {
+    let path = std::env::var_os("BNGE_TEST_ECCODES_LIB").expect("absolute ecCodes library path");
+    let version = std::env::var("BNGE_TEST_ECCODES_API")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let sha = std::env::var("BNGE_TEST_ECCODES_SHA256").expect("pinned library SHA-256 in hex");
+    assert_eq!(sha.len(), 64);
+    assert!(sha.bytes().all(|b| b.is_ascii_hexdigit()));
+    let sha = std::array::from_fn(|i| u8::from_str_radix(&sha[i * 2..i * 2 + 2], 16).unwrap());
+    // Run the test binary directly in a clean loader environment. Cargo sets LD_LIBRARY_PATH.
+    // Preset the exact definitions path so open need not mutate the environment.
+    let definitions =
+        std::env::var_os("ECCODES_DEFINITION_PATH").expect("absolute definitions path");
+    let decoder =
+        unsafe { Eccodes::open(Path::new(&path), version, sha, Path::new(&definitions)) }.unwrap();
+    (decoder, sha)
 }
 
 #[cfg(test)]
