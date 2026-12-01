@@ -80,7 +80,7 @@ pub use observations::{
 use sha2::{Digest, Sha256};
 
 /// Version of the input adapter behavior recorded in the builder's carry header.
-pub const ADAPTER_VERSION: u32 = 2;
+pub const ADAPTER_VERSION: u32 = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Method {

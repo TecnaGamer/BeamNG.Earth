@@ -471,3 +471,105 @@ fn eccodes_ci_decodes_jpeg2000_fixture() {
     let grid = hour.quantize(None).unwrap();
     assert_eq!(grid.cell(0, 0, 18, 12).unwrap().unwrap().forcing, GOLDEN);
 }
+
+/// Serves one saved GFS object and its inventory, which may be a sparse copy
+/// holding only the selected ranges.
+#[cfg(feature = "snowpack-eccodes")]
+struct SavedObject {
+    idx: Vec<u8>,
+    object: std::fs::File,
+    len: u64,
+}
+
+#[cfg(feature = "snowpack-eccodes")]
+impl Transport for SavedObject {
+    fn send(&mut self, req: &Request) -> Result<super::super::Response, String> {
+        use std::io::{Read, Seek, SeekFrom};
+
+        let mut response = super::super::Response {
+            status: 200,
+            content_length: None,
+            content_range: None,
+            etag: Some("\"0123456789abcdef-1\"".into()),
+            body: Vec::new(),
+        };
+        if req.method == Method::Head {
+            response.content_length = Some(self.len);
+        } else if req.url.ends_with(".idx") {
+            response.body = self.idx.clone();
+        } else {
+            let (first, last) = req.range.unwrap();
+            self.object
+                .seek(SeekFrom::Start(first))
+                .map_err(|e| e.to_string())?;
+            response.body = vec![0; (last - first + 1) as usize];
+            self.object
+                .read_exact(&mut response.body)
+                .map_err(|e| e.to_string())?;
+            response.status = 206;
+            response.content_range = Some((first, last, self.len));
+        }
+        Ok(response)
+    }
+}
+
+/// Decodes a real NOAA lead (template 5.3, no packingError key) end to end.
+/// BNGE_TEST_GFS_DIR holds f{lead:03}.idx and obj.grib2 for BNGE_TEST_GFS_CYCLE
+/// and BNGE_TEST_GFS_LEAD (1 only: later leads need their predecessor).
+#[cfg(all(feature = "snowpack-eccodes", target_arch = "x86_64"))]
+#[test]
+#[ignore = "requires the pinned ecCodes library and a saved GFS object"]
+fn real_gfs_object_quantizes() {
+    use std::path::Path;
+
+    let path = std::env::var_os("BNGE_TEST_ECCODES_LIB").unwrap();
+    let version = std::env::var("BNGE_TEST_ECCODES_API")
+        .unwrap()
+        .parse()
+        .unwrap();
+    let sha = std::env::var("BNGE_TEST_ECCODES_SHA256").unwrap();
+    let sha = std::array::from_fn(|i| u8::from_str_radix(&sha[i * 2..i * 2 + 2], 16).unwrap());
+    let definitions = std::env::var_os("ECCODES_DEFINITION_PATH").unwrap();
+    let decoder =
+        unsafe { Eccodes::open(Path::new(&path), version, sha, Path::new(&definitions)) }.unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("BNGE_TEST_GFS_DIR").unwrap());
+    let cycle = std::env::var("BNGE_TEST_GFS_CYCLE").unwrap().parse().unwrap();
+    let lead: u8 = std::env::var("BNGE_TEST_GFS_LEAD").unwrap().parse().unwrap();
+    let object = std::fs::File::open(dir.join("obj.grib2")).unwrap();
+    let mut transport = SavedObject {
+        idx: std::fs::read(dir.join(format!("f{lead:03}.idx"))).unwrap(),
+        len: object.metadata().unwrap().len(),
+        object,
+    };
+    let hour = fetch_gfs_hour(cycle, lead, &mut transport, &decoder, &mut |_| {})
+        .unwrap_or_else(|e| panic!("{e}"));
+    for field in [Field::Land, Field::Humidity, Field::Cloud, Field::Precip, Field::Sun] {
+        let error = hour.plane(field).unwrap().error;
+        println!("{} packing error {error:e}", SPECS[field as usize].name);
+        assert!(error > 0.0 && error <= 0.5);
+    }
+    let grid = hour.quantize(None).unwrap_or_else(|e| panic!("{e}"));
+    decoder.verify_after().unwrap();
+    println!("{:?}", grid.failure_counts());
+    let (mut cells, mut rejected, mut missing) = (0, 0, [0usize; NF]);
+    for cj in 0..(NJ - 1) as u16 {
+        for ci in 0..NI as u16 {
+            let Some(cell) = grid.cell(ci, cj, 12, 12).unwrap() else {
+                rejected += 1;
+                continue;
+            };
+            cells += 1;
+            for (f, &v) in cell.forcing.fields.iter().enumerate() {
+                missing[f] += usize::from(v == MISSING);
+            }
+        }
+    }
+    println!("cells {cells} rejected {rejected} MISSING per field {missing:?}");
+    // TW and SNOWWE are never sourced; snow.rs derives them.
+    assert_eq!([missing[snow::F_TW], missing[snow::F_SNOWWE]], [cells; 2]);
+    for (f, &n) in missing.iter().enumerate() {
+        if ![snow::F_TW, snow::F_SNOWWE, snow::F_ZFREEZE].contains(&f) {
+            assert_eq!(n, 0, "field {f}");
+        }
+    }
+}
