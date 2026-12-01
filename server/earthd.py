@@ -6457,8 +6457,10 @@ class Server:
         return sum(h) >= FIN_WORKER_SHARE * len(h) or self.fin_worker_tries % FIN_WORKER_PROBE == 0
 
     def attribution_rest(self):
-        """The credit line's sources other than the imagery (weather, elevation)."""
+        """The credit line's sources other than imagery (weather, local snow, elevation)."""
         parts = [weathermod.CREDIT] if self.weather is not None else []
+        if getattr(self.snow, "field", None) is not None:
+            parts.append(creditsmod.full_label(creditsmod.IMS_ID))
         return "; ".join(parts + [ELEVATION_CREDIT])
 
     def restart_refusal(self, conn, msg):
@@ -6490,11 +6492,9 @@ class Server:
             asyncio.get_running_loop().call_later(delay_s, lambda: fut.done() or fut.set_result("restart"))
 
     def attribution(self):
-        """The credit line the mod shows: imagery (if on) and elevation sources."""
+        """The full credit line shown in the mod's settings."""
         parts = [self.imagery.attribution()] if self.imagery is not None else []
-        if self.weather is not None:
-            parts.append(weathermod.CREDIT)
-        return "; ".join(parts + [ELEVATION_CREDIT])
+        return "; ".join(parts + [self.attribution_rest()])
 
     def net_note(self):
         """The network state for the status text: "" when all is well, "Offline - using cached data"
