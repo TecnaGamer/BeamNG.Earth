@@ -174,7 +174,7 @@ do
   if leafyRank then T.check(B.map(stock, leafyRank) == stock, 'a leafy tree: the stock shape') end
   T.check(B.map(ECA .. 'trees_douglasfir/tree_douglasfir_large_a', 0.01) == ECA .. 'trees_douglasfir/tree_douglasfir_large_a',
     'a conifer: itself')
-  T.check(B.reportLine():find('^bare trees: amount 0%.%d%d at lat 39%.29 %(climate nil%), %d+ bare') ~= nil, 'the log line: ' .. B.reportLine())
+  T.check(B.reportLine():find('^bare trees: amount [01]%.%d%d at lat 39%.29 %(climate nil%), %d+ bare') ~= nil, 'the log line: ' .. B.reportLine())
   local a0 = B.status().amount
   seasonlook.update(true, 39.30)
   T.check(B.status().amount == a0, 'a rebase nearby: the amount kept')
@@ -280,7 +280,7 @@ do
   end
   local c = leafy and B.map(shape, leafy)
   local st = B.status()
-  T.check(c and st.tintRoot and c == st.tintRoot .. 'tree_oak_large_a.cdae' and st.tintRoot:find('^/temp/beamngEarth/shapes/tint_v1_') ~= nil,
+  T.check(c and st.tintRoot and c == st.tintRoot .. 'tree_oak_large_a_w4.cdae' and st.tintRoot:find('^/temp/beamngEarth/shapes/tint_v2_') ~= nil,
     'a leafy oak in winter: its tinted copy ' .. tostring(c))
   local w = st.tints and st.tints.oak
   T.check(c and files[c] and files[c]:find(fix(B.tintName('oak_leaves_01', w.step, w.kind)), 1, true)
@@ -302,6 +302,453 @@ do
   seasonlook.restore()
   T.check(leaf:getField('baseColorFactor', 0) == '1.000 1.000 1.000 1.000', '... and back at the end')
   package.loaded['beamngEarth/trees'] = nil
+end
+
+-- the leaf cycle (BNE_LEAF_CYCLE): each tree its own dates about the place's calendar (phenology.rs leaf_calendar at
+-- Baltimore: 39.29 N, 50 m, Cfa; rows oak, beech, birch, poplar: bud, full, colour, drop, half, bare)
+local BALT = { v = 1, share = 1, spread = { 6, 9 },
+  cal = { { 107.3, 135.3, 285.0, 299.0, 310.0, 332.0 }, { 101.3, 123.3, 277.0, 289.0, 300.0, 320.0 },
+          { 95.3, 113.3, 267.0, 275.0, 287.0, 303.0 }, { 98.3, 118.3, 272.0, 282.0, 293.0, 310.0 } } }
+do
+  local row = BALT.cal[2]
+  local function L(d) return (B.leafState(row, d, 0, 0)) end
+  T.check(L(60) == 0 and L(101.3) == 0 and L(200) == 1 and L(330) == 0, 'bare in winter, full in summer')
+  T.check(L(112) > 0.4 and L(112) < 0.6, 'half way through the leaf-out')
+  T.check(L(289) == 1 and L(304.5) > 0.45 and L(304.5) < 0.55 and L(319) < 0.1, 'thinning from leaf fall to bare')
+  local _, k, s = B.leafState(row, 278, 0, 0)
+  T.check(k == nil and s == 0, 'first colour: no tint yet')
+  _, k, s = B.leafState(row, 300, 0, 0)
+  T.check(k == 'f' and s == B.TINT_STEPS, 'the midpoint: full autumn colour')
+  _, k, s = B.leafState(row, 104, 0, 0)
+  T.check(k == 's' and s >= 3, 'bud break: the fresh flush')
+  _, k = B.leafState(row, 200, 0, 0)
+  T.check(k == nil, 'summer: no tint')
+  _, k, s = B.leafState(row, 296, 0, 10)
+  T.check(L(296) < 1 and k == 'f' and s < B.TINT_STEPS and B.leafState(row, 296, 0, 10) == 1,
+    'a tree 10 days late: still full and less coloured')
+  T.check(B.leafDay(15, -35) == 197 and B.leafDay(15, 39.3) == 15, 'the south: half a year later')
+  -- per-tree draws: about normal, independent of the bare draw and of each other
+  local n, s1, s2, sx = 4000, 0, 0, 0
+  for i = 1, n do
+    local r = i / n
+    local a, b = B.normal(r, 1), B.normal(r, 2)
+    s1, s2, sx = s1 + a, s2 + a * a, sx + a * b
+  end
+  T.check(math.abs(s1 / n) < 0.06 and math.abs(s2 / n - 1) < 0.08 and math.abs(sx / n) < 0.06,
+    string.format('the dates\' draws: mean %.3f var %.3f cov %.3f', s1 / n, s2 / n, sx / n))
+  T.check(B.normal(0.1234, 1) == B.normal(0.1234, 1), 'deterministic')
+end
+
+-- through the autumn the wood colours and thins over weeks, tree by tree, never back
+do
+  local n = 1500
+  local prevBare, firstDay, lastDay = {}, nil, nil
+  local back = 0
+  local series = {}
+  for d = 260, 345, 1 do
+    local bare, tinted = 0, 0
+    for i = 1, n do
+      local r = ((i * 0.6180339887) % 1)
+      local what = B.treeLeaf(BALT, 'beech', false, r, d)
+      if what ~= 'stock' and not (what == 'tint' and select(2, B.treeLeaf(BALT, 'beech', false, r, d)) ~= 'w') then
+        if what == 'bare' then bare = bare + 1 end
+        prevBare[i] = true                -- (leafless: bare, or a marcescent crown of dead leaves)
+      elseif prevBare[i] then
+        back = back + 1
+      end
+      if what == 'tint' then tinted = tinted + 1 end
+    end
+    series[d] = { bare / n, tinted / n }
+    if bare > 0 and not firstDay then firstDay = d end
+    if bare >= n * (1 - B.KEEP.beech - 0.03) and not lastDay then lastDay = d end
+  end
+  T.check(back == 0, 'a leafless beech stays leafless through the autumn')
+  T.check(firstDay and firstDay < 300, 'the first beeches bare by late October: ' .. tostring(firstDay))
+  T.check(lastDay == nil or lastDay - firstDay >= 21, 'the wood thins over weeks: ' .. tostring(firstDay) .. '-'
+    .. tostring(lastDay))
+  T.check(series[304][1] > 0.25 and series[304][1] < 0.75, 'the midpoint: about half bare: ' .. series[304][1])
+  T.check(series[285][2] > 0.5 and series[285][1] < 0.05, 'mid October: most coloured, hardly any bare')
+  T.check(series[270][2] < series[285][2], 'the colour comes over the weeks')
+  -- marcescent oaks: about KEEP of them keep their dead leaves through winter
+  local keep = 0
+  for i = 1, n do
+    local w, k, s = B.treeLeaf(BALT, 'oak', false, (i * 0.6180339887) % 1, 15)
+    if w == 'tint' and k == 'w' and s == B.TINT_STEPS then keep = keep + 1 end
+  end
+  T.check(math.abs(keep / n - B.KEEP.oak) < 0.03, 'January: the marcescent oaks ' .. keep / n)
+  -- spring: leaves out tree by tree
+  local early, late = 0, 0
+  for i = 1, n do
+    local r = (i * 0.6180339887) % 1
+    if B.treeLeaf(BALT, 'beech', false, r, 108) ~= 'bare' then early = early + 1 end
+    if B.treeLeaf(BALT, 'beech', false, r, 130) ~= 'bare' then late = late + 1 end
+  end
+  T.check(early > 0.2 * n and early < 0.8 * n and late > 0.97 * n, 'spring: some leafed by mid April, all by May')
+  -- a place outside the cycle (a share of none): the stock trees
+  T.check(B.treeLeaf({ share = 0, cal = BALT.cal }, 'beech', false, 0.3, 15) == 'stock', 'the tropics: stock trees')
+  T.check(B.treeLeaf(BALT, 'beech', false, 0.3, 200) == 'stock', 'summer: the stock tree')
+end
+
+-- in the game: the calendar taken from the anchor, the trees mapped to their own copies, one tint folder for good
+do
+  B._reset()
+  local files = {}
+  local shape = ECA .. 'trees_oak/tree_oak_large_a'
+  files[shape .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. fix('m_oak_leaves_distant') .. 'TAIL'
+  files[B.TEX .. 'bne_twig_oak_b.color.dds'] = 'dds'
+  FS = { fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end }
+  readFile = function(p) return files[p] end
+  writeFile = function(p, d) files[p] = d; return true end
+  jsonEncode = function(t) local k = {} for n in pairs(t) do k[#k + 1] = n end table.sort(k) return table.concat(k, ',') end
+  local loaded = {}
+  loadJsonMaterialsFile = function(p) loaded[#loaded + 1] = p end
+  local stockMats = { oak_leaves_01 = { name = 'oak_leaves_01', Stages = { { baseColorFactor = { 1, 1, 1, 1 } } } },
+    m_oak_leaves_distant = { name = 'm_oak_leaves_distant', Stages = { {} } } }
+  jsonReadFile = function(p) return p == ECA .. 'trees_oak/main.materials.json' and stockMats or nil end
+  package.loaded['beamngEarth/trees'] = { applySeason = function() end }
+  seasonlook.setMode('auto')
+  seasonlook.setSnow({ mode = 'real' })
+  seasonlook.update(true, 39.29, 14, BALT)
+  T.check(B.status().leaf == BALT, 'the anchor\'s calendar taken')
+  local d = tonumber(os.date('*t').yday)
+  local kinds = {}
+  for i = 1, 300 do
+    local r = (i * 0.6180339887) % 1
+    local c = B.map(shape, r)
+    local what, k, s = B.treeLeaf(BALT, 'oak', false, r, d)
+    if what == 'bare' then T.check(c:find('/bare_v', 1, true) ~= nil, 'a bare oak: its twig copy')
+    elseif what == 'tint' then
+      T.check(c:find('_' .. k .. s .. '%.cdae$') ~= nil and files[c]:find(fix(B.tintName('oak_leaves_01', s, k)), 1, true),
+        'a coloured oak: its tint\'s copy ' .. c)
+    else T.check(c == shape, 'a green oak: the stock tree') end
+    kinds[what] = true
+  end
+  T.check(B.status().leafDay == d, 'today\'s trees')
+  local mats = B.tintMaterials(B.leafTints(), { oak = stockMats })
+  local nm = 0
+  for _ in pairs(mats) do nm = nm + 1 end
+  T.check(nm == 3 * B.TINT_STEPS * 2, 'the oak\'s every kind and step: one clone each of its two leaf materials ' .. nm)
+  T.check(#B.leafTints() == 3 * 3 * B.TINT_STEPS, 'three species, three kinds, every step')
+  -- a rebase nearby (the same calendar within RELEAF_DAYS): kept; a teleport far away: the new one
+  local near = { share = 1, spread = { 6, 9 }, cal = { BALT.cal[1], { 102, 124, 278, 290, 301, 321 }, BALT.cal[3], BALT.cal[4] } }
+  seasonlook.update(true, 39.29, 14, near)
+  T.check(B.status().leaf == BALT, 'a rebase nearby: the calendar kept')
+  local far = { share = 1, spread = { 6, 9 }, cal = { BALT.cal[1], { 130, 150, 250, 262, 273, 293 }, BALT.cal[3], BALT.cal[4] } }
+  seasonlook.update(true, 39.29, 14, far)
+  T.check(B.status().leaf == far and B.status().leafDay == nil, 'a teleport: the new place\'s calendar')
+  seasonlook.restore()
+  T.check(B.status().leaf == nil, 'the level ended: no calendar')
+  seasonlook.setSnow(nil)
+  package.loaded['beamngEarth/trees'] = nil
+end
+
+
+-- The tinted copies are written once per content (the 2026-11-28 drive: 41 imposter bakes, 'shape file is newer than
+-- imposter', each a 1-2 s stall, and duplicate imposter_mat datablocks after them): one folder for every tint, named
+-- by a hash of all of them in a fixed order; a file per shape and tint, the same in a latch and in the leaf cycle;
+-- never written again while it is there (its mtime stays older than the imposter baked from it).
+do
+  T.check(B.canonJson({ b = 1, a = { 1, 2.5, 'x"\\' }, c = true }) == '{"a":[1,2.5,"x\\"\\\\"],"b":1,"c":true}',
+    'canonJson: sorted keys, arrays, escapes')
+  local t1, t2 = {}, {}
+  for i = 1, 40 do t1['m' .. i] = { Stages = { { baseColorFactor = { i / 7, 1, 0.5, 1 } } }, alphaRef = i } end
+  for i = 40, 1, -1 do t2['m' .. i] = { alphaRef = i, Stages = { { baseColorFactor = { i / 7, 1, 0.5, 1 } } } } end
+  T.check(B.canonJson(t1) == B.canonJson(t2) and B.tintDir(B.canonJson(t1), 'b') == B.tintDir(B.canonJson(t2), 'b'),
+    'the same materials in another insertion order: the same text and folder')
+  T.check(B.tintFile('/d/', ECA .. 'trees_oak/tree_oak_large_a', 'w', 4) == '/d/tree_oak_large_a_w4.cdae',
+    'a copy named by its shape, kind and step')
+
+  B._reset()
+  local files, writes, matWrites, loads = {}, {}, 0, 0
+  local shape = ECA .. 'trees_oak/tree_oak_large_a'
+  files[shape .. '.cdae'] = 'HEAD' .. fix('oak_leaves_01') .. fix('m_oak_leaves_distant') .. 'TAIL'
+  files[B.TEX .. 'bne_twig_oak_b.color.dds'] = 'dds'
+  FS = { fileExists = function(_, p) return files[p] ~= nil end, directoryCreate = function() end }
+  readFile = function(p) return files[p] end
+  writeFile = function(p, d)
+    if p:find('%.cdae$') then writes[p] = (writes[p] or 0) + 1 end
+    if p:find('tints%.materials%.json$') then matWrites = matWrites + 1 end
+    files[p] = d
+    return true
+  end
+  jsonEncode = function() return '{}' end
+  loadJsonMaterialsFile = function(p) if p:find('tints%.materials%.json$') then loads = loads + 1 end end
+  local stockMats = { oak_leaves_01 = { name = 'oak_leaves_01', Stages = { { baseColorFactor = { 1, 1, 1, 1 } } } },
+    m_oak_leaves_distant = { name = 'm_oak_leaves_distant', Stages = { {} } } }
+  jsonReadFile = function(p) return p == ECA .. 'trees_oak/main.materials.json' and stockMats or nil end
+  package.loaded['beamngEarth/trees'] = { applySeason = function() end }
+  beamng_versionb = '0.40.6.0'
+  local function leafyRank(amount)
+    for i = 1, 400 do
+      local r = (i * 0.6180339887) % 1
+      if not B.isBare('oak', false, r, amount) then return r end
+    end
+  end
+  local function cdaeWrites()
+    local n = 0
+    for _, k in pairs(writes) do n = n + k end
+    return n
+  end
+  -- a winter latch: the leafy oak's w4 copy
+  B.set({ mode = 'real' }, 'winter')
+  B.setLat(46.1)
+  local r = leafyRank(1)
+  local w4 = r and B.map(shape, r)
+  T.check(w4 and w4:find('/tint_v2_%x+_0%.40%.6%.0/tree_oak_large_a_w4%.cdae$') ~= nil,
+    'a winter latch: the w4 copy ' .. tostring(w4))
+  T.check(cdaeWrites() == 1 and loads == 1 and matWrites == 1, 'one copy written, the materials written and loaded once')
+  for _ = 1, 20 do B.map(shape, r) end
+  T.check(cdaeWrites() == 1, 'the same tree again: nothing written')
+  -- a teleport 6 degrees south in autumn (a new latch, another tint set): the same folder, a new file for the new tint
+  B.set({ mode = 'real' }, 'fall')
+  B.setLat(40.1)
+  local f4 = B.map(shape, leafyRank(B.amountFor('fall', 300, 40.1, { mode = 'real' }, nil, 1)) or r)
+  T.check(f4 and f4 ~= w4 and f4:match('^(.*/)') == w4:match('^(.*/)') and f4:find('_f4%.cdae$') ~= nil,
+    'a new latch: the f4 copy beside the w4 one ' .. tostring(f4))
+  T.check(writes[w4] == 1 and writes[f4] == 1 and loads == 1 and matWrites == 1,
+    'the w4 copy untouched, the materials neither written nor loaded again')
+  -- the leaf cycle's calendar arrives: a kept oak at the winter tint draws the very copy the latch made
+  B.setLeaf(BALT)
+  B._setDay(360)
+  local kr
+  for i = 1, 4000 do
+    local x = (i * 0.6180339887) % 1
+    local what, k, s = B.treeLeaf(BALT, 'oak', false, x, 360)
+    if what == 'tint' and k == 'w' and s == B.TINT_STEPS then kr = x; break end
+  end
+  T.check(kr and B.map(shape, kr) == w4, 'the leaf cycle: the latch\'s w4 copy, the same file')
+  T.check(writes[w4] == 1 and cdaeWrites() == 2 and loads == 1, '... not written again, the materials not loaded again')
+  -- the next session (the files on disk): nothing written at all
+  B._reset()
+  writes, matWrites, loads = {}, 0, 0
+  B.set({ mode = 'real' }, 'winter')
+  B.setLat(46.1)
+  T.check(B.map(shape, r) == w4 and cdaeWrites() == 0 and matWrites == 0 and loads == 1,
+    'the next session: the same copy, no file written, the materials loaded once')
+  B.setLeaf(BALT)
+  B._setDay(360)
+  T.check(B.map(shape, kr) == w4 and cdaeWrites() == 0, '... and the leaf cycle too')
+  -- a level ended and started again: the materials loaded again for the new level, still nothing written
+  B.restore()
+  B.set({ mode = 'real' }, 'winter')
+  B.setLat(46.1)
+  T.check(B.map(shape, r) == w4 and cdaeWrites() == 0 and loads == 2, 'a new level: loaded again, nothing written')
+  B.restore()
+  B._reset()
+  package.loaded['beamngEarth/trees'] = nil
+end
+
+
+-- The VFS returns full virtual paths. Count calls and record listings to check both scope and scheduling.
+do
+  local source, mirror = B.SHAPES, '/temp' .. B.SHAPES
+  local stock = { oak = { oak_leaves_01 = { Stages = { {} } } } }
+  beamng_versionb = '0.40.6.0'
+  jsonReadFile = function(p) return p == ECA .. 'trees_oak/main.materials.json' and stock.oak or nil end
+  local v1 = 'tint_v1_111f3743_0.40.6.0/'
+  local v2 = 'tint_v2_1234abba_42345/'
+  local bare = 'bare_v1_dddddddd_x/'
+  local marker, twigs = 'tints.materials.json', 'twigs.materials.json'
+  local plain, tint = 'tree_oak_large_a.cdae', 'tree_oak_large_a_f2.cdae'
+  local imp, normal = tint .. '.imposter.dds', tint .. '.imposter_normals.dds'
+  local liveBare = 'bare_v1_' .. B.signature() .. '_' .. beamng_versionb .. '/'
+  local liveTint = B.tintDir(B.canonJson(B.tintMaterials(B.leafTints(), stock)), beamng_versionb):sub(#source + 1)
+
+  local function fixture()
+    B._reset()
+    local f = { dirs = {}, calls = 0, deletes = 0, listed = {} }
+    function f:add(dir, ...)
+      self.dirs[dir] = self.dirs[dir] or {}
+      for _, name in ipairs({...}) do self.dirs[dir][name] = 'file' end
+      local parent, name = dir:match('^(.*/)([^/]+)/$')
+      if self.dirs[parent] then self.dirs[parent][name] = 'dir' end
+    end
+    f:add(source)
+    f:add(mirror)
+    FS = {
+      directoryExists = function(_, dir) return f.dirs[dir] ~= nil end,
+      fileExists = function(_, path)
+        local dir, name = path:match('^(.*/)([^/]+)$')
+        return f.dirs[dir] ~= nil and f.dirs[dir][name] == 'file'
+      end,
+      findFiles = function(_, dir, pattern, depth, files, dirs)
+        assert(depth == 0 and pattern == '*' and files)
+        f.listed[dir] = true
+        local paths = {}
+        for name, kind in pairs(assert(f.dirs[dir])) do
+          if kind == 'file' or dirs then
+            -- Include directory results both with and without a trailing slash.
+            local slash = kind == 'dir' and dir == mirror and '/' or ''
+            paths[#paths + 1] = dir:lower() .. name .. slash
+          end
+        end
+        table.sort(paths)
+        return paths
+      end,
+      removeFile = function(_, path)
+        local dir, name = path:match('^(.*/)([^/]+)$')
+        assert(f.dirs[dir][name] == 'file')
+        f.dirs[dir][name] = nil
+        f.deletes = f.deletes + 1
+        return 0
+      end,
+      directoryRemove = function(_, dir)
+        assert(next(f.dirs[dir]) == nil)
+        local parent, name = dir:match('^(.*/)([^/]+)/$')
+        f.dirs[parent][name] = nil
+        f.dirs[dir] = nil
+        return true
+      end,
+    }
+    for method, impl in pairs(FS) do
+      FS[method] = function(...)
+        f.calls = f.calls + 1
+        if f.intercept then
+          local handled, result = f.intercept(method, ...)
+          if handled then return result end
+        end
+        return impl(...)
+      end
+    end
+    function f:step()
+      local calls, deletes = self.calls, self.deletes
+      B.cleanStep()
+      assert(self.deletes - deletes <= B.CLEAN_PER_STEP)
+      assert(self.calls - calls <= B.CLEAN_PER_STEP + 5)
+    end
+    function f:finish()
+      for _ = 1, 150 do self:step() end
+      local calls = self.calls
+      B.restore()
+      self:step()
+      T.check(self.calls == calls, 'the sweep stays finished across a level change')
+    end
+    return f
+  end
+
+  local f = fixture()
+  f:add(source .. v1, marker, plain, tint)
+  f:add(mirror .. v1, imp, normal, plain .. '.imposter.dds')
+  f:add(source .. bare, twigs, 's_poplar_large_01.cdae')
+  f:add(mirror .. bare) -- A source marker cannot authorize an empty mirror.
+  f:add(source .. v2, tint) -- A matching imposter cannot authorize a source without its marker.
+  f:add(mirror .. v2, imp)
+  for _, base in ipairs({ source, mirror }) do
+    f:add(base .. liveBare, base == source and twigs or plain .. '.imposter.dds')
+    f:add(base .. liveTint, base == source and marker or imp)
+  end
+
+  local mixed = {}
+  local function keepMixed(base, folder, ...)
+    local dir = base .. folder
+    f:add(dir, ...)
+    mixed[dir] = {...}
+    return dir
+  end
+  local unknown = { 'oak.cdae', 'tree_oak_backup_a.cdae', 'tree_oak_large_a_f5.cdae', '.hidden',
+    twigs, 's_poplar_large_01_w4.cdae', imp }
+  for i, name in ipairs(unknown) do
+    keepMixed(source, string.format('tint_v1_%08x_x/', i), marker, tint, name)
+  end
+  keepMixed(source, 'tint_v2_aaaaaaa1_x/', marker, tint, plain)
+  for i, name in ipairs({ plain, marker, imp .. '.bak', 'garage.cdae.imposter.dds' }) do
+    keepMixed(mirror, string.format('tint_v1_%08x_x/', i), imp, name)
+  end
+  local nested = keepMixed(source, 'bare_v1_aaaaaaaa_x/', twigs, plain)
+  f:add(nested .. 'tree_oak_large_b.cdae/', plain)
+  local malformed = { 'tint_v1_111f3743_backup', v1:sub(1, -2) .. '_backup', 'tint_v1_111f374_x',
+    'tint_v1_111f37430_x', 'tint_v1_111F3743_x', 'tint_v1_111f3743_0..40', 'tint_v3_111f3743_x', 'cliff_talus_v4' }
+  for _, name in ipairs(malformed) do f:add(source .. name .. '/', marker, tint) end
+  f:finish()
+  T.check(not f.dirs[source .. v1] and not f.dirs[mirror .. v1] and not f.dirs[source .. bare]
+    and not f.dirs[mirror .. v2], 'owned historical copies and baked imposters removed from both roots')
+  T.check(f.dirs[mirror .. bare] and f.dirs[source .. v2][tint], 'each root supplies its own ownership evidence')
+  for dir, names in pairs(mixed) do
+    for _, name in ipairs(names) do T.check(f.dirs[dir][name] == 'file', 'mixed folder kept intact: ' .. dir .. name) end
+  end
+  T.check(f.dirs[nested .. 'tree_oak_large_b.cdae/'][plain] and not f.listed[nested .. 'tree_oak_large_b.cdae/'],
+    'a nested directory with a generated file name is never entered')
+  for _, base in ipairs({ source, mirror }) do
+    T.check(not f.listed[base .. liveTint] and not f.listed[base .. liveBare], 'live folders never entered under ' .. base)
+  end
+  for _, name in ipairs(malformed) do T.check(not f.listed[source .. name .. '/'], 'ignored folder ' .. name) end
+
+  -- A different path with the same basename is not evidence for this directory.
+  f = fixture()
+  f:add(source .. v1, marker, plain)
+  f.intercept = function(method, _, dir, _, _, _, dirs)
+    if method == 'findFiles' and dir == source .. v1 and not dirs then
+      return true, {dir:lower() .. marker, '/elsewhere/' .. plain}
+    end
+  end
+  f:finish()
+  T.check(f.deletes == 0, 'inconsistent listings of equal size leave the folder intact')
+
+  -- With no current tint signature, v2 in either root could be live.
+  local readStock = jsonReadFile
+  jsonReadFile = function() end
+  f = fixture()
+  f:add(source .. v2, marker, tint)
+  f:add(mirror .. v2, imp)
+  f:finish()
+  T.check(not f.listed[source .. v2] and not f.listed[mirror .. v2], 'unknown live signature protects tint v2')
+  jsonReadFile = readStock
+
+  -- A large cache needs several season checks. Insert a file after deletion starts, while the marker remains.
+  local function many(f)
+    local dir = source .. v2
+    f:add(dir, marker)
+    for _, shape in ipairs({ 'tree_oak_large_a', 'tree_aspen_small_a', 'tree_beech_small_c' }) do
+      for _, kind in ipairs({ 'f', 'w', 's' }) do
+        for step = 1, 4 do f:add(dir, shape .. '_' .. kind .. step .. '.cdae') end
+      end
+    end
+    return dir
+  end
+  f = fixture()
+  local large = many(f)
+  for _ = 1, 10 do f:step(); if f.deletes > 0 then break end end
+  local first = f.deletes
+  T.check(first > 0 and first <= B.CLEAN_PER_STEP and f.dirs[large][marker], 'bounded first batch keeps the marker')
+  f:add(large, '.late')
+  f:finish()
+  T.check(f.deletes == first and f.dirs[large]['.late'], 'new unknown file prevents all further deletions')
+  f = fixture()
+  many(f)
+  f:finish()
+  T.check(f.deletes == 37 and not f.dirs[large], 'a large clean cache finishes over multiple checks')
+
+  f = fixture()
+  f:add(mirror .. bare, plain .. '.imposter.dds')
+  for _ = 1, 10 do f:step(); if f.deletes == 1 then break end end
+  assert(f.deletes == 1 and f.dirs[mirror .. bare])
+  f:add(mirror .. bare, '.late')
+  f:finish()
+  T.check(f.dirs[mirror .. bare]['.late'], 'fresh listing catches a file added to an emptied cache')
+
+  for _, method in ipairs({ 'directoryExists', 'findFiles', 'fileExists', 'removeFile', 'directoryRemove' }) do
+    f = fixture()
+    f:add(source .. v1, marker, plain)
+    f:add(mirror .. v1, imp)
+    local failedAt
+    f.intercept = function(op)
+      if op == method then failedAt = f.calls; error('fixture failure') end
+    end
+    f:finish()
+    T.check(failedAt and f.calls == failedAt and f.dirs[mirror .. v1][imp], 'VFS exception ends the session: ' .. method)
+  end
+  for _, failure in ipairs({ {'findFiles', nil}, {'removeFile', -1}, {'directoryRemove', false} }) do
+    f = fixture()
+    f:add(source .. v1, marker, plain)
+    f:add(mirror .. v1, imp)
+    local failedAt
+    f.intercept = function(op)
+      if op == failure[1] then failedAt = f.calls; return true, failure[2] end
+    end
+    f:finish()
+    T.check(failedAt and f.calls == failedAt and f.dirs[mirror .. v1][imp], 'VFS error result ends the session: ' .. failure[1])
+  end
+  B._reset()
 end
 
 T.done('test_baretrees')

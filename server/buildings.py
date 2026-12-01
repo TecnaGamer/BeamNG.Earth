@@ -778,6 +778,9 @@ MAST_SLENDER = 8.0
 MAST_TOP_SHARE = 0.9        # a building part is a mast only reaching this share of its building's top (or mapped metal)
 CROWN_MIN_M = 60.0          # m: a part of a building this tall with a sloped or curved top and no roof material: metal
 MAST_RGB = (0.62, 0.64, 0.66)
+# (a heightless part fills to the building's height, unless that height is just the parts' own top: within this many m
+# of the tallest known part's top, BNE_PART_FILL_TOL_M)
+PART_FILL_TOL_M = float(os.environ.get("BNE_PART_FILL_TOL_M", "1.0"))
 GREENHOUSE_CLASSES = {"greenhouse", "glasshouse"}
 GREENHOUSE_H = 6.0          # m to the gutter of a commercial block (no height mapped)
 GREENHOUSE_SMALL_M2 = 150.0     # m2: a garden greenhouse this small at most ...
@@ -861,7 +864,7 @@ class Spec:
     """What is built for one footprint (decided by plan())."""
     __slots__ = ("ring", "floors", "floor_h", "height", "roof", "roof_mat", "facade", "band", "shop", "plain", "min_h", "wall", "door", "windows", "front", "steeple", "stoop",
                  "sign", "porch", "cls", "seed", "deck", "pitch", "portal", "gring", "ship", "fr_house", "across", "hi",
-                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave")
+                 "roof_h", "hf", "holes", "skel", "skel_cap", "tank", "street", "slope_dir", "ml", "eave", "pp")
 
     def __init__(self, **kw):
         for k in self.__slots__:
@@ -1216,6 +1219,11 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
     # a round tank or silo (OSM's storage tanks, silos, gasometers, digesters are mapped as circles): painted steel or
     # plain concrete with a shallow dome, not a shed in siding with a gable over a circle (the user, 2026-11-10:
     # "smarter procedural generation to make them more realistic")
+    if cls in POWER_CLASSES:
+        sp = _power_spec(ring, cls, h, seed) if POWER_STRUCTS_ON else None
+        if sp is not None:
+            return sp
+        cls, industrial = "industrial", True    # (not round, a cell bank, a squat block: a plant building as before)
     if cls in TANK_CLASSES and len(ring) >= 8 and not (attrs.get("roof_shape") or "") and area <= TANK_MAX_M2 \
             and circularity(ring) >= TANK_ROUND:
         diam = 2.0 * math.sqrt(area / math.pi)
@@ -1265,7 +1273,9 @@ def plan(ring, attrs, neighbours=0, lat=None, lon=None, look=None, town=False, d
                      and (not part or (float(attrs.get("_part_min") or 0.0) > 0.0
                                        and float(attrs.get("_part_min") or 0.0) + h
                                        >= MAST_TOP_SHARE * float(attrs["building_height"]))))):
-        look = custom_look(METALWALL, MAST_RGB)
+        # (a mast keeps the colour mapped on it: the Palace of Culture's spire, Warsaw, is mapped gold, #F2C200, and was
+        # grey steel, 2026-11-17)
+        look = custom_look(METALWALL, parse_color(attrs.get("facade_color")) or MAST_RGB)
         mroof = ROOF_ALIASES.get((attrs.get("roof_shape") or "").lower(), (attrs.get("roof_shape") or "").lower())
         rh_m = mapped_roof_h(mroof, attrs.get("roof_height")) if mroof == "pyramidal" else None
         walls = max(h - rh_m, 1.0) if rh_m else h
@@ -2050,6 +2060,74 @@ def _canopy(m, spec, gmin, gmax, roof_tok, post_tok, lite=False):
         posts = posts[::max(1, len(posts) // 4)]
     for p in posts:
         _box(m, p, np.array([1.0, 0.0]), CANOPY_POST_HALF_M, CANOPY_POST_HALF_M, gmin - FOUNDATION_M, z_bot, post_tok)
+
+
+# Power plants' mapped cooling towers and chimneys (powerplants.py; devo343's Earth Power Plants rules, with the
+# author's permission): a round footprint 30-200 m across that OSM maps as a cooling tower is a natural-draft tower's
+# hyperbolic shell (its mapped height, else 1.25 x its base), open at the top over a dark inside; one OSM maps as a
+# chimney (Overture has its footprint as a plain building, or none: powerplants.structures_xy) a tapered drum, banded
+# red and white at the top when 80 m or taller, with a dark flue. Not round, or a cell bank: a building as before.
+POWER_CLASSES = ("cooling_tower", "chimney")
+POWER_LOOK = "bne_precast"
+POWER_BAND = custom_look(CONCRETE, (0.70, 0.16, 0.13))       # (the aviation marking's red)
+POWER_RIM = custom_look(CONCRETE, (0.55, 0.55, 0.54))
+POWER_INSIDE = custom_look(CONCRETE, (0.30, 0.30, 0.30))
+POWER_SEGS, POWER_SEGS_LITE = 40, 16
+POWER_UV_M = 6.0
+POWER_SINK_M = 1.0          # m under the lowest ground
+
+
+def _power_dims(ring, cls, h):
+    """(kind, height, r_base, r_throat, z_throat share, r_top, centre) of a tower / chimney footprint, or None."""
+    fast.require(663, "pp_structure")
+    r = np.asarray(ring, np.float64)[:, :2]
+    if len(r) > 3 and np.allclose(r[0], r[-1]):
+        r = r[:-1]
+    if len(r) < 4:
+        return None
+    area = abs(_area2(r)) / 2.0
+    d = 2.0 * math.sqrt(area / math.pi)
+    got = fast._ef.pp_structure(0 if cls == "cooling_tower" else 1, float(d), float(circularity(r)),
+                                float(h) if h is not None and np.isfinite(h) else float("nan"))
+    if got is None:
+        return None
+    return tuple(got) + (r.mean(0),)
+
+
+def _power_spec(ring, cls, h, seed):
+    got = _power_dims(ring, cls, h)
+    if got is None:
+        return None
+    hh = float(got[1])
+    # (its shape fixed here: later trims of the ring (road clearance, the skyline's simplified outlines) never change
+    # or drop it; bands only on a mapped height, a guessed one is modest and plain)
+    mapped = h is not None and bool(np.isfinite(h))
+    return Spec(ring=ring, floors=1, floor_h=hh, height=hh, roof="flat", roof_mat=POWER_LOOK, facade=POWER_LOOK,
+                band=None, shop=False, plain=True, seed=seed, min_h=0.0, wall=None, windows=False, steeple=False,
+                porch=False, cls=cls, deck=False, pitch=None, pp=tuple(got) + (mapped,))
+
+
+def _power_shell(m, spec, gmin, mat_idx, lite, mats=None):
+    """A tower's / chimney's shell on its footprint (earthfast pp_shell) from POWER_SINK_M under its lowest ground.
+    mats: the three slots' material tokens (the skyline's (index, colour)), else from mat_idx."""
+    got = spec.pp
+    if got is None:
+        return
+    kind, h, rb, rt, zt, rtop, c, mapped = got
+    z0 = float(gmin) - POWER_SINK_M
+    q, qu, slot = fast._ef.pp_shell(int(kind), float(c[0]), float(c[1]), z0, float(h) + POWER_SINK_M, float(rb),
+                                    float(rt), float(zt), float(rtop), POWER_SEGS_LITE if lite else POWER_SEGS,
+                                    POWER_UV_M, bool(mapped))
+    if mats is None:
+        mats = [mat_idx[POWER_LOOK], mat_idx[POWER_BAND if kind == 1 else POWER_RIM], mat_idx[POWER_INSIDE]]
+    m.quads(np.asarray(q, np.float64), np.asarray(qu, np.float64), np.asarray(slot, np.intp), mats)
+
+
+def power_ring(x, y, d, n=16):
+    """A round footprint (n corners, closed) of diameter d at (x, y): a mapped chimney with no outline."""
+    a = np.arange(n + 1) * (2.0 * math.pi / n)
+    return np.stack([x + d / 2 * np.array([dmath.cos(float(t)) for t in a]),
+                     y + d / 2 * np.array([dmath.sin(float(t)) for t in a])], 1)
 
 
 def drawn_ring(spec):
@@ -3242,6 +3320,9 @@ def build(specs_and_ground, lite=False):
         if spec.cls == "ship":
             ships.draw(m, spec, gmin, gmax, mat_idx, lite)
             continue
+        if spec.cls in POWER_CLASSES:
+            _power_shell(m, spec, gmin, mat_idx, lite)
+            continue
         if spec.cls in CANOPY_CLASSES and not spec.deck and (spec.min_h or 0.0) <= 0.5:
             _canopy(m, spec, gmin, gmax, mat_idx[spec.roof_mat], mat_idx[spec.facade], lite)
             continue
@@ -3555,6 +3636,12 @@ def support_rings(frame, infra_layers, x0, y0, margin=50.0, size=256.0):
 # ones painted steel under a shallow dome), or the building mapped over it given its class (tile_buildings).
 TANK_INFRA = {"storage_tank": "storage_tank", "silo": "silo", "gasometer": "gasometer", "digester": "digester",
               "slurry_tank": "slurry_tank"}
+# ... and the mapped cooling towers (Overture infrastructure tower / cooling: OSM man_made=cooling_tower or tower:type=
+# cooling, most also a building=*: Drax's twelve 114 m towers were plain 114 m cylinders): the building over one takes
+# class cooling_tower (plan: a hyperbolic shell, earthfast pp_shell), one no building stands over drawn as one
+POWER_STRUCTS_ON = os.environ.get("BNE_POWER_STRUCTS", "on") != "off"
+if POWER_STRUCTS_ON:
+    TANK_INFRA["cooling"] = "cooling_tower"
 
 
 def industrial_rings(frame, land_layers, x0, y0, margin=50.0, size=256.0):
@@ -3613,7 +3700,7 @@ def tank_rings(frame, infra_layers, x0, y0, margin=0.0, size=256.0):
                             hv = float(str(td.get(key, "")).replace("m", "").strip())
                         except ValueError:
                             continue
-                        if 1.0 <= hv <= 120.0:
+                        if 1.0 <= hv <= (250.0 if at["class"] == "cooling_tower" else 120.0):
                             at["height"] = hv
                             break
             for part in f.parts(i):
@@ -5083,6 +5170,56 @@ def _outline_under_parts(at, bparts):
     return bool(own) and all(p[1] is None or p[1][1] <= PARTS_GROUND_M for p in bparts)
 
 
+def _power_structures(frame, x0, y0, x1, y1, structures):
+    """(records, free) of the mapped chimneys reaching the tile (powerplants.structures_xy), or empty ones."""
+    if structures is not None:
+        return structures
+    if not POWER_STRUCTS_ON:
+        return {}, []
+    try:
+        import powerplants
+        return powerplants.structures_xy(frame, x0, y0, x1, y1)
+    except Exception as ex:     # (no index or an old native module: the buildings as before)
+        import logging
+        logging.getLogger("earthd.buildings").debug("power structures: %s: %s", type(ex).__name__, ex)
+        return {}, []
+
+
+def _chimney_items(frame, x0, y0, x1, y1, elev, free, own=None, rings=()):
+    """[(Spec, gmin, gmax)] of the mapped chimneys no building outline has (powerplants.structures_xy's free ones),
+    whose point is the tile's and in no footprint drawn (rings: the tile's, relative to (x0, y0): a chimney node on a
+    boiler house's roof, one mapped as a building part, is the building's own)."""
+    out = []
+    paths = None
+    for x, y, d, h, _key in free:
+        mine = bool(np.asarray(own.owns(np.array([x]), np.array([y])), bool)[0]) if own is not None \
+            else (x0 <= x < x1 and y0 <= y < y1)
+        if not mine:
+            continue
+        if rings:
+            from polygon import Path
+            if paths is None:
+                paths = [(np.asarray(r, np.float64)[:, :2].min(0), np.asarray(r, np.float64)[:, :2].max(0),
+                          Path(np.asarray(r, np.float64)[:, :2])) for r in rings if len(r) >= 3]
+            p_ = np.array([[x - x0, y - y0]])
+            if any(lo_[0] <= p_[0, 0] <= hi_[0] and lo_[1] <= p_[0, 1] <= hi_[1] and P_.contains_points(p_)[0]
+                   for lo_, hi_, P_ in paths):
+                continue
+        ring = power_ring(x - x0, y - y0, d)
+        la, lo, _ = frame.enu_to_geodetic(ring[:, 0] + x0, ring[:, 1] + y0, np.zeros(len(ring)))
+        la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+        g = np.asarray(elev(la, lo), np.float64)
+        if not np.isfinite(g).all():
+            continue
+        up = np.asarray(frame.geodetic_to_enu(la, lo, g)[2], np.float64)
+        spec = _power_spec(ring[:-1], "chimney", h, f"chimney:{_key}")
+        if spec is None:
+            continue
+        spec.gring = up[:-1]
+        out.append((spec, float(up.min()), float(up.max())))
+    return out
+
+
 @profile_step('Building site selection')
 def _tank_items(frame, x0, y0, x1, y1, elev, tanks, used, own=None):
     """[(Spec, gmin, gmax)] of the mapped tanks (tank_rings) no building stands over, whose centre is the tile's."""
@@ -5105,7 +5242,7 @@ def _tank_items(frame, x0, y0, x1, y1, elev, tanks, used, own=None):
             continue
         up = np.asarray(frame.geodetic_to_enu(la, lo, g)[2], np.float64)
         spec = plan(r, dict(at), 0, float(la.mean()), float(lo.mean()))
-        if spec.cls != "tank":          # (not round: a tank of another shape is left to the map's buildings)
+        if spec.cls not in ("tank", "cooling_tower"):  # (not round: a tank of another shape is the map's buildings')
             continue
         spec.min_h = 0.0
         spec.gring = up
@@ -5184,7 +5321,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    ml_roads_xy=None, ways_xy=None, skip=frozenset(), min_size=None, own=None, house_land_layers=(),
                    passage_xy=None, rails_xy=None, roofs=None, photo=None, bag3d=None, tanks=None,
                    industrial=None, parts_min_top=None, nyc=None, carriageways=None, clear_stats=None, years=None,
-                   colours=None):
+                   colours=None, structures=None):
     """[(Spec, gmin, gmax)] of the buildings whose footprint centroid is in the tile [x0, x1) x [y0, y1) (own: the
     tile's box when it says which points are its own, roads.box_owns: a geotile's)
     (anchor frame), rings relative to (x0, y0). layers: mapgeom.Features of buildings (one per map cell; a
@@ -5217,6 +5354,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
     tun_covered, tun_passages = None, ([], [])      # (the covered tunnels' lines; the open ones' (segments, half widths))
     if tunnels_xy is not None and not hasattr(tunnels_xy, "half"):
         tunnels_xy = RoadLines(tunnels_xy)          # (a plain list of lines: no widths, ROAD_PASSAGE_W)
+    # (the mapped chimneys: those OSM maps as buildings by their way, the others drawn after the loop)
+    pp_records, pp_free = _power_structures(frame, x0, y0, x1, y1, structures)
     rings, attrs, looks, mins = [], [], [], []
     for f in layers:
         if f is None or len(f.kind) == 0:
@@ -5292,6 +5431,12 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                    "roof_direction", "height_src", "roof_rise")}
             if row_cols is not None and row_cols[i] != (None, None):
                 at = osmcolours.fill_from(at, row_cols[i])
+            if pp_records and a.get("src_record") is not None:
+                rec_ = str(a["src_record"][i]).split("@", 1)[0]
+                if rec_ in pp_records:     # (a chimney / cooling tower OSM maps as a building: structures_xy)
+                    at["class"] = "chimney" if pp_records[rec_][0] == 1 else "cooling_tower"
+                    if pp_records[rec_][1] is not None and (at.get("height") is None or not np.isfinite(at["height"])):
+                        at["height"] = float(pp_records[rec_][1])
             if key is not None:         # (plan's random choices keyed on the feature, not where the anchor puts it)
                 at["seed_id"] = str(key)
             if row_years is not None and row_years.get(i):
@@ -5357,8 +5502,13 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 # without a height takes the building's (else its lowest known part's)
                 look = _hash01(str(key), "look")
                 bh = at.get("height")
-                fill = float(bh) if bh is not None and np.isfinite(bh) and bh > 0 else \
-                    min(p[1][0] + p[1][1] for p in bparts if p[1] is not None)
+                known_tops = [p[1][0] + p[1][1] for p in bparts if p[1] is not None]
+                # (... but not where the building's height is just its parts' top: Overture's outline of the Palace of
+                # Culture, Warsaw, is 237 m, its spire's, and its 606 m2 roof part west of the tower, mapped with no
+                # height, was drawn a 0-237 m prism; it takes the lowest part's top, as with no building height, while
+                # a church's heightless tower under a taller outline still takes the outline's, 2026-11-17)
+                fill = float(bh) if bh is not None and np.isfinite(bh) and bh > 0 \
+                    and abs(float(bh) - max(known_tops)) > PART_FILL_TOL_M else min(known_tops)
                 top = max([fill] + [p[1][0] + p[1][1] for p in bparts if p[1] is not None])
                 # (a part with no material or colour of its own takes its siblings' most common: half of New York by
                 # Gehry's parts are "metal", the others mapped bare; of equally common ones the first part's: a set's
@@ -5698,6 +5848,8 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
         out.append((spec, float(g.min()), float(g.max())))
     if tanks:
         out += _tank_items(frame, x0, y0, x1, y1, elev, tanks, tank_used, own)
+    if pp_free:
+        out += _chimney_items(frame, x0, y0, x1, y1, elev, pp_free, own, rings)
     lines = roads_xy if roads_xy else ml_roads_xy
     if lines and out:
         isl = _toll_islands(frame, layers, parts_of, lines, x0, y0)
@@ -5963,7 +6115,7 @@ DRIVEWAY_W = 3.2            # m
 DRIVEWAY = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 19}     # a road tile chunk's look (roads.LOOK)
 
 
-def doors(items, lines, x0, y0, drives=None, infer_fences=True):
+def doors(items, lines, x0, y0, drives=None, infer_fences=True, bands=None):
     """Prop rows (trees.lua rows, group "door") of a front door per house: on the wall whose middle is
     nearest a road and faces it, a row house's to one side, others' in the middle. lines: [(centreline
     (k, 2) in the anchor frame, half width[, class, urban])]. A building close to an urban main street gets
@@ -6087,8 +6239,10 @@ def doors(items, lines, x0, y0, drives=None, infer_fences=True):
                 drives.append({"m": DRIVEWAY["m"], "w": DRIVEWAY_W, "tl": DRIVEWAY["tl"], "p": DRIVEWAY["p"],
                                "n": [[round(float(pp[0]), 3), round(float(pp[1]), 3), 0.0] for pp in pts]})
         if infer_fences and spec.roof != "flat" and not narrow and _hash01(spec.seed, "fence") < FENCE_SHARE:
-            rows.extend(_front_fence(spec, a, d, Le, f, A[kseg], D[kseg], L2[kseg], SHALF[kseg], gmin,
-                                     drives is not None and spec.wall and Le >= 7.0, (A, B, SHALF)))
+            fence = _front_fence(spec, a, d, Le, f, A[kseg], D[kseg], L2[kseg], SHALF[kseg], gmin,
+                                     drives is not None and spec.wall and Le >= 7.0, (A, B, SHALF))
+            if not bands or not bands.intersects([r[1:3] for r in fence], FENCE_SEG_M / 2):
+                rows.extend(fence)
         p = a + d * (Le * f) + out * DOOR_OUT_M
         gd = door_ground(spec, edge, Le * f, gmax) if spec.stoop else gmax     # a stoop's door: over its own ground
         base = gd + (STOOP_H if spec.stoop else 0.0) + (PORCH_DECK_M if spec.porch else 0.0)   # (the deck / stoop)
@@ -7434,6 +7588,13 @@ def _sky_mesh(items, day=False):
         starts.append(m.n)
         if spec.cls == landmarks.LANDMARK:      # (its far-away model, not a box of its footprint's size)
             landmarks.build(m, spec, gmin, _landmark_token(spec), lite=True, tokens=_landmark_tokens())
+            continue
+        if spec.cls in POWER_CLASSES:          # (a cooling tower's waist, a chimney's bands: the shell, lite)
+            f = 1.0 + JITTER * (2.0 * _hash01(spec.seed, "jit") - 1.0)
+            _power_shell(m, spec, gmin, None, True,
+                         mats=[(mi, _sky_colour(POWER_LOOK, f)), (mi, _sky_colour(POWER_BAND if spec.cls == "chimney"
+                                                                                  else POWER_RIM, f)),
+                               (mi, _sky_colour(POWER_INSIDE, f))])
             continue
         ring = np.asarray(spec.ring, np.float64)[:, :2]
         if len(ring) < 3:

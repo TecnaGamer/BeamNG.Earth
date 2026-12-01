@@ -1,0 +1,120 @@
+{
+  "schema": 1,
+  "description": "Thermal power plants worldwide with their mapped cooling towers and chimneys",
+  "built_utc": "2026-11-28T07:23:36Z",
+  "inputs": {
+    "power_plant.parquet": {
+      "url": "https://parquetry.geomermaids.com/gmwid/latest/power_plant.parquet",
+      "sha256": "c85eb1dbd810ccf95d46cb1a77b27eabbfb1e69164f315dae76ae3af74262b86",
+      "bytes": 36934847
+    },
+    "global_power_plant_database_v_1_3.zip": {
+      "url": "https://wri-dataportal-prod.s3.amazonaws.com/manual/global_power_plant_database_v_1_3.zip",
+      "sha256": "59f3e57312a85eec3c281608e5f3c8f993d8fdad5dde179430dca42f2ac6ce99",
+      "bytes": 4178889
+    },
+    "trackers.json": {
+      "url": "https://raw.githubusercontent.com/GreenInfo-Network/coal-tracker-client/91023b1f4dfdbf9c264170f7e85932e1de062576/data/trackers.json",
+      "sha256": "57a3e39c795780728ccb5f8bcbe768f1bf1a8410f63c7c18d273f613c16b4981",
+      "bytes": 6342028
+    },
+    "nuclear_power_plants.csv": {
+      "url": "https://raw.githubusercontent.com/cristianst85/GeoNuclearData/1bc8b4ac106af236902385b87e46c540b4864815/data/csv/denormalized/nuclear_power_plants.csv",
+      "sha256": "b66f02af4e4e3c091f065f2c81658a8a3bc03736ea8278891101ceaff1edd95c",
+      "bytes": 108458
+    },
+    "powerplants.csv": {
+      "url": "https://raw.githubusercontent.com/PyPSA/powerplantmatching/a36e67595bbe117079cd94ff22a87bd37ec8c317/powerplants.csv",
+      "sha256": "ceccce02edd33813216a264fe6c8e3281ce2249435a259c1b1a1b729ce4f3d78",
+      "bytes": 39779419
+    }
+  },
+  "osm_structures": {
+    "query": "nwr[man_made=chimney]; nwr[man_made=cooling_tower]; nwr[tower:type=cooling]; out tags bb (Overpass API, 15-degree longitude bands)",
+    "osm_base": [
+      "2026-11-27T23:49:34Z",
+      "2026-11-27T23:50:34Z",
+      "2026-11-27T23:51:36Z",
+      "2026-11-27T23:52:36Z",
+      "2026-11-27T23:53:36Z",
+      "2026-11-27T23:54:35Z",
+      "2026-11-27T23:55:35Z",
+      "2026-11-27T23:59:45Z",
+      "2026-11-28T00:00:48Z",
+      "2026-11-28T00:01:51Z",
+      "2026-11-28T00:02:50Z",
+      "2026-11-28T00:03:49Z",
+      "2026-11-28T00:04:50Z",
+      "2026-11-28T00:05:51Z",
+      "2026-11-28T00:06:50Z"
+    ],
+    "files": {
+      "band_-105.json": "7f178a7c0fb534b8ff02e770da89e2e1c0bcb5529e989843f0ffb4cfc43ee2d2",
+      "band_-120.json": "19bc28d3466e2b15fbe8a4f5c979ba876670ec8a466fa78479f8a6db9f854785",
+      "band_-135.json": "992882c8e847f3204a6b4ec99194d9646ab4f538180353500d863f3e626a31d4",
+      "band_-15.json": "824ceb84f92d2ef916f84ec952cd93b8214bcb454861c5cb30123b0aeaf05d88",
+      "band_-150.json": "a7853e1426c6ee6369c76c1cc3934fdd6728c63bfadd13ee5e22043c798615cb",
+      "band_-165.json": "236542eed947a154358ab805d663338884eee262330c595c0a59e67414c6edcc",
+      "band_-180.json": "211aab31d868d39dbca6f677309d126a7fdca327a3aae8d189bab4017d561ac8",
+      "band_-30.json": "f6123e0c04f9b88c6ed35c69a0aa0d0537399e24e21ec56d6b8991c09a979df2",
+      "band_-45.json": "a08c3f434ae0ed3038509375011d54671a231a4c8e4386c40d84701a2eca132e",
+      "band_-60.json": "6461a36c3ce5b17f6e8a450b9382beff5e79be5862ca53db6ad17bf9dfd9eb9b",
+      "band_-75.json": "bc7dd437a1aeb0560dcf702eab1b12144ff8691d94bcbff84bd71d564e7696fc",
+      "band_-90.json": "63c516cf8f78e191ef8e623b2ff2c43038125eb1154fbceb867960ff8dff7250",
+      "band_0.json": "111e520c41298c519a33ee86d9296b646634ac53d82a1b3ee696da899644ffc6",
+      "band_105.json": "d35930be59e1f88deb310d7d450c9910ac1f25838189d66693a5b32049b5bf91",
+      "band_120.json": "af9b0e747bfb394ec53c7fd16ab20bdb2e1c3cf11452a15918c3b685d40c6317",
+      "band_135.json": "7e30ae324f4658a250a83b27c02aaceaa8cb5601ef3f1e5ea764f8e79a5c5c23",
+      "band_15.json": "2321d5a17b694307d1850ba0b2480ad65da9a24dfcb3aa87fbba9e0edd2ccc5d",
+      "band_150.json": "93894ed0d72357c621dd82455c26f954f4a1c44dd49821510ad7db0b2b0b9e2b",
+      "band_165.json": "8c05e553a4a48b459a65ee0042acdab0798cc1da13ef3936aae8f4e3a6cf8e5b",
+      "band_30.json": "a732589b9ac271decf119d9e553313f7da1356c6b3cb2cf7c057337369458b6b",
+      "band_45.json": "939dd50de8cd7eae7ae85e590f6fb364f90ac5e3f5cbbc3579f6c7eb82b8d851",
+      "band_60.json": "b3406215b7e4c3429a0b6c82d694dffd7e9b435a77e41ae30884d68545c1f972",
+      "band_75.json": "b81baa2bf0a6e39007396b383f97fb4af828dad34858dca6d9e21e836f5d6426",
+      "band_90.json": "fcb0e6e265677f10bd26ce619e735a3ee7f2a159492d589e9d250f4d186bc085"
+    }
+  },
+  "manual": {
+    "file": "tools/data/power_plants_manual.json",
+    "sha256": "b14cd8c2894e69a6da66c7f3f7d734c27e066fea161b2c55eb48d813e6601bd2"
+  },
+  "license": "ODbL-1.0 (a derived database of OpenStreetMap and GeoNuclearData); GPPD, GEM and powerplantmatching data CC BY 4.0",
+  "attribution": "(c) OpenStreetMap contributors; World Resources Institute et al. (Global Power Plant Database v1.3.0); Global Energy Monitor (Global Coal Plant Tracker); GeoNuclearData (Cristian Stoica, IAEA PRIS); powerplantmatching (PyPSA); U.S. EIA (EIA-860M via GMWID); plant rules from devo343's Earth Power Plants",
+  "fuels": {
+    "C": "coal",
+    "N": "nuclear",
+    "G": "gas",
+    "O": "oil",
+    "B": "biomass",
+    "T": "geothermal"
+  },
+  "counts": {
+    "plants": 11519,
+    "by_fuel_state": {
+      "BA": 1691,
+      "BI": 24,
+      "CA": 2937,
+      "CI": 280,
+      "GA": 4961,
+      "GI": 95,
+      "NA": 211,
+      "NI": 70,
+      "OA": 1022,
+      "OI": 32,
+      "TA": 193,
+      "TI": 3
+    },
+    "structures": {
+      "0": 4932,
+      "1": 47014,
+      "2": 1907
+    },
+    "structures_in_plants": 37203,
+    "osm_plants": 11012,
+    "eia_plants": 44,
+    "status_list_only": 463
+  },
+  "npz_sha256": "f195df68a52656338ef5ec21665a804eebc43fe7830cef92ee7e6d4852ae1fc2",
+  "npz_bytes": 1073875
+}

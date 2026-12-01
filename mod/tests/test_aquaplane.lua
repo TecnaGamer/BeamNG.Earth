@@ -22,6 +22,9 @@ near(A.gripFactor(80, 15, 241), A.F_MIN, 1e-9, 'beyond it: F_MIN')
 local f30, f50 = A.gripFactor(30 * MPH, 15, 241), A.gripFactor(50 * MPH, 15, 241)
 check(f30 > 0.7 and f30 < 0.85 and f50 > 0.3 and f50 < 0.5, string.format('15 mm: 30 mph %.2f, 50 mph %.2f', f30, f50))
 check(A.gripFactor(50 * MPH, 1.0, 241) > 0.85, '1 mm (heavy rain) at 50 mph: a little')
+check(A.gripFactor(70 * MPH, 1.0, 241) == 1, '1 mm (10 mm/h): the wet slot already has it (the tyre tests\' water)')
+local f15 = A.gripFactor(50 * MPH, 1.5, 241)
+check(f15 > 0.85 and f15 < 1, string.format('1.5 mm (15 mm/h storm) at 50 mph: a little, %.2f', f15))
 check(A.quantise(0.83) == 0.85 and A.quantise(0.12) == 0.1, 'quantised')
 
 -- a spot: a 6 x 2 m sag pool (row 0, column 0) along +x at (10, 0, 1)
@@ -98,9 +101,50 @@ carVel = vec3(70 * MPH, 0, 0)
 A.updateGFX(0.016)
 byNode = {}
 for k = n + 1, #writes do byNode[writes[k][1]] = writes[k] end
-check(byNode[102] and byNode[112] and byNode[122] and byNode[132] and byNode[102][2] < 1.1 * 0.6,
-  'a 2 mm film at 70 mph: every tyre loses grip')
+check(byNode[102] and byNode[112] and byNode[102][2] < 1.1 * 0.6 and byNode[112][2] < 1.1 * 0.6,
+  'a 2 mm film at 70 mph: the front tyres lose grip')
+check(byNode[122] == nil and byNode[132] == nil, 'the rear ones run in their cleared track: half the film, 1 mm: none')
 A.set(255, 0, {})
+-- a shallow rut pool (row 3, 4 mm) under the left tyres: the rear left meets less water than the front left (in deep
+-- water both are past the tread's capacity and the depth hardly matters)
+A.set(15, 0, { 0, 0.8, 1.0, 1, 0, 6, 1, 12 })
+carVel = vec3(40 * MPH, 0, 0)
+A.updateGFX(0.016)
+check(A.last[0][2] < A.last[2][2] and A.last[2][1] < A.last[0][1],
+  string.format('the rear left in the front left\'s track: %.1f mm, factor %.2f (front %.1f mm, %.2f)', A.last[2][1],
+    A.last[2][2], A.last[0][1], A.last[0][2]))
+A.set(255, 0, {})
+-- the track: pure
+local td = A.trackDepths({ { 1.4, 0.8, 10 }, { -1.4, 0.8, 10 }, { -1.4, -0.8, 10 } }, 1, 0)
+check(td[1] == 10 and td[2] == 5 and td[3] == 10, 'behind in the track: half; beside it or ahead: all')
+td = A.trackDepths({ { 1.4, 0.8, 10 }, { -1.4, 0.8, 10 } }, -1, 0)
+check(td[1] == 5 and td[2] == 10, 'reversing: the other way round')
+
+-- wet grip falls with speed (IFI): none up to 30 mph, the peak a little and a locked tyre much more at 60 mph
+local s30, l30 = A.wetSpeedFactors(30 * MPH)
+local s60, l60 = A.wetSpeedFactors(60 * MPH)
+check(s30 == 1 and l30 == 1, '30 mph (the slot\'s calibration): no change')
+check(s60 > 0.88 and s60 < 0.94 and l60 > 0.5 and l60 < 0.6, string.format('60 mph: peak %.2f, sliding %.2f', s60, l60))
+check(select(2, A.wetSpeedFactors(200)) == A.WET_SLIDE_MIN, 'the sliding factor stops at its floor')
+-- on the wet asphalt contact only, while the game side says wet
+for i = 0, 3 do wheels.wheels[i].contactMaterialID1 = (i < 2) and 11 or 10 end
+carPos, carVel = vec3(50, 0, 1.3), vec3(60 * MPH, 0, 0)
+n = #writes
+A.setWet(true)
+A.updateGFX(0.016)
+byNode = {}
+for k = n + 1, #writes do byNode[writes[k][1]] = writes[k] end
+check(byNode[102] and math.abs(byNode[102][2] - 1.1 * A.quantise(s60)) < 1e-9
+  and math.abs(byNode[102][3] - 0.9 * A.quantise(l60)) < 1e-9, 'a wet tyre at 60 mph: static and sliding apart')
+check(byNode[122] == nil, 'a tyre on dry asphalt: untouched')
+check(A.status():find('wet=true', 1, true) ~= nil, 'status: wet')
+n = #writes
+A.setWet(false)
+byNode = {}
+for k = n + 1, #writes do byNode[writes[k][1]] = writes[k] end
+check(byNode[102] and byNode[102][2] == 1.1 and byNode[102][3] == 0.9 and A.status():find('active=false', 1, true),
+  'dry again: stock values, idle')
+for i = 0, 3 do wheels.wheels[i].contactMaterialID1 = nil end
 
 -- the game side
 local G = require('beamngEarth/aquaplane')
@@ -154,6 +198,18 @@ MPVehicleGE = nil
 for _ = 1, 400 do G.update(0.6, 255, 25, true) end
 near(G.film(), G.filmMm(25), 0.05, 'the film follows the rain')
 check(sent[#sent]:find('set(255, 2.1', 1, true), 'sent: the film alone')
+-- no film under cover (the puddle plan D14), with the new puddle look on only (coverCheck)
+package.loaded['beamngEarth/ambience'] = { shelterAt = function() return 'tunnel' end }
+G.update(0.6, 255, 25, true)
+check(G.film() > 2, 'the setting off: the film as before, even in a tunnel')
+G.coverCheck = true
+G.update(0.6, 255, 25, true)
+check(G.film() == 0 and G.coveredNow and sent[#sent]:find('set(255, 0, {})', 1, true), 'in a tunnel: no film')
+package.loaded['beamngEarth/ambience'] = { shelterAt = function() return nil end }
+for _ = 1, 400 do G.update(0.6, 255, 25, true) end
+near(G.film(), G.filmMm(25), 0.05, 'out in the open again: the film')
+G.coverCheck = nil
+package.loaded['beamngEarth/ambience'] = nil
 G.reset()
 check(sent[#sent]:find('set(255, 0, {})', 1, true) and G.film() == 0, 'reset: cleared')
 package.loaded['beamngEarth/roads'] = nil

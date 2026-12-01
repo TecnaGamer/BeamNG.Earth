@@ -18,8 +18,8 @@ pub fn carriageway_profiles<'py>(
     coupling_rows: PyReadonlyArray2<'py, i64>,
     coupling_values: PyReadonlyArray1<'py, f64>,
     rounds: usize,
-    budget_s: f64,
-) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyDict>)> {
+    budget_s: f64, // legacy positional argument, validated for compatibility
+) -> PyResult<(Option<Bound<'py, PyArray1<f64>>>, Bound<'py, PyDict>)> {
     let bad = |message: &str| PyValueError::new_err(message.to_owned());
     if rounds == 0 || budget_s.is_nan() || budget_s < 0. {
         return Err(bad(
@@ -118,11 +118,11 @@ pub fn carriageway_profiles<'py>(
         couplings,
     };
     let (z, d) = py
-        .detach(|| solver::solve(&problem, rounds, budget_s))
+        .detach(|| solver::solve(&problem, rounds))
         .map_err(PyValueError::new_err)?;
     let diagnostics = PyDict::new(py);
     diagnostics.set_item("rounds", d.rounds)?;
-    diagnostics.set_item("timed_out", d.timed_out)?;
+    diagnostics.set_item("timed_out", false)?;
     diagnostics.set_item("converged", d.converged)?;
     diagnostics.set_item("status", d.status)?;
     diagnostics.set_item("backend", d.backend)?;
@@ -138,6 +138,5 @@ pub fn carriageway_profiles<'py>(
     diagnostics.set_item("upper_excess_m", d.upper_excess)?;
     diagnostics.set_item("junction_gap_m", d.junction_gap)?;
     diagnostics.set_item("clearance_shortfall_m", d.clearance_shortfall)?;
-    diagnostics.set_item("elapsed_s", d.elapsed_s)?;
-    Ok((z.into_pyarray(py), diagnostics))
+    Ok((z.map(|heights| heights.into_pyarray(py)), diagnostics))
 }

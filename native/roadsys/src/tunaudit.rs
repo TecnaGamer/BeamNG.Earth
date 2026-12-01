@@ -12,6 +12,13 @@
 //! - `tunnel_mouth_steps_over_10cm`, `tunnel_mouth_step_max_m`, `tunnel_mouth_holes`: at every end of a tunnel lane
 //!   (a mapped tunnel range's end inside the tile) its drivable height in the last cell against the drivable height of
 //!   the ground or bridge lane cell 1 m out along it (tunnelscan's "mouth_step"); a hole there (nothing to drive on).
+//! - (7) `tunnel_mouth_jumps_over_5cm`, `tunnel_mouth_jump_max_m` (the lane's centre row; `tunnel_mouth_row_*`: the
+//!   worst of every row across it): the same ends, the drivable height traced on out of
+//!   the mouth on each row of the tunnel lane's cells (the floor's last JUMP_IN cells, then the surface a car drives on
+//!   every 0.5 m for JUMP_OUT samples: the terrain or a colliding top, the one nearest the height before) and the
+//!   second difference where the row crosses the end: a ledge's height or a kink's grade change over 0.5 m, whatever
+//!   the grade through the mouth (the step above compares two heights 0.5 to 2 m apart along the road: a floor
+//!   leaving its portal at 8 % reads as a 10 cm step with no ledge at all).
 //! - Portals (ROADSYS_AUDIT_PORTALS=path, a side file: the metrics stay numbers): `TAGEND x y line` at each mapped
 //!   tunnel range's end in the tile, `PORTAL x y line` where a tunnel lane's centre row goes from no vault to a vault
 //!   over it or back (the built portal). tools/tunnelcorpus measures their offset against the real portals.
@@ -29,6 +36,11 @@ const WALL_HALF: f64 = 0.15;    // m: half the strip along an edge a closing fac
 const WALL_DEEP: f64 = 2.0;     // m: with nothing under the hole, a face reaching this far down closes the edge
 const MOUTH_OUT: f64 = 1.0;     // m out of a tunnel lane's end the ground cell is read
 const MOUTH_STEP: f64 = 0.10;   // m
+// (7) the mouth's profile jump: the drivable height traced on through the mouth on the lane cells' own 0.5 m grid
+const JUMP_IN: i64 = 4;         // cells (2 m) inside the end
+const JUMP_OUT: i64 = 6;        // samples (3 m) out of it
+const JUMP_TRACK: f64 = 1.0;    // m: the surface driven on from one sample to the next, at most (else another level: stop)
+const MOUTH_JUMP: f64 = 0.05;   // m (the lane steps' STEP: a ledge of this, or a 10 % kink)
 
 /// Every face's z at (x, y) among `ids` (vertical ray through its XY projection).
 fn zs_at(tris: &[Tri], ids: &[u32], x: f64, y: f64, ray: &dyn Fn(&Tri, f64, f64) -> Option<f64>) -> Vec<f64> {
@@ -153,6 +165,80 @@ pub fn mouths(sc: &Scene, heights: &Heights, roofed: &BTreeMap<(u32, i64, i64), 
                 }
             } }
             if !seen { continue; }     // (no ground lane mapped on from this end inside the tile)
+            // (7) the profile through the mouth, row by row
+            {
+                let sign: i64 = if station == 0 { 1 } else { -1 };
+                // (the line's direction at this end and its left: the lane cells' across axis)
+                let t = if station == 0 { [-d[0] / dl, -d[1] / dl] } else { [d[0] / dl, d[1] / dl] };
+                let nrm = [-t[1], t[0]];
+                let outv = [d[0] / dl, d[1] / dl];
+                // (the last cell's centre lies e inside the end: the samples go on every 0.5 m from it)
+                let e = if station == 0 { 0.25 } else { len - (last_station as f64 + 0.5) * 0.5 };
+                let mut worst: Option<f64> = None;
+                let mut centre: Option<f64> = None;
+                let mut k = 0i64;
+                loop {
+                    let mut any = false;
+                    for &ac in if k == 0 { [0i64, 0] } else { [k, -k] }.iter().take(if k == 0 { 1 } else { 2 }) {
+                        let mut prof: Vec<f64> = Vec::new();
+                        for i in (0..JUMP_IN).rev() {
+                            match heights.get(&(li, station + sign * i, ac)).map(|v| v.0).filter(|z| z.is_finite()) {
+                                Some(z) => prof.push(z),
+                                None => prof.clear(),
+                            }
+                        }
+                        if prof.is_empty() { continue; }
+                        any = true;
+                        let n_in = prof.len();
+                        for i in 0..JUMP_OUT {
+                            let far = 0.5 * (i as f64 + 1.0) - e;
+                            let (x, y) = (p[0] + outv[0] * far + nrm[0] * ac as f64 * 0.5, p[1] + outv[1] * far + nrm[1] * ac as f64 * 0.5);
+                            if !(f.in_quad)(x, y) { break; }
+                            let key = ((x / 0.5).floor() as i64, (y / 0.5).floor() as i64);
+                            let lane = (-1..=1).any(|di| (-1..=1).any(|dj| by_pos.contains_key(&(key.0 + di, key.1 + dj))));
+                            if !lane { break; }
+                            let prev = *prof.last().unwrap();
+                            let mut best: Option<f64> = None;
+                            let zt = sc.terrain.at(x, y);
+                            if zt.is_finite() { best = Some(zt); }
+                            for &q in (f.flat_at)(x, y).iter() {
+                                let tr = &sc.tris[q as usize];
+                                if !tr.collides || tr.cls != UP { continue; }
+                                if let Some(z) = (f.ray)(tr, x, y) {
+                                    if best.map_or(true, |b| (z - prev).abs() < (b - prev).abs()) { best = Some(z); }
+                                }
+                            }
+                            match best { Some(z) if (z - prev).abs() <= JUMP_TRACK => prof.push(z), _ => break }
+                        }
+                        // the two triples across the end: (in, in, out) and (in, out, out)
+                        for c in [n_in - 1, n_in] {
+                            if c >= 1 && c + 1 < prof.len() {
+                                let d2 = (prof[c - 1] - 2.0 * prof[c] + prof[c + 1]).abs();
+                                if d2 > MOUTH_JUMP && std::env::var("ROADSYS_AUDIT_MJ").is_ok() {
+                                    eprintln!("MJROW {:.1} {:.1} line {} across {} n_in {} d2 {:.3} prof {:?}", p[0], p[1], li, ac, n_in, d2,
+                                              prof.iter().map(|z| (z * 1000.0).round() / 1000.0).collect::<Vec<_>>());
+                                }
+                                worst = Some(worst.map_or(d2, |w: f64| w.max(d2)));
+                                if ac == 0 { centre = Some(centre.map_or(d2, |w: f64| w.max(d2))); }
+                            }
+                        }
+                    }
+                    if !any { break; }
+                    k += 1;
+                }
+                // (the lane's centre row: the gate's; every row: the lips across the mouth too, and whatever another road
+                // beside the mouth does)
+                if let Some(w) = centre {
+                    m.add("tunnel_mouths_traced", 1.0);
+                    if w > MOUTH_JUMP { m.add("tunnel_mouth_jumps_over_5cm", 1.0); }
+                    m.max("tunnel_mouth_jump_max_m", w);
+                    let wr = worst.unwrap_or(w);
+                    if wr > MOUTH_JUMP { m.add("tunnel_mouth_row_jumps_over_5cm", 1.0); }
+                    m.max("tunnel_mouth_row_jump_max_m", wr);
+                    if collecting() { note(Finding { z: zin, v: w, line: li, level: 2, ..Finding::at("MJUMP", p[0], p[1]) }); }
+                    if std::env::var("ROADSYS_AUDIT_DUMP").is_ok() { eprintln!("MJUMP {:.1} {:.1} line {} centre {:.3} rows {:.3}", p[0], p[1], li, w, wr); }
+                }
+            }
             match zout {
                 None => {
                     m.add("tunnel_mouth_holes", 1.0);
@@ -195,6 +281,60 @@ pub fn mouths(sc: &Scene, heights: &Heights, roofed: &BTreeMap<(u32, i64, i64), 
     }
 }
 
+const CRACK_OUT: f64 = 0.02;    // m past a floor face's edge a surface must go on ...
+const CRACK_FAR: f64 = 0.30;    // ... where one does this far past it (a gap narrower than this with floor on both sides)
+const CRACK_TOL: f64 = 0.3;     // m: a surface within this of the edge's height goes on from it
+
+/// (8) `tunnel_floor_crack_points`: gaps in a tunnel lane's drivable floor too narrow for the lane cells' 0.5 m grid to
+/// find. Along every edge of a colliding up-facing floor face (a deck's, a tunnel's) at three points on it that lie in
+/// a tunnel lane's cells: nothing to drive on CRACK_OUT past the edge (no colliding top and no terrain within CRACK_TOL
+/// of the edge's height) though the floor goes on CRACK_FAR past it. Two sections of one bore whose slabs ended each
+/// square to its own last segment left a wedge 4.5 cm wide across the lanes 5 m inside the Elbtunnel's north mouths,
+/// the terrain's hole under it (2026-11-28); the mouth trace read it only where a cell's centre fell into it.
+pub fn floor_cracks(sc: &Scene, heights: &Heights, f: &Faces, m: &mut Metrics) {
+    let dump = std::env::var("ROADSYS_AUDIT_DUMP").is_ok();
+    let mut lane: std::collections::BTreeSet<(i64, i64)> = std::collections::BTreeSet::new();
+    for &(_z, x, y, level) in heights.values() {
+        if level == 2 { lane.insert(((x / 0.5).floor() as i64, (y / 0.5).floor() as i64)); }
+    }
+    let mut n = 0.0f64;
+    if !lane.is_empty() {
+        let covered = |x: f64, y: f64, z: f64| -> bool {
+            let zt = sc.terrain.at(x, y);
+            if zt.is_finite() && (zt - z).abs() <= CRACK_TOL { return true; }
+            (f.flat_at)(x, y).iter().any(|&q| {
+                let tr = &sc.tris[q as usize];
+                tr.collides && tr.cls == UP && (f.ray)(tr, x, y).is_some_and(|zz| (zz - z).abs() <= CRACK_TOL)
+            })
+        };
+        for tr in &sc.tris {
+            if !(tr.collides && tr.cls == UP && (tr.kind == crate::audit::KIND_DECK || tr.kind == crate::audit::KIND_TUNNEL)) {
+                continue;
+            }
+            for e in 0..3 {
+                let (a, b, c) = (tr.p[e], tr.p[(e + 1) % 3], tr.p[(e + 2) % 3]);
+                let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+                let dl = (dx * dx + dy * dy).sqrt();
+                if !(dl > 1e-6) { continue; }
+                // (the edge's normal in plan, away from the face's third corner)
+                let mut nr = [-dy / dl, dx / dl];
+                if nr[0] * (c[0] - a[0]) + nr[1] * (c[1] - a[1]) > 0.0 { nr = [-nr[0], -nr[1]]; }
+                for t in [0.25f64, 0.5, 0.75] {
+                    let q = [a[0] + t * dx, a[1] + t * dy, a[2] + t * (b[2] - a[2])];
+                    if !lane.contains(&((q[0] / 0.5).floor() as i64, (q[1] / 0.5).floor() as i64)) { continue; }
+                    if !(f.in_quad)(q[0], q[1]) { continue; }
+                    if covered(q[0] + nr[0] * CRACK_OUT, q[1] + nr[1] * CRACK_OUT, q[2]) { continue; }
+                    if !covered(q[0] + nr[0] * CRACK_FAR, q[1] + nr[1] * CRACK_FAR, q[2]) { continue; }
+                    n += 1.0;
+                    if dump { eprintln!("FC {:.2} {:.2} z {:.2}", q[0], q[1], q[2]); }
+                    if collecting() { note(Finding { z: q[2], level: 2, ..Finding::at("FC", q[0], q[1]) }); }
+                }
+            }
+        }
+    }
+    m.add("tunnel_floor_crack_points", n);
+}
+
 pub fn is_flat(t: &Tri) -> bool { t.cls == UP || t.cls == DOWN }
 pub fn is_steep(t: &Tri) -> bool { t.cls == STEEP }
 
@@ -207,7 +347,7 @@ mod tests {
         let mut t = Terrain { n, ox: -20, oy: -20, z: vec![10.0; n * n], hole: vec![0; n * n] };
         for y in 20..23 { for x in 20..23 { t.hole[y * n + x] = 1; } }       // squares (0..3, 0..3)
         Scene { quad: [[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]], terrain: t, tris,
-                lines: vec![Line { level: 0, width: 4.0, xy: vec![[-14.0, -10.0], [14.0, -10.0]] }] }
+                lines: vec![Line { level: 0, width: 4.0, xy: vec![[-14.0, -10.0], [14.0, -10.0]] }], near: vec![] }
     }
 
     fn plate(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Vec<Tri> {
@@ -229,6 +369,48 @@ mod tests {
         let m = audit(&scene_with_hole(plate(-0.5, -0.5, 3.5, 3.5, 7.0)));
         assert_eq!(m.m.get("hole_open_squares").copied(), Some(9.0), "{:?}", m.m);
         assert_eq!(m.m.get("hole_edge_open").copied(), Some(12.0));
+    }
+
+    /// A road down a grade g into a tube at x = 0 (the tube to +x: terrain holes there, a floor plate `ledge` over the
+    /// road's line, a vault 5 m over it).
+    fn mouth_scene(g: f64, ledge: f64) -> Scene {
+        let n = 60usize;
+        let (ox, oy) = (-30i64, -30i64);
+        let mut t = Terrain { n, ox, oy, z: vec![0.0; n * n], hole: vec![0; n * n] };
+        for y in 0..n { for x in 0..n {
+            t.z[y * n + x] = (g * (x as i64 + ox) as f64) as f32;
+            if x as i64 + ox >= 0 && (y as i64 + oy).abs() <= 4 { t.hole[y * n + x] = 1; }
+        } }
+        let mk = |p: [[f64; 3]; 3]| Tri { p, entry: 0, kind: KIND_TUNNEL, collides: true, flags: 0, cls: classify(&p) };
+        let f = |x: f64| g * x + ledge;
+        let (x0, x1, y0, y1) = (0.0, 20.0, -5.0, 5.0);
+        let tris = vec![
+            mk([[x0, y0, f(x0)], [x1, y0, f(x1)], [x1, y1, f(x1)]]), mk([[x0, y0, f(x0)], [x1, y1, f(x1)], [x0, y1, f(x0)]]),
+            // (the vault: facing down)
+            mk([[x0, y0, f(x0) + 5.0], [x1, y1, f(x1) + 5.0], [x1, y0, f(x1) + 5.0]]),
+            mk([[x0, y0, f(x0) + 5.0], [x0, y1, f(x0) + 5.0], [x1, y1, f(x1) + 5.0]]),
+        ];
+        Scene { quad: [[-25.0, -25.0], [25.0, -25.0], [25.0, 25.0], [-25.0, 25.0]], terrain: t, tris,
+                lines: vec![Line { level: 2, width: 4.0, xy: vec![[0.0, 0.0], [20.0, 0.0]] },
+                            Line { level: 0, width: 4.0, xy: vec![[-20.0, 0.0], [0.0, 0.0]] }], near: vec![] }
+    }
+
+    #[test]
+    fn a_grade_through_the_mouth_is_no_jump_and_a_ledge_is_one() {
+        // (7) a floor leaving its portal at 10 % with the road on its line: no jump (the mouth step reads the grade)
+        let m = audit(&mouth_scene(0.10, 0.0));
+        assert_eq!(m.m.get("tunnel_mouths_traced").copied(), Some(1.0), "{:?}", m.m);
+        assert!(m.m.get("tunnel_mouth_jump_max_m").copied().unwrap_or(1.0) < 0.005, "{:?}", m.m);
+        assert_eq!(m.m.get("tunnel_mouth_jumps_over_5cm"), None);
+        assert_eq!(m.m.get("tunnel_mouth_row_jumps_over_5cm"), None);
+        assert!(m.m.get("tunnel_mouth_step_max_m").copied().unwrap_or(0.0) > 0.04, "{:?}", m.m);
+        // a floor 8 cm over the road's line, level or on the grade: an 8 cm jump on every row
+        for g in [0.0, 0.10] {
+            let m = audit(&mouth_scene(g, 0.08));
+            assert!((m.m.get("tunnel_mouth_jump_max_m").copied().unwrap_or(0.0) - 0.08).abs() < 0.005, "{:?}", m.m);
+            assert_eq!(m.m.get("tunnel_mouth_jumps_over_5cm").copied(), Some(1.0));
+            assert_eq!(m.m.get("tunnel_mouth_row_jumps_over_5cm").copied(), Some(1.0));
+        }
     }
 
     #[test]

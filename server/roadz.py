@@ -834,11 +834,19 @@ class RoadZ:
         os.replace(tmp, p)
         return True
 
+    def lidar_root(self):
+        """The answer-file root keyed by the DEM used for lidar datum fitting."""
+        if not self.dir:
+            return None
+        import dem
+        return os.path.join(self.dir, f"dem{dem.ELEVATION_ID}-{dem.DECODED_VERSION}-{dem.source_cache_id()}")
+
     def _path(self, src, key, network=True):
         """The cell's answer file of source src (None: not kept). A German cell's measured decks (dedom.py, through the
-        "lidar" source) are kept under their build's folder (dedom.identity): an answer is never read for another
-        build. network false: None while the run's dedecks manifest is not decided."""
+        "lidar" source) are kept under their build's folder (dedom.identity). Lidar measurements also include the
+        elevation identity used for the datum fit. network false: None until the dedecks manifest is decided."""
         import roads
+        root = self.lidar_root() if src == "lidar" else self.dir
         if src == "lidar" and DE_ON:
             la, lo = key.center()
             if dedom.service_at(la, lo) is not None:
@@ -855,7 +863,7 @@ class RoadZ:
                 return None                 # (BNE_ROADZ_TLM_DIR: read from that folder every run, never kept here,
                                             # so a cut finished, redone or replaced is what is read next)
             src = TLM_CELLS
-        return os.path.join(self.dir, src, str(key.z), str(key.x), f"{key.y}.npz") if self.dir else None
+        return os.path.join(root, src, str(key.z), str(key.x), f"{key.y}.npz") if root else None
 
     def lines(self, src, key, cdn_only=False):
         """The cell's Lines of source src (fetched and kept on disk the first time), or None when it could not be
@@ -1853,6 +1861,22 @@ class RoadZ:
             with self._lock:
                 got = self._off.get(mk, ...)
             if got is not ...:
+                if got is None:
+                    # Seated terrain and skins are retried within this session. Once the cell's
+                    # measurement arrives, even a tier without a late process can use it.
+                    import deckseat
+                    if deckseat.active():
+                        path = self._path(src, key, network=False)
+                        if path and os.path.isfile(path):
+                            try:
+                                lines = self.lines(src, key, cdn_only=True)
+                            except OSError:
+                                lines = None
+                            if lines is not None:
+                                got = list(getattr(lines, "gaps", ()))
+                                with self._lock:
+                                    self._off[mk] = got
+                                    self._dropped.discard(str(key))
                 if got is None:             # (each build that takes the rule from it is not kept either)
                     import revisit
                     revisit.fault(lidar=True)   # (the session's answer: roads._FACTS_MEM keeps the facts made on it)

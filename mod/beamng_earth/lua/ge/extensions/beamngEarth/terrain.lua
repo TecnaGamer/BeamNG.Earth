@@ -749,6 +749,42 @@ M.WET_FIELDS = {
 local wetWant = 0
 local wetHave, wetOrig = {}, {}     -- layer name -> the field list on it; -> { field = its own value }
 M.wetSets = 0
+-- The ground photo sizes whose wet packs the server has on disk (hello.wetPacks, 'wet_packs'; nil: a server that does
+-- not say: no wait). The game packs a missing one on its main thread at the first wet bind (12.4 s on a Steam Deck,
+-- the 2026-11-28 lag hunt): until the server's are there the paved layers stay dry, the level loads as ever, and the
+-- wanted step comes with the swap after (or core.lua's re-wet swap).
+M.wetReady = nil         -- photo size -> true (every paved layer) or { layer = true }; nil: no gate
+M.wetHeld = 0             -- binds of a paved layer kept dry while a wet step waited for its packs
+-- sizes: { ['2048'] = 'all' or { layer names } } (a list of sizes: every layer at those; nil: no gate)
+function M.setWetReady(sizes)
+  if type(sizes) ~= 'table' then M.wetReady = nil else
+    M.wetReady = {}
+    for k, v in pairs(sizes) do
+      if type(k) == 'number' and type(v) ~= 'table' and v ~= 'all' then M.wetReady[tonumber(v) or 0] = true
+      elseif v == 'all' or v == true then M.wetReady[tonumber(k) or 0] = true
+      elseif type(v) == 'table' then
+        local set = {}
+        for _, n in ipairs(v) do set[tostring(n)] = true end
+        M.wetReady[tonumber(k) or 0] = set
+      end
+    end
+  end
+  if wetWant > 0 then M.wetDirty = true end
+end
+-- May paved layer `name` (nil: any) take a wet step at the photo size in use?
+function M.wetAllowed(name)
+  if M.wetReady == nil then return true end
+  local r = M.wetReady[M.BASE_TEX_SIZE]
+  if r == true then return true end
+  if type(r) ~= 'table' then return false end
+  if name == nil then return next(r) ~= nil end
+  return r[name] == true
+end
+-- The step layer `name`'s next bind takes: the wanted one, dry while its packs are not ready.
+local function wetEffective(name)
+  if wetWant > 0 and not M.wetAllowed(name) then return 0 end
+  return wetWant
+end
 
 -- Pure: is a terrain material one of the paved layers?
 function M.isWetLayer(name)
@@ -764,13 +800,13 @@ function M.setWet(step)
   if s ~= wetWant then M.wetDirty = true end
   wetWant = s
 end
+M._wetEffective = function(name) return wetEffective(name) end     -- (tests)
 function M.wetStep() return wetWant end
 
 -- Is a paved layer of the block in use not on the wanted step yet?
 function M.wetPending()
-  local list = M.WET_FIELDS[wetWant] or false
   for _, name in ipairs(M.slots or {}) do
-    if M.isWetLayer(name) and (wetHave[name] or false) ~= list then return true end
+    if M.isWetLayer(name) and (wetHave[name] or false) ~= (M.WET_FIELDS[wetEffective(name)] or false) then return true end
   end
   return false
 end
@@ -809,8 +845,10 @@ end
 -- list too). Fields the list leaves out get the layer's own value back. Called inside the swap, before the block's file
 -- is set.
 function M.applyWet(slots)
-  local list = M.WET_FIELDS[wetWant] or false
   for _, name in ipairs(slots or {}) do
+    local eff = M.isWetLayer(name) and wetEffective(name) or 0
+    if M.isWetLayer(name) and eff ~= wetWant then M.wetHeld = M.wetHeld + 1 end
+    local list = M.WET_FIELDS[eff] or false
     if M.isWetLayer(name) and (wetHave[name] or false) ~= list then
       local m = scenetree.findObject(name)
       if m then

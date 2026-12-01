@@ -30,7 +30,7 @@ GAME_SETTINGS = ["GraphicOverallQuality", "GraphicMeshQuality", "GraphicTextureQ
 MOD_SETTINGS = ["quality", "trees", "treeDistance", "groundCover", "groundCoverDensity", "grassDistance", "rocks",
                 "nightLights", "distantTraffic", "distantTrafficQuality", "viewDistanceMode", "viewDistanceKm",
                 "terrainDetail", "buildingDistance", "groundPhoto", "objectDetail", "roads", "clouds", "skyMode",
-                "mapStyle", "framePacing", "teleportPriority"]
+                "mapStyle", "framePacing", "teleportPriority", "groundSource"]
 # the engine patches' states (enginepatches.lua: on / off / failed / none each; 2026-11-22, after BeamNG 0.40.6 dropped
 # two of them for every Linux player unseen)
 ENGINE_PATCHES = ["gcpatch", "texkeep", "terfast", "dtsmooth"]

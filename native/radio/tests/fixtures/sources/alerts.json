@@ -1,0 +1,4 @@
+{"type":"FeatureCollection","features":[{"type":"Feature","properties":{
+  "event":"Flood Warning","severity":"Severe","headline":"Flood Warning for Example County",
+  "description":"River levels will rise overnight."
+}}]}

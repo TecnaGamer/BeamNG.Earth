@@ -15,7 +15,9 @@ addresses, and patched with the game's threads suspended for the 4-byte write. W
 the engine made it. Status: <user>/temp/beamngEarth_dtsmooth.txt (as the Linux library).
 
 On by default since the check on the Windows test PC (2026-11-11; tools/gcpatch/README.md "Windows"). Off with
-BNGEARTH_DTSMOOTH_WIN=0 (Windows only) or BNGEARTH_DTSMOOTH_OFF=1 / BNGEARTH_DTSMOOTH=0 (as on Linux).
+BNGEARTH_DTSMOOTH_WIN=0 (Windows only) or BNGEARTH_DTSMOOTH_OFF=1 / BNGEARTH_DTSMOOTH=0 (as on Linux). The cloud
+settings (enginepatch_cloudctl.py) share the level-flag thread; off with BNGEARTH_CLOUDCTL_OFF=1 or
+BNGEARTH_CLOUDCTL_WIN=0 (both honoured on Linux too). With both patches off the launcher does not touch the game.
 
   python enginepatch.py --scan PATH\\TO\\BeamNG.drive.x64.exe     (offline: does this build match?)
   python enginepatch.py --attach --user-dir DIR                   (Windows: patch the running game, follow the flag)
@@ -475,17 +477,16 @@ class DtSmoothWin:
         self.mode = 1
         self.stop = threading.Event()
 
-    def apply(self, params=None):
+    def apply(self, params=None, image=None):
+        """image: read_image's (the game's code read once for every patch), else read here."""
         import enginepatch_code  # noqa: F401  (the code must exist before anything is written)
-        base = self.p.module_base(GAME_EXE)
-        if not base:
-            return f"{GAME_EXE} is not loaded in process {self.p.pid}"
-        text = [s for s in pe_sections(self.p.read, base) if s[0] == ".text"]
-        if not text:
-            return "no .text section in the game"
-        _, rva, vsize, _ = text[0]
-        code = self.p.read(base + rva, vsize)
-        hook, why = find_dtsmooth(code, base + rva)
+        if image is None:
+            try:
+                image = read_image(self.p)
+            except ValueError as e:
+                return str(e)
+        _, _, code, code_va = image
+        hook, why = find_dtsmooth(code, code_va)
         if not hook:
             return why
         site = hook["site"]
@@ -547,27 +548,29 @@ class DtSmoothWin:
             pass
         return text
 
-    def follow(self):
+    def follow(self, cloud=None):
         """Until the game ends (or stop): the filter on while the level flag exists."""
-        flag = os.path.join(self.user_dir, "temp", LEVEL_FLAG) if self.user_dir else None
         ctl = os.path.join(self.user_dir, "temp", CTL_FILE) if self.user_dir and \
             os.environ.get("BNGEARTH_DTSMOOTH_CTL") == "1" else None
         on, mode, last_ctl = None, None, None
-        while not self.stop.is_set() and self.p.alive():
+        working = True
+
+        def tick(want):
+            nonlocal on, mode, last_ctl, working
+            if not working:
+                return
             if ctl:
                 last_ctl = self.read_ctl(ctl, last_ctl)
-            want = bool(flag and os.path.exists(flag))
             if want != on or (want and mode != self.mode):
                 try:
                     self.set_enabled(self.mode if want else 0)
                 except OSError:
-                    break
+                    working = False
+                    return
                 mode = self.mode
-                if want and on:
-                    pass            # (a test control file's mode change: no new status line)
-                elif want:
+                if want and not on:
                     report(self.user_dir, "applied: steady game speed (BeamNG.Earth level; launcher patch)", self.log)
-                elif on is not None:
+                elif not want and on is not None:
                     try:
                         s = self.stats()
                         report(self.user_dir, "stock: another level (last level: %d frames, %d capped, %.2f s dropped, "
@@ -575,48 +578,159 @@ class DtSmoothWin:
                     except OSError:
                         pass
                 on = want
-            self.stop.wait(FLAG_POLL_S)
+
+        follow_level(self.p, self.user_dir, self.stop, tick, cloud, self.log)
 
 
-def attach(user_dir, wait_s=600.0, log=None, block=True):
-    """Windows: wait for the game process, patch it and follow the level flag (in a thread unless block). The
-    DtSmoothWin, or None (the status file says why)."""
-    if env_off():
-        report_sticky(user_dir, "off (BNGEARTH_DTSMOOTH_OFF / BNGEARTH_DTSMOOTH=0)", log)
+def follow_level(proc, user_dir, stop, tick, cloud, log=None):
+    """Until the game ends (or stop): dtsmooth's tick and the cloud settings' tick with the level flag, every
+    FLAG_POLL_S. Each handles its own expected errors; anything else drops that patch alone (said once, its status
+    file says stopped) and the other keeps running."""
+    flag = os.path.join(user_dir, "temp", LEVEL_FLAG) if user_dir else None
+
+    def guarded(name, fn, on):
+        try:
+            fn(on)
+            return True
+        except Exception as e:      # (one patch's bug never ends the other's)
+            msg = f"stopped: internal error ({type(e).__name__}: {e})"
+            try:
+                if name == "cloudctl":
+                    cloud.report(msg)
+                else:
+                    report(user_dir, msg, log)
+            except Exception:
+                pass
+            return False
+    try:
+        while not stop.is_set() and proc.alive():
+            on = bool(flag and os.path.exists(flag))
+            if tick and not guarded("dtsmooth", tick, on):
+                tick = None
+            if cloud and not guarded("cloudctl", cloud.tick, on):
+                cloud = None
+            if not tick and not cloud:
+                return
+            stop.wait(FLAG_POLL_S)
+    finally:
+        if cloud and proc.alive():
+            guarded("cloudctl", cloud.tick, False)
+
+
+def cloudctl_env_off():
+    """The cloud settings' off switches, the same on Linux (tools/gcpatch/bngearth_cloudctl.c) and Windows: the reason
+    (BNGEARTH_CLOUDCTL_OFF set to anything but 0, or BNGEARTH_CLOUDCTL_WIN=0), or None."""
+    if os.environ.get("BNGEARTH_CLOUDCTL_OFF", "") not in ("", "0"):
+        return "BNGEARTH_CLOUDCTL_OFF=1"
+    if os.environ.get("BNGEARTH_CLOUDCTL_WIN") == "0":
+        return "BNGEARTH_CLOUDCTL_WIN=0"
+    return None
+
+
+def read_image(proc):
+    """(base, sections, code, code_va) of the game's image in proc: its .text read once for every patch here."""
+    base = proc.module_base(GAME_EXE)
+    if not base:
+        raise ValueError(f"{GAME_EXE} is not loaded in process {proc.pid}")
+    sections = pe_sections(proc.read, base)
+    text = [s for s in sections if s[0] == ".text"]
+    if not text:
+        raise ValueError("no .text section in the game")
+    _, rva, vsize, _ = text[0]
+    return base, sections, proc.read(base + rva, vsize), base + rva
+
+
+def attach(user_dir, wait_s=600.0, log=None, block=True, with_cloudctl=False, stop=None):
+    """Windows: wait for the game and follow the level flag (in a thread unless block). With dtsmooth and the cloud
+    settings both off nothing is done: no wait for the game, no process opened, no code read."""
+    stop = stop if stop is not None else threading.Event()
+    dt = not env_off() and env_on_windows()
+    if not dt:
+        why = "BNGEARTH_DTSMOOTH_OFF / BNGEARTH_DTSMOOTH=0" if env_off() else "BNGEARTH_DTSMOOTH_WIN=0"
+        report_sticky(user_dir, f"off ({why})", log)
+    if with_cloudctl and user_dir:
+        from enginepatch_cloudctl import CloudCtlWin, STATUS_FILE as cloud_status
+        off = cloudctl_env_off()
+        if off:
+            write_status(user_dir, cloud_status, f"off ({off})")
+            keep_saying(user_dir, cloud_status, f"off ({off})")
+            with_cloudctl = False
+    else:
+        with_cloudctl = False
+    if not dt and not with_cloudctl:
         return None
-    if not env_on_windows():
-        report_sticky(user_dir, "off (BNGEARTH_DTSMOOTH_WIN=0)", log)
-        return None
-    t0 = time.monotonic()
-    pid = None
-    while time.monotonic() - t0 < wait_s:
+
+    def unavailable(why):
+        if dt:
+            report_sticky(user_dir, f"not applied: {why}; stock", log)
+        if with_cloudctl:
+            write_status(user_dir, cloud_status, f"not applied: {why}; stock")
+            keep_saying(user_dir, cloud_status, f"not applied: {why}; stock")
+
+    deadline = time.monotonic() + wait_s
+    while not stop.is_set() and time.monotonic() < deadline:
         pid = game_pid()
         if pid:
             break
-        time.sleep(1.0)
-    if not pid:
-        report_sticky(user_dir, "not applied: the game process was not found", log)
+        stop.wait(1.0)
+    else:
+        if not stop.is_set():
+            unavailable("the game process was not found")
         return None
-    # (the executable must be mapped and its loader done with relocations: a few seconds after the process shows up)
-    time.sleep(3.0)
+    if stop.wait(3.0):      # the image is mapped and relocated
+        return None
     try:
         proc = WinProcess(pid)
     except OSError as e:
-        report_sticky(user_dir, f"not applied: {e}", log)
+        unavailable(e)
         return None
-    d = DtSmoothWin(proc, user_dir, log)
-    why = d.apply(env_params())
-    if why:
-        report_sticky(user_dir, f"not applied: {why}; stock", log)
+    try:
+        image = read_image(proc)        # (one read of the game's code for both patches)
+    except (OSError, ValueError, struct.error) as e:
+        unavailable(e)
         proc.close()
         return None
-    report(user_dir, "ready: applied while the BeamNG.Earth level runs (launcher patch, block at %#x, call at %#x)"
-           % (d.block, d.hook["site"]), log)
-    if block:
-        d.follow()
+
+    d = DtSmoothWin(proc, user_dir, log) if dt else None
+    cloud = CloudCtlWin(proc, user_dir, log) if with_cloudctl else None
+    if d:
+        d.stop = stop
+        try:
+            why = d.apply(env_params(), image)
+        except (OSError, ValueError, struct.error) as e:
+            why = str(e)
+        if why:
+            report_sticky(user_dir, f"not applied: {why}; stock", log)
+            d = None
+        else:
+            report(user_dir, "ready: applied while the BeamNG.Earth level runs (launcher patch, block at %#x, call at %#x)"
+                   % (d.block, d.hook["site"]), log)
+    if cloud:
+        try:
+            cloud.apply(image)
+        except (OSError, ValueError, struct.error) as e:
+            msg = f"not applied: another game build ({e}); stock"
+            cloud.report(msg)
+            keep_saying(user_dir, cloud_status, msg)
+            cloud = None
+        else:
+            cloud.report("ready (stock until the BeamNG.Earth level and control record)")
+    image = None            # (tens of MB of code: not kept while the game runs)
+
+    def run():
+        try:
+            if d:
+                d.follow(cloud)
+            elif cloud:
+                follow_level(proc, user_dir, stop, None, cloud, log)
+        finally:
+            proc.close()
+
+    if block or not (d or cloud):
+        run()
     else:
-        threading.Thread(target=d.follow, name="dtsmooth-flag", daemon=True).start()
-    return d
+        threading.Thread(target=run, name="enginepatch-flag", daemon=True).start()
+    return d or cloud
 
 
 def main(argv=None):

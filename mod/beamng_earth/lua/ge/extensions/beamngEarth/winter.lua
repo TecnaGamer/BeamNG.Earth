@@ -43,7 +43,7 @@ M.SLOTS = {
   wet        = { 0.80, 0.55, 0.2, 5.0, 0.0012, 'ASPHALT_WET' },
   salt_wet   = { 0.72, 0.50, 0.2, 5.0, 0.0012, 'ASPHALT_WET' },
   frost      = { 0.35, 0.28, 0.1, 1.5, 0, 'ICE' },
-  black_ice  = { 0.15, 0.11, 0.1, 1.0, 0, 'ICE' },
+  black_ice  = { 0.18, 0.14, 0.1, 1.0, 0, 'ICE' },     -- (0.15 / 0.11 until grip pass 2b: 0.10 g, under VTI's 0.15-0.30)
   ice        = { 0.12, 0.10, 0.1, 1.0, 0, 'ICE' },          -- (by temperature: M.iceFriction)
   wet_ice    = { 0.07, 0.05, 0.1, 1.0, 0, 'ICE' },
   slush      = { 0.40, 0.33, 0.6, 2.5, 0.002, 'SNOW', true },
@@ -72,6 +72,29 @@ M.ICE_WARM, M.ICE_COLD = { -1, 0.08 }, { -15, 0.22 }    -- ice by pavement tempe
 -- 4, 3.6 mph; (1.0) 5, 9.2 mph; packed snow without 16, 19.1 mph; with (0.75) 7, 16.6 mph.
 -- With the planning-horizon patch (module swap, 8 of 8 cars): ice 2 and 0 crashes (9.4 / 6.5 mph), packed snow 3
 -- (22.2 mph). The fallback cap alone (every car unpatched): ice 0 and 0 (6.6 / 6.9 mph), packed snow 9 (20.8 mph).
+-- Grip pass 2 (2026-11-27, broker jobs on Windows and the Deck, stock pickup d15_4wd_A, W Camelback Rd westbound,
+-- full ABS stops, the wheels spun up before the slot is set; ~/bnge-tests/codexgriptune2/gamereq): steady
+-- deceleration, 30 / 60 mph distances scaled to the exact speed: dry 0.93-0.95 g, 35 / 132 ft; damp 0.82-0.85, 38 /
+-- 144; wet 0.70-0.73, 43 / 166 (no loss with speed: none in the slot, only the aquaplaning film); salt_wet 0.63-0.65,
+-- 49 / 184; dusting 0.38-0.39, 79 / 304; slush 0.32, 96 / 366; loose 0.28-0.31, 106 / 382; frost 0.29-0.30, 102 /
+-- 388. Steady circle (fixed steer, coasting, every ground name at the slot): ASPHALT_OLD 0.78 g, wet 0.66, slush
+-- 0.32, frost 0.32, loose 0.30, packed 0.22-0.23, black ice 0.14, ice (-5) 0.11, wet ice 0.05.
+-- Below ~0.3 the stock ABS in its default 'realistic' mode collapses: its speed estimate (wheels.lua
+-- updateVirtualAirspeed) is pulled toward the wheel speed after 0.3 s over 30 % slip, which a wheel spinning back up
+-- on snow or ice cannot avoid, so the wheels lock and the truck spins (packed snow 30 mph: 0.07-0.17 g, yaw 23-180
+-- deg, 6 of 7 runs). With 'arcade' ABS (the true speed) packed snow stops straight in 123 ft (0.22 g, the slot's
+-- figure, as the W1 runs above); icier slots still yaw 28-110 deg with either.
+-- Pass 2b (the user: "Patch the ABS"): vehicle extension beamngEarth_absFix (syncVehicles below), at the default
+-- 'realistic' ABS: packed snow 30 mph 134-137 ft straight (0.225 g; without the fix 284 ft and a 94 deg spin), 60 mph
+-- 515 ft straight; with its ice slip target (0.03 + 0.8 / speed) black ice (now 0.18 / 0.14) 248 ft, yaw 3-8 deg;
+-- ice -5 degC 312-317 ft (0.09 g), yaw 15-58 deg (was 65-180 and 600+ ft); ice -15 degC 187-191 ft straight; ice -1 degC
+-- 452-549 ft, yaw 60-70; wet ice 554 ft straight / 1084 ft spun; packed icy 250-261 ft. A softer Stribeck (2-3 m/s)
+-- on the icy slots did not steady them: kept at 1. Wet with the speed loss (aquaplane setWet): 30 mph 44 ft, 60 mph
+-- 192 ft (0.67 g; 166 ft before). Steady circle: wet 0.67 g, packed 0.23, ice 0.11, black ice 0.18, wet ice 0.07.
+-- Pass 2c: the pickup's remaining yaw on ice is its locked 4WD (transfer case 'locked', its only mode), not the road
+-- (the same on Bonneville's flat salt) nor the slots: the FWD Covet stops straight (yaw within 5 deg) on ice -5 degC
+-- (268-274 ft, 0.11 g), -1 degC (397 ft, 0.07 g), wet ice (481 ft, 0.06 g), black ice (185 ft, 0.16 g), packed snow
+-- (128 ft, 0.24 g; its stock ABS copes there even without the fix).
 -- Open ground by depth bin D1..D6 (static, sliding, roughness): thin cover over grass to deep snow
 M.GROUND = { { 0.55, 0.45, 0.4 }, { 0.45, 0.38, 0.6 }, { 0.40, 0.35, 0.65 }, { 0.38, 0.33, 0.7 }, { 0.36, 0.32, 0.7 },
   { 0.35, 0.31, 0.7 } }
@@ -225,6 +248,25 @@ function M.mergeShown(row, cond)
   return out
 end
 
+-- Pure: the row of plow class c (0..4) among rows P0..P4 (a snowstate's roads or bridges) that the slots and the wet
+-- look follow. Snow, slush, frost and ice stay the class's own (plowing and salting differ by class, and W3 draws them
+-- per class). A wet-film condition (dry / damp / wet / salt_wet, WET_RANK) is the wettest wet-film row of any class,
+-- the same on every class: the terrain's carriageways are ONE layer and the wet look is the whole scene's, so taking
+-- the class under the car flipped the entire road between wet and dry at each turn onto another kind of street
+-- (Baltimore, 2026-11-28: P0-P2 dry, P3-P4 wet an hour after rain; snow.rs dries busier roads faster).
+function M.stableRow(list, c)
+  if type(list) ~= 'table' then return nil end
+  local own = list[(tonumber(c) or 2) + 1]
+  if type(own) ~= 'table' or not M.WET_RANK[own[1]] then return own end
+  local best = own                -- (its own row while none is wetter: its own pavement temperature)
+  for i = 1, 5 do
+    local r = list[i]
+    local rk = type(r) == 'table' and M.WET_RANK[r[1]]
+    if rk and rk > M.WET_RANK[best[1]] then best = r end
+  end
+  return best
+end
+
 -- The road row the slots follow now: { road row, bridge row } of the class under the car, or the forced condition's.
 local function rows()
   if forced then
@@ -233,7 +275,8 @@ local function rows()
   end
   local road, deck = nil, nil
   if state and type(state.roads) == 'table' then
-    road, deck = state.roads[cls + 1], type(state.bridges) == 'table' and state.bridges[cls + 1] or nil
+    road = M.stableRow(state.roads, cls)
+    deck = type(state.bridges) == 'table' and M.stableRow(state.bridges, cls) or nil
   end
   if shown then
     road = M.mergeShown(road, shown)
@@ -421,10 +464,84 @@ function M.aiSpeedCap(id)
   return math.sqrt(2 * 9.81 * p.staticFrictionCoefMult * M.AI_PLAN_MIN_M)
 end
 
+-- Every vehicle's grip helpers (vehicle extensions, the user 2026-11-27): the ABS fix on snow and ice
+-- (beamngEarth_absFix: the stock 'realistic' ABS's speed estimate collapses on grip under ~0.3, see the calibration
+-- notes) and the wet speed loss on wet roads (beamngEarth_aquaplane setWet). Each vehicle gets the command at a change
+-- of the two flags, and again every VEH_RESEND_S (a reloaded or new car); with both off and nothing sent nothing runs.
+-- The vehicle side acts per tyre, by its contact (snow / ice, wet asphalt), so a dry tunnel floor or a gritted road
+-- under a snowy sky keeps the stock behaviour. Each machine's own cars only (BeamMP: MPVehicleGE.isOwn).
+M.ABS_FIX = true
+M.WET_SPEED = true
+M.VEH_RESEND_S = 10
+M.LOW_GRIP_TYPES = { SNOW = true, ICE = true }
+
+-- Pure: the flags { absFix, wet } for the road and deck rows and the open ground (snowstate ground row).
+function M.vehicleFlags(road, deck, ground)
+  local abs, wet = false, false
+  for _, r in ipairs({ road or false, deck or false }) do
+    local v = r and M.roadValues(r, 0)
+    if v then
+      if M.LOW_GRIP_TYPES[v[6]] then abs = true end
+      if M.WET_RANK[r[1]] and M.WET_RANK[r[1]] > 0 then wet = true end
+    end
+  end
+  if M.groundValues(ground, 0) then abs = true end        -- (snow on the open ground: its slot is 'SNOW')
+  return M.ABS_FIX and abs or false, M.WET_SPEED and wet or false
+end
+
+-- Pure: the vehicle command for the flags.
+function M.vehicleCommand(abs, wet)
+  return string.format("if %s or beamngEarth_absFix then extensions.load('beamngEarth_absFix') end "
+    .. "if beamngEarth_absFix then beamngEarth_absFix.set(%s) end "
+    .. "if %s or beamngEarth_aquaplane then extensions.load('beamngEarth_aquaplane') end "
+    .. "if beamngEarth_aquaplane and beamngEarth_aquaplane.setWet then beamngEarth_aquaplane.setWet(%s) end",
+    tostring(abs), tostring(abs), tostring(wet), tostring(wet))
+end
+
+local vehSent = {}            -- vehicle id -> { command, at }
+local function ownVehicle(id)
+  local mp = rawget(_G, 'MPVehicleGE')
+  if type(mp) == 'table' and type(mp.isOwn) == 'function' then
+    local ok, v = pcall(mp.isOwn, id)
+    return ok and v == true
+  end
+  return true
+end
+
+-- Send the flags to every own vehicle where they changed (or VEH_RESEND_S passed). Returns the count sent.
+function M.syncVehicles(now, off)
+  local abs, wet = false, false
+  if not off then
+    local road, deck = rows()
+    abs, wet = M.vehicleFlags(road, deck, (not forced) and state and state.ground or nil)
+  end
+  if not abs and not wet and next(vehSent) == nil then return 0 end
+  local cmd = M.vehicleCommand(abs, wet)
+  local seen, n = {}, 0
+  local all = rawget(_G, 'getAllVehicles')
+  for _, veh in ipairs(type(all) == 'function' and (all() or {}) or {}) do
+    local ok, id = pcall(veh.getID, veh)
+    if ok and id and ownVehicle(id) then
+      seen[id] = true
+      local s = vehSent[id]
+      if not s or s[1] ~= cmd or (now or 0) - s[2] >= M.VEH_RESEND_S then
+        pcall(veh.queueLuaCommand, veh, cmd)
+        vehSent[id] = { cmd, now or 0 }
+        n = n + 1
+      end
+    end
+  end
+  for id in pairs(vehSent) do if not seen[id] then vehSent[id] = nil end end
+  if not abs and not wet then vehSent = {} end       -- (all told: idle from here)
+  M.vehSends = (M.vehSends or 0) + n
+  return n
+end
+
 local function refreshReadout()
   local road, deck = rows()
   readoutText = M.composeReadout(road, deck, state and state.ground)
   if (state or forced or shown) and M._aggression then M._aggression(M.AI_MARGINS and M.speedFactor() < 0.9) end
+  M.syncVehicles(clock)
 end
 
 -- The other modules' hooks (only once winter runs): the AI's speed factor, the status bar's readout.
@@ -448,12 +565,51 @@ local function hook(on)
   local sp, sb = package.loaded['beamngEarth/speeding'], package.loaded['beamngEarth/statusbar']
   if sp then sp.winter = on and M or nil end
   if sb then sb.extra = on and M.readout or nil end
-  if not on then aggression(false) end
+  if not on then aggression(false) M.syncVehicles(clock, true) end
+end
+
+-- The place the states are for: a number that changes with the first state after a teleport (onTeleport: the
+-- server sends the destination's state after the new anchor, snow.py Tracker) and with one from more than PLACE_M
+-- away from the last one's site, not with the hourly states of one place (wetlook.lua: a new place's road wetness is
+-- shown at once, one place's changes over minutes).
+M.PLACE_M = 25000
+local place, placeAt, teleported = 0, nil, false
+function M.place() return place end
+
+-- core.lua: a teleport starts. The origin's state no longer holds (its wet road, its snow): the grip and the readout
+-- go back to stock (or the weather shown's) until the destination's state comes, which is then a new place (Codex on
+-- 17fb1d0e: a 5-25 km teleport's dry destination kept the origin's place and dried slowly from its wet road).
+function M.onTeleport()
+  teleported = true
+  if state == nil then return end
+  state = nil                     -- (W3's road materials keep their look until the destination's: winterroad.lua)
+  if shown or forced then
+    M.apply()                     -- (the weather shown's wet road or the forced condition stays)
+    refreshReadout()
+    return
+  end
+  M.restore()
+  readoutText = ''
+  hook(false)
+end
+
+-- Pure: is (lat, lon) more than m from at {lat, lon} (nil: yes)? Equirectangular, enough for tens of km.
+function M.farFrom(at, lat, lon, m)
+  lat, lon = tonumber(lat), tonumber(lon)
+  if not at or not lat or not lon then return true end
+  local k = 111320
+  local dx = (lon - at[2]) * k * math.cos(math.rad(0.5 * (lat + at[1])))
+  local dy = (lat - at[1]) * k
+  return dx * dx + dy * dy > m * m
 end
 
 -- core.lua: a snowstate from the server.
 function M.onState(msg)
   if type(msg) ~= 'table' or type(msg.roads) ~= 'table' then return end
+  if teleported or M.farFrom(placeAt, msg.lat, msg.lon, M.PLACE_M) then
+    place, teleported = place + 1, false
+    placeAt = (tonumber(msg.lat) and tonumber(msg.lon)) and { tonumber(msg.lat), tonumber(msg.lon) } or nil
+  end
   state, pendingSince = msg, nil
   hook(true)
   M.apply()
@@ -556,6 +712,7 @@ function M.reset()
   hook(false)
   state, forced, shown, pendingSince, readoutText = nil, nil, nil, nil, ''
   gmTable, gmProbe, cls, clsCand = nil, nil, 2, nil
+  placeAt = nil
 end
 
 function M._state() return state, cls, applied end     -- (tests)

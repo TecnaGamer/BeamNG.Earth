@@ -25,6 +25,12 @@
   }
  },
  "nested": {
+  "radio_setup.sources": ["fcc", "wikidata", "icecast", "wb", "radiogarden", "tunein", "iheart", "streamtheworld"],
+  "radio_ctl.tod": ["t", "y", "mo", "d", "u"],
+  "radio_ctl.ducks": ["flash", "t0", "depth"],
+  "radio_list_result.items": ["key", "f", "name", "city", "q", "src"],
+  "radio_state.presets": ["FM1", "FM2", "AM", "WB"],
+  "air_traffic_result.ac": ["h", "f", "t", "r", "c", "lat", "lon", "g", "ts", "ab", "ag", "gs", "trk", "tr", "vs", "vsg", "hdg", "mhdg", "sel", "o", "d", "dn"],
   "pose.cam": ["x", "y", "z", "fx", "fy", "fz", "fovDeg", "h"],
   "weather.cover": ["total", "low", "mid", "high"],
   "weather.wind": ["ms", "fromDeg", "gustMs"],
@@ -33,6 +39,51 @@
   "snow.snow": ["mode", "cover", "depth"]
  },
  "mod_to_server": {
+  "radio_setup": {
+   "fields": {
+    "on": {"type": "bool"},
+    "realism": {"type": "str", "optional": true},
+    "sources": {"type": "dict", "optional": true},
+    "band": {"type": "str", "optional": true},
+    "freq": {"type": "num", "optional": true}
+   }
+  },
+  "radio_ctl": {
+   "fields": {
+    "seq": {"type": "int"},
+    "power": {"type": "bool"},
+    "ign": {"type": "str"},
+    "inVeh": {"type": "bool"},
+    "tunnel": {"type": "bool"},
+    "quiet": {"type": "bool"},
+    "music": {"type": "num"},
+    "vol": {"type": "num"},
+    "tod": {"type": "dict", "optional": true},
+    "ducks": {"type": "list", "optional": true}
+   }
+  },
+  "radio_cmd": {
+   "fields": {
+    "id": {"type": "int"},
+    "cmd": {"type": "str"},
+    "arg": {"type": "num", "optional": true}
+   }
+  },
+  "radio_list": {
+   "fields": {
+    "id": {"type": "int"},
+    "band": {"type": "str"}
+   }
+  },
+  "air_traffic": {
+   "fields": {
+    "id": {"type": "int"},
+    "lat": {"type": "num"},
+    "lon": {"type": "num"},
+    "rangeNm": {"type": "num"},
+    "routes": {"type": "bool"}
+   }
+  },
   "debug_map": {
    "fields": {
     "id": {"type": "int"},
@@ -63,12 +114,16 @@
     "vegFlat": {"type": "bool", "optional": true, "doc": "the mod reads a vegetation tile as one flat array (veg_tile's data: {groups, stride, flat}; trees.lua)"},
     "geoTiles": {"type": "int", "optional": true, "doc": "the mod places geotiles itself (geotile.lua's zoom: 17): the server sends their content once, kept across rebases (geotiles.py, --geo-tiles on)"},
     "trafficVisuals": {"type": "int", "optional": true},
+    "roadPatch": {"type": "int", "optional": true, "doc": "version 1 supports local road patches and level materials"},
+    "cloudCtl": {"type": "int", "optional": true, "doc": "1: the mod has cloudctl.lua and applies the volumetric cloud settings the server names in hello.clouds"},
+    "deckPieces": {"type": "int", "optional": true, "doc": "version 1 accepts split bridge collision parts and their base and exact shape slots"},
     "roadGeo": {"type": "int", "optional": true, "doc": "... the road tiles too (roads.lua ROAD_GEO: content kept, a skin per anchor; roads.GeoTracker)"},
     "swapGen": {"type": "int", "optional": true, "doc": "... a generation swap's commit barrier (roads.lua swapCommit; earthd Connection.stale_swap)"},
     "farGeo": {"type": "int", "optional": true, "doc": "... and the far buildings, skyline and far bridges (roads.lua FAR_GEO: blockworker.far_geo)"},
     "farPack": {"type": "int", "optional": true, "doc": "far building packs past buildings.PACK_INNER_M (hello.farPack)"},
     "farHz": {"type": "int", "optional": true, "doc": "the horizon ring's tall buildings (bldhz.PROTO)"},
     "turbineGeo": {"type": "int", "optional": true, "doc": "mapped turbine landmarks reuse the geotile tracker, independently of buildings/roads"},
+    "plantGeo": {"type": "int", "optional": true, "doc": "power plant geotiles (plantstream.lua PROTOCOL; only with the Power plants setting on)"},
     "globalFar": {"type": "int", "optional": true, "doc": "... and the far field from level 3 up as global tiles (farfield.lua GLOBAL_FAR: select_global)"},
     "readySet": {"type": "int", "optional": true, "doc": "it takes a built block near its target (follow.preferReady: 'terrain_ready_set')"},
     "userPath": {"type": "str", "optional": true, "doc": "the game's own user folder (FS:getUserPath: Server.check_user_dir, GitHub #770)"},
@@ -249,6 +304,13 @@
    "doc": "BeamMP shared generation (peerwork.py, mpsession.lua): our world server serves our group; the players on our anchor ({id, host, port, code, weight} each). (Commented out 2026-10-27: shared world building is off.) roads (roads.py; additive): the mod removed its roads (switched off and on again): send them again",
    "fields": {}
   },
+  "far_missing": {
+   "doc": "the far_swap adds the mod never had when their group was due (farfield.lua groupReady; additive, 2026-11-28): forgotten as shown, sent again (earthd Connection.far_missing)",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "keys": {"type": ["list", "dict"]}
+   }
+  },
   "world_reset": {
    "doc": "the mod's level started again after another level in the same game: forget what was sent",
    "fields": {}
@@ -345,6 +407,21 @@
     "lat": {"type": "num", "optional": true},
     "lon": {"type": "num", "optional": true},
     "full": {"type": "bool", "optional": true, "doc": "the map's search box"}
+   }
+  },
+  "plants": {
+   "doc": "the world map's power plant layer (settings.uiPlants; powerplants.map_items)",
+   "fields": {
+    "id": {"type": "int"},
+    "lat": {"type": "num"},
+    "lon": {"type": "num"},
+    "r_km": {"type": "num"}
+   }
+  },
+  "plant_geo": {
+   "doc": "the Power plants setting turned on / off in play (core.setPowerPlants)",
+   "fields": {
+    "on": {"type": "bool"}
    }
   },
   "stations": {
@@ -457,6 +534,24 @@
     "cachedOnly": {"type": "bool", "doc": "only the cells on disk, a wide radius then allowed (places.py)"}
    }
   },
+  "towns": {
+   "doc": "the modding API's towns round a point (api.lua towns; placenames.py labels, the regions on disk only)",
+   "fields": {
+    "id": {"type": "int"},
+    "lat": {"type": "num"},
+    "lon": {"type": "num"},
+    "radius": {"type": "num", "optional": true},
+    "limit": {"type": "num", "optional": true}
+   }
+  },
+  "ground": {
+   "doc": "the modding API's ground heights past the terrain block (api.groundHeight 1.13, ground.lua's 16 m lattice corners; earthd ground: the DEM at a zoom set by each point's distance from the origin; a bad coordinate false for that point only)",
+   "fields": {
+    "id": {"type": "int"},
+    "anchorId": {"type": "int"},
+    "pts": {"type": "list", "doc": "[x, y, ...] in that anchor's frame, at most GROUND_POINTS_MAX points"}
+   }
+  },
   "map_focus": {
    "doc": "the 3D map flying: where the view will end (map3d.flyHint; earthd on_map_focus)",
    "fields": {
@@ -563,6 +658,51 @@
   }
  },
  "server_to_mod": {
+  "radio_state": {
+   "fields": {
+    "seq": {"type": "int"},
+    "on": {"type": "bool"},
+    "status": {"type": "str"},
+    "reason": {"type": "str", "optional": true},
+    "band": {"type": "str"},
+    "freq": {"type": "num"},
+    "key": {"type": "str", "optional": true},
+    "name": {"type": "str", "optional": true},
+    "city": {"type": "str", "optional": true},
+    "call": {"type": "str", "optional": true},
+    "rt": {"type": "str", "optional": true},
+    "q": {"type": "num"},
+    "stereo": {"type": "num"},
+    "present": {"type": "bool"},
+    "audio": {"type": "str"},
+    "scan": {"type": "bool"},
+    "msg": {"type": "str", "optional": true},
+    "cmdId": {"type": "int", "optional": true},
+    "presets": {"type": "dict", "optional": true},
+    "credit": {"type": "str", "optional": true}
+   }
+  },
+  "radio_list_result": {
+   "fields": {
+    "id": {"type": "int"},
+    "band": {"type": "str"},
+    "items": {"type": "list"}
+   }
+  },
+  "air_traffic_result": {
+   "fields": {
+    "id": {"type": "int"},
+    "ok": {"type": "bool"},
+    "src": {"type": "str", "optional": true},
+    "credit": {"type": "str", "optional": true},
+    "now": {"type": "num", "optional": true},
+    "srvNow": {"type": "num", "optional": true},
+    "rangeNm": {"type": "num", "optional": true},
+    "read": {"type": "int", "optional": true},
+    "ac": {"type": "list", "optional": true},
+    "error": {"type": "str", "optional": true}
+   }
+  },
   "debug_map_result": {
    "fields": {
     "id": {"type": "int"},
@@ -599,6 +739,13 @@
     "results": {"type": "list"},
     "error": {"type": "str", "optional": true},
     "text": {"type": "str", "optional": true, "doc": "geocode.py"}
+   }
+  },
+  "plants_result": {
+   "fields": {
+    "id": {"type": "int"},
+    "items": {"type": "list"},
+    "error": {"type": "str", "optional": true, "doc": "powerplants.py"}
    }
   },
   "stations_result": {
@@ -772,6 +919,24 @@
     "error": {"type": "str", "optional": true}
    }
   },
+  "ground_result": {
+   "doc": "... the modding API's ground heights: z in the same frame for each point (false: no elevation there; not null, which a JSON array may not keep in place)",
+   "fields": {
+    "id": {"type": "int"},
+    "anchorId": {"type": "int"},
+    "z": {"type": "list"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
+  "towns_result": {
+   "doc": "... the modding API's towns (placenames.labels rows [name, lat, lon, class, population, dist m], the largest first)",
+   "fields": {
+    "id": {"type": "int"},
+    "towns": {"type": "list"},
+    "complete": {"type": "bool"},
+    "error": {"type": "str", "optional": true}
+   }
+  },
   "globe": {
    "fields": {
     "anchorId": {"type": "int"},
@@ -812,6 +977,8 @@
   },
   "hello": {
    "fields": {
+    "airTrafficTest": {"type": "bool", "optional": true},
+    "radioTest": {"type": "str", "optional": true, "doc": "BNE_RADIO_TEST on or fixture for this session"},
     "cliffs": {"type": "dict", "optional": true},
     "runtimeProfiler": {"type": "int", "optional": true},
     "waterguard": {"type": "int", "optional": true},
@@ -841,11 +1008,14 @@
     "horizon": {"type": "bool", "optional": true, "doc": "v1.4 M1h: true with --horizon only"},
     "geoTiles": {"type": "int", "optional": true, "doc": "geotiles: the zoom of the tiles it sends (hello.geoTiles, --geo-tiles on)"},
     "trafficVisuals": {"type": "int", "optional": true, "doc": "visual roads, independent of the AI graph's physics window"},
+    "roadPatch": {"type": "int", "optional": true, "doc": "version 1 supports local road patches and level materials"},
+    "clouds": {"type": "bool", "optional": true, "doc": "only to a mod that sent hello.cloudCtl: the companion switch radar.clouds (cdn.json) is on"},
     "roadGeo": {"type": "int", "optional": true, "doc": "road tiles as geotiles (hello.roadGeo, the road processes on)"},
     "farGeo": {"type": "int", "optional": true, "doc": "far buildings / skyline / far bridges as geotiles (hello.farGeo)"},
     "farPack": {"type": "int", "optional": true, "doc": "... and the far buildings past PACK_INNER_M as packs (hello.farPack)"},
     "farHz": {"type": "int", "optional": true, "doc": "... and the horizon ring (hello.farHz, BNE_BLDHZ_DIR)"},
     "turbineGeo": {"type": "int", "optional": true, "doc": "mapped turbine geotiles (zoom 15; native stock shapes)"},
+    "plantGeo": {"type": "int", "optional": true, "doc": "power plant geotiles (zoom 11, earthd PLANT_GEO: build_plants_geo)"},
     "globalFar": {"type": "int", "optional": true, "doc": "far levels >= 3 as global tiles (hello.globalFar, --global-far)"},
     "deshadow": {"type": "str", "optional": true, "doc": "--deshadow lambert|full only (the settings page shows it)"},
     "colormatch": {"type": "str", "optional": true, "doc": "--colormatch s2 only (likewise)"},
@@ -854,7 +1024,8 @@
     "mapPort": {"type": "int", "optional": true, "doc": "the world map's tile endpoint on 127.0.0.1 (maptiles.py)"},
     "prewarm": {"type": "str", "optional": true, "doc": "the shape listing our shapes' materials (prewarm.py; with map data)"},
     "imageryCredits": {"type": "list", "optional": true, "doc": "the world map's credits for its view: [[credit, w, s, e, n] or [credit]] per imagery source, and the rest (weather, elevation); with imagery on only"},
-    "otherCredits": {"type": "str", "optional": true}
+    "otherCredits": {"type": "str", "optional": true},
+    "wetPacks": {"type": "dict", "optional": true, "doc": "the wet look's terrain packs ready per ground photo size: {size: [paved layers] or \"all\"} (terrainprefill; the mod keeps the others dry until they are; absent: no gate)"}
    }
   },
   "catchup": {
@@ -883,7 +1054,8 @@
     "px": {"type": "num", "nullable": true, "optional": true},
     "py": {"type": "num", "nullable": true, "optional": true, "doc": "the prepare_anchor's spot, echoed"},
     "fuelShapes": {"type": "list", "optional": true, "doc": "2026-10-23: the region's gas station shapes (--gas-stations)"},
-    "koppen": {"type": "int", "optional": true, "doc": "2026-11-26: the anchor's Koppen-Geiger class (climate.koppen_at, Beck et al. 1-30, 0 the sea): the trees' leaf cycle (seasonlook.climateFactor); left out when it cannot be read"}
+    "koppen": {"type": "int", "optional": true, "doc": "2026-11-26: the anchor's Koppen-Geiger class (climate.koppen_at, Beck et al. 1-30, 0 the sea): the trees' leaf cycle (seasonlook.climateFactor); left out when it cannot be read"},
+    "leaf": {"type": "dict", "optional": true, "doc": "2026-11-27: the place's leaf calendar (leafcycle.anchor_leaf, earthfast phenology 648): baretrees.lua gives each deciduous tree its dates by it; sent only with BNE_LEAF_CYCLE on"}
    }
   },
   "anchor_progress": {
@@ -927,7 +1099,7 @@
    "fields": {
     "anchorId": {"type": "int"},
     "gen": {"type": "int"},
-    "skins": {"type": "int"}
+    "skins": {"type": "int", "doc": "Total staged deliveries, including roads_stage_deck."}
    }
   },
   "swap_abort": {
@@ -1025,6 +1197,12 @@
     "credit": {"type": "str"}
    }
   },
+  "wet_packs": {
+   "doc": "the wet look's terrain packs now ready (earthd.wet_packs_msg; at a change, or at the next pose when one was missed): terrain.lua setWetReady",
+   "fields": {
+    "ready": {"type": "dict", "doc": "{ground photo size: [paved layers] or \"all\"}"}
+   }
+  },
   "gravity": {
    "doc": "real gravity at the player (gravity.py; additive, protocol 4): |g| in m/s^2 at (lat, lon, h m MSL)",
    "fields": {
@@ -1051,6 +1229,15 @@
     "thunderSets": {"type": "list", "optional": true, "doc": "the thunder sets the synth plays itself ('recorded': its grain bank, every thunder; 'generated': method B's strikes and closes it has ready, see readyThunders); for any other set the mod plays its own files"},
     "rainSets": {"type": "list", "optional": true, "doc": "the rain sets the synth can play ('generated_b': its Generated rain is method B's live engine, rainb_live.rs; 'recorded' only when its texture bank loaded)"},
     "readyThunders": {"type": "list", "optional": true, "doc": "[[id, d m], ...]: the thunders the synth has rendered and waiting (at most 24); the mod lets the synth play a generated strike / close only when its id is listed here with d within 15 % of the strike's (else it plays its file and sends the final with play = false)"}
+   }
+  },
+  "roadpatch": {
+   "doc": "Complete local mesh wetness snapshot for this connection's current road patch, negotiated by hello.roadPatch",
+   "fields": {
+    "v": {"type": "int"},
+    "steps": {"type": "int"},
+    "tiles": {"type": "dict"},
+    "field": {"type": "str"}
    }
   },
   "snowstate": {
@@ -1164,6 +1351,18 @@
     "swap": {"type": "int", "optional": true}
    }
   },
+  "roads_stage_deck": {
+   "doc": "Install a hidden exact deck with this generation. It counts toward swap_end.skins.",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "key": {"type": "str"},
+    "swap": {"type": "int"},
+    "path": {"type": "str"},
+    "h": {"type": "str", "optional": true},
+    "pos": {"type": "list", "optional": true},
+    "pivot": {"type": "num", "optional": true}
+   }
+  },
   "roads_exact": {
    "doc": "a road geotile's parts shown as their exact variant for an anchor ({what: shape}; false: the base shape again)",
    "fields": {
@@ -1240,6 +1439,24 @@
     "data": {"type": "dict", "optional": true},
     "frame": {"type": "list"},
     "pivot": {"type": "num"}
+   }
+  },
+  "plants_tile": {
+   "doc": "the power plants of a geotile (earthd build_plants_geo; plantstream.lua): plume sources, stand-ins, the generic kit",
+   "fields": {
+    "anchorId": {"type": "int"},
+    "key": {"type": "str"},
+    "path": {"type": "str"},
+    "n": {"type": "int"},
+    "data": {"type": "dict", "optional": true},
+    "frame": {"type": "list"},
+    "pivot": {"type": "num"}
+   }
+  },
+  "plants_drop": {
+   "fields": {
+    "anchorId": {"type": "int"},
+    "key": {"type": "str"}
    }
   },
   "turbines_drop": {

@@ -3257,6 +3257,10 @@ class OnBridgeOverWaterTest(unittest.TestCase):
         self.assertEqual(len(items), 2, "a bridge's own support stays")
 
 
+import genground  # noqa: E402
+
+
+@mock.patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class RoofPhotoTest(unittest.TestCase):
     """Roof colours from the aerial photo (RoofPhoto, native roof_photo_colours)."""
 

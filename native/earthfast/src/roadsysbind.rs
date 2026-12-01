@@ -2,12 +2,12 @@
 //! read's segment table (RoadsysSegments), asks for the tile's read list (roadsys_reads) until nothing is missing,
 //! then builds the tile's shadow product (roadsys_build); tools/widecorpus/checks.py's audit (roadsys_audit) runs the
 //! same M0 checks the CLI does. All maths in native/roadsys (no platform maths, no FMA, BTreeMap only).
-use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
-use pyo3::exceptions::PyValueError;
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
+use pyo3::exceptions::{PyOSError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyBytes;
 use roadsys::io::{Place, Seg, Style};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The segments of a read, deduplicated (one copy per segment: the one with the most points, ties by the smaller
 /// cell name, as roadshape.SegmentWindow chooses) and with each road split into lane sections taken either whole
@@ -194,12 +194,15 @@ fn opts_of(segs: &RoadsysSegments, cut: (f64, f64)) -> roadsys::net::Opts { road
 /// must be read, [delivered, full, program, profile] stroke counts, cpu s).
 #[pyfunction]
 /// field: the tile's profiles come from the profile squares (roadsys_build's field): no vertical component is read.
-#[pyo3(signature = (segs, bbox, cut = (4000.0, 2000.0), field = false))]
-pub fn roadsys_reads(py: Python<'_>, segs: PyRef<'_, RoadsysSegments>, bbox: [f64; 4], cut: (f64, f64), field: bool)
+/// features: limit the roots of the dependency walk to the named source features.
+#[pyo3(signature = (segs, bbox, cut = (4000.0, 2000.0), field = false, features = None))]
+pub fn roadsys_reads(py: Python<'_>, segs: PyRef<'_, RoadsysSegments>, bbox: [f64; 4], cut: (f64, f64), field: bool,
+                     features: Option<Vec<String>>)
                      -> (Vec<[f64; 4]>, Vec<String>, [usize; 4], f64) {
     let place = &segs.place;
     let o = opts_of(&segs, cut);
-    let r = py.detach(|| roadsys::product::reads_f(place, bbox, o, field));
+    let features = features.map(|v| v.into_iter().collect::<BTreeSet<_>>());
+    let r = py.detach(|| roadsys::product::reads_for_features(place, bbox, o, field, features.as_ref()));
     (r.boxes, r.fids, r.counts, r.cpu)
 }
 
@@ -302,15 +305,37 @@ impl RoadsysSquare {
         Ok(out)
     }
 
-    /// (636, T1) per line of pins(), in its order: (the weight with the tunnel fade, the lows without the record's mouths:
-    /// the line as a tunnel left off the record has it; the nearest tunnel range on its stroke: its map feature ("" none),
-    /// the distance along to it, its nearest end (x, y)).
+    /// (637, T1 r5) per line of pins(), in its order, what roadsys_pins_legacy needs to leave any of its stroke's tunnels
+    /// off the record, each on its own: (the weight before any tunnel fade, the distance along to the nearest low that
+    /// is not a record mouth (inf: none), the stroke's hand-over reach, [(each tunnel range on the stroke: its map
+    /// feature, the distance along from the line to it, the line's nearest end of it (x, y), per point the distance
+    /// along to the range, to its record mouths (inf: none))]). Empty lists without the record.
     #[allow(clippy::type_complexity)]
-    fn tunnel_pins<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, String, f64, (f64, f64))> {
+    fn tunnel_lines<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, f64,
+                                                         Vec<(String, f64, (f64, f64), Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>)> {
         roadsys::square::pins(&self.sq).into_iter()
-            .map(|p| (PyArray1::from_vec(py, p.w_leg), PyArray1::from_vec(py, p.low_leg), p.tfeat, p.tdist, (p.tp[0], p.tp[1])))
+            .map(|p| (PyArray1::from_vec(py, p.wf), PyArray1::from_vec(py, p.dbase), p.hand_m,
+                      p.tuns.into_iter().map(|u| (u.feat, u.dist, (u.p[0], u.p[1]), PyArray1::from_vec(py, u.dt), PyArray1::from_vec(py, u.dm))).collect()))
             .collect()
     }
+}
+
+/// (637, T1 r5) A pin line's (weight, low) with the tunnels flagged in legacy left off the record, each tunnel on its
+/// own (roadsys square.rs legacy_weights; the arrays from RoadsysSquare.tunnel_lines, cut alike).
+#[pyfunction]
+#[allow(clippy::type_complexity)]
+pub fn roadsys_pins_legacy<'py>(py: Python<'py>, wf: PyReadonlyArray1<'py, f64>, dbase: PyReadonlyArray1<'py, f64>, hand_m: f64,
+                                dts: Vec<PyReadonlyArray1<'py, f64>>, dms: Vec<PyReadonlyArray1<'py, f64>>, legacy: Vec<bool>)
+                                -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    let (wf, dbase) = (wf.as_slice()?, dbase.as_slice()?);
+    let dts: Vec<&[f64]> = dts.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
+    let dms: Vec<&[f64]> = dms.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
+    if dbase.len() != wf.len() || dts.len() != legacy.len() || dms.len() != legacy.len()
+        || dts.iter().chain(dms.iter()).any(|a| a.len() != wf.len()) {
+        return Err(PyValueError::new_err("roadsys_pins_legacy: inconsistent lengths"));
+    }
+    let (w, low) = roadsys::square::legacy_weights(wf, dbase, hand_m, &dts, &dms, &legacy);
+    Ok((PyArray1::from_vec(py, w), PyArray1::from_vec(py, low)))
 }
 
 /// The square's window (its read box in the region frame) and the squares whose weight reaches a box.
@@ -440,6 +465,49 @@ pub fn roadsys_end_lifts<'py>(py: Python<'py>, parts: Vec<(PyReadonlyArray2<'py,
     Ok(got.into_iter().map(|v| PyArray1::from_vec(py, v)).collect())
 }
 
+/// (643, M5 round 8) The ends a short chain keeps at its profile's heights (native/roadsys endmatch.rs kept_ends): parts
+/// [(points (n, 2), heights (n,))], ends [(ground past its first end, past its last end)], runs [(m its approach is free
+/// there, ...)] (NaN: not read), grades, speeds (m/s; per part: its class's), prm (short_m, dz_m, ramp_min_m, clear_m, ride_a) -> per part
+/// (ramp m at its first end, the lift still made there, ramp m at its last end, lift there), NaN where not kept.
+#[pyfunction]
+pub fn roadsys_kept_ends(parts: Vec<(PyReadonlyArray2<'_, f64>, PyReadonlyArray1<'_, f64>)>, ends: Vec<(f64, f64)>,
+                         runs: Vec<(f64, f64)>, grades: Vec<f64>, speeds: Vec<f64>, prm: (f64, f64, f64, f64, f64)) -> PyResult<Vec<(f64, f64, f64, f64)>> {
+    if ends.len() != parts.len() || runs.len() != parts.len() || grades.len() != parts.len() || speeds.len() != parts.len() {
+        return Err(PyValueError::new_err("roadsys_kept_ends: one ends pair, run pair, grade and speed per part"));
+    }
+    let mut pp = Vec::with_capacity(parts.len());
+    for (p, z) in &parts {
+        let (p, z) = (p.as_array(), z.as_slice()?);
+        if p.ncols() != 2 || p.nrows() != z.len() { return Err(PyValueError::new_err("roadsys_kept_ends: inconsistent part")); }
+        pp.push(((0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect::<Vec<_>>(), z.to_vec()));
+    }
+    let k = roadsys::endmatch::KeepPrm { short_m: prm.0, dz_m: prm.1, ramp_min_m: prm.2, clear_m: prm.3, ride_a: prm.4 };
+    Ok(roadsys::endmatch::kept_ends(&pp, &ends, &runs, &grades, &speeds, &k).into_iter().map(|v| (v[0], v[1], v[2], v[3])).collect())
+}
+
+/// (643, M5 round 8) A deck end's approach (native/roadsys endmatch.rs approach_run): lines [(points (n, 2), [(arc m,
+/// node id)], [arc m of a structure's boundary])], the walk's line, arc, direction and reach -> (m free, points (k, 2)).
+#[pyfunction]
+pub fn roadsys_approach_run<'py>(py: Python<'py>, lines: Vec<(PyReadonlyArray2<'py, f64>, Vec<(f64, u64)>, Vec<f64>)>,
+                                 li: usize, s0: f64, fwd: bool, max_m: f64) -> PyResult<(f64, Bound<'py, PyArray2<f64>>)> {
+    let mut ll = Vec::with_capacity(lines.len());
+    for (p, nodes, stops) in &lines {
+        let p = p.as_array();
+        if p.ncols() != 2 { return Err(PyValueError::new_err("roadsys_approach_run: points of 2 columns")); }
+        ll.push(roadsys::endmatch::RunLine { pts: (0..p.nrows()).map(|i| [p[[i, 0]], p[[i, 1]]]).collect(), nodes: nodes.clone(), stops: stops.clone() });
+    }
+    let (run, pts) = py.detach(|| roadsys::endmatch::approach_run(&ll, li, s0, fwd, max_m));
+    let n = pts.len();
+    let flat: Vec<f64> = pts.into_iter().flatten().collect();
+    Ok((run, numpy::ndarray::Array2::from_shape_vec((n, 2), flat).unwrap().into_pyarray(py)))
+}
+
+/// (643, M5 round 8) A kept end's approach ramp (native/roadsys endmatch.rs ramp_dz): the change at arcs s.
+#[pyfunction]
+pub fn roadsys_ramp_dz<'py>(py: Python<'py>, s: PyReadonlyArray1<'py, f64>, dz0: f64, ramp: f64) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    Ok(PyArray1::from_vec(py, roadsys::endmatch::ramp_dz(s.as_slice()?, dz0, ramp)))
+}
+
 /// (M3) The floors the squares hold over other roads inside a box: [(x, y, map feature)] (square.rs floor_points),
 /// each square's own, in square then stroke order (duplicates between squares kept: the caller matches by distance).
 #[pyfunction]
@@ -481,6 +549,7 @@ fn lines2(name: &str, v: &[(PyReadonlyArray2<'_, f64>, f64)]) -> PyResult<Vec<ro
 #[pyclass(frozen)]
 #[allow(clippy::type_complexity)]
 pub struct RoadsysEnds { ends: roadsys::handover::Ends,
+                         input_digest: std::sync::OnceLock<[u8; 32]>,
                          src: (Vec<roadsys::handover::Part>, Vec<roadsys::handover::Part>, Vec<Vec<[f64; 2]>>, Option<roadsys::handover::SkewIn>) }
 
 #[pymethods]
@@ -519,7 +588,16 @@ impl RoadsysEnds {
             }
         };
         let ends = roadsys::handover::Ends::build(&b, g.clone(), &t, s, sk.as_ref());
-        Ok(RoadsysEnds { ends, src: (b, g, t, sk) })
+        Ok(RoadsysEnds { ends, src: (b, g, t, sk), input_digest: Default::default() })
+    }
+    /// SHA-256 of the hand-over's replay inputs, including crossings, inventory and square-end flags.
+    fn input_digest<'py>(&self, py: Python<'py>) -> Bound<'py, PyBytes> {
+        use sha2::{Digest, Sha256};
+        let digest = self.input_digest.get_or_init(|| {
+            let (b, g, t, sk) = &self.src;
+            Sha256::digest(roadsys::ceil::encode_input(b, g, t, self.ends.s, sk.as_ref(), &[], &[])).into()
+        });
+        PyBytes::new(py, digest)
     }
     fn count(&self) -> usize { self.ends.ends.len() }
     /// (627) [(x, y, dx, dy)] of the skewed ends: the end's point and its end line (unit, to the left of the way in).
@@ -528,6 +606,10 @@ impl RoadsysEnds {
     }
     /// [(x, y)] of each end's point (tests, probes).
     fn points(&self) -> Vec<(f64, f64)> { self.ends.ends.iter().map(|e| (e.p[0], e.p[1])).collect() }
+    /// (666) [bool] per point (x[i], y[i]): within some end's seat band (handover.rs in_seat_band).
+    fn seat_band(&self, x: Vec<f64>, y: Vec<f64>) -> Vec<bool> {
+        x.iter().zip(y.iter()).map(|(&a, &b)| self.ends.in_seat_band([a, b])).collect()
+    }
     fn boxes(&self, grow: f64) -> Vec<[f64; 4]> { self.ends.boxes(grow) }
     /// (630) The under-deck ceiling of decks round these ends (RoadsysCeil).
     fn ceil(&self, decks: Vec<(PyReadonlyArray2<'_, f64>, f64, f64)>, rails: Vec<PyReadonlyArray2<'_, f64>>) -> PyResult<RoadsysCeil> {
@@ -580,7 +662,8 @@ impl RoadsysCeil {
 }
 
 fn zone_args(p: &PyReadonlyArray2<'_, f64>, uv: &PyReadonlyArray2<'_, f64>, t: &PyReadonlyArray2<'_, i64>, m: &PyReadonlyArray1<'_, i64>,
-             i0: i64, j0: i64, s: f64, z: &PyReadonlyArray2<'_, f64>, drop: &PyReadonlyArray2<'_, f64>, tile_uv: f64)
+             i0: i64, j0: i64, s: f64, z: &PyReadonlyArray2<'_, f64>, drop: &PyReadonlyArray2<'_, f64>, tile_uv: f64,
+             zpre: Option<&PyReadonlyArray2<'_, f64>>)
              -> PyResult<(roadsys::handover::Soup, roadsys::handover::Grid)> {
     let (pa, ua, ta, ma, za, da) = (p.as_array(), uv.as_array(), t.as_array(), m.as_slice()?, z.as_array(), drop.as_array());
     if pa.ncols() != 3 || ua.ncols() != 2 || ua.nrows() != pa.nrows() || ta.ncols() != 3 || ta.nrows() != ma.len()
@@ -597,36 +680,91 @@ fn zone_args(p: &PyReadonlyArray2<'_, f64>, uv: &PyReadonlyArray2<'_, f64>, t: &
         soup.m.push(ma[k] as u32);
     }
     let (ny, nx) = za.dim();
-    let mut g = roadsys::handover::Grid { i0, j0, nx, ny, s, z: Vec::with_capacity(nx * ny), drop: Vec::with_capacity(nx * ny) };
+    let mut g = roadsys::handover::Grid { i0, j0, nx, ny, s, z: Vec::with_capacity(nx * ny), drop: Vec::with_capacity(nx * ny),
+                                          pre: Vec::new() };
     for b in 0..ny { for a in 0..nx { g.z.push(za[[b, a]]); g.drop.push(da[[b, a]]); } }
+    // (666: the unseated lattice, quantised by the caller as the terrain is: Grid::pre's for a seated node)
+    if let Some(zp) = zpre {
+        let pa = zp.as_array();
+        if pa.dim() != za.dim() { return Err(PyValueError::new_err("roadsys_handover_zone: zpre's shape is not z's")); }
+        for b in 0..ny { for a in 0..nx { g.pre.push(pa[[b, a]]); } }
+    }
     Ok((soup, g))
+}
+
+/// (671) End windows that share a hand-over grid.
+#[pyfunction]
+fn roadsys_end_groups(py: Python<'_>, boxes: Vec<[f64; 4]>, square: f64) -> Vec<Vec<usize>> {
+    py.detach(|| roadsys::handover::end_groups(&boxes, square))
 }
 
 /// (M3) roadsys_handover_zone's whole input as one file's bytes (native/roadsys handover.rs encode_input: the CLI's
 /// `roadsys handover IN` runs it again, on Linux and on Windows, for the byte comparison).
 #[pyfunction]
+#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, zpre=None))]
 #[allow(clippy::too_many_arguments)]
 pub fn roadsys_handover_input<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                                    t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64, s: f64,
-                                   z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64) -> PyResult<Bound<'py, PyBytes>> {
-    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv)?;
+                                   z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64,
+                                   zpre: Option<PyReadonlyArray2<'py, f64>>) -> PyResult<Bound<'py, PyBytes>> {
+    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv, zpre.as_ref())?;
     let (b, gr, tu, sk) = &ends.src;
     Ok(PyBytes::new(py, &roadsys::handover::encode_input(b, gr, tu, &soup, top, &g, tile_uv, sk.as_ref())))
+}
+
+/// (666) The abutment's seat as the hand-over decides it (handover.rs seat_plan): on the UNSEATED lattice (z, drop:
+/// the anchor's terrain lattice from node (i0, j0) at square s, quantised as the terrain is, and its lowering) and the
+/// drawn deck (positions (n, 3), triangles (m, 3), their materials (m,), the top's material), the lattice nodes the
+/// terrain is raised at and the heights it is raised to: [(i, j, z)] in node order; and the drawn tops it decided by
+/// at every node it read ([(i, j, top or NaN)]: roadsys_handover_zone's tops=, so the mesh decides by them).
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+pub fn roadsys_seat_plan<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>,
+                              t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64,
+                              s: f64, z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>)
+                              -> PyResult<(Vec<(i64, i64, f64)>, Vec<(i64, i64, f64)>)> {
+    let n = p.as_array().nrows();
+    let uv = numpy::PyArray2::<f64>::zeros(py, [n, 2], false).readonly();
+    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, 1.0, None)?;
+    let e = &ends.ends;
+    let (plan, tops) = py.detach(move || roadsys::handover::seat_plan(&soup, top, e, &g));
+    Ok((plan.into_iter().map(|((i, j), zz)| (i, j, zz)).collect(),
+        tops.into_iter().map(|((i, j), zz)| (i, j, zz.unwrap_or(f64::NAN))).collect()))
 }
 
 /// (M3) A deck's shape rebuilt round its ground ends on one anchor's terrain lattice (handover.rs zone): positions
 /// (n, 3) and uvs (n, 2) in the anchor's world, triangles (m, 3), their materials (m,), the top's material; the lattice
 /// from node (i0, j0) at square s, its quantised heights z and drops (ny, nx); tile_uv m per texture repeat of the
 /// zone's polygons. Returns (positions, uvs, triangles, materials, stats JSON).
+/// (654) ref_tops (k, 9: three points a face) and own (the tile's quad, [[x, y]; 4]): handover.rs ZoneRef, the
+/// underwater boxes' mouths (a tile's piece of a floor slab handed over as the whole slab is).
 #[pyfunction]
+#[pyo3(signature = (ends, p, uv, t, m, top, i0, j0, s, z, drop, tile_uv, ref_tops=None, own=None, *, zpre=None, tops=None))]
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>, p: PyReadonlyArray2<'py, f64>, uv: PyReadonlyArray2<'py, f64>,
                                   t: PyReadonlyArray2<'py, i64>, m: PyReadonlyArray1<'py, i64>, top: u32, i0: i64, j0: i64, s: f64,
-                                  z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64)
+                                  z: PyReadonlyArray2<'py, f64>, drop: PyReadonlyArray2<'py, f64>, tile_uv: f64,
+                                  ref_tops: Option<PyReadonlyArray2<'py, f64>>, own: Option<[[f64; 2]; 4]>,
+                                  zpre: Option<PyReadonlyArray2<'py, f64>>, tops: Option<Vec<(i64, i64, f64)>>)
                                   -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, String)> {
-    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv)?;
+    let (soup, g) = zone_args(&p, &uv, &t, &m, i0, j0, s, &z, &drop, tile_uv, zpre.as_ref())?;
     let e = &ends.ends;
-    let (out, st) = py.detach(move || roadsys::handover::zone(&soup, top, e, &g, tile_uv));
+    // (666: the seat plan's own tops: the mesh decides by them, roadsys_seat_plan's)
+    let tm: Option<roadsys::handover::Tops> = tops.map(|v| v.into_iter().map(|(i, j, zz)| ((i, j), if zz.is_finite() { Some(zz) } else { None })).collect());
+    let zr = if ref_tops.is_some() || own.is_some() {
+        let mut tops = Vec::new();
+        if let Some(r) = &ref_tops {
+            let a = r.as_array();
+            if a.ncols() != 9 { return Err(PyValueError::new_err("roadsys_handover_zone: ref_tops must be (k, 9)")); }
+            for k in 0..a.nrows() {
+                if (0..9).any(|c| !a[[k, c]].is_finite()) { continue; }
+                let f = |c: usize| [a[[k, 3 * c]], a[[k, 3 * c + 1]], a[[k, 3 * c + 2]]];
+                tops.push([f(0), f(1), f(2)]);
+            }
+        }
+        Some(roadsys::handover::ZoneRef { tops, own })
+    } else { None };
+    let (out, st) = py.detach(move || roadsys::handover::zone_ref_tops(&soup, top, e, &g, tile_uv, zr.as_ref(), tm.as_ref()));
     let np_ = out.p.len();
     let mut pp = numpy::ndarray::Array2::<f64>::zeros((np_, 3));
     let mut uu = numpy::ndarray::Array2::<f64>::zeros((np_, 2));
@@ -650,11 +788,12 @@ pub fn roadsys_handover_zone<'py>(py: Python<'py>, ends: PyRef<'py, RoadsysEnds>
 #[pyfunction]
 /// dump: a file to write the build's whole input to (deck::encode_input), for `roadsys decks` on another platform.
 /// skews (627): [(x, y, dx, dy)] the skewed structure ends (RoadsysEnds.skews in the tile's frame): their end rows.
-#[pyo3(signature = (segs, quad, ground, lines, cut = (4000.0, 2000.0), boxes = None, dump = None, skews = None))]
+/// skew_query (670): resolve the match boxes of the laid-out structure ends in their owning map cells.
+#[pyo3(signature = (segs, quad, ground, lines, cut = (4000.0, 2000.0), boxes = None, dump = None, skews = None, skew_query = None))]
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, quad: [[f64; 2]; 4], ground: Bound<'py, PyAny>,
                           lines: Vec<(String, PyReadonlyArray2<'py, f64>)>, cut: (f64, f64), boxes: Option<Vec<[f64; 4]>>,
-                          dump: Option<String>, skews: Option<Vec<(f64, f64, f64, f64)>>)
+                          dump: Option<String>, skews: Option<Vec<[f64; 4]>>, skew_query: Option<Py<PyAny>>)
                           -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray1<i64>>,
                                        Bound<'py, PyArray1<f64>>, Vec<String>, Vec<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<f64>>, bool, i64)>,
                                        Bound<'py, PyArray2<f64>>, Bound<'py, PyArray2<i64>>, Bound<'py, PyArray1<i64>>, Vec<String>, String)> {
@@ -687,9 +826,21 @@ pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, qu
         })
     };
     let op = opts_of(&segs, cut);
-    let sk: Vec<[f64; 4]> = skews.unwrap_or_default().into_iter().map(|(a, b, c, d)| [a, b, c, d]).collect();
-    if sk.iter().any(|q| q.iter().any(|v| !v.is_finite())) { return Err(PyValueError::new_err("roadsys_decks: skews must be finite")); }
-    let o = py.detach(|| roadsys::deck::build_skewed(place, quad, &g_of, &dl, op, &sk));
+    let mut sk = skews.unwrap_or_default();
+    let o = py.detach(|| {
+        let sk = &mut sk;
+        roadsys::deck::build_with_skews(place, quad, &g_of, &dl, op, move |net| {
+            if let Some(query) = skew_query {
+                let boxes = roadsys::deck::skew_boxes(net, &quad);
+                let rows: Option<Vec<[f64; 4]>> = Python::attach(|py| query.call1(py, (boxes,))?.extract(py))?;
+                *sk = rows.ok_or_else(|| PyOSError::new_err("deck skew inputs unavailable"))?;
+            }
+            if sk.iter().flatten().any(|v| !v.is_finite()) {
+                return Err(PyValueError::new_err("roadsys_decks: skews must be finite"));
+            }
+            Ok(sk.as_slice())
+        })
+    })?;
     if let Some(e) = err.lock().unwrap().take() { return Err(e); }
     if let Some(path) = dump {
         let b = roadsys::deck::encode_input_skewed(place, quad, cut, &asked.lock().unwrap(), &dl, op.areas, &sk);
@@ -708,6 +859,11 @@ pub fn roadsys_decks<'py>(py: Python<'py>, segs: PyRef<'py, RoadsysSegments>, qu
         PyArray1::from_vec(py, o.depth.clone()), o.feats.clone(), runs,
         PyArray2::from_owned_array(py, a3(&o.mv)), PyArray2::from_owned_array(py, t3(&o.mt)),
         PyArray1::from_vec(py, o.mc.iter().map(|&k| k as i64).collect()), o.fallback.clone(), o.json.clone()))
+}
+
+#[pyfunction]
+pub fn roadsys_ceil_covered_box(query: [f64; 4], bounds: Vec<[f64; 4]>, pad: f64) -> Option<[f64; 4]> {
+    roadsys::ceil::covered_box(query, &bounds, pad)
 }
 
 /// (610, BNE_ROADSYS_XSEC) the half extent (m from its mapped line) of one segment's carriageway with its
@@ -742,17 +898,24 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<RoadsysSquare>()?;
     m.add_function(wrap_pyfunction!(roadsys_square_window, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_squares_of_box, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_pins_legacy, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_square, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_deck_depth, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_end_lifts, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_kept_ends, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_approach_run, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_ramp_dz, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_floor_points, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_xsec_half_extent, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_ceil_covered_box, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_clear, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_audit, m)?)?;
     m.add_class::<RoadsysEnds>()?;
     m.add_class::<RoadsysCeil>()?;
+    m.add_function(wrap_pyfunction!(roadsys_end_groups, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_handover_zone, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_seat_plan, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_handover_input, m)?)?;
     Ok(())
 }

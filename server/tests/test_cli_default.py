@@ -195,6 +195,8 @@ class CliDefaultTest(unittest.TestCase):
         # (the telemetry choice's region defaults and consent version: TELEMETRY.md; the region from this machine)
         self.assertIn(got["hello"].pop("privacyRegion"), ("neutral", "perf_off", "all"))
         self.assertEqual(got["hello"].pop("telemetryConsent"), 3)
+        # (2026-11-28: the wet look's terrain packs ready per photo size, terrainprefill; M1 had no gate)
+        got["hello"].pop("wetPacks", None)
         # (2026-11-18: the map data's release, the build's own without a supervisor: overturepick.py)
         import overturepick
         self.assertEqual(got["hello"].pop("overtureRelease"), overturepick.RELEASE)

@@ -235,7 +235,8 @@ class PipelineTest(unittest.TestCase):
     def test_worker_cache_separates_profiles_and_forwards_them(self):
         import blockworker
         keys, forwarded = [], []
-        def revisit(kind, key, aid, tx, ty, out, vfs, name, build, extra, result, where=None):
+        def revisit(kind, key, aid, tx, ty, out, vfs, name, build, extra, result, where=None, files_of=None,
+                    cacheable=True):
             keys.append(key)
             return build()
         def build(*args, **kwargs):         # (kwargs: the German junction signs' de_junctions and the town signs'

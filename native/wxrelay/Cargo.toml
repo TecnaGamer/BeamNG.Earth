@@ -1,0 +1,22 @@
+[package]
+name = "wxrelay"
+version = "0.1.0"
+edition = "2021"
+description = "Offline NOAA MRMS GRIB2 replay and BeamNG.Earth radar r1 writer"
+license = "MIT"
+
+[dependencies]
+ed25519-dalek = "=2.2.0"
+flate2 = "=1.1.10"
+getrandom = "=0.2.17"
+png = "=0.17.16"
+serde_json = "=1.0.154"
+sha2 = "=0.10.9"
+tempfile = "=3.27.0"
+zeroize = "=1.9.2"
+zstd = { version = "=0.13.4", default-features = false }
+# Cargo.lock pins libzstd 1.5.7. Keep the C source version fixed for byte replays.
+zstd-sys = { version = "=2.1.2", default-features = false }
+
+[target.'cfg(unix)'.dependencies]
+libc = "=0.2.191"

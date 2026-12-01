@@ -148,7 +148,10 @@ tiles prebuilt ahead along the velocity vector.
 Physics geometry always comes from open data:
 - **Elevation:** Mapterhorn (open, Terrarium WebP, z12 global, up to z18 where
   national lidar exists), with AWS Terrain Tiles as fallback. Above ±85° use
-  Copernicus GLO-30, because the Mercator sources stop there.
+  Copernicus GLO-30, because the Mercator sources stop there. Mapterhorn packs and
+  regional archives populate `dem/mapterhorn/<release>/`. The decoded mirror
+  also includes the release. On demand the live tile endpoint can supply
+  temporary heights in memory. Builds that use them are retried.
 - **Imagery:** Sentinel-2 far away (the project's packs of ESA WorldCover's 2021
   composite, CC BY 4.0; EOX Sentinel-2 cloudless 2016, CC BY, at sea and as the
   fallback; EOX's 2018+ mosaics are CC BY-NC-SA and not used), NAIP or
@@ -724,7 +727,21 @@ in 2026-10-10-weather-probe-results.md.
   (roadwear.rs: sags of the centre line's profile, kerb gutters, worn wheel paths; seeded per road) -> chunks marked
   `puddle` that `roadmesh.build` leaves out of the road mesh; the geotile skin draws them as its own `puddle` part
   (`bne_puddle`: alpha-tested depth atlas `bne_puddle_o`, roughness 0.06, sky-grey), hidden while dry (`roads.setPuddles`), its
-  alphaRef stepped by wetness (`wetlook.puddleStep`). Grip (setting `weatherWetGrip`, weather.lua `WET_GRIP`):
+  alphaRef stepped by wetness (`wetlook.puddleStep`). The new puddle look (puddle plan R1, setting `weatherPuddleLook`,
+  default off, `wetlook.v2`): `wetstate.lua` owns one integer wet state (film w per mille, lagged flow i um/h, standing
+  water h in 1/120 um) stepped on 30 s ticks of the UTC clock (`os.time`), adds and floor divisions only (the same on
+  every CPU, any frame rate); inputs the weather SHOWN (weather.lua `wetInputs`, at wetlook's 2 s checks): liquid rain
+  (none at or below 0 C), ET0 (`et0Umh` from the server, else by code). Seeds: real weather from the server's 24 h
+  `hist` (weather.py with `BNE_PUDDLES=v2`: hourly rain + showers and ET0 as integer um, the same Open-Meteo request
+  with past_hours), again only after a 25 km move; presets their steady state (soaked; a steady state stays, so
+  late joiners of a server preset agree); BeamMP `real-host` clients the host's snapshot `wet` {t, w, i, h} on the
+  relayed message (mpsession.sendHostWeather; sanitized by weather.sanitizeMsg and the plugin's G.weatherMsg), caught
+  up with that message's rain. The wet look's level and the grip come from w; the puddles' 12 fill steps from h
+  (`H_STEPS_UM`, 0.3 to 9 mm), at most one step a check, none under W1's packed snow or ice; the puddle material becomes a smooth lit
+  sky-grey (a dark base read as black holes: the engine's reflections do not reach that alpha-tested material, R1
+  broker shots) and the level's environment map a normalized sky cubemap while wet (`wetsky.materials.json`, `bne_wetsky_<overcast|clear>_<city|open>`,
+  tools/make_wet_cubemaps.py; the horizon by 8 level rays round the camera every 10 s); its own values back when off.
+  With it on, `aquaplane.coverCheck`: no rain film under `ambience.shelterAt` cover. Grip (setting `weatherWetGrip`, weather.lua `WET_GRIP`):
   `wetlook.gripCond` (the own rain model as dry / damp / wet, with hysteresis) -> `winter.setShown` at changes only:
   winter.lua (loaded by it when no snowstate came; core's once-a-second `update` runs whichever loaded it) retunes the
   same ground models with its slots, the road row the wetter of the snowstate's and the shown one (`winter.mergeShown`;
@@ -737,8 +754,15 @@ in 2026-10-10-weather-probe-results.md.
   smoothed over 60 s), only when the list changes (or every 3 s); the vehicle extension `beamngEarth_aquaplane`
   looks each tyre's contact point up (the atlas's pool: depth = DMAX per row x (alpha - ref)), takes the Horne /
   Gallaway hydroplaning speed (6.35 sqrt(kPa) km/h, x (20 mm / depth)^0.06) and scales its tread nodes' friction
-  (`obj:setNodeFrictionSlidingCoefs`, the stock deflation's call) by 1 - w(depth) (1 - max(0.1, 1 - (v / vp)^2)),
-  quantised to 0.05 and written at changes only; a deflated tyre is left alone. Drops never collide (doCollision off); `shelterCheck` fades
+  (`obj:setNodeFrictionSlidingCoefs`, the stock deflation's call) by 1 - w(depth) (1 - max(0.1, 1 - (v / vp)^2))
+  (w 0 at 1 mm, the wet slot's own tyre-test water, to 1 at 3 mm),
+  quantised to 0.05 and written at changes only; a deflated tyre is left alone. A tyre in the track of one ahead meets
+  half its water; on a wet road (winter.lua `syncVehicles` -> `setWet`, every own vehicle) tyres on the wet asphalt type
+  lose grip with speed above 30 mph (the IFI model, Sp 77 km/h: static by the ~15 % ABS slip, sliding by the speed).
+  On snow and ice `beamngEarth_absFix` (every own vehicle, the same sync) wraps each wheel's ABS brake function through
+  the stock `wheels.setWheelBrakeUpdate`: while a tyre's contact is SNOW or ICE and the brake is on, the ABS's speed is
+  at least the ground speed (the stock 'realistic' estimate collapses on grip under ~0.3). wetlook dries by the
+  weather shown (sun height and cloud deck through Kasten & Czeplak, Penman's wind function). Drops never collide (doCollision off); `shelterCheck` fades
   them under cover. Winter's trees: one look per tree at every distance (`baretrees.lua`: bare copies, tinted copies
   at the season's tint in 4 steps, or stock; seasonlook's live tint off meanwhile), the leaf cycle scaled by the
   anchor's Koppen class (`anchor_ready.koppen`, `seasonlook.climateFactor`). Storms: the fog tint's Mie extinction

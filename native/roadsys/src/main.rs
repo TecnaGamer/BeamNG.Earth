@@ -188,6 +188,23 @@ fn main() {
         std::fs::write(format!("{}/{}.json", args[3], name), &out.json).ok();
         std::fs::write(format!("{}/{}.cpu.json", args[3], name), &out.cpu_json).ok();
         std::fs::write(format!("{}/{}.sq", args[3], name), &bytes).ok();
+        if tunnels {
+            // (T1 r5: its terrain target lines with each tunnel on its own, every tunnel and alternate ones left off the
+            // record (square.rs legacy_weights): the Linux = Windows replay covers them too)
+            let mut pb: Vec<u8> = Vec::new();
+            let mut put = |v: &[f64]| { for x in v { pb.extend_from_slice(&x.to_bits().to_le_bytes()); } };
+            for p in square::pins(&out) {
+                put(&p.w); put(&p.low); put(&p.wf); put(&p.dbase); put(&[p.hand_m]);
+                let dts: Vec<&[f64]> = p.tuns.iter().map(|u| u.dt.as_slice()).collect();
+                let dms: Vec<&[f64]> = p.tuns.iter().map(|u| u.dm.as_slice()).collect();
+                for flags in [vec![true; p.tuns.len()], (0..p.tuns.len()).map(|t| t % 2 == 0).collect::<Vec<bool>>()] {
+                    let (w, low) = square::legacy_weights(&p.wf, &p.dbase, p.hand_m, &dts, &dms, &flags);
+                    put(&w); put(&low);
+                }
+                for u in &p.tuns { put(&u.dt); put(&u.dm); put(&[u.dist, u.p[0], u.p[1]]); }
+            }
+            std::fs::write(format!("{}/{}.pins", args[3], name), &pb).ok();
+        }
         println!("{} {:016x} {:016x}", name, out.key, geom::fnv(&bytes));
         return;
     }

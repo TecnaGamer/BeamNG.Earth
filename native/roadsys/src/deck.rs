@@ -245,6 +245,27 @@ pub const SKEW_MATCH_M: f64 = 1.5;
 /// the least |sin| between an end line and its stroke (a flatter one: square)
 const SKEW_MIN_UY: f64 = 0.3;
 
+fn structure_ends(st: &net::Stroke) -> impl Iterator<Item = f64> + '_ {
+    st.sup.iter().filter(|u| u.kind == SUP_STRUCT).flat_map(|u| [u.s0, u.s1])
+        .filter(|&b| b > 1e-6 && b < st.len() - 1e-6)
+}
+
+/// Only cells meeting one of these boxes can own a hand-over end that set_skews can match.
+pub fn skew_boxes(net: &Net, quad: &[[f64; 2]; 4]) -> Vec<[f64; 4]> {
+    // Include the owner of a point exactly on the drawing region's closed east or north edge.
+    let region = grow(bbox_of(quad), KEEP_M + 1e-6);
+    let r = SKEW_MATCH_M + 1e-6; // hand-over positions are passed to set_skews rounded to micrometres
+    let mut boxes = Vec::new();
+    for st in net.strokes.iter().filter(|st| !st.absorbed) {
+        for b in structure_ends(st) {
+            let ([x, y], _) = st.line.at(b);
+            let bb = [(x - r).max(region[0]), (y - r).max(region[1]), (x + r).min(region[2]), (y + r).min(region[3])];
+            if bb[0] <= bb[2] && bb[1] <= bb[3] { boxes.push(bb); }
+        }
+    }
+    boxes
+}
+
 /// (627) Each structure interval end of the strokes with a skewed end (x, y, dx, dy: its point and end line, the
 /// hand-over's skew.rs decision) within SKEW_MATCH_M takes a skewed end row (Stroke.skews), unless its span would reach
 /// another event of the stroke (a cut-back, a lane's start or end, another support change, a snap): (set, dropped).
@@ -255,13 +276,8 @@ pub fn set_skews(net: &mut Net, skews: &[[f64; 4]]) -> (usize, usize) {
     for si in 0..net.strokes.len() {
         let st = &net.strokes[si];
         if st.absorbed { continue; }
-        let mut bounds: Vec<f64> = Vec::new();
-        for u in &st.sup {
-            if u.kind != SUP_STRUCT { continue; }
-            for b in [u.s0, u.s1] { if b > 1e-6 && b < st.len() - 1e-6 { bounds.push(b); } }
-        }
         let mut found: Vec<(f64, f64)> = Vec::new();
-        for &b in &bounds {
+        for b in structure_ends(st) {
             let (p, t) = st.line.at(b);
             let Some(k) = skews.iter().filter(|q| norm(sub([q[0], q[1]], p)) <= SKEW_MATCH_M)
                 .min_by(|x, y| norm(sub([x[0], x[1]], p)).partial_cmp(&norm(sub([y[0], y[1]], p))).unwrap()) else { continue };
@@ -290,12 +306,19 @@ pub fn set_skews(net: &mut Net, skews: &[[f64; 4]]) -> (usize, usize) {
 /// build, the structure ends of `skews` (set_skews) cut along their end lines.
 pub fn build_skewed(place: &Place, quad: [[f64; 2]; 4], g_of: &dyn Fn(&[P2]) -> Vec<f64>, lines: &[DeckLine], opts: Opts,
                     skews: &[[f64; 4]]) -> Decks {
+    build_with_skews(place, quad, g_of, lines, opts, |_| Ok::<_, std::convert::Infallible>(skews)).unwrap()
+}
+
+/// Resolve hand-over decisions on the actual laid-out strokes before building their faces.
+pub fn build_with_skews<S: AsRef<[[f64; 4]]>, E>(place: &Place, quad: [[f64; 2]; 4], g_of: &dyn Fn(&[P2]) -> Vec<f64>,
+    lines: &[DeckLine], opts: Opts, query: impl FnOnce(&Net) -> Result<S, E>) -> Result<Decks, E> {
     let t0 = crate::cpu_now();
     let order: Vec<usize> = (0..place.segs.len()).collect();
     let opts = Opts { flat_struct: true, ..opts };
     let mut net = net::build_opts(place, &order, opts);
     let lay = part::layout(&mut net);
-    let (skews_set, skews_dropped) = set_skews(&mut net, skews);
+    let skews = query(&net)?;
+    let (skews_set, skews_dropped) = set_skews(&mut net, skews.as_ref());
     let plan = prof::plan(&net, None);
     let bxf = bbox_of(&quad);
     let d = product::delivered(&net, bxf);
@@ -753,7 +776,7 @@ pub fn build_skewed(place: &Place, quad: [[f64; 2]; 4], g_of: &dyn Fn(&[P2]) -> 
         "{{\"strokes\":{},\"skews\":{},\"skews_dropped\":{},\"rail_floors\":{},\"delivered\":{},\"knots_fixed\":{},\"blends\":{},\"blend_max_mm\":{:.1},\"faces\":{},\"dropped\":{},\"fallback\":{},\"runs\":{},\"twin_m\":{:.1},\"strip_tris\":{},\"marks\":{},\"cpu_ms\":{{\"profile\":{:.3},\"heights\":{:.3},\"surface\":{:.3},\"decks\":{:.3},\"total\":{:.3}}}}}",
         ns, skews_set, skews_dropped, net.rail_floors.len(), d.iter().filter(|&&x| x).count(), knots_fixed, blends, blend_max_mm, kept.len(), dropped, out.fallback.len(), out.runs.len(), twin_m, strip_tris, out.mt.len(),
         (t1 - t0) * 1e3, (t2 - t1) * 1e3, (t3 - t2) * 1e3, (t4 - t3) * 1e3, (t4 - t0) * 1e3);
-    out
+    Ok(out)
 }
 
 /// The decks' whole input as one file (the CLI's `roadsys decks IN` builds it again, on Linux and on Windows, for the

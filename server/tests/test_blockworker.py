@@ -7,6 +7,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -115,6 +116,7 @@ class GermanRoutesTest(unittest.TestCase):
             near_visual="detail", out_dir=out, vfs_dir="/temp/x", sidewalks=False, _tunnel_ground=lambda a, g: None,
             dej_on=on, regional_poles=poles)
         ns.chain_view = lambda *a, **kw: earthd.Server.chain_view(ns, *a, **kw)
+        ns.seat_for = lambda *a, **kw: earthd.Server.seat_for(ns, *a, **kw)
         return ns
 
     def routes(self, kind, at, on=True, poles="off"):
@@ -486,6 +488,10 @@ class BasePhotoTest(unittest.TestCase):
                 "/temp/x/worker.png", "/levels/x/ao.png") + ".dds")))
 
 
+import genground  # noqa: E402
+
+
+@mock.patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class BaseRoutingTest(unittest.TestCase):
     """earthd: the base photo goes to the other lane's block process when the server has no imagery analyses, or the
     player waits for its block (URGENT_ELSEWHERE); else (or a tile missing on disk) it is rendered in the server."""
@@ -882,5 +888,111 @@ class MainProcessPinsTest(unittest.TestCase):
                     g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT)
 
 
+class TestStateAgain(unittest.TestCase):
+    def test_a_new_state_never_grades_through_the_last_ones_frames(self):
+        """init made again in a process (tools/widecorpus build.py: one per place) starts its geotile frames' graders
+        anew: a frame's grader kept from the last state graded with that state's plan store, so a tile's rails came
+        out by which frames the places before it had touched (the deck seat's road-tile reads, Birmingham 2026-11-29)."""
+        import logging
+        from unittest import mock
+        kept = SimpleNamespace(store="the last state's plan store")
+        blockworker._geo_graders[(52.5, -1.86)] = kept
+        try:
+            with mock.patch.object(blockworker, "_State", lambda *a, **k: SimpleNamespace(grading=False)), \
+                    mock.patch.object(blockworker, "_s", None):
+                blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+                self.assertNotIn((52.5, -1.86), blockworker._geo_graders)
+        finally:
+            blockworker._geo_graders.pop((52.5, -1.86), None)
+
+
+class ParentPidTest(unittest.TestCase):
+    """GitHub #1389: on Windows the worker must not call os.getppid() (Wine has no PssCaptureSnapshot under it)."""
+    def test_windows_reads_multiprocessings_record(self):
+        from unittest import mock
+        with mock.patch.object(blockworker.os, "name", "nt"), \
+                mock.patch.object(blockworker.os, "getppid", side_effect=AssertionError("os.getppid called")), \
+                mock.patch.object(blockworker.multiprocessing, "parent_process", return_value=SimpleNamespace(pid=4242)):
+            self.assertEqual(blockworker._parent_pid(), 4242)
+
+    def test_windows_outside_multiprocessing_asks_getppid(self):
+        # test_process_lifecycle starts init() with subprocess.Popen: its parent guard must still run there.
+        from unittest import mock
+        with mock.patch.object(blockworker.os, "name", "nt"), \
+                mock.patch.object(blockworker.os, "getppid", return_value=777), \
+                mock.patch.object(blockworker.multiprocessing, "parent_process", return_value=None):
+            self.assertEqual(blockworker._parent_pid(), 777)
+
+    def test_elsewhere_the_parent_is_getppids(self):
+        if os.name == "nt":
+            self.skipTest("POSIX path")
+        self.assertEqual(blockworker._parent_pid(), os.getppid())
+
+    def test_a_spawned_worker_knows_its_parent(self):
+        import multiprocessing
+        ctx = multiprocessing.get_context("spawn")
+        with ctx.Pool(1) as pool:
+            self.assertEqual(pool.apply(_spawned_parent), os.getpid())
+
+
+def _spawned_parent():
+    import multiprocessing
+    return multiprocessing.parent_process().pid
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+class SkinFollowTest(unittest.TestCase):
+    """(t1k) The road drawn over a deck follows the deck's hand-over (blockworker._skin_follow): a vertex riding the
+    old top moves onto the rebuilt one at its own height over it; nothing else moves (where the slab was cleared it
+    stays); cdae.patch_verts changes the vertices alone."""
+
+    @staticmethod
+    def square(x0, x1, z):
+        return np.array([[[x0, -5.0, z], [x1, -5.0, z], [x1, 5.0, z]], [[x0, -5.0, z], [x1, 5.0, z], [x0, 5.0, z]]])
+
+    def test_the_drawn_road_follows_the_rebuilt_slab(self):
+        import cdae
+        xs = np.arange(0.0, 20.1, 1.0)
+        pos = np.c_[np.repeat(xs, 2), np.tile([-2.0, 2.0], len(xs)), np.full(2 * len(xs), 10.01)]
+        tris = np.array([[2 * i, 2 * i + 1, 2 * i + 3] for i in range(len(xs) - 1)] +
+                        [[2 * i, 2 * i + 3, 2 * i + 2] for i in range(len(xs) - 1)], np.int64)
+        blob = cdae.encode(pos, tris, uvs=np.zeros((len(pos), 2)), material="m")
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d, True)
+        path = os.path.join(d, "road.cdae")
+        with open(path, "wb") as f:
+            f.write(blob)
+        old = np.concatenate([self.square(0.0, 20.0, 10.0)])
+        # (rebuilt: 0..10 as it was, 10..15 three cm lower, 15..20 cleared)
+        new = np.concatenate([self.square(0.0, 10.0, 10.0), self.square(10.0, 15.0, 9.97)])
+        ground = (0, -6, 1.0, np.full((13, 22), 9.95))
+        self.assertTrue(blockworker._skin_follow(path, (0.0, 0.0, 0.0), [(old, new, [ground])]))
+        v = cdae.mesh_arrays([m for m in cdae.decode(open(path, "rb").read())["meshes"] if m["type"] == 0][0])["verts"]
+        z = {round(float(x), 3): float(zz) for x, zz in zip(v[:, 0], v[:, 2])}
+        self.assertAlmostEqual(z[5.0], 10.01, places=5)                 # (as it was)
+        self.assertAlmostEqual(z[12.0], 9.98, places=5)                 # (on the rebuilt slab, its 1 cm over it)
+        self.assertAlmostEqual(z[18.0], 10.01, places=5)                # (where the slab was cleared: as it was)
+        again = open(path, "rb").read()
+        blockworker._skin_follow(path, (0.0, 0.0, 0.0), [(old, new, [ground])])
+        self.assertEqual(open(path, "rb").read(), again, "applied to the file it wrote: the same")
+
+
+class MouthGroundTest(unittest.TestCase):
+    def test_no_hole_over_the_ground_a_mouth_hands_over_to(self):
+        """(t1k) roads._spare_mouth_ground: tunnel_hole_mask leaves the squares before an underwater box's mouth's
+        drop (handover.rs D0_SQUARES) to the ground, as the hand-over does."""
+        xy = np.array([[0.0, 0.0], [50.0, 0.0]])
+        part = ("t#0", roads.Spec(7.0, "paved", False, "primary", False), xy, np.zeros(2), None)
+        mask = np.ones((41, 81), bool)
+        x0, y0 = -20.0, -20.0
+        roads._spare_mouth_ground(mask, [part], 1, x0, y0, 1.0, {"t#0": 3.0}, {"t#0": (True, False)}, {"t"})
+        gx = x0 + np.arange(81)
+        gy = y0 + np.arange(41)
+        X, Y = np.meshgrid(gx, gy)
+        hw = 3.5 + roadmesh.TUNNEL_SHOULDER + roads.TUNNEL_HOLE_MARGIN
+        spared = (X < roads.MOUTH_GROUND_SQUARES) & (X > -3.0) & (np.abs(Y) <= hw)
+        self.assertFalse(mask[spared].any())
+        self.assertTrue(mask[(X >= 2.0)].all(), "inside the box and past its own far end (no mouth): as it was")

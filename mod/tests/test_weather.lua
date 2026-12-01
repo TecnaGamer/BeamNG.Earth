@@ -393,6 +393,7 @@ check(W.getMode() == 'real' and #toasts == 0 and env.hooks > 100, 'our own write
 -- the sun follows the deck (the rain message: low 100 %, still approaching): the level's 1.2 times
 -- the factor
 run(40)
+check(env.cirrusCov == 0 and env.cirrusDen == 0, 'clearing high cloud disables the cirrus pass exactly')
 -- (times the storm light's gloom: phase B)
 local gl = 1 - W.GLOOM_SUN * W.gloomFor(1, W._cur().rainMmH, 0)
 check(sunB() >= 1.2 * W.sunDimFor(1) * gl - 0.02 and sunB() < 1.2 * (W.sunDimFor(1) + 0.1) * gl,
@@ -541,6 +542,42 @@ run(W.MISSION_SETUP_S + 0.5)
 check(W.getMode() == 'manual' and #toasts == nToasts + 1 and env.ground.x == 20, 'ground wind from another mod: manual')
 W.setMode('real')
 run(5)
+
+-- traffic wind (trafficwind.lua): a fog-only change from someone else pauses the weather with no wind broadcast, then the
+-- automatic switch to Off: the scaled traffic car gets the plain wind back without any spawn or reset
+do
+  local tw = require('beamngEarth/trafficwind')
+  local savedF, savedD, savedAll, savedObj = tw.FACTORS, tw.DEFAULT, getAllVehicles, getObjectByID
+  tw.FACTORS, tw.DEFAULT = { covet = 0.5 }, 1
+  local carWind = nil
+  local tcar = { partConfig = 'vehicles/simple_traffic/covet_base.pc' }
+  function tcar:getID() return 777 end
+  function tcar:getJBeamFilename() return 'simple_traffic' end
+  function tcar:queueLuaCommand(c) local x = c:match('obj:setWind%(([%-%d%.]+),') carWind = tonumber(x) end
+  getAllVehicles = function() return { tcar } end
+  getObjectByID = function(id) return id == 777 and tcar or nil end
+  env.cloudDir = env.cloudDir
+  tw.forget()
+  -- a wind of ours that is not weak, written again (the next 4 Hz write after a change), then the traffic holds it
+  env.ground = vec3(0, 0, 0)
+  run(W.LERP_S)
+  local gx = env.ground.x
+  check(math.sqrt(env.ground.x ^ 2 + env.ground.y ^ 2) > 0.5 and tw.active(), 'traffic wind: held while the weather drives a wind')
+  check(carWind ~= nil and math.abs(carWind - 0.5 * env.ground.x) < 0.01 or math.abs((carWind or 0)) < 1e-6 and env.ground.x == 0,
+    'traffic wind: the car has the scaled wind')
+  local plain = env.ground.x
+  env.fog = env.fog + 0.01
+  W.onEnvironmentChanged({ fogDensity = env.fog * 1000 + 7 })      -- fog only: no ground wind broadcast follows
+  check(not tw.active(), 'traffic wind: a fog-only change released the tracked cars')
+  check(carWind ~= nil and math.abs(carWind - env.ground.x) < 0.01, 'traffic wind: the plain wind back at once')
+  carWind = nil
+  run(W.MISSION_SETUP_S + 1)
+  check(W.getMode() == 'manual', 'traffic wind: the change switched the weather to Off')
+  check(carWind == nil or math.abs(carWind - env.ground.x) < 0.01, 'traffic wind: still the plain wind after Off, no spawn or reset')
+  tw.FACTORS, tw.DEFAULT, getAllVehicles, getObjectByID = savedF, savedD, savedAll, savedObj
+  W.setMode('real')
+  run(5)
+end
 
 -- missions: their own setup (just before 'started') is no change, nothing is written while they run,
 -- changes during them are theirs
@@ -838,6 +875,13 @@ do
   local th = W.sanitizeMsg({ code = 95, capeJkg = 2500, lpi = 3, rainMmH = 6 })
   check(th.capeJkg == 2500 and th.lpi == 3 and W.thunderOf(th) == 2, 'sanitizeMsg: the thunder fields relayed (real-host lightning)')
   check(type(W.targets(W.sanitizeMsg({ code = 61 })).fogSigma) == 'number', 'a sanitized message gives targets')
+  -- the new puddle look on the weather host: ET0 and its wet state's snapshot relayed, integers in range; no history
+  local ws = W.sanitizeMsg({ code = 63, rainMmH = 3, et0Umh = 1e9, hist = { t0 = 1, rain = { 1 } },
+    wet = { t = 58806666.7, w = 4000, i = -2, h = 0 / 0, x = 'y' } })
+  check(ws.et0Umh == 5000 and ws.hist == nil and ws.wet.t == 58806666 and ws.wet.w == 1000 and ws.wet.i == 0
+    and ws.wet.h == 0 and ws.wet.x == nil, 'sanitizeMsg: ET0 and the wet snapshot clamped, no history')
+  check(W.sanitizeMsg({ code = 63, wet = { w = 3 } }).wet == nil and W.sanitizeMsg({ code = 63, wet = 'x' }).wet == nil,
+    'sanitizeMsg: a snapshot without its tick is dropped')
 
   -- the radial ring's choices
   local rc = W.radialChoice('rain')
@@ -1126,6 +1170,36 @@ do
   check(C.checkTimeOfDay == foreign and C.onTrafficTick == tick0, 'another mod\'s wrap is kept')
   C.checkTimeOfDay = check0
   gameplay_traffic = nil
+end
+
+-- the new puddle look's inputs (wetInputs, wetstate.sync): where the weather shown comes from
+do
+  local hist = { t0 = 1764100000, rain = { 1000 }, et0 = { 50 } }
+  W.setPreset(nil)
+  W.setMode('real')
+  W.onWeather({ code = 63, rainMmH = 2, tempC = 9, lat = 39.3, lon = -76.6, hist = hist, cover = { low = 100, mid = 80 } })
+  local c = W._wetInputs()
+  check(c and c.src == 'real' and c.hist == hist and c.lat == 39.3 and c.tC == 9 and c.msg.rainMmH == 2,
+    'wet inputs: the real weather with its history and place')
+  W.setRealPart('precip', false)
+  check(W._wetInputs().hist == nil and W._wetInputs().msg.rainMmH == 0, 'the real rain left out: no history either')
+  W.setRealPart('precip', true)
+  W.setMode('preset')
+  W.setPresetChoice('storm')
+  c = W._wetInputs()
+  check(c.src == 'preset' and c.key == 'storm@' .. tostring(W.choices().intensity) and c.hist == nil, 'wet inputs: a preset')
+  W.setPreset('rain')
+  check(W._wetInputs().src == 'preset' and W._wetInputs().key == 'server:rain', 'wet inputs: a server preset')
+  W.setPreset('real-host', false)
+  W.setHostWeather(W.sanitizeMsg({ code = 63, rainMmH = 3, wet = { t = 7, w = 5, i = 6, h = 8 } }))
+  c = W._wetInputs()
+  check(c.src == 'host' and c.snap and c.snap.t == 7 and c.msg.rainMmH == 3, 'wet inputs: the host\'s weather and snapshot')
+  W.setPreset('real-host', true)
+  check(W._wetInputs().src == 'real' and W._wetInputs().hist == hist, 'wet inputs: the host itself, its own history')
+  W.setPreset(nil)
+  W.setMode('manual')
+  check(W._wetInputs() == nil, 'wet inputs: none with the weather off')
+  W.setMode('real')
 end
 
 T.done('test_weather')

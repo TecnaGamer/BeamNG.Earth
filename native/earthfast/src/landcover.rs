@@ -210,7 +210,9 @@ pub fn landcover_classify<'py>(
     let [lawn_id, dry_id, sand_id, rock, snow] = materials;
     let out = py.detach(|| {
         let sand = beaches(c, square, distances);
-        Array2::from_shape_fn((h, w), |(y, x)| {
+        // (each sample from its own class, position and neighbours' heights: over par's threads, the same on any number)
+        let v = crate::par::map(h * w, |k| {
+            let (y, x) = (k / w, k % w);
             let i = [y, x];
             let mut m = lut[c[i] as usize];
             if let (Some(lat), Some(lon)) = (lat, lon) {
@@ -234,7 +236,8 @@ pub fn landcover_classify<'py>(
                 }
             }
             m
-        })
+        });
+        Array2::from_shape_vec((h, w), v).expect("h * w samples")
     });
     Ok(out.into_pyarray(py))
 }
@@ -261,7 +264,10 @@ pub fn landcover_samples<'py>(
     let mut complete = true;
     for key in keys.try_iter()? {
         let key = key?;
-        let raster = source.call1((&key,))?;
+        let lookup = source.call1((&key,))?;
+        let (raster, status) = if queued.is_none() {
+            (lookup.get_item(0)?, Some(lookup.get_item(1)?.extract::<bool>()?))
+        } else { (lookup, None) };
         let (w, s, e, n): (f64, f64, f64, f64) = key.call_method0("bounds")?.extract()?;
         let indices: Vec<_> = py.detach(|| {
             (0..lat.len())
@@ -273,7 +279,10 @@ pub fn landcover_samples<'py>(
         }
         if raster.is_none() {
             if complete {
-                complete = !queued.call1((&key,))?.is_truthy()?;
+                complete = match status {
+                    Some(ok) => ok,
+                    None => !queued.call1((&key,))?.is_truthy()?,
+                };
             }
             if !complete {
                 fault.call0()?;
