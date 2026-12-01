@@ -185,7 +185,7 @@ class PendingFitTest(unittest.TestCase):
             def render(self, frame, x0, y0, size, px, pending=None):
                 if state["missing"] and pending is not None:
                     pending.add(TILE)
-                return np.full((px, px, 3), 120, np.uint8), {"eox2023": px * px}
+                return np.full((px, px, 3), 120, np.uint8), {"eox2016": px * px}
 
         key = gg.mapcells.cell_of(40.758, -73.985)
         now = [1000.0]
@@ -201,6 +201,158 @@ class PendingFitTest(unittest.TestCase):
             _row, info = gg.cell_sun(key, Im(), None, None, set(), missing)
             self.assertFalse(info["partial"], "made again once it is here: final")
             self.assertEqual(missing, [])
+
+
+class KeptFitTest(unittest.TestCase):
+    """The sun fits kept on disk (genground.FIT_KIND, the Steam Deck 2026-11-27): a complete fit read back is the one
+    made, bit for bit; its photo, ground or map data changed, or it was partial, it is made (and not read)."""
+    KEY = None
+
+    def setUp(self):
+        import tempfile
+        import revisit
+        from unittest import mock
+        self.revisit = revisit
+        gg._retries.clear()
+        gg._fits.clear()
+        self.addCleanup(gg._retries.clear)
+        self.addCleanup(gg._fits.clear)
+        self.tmp = tempfile.mkdtemp(prefix="ggfit")
+        old = revisit.CACHE_DIR
+        self.addCleanup(setattr, revisit, "CACHE_DIR", old)
+        revisit.CACHE_DIR = None
+        self.key = gg.mapcells.cell_of(39.2826, -76.5927)
+        lon0, lat0, lon1, lat1 = self.key.bounds()
+        cands, _meta = gg.sun_candidates((lat0 + lat1) / 2)
+        self.sun = cands[len(cands) // 2]
+        self.dark = 60
+        self.stamp = "100 1"
+        self.occ_calls = 0
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(gg, "_occluders", self._occluders).start()
+
+    def _scene(self, px):
+        """(occ, rgb) of a town of 6 m x 6 m buildings 20 m tall at 4 m texels, its shadows away from self.sun."""
+        occ = np.zeros((px, px), np.float32)
+        rgb = np.full((px, px, 3), 150, np.uint8)
+        se, sn, tan = (float(v) for v in self.sun[:3])
+        n = int(round(20.0 / max(tan, 0.2) / gg.FIT_RES_B))
+        for r in range(12, px - 24, 14):
+            for c in range(12, px - 24, 14):
+                occ[r:r + 2, c:c + 2] = 20.0
+        rr, cc = np.nonzero(occ)
+        for d in range(1, n + 1):
+            r2 = np.clip(rr + int(round(sn * d)), 0, px - 1)
+            c2 = np.clip(cc - int(round(se * d)), 0, px - 1)
+            rgb[r2, c2] = self.dark
+        rgb[occ > 0] = (200, 80, 70)
+        return occ, rgb
+
+    def _occluders(self, frame, x0, y0, size, px, md, missing, inner=None, seen=None):
+        self.occ_calls += 1
+        if seen is not None:            # (the layers it read, each with the stamp of the file it was decoded from)
+            for k in gg._occluder_keys(frame, x0, y0, size):
+                for layer in ("buildings", "canopy"):
+                    seen.append((str(k), layer, types.SimpleNamespace(stamp=self.decoded)))
+        return self._scene(px)[0]
+
+    def _md(self):
+        test = self
+        self.decoded = self.stamp if not hasattr(self, "decoded_override") else self.decoded_override
+        return types.SimpleNamespace(has=lambda k, layer: True, layer_stamp=lambda k, layer: test.stamp,
+                                     layer_stamp_read=lambda cell, layer, obj: obj.stamp,
+                                     versions=lambda buildings=False: {"overture": "x", "buildings": buildings},
+                                     cache_dir="")
+
+    def _im(self, pending_tile=None):
+        test = self
+
+        class Im:
+            def render(self, frame, x0, y0, size, px, pending=None):
+                if pending_tile is not None and pending is not None:
+                    pending.add(pending_tile)
+                return test._scene(px)[1], {"bngs2": px * px}
+        return Im()
+
+    def _fit(self, im=None, md=None):
+        gg._fits.clear()
+        missing = []
+        row, info = gg.cell_sun(self.key, im or self._im(), md or self._md(), None, set(), missing)
+        return row, info, missing
+
+    def test_a_kept_fit_is_the_one_made(self):
+        row0, info0, _ = self._fit()            # (no cache folder: made, not kept)
+        self.assertIsNotNone(row0, f"the scene's buildings fit a sun ({info0})")
+        self.assertEqual(self.occ_calls, 1)
+        self.revisit.CACHE_DIR = self.tmp
+        row1, info1, _ = self._fit()            # (made and kept)
+        self.assertEqual(self.occ_calls, 2)
+        row2, info2, missing = self._fit()      # (read back: no occluders read)
+        self.assertEqual(self.occ_calls, 2, "a kept fit is read, not made")
+        self.assertEqual(missing, [])
+        for row in (row1, row2):
+            self.assertEqual(row.dtype, np.float32)
+            self.assertEqual(row.tobytes(), row0.tobytes(), "bit for bit the fit made without the disk")
+        self.assertEqual(info2, info1)
+        self.assertEqual(info2, info0)
+        # (its in-memory memo, from the disk: the next ask reads neither)
+        gg.cell_sun(self.key, self._im(), self._md(), None, set(), [])
+        self.assertEqual(self.occ_calls, 2)
+
+    def test_changed_inputs_are_made_again(self):
+        self.revisit.CACHE_DIR = self.tmp
+        self._fit()
+        self.assertEqual(self.occ_calls, 1)
+        self.stamp = "100 2"                    # (a buildings / canopy file written again)
+        self._fit()
+        self.assertEqual(self.occ_calls, 2, "another map data file: made again")
+        self.dark = 70                          # (another photo)
+        row, _info, _ = self._fit()
+        self.assertEqual(self.occ_calls, 3, "another photo: made again")
+        self._fit()
+        self.assertEqual(self.occ_calls, 3, "and kept under its own key")
+
+    def test_partial_fits_are_not_kept(self):
+        self.revisit.CACHE_DIR = self.tmp
+        _row, info, _ = self._fit(im=self._im(pending_tile=("lazy", 14, 1, 2)))
+        self.assertTrue(info["partial"])
+        self._fit()                             # (the tile here now: made, not read)
+        self.assertEqual(self.occ_calls, 2)
+        self.stamp = None                       # (a layer not on disk: not asked, not kept)
+        self._fit()
+        self._fit()
+        self.assertEqual(self.occ_calls, 4)
+
+    def test_a_fault_in_its_scope_is_not_kept(self):
+        self.revisit.CACHE_DIR = self.tmp
+        base = self._occluders
+
+        def faulty(*a, **k):
+            self.revisit.fault()                # (a cell read failed: a stand-in, an unreadable file)
+            return base(*a, **k)
+        from unittest import mock
+        with mock.patch.object(gg, "_occluders", faulty):
+            self._fit()
+        self._fit()
+        self.assertEqual(self.occ_calls, 2, "made with a fault: not kept")
+
+    def test_a_layer_decoded_from_an_older_file_is_not_kept(self):
+        # (the key review: a layer kept in memory from a file written again since; the key would name the new file)
+        self.revisit.CACHE_DIR = self.tmp
+        self.decoded_override = "100 0"         # (decoded from another file than the one on disk now)
+        self._fit()
+        del self.decoded_override
+        self._fit()
+        self.assertEqual(self.occ_calls, 2, "made from an older file's layer: not kept")
+        self._fit()
+        self.assertEqual(self.occ_calls, 2, "made from the file's own: kept")
+
+    def test_no_kept_fits_in_bd_topos_area(self):
+        # (France's buildings take BD TOPO's measured heights once its records are on disk, apart from the files)
+        md = self._md()
+        md.bdtopo = object()
+        self.assertIsNone(gg._occluder_stamps(md, [gg.mapcells.cell_of(48.8566, 2.3522)]))
+        self.assertIsNotNone(gg._occluder_stamps(md, [self.key]))
 
 
 class ReadyTest(unittest.TestCase):

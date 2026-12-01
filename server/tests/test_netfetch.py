@@ -17,6 +17,7 @@ import threading
 import time
 import unittest
 import urllib.error
+from contextlib import ExitStack
 from pathlib import Path
 from unittest import mock
 
@@ -487,6 +488,172 @@ class TransportTest(unittest.TestCase):
         self.assertEqual([c.netloc for c in made], [nf.host_of(source)])
 
 
+class ConnectionWindowTest(unittest.TestCase):
+    address = (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("127.0.0.1", 443))
+
+    def setUp(self):
+        policy = nf.HostPolicy(max_conc=1, connect_timeout=30, timeout=40)
+        self.f = nf.Fetcher(policies={USGS: policy})
+        self.cancel = threading.Event()
+        self.clock = FakeClock(100)
+        self.slot = mock.Mock()
+        self.gate = mock.Mock()
+        self.gate.acquire.return_value = self.slot, 0
+        self.dials = threading.BoundedSemaphore(1)
+        patches = ExitStack()
+        self.addCleanup(patches.close)
+        patches.enter_context(mock.patch.object(nf, "shared_gate", return_value=self.gate))
+        patches.enter_context(mock.patch.object(nf, "_DIAL_SLOTS", self.dials))
+        patches.enter_context(mock.patch.object(nf.time, "monotonic", self.clock))
+        self.proxy = patches.enter_context(mock.patch.object(self.f.transport, "_resolve_proxy", return_value=None))
+        self.resolve = patches.enter_context(mock.patch.object(socket, "getaddrinfo", return_value=[self.address]))
+        self.socket = patches.enter_context(mock.patch.object(socket, "socket"))
+        self.sock = self.socket.return_value
+        self.tls = self.f.transport._tls_context = mock.Mock()
+        self.pool = patches.enter_context(mock.patch.object(self.f.transport, "_give"))
+
+    def cancelled_get(self):
+        with nf.request_window(110, self.cancel), self.assertRaises(nf.RequestCancelled):
+            self.f.get(url())
+        sem = self.f.host(USGS).sem
+        self.assertTrue(sem.acquire(blocking=False), "local permit leaked")
+        sem.release()
+        self.slot.release.assert_called_once_with()
+        self.pool.assert_not_called()
+        self.assertEqual(self.f.host(USGS).total["retries"], 0)
+        self.assertEqual(self.f.host(USGS).total["errors"], 0)
+
+    def dial_finished(self):
+        self.assertTrue(self.dials.acquire(timeout=2), "connection worker did not exit")
+        self.dials.release()
+
+    def test_cancel_during_system_dns_releases_fetch_permits(self):
+        release = threading.Event()
+
+        def resolver(*args):
+            self.cancel.set()
+            if not release.wait(2):
+                raise AssertionError("request waited for DNS")
+            return [self.address]
+
+        self.resolve.side_effect = resolver
+        try:
+            self.cancelled_get()
+            self.assertFalse(self.dials.acquire(blocking=False), "resolver still owns its worker")
+        finally:
+            release.set()
+            self.dial_finished()
+        self.socket.assert_not_called()  # a late DNS result cannot open a connection
+
+    def test_stalled_socket_setup_releases_fetch_permits(self):
+        for stage in ("tcp", "proxy", "tls"):
+            with self.subTest(stage=stage):
+                self.cancel.clear()
+                self.clock.now = 100
+                self.slot.reset_mock()
+                self.sock.reset_mock(side_effect=True)
+                shutdown = threading.Event()
+                interrupt = self.sock if stage == "tcp" else self.sock.dup.return_value
+                interrupt.shutdown.side_effect = lambda _: shutdown.set()
+
+                def stall(*args, **kwargs):
+                    if stage == "proxy":
+                        self.clock.advance(11)  # deadline even while reading CONNECT headers
+                    else:
+                        self.cancel.set()
+                    if not shutdown.wait(2):
+                        raise AssertionError("connecting socket was not interrupted")
+                    raise OSError("fixture socket shut down")
+
+                if stage == "tcp":
+                    self.sock.connect.side_effect = stall
+                if stage == "proxy":
+                    self.proxy.return_value = ("proxy.example", 8080, None, None)
+                    def proxy_line(size):
+                        self.sock.makefile.return_value.readline.side_effect = stall
+                        return b"HTTP/1.1 200 OK\r\n"
+                    self.sock.makefile.return_value.readline.side_effect = proxy_line
+                if stage == "tls":
+                    self.proxy.return_value = None
+                    self.tls.wrap_socket.side_effect = stall
+                self.cancelled_get()
+                self.dial_finished()
+                interrupt.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+                interrupt.close.assert_called_once_with()
+                self.sock.close.assert_called_once_with()
+                if stage == "proxy":
+                    self.assertIn(b"CONNECT " + USGS.encode() + b":443 ", self.sock.sendall.call_args.args[0])
+                    self.tls.wrap_socket.assert_not_called()
+                if stage == "tls":
+                    self.tls.wrap_socket.assert_called_once_with(self.sock, server_hostname=USGS)
+
+    def test_each_address_uses_the_remaining_absolute_budget(self):
+        second = mock.Mock()
+        self.socket.side_effect = [self.sock, second]
+
+        def resolve(*args):
+            self.clock.advance(2)
+            return [self.address, self.address[:4] + (("127.0.0.2", 443),)]
+
+        def refuse(addr):
+            self.clock.advance(3)
+            raise ConnectionRefusedError
+
+        self.resolve.side_effect = resolve
+        self.sock.connect.side_effect = refuse
+        tls = self.tls.wrap_socket.return_value
+        tls.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+        with nf.request_window(110, self.cancel):
+            self.assertEqual(self.f.get(url(), max_bytes=2).body, b"ok")
+        self.assertEqual(self.sock.settimeout.call_args_list, [mock.call(8)])
+        self.sock.close.assert_called_once_with()
+        self.sock.dup.assert_not_called()
+        second.dup.return_value.close.assert_called_once_with()
+        self.assertEqual(second.settimeout.call_args_list, [mock.call(5), mock.call(5)])
+        tls.settimeout.assert_called_once_with(5)
+        self.tls.wrap_socket.assert_called_once_with(second, server_hostname=USGS)
+        self.pool.assert_called_once()
+        self.assertIs(self.pool.call_args.args[1]._create_connection, socket.create_connection)
+        self.slot.release.assert_called_once_with()
+
+    def test_late_tls_result_is_closed_after_caller_releases_permits(self):
+        # Platform certificate verification can outlast shutdown of the socket.
+        release = threading.Event()
+        wrapped = mock.Mock()
+
+        def verify(*args, **kwargs):
+            self.cancel.set()
+            if not release.wait(2):
+                raise AssertionError("request waited for platform verification")
+            return wrapped
+
+        self.tls.wrap_socket.side_effect = verify
+        try:
+            self.cancelled_get()
+            self.sock.dup.return_value.shutdown.assert_called_once_with(socket.SHUT_RDWR)
+        finally:
+            release.set()
+            self.dial_finished()
+        wrapped.close.assert_called_once_with()
+        wrapped.sendall.assert_not_called()
+        self.pool.assert_not_called()
+
+    def test_without_window_uses_standard_connect_read_timeout_and_byte_cap(self):
+        # This transport also serves tile fetchers. Only http.client's normal
+        # connector should see their fresh connection, with their policy timeout.
+        self.tls.wrap_socket.return_value = self.sock
+        self.sock.makefile.return_value = io.BytesIO(b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\nabcdef")
+        with mock.patch.object(socket, "create_connection", return_value=self.sock) as connect:
+            with self.assertRaises(nf.TooLarge):
+                self.f.get(url(), max_bytes=2)
+        connect.assert_called_once_with((USGS, 443), 30, None)
+        self.sock.settimeout.assert_called_once_with(40)
+        self.resolve.assert_not_called()
+        self.sock.dup.assert_not_called()
+        self.pool.assert_not_called()
+        self.slot.release.assert_called_once_with()
+
+
 class RetryTest(unittest.TestCase):
     def test_backoff_full_jitter(self):
         """503, 503, 200: two sleeps, each within [0, base * 2^k] and exactly the seeded draws."""
@@ -745,11 +912,12 @@ class DemFailoverTest(unittest.TestCase):
         with self.assertRaises(demmod.DemUnavailable):
             d.tiles([(10, 1, 2)])
 
+    @mock.patch.object(demmod, "ENDPOINT_RELEASE", demmod.MT_RELEASE)
     def test_404_marker_ttl_and_400(self):
         mt = terrarium_png(50.0, 512)
         d, f, clock, tr = self.dem({MT: [(404, {}, b"", 0)], "amazonaws": [(200, {}, terrarium_png(7.0, 256), 0)]})
         d._download(demmod.MAPTERHORN, 10, 1, 2)
-        miss = os.path.join(self.tmp.name, "mapterhorn", "10", "1", "2.404")
+        miss = os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "1", "2.404")
         self.assertTrue(missindex.known(miss))
         self.assertFalse(os.path.exists(miss), "a line in the column's miss index, no marker file")
         n = len(tr.calls)
@@ -761,7 +929,7 @@ class DemFailoverTest(unittest.TestCase):
         self.assertEqual(d._download(demmod.MAPTERHORN, 10, 1, 2), mt)  # asked again: Mapterhorn has lidar now
         self.assertFalse(missindex.known(miss))
         # an old-style marker file works the same way, and goes when the data arrives
-        old_miss = os.path.join(self.tmp.name, "mapterhorn", "10", "3", "3.404")
+        old_miss = os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "3", "3.404")
         os.makedirs(os.path.dirname(old_miss))
         open(old_miss, "wb").close()
         n = len(tr.calls)
@@ -779,7 +947,7 @@ class DemFailoverTest(unittest.TestCase):
         tr.script[MT] = [(400, {}, b"", 0)]
         with self.assertRaises(nf.FetchFailed):
             d._download(demmod.MAPTERHORN, 10, 5, 5)
-        self.assertFalse(missindex.known(os.path.join(self.tmp.name, "mapterhorn", "10", "5", "5.404")))
+        self.assertFalse(missindex.known(os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "5", "5.404")))
 
     def test_undecodable_tile_fails_over_and_is_not_kept(self):
         """A 200 whose body is no image (empty, or cut short where the server sent no length): the tile
@@ -788,7 +956,7 @@ class DemFailoverTest(unittest.TestCase):
         d, f, clock, tr = self.dem({MT: [(200, {}, bad, 0)], "amazonaws": [(200, {}, terrarium_png(7.0, 256), 0)]})
         a = d.tiles([(10, 1, 2)])[(10, 1, 2)]
         self.assertTrue(np.allclose(a, 7.0))
-        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "mapterhorn", "10", "1", "2.webp")))
+        self.assertFalse(os.path.exists(os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "1", "2.webp")))
         tr.script["amazonaws"] = [(200, {}, b"", 0)]
         with self.assertRaises(demmod.DemUnavailable):          # AWS too: no exception from PIL
             d.tiles([(10, 3, 3)])
@@ -797,7 +965,7 @@ class DemFailoverTest(unittest.TestCase):
 
     def test_disk_hits_offline(self):
         f, clock, sleep, tr = fetcher(offline=True)
-        p = os.path.join(self.tmp.name, "mapterhorn", "10", "1", "2.webp")
+        p = os.path.join(self.tmp.name, "mapterhorn", demmod.MT_RELEASE, "10", "1", "2.webp")
         os.makedirs(os.path.dirname(p))
         buf = io.BytesIO()
         Image.open(io.BytesIO(terrarium_png(77.0, 512))).save(buf, "WEBP", lossless=True)
@@ -877,14 +1045,16 @@ class PolicyTest(unittest.TestCase):
 
     def test_policies_match_the_plan(self):
         """docs/research/2026-10-10-rate-limits.md §5.2 for the hosts in use, raised 2026-10-16 (USGS again 2026-10-23)
-        (docs/research/2026-10-16-rate-limits-raised.md); EOX again 2026-10-30 (the user's OK)."""
+        (docs/research/2026-10-16-rate-limits-raised.md); EOX again 2026-10-30, weather and IMS 2026-11-30."""
         want = {USGS: (100, 300, 32, 150000), EOX: (40, 160, 24, 80000), MT: (50, 200, 32, 80000),
-                "s3.amazonaws.com": (50, 100, 8, None), "api.open-meteo.com": (0.1, 2, 1, 500),
+                "s3.amazonaws.com": (50, 100, 8, None), "api.open-meteo.com": (0.25, 4, 1, 1000),
+                "noaadata.apps.nsidc.org": (0.2, 2, 1, 24),
                 "downloads.sourceforge.net": (1, 1, 1, None)}
         for h, (rate, burst, conc, soft) in want.items():
             p = nf.POLICIES[h]
             self.assertEqual((p.rate, p.burst, p.max_conc, p.daily_budget), (rate, burst, conc, soft), h)
-        self.assertEqual(nf.POLICIES["api.open-meteo.com"].daily_hard, 500)          # 1,000 calls
+        self.assertEqual(nf.POLICIES["api.open-meteo.com"].daily_hard, 1500)         # 3,000 forecast calls
+        self.assertEqual(nf.POLICIES["noaadata.apps.nsidc.org"].daily_hard, 48)
         self.assertEqual(nf.POLICIES[MT].miss_ttl, 90 * nf.DAY)
         self.assertIsNone(nf.POLICIES["s3.amazonaws.com"].miss_ttl)
 
@@ -1044,7 +1214,7 @@ class OfflineTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def server(self, net, imagery=("usgs", "eox2023", "eox2016")):
+    def server(self, net, imagery=("usgs", "eox2016")):
         s = earthd.Server(self.tmp.name, os.path.join(self.tmp.name, "cache"), imagery=imagery, net=net)
         s.dem = test_server.FakeDem()
         return s

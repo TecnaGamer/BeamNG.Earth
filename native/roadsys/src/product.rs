@@ -46,6 +46,10 @@ pub fn seg_digest(s: &Seg) -> u64 {
     for r in [&s.bridge, &s.tunnel] { b(&(r.len() as u64).to_le_bytes()); for &(x, y) in r.iter() { b(&x.to_bits().to_le_bytes()); b(&y.to_bits().to_le_bytes()); } }
     b(&(s.level.len() as u64).to_le_bytes());
     for &(x, y, v) in &s.level { b(&x.to_bits().to_le_bytes()); b(&y.to_bits().to_le_bytes()); b(&v.to_bits().to_le_bytes()); }
+    // (BNE_ROADSYS_XSEC: its cross-section tags and the model's version; nothing without them, the keys as before)
+    if !s.xsec.is_empty() {
+        b(b"xsec"); b(&crate::xsec::XSEC_FORMAT.to_le_bytes()); b(&(s.xsec.len() as u64).to_le_bytes()); b(s.xsec.as_bytes());
+    }
     h
 }
 
@@ -195,12 +199,28 @@ pub fn reads(place: &Place, bx: [f64; 4], opts: Opts) -> Reads { reads_f(place, 
 
 /// reads() with the profiles from the squares (deps_f field): the tile's lane graph alone.
 pub fn reads_f(place: &Place, bx: [f64; 4], opts: Opts, field: bool) -> Reads {
+    reads_for_features(place, bx, opts, field, None)
+}
+
+/// With a feature selection, start the usual topology dependency walk only at the
+/// strokes carrying those deck profiles. Neighbouring disconnected ground roads
+/// may cross the same box, but their distant copies cannot shape this end.
+pub fn reads_for_features(place: &Place, bx: [f64; 4], opts: Opts, field: bool,
+                          features: Option<&BTreeSet<String>>) -> Reads {
     let t0 = crate::cpu_now();
     let order: Vec<usize> = (0..place.segs.len()).collect();
     let mut net = net::build_opts(place, &order, opts);
     let lay = part::layout(&mut net);
     let plan = prof::plan(&net, None);
-    let d = delivered(&net, bx);
+    let mut d = delivered(&net, bx);
+    if let Some(features) = features {
+        for (seed, stroke) in d.iter_mut().zip(&net.strokes) {
+            *seed &= stroke.parts.iter().any(|p| {
+                let fid = &net.segs[net.edges[p.edge].seg].fid;
+                features.contains(crate::square::feature_of(fid))
+            });
+        }
+    }
     let dp = deps_f(&net, &lay, &plan, &d, field);
     let mut boxes = Vec::new();
     let mut fids: BTreeSet<String> = BTreeSet::new();
@@ -305,6 +325,16 @@ pub fn build_f(place: &Place, quad: [[f64; 2]; 4], id: (i32, i32), frame: u64, g
     let t8 = crate::cpu_now();
     // keys: each delivered stroke's own read list (its deps' boxes) and profile; zones by their arms
     let digests: Vec<u64> = net.segs.iter().map(seg_digest).collect();
+    let area_on = opts.areas && !place.areas.is_empty();
+    let mut area_order: Vec<usize> = (0..place.areas.len()).collect();
+    area_order.sort_by_key(|&i| (place.areas[i].key, crate::areas::area_digest(&place.areas[i])));
+    let area_boxes: Vec<[f64; 4]> = if area_on { area_order.iter().map(|&i| {
+        let a = &place.areas[i];
+        let mut b = [f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY];
+        for (_r, r) in &a.rings { let q = bbox_of(r); b = [b[0].min(q[0]), b[1].min(q[1]), b[2].max(q[2]), b[3].max(q[3])]; }
+        b
+    }).collect() } else { Vec::new() };
+    let area_keys: Vec<u64> = if area_on { area_order.iter().map(|&i| crate::areas::area_digest(&place.areas[i])).collect() } else { Vec::new() };
     let seg_boxes: Vec<[f64; 4]> = net.segs.iter().map(|s| bbox_of(&s.pts)).collect();
     let mut piece_keys: BTreeMap<u32, u64> = BTreeMap::new();
     let mut stroke_key = vec![0u64; ns];
@@ -328,6 +358,13 @@ pub fn build_f(place: &Place, quad: [[f64; 2]; 4], id: (i32, i32), frame: u64, g
         items.sort();
         let mut h = net::uid_of("piece", &[PIECE_FORMAT, frame, net.strokes[si].uid]);
         for (f, dg) in &items { h = net::uid_of(f, &[h, *dg]); }
+        if area_on {
+            // (BNE_ROADSYS_AREAS=on: the mapped areas within the fit's reach of any stroke it depends on, their
+            // dataset's build and the fit's format)
+            h = net::uid_of("areas", &[h, crate::areas::AREA_FORMAT, place.area_build]);
+            let bg: Vec<[f64; 4]> = bxs.iter().map(|b| grow(*b, crate::areas::RAY_M + 5.0)).collect();
+            for (k, ab) in area_boxes.iter().enumerate() { if bg.iter().any(|b| meets(*b, *ab)) { h = net::uid_of("area", &[h, area_keys[k]]); } }
+        }
         pk.sort();
         for k in pk { h = net::uid_of("prof", &[h, k]); }
         stroke_key[si] = h;
@@ -367,6 +404,18 @@ pub fn build_f(place: &Place, quad: [[f64; 2]; 4], id: (i32, i32), frame: u64, g
         chk.paved_m2, chk.lane_m2, chk.overlap_m2, chk.overlap_lane_m2, chk.overlap_fold_m2, chk.overlap_strip_strip_m2, chk.overlap_zone_strip_m2, chk.overlap_zone_zone_m2, chk.hole_samples, chk.hole_uncovered, chk.nonmanifold_edges, chk.flipped_edges, chk.tjunctions, chk.folded, chk.zero_area,
         seam_hash(&to.sides[0]), seam_hash(&to.sides[1]), seam_hash(&to.sides[2]), seam_hash(&to.sides[3]),
         keys_json);
+    // the mapped road areas: the audit of the tile's faces against them, and the fit's counts (areas.rs)
+    let mut json = json;
+    if !place.areas.is_empty() {
+        let prep = crate::areas::prepare(&place.areas);
+        let tris = crate::areas::faces_of(&built.mesh, &quad);
+        let lines = crate::areas::lines_of(&net, Some(&d));
+        let a = crate::areas::audit(&prep, quad, &tris, &lines);
+        let f = &net.area_fit;
+        json.pop();
+        let _ = write!(json, ",\"areas_on\":{},\"areas\":{},\"areas_fit\":{{\"strokes\":{},\"fitted\":{},\"stations\":{},\"valid\":{},\"no_area\":{},\"junction\":{},\"fork\":{},\"no_edge\":{},\"implausible\":{},\"outlier\":{},\"few\":{},\"clamped\":{},\"knots\":{},\"failed\":{}}}}}",
+                       area_on, a.json(), f.strokes, f.fitted, f.stations, f.valid, f.no_area, f.junction, f.fork, f.no_edge, f.implausible, f.outlier, f.few, f.clamped, f.knots, f.failed);
+    }
     Out { json, hash: to.hash, bytes: to.bytes, piece_keys }
 }
 
@@ -405,6 +454,22 @@ mod tests {
     const Q: [[f64; 2]; 4] = [[-128.0, -128.0], [128.0, -128.0], [128.0, 128.0], [-128.0, 128.0]];
 
     #[test]
+    fn end_read_keeps_the_join_and_skips_a_disconnected_road() {
+        let mut p = place(false);
+        let bridge = p.segs.iter_mut().find(|s| s.fid == "b").unwrap();
+        bridge.bridge = vec![(0.0, 0.5)];
+        bridge.level = vec![(0.0, 0.5, 1.0)];
+        p.segs.push(seg("remote", &[[-3000., 45.], [500., 45.]], 4, 0, 50., &[], None));
+        let bx = [-5., -5., 5., 5.];
+        let roots = BTreeSet::from([String::from("b")]);
+        let read = reads_for_features(&p, bx, Opts::default(), true, Some(&roots));
+        assert!(read.fids.iter().any(|id| id == "b"));
+        assert!(read.fids.iter().any(|id| id == "c")); // an arm of b's junction
+        assert!(!read.fids.iter().any(|id| id == "remote"));
+        assert!(reads_f(&p, bx, Opts::default(), true).fids.iter().any(|id| id == "remote"));
+    }
+
+    #[test]
     fn the_same_bytes_whatever_the_input_order() {
         prof::store_clear();
         let a = build(&place(false), Q, (0, 0), 1, &g, Opts::default());
@@ -430,10 +495,10 @@ mod tests {
         let asked = std::cell::RefCell::new(Vec::new());
         let gr = |pts: &[P2]| { let v = g(pts); asked.borrow_mut().extend_from_slice(&v); v };
         let a = build(&p, Q, (0, 0), 7, &gr, Opts::default());
-        let t = crate::io::TileInput { place: p, quad: Q, id: (0, 0), frame: 7, cut: (4000.0, 2000.0), ground: asked.borrow().clone() };
+        let t = crate::io::TileInput { place: p, quad: Q, id: (0, 0), frame: 7, cut: (4000.0, 2000.0), ground: asked.borrow().clone(), areas_on: false };
         let back = crate::io::read_tile(&crate::io::write_tile(&t)).unwrap();
         let ground = back.ground.clone();
-        let b = build(&back.place, back.quad, back.id, back.frame, &|_p: &[P2]| ground.clone(), Opts { cut_grid: back.cut.0, cut_offset: back.cut.1 });
+        let b = build(&back.place, back.quad, back.id, back.frame, &|_p: &[P2]| ground.clone(), Opts { cut_grid: back.cut.0, cut_offset: back.cut.1, ..Default::default() });
         assert_eq!(a.bytes, b.bytes);
     }
 }

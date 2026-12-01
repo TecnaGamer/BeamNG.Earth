@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Mapa do mundo",
   "beamngEarth.controls.mapToggle.desc": "Abre ou fecha o mapa do mundo do BeamNG.Earth, com sua posição, locais salvos e teletransporte com um clique. No nível, M e a opção Mapa do menu de pausa também abrem o mapa. Este atalho não tem tecla atribuída por padrão.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: Mapa 3D",
-  "beamngEarth.controls.map3dToggle.desc": "Eleva a câmera do carro até o mapa 3D ou volta ao carro. Use WASD ou o analógico esquerdo para mover, o mouse ou o analógico direito para girar e inclinar e a roda para aproximar. Não há tecla atribuída por padrão. A tecla do mapa abre esta vista quando o estilo 3D está selecionado em Configurações > Interface."
+  "beamngEarth.controls.map3dToggle.desc": "Eleva a câmera do carro até o mapa 3D ou volta ao carro. Use WASD ou o analógico esquerdo para mover, o mouse ou o analógico direito para girar e inclinar e a roda para aproximar. Não há tecla atribuída por padrão. A tecla do mapa abre esta vista quando o estilo 3D está selecionado em Configurações > Interface.",
+  "beamngEarth.controls.airTrafficToggle.title": "Tráfego aéreo ao vivo: ligar ou desligar",
+  "beamngEarth.controls.airTrafficToggle.desc": "Mostra ou oculta os aviões reais próximos (Ctrl+Alt+A). Na primeira vez, abre as configurações para explicar quais dados são enviados e para quem antes de ativar.",
+  "beamngEarth.controls.airTrafficLabels.title": "Tráfego aéreo ao vivo: rótulos (completo / número do voo / tipo / desativado)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Alterna os rótulos sobre os aviões reais (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Tráfego aéreo ao vivo: ligar ou desligar rastros",
+  "beamngEarth.controls.airTrafficContrails.desc": "Mostra ou oculta os rastros de condensação de jatos em grande altitude (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Tráfego aéreo ao vivo: que avião é esse?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "Mostra o voo, tipo, matrícula, altitude, velocidade e destino do avião mais próximo do centro da tela (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Tráfego aéreo ao vivo: ligar ou desligar sons",
+  "beamngEarth.controls.airTrafficSounds.desc": "Liga ou desliga os sons dos aviões próximos (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Tráfego aéreo ao vivo: seguir ou entrar em um avião",
+  "beamngEarth.controls.airTrafficFollow.desc": "Pressione uma vez para seguir o avião mais próximo do centro da tela. Pressione de novo para entrar e olhar com o mouse. Na terceira vez, a câmera volta (Ctrl+Alt+F)."
 }

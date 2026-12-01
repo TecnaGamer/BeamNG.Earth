@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth : Carte du monde",
   "beamngEarth.controls.mapToggle.desc": "Ouvre ou ferme la carte du monde de BeamNG.Earth. Elle affiche votre emplacement et vos lieux enregistrés et permet de vous téléporter en cliquant. Dans le niveau, M et l’option Carte du menu de pause l’ouvrent aussi. Ce raccourci n’est pas attribué par défaut.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth : Carte 3D",
-  "beamngEarth.controls.map3dToggle.desc": "Fait monter la caméra du véhicule vers la carte 3D ou revenir au véhicule. Déplacez-la avec WASD ou le stick gauche, orientez-la avec la souris ou le stick droit et zoomez avec la molette. Aucune touche attribuée par défaut. La touche de carte ouvre cette vue si le style 3D est choisi dans Paramètres > Interface."
+  "beamngEarth.controls.map3dToggle.desc": "Fait monter la caméra du véhicule vers la carte 3D ou revenir au véhicule. Déplacez-la avec WASD ou le stick gauche, orientez-la avec la souris ou le stick droit et zoomez avec la molette. Aucune touche attribuée par défaut. La touche de carte ouvre cette vue si le style 3D est choisi dans Paramètres > Interface.",
+  "beamngEarth.controls.airTrafficToggle.title": "Trafic aérien en direct : activer ou désactiver",
+  "beamngEarth.controls.airTrafficToggle.desc": "Affiche ou masque les avions réels à proximité (Ctrl+Alt+A). La première fois, les réglages expliquent quelles données sont envoyées et à qui avant l’activation.",
+  "beamngEarth.controls.airTrafficLabels.title": "Trafic aérien en direct : étiquettes (complète / numéro de vol / type / désactivée)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Fait défiler les étiquettes des avions réels (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Trafic aérien en direct : activer ou désactiver les traînées",
+  "beamngEarth.controls.airTrafficContrails.desc": "Affiche ou masque les traînées de condensation des avions à réaction en altitude (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Trafic aérien en direct : quel est cet avion ?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "Indique le vol, le type, l’immatriculation, l’altitude, la vitesse et la destination de l’avion le plus proche du centre de l’écran (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Trafic aérien en direct : activer ou désactiver les sons",
+  "beamngEarth.controls.airTrafficSounds.desc": "Active ou coupe le son des avions à proximité (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Trafic aérien en direct : suivre un avion ou monter à bord",
+  "beamngEarth.controls.airTrafficFollow.desc": "Un appui suit l’avion le plus proche du centre de l’écran. Un deuxième permet de monter à bord et de regarder à la souris. Un troisième ramène la caméra (Ctrl+Alt+F)."
 }

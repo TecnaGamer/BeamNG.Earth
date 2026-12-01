@@ -387,6 +387,18 @@ pub(super) fn road_geo(
             .call_method1("union", (&redo,))?
             .cast_into()?
     };
+    // A rejected staged skin may be outside this pose's ordinary footprint.
+    let required = set(tr, "swap_required")?;
+    if !required.is_empty() {
+        // An unseen first send ceases to be mandatory once no focus or deck guard wants it.
+        let keep = wanted.call_method1("union", (&deck,))?
+            .call_method1("union", (dict(tr, "info")?.keys(),))?
+            .call_method1("union", (&sent,))?;
+        required.call_method1("intersection_update", (keep,))?;
+    }
+    let eligible = if required.is_empty() { eligible } else {
+        eligible.call_method1("union", (required.call_method1("difference", (&skins,))?,))?.cast_into()?
+    };
     let build_s = match tr.getattr("build_s").ok().filter(|v| v.is_truthy().unwrap_or(false)) {
         Some(v) => v.extract()?,
         None => roads.call_method0("reach_build_est")?.extract()?,
@@ -489,7 +501,7 @@ pub(super) fn road_geo(
     let drop_m: f64 = roads.getattr("DROP_M")?.extract()?;
     let mut drops = Vec::new();
     for k in sent.iter() {
-        if wanted.contains(&k)? || building.contains(&k)? {
+        if wanted.contains(&k)? || building.contains(&k)? || required.contains(&k)? {
             continue;
         }
         let (x, y): Key = k.extract()?;
@@ -586,12 +598,20 @@ pub(super) fn road_exact<'py>(
         {
             continue;
         }
+        let pivot = part.call_method1("get", ("pivot", 0.))?;
+        // (BNE_ROADSYS=structures, 603: a deck whose ends hand over to the anchor's own terrain lattice is never shown
+        // as its base shape: its variant for this anchor, whatever the placement's error)
+        if part.get_item("ho")?.is_some_and(|v| v.is_truthy().unwrap_or(false)) {
+            let m = PyDict::new(py);
+            m.set_item("pivot", pivot)?;
+            make.set_item(what, m)?;
+            continue;
+        }
         let tol = if part.get_item("col")?.is_some_and(|v| v.is_truthy().unwrap_or(false)) {
             tol_col
         } else {
             tol_render
         };
-        let pivot = part.call_method1("get", ("pivot", 0.))?;
         let piv = [0., 0., pivot.extract()?];
         let relief: f64 = part.call_method1("get", ("relief", 0.))?.extract()?;
         let (rb, _, cb) = placement_of(&tile, &target, piv);

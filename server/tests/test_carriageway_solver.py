@@ -2,7 +2,7 @@
 import concurrent.futures
 import os
 import sys
-import time
+import tempfile
 import unittest
 from unittest import mock
 
@@ -26,7 +26,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."
 import carriageways as cw
 import fast
 import grading
-import mapcells
+import plancache
 import revisit
 import test_carriageways as legacy
 import test_grading
@@ -94,22 +94,21 @@ class NativeProfilesTest(unittest.TestCase):
                                  ([road([20.]), road([20.])],
                                   [(0, 0, 1, 0, "ge", 7.), (1, 0, 0, 0, "ge", 7.)])]:
             info = {}
-            with self.assertLogs(cw.log, level="WARNING"):
-                z = cw.solve(roads, couplings, diagnostics=info)
+            with self.assertLogs(cw.log, level="WARNING"), self.assertRaisesRegex(RuntimeError, "Infeasible|Bounds"):
+                cw.solve(roads, couplings, diagnostics=info)
             self.assertTrue(info["infeasible"], info)
             self.assertFalse(info["converged"], info)
-            # Clarabel's infeasibility certificate must never be mistaken for world elevations.
-            np.testing.assert_allclose(np.concatenate(z), np.full(len(roads), 20.), atol=1e-8)
 
-    def test_budget_and_iteration_exhaustion_are_explicit(self):
+    def test_expired_deadline_and_iteration_cap(self):
         c = road([30.], hi=[5.])
-        for options, timed_out in [({"deadline": time.monotonic() - 1.}, True), ({"rounds": 1}, False)]:
-            info = {}
-            with self.assertLogs(cw.log, level="WARNING"):
-                z = cw.solve([c], diagnostics=info, **options)
-            self.assertFalse(info["converged"], info)
-            self.assertEqual(info["timed_out"], timed_out, info)
-            self.assertTrue(np.isfinite(z[0]).all())
+        (z,), info = self.solve([c], deadline=0.)
+        self.assertAlmostEqual(z[0], 5., delta=1e-5)
+        self.assertFalse(info["timed_out"], info)
+        info = {}
+        with self.assertLogs(cw.log, level="WARNING"), self.assertRaisesRegex(RuntimeError, "MaxIterations"):
+            cw.solve([c], rounds=1, diagnostics=info)
+        self.assertFalse(info["converged"], info)
+        self.assertEqual(info["rounds"], 1)
 
     def test_invalid_inputs_fail_before_native_indexing(self):
         for key, value in [("w", [1.]), ("t", [[1., 2.]]), ("lo", [1.]),
@@ -174,31 +173,98 @@ class NativeProfilesTest(unittest.TestCase):
 
 
 class GradingConsumerTest(legacy.StackTest):
-    def test_failed_region_is_not_persisted(self):
+    def planner(self, root):
         f = test_roads.features([[(-200., 0.), (200., 0.)]], ["motorway"])
-        g = grading.Grader(test_roads.FRAME, test_grading.FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.))
-        planner = g.store.planners_of(np.array([test_roads.FRAME.lat0]),
-                                     np.array([test_roads.FRAME.lon0]))[0][0]
-        home = mapcells.cell_of(test_roads.FRAME.lat0, test_roads.FRAME.lon0)
-        shared = mock.Mock()
-        shared.region_claim.return_value = (None, True)
-        planner.shared = shared
-        faults = revisit.thread_faults()
-        def exhausted(chains, couplings=(), diagnostics=None, **kwargs):
-            diagnostics.update(converged=False, feasible=False, status="MaxTime")
-            return [np.asarray(c["t"]).copy() for c in chains]
-        with mock.patch.object(cw, "solve", side_effect=exhausted):
-            region = planner._cw_region(home)
-        self.assertTrue(region["failed"])
-        self.assertEqual(region["prof"], {})
-        self.assertGreater(revisit.thread_faults(), faults)
-        shared.region_store.assert_not_called()
-        shared.region_release.assert_called_once()
-        with mock.patch.object(planner, "_cw_region", return_value=region):
-            for _ in range(2):
-                faults = revisit.thread_faults()
-                self.assertIsNone(planner._cw_z_at(np.array([[0., 0.], [4., 0.]]), np.array([[2., 0.]])))
-                self.assertGreater(revisit.thread_faults(), faults)
+        planner = grading._Planner(test_roads.FRAME, test_grading.FakeMD(f), lambda la, lo: np.full(np.shape(la), 10.))
+        planner.shared = plancache.PlanCache(root, "test")
+        return planner
+
+    def read_failed_road(self, planner):
+        line = np.array([[-200., 0.], [200., 0.]])
+        with revisit.scope() as plan:
+            self.assertIsNone(planner._cw_z_at(line, line))
+        self.assertFalse(plan.complete)
+
+    def test_failed_region_marker_faults_maker_and_readers(self):
+        with tempfile.TemporaryDirectory() as root:
+            writer = self.planner(root)
+            with mock.patch.object(cw, "solve", side_effect=cw.SolveFailure("MaxIterations")) as solve:
+                self.read_failed_road(writer)
+                solve.assert_called_once()
+            reader = self.planner(root)
+            with mock.patch.object(reader, "_cw_region_calc") as calc:
+                self.read_failed_road(reader)      # on disk
+                self.read_failed_road(reader)      # in memory
+                calc.assert_not_called()
+
+    def test_short_input_and_transient_exception_are_not_shared(self):
+        def short_solve(*args, **kwargs):
+            revisit.fault()
+            raise cw.SolveFailure("MaxIterations")
+
+        for failure in (short_solve, OSError("source unavailable")):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as root:
+                with mock.patch.object(cw, "solve", side_effect=failure) as solve:
+                    self.read_failed_road(self.planner(root))
+                    self.read_failed_road(self.planner(root))
+                self.assertEqual(solve.call_count, 2)
+
+    def chain(self, start, end, bridge):
+        line = np.array([start, end], np.float64)
+        key = ("b" if bridge else "g", *start, *end)
+        part = (key, line, bridge, "motorway", None, float(bridge), 4.)
+        return [part], [(0, False)]
+
+    def test_tied_stage_refunds_preliminary_rounds(self):
+        # Two same-level decks cross midway. The final call adds a clearance coupling.
+        for samples, over_budget in [(12_150, False), (20_000, True)]:
+            half_span = (samples // 2 - 1) * cw.STEP_M / 2
+            chains = [self.chain((-half_span, 0), (half_span, 0), True),
+                      self.chain((0, -half_span), (0, half_span), True)]
+            with self.subTest(samples=samples), tempfile.TemporaryDirectory() as root:
+                planner = self.planner(root)
+                planner.elev = planner.elev_raw
+                with mock.patch.object(planner, "_cell_enu", return_value={"bridges": [], "ground": []}), \
+                        mock.patch.object(cw, "solve", wraps=cw.solve) as solve:
+                    if over_budget:
+                        # The preliminary reservation fits exactly. Even one added coupling exceeds the cap.
+                        with self.assertRaisesRegex(cw.SolveFailure, "region work limit"):
+                            planner._cw_cluster_solve(chains)
+                        self.assertEqual(solve.call_count, 1)
+                    else:
+                        profiles = planner._cw_cluster_solve(chains)
+                        self.assertEqual(sum(len(z) for xy, z in profiles.values()), samples)
+                        self.assertEqual(solve.call_count, 2)
+                        final_rounds = solve.call_args.kwargs["diagnostics"]["rounds"]
+                        self.assertGreater(final_rounds, 0)
+                        self.assertLess(final_rounds, cw.ROUNDS)
+                    self.assertEqual(solve.call_args_list[0].kwargs["diagnostics"]["rounds"], 0)
+
+    def test_region_work_limit_is_inclusive_and_cumulative(self):
+        # Six ground samples and a junction, then seven independent bridge samples.
+        chains = [self.chain((0, 0), (8, 0), False), self.chain((8, 0), (16, 0), False),
+                  self.chain((0, 100), (24, 100), True)]
+
+        def solve_level(data, couplings, *, rounds, diagnostics):
+            diagnostics["rounds"] = 2 if couplings else rounds
+            return [d["t"] for d in data]
+
+        reservation = 7 * cw.ROUNDS
+        ground_charge = 7 * 2
+        with tempfile.TemporaryDirectory() as root:
+            planner = self.planner(root)
+            planner.elev = planner.elev_raw
+            with mock.patch.object(planner, "_cell_enu", return_value={"bridges": [], "ground": []}):
+                for budget, calls in [(reservation - 1, 0), (ground_charge + reservation - 1, 1),
+                                      (ground_charge + reservation, 2)]:
+                    with self.subTest(budget=budget), mock.patch.object(cw, "REGION_WORK_LIMIT", budget), \
+                            mock.patch.object(cw, "solve", side_effect=solve_level) as solve:
+                        if calls == 2:
+                            self.assertEqual(len(planner._cw_cluster_solve(chains)), len(chains))
+                        else:
+                            with self.assertRaisesRegex(cw.SolveFailure, "region work limit"):
+                                planner._cw_cluster_solve(chains)
+                        self.assertEqual(solve.call_count, calls)
 
 
 if __name__ == "__main__": unittest.main()

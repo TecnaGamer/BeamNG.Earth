@@ -329,6 +329,49 @@ def decode(b):
     return out
 
 
+def patch_verts(b, fn):
+    """A shape file's bytes with every standard mesh's vertices replaced by fn(k, verts (n, 3) float32 copy) -> (n, 3)
+    (the k-th mesh; None: as it was), in place: every other byte as it was (its bounds too), compressed again when it
+    was (blockworker._skin_follow). b's own bytes when fn changes nothing."""
+    packed = is_packed(b)
+    raw = bytearray(plain(b))
+    header, end = unpack_one(bytes(raw), 8)
+    s = _Stream(bytes(raw), end)
+    s.float(), s.int(), s.float(), s.float(), s.floats(3), s.floats(6)
+    for _name in SHAPE_VECTORS:
+        s.vector()
+    for _ in range(s.int()):
+        s.next()
+    changed = False
+    for k in range(s.int()):
+        t = s.int()
+        if t == 4:
+            continue
+        if t != 0:
+            raise CdaeError(f"mesh type {t} not supported")
+        s.int(), s.int(), s.int(), s.floats(6), s.floats(3), s.float()
+        for name in MESH_VECTORS:
+            n, size, data = s.vector()
+            if name != "verts" or not n:
+                continue
+            at = s.i - len(data)
+            v = np.frombuffer(data, "<f4").reshape(n, 3).copy()
+            got = fn(k, v)
+            if got is None:
+                continue
+            got = np.ascontiguousarray(np.asarray(got, "<f4").reshape(n, 3))
+            if got.tobytes() != data:
+                raw[at:at + len(data)] = got.tobytes()
+                changed = True
+        s.int(), s.int()
+    if not changed:
+        return b
+    if packed:
+        fast.require(PACK_NATIVE, "compressed shapes (cdae_pack)")
+        return fast._ef.cdae_pack(bytes(raw))
+    return bytes(raw)
+
+
 def mesh_arrays(m):
     """numpy views of a decoded standard mesh: verts (n,3), tverts (n,2), norms (n,3),
     tangents (n,4), indices (k,), primitives (p,3)."""
@@ -340,6 +383,29 @@ def mesh_arrays(m):
             "tverts2": arr("tverts2", "<f4", 2), "norms": arr("norms", "<f4", 3),
             "tangents": arr("tangents", "<f4", 4), "indices": arr("indices", "<u4", None),
             "primitives": arr("primitives", "<i4", 3)}
+
+
+def drawn_triangles(meshes):
+    """Standard deck meshes in writer order (CCW), with UVs and one material index per triangle, or None without geometry/UVs."""
+    P, UV, T, M = [], [], [], []
+    nv = 0
+    for m in meshes:
+        a = mesh_arrays(m)
+        v = np.asarray(a["verts"], np.float64)
+        tv = np.asarray(a["tverts"], np.float64)
+        if len(tv) != len(v):
+            return None
+        idx = np.asarray(a["indices"], np.int64)
+        for start, count, flags in np.asarray(a["primitives"]).reshape(-1, 3):
+            tri = idx[start:start + count].reshape(-1, 3)[:, ::-1]      # (stored clockwise: cdae's convention)
+            T.append(tri + nv)
+            M.append(np.full(len(tri), int(flags) & PRIM_MATERIAL_MASK, np.int64))
+        P.append(v)
+        UV.append(np.column_stack((tv[:, 0], 1.0 - tv[:, 1])))
+        nv += len(v)
+    if not T:
+        return None
+    return np.vstack(P), np.vstack(UV), np.vstack(T), np.concatenate(M)
 
 
 # --- writer ---------------------------------------------------------------------------
@@ -580,7 +646,8 @@ def encode(positions, tris, normals=None, uvs=None, material="bngEarthDae", uvs2
     def detail(d):
         P = np.asarray(d["positions"], np.float64).reshape(-1, 3)
         T, TM = _sorted_tris(d["tris"], d.get("tri_materials"), nmat)
-        return _mesh_data(P, T, TM, nmat, None, d.get("uvs"), None, None, d.get("colors"))
+        return _mesh_data(P, T, TM, nmat, d.get("normals"), d.get("uvs"),
+                          d.get("uvs2"), d.get("tangent_uvs"), d.get("colors"))
 
     for d in parts:
         levels[0].extend(detail(d))

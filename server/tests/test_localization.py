@@ -61,7 +61,7 @@ class LocalizationTests(unittest.TestCase):
             self.assertEqual(Translator(alias).language, tag)
         issues = []
         self.assertEqual(check_locales.host_report(manifest, issues),
-                         {meta["gameLocale"]: 22 for meta in manifest.values()})
+                         {meta["gameLocale"]: 34 for meta in manifest.values()})
         self.assertEqual(issues, [])
 
     def test_partial_regional_catalog_falls_back_to_english_instead_of_sibling(self):

@@ -168,22 +168,23 @@ class LegacyTest(Base):
     def test_cache_walk_migrates(self):
         root = self.root
         olds = [self.old(col(root, "imagery", "usgs", "16", str(x)), y, T0 + y) for x in (1, 2) for y in (5, 6)]
-        self.old(col(root, "dem", "mapterhorn", "15", "9"), 4)
-        jpg = col(root, "imagery", "eox2023", "14", "1", "1.jpg")
+        legacy = self.old(col(root, "dem", "mapterhorn", "15", "9"), 4)
+        jpg = col(root, "imagery", "eox2016", "14", "1", "1.jpg")
         os.makedirs(os.path.dirname(jpg))
         with open(jpg, "wb") as f:
             f.write(b"x" * 100)
         c = cachemod.Cache(root, start=False)
         c.scan()
         self.assertEqual(c.usage()[1], 6)
-        self.assertEqual(c.migrate_misses(), 5)
+        self.assertEqual(c.migrate_misses(), 4)
+        self.assertTrue(os.path.isfile(legacy))
         self.assertFalse(any(os.path.exists(p) for p in olds))
         for x in (1, 2):
             self.assertEqual(dict(missindex.column(col(root, "imagery", "usgs", "16", str(x)))), {5: T0 + 5, 6: T0 + 6})
         self.assertEqual(sorted(k for k in c.keys()), [
-            "dem/mapterhorn/15/9/_misses", "imagery/eox2023/14/1/1.jpg",
+            "dem/mapterhorn/15/9/4.404", "imagery/eox2016/14/1/1.jpg",
             "imagery/usgs/16/1/_misses", "imagery/usgs/16/2/_misses"])
-        for src in ("imagery/usgs", "imagery/eox2023", "dem/mapterhorn"):
+        for src in ("imagery/usgs", "imagery/eox2016"):
             self.assertTrue(os.path.exists(col(root, *src.split("/"), missindex.MIGRATED)), src)
         missindex.reset_memo()
         self.assertEqual(missindex.when(missindex.marker(col(root, "imagery", "usgs", "16", "1"), 5)), T0 + 5)
@@ -195,6 +196,19 @@ class LegacyTest(Base):
         c2.scan()
         self.assertEqual(c2.migrate_misses(), 0)
         self.assertTrue(os.path.exists(p))
+
+    def test_versioned_release_folder_is_flagged(self):
+        root = self.root
+        tile = col(root, "dem", "mapterhorn", "0.0.13", "12", "5", "7.webp")
+        os.makedirs(os.path.dirname(tile))
+        with open(tile, "wb") as f:
+            f.write(b"x")
+        os.makedirs(col(root, "dem", "mapterhorn", "15", "9"))      # (an old zoom folder: not a source)
+        c = cachemod.Cache(root, start=False)
+        c.scan()
+        c.migrate_misses()
+        self.assertTrue(os.path.exists(col(root, "dem", "mapterhorn", "0.0.13", missindex.MIGRATED)))
+        self.assertFalse(os.path.exists(col(root, "dem", "mapterhorn", "15", missindex.MIGRATED)))
 
 
 class CacheBookkeepingTest(Base):
@@ -255,11 +269,11 @@ class CoverMapTest(Base):
 
         import revisit
         revisit.COMPACTED.set()
-        d = col(self.root, "dem", "mapterhorn", "16", "5")
+        d = col(self.root, "dem", "mapterhorn", "0.0.13", "16", "5")
         missindex.record([missindex.marker(d, 6), missindex.marker(d, 7)], t=T0)
-        old = col(self.root, "dem", "mapterhorn", "16", "5", "8.404")
+        old = col(self.root, "dem", "mapterhorn", "0.0.13", "16", "5", "8.404")
         open(old, "wb").close()
-        keys = ["dem/mapterhorn/16/5/_misses", "dem/mapterhorn/16/5/8.404", "dem/mapterhorn/16/5/9.webp"]
+        keys = ["dem/mapterhorn/0.0.13/16/5/_misses", "dem/mapterhorn/0.0.13/16/5/8.404", "dem/mapterhorn/0.0.13/16/5/9.webp"]
         cm = covermap.CoverMap(FakeCache(keys), self.root)
         self.assertTrue(cm.build(wait=1.0))
         self.addCleanup(cm.close)
@@ -272,11 +286,11 @@ class CoverMapTest(Base):
         cm._drain()
         self.assertEqual(cm.idx.count(covermap.DEM), (1, 3))
         # the old marker migrated: forgotten as a file, kept as a miss
-        cm._changed("dem/mapterhorn/16/5/8.404", False)
+        cm._changed("dem/mapterhorn/0.0.13/16/5/8.404", False)
         missindex.migrate(d)
         cm._drain()
         self.assertEqual(cm.idx.count(covermap.DEM), (1, 3))
-        cm._changed("dem/mapterhorn/16/5/_misses", False)       # the index file cleared
+        cm._changed("dem/mapterhorn/0.0.13/16/5/_misses", False)       # the index file cleared
         cm._drain()
         self.assertEqual(cm.idx.count(covermap.DEM), (1, 0))
 

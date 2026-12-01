@@ -116,8 +116,11 @@ class ChoiceTest(unittest.TestCase):
                 self.assertRegex(lua, r"\n  " + sid + r" = \{ kind = 'bool', default = false,")
                 self.assertIn(f"'{sid}'", order)
                 self.assertRegex(js, r'\{ id: "' + sid + r'", type: "bool", default: false,')
-        self.assertRegex(lua, r"M\.VERSION = 3\b")
+        # (3: road signs a real switch; 4: the generated ground the default, srvrestart.GROUND_SOURCE_SINCE)
+        self.assertRegex(lua, r"M\.VERSION = 4\b")
         self.assertEqual(experimental.SINCE_VERSION["roadSigns"], 3)
+        import srvrestart
+        self.assertEqual(srvrestart.GROUND_SOURCE_SINCE, 4)
 
 
 class KeysTest(unittest.TestCase):
@@ -142,7 +145,9 @@ class KeysTest(unittest.TestCase):
                 got = self.keys(experimental.env_for({"version": 3, sid: True, **({needs: True} if needs else {})}))
                 if all(k in revisit.NOT_SWITCHES for k in env):
                     # (an older version shown while this one builds: what is kept is this version's either way)
-                    self.assertEqual(sid, "expStaleRevisit")
+                    # (winter: a live snowstate message only, snow.py; W2's snow is keyed by its specs, snowcover.key_parts)
+                    self.assertIn(sid, ("expStaleRevisit", "expWinter", "expWetRoads", "expLeafCycle", "expLocalSnow",
+                                          "expLocalRoadState"))
                     self.assertEqual(got, base, "not a key")
                 else:
                     self.assertNotEqual(got, base)
@@ -210,6 +215,7 @@ class KeysTest(unittest.TestCase):
         def path(lidarbc=None, near=False):
             d = dem.Dem.__new__(dem.Dem)
             d.cache_dir, d.hkdtm, d.lidarbc, d.hrdem_near = "/c", None, lidarbc, near
+            d.cdn_release = None
             return d._mirror_path((15, 5000, 11000))
         base = path()
         self.assertIn(os.sep + "g1" + os.sep, base, "off: the mirror's tiles as before")

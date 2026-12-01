@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Mapa del mundo",
   "beamngEarth.controls.mapToggle.desc": "Abre o cierra el mapa del mundo de BeamNG.Earth, con tu ubicación, lugares guardados y teletransporte con un clic. En el nivel, también se abre con M o con Mapa en el menú de pausa. Este atajo no tiene tecla asignada inicialmente.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: Mapa 3D",
-  "beamngEarth.controls.map3dToggle.desc": "Eleva la cámara del auto al mapa 3D o vuelve al auto. Usa WASD o la palanca izquierda para moverte, el mouse o la palanca derecha para girar e inclinar y la rueda para acercar la vista. Sin tecla asignada inicialmente. La tecla de mapa abre la vista 3D si está seleccionada en Configuración > Interfaz > Estilo de mapa."
+  "beamngEarth.controls.map3dToggle.desc": "Eleva la cámara del auto al mapa 3D o vuelve al auto. Usa WASD o la palanca izquierda para moverte, el mouse o la palanca derecha para girar e inclinar y la rueda para acercar la vista. Sin tecla asignada inicialmente. La tecla de mapa abre la vista 3D si está seleccionada en Configuración > Interfaz > Estilo de mapa.",
+  "beamngEarth.controls.airTrafficToggle.title": "Tráfico aéreo en vivo: activar o desactivar",
+  "beamngEarth.controls.airTrafficToggle.desc": "Muestra u oculta los aviones reales cercanos (Ctrl+Alt+A). La primera vez abre la configuración para explicar qué datos se envían y a quién antes de activarlo.",
+  "beamngEarth.controls.airTrafficLabels.title": "Tráfico aéreo en vivo: etiquetas (completa / número de vuelo / tipo / desactivada)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Cambia la etiqueta sobre los aviones reales (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Tráfico aéreo en vivo: activar o desactivar estelas",
+  "beamngEarth.controls.airTrafficContrails.desc": "Muestra u oculta las estelas de condensación de los aviones a reacción a gran altura (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Tráfico aéreo en vivo: ¿qué avión es ese?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "Muestra el vuelo, tipo, matrícula, altitud, velocidad y destino del avión más cercano al centro de la pantalla (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Tráfico aéreo en vivo: activar o desactivar sonidos",
+  "beamngEarth.controls.airTrafficSounds.desc": "Activa o desactiva los sonidos de los aviones cercanos (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Tráfico aéreo en vivo: seguir o entrar en un avión",
+  "beamngEarth.controls.airTrafficFollow.desc": "Presiona una vez para seguir al avión más cercano al centro de la pantalla. Presiona otra vez para entrar y mirar con el mouse. La tercera vez devuelve la cámara (Ctrl+Alt+F)."
 }

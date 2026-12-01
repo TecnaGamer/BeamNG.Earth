@@ -16,6 +16,7 @@ from PIL import Image
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 import bc7  # noqa: E402
 import earthd  # noqa: E402
+import genground  # noqa: E402
 EXT = earthd.terraincache.PHOTO_EXT  # noqa: E305 (the base photos: .jpg, terraincache.stored_photo)
 import terraincache  # noqa: E402
 import farfield as ff  # noqa: E402
@@ -131,7 +132,7 @@ class DetailBaseRefreshTest(ServerHarness):
     def setUp(self):
         super().setUp()
         im = self.server.imagery
-        self.server.imagery = test_server.FakeImagery(im.cache_dir, chain=("naip", "usgs", "eox2023", "eox2016"))
+        self.server.imagery = test_server.FakeImagery(im.cache_dir, chain=("naip", "usgs", "eox2016"))
         self.server.imagery._probe_status = lambda key: "covered"
         self.server.imagery.disk = im.disk
 
@@ -162,6 +163,7 @@ class DetailBaseRefreshTest(ServerHarness):
         self.assertFalse([m for m in c.drain(1.0) if m["type"] == "block_base"], "once")
 
 
+@patch.object(genground, "ON", False)      # (the 1 m photos' path, BNE_GEN_GROUND=off)
 class DetailQuickPhotoTest(ServerHarness):
     """A teleport's provisional photo (write_base quick) does not wait for a fresh place's buildings and roads: it goes
     without the roofs' mask while they are not on disk, and is rendered again in full later (base_stale)."""

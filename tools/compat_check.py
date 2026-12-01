@@ -55,6 +55,9 @@ if beamngEarth_core then
   out.credits = require('beamngEarth/credits').serverText()
   out.trees = s.trees and s.trees.items
   out.waterBlocks = #(scenetree.findClassObjects('WaterBlock') or {})
+  -- winter (winter.lua): stock ai.lua's getMinPlanLen still the text its planning-horizon patch rewrites
+  local okW, w = pcall(require, 'beamngEarth/winter')
+  out.aiPlanLine = okW and w.aiLine and w.aiLine() or false
   out.precip = #(scenetree.findClassObjects('Precipitation') or {})
 end
 return jsonEncode(out)
@@ -70,6 +73,8 @@ def check(results, ok, name, detail, warn=False):
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--user-dir", default=os.path.expanduser("~/.local/share/BeamNG/BeamNG.drive/current"))
+    ap.add_argument("--cloudctl-applied", action="store_true",
+                    help="require cloudctl to be actively applying a record during an opt-in probe")
     a = ap.parse_args()
     res = []
     try:
@@ -100,6 +105,10 @@ def main():
     check(res, (d.get("tsstatics") or 0) > 0, "road / building shapes (.cdae)", f"{d.get('tsstatics')} objects")
     check(res, bool(d.get("credits")), "credits overlay text", (d.get("credits") or "none")[:90])
     check(res, (d.get("trees") or 0) > 0, "trees (Forest items)", f"{d.get('trees')} items", warn=True)
+    check(res, bool(d.get("aiPlanLine")), "winter AI planning-horizon patch (ai.lua getMinPlanLen)",
+          f"stock text at line {d.get('aiPlanLine')}" if d.get("aiPlanLine") else
+          "the stock function changed: winter.lua AI_STOCK_FN needs the new text (until then traffic is speed-capped on "
+          "snow and ice instead)", warn=True)
     # the game's log
     log = os.path.join(a.user_dir, "beamng.log")
     try:
@@ -140,8 +149,11 @@ def main():
             ptxt = open(os.path.join(a.user_dir, "temp", f"beamngEarth_{name}.txt")).read().strip()
         except OSError:
             ptxt = "no status file (not started by the launcher, or a Linux-only patch on Windows)"
-        state, _ = launcher.patch_state(ptxt)
-        check(res, state == "on", f"engine patch {name} ({what})", ptxt[:160], warn=state != "failed")
+        state, msg = launcher.patch_state(ptxt)
+        if name == "cloudctl" and a.cloudctl_applied:
+            check(res, state == "on" and msg.startswith("applied"), f"engine patch {name} ({what})", ptxt[:160])
+        else:
+            check(res, state == "on", f"engine patch {name} ({what})", ptxt[:160], warn=state != "failed")
     print(f"\n{res.count('PASS')} pass, {res.count('WARN')} warn, {res.count('FAIL')} fail")
     return 1 if "FAIL" in res else 0
 

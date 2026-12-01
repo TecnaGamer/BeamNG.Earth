@@ -11,6 +11,7 @@ require('beamngEarth/farfield').SPARE_MAX = 0 -- deletion timing as before; the 
 local farfield = require('beamngEarth/farfield')
 local governor = require('beamngEarth/governor')
 local satmat = require('beamngEarth/satmat')
+satmat.RETEX_MIN_AGE_S = 0 -- (the age gate has its own test at the end)
 
 local now = 0
 local function clock() return now end
@@ -312,6 +313,24 @@ do
   end
   T.check(satmat.texture(name) == other and mat(name).fields.colorMap == other, 'switched')
   T.check(held(cur) == 0 and held(other) == 1 and folders().s2, 'switched: only the texture in use named')
+end
+
+-- a texture the server wrote moments ago is not assigned yet (the engine's "Failed to create resource" 0.2 s after
+-- the hardlink): hasRetex waits RETEX_MIN_AGE_S, then the switch runs
+do
+  satmat.RETEX_MIN_AGE_S = 1.0
+  local t = 100
+  satmat._now = function() return t end
+  local name = 'bngEarthSat_8_0_0_0'
+  local a, b = SID .. 'far_8_0_0_0.dds', SID .. 'far_8_0_0_0_r1.dds'
+  T.check(satmat.create(name, a, false) and satmat.ref(name, a), 'age test: material on r0')
+  T.check(satmat.requestRetex(name, b), 'age test: queued')
+  T.check(not satmat.hasRetex(), 'a texture 0 s old waits')
+  t = 100.5
+  T.check(not satmat.hasRetex(), 'a texture 0.5 s old waits')
+  t = 101.1
+  T.check(satmat.hasRetex() and satmat.retexNext() and satmat.texture(name) == b, 'a texture over 1 s old is assigned')
+  satmat.RETEX_MIN_AGE_S = 0
 end
 
 T.done('test_retex')

@@ -19,10 +19,17 @@
 //! enforced on the upper road against the lower one's Tier A. (A grid bound on components was tried: bounded reads,
 //! but one-sided floors at the squares' borders left 9 % of Newark's floors unmet against 1 %: not kept.)
 //!
-//! Hard limits as an active set (penalties, monotone, at most ROUNDS rounds; fixed order): grade (class limit, or
-//! the DEM's own local grade + 10 % where steeper), comfort |z''| <= 0.3 m/s^2 / v^2 at the design speed, the
-//! crossing floors (clearance + deck depth), deck over ground by 1.5 m away from abutments, tunnels 8 m under ground
-//! away from portals.
+//! Hard limits as an active set (penalties, at most ROUNDS rounds; fixed order): grade (class limit, or the DEM's own
+//! local grade + 10 % where steeper), comfort |z''| <= 0.3 m/s^2 / v^2 at the design speed, the crossing floors
+//! (clearance + the structure's drawn depth), deck over ground by 1.5 m away from abutments, tunnels 8 m under ground
+//! away from portals. A violated limit joins the set; one whose penalty's multiplier turns wrong-signed (the solution
+//! held back on its feasible side) leaves it again, at most RELEASES times (M3: penalty rounds alone kept every limit
+//! ever met as an equality). Limits still short after the rounds are counted (grade_viol, comfort_viol, floors short)
+//! in each square's stats: where they are relaxed. Penalties, not an exact QP: a limit against the couplings or the
+//! held section ends stays a little short and is recorded so.
+//!
+//! M3: a snapped branch's knots past its nose (inside the trunk's surface) lie at the trunk's height (Tier A pins,
+//! Tier B couplings); see net.rs for the crossings no longer floored (decks side by side) and the floors' clearance.
 //!
 //! Solver: the envelope LDL^T and reverse Cuthill-McKee order of native/earthfast/src/structures/heights.rs (the
 //! loops copied as they are: fixed order of every sum, IEEE + - * / only, no FMA, no HashMap), on a matrix assembled
@@ -36,25 +43,34 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 4;            // 2 (M2): split components, feasible floors, measured decks, the chord
-const ROUNDS: usize = 12;
+pub const QP_FORMAT: u64 = 7;            // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m
+const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
+const RELEASES: u8 = 2;
+const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
 const W_PIN: f64 = 1e7;
 const W_COUPLE: f64 = 1e9;          // (M2) couplings over every other term: a nose, joint or deck node never parts
 const W_FLOOR: f64 = 1e6;
 const W_GRADE: f64 = 1e5;
 const W_COMFORT: f64 = 1e5;
 const W_SIDE: f64 = 1e5;
+const W_TWIN: f64 = 1e6;            // (M5) a twin deck's knot to its neighbour's height (per knot)
+const TWIN_OBS_DZ_M: f64 = 0.5;     // (M5) m two twins' measured heights may differ before they are not held together
 const A_MAX: f64 = 0.3;
 const DECK_OVER_GROUND: f64 = 1.5;
 const TUNNEL_COVER: f64 = 8.0;
 const END_FREE_M: f64 = 15.0;
+const END_CONT_M: f64 = 1.0;        // (M5) m from a stroke's end a structure's end counts as going on past it
 const DECK_DEPTH: f64 = crate::net::DECK_FULL_M;   // net.rs crossings' floor: clearance + this
 // (a double deck's upper deck over the lower deck's clearance: today's builder draws it with its full depth too, M2;
 // a stacked kit's thinner slab comes with M3)
 const STACK_DEPTH: f64 = crate::net::DECK_FULL_M;
 const FLOOR_SLACK: f64 = 0.05;
-const DIG_MAX: f64 = 2.0;
-const OBS_W: f64 = 1.0;
+const MEASURED_APART_M: f64 = 2.0;
+const MEASURED_MIN_CLEAR_M: f64 = 2.0;
+const RAIL_UNDER_M: f64 = 0.5;      // (M5) m a railway line's ground lies under the deck's own ground at least to be under it  // (M5) m a measured deck stands over the road under it at least for its floor to hold
+const MEASURED_NEAR_M: f64 = 60.0;  // (M3) m from a floor its decks' measurements are looked for  // (M3) m two measured decks may lie closer than a floor before it is left out
+const DIG_MAX: f64 = 5.0;          // (M5: 2 -> 5 m, the user 2026-11-24: where the floor needs more than the comfort limits allow the deck to lift, the road under is cut, the one solve weighing both by class)
+const OBS_W: f64 = 50.0;
 const W_CHORD: f64 = 0.05;          // a deck knot's pull toward its approaches' chord (per m: a ground knot's 1)
 const CHORD_OUT_M: f64 = 10.0;
 const UNDER_OBS_M: f64 = 25.0;
@@ -80,6 +96,8 @@ pub struct ProfStats {
     pub floors_met: usize,
     pub floor_short_max_m: f64,
     pub floors_relaxed: usize,          // floors the grade limits cannot reach from the sections' held ends
+    pub floors_measured_out: usize,     // (M3) floors left out: both decks measured there, closer than the floor
+    pub floors_measured: usize,         // (M5) floors at the clearance a measured deck keeps over the road under it
     pub floor_relax_max_m: f64,
     pub stacked: usize,                 // floors of a double deck (the lower deck's clearance + STACK_DEPTH)
     pub grade_viol: usize,
@@ -303,6 +321,7 @@ impl Qp {
         let mut pos = vec![0usize; n];
         for (k, &v) in order.iter().enumerate() { pos[v] = k; }
         let mut active = vec![false; self.cons.len()];
+        let mut released = vec![0u8; self.cons.len()];
         let mut zz = self.guess.clone();
         let mut rounds = 0;
         for _r in 0..ROUNDS {
@@ -314,14 +333,24 @@ impl Qp {
                 Some(v) => zz = v,
                 None => { stats.factor_fail += 1; break; }
             }
-            let mut added = 0;
+            // (M3) an exact active set: a violated limit joins it; one in it that the solution leaves on its feasible
+            // side (its penalty pulls toward the bound: a wrong-signed multiplier) leaves it, at most RELEASES times (no
+            // cycling). Penalty rounds alone kept every limit ever met as an equality: curves held at the comfort bound
+            // where nothing asked for them.
+            let mut changed = 0;
             for (k, c) in self.cons.iter().enumerate() {
-                if active[k] { continue; }
                 let v = c.f.val(&zz);
+                if active[k] {
+                    // (its multiplier as the penalty gives it, 2 w (bound - value) for a lower bound: negative, the
+                    // penalty holds the solution back from where it would go: the limit does not bind)
+                    let slack = if c.ge { v - c.bound } else { c.bound - v };
+                    if 2.0 * c.w * slack > RELEASE_MULT && released[k] < RELEASES { active[k] = false; released[k] += 1; changed += 1; }
+                    continue;
+                }
                 let bad = if c.ge { v < c.bound - 1e-3 } else { v > c.bound + 1e-3 };
-                if bad { active[k] = true; added += 1; }
+                if bad { active[k] = true; changed += 1; }
             }
-            if added == 0 { break; }
+            if changed == 0 { break; }
         }
         if rounds > stats.rounds_max { stats.rounds_max = rounds; }
         for v in zz.iter_mut() { *v = (*v * 1000.0).round() / 1000.0; }
@@ -359,20 +388,49 @@ impl Qp {
 struct Span { si: usize, i0: usize, i1: usize, base: usize }
 
 /// The ground's chord under a structure interval at station s: linear between the ground at its two ends.
-fn chord(st: &crate::net::Stroke, sup: crate::net::Sup, h: f64, gs: &[f64], s: f64) -> f64 {
+fn chord(st: &crate::net::Stroke, sup: crate::net::Sup, h: f64, gs: &[f64], s: f64, cont: (bool, bool)) -> Option<f64> {
     let m = gs.len();
     let at = |x: f64| -> f64 { let f = clampf(x / h, 0.0, (m - 1) as f64); let i = (f as usize).min(m.saturating_sub(2)); let u = f - i as f64;
                                if m < 2 { gs[0] } else { gs[i] * (1.0 - u) + gs[i + 1] * u } };
     let (a, b) = (sup.s0.max(0.0), sup.s1.min(st.len()));
+    // (M5: an end where the structure goes on past the stroke's end (another stroke's deck there, a nose on a deck) has
+    // no approach ground: the chord is the other end's level; both such: none. The ground under the next deck pulled
+    // a viaduct's joint down toward the valley floor)
+    let (ca, cb) = (cont.0 && a <= END_CONT_M, cont.1 && b >= st.len() - END_CONT_M);
     // (anchored on the approach ground CHORD_OUT_M outside each end: the DEM at a structure end is often the ground
     // below already, where the map's range was lengthened over a road under it)
     let (za, zb) = (at((a - CHORD_OUT_M).max(0.0)), at((b + CHORD_OUT_M).min(st.len())));
-    if b - a <= 1e-6 { return za; }
-    za + (zb - za) * clampf((s - a) / (b - a), 0.0, 1.0)
+    match (ca, cb) {
+        (true, true) => return None,
+        (true, false) => return Some(zb),
+        (false, true) => return Some(za),
+        _ => {}
+    }
+    if b - a <= 1e-6 { return Some(za); }
+    Some(za + (zb - za) * clampf((s - a) / (b - a), 0.0, 1.0))
+}
+
+/// (M5) Per stroke, whether a structure goes on past each of its ends: another stroke's structure ends at that node
+/// (a deck-level node), or the end is snapped (a nose / joint) to a trunk on a structure there.
+pub fn struct_cont(net: &Net) -> Vec<(bool, bool)> {
+    let mut ends: Vec<Vec<(usize, bool)>> = vec![Vec::new(); net.nodes.len()];
+    for (si, st) in net.strokes.iter().enumerate() { ends[st.n0].push((si, true)); ends[st.n1].push((si, false)); }
+    let end_struct = |si: usize, start: bool| { let st = &net.strokes[si]; st.support_at(if start { 0.0 } else { st.len() }).kind == SUP_STRUCT };
+    net.strokes.iter().enumerate().map(|(si, st)| {
+        let one = |start: bool| -> bool {
+            let node = if start { st.n0 } else { st.n1 };
+            if ends[node].iter().any(|&(o, a)| (o, a) != (si, start) && end_struct(o, a)) { return true; }
+            match if start { st.snap0 } else { st.snap1 } {
+                Some(sn) => net.strokes[sn.trunk].support_at(sn.s).kind == SUP_STRUCT,
+                None => false,
+            }
+        };
+        (one(true), one(false))
+    }).collect()
 }
 
 /// The objective and limits of stroke spans: DEM following, smoothing, grade, comfort, deck over ground, tunnel cover.
-fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64>], qp: &mut Qp) {
+fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64>], cont: &[(bool, bool)], qp: &mut Qp) {
     for sp in spans {
         let st = &net.strokes[sp.si];
         let (hh, gs) = (h[sp.si], &g[sp.si]);
@@ -395,9 +453,10 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             // (M2: a deck knot pulled lightly toward the chord between its approaches' grounds: on a long deck with
             // nothing measured the curvature alone carried the approach ramps on into a 4-5 m hump, Seal Beach)
             if sup.kind == SUP_STRUCT {
-                let c = chord(st, sup, hh, gs, s);
-                qp.trip.push((var(i), var(i), cw * W_CHORD * hh));
-                qp.rhs[var(i)] += cw * W_CHORD * hh * c;
+                if let Some(c) = chord(st, sup, hh, gs, s, cont[sp.si]) {
+                    qp.trip.push((var(i), var(i), cw * W_CHORD * hh));
+                    qp.rhs[var(i)] += cw * W_CHORD * hh * c;
+                }
             }
             // (M2: a measured deck height, a soft target with a ground knot's weight)
             if sup.kind == SUP_STRUCT {
@@ -407,10 +466,12 @@ fn add_spans(net: &Net, spans: &[Span], h: &[f64], g: &[Vec<f64>], ob: &[Vec<f64
             if sup.kind == SUP_GROUND {
                 qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: gs[i] - DIG_MAX, ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
             }
-            let far = s > sup.s0 + END_FREE_M && s < sup.s1 - END_FREE_M;
+            // (M5: an end the structure goes on past is no abutment: deck over ground holds up to it)
+            let (ca, cb) = (cont[sp.si].0 && sup.s0 <= END_CONT_M, cont[sp.si].1 && sup.s1 >= st.len() - END_CONT_M);
+            let far = (ca || s > sup.s0 + END_FREE_M) && (cb || s < sup.s1 - END_FREE_M);
             // (M2: only where the ground lies under the chord between the structure's two end grounds by more than
             // the clearance: a surface model holding the bridge itself, Copernicus' DSM, lifted every deck over it)
-            if sup.kind == SUP_STRUCT && far && gs[i] + DECK_OVER_GROUND < chord(st, sup, hh, gs, s) {
+            if sup.kind == SUP_STRUCT && far && chord(st, sup, hh, gs, s, cont[sp.si]).map(|c| gs[i] + DECK_OVER_GROUND < c).unwrap_or(false) {
                 qp.cons.push(Ineq { f: mklin(&[(var(i), 1.0)]), bound: gs[i] + DECK_OVER_GROUND, ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
             }
             if sup.kind == SUP_TUNNEL && far {
@@ -489,6 +550,7 @@ pub struct Plan {
     pub ends: Vec<Vec<(usize, bool)>>,
     pub deck_node: Vec<bool>,
     pub cap_cuts: usize,
+    pub twins: Vec<(usize, usize, usize, f64)>,     // (M5) (stroke, knot, beside stroke, its station): twin decks
 }
 
 impl Plan {
@@ -594,6 +656,83 @@ fn split_components(secs: &[Sec], cpl: &[Cpl], full_root: &[usize], unbreakable:
         }
     }
     (joined, cuts)
+}
+
+/// (M5) m between two decks' carriageways (their outer boundaries) at most for them to be twins (deck.rs TWIN_M)
+pub const TWIN_GAP_M: f64 = 3.0;
+const TWIN_COS: f64 = 0.9063077870366499;       // cos 25 deg
+const TWIN_CELL_M: f64 = 16.0;
+const TWIN_HALF_MAX_M: f64 = 20.0;
+
+fn half_at(st: &crate::net::Stroke, s: f64, offs: &mut Vec<f64>) -> f64 {
+    st.offsets(s, offs);
+    if offs.is_empty() { 3.5 } else { offs[0].max(-offs[offs.len() - 1]).min(TWIN_HALF_MAX_M) }
+}
+
+/// (M5) The twin pairs of the strokes want marks: (stroke a, knot i, stroke b, station on b) for every structure knot
+/// of a beside a structure of b (uid a < uid b) at the same map level, near parallel (25 deg), apart by at most their
+/// half widths + TWIN_GAP_M. Fixed order: strokes by index, knots in order,
+/// candidates by stroke index.
+pub fn twin_pairs(net: &Net, h: &[f64], nk: &[usize], want: &dyn Fn(usize) -> bool) -> Vec<(usize, usize, usize, f64)> {
+    let ns = net.strokes.len();
+    // (T1, Opts.tunnels: twin tunnels too: two carriageways' tubes side by side, each floor solved alone under the
+    // streets' floors over them, came 2 m apart, each tube's walls through the other's lanes: Moscow's Garden Ring)
+    let twin = |k: u8| k == SUP_STRUCT || (net.opts.tunnels && k == SUP_TUNNEL);
+    let mut offs = Vec::new();
+    let mut grid: BTreeMap<(i64, i64), Vec<usize>> = BTreeMap::new();
+    let mut has: Vec<bool> = vec![false; ns];
+    for si in 0..ns {
+        if !want(si) || nk[si] == 0 { continue; }
+        let st = &net.strokes[si];
+        if !st.sup.iter().any(|u| twin(u.kind)) { continue; }
+        has[si] = true;
+        for i in 0..nk[si] {
+            let s = (i as f64 * h[si]).min(st.len());
+            if !twin(st.support_at(s).kind) { continue; }
+            let p = st.line.at(s).0;
+            let key = ((p[0] / TWIN_CELL_M).floor() as i64, (p[1] / TWIN_CELL_M).floor() as i64);
+            let v = grid.entry(key).or_default();
+            if v.last() != Some(&si) { v.push(si); }
+        }
+    }
+    let mut out = Vec::new();
+    let reach = TWIN_HALF_MAX_M * 2.0 + TWIN_GAP_M;
+    let r = (reach / TWIN_CELL_M).ceil() as i64;
+    let mut cand: Vec<usize> = Vec::new();
+    for a in 0..ns {
+        if !has[a] { continue; }
+        let st = &net.strokes[a];
+        for i in 0..nk[a] {
+            let s = (i as f64 * h[a]).min(st.len());
+            let ka = st.support_at(s).kind;
+            if !twin(ka) { continue; }
+            let (p, t) = st.line.at(s);
+            let (cx, cy) = ((p[0] / TWIN_CELL_M).floor() as i64, (p[1] / TWIN_CELL_M).floor() as i64);
+            cand.clear();
+            for dx in -r..=r { for dy in -r..=r {
+                if let Some(v) = grid.get(&(cx + dx, cy + dy)) { for &b in v { if b != a && net.strokes[b].uid > st.uid { cand.push(b); } } }
+            } }
+            cand.sort_unstable();
+            cand.dedup();
+            let ha = half_at(st, s, &mut offs);
+            for &b in &cand {
+                let sb_ = &net.strokes[b];
+                let (sb, off) = sb_.line.project(p, 0.0, sb_.len());
+                let ub = sb_.support_at(sb);
+                if ub.kind != ka { continue; }
+                let tb = sb_.line.at(sb).1;
+                if absf(dot(t, tb)) < TWIN_COS { continue; }
+                let hb = half_at(sb_, sb, &mut offs);
+                let d = absf(off);
+                // (at one map level only: decks at two levels side by side or one over the other are a double deck or
+                // ramps parting in height (Fort Pitt's: held together, one fell 13 m into a V); at one level a ramp's
+                // deck merging into its road's is one surface)
+                if d > ha + hb + TWIN_GAP_M || ub.level != st.support_at(s).level { continue; }
+                out.push((a, i, b, sb));
+            }
+        }
+    }
+    out
 }
 
 pub fn plan(net: &Net, need: Option<&[bool]>) -> Plan { plan_w(net, need, None) }
@@ -768,6 +907,16 @@ pub fn plan_w(net: &Net, need: Option<&[bool]>, window: Option<[f64; 4]>) -> Pla
             }
         }
     }
+    // (M5) twin decks: a structure knot beside another stroke's structure (near parallel, their carriageways within
+    // TWIN_GAP_M of each other, not one over the other): one height there, a coupling per knot. Decks side by side
+    // took two profiles 1.7-3.7 m apart (Seal Beach): a step and two parapets between lanes the map puts side by side
+    let twins = twin_pairs(net, &h, &nk, &want);
+    for (ti, &(a_si, ia, b_si, sb)) in twins.iter().enumerate() {
+        let sa = (ia as f64 * h[a_si]).min(net.strokes[a_si].len());
+        if let (Some(a), Some(b)) = (sec_at(a_si, sa), sec_at(b_si, sb)) {
+            cpl.push(Cpl { key: (3, net.strokes[a_si].uid, net.strokes[b_si].uid, ia as i64, mm(sb)), a, b, what: 3, idx: ti });
+        }
+    }
     cpl.sort_by(|x, y| x.key.cmp(&y.key));
     let nsec = secs.len();
     // full components: every coupling united (the split rule's input: a function of the component alone, never of
@@ -790,7 +939,7 @@ pub fn plan_w(net: &Net, need: Option<&[bool]>, window: Option<[f64; 4]>) -> Pla
         if ra != rb { let (lo, hi) = if ra < rb { (ra, rb) } else { (rb, ra) }; par[hi] = lo; }
     }
     let root: Vec<usize> = (0..nsec).map(|i| find(&mut par, i)).collect();
-    Plan { h, nk, secs, sec_of, cpl, joined, root, full_root, ends, deck_node, cap_cuts }
+    Plan { h, nk, secs, sec_of, cpl, joined, root, full_root, ends, deck_node, cap_cuts, twins }
 }
 
 pub fn solve(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, need: Option<&[bool]>) -> Profiles { solve_w(net, g_of, need, None) }
@@ -815,6 +964,15 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
     let mut g: Vec<Vec<f64>> = vec![Vec::new(); ns];
     let mut k = 0;
     for si in 0..ns { if want(si) { g[si] = gz[k..k + nk[si]].to_vec(); k += nk[si]; } }
+    // (M5) the ground under each railway line a structure of a wanted stroke crosses (asked only where there is one:
+    // the ground's call order is the input's, as replayed from a dump)
+    let rails: Vec<(usize, f64, f64, f64)> = {
+        let rf: Vec<&crate::net::RailFloor> = net.rail_floors.iter().filter(|r| want(r.si)).collect();
+        if rf.is_empty() { Vec::new() } else {
+            let rz = g_of(&rf.iter().map(|r| r.p).collect::<Vec<_>>());
+            rf.iter().zip(rz.iter()).filter(|(_, z)| z.is_finite()).map(|(r, &z)| (r.si, r.s, z, r.floor)).collect()
+        }
+    };
     // (M2) a ground road's ground under a structure crossing over it: where the DEM rises over the line across the
     // structure's width (a surface model holding the deck itself: Canada's HRDEM, Copernicus), that line (today's
     // grading takes such bridges out of the ground too: DECK_GROUND)
@@ -883,6 +1041,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         }
     }
     let node_z: Vec<f64> = gz[k..].to_vec();
+    let cont = struct_cont(net);
     let mut stats = ProfStats::default();
     let mut ends: Vec<Vec<(usize, bool)>> = vec![Vec::new(); net.nodes.len()];
     for (si, st) in net.strokes.iter().enumerate() {
@@ -911,7 +1070,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         let st = &net.strokes[si];
         let m = nk[si];
         let mut qp = Qp { n: m, trip: Vec::new(), rhs: vec![0.0; m], cons: Vec::new(), guess: g[si].clone() };
-        add_spans(net, &[Span { si, i0: 0, i1: m - 1, base: 0 }], &h, &g, &ob, &mut qp);
+        add_spans(net, &[Span { si, i0: 0, i1: m - 1, base: 0 }], &h, &g, &ob, &cont, &mut qp);
         for (start, node) in [(true, st.n0), (false, st.n1)] {
             let kv = if start { 0 } else { m - 1 };
             let snap = if start { st.snap0 } else { st.snap1 };
@@ -922,6 +1081,11 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     let mut t = Vec::new();
                     lin_at(0, m, h[si], snap_station(si, start), 1.0, &mut t);
                     add_sq(&mut qp.trip, &mut qp.rhs, &mklin(&t), zt, W_PIN);
+                    // (M3: and its knots past the nose, inside the trunk's surface, at the trunk's height there: free,
+                    // they carried a climbing ramp's grade on 2.6 m over the motorway it joins, Ottawa 417)
+                    for (i, ts) in cut_knots(net, si, start, &sn, h[si], m, h[sn.trunk]) {
+                        add_sq(&mut qp.trip, &mut qp.rhs, &mklin(&[(i, 1.0)]), at_knots(&z[sn.trunk], h[sn.trunk], ts), W_PIN);
+                    }
                     continue;
                 }
             }
@@ -967,7 +1131,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         let mut guess = vec![0.0; n];
         for sp in &spans { for i in sp.i0..=sp.i1 { guess[sp.base + i - sp.i0] = tier_a[sp.si][i]; } }
         let mut qp = Qp { n, trip: Vec::new(), rhs: vec![0.0; n], cons: Vec::new(), guess };
-        add_spans(net, &spans, &h, &g, &ob, &mut qp);
+        add_spans(net, &spans, &h, &g, &ob, &cont, &mut qp);
         // stations where a coupling of this component holds a span (no Tier A pin within 3 knots of them)
         let mut held: Vec<(usize, f64)> = Vec::new();
         for (k, c) in cpl.iter().enumerate() {
@@ -975,6 +1139,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
             match c.what {
                 0 => { let cr = &net.crossings[c.idx]; held.push((cr.a, cr.sa)); held.push((cr.b, cr.sb)); }
                 1 => { for &(o, a) in &ends[c.idx] { held.push((o, if a { 0.0 } else { net.strokes[o].len() })); } }
+                3 => { let (a, ia, b, sb) = pl.twins[c.idx]; held.push((a, (ia as f64 * h[a]).min(net.strokes[a].len()))); held.push((b, sb)); }
                 _ => {
                     let (si, start) = (c.idx / 2, c.idx % 2 == 1);
                     let st = &net.strokes[si];
@@ -1019,6 +1184,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         }
         // couplings inside the component; floors (one-sided against the lower road's Tier A where it stays out)
         let mut couples: Vec<Lin> = Vec::new();
+        let mut twin_terms: Vec<Lin> = Vec::new();
         let mut couple_dbg: Vec<String> = Vec::new();
         let mut floor_dbg: Vec<(usize, String)> = Vec::new();
         for (k, c) in cpl.iter().enumerate() {
@@ -1033,10 +1199,39 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     let lo_in = sec_at(lo, ls_).map(|x| root[x] == root[mem[0]]).unwrap_or(false);
                     if !up_in { continue; }
                     let mut t = Vec::new();
+                    // (M3: a floor between two decks both measured there at heights it would part (lidar, BD TOPO,
+                    // NVDB): the measurement is the truth, no floor; twin decks at two OSM layers, Baltimore I-95)
+                    // (the nearest measured knot within MEASURED_NEAR_M: a lower deck's own measurements are left out
+                    // where another deck runs over it)
+                    let ob_at = |si: usize, s: f64| -> f64 {
+                        let o = &ob[si];
+                        if o.is_empty() { return f64::NAN; }
+                        let c = ((s / h[si]).round() as usize).min(o.len() - 1);
+                        let r = (MEASURED_NEAR_M / h[si]).ceil() as usize;
+                        for d in 0..=r {
+                            if c >= d && o[c - d].is_finite() { return o[c - d]; }
+                            if c + d < o.len() && o[c + d].is_finite() { return o[c + d]; }
+                        }
+                        f64::NAN
+                    };
+                    let (ou, ol) = (ob_at(up, us), ob_at(lo, ls_));
+                    if ou.is_finite() && ol.is_finite() && ou - ol < cr.floor - MEASURED_APART_M { stats.floors_measured_out += 1; continue; }
+                    // (M5: a measured deck over a road: the clearance it measures over the lower road's own profile is
+                    // the floor where that is less: neither the deck lifted off its measurement nor the road under it dug
+                    // out (a street under the JFX's measured viaduct was dug 0.9 m for a floor the real deck does not keep)
+                    let mut floor = cr.floor;
+                    if ou.is_finite() && !ol.is_finite() && !tier_a[lo].is_empty() {
+                        let have = ou - at_knots(&tier_a[lo], h[lo], ls_);
+                        if have < floor {
+                            if have < MEASURED_MIN_CLEAR_M { stats.floors_measured_out += 1; continue; }
+                            floor = have;
+                            stats.floors_measured += 1;
+                        }
+                    }
                     let su = sec_at(up, us).unwrap();
                     let spu = spans.iter().find(|sp| sp.si == up && sp.i0 == secs[su].i0).copied().unwrap();
                     lin_sec(&spu, h[up], us, 1.0, &mut t);
-                    let mut bound = cr.floor;
+                    let mut bound = floor;
                     if cr.stacked { bound -= DECK_DEPTH - STACK_DEPTH; stats.stacked += 1; }
                     let true_floor = bound;
                     // feasibility (M2): the most the grades can open between the two from their sections' held ends
@@ -1089,6 +1284,19 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     let vb = var_of(k1.0, if k1.1 { 0 } else { nk[k1.0] - 1 });
                     if let (Some(va), Some(vb)) = (va, vb) { couples.push(mklin(&[(va, 1.0), (vb, -1.0)])); couple_dbg.push(format!("node {} at {:?} deck {}", nd, net.nodes[nd].p, deck_node[nd])); }
                 }
+                3 => {
+                    let (a, ia, b, sb) = pl.twins[c.idx];
+                    // (both measured there, more than TWIN_OBS_DZ_M apart: decks at two heights, the measurements kept)
+                    let oa = ob[a].get(ia).copied().unwrap_or(f64::NAN);
+                    let obk = if ob[b].is_empty() { f64::NAN } else { ob[b][((sb / h[b]).round() as usize).min(ob[b].len() - 1)] };
+                    if oa.is_finite() && obk.is_finite() && absf(oa - obk) > TWIN_OBS_DZ_M { continue; }
+                    let spa = spans.iter().find(|sp| sp.si == a && ia >= sp.i0 && ia <= sp.i1).copied();
+                    let spb = spans.iter().find(|sp| sp.si == b && sb >= sp.i0 as f64 * h[b] - 1e-6 && sb <= sp.i1 as f64 * h[b] + 1e-6).copied();
+                    let (Some(spa), Some(spb)) = (spa, spb) else { continue };
+                    let mut t = vec![(spa.base + ia - spa.i0, 1.0)];
+                    lin_sec(&spb, h[b], sb, -1.0, &mut t);
+                    twin_terms.push(mklin(&t));
+                }
                 _ => {
                     let (si, start) = (c.idx / 2, c.idx % 2 == 1);
                     let st = &net.strokes[si];
@@ -1104,9 +1312,77 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                 }
             }
         }
+        // (M3) a branch's knots past its nose lie on its trunk's surface: coupled to the trunk where the trunk is in
+        // this component, else held at the trunk's Tier A
+        for sp in &spans {
+            let st = &net.strokes[sp.si];
+            for (start, sn) in [(true, st.snap0), (false, st.snap1)] {
+                let Some(sn) = sn else { continue };
+                if tier_a[sn.trunk].is_empty() { continue; }
+                for (i, ts) in cut_knots(net, sp.si, start, &sn, h[sp.si], nk[sp.si], h[sn.trunk]) {
+                    if i < sp.i0 || i > sp.i1 { continue; }
+                    let v = sp.base + i - sp.i0;
+                    let ht = h[sn.trunk];
+                    match spans.iter().find(|q| q.si == sn.trunk && ts >= q.i0 as f64 * ht - 1e-6 && ts <= q.i1 as f64 * ht + 1e-6) {
+                        Some(q) => { let mut t = vec![(v, 1.0)]; lin_sec(q, ht, ts, -1.0, &mut t); couples.push(mklin(&t)); couple_dbg.push(format!("cut knot {} of {}", i, sp.si)); }
+                        None => add_sq(&mut qp.trip, &mut qp.rhs, &mklin(&[(v, 1.0)]), at_knots(&tier_a[sn.trunk], ht, ts), W_PIN),
+                    }
+                }
+            }
+        }
+        // (M5) railway floors: the deck over the line's ground by its clearance + the structure's depth (the line
+        // never moves); a measured deck keeps the clearance it measures where that is less (as over a road)
+        for &(si, s, ground, floor) in &rails {
+            let Some(sp) = spans.iter().find(|sp| sp.si == si && s >= sp.i0 as f64 * h[si] - 1e-6 && s <= sp.i1 as f64 * h[si] + 1e-6).copied() else { continue };
+            // (a line whose ground stands at or over the deck's own ground there runs over it, on a bridge or a bank
+            // the map does not tag: no floor under it)
+            if ground > at_knots(&tier_a[si], h[si], s) - RAIL_UNDER_M { stats.floors_measured_out += 1; continue; }
+            let mut b = ground + floor;
+            let i = ((s / h[si]).round() as usize).min(nk[si].saturating_sub(1));
+            if let Some(&o) = ob[si].get(i) {
+                if o.is_finite() && o < b {
+                    if o - ground < MEASURED_MIN_CLEAR_M { stats.floors_measured_out += 1; continue; }
+                    b = o;
+                    stats.floors_measured += 1;
+                }
+            }
+            let mut t = Vec::new();
+            lin_sec(&sp, h[si], s, 1.0, &mut t);
+            qp.cons.push(Ineq { f: mklin(&t), bound: b, ge: true, w: W_FLOOR, kind: 4, orig: f64::NAN });
+            stats.crossings += 1;
+        }
         for f in &couples { add_sq(&mut qp.trip, &mut qp.rhs, f, 0.0, W_COUPLE); }
+        for f in &twin_terms { add_sq(&mut qp.trip, &mut qp.rhs, f, 0.0, W_TWIN); }
         let (zz, key) = qp.solve(&mut stats);
         qp.check(&zz, &mut stats);
+        if std::env::var("ROADSYS_DEBUG_RAILS").is_ok() {
+            for &(si, s, ground, floor) in &rails {
+                let Some(sp) = spans.iter().find(|sp| sp.si == si && s >= sp.i0 as f64 * h[si] - 1e-6 && s <= sp.i1 as f64 * h[si] + 1e-6).copied() else { continue };
+                let mut t = Vec::new();
+                lin_sec(&sp, h[si], s, 1.0, &mut t);
+                let z = mklin(&t).val(&zz);
+                let p = net.strokes[si].line.at(s).0;
+                eprintln!("rail floor at {:.0},{:.0}: ground {:.2} floor {:.2} deck {:.2} short {:.2} tierA {:.2}", p[0], p[1], ground, floor, z, ground + floor - z, at_knots(&tier_a[si], h[si], s));
+            }
+        }
+        if std::env::var("ROADSYS_DEBUG_COMFORT").is_ok() {
+            for c in &qp.cons {
+                if c.kind != 2 { continue; }
+                let v = c.f.val(&zz);
+                let short = if c.ge { c.bound - v } else { v - c.bound };
+                if !(short > 0.5 * absf(c.bound) + 0.002) { continue; }
+                let var = c.f.t[1].0;
+                let sp = spans.iter().find(|sp| var >= sp.base && var <= sp.base + sp.i1 - sp.i0).unwrap();
+                let i = sp.i0 + var - sp.base;
+                let st = &net.strokes[sp.si];
+                let s = (i as f64 * h[sp.si]).min(st.len());
+                let d_end = (i - sp.i0).min(sp.i1 - i);
+                let held_here = is_held(sp.si, s);
+                let d_sup = st.sup.iter().map(|u| absf(s - u.s0).min(absf(s - u.s1))).fold(f64::INFINITY, f64::min);
+                let sup = st.support_at(s).kind;
+                eprintln!("comfort cls {} kmh {} sup {} d_end {} held {} d_sup {:.0} short {:.4} bound {:.4} g {:.2} z {:.2} ta {:.2}", st.cls, st.kmh, sup, d_end, held_here, d_sup, short, c.bound, g[sp.si][i], zz[var], tier_a[sp.si][i]);
+            }
+        }
         for (k, msg) in &floor_dbg {
             let c = &qp.cons[*k];
             let short = c.bound - c.f.val(&zz);
@@ -1130,6 +1406,27 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
     Profiles { h, z, comp_of, comp_cpu, keys, sections, stats, g, ob, tier_a }
 }
 
+/// (M3) A snapped stroke's knots past its nose (inside its trunk's surface: the first cut0 m at a start snap, the last
+/// cut1 m at an end snap), each with the trunk station its point projects to (searched round the nose's station).
+fn cut_knots(net: &Net, si: usize, start: bool, sn: &crate::net::Snap, h: f64, m: usize, ht: f64) -> Vec<(usize, f64)> {
+    let st = &net.strokes[si];
+    let len = st.len();
+    let cut = if start { st.cut0 } else { st.cut1 };
+    let mut out = Vec::new();
+    if !(cut > 1e-3) || m < 2 { return out; }
+    let tr = &net.strokes[sn.trunk];
+    let (t0, t1) = ((sn.s - cut - 60.0).max(0.0), (sn.s + cut + 60.0).min(tr.len()));
+    for i in 0..m {
+        let s = (i as f64 * h).min(len);
+        let inside = if start { s < cut - 1e-6 } else { s > len - cut + 1e-6 };
+        if !inside { continue; }
+        let (ts, _off) = tr.line.project(st.line.at(s).0, t0, t1);
+        let _ = ht;
+        out.push((i, ts));
+    }
+    out
+}
+
 fn at_knots(z: &[f64], h: f64, s: f64) -> f64 {
     if z.is_empty() { return 0.0; }
     if z.len() == 1 { return z[0]; }
@@ -1147,4 +1444,92 @@ fn lin_sec(sp: &Span, h: f64, s: f64, sign: f64, t: &mut Vec<(usize, f64)>) {
     if sp.i1 == sp.i0 { t.push((sp.base, sign)); return; }
     t.push((sp.base + i - sp.i0, sign * (1.0 - u)));
     t.push((sp.base + i + 1 - sp.i0, sign * u));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// (M3) The active set lets a limit go once the solution leaves it on its feasible side: x0 >= 1 and x0 - x1 >= 3
+    /// with both pulled to 0 end at (1.5, -1.5) (only the second binds), not with x0 held at 1 as penalty rounds kept it.
+    #[test]
+    fn a_limit_left_slack_leaves_the_active_set() {
+        let mut qp = Qp { n: 2, trip: vec![(0, 0, 1.0), (1, 1, 1.0)], rhs: vec![0.0, 0.0], cons: Vec::new(), guess: vec![0.0, 0.0] };
+        qp.cons.push(Ineq { f: mklin(&[(0, 1.0)]), bound: 1.0, ge: true, w: 1e7, kind: 1, orig: f64::NAN });
+        qp.cons.push(Ineq { f: mklin(&[(0, 1.0), (1, -1.0)]), bound: 3.0, ge: true, w: 1e7, kind: 1, orig: f64::NAN });
+        store_clear();
+        let (z, _) = qp.solve(&mut ProfStats::default());
+        assert!(absf(z[0] - 1.5) < 2e-3 && absf(z[1] + 1.5) < 2e-3, "{:?}", z);
+    }
+
+    fn seg(fid: &str, pts: &[[f64; 2]], bridge: Option<(f64, f64)>) -> crate::io::Seg {
+        crate::io::Seg { fid: fid.into(), code: "US".into(), cls_s: "secondary".into(), pave: 7.0, drive: 7.0, inferred: 2, cls: 4, dir: 1,
+              lanes: 2, lfw: -1, lbw: -1, kmh: 60.0, lane_w: 3.5, pts: pts.to_vec(), cons: Vec::new(),
+              bridge: bridge.into_iter().collect(), level: bridge.map(|b| vec![(b.0, b.1, 1.0)]).unwrap_or_default(), ..Default::default() }
+    }
+
+    /// (M5) A deck over a railway line stands its clearance + its depth over the line's ground; without the line,
+    /// it stays near the ground.
+    #[test]
+    fn a_deck_clears_the_railway_under_it() {
+        let solve_with = |rails: Vec<(Vec<P2>, f64)>| {
+            let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((0.45, 0.55)))], rails, ..Default::default() };
+            let net = crate::net::build(&place, &[0]);
+            store_clear();
+            // (the line in a 30 m cutting 6 m deep: under the deck's own ground, which spans it)
+            let g = |p: &[P2]| -> Vec<f64> { p.iter().map(|q| if q[0].abs() < 15.0 { 4.0 } else { 10.0 }).collect() };
+            let pr = solve(&net, &g, None);
+            let (s, _) = net.strokes[0].line.project([0.0, 0.0], 0.0, net.strokes[0].len());
+            (pr.at(0, s), net.rail_floors.len())
+        };
+        let (z0, n0) = solve_with(vec![]);
+        assert_eq!(n0, 0);
+        assert!(z0 < 13.0, "{z0}");
+        let (z1, n1) = solve_with(vec![(vec![[0.0, -50.0], [0.0, 50.0]], 7.0)]);
+        assert_eq!(n1, 1);
+        assert!(z1 >= 4.0 + 7.0 + crate::net::DECK_FULL_M - 0.1, "{z1}");
+    }
+
+    /// (M5) Twin decks side by side take one height: two one-way viaducts 9 m apart over ground that differs by 3 m
+    /// between them come out within a few cm of each other; 40 m apart, they keep their own profiles.
+    #[test]
+    fn twin_decks_take_one_height() {
+        let solve_pair = |dy: f64| {
+            let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, dy], [600.0, dy]], Some((0.3, 0.7))),
+                                                     seg("q", &[[600.0, -dy], [-600.0, -dy]], Some((0.3, 0.7)))], ..Default::default() };
+            let net = crate::net::build(&place, &[0, 1]);
+            store_clear();
+            let g = |p: &[P2]| -> Vec<f64> { p.iter().map(|q| if q[1] > 0.0 { 13.0 } else { 10.0 } + 0.002 * q[0]).collect() };
+            let pr = solve(&net, &g, None);
+            let at = |y: f64| -> f64 {
+                let si = (0..net.strokes.len()).find(|&si| (net.strokes[si].line.at(0.0).0[1] - y).abs() < 0.5).unwrap();
+                let (s, _) = net.strokes[si].line.project([0.0, y], 0.0, net.strokes[si].len());
+                pr.at(si, s)
+            };
+            (at(dy), at(-dy), twin_pairs(&net, &pr.h, &pr.z.iter().map(|z| z.len()).collect::<Vec<_>>(), &|_| true).len())
+        };
+        let (a, b, n) = solve_pair(4.5);
+        assert!(n > 10, "{n} twin knots");
+        assert!(absf(a - b) < 0.05, "{a} {b}");
+        let (a, b, n) = solve_pair(20.0);
+        assert_eq!(n, 0);
+        assert!(absf(a - b) > 1.0, "{a} {b}");
+    }
+
+    /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,
+    /// Moscow's Garden Ring); without the tunnel record they are not paired (dev as before).
+    #[test]
+    fn twin_tunnels_are_paired_only_with_the_record() {
+        let pair = |tunnels: bool| {
+            let mut a = seg("p", &[[-600.0, 4.5], [600.0, 4.5]], None);
+            let mut b = seg("q", &[[600.0, -4.5], [-600.0, -4.5]], None);
+            for s in [&mut a, &mut b] { s.tunnel = vec![(0.3, 0.7)]; s.level = vec![(0.3, 0.7, -1.0)]; }
+            let place = crate::io::Place { segs: vec![a, b], ..Default::default() };
+            let net = crate::net::build_opts(&place, &[0, 1], crate::net::Opts { tunnels, ..Default::default() });
+            let (h, nk, _) = knot_points(&net, Some(&vec![false; net.strokes.len()]));
+            twin_pairs(&net, &h, &nk, &|_| true).len()
+        };
+        assert!(pair(true) > 10);
+        assert_eq!(pair(false), 0);
+    }
 }

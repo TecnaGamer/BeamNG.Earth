@@ -13,6 +13,9 @@ crate-type = ["cdylib"]
 # The road surface + bridge rewrite (BNE_ROADSYS): the lane graph, profiles, partition, product and M0 audit kernels, a
 # crate of this repo (no dependencies of its own)
 roadsys = { path = "../roadsys" }
+# Earth Radio's station DB, propagation and tuner (native/radio, feature `db`: serde / serde_json, already in this lock),
+# included in every version 668 module.
+radio = { path = "../radio", default-features = false, features = ["db"] }
 pyo3 = { version = "0.30", features = ["extension-module", "abi3-py310"] }
 numpy = "0.30"
 # GPU compute (gpu.rs): the per-pixel image work moved off the CPU when a GPU is there (Vulkan / DX12 / Metal)
@@ -57,6 +60,9 @@ libm = "=0.2.16"
 # dalek-cryptography, pure Rust, BSD-3-Clause; sha2 (RustCrypto, MIT / Apache-2.0) for the bodies' hashes. 2026-11-13.
 ed25519-dalek = { version = "2.1", default-features = false, features = ["std", "fast"] }
 sha2 = { version = "0.10", default-features = false }
+# Offline GFS ingestion loads the pinned CI ecCodes library explicitly.
+libloading = { version = "=0.8.9", optional = true }
+wxsky_frames = { path = "../wxsky_frames", optional = true }
 # The mod's DDS textures made at install time from their lossless sources (texdds.rs): BC7 / BC5 / BC4 by texture-compressor
 # (pure Rust, MIT / Apache-2.0; deterministic: its SSE4.1 / AVX2 kernels give the scalar bytes). Pinned. Reviewed
 # 2026-11-13: no network, file or process access; unsafe only in its SIMD module (fixed-size array loads / stores and
@@ -80,6 +86,40 @@ intel_tex_2 = "=0.5.0"
 ispc_rt = "=2.0.4"
 num_cpus = "=1.17.0"
 
+[[bin]]
+name = "snowground_build"
+path = "src/bin/snowground_build.rs"
+required-features = ["snowground-build"]
+
+[[test]]
+name = "snowpack_inputs"
+path = "tests/snowpack_inputs.rs"
+required-features = ["snowpack-inputs"]
+
+[[bin]]
+name = "snowpack_build"
+path = "src/bin/snowpack_build.rs"
+required-features = ["snowpack-build"]
+
+[features]
+# Offline DEM release tool, built separately from the shipped server module.
+snowground-build = []
+# Offline input adapters. The default server build excludes this module and ecCodes.
+snowpack-inputs = []
+snowpack-eccodes = ["snowpack-inputs", "dep:libloading"]
+# The snow pack builder (bin/snowpack_build.rs: kernel state, settling, carry, validation); offline, no network code.
+snowpack-build = []
+# The assembler and its public-source HTTPS transport are only wired into the builder bin.
+snowpack-assemble = ["snowpack-build", "snowpack-eccodes"]
+snowpack-live = ["snowpack-assemble"]
+cloudmodel = ["snowpack-eccodes", "dep:wxsky_frames"]
+# Compatibility with builds that explicitly selected this feature before version 668.
+radio = []
+
+[lints.rust]
+# snow.rs builds alone (rustc --cfg snow_standalone, without its PyO3 calls) for the Linux / Windows determinism check
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(snow_standalone)"] }
+
 [profile.release]
 opt-level = 3
 lto = true
@@ -93,11 +133,23 @@ lto = false
 codegen-units = 16
 incremental = true
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(windows)'.dependencies]
 # SharedGate locks byte zero, like the workers using msvcrt.locking. Already in Cargo.lock.
 windows-sys = { version = "=0.61.2", features = ["Win32_Storage_FileSystem", "Win32_System_IO"] }
 pyo3 = { version = "0.30", features = ["generate-import-lib"] }   # links python3.dll without a Python install (cross builds)
+# gpu.rs dxgi_preemption: the adapter's DXGI_ADAPTER_DESC2 preemption granularity for the server's log (2026-11-27).
+# Microsoft's windows crate at the version wgpu-hal's DX12 backend already builds (Cargo.lock), with the DXGI feature
+# its Win32_Graphics_Dxgi_Common already turns on: no new crate, no new code compiled beyond our call
+windows = { version = "=0.58.0", default-features = false, features = ["Win32_Graphics_Dxgi"] }
 
 [patch.crates-io]
 anyhow = { version = "=1.0.104", path = "vendor/anyhow-1.0.104" }
 cmake = { version = "=0.1.58", path = "vendor/cmake-0.1.58" }
+# PyO3 0.30.1 (crates.io archive sha256 229ca13b..., as Cargo.lock) with one patch: src/internal/exit_guard.rs, threads
+# that would attach while the interpreter shuts down park instead of being ended by CPython < 3.14's pthread_exit
+# (a forced unwind through Rust frames: crashes / hangs at exit, 2026-11-24); hooked into its two attach points
+# (SuspendAttach::drop, AttachGuard::do_attach_unchecked in src/internal/state.rs)
+pyo3 = { version = "=0.30.1", path = "vendor/pyo3-0.30.1" }

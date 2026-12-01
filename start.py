@@ -125,6 +125,8 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None):
     (the server is told its restarts so far and refuses one past it). Any other exit code is returned. pick: the map
     data's release (overturepick.Pick), the same for every start of this run (server_env)."""
     import time
+    import cliffstock
+    from launcher import game_install_dir
     sr = _srvrestart()
     run = run or (lambda c, path, e: run_logged(c, path, e))
     limiter = limiter or sr.Limiter()
@@ -133,6 +135,11 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None):
         env, ids = server_env(user_dir, base_env, limiter.times, pick.release() if pick is not None else None)
         if first and pick is not None:
             install.say(f"  Map data: Overture {pick.release()} ({pick.why})")
+        # Use the same lazy game lookup and private cache as the app launcher.
+        # Complete conversion before the child starts, also on --keep-mod/restart.
+        if pick is not None and env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
+            env["BNGE_CACHE_DIR"] = pick.cache_dir
+        cliffstock.prepare_enabled(game_install_dir, user_dir, env=env, diagnostic=install.say)
         if not first and ids:
             install.say("  Experimental features on (the settings page): " + ", ".join(ids))
         first = False
@@ -174,7 +181,8 @@ def overture_pick(extra):
 
 def server_env(user_dir, base_env, times=(), overture_release=None):
     """(the server's environment, the Experimental ids on): base_env with the settings page's start-time settings as
-    the app's launcher applies them (the Experimental switches, the ground grid: a variable set by hand wins), marked
+    the app's launcher applies them (the Experimental switches, the ground grid, the Ground's source: a variable set by
+    hand wins), marked
     as a server this script starts again when it asks (srvrestart.supervisor_env, from what was applied)."""
     env = dict(base_env)
     if overture_release:        # (the run's map data release: overture_pick)
@@ -185,6 +193,7 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
         sr = _srvrestart()
         settings = experimental.read_settings(user_dir)
         sr.apply_ground(env, settings)
+        sr.apply_ground_source(env, settings)     # (the Ground setting: the photos' BNE_GEN_GROUND=off)
         sr.supervisor_env(env, settings, base_env=base_env, times=times)
     except Exception:
         pass                            # (no restart button then)

@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：世界地圖",
   "beamngEarth.controls.mapToggle.desc": "開啟或關閉 BeamNG.Earth 世界地圖，可查看目前位置和已儲存的地點，或點一下進行傳送。在專用關卡內，M 鍵和暫停選單的地圖選項也能開啟地圖。此操作預設未綁定按鍵。",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth：3D 地圖",
-  "beamngEarth.controls.map3dToggle.desc": "將鏡頭從車輛升至 3D 地圖，或返回車輛。用 WASD 或左類比搖桿移動、滑鼠或右類比搖桿旋轉及傾斜、滾輪縮放。此操作預設未綁定按鍵。若在「設定 > 介面」選擇 3D 地圖樣式，便可使用地圖鍵開啟。"
+  "beamngEarth.controls.map3dToggle.desc": "將鏡頭從車輛升至 3D 地圖，或返回車輛。用 WASD 或左類比搖桿移動、滑鼠或右類比搖桿旋轉及傾斜、滾輪縮放。此操作預設未綁定按鍵。若在「設定 > 介面」選擇 3D 地圖樣式，便可使用地圖鍵開啟。",
+  "beamngEarth.controls.airTrafficToggle.title": "即時空中交通：開啟或關閉",
+  "beamngEarth.controls.airTrafficToggle.desc": "顯示或隱藏附近的真實飛機（Ctrl+Alt+A）。首次使用時開啟設定，在啟用前說明將傳送哪些資料以及接收方。",
+  "beamngEarth.controls.airTrafficLabels.title": "即時空中交通：標籤（完整／航班編號／機型／關閉）",
+  "beamngEarth.controls.airTrafficLabels.desc": "循環切換真實飛機上方的標籤（Ctrl+Alt+K）。",
+  "beamngEarth.controls.airTrafficContrails.title": "即時空中交通：開啟或關閉凝結尾跡",
+  "beamngEarth.controls.airTrafficContrails.desc": "顯示或隱藏高空噴射飛機的凝結尾跡（Ctrl+Alt+C）。",
+  "beamngEarth.controls.airTrafficIdentify.title": "即時空中交通：這是哪架飛機？",
+  "beamngEarth.controls.airTrafficIdentify.desc": "顯示距畫面中央最近的飛機的航班編號、機型、註冊編號、高度、速度和目的地（Ctrl+Alt+I）。",
+  "beamngEarth.controls.airTrafficSounds.title": "即時空中交通：開啟或關閉飛機音效",
+  "beamngEarth.controls.airTrafficSounds.desc": "開啟或關閉附近飛機的聲音（Ctrl+Alt+S）。",
+  "beamngEarth.controls.airTrafficFollow.title": "即時空中交通：跟隨飛機或進入機艙",
+  "beamngEarth.controls.airTrafficFollow.desc": "按一次跟隨距畫面中央最近的飛機，再按一次進入機艙並可用滑鼠環顧，第三次恢復鏡頭（Ctrl+Alt+F）。"
 }

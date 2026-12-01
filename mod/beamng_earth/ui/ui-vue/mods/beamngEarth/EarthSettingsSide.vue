@@ -13,9 +13,9 @@
     <div v-if="offLevel" class="earth-offlevel">{{ t('settings.notOnTheBeamNGEarth') }}</div>
 
     <div class="earth-help">
-      <div class="earth-help-title">{{ help ? t(help.name) : "" }}</div>
-      <div class="earth-help-text">{{ help ? t(help.desc) : t("settings.help.hover") }}</div>
-      <div v-if="help && help.note" class="earth-note">{{ t(help.note) }}</div>
+      <div class="earth-help-title">{{ help ? settingText(help.name) : "" }}</div>
+      <div class="earth-help-text">{{ help ? settingText(help.desc) : t("settings.help.hover") }}</div>
+      <div v-if="help && help.note" class="earth-note">{{ settingText(help.note) }}</div>
     </div>
 
     <div class="earth-side-buttons">
@@ -31,7 +31,7 @@ import { onMounted, onUnmounted } from "vue"
 import { BngButton, BngCardHeading, ACCENTS } from "@/common/components/base"
 import {
   help, update, bannerText, bannerLevel, connectionText, statusText, offLevel, openUpdate, showWelcome, close,
-  startPolling, stopPolling,
+  startPolling, stopPolling, settingText,
 } from "./earthSettingsStore.js"
 
 defineProps({

@@ -1,0 +1,39 @@
+[package]
+name = "weathersynth"
+version = "0.1.0"
+edition = "2021"
+description = "BeamNG.Earth's weather sounds made from physics: thunder from a tortuous lightning channel, rain from drop impacts and bubbles. Offline: renders the mod's .ogg assets"
+license = "MIT"
+
+[dependencies]
+# Deterministic maths: the same bits on every platform (the C library's sin / exp / pow differ between glibc, mingw and
+# the UCRT). The same pinned crate earthfast uses (dm.rs, reviewed 2026-11-12), already in the registry cache.
+libm = "=0.2.16"
+# Live weather audio out of the world server (feature `audio`; the offline renderer builds without it): cpal, pinned,
+# default features only (no asio, jack or audio_thread_priority): ALSA on Linux (alsa / alsa-sys, libasound.so.2
+# linked dynamically), WASAPI shared mode on Windows (windows 0.62.2). Read in full before it came in (2026-11-25:
+# cpal, alsa, alsa-sys, dasp_sample line by line; windows-implement / windows-interface in full; windows / windows-core
+# scanned; owners kennykerr / microsoft/windows-rs and rustaudio). Cargo.lock pins every crate's crates.io checksum
+# (libc 0.2.190 like earthfast's); build paths, including the offline vendor/ from tools/vendor_reviewed.py, in
+# README.md.
+cpal = { version = "=0.17.3", optional = true }
+# Earth Radio (feature `radio`; R1_PLAN.md): the stream client, decoder and receiver of native/radio (feature
+# `stream`: rustls with ring, webpki-roots, symphonia), a crate of this repo, played by live-serve (radiolive.rs, S6)
+# into the same output stream as the weather. The release builds use `--features audio,radio`
+# (tools/build_weathersynth.py); live-serve opens nothing until the server sends a radio line. Its crates were read
+# before they came in (native/radio/README.md); Cargo.lock pins each one's crates.io checksum.
+radio = { path = "../radio", optional = true, default-features = false, features = ["stream"] }
+
+[features]
+audio = ["dep:cpal"]
+radio = ["audio", "dep:radio"]
+# Tests and measurements only, never in a release build: the radio's offline fixture transport (files from memory, a
+# fixed-address resolver) behind `live-serve --radio-fixture DIR` and `radio-probe --fixture DIR`. Without it both
+# flags are refused (tools/build_weathersynth.py --check runs the packaged binary to make sure).
+radio-fixture = ["radio", "radio/fixture"]
+
+[profile.release]
+# Keep panic unwinding so the radio decoder can contain a packet panic within its slot.
+opt-level = 3
+# No fused multiply-add or other value-changing optimisations: Rust never contracts a*b+c on its own.
+codegen-units = 1

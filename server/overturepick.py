@@ -116,6 +116,13 @@ def read_switch_file(path):
     return parse_switch(body)
 
 
+def radar_clouds(doc):
+    """The switch's {"radar": {"clouds": true}}: the volumetric cloud settings opt-in (only a boolean true; cdn.py
+    clouds_on, the launcher's status)."""
+    radar = doc.get("radar") if isinstance(doc, dict) else None
+    return isinstance(radar, dict) and radar.get("clouds") is True
+
+
 def get_switch(get):
     """The switch file from the net as a dict through get(url), None when past SWITCH_MAX_BYTES or not an object
     (get's own errors raised)."""
@@ -292,7 +299,11 @@ class Pick:
 
         def online():
             try:
-                got = decide_online(get or _net_get(False), cache_dir)
+                import netfetch     # (the pick's own thread: the launcher imports this module, stdlib only)
+                # (no answer is no build's missing input: the disk's pick, else RELEASE, decides then; a late failure
+                # of this thread must not fault the builds a process that is its own supervisor runs meanwhile)
+                with netfetch.stale_ok():
+                    got = decide_online(get or _net_get(False), cache_dir)
             except Exception as e:      # (Unreachable, or anything else: the disk's)
                 self._error = f"{type(e).__name__}: {e}"
                 got = None

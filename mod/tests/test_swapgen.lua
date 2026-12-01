@@ -63,7 +63,7 @@ local function objs(tag)
   local out = {}
   for _, o in pairs(S.objects) do
     if o.class == 'TSStatic' then
-      local what = tostring(o.fields.shapeName):match('/s/rs_' .. tag .. '_(%a+)%.cdae')
+      local what = tostring(o.fields.shapeName):match('/s/rs_' .. tag .. '_(%w+)%.cdae')
       if what then out[what] = o end
     end
   end
@@ -80,6 +80,58 @@ T.check(count(old) == 3, 'the old skin: road, walk and its lean collision mesh')
 T.check(old.walkcol.fields.collisionType == 'Collision Mesh' and old.road.fields.collisionType == 'None',
   'the old skin collides by its collision mesh')
 
+-- Exercise the actual creation queue, collision rebuild and swapgen car hold.
+do
+  local swapgen = require('beamngEarth/swapgen')
+  local tile = { deck = { shape = '/s/base.cdae', pos = { 0, 0, 0 }, pivot = 0 } }
+  local k = geotile.key(gx + 1, gy)
+  roads.onTile({ anchorId = 1, key = k, frame = { clat, clon }, h = 'deck-A', data = tile }, 1, A)
+  run()
+  local function shape(path)
+    for _, o in pairs(S.objects) do if o.fields.shapeName == path then return o end end
+  end
+  local base = shape('/s/base.cdae')
+  for _, abort in ipairs({ true, false }) do
+    local state = { gen = 41, terrains = {}, t0 = 0, ended = true, skins = 1 }
+    roads.swapBegin(41)
+    local received = roads.onStageDeck and roads.onStageDeck({ anchorId = 1, key = k, swap = 41,
+      path = '/s/new.cdae', h = 'deck-B', pos = { 1, 2, 3 }, pivot = 2 }, 1)
+    T.check(received, 'accept the changed exact under the swap token')
+    if received then
+      local held, answer = false, nil
+      local d = { roads = roads, clock = 1, minimized = function() return false end,
+        hold = function(on) held = on; return true end,
+        send = function(m) answer = m.ok end }
+      T.check(swapgen.step(state, d) == nil and not held and answer == nil, 'queued exact prevents commit')
+      run()
+      local new = shape('/s/new.cdae')
+      T.check(new and new.hidden and new.fields.collisionType == 'None' and not base.hidden, 'only old deck is live')
+      swapgen.step(state, d)
+      T.check(held and new and not new.hidden and new.fields.collisionType == 'Visible Mesh Final'
+        and base.hidden and base.fields.collisionType == 'None', 'switch deck collision with car held')
+      if abort then
+        d.clock = 8
+        swapgen.step(state, d)
+        T.check(held and not base.hidden and base.fields.collisionType == 'Visible Mesh Final', 'restore old deck')
+      end
+      roads.update(gov, 1, car, nil, A)
+      T.check(swapgen.step(state, d) == nil and held, 'hold through collision reload')
+      run()
+      swapgen.step(state, d)
+      T.check(not held and answer == (not abort), 'release only after installed collision settles')
+      run()
+      if not abort then
+        roads.onTile({ anchorId = 1, key = k, frame = { clat, clon }, h = 'deck-B', data = tile,
+          exact = { deck = '/s/new.cdae' } }, 1, A)
+        run()
+        T.check(shape('/s/new.cdae') == new, 'replacement content adopts the installed deck object')
+      end
+    end
+  end
+  roads.onDrop({ key = k, anchorId = 1 })
+  run()
+end
+
 -- a skin of a swap that is not running is not wanted
 T.check(roads.onSkin({ type = 'roads_skin', anchorId = 1, key = key, path = skinOf('x'), swap = 3 }, 1) == false,
   'a staged skin without its swap is refused')
@@ -89,11 +141,16 @@ T.check(count(objs('x')) == 0 and count(objs('old')) == 3, '... and nothing chan
 -- ---- staged: the new skin beside the old one, unseen and without collision --------------------------------
 roads.swapBegin(7)
 T.check(roads.swapStaged(7), 'an empty swap is staged')
+roads.onSkin({anchorId=1, key=key, path=skinOf('discarded'), swap=7}, 1)
+run()
+roads.onSkin({anchorId=1, key=key, path=skinOf('queued'), swap=7}, 1)
 T.check(roads.onSkin({ type = 'roads_skin', anchorId = 1, key = key, path = skinOf('new'), swap = 7 }, 1),
   'the staged skin accepted')
 T.check(not roads.swapStaged(7), 'not staged while its parts are queued')
 run()
 T.check(roads.swapStaged(7), 'staged once every part is made')
+T.check(roads.swapStaged(7, 3) and roads.swapCount(7) == 3 and count(objs('discarded')) == 0
+  and count(objs('queued')) == 0, 'only the last of three staged generations survives')
 local new = objs('new')
 old = objs('old')
 T.check(count(new) == 3, 'the new parts are made')
@@ -261,6 +318,27 @@ while not roads.swapSettled(11) and os.clock() < tEnd11 do roads.update(gov, 1, 
 T.check(roads.swapSettled(11) and roads.swapFinish(11), 'settled and finished')
 run()
 T.check(count(objs('next')) == 0 and count(objs('bare')) == 1, 'and deleted after')
+
+-- Cliff contact strips participate in the same atomic swap and rollback, but
+-- remain non-colliding overlays throughout it.
+require('beamngEarth/cliffcontact').ready = true -- private cache prepared at hello
+roads.configureCliffs({available=true, natural=true, roadCuts=true})   -- (hello: cliffs on)
+roads.onSkin({anchorId=1,key=key,path=skinOf('cliffold',{'road','cliffStrip1'})},1)
+run()
+T.check(count(objs('cliffold'))==2, 'cliff contact skin installed')
+roads.swapBegin(39)
+roads.onSkin({anchorId=1,key=key,path=skinOf('cliffnew',{'road','cliffStrip1'}),swap=39},1)
+run()
+T.check(roads.swapStaged(39) and objs('cliffnew').cliffStrip1.hidden, 'cliff contact staged out of sight')
+T.check(roads.swapCommit(39), 'cliff contact committed')
+T.check(objs('cliffold').cliffStrip1.hidden and not objs('cliffnew').cliffStrip1.hidden, 'cliff contact switches atomically')
+T.check(objs('cliffnew').cliffStrip1.fields.collisionType=='None', 'cliff contact remains render-only')
+T.check(roads.swapUndo(39), 'cliff contact commit can be rolled back')
+run()
+T.check(not objs('cliffold').cliffStrip1.hidden and objs('cliffold').cliffStrip1.fields.collisionType=='None',
+  'rollback restores old contact without collision')
+T.check(count(objs('cliffnew'))==0, 'rolled-back cliff contact is removed')
+roads.configureCliffs(nil)
 
 -- ---- the level ends with a swap under way: nothing of it is left ------------------------------------------------
 roads.swapBegin(40)

@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth: Weltkarte",
   "beamngEarth.controls.mapToggle.desc": "Öffnet oder schließt die Weltkarte mit deinem Standort, gespeicherten Orten und Teleport per Klick. Im BeamNG.Earth-Level öffnen auch M und die Karte im Pausenmenü die Weltkarte. Hier ist standardmäßig keine Taste belegt.",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth: 3D-Karte",
-  "beamngEarth.controls.map3dToggle.desc": "Wechselt vom Fahrzeug zur 3D-Karte und zurück. Bewege die Kamera mit WASD oder dem linken Stick, drehe und neige sie mit der Maus oder dem rechten Stick und zoome mit dem Mausrad. Standardmäßig nicht belegt. Ist der Kartenstil unter Einstellungen > Benutzeroberfläche auf 3D gestellt, öffnet die Kartentaste die 3D-Karte."
+  "beamngEarth.controls.map3dToggle.desc": "Wechselt vom Fahrzeug zur 3D-Karte und zurück. Bewege die Kamera mit WASD oder dem linken Stick, drehe und neige sie mit der Maus oder dem rechten Stick und zoome mit dem Mausrad. Standardmäßig nicht belegt. Ist der Kartenstil unter Einstellungen > Benutzeroberfläche auf 3D gestellt, öffnet die Kartentaste die 3D-Karte.",
+  "beamngEarth.controls.airTrafficToggle.title": "Live-Flugverkehr ein-/ausschalten",
+  "beamngEarth.controls.airTrafficToggle.desc": "Zeigt reale Flugzeuge in deiner Nähe an oder blendet sie aus (Ctrl+Alt+A). Beim ersten Mal öffnen sich die Einstellungen mit Informationen dazu, welche Daten an wen gesendet werden.",
+  "beamngEarth.controls.airTrafficLabels.title": "Live-Flugverkehr: Beschriftung (vollständig / Flugnummer / Typ / aus)",
+  "beamngEarth.controls.airTrafficLabels.desc": "Wechselt die Beschriftung realer Flugzeuge (Ctrl+Alt+K).",
+  "beamngEarth.controls.airTrafficContrails.title": "Live-Flugverkehr: Kondensstreifen ein-/ausschalten",
+  "beamngEarth.controls.airTrafficContrails.desc": "Zeigt oder verbirgt Kondensstreifen hinter hoch fliegenden Jets (Ctrl+Alt+C).",
+  "beamngEarth.controls.airTrafficIdentify.title": "Live-Flugverkehr: Welches Flugzeug ist das?",
+  "beamngEarth.controls.airTrafficIdentify.desc": "Zeigt Flugnummer, Typ, Kennzeichen, Höhe, Geschwindigkeit und Ziel des Flugzeugs nahe der Bildschirmmitte (Ctrl+Alt+I).",
+  "beamngEarth.controls.airTrafficSounds.title": "Live-Flugverkehr: Flugzeuggeräusche ein-/ausschalten",
+  "beamngEarth.controls.airTrafficSounds.desc": "Schaltet die Geräusche naher Flugzeuge ein oder aus (Ctrl+Alt+S).",
+  "beamngEarth.controls.airTrafficFollow.title": "Live-Flugverkehr: Flugzeug folgen / einsteigen",
+  "beamngEarth.controls.airTrafficFollow.desc": "Einmal drücken: Kamera folgt dem Flugzeug nahe der Bildschirmmitte. Noch einmal: einsteigen und mit der Maus umsehen. Beim dritten Mal kehrt die Kamera zurück (Ctrl+Alt+F)."
 }

@@ -22,6 +22,8 @@ import os
 import re
 
 import numpy as np
+
+import drivefeat
 import dmath
 import dnp
 
@@ -83,10 +85,12 @@ def tile_props(frame, tx, ty, md, elev, lamps=None):
     bld_rings = _Once(lambda: _building_rings(frame, blds))
     placed, skip, boxes = [], set(), []
     mapped = [] if lamps is not None else None
+    squares = _Once(lambda: plaza_squares(frame, _layer(md, roads.cells_of_tile(frame, tx, ty, margin=LAMP_NEAR_M),
+                                                          "land_use")))
     for feats, rows in infra:
         if mapped is not None:
             _street_lamps(frame, feats, rows, (x0 - LAMP_NEAR_M, y0 - LAMP_NEAR_M, x1 + LAMP_NEAR_M, y1 + LAMP_NEAR_M),
-                          mapped)
+                          mapped, squares)
         _towers(frame, feats, rows, (x0, y0, x1, y1), placed)
         _billboards(frame, feats, rows, (x0, y0, x1, y1), roads_xy, placed)
     for feats, rows in land:
@@ -119,6 +123,8 @@ def tile_props(frame, tx, ty, md, elev, lamps=None):
     for p, zz in zip(placed, z):
         row = [p["group"], round(p["x"], 2), round(p["y"], 2), round(float(zz) + p["lift"], 2),
                round(p["yaw"], 1), 1.0, round(p["h"], 2), round(p["rank"], 4)]
+        if p.get("light"):              # (BNE_LAMP_TAGS: its mapped colour, for its lens: furniture.lamp_lenses)
+            row.append(p["light"])
         (lamps if "lamp_id" in p else rows).append(row)
     return rows, skip
 
@@ -139,6 +145,53 @@ MAPPED_LAMP_MODELS = {
 }
 # lamp_road_yaw's kinds: an arm along the model's +x, along its -y (the straight mast), a double arm across the road
 LAMP_ARM_KIND = {"streetlight_straight_mast": 1, "streetlight_double_arm": 2}
+# A mapped lamp with no mount of its own that stands in a square or pedestrian area (or is mapped no taller than
+# PED_LAMP_MAX_H) is a pedestrian lamp, the stock small island's park post (si_lampost, 3.5 m, round, no arm); the user,
+# 2026-11-28 (report 2, Broadway Square, Fells Point): "the lights in it should be smaller pedestrian lights".
+PED_LAMP = "streetlight_pedestrian"
+PED_LAMP_H = 3.48
+PED_LAMP_MAX_H = 6.0            # a mapped height= up to this (m): a pedestrian lamp wherever it stands
+PED_MOUNTS = {"pedestrian", "ped", "bollard", "post"}      # (lamp_mount values naming no tall post)
+
+
+def plaza_squares(frame, land):
+    """[(box, ring (k, 2) in frame)] of the squares and pedestrian areas of the land_use layers `land` [(feats, rows)]
+    (plazas.polygons): where mapped lamps are pedestrian lamps. Holes count as inside (a fountain's lamps)."""
+    import plazas
+    out = []
+    for ring, _holes, _surface in plazas.polygons([f for f, _rows in land]):
+        e, n, _ = frame.geodetic_to_enu(ring[:, 1], ring[:, 0], 0.0)
+        xy = np.column_stack((np.asarray(e, np.float64), np.asarray(n, np.float64)))
+        out.append(((float(xy[:, 0].min()), float(xy[:, 1].min()), float(xy[:, 0].max()), float(xy[:, 1].max())), xy))
+    return out
+
+
+def _in_square(squares, x, y):
+    import plazas
+    for (x0, y0, x1, y1), xy in squares:
+        if x0 <= x <= x1 and y0 <= y <= y1 and bool(plazas._inside_many(xy, np.array([[x, y]], np.float64))[0]):
+            return True
+    return False
+
+
+def pedestrian_lamp(tags, squares, x, y, group):
+    """Is the mapped lamp at (x, y) a pedestrian lamp: it has no post of its own naming a tall one (group the
+    ordinary "streetlight", or lamp_mount in PED_MOUNTS) and it is mapped low (height <= PED_LAMP_MAX_H), or stands in
+    a square / pedestrian area (squares: plaza_squares' or a callable making them)?"""
+    mount = str(tags.get("lamp_mount", "")).strip().lower()
+    if mount not in PED_MOUNTS and group != "streetlight":
+        return False
+    try:
+        h = float(str(tags.get("height", "")).replace("m", "").strip())
+    except ValueError:
+        h = math.nan
+    if math.isfinite(h) and 0 < h <= PED_LAMP_MAX_H:
+        return True
+    if math.isfinite(h) and h > PED_LAMP_MAX_H:
+        return False
+    if callable(squares):
+        squares = squares()
+    return bool(squares) and _in_square(squares, x, y)
 LAMP_ROAD_M = 80.0
 LAMP_NEAR_M = 40.0              # m round the tile whose lamps also tell its roads they have mapped ones (furniture.place)
 LAMP_ROAD_CLASSES = {"motorway", "trunk", "primary", "secondary", "tertiary", "residential", "unclassified", "service",
@@ -147,7 +200,7 @@ _OSM_NODE = re.compile(r"n(\d+)(?:@\S+)?")
 _LAMP_OFF = ("disused", "abandoned", "demolished", "razed", "construction", "proposed")
 
 
-def _street_lamps(frame, feats, rows, box, placed):
+def _street_lamps(frame, feats, rows, box, placed, squares=None):
     """Add the mapped lamp nodes (OpenStreetMap nodes only, no interpolation along lit ways) in box to placed, as
     worldprops records with "lamp_id" and their arm's kind / layer for _aim_lamps."""
     cls = _cls(feats)
@@ -191,7 +244,18 @@ def _street_lamps(frame, feats, rows, box, placed):
             continue
         seen.add(fid)
         la, lo = _ll(frame, x, y)
-        group, height = MAPPED_LAMP_MODELS.get(tags.get("lamp_mount"), ("streetlight", STREET_LAMP_H))
+        light = None
+        if drivefeat.LAMP_TAGS:        # (the mapped mount, head count and colour: drivefeat.lamp_tags)
+            got = drivefeat.lamp_tags(tags)
+            if got is None:
+                continue                # (on a wall, hung on a wire: no post of its own)
+            group, height, light = got
+            if pedestrian_lamp(tags, squares, x, y, group):
+                group, height = PED_LAMP, PED_LAMP_H
+        else:
+            group, height = MAPPED_LAMP_MODELS.get(tags.get("lamp_mount"), ("streetlight", STREET_LAMP_H))
+        if pedestrian_lamp(tags, squares, x, y, group):
+            group, height = PED_LAMP, PED_LAMP_H
         yaw = 0.
         try:
             bearing = float(tags.get("direction", ""))
@@ -205,13 +269,13 @@ def _street_lamps(frame, feats, rows, box, placed):
         except (TypeError, ValueError):
             layer = math.nan
         placed.append({"group": group, "x": x, "y": y, "lat": la, "lon": lo, "lift": 0., "h": height, "yaw": yaw,
-                       "rank": 0., "lamp_id": fid, "arm": LAMP_ARM_KIND.get(group, 0), "layer": layer})
+                       "rank": 0., "lamp_id": fid, "arm": LAMP_ARM_KIND.get(group, 0), "layer": layer, "light": light})
 
 
 def _aim_lamps(lamps, lines_fn):
     """Turn each mapped lamp's arm toward its nearest drivable road (lines_fn(): _lamp_roads' arrays, made only when
     a lamp has an arm: a high mast has none); one with no road within LAMP_ROAD_M keeps its tag's direction."""
-    aim = [p for p in lamps if p["group"] != "streetlight_high_mast"]
+    aim = [p for p in lamps if p["group"] not in ("streetlight_high_mast", PED_LAMP)]
     if not aim:
         return
     line_pts, off, level = lines_fn()

@@ -100,7 +100,7 @@ class PolarDem:
         self._tiles = cogmod.TileCache(TILE_BYTES)     # decoded file tiles (a level-0 tile: 1.4 MB)
 
     # --- files ------------------------------------------------------------------------------------
-    def _existing(self):
+    def _existing(self, cached_only=False):
         """The names of the cap files that exist (the list is fetched once and kept on disk)."""
         if self._files is not None:
             return self._files
@@ -109,6 +109,8 @@ class PolarDem:
             with open(path, encoding="ascii") as f:
                 text = f.read()
         except OSError:
+            if cached_only:
+                return None
             text = self.fetcher.get(TILE_LIST, kind="demand").body.decode("ascii")
             os.makedirs(self.dir, exist_ok=True)
             with open(path + ".tmp", "w", encoding="ascii") as f:
@@ -124,8 +126,8 @@ class PolarDem:
         self._files = names
         return names
 
-    def _cog(self, name, level, cpd):
-        key = (name, level)
+    def _cog(self, name, level, cpd, kind="demand"):
+        key = (name, level, kind)
         with self._lock:
             c = self._cogs.get(key)
             if c is not None:
@@ -133,7 +135,7 @@ class PolarDem:
                 return c
         remote = rangeread.RemoteFile(BASE + f"{name}/{name}.tif", None, os.path.join(self.dir, name), self.fetcher,
                                       block=BLOCK)
-        c = cogmod.Cog(remote, "demand", level=level, tiles=self._tiles)
+        c = cogmod.Cog(remote, kind, level=level, tiles=self._tiles)
         if c.width * (1 << level) != cpd or c.height * (1 << level) != ROWS_PER_DEG:
             raise cogmod.CogError(f"Copernicus {name}: unexpected layout {c.width} x {c.height} at level {level}")
         with self._lock:
@@ -151,35 +153,38 @@ class PolarDem:
                    for a, o in set(zip(np.floor(lat).astype(int).tolist(), np.floor(lon).astype(int).tolist())))
 
     # --- sampling ---------------------------------------------------------------------------------
-    def sample(self, lat, lon, pixel_m=None):
+    def sample(self, lat, lon, pixel_m=None, *, cached_only=False):
         """Heights (m, float64) at lat / lon arrays at or past FROM_LAT; 0 where no file exists."""
         lat = np.atleast_1d(np.asarray(lat, np.float64))
         lon = np.atleast_1d(np.asarray(lon, np.float64))
         fast.require(565, "polar DEM sampler")
-        return fast._ef.polar_sample(lat, lon, pixel_m, LAT_PX_M, LEVELS, MAX_FILES, MAX_MOSAIC_PX, self._mosaic)
+        mosaic = (lambda *a: self._mosaic(*a, cached_only=True)) if cached_only else self._mosaic
+        return fast._ef.polar_sample(lat, lon, pixel_m, LAT_PX_M, LEVELS, MAX_FILES, MAX_MOSAIC_PX, mosaic)
 
-    def _mosaic(self, level, cpd, r0, r1, c0, c1, cols):
+    def _mosaic(self, level, cpd, r0, r1, c0, c1, cols, *, cached_only=False):
         """Rows r0..r1 x columns c0..c1 (inclusive; columns modulo cols) of a band's global grid at level, float32,
         from the files under them (0 m where none exists); None when no file exists there at all."""
         f = 1 << level
         rpf, cpf = ROWS_PER_DEG // f, cpd // f      # pixels per file at this level
-        existing = self._existing()
-        out = np.zeros((r1 - r0 + 1, c1 - c0 + 1), np.float32)
+        existing = self._existing(cached_only=True) if cached_only else self._existing()
+        out = np.full((r1 - r0 + 1, c1 - c0 + 1), np.nan if cached_only else 0.0, np.float32)
         jobs = []
         for fr in range(r0 // rpf, r1 // rpf + 1):
             lat_sw = 90 - (fr + 1)
             for fcu in range(c0 // cpf, c1 // cpf + 1):
                 name = file_name(lat_sw, fcu % (cols // cpf) - 180)
-                if name in existing:
+                if existing is None or name in existing:
                     jobs.append((name, max(r0, fr * rpf), min(r1, (fr + 1) * rpf - 1), fr * rpf,
                                  max(c0, fcu * cpf), min(c1, (fcu + 1) * cpf - 1), fcu * cpf))
 
         def read(job):
             name, a0, a1, ra, b0, b1, cb = job
             try:
-                win = self._cog(name, level, cpd).read_window(b0 - cb, a0 - ra, b1 - b0 + 1, a1 - a0 + 1)
+                cog = self._cog(name, level, cpd, "cached_only") if cached_only else self._cog(name, level, cpd)
+                win = cog.read_window(b0 - cb, a0 - ra, b1 - b0 + 1, a1 - a0 + 1)
             except (rangeread.RangeError, cogmod.CogError, OSError) as e:
-                log.warning("polar DEM: %s: %s", name, e)
+                if not cached_only:
+                    log.warning("polar DEM: %s: %s", name, e)
                 return False
             out[a0 - r0:a1 - r0 + 1, b0 - c0:b1 - c0 + 1] = win
             return True
@@ -188,7 +193,7 @@ class PolarDem:
             got = list(self._pool.map(read, jobs))
         else:
             got = [read(j) for j in jobs]
-        return out if any(got) else None
+        return out if cached_only or any(got) else None
 
 
 def band_rows_ok(lat_sw, cpd):

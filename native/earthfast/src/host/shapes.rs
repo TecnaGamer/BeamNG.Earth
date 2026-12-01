@@ -13,6 +13,7 @@ type Obj<'py> = Bound<'py, PyAny>;
 #[pyclass(module = "earthfast")]
 pub(super) struct PreparedShapes {
     files: BTreeMap<String, Vec<usize>>,
+    serials: BTreeMap<usize, u64>,
     returned: Arc<Mutex<Vec<usize>>>,
 }
 
@@ -31,13 +32,27 @@ impl PreparedShapes {
     fn new(pool: &MatSlots) -> Self {
         Self {
             files: BTreeMap::new(),
+            serials: BTreeMap::new(),
             returned: pool.returned.clone(),
         }
     }
 
-    fn stage(&mut self, s: &Obj<'_>, pool: &MatSlots, filename: String) -> PyResult<()> {
+    fn stage(
+        &mut self,
+        s: &Obj<'_>,
+        pool: &MatSlots,
+        filename: String,
+        aliases: Option<&BTreeMap<String, String>>,
+    ) -> PyResult<()> {
         let dir = s.getattr("out_dir")?.extract::<PathBuf>()?;
-        let src = dir.join(&filename);
+        let source = match aliases {
+            Some(files) => match files.get(&filename) {
+                Some(safe) => safe,
+                None => return Ok(()),
+            },
+            None => &filename,
+        };
+        let src = dir.join(source);
         if !src.exists() {
             return Ok(());
         }
@@ -55,15 +70,12 @@ impl PreparedShapes {
         }
         Ok(())
     }
-}
 
-#[pymethods]
-impl PreparedShapes {
-    /// Called on the loop only after the tracker's epoch, digest and swap checks.
-    fn claim<'py>(
+    fn assign<'py>(
         &mut self,
         conn: &Obj<'py>,
         files: &Bound<'py, PyDict>,
+        reserve_serials: bool,
     ) -> PyResult<Bound<'py, PyDict>> {
         let py = conn.py();
         let out = PyDict::new(py);
@@ -92,13 +104,24 @@ impl PreparedShapes {
                 // A hello can report a previously unknown hold after the worker reserved this path.
                 // Keep that game's hold and let this message use its ordinary shape file.
                 if pool.held(py, n)? {
+                    // The legacy message would already have chosen its ordinary file.
+                    // Releasing the conflicting hold later cannot grant this candidate the slot.
                     pool.published(py, n);
                     nums.pop();
                     continue;
                 }
-                // The original counter advanced for both the transient owner and the send.
-                serials.call_method0("__next__")?;
-                let serial = serials.call_method0("__next__")?;
+                let serial = match self.serials.remove(&n) {
+                    Some(serial) => serial,
+                    None => {
+                        // The original counter advanced for both the transient owner and the send.
+                        serials.call_method0("__next__")?;
+                        serials.call_method0("__next__")?.extract()?
+                    }
+                };
+                if reserve_serials {
+                    self.serials.insert(n, serial);
+                    continue;
+                }
                 holds.set_item(n, &serial)?;
                 pool.published(py, n);
                 nums.pop();
@@ -109,6 +132,21 @@ impl PreparedShapes {
             }
         }
         Ok(out)
+    }
+}
+
+#[pymethods]
+impl PreparedShapes {
+    /// Legacy swaps number content before the staged skin. Keep that wire order
+    /// while the build still owns the slots. An abort creates no game holds.
+    fn reserve_serials(&mut self, conn: &Obj<'_>, files: &Bound<'_, PyDict>) -> PyResult<()> {
+        self.assign(conn, files, true)?;
+        Ok(())
+    }
+
+    /// Called on the loop only when a message is sent.
+    fn claim<'py>(&mut self, conn: &Obj<'py>, files: &Bound<'py, PyDict>) -> PyResult<Bound<'py, PyDict>> {
+        self.assign(conn, files, false)
     }
 }
 
@@ -130,7 +168,10 @@ pub(super) fn prepare_shapes(
     }
     let x = key.get_item(0)?;
     let y = key.get_item(1)?;
-    let mut stage = |name: &Obj<'_>| placed.stage(s, &pool, name.extract()?);
+    let aliases = if kind == "roads" && geo {
+        res.call_method1("get", ("_swap_aliases",))?.extract::<Option<BTreeMap<String, String>>>()?
+    } else { None };
+    let mut stage = |name: &Obj<'_>| placed.stage(s, &pool, name.extract()?, aliases.as_ref());
     if kind != "roads" {
         if geo && res.len()? > 4 {
             let shapes = res.get_item(4)?;
@@ -140,7 +181,7 @@ pub(super) fn prepare_shapes(
                 }
             }
         } else if !geo && matches!(kind, "bldfar" | "bldsky" | "brfar" | "bldpack") {
-            placed.stage(s, &pool, format!("{kind}_{aid}_{x}_{y}.cdae"))?;
+            placed.stage(s, &pool, format!("{kind}_{aid}_{x}_{y}.cdae"), None)?;
         }
     } else if !geo {
         for (_, name) in py
@@ -154,9 +195,17 @@ pub(super) fn prepare_shapes(
         let k = py.import("geotiles")?.call_method1("key", (x, y))?;
         let names = py.import("blockworker")?.getattr("geo_names")?;
         let exact = res.call_method1("get", ("exact",))?;
-        if res.call_method1("get", ("content",))?.is_truthy()? {
+        let content = res.call_method1("get", ("content",))?;
+        if content.is_truthy()? {
+            let parts = content.get_item(2)?.call_method1("get", ("parts",))?;
             for (what, name) in names.call1((&k,))?.cast::<PyDict>()? {
                 // A late build may still send base content without its previous anchor's exact parts.
+                // Only prepare pieces actually delivered to this connection.
+                if what.extract::<&str>()?.starts_with("deckCol")
+                    && (parts.is_none() || !parts.contains(&what)?)
+                {
+                    continue;
+                }
                 if !what.eq("inputs")? && !what.eq("json")? {
                     stage(&name)?;
                 }
@@ -170,12 +219,18 @@ pub(super) fn prepare_shapes(
                 }
             }
         }
-        if res.call_method1("get", ("skin",))?.is_truthy()? {
-            for (what, name) in names.call1((&k, aid))?.cast::<PyDict>()? {
+        let skin = res.call_method1("get", ("skin",))?;
+        if skin.is_truthy()? {
+            let variant = if skin.len()? > 1 {
+                skin.get_item(1)?.cast::<PyDict>().ok().and_then(|d| d.get_item("names").ok().flatten())
+            } else { None };
+            let local = variant.is_some();
+            let files = match variant { Some(files) => files, None => names.call1((&k, aid))? };
+            for (what, name) in files.cast::<PyDict>()? {
                 if !what.eq("json")? {
                     stage(&name)?;
                     // A swap may send the skin twice, with independent game holds.
-                    if res.call_method1("get", ("content",))?.is_truthy()? {
+                    if local || res.call_method1("get", ("content",))?.is_truthy()? {
                         stage(&name)?;
                     }
                 }
@@ -195,7 +250,7 @@ pub(super) fn prepare_shape_files(
     let mut prepared = PreparedShapes::new(&pool);
     if s.getattr("far_format")?.eq("cdae")? {
         for (_, name) in files {
-            prepared.stage(s, &pool, name.extract()?)?;
+            prepared.stage(s, &pool, name.extract()?, None)?;
         }
     }
     Ok(prepared)

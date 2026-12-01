@@ -20,5 +20,17 @@
   "beamngEarth.controls.mapToggle.title": "BeamNG.Earth：ワールドマップ",
   "beamngEarth.controls.mapToggle.desc": "現在地、保存した地点、クリックでのテレポートを利用できる BeamNG.Earth のワールドマップを開閉します。専用レベルでは M キーやポーズメニューの「マップ」でも開けます。この操作のキーは初期状態では未割り当てです。",
   "beamngEarth.controls.map3dToggle.title": "BeamNG.Earth：3Dマップ",
-  "beamngEarth.controls.map3dToggle.desc": "車両から3Dマップへカメラを上昇させるか、車両に戻ります。WASD または左スティックで移動し、マウスまたは右スティックで回転・傾斜、ホイールで拡大・縮小します。初期状態ではキー未割り当てです。「設定 > インターフェース」のマップ表示を3Dにすると、マップキーで開けます。"
+  "beamngEarth.controls.map3dToggle.desc": "車両から3Dマップへカメラを上昇させるか、車両に戻ります。WASD または左スティックで移動し、マウスまたは右スティックで回転・傾斜、ホイールで拡大・縮小します。初期状態ではキー未割り当てです。「設定 > インターフェース」のマップ表示を3Dにすると、マップキーで開けます。",
+  "beamngEarth.controls.airTrafficToggle.title": "ライブ航空交通の切り替え",
+  "beamngEarth.controls.airTrafficToggle.desc": "周囲の実際の航空機の表示を切り替えます（Ctrl+Alt+A）。初回は設定画面を開き、有効にする前に送信するデータと送信先を表示します。",
+  "beamngEarth.controls.airTrafficLabels.title": "ライブ航空交通のラベル（詳細／便名／機種／オフ）",
+  "beamngEarth.controls.airTrafficLabels.desc": "実際の航空機に表示するラベルを切り替えます（Ctrl+Alt+K）。",
+  "beamngEarth.controls.airTrafficContrails.title": "ライブ航空交通の飛行機雲を切り替え",
+  "beamngEarth.controls.airTrafficContrails.desc": "高高度を飛ぶジェット機の飛行機雲の表示を切り替えます（Ctrl+Alt+C）。",
+  "beamngEarth.controls.airTrafficIdentify.title": "ライブ航空交通：この機体を確認",
+  "beamngEarth.controls.airTrafficIdentify.desc": "画面中央に最も近い機体の便名、機種、登録記号、高度、速度、行き先を表示します（Ctrl+Alt+I）。",
+  "beamngEarth.controls.airTrafficSounds.title": "ライブ航空交通の航空機音を切り替え",
+  "beamngEarth.controls.airTrafficSounds.desc": "周囲の航空機の音をオンまたはオフにします（Ctrl+Alt+S）。",
+  "beamngEarth.controls.airTrafficFollow.title": "ライブ航空交通：機体を追跡／搭乗",
+  "beamngEarth.controls.airTrafficFollow.desc": "1回目は画面中央に最も近い機体を追跡します。2回目は機内に入りマウスで視点を動かせます。3回目でカメラが戻ります（Ctrl+Alt+F）。"
 }

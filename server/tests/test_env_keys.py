@@ -37,6 +37,7 @@ OUTPUT_MODULES = (
 # BNGE_* reads of those modules that change no output, and why.
 NO_OUTPUT = {
     "BNGE_FACTS_LOG": "a log line per cell's facts",
+    "BNGE_HANDOVER_DUMP": "a probe's JSON of the deck ends' hand-over beside the exact deck (BNE_ROADSYS=structures)",
     "BNGE_PLAN_RUN": "the run's shared plan folder (where, not what)",
     "BNGE_ENU_AHEAD": "when the ENU frames are made (scheduling)",
     "BNGE_BNWT_URL": "where the prebaked input tiles are read (the same Overture rows)",
@@ -57,10 +58,8 @@ NO_OUTPUT = {
     "BNGE_NET_MBPS": "the network's speed estimate",
     "BNGE_PRECACHE_LIDAR_WAIT": "a wait (an incomplete read is a revisit fault, never kept)",
     "BNGE_ROADZ_SESSION": "the run's session folder",
-    "BNGE_DEM_ARCHIVES": "Mapterhorn's tiles from its archives or its endpoint: the same tiles (pinned per release: "
-                         "dem.ELEVATION_ID)",
-    "BNGE_DEM_CDN": "Mapterhorn's z0-12 from the project's packs: the same bytes as its endpoint (dem.py; set from the "
-                    "remote switch file: keyed, a failed read would split the caches)",
+    "BNGE_DEM_ARCHIVES": "archive access; the unversioned endpoint faults every build that uses it",
+    "BNGE_DEM_CDN": "effective Mapterhorn release and mode keyed by dem.SOURCE_ID and dem.source_cache_id()",
     "BNGE_DEM_MIRROR_MB": "the decoded tiles' disk budget",
     "BNGE_DEM_MIRROR_ZSTD": "the decoded tiles' on-disk packing (lossless)",
     "BNGE_DEM_SINGLE_FLIGHT": "one download per tile on the machine (scheduling)",
@@ -126,13 +125,75 @@ class EnvReadTest(unittest.TestCase):
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
+    def test_on_only_switch(self):
+        """BNE_ROADSYS_TUNNELS: on at 1 / true / yes / on (one key for all), off and unrecognised values keyed as the
+        switch unset (the 2026-11-26 playtest ran =1, read as off, keyed apart)."""
+        name = "BNE_ROADSYS_TUNNELS"
+        env = {k: v for k, v in os.environ.items() if k != name}
+
+        def key(v):
+            e = dict(env) if v is None else dict(env, **{name: v})
+            with mock.patch.dict(os.environ, e, clear=True):
+                revisit._switches.clear()
+                try:
+                    return revisit.switches_key(), revisit.switch_on(name)
+                finally:
+                    revisit._switches.clear()
+        unset = key(None)
+        self.assertFalse(unset[1])
+        on = key("on")
+        self.assertTrue(on[1])
+        self.assertNotEqual(on[0], unset[0])
+        for v in ("1", "true", "YES", " On "):
+            self.assertEqual(key(v), on, v)
+        for v in ("off", "0", "false", "no", "", "2", "onn"):
+            self.assertEqual(key(v), unset, v)
+        self.assertEqual(revisit.keyed_value(name, "1"), revisit.keyed_value(name, "on"))
+        with mock.patch.dict(os.environ, dict(env, **{name: "onn"}), clear=True):
+            with self.assertLogs("t", level="WARNING"):
+                self.assertFalse(revisit.switch_on(name, __import__("logging").getLogger("t")))
+
 
 def _md():
     """A MapData's attributes versions() reads, nothing loaded."""
-    return types.SimpleNamespace(release="2026-test")
+    return types.SimpleNamespace(release="2026-test", osm_tags_build=lambda network=True: "layercake")   # (versions() asks it)
 
 
 class ElevationKeyTest(unittest.TestCase):
+    def test_mapterhorn_release_in_plan_and_cip_inputs(self):
+        import cip
+        import roadz
+        default = [dem.ELEVATION_ID, dem.DECODED_VERSION, roadz.VERSION]
+        pc = plancache.PlanCache.__new__(plancache.PlanCache)
+        def plan_key(versions):
+            pc.persist = ("/nonexistent", (plancache.FRAMES, "w1s0", versions))
+            return pc._revisit_key((14, 1, 2))
+
+        import lidarz
+        import mapcells
+        plan_keys, cip_ids, lidar_keys, lidar_paths = set(), set(), set(), set()
+        reader = roadz.RoadZ.__new__(roadz.RoadZ)
+        reader.dir = "/nonexistent"
+        for pin in (None, "0.0.13", "0.0.14"):
+            with self.subTest(pin=pin), mock.patch.object(dem.mtrelease, "MT_CDN_RELEASE", pin):
+                versions, inputs = mapdata.MapData.versions(_md()), cip.code_inputs("test")
+                source = [f"mt:{pin or dem.MT_RELEASE}", dem.source_cache_id()]
+                self.assertEqual(versions["dem"], default + source)
+                self.assertEqual(inputs["dem"], [dem.ELEVATION_ID] + source)
+                plan_keys.add(plan_key(versions))
+                cip_ids.add(cip.build_id(inputs))
+                lidar_keys.add(lidarz.lkey())
+                lidar_paths.add(reader._path("lidar", mapcells.CellKey(14, 1, 2)))
+        self.assertEqual(len(plan_keys), 3)
+        self.assertEqual(len(cip_ids), 3)
+        self.assertEqual(len(lidar_keys), 3)
+        self.assertEqual(len(lidar_paths), 3)
+
+        with mock.patch.object(dem, "SOURCE_ID", "base:fixture"):
+            versions = mapdata.MapData.versions(_md())
+            self.assertEqual(versions["dem"][3], "base:fixture")
+            self.assertNotIn(plan_key(versions), plan_keys)
+
     def test_versions_carry_the_elevation(self):
         v = mapdata.MapData.versions(_md())
         self.assertEqual(v["dem"], mapdata.dem_identity())

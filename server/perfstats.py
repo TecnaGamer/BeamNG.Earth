@@ -30,7 +30,7 @@ GAME_SETTINGS = ["GraphicOverallQuality", "GraphicMeshQuality", "GraphicTextureQ
 MOD_SETTINGS = ["quality", "trees", "treeDistance", "groundCover", "groundCoverDensity", "grassDistance", "rocks",
                 "nightLights", "distantTraffic", "distantTrafficQuality", "viewDistanceMode", "viewDistanceKm",
                 "terrainDetail", "buildingDistance", "groundPhoto", "objectDetail", "roads", "clouds", "skyMode",
-                "mapStyle", "framePacing", "teleportPriority"]
+                "mapStyle", "framePacing", "teleportPriority", "groundSource"]
 # the engine patches' states (enginepatches.lua: on / off / failed / none each; 2026-11-22, after BeamNG 0.40.6 dropped
 # two of them for every Linux player unseen)
 ENGINE_PATCHES = ["gcpatch", "texkeep", "terfast", "dtsmooth"]
@@ -146,6 +146,21 @@ def _pss_mb(pid):
                 if line.startswith("Pss:") or line.startswith("SwapPss:"):
                     total += int(line.split()[1])
         return total / 1024.0
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def _pss_parts(pid):
+    """(Pss, SwapPss) of a Linux process in MB (memwatch: the swapped share counted at the RAM it holds), or None."""
+    try:
+        pss = swp = 0
+        with open(f"/proc/{pid}/smaps_rollup") as f:
+            for line in f:
+                if line.startswith("Pss:"):
+                    pss = int(line.split()[1])
+                elif line.startswith("SwapPss:"):
+                    swp = int(line.split()[1])
+        return pss / 1024.0, swp / 1024.0
     except (OSError, ValueError, IndexError):
         return None
 

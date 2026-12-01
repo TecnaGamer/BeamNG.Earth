@@ -218,6 +218,7 @@ T.check(tb and tb.lastImport.sq == SQ and tb.pos.x == -1024 and tb.pos.y == -102
 frames(3)
 T.check(#received('hello') == 1 and received('hello')[1].protocol == 4 and received('hello')[1].format == 4,
   'hello (protocol 4, format 4: the newest the mod reads) sent on connect')
+T.check(received('hello')[1].deckPieces == 1, 'split deck capability sent on connect')
 T.check(received('hello')[1].turbineGeo == 1, 'far turbine geotile capability sent on connect')
 T.check(calls.safeTeleport == 1, 'player placed on flat ground')
 
@@ -887,7 +888,7 @@ frames(1)
 local function words(x) return (x:gsub('%s+', ' ')) end -- the overlay wraps long lines at spaces
 T.check(#drawnCredits == 1 and words(drawnCredits[1]) == words(core.attribution()), 'credits: the attribution line before any credits message')
 serverSend({ type = 'credits', v = 1, near = 'Imagery: USGS The National Map | Elevation: Mapterhorn (see mapterhorn.com/attribution)',
-  far = 'Far imagery: EOX', ids = { 'img:usgs', 'dem:mapterhorn' }, farIds = { 'img:eox2023' } })
+  far = 'Far imagery: EOX', ids = { 'img:usgs', 'dem:mapterhorn' }, farIds = { 'img:eox2016' } })
 drawnCredits = {}
 frames(3)
 T.check(#drawnCredits == 3, 'credits: one text draw per frame')
@@ -915,8 +916,17 @@ do
   local trees = require('beamngEarth/trees')
   local loadprogress = require('beamngEarth/loadprogress')
   local stC = core._state()
-  local realUpdate, savedCap, lastFill = trees.update, governor.FAR_CAP_MS, nil
-  trees.update = function(a, p, v, ms, fill) lastFill = fill; return realUpdate(a, p, v, ms, fill) end
+  local realUpdate, savedCap = trees.update, governor.FAR_CAP_MS
+  local lastFill, lastCover
+  trees.update = function(a, p, v, ms, fill, cover)
+    lastFill, lastCover = fill, cover
+    return realUpdate(a, p, v, ms, fill, cover)
+  end
+  local farUpdate, urgentImports = farfield.update, nil
+  farfield.update = function(gov, dt, cam, player, urgent)
+    urgentImports = urgent
+    return farUpdate(gov, dt, cam, player, urgent)
+  end
   stC.placeFrames, stC.loadingUntil, stC.teleportAt = nil, 0, nil
   stC.slowFor = 10                       -- parked past SLOW_S: loading mode without a teleport
   frame()
@@ -926,12 +936,14 @@ do
   stC.slowFor = 10
   frame()
   T.check(core._governor().farCap == nil, 'FAR_CAP_MS 0: the cap is off')
-  T.check(lastFill == true, 'cap off: a stop fills as before (the old behaviour, both halves)')
+  T.check(lastFill == true and lastCover == false, 'cap off: a stop fills shapes and keeps the driving spare pool')
+  T.check(not urgentImports, 'a plain stop keeps normal far import pacing')
   governor.FAR_CAP_MS = savedCap
   stC.slowFor = 10
   stC.loadingUntil = stC.clock + 5       -- a teleport's fill
   frame()
-  T.check(core._governor().farCap ~= nil and lastFill == true, 'cap on: a teleport still fills')
+  T.check(core._governor().farCap ~= nil and lastFill == true and lastCover == true, 'teleport cover reaches tree scheduling')
+  T.check(urgentImports, 'teleport cover requests required far imports')
   stC.loadingUntil = 0
 
   -- the loading cover (core M._loadCover): past the 3 s, on while the load is on and the player stays put, at most
@@ -973,7 +985,7 @@ do
   stC.teleportAt, stC.loadingUntil, stC.player = nil, 0, savedPlayer
   loadprogress.reset()
   frames(2)                              -- (loading mode off again before the next sections)
-  trees.update = realUpdate
+  trees.update, farfield.update = realUpdate, farUpdate
 end
 
 -- the download cache (server cache.py) for the settings page: hello sends the page's cap, the
@@ -1165,12 +1177,22 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   local hello = { type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's5',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', memoryTier = 'emergency',
     memoryNote = 'This computer has 4 GB of memory.' }
+  local ordinaryUpdate = roadsMod.update
+  hello.roadPatch = 1
   serverSend(hello)
   core.onUpdate(0.05, 0.05)
   T.check(#toasts == 1 and toasts[1].msg == hello.memoryNote and toasts[1].type == 'warning',
     'emergency memory tier: a warning toast with the server\'s note')
-  serverSend(hello)
+  serverSend({ type = 'roadpatch', v = 1, steps = 16, tiles = {} })
   core.onUpdate(0.05, 0.05)
+  T.check(core._roadstate and core._roadstate.isActive(), 'capable hello accepts its roadpatch')
+  T.check(roadsMod.update ~= ordinaryUpdate, 'only a negotiated patch installs local frame work')
+  hello.roadPatch = nil
+  serverSend(hello)
+  for _ = 1, 8 do core.onUpdate(0.05, 0.05) end
+  T.check(core._roadstate == nil and not require('beamngEarth/winterroad').localMode,
+    'off hello releases the local updater and winter materials')
+  T.check(roadsMod.update == ordinaryUpdate, 'off connection runs the original frame function')
   T.check(#toasts == 1, 'the same server session: not again')
   serverSend({ type = 'hello', overtureRelease = '2026-11-18.0', protocol = 4, format = 4, cells = 64, serverVersion = '0.4.0', sessionId = 's6',
     farFormat = 'cdae', material = 'bngEarthFar_v3', nearVisual = 'mesh', memoryTier = 'lean', memoryNote = 'x' })
