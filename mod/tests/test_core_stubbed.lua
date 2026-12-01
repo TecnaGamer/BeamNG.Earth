@@ -376,6 +376,24 @@ do
   T.check(core.serverHealthy(), 'late block with load_progress every second: healthy (late, not stuck)')
   frames(120)
   T.check(not core.serverHealthy(), '... six seconds after the last progress: unhealthy again')
+  -- only the request's own progress counts (Codex stallfix #9): far tiles and roads counting (no downloads), another
+  -- anchor's progress, other terrain_* messages keep a hung request unhealthy
+  for _ = 1, 8 do
+    serverSend({ type = 'load_progress', anchorId = 1, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 0, 0, 0, '', false } })
+    serverSend({ type = 'load_progress', anchorId = 7, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 2, 1.5, 0.4, '', false } })
+    serverSend({ type = 'terrain_ready_set', anchorId = 1, centres = {} })
+    frames(20)
+  end
+  T.check(not core.serverHealthy(), 'unrelated progress (no downloads, another anchor, terrain_ready_set): still stuck')
+  -- ... and a request unanswered for TERRAIN_LATE_MAX_S is stuck whatever comes
+  local tp = core._state().terrainPending
+  local sent = tp.sentAt
+  tp.sentAt = core._state().clock - (core.TERRAIN_LATE_MAX_S or 120) - 1
+  for _ = 1, 3 do progress(); frames(20) end
+  T.check(not core.serverHealthy(), 'unanswered for TERRAIN_LATE_MAX_S with downloads reported: stuck')
+  tp.sentAt = sent
 end
 serverSend({ type = 'terrain_error', requestId = pt.requestId, error = 'fixture terrain failure' })
 -- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one frame to arrive)
@@ -387,6 +405,14 @@ T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1
 T.check(pumpUntil(function() return last('prepare_terrain').requestId ~= pt.requestId end, 120),
   'terrain error is retried through the normal request lifecycle')
 pt = last('prepare_terrain')
+-- the retry still unanswered past ERROR_HOLD_S: the error hold stays until usable terrain arrives (Codex stallfix #9)
+do
+  local errAt = core._state().terrainErrorAt
+  T.check(pumpUntil(function() return core._state().clock - errAt > 12 end, 400), 'twelve seconds after the error')
+  T.check(core._state().terrainPending and core._state().terrainPending.requestId == pt.requestId,
+    '... its retry still pending')
+  T.check(not core.autodriveReady(), 'terrain error, retry unanswered past ERROR_HOLD_S: Autodrive still held')
+end
 serverSend({ type = 'terrain_ready', requestId = pt.requestId, anchorId = 1, cx = 256, cy = 0,
   heightmap = '/temp/beamngEarth/s1/hm_1_256_0.png', size = 1024, squareSize = SQ, zBase = 1110, maxHeight = 1024, q = 1 / 64 })
 frames(40)
@@ -1050,7 +1076,8 @@ local okClear, whyClear = core.cacheClear()
 T.check(not okClear and whyClear == 'the server has no download cache' and #sentCaches() == nCache + 1,
   'clear: not sent to a server without a cache (no answer would come; the page would wait 2 min)')
 serverSend({ type = 'cache', v = 1, usedBytes = 1234567890, capBytes = 50000000000, files = 321, ready = true, managed = true })
-frames(2)
+-- (the fake socket delivers a random 0..40-byte slice per frame: a message can take more than two frames to arrive)
+pumpUntil(function() return core.cacheState() ~= nil end, 40)
 local cs = core.cacheState()
 T.check(cs and cs.usedBytes == 1234567890 and cs.capBytes == 50e9 and cs.files == 321 and cs.ready and cs.managed
   and cs.clears == 0 and cs.clearedBytes == nil, 'cache message kept for the page')

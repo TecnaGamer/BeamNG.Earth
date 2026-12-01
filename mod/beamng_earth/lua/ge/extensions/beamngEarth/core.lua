@@ -231,7 +231,6 @@ local function resetState()
     serverNoteDetail = nil,
     terrainErrorAt = nil,    -- clock of the last terrain_error since the last terrain arrived
     serverHeardAt = nil,     -- clock of the server's last message (updateBanner: a silent server does not answer)
-    serverProgressAt = nil,  -- ... of its last load_progress or terrain_* (terrainStuck: a late block still on its way)
     guard = edgeguard.new(), -- the edge guard's state (mode 'off' while the block can follow)
     deck = require('beamngEarth/deckguard').new(),   -- the deck guard's (bridges whose road tile has not come)
     guardBox = {},           -- the collidable area it guards (reused)
@@ -1315,8 +1314,13 @@ local function onMessage(msg)
   local t = msg.type
   if type(t) == 'string' and t:byte(1) ~= 95 then   -- (from the server: not our own '_connected' and kin)
     st.serverHeardAt = st.clock                       -- (it answers: updateBanner's silence)
-    -- (it works on the world: a late terrain request is not stuck while these come, terrainStuck)
-    if t == 'load_progress' or t:sub(1, 8) == 'terrain_' then st.serverProgressAt = st.clock end
+    -- The pending terrain request's own progress (terrainStuck: late, not stuck, while it comes): a load_progress of its
+    -- anchor with downloads in flight (what a first visit's block waits on). Not any message: far tiles, roads, other
+    -- blocks' terrain_* kept a hung request looking healthy for good (Codex stallfix #9); TERRAIN_LATE_MAX_S caps it.
+    if t == 'load_progress' then
+      local tp, n = st.terrainPending, type(msg.net) == 'table' and tonumber(msg.net[1]) or 0
+      if tp and not tp.ready and msg.anchorId == tp.anchorId and n > 0 then tp.progressAt = st.clock end
+    end
   end
   if t == '_connected' then
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
@@ -2380,15 +2384,19 @@ end
 ------------------------------------------------------------------------------------------
 -- robustness: the edge guard and the connection banner (docs/ROADMAP.md "Robustness" 1, 2)
 
--- A terrain request is stuck: a terrain_error within ERROR_HOLD_S, or (not allowPending) one unanswered for STUCK_S
--- with no server progress (load_progress, terrain_*) in that time either: a first visit's 70 s block on a server that
--- reports its downloads and tiles all along is late, not stuck (tq187, Brezice).
+-- A terrain request is stuck: a terrain_error within ERROR_HOLD_S, or since it while the retry is unanswered (the hold
+-- lasts until usable terrain arrives: terrain_ready clears terrainErrorAt; the retry outlasting ERROR_HOLD_S let Autodrive
+-- go, Codex stallfix #9), or (not allowPending) one unanswered for STUCK_S with no progress of its own (tp.progressAt,
+-- onMessage) in that time either: a first visit's 70 s block on a server that reports its downloads all along is late,
+-- not stuck (tq187, Brezice). One unanswered for TERRAIN_LATE_MAX_S is stuck whatever comes.
+M.TERRAIN_LATE_MAX_S = 120
 local function terrainStuck(allowPending)
-  if st.terrainErrorAt ~= nil and st.clock - st.terrainErrorAt < ERROR_HOLD_S then return true end
-  if allowPending then return false end
   local tp = st.terrainPending
-  return (tp and not tp.ready and tp.sentAt and st.clock - math.max(tp.sentAt, st.serverProgressAt or tp.sentAt) > STUCK_S)
-    and true or false
+  local waiting = tp ~= nil and not tp.ready and tp.sentAt ~= nil
+  if st.terrainErrorAt ~= nil and (waiting or st.clock - st.terrainErrorAt < ERROR_HOLD_S) then return true end
+  if allowPending or not waiting then return false end
+  local age = st.clock - tp.sentAt
+  return age > M.TERRAIN_LATE_MAX_S or st.clock - math.max(tp.sentAt, tp.progressAt or tp.sentAt) > STUCK_S
 end
 -- updateBanner: a request pending this long with nothing at all from the server since (nor since it was sent) gets the
 -- red "does not answer" line in place of "still building". Long, and the wording only (Autodrive and the guard do not
