@@ -437,6 +437,12 @@ do
     '... its retry still pending')
   T.check(not core.autodriveReady(), 'terrain error, retry unanswered past ERROR_HOLD_S: Autodrive still held')
 end
+-- a refresh of the block (a repaint, the graded one) before the request's answer: kept for it, not dropped; the answer
+-- that follows (an older revision it captured) does not replace it (Codex stallfix #8, client half)
+serverSend({ type = 'terrain_refresh', anchorId = 1, cx = 256, cy = 0,
+  heightmap = '/temp/beamngEarth/s1/hm_1_256_0r.png', size = 1024, squareSize = SQ, zBase = 1110, maxHeight = 1024, q = 1 / 64 })
+frames(10)
+T.check(core._state().terrainPending and not core._state().terrainPending.ready, 'a refresh is no answer: still pending')
 serverSend({ type = 'terrain_ready', requestId = pt.requestId, anchorId = 1, cx = 256, cy = 0,
   heightmap = '/temp/beamngEarth/s1/hm_1_256_0.png', size = 1024, squareSize = SQ, zBase = 1110, maxHeight = 1024, q = 1 / 64 })
 frames(40)
@@ -483,7 +489,8 @@ T.check(core._governor():isHeavyFrame(), 'the commit ran in a governor heavy slo
 T.check(colObj.pos.z == 1100 and not colObj.hidden, 'uncovered strip tile at true height in the commit frame')
 T.check(tb.lastImport.maxH == 1024, 'maxHeight = q * 65536')
 T.check(tb.pos.x == 256 - 1024 and tb.pos.y == -1024 and tb.pos.z == 1110, 'block moved to (cx-1024, cy-1024, zBase)')
-T.check(tb.lastImport.path == '/temp/beamngEarth/s1/hm_1_256_0.png', 'imported the prepared heightmap')
+T.check(tb.lastImport.path == '/temp/beamngEarth/s1/hm_1_256_0r.png',
+  'imported the prepared heightmap (the refresh that came before its answer)')
 ct = last('commit_terrain')
 T.check(ct.anchorId == 1 and ct.cx == 256 and ct.cy == 0, 'commit_terrain sent')
 T.check(calls.setClusterPosRelRot == clusterMoves and veh.pos.x == 451, 'terrain-follow does not move vehicles')
@@ -1278,7 +1285,11 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   local ordinaryUpdate = roadsMod.update
   hello.roadPatch = 1
   serverSend(hello)
-  core.onUpdate(0.05, 0.05)
+  -- (the fake socket delivers a random 0..40-byte slice per frame: the hello can take more than one update to arrive)
+  for _ = 1, 40 do
+    core.onUpdate(0.05, 0.05)
+    if #toasts > 0 then break end
+  end
   T.check(#toasts == 1 and toasts[1].msg == hello.memoryNote and toasts[1].type == 'warning',
     'emergency memory tier: a warning toast with the server\'s note')
   serverSend({ type = 'roadpatch', v = 1, steps = 16, tiles = {} })

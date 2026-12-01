@@ -1654,7 +1654,10 @@ local function onMessage(msg)
       setStatus('Unexpected terrain_ready (size ' .. tostring(msg.size) .. ')')
       return
     end
-    p.ready, p.msg = true, msg -- committed by the distance rule in updateWorld()
+    -- committed by the distance rule in updateWorld(). A refresh of the block that came while it was unanswered is at
+    -- least as new as this answer (a repaint sent before it; the answer can carry the revision it replaced): taken
+    -- instead (Codex stallfix #8: dropped, the older revision was committed)
+    p.ready, p.msg, p.refresh = true, p.refresh or msg, nil
     if p.sentAt then st.terrainLatency = st.clock - p.sentAt; pcall(M._psum.mod.block, st.terrainLatency) end
     st.terrainErrorAt = nil
   elseif t == 'terrain_refresh' then
@@ -1678,6 +1681,9 @@ local function onMessage(msg)
       if windowMinimized() then st.deferredRefresh = msg else commitTerrain(msg) end
     elseif p and p.ready and p.msg and msg.cx == p.cx and msg.cy == p.cy and msg.size == terrain.SIZE then
       p.msg = msg
+    elseif p and not p.ready and p.anchorId == msg.anchorId and msg.cx == p.cx and msg.cy == p.cy
+        and msg.size == terrain.SIZE then
+      p.refresh = msg     -- the request still unanswered: kept for its answer ('terrain_ready'), the newer of the two
     end
   elseif t == 'terrain_error' then
     local p = st.terrainPending
