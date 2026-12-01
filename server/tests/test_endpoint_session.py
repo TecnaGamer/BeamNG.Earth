@@ -2,6 +2,7 @@
 (archives.json 404) reads the live tile endpoint as complete tiles instead of faulting every build for good. What it
 builds is keyed apart as a build switch, and it never writes the release-keyed mirror or lidar answers' root."""
 import json
+import math
 import os
 import sys
 import tempfile
@@ -532,6 +533,27 @@ class StartPlaceTest(unittest.TestCase):
         self.assertIn("6-33-22.pmtiles", why)
         self.assertNotIn("6-34-22.pmtiles", why)
 
+    def test_reach_is_a_distance_not_a_rounded_square(self):
+        """Codex tq205b r1: the reach a true distance from the start point (the old rounded tile square reached ~27 km
+        across 11.25 E at 45.9 N); just inside it and just past it either side of an edge, across the antimeridian."""
+        import geodesy
+        self.assertEqual(demmod.start_tiles(45.9, 11.60), {(34, 22)})     # (27 km from 6-33-22: beyond the reach)
+        reach = mtarchive.START_REACH_M
+        per_deg = geodesy.haversine_m(45.9, 11.25, 45.9, 12.25)
+        inside, beyond = 11.25 + (reach - 200.0) / per_deg, 11.25 + (reach + 200.0) / per_deg
+        self.assertEqual(demmod.start_tiles(45.9, inside), {(34, 22), (33, 22)})
+        self.assertEqual(demmod.start_tiles(45.9, beyond), {(34, 22)})
+        # (north-south: 6-34-22's top edge, and a corner neighbour only when its corner is within the reach)
+        top = math.degrees(math.atan(math.sinh(math.pi * (1 - 2 * 22 / 64))))
+        per_lat = geodesy.haversine_m(top, 14.0, top + 1.0, 14.0)
+        self.assertEqual(demmod.start_tiles(top - (reach - 200.0) / per_lat, 14.0), {(34, 22), (34, 21)})
+        self.assertEqual(demmod.start_tiles(top - (reach + 200.0) / per_lat, 14.0), {(34, 22)})
+        near_corner = demmod.start_tiles(top - 0.05, 11.25 + 0.05)
+        self.assertEqual(near_corner, {(34, 22), (33, 22), (34, 21), (33, 21)})
+        # (across the antimeridian: tile 0 is 0.1 degree east of a start at 179.9 E)
+        self.assertEqual(demmod.start_tiles(10.0, 179.9), {(63, 30), (0, 30)})
+        self.assertEqual(demmod.start_tiles(10.0, 175.0), {(63, 30)})
+
     def test_no_archive_under_the_start_is_pinned(self):
         self.disk([], listed=["6-20-20.pmtiles"])       # (no lidar there: the deeper zooms are nobody's)
         bp = self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
@@ -557,6 +579,32 @@ class StartPlaceTest(unittest.TestCase):
         (d / "meta.json").write_text(json.dumps({"name": "6-34-22.pmtiles", "size": 1000, "etag": {"1": tag},
                                                  "bad": [f"0:{tag}"]}))
         self.assertFalse(self.decide()[0][0])
+
+    def test_readable_reads_one_snapshot_of_meta_json(self):
+        """Codex tq205b r1: the "bad" marks and the "etag" proofs from one read of meta.json: a writer replacing it
+        between two reads (no proof yet, then a proof and its copy marked bad) never makes an unproven copy readable."""
+        import builtins
+        import io
+        self.disk(["6-20-20.pmtiles"])
+        d = Path(self.root, "mtarchive", mtarchive.NAMESPACE, f"{1:032x}")
+        d.mkdir(parents=True)
+        tag = f'"{1:032x}"'
+        (d / "meta.json").write_text("{}")
+        snaps = [{"name": "6-34-22.pmtiles", "size": 1000, "etag": {}, "bad": []},
+                 {"name": "6-34-22.pmtiles", "size": 1000, "etag": {"1": tag}, "bad": [f"1:{tag}"]}]
+        reads, real = [], builtins.open
+
+        def opener(path, *a, **kw):
+            if str(path).endswith("meta.json"):
+                reads.append(path)
+                return io.StringIO(json.dumps(snaps[min(len(reads), len(snaps)) - 1]))
+            return real(path, *a, **kw)
+        items = mtarchive.archives_of(json.loads(_list(self.NAMES)))
+        it = next(v for v in items.values() if v["name"] == "6-34-22.pmtiles")
+        bindings = mtarchive.bindings_of(_binding(["6-20-20.pmtiles"], self.NAMES))
+        with mock.patch.object(mtarchive, "open", opener, create=True):
+            self.assertFalse(mtarchive.readable(self.root, it, bindings))
+        self.assertEqual(len(reads), 1)
 
     def test_unknowns_keep_the_pinned_session(self):
         self.disk(["6-20-20.pmtiles"])

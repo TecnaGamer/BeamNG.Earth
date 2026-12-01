@@ -229,11 +229,13 @@ def readable(dem_dir, it, bindings):
     if not bound:
         return False
     try:
-        r = Region(_Root(dem_dir), it["name"], it["md5"], it["size"], bound)
+        # (one read of meta.json: its "bad" marks and its "etag" proofs from the same snapshot, Codex tq205b r1)
+        m = _meta_file(os.path.join(_Root(dem_dir).root, it["md5"]), it["name"], it["size"])
+        bad = set(m["bad"])
         if tied:
-            return not r.dead()
-        etags = r._meta().get("etag") or {}
-        return any(etags.get(str(i)) == t and f"{i}:{t}" not in r._bad for i, t in bound.items())
+            return not all(f"{i}:{t}" in bad for i, t in bound.items())     # (Region.dead)
+        etags = m.get("etag") or {}
+        return any(etags.get(str(i)) == t and f"{i}:{t}" not in bad for i, t in bound.items())
     except (KeyError, TypeError, AttributeError, ValueError):   # (a meta.json of another shape: nothing proven)
         return tied
 
@@ -277,6 +279,18 @@ def start_bindings(dem_dir, fetcher, offline=False):
     return doc
 
 
+def _meta_file(folder, name, size):
+    """A Region's meta.json in folder (one read): its record of the mirrors' copies, or an empty one for another size."""
+    try:
+        with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
+            m = json.load(f)
+        if isinstance(m, dict) and m.get("size") == size:
+            return m
+    except (OSError, ValueError):
+        pass
+    return {"name": name, "size": size, "etag": {}, "bad": []}
+
+
 class Region:
     """One regional archive (one release: its MD5)."""
 
@@ -291,14 +305,7 @@ class Region:
 
     # --- the mirrors' copies -------------------------------------------------------------------------------------
     def _meta(self):
-        try:
-            with open(os.path.join(self.dir, "meta.json"), encoding="utf-8") as f:
-                m = json.load(f)
-            if isinstance(m, dict) and m.get("size") == self.size:
-                return m
-        except (OSError, ValueError):
-            pass
-        return {"name": self.name, "size": self.size, "etag": {}, "bad": []}
+        return _meta_file(self.dir, self.name, self.size)
 
     def dead(self):
         """Has every bound copy been found not to be this release (or failed its If-Match)?"""

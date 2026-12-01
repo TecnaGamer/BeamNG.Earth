@@ -230,7 +230,10 @@ def start_archive_items(cache_dir, fetcher, offline=False):
     """The pinned release's regional archives (mtarchive.archives_of) for the start's choice of its session
     (start_endpoint_session), before any Dem exists: the file list on disk (Dem._coverage's file, any age: it chooses
     a mode, it is in no key), else read now and written there (the read Dem's first build would make). None: not to
-    be had."""
+    be had. Known gap (Codex tq205b r1): a list of any age can lack an archive that a worker's Dem, reading its list
+    again when old (Dem._coverage), finds later in the run; the start then saw no archive there and stays pinned, and
+    its reads of that archive are the pinned session's (Server.unbound_place logs it), as a place reached after the
+    start."""
     release = pinned_release()
     path = os.path.join(cache_dir, MAPTERHORN["name"], release_dir(release), mtrelease.LIST_NAME)
     try:
@@ -249,23 +252,39 @@ def start_archive_items(cache_dir, fetcher, offline=False):
     return mtarchive.archives_of(doc)
 
 
-START_TILE_ZOOM = 14        # start_tiles: the reach counted in tiles of this zoom (a few km each)
-
-
 def start_tiles(lat, lon, reach_m=None):
-    """The zoom-6 tiles (COVERAGE_ZOOM) under (lat, lon) and under the 8 points reach_m (mtarchive.START_REACH_M) to
-    its north, south, east, west and between. Whole tiles of START_TILE_ZOOM: Web Mercator keeps shapes, so the reach
-    is as many tiles east-west as the tile rows its latitude span crosses (integers after two tile lookups; chooses a
-    session's mode only, in no key and no plan)."""
+    """The zoom-6 tiles (COVERAGE_ZOOM) under (lat, lon) and those whose square comes within reach_m
+    (mtarchive.START_REACH_M) of it: the tile under the point and each of its 8 neighbours whose nearest point is no
+    farther (geodesy.haversine_m to the point of the tile's latitude-longitude box nearest in latitude and longitude:
+    a great-circle distance on the mean sphere, so the reach is approximate to ~0.5 %, tens of metres at 25 km, not
+    the old rounded square's ~2 km). A 25 km reach never passes a neighbour: a zoom-6 tile is 55 km or more on a side
+    to MAX_LAT. Deterministic maths (dmath); chooses a session's mode only, in no key and no plan."""
+    import geodesy
     reach_m = mtarchive.START_REACH_M if reach_m is None else reach_m
-    z = START_TILE_ZOOM
+    z = COVERAGE_ZOOM
     n = 1 << z
     x, y = _tile_xy(lat, lon, z)
-    up = _tile_xy(min(MAX_LAT, lat + reach_m / 111320.0), lon, z)[1]
-    down = _tile_xy(max(-MAX_LAT, lat - reach_m / 111320.0), lon, z)[1]
-    r = max(1, y - up, down - y) + 1
-    d = z - COVERAGE_ZOOM
-    return {(((x + i * r) % n) >> d, min(n - 1, max(0, y + j * r)) >> d) for i in (-1, 0, 1) for j in (-1, 0, 1)}
+
+    def lat_of(yy):
+        return math.degrees(dmath.atan(dmath.sinh(math.pi * (1 - 2 * yy / n))))
+    out = {(x, y)}
+    for j in (-1, 0, 1):
+        ty = y + j
+        if not 0 <= ty < n:
+            continue
+        south, north = lat_of(ty + 1), lat_of(ty)
+        near_lat = min(north, max(south, lat))
+        for i in (-1, 0, 1):
+            if i == 0 and j == 0:
+                continue
+            tx = (x + i) % n
+            west = tx * 360.0 / n - 180.0
+            # (the tile's longitude span nearest the point, the antimeridian wrapped: its edge or the point's own)
+            off = (lon - west + 180.0) % 360.0 - 180.0     # (the point east of the west edge, in (-180, 180])
+            near_lon = lon if 0.0 <= off <= 360.0 / n else (west if off < 0.0 else west + 360.0 / n)
+            if geodesy.haversine_m(lat, lon, near_lat, near_lon) <= reach_m:
+                out.add((tx, ty))
+    return out
 
 
 def start_endpoint_session(cache_dir, fetcher, offline=False, start=None):
