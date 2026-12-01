@@ -178,7 +178,7 @@ pub fn build(packs: &mut Packs, ti: usize, grow_by: f64) -> Result<Built, String
     }
     let lines: Vec<Line> = own.lines.iter().map(|l| Line { level: l.level, width: l.width, xy: l.xy.clone() }).collect();
     let terrain = ter.audit();
-    Ok(Built { scene: Scene { quad, terrain, tris, lines }, own_quad: own.quad, lines: own.lines.clone(), ter,
+    Ok(Built { scene: Scene { quad, terrain, tris, lines, near: Vec::new() }, own_quad: own.quad, lines: own.lines.clone(), ter,
                own_entries, aff: it.aff, key: it.key.clone() })
 }
 

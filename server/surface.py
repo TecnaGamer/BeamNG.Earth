@@ -1742,15 +1742,20 @@ class Surface:
     def _cached(self, key, *, fetch=True):
         """The cell's land-cover Raster from the cache, None if absent (queued only with fetch=True) or no
         coverage (open ocean: the layer is stored as missing)."""
+        return self._landcover(key, fetch=fetch)[0]
+
+    def _landcover(self, key, *, fetch=True):
+        """The raster and the completeness of this read, even if a queued fetch finishes immediately."""
         if not self.md.has(key, "landcover"):
             if fetch:
                 self._queue(key)
-            return None
+            return None, False
         try:        # (mapdata's memory LRU: a far tile's road paint and every block read the same cells again)
-            return self.md.cell(key, layers=("landcover",), kind="background").layers.get("landcover")
+            layers = self.md.cell(key, layers=("landcover",), kind="background").layers
+            return layers.get("landcover"), "landcover" in layers
         except Exception as e:      # an unreadable cache file: like a missing one
             log.debug("surface: land cover of %s: %s: %s", key, type(e).__name__, e)
-            return None
+            return None, False
 
     def _queue(self, key, layers=("landcover",)):
         with self._lock:
@@ -1995,12 +2000,17 @@ class Surface:
         return self.classes(lat, lon)[0] == roadsmod.URBAN_CLASS
 
     @profile_step('Land cover')
-    def classes(self, lat, lon, *, fetch=True):
+    def classes(self, lat, lon, *, fetch=True, snapshot=False):
         """(WorldCover class per point, complete): 0 (no data) where the cell is not cached yet. The
         land cover is read at the warped points (warp: organic borders). Distant cliffs
         use fetch=False to read available cover without expanding the download area."""
         lat, lon = warp(lat, lon)
         fast.require(564, "land-cover raster samples")
+        if snapshot:
+            source = self._landcover if fetch else lambda key: self._landcover(key, fetch=False)
+            out, complete = fast._ef.landcover_samples(lat.ravel(), lon.ravel(), mapcells.cells_for_points(lat, lon),
+                                                       source, None, revisit.fault, mapcells.MAX_LAT, POLAR_CLASS)
+            return out.reshape(lat.shape), complete
         source = self._cached if fetch else lambda key: self._cached(key, fetch=False)
         missing = self._is_queued if fetch else lambda key: not self.md.has(key, "landcover")
         out, complete = fast._ef.landcover_samples(lat.ravel(), lon.ravel(), mapcells.cells_for_points(lat, lon),

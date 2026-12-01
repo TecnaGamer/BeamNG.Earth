@@ -140,6 +140,19 @@ do
   T.check(type(w.sent[1].why) == 'string', 'and the server is told why it was late')
 end
 
+-- A committed exact cannot be released by the stand deadline while terrain restoration is unavailable.
+do
+  local w, sw = world({ neverSettles = true, restoreFails = true }), swap()
+  w.roads.swapStaged = function() return true, nil, true end
+  swapgen.step(sw, w.d())
+  w.clock = swapgen.SETTLE_MAX_S + 1
+  swapgen.step(sw, w.d())
+  w.clock = w.clock + swapgen.STAND_MAX_S + 1
+  T.check(swapgen.step(sw, w.d()) == nil and w.held and #w.sent == 0, 'deck still waiting for collision after timeout')
+  w.roads.swapSettled = function() return true end
+  T.check(swapgen.step(sw, w.d()) == 'done' and not w.held, 'release the settled deck')
+end
+
 -- ---- the units: seconds --------------------------------------------------------------------------------------
 do
   T.check(swapgen.SETTLE_MAX_S == 5 and swapgen.MAX_S == 120 and swapgen.ROLLBACK_MAX_S == 5, 'the limits are seconds')

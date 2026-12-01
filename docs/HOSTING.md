@@ -143,7 +143,7 @@ curl -s -o /dev/null -D - https://tiles.tgforever.net/s2wc/v1/9/32/22.bngp | gre
 `cdn.json` lives at the root of the data repository and is read raw from GitHub
 (`https://raw.githubusercontent.com/TecnaGamer/BeamNG.Earth-data/main/cdn.json`; `server/cdn.py`). The client
 reads it at start and at most once an hour, and keeps the last copy on disk. If it cannot be read, or a dataset is
-not listed, that dataset is **off** and the client uses the original sources. An example with every key (the data
+not listed, that dataset is **off** and the client uses the original sources. An example switch file (the data
 repo holds the current file):
 
 ```json
@@ -161,6 +161,9 @@ repo holds the current file):
 | `dem.bngmt` | the Mapterhorn z0-12 elevation packs | `release`: which Mapterhorn release's packs to read |
 | `decisions` | the signed decision archives | `request: true` = ask for missing blocks (only when the collector supports it) |
 | `lidarz` | the signed lidar road heights | none |
+| `snowpack` (planned) | the planet snow pack | `{"enabled": true, "version": "v1"}` is added once, last, after 8 good builds. Set `enabled` to false to turn it off. |
+
+The snowpack key is currently absent. The six-hourly build workflow never edits `cdn.json`.
 
 BNWT is not in the switch file yet: it is on only when a player sets `BNGE_BNWT_URL`.
 
@@ -177,6 +180,7 @@ All paths are relative to the bucket root, which is also `https://tiles.tgforeve
 | `s2wc/v1/{z}/{px}/{py}.bngp` | Sentinel-2 photo packs | data repo `tiles` | by hand | `public, max-age=2592000, immutable` (30 days) | yes |
 | `dem/mapterhorn/<release>/{z}/{px}/{py}.bngp` | Mapterhorn elevation, z0-12 | data repo `dem` | by hand, per Mapterhorn release | `public, max-age=2592000, immutable` | yes |
 | `dem/mapterhorn/<release>/index.bin` | which packs exist | data repo `dem` | once per release | `public, max-age=86400` | yes |
+| `dem/mapterhorn/<release>/download_urls.json` | Mapterhorn's file list for that release (staged by `tools/mirror_mt_release.py`; the client reads the pinned copy before the live list) | data repo `dem` | once per release | `public, max-age=31536000, immutable` | yes |
 | `dem/mapterhorn/archives.json` | the binding of Mapterhorn's regional archive copies (each mirror's ETag) to the listed release's MD5 (`tools/build_mt_bindings.py`; the client reads z13+ only from a bound copy) | data repo `mt-bindings` | by hand, per Mapterhorn release (`--merge` keeps what still holds) | `public, max-age=86400` (the client reads it daily) | yes |
 | `aerial/v1/g<gen>/{z}/{px}/{py}.bngp` | 1 m aerial packs | data repo `aerial`; the builder box | by hand; on demand | `public, max-age=31536000, immutable` (1 year) | yes |
 | `aerial/v1/cov/<rx>/<ry>.json` | aerial coverage per region | the same | after every build | `public, max-age=300` | no (`.json`) |
@@ -190,6 +194,9 @@ All paths are relative to the bucket root, which is also `https://tiles.tgforeve
 | `osmtags/<key>/osmtags*.pmtiles` | OpenStreetMap road tags | data repo `data` (job `osmtags`) | weekly | `public, max-age=31536000, immutable` | yes |
 | `osmyears/<key>/osmyears*.pmtiles` | OpenStreetMap building construction years | data repo `data` (a job like `osmtags`) | weekly | `public, max-age=31536000, immutable` | yes |
 | `osmcolours/<key>/osmcolours*.pmtiles` | OpenStreetMap building and part colours | data repo `data` (job `osmcolours`) | weekly | `public, max-age=31536000, immutable` | yes |
+| `snowpack/v1/<build>/<x>/<y>.bsp` | 4° × 4° snow shards | planned data repo `snowpack` workflow | each GFS cycle | immutable | yes |
+| `snowpack/v1/<build>/manifest.json` | input digests and shard inventory | same | once per build | immutable | no (`.json`) |
+| `snowpack/v1/index.json` | last 28 complete builds | same | after each good build | revalidate | no (`.json`) |
 
 A **pack** (`.bngp`, `server/tilepack.py`) holds the 8 x 8 tiles of one zoom under a tile three zooms up, so one
 request fetches 64 tiles. A pack that does not exist (a 404) means "no tiles here" (open sea, or nothing built);
@@ -297,6 +304,64 @@ decision blocks (see below).
 - **Size:** roughly 250-330 GB per world release (estimate from samples; vector layers only, the rasters stay on
   their sources).
 - **Status:** not published yet; players use it only with `BNE_V2_CIP=on`.
+
+### Snow pack: `snowpack/v1/<build>/`
+
+Each GFS cycle covers 36 replayable hours from the UTC analysis hour H0 through H0+35. The forcing
+continues through H0+41 so road pre-treatment can see snow six hours ahead at every replayable hour.
+The header, manifest and index count only replayable hours. The format allows 1 through 42 replayable
+hours and at most 48 forcing records per cell.
+
+The build ID is `YYYYMMDDHH-<sha12>`. Its suffix is the first 12 lowercase hex digits of the SHA-256 of
+the shard index bytes. These bytes are the canonical UTF-8 JSON array used for the manifest's `shards`
+value, including its brackets, with entries sorted by numeric `(x, y)`. Each entry has keys `sha256`,
+`size`, `x`, `y` in that order, a lowercase hex digest, and decimal integers. Use commas and colons
+without whitespace and omit the trailing newline.
+
+The publisher writes shards first, then the manifest, and updates the index last. A retry may reuse an
+immutable path only for identical bytes. A failed build leaves the previous index in place. The index lists
+complete builds oldest first and binds each manifest by size and SHA-256. The planned J5 reader will start
+with the index over HTTPS, construct paths from validated IDs and grid coordinates, and verify each
+manifest and shard against its parent entry.
+
+The build ID's suffix covers only the shard inventory, not the rest of the manifest (`code_ref`, `inputs`,
+`cold_start`, and `hours` for an empty inventory). A publisher that finds an existing `<build>/manifest.json` for
+the same build ID therefore reuses that file as it is and indexes its SHA-256, and never writes a second manifest
+under the same ID. This is safe because the shards of that build are byte-identical.
+
+Each shard spans 16 × 16 quarter-degree cells. The path is `<x>/<y>.bsp`, with `x = ci // 16` east from
+180° W and `y = cj // 16` south from 90° N. A 20-byte little-endian header carries the magic `BSNP`,
+format 1, x, y, hour count, H0 in hours since the Unix epoch, and inflated length. One zstd frame follows.
+Its declared content size must match the header before decompression. The index is capped at 64 KiB,
+the manifest and each shard at 4 MiB apiece, and the inflated body at 16 MiB. The design caps a build at 150 MB.
+
+The body starts with a cell count. Records are unique and sorted by `(cj, ci)`. Each cell header gives its
+coordinates, land-corner mean elevation, relief limits, lowest band, row count (up to 40), and regime.
+The four parts appear in this order.
+
+| Part | Contents |
+|---|---|
+| O | IMS observation dates, clear-day date and satellite layer |
+| T | Settled pole and equator cover and bins, forest bin and age per elevation row. Hour zero is complete. Later hours list changed rows in ascending order. |
+| S | State entering H0 for each row, comprising three ground states, three bin states and ten road states |
+| F | Fourteen hourly forcing fields stored field-major as signed 16-bit integers in kernel units, including the local hour from pinned tzdata. Each field holds `hours + 6` values. The final six serve only road lookahead. |
+
+The decoder checks the header against the requested shard and window, cell membership and order, row order,
+and physical ranges. Include each land cell with non-default initial road or ground state or with
+modeled or observed snow in the window. A cell with bare ground can still carry road ice.
+When both IMS dates are present they must be consecutive. Observation freshness is a builder input policy.
+
+The J5 reader replays road state from S and F and passes decoded tables to
+`snowcover.spec_for_box`, whose signature uses the table bytes. A cell without cover contributes the
+existing empty snow key part. Snow pack data are independent of plans, cell facts, decision archives and
+revisit plan keys.
+
+For tq 108, budget about 25 edge-cached shard GETs and 5 MB for a cold place's near and far rings.
+The reader prioritizes the anchor shard, typically about 200 kB, and waits up to one second before
+continuing the drive anchor. Late shards invalidate the textures that use their tables.
+
+The separate `snowground/v1` dataset supplies the builder with static cell relief and satellite pixel bands
+and aspects. It is built once per DEM release and is used only during pack production.
 
 ### Signed decision archives: `dec/d<FORMAT>/<vkey>/`
 

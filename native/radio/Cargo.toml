@@ -1,0 +1,67 @@
+[package]
+name = "radio"
+version = "0.1.0"
+edition = "2021"
+description = "BeamNG.Earth's Earth Radio (R1): station keys, the stream URL rule, propagation, horizon, tuner and receiver DSP; the station DB (feature db, earthfast) and the stream client and decoder (feature stream, weathersynth live-serve)"
+license = "MIT AND Unicode-3.0"
+publish = false
+
+# A library linked into earthfast (feature `db`) and weathersynth (feature `stream`), a path dependency like roadsys.
+# No pyo3: earthfast's src/radio.rs holds the Python wrappers. The plan: ~/bnge-tests/earthradio/R1_PLAN.md; the
+# dependency review (S0, 2026-11-28): README.md and ~/bnge-tests/earthradio/S0_DEPS.md.
+#
+# Every outside crate is pinned to the exact version that was read, and Cargo.lock pins its crates.io checksum. A new
+# version (or a new crate in the lock) is a new review: README.md lists the reviewed set.
+
+[lib]
+name = "radio"
+path = "src/lib.rs"
+
+[features]
+default = []
+# The station DB (earthfast, through earthd): the directory parsers and the DB build. serde / serde_json are already in
+# earthfast's lock at these versions.
+db = ["dep:serde", "dep:serde_json"]
+# The stream client and decoder (weathersynth live-serve): HTTP/1.1 over rustls (the ring provider, webpki-roots'
+# Mozilla roots), our own playlist / HLS / TS readers, symphonia for MP3, AAC (ADTS), Ogg Vorbis and FLAC.
+stream = ["dep:rustls", "dep:ring", "dep:webpki-roots", "dep:symphonia", "dep:libc", "dep:windows-sys"]
+# Test and measurement only: stream::fixture, an offline transport that serves files from memory and resolves every
+# name to one fixed address. Never in a release build (weathersynth's `radio-fixture`; tools/build_weathersynth.py
+# checks the packaged binary refuses the fixture flags).
+fixture = ["stream"]
+
+[dependencies]
+# Deterministic maths (propagation, horizon, tuner): the same pinned crate earthfast's dm.rs and weathersynth use.
+libm = "=0.2.16"
+
+# --- feature db ---
+serde = { version = "=1.0.229", default-features = false, features = ["std"], optional = true }
+serde_json = { version = "=1.0.154", optional = true }
+
+# --- feature stream ---
+# TLS 1.2 / 1.3 client only. No default features: no aws-lc-rs (C + cmake + nasm), no prefer-post-quantum (needs
+# aws-lc-rs), no logging (the `log` facade), no brotli / zlib certificate compression.
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+# rustls' crypto provider, named so its version is pinned here (rustls asks for "0.17").
+ring = { version = "=0.17.14", optional = true }
+# Mozilla's root store as Rust constants (no file or OS store access): a build does not depend on the machine's roots.
+webpki-roots = { version = "=1.0.11", optional = true }
+# Decoders: MPEG-1/2 layer III, AAC-LC (+ the ADTS reader; HE-AAC plays at the AAC core rate, R0), Ogg, Vorbis, FLAC.
+# No default features: no opt-simd (rustfft), no ID3 / APE readers, no wav / mkv / adpcm / pcm. MPL-2.0 (file-level
+# copyleft: the crates are used unmodified from crates.io).
+symphonia = { version = "=0.6.1", default-features = false, features = ["mp3", "aac", "ogg", "vorbis", "flac"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "=0.2.190", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock"], optional = true }
+
+[[example]]
+# Links one TLS client config and the decoders for the size report (S0_DEPS.md): no network, no files.
+name = "depsize"
+required-features = ["stream"]
+
+[profile.release]
+opt-level = 3
+codegen-units = 1

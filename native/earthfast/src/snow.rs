@@ -429,6 +429,15 @@ fn plowed(regime: i64, class: usize) -> bool {
     }
 }
 
+/// Whether a regime plows / salts a class (snowroad.rs: banks, their dirt).
+pub fn plowed_class(regime: i64, class: usize) -> bool {
+    plowed(regime, class)
+}
+
+pub fn salted_class(regime: i64, class: usize) -> bool {
+    salted(regime, class)
+}
+
 fn salted(regime: i64, class: usize) -> bool {
     match regime {
         1 => class <= 1,
@@ -480,6 +489,42 @@ pub fn pavement(h: &Hour, veh: i64, bridge: bool) -> i64 {
         tp -= if day { 100 } else { 200 };
     }
     tp
+}
+
+/// The water a drained pavement keeps, 0.01 mm: its macrotexture's (mean texture depth 0.5-1.2 mm on road asphalt, about
+/// half of it held once the free film has run off).
+pub const FILM_HOLD: i64 = 50;
+/// The thinnest ice film (0.01 mm) on bare pavement that reads as black ice.
+pub const BLACK_ICE_MIN: i64 = 5;
+/// The sun's evaporation from a wet pavement: shortwave (W/m2) / this, 0.01 mm an hour (600 W/m2: 0.15 mm/h, the
+/// Penman radiation term: Delta / (Delta + gamma) ~0.55 of the net radiation, ~40 % of it left after the pavement's own
+/// heating, at 2.45 MJ/kg; at / 100 it was 0.06 mm/h).
+pub const SUN_EVAP_DIV: i64 = 40;
+
+/// The air's evaporation from a wet pavement, 0.01 mm an hour: Dalton / Penman's wind function, E = 0.26 (1 + 0.54 u)
+/// mm/day per hPa of vapour deficit, the deficit ~0.6 hPa per degC of pavement above the dew point (tp, td in
+/// 0.01 degC, wind in 0.1 m/s): 10 degC over the dew point in a 2 m/s wind 0.135 mm/h, a humid night (1.5 degC) 0.02,
+/// at or under the dew point none (the road stays wet).
+pub fn air_evap(tp: i64, td: i64, wind: i64) -> i64 {
+    (tp - td).max(0) * (1000 + 54 * wind.max(0)) * 65 / 10_000_000
+}
+/// The water film rain keeps over the texture (0.01 mm) at a rain rate (0.01 mm an hour): Gallaway et al. 1979
+/// (FHWA-RD-79-31), WD = 3.38e-3 T^-0.11 L^0.43 I^0.59 S^-0.42 - T in inches, texture T 0.02 in, drainage path L 24 ft
+/// (two lanes from the crown), cross slope S 2 % (as aquaplane.lua's filmMm): 2 mm/h 0.09 mm, 5 mm/h 0.52 mm, 10 mm/h
+/// 1.04 mm, 25 mm/h 2.14 mm, 50 mm/h 3.48 mm; linear between, flat beyond.
+const RAIN_FILM: [(i64, i64); 7] = [(0, 0), (100, 0), (200, 9), (500, 52), (1000, 104), (2500, 214), (5000, 348)];
+
+pub fn rain_film(rain: i64) -> i64 {
+    if rain <= 0 {
+        return 0;
+    }
+    for w in RAIN_FILM.windows(2) {
+        let ((r0, f0), (r1, f1)) = (w[0], w[1]);
+        if rain <= r1 {
+            return f0 + (f1 - f0) * (rain - r0) / (r1 - r0);
+        }
+    }
+    RAIN_FILM[RAIN_FILM.len() - 1].1
 }
 
 impl Road {
@@ -612,8 +657,13 @@ impl Road {
                 water += x;
             }
         }
-        // the water film: evaporates (sun, wind) and drains; freezes into black ice below 0 degC without brine
-        let evap = 2 + h.sw / 100 + h.wind / 20 + if water > 50 { water / 10 } else { 0 };
+        // the water film: what the pavement holds after the hour's drainage (the sheet flow runs off a 2 % crossfall
+        // within minutes: the texture's water, plus the film the rain still keeps on the road), then evaporates (sun,
+        // the air's dryness and the wind); freezes into black ice below 0 degC without brine. (Without the cap a 2 mm/h
+        // rain stood 20 mm deep and a sunny residential street stayed wet 10 h after a shower, then froze as thick
+        // ice; the old 0.02 mm/h floor dried a road under a humid night that stays wet: grip pass 2, 2026-11-27.)
+        water = water.min(FILM_HOLD + rain_film(h.rain));
+        let evap = h.sw / SUN_EVAP_DIV + air_evap(tp, h.td, h.wind) + if water > 50 { water / 10 } else { 0 };
         water -= evap.min(water);
         if tp < 0 && water > 0 && !brine(salt) {
             ice += water;
@@ -650,7 +700,9 @@ impl Road {
         let wet = water > 0 || tp > -50 || brine;
         let packed_d = packed / 4;
         let snow_d = loose + packed_d;
-        let cond = if ice >= 50 && snow_d < 30 || ice >= 20 && snow_d < 10 {
+        // (a damp road's film frozen, 0.05 mm, is black ice already: a glaze that thin is as slippery; at the old 0.2 mm
+        // a damp street freezing at night read dry once the water film was held to what a pavement keeps)
+        let cond = if ice >= 50 && snow_d < 30 || ice >= BLACK_ICE_MIN && snow_d < 10 {
             if tp >= -50 && water >= 10 {
                 WET_ICE
             } else if ice >= 150 {
@@ -706,7 +758,7 @@ impl Road {
 /// depth bin (hysteresis from prev_bin), cover 0..8, air and surface temperatures (0.01 degC).
 pub const GROUND_OUT: usize = 12;
 
-fn ground_out(g: &Ground, h: &Hour, prev_bin: i64) -> [i64; GROUND_OUT] {
+pub(crate) fn ground_out(g: &Ground, h: &Hour, prev_bin: i64) -> [i64; GROUND_OUT] {
     let d = g.depth();
     [d, g.swe as i64, g.rho as i64, g.liquid as i64, g.albedo as i64 / 100, g.age as i64, g.crust as i64,
      g.wet() as i64, depth_bin(d, prev_bin), cover(d), h.t, h.tsurf]
@@ -730,9 +782,12 @@ pub fn run_ground(recs: &[&[i32]], upto: usize, s: &Site) -> (Ground, Hour) {
     (g, last)
 }
 
-/// Does snow fall at the site within the 6 records after i?
-fn snow_ahead(recs: &[&[i32]], i: usize, s: &Site) -> bool {
-    recs.iter().skip(i + 1).take(6).any(|r| downscale(r, s).snow > 0)
+/// Forecast hours used for road pre-treatment.
+pub const SNOW_LOOKAHEAD: usize = 6;
+
+/// Does snow fall at the site within the next SNOW_LOOKAHEAD records?
+pub fn snow_ahead(recs: &[&[i32]], i: usize, s: &Site) -> bool {
+    recs.iter().skip(i + 1).take(SNOW_LOOKAHEAD).any(|r| downscale(r, s).snow > 0)
 }
 
 /// The road classes P0..P4, then their bridge variants, through the records up to `upto` (inclusive) from clean
@@ -799,6 +854,46 @@ pub fn band_table(bands: &[[i64; 4]; 8], z_cell: i32, prev_bins: &[i64]) -> [[i6
         out[b] = [(z_cell + BAND_DZ[b]) as i64, COVER_OF_BIN[bin as usize], bin, age];
     }
     out
+}
+
+/// How far above the highest real ground of its cell (our DEM) a band table reaches, m: a little over what a DEM
+/// sample grid misses of a summit (relief_top).
+pub const RELIEF_MARGIN_M: i64 = 200;
+
+/// W2's band table (band_table) cut to the cell's real relief, ground_max m the highest ground of the cell (our DEM).
+/// The kernel's bands are the cell's forcing carried up a lapse rate to +1,500 m: above the cell's own ground they are
+/// extrapolated, never observed, and the photos hold the top row past it for every higher mountain in view (London's
+/// top band, 1,512 m, said 7/D2 on 2026-11-27, over a cell whose ground stays below a few hundred metres). Here no row lies above
+/// top = ground_max + RELIEF_MARGIN_M: the first band past it is replaced by a row AT top (the two bands round it
+/// blended as band_depth does, its depth bin with that band's hysteresis), the bands above go. The rows below the
+/// cell's ground stay (held downwards they give the lower bands' state, never more snow). Returns the rows (1..8,
+/// lowest first) and the depth bins of all 8 bands (the next call's prev_bins). Integers only.
+pub fn band_table_relief(bands: &[[i64; 4]; 8], z_cell: i32, prev_bins: &[i64], ground_max: i64)
+                         -> (Vec<[i64; 4]>, [i64; 8]) {
+    let full = band_table(bands, z_cell, prev_bins);
+    let mut bins = full.map(|r| r[2]);
+    let top = ground_max + RELIEF_MARGIN_M;
+    let mut rows = Vec::with_capacity(8);
+    for b in 0..8 {
+        let z = z_cell as i64 + BAND_DZ[b] as i64;
+        if z <= top {
+            rows.push(full[b]);
+            continue;
+        }
+        if b == 0 {
+            // (the whole table above the cell's ground: the lowest band, which the photos hold everywhere anyway)
+            rows.push([top, full[0][1], full[0][2], full[0][3]]);
+        } else if rows[b - 1][0] < top {
+            let d = band_depth(bands, top - z_cell as i64, 0);
+            let bin = depth_bin(d, prev_bins.get(b).copied().unwrap_or(-1));
+            let src = if full[b - 1][2] > 0 { b - 1 } else { b };
+            let age = if bin == 0 { 0 } else { age_class(bands[src][3]) };
+            rows.push([top, COVER_OF_BIN[bin as usize], bin, age]);
+            bins[b] = bin;
+        } // (else a band lies exactly at the top: it is the last row)
+        break;
+    }
+    (rows, bins)
 }
 
 /// The share (eighths) of the ground's snow cover a road in this condition keeps (W2's Table.road per plow class).
@@ -927,6 +1022,10 @@ pub fn preset(name: &str) -> Option<(Vec<i32>, i64, i32, i32)> {
     let plan: &[(usize, i32, i32, i32, i32, i32, i32, i32)] = match name {
         "light" => &[(48, -400, -700, 0, 0, 30, 60, -100), (6, -300, -400, 50, 1000, 30, 100, -100),
                      (12, -400, -600, 0, 0, 20, 90, -100)],
+        // (W3's look: two cold days, a 14 h storm of ~28 cm at -5 degC, a cold dry day and a half after it in an M3
+        // climate: main roads salted bare, banks along the plowed ones, side streets packed with wheel tracks)
+        "heavy" => &[(48, -600, -900, 0, 0, 30, 60, -100), (14, -500, -600, 200, 1000, 40, 100, -100),
+                     (30, -700, -1000, 0, 0, 20, 50, -150)],
         "ice" => &[(24, -600, -900, 0, 0, 20, 40, -100), (6, 200, 150, 100, 0, 30, 100, 100),
                    (8, -500, -600, 0, 0, 10, 0, -300), (4, -200, -250, 30, 0, 20, 100, -200),
                    (6, -400, -500, 0, 0, 10, 80, -300)],
@@ -956,7 +1055,7 @@ pub fn preset(name: &str) -> Option<(Vec<i32>, i64, i32, i32)> {
             hour += 1;
         }
     }
-    let regime = if name == "ice" { 0 } else { 2 };
+    let regime = match name { "ice" => 0, "heavy" => 3, _ => 2 };
     Some((out, regime, 200, 4500))
 }
 
@@ -1144,6 +1243,18 @@ pub mod py {
         Ok((rows, road_conds.iter().map(|&c| road_share(c)).collect()))
     }
 
+    /// snow_band_table cut to the cell's real relief (band_table_relief): ground_max m the cell's highest ground
+    /// (our DEM). Returns (rows, road shares, the 8 bands' depth bins for the next call's prev_bins).
+    #[pyfunction]
+    pub fn snow_band_table_relief(bands: Vec<Vec<i64>>, prev_bins: Vec<i64>, road_conds: Vec<u8>, ground_max: i64)
+                                  -> PyResult<(Vec<Vec<i64>>, Vec<i64>, Vec<i64>)> {
+        let t = band_rows(&bands)?;
+        let z_cell = (bands[2][0] - BAND_DZ[2] as i64) as i32;
+        let (rows, bins) = band_table_relief(&t, z_cell, &prev_bins, ground_max);
+        Ok((rows.iter().map(|r| r.to_vec()).collect(), road_conds.iter().map(|&c| road_share(c)).collect(),
+            bins.to_vec()))
+    }
+
     /// W2's frozen-water share 0..8 from the ice thickness mm (snow_state's lake[1]) with hysteresis from prev.
     #[pyfunction]
     pub fn snow_lake_share(ice_mm: i64, prev: i64) -> i64 {
@@ -1180,6 +1291,7 @@ pub mod py {
         m.add_function(wrap_pyfunction!(snow_regime, m)?)?;
         m.add_function(wrap_pyfunction!(snow_band_depth, m)?)?;
         m.add_function(wrap_pyfunction!(snow_band_table, m)?)?;
+        m.add_function(wrap_pyfunction!(snow_band_table_relief, m)?)?;
         m.add_function(wrap_pyfunction!(snow_lake_share, m)?)?;
         m.add_function(wrap_pyfunction!(snow_wet_only, m)?)?;
         m.add_function(wrap_pyfunction!(snow_selftest, m)?)?;
@@ -1344,6 +1456,63 @@ mod tests {
     }
 
     #[test]
+    fn water_film_and_evaporation() {
+        // Gallaway's film by rain rate, flat beyond 50 mm/h; the air's evaporation by the deficit and the wind
+        assert_eq!(rain_film(0), 0);
+        assert_eq!(rain_film(100), 0);
+        assert_eq!(rain_film(200), 9);
+        assert_eq!(rain_film(1000), 104);
+        assert_eq!(rain_film(20_000), 348);
+        assert_eq!(air_evap(-200, -100, 20), 0); // under the dew point: none
+        assert_eq!(air_evap(1000, 0, 20), 13); // 10 degC over it in 2 m/s: 0.135 mm/h
+        assert!(air_evap(1000, 0, 80) > air_evap(1000, 0, 20));
+    }
+
+    /// Records from (hours, t, td, rain, sw, tsurf, hour of the first) runs: wind 2 m/s, no snow.
+    fn wx(spec: &[(usize, i32, i32, i32, i32, i32, i32)]) -> Vec<i32> {
+        let mut out = Vec::new();
+        for &(n, t, td, p, sw, ts, h0) in spec {
+            for k in 0..n {
+                let mut r = rec(t, p, 0, ts, (h0 + k as i32) % 24);
+                r[F_TD] = td;
+                r[F_SW] = sw;
+                out.extend_from_slice(&r);
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn a_shower_dries_in_the_sun() {
+        // 2 h of 5 mm/h rain at +15 degC, then sun (600 W/m2, the pavement +22, the dew point +12): every class dry
+        // within 2 h (it held 20 mm of water and a residential street stayed wet 10 h before the film cap)
+        let f = wx(&[(2, 1500, 1400, 500, 100, 1500, 10), (2, 1800, 1200, 0, 600, 2200, 12)]);
+        let out = run_roads(&rows(&f), 3, &FLAT, 2);
+        for (k, o) in out.iter().enumerate() {
+            assert_eq!(o.cond, DRY, "class {k} {:?}", o);
+        }
+    }
+
+    #[test]
+    fn a_humid_night_keeps_a_wet_road_then_black_ice() {
+        // 6 h of 2 mm/h rain at +5 degC, then a calm humid night cooling 0.6 degC an hour (the dew point 1 degC under
+        // the air): the quiet residential street stays wet into the night and refreezes as black ice (a thin glaze),
+        // not thick ice
+        let mut spec = vec![(6usize, 500, 450, 200, 100, 500, 12)];
+        for k in 0..16 {
+            let ts = 500 - k * 60;
+            spec.push((1, ts, ts - 100, 0, 0, ts, (18 + k) % 24));
+        }
+        let f = wx(&spec);
+        let recs = rows(&f);
+        let wet_at_22 = run_roads(&recs, 10, &FLAT, 2);
+        assert!(matches!(wet_at_22[3].cond, WET | DAMP), "P3 at 22 h {:?}", wet_at_22[3]);
+        let out = run_roads(&recs, 21, &FLAT, 2);
+        assert_eq!(out[3].cond, BLACK_ICE, "P3 {:?}", out[3]);
+        assert_eq!(out[CLASSES + 3].cond, BLACK_ICE, "P3 deck {:?}", out[CLASSES + 3]);
+    }
+
+    #[test]
     fn freezing_rain_glazes() {
         let f = series(&[(4, -200, 80, 0, -300)]);
         let out = run_roads(&rows(&f), 3, &FLAT, 0);
@@ -1419,6 +1588,51 @@ mod tests {
         // a thaw takes it back
         let f = series(&[(48, -500, 0, 0, -500), (72, 500, 0, 0, 500)]);
         assert_eq!(lake_ice(&rows(&f), 119, &FLAT, 0)[0], 0);
+    }
+
+    #[test]
+    fn band_table_cut_to_relief() {
+        // more snow higher up: none at the cell (1000 m), D2 at +150 .. D4 at +1500
+        let mut bands = [[0i64; 4]; 8];
+        for (b, row) in bands.iter_mut().enumerate() {
+            let d = [0, 0, 0, 200, 400, 800, 1200, 1600][b];
+            *row = [d, d, 0, 30];
+        }
+        let full = band_table(&bands, 1000, &[-1; 8]);
+        // the cell's ground reaches 1100 m: rows up to 1300 m; the 1300 m band (dz 300, D2 at 4 cm) is AT the top
+        let (rows, bins) = band_table_relief(&bands, 1000, &[-1; 8], 1100);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(&rows[..4], &full[..4]);
+        assert_eq!(rows[4], full[4]);
+        assert_eq!(bins, full.map(|r| r[2]));
+        // ground to 1250 m: top 1450 m, between the 1300 m (4 cm) and 1600 m (8 cm) bands: 6 cm, D3, settled
+        let (rows, bins) = band_table_relief(&bands, 1000, &[-1; 8], 1250);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[5], [1450, 8, 3, 1]);
+        assert_eq!(bins[5], 3);
+        assert!(rows.iter().all(|r| r[0] <= 1450));
+        // a flat lowland cell (ground to 50 m, the cell's model ground at 1000 m: the forcing's own point is higher):
+        // one row, the lowest band's state, at the top
+        let (rows, _) = band_table_relief(&bands, 1000, &[-1; 8], 50);
+        assert_eq!(rows, vec![[250, 0, 0, 0]]);
+        // relief above every band: the table as it was
+        let (rows, _) = band_table_relief(&bands, 1000, &[-1; 8], 4000);
+        assert_eq!(rows, full.to_vec());
+        // hysteresis on the cut row from its band's previous bin: 5.2 cm at 1390 m, held at D2 from D2
+        let (rows, _) = band_table_relief(&bands, 1000, &[-1, -1, -1, -1, -1, 2, -1, -1], 1190);
+        assert_eq!(rows[5], [1390, 7, 2, 1]);
+        assert_eq!(band_table_relief(&bands, 1000, &[-1; 8], 1190).0[5], [1390, 8, 3, 1]);
+        // a lowland cell whose only snow is the extrapolated upper bands' (London-like: bands from 30 m, the ground
+        // to 100 m): no row with snow, none above 300 m
+        let mut high = [[0i64; 4]; 8];
+        for (b, row) in high.iter_mut().enumerate() {
+            let d = [0, 0, 0, 0, 0, 300, 900, 1500][b];
+            *row = [d, d, 0, 30];
+        }
+        assert!(band_table(&high, 30, &[-1; 8]).iter().any(|r| r[1] > 0));
+        let (rows, _) = band_table_relief(&high, 30, &[-1; 8], 100);
+        assert_eq!(rows.last().unwrap()[0], 300);
+        assert!(rows.iter().all(|r| r[1] == 0), "{:?}", rows);
     }
 
     #[test]

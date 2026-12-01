@@ -38,7 +38,7 @@ def place(roads, box, country_at, clearance_roads, lighting=None):
     return rows
 
 
-def motorway_verges(roads, box, country_at, guardrails, decks=()):
+def motorway_verges(roads, box, country_at, guardrails, decks=(), bands=None):
     """Italian motorway delineators on open outer verges only."""
     import euguardrails
     import fast
@@ -53,6 +53,8 @@ def motorway_verges(roads, box, country_at, guardrails, decks=()):
     barriers = euguardrails._rail_segments(guardrails)
     rows = []
     for fid, spec, line, _ in roads:
+        if bands and bands.intersects(line, spec.width / 2 + 4.0):
+            continue
         if (spec.cls != 'motorway' or spec.kind != 'paved' or spec.urban or spec.link
                 or not spec.oneway or not spec.dir or len(line) < 2):
             continue

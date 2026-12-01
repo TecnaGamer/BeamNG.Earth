@@ -57,6 +57,7 @@ def add(frame,roads,box,french,mesh,ground=None,data=None):
             if chosen is None:continue
             p[:2]=chosen
         if not box_owns(box, p[0], p[1]) or not french(*p):continue
+        if mesh.excluded(p, 4.):continue
         # Multiple relations on the same support: a stack, bounded to four rows.
         key=(round(float(p[0]),1),round(float(p[1]),1),tuple(s['labels']))
         if key in occupied:continue

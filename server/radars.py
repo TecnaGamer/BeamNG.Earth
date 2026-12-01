@@ -208,12 +208,15 @@ def place(frame, box, sites, pavements, elev):
         if camera is None:
             continue
         group, height, lens = HARDWARE[kind]
+        bands = getattr(elev, "content_bands", None)
+        half = road.width / (2. if road.spec.oneway else 4.)
+        gate = centre if road.spec.oneway else centre + half * _right(tangent)
+        if bands and bands.intersects([camera, gate]):
+            continue
         if roads.box_owns(box, *camera):
             camera_z = ground(camera)
             yaw = _yaw(tangent)
             props.append([group, *map(float, camera), camera_z, (yaw - 90) % 360., 1., height, 0.])
-            half = road.width / (2. if road.spec.oneway else 4.)
-            gate = centre if road.spec.oneway else centre + half * _right(tangent)
             gates.append([ident, *map(float, gate), ground(gate), yaw, half - .12, limit,
                           *map(float, camera), camera_z + lens])
 
@@ -227,7 +230,7 @@ def place(frame, box, sites, pavements, elev):
             sign = _shoulder(network, p, heading, upstream.width, 2.4 if express else 1.15, 1.25 if express else .7)
             if sign is None:
                 continue
-            if roads.box_owns(box, *sign):
+            if roads.box_owns(box, *sign) and not (bands and bands.intersects(sign, 1.25)):
                 group = "fr_speed_warning_sr3a" if express else "fr_speed_warning_sr3b"
                 props.append([group, *map(float, sign), ground(sign), (_yaw(heading) - 90) % 360.,
                               1., SIGN_HEIGHT[group], 0.])

@@ -31,7 +31,10 @@
 //!   terrain: u32 n, i64 ox, i64 oy, n*n f32 heights (row-major y, x), n*n u8 hole flags;
 //!   u32 entries; each: u8 kind (KIND_*), u8 collides, u32 triangles, per triangle u8 flags (FLAG_*) + 9 x f64
 //!     (CCW seen from above for an upward face);
-//!   u32 lines; each: u8 level (0 ground, 1 bridge, 2 tunnel), f64 width, u32 points, points x 2 f64.
+//!   u32 lines; each: u8 level (0 ground, 1 bridge, 2 tunnel), f64 width, u32 points, points x 2 f64;
+//!   optionally (9) "NEAR", u32 triangles, each: u32 entry (the neighbour tile's own numbering), u8 kind, 9 x f64: the
+//!   colliding upward tops of the resident tiles round this one (only the hand-over lip reads them: a slab cut by the
+//!   tile's edge goes on in the next tile).
 //! Output: a JSON object of metrics (numbers only), stable key order.
 use std::collections::BTreeMap;
 
@@ -95,7 +98,9 @@ pub const FLAT0: u8 = 3;     // zero area
 
 pub struct Line { pub level: u8, pub width: f64, pub xy: Vec<[f64; 2]> }
 
-pub struct Scene { pub quad: [[f64; 2]; 4], pub terrain: Terrain, pub tris: Vec<Tri>, pub lines: Vec<Line> }
+pub struct Scene { pub quad: [[f64; 2]; 4], pub terrain: Terrain, pub tris: Vec<Tri>, pub lines: Vec<Line>,
+                  /// (9) the neighbour tiles' colliding tops (the input's NEAR section): the hand-over lip's only
+                  pub near: Vec<Tri> }
 
 struct Rd<'a> { b: &'a [u8], i: usize }
 impl Rd<'_> {
@@ -158,7 +163,20 @@ pub fn parse(b: &[u8]) -> Result<Scene, String> {
         for _ in 0..np { let x = r.f64()?; let y = r.f64()?; xy.push([x, y]); }
         lines.push(Line { level, width, xy });
     }
-    Ok(Scene { quad, terrain, tris, lines })
+    let mut near = Vec::new();
+    if r.b.len() >= r.i + 4 && &r.b[r.i..r.i + 4] == b"NEAR" {
+        r.take(4)?;
+        let nn = r.u32()? as usize;
+        for _ in 0..nn {
+            let e = r.u32()?;
+            let kind = r.u8()?;
+            let mut p = [[0.0; 3]; 3];
+            for v in p.iter_mut() { for c in v.iter_mut() { *c = r.f64()?; } }
+            if p.iter().any(|v| v.iter().any(|c| !c.is_finite())) { return Err("audit input: non-finite vertex".into()); }
+            near.push(Tri { p, entry: NEAR_ENTRY.saturating_add(e), kind, collides: true, flags: 0, cls: classify(&p) });
+        }
+    }
+    Ok(Scene { quad, terrain, tris, lines, near })
 }
 
 fn cross2(a: [f64; 2], b: [f64; 2]) -> f64 { a[0] * b[1] - a[1] * b[0] }
@@ -347,7 +365,42 @@ pub struct Metrics { pub m: BTreeMap<&'static str, f64> }
 /// 4: a tunnel lane's drawn road surface is a floor candidate, and a row on the terrain over a tube takes the roofed
 ///    floor under it again (a row seeded where the tube's slab is clipped by the tile's edge took the terrain over the
 ///    tube and followed it: Moscow's Garden Ring roofless along 0.25 mi).
-pub const AUDIT_VERSION: f64 = 4.0;
+/// 5: a tunnel lane never rides a roof: a row on a tunnel's own structure or the ground lying on or over the vault of a
+///    roofed floor under it takes that floor (a buried box's roof slab under another tube's vault read as the lane,
+///    terrain in the envelope over it: Fort McHenry's box mouths, 2026-11-26). Only such cells move (t1f cmpaudit.py).
+/// 6: a hand-over lip is one at a lane's own level only: a lane cell within LIP_NEAR_XY of the edge driven within
+///    LIP_LEVEL of its height (the lane mask is flat: a railway's bed 5-20 cm over the ground 6 m above Fort McHenry's
+///    east box lanes counted 180-450 lips there, 2026-11-26). Only handover_lip_* move.
+/// 7 (proposed, 2026-11-27: the user's OK pending): new keys only, tunnel_mouth_jump_* (tunaudit.rs: the drivable height
+///    traced through a mouth, its second difference there: the mouth step counts a floor's own grade as a step); every
+///    other key as in 6.
+/// 8 (t1j, 2026-11-28: the coordinator's "an audit rule that flags any gap in a drivable floor"): a new key only,
+///    tunnel_floor_crack_points (tunaudit.rs floor_cracks); every other key as in 7.
+/// 9 (t1k, 2026-11-28): the hand-over lip sees the surface a free edge hands over to on both sides of the tile's and
+///    the entry's own seams: the neighbour tiles' colliding tops (the input's NEAR section) and, for a deck's top, the
+///    entry's own other tops of its kind (not across a steep face of its own), LIP_OUT outside the edge, are candidates too (a slab cut by the tile's edge, or one going on past a
+///    T seam of its own mesh, measured the terrain under it: 96-120 mm at Fort McHenry's east mouth where the two
+///    slabs met within 1-14 mm). Only handover_lip_* move.
+pub const AUDIT_VERSION: f64 = 9.0;
+const LIP_OUT: f64 = 0.02;      // m outside a free edge the surface it hands over to is looked for in its own entry (9)
+const NEAR_ENTRY: u32 = 1 << 30;    // the neighbour tiles' entries are numbered from here (9)
+const LIP_NEAR_XY: f64 = 1.0;   // m round a free edge's sample its lane cells are looked for (the cells stop 0.5 m in)
+const LIP_LEVEL: f64 = 1.0;     // m: a lane cell driven within this of the edge's height is at its level
+
+/// (6) Is a free edge's sample (x, y, its height z) at a lane's own level: a lane cell (lane_z: drivable heights by
+/// 0.5 m bucket) within LIP_NEAR_XY driven within LIP_LEVEL of z.
+fn lane_level(lane_z: &BTreeMap<(i64, i64), Vec<f64>>, x: f64, y: f64, z: f64) -> bool {
+    let r = (LIP_NEAR_XY / CELL).ceil() as i64;
+    let (bx, by) = ((x / CELL).floor() as i64, (y / CELL).floor() as i64);
+    for i in -r..=r {
+        for j in -r..=r {
+            if let Some(v) = lane_z.get(&(bx + i, by + j)) {
+                if v.iter().any(|&h| (h - z).abs() <= LIP_LEVEL) { return true; }
+            }
+        }
+    }
+    false
+}
 
 impl Metrics {
     pub(crate) fn add(&mut self, k: &'static str, v: f64) { *self.m.entry(k).or_insert(0.0) += v; }
@@ -371,7 +424,8 @@ fn fmt(v: f64) -> String {
 /// One located cell of the audit (tools/roadscan, the corridor scanner): what ROADSYS_AUDIT_DUMP prints, as data.
 /// `code`: "SA" (every lane cell: z = drive height or NaN in a hole, v = the terrain's, kind = what was driven on:
 /// 0 terrain, else 1 + the entry kind), "HOLE", "DO", "EN" (mask: the kinds), "TE", "RF", "CS" (v = the gap), "PI",
-/// "PARAPET", "STEP" (v = the second difference, kind 1 along / 2 across), "LIP" (v = mm, kind = the top's kind,
+/// "PARAPET", "STEP" (v = the second difference, kind 1 along / 2 across), "DROP" (v = mm: the nearest surface off a
+/// lane's free edge however far, roadscan's edge_drop), "LIP" (v = mm, kind = the top's kind,
 /// mask 1 = to the terrain), "HO", "HE", "MOUTH" (v = the step, m), "MOUTHHOLE". Collected only inside
 /// `audit_findings`; the metrics are the same either way.
 #[derive(Clone, Copy, Debug)]
@@ -420,11 +474,13 @@ pub fn ray_z(t: &Tri, x: f64, y: f64) -> Option<f64> { ray(t, x, y) }
 /// A tunnel lane's floor per sample (NaN for the other levels, and in a hole), traced as a car drives it: per cell
 /// the floor candidates (deck tops, floor faces, the ground), along each row of cells (one line, one across offset,
 /// its stations in order) the one nearest the previous cell's within TRACK_JUMP; a row's start, or a cell after a gap,
-/// takes the lowest candidate with a vault 1 m to ROOF_MAX over it, else the lowest. As the highest floor at each cell
+/// takes the lowest candidate with a vault 1 m to ROOF_MAX over it, else the lowest; a row on a tunnel's structure or
+/// the ground over a roofed floor's vault takes the highest such floor under it (5). As the highest floor at each cell
 /// alone, the lane ran on a low arch's stone top, on a bridge over the hill and on a passage crossing 22 m over the
 /// bore; as the lowest, it would take a railway tunnel 13 m under it (the Milchbucktunnel, 2026-11-23).
 fn tunnel_floors(sc: &Scene, ss: &[Sample], deck_top: &Grid, floors: &Grid, vaults: &Grid) -> Vec<f64> {
     let tris = &sc.tris;
+    let track_dump = std::env::var("ROADSYS_AUDIT_TRACK").is_ok();
     let mut out = vec![f64::NAN; ss.len()];
     let mut rows: BTreeMap<(u32, i64), Vec<(i64, usize)>> = BTreeMap::new();
     for (i, s) in ss.iter().enumerate() {
@@ -437,16 +493,21 @@ fn tunnel_floors(sc: &Scene, ss: &[Sample], deck_top: &Grid, floors: &Grid, vaul
         for (station, i) in row {
             let s = &ss[i];
             let (x, y) = (s.x, s.y);
-            let mut cands: Vec<f64> = deck_top.at(x, y).iter().chain(floors.at(x, y).iter())
-                .filter_map(|&k| ray(&tris[k as usize], x, y)).collect();
+            // (each candidate with whether it is a tunnel's own structure or the ground: not a drawn road surface)
+            let mut cands: Vec<f64> = Vec::new();
+            let mut bare: Vec<bool> = Vec::new();
+            for &k in deck_top.at(x, y).iter().chain(floors.at(x, y).iter()) {
+                let t = &tris[k as usize];
+                if let Some(z) = ray(t, x, y) { cands.push(z); bare.push(t.kind == KIND_TUNNEL); }
+            }
             let zt = sc.terrain.at(x, y);
-            if zt.is_finite() { cands.push(zt); }
+            if zt.is_finite() { cands.push(zt); bare.push(true); }
             if last_station.map_or(true, |l| station - l > 2) { prev = f64::NAN; }   // (a gap in the row: seeded again)
             last_station = Some(station);
             if cands.is_empty() { prev = f64::NAN; continue; }
-            let mut near = if prev.is_finite() {
-                cands.iter().copied().min_by(|a, b| (a - prev).abs().total_cmp(&(b - prev).abs()))
-                    .filter(|c| (c - prev).abs() <= TRACK_JUMP)
+            let mut near: Option<(f64, bool)> = if prev.is_finite() {
+                (0..cands.len()).min_by(|&a, &b| (cands[a] - prev).abs().total_cmp(&(cands[b] - prev).abs()))
+                    .map(|j| (cands[j], bare[j])).filter(|c| (c.0 - prev).abs() <= TRACK_JUMP)
             } else { None };
             let vs: Vec<f64> = vaults.at(x, y).iter().filter_map(|&k| ray(&tris[k as usize], x, y)).collect();
             let roofed = cands.iter().copied().filter(|&c| vs.iter().any(|&v| v >= c + 1.0 && v <= c + ROOF_MAX))
@@ -454,13 +515,30 @@ fn tunnel_floors(sc: &Scene, ss: &[Sample], deck_top: &Grid, floors: &Grid, vaul
             // (4: a row tracking a surface with no vault over it (the terrain over a tube whose floor it lost at a gap
             // between two drawn sections or a tile's edge, the tube's cover rising to the ground at a mouth) takes the
             // roofed floor under it: a car on the lane is in the tube, not on the hill over it)
-            if let Some(nz) = near {
+            if let Some((nz, _)) = near {
                 let nz_roofed = vs.iter().any(|&v| v >= nz + 1.0 && v <= nz + ROOF_MAX);
                 if !nz_roofed && roofed.is_finite() && roofed < nz { near = None; }
             }
+            // (5: a row tracking a tunnel's own structure or the ground lying on or over the vault of a roofed floor
+            // under it (a buried box's roof slab, its top, the ground on it, with another tube's vault over them: Fort
+            // McHenry's and the Harbor Tunnel's box mouths, 2026-11-26) takes that floor, the highest such under it: a
+            // car on the lane is in the box, not on its roof. A drawn road surface over another's vault (a double
+            // deck) stays)
+            if let Some((nz, true)) = near {
+                let under = cands.iter().copied()
+                    .filter(|&c| c < nz - 1.0 && vs.iter().any(|&v| v >= c + 1.0 && v <= c + ROOF_MAX && v <= nz + OWN))
+                    .fold(f64::NAN, f64::max);
+                if under.is_finite() { near = Some((under, false)); }
+            }
+            let near = near.map(|c| c.0);
             let z = near.unwrap_or_else(|| {
                 if roofed.is_finite() { roofed } else { cands.iter().copied().fold(f64::NAN, f64::min) }
             });
+            if track_dump {
+                eprintln!("TR {} {} {} {:.3} {:.3} z {:.3} prev {:.3} cands {:?} vaults {:?}", s.line, station, s.across, x, y, z,
+                          prev, cands.iter().map(|c| (c * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
+                          vs.iter().map(|c| (c * 1000.0).round() / 1000.0).collect::<Vec<_>>());
+            }
             out[i] = z;
             prev = z;
         }
@@ -560,7 +638,7 @@ pub fn audit(sc: &Scene) -> Metrics {
         if n_own >= 2 {
             m.add("double_owner_m2", area);
             if terrain_own { m.add("double_owner_terrain_m2", area); } else { m.add("double_owner_collider_m2", area); }
-            if std::env::var("ROADSYS_AUDIT_DUMP").is_ok() { eprintln!("DO {:.1} {:.1} lvl {} ter {} zt {:.2} drive {:.2} n {} line {}", x, y, s.level, terrain_own, zt, drive, n_own, s.line); }
+            if std::env::var("ROADSYS_AUDIT_DUMP").is_ok() { eprintln!("DO {:.1} {:.1} lvl {} ter {} zt {:.2} drive {:.2} n {} line {} owners {:?}", x, y, s.level, terrain_own, zt, drive, n_own, s.line, owners.iter().map(|&(e, z)| (e, (z * 1000.0).round() / 1000.0)).collect::<Vec<_>>()); }
             if sink { note(Finding { z: drive, v: n_own as f64, mask: terrain_own as u32, ..cell("DO", s) }); }
         }
         // the envelope above: colliding faces in (drive + 5 cm, drive + 4.5 m]
@@ -694,9 +772,25 @@ pub fn audit(sc: &Scene) -> Metrics {
     }
     // free edges of the colliding tops (hand-overs) and of the road surfaces (cracks), in lanes
     let mask = LaneMask::new(&sc.lines);
+    // (6) the lane cells' drivable heights by place (0.5 m buckets), for the hand-overs at a lane's own level
+    let mut lane_z: BTreeMap<(i64, i64), Vec<f64>> = BTreeMap::new();
+    for &(z, x, y, _level) in heights.values() {
+        if z.is_finite() { lane_z.entry(((x / CELL).floor() as i64, (y / CELL).floor() as i64)).or_default().push(z); }
+    }
     let mut lips: Vec<f64> = Vec::new();
     let mut lips_terrain: Vec<f64> = Vec::new();
     let mut lips_tunnel: Vec<f64> = Vec::new();
+    let near_flat = Grid::new(&sc.near, |t| t.cls == UP);
+    // (9) the edges of each entry's steep faces: a top's free edge on one is a step the entry makes on purpose (a
+    // kerb, a tube's raised shoulder), not a seam of its own mesh
+    let mut walls: std::collections::BTreeSet<(u32, (i64, i64, i64), (i64, i64, i64))> = std::collections::BTreeSet::new();
+    for t in tris.iter() {
+        if !t.collides || t.cls != STEEP { continue; }
+        for e in 0..3 {
+            let (ka, kb) = (qkey(t.p[e]), qkey(t.p[(e + 1) % 3]));
+            if ka != kb { walls.insert((t.entry, ka.min(kb), ka.max(kb))); }
+        }
+    }
     let mut by_entry: BTreeMap<(u32, bool), Vec<u32>> = BTreeMap::new();
     for (k, t) in tris.iter().enumerate() {
         if t.cls != UP { continue; }
@@ -727,8 +821,11 @@ pub fn audit(sc: &Scene) -> Metrics {
                 ent.0 += 1;
             }
         }
-        for (_key, &(cnt, a, b, owner)) in &em {
+        for (key, &(cnt, a, b, owner)) in &em {
             if cnt != 1 { continue; }
+            // (a deck's top: its hand-over squares (handover.rs) meet the rest of it at T seams of its own mesh; a
+            // tube's or a track's own steps are made on purpose)
+            let seamed = tris[owner as usize].kind == KIND_DECK && !walls.contains(&(*entry, key.0, key.1));
             let dx = b[0] - a[0];
             let dy = b[1] - a[1];
             let len = (dx * dx + dy * dy).sqrt();
@@ -771,6 +868,9 @@ pub fn audit(sc: &Scene) -> Metrics {
                 let p = [a[0] + dx * u, a[1] + dy * u];
                 if !mask.inside(&sc.lines, p[0], p[1], 0.3) { continue; }
                 let ze = a[2] + (b[2] - a[2]) * u;
+                // (6) only an edge at a lane's own level: a lane cell within LIP_NEAR_XY of it driven within LIP_LEVEL of its
+                // height (a railway's bed on the ground 6 m over a tunnel's lanes is no hand-over of theirs)
+                if !lane_level(&lane_z, p[0], p[1], ze) { continue; }
                 let pin = [p[0] + 0.05 * inn[0], p[1] + 0.05 * inn[1]];
                 let zin = ray(tri, pin[0], pin[1]).unwrap_or(ze);
                 let zt_in = ter.at(pin[0], pin[1]);
@@ -783,7 +883,24 @@ pub fn audit(sc: &Scene) -> Metrics {
                     }
                 }
                 if hidden { continue; }
+                // (roadscan's DROP: the real step a wheel meets off this free edge, the nearest surface over or under it
+                // whatever its distance (the lip's own window is 15 cm: a drop brought under it was counted as a new lip,
+                // one over it as none); no metric, findings only)
+                if collecting() {
+                    let mut all = f64::INFINITY;
+                    let zt = ter.at(p[0], p[1]);
+                    if zt.is_finite() { all = (zt - ze).abs(); }
+                    for &k in col_flat.at(p[0], p[1]) {
+                        let t = &tris[k as usize];
+                        if t.cls != UP || t.entry == *entry { continue; }
+                        if let Some(z) = ray(t, p[0], p[1]) { let d = (z - ze).abs(); if d < all { all = d; } }
+                    }
+                    if all.is_finite() && all > 0.005 {
+                        note(Finding { z: ze, v: all * 1000.0, kind: tri.kind, ..Finding::at("DROP", p[0], p[1]) });
+                    }
+                }
                 let mut best = f64::INFINITY;
+                let mut other = (u32::MAX, 255u8);
                 let mut terrain = false;
                 let zt = ter.at(p[0], p[1]);
                 if zt.is_finite() && (zt - ze).abs() <= 0.15 { best = (zt - ze).abs(); terrain = true; }
@@ -792,11 +909,29 @@ pub fn audit(sc: &Scene) -> Metrics {
                     if t.cls != UP || t.entry == *entry { continue; }
                     if let Some(z) = ray(t, p[0], p[1]) {
                         let d = (z - ze).abs();
-                        if d <= 0.15 && d < best { best = d; terrain = false; }
+                        if d <= 0.15 && d < best { best = d; terrain = false; other = (t.entry, t.kind); }
+                    }
+                }
+                // (9) just outside the edge: the entry's own other triangles (a T seam of its mesh) and the neighbour
+                // tiles' tops (a slab cut by the tile's edge), the surface going on there
+                let pout = [p[0] - LIP_OUT * inn[0], p[1] - LIP_OUT * inn[1]];
+                for &k in col_flat.at(pout[0], pout[1]) {
+                    let t = &tris[k as usize];
+                    if !seamed || t.cls != UP || t.entry != *entry || k == owner || t.flags != tri.flags { continue; }
+                    if let Some(z) = ray(t, pout[0], pout[1]) {
+                        let d = (z - ze).abs();
+                        if d <= 0.15 && d < best { best = d; terrain = false; other = (t.entry, t.kind); }
+                    }
+                }
+                for &k in near_flat.at(pout[0], pout[1]) {
+                    let t = &sc.near[k as usize];
+                    if let Some(z) = ray(t, pout[0], pout[1]) {
+                        let d = (z - ze).abs();
+                        if d <= 0.15 && d < best { best = d; terrain = false; other = (t.entry, t.kind); }
                     }
                 }
                 if best.is_finite() {
-                    if dump && best > 0.005 { eprintln!("lip {:.3} {:.3} {:.3} {:.1} terrain={} entry={} kind={}", p[0], p[1], ze, best * 1000.0, terrain, entry, tri.kind); }
+                    if dump && best > 0.005 { eprintln!("lip {:.3} {:.3} {:.3} {:.1} terrain={} entry={} kind={} other={} okind={}", p[0], p[1], ze, best * 1000.0, terrain, entry, tri.kind, other.0, other.1); }
                     if best > 0.005 && collecting() {
                         note(Finding { z: ze, v: best * 1000.0, kind: tri.kind, mask: terrain as u32, ..Finding::at("LIP", p[0], p[1]) });
                     }
@@ -835,6 +970,7 @@ pub fn audit(sc: &Scene) -> Metrics {
         let faces = crate::tunaudit::Faces { flat_at: &flat_at, steep_around: &steep_around, ray: &rayf, clip_z: &clipf, in_quad: &inq };
         crate::tunaudit::holes(sc, &faces, &mut m);
         crate::tunaudit::mouths(sc, &heights, &roofed, &faces, &mut m);
+        crate::tunaudit::floor_cracks(sc, &heights, &faces, &mut m);
     }
     // folds, zero-area and long triangles on the drivable / drawn road surfaces
     for t in tris.iter() {
@@ -889,7 +1025,7 @@ mod tests {
 
     #[test]
     fn a_pad_under_the_road_is_a_double_owner_and_a_clean_road_is_not() {
-        let base = Scene { quad: quad(30.0), terrain: flat_terrain(80, 10.0), tris: vec![], lines: vec![road_line(0)] };
+        let base = Scene { quad: quad(30.0), terrain: flat_terrain(80, 10.0), tris: vec![], lines: vec![road_line(0)], near: vec![] };
         let m = audit(&base);
         assert!(m.m.get("lane_cells").copied().unwrap_or(0.0) > 100.0);
         assert_eq!(m.m.get("double_owner_m2"), None);
@@ -902,7 +1038,7 @@ mod tests {
 
     #[test]
     fn a_barrier_across_the_lane_is_a_parapet_in_the_carriageway() {
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![road_line(0)] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![road_line(0)], near: vec![] };
         let mk = |p: [[f64; 3]; 3]| Tri { p, entry: 0, kind: KIND_BARRIER, collides: true, flags: 0, cls: classify(&p) };
         sc.tris.push(mk([[0.1, -5.0, -0.1], [0.1, 5.0, -0.1], [0.1, 5.0, 1.0]]));
         sc.tris.push(mk([[0.1, -5.0, -0.1], [0.1, 5.0, 1.0], [0.1, -5.0, 1.0]]));
@@ -914,11 +1050,60 @@ mod tests {
 
     #[test]
     fn a_deck_end_lip_is_measured_where_the_lane_crosses_it() {
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 5.0), tris: vec![], lines: vec![road_line(1)] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 5.0), tris: vec![], lines: vec![road_line(1)], near: vec![] };
         sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, 0.0, -4.5, 30.0, 4.5, 5.012);
         let m = audit(&sc);
         assert!((m.m["handover_lip_max_mm"] - 12.0).abs() < 0.01, "{:?}", m.m);
         assert!(m.m["handover_lip_over_5mm"] > 0.0);
+    }
+
+    #[test]
+    fn a_slab_going_on_past_its_own_seam_or_the_tiles_edge_is_no_lip() {
+        // (9) a deck top on the ground 6 cm over the terrain up to x = 0: the lips over 20 mm at its edge there
+        let line = || vec![Line { level: 1, width: 8.0, xy: vec![[-40.0, 0.0], [40.0, 0.0]] }];
+        let at0 = |sc: &Scene| audit_findings(sc).1.iter()
+            .filter(|f| f.code == "LIP" && f.x.abs() < 0.5 && f.v > 20.0).count();
+        let z = 5.06;
+        let left = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -40.0, -4.5, 0.0, 4.5, z);
+        let sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 5.0), tris: left.clone(), lines: line(), near: vec![] };
+        assert!(at0(&sc) > 0, "the edge at x = 0 hands over to the terrain 60 mm under it");
+        // ... going on to x = 10 in the same mesh past a T seam at x = 0 (the right piece's own vertex on the seam, as
+        // the hand-over's squares meet the rest of the slab): none there
+        let mk = |p: [[f64; 3]; 3]| Tri { p, entry: 0, kind: KIND_DECK, collides: true, flags: FLAG_DECK_TOP, cls: classify(&p) };
+        let mut t = left.clone();
+        t.push(mk([[0.0, -4.5, z], [10.0, -4.5, z], [0.0, 0.25, z]]));
+        t.push(mk([[0.0, 0.25, z], [10.0, -4.5, z], [10.0, 4.5, z]]));
+        t.push(mk([[0.0, 0.25, z], [10.0, 4.5, z], [0.0, 4.5, z]]));
+        let seamed = Scene { quad: quad(30.0), terrain: flat_terrain(80, 5.0), tris: t, lines: line(), near: vec![] };
+        assert_eq!(at0(&seamed), 0);
+        // ... or cut by the tile's edge at x = 0 (the quad ends there) and going on in the next tile: none
+        let q = [[-30.0, -30.0], [0.0, -30.0], [0.0, 30.0], [-30.0, 30.0]];
+        let mut cut = Scene { quad: q, terrain: flat_terrain(80, 5.0), tris: left.clone(), lines: line(), near: vec![] };
+        assert!(at0(&cut) > 0, "alone, the cut edge reads the terrain under the next tile's slab");
+        cut.near = rect(7, KIND_DECK, true, 0, 0.0, -4.5, 10.0, 4.5, z + 0.001).into_iter()
+            .map(|t| Tri { entry: NEAR_ENTRY + 7, ..t }).collect();
+        assert_eq!(at0(&cut), 0);
+        // a kerb the deck rises onto over a steep face of its own is no seam: still the terrain's lip
+        let mut k = left.clone();
+        k.extend(rect(0, KIND_DECK, true, FLAG_DECK_TOP, 0.0, -4.5, 10.0, 4.5, z + 0.1));
+        k.push(mk([[0.0, -4.5, z], [0.0, 4.5, z], [0.0, 4.5, z + 0.1]]));
+        k.push(mk([[0.0, -4.5, z], [0.0, 4.5, z + 0.1], [0.0, -4.5, z + 0.1]]));
+        let kerb = Scene { quad: quad(30.0), terrain: flat_terrain(80, 5.0), tris: k, lines: line(), near: vec![] };
+        assert!(at0(&kerb) > 0);
+    }
+
+    #[test]
+    fn a_free_edge_far_over_the_lane_is_no_lip_of_it() {
+        // (6) a railway's bed 8 cm over a plate 6 m above a road on the ground (Fort McHenry's east approach: the track
+        // over the box lanes): no hand-over of the lane's; the same edge at the lane's level still is
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![road_line(0)], near: vec![] };
+        sc.tris = rect(0, KIND_OTHER, true, 0, -10.0, -6.0, 10.0, 6.0, 5.92);
+        sc.tris.extend(rect(1, KIND_RAILCOL, true, 0, -3.0, -6.0, 3.0, 6.0, 6.0));
+        let m = audit(&sc);
+        assert_eq!(m.m.get("handover_lip_over_5mm").copied().unwrap_or(0.0), 0.0, "{:?}", m.m);
+        sc.tris = rect(1, KIND_RAILCOL, true, 0, -3.0, -6.0, 3.0, 6.0, 0.08);
+        let m = audit(&sc);
+        assert!(m.m["handover_lip_over_5mm"] > 0.0, "{:?}", m.m);
     }
 
     /// A rectangle whose height grows `grade` per metre along x from z0 at x0 (an up face, kind `kind`).
@@ -933,7 +1118,7 @@ mod tests {
         // two tunnel floors side by side under one lane (the Milchbucktunnel, 2026-11-23: two carriageways of one
         // bore on floors 1.5 m apart, a hand-over lip never seen as one, nothing within 15 cm of the edge)
         let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 0.0, 10.0);
         sc.tris.extend(rect(1, KIND_TUNNEL, true, 0, -30.0, 0.0, 30.0, 5.0, 11.5));
         let m = audit(&sc);
@@ -943,14 +1128,14 @@ mod tests {
         assert_eq!(m.m.get("lane_step_cells_ground"), None);
         // one floor at a steady 10 % grade: no step along or across
         let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = slope_rect(0, KIND_TUNNEL, -30.0, -5.0, 30.0, 5.0, 10.0, 0.10);
         let m = audit(&sc);
         assert_eq!(m.m.get("lane_step_cells"), None, "{:?}", m.m);
         assert!(m.m["lane_cells"] > 500.0);
         // a 20 cm ledge along the lane: counted along it
         let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_TUNNEL, true, 0, -30.0, -5.0, 0.0, 5.0, 10.0);
         sc.tris.extend(rect(1, KIND_TUNNEL, true, 0, 0.0, -5.0, 30.0, 5.0, 10.2));
         let m = audit(&sc);
@@ -963,7 +1148,7 @@ mod tests {
         // a tunnel lane on its floor at 10 m and no vault over it (a road under the hill without its tube: the
         // Milchbucktunnel's ramps past its bore, 2026-11-23); then a vault at 16.8 m; then the ground at 12 m in it
         let line = || Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line()] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line()], near: vec![] };
         sc.tris = rect(0, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 10.0);
         let m = audit(&sc);
         assert!(m.m.get("tunnel_roofless_cells").copied().unwrap_or(0.0) > 500.0, "{:?}", m.m);
@@ -983,7 +1168,7 @@ mod tests {
         // a low arch: its road deck at 10 m, the vault's underside at 15 m, its stone top facing up at 15.6 m under
         // the ground at 16.2 m: the lane on its deck, roofed, no ground in it
         let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 16.2), tris: vec![], lines: vec![line] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 16.2), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -4.0, 30.0, 4.0, 10.0);
         sc.tris.extend(rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 9.9));
         let mut vault = rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 15.0);
@@ -998,7 +1183,7 @@ mod tests {
         assert_eq!(m.m.get("hole_cells"), None, "{:?}", m.m);
         // and an open stretch of a tunnel's line, on the ground: no hole
         let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
-        let sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 3.0), tris: vec![], lines: vec![line] };
+        let sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 3.0), tris: vec![], lines: vec![line], near: vec![] };
         let m = audit(&sc);
         assert_eq!(m.m.get("hole_cells"), None, "{:?}", m.m);
     }
@@ -1009,7 +1194,7 @@ mod tests {
         // over it (its deck at 32 m, its vault at 37 m), over x in [10, 20] a railway tunnel 13 m under it (its floor
         // at -3 m, its vault at 3 m): the lane on its own floor all along, roofed, no step
         let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 60.0), tris: vec![], lines: vec![line] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 60.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -4.0, 30.0, 4.0, 10.0);
         let down = |mut v: Vec<Tri>| { for t in v.iter_mut() { t.p.swap(1, 2); t.cls = classify(&t.p); } v };
         sc.tris.extend(down(rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 16.8)));
@@ -1024,8 +1209,35 @@ mod tests {
     }
 
     #[test]
+    fn a_tunnel_lane_leaves_a_buried_box_s_roof_for_the_floor_under_it() {
+        // (5) a box: its deck at 10 m from x = -20 on (the tile's clip before it), its vault's underside and its roof's
+        // top at 15 m, another tube's vault at 17.3 m over the roof, the ground at 16 m: a row seeded on the roof (the
+        // lowest roofed candidate where the deck is clipped) takes the deck under it where it starts, not the roof
+        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 16.0), tris: vec![], lines: vec![line], near: vec![] };
+        let down = |mut v: Vec<Tri>| { for t in v.iter_mut() { t.p.swap(1, 2); t.cls = classify(&t.p); } v };
+        sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -20.0, -4.0, 30.0, 4.0, 10.0);
+        sc.tris.extend(down(rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 15.0)));
+        sc.tris.extend(rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 15.0));
+        sc.tris.extend(down(rect(2, KIND_TUNNEL, true, 0, -30.0, -8.0, 30.0, 8.0, 17.3)));
+        let m = audit(&sc);
+        // (the ground 1 m over the roof only where the deck is clipped: 5 m of the lane, not 50 m)
+        let t = m.m.get("envelope_intrusion_terrain_m2").copied().unwrap_or(0.0);
+        assert!(t > 0.0 && t <= 45.0, "{:?}", m.m);
+        // a drawn road over the vault of another under it (a double deck) keeps its own floor
+        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line], near: vec![] };
+        sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -4.0, 30.0, 4.0, 15.5);
+        sc.tris.extend(rect(0, KIND_DECK, true, FLAG_DECK_TOP, -20.0, -4.0, 30.0, 4.0, 10.0));
+        sc.tris.extend(down(rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 15.0)));
+        sc.tris.extend(down(rect(2, KIND_TUNNEL, true, 0, -30.0, -8.0, 30.0, 8.0, 21.0)));
+        let m = audit(&sc);
+        assert_eq!(m.m.get("lane_step_cells"), None, "{:?}", m.m);
+    }
+
+    #[test]
     fn a_low_deck_over_a_road_blocks_the_opening() {
-        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![road_line(0)] };
+        let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![road_line(0)], near: vec![] };
         sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -5.0, -6.0, 5.0, 6.0, 3.0);
         let mut low = rect(0, KIND_DECK, true, 0, -5.0, -6.0, 5.0, 6.0, 2.0);
         for t in low.iter_mut() { t.p.swap(1, 2); t.cls = classify(&t.p); }

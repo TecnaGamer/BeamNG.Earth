@@ -102,6 +102,25 @@ def work_cache():
             # cp -R preserves links. Refuse the private copy before a worker can follow one.
             if any(p.is_symlink() for p in dst.rglob("*")):
                 raise ValueError(f"linked file inside geotile input: {src}")
+        _adopt_legacy_mapterhorn(Path(tmp) / "dem")
         yield tmp
     finally:
         _remove(tmp)        # (held past the tries: the next work_cache's sweep takes it, its owner gone)
+
+
+def _adopt_legacy_mapterhorn(dem_dir):
+    """Raw Mapterhorn tiles are keyed by release (dem/mapterhorn/<release>/<z>/...). A cache warmed before that has them
+    in dem/mapterhorn/<z>/..., of no known release, which the code never reads (offline: DemUnavailable). In this private
+    copy only, they are renamed under dem.IDENTITY_RELEASE (the release the old layout is defined to be, ELEVATION_ID 1),
+    and only while that is the active pin: the player's cache and the code's lookups are untouched, and a tile is never
+    read under another release than the one it is filed under."""
+    import mtrelease
+    IDENTITY_RELEASE = "0.0.13"  # the release the old layout is defined to be (dem.IDENTITY_RELEASE is gone since tq153)
+    root = dem_dir / "mapterhorn"
+    if mtrelease.pinned_release() != IDENTITY_RELEASE or not root.is_dir():
+        return
+    dst = root / mtrelease.release_dir(IDENTITY_RELEASE)
+    for d in sorted(root.iterdir()):
+        if d.is_dir() and d.name.isdigit() and not (dst / d.name).exists():
+            dst.mkdir(exist_ok=True)
+            d.rename(dst / d.name)

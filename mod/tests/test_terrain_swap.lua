@@ -143,6 +143,36 @@ T.check(dirt.fields.roughnessBaseTex == nil or not tostring(dirt.fields.roughnes
 local sets = terrain.wetSets
 terrain.swap('/t/w2.ter', 2, 512, 0, 0, 0, { materials = mats }, nil)
 T.check(terrain.wetSets == sets, 'already wet: nothing set again')
+-- the wet packs (the 2026-11-28 lag hunt: the game packing a wet step's maps on its main thread froze it 12.4 s on a
+-- Steam Deck): a server that names the photo sizes whose packs are ready keeps the paved layers dry at the others, the
+-- swap goes on dry (never waits), and the wanted step comes once they are ready
+do
+  terrain.setWet(0)
+  terrain.swap('/t/d0.ter', 2, 512, 0, 0, 0, { materials = mats }, nil)
+  terrain.setWetReady({ 1024 })                 -- (the size in use is BASE_TEX_SIZE, 2048: not ready)
+  terrain.setWet(2)
+  local held = terrain.wetHeld
+  T.check(terrain.swap('/t/d1.ter', 2, 512, 0, 0, 0, { materials = mats }, nil) == true, 'a swap while the packs are not ready')
+  T.check(not tostring(asph.fields.roughnessBaseTex):find('bngEarth_base_nm') and terrain.wetHeld == held + 1
+    and not terrain.wetPending(), 'not ready: the paved layers dry, nothing pending (' .. tostring(asph.fields.roughnessBaseTex) .. ')')
+  terrain.wetDirty = false
+  terrain.setWetReady({ 1024, terrain.BASE_TEX_SIZE })
+  T.check(terrain.wetDirty == true and terrain.wetPending(), 'ready: the wanted step is due (the re-wet swap)')
+  terrain.swap('/t/d2.ter', 2, 512, 0, 0, 0, { materials = mats }, nil)
+  T.check(tostring(asph.fields.roughnessBaseTex):find('bngEarth_base_nm') ~= nil, 'ready: wet at the next swap')
+  -- per layer (Codex round 2: a pack the server could not verify keeps its layer dry, the others go wet)
+  terrain.setWetReady({ [tostring(terrain.BASE_TEX_SIZE)] = { 'bngEarthGroundCobble' } })
+  T.check(not terrain.wetAllowed('bngEarthGroundAsphalt') and terrain.wetAllowed('bngEarthGroundCobble'),
+    'per layer: only the verified one')
+  terrain.swap('/t/d3.ter', 2, 512, 0, 0, 0, { materials = mats }, nil)
+  T.check(not tostring(asph.fields.roughnessBaseTex):find('bngEarth_base_nm'), 'an unverified layer: dry')
+  terrain.setWetReady({ [tostring(terrain.BASE_TEX_SIZE)] = 'all' })
+  T.check(terrain.wetAllowed('bngEarthGroundAsphalt'), '"all": every layer')
+  terrain.setWetReady({})
+  T.check(not terrain.wetAllowed('bngEarthGroundAsphalt'), 'a gate with nothing ready: dry')
+  terrain.setWetReady(nil)                      -- (a server that does not say: no wait, as before)
+  T.check(terrain.wetAllowed(), 'no list: allowed')
+end
 terrain.setWet(0)
 terrain.swap('/t/w3.ter', 2, 512, 0, 0, 0, { materials = mats }, nil)
 T.check(asph.fields.roughnessBaseTex == '/levels/beamng_earth/art/terrains/bngEarth_base_r.png'

@@ -13,6 +13,7 @@
 //! parity tests assert the TypeError for subclasses and proxies, and the real-data checks hold the rest.
 
 pub mod assembly;
+pub mod cachecols;
 pub mod columns;
 pub mod copies;
 pub mod flowhome;

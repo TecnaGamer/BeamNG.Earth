@@ -29,8 +29,8 @@ per request: one dict update under a lock. At start a background thread walks th
 this module) and merges it with the index; until then ready is False and nothing is evicted.
 
 Eviction (a background thread): when the tracked bytes exceed the cap, least recently used files go
-until LOW_WATER (90 %) of the cap is left, at most every EVICT_S; the raw elevation tiles (KEEP_PREFIXES) are passed over
-while they are at most KEEP_SHARE of that (dear to download again, small beside the rest). Never evicted: gravity/, files this
+until LOW_WATER (90 %) of the cap is left, at most every EVICT_S. The active Mapterhorn release and AWS raw tiles
+are passed over while they are at most KEEP_SHARE of that (dear to download again, small beside the rest). Never evicted: gravity/, files this
 server process used within PROTECT_S (an hour: the area around the player), and markers (_marker: empty files such
 as "no seams", and the tile columns' miss indexes, missindex.py: they save requests; clear() removes them).
 The start-up walk also hands the old per-tile 404 marker files (<y>.404) to missindex (migrate_misses, a thread of
@@ -56,6 +56,7 @@ import math
 import os
 import ioprofiler
 import missindex
+from mtrelease import mapterhorn_cache_prefix
 import shutil
 import threading
 import time
@@ -75,14 +76,13 @@ INDEX_HEADER = "# beamng-earth cache index 1"
 # left out of the count and of "Clear cache"): a missing file of theirs is a miss, made again; their own limits stay
 MANAGED = ("dem", "imagery", "colormatch", "deshadow", "mapdata", "revisit", "seacarve", "roadwidth", "peercache",
            "raw", "plans", "roadz", "vegetation", "pagesdata", "decoded", "mapterhorn", "blocks", "decisions",
-           "lidarz")
+           "lidarz", "radio")
 CLEAR_KEEP_S = 600.0        # "Clear cache" keeps the files used this recently (the place around the player now)
 # Downloads that are dear to fetch again and small beside what is made from them: the elevation tiles (Mapterhorn: one
 # maintainer on donations, 53 M requests a day from players, 2026-11-11). A cold place's are ~160 MB of its ~2.8 GB in
 # the cache (the decoded mirror, revisit, map data, sea floor, photos), so plain least-recently-used eviction under the
 # 20 GB default cap dropped them after ~7 other places and a return downloaded every one again. Eviction now passes
 # over them while they are at most KEEP_SHARE of what it cuts down to (their own oldest go first beyond that).
-KEEP_PREFIXES = ("dem/mapterhorn/", "dem/aws-terrarium/")
 KEEP_SHARE = 0.25
 MIRRORED = ("mapdata-mirror",)      # counted and cleared, never evicted file by file (a cell's files and its "ok" go
                                     # together: mapdata prunes it whole, MIRROR_MB)
@@ -107,7 +107,11 @@ DISK_CHECK_S = 10.0         # s between disk_short's questions to the disk (a bu
 DISK_RESERVE_MIN = 2 * 1e9
 DISK_RESERVE_MAX = 10 * 1e9
 DISK_MARGIN = 1e9           # ... and a disk short of it is cut back this much further (not a file at a time)
-LIFETIMES = {}              # path prefix ("imagery/xyz/") -> max age after download (s); none today
+RADIO_FRESH_DAYS = {"rb": 7, "fcc": 7, "wd": 30, "yp": 1, "nwr": 14, "db": 30,
+                    "radiogarden": 7, "tunein": 14, "iheart": 7, "streamtheworld": 7}
+RADIO_KEEP_DAYS = dict(RADIO_FRESH_DAYS, rb=28, fcc=60)
+LIFETIMES = {f"radio/{folder}/": days * 86400 for folder, days in RADIO_KEEP_DAYS.items()}
+LIFETIMES["radio/health.json"] = 86400
 MISS_TOPS = ("dem", "imagery")      # their source folders get missindex.MIGRATED after the start-up migration
 MSG_VERSION = 1
 READ_WAITS = (0.02, 0.05, 0.1, 0.25)   # s between the tries of a read held up on Windows (NoCache.read)
@@ -507,18 +511,20 @@ class Cache(NoCache):
                     return 0, 0
                 target = int(cap * LOW_WATER)
             floor = self._floor()
-            order = sorted((e[1], k) for k, e in self._entries.items()
-                           if self._evictable(k, e[0]) and e[1] < floor)
+            entries = self._entries.copy()  # _remove rechecks the current entry under the lock.
+        prefixes = (mapterhorn_cache_prefix(), "dem/aws-terrarium/")
+        kept = sum(e[0] or 0 for k, e in entries.items() if k.startswith(prefixes))
+        order = sorted((e[1], k) for k, e in entries.items() if self._evictable(k, e[0]) and e[1] < floor)
+        del entries
         order = self._unpinned(order, lambda item: item[1])
         self._last_evict = self.now()
         n = b = 0
-        kept = self._kept_bytes()
         held = []
         for item in order:
             key = item[1]
             if self._used <= target:
                 break
-            keep = key.startswith(KEEP_PREFIXES)
+            keep = key.startswith(prefixes)
             if keep and kept <= KEEP_SHARE * target:
                 held.append(item)               # (taken only if the rest is not enough)
                 continue
@@ -539,11 +545,6 @@ class Cache(NoCache):
             log.info("cache: evicted %d least recently used files (%s); %s of %s in use", n, _gb(b),
                      _gb(self._used), _gb(cap) if cap else "unlimited")
         return n, b
-
-    def _kept_bytes(self):
-        """Bytes of the tracked KEEP_PREFIXES files."""
-        with self._lock:
-            return sum(e[0] or 0 for k, e in self._entries.items() if k.startswith(KEEP_PREFIXES))
 
     def _unpinned(self, items, key_of):
         """items without the ones whose key is in a saved area (pinned; outside the lock: a batch call)."""
@@ -724,15 +725,24 @@ class Cache(NoCache):
         if not self.managed:
             return 0
         t0 = time.monotonic()
+        unversioned = os.path.join(self.root, "dem", "mapterhorn")
         n, failed = 0, set()
         for d, found in legacy.items():
+            source = missindex._source_of(d)
+            if source == unversioned:
+                continue
             if self._closed:
                 return n            # (no flags: the next start goes on)
             got = missindex.migrate(d, disk=self, found=found)
             if got is None or got < len(found):
-                failed.add(missindex._source_of(d))
+                failed.add(source)
             n += got or 0
-        flags = sum(missindex.flag_sources(os.path.join(self.root, top), skip=failed) for top in MISS_TOPS)
+        flags = sum(missindex.flag_sources(os.path.join(self.root, top), skip=failed | {unversioned}) for top in MISS_TOPS)
+        try:    # (versioned Mapterhorn release folders under the unversioned one; its zoom folders are not sources)
+            zooms = {os.path.join(unversioned, n) for n in os.listdir(unversioned) if n.isdigit()}
+        except OSError:
+            zooms = set()
+        flags += missindex.flag_sources(unversioned, skip=failed | zooms)
         if n or flags:
             log.info("cache: %d old 404 marker files moved into %d miss indexes in %.1f s (%d source folders "
                      "flagged%s)", n, len(legacy), time.monotonic() - t0, flags,
