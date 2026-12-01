@@ -3,6 +3,10 @@ use crate::{
     snowpack::{h0_parse, quantize_scaled},
     snowpack_inputs::{clamp_packed, GribMessage},
 };
+use std::collections::BTreeMap;
+
+const NO_CLOUD_HEIGHT_SAMPLE: i32 = i32::MIN + 2;
+const NO_CLOUD_HEIGHT_METRES: f64 = -5000.0;
 
 pub(super) fn validate(
     plan: &Plan,
@@ -31,6 +35,14 @@ pub(super) fn validate(
         || be32(product, 18) != u32::from(range.start_hour)
     {
         return Err("unexpected GRIB parameter, level or forecast interval".into());
+    }
+    let process = [id[11], id[20], product[11]];
+    // Forecasts use start-of-forecast, forecast product, forecast process.
+    // The HRRR f00 inventory may also describe an analysis.
+    if process != [1, 1, 2] && !(plan.lead == 0 && process == [0, 0, 0]) {
+        return Err(
+            "unexpected GRIB reference time significance, data type or generating process".into(),
+        );
     }
     if let Field::PressureCover(mb) = spec.field {
         let scale = product[23];
@@ -134,7 +146,7 @@ pub(super) fn quantize(unit: Unit, values: Vec<f64>, error: f64) -> Result<Vec<i
     let (scale, lo, hi, max_error) = match unit {
         Unit::Cover => (2.5, 0, 250, 1.0),
         Unit::Pascals => (1.0, 0, 110_000, 100.0),
-        Unit::Metres => (1.0, -1000, 50_000, 10.0),
+        Unit::Metres | Unit::CloudMetres => (1.0, -1000, 50_000, 10.0),
     };
     let error = error.min(max_error);
     Ok(values
@@ -143,9 +155,35 @@ pub(super) fn quantize(unit: Unit, values: Vec<f64>, error: f64) -> Result<Vec<i
             if value.is_nan() || (matches!(unit, Unit::Pascals) && value == 0.0) {
                 return MISSING_SAMPLE;
             }
+            if matches!(unit, Unit::CloudMetres)
+                && value.is_finite()
+                && value <= NO_CLOUD_HEIGHT_METRES + error
+            {
+                return NO_CLOUD_HEIGHT_SAMPLE;
+            }
             clamp_packed(value, f64::from(lo) / scale, f64::from(hi) / scale, error)
                 .and_then(|v| quantize_scaled(v, scale, lo, hi))
                 .unwrap_or(INVALID_SAMPLE)
         })
         .collect())
+}
+
+pub(super) fn resolve_no_cloud_heights(planes: &mut BTreeMap<Field, Vec<i32>>) {
+    // The GRIB fields may arrive before the covers. Base and top describe the
+    // whole column, so a sentinel also makes sense when all named covers are zero.
+    for field in [Field::Base, Field::Top] {
+        let mut heights = planes.remove(&field).unwrap();
+        let [total, low, mid, high] =
+            [Field::Total, Field::Low, Field::Mid, Field::High].map(|f| &planes[&f]);
+        for (i, height) in heights.iter_mut().enumerate() {
+            if *height == NO_CLOUD_HEIGHT_SAMPLE {
+                *height = if total[i] == 0 || [low[i], mid[i], high[i]] == [0; 3] {
+                    MISSING_SAMPLE
+                } else {
+                    INVALID_SAMPLE
+                };
+            }
+        }
+        planes.insert(field, heights);
+    }
 }

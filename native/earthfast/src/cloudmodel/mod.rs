@@ -1,6 +1,6 @@
 //! Offline GFS and HRRR cloud input adapters. The feature lives in earthfast to
 //! share the snowpack inventory and pinned ecCodes loader. wxsky_frames owns the
-//! integer wire codec. The caller supplies range bytes and catalogue provenance.
+//! integer wire codec. The caller supplies range bytes and catalogue IDs.
 //! Call Eccodes::verify_after before publishing, and retain its source hashes.
 
 mod grib;
@@ -9,6 +9,7 @@ mod inventory;
 mod isa;
 
 use crate::snowpack_inputs::{Eccodes, GribMessage, MAX_BAD_PERMILLE};
+use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use wxsky_frames::{
     quantize_top, Frame, Header, ModPixel, Pixel, SourceInput, Tile, Vector, BLOCK_PX,
@@ -17,6 +18,10 @@ use wxsky_frames::{
 pub use grid::{CONUS_GRID, GLOBAL_GRID};
 pub use inventory::plan;
 pub use isa::pressure_height_metres;
+
+/// Include this in relay cache keys. Bump it when range selection, input digest,
+/// validation, quantization, mapping, or any MOD1 output semantics change.
+pub const ADAPTER_VERSION: u32 = 2;
 
 pub const MISSING_SAMPLE: i32 = i32::MIN;
 pub const INVALID_SAMPLE: i32 = i32::MIN + 1;
@@ -69,6 +74,7 @@ enum Unit {
     Cover,
     Pascals,
     Metres,
+    CloudMetres,
 }
 
 /// One inclusive range in the source object. Its length must match the GRIB
@@ -91,20 +97,25 @@ pub struct Plan {
     run_init_unix: u32,
     valid_unix: u32,
     ranges: Vec<CloudRange>,
+    source_digest: Sha256,
 }
 
 pub struct DecodedHour {
     model: Model,
     run_init_unix: u32,
     valid_unix: u32,
+    source_sha256: [u8; 32],
     planes: BTreeMap<Field, Vec<i32>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct FailureCounts {
+    /// Unique source locations, with each GFS pole counted once.
     pub native_points: usize,
     /// Distinct native points with missing required or physically invalid inputs.
     pub bad_points: usize,
+    /// Accepted cloudy locations with no top height. Informational only.
+    pub no_top_points: usize,
 }
 
 pub struct BuiltFrame {
@@ -117,8 +128,9 @@ impl Plan {
         &self.ranges
     }
 
-    /// Decode in byte order using the pinned J2a ecCodes loader. The range
-    /// provider must pin all responses to the indexed object.
+    /// Decode in object order using the pinned J2a ecCodes loader. The range
+    /// provider must pin all responses to the indexed object. The source digest
+    /// covers the inventory, object length, and exact selected messages.
     pub fn decode(
         &self,
         decoder: &Eccodes,
@@ -138,6 +150,7 @@ impl Plan {
         let (nx, ny) = self.model.native_shape();
         let points = nx * ny;
         let mut planes = BTreeMap::new();
+        let mut source_digest = self.source_digest.clone();
         for range in &self.ranges {
             let plane = (|| {
                 let body = read_range(range)?;
@@ -150,6 +163,9 @@ impl Plan {
                 if values.len() != points {
                     return Err("decoded grid has the wrong length".into());
                 }
+                source_digest.update(range.first.to_le_bytes());
+                source_digest.update(range.last.to_le_bytes());
+                source_digest.update(&body);
                 grib::quantize(range.spec.unit, values, error)
             })()
             .map_err(|error: String| {
@@ -164,10 +180,14 @@ impl Plan {
             })?;
             planes.insert(range.field, plane);
         }
+        if self.model == Model::Hrrr {
+            grib::resolve_no_cloud_heights(&mut planes);
+        }
         Ok(DecodedHour {
             model: self.model,
             run_init_unix: self.run_init_unix,
             valid_unix: self.valid_unix,
+            source_sha256: source_digest.finalize().into(),
             planes,
         })
     }
@@ -180,14 +200,17 @@ impl DecodedHour {
         self.planes.get(&field).map(Vec::as_slice)
     }
 
-    /// Make a MOD1 frame with one input record for the source object. The caller
-    /// supplies the domain and source IDs from its catalogue and the input digest.
-    pub fn build(
-        &self,
-        domain: u8,
-        source_id: u8,
-        input_sha256: [u8; 32],
-    ) -> Result<BuiltFrame, String> {
+    /// SHA-256 over `cloudmodel-source-v1\0`, the inventory length, the raw
+    /// inventory, and the object length, followed by each selected range's
+    /// inclusive start, end, and exact bytes in object order. Integers are
+    /// little-endian u64.
+    pub fn source_sha256(&self) -> [u8; 32] {
+        self.source_sha256
+    }
+
+    /// Make a MOD1 frame with one input record using the digest from decoding.
+    /// The caller supplies the domain and source IDs from its catalogue.
+    pub fn build(&self, domain: u8, source_id: u8) -> Result<BuiltFrame, String> {
         if !(1..=254).contains(&source_id) {
             return Err("invalid MOD1 source ID".into());
         }
@@ -206,7 +229,7 @@ impl DecodedHour {
         let inputs = vec![SourceInput {
             source_id,
             valid_unix: self.valid_unix,
-            sha256: input_sha256,
+            sha256: self.source_sha256,
         }];
         let (native, failure_counts) = self.native_pixels()?;
         let lambert = match self.model {
@@ -248,8 +271,13 @@ impl DecodedHour {
 
     fn native_pixels(&self) -> Result<(Vec<ModPixel>, FailureCounts), String> {
         let (nx, ny) = self.model.native_shape();
-        let native_points = nx * ny;
-        let mut bad_points = 0;
+        let mut counts = FailureCounts {
+            native_points: match self.model {
+                Model::Gfs => nx * (ny - 2) + 2,
+                Model::Hrrr => nx * ny,
+            },
+            ..FailureCounts::default()
+        };
         let covers =
             [Field::Total, Field::Low, Field::Mid, Field::High].map(|field| &self.planes[&field]);
         let shape_fields: &[Field] = match self.model {
@@ -261,57 +289,68 @@ impl DecodedHour {
                 Field::HighBase,
                 Field::HighTop,
             ],
-            Model::Hrrr => &[Field::Base, Field::Top, Field::Ceiling, Field::EchoTop],
+            Model::Hrrr => &[Field::Base, Field::Top],
         };
         let shape: Vec<_> = shape_fields
             .iter()
             .map(|field| &self.planes[field])
             .collect();
-        let mut pixels = Vec::with_capacity(native_points);
-        for i in 0..native_points {
-            let [tot, low, mid, high] =
-                covers.map(|plane| u8::try_from(plane[i]).unwrap_or(u8::MAX));
-            let geometry = match self.model {
-                Model::Gfs => {
-                    gfs_layers(tot, [low, mid, high], std::array::from_fn(|n| shape[n][i]))
-                }
-                Model::Hrrr => {
-                    hrrr_layers(tot, [low, mid, high], std::array::from_fn(|n| shape[n][i]))
-                }
-            };
-            let pixel = match geometry {
-                Some(([low, mid, high], top))
-                    if [tot, low, mid, high].into_iter().all(|cover| cover <= 250) =>
-                {
-                    ModPixel {
-                        low,
-                        mid,
-                        high,
-                        tot,
-                        top: quantize_top(top),
-                        cv: 0,
+        let mut pixels = Vec::with_capacity(nx * ny);
+        for row in 0..ny {
+            let mut bad = 0;
+            let mut no_top = 0;
+            for i in row * nx..(row + 1) * nx {
+                let [tot, low, mid, high] =
+                    covers.map(|plane| u8::try_from(plane[i]).unwrap_or(u8::MAX));
+                let layers = [low, mid, high];
+                let geometry = if [tot, low, mid, high].into_iter().any(|cover| cover > 250) {
+                    None
+                } else if tot == 0 {
+                    Some((layers, None))
+                } else {
+                    match self.model {
+                        Model::Gfs => gfs_layers(layers, std::array::from_fn(|n| shape[n][i])),
+                        Model::Hrrr => hrrr_layers(layers, [shape[0][i], shape[1][i]]),
                     }
-                }
-                _ => {
-                    bad_points += 1;
-                    ModPixel::NO_COVERAGE
-                }
-            };
-            pixels.push(pixel);
+                };
+                let pixel = match geometry {
+                    Some(([low, mid, high], top)) => {
+                        no_top += usize::from(tot > 0 && top.is_none());
+                        ModPixel {
+                            low,
+                            mid,
+                            high,
+                            tot,
+                            top: quantize_top(top),
+                            cv: 0,
+                        }
+                    }
+                    None => {
+                        bad += 1;
+                        ModPixel::NO_COVERAGE
+                    }
+                };
+                pixels.push(pixel);
+            }
+            if self.model == Model::Gfs && (row == 0 || row == ny - 1) {
+                // All cells in this row represent the same source location.
+                // A bad copy takes precedence over an accepted copy with no top.
+                counts.bad_points += usize::from(bad > 0);
+                counts.no_top_points += usize::from(bad == 0 && no_top > 0);
+            } else {
+                counts.bad_points += bad;
+                counts.no_top_points += no_top;
+            }
         }
-        if bad_points * 1000 > native_points * MAX_BAD_PERMILLE {
+        if counts.bad_points * 1000 > counts.native_points * MAX_BAD_PERMILLE {
             return Err(format!(
-                "{} has {bad_points}/{native_points} bad cloud points, above {MAX_BAD_PERMILLE} permille",
-                self.model.name()
+                "{} has {}/{} bad cloud points, above {MAX_BAD_PERMILLE} permille",
+                self.model.name(),
+                counts.bad_points,
+                counts.native_points
             ));
         }
-        Ok((
-            pixels,
-            FailureCounts {
-                native_points,
-                bad_points,
-            },
-        ))
+        Ok((pixels, counts))
     }
 }
 
@@ -325,13 +364,7 @@ fn band(height: i32) -> usize {
     }
 }
 
-fn gfs_layers(tot: u8, covers: [u8; 3], pressures: [i32; 6]) -> Option<([u8; 3], Option<i32>)> {
-    if pressures.contains(&INVALID_SAMPLE) {
-        return None;
-    }
-    if tot == 0 && covers == [0; 3] {
-        return Some((covers, None));
-    }
+fn gfs_layers(covers: [u8; 3], pressures: [i32; 6]) -> Option<([u8; 3], Option<i32>)> {
     let mut layers = [0; 3];
     let mut column_top = None;
     for (i, cover) in covers.into_iter().enumerate() {
@@ -348,22 +381,17 @@ fn gfs_layers(tot: u8, covers: [u8; 3], pressures: [i32; 6]) -> Option<([u8; 3],
         }
         column_top = column_top.max(Some(top));
     }
-    let top = if tot == 0 { None } else { Some(column_top?) };
-    Some((layers, top))
+    Some((layers, column_top))
 }
 
-fn hrrr_layers(
-    tot: u8,
-    mut covers: [u8; 3],
-    [base, top, ceiling, echo_top]: [i32; 4],
-) -> Option<([u8; 3], Option<i32>)> {
-    if [base, top, ceiling, echo_top].contains(&INVALID_SAMPLE) {
+fn hrrr_layers(mut covers: [u8; 3], [base, top]: [i32; 2]) -> Option<([u8; 3], Option<i32>)> {
+    if [base, top].contains(&INVALID_SAMPLE) {
         return None;
     }
-    if tot == 0 {
+    if [base, top].contains(&MISSING_SAMPLE) {
         return Some((covers, None));
     }
-    if base == MISSING_SAMPLE || top == MISSING_SAMPLE || base > top {
+    if base > top {
         return None;
     }
     // HRRR publishes one base and top for the whole column. They locate its

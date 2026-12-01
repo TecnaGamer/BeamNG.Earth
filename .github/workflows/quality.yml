@@ -41,6 +41,10 @@ jobs:
         run: >-
           cargo test --locked --manifest-path native/earthfast/Cargo.toml
           --features snowpack-eccodes --test snowpack_inputs -- snowpack_inputs::
+      - name: Test the offline cloud model input fixtures
+        run: >-
+          cargo test --locked --manifest-path native/earthfast/Cargo.toml
+          --features cloudmodel --test snowpack_inputs
       # Enable when J2b lands.
       # - name: Test the offline snowpack builder
       #   run: cargo test --locked --manifest-path native/earthfast/Cargo.toml --features snowpack-build --bin snowpack_build -- j2b_

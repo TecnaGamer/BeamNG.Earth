@@ -2,14 +2,15 @@ use super::*;
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{self, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     path::Path,
 };
 
 const GFS_CYCLE: u32 = 2026120100;
 const HRRR_CYCLE: u32 = 2026120102;
-const GFS_GOLDEN: &str = "a6c408685ee7bd8b5db55a1c41d158c00f808a257058768c204f15f941f5814a";
-const HRRR_GOLDEN: &str = "daa4314d71009872ff5018f2db2635d9cad8e1ecf59b5e2c8840d4c765649659";
+// These MOD1 hashes include the adapter-computed source digest in the input record.
+const GFS_GOLDEN: &str = "a5e2eccfc1e7628c08b2b8fd0966ed7d8c3c704d0428031885d6314c70f2dbe4";
+const HRRR_GOLDEN: &str = "1bbd907d44d4b511b7bb214b84886296f3bda57f16b34afe8987490f90e478cc";
 
 struct Fixtures {
     plan: Plan,
@@ -111,12 +112,7 @@ impl Fixtures {
 
     fn build(&self, hour: &DecodedHour) -> BuiltFrame {
         let catalogue_id = if self.plan.model == Model::Gfs { 1 } else { 2 };
-        hour.build(
-            catalogue_id,
-            catalogue_id,
-            Sha256::digest(&self.grib).into(),
-        )
-        .unwrap()
+        hour.build(catalogue_id, catalogue_id).unwrap()
     }
 }
 
@@ -255,6 +251,8 @@ fn check_frame(fixtures: &Fixtures, hour: &DecodedHour) {
     let built = fixtures.build(hour);
     let frame = built.frame;
     assert_eq!(built.failure_counts.bad_points, 0);
+    assert_eq!(built.failure_counts.no_top_points, 0);
+    assert_eq!(frame.inputs[0].sha256, hour.source_sha256());
     assert_eq!(
         frame.header.run_init_unix,
         1_796_083_200 + u32::from(fixtures.plan.model == Model::Hrrr) * 7200
@@ -333,28 +331,19 @@ fn pressure_table_and_layer_boundaries() {
     assert_eq!(pressure_height_metres(110001), None);
     assert_eq!([1999, 2000, 6000, 6001].map(band), [0, 1, 1, 2]);
     assert_eq!(
-        gfs_layers(100, [80, 0, 0], [100000, 70000, 0, 0, 0, 0])
+        gfs_layers([80, 0, 0], [100000, 70000, 0, 0, 0, 0])
             .unwrap()
             .0,
         [80, 80, 0]
     );
+    assert_eq!(gfs_layers([80, 0, 0], [70000, 100000, 0, 0, 0, 0]), None);
     assert_eq!(
-        gfs_layers(100, [80, 0, 0], [70000, 100000, 0, 0, 0, 0]),
-        None
-    );
-    assert_eq!(
-        hrrr_layers(
-            100,
-            [60, 20, 40],
-            [6001, 8000, MISSING_SAMPLE, MISSING_SAMPLE]
-        )
-        .unwrap()
-        .0,
+        hrrr_layers([60, 20, 40], [6001, 8000]).unwrap().0,
         [0, 0, 60]
     );
     assert_eq!(
-        hrrr_layers(0, [0; 3], [MISSING_SAMPLE; 4]),
-        Some(([0; 3], None))
+        hrrr_layers([60, 20, 40], [MISSING_SAMPLE, 8000]),
+        Some(([60, 20, 40], None))
     );
 }
 
@@ -402,6 +391,47 @@ fn hostile_ranges_and_grid_shapes() {
 }
 
 #[test]
+fn forecast_grib_reference_and_process_codes() {
+    for model in [Model::Gfs, Model::Hrrr] {
+        let f = Fixtures::new(model);
+        let range = &f.plan.ranges()[0];
+        let body = f.read(range).unwrap();
+        let grid_len = GribMessage::parse(&body).unwrap().section(3).len();
+        for offset in [16 + 11, 16 + 20, 37 + grid_len + 11] {
+            let mut bad = body.clone();
+            bad[offset] = 0;
+            let error =
+                grib::validate(&f.plan, range, GribMessage::parse(&bad).unwrap()).unwrap_err();
+            assert!(error.contains("reference time significance, data type or generating process"));
+        }
+    }
+}
+
+#[test]
+fn hrrr_zero_lead_grib_analysis_codes() {
+    let f = Fixtures::new(Model::Hrrr);
+    let idx = f.idx.replace("1 hour fcst", "anl");
+    let plan = plan(
+        Model::Hrrr,
+        HRRR_CYCLE,
+        0,
+        idx.as_bytes(),
+        f.grib.len() as u64,
+        false,
+    )
+    .unwrap();
+    let range = &plan.ranges()[0];
+    let mut body = message(&plan, range);
+    grib::validate(&plan, range, GribMessage::parse(&body).unwrap()).unwrap();
+    body[16 + 11] = 0;
+    body[16 + 20] = 0;
+    body[37 + 81 + 11] = 0;
+    grib::validate(&plan, range, GribMessage::parse(&body).unwrap()).unwrap();
+    body[16 + 20] = 1;
+    assert!(grib::validate(&plan, range, GribMessage::parse(&body).unwrap()).is_err());
+}
+
+#[test]
 fn one_permille_budget_counts_distinct_bad_points() {
     let fixtures = Fixtures::new(Model::Hrrr);
     let decode = |count| {
@@ -433,7 +463,8 @@ fn one_permille_budget_counts_distinct_bad_points() {
         counts,
         FailureCounts {
             native_points: nx * ny,
-            bad_points: limit
+            bad_points: limit,
+            no_top_points: 0,
         }
     );
     assert!(decode(limit + 1)
@@ -441,6 +472,206 @@ fn one_permille_budget_counts_distinct_bad_points() {
         .err()
         .unwrap()
         .contains("above 1 permille"));
+}
+
+#[test]
+fn gfs_poles_count_once_toward_budget() {
+    let mut hour = Fixtures::new(Model::Gfs).decode();
+    let (nx, ny) = Model::Gfs.native_shape();
+    let unique_points = 1_035_362;
+    let limit = unique_points * MAX_BAD_PERMILLE / 1000;
+    let total = hour.planes.get_mut(&Field::Total).unwrap();
+    total[..nx].fill(INVALID_SAMPLE);
+    total[nx * (ny - 1)..].fill(INVALID_SAMPLE);
+    total[nx..nx + limit - 2].fill(INVALID_SAMPLE);
+    let (_, counts) = hour.native_pixels().unwrap();
+    assert_eq!(counts.native_points, unique_points);
+    assert_eq!(counts.bad_points, limit);
+
+    hour.planes.get_mut(&Field::Total).unwrap()[nx + limit - 2] = INVALID_SAMPLE;
+    assert!(hour.native_pixels().err().unwrap().contains("1036/1035362"));
+}
+
+#[test]
+fn gfs_cloudy_column_without_decks_and_unused_pressures() {
+    let mut hour = Fixtures::new(Model::Gfs).decode();
+    let i = grid::GFS_NX;
+    for field in [Field::Low, Field::Mid, Field::High] {
+        let covers = hour.planes.get_mut(&field).unwrap();
+        covers[i] = 0;
+        covers[i + 3] = 0;
+    }
+    hour.planes.get_mut(&Field::Total).unwrap()[i + 3] = 0;
+    hour.planes.get_mut(&Field::Low).unwrap()[i + 1] = 0;
+    let invalid = grib::quantize(Unit::Pascals, vec![120_000.0], 0.0).unwrap()[0];
+    assert_eq!(invalid, INVALID_SAMPLE);
+    hour.planes.get_mut(&Field::LowTop).unwrap()[i..i + 4].fill(invalid);
+
+    let (pixels, counts) = hour.native_pixels().unwrap();
+    assert_eq!(counts.no_top_points, 1);
+    assert_eq!(counts.bad_points, 1);
+    assert_eq!(pixels[i].to_planes(), [0, 0, 0, 208, 255, 0]);
+    assert_eq!(pixels[i + 1].to_planes(), [0, 80, 108, 208, 104, 0]);
+    assert_eq!(pixels[i + 2], ModPixel::NO_COVERAGE);
+    assert_eq!(pixels[i + 3].to_planes(), [0, 0, 0, 0, 255, 0]);
+}
+
+#[test]
+fn hrrr_clear_sky_grib_height_sentinels() {
+    let f = Fixtures::new(Model::Hrrr);
+    let hour = f
+        .plan
+        .decode_with(
+            |range| {
+                let mut body = f.read(range)?;
+                let reference: f32 = match range.field {
+                    Field::Base => -5000.0,
+                    Field::Top => -6000.0,
+                    _ => 0.0,
+                };
+                let packing = 37 + 81 + 34;
+                put32(&mut body, packing + 11, reference.to_bits());
+                if range.field == Field::Total {
+                    let data_end = body.len() - 4;
+                    body[packing + 21 + 6 + 5..data_end].fill(0);
+                }
+                Ok(body)
+            },
+            fixture_values,
+        )
+        .unwrap();
+    for field in [Field::Base, Field::Top] {
+        assert_eq!(hour.plane(field).unwrap()[0], MISSING_SAMPLE);
+    }
+    let (pixels, counts) = hour.native_pixels().unwrap();
+    assert_eq!(counts.bad_points, 0);
+    assert_eq!(counts.no_top_points, 0);
+    assert_eq!(pixels[0].to_planes(), [0, 0, 0, 0, 255, 0]);
+}
+
+#[test]
+fn hrrr_cloudy_missing_geometry_and_unused_diagnostics() {
+    let f = Fixtures::new(Model::Hrrr);
+    let hour = f
+        .plan
+        .decode_with(
+            |range| f.read(range),
+            |message, points| {
+                let (mut values, error) = fixture_values(message, points)?;
+                let product = message.section(4);
+                match (product[9], product[10], product[22]) {
+                    (6, 1, 10) => values[5] = 0.0,
+                    (6, 3..=5, _) => values[2] = 0.0,
+                    (3, 5, 2) => values[..6].copy_from_slice(&[
+                        f64::NAN,
+                        650.0,
+                        -5000.0,
+                        -5000.0,
+                        -2000.0,
+                        60_000.0,
+                    ]),
+                    (3, 5, 3) => values[1] = f64::NAN,
+                    (3, 5, 215) | (16, 3, 3) => values.fill(60_000.0),
+                    _ => (),
+                }
+                Ok((values, error))
+            },
+        )
+        .unwrap();
+
+    assert_eq!(hour.plane(Field::Base).unwrap()[2], MISSING_SAMPLE);
+    assert_eq!(hour.plane(Field::Base).unwrap()[3], INVALID_SAMPLE);
+    assert_eq!(hour.plane(Field::Ceiling).unwrap()[0], INVALID_SAMPLE);
+    assert_eq!(hour.plane(Field::EchoTop).unwrap()[0], INVALID_SAMPLE);
+    let (pixels, counts) = hour.native_pixels().unwrap();
+    assert_eq!(counts.no_top_points, 3);
+    assert_eq!(counts.bad_points, 2);
+    assert_eq!(pixels[0].to_planes(), [65, 80, 108, 208, 255, 0]);
+    assert_eq!(pixels[1], pixels[0]);
+    assert_eq!(pixels[2].to_planes(), [0, 0, 0, 208, 255, 0]);
+    assert_eq!(pixels[3..5], [ModPixel::NO_COVERAGE; 2]);
+    assert_eq!(pixels[5].to_planes(), [65, 80, 108, 0, 255, 0]);
+    assert_eq!(pixels[6].to_planes(), [65, 80, 108, 208, 74, 0]);
+}
+
+#[test]
+fn source_digest_covers_inventory_length_and_selected_bytes_in_object_order() {
+    let f = Fixtures::new(Model::Gfs);
+    let object_len = f.grib.len() as u64;
+    let make_plan =
+        |idx: &str, len| plan(Model::Gfs, GFS_CYCLE, 3, idx.as_bytes(), len, false).unwrap();
+    let plan = make_plan(&f.idx, object_len);
+    let mut expected = b"cloudmodel-source-v1\0".to_vec();
+    expected.extend_from_slice(&(f.idx.len() as u64).to_le_bytes());
+    expected.extend_from_slice(f.idx.as_bytes());
+    expected.extend_from_slice(&object_len.to_le_bytes());
+    let mut last_end = None;
+    for range in plan.ranges() {
+        assert!(last_end.is_none_or(|end| range.first > end));
+        last_end = Some(range.last);
+        expected.extend_from_slice(&range.first.to_le_bytes());
+        expected.extend_from_slice(&range.last.to_le_bytes());
+        expected.extend_from_slice(&f.read(range).unwrap());
+    }
+    let original = plan.decode_with(|r| f.read(r), fixture_values).unwrap();
+    let digest: [u8; 32] = Sha256::digest(expected).into();
+    assert_eq!(original.source_sha256(), digest);
+
+    // The last record is unselected, so these variations preserve the fetched bytes.
+    for changed in [
+        make_plan(f.idx.trim_end(), object_len),
+        make_plan(&f.idx, object_len + 1),
+    ] {
+        let decoded = changed.decode_with(|r| f.read(r), fixture_values).unwrap();
+        assert_ne!(decoded.source_sha256(), digest);
+    }
+    let changed = plan
+        .decode_with(
+            |r| {
+                let mut bytes = f.read(r)?;
+                if r.field == Field::Total {
+                    // An allowed generating process ID change with unchanged decoded values.
+                    bytes[37 + 72 + 13] ^= 1;
+                }
+                Ok(bytes)
+            },
+            fixture_values,
+        )
+        .unwrap();
+    assert_eq!(changed.plane(Field::Total), original.plane(Field::Total));
+    assert_ne!(changed.source_sha256(), digest);
+}
+
+// Encode each selected native index as a little-endian u32 in output row-major
+// order. u32::MAX marks cells outside the source footprint.
+fn lookup_digest(
+    grid: wxsky_frames::Grid,
+    index: impl Fn(usize, usize) -> Option<usize>,
+) -> String {
+    let mut digest = Sha256::new();
+    for row in 0..usize::from(grid.ny) {
+        for col in 0..usize::from(grid.nx) {
+            digest.update(index(row, col).map_or(u32::MAX, |i| i as u32).to_le_bytes());
+        }
+    }
+    format!("{:x}", digest.finalize())
+}
+
+#[test]
+fn gfs_global_lookup_digest() {
+    assert_eq!(
+        lookup_digest(GLOBAL_GRID, |r, c| Some(grid::gfs_index(r, c))),
+        "37cd97715cabe5c2cc409e9c787536472883955705aa6c2cc8c06e8f808be3e4"
+    );
+}
+
+#[test]
+fn hrrr_lambert_lookup_digest() {
+    let lookup = grid::LambertLookup::new();
+    assert_eq!(
+        lookup_digest(CONUS_GRID, |r, c| lookup.index(r, c)),
+        "da91c8535bdfa96104751d5060a216860621544215148da044ec9c47e158caaf"
+    );
 }
 
 #[test]
@@ -558,11 +789,6 @@ fn real_object_roundtrip() {
         let idx = fs::read(env("IDX")).unwrap();
         let mut object = File::open(env("GRIB")).unwrap();
         let object_len = object.metadata().unwrap().len();
-        let hash = {
-            let mut digest = Sha256::new();
-            io::copy(&mut object, &mut digest).unwrap();
-            digest.finalize().into()
-        };
         let cycle = env("CYCLE").parse().unwrap();
         let lead = env("LEAD").parse().unwrap();
         let plan = plan(model, cycle, lead, &idx, object_len, model == Model::Gfs).unwrap();
@@ -576,16 +802,11 @@ fn real_object_roundtrip() {
                 Ok(body)
             })
             .unwrap();
-        let built = hour.build(domain, domain, hash).unwrap();
+        let built = hour.build(domain, domain).unwrap();
         let encoded = built.frame.encode().unwrap();
         let decoded = Frame::<ModPixel>::decode(&encoded.bytes, &encoded.head_sha256).unwrap();
         assert!(decoded == built.frame);
-        let replay = hour
-            .build(domain, domain, hash)
-            .unwrap()
-            .frame
-            .encode()
-            .unwrap();
+        let replay = hour.build(domain, domain).unwrap().frame.encode().unwrap();
         assert_eq!(encoded.bytes, replay.bytes);
         println!(
             "{model:?} {:?} SHA-256 {:x}",

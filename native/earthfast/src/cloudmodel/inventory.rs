@@ -1,5 +1,6 @@
 use super::{CloudRange, Field, Model, Plan, Unit};
 use crate::{snowpack::h0_parse, snowpack_inputs::Inventory};
+use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy)]
 pub(super) struct Spec {
@@ -106,7 +107,11 @@ const fn height(field: Field, level: &'static str, surface: u8) -> Spec {
         field,
         parameter: "HGT",
         level,
-        unit: Unit::Metres,
+        unit: if matches!(field, Field::Base | Field::Top) {
+            Unit::CloudMetres
+        } else {
+            Unit::Metres
+        },
         category: 3,
         number: 5,
         surface,
@@ -188,6 +193,11 @@ pub fn plan(
         }
     }
     ranges.sort_unstable_by_key(|range| range.first);
+    let mut source_digest = Sha256::new();
+    source_digest.update(b"cloudmodel-source-v1\0");
+    source_digest.update((idx.len() as u64).to_le_bytes());
+    source_digest.update(idx);
+    source_digest.update(object_len.to_le_bytes());
     Ok(Plan {
         model,
         cycle,
@@ -195,5 +205,6 @@ pub fn plan(
         run_init_unix: run_hour * 3600,
         valid_unix,
         ranges,
+        source_digest,
     })
 }
