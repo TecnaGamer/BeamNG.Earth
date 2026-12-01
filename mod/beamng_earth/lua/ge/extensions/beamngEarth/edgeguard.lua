@@ -10,7 +10,7 @@
 --          PAUSE_LEAD_S, heading towards it; it resumes once the block followed (the car well inside again).
 --          The player may resume by hand to drive on: no new pause until the car has driven RESUME_GRACE_M, the
 --          block changed or a rescue (5 s was ~60 m at 44 km/h: paused again and again along a late first visit's
---          edge, tq187). (It was a
+--          edge, tq187); never past the edge itself (EDGE_STOP_M pauses it in a grace too). (It was a
 --          soft wall setting the car's velocity every frame; the user, 2026-10-18: "use this [the pause] for the
 --          edge system instead of doing whatever it was doing before when it tried to stop the car".)
 --   rescue the car left the block anyway (faster than the wall could brake it, or it was already
@@ -52,6 +52,10 @@ M.PAUSE_LEAD_S = 0.5    -- s: pause when the car would reach the stop line this 
 M.PAUSE_MIN_SPEED = 0.3 -- m/s towards the edge below which it is not moving there
 M.RESUME_INSIDE_M = 60  -- m past the stop line before a guard pause resumes by itself
 M.RESUME_GRACE_M = 128  -- m driven after the player resumed by hand: no new pause meanwhile (lattice.GRID: a block step)
+-- ... except at the collidable edge itself: the grace lets the car drive on inside the loaded ground, never past it. A car
+-- that would reach EDGE_STOP_M inside the edge within PAUSE_LEAD_S, heading out, is paused in a grace too (resumed by hand
+-- pointing outwards, it crossed the edge ~20 m later with most of its 128 m left: the rescue acts only after a drop).
+M.EDGE_STOP_M = 5       -- m inside the edge (about a car length: the body stays over the ground)
 -- The speed acted on is the vehicle's velocity, but no faster than it moved since the last frame plus SPEED_SLACK: a car
 -- just spawned (or made active again) can read a velocity it does not have. A BeamMP spawn read 2346 mph at rest: held
 -- (in BeamMP the hold hides the car, simhold.lua), let go the next frame (well inside), held again, every frame: the car
@@ -132,8 +136,9 @@ function M.step(g, inp)
   end
   if not grounded then return 'air' end
   -- towards each edge: the distance past the stop line and the speed towards it
+  local line = M.STOP_M
   local function soon(dEdge, s)
-    return s > M.PAUSE_MIN_SPEED and dEdge - M.STOP_M <= s * M.PAUSE_LEAD_S + 1
+    return s > M.PAUSE_MIN_SPEED and dEdge - line <= s * M.PAUSE_LEAD_S + 1
   end
   local d = min(x - x0, x1 - x, y - y0, y1 - y)
   -- (never farther in than a hold resumes by itself (update): such a hold ended the next frame and started again, every
@@ -142,7 +147,10 @@ function M.step(g, inp)
   if d <= M.STOP_M + M.RESUME_INSIDE_M
       and (soon(x1 - x, vx) or soon(x - x0, -vx) or soon(y1 - y, vy) or soon(y - y0, -vy)) then
     g.holds = g.holds + 1
-    return 'hold', nil, nil, true
+    -- the 5th result: it reaches EDGE_STOP_M soon too (a pause even in a grace, update)
+    line = M.EDGE_STOP_M
+    local edge = soon(x1 - x, vx) or soon(x - x0, -vx) or soon(y1 - y, vy) or soon(y - y0, -vy)
+    return 'hold', nil, nil, true, edge
   end
   if d <= M.STOP_M + 1 then return 'hold' end -- resting at the line
   if d < M.warnDistance(sqrt(vx * vx + vy * vy), inp.warnCap) then return 'warn' end
@@ -215,9 +223,10 @@ function M.update(g, veh, box, clock)
     g.mode = 'clear'
     return g.mode
   end
-  local mode, _, rescue, pause = M.step(g, { clock = clock, x = p.x, y = p.y, z = p.z, vx = v.x, vy = v.y, box = box,
+  local mode, _, rescue, pause, edge = M.step(g, { clock = clock, x = p.x, y = p.y, z = p.z, vx = v.x, vy = v.y, box = box,
     ground = M.groundBelow(p), warnCap = g.warnCap })
-  if pause and not simPaused() and not M.inGrace(g, box) then
+  -- (a grace never lets the car past the edge: EDGE_STOP_M pauses it regardless)
+  if pause and not simPaused() and (edge or not M.inGrace(g, box)) then
     simPause(true)
     g.pausedByUs = true
   end

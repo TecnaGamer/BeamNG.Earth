@@ -295,6 +295,37 @@ do
   edgeguard.update(g, v, BOX, clock + 0.1)
   T.check(#teleports == nt + 1 and g.grace == nil, 'grace: a rescue ends it')
   T.check(edgeguard.new().grace == nil, 'grace: none on a new guard (its work runs only while one is on)')
+  -- resumed pointing outwards: the grace lets it drive on inside the loaded ground, never past the edge (Codex stallfix
+  -- #6: it crossed the edge ~20 m later with most of the 128 m grace left)
+  do
+    simTimeAuthority.pause(false)
+    local go = edgeguard.new()
+    local vo = newVeh(0, BOX[4] - 30 - 12.5 / 60, GROUND_Z + 0.5, 0, 12.5)
+    edgeguard.update(go, vo, BOX, clock)
+    local held = false
+    for _ = 1, 60 * 3 do
+      tick(go, vo, BOX)
+      if simTimeAuthority.paused then held = true; break end
+    end
+    T.check(held and go.pausedByUs and go.grace == nil, 'outwards: held at the stop line')
+    simTimeAuthority.pause(false)     -- the player resumes, still pointing outwards at 12.5 m/s
+    local maxY = vo.pos.y
+    for _ = 1, 60 * 3 do
+      tick(go, vo, BOX)
+      maxY = math.max(maxY, vo.pos.y)
+      if simTimeAuthority.paused then break end
+    end
+    T.check(go.grace ~= nil, 'outwards: resumed by hand, a grace runs')
+    T.check(simTimeAuthority.paused and maxY <= BOX[4] - edgeguard.EDGE_STOP_M + 0.5,
+      string.format('outwards in a grace: paused before the edge (%.1f m inside)', BOX[4] - maxY))
+    simTimeAuthority.pause(false)     -- resumed again: still never past it
+    for _ = 1, 60 * 3 do
+      tick(go, vo, BOX)
+      maxY = math.max(maxY, vo.pos.y)
+      if simTimeAuthority.paused then break end
+    end
+    T.check(simTimeAuthority.paused and maxY < BOX[4], string.format('outwards, resumed again: held inside (%.1f m)', BOX[4] - maxY))
+  end
 end
 simTimeAuthority.pause(false)
 
