@@ -453,8 +453,7 @@ OFF_VALUES = ("", "off", "0", "false", "no")
 ON_ONLY = ("BNE_ROADSYS_TUNNELS", "BNE_MT_ENDPOINT")
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
-# invalid, none on disk), or (tq205b) when the start place needs an archive with no readable copy
-# (dem.start_endpoint_session: the choice is the start's, one mode for the whole run). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
+# invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
 # reads (dem.Dem._endpoint_standin) instead of faulting every build for good, and every item this process keeps is keyed
 # apart as a build switch (code_key, switches_key, plans_switches_key: the plans, facts, tiles, blocks and shared
 # archives' version key), so nothing made on the endpoint is ever found under the pinned release's keys. Frozen at its
