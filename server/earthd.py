@@ -97,9 +97,11 @@ import cdae  # noqa: E402
 import colormatch as colormatchmod  # noqa: E402
 import credits as creditsmod  # noqa: E402
 import secrossings  # noqa: E402
+import season as seasonmod  # noqa: E402
 import covermap as covermapmod  # noqa: E402
 import areas as areasmod  # noqa: E402
 import surface as surfacemod  # noqa: E402
+import climate as climatemod  # noqa: E402  # anchor_ready.koppen
 import navgraph as navgraphmod  # noqa: E402
 import distanttraffic          # noqa: E402
 import prewarm as prewarmmod  # noqa: E402
@@ -4984,6 +4986,7 @@ class Server:
                                         blockworker._us_square_looks(anchor.frame)) if lots else idx
             if hasattr(self.surface, "paint_ground_pads"):
                 idx = self.surface.paint_ground_pads(idx, keep["lat"], keep["lon"])
+            idx = surfacemod.au_ground(idx, keep["lat"], keep["lon"])     # red soil in dry Australia
             return idx
 
         def holes(idx, info):
@@ -10892,8 +10895,22 @@ class Connection:
                 ready["leaf"] = leafcycle.anchor_leaf(lat, gz, ready.get("koppen"))
             except Exception as e:      # (none: the bare trees by the season's amount)
                 log.warning("leaf calendar at the anchor: %s", e)
+        if seasonmod.evergreen(lat, lon):   # no autumn colour in the trees' leaves here (seasonlook.setEvergreen)
+            ready["evergreen"] = True
         if self.s.gas_stations:         # the shapes of the region's gas stations, preloaded (only that region's)
             ready["fuelShapes"] = gasstationsmod.style_shapes(gasstationsmod.style_of(lat, lon))
+            import streetamenities       # AU payphones and post boxes
+            ready["fuelShapes"] = ready["fuelShapes"] + streetamenities.shapes_at(lat, lon)
+        try:                            # (protocol addition, optional): the Koppen-Geiger class (1-30, 0 = sea) at the anchor,
+            ready["koppen"] = int(climatemod.koppen_at(lat, lon))   # for the mod's grass mix (groundcover.setClimate)
+        except Exception as e:          # (the mod behaves as before without it)
+            log.debug("anchor %d: no climate class: %s: %s", anchor.id, type(e).__name__, e)
+        try:                            # (protocol addition, optional): the grass's dry share by month where a vegetation
+            months = seasonmod.grass_dry_months(lat, lon)       # palette covers the anchor (groundcover.setClimate)
+            if months:
+                ready["grassDry"] = months
+        except Exception as e:
+            log.debug("anchor %d: no grass months: %s: %s", anchor.id, type(e).__name__, e)
         progress["done"] = True
         self.send(ready)
         self.status(f"Terrain ready ({time.perf_counter() - t0:.1f} s)")
