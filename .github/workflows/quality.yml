@@ -101,6 +101,19 @@ jobs:
           # the tests, with the test-only offline fixture stations (never in a release build)
           cargo test --release --locked --features audio,radio,radio-fixture --target ${{ matrix.target }}
 
+  wxrelay:
+    name: wxrelay crate (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test offline radar replay
+        run: cargo test --release --locked --manifest-path native/wxrelay/Cargo.toml -- --nocapture
+
   regression:
     strategy:
       fail-fast: false
