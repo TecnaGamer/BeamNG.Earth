@@ -235,6 +235,16 @@ class PartRulesTest(unittest.TestCase):
         self.assertEqual([round(top(s)) for s in heightless], [300], "outline clearly above the parts: old fill")
 
     @city
+    def test_a_heightless_main_body_under_a_taller_spire_keeps_the_outline(self):
+        """An 80 m outline, a heightless main body, an 8 m annex and an elevated spire topping out at 100 m (more than
+        the tolerance over the outline): the main body still fills to the outline's 80 m, not the annex's 8 m."""
+        parts = [(-20, -20, 40, 40, {}), (30, 30, 10, 10, {"height": 8.0}),
+                 (-3, -3, 6, 6, {"height": 100.0, "min_height": 60.0})]
+        items = tile(*self._building(parts, height=80.0))
+        body = [s for s, _, _ in items if abs(bld._area2(s.ring)) / 2 > 1000]
+        self.assertEqual([round(top(s)) for s in body], [80])
+
+    @city
     def test_tiny_parts_left_out_unless_tall(self):
         parts = [(-20, -20, 40, 40, {"height": 30.0}),
                  (-0.45, -0.45, 0.9, 0.9, {"height": 77.0, "min_height": 30.0}),     # 0.8 m², 47 m: a needle

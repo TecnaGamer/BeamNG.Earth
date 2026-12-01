@@ -5235,7 +5235,7 @@ def tile_buildings(frame, x0, y0, x1, y1, layers, elev, water=None, part_layers=
                 # height, was drawn a 0-237 m prism; it takes the lowest part's top, as with no building height, while
                 # a church's heightless tower under a taller outline still takes the outline's, 2026-11-17)
                 fill = float(bh) if bh is not None and np.isfinite(bh) and bh > 0 \
-                    and float(bh) > max(known_tops) + PART_FILL_TOL_M else min(known_tops)
+                    and abs(float(bh) - max(known_tops)) > PART_FILL_TOL_M else min(known_tops)
                 top = max([fill] + [p[1][0] + p[1][1] for p in bparts if p[1] is not None])
                 # (a part with no material or colour of its own takes its siblings' most common: half of New York by
                 # Gehry's parts are "metal", the others mapped bare; of equally common ones the first part's: a set's
