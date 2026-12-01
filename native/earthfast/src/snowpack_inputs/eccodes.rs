@@ -210,7 +210,7 @@ impl Eccodes {
             }
             grib.expect(c"stepUnits", 1)?;
             let error = if spec.uses_packing_error() {
-                grib.double(c"packingError")?
+                grib.packing_error()?
             } else {
                 0.0
             };
@@ -536,6 +536,46 @@ impl Drop for Handle<'_> {
     }
 }
 
+/// GRIB_NOT_FOUND in grib_api.h.
+const KEY_NOT_FOUND: c_int = -10;
+
+/// Powers of ten that f64 represents exactly (5^22 < 2^53).
+const POW10: [f64; 23] = {
+    let mut table = [1.0; 23];
+    let mut power: u128 = 1;
+    let mut i = 1;
+    while i < table.len() {
+        power *= 10;
+        table[i] = power as f64;
+        i += 1;
+    }
+    table
+};
+
+/// The documented GRIB2 packing tolerance 0.5 * 2^E * 10^-D, for the data
+/// representation templates where ecCodes defines no packingError key. Values
+/// decode as (R + X * 2^E) * 10^-D with integer X, so rounding X to an integer
+/// moves a value by at most half of one quantum. Unlike ecCodes, this omits the
+/// reference value's float error, which is far smaller than one quantum.
+///
+/// No libm: 2^(E-1) is built from its IEEE bits and 10^|D| comes from an exact
+/// table, so the result is either exact or one correctly rounded division, and
+/// is bit-identical on every IEEE platform. None outside the exact ranges.
+pub(crate) fn documented_packing_error(binary_scale: i64, decimal_scale: i64) -> Option<f64> {
+    let exponent = binary_scale.checked_sub(1)?;
+    if !(-1022..=1023).contains(&exponent) {
+        return None;
+    }
+    let half_quantum = f64::from_bits(((exponent + 1023) as u64) << 52);
+    let power = *POW10.get(usize::try_from(decimal_scale.unsigned_abs()).ok()?)?;
+    let error = if decimal_scale >= 0 {
+        half_quantum / power
+    } else {
+        half_quantum * power
+    };
+    (error.is_finite() && error > 0.0).then_some(error)
+}
+
 fn check(status: c_int, key: &CStr) -> Result<(), String> {
     if status == 0 {
         Ok(())
@@ -561,6 +601,31 @@ impl Handle<'_> {
             key,
         )?;
         Ok(out)
+    }
+
+    /// The maximum absolute packing error in native units. ecCodes defines
+    /// packingError for simple, JPEG2000 and PNG packing but not for complex
+    /// packing (templates 5.2 and 5.3), which NOAA uses for GFS and HRRR. For
+    /// those two templates only, use the documented tolerance.
+    pub(crate) fn packing_error(&self) -> Result<f64, String> {
+        let key = c"packingError";
+        let mut out = 0.0;
+        let status = unsafe { (self.api.get_double)(self.ptr.as_ptr(), key.as_ptr(), &mut out) };
+        if status != KEY_NOT_FOUND {
+            check(status, key)?;
+            return Ok(out);
+        }
+        let template = self.long(c"dataRepresentationTemplateNumber")?;
+        if !matches!(template, 2 | 3) {
+            return Err(format!(
+                "GRIB data representation template 5.{template} has no packing error"
+            ));
+        }
+        documented_packing_error(
+            self.long(c"binaryScaleFactor")?,
+            self.long(c"decimalScaleFactor")?,
+        )
+        .ok_or_else(|| "GRIB scale factors are out of range".into())
     }
 
     fn expect(&self, key: &CStr, expected: i64) -> Result<(), String> {
@@ -645,6 +710,52 @@ mod tests {
         assert_eq!(after[index..], before[index + 1..]);
         drop(library);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn documented_packing_error_is_exact_or_one_rounding() {
+        // E and D pairs seen in the 2026-12-01 GFS f001 template 5.3 fields.
+        for (binary, decimal, expected) in [
+            (0, 0, 0.5),       // LAND
+            (4, 2, 0.08),      // HGT surface and 0C isotherm
+            (0, 2, 0.005),     // TMP, DPT, UGRD, VGRD at 2 m / 10 m
+            (0, 1, 0.05),      // TMP surface, RH, TCDC
+            (2, 5, 0.00002),   // SNOD
+            (2, 7, 0.0000002), // PRATE
+            (1, 2, 0.01),      // DSWRF
+            (-3, 0, 0.0625),   // exact negative binary scale
+            (3, -2, 400.0),    // exact negative decimal scale
+            (1, 22, 1.0e-22),
+        ] {
+            assert_eq!(
+                documented_packing_error(binary, decimal).map(f64::to_bits),
+                Some(f64::to_bits(expected)),
+                "E={binary} D={decimal}"
+            );
+        }
+        assert_eq!(
+            documented_packing_error(-1021, 0).map(f64::to_bits),
+            Some(f64::MIN_POSITIVE.to_bits())
+        );
+        assert_eq!(
+            documented_packing_error(1024, 0).map(f64::to_bits),
+            Some(2046 << 52)
+        );
+        for (binary, decimal) in [
+            (-1022, 0),
+            (1025, 0),
+            (0, 23),
+            (0, -23),
+            (1024, -1),
+            (i64::MIN, 0),
+            (0, i64::MIN),
+        ] {
+            assert_eq!(
+                documented_packing_error(binary, decimal),
+                None,
+                "E={binary} D={decimal}"
+            );
+        }
     }
 
     #[test]
