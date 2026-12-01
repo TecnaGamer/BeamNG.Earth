@@ -252,7 +252,11 @@ _snap_warned = set()
 def run_snapshot(env):
     """The bytes of this run's snapshot that variable env names (START_BINDINGS_ENV, START_LIST_ENV), or None: none
     this run, or its file gone (logged once: the reader then reads as it did before the snapshot)."""
-    path = os.environ.get(env)
+    # (each read by its literal name: test_plan_neutral's guard allows no environment read by a computed name)
+    if env == START_BINDINGS_ENV:
+        path = os.environ.get("BNGE_MT_START_BINDINGS")
+    else:
+        path = os.environ.get("BNGE_MT_START_LIST")
     if not path:
         return None
     data = _read(path)

@@ -254,7 +254,8 @@ decision blocks (see below).
   under the pinned release's keys, shared, baked or mirrored, and every such start is cold for them; its heights
   can still come from the pinned DEM cache: a decoded tile of the pinned release already in the local decoded-tile
   cache, `dem/decoded/`, is read as a hit, only none is written) when
-  - the binding file is definitively absent (404, the CDN's HTML page, not a binding, empty), or
+  - the binding file is empty, or definitively absent (404, the CDN's HTML page, not a binding) with no older copy
+    on disk (with one, the older copy is kept, as the workers keep it), or
   - the **start place** (`startplace.start_point`: the level select's place, else where the car was last, else the
     newest recent place) needs an archive with no readable copy: one of the file list's archives under the start
     point or within about 25 km of it (`mtarchive.START_REACH_M`; an approximation: the great-circle distance on
@@ -267,13 +268,19 @@ decision blocks (see below).
   Anything unknown at the start (no start place yet, no file list, no binding to be read, offline, a host down) is
   a pinned session, as before. The start's reads (binding, file list; CDN, then Mapterhorn) share one 20 s budget
   (`dem.START_DEADLINE_S`, inside the launcher's 120 s wait for the server); past it the start is unknown, a pinned
-  session, and says so in the log. **One snapshot with the workers (r205g):** the start keeps its copy of the
-  binding or the file list only while it is younger than the age at which the workers read theirs again (a day,
-  seven days) less an hour (`mtarchive.START_FRESH_MARGIN_S`); otherwise it reads it again and writes it where the
-  workers read it, so their first reads use the same file. The fresh answer wins: an empty binding
-  (`{"format": 1, "archives": {}}`) replaces an older one for the start as for the workers (an archive then counts
-  as readable only where a one-part copy was proven). A read that fails keeps the older copy (stale-if-error, as
-  the workers); a worker whose own refresh later gets through can still see a newer answer than the start did. A binding that gains the archive mid-run changes nothing until the
+  session, and says so in the log. **One snapshot per run (r205h):** the start keeps its copy of the binding
+  or the file list while it is younger than the age at which a worker would read it again (a day, seven days),
+  otherwise reads it again and writes it there (a copy's bytes and age come from one open file). The exact bytes the
+  choice read are then this run's snapshot: written content-named under `dem/mtarchive/<ns>/start/` and named to
+  every worker by `BNGE_MT_START_BINDINGS` / `BNGE_MT_START_LIST` (set by the start, never inherited), and every
+  process of the run reads them and never refreshes either for the rest of the run, so no worker sees newer
+  metadata than the choice (another server sharing the cache and rewriting the files changes nothing either). A
+  read that fails at the start keeps the older copy (stale-if-error) and that copy is the run's, logged once; a
+  newer answer waits for the next start. A snapshot that cannot be written is none (the workers read as before) and
+  a place's choice that would rest on it is unknown, a pinned session. A start with no place reads no file list,
+  which is then not frozen. An empty binding (`{"format": 1, "archives": {}}`), like an absent one with no older
+  copy on disk, binds no archive anywhere: an endpoint session on every launch, whatever copy was on disk before.
+  A binding that gains the archive mid-run changes nothing until the
   next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
   endpoint for that run (slower first visit there, nothing kept, heights consistent).
 
@@ -299,7 +306,16 @@ decision blocks (see below).
   `PLANS_FORMAT` and `mapdata.dem_identity`, which hold the release, not the list). If Mapterhorn adds coverage to the
   same release, kept tiles and plans keep the upsampled heights while new ones use the new data. A code-key bump
   does not reach those keys; only `dem.DECODED_VERSION` (in both) does. The fix would be a coverage revision (for
-  example a hash of the list's z6 coverage index) in the DEM identity and the decoded cache's folder.
+  example a hash of the list's z6 coverage index) in the DEM identity and the decoded cache's folder; it is left
+  out of tq205c on purpose (it moves every player's keys: the user's decision).
+  **Known gap (pre-existing, tq187; more runs reach it with tq205c):** an endpoint session still reads the decoded
+  tiles of the pinned release in `dem/decoded/` as hits (tq187 only stops writing them), beside tiles it makes from
+  the live endpoint, which may serve another release or more coverage than the pinned one. Within such a run the
+  heights at a seam between a decoded hit and a live-built tile can disagree, and the build takes both as complete.
+  Nothing of it outlives the run under shared keys (its plans and items are under the start's own token), but
+  tq205c sends more starts into endpoint sessions (any start with an unreadable archive in reach), so more runs see
+  it. Not changed here: skipping those reads would make every endpoint start cold at zoom 13 and deeper, a design
+  change of tq187.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
 
 ### 1 m aerial packs: `aerial/v1/`
