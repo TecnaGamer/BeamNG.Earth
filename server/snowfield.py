@@ -765,8 +765,8 @@ class PackField:
                 if rows is not None:
                     tables[cell] = snowcover.Table(tuple(map(tuple, rows)), snowcover.NO_ROAD)
         except NativePanic as e:
-            log.warning("snow pack look for shard %s: %s", key, e)
-            return None
+            self.pack.fail_shard(key, e)
+            return {}
         return tables
 
     def pin_home(self, lat, lon):
@@ -792,7 +792,7 @@ class PackField:
         cell = pack_cell_of(lat, lon)
         want = (cell, hour)
         if hour is None:
-            return hour, {}, (ring, want, True)
+            return hour, {}, (ring, want, True, set())
         old, retry_at = self.refreshed.get(ring, (None, 0))
         if old == want and time.monotonic() < retry_at:
             return None
@@ -811,13 +811,16 @@ class PackField:
         _, known, _ = self.snapshot
         tables = {}
         keys = sorted((key != home, distance(key), key) for key in self.pack.refs)
+        covered = set()
         for _, (edge, _centre), key in keys[:PACK_VISIBLE_MAX]:
-            near = edge <= NEAR_KM
-            if edge <= FAR_KM and near == (ring == "near"):
+            if edge > FAR_KM:
+                continue
+            covered.add(key)
+            if (edge <= NEAR_KM) == (ring == "near"):
                 cached = known.get(key)
                 tables[key] = (cached[1] if cached is not None and cached[0] == hour
                                else self._read(key, hour, "urgent" if key == home else "demand"))
-        return hour, tables, (ring, want, all(t is not None for t in tables.values()))
+        return hour, tables, (ring, want, all(t is not None for t in tables.values()), covered)
 
     def publish(self, staged):
         """The event loop publishes the new snapshot with its texture invalidations."""
@@ -827,14 +830,17 @@ class PackField:
         if hour != self.pack.hour():
             return []
         if refresh:
-            ring, want, complete = refresh
+            ring, want, complete, covered = refresh
             self.refreshed[ring] = (want, math.inf if complete else time.monotonic() + PACK_RETRY_S)
+        else:
+            covered = None
         old_hour, old_tables, field = self.snapshot
-        if hour == old_hour and not tables:
+        # Hold stale tables only while their shard is still covered by the rings.
+        visible = {key: value for key, value in old_tables.items()
+                   if hour is not None and (value[0] == hour or covered is None or key in covered)}
+        if hour == old_hour and not tables and len(visible) == len(old_tables):
             return []
         old = field.cells if field is not None else {}
-        # At rollover each shard keeps its previous hour's tables until its replacement is ready.
-        visible = old_tables.copy() if hour is not None else {}
         for key, value in tables.items():
             if value is not None:
                 visible.pop(key, None)

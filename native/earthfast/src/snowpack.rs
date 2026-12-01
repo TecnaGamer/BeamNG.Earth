@@ -1950,6 +1950,7 @@ mod tests {
         assert_eq!(cells[1], s.cells[1]);
         let c = &cells[0];
         assert_eq!(c.state[0].ground[0].swe, STATE_MASS_MAX);
+        assert_eq!(c.state[0].ground[0].age, STATE_COUNT_MAX);
         assert_eq!(c.state[0].ground[0].cold, STATE_COUNT_MAX);
         assert_eq!(c.state[0].roads[0].banks, STATE_MASS_MAX);
         assert_eq!(c.state[0].roads[0].passes, STATE_COUNT_MAX);
@@ -1965,14 +1966,19 @@ mod tests {
         });
         assert_eq!(steps, 42);
 
-        // Replacing the first persisted SWE with its out-of-range value still fails decoding.
+        // Bypass the encoder's caps by mutating each persisted field independently.
         let n = c.n_rows();
         let state_offset = 2 + 27 + n * ROW_VALS + c.rows.windows(2).map(|hours| {
             1 + hours[0].iter().zip(&hours[1]).filter(|(a, b)| a != b).count() * (1 + ROW_VALS)
         }).sum::<usize>();
-        let mut invalid = raw;
-        invalid[state_offset..state_offset + 4].copy_from_slice(&(STATE_MASS_MAX + 1).to_le_bytes());
-        assert!(decode_body(&invalid, s.x, s.y, s.h0, s.hours).unwrap_err().contains("ground state out of range"));
+        let bounds = [("swe", 0, STATE_MASS_MAX), ("age", 4, STATE_COUNT_MAX), ("cold", 5, STATE_COUNT_MAX)];
+        for (name, field, max) in bounds {
+            let offset = state_offset + field * 4;
+            let mut invalid = raw.clone();
+            invalid[offset..offset + 4].copy_from_slice(&(max + 1).to_le_bytes());
+            let error = decode_body(&invalid, s.x, s.y, s.h0, s.hours).unwrap_err();
+            assert!(error.contains("ground state out of range"), "{name}: {error}");
+        }
     }
 
     #[test]

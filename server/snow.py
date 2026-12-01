@@ -359,6 +359,7 @@ class Service:
         self.field = field if (self.cover is not None and self.mode not in PRESETS) else None
         self.field_busy = False
         self.field_task = None      # (the running ring job: the server's task, field_tick)
+        self.pack_anchor_tasks = set()
         if self.cover is not None:
             # (a preset's provider draws the climatic permanent snow too, as BNE_SNOW's presets; the real state never:
             # snow only where its forcing put it)
@@ -490,6 +491,8 @@ class Service:
                 log.exception("snow pack anchor at %.3f, %.3f", lat, lon)
 
         task = conn.loop.create_task(load())
+        self.pack_anchor_tasks.add(task)
+        task.add_done_callback(self.pack_anchor_tasks.discard)
         await asyncio.wait({task}, timeout=PACK_ANCHOR_WAIT_S)
         self.field_tick(conn, lat, lon)
 
@@ -683,8 +686,7 @@ class Service:
                 if info is not None:
                     point = native_call(shard.point, *cell, hour, int(z_site))
             except NativePanic as e:
-                log.warning("snow pack point for shard %s: %s", key, e)
-                pending = True
+                pack.fail_shard(key, e)
         if point is None:
             g, roads, t, z_cell, regime = [0] * 12, [[0] * 8] * 10, 0, 0, 0
         else:

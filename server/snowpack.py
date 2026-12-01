@@ -176,16 +176,17 @@ class Pack:
 
         def decide():
             now = int(self.clock() // 3600)
-            data, fresh = (None, ()) if offline else self._index()
-            _, cached = (None, ()) if self.local is not None else self._index(cached=True)
-            entries = dict.fromkeys((*fresh, *cached))
+            data, entries = (None, ()) if offline else self._index()
+            if self.local is None:
+                if data is None:
+                    _, entries = self._index(cached=True)
+                else:
+                    self._save(self.cache / "index.json", data)
             eligible = (e for e in entries if e[1] <= now < e[1] + e[2] + HOLD_HOURS)
-            for candidate in sorted(eligible, key=lambda e: (now < e[1] + e[2], e[1], e in fresh), reverse=True):
+            for candidate in sorted(eligible, key=lambda e: (now < e[1] + e[2], e[1]), reverse=True):
                 manifest = self._manifest(candidate, cache_only=offline)
                 if manifest is not None:
                     verified[candidate] = manifest
-                    if self.local is None and candidate in fresh:
-                        self._save(self.cache / "index.json", data)
                     return _pin_text(candidate)
             return None
 
@@ -213,6 +214,15 @@ class Pack:
     def retryable(self, key):
         with self.lock:
             return self.failed.get(key, 0) != float("inf")
+
+    def fail_shard(self, key, error):
+        """Discard a bad shard and suppress further loads for this pack."""
+        with self.lock:
+            cached = self.decoded.pop(key, None)
+            if cached is not None:
+                self.decoded_bytes -= cached[1]
+            self.failed[key] = float("inf")
+        self._warn(key, error)
 
     def pin_home(self, key):
         with self.lock:
@@ -251,26 +261,25 @@ class Pack:
                     break
             event.wait()
         shard = None
-        retry = RETRY_S
         try:
             shard = self._load_shard(ref, kind)
-            return shard
-        except ShardSchemaError as e:
-            retry = float("inf")
-            self._warn(key, e)
-        except (OSError, ValueError, NativePanic, netfetch.RequestCancelled) as e:
+        except (ShardSchemaError, NativePanic) as e:
+            self.fail_shard(key, e)
+        except (OSError, ValueError, netfetch.RequestCancelled) as e:
             self._warn(key, e)
         finally:
             with self.lock:
                 try:
-                    if shard is None:
-                        self.failed[key] = time.monotonic() + retry
+                    if self.failed.get(key) == float("inf"):
+                        shard = None
+                    elif shard is None:
+                        self.failed[key] = time.monotonic() + RETRY_S
                     else:
                         self.failed.pop(key, None)
                         self._remember(key, shard)
                 finally:
                     self.inflight.pop(key).set()
-        return None
+        return shard
 
     def _load_shard(self, ref, kind):
         x, y, size, digest = ref
