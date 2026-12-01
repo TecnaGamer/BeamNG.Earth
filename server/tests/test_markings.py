@@ -260,10 +260,11 @@ class PolandTest(unittest.TestCase):
         self.assertEqual(self.lines(self.extras(5.7), "centre"), [])
         self.assertTrue(self.lines(self.extras(5.9), "centre"))
 
-    def test_no_overtaking_is_one_solid_line(self):
-        # (current behaviour: only Sweden, GB and the yellow-centre styles draw a double line, P-4 is not drawn yet)
+    def test_no_overtaking_is_two_solid_lines(self):
+        # (P-4: two continuous 0.12 m lines at the style's double_gap)
         osm = {"lanes:forward": "1", "lanes:backward": "1", "overtaking": "no"}
-        self.assertEqual(self.lines(self.extras(osm=osm), "centre"), [(0.12, 0.0, 118.0)])
+        got = self.lines(self.extras(osm=osm), "centre")
+        self.assertEqual(sorted(got), [(0.12, -0.12, 118.0), (0.12, 0.12, 118.0)])
 
 
 class AiLanesTest(unittest.TestCase):

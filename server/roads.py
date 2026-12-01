@@ -6789,7 +6789,8 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
             elif how == "double" or (sweden and lanes >= 4 and how is None):     # (TSFS 2010:171 2 kap. 17 §)
                 if st.warning and w < markings.WARNING_BELOW_M:
                     mark("centre", st.centre, lw_, at(off), st.warning)
-                elif st.centre == "line_yellow" or sweden or st is markings.STYLES.get("GB"):
+                elif st.centre == "line_yellow" or sweden or st is markings.STYLES.get("GB") \
+                        or st is markings.STYLES.get("PL"):      # (P-4: two continuous 0.12 m lines)
                     for sd in (1, -1):
                         mark("centre", st.centre, lw_, at(off + sd * d))
                 else:
