@@ -233,6 +233,26 @@ def test_a_rail_decks_end_by_a_street_joins_it_only_at_a_node_of_both():
     assert net.joins == []
 
 
+def test_two_tracks_ending_by_each_other_are_joined_only_at_a_node_of_both():
+    # (Saint-Denis, #201: a dead-end stub of the line under the yard's bridges ends 1.5 m from the end of a bridge track
+    # over it, no node of both. Every track read as the one road "rail", the two were "two parts of one way end to end":
+    # the lower line was held at the bridges' height 5 m from where two other bridges cross 7.83 m over it, and its
+    # block had no answer)
+    def track(way, kind, line, level, at):
+        line = np.asarray(line, np.float64)
+        return Member(("rail", kind, way) + tuple(np.round(line[[0, -1]].ravel())), line, kind, "rail", None, level,
+                      2.0, None, frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=TRAIN_HALF_M)
+    stub = track("stub", "rail", _line(-300, 0, 0, 0, 61), 0.0, [("s0", -300.0, 0.0), ("s1", 0.0, 0.0)])
+    bridge = track("yard", "rail_deck", _line(-1.5, 0, -1.5, 40, 9), 1.0, [("b0", -1.5, 0.0), ("b1", -1.5, 40.0)])
+    net = network.build([stub, bridge])
+    assert net.joins == [] and len(net.paths) == 2      # (neither joined nor chained as one track going on)
+    # (one way's own parts still go on end to end, and two ways meeting at a node of both are joined there)
+    on = track("yard", "rail", _line(-1.5, 40, -1.5, 300, 53), 0.0, [("b1", -1.5, 40.0), ("b2", -1.5, 300.0)])
+    other = track("next", "rail", _line(-1.5, 300, 200, 300, 41), 0.0, [("b2", -1.5, 300.0), ("n1", 200.0, 300.0)])
+    net = network.build([stub, bridge, on, other])
+    assert net.joins == [] and len(net.paths) == 2      # (the yard's track one path through its bridge and the next way)
+
+
 def test_a_road_shorter_than_the_join_reach_joins_each_neighbour_at_its_own_end():
     # (Suedtiroler Platz: a 2 m parking aisle from a building passage's end to the car park's ring, both its ends within
     # reach of both: each end was joined to both, the passage's end held at the ring's height)
