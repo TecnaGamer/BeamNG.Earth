@@ -19,7 +19,7 @@ import pagesdata
 log = logging.getLogger("earthd.snowpack")
 
 VERSION = "v1"
-NATIVE = 679
+NATIVE = 681     # earthfast 681: SnowShard.point / road_levels (the dev 679 binary lacks them)
 INDEX_MAX = 64 << 10
 HOLD_HOURS = 24
 GET_S = 5.0
