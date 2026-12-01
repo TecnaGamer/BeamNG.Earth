@@ -257,7 +257,11 @@ def start_read_list(cache_dir, fetcher, offline=False):
         return None, None, False
     try:
         body, doc, _idx = fetch_file_list(fetcher, release, stale)
-    except (OSError, ValueError) as e:
+    except (OSError, ValueError, netfetch.RequestCancelled) as e:
+        # (the start's deadline, START_DEADLINE_S, past: one more failure, the older copy kept as for any other;
+        # without one it is unknown, the start's own handler: Codex r205i P1-2)
+        if stale is None and isinstance(e, netfetch.RequestCancelled):
+            raise
         log.info("dem: Mapterhorn's file list not read at the start (%s: %s)%s", type(e).__name__, e,
                  "; the older copy kept" if stale is not None else "")
         return (mtarchive.archives_of(stale), disk, True) if stale is not None else (None, None, False)
@@ -329,7 +333,13 @@ def start_endpoint_session(cache_dir, fetcher, offline=False, start=None, env=No
     refreshes (Archives.bindings, Dem._coverage): no worker can see newer metadata than the choice. A refresh failing
     at the start (the older copy kept) makes that copy the run's, logged once. A snapshot that cannot be written:
     none for that file, and a place's choice that would have rested on it is unknown (a pinned session), the choice
-    made without data, as the workers will read it. env None (tests): no snapshot written."""
+    made without data, as the workers will read it. env None (tests): no snapshot written.
+
+    Each snapshot is published as soon as it is saved (Codex r205i P1-2): the deadline passing while the list is read
+    keeps the binding's snapshot in env (the workers read what the start read, the choice unknown: pinned), and a
+    refresh the deadline cuts short keeps the older copy on disk as any failed refresh does (stale-if-error: it is the
+    run's snapshot then). The main process keeps the published snapshots alive for the run (mtarchive.keep_snapshots:
+    no start's prune removes them; the cache never evicts them, cache.RUN_KEEP)."""
     if env is not None:
         env.pop(mtarchive.START_BINDINGS_ENV, None)
         env.pop(mtarchive.START_LIST_ENV, None)
@@ -339,10 +349,12 @@ def start_endpoint_session(cache_dir, fetcher, offline=False, start=None, env=No
             got = _start_endpoint_session(cache_dir, fetcher, offline, start, env, snaps)
     except netfetch.RequestCancelled:
         log.warning("elevation: the start's metadata (Mapterhorn's archive binding and file list) not read within "
-                    "%.0f s: a pinned session (unknown), as for a host down", START_DEADLINE_S)
-        return False, None
+                    "%.0f s: a pinned session (unknown), as for a host down%s", START_DEADLINE_S,
+                    "; the run keeps the binding the start read" if snaps else "")
+        got = (False, None)
     if env is not None:
-        env.update(snaps)
+        env.update({var: path for var, (path, _data) in snaps.items()})
+        mtarchive.keep_snapshots(dict(snaps.values()))
     return got
 
 
@@ -366,7 +378,7 @@ def _start_endpoint_session(cache_dir, fetcher, offline, start, env, snaps):
             log.warning("elevation: the start's %s could not be kept for the run (%s): its workers read it as "
                         "before", kind, mtarchive.START_BINDINGS_ENV if kind == "binding" else mtarchive.START_LIST_ENV)
             return False
-        snaps[var] = path
+        snaps[var] = (path, data)       # (published even if the deadline ends the start next)
         return True
     bound = snapshot(mtarchive.START_BINDINGS_ENV, "binding", bdata)
     if start is None or not ARCHIVES:

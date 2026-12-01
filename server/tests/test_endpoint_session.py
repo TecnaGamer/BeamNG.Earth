@@ -484,7 +484,9 @@ class StartPlaceTest(unittest.TestCase):
             self.skipTest("native earthfast")
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.root = self.tmp.name
+        self.root = os.path.join(self.tmp.name, "dem")     # (Dem's folder in a cache: cache.Cache(self.tmp.name))
+        os.makedirs(self.root)
+        self.addCleanup(mtarchive.keep_snapshots, {})       # (a run's snapshots kept alive: none past the test)
         p = mock.patch.object(mtarchive, "BINDINGS_URL", "https://cdn.example/archives.json")
         p.start()
         self.addCleanup(p.stop)
@@ -755,13 +757,100 @@ class StartPlaceTest(unittest.TestCase):
                 clock[0] += 1.0                 # (Mapterhorn: never answers; the window ends it)
                 window.remaining()
                 raise AssertionError("past the deadline and not cancelled")
+        bdata = Path(self.root, "mtarchive", mtarchive.NAMESPACE, "bindings.json").read_bytes()
+        env = {mtarchive.START_BINDINGS_ENV: "an older run's", mtarchive.START_LIST_ENV: "an older run's"}
         with mock.patch.object(demmod, "START_DEADLINE_S", 0.5), mock.patch.object(time, "monotonic", lambda: clock[0]), \
                 self.assertLogs(demmod.log, "WARNING") as logs:
-            got = demmod.start_endpoint_session(self.root, Slow(), False, BREZICE)
+            got = demmod.start_endpoint_session(self.root, Slow(), False, BREZICE, env=env)
         self.assertEqual(got, (False, None))
         self.assertEqual(deadlines, [1000.5, 1000.5])   # (one budget: Mapterhorn had what the CDN left)
         self.assertTrue(any("not read within" in m for m in logs.output))
         self.assertIsNone(netfetch._window.get())       # (the window ends with the start's choice)
+        # (Codex r205i P1-2: the binding's snapshot, saved before the list's read ran out of time, is published: the
+        # workers read the binding the start read; no list was had, so none is named, an older run's neither)
+        self.assertEqual(set(env), {mtarchive.START_BINDINGS_ENV})
+        self.assertEqual(Path(env[mtarchive.START_BINDINGS_ENV]).read_bytes(), bdata)
+
+    def test_deadline_cutting_refreshes_short_keeps_the_older_copies(self):
+        """Codex r205i P1-2: a refresh the start's deadline cuts short is one more failed refresh: the older binding
+        and file list on disk are kept (stale-if-error), are this run's snapshots, published, and the choice rests
+        on them as for any other failure (here the start archive unbound in the older binding: endpoint)."""
+        bp = self.disk(["6-20-20.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        t = lp.stat().st_mtime - demmod.COVERAGE_MAX_AGE_S - 60.0
+        os.utime(lp, (t, t))
+        old_b, old_l = bp.read_bytes(), lp.read_bytes()
+        clock = [1000.0]
+        calls = []
+
+        class Hang:
+            def get(self, url, *, kind="demand", headers=None):
+                calls.append(url)
+                window = netfetch._window.get()
+                clock[0] += 1.0                 # (never answers; the window ends it)
+                window.remaining()
+                raise AssertionError("past the deadline and not cancelled")
+        env = {}
+        with mock.patch.object(demmod, "START_DEADLINE_S", 0.5), mock.patch.object(time, "monotonic", lambda: clock[0]):
+            (ep, why) = demmod.start_endpoint_session(self.root, Hang(), False, BREZICE, env=env)
+        self.assertTrue(calls)
+        self.assertTrue(ep, "the choice rests on the older copies")
+        self.assertIn("6-34-22.pmtiles", why)
+        self.assertEqual(Path(env[mtarchive.START_BINDINGS_ENV]).read_bytes(), old_b)
+        self.assertEqual(Path(env[mtarchive.START_LIST_ENV]).read_bytes(), old_l)
+        # (no older copy of the binding: unknown, a pinned session, nothing published)
+        bp.unlink()
+        env = {}
+        clock[0] = 2000.0
+        with mock.patch.object(demmod, "START_DEADLINE_S", 0.5), mock.patch.object(time, "monotonic", lambda: clock[0]):
+            self.assertEqual(demmod.start_endpoint_session(self.root, Hang(), False, BREZICE, env=env), (False, None))
+        self.assertEqual(env, {})
+
+    def test_snapshots_outlive_cache_eviction_clear_and_another_launchs_prune(self):
+        """Codex r205i P1-1: the run's snapshots live as long as the run: the cache never evicts nor clears them
+        (cache.RUN_KEEP), and another launch's prune (SNAPSHOT_KEEP_S) never removes the files of a running server,
+        whose main process touches them (keep_snapshots) and writes one again if it is gone."""
+        import cache as cachemod
+        self.disk(["6-20-20.pmtiles"])
+        (ep, _why), _calls, env = self.snap_decide(AssertionError("asked"))
+        self.assertTrue(ep)
+        paths = [env[mtarchive.START_BINDINGS_ENV], env[mtarchive.START_LIST_ENV]]
+        data = [Path(p).read_bytes() for p in paths]
+        long_ago = time.time() - 40 * 86400.0
+        for p in paths:
+            os.utime(p, (long_ago, long_ago))
+        # (the cache: an old, unused file under a tiny cap, then "Clear cache" with nothing used lately)
+        now = [time.time() + 7200]
+        c = cachemod.Cache(self.tmp.name, 0.000001, now=lambda: now[0], start=False)
+        c.scan()
+        keys = [os.path.relpath(p, self.tmp.name).replace(os.sep, "/") for p in paths]
+        self.assertTrue(all(k in c._entries for k in keys), "tracked (counted) like any file")
+        c.evict()
+        now[0] += 2 * cachemod.CLEAR_KEEP_S
+        c.clear()
+        self.assertEqual([Path(p).read_bytes() for p in paths], data, "evicted or cleared")
+        # (another launch sharing the cache prunes untouched snapshots: the running server's main process touched its
+        # own meanwhile, so they stay)
+        self.assertEqual(mtarchive.keep_snapshots_once(), [])
+        self.assertLess(time.time() - os.path.getmtime(paths[0]), mtarchive.SNAPSHOT_KEEP_S)
+        other = mtarchive.write_snapshot(self.root, "binding", b'{"format": 1, "archives": {}}')
+        self.assertNotIn(other, paths)
+        self.assertEqual([Path(p).read_bytes() for p in paths], data, "pruned under a running server")
+        # (a snapshot a run no longer keeps, untouched that long, goes; one of a live run removed by hand meanwhile is
+        # written again by its keeper)
+        mtarchive.keep_snapshots({})
+        os.utime(paths[0], (long_ago, long_ago))
+        mtarchive.write_snapshot(self.root, "binding", b'{"format": 1, "archives": {}}')
+        self.assertFalse(os.path.exists(paths[0]))
+        mtarchive.keep_snapshots(dict(zip(paths, data)))
+        self.assertEqual(mtarchive.keep_snapshots_once(), [paths[0]])
+        self.assertEqual(Path(paths[0]).read_bytes(), data[0])
+
+    def test_run_keep_names_the_snapshot_folder(self):
+        import cache as cachemod
+        folder = os.path.dirname(mtarchive.write_snapshot(self.root, "binding", b"{}"))
+        rel = os.path.relpath(folder, self.tmp.name).replace(os.sep, "/") + "/"
+        self.assertIn(rel, cachemod.RUN_KEEP)
 
     def test_malformed_meta_json_one_rule_for_readable_and_region(self):
         """Codex r205g #4: a meta.json of the right size missing "bad" (or with "etag" of another shape) is no record,

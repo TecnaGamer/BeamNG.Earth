@@ -85,7 +85,12 @@ START_REACH_M = 25000.0
 # before. Where, not what: the same bytes the files on disk hold, keyed as those are (in no key).
 START_BINDINGS_ENV = "BNGE_MT_START_BINDINGS"
 START_LIST_ENV = "BNGE_MT_START_LIST"
-SNAPSHOT_KEEP_S = 30 * 86400.0  # a start/ snapshot no start has used this long is removed
+# A start/ snapshot untouched this long is removed (write_snapshot, at any start sharing the cache). A live run's are
+# never that old: its main process touches them every SNAPSHOT_TOUCH_S and writes one again if it is gone
+# (keep_snapshots; Codex r205i P1-1: a second launch must not prune a running one's), and the cache never evicts nor
+# clears them (cache.RUN_KEEP)
+SNAPSHOT_KEEP_S = 30 * 86400.0
+SNAPSHOT_TOUCH_S = 600.0
 _NAME = re.compile(r"^6-(\d+)-(\d+)\.pmtiles$")
 _MD5 = re.compile(r"^[0-9a-f]{32}$")
 
@@ -261,6 +266,8 @@ def run_snapshot(env):
         return None
     data = _read(path)
     if data is None and env not in _snap_warned:
+        # (the cache never evicts it, cache.RUN_KEEP, and the main process writes it again within SNAPSHOT_TOUCH_S:
+        # only a hand deleting it meanwhile, or the disk refusing the read)
         _snap_warned.add(env)
         log.warning("mtarchive: the run's metadata snapshot %s (%s) is gone: read as before", env, path)
     return data
@@ -269,8 +276,8 @@ def run_snapshot(env):
 def write_snapshot(dem_dir, kind, data):
     """The path of a run snapshot holding the bytes data (<root>/start/<kind>-<sha256>.json, written once per content,
     touched at each start that uses it), or None when it cannot be written (the run then has none: its workers read
-    as before and the start's choice is the one it makes without data, a pinned session). Snapshots no start used for
-    SNAPSHOT_KEEP_S go."""
+    as before and the start's choice is the one it makes without data, a pinned session). Snapshots untouched for
+    SNAPSHOT_KEEP_S go (no start used them and no live run keeps them, keep_snapshots)."""
     folder = os.path.join(dem_dir, "mtarchive", NAMESPACE, "start")
     path = os.path.join(folder, f"{kind}-{hashlib.sha256(data).hexdigest()[:32]}.json")
     if _read(path) == data:
@@ -293,6 +300,50 @@ def write_snapshot(dem_dir, kind, data):
         except OSError:
             continue
     return path
+
+
+_KEPT = {}                      # this run's snapshots (keep_snapshots): {path: bytes}
+_KEPT_LOCK = threading.Lock()
+_keeper = []
+
+
+def keep_snapshots(snaps):
+    """earthd's main process, the run's snapshots published ({path: bytes}, replacing any earlier run's in this
+    process): kept alive for the whole run by a daemon thread (keep_snapshots_once every SNAPSHOT_TOUCH_S)."""
+    with _KEPT_LOCK:
+        _KEPT.clear()
+        _KEPT.update(snaps)
+        if snaps and not _keeper:
+            t = threading.Thread(target=_keep_loop, name="mtarchive-snapshots", daemon=True)
+            _keeper.append(t)
+            t.start()
+
+
+def _keep_loop():
+    while True:
+        time.sleep(SNAPSHOT_TOUCH_S)
+        try:
+            keep_snapshots_once()
+        except Exception as e:      # (never ends the thread)
+            log.debug("mtarchive: snapshot keeper: %s", e)
+
+
+def keep_snapshots_once():
+    """Touch each of this run's snapshots (so no start's prune, SNAPSHOT_KEEP_S, removes it while the run lives) and
+    write one that is gone or changed again from the bytes the start read. -> the paths written again."""
+    with _KEPT_LOCK:
+        snaps = dict(_KEPT)
+    again = []
+    for path, data in snaps.items():
+        if _read(path) == data:
+            try:
+                os.utime(path)
+            except OSError:
+                pass
+        elif _write(path, data):
+            again.append(path)
+            log.warning("mtarchive: the run's metadata snapshot %s was gone: written again", path)
+    return again
 
 
 def start_read_bindings(dem_dir, fetcher, offline=False):
@@ -336,7 +387,11 @@ def start_read_bindings(dem_dir, fetcher, offline=False):
         log.info("mtarchive: the archives' binding not read again at the start (%s: %s): the older copy kept",
                  type(e).__name__, e)
         return old, disk, True
-    except (netfetch.FetchError, OSError) as e:
+    except (netfetch.FetchError, OSError, netfetch.RequestCancelled) as e:
+        # (the start's deadline past: one more failure, the older copy kept; without one unknown, the start's own
+        # handler, dem.start_endpoint_session: Codex r205i P1-2)
+        if old is None and isinstance(e, netfetch.RequestCancelled):
+            raise
         log.info("mtarchive: the archives' binding not read at the start (%s: %s)%s", type(e).__name__, e,
                  ": the older copy kept" if old is not None else "")
         return (old, disk, True) if old is not None else (None, None, False)
