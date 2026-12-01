@@ -54,11 +54,18 @@
 #[cfg(feature = "snowpack-eccodes")]
 #[path = "snowpack_inputs/eccodes.rs"]
 mod eccodes;
+#[path = "snowpack_inputs/inventory.rs"]
+mod inventory;
+pub(crate) use inventory::Inventory;
+#[cfg(feature = "cloudmodel")]
+pub(crate) use {eccodes::GribMessage, gfs::clamp_packed};
 #[path = "snowpack_inputs/gfs.rs"]
 mod gfs;
 #[path = "snowpack_inputs/observations.rs"]
 mod observations;
 
+#[cfg(all(test, feature = "snowpack-eccodes"))]
+pub(crate) use eccodes::fixture_decoder;
 #[cfg(feature = "snowpack-eccodes")]
 pub use eccodes::{Eccodes, EccodesLibraryHash, EccodesSourceHashes};
 #[cfg(feature = "snowpack-eccodes")]

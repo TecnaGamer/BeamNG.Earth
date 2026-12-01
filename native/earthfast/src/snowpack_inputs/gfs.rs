@@ -4,11 +4,10 @@ use crate::snow::{self, MISSING, NF};
 use crate::snowpack::{self, quantize, Z_MAX, Z_MIN};
 
 #[cfg(feature = "snowpack-eccodes")]
-use super::{record, Eccodes, InputSize, Method, Request, Transport};
+use super::{inventory::IDX_MAX, record, Eccodes, InputSize, Method, Request, Transport};
 
-const IDX_MAX: usize = 128 * 1024;
-const MESSAGE_MAX: u64 = 16 * 1024 * 1024;
-const OBJECT_MAX: u64 = 1024 * 1024 * 1024;
+use super::Inventory;
+
 pub(super) const NI: usize = 1440;
 pub(super) const NJ: usize = 721;
 const POINTS: usize = NI * NJ;
@@ -163,83 +162,35 @@ pub fn gfs_ranges(
     object_len: u64,
 ) -> Result<Vec<GfsRange>, String> {
     gfs_url(cycle, lead)?;
-    if idx.is_empty() || idx.len() > IDX_MAX || !(1..=OBJECT_MAX).contains(&object_len) {
-        return Err("GFS inventory or object length out of bounds".into());
-    }
-    let idx = std::str::from_utf8(idx).map_err(|_| "GFS inventory is not UTF-8")?;
-    let stamp = format!("d={cycle}");
+    let inventory = Inventory::parse("GFS", cycle, idx, object_len)?;
+    let lead_hour = u16::from(lead);
     let instant = format!("{lead} hour fcst");
     let average_end = format!("-{lead} hour ave fcst");
-    let mut offsets = Vec::new();
-    let mut selected = Vec::new();
-    for (i, line) in idx.lines().enumerate() {
-        let mut parts = line.split(':');
-        let number = parts.next().and_then(|s| s.parse::<usize>().ok());
-        let first = parts.next().and_then(|s| s.parse::<u64>().ok());
-        let meta = (parts.next(), parts.next(), parts.next(), parts.next());
-        let (Some(first), (Some(date), Some(parameter), Some(level), Some(time))) = (first, meta)
-        else {
-            return Err(format!("invalid GFS inventory line {}", i + 1));
-        };
-        if number != Some(i + 1)
-            || date != stamp
-            || first >= object_len
-            || (i == 0 && first != 0)
-            || offsets.last().is_some_and(|&last| first <= last)
-        {
-            return Err(format!(
-                "invalid GFS cycle or offset on inventory line {}",
-                i + 1
-            ));
-        }
-        offsets.push(first);
-        for (field, spec) in SPECS.iter().copied().enumerate() {
-            if (parameter, level) != (spec.name, spec.level) {
-                continue;
-            }
-            let start = if spec.average {
-                time.strip_suffix(&average_end)
-                    .and_then(|s| s.parse::<u8>().ok())
-                    .filter(|&start| (1..=6).contains(&lead.saturating_sub(start)))
-            } else {
-                (time == instant).then_some(lead)
-            };
-            if let Some(start) = start {
-                selected.push((field, start, i));
-            }
-        }
-    }
-    offsets.push(object_len);
-    let mut picks = [None; FIELD_COUNT];
-    for (field, start, i) in selected {
-        match picks[field] {
-            Some((best, _)) if best == start => {
-                return Err(format!(
-                    "duplicate GFS {} {}",
-                    SPECS[field].name, SPECS[field].level
-                ));
-            }
-            Some((best, _)) if best > start => {}
-            _ => picks[field] = Some((start, i)),
-        }
-    }
     let mut ranges = Vec::new();
     for (field, spec) in SPECS.iter().enumerate() {
-        let (start_hour, i) = picks[field].ok_or_else(|| {
-            format!(
-                "f{lead:03} has no GFS {} {} of the expected interval",
-                spec.name, spec.level
-            )
-        })?;
-        if offsets[i + 1] - offsets[i] > MESSAGE_MAX {
-            return Err(format!("GFS {} range exceeds byte cap", spec.name));
-        }
+        let range = inventory
+            .select(spec.name, spec.level, |time| {
+                if spec.average {
+                    time.strip_suffix(&average_end)
+                        .and_then(|s| s.parse::<u8>().ok())
+                        .filter(|&start| (1..=6).contains(&lead.saturating_sub(start)))
+                        .map(u16::from)
+                } else {
+                    (time == instant).then_some(lead_hour)
+                }
+            })?
+            .ok_or_else(|| {
+                format!(
+                    "f{lead:03} has no GFS {} {} of the expected interval",
+                    spec.name, spec.level
+                )
+            })?;
         ranges.push(GfsRange {
             parameter: spec.name,
             level: spec.level,
-            first: offsets[i],
-            last: offsets[i + 1] - 1,
-            start_hour,
+            first: range.first,
+            last: range.last,
+            start_hour: range.start_hour as u8,
             field,
         });
     }
@@ -359,7 +310,7 @@ fn count_once_per_pole(hit: impl Fn(usize) -> bool) -> usize {
     interior + poles
 }
 
-fn clamp_packed(value: f64, lo: f64, hi: f64, error: f64) -> Option<f64> {
+pub(crate) fn clamp_packed(value: f64, lo: f64, hi: f64, error: f64) -> Option<f64> {
     (lo - error..=hi + error)
         .contains(&value)
         .then(|| value.clamp(lo, hi))

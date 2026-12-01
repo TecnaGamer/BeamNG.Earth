@@ -108,12 +108,16 @@ pub fn quantize(field: usize, v: f64) -> Result<i32, String> {
     if v.is_nan() {
         return if F_MISSING_OK[field] { Ok(MISSING) } else { Err(format!("snowpack: field {field} missing")) };
     }
-    let q = (v * F_SCALE[field]).round();
     let (lo, hi) = F_RANGE[field];
-    if !(q >= lo as f64 && q <= hi as f64) {
-        return Err(format!("snowpack: field {field} value {v} outside {lo}..{hi}"));
-    }
-    Ok(q as i32)
+    quantize_scaled(v, F_SCALE[field], lo, hi)
+        .ok_or_else(|| format!("snowpack: field {field} value {v} outside {lo}..{hi}"))
+}
+
+pub(crate) fn quantize_scaled(value: f64, scale: f64, lo: i32, hi: i32) -> Option<i32> {
+    let rounded = (value * scale).round();
+    (f64::from(lo)..=f64::from(hi))
+        .contains(&rounded)
+        .then_some(rounded as i32)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

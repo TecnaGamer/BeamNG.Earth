@@ -16,3 +16,7 @@ mod snowobs;
 mod snowpack;
 #[path = "../src/snowpack_inputs.rs"]
 mod snowpack_inputs;
+
+#[cfg(feature = "cloudmodel")]
+#[path = "../src/cloudmodel/mod.rs"]
+mod cloudmodel;
