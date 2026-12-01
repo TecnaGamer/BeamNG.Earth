@@ -33,6 +33,7 @@ import aeroways
 import dmath
 import mapcells
 import parkedaircraft as pa
+import revisit
 import runwaysnap
 import taxiwaymarks as tm
 
@@ -42,12 +43,13 @@ LINK_M = tm.REACH_M             # m: airport features of two cells this near eac
 MAX_CELLS = 64                  # an airport of more cells than this is not built whole (the tile's own cells: as before)
 CACHE_MAX = 6                   # airports kept (LRU)
 FAIL_RETRY_S = 20.0             # s a failed build (a cell that could not be read) is not tried again
-STATS = {"floods": 0, "builds": 0, "marks": 0, "hits": 0, "failed": 0}
+STATS = {"floods": 0, "builds": 0, "marks": 0, "hits": 0, "failed": 0, "too_big": 0, "unkept": 0}
 _EXT = "_airport_extent"
 _LOCK = threading.RLock()
 _AIRPORTS = collections.OrderedDict()   # airport key (its cells' strings) -> Airport, least recently used first
 _CELL_OF = {}                           # str(cell) -> airport key
 _FAILED = {}                            # str(cell) -> monotonic time of its airport's last failed build
+_TOO_BIG = {}                           # str(cell) -> (runwaysnap.token, stamp): its airport is over MAX_CELLS for that data
 
 
 def extent(feats):
@@ -99,6 +101,11 @@ class _TooBig(Exception):
     pass
 
 
+def _stand_in(feats):
+    """Are the Features a stand-in (the map data's fallback: _bnge_fallback, mapdata.layer_arrays), not the cell's own?"""
+    return feats is not None and getattr(feats, "__dict__", {}).get("_bnge_fallback") is not None
+
+
 class Airport:
     """One airport: cells (its map cells, row-major), feats (their infrastructure Features in that order). scene(), marks()
     and stands_site() are made on first use and kept. Everything a tile reads of the airport is a plain read of these."""
@@ -110,6 +117,9 @@ class Airport:
         self.by_cell = dict(zip(self.cells, feats))
         self.key = tuple(str(c) for c in self.cells)
         self.stamps = {str(c): aeroways.stamp(f) for c, f in zip(self.cells, feats)}
+        # (a stand-in carries its cell's stamp: an airport kept is never one built from a stand-in, and one a tile reads a
+        # stand-in for is not it, of_cells; the 2026-12-01 review of PR #1588)
+        self.stand_in = any(_stand_in(f) for f in feats)
         self.token = runwaysnap.token()
         self._lock = threading.RLock()
         self._scene = False
@@ -117,8 +127,10 @@ class Airport:
         self._stands = None                     # (stands, site) of stands_site, once both were made
 
     def valid_for(self, key, feats):
-        """Is the airport still what the cell `key` (its Features now `feats`) says it is?"""
-        return self.token == runwaysnap.token() and self.stamps.get(str(key)) == aeroways.stamp(feats)
+        """Is the airport still what the cell `key` (its Features now `feats`) says it is? Not where either is a stand-in
+        (the map data's fallback has its cell's stamp)."""
+        return (not self.stand_in and not _stand_in(feats) and self.token == runwaysnap.token()
+                and self.stamps.get(str(key)) == aeroways.stamp(feats))
 
     def scene(self):
         """The taxiwaymarks Scene of the whole airport (None without a way), made once."""
@@ -238,24 +250,49 @@ def of_cells(infra_fn, keys, prefetch=None):
             if k in covered:
                 continue
             ap = _AIRPORTS.get(_CELL_OF.get(str(k)))
-            if ap is not None and not ap.valid_for(k, seeds[k]):
+            if ap is not None and _stand_in(seeds[k]):
+                ap = None                       # (the cell read as a stand-in now: the kept airport is not this tile's)
+            elif ap is not None and not ap.valid_for(k, seeds[k]):
                 _unregister(ap)                 # (another version of the data: the airport is made again)
                 ap = None
             if ap is None:
+                if _TOO_BIG.get(str(k)) == (runwaysnap.token(), aeroways.stamp(seeds[k])) and not _stand_in(seeds[k]):
+                    return None                 # (over MAX_CELLS for this data: the tile's own cells are its final answer)
                 if time.monotonic() - _FAILED.get(str(k), -FAIL_RETRY_S) < FAIL_RETRY_S:
+                    # (still waiting out a failed read: the tile is made of its own cells but is short of the airport's
+                    # others, as at the failure itself; the review of PR #1588: not stored as complete, made again)
+                    revisit.fault()
                     return None
+                faults0 = revisit.thread_faults()
                 try:
                     comp = _flood(k, seeds[k], infra_fn, prefetch)
                     cells = sorted(comp, key=_order)
                     ap = Airport(cells, [comp[c] for c in cells])
-                except Exception as ex:         # (a cell that could not be read, or too big: no airport, nothing kept)
+                except _TooBig as ex:           # (the data's own answer, the same every time: kept with its stamp)
+                    STATS["too_big"] += 1
+                    _TOO_BIG[str(k)] = (runwaysnap.token(), aeroways.stamp(seeds[k]))
+                    if len(_TOO_BIG) > 4096:
+                        _TOO_BIG.clear()
+                    log.debug("airport at %s not built whole: %s", k, ex)
+                    return None
+                except Exception as ex:         # (a cell that could not be read: no airport, nothing kept)
                     STATS["failed"] += 1
                     _FAILED[str(k)] = time.monotonic()
                     if len(_FAILED) > 4096:
                         _FAILED.clear()
+                    revisit.fault()             # (the tile is short of the airport: not stored as complete)
                     log.debug("airport at %s not built whole: %s: %s", k, type(ex).__name__, ex)
                     return None
                 STATS["builds"] += 1
+                if ap.stand_in or revisit.thread_faults() != faults0:
+                    # (built from a stand-in, or a cell read short during the flood: used for this tile, which the fault
+                    # keeps from being stored, never kept for the next one)
+                    STATS["unkept"] += 1
+                    if revisit.thread_faults() == faults0:
+                        revisit.fault()
+                    out.append(ap)
+                    covered.update(ap.cells)
+                    continue
                 _AIRPORTS[ap.key] = ap
                 for c in ap.key:
                     _CELL_OF[c] = ap.key
@@ -275,5 +312,6 @@ def clear():
         _AIRPORTS.clear()
         _CELL_OF.clear()
         _FAILED.clear()
+        _TOO_BIG.clear()
         for k in STATS:
             STATS[k] = 0

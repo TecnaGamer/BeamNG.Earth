@@ -2063,6 +2063,89 @@ class OneSceneAirport(unittest.TestCase):
         self.chunks(md, -3, 0)
         self.assertEqual((airportscene.STATS["builds"], len(airportscene._AIRPORTS)), (1, 1))
 
+    def scoped(self, md, tx, ty):
+        import revisit
+        with revisit.scope() as b:
+            got = self.chunks(md, tx, ty)
+        return got, b.complete
+
+    def clean(self, tiles):
+        """The tiles' chunks from a clean start (nothing kept, fresh Features of the same data)."""
+        airportscene.clear()
+        self.fa, self.fb = self.cell_a(), self.cell_b()
+        self.mark()
+        self.cells = {self.a: self.fa, self.b: self.fb}
+        return {t: self.chunks(self.md(), *t) for t in tiles}
+
+    def mark(self):
+        """The cells' Features carry the map data's own stamp (one release: aeroways.stamp), as mapdata's do."""
+        self.fa.__dict__["_bnge_cell"] = ("cell", str(self.a), "v1")
+        self.fb.__dict__["_bnge_cell"] = ("cell", str(self.b), "v1")
+
+    def test_a_tile_in_the_retry_cooldown_is_not_stored_and_the_recovered_build_matches_a_clean_one(self):
+        """The review of PR #1588: a cooldown hit made the tile of its own cells without a fault, so a road tile built short
+        of the airport's other cells was stored as complete and disagreed with its neighbours along the edge for good."""
+        self.bad = {self.b}
+        md = self.md()
+        got, complete = self.scoped(md, -3, 0)                              # (the flood fails on B)
+        self.assertTrue(got)
+        self.assertFalse(complete, "the failed flood: not stored")
+        got, complete = self.scoped(md, -3, 1)                              # (healthy own cells, within FAIL_RETRY_S)
+        self.assertFalse(complete, "a tile during the cooldown: not stored either")
+        self.assertEqual(airportscene.STATS["failed"], 1, "the cooldown held: no second flood")
+        self.bad = set()
+        with mock.patch.object(airportscene, "FAIL_RETRY_S", 0.0):        # (recovered: the cooldown is over)
+            after = {}
+            for t in ((-3, 0), (-3, 1)):
+                after[t], complete = self.scoped(md, *t)
+                self.assertTrue(complete)
+        self.assertEqual(after, self.clean(list(after)))
+
+    def test_too_big_is_kept_without_a_fault(self):
+        """An airport over MAX_CELLS is the data's own answer: the tile's own cells, stored, not flooded again."""
+        md = self.md()
+        with mock.patch.object(airportscene, "MAX_CELLS", 1):
+            got, complete = self.scoped(md, -3, 0)
+            again, complete2 = self.scoped(md, -3, 0)
+        self.assertTrue(got and complete and complete2)
+        self.assertEqual(got, again)
+        self.assertEqual((airportscene.STATS["too_big"], airportscene.STATS["floods"], len(airportscene._AIRPORTS)), (1, 0, 0))
+
+    def test_an_airport_built_from_a_stand_in_is_not_kept(self):
+        """The review of PR #1588: the map data's fallback for a cell (_bnge_fallback) has the cell's own stamp, so an airport
+        built from it was kept and the next tile took its marks without a fault. Now that tile is not stored, nothing is
+        kept, and once the real cell is back (the same release) the next tile builds the airport again from it."""
+        import time
+        self.mark()
+        real_b = self.fb
+        self.fb = self.cell_b()
+        self.fb.__dict__.update(_bnge_cell=real_b.__dict__["_bnge_cell"], _bnge_fallback=time.monotonic())
+        self.cells[self.b] = self.fb
+        md = self.md()
+        got, complete = self.scoped(md, -3, 0)
+        self.assertTrue(got)
+        self.assertFalse(complete, "built from a stand-in: not stored")
+        self.assertEqual((len(airportscene._AIRPORTS), airportscene.STATS["unkept"]), (0, 1))
+        self.cells[self.b] = self.fb = real_b                                 # (the real cell back, the same release)
+        after, complete = self.scoped(md, -3, 0)
+        self.assertTrue(complete)
+        self.assertEqual(airportscene.STATS["builds"], 2, "made again from the real cell, before anything was written")
+        self.assertEqual(len(airportscene._AIRPORTS), 1)
+        self.assertEqual({(-3, 0): after}, self.clean([(-3, 0)]))
+
+    def test_a_kept_airport_is_not_taken_for_a_tile_that_reads_a_stand_in(self):
+        import time
+        self.mark()
+        md = self.md()
+        first, complete = self.scoped(md, -3, 0)
+        self.assertTrue(complete)
+        stand_in = self.cell_a()
+        stand_in.__dict__.update(_bnge_cell=self.fa.__dict__["_bnge_cell"], _bnge_fallback=time.monotonic())
+        self.cells[self.a] = stand_in
+        _got, complete = self.scoped(md, -3, 1)
+        self.assertFalse(complete)
+        self.assertEqual(airportscene.STATS["hits"], 0, "the kept airport not handed to a tile reading a stand-in")
+
     def test_a_cell_read_again_from_the_same_data_is_the_same_airport_another_version_is_not(self):
         md = self.md()
         stamp = ("14/1/1", "infrastructure", "{}")
@@ -2141,11 +2224,11 @@ if __name__ == "__main__":
     unittest.main()
 
 
-@unittest.skipIf(standpaths._native() is None, "the native module has no sp_build (earthfast older than 670)")
-class StandpathsNative(unittest.TestCase):
-    """standpaths.build in the native module (earthfast's sp_build, standpaths.rs) gives the Python's result to the bit (the
-    user, 2026-11-17: "directly port standpaths.build whole"): rows, spines, lenses, connectors, the trimmed spines, the
-    final straights, on scenes that take every branch."""
+class StandpathsKernel(unittest.TestCase):
+    """standpaths.build (earthfast 678's sp_build, standpaths.rs, its one implementation) on scenes that take every branch
+    (rows, spines, lenses, connectors, the trimmed spines, the final straights) gives the fixed result recorded when the
+    Python it replaced still ran beside it and agreed to the bit (2026-12-01): a digest of every point, role, radius,
+    found run and row."""
     NONE = Lenses.NONE
     L, SPAN = Lenses.L, Lenses.SPAN
 
@@ -2153,18 +2236,29 @@ class StandpathsNative(unittest.TestCase):
         u = np.array([ux, uy], np.float64)
         return (np.array([x, y], np.float64), u / np.hypot(*u), self.L, self.SPAN)
 
+    WANT = {
+        "test_a_row_behind_a_lane_with_neighbours_and_a_slit": "23a12da567942d19ecc3974e",
+        "test_a_row_no_lane_reaches_gets_a_spine_joined_to_the_network": "4295eab9e6aa96b35a1b260b",
+        "test_a_runway_pad_and_a_free_lane_end_on_the_apron": "7f05a2226510a893eecc95e5",
+        "test_a_satellite_ring_round_a_building_and_a_light_stand": "b0e3ed5cbdd70deee9b57a43",
+        "test_nothing": "4f53cda18c2baa0c0354bb5f",
+    }
+
+    @staticmethod
+    def digest(got):
+        import hashlib
+        h = hashlib.sha256()
+        for xy, role, rmin in got[0]:
+            h.update(np.ascontiguousarray(np.asarray(xy, np.float64)).tobytes())
+            h.update(f"|{role}|{float(rmin)!r}|".encode())
+        for f in got[1]:
+            h.update(b"-" if f is None else np.ascontiguousarray(np.asarray(f, np.float64)).tobytes())
+        h.update(repr(got[2]).encode())
+        return h.hexdigest()[:24]
+
     def same(self, *args, **kw):
-        py = standpaths._build_py(*args, **kw)
         rs = standpaths.build(*args, **kw)
-        self.assertEqual(py[2], rs[2])
-        self.assertEqual(len(py[0]), len(rs[0]))
-        for (a, ra, ma), (b, rb, mb) in zip(py[0], rs[0]):
-            self.assertEqual((ra, ma), (rb, mb))
-            self.assertTrue(np.array_equal(np.asarray(a, np.float64), np.asarray(b, np.float64)))
-        for a, b in zip(py[1], rs[1]):
-            self.assertEqual(a is None, b is None)
-            if a is not None:
-                self.assertTrue(np.array_equal(a, b))
+        self.assertEqual(self.digest(rs), self.WANT[self._testMethodName])
         return rs
 
     def lanes(self, *pts, wi=0):

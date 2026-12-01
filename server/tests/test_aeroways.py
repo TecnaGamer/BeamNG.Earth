@@ -552,18 +552,30 @@ class AirfieldGround(unittest.TestCase):
         self.assertIs(sf.photo_airfield(rgb, FRAME, self.ORIGIN, self.ORIGIN, self.SIZE, []), rgb)
 
 
-@unittest.skipIf(getattr(__import__("fast")._ef, "aero_fillets", None) is None, "the native module has no aero_fillets (earthfast older than 671)")
-class FilletsNative(unittest.TestCase):
-    """aeroways._fillets in the native module (earthfast's aero_fillets, aerofillets.rs) gives the Python's rings to the bit (the
-    user, 2026-11-17): ways ending on ways, on a runway, crossing a runway at a vertex, a shallow exit, a bent joined way."""
+class FilletsKernel(unittest.TestCase):
+    """aeroways._fillets (earthfast 678's aero_fillets, aerofillets.rs, its one implementation) gives the fixed rings recorded
+    when the Python it replaced still ran beside it and agreed to the bit (2026-12-01): ways ending on ways, on a runway,
+    crossing a runway at a vertex, a shallow exit, a bent joined way; a one-point line is no line."""
+    WANT = {
+        "test_a_one_point_line_is_no_line": "2:e35ac096c78b6d922ffaa151",
+        "test_a_t_junction_a_crossing_runway_and_a_rapid_exit": "10:67a04299406d089823fb14c3",
+        "test_nothing": "0:e3b0c44298fc1c149afbf4c8",
+        "test_ways_alone_meet_at_their_ends_only": "2:e35ac096c78b6d922ffaa151",
+    }
+
+    @staticmethod
+    def digest(rings):
+        import hashlib
+        h = hashlib.sha256()
+        for r in rings:
+            h.update(np.ascontiguousarray(np.asarray(r, np.float64)).tobytes() + b"|")
+        return f"{len(rings)}:{h.hexdigest()[:24]}"
 
     def same(self, ways, runways):
         ways = [(np.asarray(xy, np.float64), h) for xy, h in ways]
         runways = [(np.asarray(xy, np.float64), h) for xy, h in runways]
-        py, rs = aeroways._fillets_py(ways, runways), aeroways._fillets(ways, runways)
-        self.assertEqual(len(py), len(rs))
-        for a, b in zip(py, rs):
-            self.assertTrue(np.array_equal(a, b))
+        rs = aeroways._fillets(ways, runways)
+        self.assertEqual(self.digest(rs), self.WANT[self._testMethodName])
         return rs
 
     def test_nothing(self):
@@ -581,6 +593,11 @@ class FilletsNative(unittest.TestCase):
     def test_ways_alone_meet_at_their_ends_only(self):
         self.assertTrue(self.same([([(0.0, 0.0), (0.0, 200.0)], 5.25), ([(-200.0, 200.0), (200.0, 200.0)], 7.5),
                                    ([(30.0, 10.0), (30.0, 150.0), (60.0, 170.0)], 5.25)], []) is not None)
+
+    def test_a_one_point_line_is_no_line(self):
+        ways = [([(0.0, 0.0), (0.0, 200.0)], 5.25), ([(-200.0, 200.0), (200.0, 200.0)], 7.5)]
+        got = self.same(ways + [([(5.0, 5.0)], 7.5)], [([(9.0, 9.0)], 22.5)])
+        self.assertEqual(self.digest(got), self.digest(aeroways._fillets([(np.asarray(xy, np.float64), h) for xy, h in ways], [])))
 
 
 def field(apron=True):

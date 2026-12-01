@@ -266,12 +266,17 @@ def _fillet(v, head, half, r, t, joined=None):
 
 
 def _fillets(ways, runways):
-    """_fillets_py (its docstring the spec), in the native module where it has it (earthfast's aero_fillets, aerofillets.rs:
-    the same rings to the bit; a quarter of an airport's cold cost was here, the user, 2026-11-17)."""
+    """The fillets (local metres) where the ways meet other pavement: a way's end on another way's or a runway's
+    centreline (JOIN_TOL_M), and a way's vertex anywhere along it on a runway's (a taxiway mapped across the runway
+    in one piece: the wedge between a shallow crossing and the runway edge, Brisbane's dirt triangles). One fillet for
+    each direction the way leaves in (_fillet). ways, runways: [(xy (n, 2), half width)].
+    In the native module alone (earthfast 678's aero_fillets, aerofillets.rs; a quarter of an airport's cold cost was here,
+    the user, 2026-11-17). A line of one point is no line (_feats_pads never makes one)."""
     import fast
-    native = getattr(fast._ef, "aero_fillets", None) if fast._ef is not None else None
-    if native is None:
-        return _fillets_py(ways, runways)
+    fast.require(678, "taxiway fillets (aero_fillets)")
+    native = fast._ef.aero_fillets
+    ways = [(xy, h) for xy, h in ways if len(xy) >= 2]
+    runways = [(xy, h) for xy, h in runways if len(xy) >= 2]
     if not ways:
         return []
 
@@ -280,47 +285,10 @@ def _fillets(ways, runways):
         pts = np.ascontiguousarray(np.concatenate([xy for xy, _h in lines]) if lines else np.zeros((0, 2)))
         starts = np.r_[0, np.cumsum([len(xy) for xy, _h in lines])].astype(np.int64)
         return pts, np.ascontiguousarray(starts), np.ascontiguousarray(np.array([h for _xy, h in lines], np.float64))
-    if any(len(xy) < 2 for xy, _h in list(ways) + list(runways)):
-        return _fillets_py(ways, runways)          # (a one-point line: the Python's own handling)
     pts, starts = native(*flat(ways), *flat(runways), [JOIN_TOL_M, FILLET_MIN_DEG, FILLET_R_K, FILLET_MAX_K,
                                                        float(FILLET_ARC_N), FILLET_MIN_RUN_M, STRAIGHT_DEG])
     pts = np.asarray(pts)
     return [pts[starts[k]:starts[k + 1]].copy() for k in range(len(starts) - 1)]
-
-
-def _fillets_py(ways, runways):
-    """The fillets (local metres) where the ways meet other pavement: a way's end on another way's or a runway's
-    centreline (JOIN_TOL_M), and a way's vertex anywhere along it on a runway's (a taxiway mapped across the runway
-    in one piece: the wedge between a shallow crossing and the runway edge, Brisbane's dirt triangles). One fillet for
-    each direction the way leaves in (_fillet). ways, runways: [(xy (n, 2), half width)]."""
-    others = ways + runways
-    if not ways:
-        return []
-    segs = np.concatenate([np.stack([xy[:-1], xy[1:]], axis=1) for xy, _ in others])
-    seg_half = np.concatenate([np.full(len(xy) - 1, h) for xy, h in others])
-    seg_owner = np.concatenate([np.full(len(xy) - 1, i) for i, (xy, _) in enumerate(others)])
-    on_runway = seg_owner >= len(ways)
-    out = []
-    for wi, (xy, half) in enumerate(ways):
-        idx = range(len(xy)) if on_runway.any() else (0, len(xy) - 1)
-        for k in idx:
-            end = k in (0, len(xy) - 1)
-            dist = _seg_dist(xy[k], segs)
-            dist[seg_owner == wi] = np.inf          # (not the way itself)
-            if not end:
-                dist[~on_runway] = np.inf           # (inside a way: only where it meets a runway)
-            j = int(np.argmin(dist))
-            if not dist[j] <= JOIN_TOL_M:
-                continue
-            r = float(seg_half[j])
-            if r < half:                            # (a wider way ending on a narrower one: its own end is enough)
-                continue
-            t = segs[j, 1] - segs[j, 0]
-            t = t / max(float(dnp.hypot(*t)), 1e-9)
-            for head in (xy[k:], xy[k::-1]):
-                if len(head) >= 2:
-                    out += _fillet(xy[k], head, half, r, t, others[int(seg_owner[j])][0])
-    return out
 
 
 def snapped(feats):

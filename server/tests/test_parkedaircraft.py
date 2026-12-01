@@ -891,23 +891,40 @@ class LaneStands(unittest.TestCase):
         self.assertEqual(pa._lane_stands(self.scene([[[100.0, -80.0], [100.0, -10.0]]]), []), [])   # (no end in the apron)
 
 
-@unittest.skipIf(pa._PA_PIP is None, "the native module has no pa_pip (earthfast older than 672)")
-class GateKernelsNative(unittest.TestCase):
-    """parkedaircraft's hottest geometry in the native module (earthfast's pa_area, pa_pip, pa_seg_dist, pa_bridge, pagates.rs)
-    gives the Python's results to the bit (the user, 2026-11-17)."""
+class GateKernels(unittest.TestCase):
+    """parkedaircraft's hottest geometry (earthfast 678's pa_area, pa_pip, pa_seg_dist, pa_bridge, pagates.rs, its one
+    implementation): known answers, and digests of random rings and bridges recorded when the Python it replaced still ran
+    beside it and agreed to the bit (2026-12-01)."""
+    WANT = {
+        "area_pip_seg": "cf25da3eb874b18ec2245380",
+        "bridge": "cba9e731c496cae326eb3e0a",
+    }
+
+    def test_known_answers(self):
+        sq = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]])
+        self.assertEqual(pa._area(sq), 100.0)
+        self.assertEqual(pa._pip(sq, np.array([[5.0, 5.0], [15.0, 5.0], [-1.0, 5.0]])).tolist(), [True, False, False])
+        d = pa._seg_dist(np.array([[5.0, -3.0], [13.0, 4.0]]), sq[:1], sq[1:2])
+        self.assertEqual(d.shape, (2, 1))
+        self.assertEqual(d[0, 0], 3.0)
+        self.assertEqual(d[1, 0], 5.0)
 
     def test_area_pip_and_distances(self):
+        import hashlib
+        h = hashlib.sha256()
         rng = np.random.default_rng(7)
         for k in (3, 5, 8, 9, 17, 130, 300):
             ang = np.sort(rng.uniform(0, 2 * np.pi, k))
             ring = np.c_[np.cos(ang), np.sin(ang)] * rng.uniform(20, 300, k)[:, None] + rng.uniform(-1e3, 1e3, 2)
             pts = ring.mean(0) + rng.normal(size=(40, 2)) * 150.0
-            self.assertEqual(pa._area(ring), pa._area_py(ring))
-            self.assertTrue(np.array_equal(pa._pip(ring, pts), pa._pip_py(ring, pts)))
             b = np.roll(ring, -1, axis=0)
-            self.assertTrue(np.array_equal(pa._seg_dist(pts, ring, b), pa._seg_dist_py(pts, ring, b)))
+            h.update(np.float64(pa._area(ring)).tobytes())
+            h.update(np.ascontiguousarray(pa._pip(ring, pts)).tobytes())
+            h.update(np.ascontiguousarray(pa._seg_dist(pts, ring, b), np.float64).tobytes())
+        self.assertEqual(h.hexdigest()[:24], self.WANT["area_pip_seg"])
 
     def test_bridge(self):
+        got = []
         rng = np.random.default_rng(8)
         for _ in range(50):
             small = []
@@ -916,4 +933,7 @@ class GateKernelsNative(unittest.TestCase):
                 small.append((c + rng.normal(size=(5, 2)) * 15.0, 1.0, oi * 3))
             out = rng.normal(size=2)
             out = out / np.hypot(*out)
-            self.assertEqual(pa._bridge(small, 0.5, -0.25, out), pa._bridge_py(small, 0.5, -0.25, out))
+            got.append(pa._bridge(small, 0.5, -0.25, out))
+        self.assertTrue(any(g is not None for g in got) and any(g is None for g in got))
+        import hashlib
+        self.assertEqual(hashlib.sha256(repr(got).encode()).hexdigest()[:24], self.WANT["bridge"])
