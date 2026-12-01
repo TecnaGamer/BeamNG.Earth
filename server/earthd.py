@@ -1560,6 +1560,7 @@ class Server:
         self.roads_need = {}            # ... and what each waits for: "roads" (its roads painted) or "landcover"
         self.seat_tries = {}            # block -> [incomplete-seat builds in a row, last build's start, its end] (_hm_done)
         self.repaint_retry = {}         # block -> (failed repaints in a row, time.monotonic it may be tried again)
+        self.hm_repainting = {}         # block -> repaints under way: its cached revision kept (evict_heightmaps)
         self.seat_input_at = float("-inf")  # (time.monotonic) the latest input a short seat may have lacked (seat_input)
         self.pads_changed_at = 0.0      # (time.monotonic) the last new pad: Connection.pads_refresh waits a little
         self.fast = False               # the player faster than FAST_BASE_V (the latest pose): photos follow blocks
@@ -6298,16 +6299,17 @@ class Server:
     def terrain_cached(self, key):
         return key in self.hm or key in self.hm_inflight
 
-    async def terrain(self, anchor, cx, cy, progress=None, lane=LANE_REQUEST):
+    async def terrain(self, anchor, cx, cy, progress=None, lane=LANE_REQUEST, force=False):
         """Info of the (anchorId, cx, cy) terrain, generating it once (deduplicated). lane: the block
-        process that builds it (LANE_PREFETCH for the prefetch)."""
+        process that builds it (LANE_PREFETCH for the prefetch). force: built again even when cached (repaint_terrain:
+        the cached revision stays for every other caller until the new one replaces it in _hm_done)."""
         key = (anchor.id, cx, cy)
         cached = self.hm.get(key)
         # (a block built with a short deck seat: kept until its retry is due (seat_retry_due), and always for a block
         # the mod asks for, which never waits behind a rebuild in the late pool; the block in use is built again by
         # roads_refresh, tq187)
-        if cached is not None and (cached.get("seatComplete") is not False or lane == LANE_REQUEST
-                                   or not Server.seat_retry_due(self, key, cached)):
+        if cached is not None and not force and (cached.get("seatComplete") is not False or lane == LANE_REQUEST
+                                                 or not Server.seat_retry_due(self, key, cached)):
             self.hm.move_to_end(key)
             return cached
         fut = self.hm_inflight.get(key)
@@ -6410,24 +6412,27 @@ class Server:
         return r is None or (time.monotonic() if now is None else now) >= r[1]
 
     async def repaint_terrain(self, anchor, key):
-        """Finish the cache replacement even if the connection awaiting its refresh disconnects."""
-        old = self.hm.pop(key, None)
+        """Build block key again (roads_refresh / pads_refresh), finishing the cache replacement even if the connection
+        awaiting its refresh disconnects. Its cached revision stays in hm, pinned against eviction, while the new one
+        builds: a request for that centre meanwhile is answered with it at once, not made to wait on the late pool's
+        build (Codex stallfix #8; it was popped first). _hm_done swaps the new one in and retires the old one, whose
+        files a delivery's ticket keeps until the game releases them (BlockFiles)."""
+        pins = self.__dict__.setdefault("hm_repainting", {})
+        pins[key] = pins.get(key, 0) + 1
         try:
-            info = await self.terrain(anchor, key[1], key[2], lane=LANE_PREFETCH)
-        except Exception:
-            if old is not None:
-                self.hm[key] = old
-            raise
-        if old and old.get("ter") != info.get("ter"):
-            self.retire_terrain(block_files(old))
-        return info
+            return await self.terrain(anchor, key[1], key[2], lane=LANE_PREFETCH, force=True)
+        finally:
+            if pins.get(key, 0) > 1:
+                pins[key] -= 1
+            else:
+                pins.pop(key, None)
 
     def evict_heightmaps(self, fresh=None):
         """Keep at most HM_CACHE entries (HM_CACHE_TIER's on a smaller machine; the least recently used go first), never
         deleting the current terrain, the
         last two committed ones, the last two handed to the mod, or `fresh` (the terrain
         just built: a request about to be answered, or the prefetch the mod asks for next)."""
-        keep = set(self.hm_committed) | set(self.hm_sent)
+        keep = set(self.hm_committed) | set(self.hm_sent) | set(getattr(self, "hm_repainting", ()))
         if fresh is not None:
             keep.add(fresh)
         # The first terrain of an anchor no connection has committed yet: anchor_ready

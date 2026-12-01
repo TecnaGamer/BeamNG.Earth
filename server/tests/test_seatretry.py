@@ -236,5 +236,46 @@ class RepaintRetryTest(unittest.TestCase):
             self._run(s, c, earthd.Connection.pads_refresh, s.pads_rebuild, RuntimeError("build failed"), clock)
 
 
+class RepaintKeepsRevisionTest(unittest.TestCase):
+    """A repaint keeps the cached revision, pinned, while the replacement builds: a request for that centre meanwhile is
+    answered with it at once, not made to wait on the late pool's build (Codex stallfix #8)."""
+
+    def test_request_during_repaint_gets_the_old_revision(self):
+        import threading
+        s = _server()
+        old = dict(FULL, ter="old.ter")
+        s.hm[KEY] = old
+        release, calls = threading.Event(), []
+
+        def make(anchor, cx, cy, progress, lane, *a):
+            calls.append(lane)
+            release.wait(5)
+            return dict(FULL, ter="new.ter")
+        s.make_heightmap = make
+        anchor = types.SimpleNamespace(id=KEY[0])
+
+        async def go():
+            repaint = asyncio.ensure_future(s.repaint_terrain(anchor, KEY))
+            while not calls:
+                await asyncio.sleep(0.005)
+            self.assertIn(KEY, s.hm)
+            s.hm_committed, s.hm_sent, s.connections, s.anchors = [], [], set(), {}
+            with patch.object(earthd, "HM_CACHE", 0):
+                earthd.Server.evict_heightmaps(s)          # (pinned while it builds)
+            self.assertIs(s.hm.get(KEY), old)
+            try:
+                got = await asyncio.wait_for(s.terrain(anchor, KEY[1], KEY[2]), 1.0)
+            finally:
+                release.set()
+            new = await repaint
+            return got, new
+        got, new = asyncio.run(go())
+        self.assertIs(got, old)
+        self.assertEqual(new["ter"], "new.ter")
+        self.assertEqual(s.hm[KEY]["ter"], "new.ter")
+        self.assertEqual(calls, [earthd.LANE_PREFETCH])
+        self.assertEqual(s.hm_repainting, {})
+
+
 if __name__ == "__main__":
     unittest.main()
