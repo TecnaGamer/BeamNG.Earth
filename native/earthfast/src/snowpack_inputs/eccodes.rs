@@ -8,7 +8,7 @@ use std::ffi::{c_char, c_double, c_int, c_long, c_void, CStr, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::marker::PhantomData;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 
 type NewHandle = unsafe extern "C" fn(*mut c_void, *const c_void, usize) -> *mut c_void;
@@ -23,6 +23,22 @@ type GetVersion = unsafe extern "C" fn() -> c_long;
 
 const DEFINITION_PATH: &str = "ECCODES_DEFINITION_PATH";
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EccodesLibraryHash {
+    pub path: PathBuf,
+    pub sha256: [u8; 32],
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EccodesSourceHashes {
+    pub library_sha256: [u8; 32],
+    pub definitions_sha256: [u8; 32],
+    /// Linux file-backed executable mappings, excluding the process binary and ecCodes itself.
+    /// Sorted by path. This includes codecs and other shared dependencies of the process,
+    /// even when already loaded before ecCodes. Empty on other operating systems.
+    pub shared_libraries: Vec<EccodesLibraryHash>,
+}
+
 /// Use on one thread in a dedicated builder process. ecCodes uses a process-wide
 /// default context, including the definitions path configured by open.
 pub struct Eccodes {
@@ -33,10 +49,12 @@ pub struct Eccodes {
     set_double: SetDouble,
     get_size: GetSize,
     get_array: GetArray,
-    library_sha256: [u8; 32],
-    definitions_sha256: [u8; 32],
+    hashes: EccodesSourceHashes,
+    definitions_path: PathBuf,
     _single_thread: PhantomData<*const ()>,
     _library: Library,
+    #[cfg(target_os = "linux")]
+    _library_file: File,
 }
 
 impl Eccodes {
@@ -47,6 +65,8 @@ impl Eccodes {
     /// absent, open sets it for the process lifetime. On Unix the caller must ensure
     /// it is safe to mutate the process environment, by calling in a single-threaded
     /// process before starting any other threads.
+    /// On Linux, install codec dependencies on the system loader path. The main
+    /// library is loaded through /proc/self/fd and LD_* overrides are rejected.
     pub unsafe fn open(
         path: &Path,
         api_version: u64,
@@ -60,24 +80,25 @@ impl Eccodes {
         if !path.is_absolute() {
             return Err("ecCodes library path must be absolute".into());
         }
-        let library_sha256 =
-            file_sha256(path).map_err(|e| format!("hashing ecCodes library: {e}"))?;
-        if library_sha256 != expected_library_sha256 {
-            return Err("ecCodes library SHA-256 mismatch".into());
-        }
         if !definitions_path.is_absolute()
             || !env::split_paths(definitions_path).eq([definitions_path.to_path_buf()])
         {
             return Err("ecCodes definitions must be one absolute directory".into());
         }
         let configured = check_environment(definitions_path, env::vars_os())?;
+        let library_file = open_pinned_library(path, expected_library_sha256)?;
         let definitions_sha256 = definitions_sha256(definitions_path)
             .map_err(|e| format!("hashing ecCodes definitions: {e}"))?;
         if !configured {
             // SAFETY: the caller ensures exclusive environment access when configuring ecCodes.
             unsafe { env::set_var(DEFINITION_PATH, definitions_path) };
         }
-        let library = unsafe { Library::new(path) }.map_err(|e| format!("loading ecCodes: {e}"))?;
+        #[cfg(target_os = "linux")]
+        let load_path = library_fd_path(&library_file);
+        #[cfg(not(target_os = "linux"))]
+        let load_path = path;
+        let library =
+            unsafe { Library::new(load_path) }.map_err(|e| format!("loading ecCodes: {e}"))?;
         let version: GetVersion = unsafe { symbol(&library, b"codes_get_api_version\0") }?;
         let actual = unsafe { version() };
         if u64::try_from(actual).ok() != Some(api_version) {
@@ -85,6 +106,11 @@ impl Eccodes {
                 "ecCodes API version {actual}, expected {api_version}"
             ));
         }
+        #[cfg(target_os = "linux")]
+        let shared_libraries = mapped_libraries(&library_file)
+            .map_err(|e| format!("hashing mapped ecCodes dependencies: {e}"))?;
+        #[cfg(not(target_os = "linux"))]
+        let shared_libraries = Vec::new();
         unsafe {
             Ok(Self {
                 new_handle: symbol(&library, b"codes_handle_new_from_message_copy\0")?,
@@ -94,22 +120,39 @@ impl Eccodes {
                 set_double: symbol(&library, b"codes_set_double\0")?,
                 get_size: symbol(&library, b"codes_get_size\0")?,
                 get_array: symbol(&library, b"codes_get_double_array\0")?,
-                library_sha256,
-                definitions_sha256,
+                hashes: EccodesSourceHashes {
+                    library_sha256: expected_library_sha256,
+                    definitions_sha256,
+                    shared_libraries,
+                },
+                definitions_path: definitions_path.to_path_buf(),
                 _single_thread: PhantomData,
                 _library: library,
+                #[cfg(target_os = "linux")]
+                _library_file: library_file,
             })
         }
     }
 
     /// SHA-256 of the library bytes verified before loading, for the manifest sources.
     pub fn library_sha256(&self) -> [u8; 32] {
-        self.library_sha256
+        self.hashes.library_sha256
     }
 
     /// SHA-256 of the pinned definitions tree, for the manifest sources.
     pub fn definitions_sha256(&self) -> [u8; 32] {
-        self.definitions_sha256
+        self.hashes.definitions_sha256
+    }
+
+    /// Capture these hashes in the manifest after calling verify_after.
+    pub fn source_hashes(&self) -> &EccodesSourceHashes {
+        &self.hashes
+    }
+
+    /// Recheck the definitions tree after the final decode, before publishing outputs.
+    /// ecCodes reads definitions lazily.
+    pub fn verify_after(&self) -> Result<(), String> {
+        verify_definitions(&self.definitions_path, self.definitions_sha256())
     }
 
     pub(super) fn decode(
@@ -165,7 +208,7 @@ impl Eccodes {
                 grib.expect(c"productDefinitionTemplateNumber", 0)?;
             }
             grib.expect(c"stepUnits", 1)?;
-            let error = if spec.average {
+            let error = if spec.uses_packing_error() {
                 grib.double(c"packingError")?
             } else {
                 0.0
@@ -235,19 +278,104 @@ fn check_environment(
             || upper.starts_with("GRIBAPI_")
         {
             return Err(format!("ecCodes environment override {name} is forbidden"));
+        } else if upper.starts_with("LD_") {
+            return Err(format!(
+                "dynamic loader environment override {name} is forbidden"
+            ));
         }
     }
     Ok(configured)
 }
 
-fn file_sha256(path: &Path) -> io::Result<[u8; 32]> {
-    if !fs::metadata(path)?.is_file() {
+fn open_pinned_library(path: &Path, expected_sha256: [u8; 32]) -> Result<File, String> {
+    let file = File::open(path).map_err(|e| format!("opening ecCodes library: {e}"))?;
+    let actual = file_sha256(&file).map_err(|e| format!("hashing ecCodes library: {e}"))?;
+    if actual != expected_sha256 {
+        return Err("ecCodes library SHA-256 mismatch".into());
+    }
+    Ok(file)
+}
+
+#[cfg(target_os = "linux")]
+fn library_fd_path(file: &File) -> PathBuf {
+    use std::os::fd::AsRawFd;
+
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
+#[cfg(target_os = "linux")]
+fn mapped_libraries(library: &File) -> io::Result<Vec<EccodesLibraryHash>> {
+    use std::collections::BTreeMap;
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+
+    let library_path = fs::read_link(library_fd_path(library))?;
+    let library_inode = library.metadata()?.ino();
+    let executable_path = fs::read_link("/proc/self/exe")?;
+    let invalid_map =
+        || io::Error::new(io::ErrorKind::InvalidData, "invalid /proc/self/maps entry");
+    let maps = fs::read("/proc/self/maps")?;
+    let mut paths = BTreeMap::new();
+    let mut found_library = false;
+    for line in maps
+        .split(|&byte| byte == b'\n')
+        .filter(|line| !line.is_empty())
+    {
+        let mut fields = line.splitn(6, |&byte| byte == b' ');
+        let [_, permissions, _, _, inode, path] =
+            std::array::from_fn(|_| fields.next().unwrap_or_default());
+        let path = path.trim_ascii_start();
+        if permissions.get(2) != Some(&b'x') || !path.starts_with(b"/") {
+            continue;
+        }
+        let inode = std::str::from_utf8(inode)
+            .ok()
+            .and_then(|inode| inode.parse::<u64>().ok())
+            .ok_or_else(invalid_map)?;
+        let path = Path::new(std::ffi::OsStr::from_bytes(path));
+        if path == library_path && inode == library_inode {
+            found_library = true;
+        } else if path != executable_path
+            && paths
+                .insert(path, inode)
+                .is_some_and(|previous| previous != inode)
+        {
+            return Err(invalid_map());
+        }
+    }
+    if !found_library {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "pinned ecCodes file is not mapped",
+        ));
+    }
+    // Compare the map's path and inode to the opened file before hashing. The
+    // device in maps can differ from st_dev on filesystems such as Btrfs.
+    paths
+        .into_iter()
+        .map(|(path, inode)| {
+            let file = File::open(path)
+                .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+            if file.metadata()?.ino() != inode || fs::read_link(library_fd_path(&file))? != path {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("mapped library changed: {}", path.display()),
+                ));
+            }
+            Ok(EccodesLibraryHash {
+                path: path.to_path_buf(),
+                sha256: file_sha256(&file)?,
+            })
+        })
+        .collect()
+}
+
+fn file_sha256(mut file: &File) -> io::Result<[u8; 32]> {
+    if !file.metadata()?.is_file() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "expected a regular file",
         ));
     }
-    let mut file = File::open(path)?;
     let mut bytes = [0; 16 * 1024];
     let mut hash = Sha256::new();
     loop {
@@ -264,6 +392,15 @@ fn definitions_sha256(path: &Path) -> io::Result<[u8; 32]> {
     hash.update(b"eccodes-definitions-v1\0");
     hash_definitions(path, "", &mut hash)?;
     Ok(hash.finalize().into())
+}
+
+fn verify_definitions(path: &Path, expected_sha256: [u8; 32]) -> Result<(), String> {
+    let actual =
+        definitions_sha256(path).map_err(|e| format!("rehashing ecCodes definitions: {e}"))?;
+    if actual != expected_sha256 {
+        return Err("ecCodes definitions SHA-256 changed during decoding".into());
+    }
+    Ok(())
 }
 
 // Hash sorted UTF-8 names in depth-first order. Each entry contributes a type byte,
@@ -299,7 +436,7 @@ fn hash_definitions(path: &Path, prefix: &str, hash: &mut Sha256) -> io::Result<
         if kind.is_dir() {
             hash_definitions(&entry.path(), &format!("{relative}/"), hash)?;
         } else {
-            hash.update(file_sha256(&entry.path())?);
+            hash.update(file_sha256(&File::open(entry.path())?)?);
         }
     }
     Ok(())
@@ -404,11 +541,33 @@ mod tests {
     fn rejects_unpinned_library_before_loading() {
         let fixture =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("src/snowpack_inputs/fixtures/f001.grib2");
-        // The hash mismatch must be reported before trying to load this GRIB file.
-        let error = unsafe { Eccodes::open(&fixture, 24600, [0; 32], Path::new("")) }
-            .err()
-            .unwrap();
+        let error = open_pinned_library(&fixture, [0; 32]).unwrap_err();
         assert_eq!(error, "ecCodes library SHA-256 mismatch");
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[test]
+    fn fd_loading_survives_path_replacement_and_records_mapped_libraries() {
+        let executable = File::open("/proc/self/exe").unwrap();
+        let before = mapped_libraries(&executable).unwrap();
+        let index = before
+            .iter()
+            .position(|dependency| dependency.path.file_name().unwrap() == "libc.so.6")
+            .unwrap();
+        let dependency = &before[index];
+        let root = env::temp_dir().join(format!("j2a-eccodes-loader-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("library.so");
+        std::os::unix::fs::symlink(&dependency.path, &path).unwrap();
+        let file = open_pinned_library(&path, dependency.sha256).unwrap();
+        fs::remove_file(&path).unwrap();
+        fs::write(&path, b"replacement").unwrap();
+        let library = unsafe { Library::new(library_fd_path(&file)) }.unwrap();
+        let after = mapped_libraries(&file).unwrap();
+        assert_eq!(after[..index], before[..index]);
+        assert_eq!(after[index..], before[index + 1..]);
+        drop(library);
+        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
@@ -426,6 +585,9 @@ mod tests {
             "ECCODES_GRIB_JPEG",
             "GRIB_DEFINITION_PATH",
             "GRIBAPI_SAMPLES_PATH",
+            "LD_LIBRARY_PATH",
+            "LD_PRELOAD",
+            "LD_AUDIT",
         ] {
             assert!(check(name, "".into()).is_err());
         }
@@ -441,16 +603,17 @@ mod tests {
         fs::write(&parameter, b"parameters\n").unwrap();
         fs::write(root.join("boot.def"), b"definitions\n").unwrap();
         let digest = definitions_sha256(&root).unwrap();
+        verify_definitions(&root, digest).unwrap();
         let expected = "7cc8e2bfb261a779dc2683ebf566ee755571bdd51202c355e3bdffe4b8dc2fdc";
         assert_eq!(
             format!("{:x}", sha2::digest::Output::<Sha256>::from(digest)),
             expected
         );
         fs::rename(&parameter, sub.join("other.def")).unwrap();
-        assert_ne!(definitions_sha256(&root).unwrap(), digest);
+        assert!(verify_definitions(&root, digest).is_err());
         fs::rename(sub.join("other.def"), &parameter).unwrap();
         fs::write(parameter, b"changed\n").unwrap();
-        assert_ne!(definitions_sha256(&root).unwrap(), digest);
+        assert!(verify_definitions(&root, digest).is_err());
         #[cfg(unix)]
         {
             std::os::unix::fs::symlink("boot.def", root.join("alias.def")).unwrap();
