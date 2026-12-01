@@ -113,7 +113,7 @@ def release_identity(metadata, dem_sha256):
         "dem": {"snapshot_sha256": dem_sha256, "elevation_id": dem.ELEVATION_ID,
                 "decoded_version": dem.DECODED_VERSION, "mirror_gen": dem.MIRROR_GEN,
                 "use_mirror": dem.MIRROR_MB > 0, "mirror_zstd": dem.MIRROR_ZSTD,
-                "cdn_release": dem.MT_CDN_RELEASE, "polar_source": polardem.SOURCE,
+                "cdn_release": dem.mtrelease.MT_CDN_RELEASE, "polar_source": polardem.SOURCE,
                 "hrdem": dem.HRDEM, "hrdem_near": dem.HRDEM_NEAR, "lidarbc": dem.LIDARBC,
                 "fine_zoom": dem.FINE_ZOOM, "hkdtm": dem.hkdtmmod.ON},
     }
