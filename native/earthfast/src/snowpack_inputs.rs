@@ -75,7 +75,8 @@ use sha2::{Digest, Sha256};
 
 /// Version of the input adapter behavior recorded in the builder's carry header.
 /// 4: a bitmap-missing GFS SNOD at a sea point reads as 0 mm instead of failing the point.
-pub const ADAPTER_VERSION: u32 = 4;
+/// 5: a recovered PRATE/DSWRF hour short by under half an output step reads as 0.
+pub const ADAPTER_VERSION: u32 = 5;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Method {

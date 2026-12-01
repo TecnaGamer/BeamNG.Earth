@@ -436,8 +436,12 @@ impl GfsHour {
                 ),
                 (snow::F_RH, humidity.values[i], humidity.error),
                 (snow::F_CLOUD, cloud.values[i], cloud.error),
-                (snow::F_PRECIP, hourly_mean(precip, i)? * 3600.0, 0.0),
-                (snow::F_SW, hourly_mean(sun, i)?, 0.0),
+                (
+                    snow::F_PRECIP,
+                    hourly_mean(precip, i, PRECIP_KERNEL)? * 3600.0,
+                    0.0,
+                ),
+                (snow::F_SW, hourly_mean(sun, i, SUN_KERNEL)?, 0.0),
             ];
             let mut fields = [MISSING; NF];
             // TW and SNOWWE are absent: snow.rs estimates wet bulb and phases the precipitation.
@@ -475,7 +479,18 @@ impl GfsHour {
     }
 }
 
-fn hourly_mean((current, before, hours): (&Plane, Option<&Plane>, u8), i: usize) -> Option<f64> {
+/// Kernel units per native unit of each recovered hourly mean: 0.01 mm per kg m-2 s-1 held
+/// for an hour, and 1 W/m2 per W/m2.
+const PRECIP_KERNEL: f64 = 3600.0 * snowpack::F_SCALE[snow::F_PRECIP];
+const SUN_KERNEL: f64 = snowpack::F_SCALE[snow::F_SW];
+
+/// Recover the mean over (lead-1, lead] from the interval means ending at lead and lead-1.
+/// `kernel` converts the native unit to kernel units (PRECIP_KERNEL or SUN_KERNEL).
+fn hourly_mean(
+    (current, before, hours): (&Plane, Option<&Plane>, u8),
+    i: usize,
+    kernel: f64,
+) -> Option<f64> {
     let value = current.values[i];
     if !value.is_finite() || value < 0.0 {
         return None;
@@ -488,10 +503,21 @@ fn hourly_mean((current, before, hours): (&Plane, Option<&Plane>, u8), i: usize)
     let before_weight = f64::from(hours - 1);
     let value_hour = value * now_weight - previous * before_weight;
     let error = current.error * now_weight + before.error * before_weight;
-    if !previous.is_finite() || previous < 0.0 || !value_hour.is_finite() || value_hour < -error {
+    // A negative recovered hour reads as 0 if the cancellation is within the combined GRIB
+    // packing error, or if it is under half an output step: it rounds (half away from zero) to 0
+    // in kernel units, so 0.5 W/m2 or 0.005 mm itself is still rejected. GFS lead-to-lead means
+    // are inconsistent beyond the packing error. In the 2026-12-01 00Z f002-f006 replay, every
+    // recovered DSWRF hour was short by at most 0.04 * (h - 1) W/m2 and PRATE by 0.005 mm/h.
+    // These shortfalls occur at dry/dark points. Larger negatives are still rejected.
+    let within_error = value_hour >= -error;
+    let rounds_to_zero = (value_hour * kernel).round() == 0.0;
+    if !previous.is_finite()
+        || previous < 0.0
+        || !value_hour.is_finite()
+        || !(within_error || rounds_to_zero)
+    {
         return None;
     }
-    // A cancellation smaller than the combined GRIB packing error can occur at dry/dark transitions.
     Some(value_hour.max(0.0))
 }
 
