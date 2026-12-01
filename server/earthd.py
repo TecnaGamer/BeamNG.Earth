@@ -2162,8 +2162,9 @@ class Server:
         """The names of Mapterhorn's regional archives the place (lat, lon) needs that this pinned session cannot read
         (dem.unreadable_at: what the start's choice asks of its own place, tq205b), logged once each; [] in an endpoint
         session and while unknown. A place a pinned session reaches after its start (another pick in the level select,
-        a teleport, a long drive): its roads stay provisional there until the next start, which is then an endpoint
-        session. Never raises; no network (the list and the binding already in memory, a few small files)."""
+        a teleport, a long drive): its roads stay provisional there for the whole run (tq205c: the mode is never changed
+        in a run, no restart is asked), until a start whose start place is there. Never raises; no network (the list
+        and the binding in memory, else the start's copies on disk: run on ui_pool, never on the loop)."""
         try:
             names = demmod.unreadable_at(self.dem, lat, lon)
         except Exception as e:
@@ -2174,9 +2175,10 @@ class Server:
         if new:
             seen.update(new)
             log.warning("elevation: %.5f, %.5f needs Mapterhorn's regional archive%s %s, which this session cannot read "
-                        "(no bound copy): roads and ground stay provisional there. The session's elevation source is "
-                        "chosen once at the server's start, by its start place: restart the world server at this "
-                        "place and it reads the tile endpoint for the whole session", lat, lon,
+                        "(no bound copy): roads and ground stay provisional there for this session. The session's "
+                        "elevation source is chosen once at the server's start, by its start place (the level "
+                        "select's place, else where the car was last): a start at this place reads the tile endpoint "
+                        "for the whole session", lat, lon,
                         "s" if len(new) > 1 else "", ", ".join(new))
         return names
 
@@ -10948,7 +10950,13 @@ class Connection:
         anchor = self.s.new_anchor(lat, lon)
         anchor.ramp = teleport
         if teleport:
-            Server.unbound_place(self.s, lat, lon)   # (a log line only: the session's mode is its start's, tq205b)
+            # (a log line only, on a thread: it may read the start's file list from disk; the mode is the start's)
+            pool = getattr(self.s, "ui_pool", None)
+            if pool is not None:
+                try:
+                    pool.submit(Server.unbound_place, self.s, lat, lon)
+                except RuntimeError:        # (the pool shut down: the server is closing)
+                    pass
         self.preparing_aid = anchor.id
         if msg.get("purpose") != "view" and snow is not None and snow.pack is not None:
             await snow.prepare_pack(self, lat, lon)

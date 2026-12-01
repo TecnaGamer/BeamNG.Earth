@@ -756,10 +756,20 @@ class StartPlaceTest(unittest.TestCase):
             self.assertFalse(revisit.endpoint_session())
             reader = demmod.Dem(self.root, fetcher=FakeFetcher())
             self.assertIsNotNone(reader.archives)
-            self.assertEqual(demmod.unreadable_at(reader, *BREZICE), [])    # (nothing read yet: unknown, no network)
+            # (nothing read in this process yet, as the parent: the start's copies on disk answer, no network;
+            # Codex r205c P1: the warning no longer needs the parent's memo)
+            self.assertEqual(demmod.unreadable_at(reader, *BREZICE), ["6-34-22.pmtiles"])
             self.assertIsNotNone(reader._archive_items())
             reader.archives.bindings()
             self.assertEqual(demmod.unreadable_at(reader, *BREZICE), ["6-34-22.pmtiles"])
+            self.assertEqual(demmod.unreadable_at(reader, 40.0, -67.0), [])     # (a bound place: nothing to warn of)
+        # (no file list and no binding on disk, nothing in memory: unknown, no warning, no network)
+        with tempfile.TemporaryDirectory() as empty, mock.patch.dict(os.environ), \
+                mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]), \
+                mock.patch.dict(demmod._coverage, index=None, archives=None, doc=None, at=-1e18, failed=False):
+            os.environ.pop(revisit.ENDPOINT_ENV, None)
+            reader = demmod.Dem(empty, fetcher=FakeFetcher())
+            self.assertEqual(demmod.unreadable_at(reader, *BREZICE), [])
             self.assertFalse(revisit.endpoint_session())
             self.assertEqual(revisit.switches_key(), key)
 

@@ -315,13 +315,20 @@ def start_endpoint_session(cache_dir, fetcher, offline=False, start=None):
 
 def unreadable_at(reader, lat, lon):
     """The archives (names) the place (lat, lon) needs that Dem reader's pinned session cannot read: start_tiles of it,
-    mtarchive.unreadable by the file list and the binding this process holds already (no network: [] while either is
-    not read yet, and in an endpoint session, which has no archives)."""
+    mtarchive.unreadable by the file list and the binding this process holds, else (not read in this process yet: the
+    parent builds nothing itself, Codex tq205b r205c P1) the copies the start left on disk (start_archive_items and
+    start_bindings offline: no network). [] while either is not to be had, and in an endpoint session, which has no
+    archives. A log line's question only (earthd Server.unbound_place, on a worker thread): it moves no mode and no
+    key."""
     arcs = reader.archives
     if arcs is None:
         return []
     items = _coverage.get("archives") if _coverage.get("release") == reader.release else None
     bindings = arcs._bind["doc"]
+    if not items:
+        items = start_archive_items(reader.cache_dir, None, offline=True)
+    if not bindings:
+        bindings = mtarchive.start_bindings(reader.cache_dir, None, offline=True)
     if not items or not bindings:
         return []
     return mtarchive.unreadable(reader.cache_dir, items, bindings, start_tiles(lat, lon))
