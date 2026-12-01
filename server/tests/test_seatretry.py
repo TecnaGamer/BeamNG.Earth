@@ -188,9 +188,9 @@ class RepaintRetryTest(unittest.TestCase):
 
     def _run(self, s, c, refresh, marks, error, clock):
 
-        async def fail(anchor, key):
+        async def fail(anchor, cx, cy, **kw):      # (the build fails: the server's repaint task gives the mark back)
             raise error
-        s.repaint_terrain = fail
+        s.terrain = fail
         marks.add(KEY)
         spawned = []
         c.spawn = spawned.append
@@ -213,9 +213,9 @@ class RepaintRetryTest(unittest.TestCase):
             asyncio.run(spawned.pop())
         self.assertLessEqual(s.repaint_retry[KEY][1] - clock.t, earthd.REPAINT_RETRY_MAX_S)
 
-        async def ok(anchor, key):
+        async def ok(anchor, cx, cy, **kw):
             return dict(FULL)
-        s.repaint_terrain = ok
+        s.terrain = ok
         clock.t = s.repaint_retry[KEY][1]
         refresh(c, KEY[0])
         asyncio.run(spawned.pop())
@@ -234,6 +234,79 @@ class RepaintRetryTest(unittest.TestCase):
         with _clocked(clock), patch.object(earthd, "PADS_REFRESH_IN_USE", True):
             s, c, _ = self._setup(clock)
             self._run(s, c, earthd.Connection.pads_refresh, s.pads_rebuild, RuntimeError("build failed"), clock)
+
+    def test_disconnect_keeps_the_mark(self):
+        """Round 2 #7: the connection's waiter cancelled (a disconnect) while the shielded repaint builds; its later
+        failure still gives the mark back and starts the cooldown (the server's task finalizes it)."""
+        clock = Clock()
+        with _clocked(clock):
+            s, c, spawned = self._setup(clock)
+            s.roads_need[KEY] = "roads"
+            s.roads_rebuild.add(KEY)
+
+            async def go():
+                gate = asyncio.Event()
+
+                async def slow(anchor, cx, cy, **kw):
+                    await gate.wait()
+                    raise RuntimeError("build failed")
+                s.terrain = slow
+                earthd.Connection.roads_refresh(c, KEY[0])
+                waiter = asyncio.ensure_future(spawned.pop())
+                await asyncio.sleep(0.01)
+                waiter.cancel()                         # (the connection gone)
+                await asyncio.sleep(0.01)
+                gate.set()
+                for _ in range(5):
+                    await asyncio.sleep(0.01)
+            asyncio.run(go())
+            self.assertIn(KEY, s.roads_rebuild)
+            self.assertEqual(s.repaint_retry[KEY][0], 1)
+
+    def test_roads_and_pads_one_repaint(self):
+        """Round 2 #13: a pads refresh while the roads' repaint of the block builds leaves its mark for after it; one
+        failure backs off once, and a success is sent once."""
+        clock = Clock()
+        with _clocked(clock), patch.object(earthd, "PADS_REFRESH_IN_USE", True):
+            for fails in (True, False):
+                s, c, spawned = self._setup(clock)
+                s.roads_need[KEY] = "roads"
+                s.roads_rebuild.add(KEY)
+                s.pads_rebuild.add(KEY)
+                sent = []
+                c.send = sent.append
+
+                async def go():
+                    gate = asyncio.Event()
+
+                    async def slow(anchor, cx, cy, **kw):
+                        await gate.wait()
+                        if fails:
+                            raise RuntimeError("build failed")
+                        return dict(FULL)
+                    s.terrain = slow
+                    earthd.Connection.roads_refresh(c, KEY[0])
+                    earthd.Connection.pads_refresh(c, KEY[0])
+                    self.assertEqual(len(spawned), 1)
+                    self.assertIn(KEY, s.pads_rebuild)      # (left for after it)
+                    task = asyncio.ensure_future(spawned.pop())
+                    await asyncio.sleep(0.01)
+                    gate.set()
+                    await task
+                asyncio.run(go())
+                if fails:
+                    self.assertEqual(s.repaint_retry[KEY][0], 1)
+                    self.assertIn(KEY, s.roads_rebuild)
+                else:
+                    self.assertEqual(len(sent), 1)
+
+    def test_failure_of_a_dropped_block_keeps_nothing(self):
+        """Round 2 #14: a late failure for a block no longer cached records no retry state and no mark."""
+        s = _server()
+        marks = set()
+        earthd.Server.repaint_failed(s, KEY, marks)
+        self.assertEqual(getattr(s, "repaint_retry", {}), {})
+        self.assertEqual(marks, set())
 
 
 class RepaintKeepsRevisionTest(unittest.TestCase):
@@ -275,6 +348,32 @@ class RepaintKeepsRevisionTest(unittest.TestCase):
         self.assertEqual(s.hm[KEY]["ter"], "new.ter")
         self.assertEqual(calls, [earthd.LANE_PREFETCH])
         self.assertEqual(s.hm_repainting, {})
+
+    def test_request_delivers_the_revision_cached_at_delivery(self):
+        """Round 2 #8: a request that captured the old revision, which a repaint then swapped out (its files retired),
+        is answered with the cached one at delivery, in the step that claims its files."""
+        s = _server()
+        old, new = dict(FULL, ter="old.ter"), dict(FULL, ter="new.ter")
+        s.hm[KEY] = old
+        anchor = types.SimpleNamespace(id=KEY[0], swap_gate=None)
+
+        async def terrain(anchor, cx, cy, **kw):
+            async def later():
+                await asyncio.sleep(0)
+                s.hm[KEY] = new                 # (_hm_done of the repaint, before the request resumes)
+            asyncio.ensure_future(later())
+            return old
+        s.terrain = terrain
+        got = []
+        ef = types.SimpleNamespace(terrain_start=lambda c, m, n, l: (KEY[0], anchor, KEY[1], KEY[2]),
+                                   provisional_eligible=lambda *a: False,
+                                   terrain_ready=lambda c, req, aid, k, info, *a: got.append(info),
+                                   terrain_failed=lambda *a: got.append(None))
+        c = types.SimpleNamespace(s=s, terrain_wait=0)
+        c.provisional_follow = lambda *a: earthd.Connection.provisional_follow(c, *a)
+        with patch.object(earthd.fast, "_ef", ef), patch.object(earthd.fast, "require", lambda *a: None):
+            asyncio.run(earthd.Connection.prepare_terrain(c, {"requestId": 1}))
+        self.assertEqual(got, [new])
 
 
 if __name__ == "__main__":
