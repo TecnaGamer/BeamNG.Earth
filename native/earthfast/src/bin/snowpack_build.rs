@@ -123,6 +123,13 @@ mod snowobs;
 #[allow(dead_code)]
 #[path = "../snowpack.rs"]
 mod snowpack;
+// snowpack.rs's reader calls (py, J5) step the road state through these two
+#[allow(dead_code)]
+#[path = "../roadstate.rs"]
+mod roadstate;
+#[allow(dead_code)]
+#[path = "../snowroad.rs"]
+mod snowroad;
 
 #[cfg(feature = "snowpack-assemble")]
 #[allow(dead_code, unused_imports)]

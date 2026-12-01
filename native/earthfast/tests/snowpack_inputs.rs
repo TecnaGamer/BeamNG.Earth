@@ -14,6 +14,10 @@ mod snowfield;
 mod snowobs;
 #[path = "../src/snowpack.rs"]
 mod snowpack;
+#[path = "../src/roadstate.rs"]
+mod roadstate;
+#[path = "../src/snowroad.rs"]
+mod snowroad;
 #[path = "../src/snowpack_inputs.rs"]
 mod snowpack_inputs;
 
