@@ -83,7 +83,14 @@ intel_tex_2 = "=0.5.0"
 ispc_rt = "=2.0.4"
 num_cpus = "=1.17.0"
 
+[[bin]]
+name = "snowground_build"
+path = "src/bin/snowground_build.rs"
+required-features = ["snowground-build"]
+
 [features]
+# Offline DEM release tool, built separately from the shipped server module.
+snowground-build = []
 # Compatibility with builds that explicitly selected this feature before version 668.
 radio = []
 
