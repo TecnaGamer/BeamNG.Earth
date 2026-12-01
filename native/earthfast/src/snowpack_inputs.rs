@@ -43,7 +43,8 @@
 //! Source cycles are UTC YYYYMMDDHH and dates are YYYYMMDD. The caller derives both
 //! local hour and local month from the valid hour with pinned tzdata. GfsCell adds
 //! an is_sea flag to the forcing; None signals a rejected cell. Report the per-lead
-//! failure counts, including sea-only failures. Use ADAPTER_VERSION in the carry header.
+//! failure counts, including sea-only failures and the sea_snod_zero_points fill count
+//! (open-water SNOD is bitmap-missing and reads as 0 mm). Use ADAPTER_VERSION in the carry header.
 //! After the last decode, call Eccodes::verify_after and include Eccodes::source_hashes
 //! in the manifest sources.
 //!
@@ -80,7 +81,8 @@ pub use observations::{
 use sha2::{Digest, Sha256};
 
 /// Version of the input adapter behavior recorded in the builder's carry header.
-pub const ADAPTER_VERSION: u32 = 3;
+/// 4: a bitmap-missing GFS SNOD at a sea point reads as 0 mm instead of failing the point.
+pub const ADAPTER_VERSION: u32 = 4;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Method {
