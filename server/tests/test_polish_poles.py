@@ -84,9 +84,12 @@ class PolishPolesTest(unittest.TestCase):
     def test_survey_point_without_a_line(self):
         frame = geodesy.EnuFrame(51.4141825, 15.615475)
         md = SimpleNamespace(cell=lambda *a, **kw: SimpleNamespace(layers={}))
-        with patch("roads.tile_bbox", return_value=(-10., -10., 10., 10.)):
+        import roads
+        with patch("roads.tile_bbox", return_value=(-10., -10., 10., 10.)), \
+                patch.object(roads, "cells_of_tile", wraps=roads.cells_of_tile) as cells:
             props, wires = [], []
             powerlines.tile_lines(frame, 0, 0, md, lambda la, lo: np.zeros_like(la), props, wires)
+        cells.assert_called_once_with(frame, 0, 0, margin=powerlines.MAX_SPAN_M / 4)
         self.assertEqual([(r[0], r[1], r[2]) for r in props], [("pylon", 0., 0.)])
         self.assertEqual(wires, [])
 

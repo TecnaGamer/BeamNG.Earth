@@ -497,7 +497,6 @@ def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance, remote_clear):
     """tile_lines' layout, into props / wires (fresh lists: tile_lines adds them on success)."""
     import roads
     box = roads.tile_bbox(tx, ty)
-    extent = polishpoles.bounds(frame, box, polishpoles.LIVE_MARGIN)
     cells = roads.cells_of_tile(frame, tx, ty, margin=MAX_SPAN_M / 4)
     lines, poles, seen = [], [], set()
     plan, memo = {}, {}             # (BNE_POWER_YARDS: each line ring's runs to lay out; the classes' support cells)
@@ -550,8 +549,11 @@ def _tile_lines(frame, tx, ty, md, elev, props, wires, clearance, remote_clear):
         subs = _substations(frame, cells, md)
     fast.require(496, "power_line_layout")
     evidence = None
+    # Standalone poles only need the tile plus the 8 m matching radius for each survey tier.
+    margin = polishpoles.LIVE_MARGIN if lines or poles else 32.
+    extent = polishpoles.bounds(frame, box, margin)
     if extent:
-        extra = set(roads.cells_of_tile(frame, tx, ty, margin=NEAR_M + 10.)) - set(cells)
+        extra = set(roads.cells_of_tile(frame, tx, ty, margin=NEAR_M + 10.)) - set(cells) if lines or poles else ()
         support_layers = layers.copy()
         for key in sorted(extra, key=str):
             layer = md.cell(key, layers=("infrastructure",), kind="demand").layers.get("infrastructure")

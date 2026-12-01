@@ -161,14 +161,19 @@ class Supports:
 
     def nearest(self, lon, lat, radius):
         x, y, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
+        return self._nearest_xy(x, y, radius)
+
+    def _nearest_xy(self, x, y, radius):
+        radius2 = radius * radius
         col, row = math.floor(x/10), math.floor(y/10)
         best = None
         for i in range(col-1, col+2):
             for j in range(row-1, row+2):
                 for key in self.buckets.get((i, j), ()):
                     px, py, _ = self.points[key]
-                    dist = (px-x)**2 + (py-y)**2
-                    if dist <= radius**2 and (best is None or (dist, key) < best):
+                    dx, dy = px - x, py - y
+                    dist = dx * dx + dy * dy
+                    if dist <= radius2 and (best is None or (dist, key) < best):
                         best = dist, key
         return best[1] if best else None
 
@@ -182,13 +187,14 @@ class Supports:
                 if at_position(self.frame, east[i], north[i]):
                     excluded.add((east[i], north[i]))
                 continue
-            key = self.nearest(lon, lat, 8.)
+            px, py, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
+            key = self._nearest_xy(px, py, 8.)
             if key is not None:
                 x, y, tower = self.points[key]
-                px, py, _ = self.frame.geodetic_to_enu(lat, lon, 0.)
+                dx, dy = px - x, py - y
                 # A low-voltage pole belongs to mappedpoles unless that stage defers
                 # to a high-line vertex (its MATCH_M).
-                if tower or key in self.survey or (px-x)**2 + (py-y)**2 <= 1.5**2:
+                if tower or key in self.survey or dx * dx + dy * dy <= 1.5 * 1.5:
                     east[i], north[i] = x, y
                     confirmed[x, y] = key
                     self.standalone.add(key)
