@@ -477,6 +477,18 @@ def new_endpoint_session_value():
     return "s" + os.urandom(12).hex()
 
 
+def mint_endpoint_token():
+    """An explicit plain on ENDPOINT_ENV (BNE_MT_ENDPOINT=on) made this start's own token, as an auto-detected session's
+    (new_endpoint_session_value): its keys session-local too, never another start's namespace (tq187 review round 2
+    #4). A token value (a worker's, inherited) and off are kept. The server's start, before any key is made. Returns
+    whether it changed."""
+    v = os.environ.get(ENDPOINT_ENV, "").strip().lower()
+    if _ENDPOINT_TOKEN.fullmatch(v) or v not in ON_VALUES:
+        return False
+    os.environ[ENDPOINT_ENV] = new_endpoint_session_value()
+    return True
+
+
 def _endpoint_state():
     with _endpoint_lock:
         if not _endpoint:

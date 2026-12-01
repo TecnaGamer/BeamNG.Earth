@@ -136,6 +136,24 @@ class SessionLocalTest(unittest.TestCase):
             self.assertNotEqual(x, z)
         self.assertEqual(ka, self.keys(a))          # (one start's processes agree)
 
+    def test_explicit_on_mints_this_starts_token(self):
+        """Round 2 #4: BNE_MT_ENDPOINT=on given by hand is per start too; a worker's inherited token is kept."""
+        firsts = []
+        for _ in range(2):
+            with mock.patch.dict(os.environ, {revisit.ENDPOINT_ENV: "on"}):
+                self.assertTrue(revisit.mint_endpoint_token())
+                v = os.environ[revisit.ENDPOINT_ENV]
+                self.assertRegex(v, revisit._ENDPOINT_TOKEN)
+                self.assertFalse(revisit.mint_endpoint_token())     # (the token kept: one start, one namespace)
+                self.assertEqual(os.environ[revisit.ENDPOINT_ENV], v)
+                firsts.append(v)
+        self.assertNotEqual(*firsts)
+        with mock.patch.dict(os.environ, {revisit.ENDPOINT_ENV: "off"}):
+            self.assertFalse(revisit.mint_endpoint_token())
+        import inspect
+        import earthd
+        self.assertIn("revisitmod.mint_endpoint_token()", inspect.getsource(earthd))
+
 
 class ShortHeightsTest(unittest.TestCase):
     """tq187 review #2 / #3: what is derived from short heights (a stand-in's faults) is never kept."""

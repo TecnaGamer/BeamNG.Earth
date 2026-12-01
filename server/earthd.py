@@ -13724,6 +13724,8 @@ def run(ap, args):
             os.environ[revisitmod.ENDPOINT_ENV] = revisitmod.new_endpoint_session_value()  # (session-local keys)
             log.info("elevation: no binding of Mapterhorn's regional archives: an endpoint session (the live tile "
                      "endpoint's heights are complete, everything built is kept under keys of its own)")
+    elif revisitmod.mint_endpoint_token():     # (BNE_MT_ENDPOINT=on given: per start too, round 2 #4)
+        log.info("elevation: endpoint session asked for: keys of this start's own")
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)
         import cdn as cdnmod
         try:
