@@ -119,10 +119,13 @@ def _under_then_over():
 
 
 def test_a_contradiction_is_named_not_eased():
+    # (the solve names where, the test side's search what contradicts: no player waits for the search, #210)
     _net, _sm, _lw, pr = _pose(_under_then_over())
     with pytest.raises(solve.NotSolved) as e:
         solve.solve(pr)
-    msg = str(e.value)
+    assert "the area has no answer" in str(e.value) and "\n" not in str(e.value), str(e.value)
+    named = solve.conflict(pr)
+    msg = "\n".join(named)
     assert "clearance" in msg and "mid deck" in msg and ("lo deck" in msg or "hi deck" in msg), msg
 
 
@@ -131,10 +134,15 @@ def test_a_contradiction_is_named_by_what_lies_round_it():
     # conflict first, and names only what contradicts)
     far = [m._replace(line=m.line + np.array([5000.0, 5000.0])) for m in _grid_with_bridges()]
     _net, _sm, _lw, pr = _pose(_under_then_over() + far)
-    with pytest.raises(solve.NotSolved) as e:
+    with pytest.raises(solve.NotSolved):
         solve.solve(pr)
-    named = str(e.value).split("\n")[1:]
+    named = solve.conflict(pr)
     assert named and all("mid deck" in ln or "lo deck" in ln or "hi deck" in ln for ln in named), named
+
+
+def test_a_problem_with_an_answer_has_no_conflict():
+    _net, _sm, _lw, pr = _pose(_grid_with_bridges())
+    assert solve.conflict(pr) == []
 
 
 def _hilly(xy):

@@ -69,8 +69,21 @@ def failure(run, name):
             if not ln.startswith("  "):
                 break
             got.append(ln)
-        out.append((side, got))
+        out.append((side, got + conflict(run, name, side)))
     return out
+
+
+CONFLICT_LINES = 24         # lines of a stopped side's conflict.log shown (earth_eval.name_conflict: what contradicts)
+
+
+def conflict(run, name, side):
+    """The lines of a side's conflict.log (earth_eval.name_conflict: what contradicts in the 3D block it stopped at, as
+    server/evals/block_conflict.py names it; Earth's own error names only where), [] without one."""
+    try:
+        with open(os.path.join(run, name, side, "conflict.log"), encoding="utf-8", errors="replace") as f:
+            return f.read().splitlines()[:CONFLICT_LINES]
+    except OSError:
+        return []
 
 
 def cell(b, a):

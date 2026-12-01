@@ -15,7 +15,8 @@ each block's height there read off that block's piece of the same feature and mo
 NEAR_M. Two cells, and two blocks across a seam, give a point one height. Each piece then has what each side's band is
 narrowed by (narrow (k, 2): left, right of its own direction), the band less what fits there at those heights
 (shoulders.narrowing, #161)."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+import itertools
 import logging
 import threading
 import time
@@ -50,6 +51,7 @@ class Block:
     seconds: float
     diagnostics: dict
     decks: list = ()
+    index: dict = field(default_factory=dict, repr=False, compare=False)     # (fid, mode): _Segments, made once (z_at)
 
 
 def touches(line, lo, hi):
@@ -93,15 +95,16 @@ def solve_block(planner, bx, by):
         return _solve_block(planner, bx, by)
 
 
-def _solve_block(planner, bx, by):
-    t0 = time.perf_counter()
+def _posed(planner, bx, by):
+    """(core lo, core hi, members, network, samples, problem, its block (solve.block_of; None: no run in the core)) of
+    block (bx, by); members [] (and the rest None) where there are none."""
     c0 = np.array([bx, by], np.float64) * BLOCK_M
     c1 = c0 + BLOCK_M
     reach = RAMP_M + MARGIN_M
     box = (c0 - reach - READ_PAD_M, c1 + reach + READ_PAD_M)
     ms = members_in(planner, *box)
     if not ms:
-        return Block((c0, c1), {}, time.perf_counter() - t0, {"members": 0})
+        return c0, c1, ms, None, None, None, None
     t1 = time.perf_counter()
     net = network.build(ms, _linenet.Network(), box)
     if time.perf_counter() - t1 > BUILD_SLOW_S:
@@ -110,11 +113,55 @@ def _solve_block(planner, bx, by):
     sm = samples.sample(net, layers.order(net))
     g = ground.smooth(sm, ground.read(ground.planner_elev(planner), sm))
     pr = problem.pose(net, sm, laws.lay(net, sm, g))
-    b = solve.block_of(pr, sm, c0, c1, reach)
+    return c0, c1, ms, net, sm, pr, solve.block_of(pr, sm, c0, c1, reach)
+
+
+def where(planner, bx, by):
+    """Block (bx, by) as a NotSolved names it: the block, its region and the place of its core's centre (lat, lon), the
+    general area a player is in for the test and eval side to search (conflict, server/evals/block_conflict.py)."""
+    c = (np.array([bx, by], np.float64) + 0.5) * BLOCK_M
+    la, lo, _ = planner.frame.enu_to_geodetic(np.array([c[0]]), np.array([c[1]]), 0.0)
+    return "block (%d, %d) of region (%d, %d) at %.5f, %.5f" % (bx, by, int(planner.region[0]), int(planner.region[1]),
+                                                                float(np.ravel(la)[0]), float(np.ravel(lo)[0]))
+
+
+_WHERE_RE = None
+
+
+def where_of(text):
+    """[(region (rx, ry), block (bx, by), (lat, lon))] of every block a text (a NotSolved, a log) names as where() does,
+    each once, in order."""
+    global _WHERE_RE
+    import re
+    if _WHERE_RE is None:
+        _WHERE_RE = re.compile(r"block \((-?\d+), (-?\d+)\) of region \((-?\d+), (-?\d+)\) at (-?[\d.]+), (-?[\d.]+)")
+    out = []
+    for m in _WHERE_RE.finditer(text):
+        got = ((int(m[3]), int(m[4])), (int(m[1]), int(m[2])), (float(m[5]), float(m[6])))
+        if got not in out:
+            out.append(got)
+    return out
+
+
+def conflict(planner, bx, by):
+    """What contradicts in block (bx, by) when it has no answer (solve.conflict: each law and clearance by its place and
+    its paths; [] when it has one). The test and eval side's search: it solves the block many times, minutes on a city's
+    block, so no player waits for it (#210)."""
+    import roads as _roads
+    with _roads.map_only():
+        _c0, _c1, _ms, _net, _sm, pr, b = _posed(planner, bx, by)
+    return [] if b is None else solve.conflict(pr, b)
+
+
+def _solve_block(planner, bx, by):
+    t0 = time.perf_counter()
+    c0, c1, ms, net, sm, pr, b = _posed(planner, bx, by)
+    if not ms:
+        return Block((c0, c1), {}, time.perf_counter() - t0, {"members": 0})
     z = np.full(len(sm), np.nan)
     d = {}
     if b is not None:
-        zb, d, _s = solve.solve_block(pr, b)
+        zb, d, _s = solve.solve_block(pr, b, where(planner, bx, by))
         z[b.idx] = zb
     prof = outputs.profiles(net, sm, z)
     dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
@@ -197,28 +244,54 @@ def _kept(got):
     return got
 
 
+class _Segments:
+    """A block's piece of one feature and mode, indexed once (z_at): its segments a (m, 2), ab, za, zb (m,), each one's
+    direction, and a tree of their midpoints. A cell's every point was measured against every segment of its road's
+    piece in every block it reaches: 12.8 million distances for one cell at Compiègne, 0.9 s each time a process asked,
+    the far tiles' largest cost (#206). Searched within NEAR_M plus the longest half segment of their midpoints, a point
+    meets only the segments that can lie within NEAR_M of it."""
+
+    def __init__(self, a, b, za, zb):
+        from scipy.spatial import cKDTree
+        self.a, self.za, self.zb = a, za, zb
+        self.ab = b - a
+        self.L2 = np.maximum((self.ab * self.ab).sum(1), 1e-12)
+        self.u = self.ab / np.sqrt(self.L2)[:, None]
+        self.tree = cKDTree(0.5 * (a + b))
+        self.r = NEAR_M + 0.5 * float(np.sqrt(self.L2).max())
+
+
+def _segments_of(blk, key):
+    got = blk.index.get(key)
+    if got is None:
+        got = blk.index.setdefault(key, _Segments(*blk.prof[key]))
+    return got
+
+
 def z_at(blk, fid, mode, pts, tan):
     """The height of block blk's piece of (fid, mode) at the points pts (n, 2) whose line runs along tan (n, 2): its
-    segment nearest each within NEAR_M running the same way; NaN where none is."""
+    segment nearest each within NEAR_M running the same way (of those as near, the first); NaN where none is."""
     out = np.full(len(pts), np.nan)
-    got = blk.prof.get((fid, mode))
-    if got is None or not len(pts):
+    if (fid, mode) not in blk.prof or not len(pts):
         return out
-    a, b, za, zb = got
-    ab = b - a
-    L2 = np.maximum((ab * ab).sum(1), 1e-12)
-    u = ab / np.sqrt(L2)[:, None]
-    for c0 in range(0, len(pts), 256):
-        q = pts[c0:c0 + 256, None, :]
-        t = np.clip(((q - a) * ab).sum(2) / L2, 0.0, 1.0)
-        d = np.hypot(*(a + t[..., None] * ab - q).transpose(2, 0, 1))
-        same = np.abs(tan[c0:c0 + 256] @ u.T) >= DIR_COS
-        d = np.where(same, d, np.inf)
-        j = np.argmin(d, axis=1)
-        r = np.arange(len(j))
-        ok = d[r, j] <= NEAR_M
-        zz = za[j] + (zb[j] - za[j]) * t[r, j]
-        out[c0:c0 + len(j)] = np.where(ok, zz, np.nan)
+    sg = _segments_of(blk, (fid, mode))
+    near = sg.tree.query_ball_point(pts, sg.r)
+    cnt = np.fromiter(map(len, near), np.int64, len(near))
+    if not cnt.any():
+        return out
+    qi = np.repeat(np.arange(len(pts)), cnt)
+    j = np.fromiter(itertools.chain.from_iterable(near), np.int64, int(cnt.sum()))
+    q, a, ab = pts[qi], sg.a[j], sg.ab[j]
+    t = np.clip(((q - a) * ab).sum(1) / sg.L2[j], 0.0, 1.0)
+    d = np.hypot(*(a + t[:, None] * ab - q).T)
+    ok = (np.abs((tan[qi] * sg.u[j]).sum(1)) >= DIR_COS) & (d <= NEAR_M)
+    qi, j, t, d = qi[ok], j[ok], t[ok], d[ok]
+    if not len(qi):
+        return out
+    order = np.lexsort((j, d, qi))
+    first = order[np.r_[True, qi[order][1:] != qi[order][:-1]]]
+    jj = j[first]
+    out[qi[first]] = sg.za[jj] + (sg.zb[jj] - sg.za[jj]) * t[first]
     return out
 
 
@@ -322,7 +395,10 @@ def cell_profiles(planner, home):
         fid, mode = outputs.fid_of(m), outputs.MODE[m.kind]
         tan = _tangents(xy)
         num, den = np.zeros(len(xy)), np.zeros(len(xy))
+        lo, hi = xy.min(0), xy.max(0)
         for blk in got.values():
+            if (hi <= np.asarray(blk.core[0]) - RAMP_M).any() or (lo >= np.asarray(blk.core[1]) + RAMP_M).any():
+                continue            # (its weight is 0 at every point: blend_weight)
             w = solve.blend_weight(xy, blk.core, RAMP_M)
             if not (w > 0).any():
                 continue

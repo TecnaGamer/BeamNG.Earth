@@ -24,7 +24,9 @@ These apply to every change.
 - **The data is read right; the laws are never eased.** When a block has no answer, the cause is how the input was built from the map, until shown otherwise. The user: "no special cases this isn't that complicated we just need to be careful with how data is processed" (#117).
 - **Contradictions are reported, never relaxed.** No penalty in place of a hard law, no clearance dropped because it does not fit, no retry with looser laws (#119).
 - **No special cases.** No rule keyed on a place, a way id, a road name or a single tag combination seen at one site. A rule says what a kind of map data means, and holds everywhere.
-- **No fallbacks, no alternatives, no switches, no second path.** One solve. If it has no answer, it stops and names the contradiction. The user: "I specifically asked no alternatives and no fallbacks" (#119).
+- **No fallbacks, no alternatives, no switches, no second path.** One solve. If it has no answer, it stops and names where: the block, its region and its place (#210). The user: "I specifically asked no alternatives and no fallbacks" (#119).
+  - The contradiction itself is searched on the test and eval side, never where a player waits for the ground: `grade3d.region.conflict`, `server/evals/block_conflict.py`, a drivability site's failure and the eval's `conflict.log`. The search solves the block again and again: a Boston block's ground waited 4 min for it, against 30 s for its neighbour's whole solve (#206). The user: "log the general problem area the player is in the error, and we search the problem on our test/eval side" (#210).
+  - A block has one owner: the first process to claim it solves it, and every other process waits for its answer (#210).
 - **No duplicate or prototype files** in the repository, and no work kept in side folders. Changes go in place, in a worktree, through a pull request.
 - **Every rule is measured** before it merges:
   - on the failing blocks (their irreducible core, `core_classify`);

@@ -817,10 +817,14 @@ class PlanCache:
         return True
 
     def block_claim(self, tag, bx, by):
-        """As claim, for a 3D block: waited for as long as its solver lives and works (live_s), never solved twice
-        side by side."""
-        return xproc.once(self._block_path(tag, bx, by) + ".lock", lambda: self.block_load(tag, bx, by), WAIT_S,
-                          live_s=LIVE_WAIT_S, live_note=f"3D block ({bx}, {by}) of {tag}")
+        """As claim, for a 3D block, which has one owner: the first process to claim it solves it, every other waits
+        for its answer as long as the owner lives (xproc.once: never a budget, whatever the owner's urgency, as an
+        interchange's solution). A dead owner's lock is taken over (break_dead), a hung one's when it goes stale
+        (STALE_S). The owner waits for nothing a block's waiter holds (a block's solve reads map cells and elevation),
+        so no circle of waits closes. A waiter that gave up after WAIT_S, or would not wait for a less urgent holder,
+        solved the block again beside it: 14 of 233 solves at Compiègne, 17 % of the solving (#206, #210)."""
+        return xproc.once(self._block_path(tag, bx, by) + ".lock", lambda: self.block_load(tag, bx, by), math.inf,
+                          patient=True, live_note=f"3D block ({bx}, {by}) of {tag}")
 
     def block_release(self, tag, bx, by):
         xproc.release(self._block_path(tag, bx, by) + ".lock")
