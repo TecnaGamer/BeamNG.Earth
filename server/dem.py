@@ -11,7 +11,9 @@ assembled from AWS tiles of the same footprint and resampled to 512 px.
 
 The pinned class12 map identifies global surface-model tiles (G). At z12 those tiles have their buildings and
 small tree stands taken out using eight neighbours as context. Tiles with possible national DTM coverage
-receive hole filling. Beyond z12, the deepest available Mapterhorn ancestor supplies any missing finer tiles.
+receive hole filling. Class 0 and releases without a map use z13 probes to choose the treatment of a z12 tile.
+At lower zooms, the z12 centre tile determines whether to fill holes. Beyond z12, the deepest available Mapterhorn
+ancestor supplies any missing finer tiles.
 Dem.ground_filter = False keeps the raw tiles and the usual AWS fallback (tests, comparisons).
 
 Mapterhorn raw tiles and misses live in dem/mapterhorn/<release>/, and decoded tiles in
@@ -254,21 +256,16 @@ def _class12_decoded():
 
 
 @lru_cache(maxsize=1)
-def _source_metadata():
-    return (
-        hashlib.sha256(_class12_bytes()).hexdigest(),
-        hashlib.sha256(Path(__file__).with_name("elevation_sources.json").read_bytes()).hexdigest(),
-    )
+def _class12_sha():
+    return hashlib.sha256(_class12_bytes()).hexdigest()
 
 
 @lru_cache(maxsize=32)
 def _source_cache_id(release, packs):
-    class_sha, registry_sha = _source_metadata()
     inputs = (
         "mt-packs" if packs else "mt-endpoint",
         release,                     # immutable pack and checksum-bound archive namespace
-        class_sha if release == CLASS12_RELEASE else None,
-        registry_sha,
+        _class12_sha() if release == CLASS12_RELEASE else None,
         GROUND_MARGIN,
         dsmground.WINDOW_M, dsmground.THRESHOLD_M, dsmground.SLOPE_K, dsmground.MAX_CUT_M,
         dsmground.RELIEF_M, dsmground.RELIEF_OPEN_M, dsmground.RELIEF_HILLS_M, dsmground.RELIEF_FLAT_M,

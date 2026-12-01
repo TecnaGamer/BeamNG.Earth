@@ -875,13 +875,28 @@ class LidarProbeTest(_Quiet):
         self.assertLess(saved_new, saved_old)
 
 class Class12Test(unittest.TestCase):
-    def test_z12_ground_uses_classes_without_z13_probes(self):
+    def test_bundled_class_map_matches_default_release(self):
+        self.assertEqual(demmod.CLASS12_RELEASE, demmod.mtrelease.MT_RELEASE)
+
+    def test_source_key_tracks_only_the_applicable_class_map_sha(self):
+        cache_id = demmod._source_cache_id
+        self.addCleanup(cache_id.cache_clear)
+        pinned, alternate = demmod.CLASS12_RELEASE, "0.0.14"
+        pinned_id, alternate_id = cache_id(pinned, True), cache_id(alternate, True)
+        cache_id.cache_clear()
+        with mock.patch.object(demmod, "_class12_sha", return_value="f" * 64) as sha:
+            self.assertEqual(cache_id(alternate, True), alternate_id)
+            sha.assert_not_called()
+            self.assertNotEqual(cache_id(pinned, True), pinned_id)
+
+    def test_known_classes_skip_z13_probes(self):
         cases = {
             (12, 2322, 1255): "holes",       # Riga
             (12, 3420, 1764): "holes",       # Taichung
             (12, 920, 1822): "ground",       # Mexico City
-            (12, 0, 0): "holes",             # no class evidence
             (12, 2, 0): "holes",             # synthetic D below
+            (11, 1161, 627): "holes",        # centre tile near Riga (P)
+            (11, 460, 911): "raw",           # centre tile near Mexico City (G)
             (13, 1840, 3644): "holes",       # deeper archive remains hole-filled
         }
         with tempfile.TemporaryDirectory() as root, mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", None):
@@ -900,12 +915,46 @@ class Class12Test(unittest.TestCase):
                         got = dem._make_tile0(key)
                         if expected == "ground":
                             self.assertEqual(got, "ground")
+                        elif expected == "raw":
+                            self.assertIs(got, data)
                         else:
                             filled = demmod.fill_holes(data, demmod.hole_px(key[0], key[2]))
                             self.assertEqual(got.tobytes(), filled.tobytes())
                 ground.assert_called_once()
                 dem.ground_filter = False
                 self.assertIs(dem._make_tile0((12, 920, 1822)), data)
+
+    def test_class_zero_or_missing_map_uses_legacy_probe(self):
+        cases = {
+            (12, 796, 882): (796, 882),       # class 0 at 71°N
+            (11, 398, 441): (797, 883),       # class 0 at the z12 centre
+        }
+        data = np.full((512, 512), 100, np.float32)
+        data[200, 200] = 0
+        with tempfile.TemporaryDirectory() as root:
+            for release in (demmod.CLASS12_RELEASE, "0.0.14"):
+                with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", release):
+                    dem = demmod.Dem(root, fetcher=FakeFetcher())
+                self.assertEqual(dem._class12 is not None, release == demmod.CLASS12_RELEASE)
+                for key, centre in cases.items():
+                    for has_lidar in (True, False):
+                        with (self.subTest(release=release, key=key, has_lidar=has_lidar),
+                              mock.patch.object(dem, "_download", return_value=b"fixture"),
+                              mock.patch.object(dem, "_decode", return_value=data),
+                              mock.patch.object(dem, "_lidar", return_value=has_lidar) as probe,
+                              mock.patch.object(dem, "_ground12", return_value="ground") as ground):
+                            got = dem._make_tile0(key)
+                            probe.assert_called_once_with(*centre)
+                            if has_lidar:
+                                filled = demmod.fill_holes(data, demmod.hole_px(key[0], key[2]))
+                                np.testing.assert_array_equal(got, filled)
+                                ground.assert_not_called()
+                            elif key[0] == 12:
+                                self.assertEqual(got, "ground")
+                                ground.assert_called_once_with(*centre, data)
+                            else:
+                                self.assertIs(got, data)
+                                ground.assert_not_called()
 
     def test_decoder_rejects_invalid_frame(self):
         with self.assertRaises(ValueError):

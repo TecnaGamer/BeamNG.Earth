@@ -834,15 +834,19 @@ class RoadZ:
         os.replace(tmp, p)
         return True
 
+    def lidar_root(self):
+        """The answer-file root keyed by the DEM used for lidar datum fitting."""
+        if not self.dir:
+            return None
+        import dem
+        return os.path.join(self.dir, f"dem{dem.ELEVATION_ID}-{dem.DECODED_VERSION}-{dem.source_cache_id()}")
+
     def _path(self, src, key, network=True):
         """The cell's answer file of source src (None: not kept). A German cell's measured decks (dedom.py, through the
         "lidar" source) are kept under their build's folder (dedom.identity). Lidar measurements also include the
         elevation identity used for the datum fit. network false: None until the dedecks manifest is decided."""
         import roads
-        root = self.dir
-        if src == "lidar" and root:
-            import dem
-            root = os.path.join(root, f"dem{dem.ELEVATION_ID}-{dem.DECODED_VERSION}-{dem.source_cache_id()}")
+        root = self.lidar_root() if src == "lidar" else self.dir
         if src == "lidar" and DE_ON:
             la, lo = key.center()
             if dedom.service_at(la, lo) is not None:

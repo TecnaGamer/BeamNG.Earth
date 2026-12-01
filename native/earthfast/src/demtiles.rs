@@ -257,19 +257,28 @@ fn dem_source<'py>(
             if !reader.getattr("ground_filter")?.is_truthy()? {
                 return Ok(a);
             }
-            if z == global && class12_at(reader, x, y)? == CLASS_G {
-                return reader.call_method1("_ground12", (x, y, a));
-            }
-            if z < global {
+            let fill = if z > global {
+                true
+            } else {
                 let shift = global - z;
                 let half = (1i64 << shift) / 2;
-                let class = class12_at(reader, (x << shift) + half, (y << shift) + half)?;
-                if !matches!(class, CLASS_D | CLASS_P) {
-                    return Ok(a);
+                let (cx, cy) = ((x << shift) + half, (y << shift) + half);
+                match class12_at(reader, cx, cy)? {
+                    CLASS_D | CLASS_P => true,
+                    CLASS_G => false,
+                    // Class 0 (also returned when the map is unavailable) defers to the legacy probe.
+                    _ => reader.call_method1("_lidar", (cx, cy))?.is_truthy()?,
                 }
+            };
+            if fill {
+                let rounds = module.call_method1("hole_px", (z, y))?;
+                return module.call_method1("fill_holes", (a, rounds));
             }
-            let rounds = module.call_method1("hole_px", (z, y))?;
-            return module.call_method1("fill_holes", (a, rounds));
+            return if z == global {
+                reader.call_method1("_ground12", (x, y, a))
+            } else {
+                Ok(a)
+            };
         }
         Ok(_) => None,
         Err(e) if e.matches(py, &err)? => {
