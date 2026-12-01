@@ -51,6 +51,21 @@ def _clocked(clock):
     return patch.object(earthd, "time", fake)
 
 
+class BackoffTableTest(unittest.TestCase):
+    """The backoffs are exact whole seconds (integer shifts, no pow: test_determinism's no-platform-maths rule), with the
+    growth (x4 a seat build, x2 a repaint) and caps they had."""
+
+    def test_seat_retry_table(self):
+        got = [earthd.seat_retry_s(n) for n in (0, 1, 2, 3, 4, 5, 6, 50, 10 ** 9)]
+        self.assertEqual(got, [3, 3, 12, 48, 192, 600, 600, 600, 600])
+        self.assertTrue(all(type(w) is int for w in got))
+
+    def test_repaint_retry_table(self):
+        got = [earthd.repaint_retry_s(n) for n in (0, 1, 2, 3, 4, 5, 6, 50, 10 ** 9)]
+        self.assertEqual(got, [5, 5, 10, 20, 40, 80, 120, 120, 120])
+        self.assertTrue(all(type(w) is int for w in got))
+
+
 class SeatRetryTest(unittest.TestCase):
     def test_backoff_grows_capped_and_resets_when_complete(self):
         s, clock = _server(), Clock()

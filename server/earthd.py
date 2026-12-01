@@ -702,24 +702,30 @@ WARM_SPLIT = os.environ.get("BNE_WARM_SPLIT", "on") != "off"     # (Server.warm_
 PLAN_ELSEWHERE_S = 120.0    # s a cell's plans are waited for from there before they are made here after all
 LANE_REQUEST, LANE_PREFETCH = 0, 1     # Server.block_pools: the blocks the mod asks for / the prefetch
 # A block whose deck seat was built from stand-in inputs (seatComplete False) is built again later (Server._hm_done,
-# Connection.roads_refresh): SEAT_RETRY_S after the first such build, SEAT_RETRY_GROWTH times longer after each further
-# one, at most SEAT_RETRY_MAX_S; sooner (SEAT_INPUT_MIN_S after the last build) once a new input is in (Server.seat_input).
-# tq187: retried every 3 s for good, one block was built 23 times in 30 min, each queued 38-72 s in the late pool
-# ahead of the next block the mod asked for. Scheduling only: what a build makes does not depend on it.
-SEAT_RETRY_S = 3.0
-SEAT_RETRY_GROWTH = 4
-SEAT_RETRY_MAX_S = 600.0
+# Connection.roads_refresh): SEAT_RETRY_S after the first such build, 2 ** SEAT_RETRY_SHIFT (4) times longer after each
+# further one, at most SEAT_RETRY_MAX_S; sooner (SEAT_INPUT_MIN_S after the last build) once a new input is in
+# (Server.seat_input). tq187: retried every 3 s for good, one block was built 23 times in 30 min, each queued 38-72 s in
+# the late pool ahead of the next block the mod asked for. Scheduling only: what a build makes does not depend on it.
+# Whole seconds and integer shifts (no pow: the project's no-platform-maths rule, test_determinism).
+SEAT_RETRY_S = 3
+SEAT_RETRY_SHIFT = 2
+SEAT_RETRY_MAX_S = 600
 SEAT_INPUT_MIN_S = 30.0
 # a repaint of the block in use (Connection.roads_refresh / pads_refresh) that failed or was abandoned: its mark back, asked
 # again after REPAINT_RETRY_S, doubling to REPAINT_RETRY_MAX_S (Server.repaint_failed; Codex stallfix #7: the old short
 # revision stayed for good)
-REPAINT_RETRY_S = 5.0
-REPAINT_RETRY_MAX_S = 120.0
+REPAINT_RETRY_S = 5           # (whole seconds, doubled by an integer shift: repaint_retry_s)
+REPAINT_RETRY_MAX_S = 120
 
 
 def seat_retry_s(n):
-    """s before a block whose deck seat was short n builds in a row is built again (Server._hm_done)."""
-    return min(SEAT_RETRY_MAX_S, SEAT_RETRY_S * SEAT_RETRY_GROWTH ** min(max(int(n), 1) - 1, 16))
+    """s (an int) before a block whose deck seat was short n builds in a row is built again (Server._hm_done)."""
+    return min(SEAT_RETRY_MAX_S, SEAT_RETRY_S << (SEAT_RETRY_SHIFT * min(max(int(n), 1) - 1, 16)))
+
+
+def repaint_retry_s(n):
+    """s (an int) before a repaint that failed n times in a row is asked again (Server.repaint_failed)."""
+    return min(REPAINT_RETRY_MAX_S, REPAINT_RETRY_S << min(max(int(n), 1) - 1, 16))
 
 
 FAR_SPARE_THREADS = 32      # far threads beyond the far workers (Server.tile_pool; compute sharing v1's helper slots before)
@@ -6404,7 +6410,7 @@ class Server:
             return
         retry = self.__dict__.setdefault("repaint_retry", {})
         n = retry[key][0] + 1 if key in retry else 1
-        retry[key] = (n, time.monotonic() + min(REPAINT_RETRY_S * 2 ** min(n - 1, 16), REPAINT_RETRY_MAX_S))
+        retry[key] = (n, time.monotonic() + repaint_retry_s(n))
         if marks is not None:
             marks.add(key)
 
