@@ -64,6 +64,8 @@ pub use gfs::{
 pub use observations::{
     fetch_gibs_tile, gibs_clear_day, ims_url, read_ims, ClearDay, GibsKey, GibsTile, ImsWindow,
 };
+#[cfg(feature = "snowpack-assemble")]
+pub use observations::read_ims_raster;
 
 use sha2::{Digest, Sha256};
 
@@ -126,6 +128,11 @@ pub struct Response {
 /// verify the manifest's content hashes.
 pub trait Transport {
     fn send(&mut self, request: &Request) -> Result<Response, String>;
+
+    /// A live implementation with its own shared lane, or a frozen replay.
+    fn handles_gibs_pacing(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

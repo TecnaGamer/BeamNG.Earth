@@ -95,12 +95,22 @@ name = "snowpack_inputs"
 path = "tests/snowpack_inputs.rs"
 required-features = ["snowpack-inputs"]
 
+[[bin]]
+name = "snowpack_build"
+path = "src/bin/snowpack_build.rs"
+required-features = ["snowpack-build"]
+
 [features]
 # Offline DEM release tool, built separately from the shipped server module.
 snowground-build = []
 # Offline input adapters. The default server build excludes this module and ecCodes.
 snowpack-inputs = []
 snowpack-eccodes = ["snowpack-inputs", "dep:libloading"]
+# The snow pack builder (bin/snowpack_build.rs: kernel state, settling, carry, validation); offline, no network code.
+snowpack-build = []
+# The assembler and its public-source HTTPS transport are only wired into the builder bin.
+snowpack-assemble = ["snowpack-build", "snowpack-eccodes"]
+snowpack-live = ["snowpack-assemble"]
 # Compatibility with builds that explicitly selected this feature before version 668.
 radio = []
 

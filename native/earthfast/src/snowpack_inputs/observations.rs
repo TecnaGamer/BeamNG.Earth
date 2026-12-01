@@ -41,6 +41,28 @@ pub fn read_ims(
     windows: &[(usize, usize, usize, usize)],
     log: &mut impl FnMut(InputSize),
 ) -> Result<Vec<ImsWindow>, String> {
+    read_ims_windows(file_day, gz, windows, IMS_BYTES_MAX, log)
+}
+
+/// The global assembler reads each daily raster once and visits its J3 pixels in shard order.
+#[cfg(feature = "snowpack-assemble")]
+pub fn read_ims_raster(
+    file_day: u32,
+    gz: &[u8],
+    log: &mut impl FnMut(InputSize),
+) -> Result<ImsWindow, String> {
+    let n = snowobs::IMS_N;
+    let mut windows = read_ims_windows(file_day, gz, &[(0, n - 1, 0, n - 1)], n * n, log)?;
+    windows.pop().ok_or_else(|| "missing IMS raster".into())
+}
+
+fn read_ims_windows(
+    file_day: u32,
+    gz: &[u8],
+    windows: &[(usize, usize, usize, usize)],
+    max_pixels: usize,
+    log: &mut impl FnMut(InputSize),
+) -> Result<Vec<ImsWindow>, String> {
     let url = ims_url(file_day)?;
     if gz.len() > IMS_BYTES_MAX {
         return Err("IMS gzip exceeds byte cap".into());
@@ -51,7 +73,7 @@ pub fn read_ims(
             return Err("invalid IMS window".into());
         }
         total += (r1 - r0 + 1) * (c1 - c0 + 1);
-        if total > IMS_BYTES_MAX {
+        if total > max_pixels {
             return Err("IMS windows exceed pixel cap".into());
         }
     }
@@ -139,7 +161,9 @@ pub fn fetch_gibs_tile(
     log: &mut impl FnMut(InputSize),
 ) -> Result<Option<GibsTile>, String> {
     let request = Request::get(key.url()?, TILE_BYTES_MAX);
-    let response = {
+    let response = if http.handles_gibs_pacing() {
+        request.send(http)?
+    } else {
         let _lane = GIBS_LANE.lock().map_err(|_| "GIBS request lane poisoned")?;
         let response = request.send(http);
         std::thread::sleep(GIBS_GAP);
