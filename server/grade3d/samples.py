@@ -188,10 +188,60 @@ def _stretches(sm, pid, a, b):
     return comp[inv[:m]]
 
 
+def _merging(sm, a, b, stretch):
+    """{stretch: [(sample, sample)]}: the stretches (_stretches' of the pairs a, b) that run into a join of their two
+    paths, with those joins (flat samples): a join's two samples are one place, so they are a pair of the stretch they
+    end."""
+    n = len(sm.s)
+    key = a.astype(np.int64) * n + b
+    o = np.argsort(key, kind="stable")
+    ks = key[o]
+    out = {}
+    for pa, ia, pb, ib in sm.joins:
+        if pa == pb:
+            continue
+        ja = int(sm.off[pa]) + int(ia) % int(sm.off[pa + 1] - sm.off[pa])
+        jb = int(sm.off[pb]) + int(ib) % int(sm.off[pb + 1] - sm.off[pb])
+        for x, y in ((ja, jb), (jb, ja)):
+            k = int(np.searchsorted(ks, x * n + y))
+            if k < len(ks) and int(ks[k]) == x * n + y:
+                got = out.setdefault(int(stretch[o[k]]), [])
+                if (ja, jb) not in got:
+                    got.append((ja, jb))
+                break
+    return out
+
+
+def _merges(network, sm, pid, reach, lay, ka, kb, joins):
+    """Whether the pair of samples ka and kb (Layer lay, a clearance), on a stretch that runs into the joins [(sample,
+    sample)] of its two paths, is the one merging into the other there: from one of those joins its structures' own
+    paths (a deck's, a tunnel's) climb less than the clearance to the pair, each at its grade (reach.climb), the road on
+    the ground it joins standing where it is. With no structure in the pair, never."""
+    kind = [network.members[int(sm.member[k])].kind for k in (ka, kb)]
+    sides = [k for k, kd in zip((ka, kb), kind) if kd in _gsh.STRUCTURES]
+    if not sides:
+        return False
+    for ja, jb in joins:
+        at = {int(pid[ja]): ja, int(pid[jb]): jb}
+        if sum(reach.climb(int(pid[k]), float(sm.s[k]), float(sm.s[at[int(pid[k])]])) for k in sides) < lay.need:
+            return True
+    return False
+
+
 def volumes(network, sm, reach):
     """[(path a, sample a, path b, sample b, Layer)]: where two paths' volumes at two levels intersect in plan (the
     module doc), each sample with the other path's nearest, the Layer that of their members there (reach:
     layers.Reach(network)).
+
+    A road does not pass under or over the carriageway it merges into ("merge"). To join a road its line runs into
+    that road's width, at a shallow angle for tens of metres, and where the map has it a tunnel or a deck up to their
+    node the pairs of that stretch asked it clear under or over the very road it meets there. On the stretch of two
+    paths' overlap that runs into a join of the two (_merging), a pair holds its clearance only where the structure's
+    own path climbs it from the join at its grade (_merges): the road on the ground it joins is not bent to make the
+    room. layers' "joined" counts both roads' climb, the street's own 14 % too: Issy's car park exit, a tunnel to its
+    node on Rue Aristide Briand, was held 5.15 m under the street 20 m from there, 0.33 m more than the two can part
+    and the block had no answer; where they could, the street rose 1.05 m and fell 1.18 m on flat ground for it (#199).
+    Yokohama's link deck beside the motorway it joins 28 m on was held 6.35 m over it.
 
     A sample's pair is the other path's nearest sample, whatever its level; at one level they are no pair. (Perth: a
     ramp and a primary road leave one node and part, each onto a bridge of its own over the freeway. A sample of the
@@ -227,6 +277,7 @@ def volumes(network, sm, reach):
     two = (band[a] != band[b]) | (level[a] != level[b])
     ok = two | (pid[a] != pid[b])
     a, b, d, stretch, two = a[ok], b[ok], d[ok], stretch[ok], two[ok]
+    merging = _merging(sm, a, b, stretch) if len(a) else {}
     # (one pair per sample and other path: its nearest sample, by its line, then by the samples' own distance)
     o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
     a, b, stretch, two = a[o], b[o], stretch[o], two[o]
@@ -246,6 +297,8 @@ def volumes(network, sm, reach):
     for (ka, kb), c in zip(pairs.tolist(), stretch.tolist()):
         pa, pb, ma, mb = int(pid[ka]), int(pid[kb]), int(mem[ka]), int(mem[kb])
         lay = _layers.layer(network, ma, float(ms_s[ka]), mb, float(ms_s[kb]), (sm.xy[ka] + sm.xy[kb]) / 2.0, reach)
+        if lay.upper is not None and c in merging and _merges(network, sm, pid, reach, lay, ka, kb, merging[c]):
+            lay = replace(lay, upper=None, need=0.0, why="merge")
         out.append((pa, ka - int(sm.off[pa]), pb, kb - int(sm.off[pb]), lay))
         if lay.upper is not None:
             # (the order: which path is over; a path over itself, whether its later place is over its earlier one)

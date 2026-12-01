@@ -171,6 +171,28 @@ def test_an_approach_meeting_its_decks_end_keeps_its_whole_line():
     assert len(net.paths) == 1 and abs(net.paths[0].length - 600) < 1e-6
 
 
+def test_a_road_passing_its_own_tunnel_at_one_point_is_not_cut_there():
+    # (Issy's car park on Rue Aristide Briand, #199: its 9 m entrance off the street passes over its own exit tunnel at
+    # 24 deg, one point of it within reach of the tube. Cut in two at that point, 2 m from the street, nothing was
+    # taken out; the second piece still held the street's node, was joined to the street too, and the street was held
+    # level between the two joins: its block had no answer)
+    def part(kind, line, level, at):
+        return Member(("park", kind, 0, 0), np.asarray(line, np.float64), kind, "service", None, level, 2.0, None,
+                      frozenset(c for c, _x, _y in at), node_xy=tuple(at), lane=2.0)
+    entrance = part("ground", [[0.0, 0.0], [3.9, -0.4], [8.6, -2.6]], 0.0, [("a", 0.0, 0.0)])
+    tube = part("tunnel", [[8.6, -2.6], [18.0, -30.0], [5.0, -35.0], [-4.0, -8.0], [-1.4, -3.4], [8.1, -0.3],
+                           [25.4, 8.6]], -1.0, [("z", 25.4, 8.6)])
+    street = Member("street", _line(-100, -40, 100, 39.4, 201), "ground", "primary", 30, 0.0, 7.0, None,
+                    frozenset(["a", "z"]), node_xy=(("a", 0.0, 0.0), ("z", 25.4, 8.6)), lane=7.0)
+    out = network.one_way([entrance, tube, street])
+    (g,) = [m for m in out if m.kind == "ground" and m.cls == "service"]
+    assert g is entrance                                # (whole, its key its own)
+    net = network.build([entrance, tube, street])
+    e, s = (next(k for k, m in enumerate(net.members) if m is x) for x in (entrance, street))
+    on_street = [(si if i == s else sj) for i, si, j, sj in net.joins if {i, j} == {e, s}]
+    assert len(on_street) == 1                          # (the entrance meets the street once, at its node)
+
+
 def test_a_road_goes_on_through_a_fork_its_ramp_leaves_it():
     ms = [_m("in", _line(-300, 0, 0, 0)), _m("on", _line(0, 0, 300, 0)), _m("ramp", _line(0, 0, 200, -120))]
     net = network.build(ms)

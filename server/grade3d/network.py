@@ -241,6 +241,13 @@ def _cut(base, structures):
             n = int(np.argmin(np.hypot(*(sl - line[k]).T)))
             if abs(float(tb[k] @ ts[n])) >= THROUGH_COS:
                 cov[k] = True
+    # (a stretch along a structure has a length: one point alone by it, its neighbours either side clear of it, is
+    # where the road passes it, and nothing is cut there. Issy's car park, #199: its 9 m entrance off Rue Aristide
+    # Briand passes over its own exit tunnel at 24 deg, one point of it within reach; cut in two there, 2 m from the
+    # street, with nothing taken out, its second piece held the street's node too and was joined to the street again,
+    # the street held level between the two, and the block had no answer)
+    alone = cov & ~np.r_[False, cov[:-1]] & ~np.r_[cov[1:], False]
+    cov &= ~alone
     if not cov.any():
         return [base]
     if cov.all():

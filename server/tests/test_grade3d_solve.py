@@ -277,6 +277,58 @@ def test_a_tunnel_joined_to_nothing_sits_at_its_ground_where_its_clearance_lets_
     assert np.allclose(sol.z[sm.of(p)], _z(net, sm, sol, "deck", x=0.0) - need, atol=1e-3)
 
 
+def _street_and_ramp(kind, level, start):
+    """A street on the ground along x, and a ramp of kind (a tunnel, a deck) from start (x, y) running into it at a
+    shallow angle, up to its node on the street at (0, 0): its last 28 m inside the street's width."""
+    line = [list(start), [-28.0, -4.0], [0.0, 0.0]]
+    n = int(np.hypot(*np.diff(np.asarray(line), axis=0).T).sum() / 2.0) + 1
+    s = np.r_[0.0, np.cumsum(np.hypot(*np.diff(np.asarray(line), axis=0).T))]
+    t = np.linspace(0.0, s[-1], n)
+    ramp = np.stack([np.interp(t, s, np.asarray(line)[:, 0]), np.interp(t, s, np.asarray(line)[:, 1])], axis=1)
+    return [_m("street", _line(-600, 0, 600, 0, 121), cls="primary", kmh=30),
+            _m("ramp", ramp, kind, cls="service", level=level)]
+
+
+@pytest.mark.parametrize("kind,level", [("tunnel", -1.0), ("deck", 1.0)])
+def test_a_ramp_is_not_held_under_or_over_the_street_it_merges_into(kind, level):
+    # (#199, Issy's car park on Rue Aristide Briand: its exit, a tunnel up to its node on the street, runs inside the
+    # street's width for its last 28 m. The pairs from 21 m out were held 5.15 m under the street, the street's own
+    # 14 % counted with the ramp's 17 % as what parts them: 0.33 m more than the two can, and the block had no answer;
+    # where they can, the street is bent for the room. Yokohama's link, a deck beside the motorway it joins 28 m on,
+    # the same over it. Here the ramp comes from the side, 28 m of it inside the street: nowhere can its own grade
+    # part them)
+    ms = _street_and_ramp(kind, level, (-200.0, -60.0))
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    between = [lay for pa, _i, pb, _j, lay in sm.volumes if pa != pb]
+    assert between and all(lay.upper is None for lay in between)
+    assert {lay.why for lay in between} == {"merge", "joined"}
+    p = net.at[[str(m.key) for m in net.members].index("street")][0]
+    assert np.abs(sol.z[sm.of(p)] - 10.0).max() < 1e-6         # (the street lies on its ground)
+    _held(got)
+
+
+def test_a_tunnel_long_under_the_street_it_joins_is_under_it_from_where_its_own_grade_gets_it_there():
+    # (a tube 300 m under the street it surfaces into is under it: the merge is the last stretch only, as far as the
+    # tube's own grade needs for the clearance)
+    ms = _street_and_ramp("tunnel", -1.0, (-300.0, -4.0))
+    net, sm, _lw, pr, sol, got = _run(ms)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    g = gsh.max_grade(ms[1])
+    held = [(lay, float(-sm.xy[sm.of(pa)][i][0])) for pa, i, pb, _j, lay in sm.volumes if pa != pb]
+    need = max(lay.need for lay, _x in held)
+    assert need > 0
+    for lay, x in held:
+        # (x: m back from the node along the street, the ramp's own way there a little longer; its other end is
+        # joined to nothing driven: within 20 m of it "open")
+        if need / g + 8.0 < x < 270.0:
+            assert lay.upper is not None, (x, lay.why)
+        elif x < need / g - 8.0:
+            assert lay.upper is None and lay.why in ("merge", "joined"), (x, lay.why)
+    assert _z(net, sm, sol, "street", x=-150.0) - _z(net, sm, sol, "ramp", x=-150.0) >= need - 1e-5
+    _held(got)
+
+
 def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
     _net, sm, _lw, pr = _pose(ms)
