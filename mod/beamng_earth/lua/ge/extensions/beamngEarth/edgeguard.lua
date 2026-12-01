@@ -62,8 +62,11 @@ M.EDGE_STOP_M = 5       -- m inside the edge (about a car length: the body stays
 M.CREEP_MIN = 0.05      -- m/s
 -- A resume by hand is not paused again on the velocity the pause kept (the player could neither brake nor turn: paused
 -- again the first frame, every time, Autodrive held for good, Codex stallfix #6): for RESUME_REACT_S nothing pauses, and
--- in its grace a car braking at BRAKE_DECEL or more, or heading inwards, is never paused by the edge rule (the rescue
--- sets down one that still leaves the block). Coasting or accelerating outwards is paused again inside the edge.
+-- in its grace a car braking at BRAKE_DECEL or more that stops EDGE_STOP_M inside the edge at that rate, or heading
+-- inwards, is never paused by the edge rule (the rescue sets down one that still leaves the block). Coasting or
+-- accelerating outwards is paused again inside the edge, and so is a car slowing too little to stop in time (lifting off
+-- in gear, or the air drag above ~110 mph, slows a car by more than BRAKE_DECEL: it left the block, tq187 review #4).
+-- The deceleration is the change over the last 3 steps (one frame's velocity difference is noisy).
 M.RESUME_REACT_S = 0.3  -- s
 M.BRAKE_DECEL = 1.5     -- m/s^2 less speed towards the edge: braking
 -- The speed acted on is the vehicle's velocity, but no faster than it moved since the last frame plus SPEED_SLACK: a car
@@ -81,7 +84,10 @@ end
 
 -- The world frame changed (an anchor committed: teleport, rebase, resync): the ground height it
 -- remembers for the rescue is in the old frame's coordinates.
-function M.newFrame(g) g.lastGroundZ, g.lastGroundT, g.lastT, g.grace, g.yieldTo, g.sT = nil, nil, nil, nil, nil, nil end
+function M.newFrame(g)
+  g.lastGroundZ, g.lastGroundT, g.lastT, g.grace, g.yieldTo = nil, nil, nil, nil, nil
+  g.s1t, g.s2t, g.s3t = nil, nil, nil
+end
 
 -- A grace starts: the player resumed by hand: no new pause until the car has driven
 -- RESUME_GRACE_M, the block changed (box) or a rescue. x, y or box nil: taken at the next update.
@@ -124,6 +130,28 @@ end
 
 local function clamp(v, a, b) return min(max(v, a), b) end
 
+-- (module level, not closures made each step: no allocation per frame)
+-- towards an edge at dEdge: the car reaches the stop line soon, at s
+local function soon(dEdge, s)
+  return s > M.PAUSE_MIN_SPEED and dEdge - M.STOP_M <= s * M.PAUSE_LEAD_S + 1
+end
+-- ... reaching EDGE_STOP_M soon, or creeping on within it. ps: the speed towards it dt s ago (nil: none); manual, react:
+-- resumed by hand (and still within RESUME_REACT_S)
+local function edgeSoon(dEdge, s, ps, dt, manual, react)
+  if not ((s > M.PAUSE_MIN_SPEED and dEdge - M.EDGE_STOP_M <= s * M.PAUSE_LEAD_S + 1)
+      or (s > M.CREEP_MIN and dEdge <= M.EDGE_STOP_M)) then
+    return false
+  end
+  if manual then
+    if react then return false end
+    if ps then          -- braking hard enough to stop EDGE_STOP_M inside the edge at this rate
+      local decel = (ps - s) / dt
+      if decel >= M.BRAKE_DECEL and s * s / (2 * decel) <= dEdge - M.EDGE_STOP_M then return false end
+    end
+  end
+  return true
+end
+
 -- One frame (pure). g: M.new() state; inp = { clock, x, y, z, vx, vy, box = { x0, y0, x1, y1 } (the
 -- collidable area), ground = the reference node's height above the ground or nil (no hit within
 -- the ray) }. Returns mode, setV ({ vx, vy } to set, or nil), rescue ({ x, y, z } or nil).
@@ -146,34 +174,28 @@ function M.step(g, inp)
     return 'air'
   end
   if not grounded then return 'air' end
-  -- the last step's velocity (braking after a resume by hand: the change since)
-  local pvx, pvy, pdt = g.svx, g.svy, g.sT and inp.clock - g.sT
-  g.svx, g.svy, g.sT = vx, vy, inp.clock
-  if not (pdt and pdt > 0 and pdt <= M.SAMPLE_MAX_S) then pvx = nil end
+  -- the velocity 3 steps back (the oldest kept within SAMPLE_MAX_S; braking after a resume by hand: the
+  -- change since), then this step's kept (flat fields: no allocation)
+  local now = inp.clock
+  local pvx, pvy, pdt
+  if g.s3t and now - g.s3t <= M.SAMPLE_MAX_S then pvx, pvy, pdt = g.s3x, g.s3y, now - g.s3t
+  elseif g.s2t and now - g.s2t <= M.SAMPLE_MAX_S then pvx, pvy, pdt = g.s2x, g.s2y, now - g.s2t
+  elseif g.s1t then pvx, pvy, pdt = g.s1x, g.s1y, now - g.s1t end
+  g.s3x, g.s3y, g.s3t = g.s2x, g.s2y, g.s2t
+  g.s2x, g.s2y, g.s2t = g.s1x, g.s1y, g.s1t
+  g.s1x, g.s1y, g.s1t = vx, vy, now
+  if not (pdt and pdt > 0 and pdt <= M.SAMPLE_MAX_S) then pvx, pdt = nil, nil end
   local gr = g.grace
   local manual = gr and gr.manualAt
-  local react = manual and inp.clock - manual < M.RESUME_REACT_S
-  -- towards each edge: the distance past the stop line and the speed towards it
-  local function soon(dEdge, s)
-    return s > M.PAUSE_MIN_SPEED and dEdge - M.STOP_M <= s * M.PAUSE_LEAD_S + 1
-  end
-  -- ... reaching EDGE_STOP_M soon, or creeping on within it (ps: the speed towards it at the last step)
-  local function edgeSoon(dEdge, s, ps)
-    if not ((s > M.PAUSE_MIN_SPEED and dEdge - M.EDGE_STOP_M <= s * M.PAUSE_LEAD_S + 1)
-        or (s > M.CREEP_MIN and dEdge <= M.EDGE_STOP_M)) then
-      return false
-    end
-    if manual and (react or (ps and (ps - s) / pdt >= M.BRAKE_DECEL)) then return false end
-    return true
-  end
+  local react = manual and now - manual < M.RESUME_REACT_S
   local d = min(x - x0, x1 - x, y - y0, y1 - y)
   -- (never farther in than a hold resumes by itself (update): such a hold ended the next frame and started again, every
   -- frame: in BeamMP the car hidden for good after a teleport, the user 2026-10-23 "the car disappears when i teleport";
   -- a car that fast is still caught: the pause line is RESUME_INSIDE_M deep, a frame moves it far less)
   if d <= M.STOP_M + M.RESUME_INSIDE_M then
     -- the 5th result: it reaches EDGE_STOP_M soon (a pause even in a grace, update)
-    local edge = edgeSoon(x1 - x, vx, pvx) or edgeSoon(x - x0, -vx, pvx and -pvx)
-      or edgeSoon(y1 - y, vy, pvx and pvy) or edgeSoon(y - y0, -vy, pvx and -pvy)
+    local edge = edgeSoon(x1 - x, vx, pvx, pdt, manual, react) or edgeSoon(x - x0, -vx, pvx and -pvx, pdt, manual, react)
+      or edgeSoon(y1 - y, vy, pvx and pvy, pdt, manual, react) or edgeSoon(y - y0, -vy, pvx and -pvy, pdt, manual, react)
     if edge or soon(x1 - x, vx) or soon(x - x0, -vx) or soon(y1 - y, vy) or soon(y - y0, -vy) then
       g.holds = g.holds + 1
       -- (in the reaction time after a resume by hand: no pause at all, update)

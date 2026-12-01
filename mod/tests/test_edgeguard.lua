@@ -407,15 +407,28 @@ do
   tick(g, v)
   tick(g, v)
   T.check(not simTimeAuthority.paused, 'resumed by hand on the same outward velocity: not paused again at once')
-  -- ... braking hard after the resume: never paused again (it is the recovery; the rescue catches a car that still
-  -- leaves the block)
+  -- ... braking hard after the resume, enough to stop EDGE_STOP_M inside the edge: never paused again (it is the
+  -- recovery; the rescue catches a car that still leaves the block)
   local again = false
+  for _ = 1, 60 * 5 do
+    tick(g, v, 12)
+    if simTimeAuthority.paused then again = true; break end
+    if v.vel.y <= 0 then break end
+  end
+  T.check(not again and BOX[4] - v.pos.y >= edgeguard.EDGE_STOP_M - 0.1,
+    string.format('braking after the resume: not paused again (stopped %.1f m inside)', BOX[4] - v.pos.y))
+  -- ... braking too gently to stop EDGE_STOP_M inside (8 m/s^2 from 12 m/s ~11.6 m from the edge): paused again inside
+  g, v = heldAt20()
+  tick(g, v)
+  tick(g, v)
+  again = false
   for _ = 1, 60 * 5 do
     tick(g, v, 8)
     if simTimeAuthority.paused then again = true; break end
     if v.vel.y <= 0 then break end
   end
-  T.check(not again, string.format('braking after the resume: not paused again (stopped %.1f m inside)', BOX[4] - v.pos.y))
+  T.check(again and v.pos.y < BOX[4], string.format('braking too little after the resume: paused again inside (%.1f m)',
+    BOX[4] - v.pos.y))
   -- ... turning inwards after the resume: never paused again
   g, v = heldAt20()
   tick(g, v)
@@ -435,6 +448,49 @@ do
     if simTimeAuthority.paused then again = true; break end
   end
   T.check(again and maxY < BOX[4], string.format('no braking after the resume: paused again inside (%.1f m)', BOX[4] - maxY))
+  -- tq187 review #4: resumed by hand at 40 m/s 26 m from the edge, the driver lifts off: the drag and the engine slow the
+  -- car by 2 m/s^2 (more than BRAKE_DECEL), far too little to stop: paused again before the edge (it drove off the
+  -- block: the braking exemption had no stopping check)
+  local function resumedAt(dist, speed)
+    simTimeAuthority.pause(true)
+    local gr = edgeguard.new()
+    local vr = newVeh(0, BOX[4] - dist, GROUND_Z + 0.5, 0, speed)
+    gr.pausedByUs = true
+    edgeguard.update(gr, vr, BOX, clock)          -- (held: its position sample taken)
+    simTimeAuthority.pause(false)                 -- the player resumes
+    return gr, vr
+  end
+  g, v = resumedAt(26, 40)
+  maxY, again = v.pos.y, false
+  for _ = 1, 60 * 3 do
+    tick(g, v, 2)
+    maxY = math.max(maxY, v.pos.y)
+    if simTimeAuthority.paused then again = true; break end
+  end
+  T.check(again and maxY < BOX[4], string.format('lifting off at 40 m/s after the resume: paused before the edge (%.1f m)',
+    BOX[4] - maxY))
+  -- ... a car that really brakes (8 m/s^2 from 8 m/s, 10 m from the edge: at rest 6 m inside): never paused again
+  g, v = resumedAt(10, 8)
+  again = false
+  for _ = 1, 60 * 3 do
+    tick(g, v, 8)
+    if simTimeAuthority.paused then again = true; break end
+    if v.vel.y <= 0 then break end
+  end
+  T.check(not again and v.vel.y <= 0 and BOX[4] - v.pos.y >= edgeguard.EDGE_STOP_M,
+    string.format('braking in time after the resume: not paused again (at rest %.1f m inside)', BOX[4] - v.pos.y))
+  -- ... the same braking read with a jittery velocity (+-0.05 m/s frame to frame: one frame's difference reads 2 to 14
+  -- m/s^2): the deceleration over 3 steps still sees braking in time
+  g, v = resumedAt(10, 8)
+  local k = 0
+  function v:getVelocity() k = k + 1; return vec3(self.vel.x, self.vel.y + ((k % 2 == 0) and 0.05 or -0.05), 0) end
+  again = false
+  for _ = 1, 60 * 3 do
+    tick(g, v, 8)
+    if simTimeAuthority.paused then again = true; break end
+    if v.vel.y <= 0 then break end
+  end
+  T.check(not again, string.format('braking in time, noisy velocity: not paused again (%.1f m inside)', BOX[4] - v.pos.y))
 end
 simTimeAuthority.pause(false)
 
