@@ -431,6 +431,7 @@ dependencies = [
  "ispc_rt",
  "laz",
  "libc",
+ "libloading",
  "libm",
  "num_cpus",
  "numpy",
