@@ -38,6 +38,7 @@ import dnp
 
 import mapcells
 import pacer
+import revisit
 import staging
 
 log = logging.getLogger("earthd.vegetation")
@@ -331,7 +332,8 @@ class Vegetation:
         self.surface = self.widths = None   # (set by the server: the roads' drawn widths, roads.road_specs)
         self.dir = os.path.join(cache_dir, "vegetation", f"v{VERSION}") if cache_dir else None
         import standalonepaths
-        if self.dir and standalonepaths.enabled():
+        self._standalone_paths = standalonepaths.enabled()
+        if self.dir and self._standalone_paths:
             self.dir = os.path.join(self.dir, "standalone-paths-v5")  # individual trees use their trunk position
         self._mem = OrderedDict()
         self._lock = threading.Lock()
@@ -344,7 +346,7 @@ class Vegetation:
 
     def cell(self, key):
         """The Items of map-data cell key ((z, x, y) or CellKey)."""
-        k = (int(key[1]), int(key[2]))
+        k = (int(key[1]), int(key[2]), self._cache_namespace())
         with self._lock:
             if k in self._mem:
                 self._mem.move_to_end(k)
@@ -354,11 +356,12 @@ class Vegetation:
             with self._lock:
                 if k in self._mem:
                     return self._mem[k]
-            items = self._load(*k)
-            with self._lock:
-                self._mem[k] = items
-                while len(self._mem) > MEM_CELLS:
-                    self._mem.popitem(last=False)
+            items, complete = self._load(*k)
+            if complete:
+                with self._lock:
+                    self._mem[k] = items
+                    while len(self._mem) > MEM_CELLS:
+                        self._mem.popitem(last=False)
             return items
 
     def warm_around(self, lat, lon, radius_m=WARM_M):
@@ -434,7 +437,7 @@ class Vegetation:
                     log.exception("vegetation: building cell %s", (x, y))
 
     def ready(self, key):
-        k = (int(key[1]), int(key[2]))
+        k = (int(key[1]), int(key[2]), self._cache_namespace())
         with self._lock:
             if k in self._mem:
                 return True
@@ -446,31 +449,48 @@ class Vegetation:
             return True
         return False
 
-    def _path(self, x, y):
+    def _cache_namespace(self):
         rel = f'{getattr(self.md, "release", "x")}{natural.veg_key()}'     # (a switch's cells their own folder)
-        return os.path.join(self.dir, str(rel), str(x), f"{y}.npz") if self.dir else None
+        if self._standalone_paths:
+            versions = getattr(self.md, "versions", None)
+            road_revision = versions() if versions is not None else None
+            width_settings = (self.widths is not None, getattr(self.surface, "urban", None) is not None)
+            rel = os.path.join(rel, revisit.key("vegetation-paths", road_revision, width_settings))
+        return rel
 
-    def _load(self, x, y):
-        p = self._path(x, y)
+    def _path(self, x, y, namespace=None):
+        if not self.dir:
+            return None
+        return os.path.join(self.dir, self._cache_namespace() if namespace is None else namespace, str(x), f"{y}.npz")
+
+    def _load(self, x, y, namespace=None):
+        if namespace is None:
+            namespace = self._cache_namespace()
+        p = self._path(x, y, namespace)
         fields = ("lon", "lat", "height", "radius", "kind", "group", "rank", "yaw", "scale")
         if p and os.path.exists(p):
             # (a damaged file, empty or cut short after a crash: removed and built again, staging.read_npz)
             got = staging.read_npz(p, lambda f: _with_sources(Items(*(f[n] for n in fields)), f), "trees cell")
             if got is not None:
-                return got
+                return got, True
         self._tl.dem_failed = False
-        items = self._build(x, y)
+        with revisit.scope() as build:
+            items = self._build(x, y)
+            # A first road read can pin a revision that was unknown when the build started.
+            if self._standalone_paths and self._cache_namespace() != namespace:
+                revisit.fault()
+        complete = build.complete
         # (a cell built while the DEM could not answer, offline or no tile, lacks its slope rocks: it serves this
         # session but is not kept, so the next one builds it whole. From cristivasile's PR #295. No DEM at all,
         # self.dem None, is a setting, not a failure)
-        if p and not self._tl.dem_failed:
+        if p and complete and not self._tl.dem_failed:
             os.makedirs(os.path.dirname(p), exist_ok=True)
             tmp = f"{p}.{os.getpid()}.{threading.get_ident()}.tmp"
             with open(tmp, "wb") as fh:
                 extra = {n: getattr(items, n) for n in SOURCE_FIELDS} if items.source is not None else {}
                 np.savez_compressed(fh, **{n: getattr(items, n) for n in fields}, **extra)
             staging.replace_cached(tmp, p)
-        return items
+        return items, complete
 
     # --- the build ------------------------------------------------------------------------------
     def _specs(self, f):
@@ -526,6 +546,7 @@ class Vegetation:
                     c2 = cd if (dx, dy) == (0, 0) else self.md.cell(kk, layers=("buildings", "roads", "water"))
                 except Exception as e:          # a neighbour not at hand: its features unmasked
                     log.debug("vegetation: neighbour %s: %s", kk, e)
+                    revisit.fault()
                     continue
                 _mask_polys(c2.layers.get("buildings"), blocked, chm, 1.0)
                 _mask_polys(c2.layers.get("water"), blocked, chm, 0.0, kind=3)
@@ -546,10 +567,9 @@ class Vegetation:
         # smoothed heights (3 x 3 mean), then the local maxima by height band
         p = np.pad(h, 1, mode="edge")
         hs = sum(p[a:a + n_r, b:b + n_c] for a in range(3) for b in range(3)) / 9.0
-        import standalonepaths
-        if standalonepaths.enabled():
+        if self._standalone_paths:
             import pathlayout
-            path_frame, path_box, path_parts = pathlayout.cell_parts(
+            path_frame, _, path_parts = pathlayout.cell_parts(
                 cd.bounds, road_cells, getattr(self.surface, "urban", None), self.widths)
             paths.frame = path_frame
             paths.blockers = tuple((xy, width / 2) for _, xy, width, _ in path_parts)

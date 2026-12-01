@@ -6013,7 +6013,7 @@ def _free_house_drive(spec, ring, start, end, service_lines, others):
         if overlaps.any():
             return False
     direction = end - start
-    side = np.array([-direction[1], direction[0]]) * (DRIVEWAY_W / (2 * np.linalg.norm(direction)))
+    side = np.array([-direction[1], direction[0]]) * (DRIVEWAY_W / (2 * dnp.norm(direction)))
     strip = np.array([start - side, end - side, end + side, start + side])
     edges = [np.vstack((strip, strip[0]))]
     low, high = strip.min(axis=0), strip.max(axis=0)

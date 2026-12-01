@@ -16,6 +16,7 @@ import experimental
 import furniture
 import paintlist
 import pathfootprints
+import revisit
 import roads
 import standalonepaths as paths
 import pathlayout
@@ -60,6 +61,35 @@ class StandalonePathsTest(unittest.TestCase):
                                      starts, ends - starts, np.full(40, 10.), radii, bounds)
         expected = np.c_[np.r_[0., x + 12.], np.r_[x - 2., 2500.]]
         np.testing.assert_allclose([[run[0, 0], run[-1, 0]] for run in runs], expected, rtol=0., atol=1e-9)
+
+    def test_verge_cutoffs_preserve_exact_path_bytes(self):
+        starts = np.zeros((1, 2))
+        delta = np.array([[5., 12.]])
+        lengths = np.array([13.])
+        radii = np.array([3.])
+        bounds = np.c_[starts - radii[:, None], delta + radii[:, None]]
+
+        def run_bytes(xy):
+            runs = pathlayout._outside_verges(xy, 1.2, starts, delta, lengths, radii, bounds)
+            return [run.astype("<f8", copy=False).tobytes() for run in runs]
+
+        # A fused dot product rounds the first step onto the 35-degree cutoff.
+        above_cutoff = float.fromhex("0x1.44ad16b2af054p-2")
+        below_cutoff = np.nextafter(above_cutoff, np.inf)
+        above = np.array([[0., 0.], [.5, above_cutoff]], dtype="<f8")
+        below = np.array([[0., 0.], [.5, below_cutoff]], dtype="<f8")
+        self.assertEqual(run_bytes(above), [above.tobytes()])
+        self.assertEqual(run_bytes(below), [])
+
+        # Remove the last (parallel) step so the surviving run is tested for length.
+        just_short = np.nextafter(1., 0.)
+        just_long = np.nextafter(1., np.inf)
+        for length, expected in ((just_short, []),
+                                 (1., [[0., 0.], [1., 0.]]),
+                                 (just_long, [[0., 0.], [just_long / 2, 0.], [just_long, 0.]])):
+            with self.subTest(length=length):
+                xy = np.array([[0., 0.], [length, 0.], [length + .3125, .75]])
+                self.assertEqual(run_bytes(xy), [np.array(expected, dtype="<f8").tobytes()] if expected else [])
 
     def test_only_ground_and_no_sidewalk_or_second_road(self):
         classes = ["residential", "footway", "footway", "cycleway", "steps", "path", "footway", "pedestrian", "cycleway"]
@@ -164,6 +194,72 @@ class StandalonePathsTest(unittest.TestCase):
         self.assertTrue((np.hypot((before.lon - lon) * M_LON, (before.lat - lat) * M_LAT) < 3.).any())
         self.assertFalse((np.hypot((after.lon - lon) * M_LON, (after.lat - lat) * M_LAT) < 3.).any())
 
+    def test_failed_neighbour_is_retried_before_vegetation_is_cached(self):
+        from test_vegetation import FakeMapData, KEY
+        md = FakeMapData()
+        md.cd.layers["roads"] = None
+        path = features([[(-10, 0), (10, 0)]], ["pedestrian"], widths=[(0, 6.)])
+        path.lonlat = np.asarray([md.lonlat(100, col) for col in (80, 120)])
+        neighbour_key = (KEY.z, KEY.x + 1, KEY.y)
+        neighbour_ready = False
+        read_cell = md.cell
+
+        def cell(key, layers=None, kind="demand"):
+            if tuple(key) == neighbour_key and layers == ("buildings", "roads", "water"):
+                if not neighbour_ready:
+                    raise OSError("neighbour road data unavailable")
+                return SimpleNamespace(layers={"roads": path})
+            return read_cell(key, layers, kind)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(md, "cell", side_effect=cell):
+            veg = vegetation.Vegetation(md, directory)
+            cache_path = Path(veg._path(KEY.x, KEY.y))
+            with revisit.scope() as attempt:
+                provisional = veg.cell(KEY)
+            self.assertFalse(attempt.complete)
+            self.assertFalse(veg.ready(KEY))
+            self.assertFalse(cache_path.exists())
+
+            neighbour_ready = True
+            complete = veg.cell(KEY)
+            self.assertEqual(np.count_nonzero(provisional.kind == vegetation.KIND_TREE),
+                             np.count_nonzero(complete.kind == vegetation.KIND_TREE) + 1)
+            self.assertTrue(cache_path.is_file())
+            self.assertTrue(vegetation.Vegetation(md, directory).ready(KEY))
+
+    def test_path_vegetation_cache_uses_road_revision_and_width_settings(self):
+        from test_vegetation import KEY
+        version = {"roads": "initial"}
+        md = SimpleNamespace(release="test", versions=lambda: version)
+        with tempfile.TemporaryDirectory() as directory:
+            veg = vegetation.Vegetation(md, directory)
+            reader = vegetation.Vegetation(md, directory)
+            with patch.object(veg, "_build", return_value=vegetation._empty()) as build:
+                for revision, widths, surface in (("initial", None, None),
+                                                  ("new", None, None),
+                                                  ("new", lambda *args: None, None),
+                                                  ("new", None, SimpleNamespace(urban=lambda *args: False))):
+                    version["roads"] = revision
+                    veg.widths = reader.widths = widths
+                    veg.surface = reader.surface = surface
+                    self.assertFalse(veg.ready(KEY))
+                    self.assertFalse(reader.ready(KEY))
+                    veg.cell(KEY)
+                    self.assertTrue(reader.ready(KEY))
+                self.assertEqual(build.call_count, 4)
+
+            version["roads"] = "pending"
+            original_path = Path(veg._path(KEY.x, KEY.y))
+
+            def pin_revision(x, y):
+                version["roads"] = "pinned"
+                return vegetation._empty()
+
+            with patch.object(veg, "_build", side_effect=pin_revision):
+                veg.cell(KEY)
+            self.assertFalse(original_path.exists())
+            self.assertFalse(veg.ready(KEY))
+
     def test_plant_footprints_clear_edges_bends_and_endpoints(self):
         blockers = [(np.array([[0., 0.], [20., 0.], [20., 20.]]), 2.)]
         points = np.array([[10., 3.], [10., 4.1], [-3., 0.], [20., 23.],
@@ -231,6 +327,7 @@ class StandalonePathsTest(unittest.TestCase):
                                         anchor=lambda *a: (None, None))
                 ns = GermanRoutesTest().server((LAT, LON), directory, False, "off")
                 ns.mapdata = md
+                ns.ground = lambda frame, lat, lon, heights, grader=None: heights
                 for setting, expected in (("off", late), ("on", late[3:])):
                     with self.subTest(cls=cls, setting=setting), \
                             patch.dict(os.environ, BNE_STANDALONE_PATHS=setting), \
