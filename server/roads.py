@@ -17098,6 +17098,7 @@ class GeoTracker:
                 del self.frames[old]
             self.skins, self.retry, self.fails, self.started, self.stuck_said = set(), {}, {}, {}, set()
             self.need = {}
+            self.deck_retried = set()
             self.__dict__.pop("tile_gen", None)
             self.reskinning = set()
             self.deck_follow.clear()
@@ -17107,6 +17108,14 @@ class GeoTracker:
             self.pool = TileJobs(BUILD_PER_POSE, "roads-geo")
         self.clock = getattr(loop, "now", None) or time.monotonic
         now = self.clock()
+        # (a tile the mod's deck guard waits on (deck_first: its bridge's collision) that is cooling down after a failed
+        # build, most often one built speculatively: retried at once the first time it is waited on, not after up to
+        # fail_retry_s's 5 min; once per tile until it builds or the anchor changes, Codex stallfix #10)
+        retried = self.__dict__.setdefault("deck_retried", set())
+        for k in getattr(self, "deck_first", None) or ():
+            if k not in retried and self.retry.get(k, 0.) > now:
+                self.retry.pop(k, None)
+                retried.add(k)
 
         def start(k, content, skin, make):
             if (self.swap is not None and skin and getattr(conn, "road_patch", False)
@@ -17238,6 +17247,7 @@ class GeoTracker:
             self.retry[key] = time.monotonic() + TILE_RETRY_S
             return
         self.fails.pop(key, None)
+        getattr(self, "deck_retried", set()).discard(key)
         gkey = geotiles.key(*key)
         out_dir = getattr(s, "out_dir", None)
         snapshots = res.get("_swap_files")
