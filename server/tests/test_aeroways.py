@@ -277,7 +277,7 @@ class ApronPhoto(unittest.TestCase):
         band, rest = inside & lane & deep, inside & ~lane
         self.assertGreater(abs(float(was[band].mean()) - float(was[rest].mean())), 40.0, "(the band the aerial had)")
         self.assertLess(abs(float(np.median(out[band])) - float(np.median(out[rest]))), 3.0, "one surface")
-        self.assertLess(float(out[band].std()), 8.0, "(a few joints, no asphalt band)")
+        self.assertLess(float(out[band].std()), 8.0, "(no asphalt band)")
         self.assertTrue((rgb == np.where(inside[..., None] & lane[..., None], np.array(self.ASPHALT, np.uint8),
                                          rgb)).all(), "the photo itself untouched")
 
@@ -581,3 +581,160 @@ class FilletsNative(unittest.TestCase):
     def test_ways_alone_meet_at_their_ends_only(self):
         self.assertTrue(self.same([([(0.0, 0.0), (0.0, 200.0)], 5.25), ([(-200.0, 200.0), (200.0, 200.0)], 7.5),
                                    ([(30.0, 10.0), (30.0, 150.0), (60.0, 170.0)], 5.25)], []) is not None)
+
+
+def field(apron=True):
+    """An airport (not international) with an apron, or a field with none."""
+    rows = [(poly((-900, -900), (900, -900), (900, 900), (-900, 900)), "airport", "airport", {}, None)]
+    if apron:
+        rows.append((poly((300, 300), (400, 300), (400, 400), (300, 400)), "apron", "airport", {}, None))
+    return rows
+
+
+class Shoulders(unittest.TestCase):
+    """The paving past a way's mapped width (the user, 2026-11-29: Schiphol's taxiways are 44 m of concrete, the map's 23 m)."""
+
+    def test_an_international_taxiway_gets_eight_metres_a_side(self):
+        f = feats(intl_field(), taxiway((-100, 0), (100, 0)))
+        got = aeroways.shoulders([f])
+        self.assertTrue(covered(got, 0, 11.5 + 7.5))
+        self.assertFalse(covered(got, 0, 11.5 + 8.5))
+        self.assertFalse(covered(aeroways.pads([f]), 0, 11.5 + 2.0), "(the mapped paving itself unchanged)")
+
+    def test_an_airport_with_an_apron_gets_four_a_field_without_one_none(self):
+        f = feats(*field(), taxiway((-100, 0), (100, 0)))
+        got = aeroways.shoulders([f])
+        self.assertTrue(covered(got, 0, 7.5 + 3.5))
+        self.assertFalse(covered(got, 0, 7.5 + 4.5))
+        self.assertEqual(aeroways.shoulders([feats(*field(False), taxiway((-100, 0), (100, 0)))]), [])
+
+    def test_no_runway_and_no_unpaved_way_is_widened(self):
+        rw = (line((-300, -200), (300, -200)), "runway", "airport", {"width": "45"}, None)
+        f = feats(intl_field(), rw, taxiway((-100, 0), (100, 0), surface="grass"))
+        self.assertEqual(aeroways.shoulders([f]), [])
+
+    def test_the_fill_radius_by_class(self):
+        self.assertEqual(aeroways.fill_radius([feats(*field(), intl_field())]), aeroways.FILL_INTL_M)
+        self.assertEqual(aeroways.fill_radius([feats(*field())]), aeroways.FILL_M)
+        self.assertEqual(aeroways.fill_radius([feats(*field(False)), None]), 0.0)
+
+
+class LeftOutPaving(unittest.TestCase):
+    """Schiphol's piers: each pier's apron its own polygon, the taxilane between two of them a line, the 60 m corridor
+    between them concrete; painted in the aprons' colour, under the photo's grass."""
+    BROWN, GRASS = (150, 146, 138), (70, 110, 50)
+
+    def scene(self, gap=30.0):
+        a1 = (poly((-100, gap), (100, gap), (100, 100), (-100, 100)), "apron", "airport", {}, None)
+        a2 = (poly((-100, -100), (100, -100), (100, -gap), (-100, -gap)), "apron", "airport", {}, None)
+        return feats(intl_field(), a1, a2, taxiway((-100, 0), (100, 0), cls="taxilane"))
+
+    def paint(self, f, rgb, x0=-128.0, y0=-128.0, size=256.0):
+        return sf.photo_airfield(rgb, FRAME, x0, y0, size, [f])
+
+    def grid(self, px=256):
+        e = np.arange(px)[None, :] + 0.5 - 128.0
+        n = 128.0 - (np.arange(px)[:, None] + 0.5)
+        return np.broadcast_arrays(e, n)
+
+    def test_the_corridor_between_two_aprons_is_painted_as_the_aprons(self):
+        rgb = np.full((256, 256, 3), self.BROWN, np.uint8)
+        out = self.paint(self.scene(), rgb)
+        e, n = self.grid()
+        apron = out[(np.abs(e) < 90) & (n > 40) & (n < 90)]
+        corridor = out[(np.abs(e) < 80) & (np.abs(n) > 17) & (np.abs(n) < 28)]
+        colour = np.median(apron, axis=0)
+        self.assertTrue((corridor == colour).all(), "the corridor flat, in the apron's colour")
+
+    def test_a_gap_wider_than_twice_the_radius_is_left(self):
+        rgb = np.full((256, 256, 3), self.BROWN, np.uint8)
+        f = feats(intl_field(),
+                  (poly((-100, 40), (100, 40), (100, 100), (-100, 100)), "apron", "airport", {}, None),
+                  (poly((-100, -100), (100, -100), (100, -40), (-100, -40)), "apron", "airport", {}, None))
+        out = self.paint(f, rgb)
+        e, n = self.grid()
+        mid = (np.abs(e) < 80) & (np.abs(n) < 5)
+        self.assertTrue((out[mid] == np.array(self.BROWN, np.uint8)).all(), "an 80 m gap with no way across it: no fill")
+
+    def test_the_grass_the_photo_shows_stays_grass(self):
+        e, n = self.grid()
+        rgb = np.full((256, 256, 3), self.BROWN, np.uint8)
+        grass = (np.abs(n) > 16) & (np.abs(n) < 29)
+        rgb[grass] = self.GRASS
+        out = self.paint(self.scene(), rgb)
+        core = grass & (np.abs(n) > 18) & (np.abs(n) < 27) & (np.abs(e) < 80)
+        apron = np.median(out[(np.abs(e) < 90) & (n > 40) & (n < 90)], axis=0)
+        self.assertFalse((out[core] == apron).all(axis=1).any(), "no fill over the photo's grass")
+
+    def test_a_photo_square_gets_the_same_fill_wherever_its_edges_fall(self):
+        rgb = np.full((256, 256, 3), self.BROWN, np.uint8)
+        f = self.scene()
+        whole = self.paint(f, rgb)
+        for r0, c0 in ((0, 0), (0, 128), (128, 0), (128, 128)):     # (the four quarters: row 0 north)
+            got = self.paint(f, np.ascontiguousarray(rgb[r0:r0 + 128, c0:c0 + 128]), c0 - 128.0, -r0, 128.0)
+            part = whole[r0:r0 + 128, c0:c0 + 128]
+            differ = (np.abs(part.astype(int) - got.astype(int)).max(axis=2) > 2).mean()
+            self.assertLess(differ, 0.005, (r0, c0))
+
+
+    def terrain(self, f, land=sf.LOOSE):
+        """The block's terrain layers on a 2 m grid over [-100, 100]² (row 0 north): paint_lots over land."""
+        e, n = np.meshgrid(np.arange(-99.0, 100.0, 2.0), np.arange(99.0, -100.0, -2.0))
+        la, lo, _ = FRAME.enu_to_geodetic(e.ravel(), n.ravel(), 0.0)
+        idx = np.full(e.shape, land, np.uint8)
+        return sf.paint_lots(idx, la.reshape(e.shape), lo.reshape(e.shape), [f]), e, n
+
+    def test_the_corridor_is_the_aprons_terrain_layer(self):
+        # (the user, 2026-11-29: "it has like a gravel kind of texture that is clearly different from the other drawn
+        # concrete": the photo was painted, the ground layer under it was the bare land's)
+        idx, e, n = self.terrain(self.scene())
+        corridor = (np.abs(e) < 80) & (np.abs(n) > 18) & (np.abs(n) < 27)
+        self.assertTrue((idx[corridor] == sf.ASPHALT).all())
+        self.assertTrue((idx[(np.abs(e) < 80) & (np.abs(n) > 40)] == sf.ASPHALT).all(), "the aprons as before")
+
+    def test_mapped_grass_in_the_corridor_keeps_its_layer_the_shoulders_do_not(self):
+        idx, e, n = self.terrain(self.scene(), land=sf.GRASS)
+        self.assertTrue((idx[(np.abs(e) < 80) & (np.abs(n) > 24) & (np.abs(n) < 28)] == sf.GRASS).all())
+        self.assertTrue((idx[(np.abs(e) < 80) & (np.abs(n) > 9) & (np.abs(n) < 15)] == sf.ASPHALT).all(),
+                        "the taxilane's shoulders (15 m / 2 + 8 m a side) paved whatever the land")
+
+    def test_a_gap_wider_than_twice_the_radius_keeps_its_layer(self):
+        f = feats(intl_field(),
+                  (poly((-100, 40), (100, 40), (100, 100), (-100, 100)), "apron", "airport", {}, None),
+                  (poly((-100, -100), (100, -100), (100, -40), (-100, -40)), "apron", "airport", {}, None))
+        idx, e, n = self.terrain(f)
+        self.assertTrue((idx[(np.abs(e) < 80) & (np.abs(n) < 5)] == sf.LOOSE).all())
+
+
+class TaxiwayOnRunway(unittest.TestCase):
+    """A taxiway's end out on the runway (the user, 2026-11-29: "where the taxiways extend out on to the runway tarmac, that they
+    do not influence the local colour"): the runway's own colour there, and the runway's pixels no part of the taxiway's tone."""
+    PALE, DARK = (190, 188, 182), (92, 92, 94)
+
+    def scene(self, taxi_surface=None):
+        rw = (line((-125, -60), (125, -60)), "runway", "airport", {"width": "45"}, None)
+        return feats(intl_field(), rw, taxiway((0, 120), (0, -60), surface=taxi_surface))
+
+    def grid(self):
+        e = np.arange(256)[None, :] + 0.5 - 128.0
+        n = 128.0 - (np.arange(256)[:, None] + 0.5)
+        return np.broadcast_arrays(e, n)
+
+    def test_a_concrete_taxiways_end_on_an_asphalt_runway_is_asphalt(self):
+        rgb = np.full((256, 256, 3), self.DARK, np.uint8)
+        out = sf.photo_airfield(rgb, FRAME, -128.0, -128.0, 256.0, [self.scene("concrete")])
+        e, n = self.grid()
+        on_runway = (np.abs(e) < 20) & (np.abs(n + 60) < 18)
+        taxi = (np.abs(e) < 8) & (n > 20) & (n < 100)
+        self.assertTrue((out[on_runway] == np.array(sf.AIRFIELD_ASPHALT, np.uint8)).all(), "the runway's colour, not the taxiway's")
+        self.assertTrue((out[taxi] == np.array(sf.AIRFIELD_CONCRETE, np.uint8)).all(), "the taxiway itself still concrete")
+
+    def test_the_runways_pixels_do_not_decide_the_taxiways_tone(self):
+        e, n = self.grid()
+        rgb = np.full((256, 256, 3), self.DARK, np.uint8)
+        rgb[(np.abs(e) < 12) & (n > -37)] = self.PALE          # (a pale concrete taxiway in the photo, off the dark runway)
+        out = sf.photo_airfield(rgb, FRAME, -128.0, -128.0, 256.0, [self.scene()])
+        taxi = (np.abs(e) < 8) & (n > 20) & (n < 100)
+        on_runway = (np.abs(e) < 20) & (np.abs(n + 60) < 18)
+        self.assertTrue((out[taxi] == np.array(sf.AIRFIELD_CONCRETE, np.uint8)).all())
+        self.assertTrue((out[on_runway] == np.array(sf.AIRFIELD_ASPHALT, np.uint8)).all())

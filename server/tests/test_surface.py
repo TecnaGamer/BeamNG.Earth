@@ -1199,7 +1199,7 @@ class GolfSurfaceTest(unittest.TestCase):
 
 
 class ApronConcreteTest(unittest.TestCase):
-    """An apron's slab joints, a gate's stand stains (surface._apron_slabs) and the infield's mown green
+    """A gate's stand stains on an apron (surface._apron_slabs, no slab joints) and the infield's mown green
     (surface._infield_grass), in surface.photo_lots: subtle, over paving or vegetation only, the same in every tile."""
     FRAME = geodesy.EnuFrame(40.0, -76.0)
     CONCRETE, DRY, GREEN = (185, 183, 178), (150, 135, 85), (60, 100, 45)
@@ -1241,61 +1241,16 @@ class ApronConcreteTest(unittest.TestCase):
         y0 = -size / 2 if y0 is None else y0
         return sf.photo_lots(rgb, self.FRAME, x0, y0, size, [f])
 
-    def test_joints_every_7_5_m_a_little_darker(self):
-        rgb, inside, f, size = self.photo(0.25)
-        base = sf.photo_pads(rgb, self.FRAME, -size / 2, -size / 2, size, aeroways.pads([f]), off_green=True)
-        out = sf._apron_slabs(base, self.FRAME, -size / 2, -size / 2, size, [f])
-        core = inside & (np.abs(np.arange(out.shape[1])[None, :] * 0.25 - size / 2) < 50) \
-            & (np.abs(size / 2 - np.arange(out.shape[0])[:, None] * 0.25) < 25)
-        was, now = base[core].astype(float).mean(axis=1), out[core].astype(float).mean(axis=1)
-        ratio = now / was
-        self.assertLess(float(ratio.min()), 0.97, "a joint is darker (a 0.3 m line on a 0.25 m texel: about 5.6 %)")
-        self.assertGreater(float(ratio.min()), 0.88, "and under 12 %: subtle")
-        self.assertLessEqual(float(ratio.max()), 1.0 + 1e-6)
-        share = float((ratio < 0.985).mean())
-        self.assertGreater(share, 0.04, "joints in both directions")
-        self.assertLess(share, 0.20, "thin: a 0.3 m line every 7.5 m")
-        # the lines repeat every 7.5 m along the apron's long edge: a row half way between two horizontal joints
-        r = int((size / 2 + 11.25) / 0.25)
-        row = out[r, :, :].astype(float).mean(axis=1)
-        x = (np.arange(row.shape[0]) + 0.5) * 0.25 - size / 2
-        sel = np.abs(x) < 50
-        dark = np.flatnonzero(sel & (row < np.median(row[sel]) - 3))
-        groups = np.split(dark, np.flatnonzero(np.diff(dark) > 3) + 1)
-        centres = np.array([(x[g[0]] + x[g[-1]]) / 2 for g in groups if len(g)])
-        self.assertGreaterEqual(len(centres), 12)
-        self.assertTrue(np.allclose(np.diff(centres), 7.5, atol=0.3), np.diff(centres))
+    def test_no_slab_joints_an_apron_without_a_gate_is_left_flat(self):
+        # the user, 2026-11-29: "can we veto the concrete expansion lines, they just look tacky"
+        for texel in (0.25, 1.0):
+            rgb, inside, f, size = self.photo(texel)
+            base = sf.photo_pads(rgb, self.FRAME, -size / 2, -size / 2, size, aeroways.pads([f]), off_green=True)
+            self.assertIs(sf._apron_slabs(base, self.FRAME, -size / 2, -size / 2, size, [f]), base)
+            out = self.lots(rgb, f, size)
+            self.assertEqual(len(np.unique(out[inside].reshape(-1, 3), axis=0)), 1, "one flat colour, no grid")
 
-    def test_joints_follow_the_longest_edge_and_not_the_grass(self):
-        # an apron turned 30 degrees: its joint lines turn with it
-        c, s = np.cos(np.radians(30.0)), np.sin(np.radians(30.0))
-        pts = [(c * x - s * y, s * x + c * y) for x, y in self.box(90.0, 45.0)]
-        f = self.feats([(mapgeom.POLYGON, pts, "apron")])
-        size, texel = 192.0, 0.25
-        px = int(size / texel)
-        e, n = np.meshgrid((np.arange(px) + 0.5) * texel - size / 2, size / 2 - (np.arange(px) + 0.5) * texel)
-        u, v = e * c + n * s, -e * s + n * c
-        rgb = np.full((px, px, 3), self.DRY, np.uint8)
-        inside = (np.abs(u) < 45) & (np.abs(v) < 22.5)
-        rgb[inside] = self.CONCRETE
-        got = sf._apron_slabs(rgb, self.FRAME, -size / 2, -size / 2, size, [f])
-        self.assertTrue(np.array_equal(got[~inside & (np.abs(u) > 55)], rgb[~inside & (np.abs(u) > 55)]), "grass untouched")
-        v_line = np.abs(np.mod((u + 45) / 7.5 + 0.5, 1.0) - 0.5) * 7.5 < 0.1          # (on a joint, in the apron's frame)
-        on = inside & v_line & (np.abs(u) < 38) & (np.abs(v) < 18)
-        off = inside & (np.abs(np.mod((u + 45) / 7.5 + 0.5, 1.0) - 0.5) * 7.5 > 0.6) \
-            & (np.abs(np.mod((v + 22.5) / 7.5 + 0.5, 1.0) - 0.5) * 7.5 > 0.6) & (np.abs(u) < 38) & (np.abs(v) < 18)
-        self.assertLess(float(got[on].mean()), float(got[off].mean()) - 5.0)
-        self.assertTrue(np.array_equal(got[off], rgb[off]), "between the joints: the photo")
-
-    def test_coarse_texels_draw_one_faint_pixel_line(self):
-        rgb, inside, f, size = self.photo(1.0)
-        base = sf.photo_pads(rgb, self.FRAME, -size / 2, -size / 2, size, aeroways.pads([f]), off_green=True)
-        out = sf._apron_slabs(base, self.FRAME, -size / 2, -size / 2, size, [f])
-        ratio = (out[inside].astype(float).mean(axis=1) + 1e-9) / (base[inside].astype(float).mean(axis=1) + 1e-9)
-        self.assertGreater(float(ratio.min()), 0.94, "faint at a 1 m texel (about 4 %)")
-        self.assertLess(float(ratio.min()), 0.99, "but there")
-
-    def test_stains_along_a_gates_centreline_and_the_joints_line_up_across_tiles(self):
+    def test_stains_along_a_gates_centreline_line_up_across_tiles(self):
         apron = (mapgeom.POLYGON, self.box(120.0, 60.0), "apron")
         gate = (mapgeom.POINT, [(3.0, 31.0)], "airport_gate")        # (just outside the apron's north edge)
         f = self.feats([apron, gate])
@@ -1311,7 +1266,7 @@ class ApronConcreteTest(unittest.TestCase):
         self.assertGreater(centre, beside * 0.8, "subtle")
         far = got[int(np.argmin(np.abs(n + 25.0))), :, :].astype(float).mean(axis=1)       # (past the stain's end)
         self.assertLess(abs(float(far[np.abs(e - 3.0) < 0.5].mean()) - float(far[(e > 9.5) & (e < 12.5)].mean())), 1.0)
-        # a block of another origin draws the same joints and stains where they overlap
+        # a block of another origin draws the same stains where they overlap
         r0, c0 = 40, 90
         part = sf._apron_slabs(rgb[r0:r0 + 64, c0:c0 + 64], self.FRAME, -64.0 + c0 * texel, 64.0 - (r0 + 64) * texel, 32.0, [f])
         diff = np.abs(part.astype(int) - got[r0:r0 + 64, c0:c0 + 64].astype(int))
@@ -1381,7 +1336,7 @@ class ApronConcreteTest(unittest.TestCase):
         out = sf.photo_lots(rgb, self.FRAME, -32.0, -32.0, 64.0, [lot])
         outside = np.ones((64, 64), bool)
         outside[16:48, 16:48] = False
-        self.assertTrue(np.array_equal(out[outside], rgb[outside]), "no airport: no mown green, no joints")
+        self.assertTrue(np.array_equal(out[outside], rgb[outside]), "no airport: no mown green, no stains")
         self.assertTrue(np.array_equal(sf.photo_lots(rgb, self.FRAME, -32.0, -32.0, 64.0, [None]), rgb))
 
     def test_deterministic(self):

@@ -168,6 +168,15 @@ STOP_BAR_W_M = 0.6                  # a stop bar's depth; the ladder's centrelin
 LEAD_W_M = 0.3                      # ... BORDER_M wider each side, black, under every yellow lead-in, spine and bar)
 BORDER_M = 0.15
 UNDER_KIND = "mark_border"
+# The boxes the lettering is painted on (the stands' yellow number and label boxes, the taxiways' black name boxes): OPAQUE
+# materials (line_runway_box, line_runway_text), as roads.lua's M.OPAQUE makes the asphalt under the lane lines. The engine
+# does not keep the order of translucent materials in one mesh (whole pieces drew the box over its letters in game,
+# 2026-11-29); an opaque surface is drawn before every translucent one, so the letters always land on top. Their own layer
+# ("box", 4.5 mm) clears the yellow paint under them (3 mm) by depth, the letters 1.5 mm over them.
+# The black borders' material (line_runway_black) is opaque likewise: a full ribbon under the yellow, which is always drawn
+# over it (an opaque material ignores its opacity map, so the black fills right up to the yellow's worn edge; strips beside
+# the yellow left the line texture's clear margins as a band of bare ground between them, 2026-11-29).
+LETTERED_BOX = {"colour": "box", "layer": "box"}
 RESTRAINT_KIND = "equip_restraint"
 RESTRAINT_OFF_M = 6.0               # the red equipment restraint legs: this far off the fuselage's side (about), each side
 RESTRAINT_W_M = 0.2
@@ -217,6 +226,14 @@ JOIN_NODE_M = 0.1                   # (the mapped ways) two ways share a node: a
 FILLET_STEPS_M = (2.0, 3.0, 4.5, 6.0, 8.0, 10.0, 12.5, 15.0, 20.0, 25.0, 30.0)     # (a mapped join's fillet: how far back along each line it may start,
 FILLET_CAP = 0.6                    # ... at most this of the line,
 FILLET_RADII_M = (12.0, 10.0, 8.0)  # ... else at these smaller radii,
+FILLET_JOIN_M = 1.0                 # ... and no further along the line it joins than the next line that ends on it (within this),
+FILLET_SAME_M = 3.0                 # ... more than this on (nearer, it is the same junction)
+ISLAND_RES_M = 2.0                  # (the unpaved islands: _islands) the grid they are found on,
+ISLAND_MIN_W_M = 4.0                # ... none narrower than this,
+ISLAND_CORE_W_M = 14.0              # ... none without a square this wide inside it (an 8 m strip along a taxiway: paving left unmapped),
+ISLAND_MAX_M2 = 15_000.0            # ... none bigger than this (a long strip between an apron and a taxiway: paving left unmapped),
+ISLAND_MAX_PX = 40_000_000          # ... none looked for on a grid of more cells than this
+ISLAND_LEAD_M = 3.0                 # a lead-in or spine running more than this over an unpaved island inside the paving is not painted
 FILLET_EXTRA_RAD = 0.6              # ... turning no more than the lines' directions differ by and this
 AUDIT_GAP_M = 8.0                   # (the network audit) an end within this of another line but not on it is a gap,
 AUDIT_ON_M = 0.25                   # ... on it: within this,
@@ -1281,11 +1298,11 @@ def _lead_lines(sc, stands, site=None):
     blocks = [] if site is None else [(r, (float(r[:, 0].min()), float(r[:, 1].min()), float(r[:, 0].max()), float(r[:, 1].max())))
                                       for r in _site_xy(sc, site)[2]]       # (every footprint: no nose marking lies under one)
 
-    def box(centre, up, w, h, colour="yellow", border=True, acc=None):
+    def box(centre, up, w, h, colour="yellow", border=True, acc=None, layer="paint"):
         acc = polys if acc is None else acc
         if border:
             acc.append((sm.box(centre, up, w + 2.0 * BORDER_M, h + 2.0 * BORDER_M), "black", "under"))
-        acc.append((sm.box(centre, up, w, h), colour, "paint"))
+        acc.append((sm.box(centre, up, w, h), colour, layer))
 
     def lettered(text, centre, up, h, acc=None):
         (polys if acc is None else acc).extend((q, "font_black", "glyph", uv) for q, uv in sm.text_quads(text, centre, up, h))
@@ -1312,12 +1329,31 @@ def _lead_lines(sc, stands, site=None):
     import standpaths                                    # (lanes first, then each stand's lens off its lane: standpaths)
     runs = [(xy, wi) for xy, _cls, wi, _f, _l in _mapped_runs(sc) if len(xy) >= 2]
     aprons = list(sc.memo.get("apron_rings") or ())
-    paint, found, rows = standpaths.build(items, [x[0].kind for x in stands_], runs, pads, blocks,
-                                          aprons + list(sc.memo.get("pad_rings") or ()), aprons)
+    isl = _islands(aprons + list(sc.memo.get("pad_rings") or ()), [r for r, _bx in blocks])
+    paved = aprons + list(sc.memo.get("pad_rings") or ())
+    kinds = [x[0].kind for x in stands_]
+    led = list(range(len(items)))                       # (the stands given a lead-in: not one whose final run crosses an unpaved island in
+    paint, found_, rows = standpaths.build(items, kinds, runs, pads, blocks, paved, aprons)     # the apron, the grass between its lanes)
+    ends = [e for xy, _role, _rm in paint if _island_m(xy, isl) > ISLAND_LEAD_M for e in (xy[0], xy[-1])]   # (a lens over one: its stand too)
+    over = [i for i in led if found_[i] is not None and (_island_m(found_[i], isl) > ISLAND_LEAD_M or
+                                                         any(float(dnp.hypot(*(found_[i][0] - e))) < 1.0 for e in ends))]
+    if over:
+        for i in over:
+            log.info("stand at %s: its final run crosses an unpaved island; no lead-in", np.round(items[i][0], 0))
+        led = [i for i in led if i not in set(over)]
+        paint, found_, rows = standpaths.build([items[i] for i in led], [kinds[i] for i in led], runs, pads, blocks, paved, aprons)
+    found = [None] * len(items)
+    for k, i in enumerate(led):
+        found[i] = found_[k]
+    rows = [([led[k] for k in members], kind) for members, kind in rows]
     stops = [(x[4], x[1], x[0].kind) for x in stands_]
     keep = {i for i, f in enumerate(found) if f is not None}
     leads = []
     for xy, role, rm in paint:
+        m = _island_m(xy, isl)
+        if m > ISLAND_LEAD_M:                           # (a lens or spine over an unpaved island: not painted)
+            log.info("%s over an unpaved island (%.0f m of it, at %s) not painted", role, m, np.round(xy[len(xy) // 2], 0))
+            continue
         add(xy, role=role, rmin=rm)
         leads.append(xy)
     wings = _wing_lines(stands_, [found[i] if i in keep else None for i in range(len(stands_))])
@@ -1339,7 +1375,7 @@ def _lead_lines(sc, stands, site=None):
                 lab = at + left * (side * (STOP_BAR_M / 2.0 + LABEL_SIDE_M + LABEL_BOX_M[0] / 2.0))
 
                 def build(acc, lab=lab, kind=kind):
-                    box(lab, u, LABEL_BOX_M[0], LABEL_BOX_M[1], acc=acc)
+                    box(lab, u, LABEL_BOX_M[0], LABEL_BOX_M[1], acc=acc, **LETTERED_BOX)
                     lettered(LABEL[kind], lab, u, LABEL_TEXT, acc=acc)
                 builds.append(build)
             put(*builds)
@@ -1356,7 +1392,7 @@ def _lead_lines(sc, stands, site=None):
                 at = nose + u * along + left * across   # (past the stop bars: centred, then to a side, then behind the ladder: the first clear)
 
                 def build(acc, at=at):
-                    box(at, u, bw, bh, acc=acc)
+                    box(at, u, bw, bh, acc=acc, **LETTERED_BOX)
                     lettered(text, at, u, NUM_TEXT, acc=acc)
                 builds.append(build)
             put(*builds)
@@ -1649,7 +1685,7 @@ def _name_marks(sc, lines, boxes, polys, stands, site=None):
     for text, centre, tv, box in placed:
         inset, ring = NAME_RING_M
         w, hh = float(dnp.hypot(*(box[1] - box[0]))), float(dnp.hypot(*(box[3] - box[0])))
-        for pts, colour, layer, *uv in ([(box, "text", "glyph")] +
+        for pts, colour, layer, *uv in ([(box, "text", "box")] +
                                         [(q, "font_yellow", "glyph", solid) for q in standmarks.outline(centre, tv, w - 2.0 * inset, hh - 2.0 * inset, ring)] +
                                         [(q, "font_yellow", "glyph", uv) for q, uv in standmarks.text_quads(text, centre, tv, NAME_TEXT)]):
             la, lo, _ = sc.frame.enu_to_geodetic(pts[:, 0], pts[:, 1], np.zeros(len(pts)))
@@ -1716,6 +1752,115 @@ class Site:
         self.key = (tuple((len(la), round(float(np.mean(la)), 6), round(float(np.mean(lo)), 6)) for la, lo in walls),
                     tuple((round(float(b[0]), 6), round(float(b[1]), 6)) for b in bridges),
                     tuple((len(la), round(float(np.mean(la)), 6), round(float(np.mean(lo)), 6)) for la, lo in blocks))
+
+
+def _islands(rings, blocks=(), res=ISLAND_RES_M):
+    """(origin (2,), res, mask (h, w) bool) of the unpaved islands among the paving `rings` [(k, 2)] (the aprons and the taxiways'
+    pads): the ground no ring covers that is enclosed by them (not reached from outside them), no narrower than ISLAND_MIN_W_M (a
+    sliver between two pads mapped edge to edge is no island), no bigger than ISLAND_MAX_M2 (paving left unmapped) and with no
+    building of `blocks` [(k, 2)] in or beside it (a pier in the apron and the strip between its wall and the paving: no grass);
+    None without rings."""
+    rings = [np.asarray(r, np.float64) for r in rings if len(r) >= 3]
+    if not rings:
+        return None
+    from PIL import Image, ImageDraw, ImageFilter
+    lo = np.min([r.min(axis=0) for r in rings], axis=0) - 2.0 * res
+    hi = np.max([r.max(axis=0) for r in rings], axis=0) + 2.0 * res
+    w, h = int(np.ceil((hi[0] - lo[0]) / res)) + 1, int(np.ceil((hi[1] - lo[1]) / res)) + 1
+    if w * h > ISLAND_MAX_PX:
+        return None
+
+    def raster(polys):
+        img = Image.new("L", (w, h), 0)
+        dr = ImageDraw.Draw(img)
+        for r in polys:
+            r = np.asarray(r, np.float64)
+            if len(r) >= 3:
+                q = (r - lo) / res
+                dr.polygon([(float(x), float(y)) for x, y in q], fill=255)
+        return img
+    k = 2 * int(round(ISLAND_MIN_W_M / (2.0 * res))) + 1
+    free = Image.eval(raster(rings), lambda v: 255 - v)                 # (the unpaved ground, its slivers opened away)
+    if k > 1:
+        free = free.filter(ImageFilter.MinFilter(k)).filter(ImageFilter.MaxFilter(k))
+    free = np.asarray(free) > 0
+    free[0, :] = free[-1, :] = free[:, 0] = free[:, -1] = True          # (the outside: one piece round the edge)
+    near = None
+    if blocks:
+        near = np.asarray(raster(blocks).filter(ImageFilter.MaxFilter(2 * int(round(ISLAND_MIN_W_M / res)) + 1))) > 0
+    kc = 2 * int(round(ISLAND_CORE_W_M / (2.0 * res))) + 1
+    core = np.asarray(Image.fromarray(free.astype(np.uint8) * 255).filter(ImageFilter.MinFilter(kc))) > 0 if kc > 1 else free
+    keep = _island_pieces(free, near, ISLAND_MAX_M2 / (res * res), core)
+    return lo, res, keep
+
+
+def _island_pieces(free, near, max_cells, core=None):
+    """The cells of `free` (h, w) bool in a 4-connected piece that touches no edge of the grid, no cell of `near` (h, w) bool or
+    None, has no more than max_cells cells and (with `core` (h, w) bool) holds a cell of core: (h, w) bool. Runs along the rows, joined where they overlap the row before."""
+    h, w = free.shape
+    pad = np.zeros((h, w + 2), bool)
+    pad[:, 1:-1] = free
+    d = np.diff(pad.astype(np.int8), axis=1)
+    rs, cs = np.nonzero(d == 1)                         # (each run's row, first column; ends: the -1s, in the same order)
+    _re, ce = np.nonzero(d == -1)
+    n = len(rs)
+    if n == 0:
+        return np.zeros((h, w), bool)
+    parent = np.arange(n)
+
+    def find(i):
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+    starts = np.searchsorted(rs, np.arange(h + 1))
+    for r in range(1, h):
+        a0, a1, b0, b1 = starts[r - 1], starts[r], starts[r], starts[r + 1]
+        i, j = a0, b0
+        while i < a1 and j < b1:                        # (two sorted lists of runs: each overlapping pair joined)
+            if cs[i] < ce[j] and cs[j] < ce[i]:
+                ri, rj = find(i), find(j)
+                if ri != rj:
+                    parent[max(ri, rj)] = min(ri, rj)
+            if ce[i] < ce[j]:
+                i += 1
+            else:
+                j += 1
+    root = np.array([find(i) for i in range(n)])
+    size = np.bincount(root, weights=(ce - cs).astype(np.float64), minlength=n)
+    bad = np.zeros(n, bool)
+    bad[root[(rs == 0) | (rs == h - 1) | (cs == 0) | (ce == w)]] = True
+    if near is not None:
+        csum = np.concatenate([np.zeros((h, 1), np.int64), np.cumsum(near, axis=1)], axis=1)
+        hit = csum[rs, ce] - csum[rs, cs] > 0
+        bad[root[hit]] = True
+    ok = ~bad[root] & (size[root] <= max_cells)
+    if core is not None:
+        csum = np.concatenate([np.zeros((h, 1), np.int64), np.cumsum(core, axis=1)], axis=1)
+        good = np.zeros(n, bool)
+        good[root[csum[rs, ce] - csum[rs, cs] > 0]] = True
+        ok &= good[root]
+    out = np.zeros((h, w), bool)
+    for r, c0, c1 in zip(rs[ok], cs[ok], ce[ok]):
+        out[r, c0:c1] = True
+    return out
+
+
+def _island_m(xy, isl):
+    """How many metres of the polyline xy (k, 2) lie over the islands `isl` (_islands'); 0 without."""
+    if isl is None or len(xy) < 2:
+        return 0.0
+    lo, res, mask = isl
+    seg = np.diff(xy, axis=0)
+    ln = dnp.hypot(seg[:, 0], seg[:, 1])
+    cnt = np.maximum(1, np.ceil(ln / res).astype(np.int64))
+    pts = np.concatenate([xy[j] + seg[j] * (np.arange(c) / c)[:, None] for j, c in enumerate(cnt)])
+    step = np.concatenate([np.full(c, l / c) for c, l in zip(cnt, ln)])
+    ij = np.floor((pts - lo) / res).astype(np.int64)
+    ok = (ij[:, 0] >= 0) & (ij[:, 1] >= 0) & (ij[:, 0] < mask.shape[1]) & (ij[:, 1] < mask.shape[0])
+    on = np.zeros(len(pts), bool)
+    on[ok] = mask[ij[ok, 1], ij[ok, 0]]
+    return float(step[on].sum())
 
 
 def _build_site(infra, blds, parts):
@@ -1994,6 +2139,59 @@ def _ending(lines, j, p, tol=AUDIT_ON_M):
     return min(float(dnp.hypot(*(lines[j][0] - p))), float(dnp.hypot(*(lines[j][-1] - p)))) <= tol
 
 
+def _next_join(L, ends, lo, hi, j, sig, fwd, skip, side, tol=FILLET_JOIN_M):
+    """The distance along the line L[j] from its station `sig` (onwards: fwd, else back) to the nearest end of another line (not
+    in `skip`; `ends`: each line's ends as they were before any fillet, so that the order the joins are taken in does not matter)
+    on it (within tol) and on its `side` (+1 left, -1 right: where that line goes off from it), more than FILLET_SAME_M on (nearer:
+    the same junction); None without one. A line that joins on the far side is no obstacle."""
+    B = L[j]
+    best = None
+    for q in np.flatnonzero((lo <= hi[j] + tol).all(axis=1) & (hi >= lo[j] - tol).all(axis=1)):
+        if q in skip or len(L[q]) < 2:
+            continue
+        for e, inner in ((ends[q][0], L[q][1]), (ends[q][1], L[q][-2])):
+            if not ((lo[j] - tol <= e).all() and (e <= hi[j] + tol).all()):
+                continue
+            if float(_pt_segs(e, B[:-1], B[1:]).min()) > tol:
+                continue
+            st = _station(B, e)
+            t = standmarks.at(B, min(max(st, 0.0), _length(B)))[1]
+            off = inner - e
+            if _cross(t, off) * side <= 0.0:
+                continue
+            d = (st - sig) * (1.0 if fwd else -1.0)
+            if d > FILLET_SAME_M and (best is None or d < best):
+                best = d
+    return best
+
+
+def _cross(a, b):
+    return float(a[0] * b[1] - a[1] * b[0])
+
+
+def _fillet_fit(Xf, B, sig, fwd, turn, lenA, avail, room, radius, rmin=0.0):
+    """(Dubins plan, along A, along B) of _fillet_ends' first smooth fillet from the line Xf (leaving the join) onto B (at its station
+    sig, onwards: fwd), reaching no further than `room` along B; with rmin, only the round fillet and of no tighter radius than
+    rmin; None without one."""
+    tl = min(radius * dmath.tan(turn / 2.0), 0.5 * lenA, 0.5 * avail, room)
+    if tl < 0.5:
+        return None
+    pairs = [(tl, tl)] + ([] if rmin > 0.0 else sorted(((x, y) for x in FILLET_STEPS_M for y in FILLET_STEPS_M
+                                                         if x <= FILLET_CAP * lenA and y <= FILLET_CAP * avail), key=lambda c: (c[0] + c[1], c)))
+    for r in (radius,) + FILLET_RADII_M:        # (the first that is smooth: a round fillet where both lines are straight; further
+        for ta, tb in pairs:                    # out where the line is already curving into the join)
+            pa_, da = standmarks.at(Xf, ta)
+            pb_, db_ = standmarks.at(B, sig + tb if fwd else sig - tb)
+            hb = db_ if fwd else -db_
+            rr = r if (ta, tb) != (tl, tl) else max(tl / dmath.tan(turn / 2.0), 1e-3)
+            if rr < rmin:
+                continue
+            plan = _dubins(pa_, -da, pb_, hb, rr)
+            if plan is not None and plan[1][3] + plan[1][6] <= _angle(-da, hb) + FILLET_EXTRA_RAD:
+                return plan, ta, tb
+    return None
+
+
 def _fillet_ends(lines, radius):
     """`lines` ([polyline (k, 2)]) with the join of each line's end on another line made tangent: where a line ends on another line
     (or its end) at more than AUDIT_JOIN_RAD from along it, and no line of the join runs straight on from it, the line's last
@@ -2004,6 +2202,7 @@ def _fillet_ends(lines, radius):
     L = [np.asarray(x, np.float64).copy() for x in lines]
     lo = np.array([x.min(axis=0) for x in L]).reshape(-1, 2)
     hi = np.array([x.max(axis=0) for x in L]).reshape(-1, 2)
+    ends = [(x[0].copy(), x[-1].copy()) for x in L]
     for i in range(len(L)):
         for end in (0, -1):
             X = L[i]
@@ -2027,22 +2226,14 @@ def _fillet_ends(lines, radius):
             sig = _station(B, p)
             fwd = float(dnp.vecdot(standmarks.at(B, sig + 0.5 if sig + 0.5 <= lenB else sig - 0.5)[1], db)) >= 0.0     # (db's way along B)
             avail = (lenB - sig) if fwd else sig
-            tl = min(radius * dmath.tan(turn / 2.0), 0.5 * lenA, 0.5 * avail)
-            if tl < 0.5:
-                continue
-            pairs = [(tl, tl)] + sorted(((x, y) for x in FILLET_STEPS_M for y in FILLET_STEPS_M
-                                         if x <= FILLET_CAP * lenA and y <= FILLET_CAP * avail), key=lambda c: (c[0] + c[1], c))
-            got = None                  # (the first that is smooth: a round fillet where both lines are straight; further out where the
-            for r in (radius,) + FILLET_RADII_M:        # line is already curving into the join)
-                for ta, tb in pairs:
-                    pa_, da = standmarks.at(Xf, ta)
-                    pb_, db_ = standmarks.at(B, sig + tb if fwd else sig - tb)
-                    hb = db_ if fwd else -db_
-                    plan = _dubins(pa_, -da, pb_, hb, r if (ta, tb) != (tl, tl) else max(tl / dmath.tan(turn / 2.0), 1e-3))
-                    if plan is not None and plan[1][3] + plan[1][6] <= _angle(-da, hb) + FILLET_EXTRA_RAD:
-                        got = (plan, ta, tb)
-                        break
-                if got:
+            side = 1.0 if _cross(standmarks.at(B, sig)[1], Xf[min(len(Xf) - 1, 1)] - Xf[0]) > 0.0 else -1.0     # (the side of B line i is on)
+            nxt = _next_join(L, ends, lo, hi, j, sig, fwd, (i, j), side)      # (no further along B than the next line that joins it: two links' fillets
+            room = avail if nxt is None else min(avail, nxt - FILLET_JOIN_M)        # do not run into each other)
+            got = None
+            for lim, rmin in (((room, FILLET_RADII_M[-1]), (avail, 0.0)) if room < avail else ((avail, 0.0),)):
+                got = _fillet_fit(Xf, B, sig, fwd, turn, lenA, avail, lim, radius, rmin)     # (clear of the next join: a round fillet no
+                                                                                            # tighter than the smallest radius; else as before)
+                if got is not None:
                     break
             if got is None:
                 continue
@@ -2648,8 +2839,8 @@ def _tile_chunks_cells(md, keys, infra, frame, tx, ty, elev, tile_bbox):
 
 # the layers a mark is drawn in (roadmesh.LIFT: the height over the road, so what is painted over what does not rest on the order
 # of the mesh): the black borders first, the red marks, the yellow and white paint, the black lettering last
-LAYER_OF = {"under": "edge", "red": "gutter", "paint": "apaint", "glyph": "glyph"}   # (roadmesh.LIFT: 1, 1.5, 3, 4.5 mm)
-LAYER_ORDER = ("under", "red", "paint", "glyph")     # (the order of the chunks: the road mesh draws a material's triangles in one primitive, in
+LAYER_OF = {"under": "edge", "red": "gutter", "paint": "apaint", "box": "abox", "glyph": "glyph"}   # (roadmesh.LIFT: 1, 1.5, 3, 4.5, 6 mm)
+LAYER_ORDER = ("under", "red", "paint", "box", "glyph")     # (the order of the chunks: the road mesh draws a material's triangles in one primitive, in
                                                      # the order the materials first appear: the lettering's (font) after the yellow's)
 RIBBON_LAYER = {"black": "under", "red": "red"}
 

@@ -83,6 +83,7 @@ from +x; the shape's +Y at yaw 0 is north), as windsocks'. A cell without airpor
 """
 import collections
 import hashlib
+import logging
 import math
 import re
 import zlib
@@ -96,6 +97,8 @@ import dmath
 import dnp
 import geodesy
 import geotiles
+
+log = logging.getLogger(__name__)
 
 GROUPS = {"light": "ac_light", "turboprop": "ac_turboprop", "narrow": "ac_narrow", "wide": "ac_wide"}
 # length, span, tail top (the CATALOG heights), fuselage width, wing chord, wing's centre ahead of the middle (m)
@@ -141,6 +144,10 @@ HEADING_MAX_DEG = 60.0          # a tagged heading within this of the facade's n
 HEADING_COS = dmath.cos(math.radians(HEADING_MAX_DEG))
 REMOTE_LANE_M = 150.0           # a remote stand lines up with a taxiway / taxilane this near
 REMOTE_END_M = 30.0             # ... and along one that ends this near
+LANE_STAND_JOIN_M = 3.0         # (_lane_stands) a mapped taxilane's end in an apron, this far from every other line (a dead end: a
+LANE_STAND_RUN_M = 15.0         # ... stand's own lead-in, the line straight for this before it), is a remote stand where no gate is
+LANE_STAND_GATE_M = 60.0        # ... this near and no terminal within NEAR_M: its nose wheel stop LANE_STAND_STOP_M on past the end
+LANE_STAND_STOP_M = 2.0
 RUNWAY_CLEAR_M = 5.0
 AIRCRAFT_CLEAR_M = 2.0
 CENTRE_HIT_M = 1.6              # a point this near a centreline touches it (the sampling's step)
@@ -191,11 +198,47 @@ RADIAL_R_MIN_M = 9.0            # (the circle's radius between these; a rounder 
 RADIAL_R_MAX_M = 80.0
 RADIAL_FIT = 0.16               # ... and the circle fits the outline: its rms distance from it under this of the radius
 SIDE_SLACK_M = 8.0              # ... further than the nearest wall (a gate just inside a wide terminal's facade is on one side)
+FINGER_GATE_M = 10.0            # a gate this near its terminal's outline, at a part of it at most FINGER_W_MAX_M across, is at a finger
+FINGER_W_MAX_M = 9.0            # (a jet bridge drawn into the terminal's polygon: _finger) ...
+FINGER_TIP_M = 14.0             # ... within this of the finger's tip,
+FINGER_LEN_M = (8.0, 70.0)      # ... which runs this long to its root (where the chord across first widens past FINGER_ROOT_K times its width)
+FINGER_ROOT_K = 2.5
+FINGER_R_M = 50.0               # (the polygon sampled within this of the gate, every FINGER_STEP_M, for the finger's thin part)
+FINGER_STEP_M = 1.5
+FINGER_CELLS_MIN = 6
+FINGER_RATIO = 1.5              # ... and at least this many times its width
+FINGER_WALL_OFF_M = 4.0         # (the wall beside its root is looked for this far beside the finger)
 PITCH_GAP_M = 4.0               # m: a stand needs its span plus this free between the stands kept beside it
 PITCH_PARALLEL_COS = 0.5        # (beside: an axis within 60 degrees of the other's)
 GA_NAME = re.compile(r"general aviation|\bga\b|aero ?club|light aircraft|flying club|aeroclub", re.I)
 _KEY = "_parked_aircraft"
 _SHAPES = {}
+_SCHEDULED = None               # (lat, lon) -> the OurAirports type of an airport with scheduled service there, else None (set_scheduled)
+
+
+def set_scheduled(fn):
+    """Give the module the OurAirports lookup it civilises a military field with (airports.AirportDB.scheduled_near, the server's
+    copy: set once in each process before the tiles are made); None: the map data's class alone."""
+    global _SCHEDULED
+    _SCHEDULED = fn
+
+
+def _civil(tier, sc, geom):
+    """`tier`, or for a military aerodrome that OurAirports lists with scheduled service (a joint civil / military field:
+    Gibraltar, Eindhoven), the civil tier of its type (large_airport: intl, else regional)."""
+    if tier != "military" or _SCHEDULED is None or not len(geom):
+        return tier
+    try:
+        cx, cy = (float(v) for v in np.asarray(geom, np.float64).mean(axis=0))
+        kind = _SCHEDULED(*sc.latlon(cx, cy))
+    except Exception as ex:                     # noqa: BLE001 (the map data's class)
+        log.debug("scheduled service: %s: %s", type(ex).__name__, ex)
+        return tier
+    if not kind:
+        return tier
+    return "intl" if kind == "large_airport" else "regional"
+
+
 STATS = collections.Counter()   # debug: why gates got no aircraft (cleared by the caller; see _gate_craft)
 
 
@@ -650,9 +693,11 @@ def _scene(feats):
         if tier is not None:
             for part in parts:
                 if kind == 3 and len(part[0]) >= 3:
-                    sc.aerodromes.append((tier, sc.xy(part[0])))
+                    g = sc.xy(part[0])
+                    sc.aerodromes.append((_civil(tier, sc, g), g))
                 elif kind == 1:
-                    sc.aerodromes.append((tier, sc.xy(part[0][:1])))
+                    g = sc.xy(part[0][:1])
+                    sc.aerodromes.append((_civil(tier, sc, g), g))
             continue
         if c == APRON and kind == 3:
             name = str(name_col[i]) if name_col is not None else ""
@@ -745,10 +790,13 @@ class _World:
             self.a, self.b = np.concatenate([s[0] for s in segs]), np.concatenate([s[1] for s in segs])
             self.half = np.concatenate([s[2] for s in segs])
             self.centre = np.concatenate([s[3] for s in segs])
+            self.line_of = np.concatenate([np.full(len(s[0]), k) for k, s in enumerate(segs)])
         else:
             self.a = self.b = np.zeros((0, 2))
             self.half = np.zeros(0)
             self.centre = np.zeros(0, bool)
+            self.line_of = np.zeros(0, np.int64)
+        self.own = -1                           # the index in sc.lines of the line a lane stand stands on (its lead-in: no clash)
 
     def clear(self, kind, x, y, nx, ny, inside=None):
         """Does an aircraft of `kind` at (x, y) heading (nx, ny) keep clear (and, with `inside` (a ring), lie in it)?"""
@@ -819,7 +867,7 @@ class _World:
                 return "building"
         if len(self.a):
             lo, hi = np.minimum(self.a, self.b) - r, np.maximum(self.a, self.b) + r
-            keep = (lo[:, 0] <= x) & (hi[:, 0] >= x) & (lo[:, 1] <= y) & (hi[:, 1] >= y)
+            keep = (lo[:, 0] <= x) & (hi[:, 0] >= x) & (lo[:, 1] <= y) & (hi[:, 1] >= y) & (self.line_of != self.own)
             if keep.any():                      # (a taxilane the nose points along is the stand's own lead-in: no clash)
                 ab = self.b[keep] - self.a[keep]
                 along = np.abs(ab[:, 0] * nx + ab[:, 1] * ny) > LEAD_IN_COS * np.maximum(dnp.hypot(ab[:, 0], ab[:, 1]), 1e-9)
@@ -1080,6 +1128,135 @@ def _bridge_py(small, gx, gy, out):
                 best = (float(min(tip.max(), BRIDGE_CAP_M)), float((lat.min() + lat.max()) / 2.0),
                         float((lat.max() - lat.min()) / 2.0))
     return None if best is None else best + (tuple(ids),)
+
+
+def _chord(ring, c, d):
+    """(the way out of the ring from c along d, the way out against it): c inside the ring."""
+    got = _exit_out(ring, np.stack([c, c]), np.stack([d, -d]))
+    return float(got[0]), float(got[1])
+
+
+def _exits(a, ab, pts, d):
+    """The distances along the unit directions d (k, 2) from the points pts (k, 2) to the first of the segments a + t ab (m, 2)
+    (RAY_MAX_M where none): _exit_out over a subset of a ring's edges."""
+    w = a[None] - pts[:, None, :]
+    den = d[:, 0:1] * ab[None, :, 1] - d[:, 1:2] * ab[None, :, 0]
+    ok = np.abs(den) > 1e-9
+    den = np.where(ok, den, 1.0)
+    t = (w[..., 0] * ab[None, :, 1] - w[..., 1] * ab[None, :, 0]) / den
+    u = (w[..., 0] * d[:, 1:2] - w[..., 1] * d[:, 0:1]) / den
+    hit = ok & (t > 1e-6) & (u >= 0.0) & (u <= 1.0)
+    return np.where(hit, t, RAY_MAX_M).min(1)
+
+
+def _finger(ring, gx, gy):
+    """A jet bridge drawn into its terminal's polygon (a finger: Paris-CDG T2's, Zurich Dock E's with a cab at its tip, Frankfurt's
+    stubs) at the gate (gx, gy), as a _Link without cut or cabs, else None. The gate is within FINGER_GATE_M of the ring where it is
+    thin (its narrowest chord at most FINGER_W_MAX_M); the finger is the connected thin part of the polygon there (sampled every
+    FINGER_STEP_M within FINGER_R_M of the gate), FINGER_LEN_M long along its principal axis and FINGER_RATIO times its width,
+    its tip the end by the gate (within FINGER_TIP_M), its root the other end, where the polygon goes on, thick. The aircraft parks
+    to it as to a mapped bridge (_bridge_pose): its axis the normal of the wall beside the finger's root (the finger's own axis where
+    no wall is found or the two are more than BRIDGE_AXIS_DEG apart), so it is not taken nose-in to the finger's side wall."""
+    p = np.array([gx, gy], np.float64)
+    dist, q, j = _nearest_on(ring, p)
+    if dist > FINGER_GATE_M:
+        return None
+    a = np.asarray(ring, np.float64)
+    ab = np.roll(a, -1, axis=0) - a
+    mid = a + ab / 2.0
+    keep = dnp.hypot(*(mid - p).T) <= FINGER_R_M + dnp.hypot(ab[:, 0], ab[:, 1]) / 2.0 + FINGER_W_MAX_M
+    a, ab = a[keep], ab[keep]
+    ang = np.radians(np.arange(0.0, 180.0, 10.0))
+    dirs = np.stack([dnp.cos(ang), dnp.sin(ang)], 1)
+
+    def widths(pts):                                            # ((k,) narrowest chord, (k,) its direction index)
+        k = len(pts)
+        P = np.repeat(pts, len(dirs), 0)
+        D = np.tile(dirs, (k, 1))
+        ch = (_exits(a, ab, P, D) + _exits(a, ab, P, -D)).reshape(k, len(dirs))
+        return ch.min(1), ch.argmin(1)
+
+    e = ring[(j + 1) % len(ring)] - ring[j]
+    n0 = np.array([-e[1], e[0]]) / max(float(dnp.hypot(*e)), 1e-9)
+    if bool(_pip(ring, (q + n0 * 0.5)[None])[0]):
+        n0 = -n0
+    c = q - n0 * 1.0
+    if not bool(_pip(ring, c[None])[0]) or float(widths(c[None])[0][0]) > FINGER_W_MAX_M:
+        return None                                             # (a wall, not a finger: the usual case, cheaply)
+    s = FINGER_STEP_M
+    r = int(FINGER_R_M / s)
+    gi, gj = np.meshgrid(np.arange(-r, r + 1), np.arange(-r, r + 1), indexing="ij")
+    grid = p + np.stack([gi.ravel(), gj.ravel()], 1) * s
+    inside = _pip(ring, grid)
+    w = np.full(len(grid), np.inf)
+    if inside.any():
+        w[inside] = widths(grid[inside])[0]
+    thin = (w <= FINGER_W_MAX_M).reshape(gi.shape)
+    thick = (inside & (w > FINGER_W_MAX_M)).reshape(gi.shape)
+    cells = np.argwhere(thin)
+    if not len(cells):
+        return None
+    cxy = p + (cells - r) * s
+    seed = tuple(cells[int(np.argmin(dnp.hypot(*(cxy - c).T)))])
+    if float(dnp.hypot(*(p + (np.array(seed) - r) * s - c))) > 2.0 * s:
+        return None
+    region, todo = {seed}, [seed]                               # (the thin part connected to the gate's)
+    while todo:
+        x, y = todo.pop()
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                nb = (x + dx, y + dy)
+                if nb not in region and 0 <= nb[0] < thin.shape[0] and 0 <= nb[1] < thin.shape[1] and thin[nb]:
+                    region.add(nb)
+                    todo.append(nb)
+    if len(region) < FINGER_CELLS_MIN:
+        return None
+    reg = np.array(sorted(region))
+    xy = p + (reg - r) * s
+    if (reg == 0).any() or (reg == 2 * r).any():
+        return None                                             # (it runs past the sampled square: a long wing, no finger)
+    axis = _run_axis(xy)
+    t = dnp.matmul(xy - xy.mean(0), axis)
+    tip_t, root_t = float(t.max()), float(t.min())
+    if float(dnp.matmul(p - xy.mean(0), axis)) < (tip_t + root_t) / 2.0:
+        axis, tip_t, root_t = -axis, -root_t, -tip_t            # (the tip is the end by the gate)
+        t = -t
+    width = float(np.median(w.reshape(gi.shape)[reg[:, 0], reg[:, 1]]))
+    length = tip_t - root_t + s
+    if not FINGER_LEN_M[0] <= length <= FINGER_LEN_M[1] or length < FINGER_RATIO * width:
+        return None
+    across = np.array([-axis[1], axis[0]])
+    lat = float(np.median(dnp.matmul(xy - xy.mean(0), across)))
+    centre = xy.mean(0) + across * lat
+    tip = centre + axis * tip_t
+    out_t = _chord(ring, tip - axis * s, axis)[0]                # (the tip's face, on the outline)
+    if out_t < RAY_MAX_M:
+        tip = tip - axis * s + axis * out_t
+    if float(dnp.hypot(*(tip - p))) > FINGER_TIP_M:
+        return None
+    root = centre + axis * root_t
+    back = root - axis * 2.0 * s                                # (the polygon goes on, thick, past the root)
+    bi = np.round((back - p) / s).astype(int) + r
+    on_grid = 0 <= bi[0] <= 2 * r and 0 <= bi[1] <= 2 * r
+    if not ((on_grid and thick[tuple(bi)]) or (bool(_pip(ring, back[None])[0])
+                                                 and float(widths(back[None])[0][0]) > FINGER_ROOT_K * width)):
+        return None
+    normal = axis
+    for side in (1.0, -1.0):                                    # (the wall beside the root: out along the finger from beside it)
+        m = root - axis * 3.0 + across * side * (width / 2.0 + FINGER_WALL_OFF_M)
+        if not bool(_pip(ring, m[None])[0]):
+            continue
+        tt = _chord(ring, m, axis)[0]
+        if tt >= RAY_MAX_M or tt > FINGER_WALL_OFF_M + 6.0:
+            continue
+        qw = m + axis * tt
+        nw = wall_normal(ring, qw)
+        if nw is None:
+            nw = _facade(ring, qw)[1]
+        if float(dnp.matmul(nw, axis)) >= BRIDGE_AXIS_COS:
+            normal = nw
+            break
+    return _Link(tip, axis, normal, width / 2.0, {}, ())
 
 
 def _kinds_for(tier, gid):
@@ -1385,6 +1562,52 @@ def _first_clear(world, kind, tries, extra=(), sides=False, at=(0.0, 0.0), repl=
     return None, clear[0][0]
 
 
+def _lane_stands(sc, obstacles):
+    """[(id, x, y, None, False, lane index)] gates of the remote stands the mapped lines imply where no gate is mapped (the map data has no
+    parking positions: a remote apron's stands are its taxilanes' dead ends): each end of a taxiway or taxilane line that lies in
+    an apron, touches no other line (within LANE_STAND_JOIN_M), runs straight (within AUDIT 20 degrees) for LANE_STAND_RUN_M
+    before it, and has no gate within LANE_STAND_GATE_M nor a terminal within NEAR_M; the gate LANE_STAND_STOP_M on past the end
+    (_lane_nose lines it up along the line, the nose toward the end). Its id names its place (the same stand from any cell)."""
+    if not sc.aprons or not sc.lanes:
+        return []
+    out = []
+    gxy = np.array([(g[1], g[2]) for g in sc.gates], np.float64).reshape(-1, 2)
+    for li, xy in enumerate(sc.lanes):
+        if len(xy) < 2:
+            continue
+        for end in (0, -1):
+            X = xy if end == -1 else xy[::-1]
+            p = X[-1]
+            run = X[::-1]
+            seg = np.diff(run, axis=0)
+            ln = dnp.hypot(seg[:, 0], seg[:, 1])
+            if float(ln.sum()) < LANE_STAND_RUN_M or float(ln[0]) < 1e-6:
+                continue
+            u = seg[0] / ln[0]                              # (back along the line from its end)
+            acc, straight = 0.0, True
+            for k in range(len(seg)):
+                if acc >= LANE_STAND_RUN_M:
+                    break
+                if ln[k] > 1e-6 and float(dnp.vecdot(seg[k] / ln[k], u)) < dmath.cos(math.radians(20.0)):
+                    straight = False
+                    break
+                acc += float(ln[k])
+            if not straight:
+                continue
+            if len(gxy) and float(dnp.hypot(*(gxy - p).T).min()) < LANE_STAND_GATE_M:
+                continue
+            if any(j != li and len(o) >= 2 and _nearest_seg(o[:-1], o[1:], p)[0] <= LANE_STAND_JOIN_M for j, o in enumerate(sc.lanes)):
+                continue
+            if not any(len(r) >= 3 and bool(_pip(r, p[None])[0]) for _aid, r, _ga in sc.aprons):
+                continue
+            if _terminal(obstacles, float(p[0]), float(p[1])) is not None:
+                continue
+            g = p - u * LANE_STAND_STOP_M
+            la, lo = sc.latlon(float(g[0]), float(g[1]))
+            out.append((f"lane:{la:.5f},{lo:.5f}", float(g[0]), float(g[1]), None, False, li))
+    return out
+
+
 def _gate_craft(sc, world, small, obstacles, links=None, empty=False):
     """[(kind, x, y, nx, ny, mode, gate id)] of the gates' aircraft: those the occupancy hash fills (empty False), or
     (empty True: after every aircraft is placed, so none of them moves) the stands of the gates it leaves empty, in the
@@ -1392,10 +1615,11 @@ def _gate_craft(sc, world, small, obstacles, links=None, empty=False):
     links = links or {}
     stats = collections.Counter() if empty else STATS
     out = []
-    gates = sorted(sc.gates, key=lambda g: (round(g[1], 1), round(g[2], 1), g[0]))   # (along a row: alternates stay)
-    for gid, gx, gy, _b, _p in gates:                   # (a neighbour's bridge by a gate: the wings pass under it)
+    gates = sorted(list(sc.gates) + _lane_stands(sc, obstacles), key=lambda g: (round(g[1], 1), round(g[2], 1), g[0]))   # (along a row: alternates stay)
+    for gid, gx, gy, _b, _p, *_l in gates:              # (a neighbour's bridge by a gate: the wings pass under it)
         world.raised.update(world.narrow_near(gx, gy, NARROW_WING_M))
-    for gid, gx, gy, bearing, is_pos in gates:
+    for gid, gx, gy, bearing, is_pos, *lane_of in gates:
+        world.own = -1 if not lane_of else next((k for k, ln in enumerate(sc.lines) if ln[0] is sc.lanes[lane_of[0]]), -1)
         if empty != (_crc(gid) % 100 >= OCCUPIED_PCT):
             if not empty:
                 stats["gates"] += 1
@@ -1412,6 +1636,11 @@ def _gate_craft(sc, world, small, obstacles, links=None, empty=False):
             continue
         link = links.get(gid)
         term = _terminal(obstacles, gx, gy) if link is None else None
+        if term is not None and bearing is None:
+            finger = _finger(term[0], gx, gy)               # (a bridge drawn into the terminal: parked to as to a mapped one)
+            if finger is not None:
+                link, term = finger, None
+                stats["finger"] += 1
         lane = _lane_nose(sc, gx, gy) if term is None and bearing is None and link is None else None
         remote = None
         if term is None and bearing is None and lane is None and link is None and not (
@@ -1464,6 +1693,7 @@ def _gate_craft(sc, world, small, obstacles, links=None, empty=False):
                 break
         if why is not None:
             stats["no_" + why] += 1
+    world.own = -1
     return out
 
 

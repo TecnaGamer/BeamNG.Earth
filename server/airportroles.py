@@ -92,6 +92,7 @@ TAIL_JOIN_M = 4.0               # m: a narrow piece this near a bridge's outer e
 TAIL_MIN_LEN_M = 3.0
 GATELESS_M = 100.0              # m: no gate point this near a bridge: its outer end on an apron (APRON_END_M) will do
 APRON_END_M = 10.0
+STUB_GATE_M = 8.0               # m: a bridge-shaped part both of whose ends are at its pier (drawn over its edge) is a bridge where a gate is this near one end
 GATE_BRIDGE_M = 25.0            # m: an end of it this near a gate point (the outer end; the root's where the gate is mapped at the terminal)
 WALKWAY_WIDTH_M = 12.0          # m: a walkway is raised and at most this wide, this long at least, this many times as long as wide
 WALKWAY_MIN_LEN_M = 8.0
@@ -496,6 +497,12 @@ def _stage_bridges(zone, gate_xy, gids, gxy, aprons, res):
         ends = _ends(u)
         td = [_root_dist(e, roots) for e in ends]
         r = 0 if td[0] <= td[1] else 1
+        if td[r] <= ROOT_M and td[1 - r] < td[r] + ROOT_FURTHER_M and u.part and len(gxy):
+            gd = [float(dnp.hypot(gxy[:, 0] - e[0], gxy[:, 1] - e[1]).min()) for e in ends]
+            if min(gd) <= STUB_GATE_M and abs(gd[0] - gd[1]) >= ROOT_FURTHER_M:
+                r = 0 if gd[0] > gd[1] else 1           # (a stub drawn as a part over its pier's edge: the outer end is the gate's)
+                td = [0.0, 0.0]
+                td[1 - r] = ROOT_FURTHER_M
         if td[r] > ROOT_M or td[1 - r] < td[r] + ROOT_FURTHER_M:
             continue
         root, outer = ends[r], ends[1 - r]

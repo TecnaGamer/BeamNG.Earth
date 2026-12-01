@@ -273,6 +273,8 @@ def load_airports(cache_dir, dem):
         return None
     grader = airportgrade.AirportGrader(db.lean(), dem)      # (runways only: the grading's)
     runwaysnap.set_provider(grader.runways_in_box)           # (the mapped runway lines are laid on the graded runways)
+    import parkedaircraft
+    parkedaircraft.set_scheduled(grader.db.scheduled_near)   # (a military field with airline flights: civil stands)
     return grader
 
 

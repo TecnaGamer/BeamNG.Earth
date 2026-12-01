@@ -91,6 +91,7 @@ def use_runways():
         return False
     DB = db
     runwaysnap.set_provider(airportgrade.AirportGrader(db.lean(), None).runways_in_box)
+    pa.set_scheduled(db.scheduled_near)
     return True
 
 
@@ -241,8 +242,8 @@ def lines_picture(a, out, frame, infra, nw, shown, box, name):
     fig.savefig(out, dpi=100)
 
 
-PAINT_RANK = {"black": 0, "red": 1, "yellow": 2, "white": 2, "text": 3, "font_black": 4, "font_yellow": 4, "font_white": 4}   # (roadmesh.PAINT_ORDER by material)
-PAINT_FILL = {"black": "#000000", "red": "#d8262c", "yellow": "#ffd21a", "white": "#ffffff", "text": "#000000",
+PAINT_RANK = {"black": 0, "red": 1, "yellow": 2, "white": 2, "text": 3, "box": 3, "font_black": 4, "font_yellow": 4, "font_white": 4}   # (roadmesh.PAINT_ORDER by material)
+PAINT_FILL = {"black": "#000000", "red": "#d8262c", "yellow": "#ffd21a", "white": "#ffffff", "text": "#000000", "box": "#ffd21a",
               "font_black": "#000000", "font_yellow": "#ffd21a", "font_white": "#ffffff"}
 FONT_SHEET = os.path.join(os.path.dirname(HERE), "mod", "texture_sources", "levels", "beamng_earth", "art", "runway", "bne_paint_font_o.data.webp")
 
@@ -277,8 +278,8 @@ def paint_picture(a, out, frame, infra, stands, site, box, name):
         return np.stack([xy @ right, xy @ up], 1) if a.up else xy + pivot
     if a.up:
         box = (-math.hypot(box[2], box[3]),) * 2 + (math.hypot(box[2], box[3]),) * 2
-    fig = plt.figure(figsize=(16, 16), dpi=100)
-    ax = fig.add_axes([0.02, 0.02, 0.96, 0.94])
+    fig = plt.figure(figsize=(21, 16), dpi=100)          # (the legend beside the map: it hid the south-east corner)
+    ax = fig.add_axes([0.015, 0.02, 0.73, 0.94])
     ax.set_facecolor("#e9efe3")
     ax.set_xlim(box[0], box[2])
     ax.set_ylim(box[1], box[3])
@@ -563,6 +564,13 @@ def stand_audit(res, every, kept, frame, infra, nw, box):
             a["info"]["link"] = (g["bridge"], np.asarray(g["dir"], np.float64))
         if d > FIT_MAX_M:
             a["flags"].append("fit")
+    fingers = []                                 # (the jet bridges drawn into a terminal's polygon: parkedaircraft._finger, the gate's own)
+    for gx, gy in res.gate_xy.values():
+        near = [r for r in walls if pa._nearest_on(r, np.array([gx, gy]))[0] <= pa.FINGER_GATE_M]
+        if near:
+            f = pa._finger(min(near, key=lambda r: pa._nearest_on(r, np.array([gx, gy]))[0]), gx, gy)
+            if f is not None:
+                fingers.append(f)
     for a in craft:                              # orientation: the nose-in direction (the wall's local normal at the nose; at a bridged
         c = a["c"]                               # gate the bridge-axis rule at the bridge's root)
         (cx, cy), (nx, ny) = a["xy"], a["n"]
@@ -570,7 +578,13 @@ def stand_audit(res, every, kept, frame, infra, nw, box):
             continue
         cands = []                               # the nose-in directions it may take (the one nearest the aircraft's is its reference)
         link = a["info"].get("link")
-        if link is not None:
+        door = door_of(c, cx, cy, nx, ny)
+        finger = min(fingers, key=lambda f: float(np.hypot(*(door - f.end))), default=None) if link is None else None
+        if finger is not None and float(np.hypot(*(door - finger.end))) <= pa.BRIDGE_CAB_M + pa.SKIN_GAP_M + finger.half + 6.0:
+            d, n = finger.dir, finger.normal
+            cands = [-d if pa.BRIDGE_TURN_COS < float(d @ n) < pa.BRIDGE_AXIS_COS else -n]
+            a["info"]["finger"] = True
+        elif link is not None:
             root = np.asarray(brs[link[0]][1], np.float64)
             d = link[1]
             for n in wall_normals(walls, root, near=0.0) or [d]:
@@ -889,8 +903,8 @@ def main():
         print("saved", out)
         return
 
-    fig = plt.figure(figsize=(16, 16), dpi=100)
-    ax = fig.add_axes([0.02, 0.02, 0.96, 0.94])
+    fig = plt.figure(figsize=(21, 16), dpi=100)          # (the legend beside the map: it hid the south-east corner)
+    ax = fig.add_axes([0.015, 0.02, 0.73, 0.94])
     ax.set_facecolor("#e9efe3")
     ax.set_xlim(box[0], box[2])
     ax.set_ylim(box[1], box[3])
@@ -988,7 +1002,7 @@ def main():
                 Line2D([], [], marker="*", mfc="#ff00ff", mec="k", ls="", label=f"apron mast ({len(masts)})"),
                 Line2D([], [], color="#ffffff", lw=1.2, label=f"stand lead-in ({len(leads)})"),
                 *audit_handles(shown), *stand_handles(counts)]
-    ax.legend(handles=handles, loc="lower right", fontsize=9, framealpha=0.9)
+    ax.legend(handles=handles, loc="upper left", bbox_to_anchor=(1.01, 1.0), borderaxespad=0.0, fontsize=9, framealpha=0.9)
     if a.zoom:
         ax.set_xlim(a.zoom[0] - a.zoom[2], a.zoom[0] + a.zoom[2])
         ax.set_ylim(a.zoom[1] - a.zoom[2], a.zoom[1] + a.zoom[2])

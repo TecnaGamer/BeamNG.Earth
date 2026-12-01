@@ -576,7 +576,7 @@ class LeadIns(Unpaved):
         self.assertTrue(h < pts[:, 1].max() - pts[:, 1].min() < 1.2 * h)                            # ... 1.5 m tall (a quad's margin a few % of that),
         self.assertAlmostEqual(float(pts[:, 0].max() + pts[:, 0].min()), 0.0, 2)                    # ... centred on the axis
         self.assertAlmostEqual(float(np.ptp(pts[:, 0])), standmarks.text_width("12", h), 2)
-        boxes = [p for p, colour, layer in filled(f, [c._replace(ref="12")]) if colour == "yellow" and layer == "paint"
+        boxes = [p for p, colour, layer in filled(f, [c._replace(ref="12")]) if (colour, layer) == ("box", "box")
                  and p[:, 1].min() > nose + 1.0 and abs(p[:, 0].mean()) < 0.01]
         self.assertEqual(len(boxes), 1)                                             # on one yellow box, the text's size and a margin
         self.assertAlmostEqual(np.ptp(boxes[0][:, 0]), standmarks.text_width("12", h) + 2 * tm.NUM_MARGIN[0], 2)
@@ -601,7 +601,7 @@ class LeadIns(Unpaved):
             self.assertAlmostEqual(bars[0][:, 1].mean(), nose, 2)                   # (the stand's own at the nose, the others back)
             gaps = [bars[i][:, 1].mean() - bars[i + 1][:, 1].mean() for i in range(len(bars) - 1)]
             self.assertTrue(all(g > 1.9 for g in gaps), gaps)
-            labels = [p for p, colour, layer in at if colour == "yellow" and layer == "paint"
+            labels = [p for p, colour, layer in at if (colour, layer) == ("box", "box")
                       and abs(np.ptp(p[:, 0]) - tm.LABEL_BOX_M[0]) < 0.01 and abs(np.ptp(p[:, 1]) - tm.LABEL_BOX_M[1]) < 0.01]
             self.assertEqual(len(labels), len(want))                                # a 2.2 x 0.9 box beside each, with its text
             for lab in labels:
@@ -1050,7 +1050,7 @@ class GlyphOverBox(unittest.TestCase):
         glyphs = [p for p, colour, layer in got if layer == "glyph"]
         self.assertTrue(glyphs)
         self.assertEqual({colour for _p, colour, layer in got if layer == "glyph"}, {"font_black"})
-        boxes = [p for p, colour, layer in got if colour == "yellow" and layer == "paint"]
+        boxes = [p for p, colour, layer in got if (colour, layer) == ("box", "box")]
         for g in glyphs:
             self.assertTrue(any(g[:, 0].min() >= b[:, 0].min() - 1e-6 and g[:, 0].max() <= b[:, 0].max() + 1e-6
                                 and g[:, 1].min() >= b[:, 1].min() - 1e-6 and g[:, 1].max() <= b[:, 1].max() + 1e-6 for b in boxes))
@@ -1061,7 +1061,7 @@ class GlyphOverBox(unittest.TestCase):
         side = 256.0
         bbox = lambda tx, ty: (tx * side, ty * side, (tx + 1) * side, (ty + 1) * side)
         chunks = tm.tile_chunks([f], FRAME, 0, 0, lambda la, lo: np.full(len(la), 7.0), bbox, [c])
-        text, yellow = airportgrade.MARK_LOOK["font_black"]["m"], airportgrade.MARK_LOOK["yellow"]["m"]
+        text, yellow = airportgrade.MARK_LOOK["font_black"]["m"], airportgrade.MARK_LOOK["box"]["m"]
         order = []
         for ch in chunks:
             if ch["m"] not in order:
@@ -1073,20 +1073,21 @@ class GlyphOverBox(unittest.TestCase):
         box = [ch for ch in chunks if ch["m"] == yellow and ch.get("poly")]
         self.assertTrue(glyph and box)
         self.assertEqual({roadmesh.layer_of(ch) for ch in glyph}, {"glyph"})
-        self.assertEqual({roadmesh.layer_of(ch) for ch in box}, {"apaint"})
-        self.assertGreater(roadmesh.LIFT["glyph"], roadmesh.LIFT["apaint"])
+        self.assertEqual({roadmesh.layer_of(ch) for ch in box}, {"abox"})
+        self.assertGreater(roadmesh.LIFT["glyph"], roadmesh.LIFT["abox"])
+        self.assertGreaterEqual(roadmesh.LIFT["abox"] - roadmesh.LIFT["apaint"], 0.0015 - 1e-9)     # (the box clear of the yellow under it)
         # (each layer 1.5 mm or more over the one under it: at 1 mm or less the black won the depth test in game)
         self.assertGreaterEqual(roadmesh.LIFT["apaint"] - roadmesh.LIFT["edge"], 0.0015 - 1e-9)
-        self.assertGreaterEqual(roadmesh.LIFT["glyph"] - roadmesh.LIFT["apaint"], 0.0015 - 1e-9)
+        self.assertGreaterEqual(roadmesh.LIFT["glyph"] - roadmesh.LIFT["abox"], 0.0015 - 1e-9)
         # (the chunks of the polygons come in the layers' order: the border under, then the paint, then the lettering)
         layers = [ch["layer"] for ch in chunks if ch.get("poly")]
-        self.assertEqual(layers, sorted(layers, key=lambda x: ["edge", "gutter", "apaint", "glyph"].index(x)))
+        self.assertEqual(layers, sorted(layers, key=lambda x: ["edge", "gutter", "apaint", "abox", "glyph"].index(x)))
         # (the paint writes no depth: the mesh's material order decides what is on top, whatever order the chunks of a tile
         # came in; the black borders, the red, the yellow and white, the lettering)
         po = roadmesh.PAINT_ORDER
         rank = [po[airportgrade.MARK_LOOK[k]["m"]] for k in ("black", "red", "yellow", "text")]
         self.assertEqual(rank, sorted(set(rank)))
-        self.assertEqual(po[airportgrade.MARK_LOOK["white"]["m"]], po[yellow])
+        self.assertEqual(po[airportgrade.MARK_LOOK["white"]["m"]], po[airportgrade.MARK_LOOK["yellow"]["m"]])
 
 
 def circumradii(P, min_side=0.2):
@@ -1507,6 +1508,35 @@ class Lenses(unittest.TestCase):
         self.assertTrue(all(f is not None for f in found))
 
 
+class LetteringOverOpaqueBoxes(unittest.TestCase):
+    """The boxes the lettering is painted on are opaque materials (roads.lua M.OPAQUE's fix for the lane lines): the engine
+    draws every opaque surface before the translucent paint, whatever the mesh's material order."""
+
+    def test_the_boxes_under_letters_are_opaque_and_the_rest_of_the_paint_translucent(self):
+        import json
+        import os
+        path = os.path.join(os.path.dirname(__file__), "..", "..", "mod", "beamng_earth", "levels", "beamng_earth", "art",
+                            "runway", "main.materials.json")
+        with open(path) as fh:
+            mats = json.load(fh)
+        look = airportgrade.MARK_LOOK
+        for k in ("box", "text", "black"):                                         # (black: the borders under the yellow)
+            self.assertIs(mats[look[k]["m"]]["translucent"], False, k)
+        for k in ("white", "yellow", "red", "font_black", "font_yellow", "font_white"):
+            self.assertIs(mats[look[k]["m"]]["translucent"], True, k)
+        self.assertEqual(len({m["persistentId"] for m in mats.values()}), len(mats))
+
+    def test_only_lettered_boxes_use_the_opaque_box(self):
+        f = feats(taxiway((-120, 0), (100, 0), cls="taxilane"))
+        got = filled(f, [craft("narrow", 0.0, 60.0, 0.0, 1.0)._replace(ref="B13")])
+        boxes = [p for p, colour, layer in got if colour == "box"]
+        self.assertTrue(boxes)
+        self.assertEqual({layer for _p, colour, layer in got if colour == "box"}, {"box"})
+        for b in boxes:                                                             # (each carries letters)
+            self.assertTrue(any(layer == "glyph" and b[:, 0].min() - 1e-6 <= p[:, 0].mean() <= b[:, 0].max() + 1e-6
+                                and b[:, 1].min() - 1e-6 <= p[:, 1].mean() <= b[:, 1].max() + 1e-6 for p, _c, layer in got))
+
+
 class MarkWidths(unittest.TestCase):
     def test_yellow_centrelines_are_0_3_m_with_a_0_15_m_black_border_each_side(self):
         self.assertEqual((tm.CENTRE_W_M, tm.LEAD_W_M, tm.BORDER_M), (0.3, 0.3, 0.15))
@@ -1695,7 +1725,7 @@ class TaxiwayNames(unittest.TestCase):
         north of the frame's origin: the black fill ("text" material), the yellow ring and the letters (both in the yellow font
         material; the ring's quads sit on the sheet's solid cell), over it."""
         got = filled_uv(f, [])
-        boxes = [p for p, colour, layer, _uv in got if (colour, layer) == ("text", "glyph")]
+        boxes = [p for p, colour, layer, _uv in got if (colour, layer) == ("text", "box")]
         rest = [x for x in got if (x[1], x[2]) == ("font_yellow", "glyph")]
         self.assertEqual(len(got), len(boxes) + len(rest), "a name is a black box, a ring and letters, nothing else")
         solid = np.array(standmarks.solid())
@@ -1808,7 +1838,8 @@ class TaxiwayNames(unittest.TestCase):
         fill = [c for c in chunks if c["m"] == look["text"]["m"] and c.get("poly")]
         font = [c for c in chunks if c["m"] == look["font_yellow"]["m"] and c.get("poly")]
         self.assertTrue(fill and font)
-        self.assertEqual({c["layer"] for c in fill + font}, {"glyph"})
+        self.assertEqual({c["layer"] for c in fill}, {"abox"})                  # (the opaque black fill under ...)
+        self.assertEqual({c["layer"] for c in font}, {"glyph"})                 # (... the yellow ring and letters)
         self.assertEqual(sum(len(c["poly"]) for c in fill), 4 * 4, "four boxes of four corners")
         self.assertEqual(sum(len(c["poly"]) for c in font), 4 * (4 + 1) * 4, "a ring of four bars and a letter in each")
         for c in font:
@@ -2059,6 +2090,51 @@ class OneSceneAirport(unittest.TestCase):
         self.assertEqual(len(airportscene._AIRPORTS), 1)
         self.assertNotIn(str(self.a), airportscene._CELL_OF)
         self.assertIn(str(other), airportscene._CELL_OF)
+
+
+class FilletRoom(unittest.TestCase):
+    def test_a_fillet_stops_short_of_the_next_link(self):
+        """Two links 12 m apart onto one lane: the first's fillet ends before the second's join, not across it."""
+        lane = np.array([[-100.0, 0.0], [100.0, 0.0]])
+        a, b = np.array([[0.0, 40.0], [0.0, 0.0]]), np.array([[-12.0, 40.0], [-12.0, 0.0]])
+        out = tm._fillet_ends([lane, a, b], 15.0)
+        self.assertGreaterEqual(float(out[1][-1][0]), -12.0 + tm.FILLET_JOIN_M - 1e-6)
+        self.assertAlmostEqual(float(out[1][-1][1]), 0.0, places=6)
+
+    def test_a_link_on_the_far_side_does_not_shorten_it(self):
+        lane = np.array([[-100.0, 0.0], [100.0, 0.0]])
+        a, b = np.array([[0.0, 40.0], [0.0, 0.0]]), np.array([[-6.0, -40.0], [-6.0, 0.0]])
+        out = tm._fillet_ends([lane, a, b], 15.0)
+        self.assertAlmostEqual(abs(float(out[1][-1][0])), 15.0, delta=0.5)
+
+    def test_a_lone_link_keeps_its_full_fillet(self):
+        lane = np.array([[-100.0, 0.0], [100.0, 0.0]])
+        out = tm._fillet_ends([lane, np.array([[0.0, 40.0], [0.0, 0.0]])], 15.0)
+        self.assertAlmostEqual(abs(float(out[1][-1][0])), 15.0, delta=0.5)
+
+
+class UnpavedIslands(unittest.TestCase):
+    @staticmethod
+    def rect(x0, y0, x1, y1):
+        return np.array([[x0, y0], [x1, y0], [x1, y1], [x0, y1]], np.float64)
+
+    def test_grass_enclosed_by_paving_is_an_island_and_a_pier_is_not(self):
+        r = self.rect
+        ring = [r(0, 0, 100, 20), r(0, 80, 100, 100), r(0, 0, 20, 100), r(80, 0, 100, 100), r(40, 0, 60, 100)]   # two holes
+        isl = tm._islands(ring, [r(65, 40, 75, 60)])            # (a building in the right-hand hole)
+        self.assertGreater(tm._island_m(np.array([[10.0, 50.0], [50.0, 50.0]]), isl), 15.0)      # across the left hole: grass
+        self.assertEqual(tm._island_m(np.array([[50.0, 50.0], [90.0, 50.0]]), isl), 0.0)       # across the pier's hole
+        self.assertEqual(tm._island_m(np.array([[-50.0, 50.0], [-10.0, 50.0]]), isl), 0.0)     # outside the paving
+
+    def test_a_sliver_between_pads_is_no_island(self):
+        r = self.rect
+        isl = tm._islands([r(0, 0, 49, 100), r(51, 0, 100, 100), r(0, 0, 100, 5), r(0, 95, 100, 100)])
+        self.assertEqual(tm._island_m(np.array([[50.0, 10.0], [50.0, 90.0]]), isl), 0.0)
+
+    def test_a_narrow_strip_along_a_taxiway_is_no_island(self):
+        r = self.rect                                           # (an 8 m strip between an apron and a taxiway, closed at both ends)
+        isl = tm._islands([r(0, 0, 200, 40), r(0, 48, 200, 70), r(0, 0, 10, 70), r(190, 0, 200, 70)])
+        self.assertEqual(tm._island_m(np.array([[100.0, 30.0], [100.0, 60.0]]), isl), 0.0)
 
 
 if __name__ == "__main__":

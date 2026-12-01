@@ -1325,6 +1325,8 @@ class Server:
         self.airports = airportgrademod.AirportGrader(airports_db, self.dem) if airports_db is not None else None
         if self.airports is not None:
             runwaysnap.set_provider(self.airports.runways_in_box)      # (the mapped runway lines are laid on the graded runways)
+            import parkedaircraft
+            parkedaircraft.set_scheduled(airports_db.scheduled_near)   # (a military field with airline flights: civil stands)
         self.airports_db = airports_db  # (also the road rules' country where no border says: navgraph.country_at)
         self.regional_poles = regional_poles
         if regional_poles != "off":

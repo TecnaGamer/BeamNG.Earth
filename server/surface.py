@@ -1096,7 +1096,56 @@ def paint_lots(idx, lat, lon, feats_list, us_looks=None):
     idx = paint_plazas(idx, lat, lon, feats_list, us_looks)
     idx = _paint(idx, lat, lon, feats_list, _yards, LOOSE)
     idx = _paint(idx, lat, lon, feats_list, _parking, ASPHALT)
+    idx = paint_airfield_fill(idx, lat, lon, feats_list)
     return paint_pads(idx, lat, lon, aeroways.pads(feats_list))
+
+
+class _LocalFrame:
+    """A flat east / north frame (m) about (lat0, lon0): geodetic_to_enu for _pads_px on a block's lat / lon grid."""
+
+    def __init__(self, lat0, lon0):
+        self.lat0, self.lon0 = float(lat0), float(lon0)
+        self.kx = M_PER_DEG * dmath.cos(math.radians(self.lat0))
+
+    def geodetic_to_enu(self, lat, lon, h=None):
+        return ((np.asarray(lon, np.float64) - self.lon0) * self.kx, (np.asarray(lat, np.float64) - self.lat0) * M_PER_DEG,
+                None)
+
+
+def paint_airfield_fill(idx, lat, lon, feats_list):
+    """idx with the paving the map leaves out round an airport's aprons and taxiways (_airfield_fill: the photo's fill)
+    drawn in as asphalt, the photo's apron paint's own layer: its ground layer's detail read as gravel beside the drawn
+    concrete (the user, 2026-11-29: "it has like a gravel kind of texture that is clearly different from the other drawn
+    concrete"). The taxiways' shoulders everywhere; the closed gaps not over grass or a lawn (the land cover's own: the
+    photo's green, which its paint leaves out, has no say here). Pure."""
+    if not feats_list or min(np.shape(idx)) < 1:
+        return idx
+    aprons = aeroways.aprons(feats_list)
+    if not aprons and not aeroways.shoulders(feats_list):
+        return idx
+    lat = np.asarray(lat, np.float64)
+    lon = np.asarray(lon, np.float64)
+    frame = _LocalFrame(float(lat.mean()), float(lon.mean()))
+    e, n, _ = frame.geodetic_to_enu(lat, lon)
+    res = FILL_RES_M / 2.0
+    x0, y0 = float(e.min()) - res, float(n.min()) - res
+    size = max(float(e.max()) - x0, float(n.max()) - y0) + res
+    px = int(math.ceil(size / res))
+    c = np.clip(((e - x0) * (px / size)).astype(np.int64), 0, px - 1)
+    r = np.clip(((y0 + size - n) * (px / size)).astype(np.int64), 0, px - 1)
+    fill = _airfield_fill(frame, x0, y0, size, px, px, feats_list, aprons, aeroways.ways(feats_list))
+    if fill is None:
+        return idx
+    hit = fill[r, c] >= 0.5
+    sh = aeroways.shoulders(feats_list)
+    cov_s = _pads_px(frame, x0, y0, size, px, px, sh) if sh else None
+    shoulder = np.zeros_like(hit) if cov_s is None else cov_s[r, c] >= 0.5
+    hit &= shoulder | ~np.isin(idx, (GRASS, LAWN))
+    if not hit.any():
+        return idx
+    out = np.array(idx, copy=True)
+    out[hit] = ASPHALT
+    return out
 
 
 # The squares' layers by their look (plazas.paving's material): asphalt and concrete the asphalt layer, flat-topped
@@ -1365,19 +1414,15 @@ def _off_green(rgb, cov):
     return out
 
 
-# Concrete slabs on an airport's aprons: the photo's flat apron tone gets the joints of a real concrete apron (a thin, slightly darker
-# grid every APRON_JOINT_M, aligned to the apron polygon's longest edge and anchored at that edge's start, so every tile and every
-# block that shows the apron draws the same lines) and the dark soft strip of tyre and oil stains along each gate's stand centreline.
-# Subtle (6-10 % darker). A texel coarser than a joint is wide (0.3 m) draws it one texel wide and fainter.
-APRON_JOINT_M = 7.5         # m between slab joints
-APRON_JOINT_W_M = 0.3       # m: a joint's width (a coarser texel: one texel, fainter by sqrt(0.3 m / the texel))
-APRON_JOINT_DARKEN = 0.056  # the joint's darkening (share of the pavement's value; 30% fainter than the first 0.08)
+# Stand stains on an airport's aprons: the photo's flat apron tone gets the dark soft strip of tyre and oil stains along each gate's
+# stand centreline. Subtle (up to 9 % darker). (The slab joints' grid it also drew, a darker line every 7.5 m, is gone: the user,
+# 2026-11-29, "can we veto the concrete expansion lines, they just look tacky".)
 APRON_STAIN_DARKEN = 0.09   # the stand's stain, at its darkest
 APRON_STAIN_W_M = 3.4       # m: the stain strip's width (soft edges)
 APRON_STAIN_LEN_M = 42.0    # m: from the apron's edge along the stand's centreline
 APRON_STAIN_START_M = 4.0
 APRON_STAIN_NOISE_M = 3.0   # m: the stain's mottling (value noise) scale
-APRON_DARKEN_MAX = 0.11     # joints and stains together
+APRON_DARKEN_MAX = 0.11     # the stains, overlapping
 APRON_GATE_NEAR_M = 40.0    # a gate this near an apron's edge (or inside it) stains it
 APRON_BAND_ROWS = 256
 
@@ -1385,16 +1430,6 @@ APRON_BAND_ROWS = 256
 def _smooth(x):
     x = np.clip(x, 0.0, 1.0)
     return x * x * (3.0 - 2.0 * x)
-
-
-def _apron_axes(e, n):
-    """(origin (2,), unit direction (2,)) of an apron ring in metres: the start and the direction of its longest edge."""
-    de, dn = np.roll(e, -1) - e, np.roll(n, -1) - n
-    ln = dnp.hypot(de, dn)
-    k = int(np.argmax(ln))
-    if ln[k] < 1e-6:
-        return None
-    return np.array([e[k], n[k]]), np.array([de[k], dn[k]]) / ln[k]
 
 
 def _gate_strips(rings, gates_en):
@@ -1457,40 +1492,37 @@ def _stain_band(dark, p0, p1, e, n):
 
 
 def _apron_slabs(rgb, frame, x0, y0, size, feats_list):
-    """The photo with the concrete slab joints and the stands' stains drawn on each apron (APRON_JOINT_M ...); rgb itself is
-    not changed. Not over the grass the photo shows. Pure given the photo and the Features."""
+    """The photo with the stands' stains drawn on each apron (APRON_STAIN_*); rgb itself (the very object) when there is none
+    to draw. Not over the grass the photo shows. Pure given the photo and the Features."""
     aprons = aeroways.aprons(feats_list)
     if not aprons:
         return rgb
     h, w = rgb.shape[:2]
     tx, ty = size / w, size / h
-    t = max(tx, ty)
     rings = []
     for la, lo in aprons:
         e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), np.zeros(len(la)))
         rings.append((np.asarray(e, np.float64), np.asarray(n, np.float64)))
     gates = aeroways.gates(feats_list)
-    strips = []
-    if gates:
-        ge, gn, _ = frame.geodetic_to_enu(np.array([g[0] for g in gates]), np.array([g[1] for g in gates]), np.zeros(len(gates)))
-        strips = _gate_strips(rings, list(zip(np.asarray(ge, np.float64).tolist(), np.asarray(gn, np.float64).tolist())))
-    width = max(APRON_JOINT_W_M, t)
-    joint_k = APRON_JOINT_DARKEN * math.sqrt(min(1.0, APRON_JOINT_W_M / t))
+    if not gates:
+        return rgb
+    ge, gn, _ = frame.geodetic_to_enu(np.array([g[0] for g in gates]), np.array([g[1] for g in gates]), np.zeros(len(gates)))
+    strips = _gate_strips(rings, list(zip(np.asarray(ge, np.float64).tolist(), np.asarray(gn, np.float64).tolist())))
     out = None
     for ri, (e, n) in enumerate(rings):
-        axes = _apron_axes(e, n)
+        mine = [(p0, p1) for i, p0, p1 in strips if i == ri]
+        if not mine:
+            continue
         c, r = (e - x0) / tx, (y0 + size - n) / ty
         c0, c1 = max(0, int(math.floor(c.min()))), min(w, int(math.ceil(c.max())) + 1)
         r0, r1 = max(0, int(math.floor(r.min()))), min(h, int(math.ceil(r.max())) + 1)
-        if axes is None or c1 <= c0 or r1 <= r0:
+        if c1 <= c0 or r1 <= r0:
             continue
         fast.require(140, "apron coverage")
         cov = fast._ef.pad_cover(int(r1 - r0), int(c1 - c0), [(np.ascontiguousarray(c - c0), np.ascontiguousarray(r - r0))])
         if cov is None or not cov.any():
             continue
         cov = cov.astype(np.float32) / 4.0
-        origin, d = axes
-        mine = [(p0, p1) for i, p0, p1 in strips if i == ri]
         east = x0 + (np.arange(c0, c1) + 0.5) * tx
         for b0 in range(r0, r1, APRON_BAND_ROWS):
             b1 = min(b0 + APRON_BAND_ROWS, r1)
@@ -1498,11 +1530,7 @@ def _apron_slabs(rgb, frame, x0, y0, size, feats_list):
             if not a.any():
                 continue
             north = y0 + size - (np.arange(b0, b1) + 0.5) * ty
-            de, dn = (east - origin[0])[None, :], (north - origin[1])[:, None]
             dark = np.zeros(a.shape, np.float32)
-            for q in (de * d[0] + dn * d[1], dn * d[0] - de * d[1]):
-                dist = np.abs(np.mod(q / APRON_JOINT_M + 0.5, 1.0) - 0.5) * APRON_JOINT_M
-                np.maximum(dark, np.clip((width / 2.0 + t / 2.0 - dist) / t, 0.0, 1.0) * joint_k, out=dark)
             for p0, p1 in mine:
                 dark = _stain_band(dark, p0, p1, east, north)
             win = rgb[b0:b1, c0:c1]
@@ -1548,7 +1576,7 @@ def _infield_target(rgb):
 
 def _infield_grass(rgb, frame, x0, y0, size, feats_list, before=None):
     """The photo with the unpaved vegetation inside an airport's boundary pulled toward INFIELD_GRASS (see above). before:
-    the photo before its paving was painted (photo_pads, the apron joints): no pixel that differs from it is touched (a
+    the photo before its paving was painted (photo_pads, the stand stains): no pixel that differs from it is touched (a
     pad's overshoot the photo's grass kept is not paving). rgb itself is not changed. Pure."""
     rings = aeroways.boundaries(feats_list)
     if not rings:
@@ -1621,8 +1649,9 @@ def _blend_solid(rgb, out, cov, colour, r0=0, c0=0):
 
 
 def _tagged_surfaces(feats_list):
-    """[(is_area, pts (k, 2) lon / lat, concrete, (lon min, lat min, lon max, lat max))] of the airport's apron, taxiway and
-    runway features that carry a surface tag of a concrete or an asphalt kind (the column's, else the tags')."""
+    """[(is_area, pts (k, 2) lon / lat, concrete, (lon min, lat min, lon max, lat max), runway)] of the airport's apron, taxiway
+    and runway features that carry a surface tag of a concrete or an asphalt kind (the column's, else the tags'); runway: a
+    runway or stopway's (only a runway's tag decides a runway pad's colour, and only the others' a taxiway's or an apron's)."""
     out = []
     for feats in feats_list:
         if feats is None or len(feats) == 0:
@@ -1632,6 +1661,7 @@ def _tagged_surfaces(feats_list):
             continue
         sel = (np.asarray(sub).astype(str) == aeroways.SUBTYPE) & np.isin(np.asarray(cls).astype(str), AIRFIELD_PAVED_CLASSES)
         col = feats.attrs.get("surface")
+        cls_s = np.asarray(cls).astype(str)
         for i in np.flatnonzero(sel):
             value = col[i] if col is not None else None
             if value is None or not str(value).strip():
@@ -1644,7 +1674,8 @@ def _tagged_surfaces(feats_list):
                     pts = np.asarray(ring, np.float64)
                     if len(pts) >= 2:
                         out.append((int(feats.kind[i]) == 3, pts, value in AIRFIELD_CONCRETE_SURFACES,
-                                    (pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max())))
+                                    (pts[:, 0].min(), pts[:, 1].min(), pts[:, 0].max(), pts[:, 1].max()),
+                                    cls_s[i] in (aeroways.RUNWAY, aeroways.STOPWAY)))
     return out
 
 
@@ -1656,7 +1687,7 @@ def _tagged_concrete(pad, tagged):
     ring = np.stack([lo, la], 1)
     box = (lo.min(), la.min(), lo.max(), la.max())
     votes = []
-    for is_area, pts, concrete, bb in tagged:
+    for is_area, pts, concrete, bb, _runway in tagged:
         if bb[0] > box[2] or bb[2] < box[0] or bb[1] > box[3] or bb[3] < box[1]:
             continue
         if is_area:
@@ -1717,16 +1748,69 @@ def _settle(items, default):
     return out
 
 
+# The paving the map leaves out round an airport's aprons and taxiways (aeroways.shoulders, aeroways.fill_radius): the shoulders
+# past each way's mapped width, and the gaps between the aprons and the ways near them closed (dilated, then eroded, by the
+# radius) on a grid of FILL_RES_M (or the photo's texel, if coarser) over the photo and three radii round it, so the
+# fill a photo square gets does not depend on where its edges fall. Painted flat in the aprons' own colour, first (the aprons,
+# ways and runways over it), and never over the grass the photo shows (_off_green).
+FILL_RES_M = 2.0
+
+
+def _grow(m, n):
+    """m (h, w) bool dilated by n cells: a square and a cross step in turn (an octagon, near a disc of radius n)."""
+    for i in range(n):
+        p = np.pad(m, 1)
+        g = p[1:-1, 1:-1] | p[:-2, 1:-1] | p[2:, 1:-1] | p[1:-1, :-2] | p[1:-1, 2:]
+        if i % 2 == 0:
+            g = g | p[:-2, :-2] | p[:-2, 2:] | p[2:, :-2] | p[2:, 2:]
+        m = g
+    return m
+
+
+def _airfield_fill(frame, x0, y0, size, w, h, feats_list, aprons, taxi):
+    """The coverage (h, w float 0..1) of the paving the map leaves out (see FILL_RES_M) in a w x h photo over [x0, x0 + size]²
+    of frame (row 0 north), or None where there is none. aprons, taxi: aeroways.aprons and aeroways.ways of feats_list."""
+    out = None
+    shoulders = aeroways.shoulders(feats_list)
+    if shoulders:
+        out = _pads_px(frame, x0, y0, size, w, h, shoulders)
+    r = aeroways.fill_radius(feats_list)
+    res = max(FILL_RES_M, size / max(w, h, 1))
+    n = int(round(r / res))
+    if aprons and n >= 1:
+        margin = 3.0 * r + 4.0 * res          # (a way near an apron: r; the closing: 2 r)
+        gx0 = math.floor((x0 - margin) / res) * res
+        gy0 = math.floor((y0 - margin) / res) * res
+        cells = int(math.ceil((max(x0 + size + margin - gx0, y0 + size + margin - gy0)) / res))
+        span = cells * res
+        cov_a = _pads_px(frame, gx0, gy0, span, cells, cells, aprons)
+        if cov_a is not None:
+            a = cov_a >= 0.5
+            cov_t = _pads_px(frame, gx0, gy0, span, cells, cells, taxi) if taxi else None
+            base = a if cov_t is None else a | (_grow(a, n) & (cov_t >= 0.5))
+            closed = ~_grow(~_grow(base, n), n)      # (the aprons too: the fill runs on under their edges, no seam)
+            if (closed & ~a).any():
+                c0 = (x0 - gx0) / res
+                r0 = (gy0 + span - (y0 + size)) / res
+                img = Image.fromarray(closed.astype(np.uint8) * 255).transform(
+                    (int(w), int(h)), Image.EXTENT, (c0, r0, c0 + size / res, r0 + size / res), Image.BILINEAR)
+                up = np.asarray(img, np.float32) / 255.0
+                if up.any():
+                    out = up if out is None else np.maximum(out, up)
+    return out if out is not None and out.any() else None
+
+
 def photo_airfield(rgb, frame, x0, y0, size, feats_list):
     """The photo with an airport's aprons, taxiways and runways (aeroways) painted flat (AIRFIELD_ASPHALT, AIRFIELD_CONCRETE:
     each by its surface tag or the photo's own pavement), at their 2 x 2 sub-pixel coverage, not over the grass the photo
-    shows (_off_green), the apron concrete's slab joints and stand stains (_apron_slabs) and the infield inside the
+    shows (_off_green), the stands' stains on the aprons (_apron_slabs) and the infield inside the
     airport's boundary pulled toward a mown green (_infield_grass). rgb itself is not changed (rgb when there is no airport
     in feats_list). Pure."""
     if rgb is None or size <= 0 or not feats_list:
         return rgb
     aprons = aeroways.aprons(feats_list)
-    ways = aeroways.ways(feats_list) + aeroways.runway_pads(feats_list)
+    taxi, runways = aeroways.ways(feats_list), aeroways.runway_pads(feats_list)
+    ways = taxi + runways
     if not aprons and not ways:
         return rgb
     h, w = rgb.shape[:2]
@@ -1734,28 +1818,49 @@ def photo_airfield(rgb, frame, x0, y0, size, feats_list):
     cov_a = _pads_px(frame, x0, y0, size, w, h, aprons) if aprons else None
     cov_w = _pads_px(frame, x0, y0, size, w, h, ways) if ways else None
     out = None
+    settled = []
     if cov_a is not None:
         lane = None if cov_w is None else cov_w > 0.0
-        for pad, r0, c0, a, concrete in _settle(_pad_windows(rgb, frame, x0, y0, size, aprons, tagged, lane), True):
+        settled = list(_settle(_pad_windows(rgb, frame, x0, y0, size, aprons, [t for t in tagged if not t[4]], lane), True))
+    fill = _airfield_fill(frame, x0, y0, size, w, h, feats_list, aprons, taxi)
+    if fill is not None:                    # (the paving the map leaves out: in the aprons' colour, under them)
+        conc = sum(float(a.sum()) for _p, _r, _c, a, c in settled if c)
+        asph = sum(float(a.sum()) for _p, _r, _c, a, c in settled if not c)
+        out = _blend_solid(rgb, out, _off_green(rgb, fill), AIRFIELD_ASPHALT if asph > conc else AIRFIELD_CONCRETE)
+    if cov_a is not None:
+        for pad, r0, c0, a, concrete in settled:
             colour = AIRFIELD_CONCRETE if concrete else AIRFIELD_ASPHALT
             out = _blend_solid(rgb, out, _off_green(rgb[r0:r0 + a.shape[0], c0:c0 + a.shape[1]], a), colour, r0, c0)
     if cov_w is not None:
-        mine = _settle(_pad_windows(rgb, frame, x0, y0, size, ways, tagged, None if cov_a is None else cov_a > 0.0), False)
-        groups = {True: [p for p, _r, _c, _a, c in mine if c], False: [p for p, _r, _c, _a, c in mine if not c]}
-        covs = {k: (_pads_px(frame, x0, y0, size, w, h, v) if v else None) for k, v in groups.items()}
+        # the taxiways first, then the runways over them: a taxiway's end out on the runway (its octagon, its fillets, its
+        # shoulders) is the runway's colour, and the runway's pixels are no part of a taxiway's tone (the user, 2026-11-29:
+        # "where the taxiways extend out on to the runway tarmac, they do not influence the local colour")
+        apron = None if cov_a is None else cov_a > 0.0
+        cov_r = _pads_px(frame, x0, y0, size, w, h, runways) if runways else None
+        runway = None if cov_r is None else cov_r > 0.0
         free = None if cov_a is None else 1.0 - np.minimum(cov_a, 1.0)      # (across an apron: the apron's own colour)
-        taken = None
-        for concrete, colour in ((True, AIRFIELD_CONCRETE), (False, AIRFIELD_ASPHALT)):
-            raw = covs[concrete]
-            if raw is None:
+        for group, avoid, under, tags in ((taxi, apron if runway is None else runway if apron is None else apron | runway, cov_r,
+                                           [t for t in tagged if not t[4]]),
+                                          (runways, apron, None, [t for t in tagged if t[4]])):
+            if not group:
                 continue
-            cov = _off_green(rgb, raw)
-            if free is not None:
-                cov = cov * free
-            if taken is not None:
-                cov = cov * (1.0 - np.minimum(taken, 1.0))                  # (a concrete way's pixels are not asphalt's too)
-            out = _blend_solid(rgb, out, cov, colour)
-            taken = raw
+            mine = _settle(_pad_windows(rgb, frame, x0, y0, size, group, tags, avoid), False)
+            groups = {True: [p for p, _r, _c, _a, c in mine if c], False: [p for p, _r, _c, _a, c in mine if not c]}
+            covs = {k: (_pads_px(frame, x0, y0, size, w, h, v) if v else None) for k, v in groups.items()}
+            taken = None
+            for concrete, colour in ((True, AIRFIELD_CONCRETE), (False, AIRFIELD_ASPHALT)):
+                raw = covs[concrete]
+                if raw is None:
+                    continue
+                cov = _off_green(rgb, raw)
+                if free is not None:
+                    cov = cov * free
+                if under is not None:
+                    cov = cov * (1.0 - np.minimum(under, 1.0))              # (out on the runway: the runway's, painted next)
+                if taken is not None:
+                    cov = cov * (1.0 - np.minimum(taken, 1.0))              # (a concrete way's pixels are not asphalt's too)
+                out = _blend_solid(rgb, out, cov, colour)
+                taken = raw
     paved = rgb if out is None else out
     return _infield_grass(_apron_slabs(paved, frame, x0, y0, size, feats_list), frame, x0, y0, size, feats_list, before=rgb)
 

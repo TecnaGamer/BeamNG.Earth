@@ -69,7 +69,7 @@
   "alphaRef": 255,
   "annotation": "SOLID_LINE",
   "castShadows": false,
-  "translucent": true,
+  "translucent": false,
   "translucentZWrite": false,
   "materialTag0": "RoadAndPath",
   "materialTag1": "beamng_earth"
@@ -94,7 +94,32 @@
   "alphaRef": 255,
   "annotation": "SOLID_LINE",
   "castShadows": false,
-  "translucent": true,
+  "translucent": false,
+  "translucentZWrite": false,
+  "materialTag0": "RoadAndPath",
+  "materialTag1": "beamng_earth"
+ },
+ "line_runway_box": {
+  "name": "line_runway_box",
+  "mapTo": "line_runway_box",
+  "class": "Material",
+  "version": 1.5,
+  "persistentId": "7b1d0c4e-2f63-4a8b-9e51-3c6d8a0f1b26",
+  "Stages": [
+   {
+    "baseColorMap": "/levels/beamng_earth/art/runway/t_paint_yellow_b.color.dds",
+    "normalMap": "/assets/materials/decalroad/lines/line_white/t_line_white_nm.normal.dds",
+    "opacityMap": "/assets/materials/decalroad/lines/line_white/t_line_white_o.data.dds",
+    "roughnessFactor": 0.45
+   },
+   {},
+   {},
+   {}
+  ],
+  "alphaRef": 255,
+  "annotation": "SOLID_LINE",
+  "castShadows": false,
+  "translucent": false,
   "translucentZWrite": false,
   "materialTag0": "RoadAndPath",
   "materialTag1": "beamng_earth"

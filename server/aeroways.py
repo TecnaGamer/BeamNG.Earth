@@ -51,6 +51,18 @@ FILLET_MIN_RUN_M = 2.0      # a fillet with less room than this on an edge is le
 STRAIGHT_DEG = 20.0         # an edge is straight while it stays within this of its first direction (_straight)
 SHARP_TURN_DEG = 60.0       # a bend sharper than this: the outline breaks there and an octagon holds the join
 UNPAVED = {"grass", "dirt", "gravel", "ground", "sand", "unpaved", "earth", "compacted", "fine_gravel"}
+# The paving the map leaves out (the user, 2026-11-29: "most of these terminals have large concrete coverings surrounding the
+# stands"): measured on Schiphol's and LAX's aerial photos, a third of the real concrete near the mapped paving was left
+# unpaved, in two shapes. A taxiway's pavement runs on past its 23 m (code E: 44 m with its shoulders): a rim round every
+# grass island. And the mappers draw each pier's apron as its own polygon with the taxilane between two of them as a line:
+# the corridor between them is 40-80 m of concrete, the line's buffer 15 m. Both are painted as the ground photo's paving
+# alone (surface.photo_airfield, under the photo's own grass: never a prop, light or tree's concern), by the airport's
+# class: an international airport's ways get SHOULDER_INTL_M a side and its aprons' gaps are closed up to FILL_INTL_M; an
+# airport with an apron, SHOULDER_M and FILL_M; a field with no apron, neither. The runways are never widened.
+SHOULDER_INTL_M = 8.0       # m of paving past each side of an international airport's taxiway or taxilane
+SHOULDER_M = 4.0            # ... of an airport with an apron (code C: 25 m with its shoulders)
+FILL_INTL_M = 30.0          # m: an international airport's aprons and the ways near them closed by this radius (fill_radius)
+FILL_M = 15.0               # ... an airport with an apron
 INFIELD_GROW_M = 150.0      # the pads' hull grown this far is the boundary of an airport the map draws no aerodrome polygon for
 HULL_DIRS = 24              # the hull is the polygon through the pads' extreme points in this many directions (grown by an octagon)
 GATE_CLASSES = ("airport_gate", "parking_position")
@@ -357,12 +369,16 @@ def _feats_pads(feats, runways_too=True, only=None):
     if not want.any():
         return []
     intl = bool((air & (cls == AERODROME)).any())
+    if only == "shoulders":
+        shoulder = SHOULDER_INTL_M if intl else SHOULDER_M if bool((air & (cls == APRON)).any()) else 0.0
+        if shoulder <= 0.0:
+            return []
     out = []
     snap = snapped(feats)
     ways, runways = [], []                  # (lon, lat (n, 2), half width): the fillets'
     for i in np.flatnonzero(air & np.isin(cls, (APRON, RUNWAY, STOPWAY) + WAYS)):
         if (only == "aprons" and cls[i] != APRON) or (only == "ways" and cls[i] not in WAYS + (RUNWAY, STOPWAY)) \
-                or (only == "runways" and cls[i] not in (RUNWAY, STOPWAY)):
+                or (only == "runways" and cls[i] not in (RUNWAY, STOPWAY)) or (only == "shoulders" and cls[i] not in WAYS):
             continue
         tags = _tags(feats, i)
         kind = int(feats.kind[i])
@@ -406,6 +422,9 @@ def _feats_pads(feats, runways_too=True, only=None):
                     if len(line) >= 2:
                         line = snap[1].get((int(i), k), np.asarray(line, np.float64))      # (its end on a runway, moved with it)
                         k += 1
+                        if only == "shoulders":
+                            out += _buffer(line[:, 1], line[:, 0], width + 2.0 * shoulder)
+                            continue
                         out += _buffer(line[:, 1], line[:, 0], width)
                         ways.append((line, width / 2.0))
     if ways:                                # the fillets, in one metric frame for the cell
@@ -532,6 +551,34 @@ def ways(feats_list):
     """[(lat (k,), lon (k,))]: the taxiway and taxilane outlines and their fillets alone (pads without the aprons and
     the runways' own strips)."""
     return _kept(feats_list, _KEY + "_taxi", lambda f: _feats_pads(f, False, "ways"))
+
+
+def shoulders(feats_list):
+    """[(lat (k,), lon (k,))]: each taxiway and taxilane buffered to its width and its shoulders (SHOULDER_INTL_M / SHOULDER_M
+    a side by the airport's class; none for a field with no apron), its unpaved ones left out: the paving past the mapped
+    width that surface.photo_airfield paints under the photo's grass."""
+    return _kept(feats_list, _KEY + "_shoulders", lambda f: _feats_pads(f, False, "shoulders"))
+
+
+def fill_radius(feats_list):
+    """The radius (m) the aprons of the Features in feats_list and the ways near them are closed by (the corridors between
+    two piers' aprons the map leaves out): FILL_INTL_M at an international airport, FILL_M at one with an apron, else 0."""
+    r = 0.0
+    for feats in feats_list:
+        if feats is None or len(feats) == 0:
+            continue
+        got = feats.__dict__.get(_KEY + "_fill_r")
+        if got is None:
+            sub, cls = feats.attrs.get("subtype"), feats.attrs.get("class")
+            got = 0.0
+            if sub is not None and cls is not None:
+                air = np.asarray(sub).astype(str) == SUBTYPE
+                cls = np.asarray(cls).astype(str)
+                if (air & (cls == APRON)).any():
+                    got = FILL_INTL_M if (air & (cls == AERODROME)).any() else FILL_M
+            feats.__dict__[_KEY + "_fill_r"] = got
+        r = max(r, got)
+    return r
 
 
 def stamp(feats):
