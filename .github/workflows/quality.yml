@@ -36,6 +36,21 @@ jobs:
         run: |
           export RUSTFLAGS="-L native=$(python -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR"))') -C link-arg=-lpython3.12 -C link-arg=-lstdc++"
           cargo test --locked --manifest-path native/earthfast/Cargo.toml --lib --features radio
+          cargo build --locked --manifest-path native/earthfast/Cargo.toml --features snowground-build --bin snowground_build
+      - name: Test the offline snowpack input fixtures
+        run: >-
+          cargo test --locked --manifest-path native/earthfast/Cargo.toml
+          --features snowpack-eccodes --test snowpack_inputs -- snowpack_inputs::
+      # Enable when J2b lands.
+      # - name: Test the offline snowpack builder
+      #   run: cargo test --locked --manifest-path native/earthfast/Cargo.toml --features snowpack-build --bin snowpack_build -- j2b_
+      - name: Replay the offline snowground builder
+        env:
+          BNE_REQUIRE_SNOWGROUND: "1"
+          SNOWGROUND_KERNEL: native/earthfast/target/debug/snowground_build
+        run: |
+          python -m pip install -r server/requirements.txt
+          python -m unittest discover -s server/tests -p test_snowground_build.py
 
   # Earth Radio's crate (native/radio) and weathersynth's radio feature (rustls with ring, webpki-roots, symphonia) on
   # both platforms: ring's C and assembly under gcc and MSVC (release.yml's toolchains). No network in any of these
@@ -108,6 +123,8 @@ jobs:
       - name: Build required native kernels
         run: python tools/build_native.py
       - name: Foundation regression and package gate
+        env:
+          BNE_REQUIRE_SNOWPACK: "1"
         run: python tools/quality_gate.py
       - uses: actions/upload-artifact@v7
         if: always()
