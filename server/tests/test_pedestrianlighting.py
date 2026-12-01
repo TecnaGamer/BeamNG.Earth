@@ -194,6 +194,18 @@ class LightingTest(unittest.TestCase):
         self.assertEqual(experimental.env_for({"strictOsmLighting":True}), {"BNE_STRICT_LIGHTING":"on"})
         self.assertEqual(experimental.env_for({}), {})
 
+    def test_road_builder_keeps_lighting_independent_of_path_coverage(self):
+        import roads
+        f = features([[(0, 40), (240, 40)]], ["residential"])
+        f.attrs["osm_lit"] = np.array(["yes"])
+        f.attrs["osm_way_lit"] = np.array([""])
+        for strict, expected in (("off", "yes"), ("on", "")):
+            for coverage in (None, []):
+                with self.subTest(strict=strict, coverage=coverage), patch.dict(os.environ, BNE_STRICT_LIGHTING=strict):
+                    with patch.object(furniture, "place", return_value=[]) as place:
+                        roads.build_tile(FRAME, 0, 0, [f], flat, walks=[], props=[], lamp_coverage=coverage)
+                    self.assertEqual(place.call_args.kwargs["lighting"], {"id000": expected})
+
     def test_direct_evidence_for_strict_roads(self):
         f = self.route(tag="")
         f.attrs["osm_lit"] = np.array(["yes"])

@@ -155,6 +155,7 @@ EDGE_M = 7.0
 EDGE_CELL_M = 3.0
 EDGE_P = 0.4
 MEM_CELLS = 16
+LIGHTING_RETRY_S = 30.
 BUILD_SOON_MAX = 64          # cells build_soon keeps queued (the generated ground's blocks outside the warm-up)
 WARM_M = 1200.0              # cells within this of the player are built ahead (warm_around)
 WC = {"tree": 10, "shrub": 20, "grass": 30, "crop": 40, "built": 50, "bare": 60, "snow": 70,
@@ -350,24 +351,42 @@ class Vegetation:
         self._on_disk = set()           # cells whose file ready() found (the warm thread's: each file checked once)
         self._soon = OrderedDict()      # build_soon's cells (x, y), oldest first, at most BUILD_SOON_MAX
 
+    def _cached(self, key):
+        """Under _lock. A provisional hit keeps its caller's tile retryable too."""
+        entry = self._mem.get(key)
+        if entry is None:
+            return None
+        items, expires = entry
+        if expires is not None:
+            if time.monotonic() >= expires:
+                del self._mem[key]
+                return None
+            revisit.fault(here=True)
+        self._mem.move_to_end(key)
+        return items
+
     def cell(self, key):
         """The Items of map-data cell key ((z, x, y) or CellKey)."""
         k = (int(key[1]), int(key[2]), self._cache_namespace(network=True))
         with self._lock:
-            if k in self._mem:
-                self._mem.move_to_end(k)
-                return self._mem[k]
+            if (items := self._cached(k)) is not None:
+                return items
             lock = self._cell_locks.setdefault(k, threading.Lock())
         with lock:
             with self._lock:
-                if k in self._mem:
-                    return self._mem[k]
+                if (items := self._cached(k)) is not None:
+                    return items
             items, complete = self._load(*k)
             if complete and k[2] is not None:
-                with self._lock:
-                    self._mem[k] = items
-                    while len(self._mem) > MEM_CELLS:
-                        self._mem.popitem(last=False)
+                expires = None
+            elif self._pedestrian_lighting:
+                expires = time.monotonic() + LIGHTING_RETRY_S
+            else:
+                return items
+            with self._lock:
+                self._mem[k] = (items, expires)
+                while len(self._mem) > MEM_CELLS:
+                    self._mem.popitem(last=False)
             return items
 
     def warm_around(self, lat, lon, radius_m=WARM_M):
@@ -449,7 +468,7 @@ class Vegetation:
         k = (int(key[1]), int(key[2]), namespace)
         with self._lock:
             if k in self._mem:
-                return True
+                return self._mem[k][1] is None  # generated ground waits for a complete cell
         if k in self._on_disk:
             return True
         p = self._path(*k)

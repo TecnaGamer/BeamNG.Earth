@@ -1324,8 +1324,10 @@ def highway_lamps(tag, strict, region, link, urban):
     return highway_lit(region, link, urban)
 
 
-def way_lighting(f, i, direct=False):
-    column = "osm_way_lit" if direct or strict_lighting() else "osm_lit"
+def way_lighting(f, i, strict=None):
+    if strict is None:
+        strict = strict_lighting()
+    column = "osm_way_lit" if strict else "osm_lit"
     values = f.attrs.get(column)
     return str(values[i]).strip().lower() if values is not None else ""
 
@@ -1369,7 +1371,7 @@ def place(roads, walks, box, curb_h=0.15, wires=None, town=False, left_hand=Fals
 
     mapped_cover = None
     carriageway_cover = {}
-    if mapped_lamps and (lamp_coverage is not None or strict):
+    if mapped_lamps:
         from pedestrianlighting import Neighbors
         mapped_cover = Neighbors()
         for row in mapped_lamps:

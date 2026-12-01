@@ -193,7 +193,15 @@ class VegetationTest(unittest.TestCase):
             self.assertFalse(v.ready(KEY))
             self.assertFalse(veg.Vegetation(md, cache).ready(KEY))
             tags[0] = "yes"
-            complete = v.cell(KEY)
+            with patch.object(v, "_build", wraps=v._build) as build:
+                for _ in range(5):
+                    with revisit.scope() as reread:
+                        self.assertIs(v.cell(KEY), incomplete)
+                    self.assertFalse(reread.complete)
+                build.assert_not_called()
+                with patch.object(veg.time, "monotonic", return_value=veg.time.monotonic() + veg.LIGHTING_RETRY_S + 1):
+                    complete = v.cell(KEY)
+                build.assert_called_once()
             self.assertLess(sum(complete.kind == veg.KIND_TREE), sum(incomplete.kind == veg.KIND_TREE))
             self.assertTrue(veg.Vegetation(md, cache).ready(KEY))
 

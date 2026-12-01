@@ -16242,7 +16242,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             sign_obstacles.ground = ground
         import lightingranges
         spans = {}
-        if lamp_coverage is not None or furniture.strict_lighting():
+        strict = furniture.strict_lighting()
+        if strict:
             for fid, (f, i, _) in seen.items():
                 span = lightingranges.ranges(f, i, frame)
                 if span is not None:
@@ -16255,8 +16256,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                      bands=getattr(elev, "content_bands", None), defer_gore=detailed_signs, lamp_coverage=lamp_coverage, light_ranges=spans, mapped_poles=mapped_poles, mapped_lamps=mapped_lamps,
                                      obstacles=rail_beds,
                                      de_on=de_on, de_ctx=de_ctx, de_ctl=de_ctl,
-                                     lighting={fid: furniture.way_lighting(f, i, direct=lamp_coverage is not None)
-                                               for fid, (f, i, _sp) in seen.items() if "osm_lit" in f.attrs}))
+                                     lighting={fid: furniture.way_lighting(f, i, strict) for fid, (f, i, _) in seen.items()
+                                               if ("osm_way_lit" if strict else "osm_lit") in f.attrs}))
     if props is not None and walks is not None and isl and roundabouts.enabled():     # what grows on an island's planting
         def _island_ground(xy):
             xy = np.asarray(xy, np.float64)

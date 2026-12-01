@@ -76,6 +76,7 @@ class LampTest(unittest.TestCase):
                 return furniture.place(pair, [], box, mapped_lamps=mapped, lamp_coverage=[], town=False)
             full = generate([])
             result = generate(poles)
+            self.assertEqual(result, furniture.place(pair, [], box, mapped_lamps=poles, town=False))
         far = lambda rows: [r for r in rows if r[0] == furniture.G_LAMP and r[2] > 60]
         self.assertTrue(far(full))
         self.assertEqual(far(result), far(full))
