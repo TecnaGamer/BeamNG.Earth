@@ -141,10 +141,10 @@ STAMPED_LAYERS = ("buildings", "canopy")
 def dem_identity():
     """The elevation's identity in MapData.versions() (so in the road plans', cell facts', road tiles' and shared
     decisions' keys; the road revamp's R1, 2026-11-16: plans made on another elevation were found under the same key
-    and kept): [dem.ELEVATION_ID (pinned per app release), dem.DECODED_VERSION, roadz.VERSION]."""
+    and kept). The base identity includes the decoding and road heights. An alternate Mapterhorn pin is appended."""
     import dem
     import roadz
-    return [int(dem.ELEVATION_ID), int(dem.DECODED_VERSION), int(roadz.VERSION)]
+    return [int(dem.ELEVATION_ID), int(dem.DECODED_VERSION), int(roadz.VERSION)] + dem.identity_release()
 LANE_CONTEXT_CELLS = 16       # neighbour cells' raw road layers kept for slip-road mouths (lanesections.split's context)
 # (LidarBC's measured canopy heights, maprasters.bc_canopy, are opt-in: BNE_BC_CANOPY=1 fills cells built after it;
 # no canopy version bump, which would fetch every player's canopy cells again)

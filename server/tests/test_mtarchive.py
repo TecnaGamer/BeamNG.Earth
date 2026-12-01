@@ -2,10 +2,12 @@
 Cooperative's mirror, then download.mapterhorn.com, the tile endpoint last). No network: a recorded fixture of the
 real archive 6-18-24 (its head, two leaf directories and three tiles, tests/fixtures/mt_6-18-24.npz: the tiles are
 the endpoint's bytes, checked equal to the archive's when recorded) and small archives written here."""
+import contextlib
 import gzip
 import io
 import json
 import os
+import runpy
 import struct
 import sys
 import tempfile
@@ -58,6 +60,8 @@ class R:
 class ArchiveFetcher:
     """The file list, the two archive mirrors (each can fail, give another size / ETag / head) and the endpoint."""
 
+    release = demmod.MT_RELEASE
+
     def __init__(self, archives, items, endpoint_tiles=None):
         self.archives = archives            # name -> Sparse
         self.items = items                  # download_urls.json items
@@ -79,7 +83,7 @@ class ArchiveFetcher:
             with self.lock:
                 self.lanes.append((host, lane, kind))
         res = self._get(url, kind, headers, host)
-        if res.status in (200, 206) and host in (SRC, MTD, ENDPOINT) and url != demmod.COVERAGE_URL:
+        if res.status in (200, 206) and host in (SRC, MTD, ENDPOINT) and not url.endswith("/download_urls.json"):
             with self.lock:
                 self.served.append(host)
         return res
@@ -91,8 +95,8 @@ class ArchiveFetcher:
     def _get(self, url, kind, headers, host):
         with self.lock:
             self.calls.append((host, url, (headers or {}).get("Range"), kind, (headers or {}).get("If-Match")))
-        if url == demmod.COVERAGE_URL:
-            return R(200, json.dumps({"version": "test", "items": self.items}).encode(), {})
+        if url.endswith("/download_urls.json"):
+            return R(200, json.dumps({"version": self.release, "items": self.items}).encode(), {})
         if url.endswith("/dem/mapterhorn/archives.json"):
             if self.binding is None:
                 raise netfetch.NotFound("404", url, host, status=404)
@@ -128,7 +132,7 @@ class ArchiveFetcher:
 
     def hosts(self):
         with self.lock:
-            return [c[0] for c in self.calls if c[1] != demmod.COVERAGE_URL
+            return [c[0] for c in self.calls if not c[1].endswith("/download_urls.json")
                     and not c[1].endswith("/dem/mapterhorn/archives.json")]
 
     def reads(self, host=None):
@@ -217,7 +221,7 @@ class _Base(unittest.TestCase):
         return d
 
     def raw(self, sub, k):
-        p = os.path.join(self.tmp.name, sub, "mapterhorn", str(k[0]), str(k[1]), f"{k[2]}.webp")
+        p = os.path.join(self.tmp.name, sub, "mapterhorn", demmod.MT_RELEASE, str(k[0]), str(k[1]), f"{k[2]}.webp")
         with open(p, "rb") as fh:
             return fh.read()
 
@@ -261,7 +265,8 @@ class RealArchiveTest(_Base):
         for k in self.tiles:
             ta, te = np.array(da._load_tile(k)), np.array(de._load_tile(k))
             self.assertEqual(ta.tobytes(), te.tobytes(), k)
-            self.assertEqual(self.raw("a", k), self.raw("e", k), f"{k}: the raw cache's bytes")
+            self.assertEqual(self.raw("a", k), self.ep[k])
+            self.assertFalse(os.path.exists(de._path(demmod.MAPTERHORN, *k)))
         self.assertNotIn(ENDPOINT, fa.hosts(), "the archive path never asks the endpoint")
         self.assertEqual(set(fa.hosts()), {SRC}, "Source Cooperative first")
         self.assertEqual(sum(1 for h in fe.hosts() if h == ENDPOINT), 3)
@@ -284,45 +289,24 @@ class RealArchiveTest(_Base):
         f2 = self.fetcher()
         f2.mirror[SRC]["fail"] = f2.mirror[MTD]["fail"] = True
         d2 = self.dem(f2, "ep")
-        with self.assertRaises(netfetch.Deferred):
-            d2._download(demmod.MAPTERHORN, *k, kind="prefetch")
+        self.assertEqual(d2.prefetch([k]), (0, True), "retry the archive after a short outage")
+        with self.assertRaises(netfetch.Deferred) as refused:
+            d2._download(demmod.MAPTERHORN, *k, kind="background")
+        self.assertNotIsInstance(refused.exception, demmod.Unpinned)
         self.assertNotIn(ENDPOINT, f2.hosts(), "a prefetch never falls back to the endpoint")
         self.assertEqual(d2._download(demmod.MAPTERHORN, *k), self.ep[k], "a demand load: the endpoint, last")
         self.assertIn(ENDPOINT, f2.hosts())
 
-    def test_a_pre_download_falls_back_to_the_endpoint(self):
-        """GitHub #1573: a saved area's tile in an archive that cannot be read was deferred (as a prefetch's guess),
-        so every such tile of a route waited out the area's tries and failed, pass after pass, while live play loaded
-        it from the endpoint. A pre-download is the player's own ask: the endpoint once the archives are out (no
-        archive read answered for PREDOWNLOAD_ARCHIVE_GRACE_S, or both mirrors' circuits open), on a lane of its own
-        (its own day); a brief failure of both is waited out (Deferred); a prefetch still never asks the endpoint."""
+    def test_predownload_waits_for_pinned_archives(self):
         k = (16, 18530, 24623)
         f = self.fetcher()
         f.mirror[SRC]["fail"] = f.mirror[MTD]["fail"] = True
+        f.available = lambda host: host not in (SRC, MTD)
         d = self.dem(f, "pd")
-        self.assertFalse(d.has(*k))
-        with self.assertRaises(netfetch.Deferred):
-            d._download(demmod.MAPTERHORN, *k, kind="prefetch")
-        with self.assertRaises(netfetch.Deferred):
+        with self.assertRaises(demmod.Unpinned):
             d.predownload(*k)
-        self.assertNotIn(ENDPOINT, f.hosts(), "a brief failure: waited out, never the endpoint")
-        with mock.patch.object(demmod, "PREDOWNLOAD_ARCHIVE_GRACE_S", 0.0):
-            self.assertTrue(d.predownload(*k))
-        self.assertTrue(d.has(*k))
-        self.assertEqual(self.raw("pd", k), self.ep[k])
-        self.assertIn((ENDPOINT, "predownload"), {(c[0], c[3]) for c in f.calls}, "asked as a pre-download")
-        self.assertEqual(f.lanes, [(ENDPOINT, demmod.PREDOWNLOAD_LANE, "predownload")], "on its own lane")
-        self.assertIn(f"{ENDPOINT}#{demmod.PREDOWNLOAD_LANE}", netfetch.POLICIES)
-        self.assertLess(netfetch.POLICIES[f"{ENDPOINT}#{demmod.PREDOWNLOAD_LANE}"].daily_budget,
-                        netfetch.POLICIES[ENDPOINT].daily_budget)
-        # both mirrors' circuits open: the endpoint at once
-        k3 = (16, 18531, 24623)
-        h = self.fetcher()
-        h.mirror[SRC]["fail"] = h.mirror[MTD]["fail"] = True
-        h.available = lambda host: host not in (SRC, MTD)
-        d3 = self.dem(h, "pd3")
-        self.assertTrue(d3.predownload(*k3))
-        self.assertEqual(self.raw("pd3", k3), self.ep[k3])
+        self.assertFalse(d.has(*k))
+        self.assertNotIn(ENDPOINT, f.hosts())
         # the archives readable: never the endpoint
         k2 = (16, 18531, 24623)
         g = self.fetcher()
@@ -338,10 +322,10 @@ class RealArchiveTest(_Base):
         k = (16, 18530, 24623)
         self.assertEqual(d._download(demmod.MAPTERHORN, *k), self.ep[k])
         self.assertEqual(f.served_hosts(), {ENDPOINT}, "multipart copies (ETag not the MD5): 412, never read")
-        self.assertTrue(all(c[1] == demmod.COVERAGE_URL or c[0] == ENDPOINT or c[1].endswith("archives.json")
+        self.assertTrue(all(c[1].endswith("/download_urls.json") or c[0] == ENDPOINT or c[1].endswith("archives.json")
                             or c[2] == "bytes=0-16383" for c in f.calls), "only the If-Match head tries")
-        self.assertEqual(d._download(demmod.MAPTERHORN, 16, 18531, 24623, kind="prefetch"),
-                         self.ep[(16, 18531, 24623)], "no copy left: a prefetch asks the endpoint as before")
+        with self.assertRaises(demmod.Unpinned):
+            d._download(demmod.MAPTERHORN, 16, 18531, 24623, kind="prefetch")
 
     def test_a_new_release_never_mixes(self):
         k = (16, 18530, 24623)
@@ -353,12 +337,12 @@ class RealArchiveTest(_Base):
         # the file list names a new release (new MD5 and size) while the mirrors still have the old file
         items = [dict(i) for i in self.items]
         items[1].update(md5sum="b" * 32, size=self.meta["size"] + 1)
-        demmod._coverage.update(index=None, at=-1e18, failed=False, archives=None)
-        os.remove(os.path.join(self.tmp.name, "rel", "mapterhorn", "download_urls.json"))    # (the weekly re-read)
         f2 = ArchiveFetcher(self.arc, items, self.ep)
-        d2 = self.dem(f2, "rel")
-        k2 = (16, 18531, 24623)
-        self.assertEqual(d2._download(demmod.MAPTERHORN, *k2), self.ep[k2], "from the endpoint")
+        f2.release = "0.0.14"
+        with mock.patch.object(demmod.mtrelease, "MT_CDN_RELEASE", f2.release):
+            d2 = self.dem(f2, "rel")
+        self.assertEqual(d2._download(demmod.MAPTERHORN, *k), self.ep[k], "from the endpoint")
+        self.assertFalse(d2.has(*k), "the stand-in never enters the new release folder")
         self.assertIn(ENDPOINT, f2.hosts(), "the old copies are not used for the new release")
         new = os.path.join(self.tmp.name, "rel", "mtarchive", mtarchive.NAMESPACE, "b" * 32)
         self.assertFalse(os.path.exists(os.path.join(new, "head.bin")), "no copy's byte read for the new release")
@@ -418,7 +402,7 @@ class WrittenArchiveTest(_Base):
         for k in keys:
             if k != self.gone:
                 self.assertEqual(self.raw("c", k), self.have[k])
-        self.assertTrue(demmod.missindex.known(os.path.join(self.tmp.name, "c", "mapterhorn", "16", "18531",
+        self.assertTrue(demmod.missindex.known(os.path.join(self.tmp.name, "c", "mapterhorn", demmod.MT_RELEASE, "16", "18531",
                                                             "24623.404")), "the missing tile: a remembered 404")
         self.assertEqual(self.raw("c", (15, 9265, 12311)), self.have[(15, 9265, 12311)], "its parent fetched along")
         # the same heights as the endpoint path
@@ -444,7 +428,7 @@ class WrittenArchiveTest(_Base):
         self.assertEqual((n, deferred), (0, False), "all on disk after the batch (counted by the batch, not here)")
         self.assertLessEqual(len([c for c in f.reads() if not c[2].startswith("bytes=0-")]), 3)
         self.assertTrue(all(c[3] == "prefetch" for c in f.reads()))
-        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "c", "mapterhorn", "16", "18528", "24620.webp")))
+        self.assertTrue(os.path.exists(os.path.join(self.tmp.name, "c", "mapterhorn", demmod.MT_RELEASE, "16", "18528", "24620.webp")))
 
 
 class ReleaseIdentityTest(_Base):
@@ -528,6 +512,46 @@ class ReleaseIdentityTest(_Base):
 
 
 class ArchivesOfTest(unittest.TestCase):
+    def test_stage_metadata_and_check_live_version(self):
+        tool = Path(__file__).resolve().parents[2] / "tools" / "mirror_mt_release.py"
+        main = runpy.run_path(str(tool))["main"]
+        item = {"name": "6-18-24.pmtiles", "md5sum": "a" * 32, "size": 17, "min_zoom": 13, "max_zoom": 16}
+        doc = {"version": "0.0.13", "items": [item, {"name": "sources.json"}], "future_field": "preserve me"}
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            source = Path(root, "source.json")
+            args = ["--release", "0.0.13", "--source", str(source)]
+            good = json.dumps(doc, indent=4).encode()
+            source.write_bytes(good)
+            self.assertEqual(main(args + ["--out", root]), 0)
+            staged = Path(root, "dem/mapterhorn/0.0.13/download_urls.json")
+            self.assertEqual(staged.read_bytes(), good)
+            self.assertEqual(main(args + ["--check"]), 0)
+
+            doc["version"] = "0.0.14"
+            source.write_text(json.dumps(doc))
+            with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(source.read_bytes())) as get:
+                self.assertEqual(main(["--release", "0.0.13", "--check"]), 1)
+                get.assert_called_once_with(demmod.COVERAGE_URL, timeout=30)
+            self.assertIn("0.0.14 differs from pin 0.0.13", err.getvalue())
+            self.assertEqual(main(args + ["--out", root]), 1)
+            doc.update(version="0.0.13", items=[dict(item, size=0)])
+            source.write_text(json.dumps(doc))
+            with self.assertRaises(SystemExit) as failed:
+                main(args + ["--out", root])
+            self.assertEqual(failed.exception.code, 2)
+            self.assertEqual(staged.read_bytes(), good)
+
+    def test_mirror_tool_caps_the_download(self):
+        tool = Path(__file__).resolve().parents[2] / "tools" / "mirror_mt_release.py"
+        ns = runpy.run_path(str(tool))
+        ns["MAX_LIST_BYTES"] = 10
+        with contextlib.redirect_stderr(io.StringIO()), \
+                mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"x" * 100)):
+            with self.assertRaises(SystemExit) as failed:
+                ns["main"](["--release", "0.0.13", "--check"])
+        self.assertEqual(failed.exception.code, 2)
+
     def test_archives_of(self):
         doc = {"items": [{"name": "planet.pmtiles", "md5sum": "0" * 32, "size": 5, "min_zoom": 0, "max_zoom": 12},
                          {"name": "6-18-24.pmtiles", "md5sum": "A" * 32, "size": 7, "min_zoom": 13, "max_zoom": 16},

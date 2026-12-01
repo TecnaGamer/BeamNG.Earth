@@ -139,6 +139,7 @@ import designs as designsmod  # noqa: E402
 import dirsigns as dirsignsmod  # noqa: E402
 import mapdata as mapdatamod  # noqa: E402
 import dem as demmod  # noqa: E402
+import mtrelease  # noqa: E402
 import mapcells  # noqa: E402
 import pacer  # noqa: E402
 import deshadow as deshadowmod  # noqa: E402
@@ -13597,7 +13598,7 @@ def run(ap, args):
             log.warning("cdn: %s: %s", type(e).__name__, e)
             rel = None
         os.environ["BNGE_DEM_CDN"] = rel or "off"   # (the block workers read it at their import of dem)
-        demmod.MT_CDN_RELEASE = rel
+        mtrelease.MT_CDN_RELEASE = rel
     if "BNGE_DECISIONS" not in os.environ:   # (the shared decision archives where the switch says: decisions.py)
         import cdn as cdnmod
         try:

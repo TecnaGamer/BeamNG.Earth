@@ -58,10 +58,8 @@ NO_OUTPUT = {
     "BNGE_NET_MBPS": "the network's speed estimate",
     "BNGE_PRECACHE_LIDAR_WAIT": "a wait (an incomplete read is a revisit fault, never kept)",
     "BNGE_ROADZ_SESSION": "the run's session folder",
-    "BNGE_DEM_ARCHIVES": "Mapterhorn's tiles from its archives or its endpoint: the same tiles (pinned per release: "
-                         "dem.ELEVATION_ID)",
-    "BNGE_DEM_CDN": "Mapterhorn's z0-12 from the project's packs: the same bytes as its endpoint (dem.py; set from the "
-                    "remote switch file: keyed, a failed read would split the caches)",
+    "BNGE_DEM_ARCHIVES": "archive access; the unversioned endpoint faults every build that uses it",
+    "BNGE_DEM_CDN": "effective Mapterhorn release keyed by dem.identity_release()",
     "BNGE_DEM_MIRROR_MB": "the decoded tiles' disk budget",
     "BNGE_DEM_MIRROR_ZSTD": "the decoded tiles' on-disk packing (lossless)",
     "BNGE_DEM_SINGLE_FLIGHT": "one download per tile on the machine (scheduling)",
@@ -162,6 +160,25 @@ def _md():
 
 
 class ElevationKeyTest(unittest.TestCase):
+    def test_mapterhorn_release_in_plan_and_cip_inputs(self):
+        import cip
+        import roadz
+        default = [dem.ELEVATION_ID, dem.DECODED_VERSION, roadz.VERSION]
+        pc = plancache.PlanCache.__new__(plancache.PlanCache)
+        def plan_key(versions):
+            pc.persist = ("/nonexistent", (plancache.FRAMES, "w1s0", versions))
+            return pc._revisit_key((14, 1, 2))
+
+        old_plan = plan_key(dict(mapdata.MapData.versions(_md()), dem=default))
+        old_cip = cip.build_id(dict(cip.code_inputs("test"), dem=[dem.ELEVATION_ID]))
+        for pin, suffix in ((None, []), ("0.0.13", []), ("0.0.14", ["0.0.14"])):
+            with self.subTest(pin=pin), mock.patch.object(dem.mtrelease, "MT_CDN_RELEASE", pin):
+                versions, inputs = mapdata.MapData.versions(_md()), cip.code_inputs("test")
+                self.assertEqual(versions["dem"], default + suffix)
+                self.assertEqual(inputs["dem"], [dem.ELEVATION_ID] + suffix)
+                self.assertEqual(plan_key(versions) != old_plan, bool(suffix))
+                self.assertEqual(cip.build_id(inputs) != old_cip, bool(suffix))
+
     def test_versions_carry_the_elevation(self):
         v = mapdata.MapData.versions(_md())
         self.assertEqual(v["dem"], mapdata.dem_identity())

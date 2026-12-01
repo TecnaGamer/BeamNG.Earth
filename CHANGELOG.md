@@ -206,6 +206,8 @@ What changed in each release of BeamNG.Earth, newest first.
   without holding back the rest of the area.
 
 ### Changed
+- Cached terrain should stay consistent when Mapterhorn updates its elevation data. After this update, go online once
+  and let your saved area or route finish downloading before your next offline drive.
 - Painting roads, car parks and pads into the ground photos should take less time and memory (about half the time
   per photo on a four-core server share; the pictures are the same).
 - **Generated ground is now the default.** The ground's and the roofs' colours are made from 10 m satellite colour
