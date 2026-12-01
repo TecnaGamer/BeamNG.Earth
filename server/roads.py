@@ -16582,7 +16582,7 @@ class Tracker:
                 log.warning("roads tile %s of anchor %d: %d builds failed in a row, the last: %s", key, aid, fails, kind)
             else:
                 log.debug("roads tile %s: %s: %s", key, type(e).__name__, e)
-            self.retry[key] = time.monotonic() + TILE_RETRY_S
+            self.retry[key] = time.monotonic() + fail_retry_s(fails, e)
             return
         self.fails.pop(key, None)
         pre = res if isinstance(res, staging.Inlined) else None
@@ -16607,6 +16607,17 @@ class Tracker:
 
 
 TILE_RETRY_S = 3.0              # s before a road tile whose build failed is built again (Tracker._built)
+TILE_RETRY_NET_MAX_S = 30.0     # the longest wait after failed builds from network trouble (OSError / TimeoutError)
+TILE_RETRY_BUG_MAX_S = 300.0    # ... and after any other exception: a bug fails the same way every time
+
+
+def fail_retry_s(fails, e):
+    """s before a road tile whose build failed `fails` times in a row is built again: TILE_RETRY_S doubled per failure,
+    capped (tq188: a tile failing on a bug was rebuilt every 3 s forever, a road process busy with it for good and the
+    tile counted done for the loading progress only during the 3 s wait: 6 of 320 player report logs, 2026-11).
+    Scheduling only: what a build makes does not depend on it."""
+    cap = TILE_RETRY_NET_MAX_S if isinstance(e, (OSError, TimeoutError)) else TILE_RETRY_BUG_MAX_S
+    return min(cap, TILE_RETRY_S * (1 << min(max(int(fails), 1) - 1, 16)))
 TILE_STUCK_S = 90.0             # s a road tile's build may take before the log says it may be stuck
 TILE_FAILS_WARN = 5             # a tile's builds failed in a row before an expected kind of failure is logged as a warning
 _FAILS_SEEN = set()             # the kinds of road tile failures logged in full (Tracker._built)
@@ -17215,7 +17226,7 @@ class GeoTracker:
             else:
                 log.debug("road geotile %s: %s: %s", key, type(e).__name__, e)
             if aid == self.aid:
-                self.retry[key] = time.monotonic() + TILE_RETRY_S
+                self.retry[key] = time.monotonic() + fail_retry_s(fails, e)
             return
         pre = res if isinstance(res, staging.Inlined) else None
         if pre is not None:
