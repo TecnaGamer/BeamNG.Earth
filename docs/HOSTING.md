@@ -268,11 +268,16 @@ decision blocks (see below).
   Anything unknown at the start (no start place yet, no file list, no binding to be read, offline, a host down) is
   a pinned session, as before. The start's reads (binding, file list; CDN, then Mapterhorn) share one 20 s budget
   (`dem.START_DEADLINE_S`, inside the launcher's 120 s wait for the server); past it the start is unknown, a pinned
-  session, and says so in the log. **One snapshot per run (r205h):** the start keeps its copy of the binding
+  session, and says so in the log. A read the budget cuts short is one more failed read: an older copy on disk is
+  kept (stale-if-error) as for any other failure, and a snapshot already saved (the binding, when the budget runs
+  out on the file list) stays the run's (r205i). **One snapshot per run (r205h):** the start keeps its copy of the binding
   or the file list while it is younger than the age at which a worker would read it again (a day, seven days),
   otherwise reads it again and writes it there (a copy's bytes and age come from one open file). The exact bytes the
   choice read are then this run's snapshot: written content-named under `dem/mtarchive/<ns>/start/` and named to
-  every worker by `BNGE_MT_START_BINDINGS` / `BNGE_MT_START_LIST` (set by the start, never inherited), and every
+  every worker by `BNGE_MT_START_BINDINGS` / `BNGE_MT_START_LIST` (set by the start, never inherited; the cache
+  never evicts nor clears that folder, `cache.RUN_KEEP`, and the server's main process touches its snapshots every
+  10 minutes and writes one again if it is gone, so the 30-day prune any start makes there never removes a running
+  server's; r205i), and every
   process of the run reads them and never refreshes either for the rest of the run, so no worker sees newer
   metadata than the choice (another server sharing the cache and rewriting the files changes nothing either). A
   read that fails at the start keeps the older copy (stale-if-error) and that copy is the run's, logged once; a
@@ -280,6 +285,11 @@ decision blocks (see below).
   a place's choice that would rest on it is unknown, a pinned session. A start with no place reads no file list,
   which is then not frozen. An empty binding (`{"format": 1, "archives": {}}`), like an absent one with no older
   copy on disk, binds no archive anywhere: an endpoint session on every launch, whatever copy was on disk before.
+  **A 404 does not withdraw a binding (by design):** a player with a valid older binding on disk keeps those bytes
+  when the file answers 404 (or the CDN's HTML page, or something that is no binding), as for any failed refresh,
+  and its place choice rests on them, so a bound start can stay pinned. To withdraw the archives, publish an empty
+  binding (`{"format": 1, "archives": {}}`), never delete the file: the empty one replaces the older copy at each
+  player's next refresh of it (once their copy is a day old).
   A binding that gains the archive mid-run changes nothing until the
   next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
   endpoint for that run (slower first visit there, nothing kept, heights consistent).
