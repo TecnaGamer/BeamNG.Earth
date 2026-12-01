@@ -6845,7 +6845,7 @@ class _Planner:
             return res
         lon0, lat0, lon1, lat1 = (float(v) for v in key.bounds())
         out = []
-        for ap, cls, _parts, _other, _fids, _out in self._fast_landings(np.array([lat0, lat0, lat1, lat1]),
+        for ap, cls, _parts, _other, fids, _out in self._fast_landings(np.array([lat0, lat0, lat1, lat1]),
                                                                        np.array([lon0, lon1, lon0, lon1])):
             end = np.asarray(ap[0], np.float64)
             span = self._deck_chain_m(end, FREEWAY_LONG_DECK_M)
@@ -6862,13 +6862,17 @@ class _Planner:
             la_, lo_, _ = self.frame.enu_to_geodetic(np.array([end[0]]), np.array([end[1]]), 0.0)
             log.debug("grading: freeway ramp %s at (%.6f, %.6f): lift %.1f m over %.0f m of its approach, deck chain "
                       "%.0f m+", cls, float(la_[0]), float(lo_[0]), float(got[0]), float(arc[-1]), span)
-            out.append((np.asarray(ap, np.float64), arc, np.asarray(add, np.float64)))
+            out.append((np.asarray(ap, np.float64), arc, np.asarray(add, np.float64),
+                        frozenset(_piece_feature(f) for f in fids or ())))
         return self._memo_put("_freeway_ramp_memo", str(key), out, cap=1024)
 
     def _apply_freeway_ramps(self, key, plans, specs):
         """Raise, in place, the motorways' and trunks' own plans (not their links') lying on a long deck's landing
         (_freeway_ramps) by its ramp there: each vertex within FREEWAY_RAMP_ON_M of the approach line, by the ramp at
-        its place along it, the most of any ramp it lies on. Never lowers. The indices of the plans raised."""
+        its place along it, the most of any ramp it lies on; only the plans of the landing's own roads (its chain's
+        features, in every map cell's clipped or split copy of them): another carriageway or a freeway crossing over or
+        under the approach within FREEWAY_RAMP_ON_M is not lifted (review of PR #1502). Never lowers. The indices of
+        the plans raised."""
         ramps = self._freeway_ramps(key)
         raised = set()
         if not ramps:
@@ -6879,7 +6883,10 @@ class _Planner:
                 continue
             xy = np.asarray(p.xy, np.float64)[:, :2]
             add = np.zeros(len(xy))
-            for ap, arc, ramp in ramps:
+            feature = _piece_feature(fid)
+            for ap, arc, ramp, chain in ramps:
+                if feature not in chain:
+                    continue
                 if (xy.min(0) > ap.max(0) + FREEWAY_RAMP_ON_M).any() or \
                         (xy.max(0) < ap.min(0) - FREEWAY_RAMP_ON_M).any():
                     continue
@@ -9587,6 +9594,7 @@ BREAK_STEP_M = 0.3          # m: roads meeting this far apart at a node are a br
 BREAK_GRADE = 0.12          # ... and a raised road climbing faster than this (and than before the passes)
 RAMP_GRADE = 0.06            # the steepest a road is left climbing to a raised junction or approach (ramp_envelope)
 RAMP_NODE_M = 1.5           # m: road ends this close are one node
+LIFT_JOIN_COS = 0.8         # a link's end beside a lifted freeway joins it when they run within ~37 deg of each other
 RAMP_REACH_M = 400.0        # m along the roads from a raised one the envelope goes at most
 
 
@@ -9685,6 +9693,9 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None, lifted=()):
     # (and a raised freeway plan (lifted) joins every node within its half width of any of its vertices, its ends too:
     # a link leaving it is placed beside its lanes, 4.6 m off the node where the A1's westbound carriageway diverges at
     # Pitesti, no node of the freeway's, and stayed on the ground under it)
+    # Only a node a link leaves it at, running along it (LIFT_JOIN_COS): a road passing under or by it, its end near
+    # but no part of the freeway's junction, is not brought up to it; nor a node a held road (a measured deck) is at,
+    # whose height stays that road's (review of PR #1502)
     for i in lifted:
         if i >= n or len(xys[i]) < 2:
             continue
@@ -9696,7 +9707,14 @@ def ramp_envelope(plans, specs, seeds, held=(), floor=None, lifted=()):
                 continue
             d = dnp.hypot(*(xys[i] - c).T)
             v = int(np.argmin(d))
-            if d[v] <= reach_i:
+            if d[v] > reach_i or any(j in held for j, _a, _v in ms):
+                continue
+            t = _tangent(xys[i], v)
+
+            def along(j, vj):
+                u = _tangent(xys[j], vj)
+                return abs(float(t[0]) * float(u[0]) + float(t[1]) * float(u[1])) >= LIFT_JOIN_COS
+            if any(specs[j] is not None and _is_link(specs[j]) and along(j, vj) for j, _a, vj in ms):
                 ms.append((i, float(arcs[i][v]), v))
     plan_nodes = [[] for _ in range(n)]
     for k, ms in enumerate(members):
@@ -9952,6 +9970,14 @@ def approach_add(xy, at_end, lift, half, others=(), side_run=None, grade=None, f
 
 def _is_link(spec):
     return bool(getattr(spec, "link", False))
+
+
+def _tangent(xy, v):
+    """The unit direction of polyline xy (n, 2) at vertex v (from the vertex before to the one after). Pure."""
+    xy = np.asarray(xy, np.float64)
+    d = xy[min(v + 1, len(xy) - 1)] - xy[max(v - 1, 0)]
+    m = float(dnp.hypot(d[0], d[1]))
+    return d / m if m > 1e-9 else np.zeros(2)
 
 
 def _road_fids(i, lines, classes, gids, reach=XS_FLOOR_M, touch=3.0):
