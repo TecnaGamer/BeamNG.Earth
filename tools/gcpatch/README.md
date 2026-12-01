@@ -9,7 +9,7 @@ map, has its own off switch and its own status file in the game's user folder `t
 | texkeep | `bngearth_texkeep.c` | keeps the terrain's packed textures across material rebuilds | `BNGEARTH_TEXKEEP_OFF=1` | `beamngEarth_texkeep.txt` |
 | terfast | `bngearth_terfast.c` | a terrain block swap's cell scans without their per-sample divisions | `BNGEARTH_TERFAST_OFF=1` | `beamngEarth_terfast.txt` |
 | dtsmooth | `bngearth_dtsmooth.c` | steady game speed: no catch-up burst after a hitch, no drift between | `BNGEARTH_DTSMOOTH_OFF=1` | `beamngEarth_dtsmooth.txt` |
-| cloudctl | `bngearth_cloudctl.c` | controls volumetric cloud settings | `BNGEARTH_CLOUDCTL_OFF=1` | `beamngEarth_cloudctl.txt` |
+| cloudctl | `bngearth_cloudctl.c` | controls volumetric cloud settings | `BNGEARTH_CLOUDCTL_OFF=1` or `BNGEARTH_CLOUDCTL_WIN=0` | `beamngEarth_cloudctl.txt` |
 
 ## Grass: keep the grass when the physics block moves
 
@@ -226,7 +226,7 @@ For the offline checks, run `python3 tools/gcpatch/test_cloudctl.py` after `buil
 `BNGE_CLOUDCTL_TEST` to the harness path if you used a custom build output directory. Run
 `luajit mod/tests/test_cloudctl.lua` for the mod producer checks. For an active in-game probe,
 `tools/compat_check.py --cloudctl-applied` requires the status file to say the settings were applied.
-The Windows switch is `BNGEARTH_CLOUDCTL_WIN=0`.
+Both switches, `BNGEARTH_CLOUDCTL_OFF=1` and `BNGEARTH_CLOUDCTL_WIN=0`, turn it off on Linux and Windows. With grass and cloudctl both off or not found, the Linux library starts no watcher thread; with dtsmooth and cloudctl both off, the Windows launcher does not open the game process. The Lua writer renames a temp file over the control record (`FS:renameFile`); when Windows refuses the rename the old record stays and the next update retries.
 
 ## Windows: the launcher patches the running game (`enginepatch.py`)
 Windows has no LD_PRELOAD. The launcher (`enginepatch.py`, imported by `launcher.py` on Windows and under Wine)

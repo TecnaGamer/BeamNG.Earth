@@ -149,11 +149,28 @@ void bnge_cloudctl_poll(int on, int level_changed) {
     }
 }
 
-void bnge_cloudctl_init(void) {
+// The off switches, the same on both platforms (enginepatch.py cloudctl_env_off): BNGEARTH_CLOUDCTL_OFF set to
+// anything but 0, or BNGEARTH_CLOUDCTL_WIN=0 (named for Windows, honoured here too). NULL when on.
+static const char *cc_env_off(void) {
     const char *off = getenv("BNGEARTH_CLOUDCTL_OFF");
+    const char *win = getenv("BNGEARTH_CLOUDCTL_WIN");
+    if (off && *off && strcmp(off, "0")) return "off (BNGEARTH_CLOUDCTL_OFF=1)";
+    if (win && !strcmp(win, "0")) return "off (BNGEARTH_CLOUDCTL_WIN=0)";
+    return NULL;
+}
+
+// Ready to act: found in this build and its memory readable (the level-flag watcher is needed for it).
+int bnge_cloudctl_ready(void) {
+    return g_targets.layer != 0 && g_mem >= 0;
+}
+
+void bnge_cloudctl_init(void) {
+    const char *off = cc_env_off();
     static char failure[320];
-    if (off && !strcmp(off, "1")) {
-        g_status = "off (BNGEARTH_CLOUDCTL_OFF=1)";
+    memset(&g_targets, 0, sizeof g_targets);
+    g_found[0] = 0;
+    if (off) {
+        g_status = off;
     } else {
         struct bnge_main m;
         char why[160], id[80];

@@ -3,6 +3,7 @@
 local ffi = require('ffi')
 local M = {}
 local path = '/temp/beamngearth_clouds_ctl'
+local tmpPath = path .. '.tmp'   -- same folder: the rename stays one file system operation
 local written
 local isDeck
 local record = ffi.new('union { uint32_t words[8]; float values[8]; }')
@@ -13,6 +14,7 @@ local presets = { Normal = {6, 65}, High = {8, 85} }
 
 function M.clear()
   if written == nil then return end
+  if FS:fileExists(tmpPath) then FS:removeFile(tmpPath) end
   FS:removeFile(path)
   if FS:fileExists(path) then
     -- A Windows reader may have the file open. An empty record releases the settings too.
@@ -54,11 +56,26 @@ function M.update(deck)
   record.values[3] = preset[2]
   local data = ffi.string(record, 32)
   if data == written then return end
-  local f = io.open(path, 'wb')
-  if not f then return end
+  written = M._replace(data) and data or false
+end
+
+-- The record written whole into a temp file and renamed over the control file, so a native poll never sees it short
+-- (io.open 'wb' truncates first: a poll in between read a short file and restored stock for one poll).
+-- FS:renameFile, not os.rename: the paths are the game's virtual ones (/temp/...), which only FS and io resolve.
+-- It replaces an existing file, as the game's own atomic saves rely on (jsonWriteFile's atomicWrite, common/utils.lua).
+-- Windows can refuse it while the launcher's poll has the old file open: then the old record stays in place (no gap,
+-- never remove-then-rename) and the next update tries again (written = false).
+function M._replace(data)
+  local f = io.open(tmpPath, 'wb')
+  if not f then return false end
   local ok = f:write(data)
   local closed = f:close()
-  written = ok and closed and data or false
+  if ok and closed then
+    local moved = FS:renameFile(tmpPath, path)
+    if moved == 0 or moved == true then return true end
+  end
+  if FS:fileExists(tmpPath) then FS:removeFile(tmpPath) end
+  return false
 end
 
 return M

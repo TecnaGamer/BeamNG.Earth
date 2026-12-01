@@ -66,14 +66,16 @@ def _contains(sections, base, addr, size, name, flags):
                and addr + size <= base + rva + n for s, rva, n, ch in sections)
 
 
-def locate(read, base, sections):
-    """Find data addresses from relocated code. A missing or ambiguous signature leaves the game stock."""
+def locate(read, base, sections, code=None):
+    """Find data addresses from relocated code (code: the .text already read, enginepatch.read_image). A missing or
+    ambiguous signature leaves the game stock."""
     try:
         _, rva, n, _ = next(s for s in sections if s[0] == ".text")
     except StopIteration:
         raise ValueError("no .text section") from None
     va = base + rva
-    code = read(va, n)
+    if code is None:
+        code = read(va, n)
     if len(code) != n:
         raise ValueError("truncated .text section")
     hits = {}
@@ -171,12 +173,10 @@ class CloudCtlWin:
         self.status = None
         self.on = None
 
-    def apply(self):
-        self.base = self.p.module_base(ep.GAME_EXE)
-        if not self.base:
-            raise ValueError("the game image is not loaded")
-        self.sections = ep.pe_sections(self.p.read, self.base)
-        self.layer, self.layer_id, _ = locate(self.p.read, self.base, self.sections)
+    def apply(self, image=None):
+        """image: enginepatch.read_image's (the game's code shared with dtsmooth), else read here."""
+        self.base, self.sections, code, _ = image if image is not None else ep.read_image(self.p)
+        self.layer, self.layer_id, _ = locate(self.p.read, self.base, self.sections, code)
 
     def report(self, msg):
         if msg == self.status:
@@ -248,8 +248,10 @@ class CloudCtlWin:
         wanted = read_ctl(self.path) if on else None
         try:
             state = self.update(wanted)
-        except OSError as e:
-            state = f"not applied: CloudLayer memory access failed ({e})"
+        except OSError:
+            # A read or write of the layer failed (it can be going away under us): as the Linux library, waiting for
+            # a valid CloudLayer, not a failed patch. The snapshot is kept for the next poll.
+            state = "ready (waiting for a valid CloudLayer; memory access failed)"
         if state == "stock":
             state = "ready (stock; no valid control record)" if on else "ready (stock outside the BeamNG.Earth level)"
         self.report(state)

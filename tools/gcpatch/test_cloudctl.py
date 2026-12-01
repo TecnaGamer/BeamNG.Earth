@@ -252,5 +252,246 @@ class WindowsWatcher(unittest.TestCase):
         self.assertEqual(len(self.p.writes), 8)
 
 
+class NoWait(__import__("threading").Event):
+    """A stop event whose waits return at once (no real sleeps in these tests)."""
+    def wait(self, timeout=None):
+        return self.is_set()
+
+
+class FakeProc:
+    """A Windows process stand-in: one .text section, its reads counted; alive for `alive` polls."""
+    TEXT = (".text", 0x1000, 0x400, 0x60000020)
+
+    def __init__(self, alive=0):
+        self.pid, self.text_reads, self.polls, self.closed = 7, 0, alive, False
+        self.data = {}
+
+    def module_base(self, name):
+        return 0x140000000
+
+    def read(self, addr, n):
+        if addr == 0x140000000 + self.TEXT[1] and n == self.TEXT[2]:
+            self.text_reads += 1
+        return bytes(n)
+
+    def write(self, addr, data):
+        self.data[addr] = data
+
+    def alive(self):
+        self.polls -= 1
+        return self.polls >= 0
+
+    def close(self):
+        self.closed = True
+
+
+class Env:
+    """os.environ with only the given BNGEARTH_* switches (restored after)."""
+    NAMES = ("BNGEARTH_DTSMOOTH_OFF", "BNGEARTH_DTSMOOTH", "BNGEARTH_DTSMOOTH_WIN", "BNGEARTH_CLOUDCTL_OFF",
+             "BNGEARTH_CLOUDCTL_WIN", "BNGEARTH_DTSMOOTH_CTL")
+
+    def __init__(self, **kw):
+        self.kw = kw
+
+    def __enter__(self):
+        self.old = {k: os.environ.pop(k, None) for k in self.NAMES}
+        os.environ.update(self.kw)
+
+    def __exit__(self, *exc):
+        for k in self.NAMES:
+            os.environ.pop(k, None)
+            if self.old[k] is not None:
+                os.environ[k] = self.old[k]
+
+
+def status(user_dir, name):
+    with open(os.path.join(user_dir, "temp", name)) as f:
+        return f.read().split(": ", 1)[1].strip()
+
+
+class Attach(unittest.TestCase):
+    """enginepatch.attach on Windows: both patches off touch nothing; one .text read shared by both."""
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.user = temp.name
+        os.makedirs(os.path.join(self.user, "temp"))
+        self.procs = []
+        from unittest import mock
+        def make(pid):
+            p = FakeProc()
+            self.procs.append(p)
+            return p
+        for target, value in (("enginepatch.game_pid", lambda: 7), ("enginepatch.WinProcess", make),
+                              ("enginepatch.keep_saying", lambda *a: None),
+                              ("enginepatch.pe_sections", lambda read, base: [FakeProc.TEXT])):
+            patcher = mock.patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def attach(self):
+        return ep.attach(self.user, wait_s=5, log=lambda s: None, block=True, with_cloudctl=True, stop=NoWait())
+
+    def test_both_off_touch_nothing(self):
+        for env in ({"BNGEARTH_DTSMOOTH_OFF": "1", "BNGEARTH_CLOUDCTL_OFF": "1"},
+                    {"BNGEARTH_DTSMOOTH_WIN": "0", "BNGEARTH_CLOUDCTL_WIN": "0"},
+                    {"BNGEARTH_DTSMOOTH": "0", "BNGEARTH_CLOUDCTL_OFF": "1"}):
+            with self.subTest(env=env), Env(**env):
+                from unittest import mock
+                with mock.patch("enginepatch.game_pid", side_effect=AssertionError("waited for the game")):
+                    self.assertIsNone(self.attach())
+                self.assertEqual(self.procs, [])        # no OpenProcess, no code read
+                self.assertTrue(status(self.user, cc.STATUS_FILE).startswith("off (BNGEARTH_CLOUDCTL_"))
+                self.assertTrue(status(self.user, ep.STATUS_FILE).startswith("off ("))
+
+    def test_env_names(self):
+        for env, want in (({}, None), ({"BNGEARTH_CLOUDCTL_OFF": "0"}, None),
+                          ({"BNGEARTH_CLOUDCTL_OFF": "1"}, "BNGEARTH_CLOUDCTL_OFF=1"),
+                          ({"BNGEARTH_CLOUDCTL_WIN": "0"}, "BNGEARTH_CLOUDCTL_WIN=0"),
+                          ({"BNGEARTH_CLOUDCTL_WIN": "1"}, None)):
+            with self.subTest(env=env), Env(**env):
+                self.assertEqual(ep.cloudctl_env_off(), want)
+
+    def test_one_text_read_for_both(self):
+        with Env():
+            self.attach()
+        self.assertEqual(len(self.procs), 1)
+        self.assertEqual(self.procs[0].text_reads, 1)
+        self.assertTrue(self.procs[0].closed)
+        self.assertIn("not applied", status(self.user, ep.STATUS_FILE))       # (the fake code has no hook)
+        self.assertIn("another game build", status(self.user, cc.STATUS_FILE))
+
+    def test_cloud_only_reads_once(self):
+        with Env(BNGEARTH_DTSMOOTH_OFF="1"):
+            self.attach()
+        self.assertEqual(self.procs[0].text_reads, 1)
+
+
+class DtSmoothStatus(unittest.TestCase):
+    def test_dropped_seconds(self):
+        """The stock line after a level: dropped is seconds (a double), said as such."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "temp"))
+            flag = os.path.join(d, "temp", ep.LEVEL_FLAG)
+            proc = FakeProc(alive=10)
+            dt = ep.DtSmoothWin(proc, d, lambda s: None)
+            dt.block, dt.stop = 0x1000, NoWait()
+            dt.stats = lambda: {"frames": 100, "capped": 3, "dropped": 0.25, "repaid": 0.125}
+            calls = []
+
+            def set_enabled(mode):
+                calls.append(mode)
+                if mode:
+                    os.remove(flag)         # (the level ends at the next poll)
+            dt.set_enabled = set_enabled
+            open(flag, "w").close()
+            dt.follow()
+            self.assertEqual(calls[:2], [1, 0])
+            self.assertIn("100 frames, 3 capped, 0.25 s dropped, 0.12 s repaid", status(d, ep.STATUS_FILE))
+
+
+class SharedThread(unittest.TestCase):
+    """dtsmooth and the cloud settings share one thread: a bug in either leaves the other running."""
+    class Cloud:
+        def __init__(self, fail=False):
+            self.ticks, self.fail, self.said = [], fail, []
+
+        def tick(self, on):
+            self.ticks.append(on)
+            if self.fail:
+                raise ValueError("boom")
+
+        def report(self, msg):
+            self.said.append(msg)
+
+    def test_dtsmooth_bug_keeps_clouds(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "temp"))
+            ticks = []
+
+            def tick(on):
+                ticks.append(on)
+                raise RuntimeError("dtsmooth bug")
+            cloud = self.Cloud()
+            ep.follow_level(FakeProc(alive=5), d, NoWait(), tick, cloud, lambda s: None)
+            self.assertEqual(len(ticks), 1)
+            self.assertEqual(len(cloud.ticks), 5)
+            self.assertIn("stopped: internal error (RuntimeError: dtsmooth bug)", status(d, ep.STATUS_FILE))
+
+    def test_cloud_bug_keeps_dtsmooth(self):
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "temp"))
+            ticks = []
+            cloud = self.Cloud(fail=True)
+            ep.follow_level(FakeProc(alive=5), d, NoWait(), ticks.append, cloud, lambda s: None)
+            self.assertEqual(len(ticks), 5)
+            self.assertEqual(len(cloud.ticks), 1)        # (dropped: not ticked again, not even the final restore)
+            self.assertEqual(cloud.said, ["stopped: internal error (ValueError: boom)"])
+
+    def test_both_broken_ends_the_thread(self):
+        with tempfile.TemporaryDirectory() as d:
+            proc = FakeProc(alive=100)
+            ep.follow_level(proc, d, NoWait(), lambda on: 1 / 0, self.Cloud(fail=True), lambda s: None)
+            self.assertEqual(proc.polls, 99)
+
+
+class TransientAndOptional(unittest.TestCase):
+    def test_transient_read_failure_is_waiting(self):
+        """A failed ReadProcessMemory mid-session reads as Linux's ready/waiting, not a failed patch."""
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "temp"))
+            Path(d, "temp", cc.CTL_FILE).write_bytes(record(3))
+
+            class Broken(Memory):
+                def read(self, addr, n):
+                    raise OSError("ReadProcessMemory(0x10, 8) failed: 299")
+            cloud = cc.CloudCtlWin(Broken(), d, lambda m: None)
+            cloud.layer, cloud.layer_id, cloud.vtable = 0x10, 0x18, 0x60
+            cloud.tick(True)
+            text = Path(d, "temp", cc.STATUS_FILE).read_text()
+            self.assertIn("ready (waiting for a valid CloudLayer", text)
+            import launcher
+            self.assertEqual(launcher.patch_state(text)[0], "on")
+
+    def test_not_switched_on_is_no_problem(self):
+        import launcher
+        off = {"cloudctl": lambda: False}
+        on = {"cloudctl": lambda: True}
+        msg = "not applied: another game build (regen: 0 matches); stock"
+        kind, text = launcher.patch_row("cloudctl", "failed", msg, off)
+        self.assertEqual(kind, "row")
+        self.assertTrue(text.startswith("cloudctl: off (not switched on)"), text)
+        self.assertEqual(launcher.patch_row("cloudctl", "on", "ready (x)", off), ("row", "cloudctl: off (not switched on)"))
+        self.assertEqual(launcher.patch_row("cloudctl", "failed", msg, on), ("problem", msg))
+        self.assertEqual(launcher.patch_row("dtsmooth", "failed", "x", off), ("problem", "x"))
+        self.assertEqual(launcher.patch_row("dtsmooth", "on", "x", None), ("row", "dtsmooth: on"))
+
+    def test_clouds_switched_on(self):
+        import json
+        import launcher
+        with tempfile.TemporaryDirectory() as d:
+            self.assertFalse(launcher.clouds_switched_on(d))
+            self.assertFalse(launcher.clouds_switched_on(None))
+            os.makedirs(os.path.join(d, "cdn"))
+            path = os.path.join(d, "cdn", "cdn.json")
+            for doc, want in (({"radar": {"clouds": True}}, True), ({"radar": {"clouds": "true"}}, False),
+                              ({"radar": True}, False), ({}, False)):
+                Path(path).write_text(json.dumps(doc))
+                os.utime(path, (0, 0))          # (any age counts: the server's stale-if-error copy)
+                self.assertEqual(launcher.clouds_switched_on(d), want, doc)
+                self.assertEqual(launcher.optional_patches(d)["cloudctl"](), want)
+            Path(path).write_text("{broken")
+            self.assertFalse(launcher.clouds_switched_on(d))
+
+    def test_launcher_waits_bounded(self):
+        """The launcher's close waits for the patch thread's restore at most 5 s (join(5), not join())."""
+        import ast
+        tree = ast.parse((HERE.parents[1] / "launcher.py").read_text())
+        joins = [n for n in ast.walk(tree) if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
+                 and n.func.attr == "join" and isinstance(n.func.value, ast.Name) and n.func.value.id == "patch_thread"]
+        self.assertEqual(len(joins), 1)
+        self.assertEqual([ast.literal_eval(a) for a in joins[0].args], [5])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

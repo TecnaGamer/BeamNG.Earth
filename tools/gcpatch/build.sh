@@ -10,6 +10,8 @@ ${CC:-gcc} -O2 -Wall -Wextra -o "$OUT/test_dtfilter" "$HERE/test_dtfilter.c" -lm
 "$OUT/test_dtfilter"
 ${CC:-gcc} -O2 -Wall -Wextra -DPATCH_CLOUDCTL -o "$OUT/test_cloudctl" "$HERE/test_sigs.c" -lm -pthread
 "$OUT/test_cloudctl" --control
+${CC:-gcc} -O2 -Wall -Wextra -Dpthread_create=test_pthread_create -o "$OUT/test_gcwatch" "$HERE/test_gcwatch.c" -pthread
+"$OUT/test_gcwatch"
 ${CC:-gcc} -shared -fPIC -O2 -ffp-contract=off -Wall -Wextra -fcf-protection=full -pthread -o "$OUT/libbngearth_gcpatch.so" \
     "$HERE/bngearth_gcpatch.c" "$HERE/bngearth_texkeep.c" "$HERE/bngearth_dtsmooth.c" "$HERE/bngearth_terfast.c" "$HERE/bngearth_cloudctl.c" -lm
 echo "built $OUT/libbngearth_gcpatch.so"

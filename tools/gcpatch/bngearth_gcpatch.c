@@ -38,6 +38,7 @@
 void bnge_cloudctl_init(void);
 void bnge_cloudctl_poll(int on, int level_changed);
 void bnge_cloudctl_no_watcher(void);
+int bnge_cloudctl_ready(void);
 
 #define HANDLER 0x1540350UL /* GroundCover terrain-update handler (vaddr == file offset) */
 #define IMM 0x154037fUL     /* imm8 of `and esi, 0x0E` at 0x154037d (83 e6 0e) */
@@ -125,6 +126,7 @@ static void *watch_flag(void *arg) {
         }
         bnge_cloudctl_poll(want, want != on);
         on = want;
+        if (!g_imm && !bnge_cloudctl_ready()) return NULL;     // (nothing left to follow)
         struct timespec ts = {0, BNGE_FLAG_POLL_MS * 1000000L};
         nanosleep(&ts, NULL);
     }
@@ -185,10 +187,12 @@ static void init_grass(void) {
     report("ready: applied while the BeamNG.Earth level runs%s", how);
 }
 
-__attribute__((constructor)) static void bngearth_gcpatch(void) {
-    if (!bnge_is_main_game()) return;
+// The watcher thread only for a patch that can act: the grass byte found, or the cloud settings ready (off or another
+// build for both: no thread at all).
+static void bngearth_start(void) {
     init_grass();
     bnge_cloudctl_init();
+    if (!g_imm && !bnge_cloudctl_ready()) return;
     pthread_t t;
     if (pthread_create(&t, NULL, watch_flag, NULL) != 0) {
         if (g_imm) report_sticky("not applied: no thread for the level flag%s", NULL);
@@ -196,4 +200,9 @@ __attribute__((constructor)) static void bngearth_gcpatch(void) {
         return;
     }
     pthread_detach(t);
+}
+
+__attribute__((constructor)) static void bngearth_gcpatch(void) {
+    if (!bnge_is_main_game()) return;
+    bngearth_start();
 }

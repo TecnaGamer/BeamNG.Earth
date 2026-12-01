@@ -11284,7 +11284,8 @@ class Connection:
     def clouds_flag(self):
         from cdn import clouds_on
         self.clouds_check_at = time.monotonic() + 15
-        self.clouds_on = clouds_on(getattr(self.s, "cache_dir", None))
+        # (the server's own fetcher: a copy of the switch past its TTL is refreshed in the background, cdn.clouds_on)
+        self.clouds_on = clouds_on(getattr(self.s, "cache_dir", None), getattr(self.s, "net", None))
         return self.clouds_on
 
     def on_pose(self, msg):

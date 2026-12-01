@@ -8,6 +8,42 @@ static int cc_checks, cc_failed;
 static void set_float(void *addr, float f) { memcpy(addr, &f, 4); }
 static float get_float(const void *addr) { float f; memcpy(&f, addr, 4); return f; }
 
+// The off switches (both names on Linux too) and readiness: off or not found is never ready (no watcher thread).
+static int test_cloudctl_env(void) {
+    int before = cc_checks, failed = cc_failed;
+    char dir[] = "/tmp/bnge-cloudctl-env-XXXXXX", temp[600];
+    CC_CHECK(mkdtemp(dir) != NULL);
+    snprintf(temp, sizeof temp, "%s/temp", dir);
+    mkdir(temp, 0700);
+    setenv("BNGEARTH_USER_DIR", dir, 1);
+    static const struct { const char *off, *win, *status; } cases[] = {
+        {"1", NULL, "off (BNGEARTH_CLOUDCTL_OFF=1)"},
+        {"yes", NULL, "off (BNGEARTH_CLOUDCTL_OFF=1)"},
+        {NULL, "0", "off (BNGEARTH_CLOUDCTL_WIN=0)"},
+        {"0", "0", "off (BNGEARTH_CLOUDCTL_WIN=0)"},
+        {"0", "1", "not applied: another game build"},   // (this test program is no game: its signatures are absent)
+        {NULL, NULL, "not applied: another game build"},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
+        if (cases[i].off) setenv("BNGEARTH_CLOUDCTL_OFF", cases[i].off, 1); else unsetenv("BNGEARTH_CLOUDCTL_OFF");
+        if (cases[i].win) setenv("BNGEARTH_CLOUDCTL_WIN", cases[i].win, 1); else unsetenv("BNGEARTH_CLOUDCTL_WIN");
+        g_targets.layer = 1;            // (left from an earlier state: init must clear it)
+        bnge_cloudctl_init();
+        CC_CHECK(!strncmp(g_status, cases[i].status, strlen(cases[i].status)));
+        CC_CHECK(!bnge_cloudctl_ready());
+    }
+    unsetenv("BNGEARTH_CLOUDCTL_OFF");
+    unsetenv("BNGEARTH_CLOUDCTL_WIN");
+    char status[700];
+    snprintf(status, sizeof status, "%s/beamngEarth_cloudctl.txt", temp);
+    unlink(status);
+    rmdir(temp);
+    rmdir(dir);
+    int n = cc_checks - before;
+    printf("cloudctl Linux off switches: %d/%d passed\n", n - (cc_failed - failed), n);
+    return cc_failed != failed;
+}
+
 static int test_cloudctl(void) {
     unsigned char raw[CC_RECORD_SIZE + 1] = "BNC1\x1f";
     struct cc_control ctl;
@@ -75,7 +111,8 @@ static int test_cloudctl(void) {
     CC_CHECK(get_float(fake + 0x458) == 7 && !strncmp(update(&ctl, 0), "stock", 5));
     CC_CHECK(get_float(fake + 0x458) == 7 && g_saved_mask == 0);
     if (g_mem >= 0) close(g_mem);
+    g_mem = -1;
     int state_checks = cc_checks - parser_checks;
     printf("cloudctl Linux watcher state: %d/%d passed\n", state_checks - (cc_failed - parser_failed), state_checks);
-    return cc_failed != 0;
+    return test_cloudctl_env() || cc_failed != 0;
 }

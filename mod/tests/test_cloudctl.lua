@@ -7,26 +7,41 @@ local W = require('beamngEarth/weather')
 local S = require('beamngEarth/settings')
 local key = 'beamngEarth/cloudctl'
 local path = '/temp/beamngearth_clouds_ctl'
+local tmp = path .. '.tmp'
 local file, writes, removes = nil, 0, 0
-local removeBusy = false
+local tmpFile
+local removeBusy, renameBusy, truncated = false, false, false
 local normal, clouds, vr, gpu = 'Normal', 'Normal', false, 'Desktop GPU'
 
 local open = io.open
 io.open = function(p, mode)
-  if p ~= path then return open(p, mode) end
+  if p ~= path and p ~= tmp then return open(p, mode) end
   assert(mode == 'wb')
-  file = ''
+  if p == path then
+    -- (only clear()'s busy-delete fallback opens the control file itself: an empty record)
+    truncated = true
+    file = ''
+    return { write = function() error('control file written in place') end, close = function() return true end }
+  end
+  tmpFile = ''
   return {
-    write = function(_, data) file = data; writes = writes + 1; return true end,
+    write = function(_, data) tmpFile = data; writes = writes + 1; return true end,
     close = function() return true end,
   }
 end
 FS = {
-  fileExists = function(_, p) return p == path and file ~= nil end,
+  fileExists = function(_, p) return (p == path and file ~= nil) or (p == tmp and tmpFile ~= nil) end,
   removeFile = function(_, p)
+    if p == tmp then tmpFile = nil; return end
     assert(p == path)
     removes = removes + 1
     if not removeBusy then file = nil end
+  end,
+  renameFile = function(_, from, to)
+    assert(from == tmp and to == path, 'renamed from the temp file in the same folder')
+    if renameBusy then return -1 end
+    file, tmpFile = tmpFile, nil
+    return 0
   end,
 }
 settings = { getValue = function(key) return key == 'GraphicOverallQuality' and normal or clouds end }
@@ -59,6 +74,7 @@ W.setCloudCtl(true)
 T.check(package.loaded[key] ~= nil, 'flag loads module')
 W.onUpdate(0.25)
 payload(6, 65)
+T.check(not truncated and tmpFile == nil, 'record renamed into place, never truncated in place')
 local before = writes
 W.onUpdate(0.25)
 T.check(writes == before, 'identical record is not rewritten')
@@ -102,6 +118,16 @@ T.check(file == nil, 'level end clears control')
 local C = require(key)
 C.update(0.5)
 payload(5.1, 65)
+-- Windows refuses the rename (the launcher's poll has the old file open): the old record stays whole, no temp file
+-- is left, and the next update tries again.
+renameBusy = true
+C.update(1)
+payload(5.1, 65)
+T.check(tmpFile == nil, 'temp file removed after a refused rename')
+renameBusy = false
+C.update(1)
+payload(6, 65)
+T.check(not truncated, 'retried rename lands the new record')
 C.update(0/0)
 T.check(file == nil, 'NaN clears control')
 C.update(1)
