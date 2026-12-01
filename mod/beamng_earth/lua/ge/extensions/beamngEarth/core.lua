@@ -230,6 +230,8 @@ local function resetState()
     serverNote = nil,        -- the network note in the server's last status ('offline' / 'degraded', banner.noteOf)
     serverNoteDetail = nil,
     terrainErrorAt = nil,    -- clock of the last terrain_error since the last terrain arrived
+    serverHeardAt = nil,     -- clock of the server's last message (updateBanner: a silent server does not answer)
+    serverProgressAt = nil,  -- ... of its last load_progress or terrain_* (terrainStuck: a late block still on its way)
     guard = edgeguard.new(), -- the edge guard's state (mode 'off' while the block can follow)
     deck = require('beamngEarth/deckguard').new(),   -- the deck guard's (bridges whose road tile has not come)
     guardBox = {},           -- the collidable area it guards (reused)
@@ -1311,6 +1313,11 @@ end
 
 local function onMessage(msg)
   local t = msg.type
+  if type(t) == 'string' and t:byte(1) ~= 95 then   -- (from the server: not our own '_connected' and kin)
+    st.serverHeardAt = st.clock                       -- (it answers: updateBanner's silence)
+    -- (it works on the world: a late terrain request is not stuck while these come, terrainStuck)
+    if t == 'load_progress' or t:sub(1, 8) == 'terrain_' then st.serverProgressAt = st.clock end
+  end
   if t == '_connected' then
     if not net.isCurrent(msg) then return end -- a queued event of an already-replaced transport cannot start a snapshot
     -- A restarted server keeps the session folders our terrain, roads and far tiles still use.
@@ -2373,11 +2380,22 @@ end
 ------------------------------------------------------------------------------------------
 -- robustness: the edge guard and the connection banner (docs/ROADMAP.md "Robustness" 1, 2)
 
+-- A terrain request is stuck: a terrain_error within ERROR_HOLD_S, or (not allowPending) one unanswered for STUCK_S
+-- with no server progress (load_progress, terrain_*) in that time either: a first visit's 70 s block on a server that
+-- reports its downloads and tiles all along is late, not stuck (tq187, Brezice).
 local function terrainStuck(allowPending)
+  if st.terrainErrorAt ~= nil and st.clock - st.terrainErrorAt < ERROR_HOLD_S then return true end
+  if allowPending then return false end
   local tp = st.terrainPending
-  if not allowPending and tp and not tp.ready and tp.sentAt and st.clock - tp.sentAt > STUCK_S then return true end
-  return st.terrainErrorAt ~= nil and st.clock - st.terrainErrorAt < ERROR_HOLD_S
+  return (tp and not tp.ready and tp.sentAt and st.clock - math.max(tp.sentAt, st.serverProgressAt or tp.sentAt) > STUCK_S)
+    and true or false
 end
+-- updateBanner: a request pending this long with nothing at all from the server since (nor since it was sent) gets the
+-- red "does not answer" line in place of "still building". Long, and the wording only (Autodrive and the guard do not
+-- use it): load_progress comes only when its counts change and a terrain build holds the background loops
+-- (pacer.foreground_begin), so a working server can be silent for 30 s+ on a CPU-bound block once its downloads are
+-- done. (A server-side terrain_progress heartbeat, like anchor_progress, would make this exact.)
+M.TERRAIN_SILENT_S = 120
 
 -- Can the server move the physics block? Connected, its hello arrived, an anchor block committed
 -- (terrain-follow never moves the level-start flat block), no resync pending (a server that came
@@ -2415,11 +2433,12 @@ end
 local function updateGuard()
   local g = st.guard
   -- a rebase / resync ready to commit moves the car with physics running: a guard pause gives way to it (it re-centres
-  -- the block on the car), and no new pause for RESUME_GRACE_S (the commit waits for the next unpaused frame)
+  -- the block on the car), and no new pause meanwhile (edgeguard.startGrace; the commit waits for the next unpaused
+  -- frame and its new frame ends the grace)
   local p = st.pending
   if g.pausedByUs and p and p.ready and (p.purpose == 'rebase' or p.purpose == 'resync') then
     edgeguard.release(g)
-    g.resumedAt = st.clock
+    edgeguard.startGrace(g, nil, nil, guardBox())
   end
   -- a guard pause runs on until the car is well inside the (followed) block or the player resumes (edgeguard.update).
   -- With a healthy server too (2026-10-19, "I always want the ground ... to have collision ... going at high speeds"):
@@ -2510,14 +2529,24 @@ local function updateBanner(dt)
   i.note, i.noteDetail = st.serverNote, st.serverNoteDetail
   -- (a world server restart under way: its line in place of the lost connection's, srvrestart.lua)
   if M._restart.phase then i.restart, i.restartLevel = M.restartBanner() else i.restart, i.restartLevel = nil, nil end
-  local m = st.guard.mode
-  -- (healthy: no warning, the block follows; a pause there waits for the late block like a drop hold)
-  i.edge = (not st.guard.healthy and (m == 'warn' or m == 'hold')) and m or nil
-  i.dropHold = (dropHold.active or (st.guard.healthy and st.guard.pausedByUs)) or nil
+  local g = st.guard
+  local m = g.mode
+  -- The red edge line only while the server does not answer: lost, no hello, a resync, a terrain_error (serverHealthy
+  -- with the pending request allowed). One that answers while the next block is late (a first visit, a busy server)
+  -- gets the calm "still building" line: the edge line's "until the server answers terrain requests again" came on
+  -- every late block of a slow first visit (tq187, Brezice: 70 s blocks on a server answering all along).
+  -- (healthy: no warning, the block follows; a pause there waits for the late block)
+  local tp = st.terrainPending
+  local answering = serverHealthy(true) and not (tp and not tp.ready and tp.sentAt
+    and st.clock - math.max(tp.sentAt, st.serverHeardAt or tp.sentAt) > M.TERRAIN_SILENT_S)
+  local late = (not g.healthy and (m == 'warn' or m == 'hold')) and m or nil
+  i.edge = (late and not answering) and late or nil
+  i.building = answering and (late or (g.pausedByUs and 'hold')) or nil
+  i.dropHold = dropHold.active or nil
   local dm = st.deck.mode       -- (the deck guard slowing the car for, or holding it before, a bridge not loaded yet)
   i.deck = (dm == 'slow' or dm == 'wait' or dm == 'hold') and dm or nil
-  -- connected and said hello, yet the guard runs: the server does not (yet) build the terrain
-  i.stuck = (i.session and net.isConnected()) and true or false
+  -- connected and said hello, yet the server does not answer terrain requests (not merely late: answering above)
+  i.stuck = (i.session and net.isConnected() and not answering) and true or false
   local lp = st.loadProgress
   i.download = (lp and lp.anchorId == st.anchorId) and loadprogress.downloadText(lp.net) or nil
   banner.update(dt, i)

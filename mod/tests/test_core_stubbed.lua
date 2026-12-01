@@ -334,9 +334,56 @@ T.check(not core.serverHealthy(), 'late terrain prefetch still marks normal serv
 T.check(core.autodriveReady(), 'late prefetch leaves the existing block usable by Autodrive')
 T.check(core._state().guard.mode ~= 'hold' and calls.importMaps == imports,
   'the existing terrain stays loaded and the distant edge guard does not hold')
+-- the guard at the edge while the block is late: the server answers (connected, no terrain_error), so the banner says
+-- the ground is still building (info), never the red "until the server answers terrain requests again" (tq187)
+local edgeguardM, bannerM = require('beamngEarth/edgeguard'), require('beamngEarth/banner')
+local egUpdate = edgeguardM.update
+local function guardAs(mode)
+  edgeguardM.update = function(g) g.mode = mode; return mode end
+  frames(1)
+  edgeguardM.update = egUpdate
+  return bannerM.current()
+end
+local bs = guardAs('hold')
+T.check(bs.level == 'info' and bs.text:find('Next ground is still building', 1, true) ~= nil
+  and not bs.text:find('answers terrain requests', 1, true) and not bs.text:find('resume', 1, true),
+  'late block, server answering, held: the calm building line (' .. tostring(bs.level) .. ': ' .. tostring(bs.text) .. ')')
+bs = guardAs('warn')
+T.check(bs.level == 'info' and bs.text == 'Next ground is still building',
+  'late block, server answering, near the edge: info (' .. tostring(bs.text) .. ')')
+-- ... a server that sent nothing at all for TERRAIN_SILENT_S since the request does not answer: the red edge line (the
+-- wording only: Autodrive and the guard's health do not use the silence)
+do
+  local s_ = core._state()
+  local tp = s_.terrainPending
+  local sent, heard = tp.sentAt, s_.serverHeardAt
+  tp.sentAt, s_.serverHeardAt = s_.clock - core.TERRAIN_SILENT_S - 10, s_.clock - core.TERRAIN_SILENT_S - 5
+  bs = guardAs('hold')
+  T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1, true) ~= nil,
+    'a silent server at the edge: the red edge line (' .. tostring(bs.text) .. ')')
+  tp.sentAt, s_.serverHeardAt = sent, heard
+  frames(1)
+  T.check(core.autodriveReady(), '... a message since the request: answering again')
+end
+-- a late block on a server that reports progress (load_progress, terrain_*) is not stuck: normal health holds while it
+-- comes; it ends STUCK_S after the last one (tq187 C2)
+do
+  local function progress()
+    serverSend({ type = 'load_progress', anchorId = 1, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
+      far = { 5, 5 }, net = { 2, 1.5, 0.4, '', false } })
+  end
+  for _ = 1, 8 do progress(); frames(20) end
+  T.check(core.serverHealthy(), 'late block with load_progress every second: healthy (late, not stuck)')
+  frames(120)
+  T.check(not core.serverHealthy(), '... six seconds after the last progress: unhealthy again')
+end
 serverSend({ type = 'terrain_error', requestId = pt.requestId, error = 'fixture terrain failure' })
-frames(1)
+-- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one frame to arrive)
+T.check(pumpUntil(function() return core._state().terrainErrorAt ~= nil end, 20), 'the terrain_error arrives')
 T.check(not core.autodriveReady(), 'an actual terrain error still holds Autodrive')
+bs = guardAs('hold')
+T.check(bs.level == 'error' and bs.text:find('answers terrain requests again', 1, true) ~= nil,
+  'a terrain error at the edge: the red edge line (' .. tostring(bs.text) .. ')')
 T.check(pumpUntil(function() return last('prepare_terrain').requestId ~= pt.requestId end, 120),
   'terrain error is retried through the normal request lifecycle')
 pt = last('prepare_terrain')
@@ -1184,7 +1231,11 @@ do -- a computer with too little memory (the server's emergency tier): one warni
   T.check(#toasts == 1 and toasts[1].msg == hello.memoryNote and toasts[1].type == 'warning',
     'emergency memory tier: a warning toast with the server\'s note')
   serverSend({ type = 'roadpatch', v = 1, steps = 16, tiles = {} })
-  core.onUpdate(0.05, 0.05)
+  -- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one update to arrive)
+  for _ = 1, 20 do
+    core.onUpdate(0.05, 0.05)
+    if core._roadstate and core._roadstate.isActive() then break end
+  end
   T.check(core._roadstate and core._roadstate.isActive(), 'capable hello accepts its roadpatch')
   T.check(roadsMod.update ~= ordinaryUpdate, 'only a negotiated patch installs local frame work')
   hello.roadPatch = nil

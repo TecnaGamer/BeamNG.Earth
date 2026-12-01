@@ -244,6 +244,61 @@ T.check(edgeguard.update(g, veh, BOX, 30.5) == 'air' and #teleports == 2,
   'after a frame change: no rescue from the old frame\'s ground height')
 
 ------------------------------------------------------------------------------------------
+-- the grace after a resume by hand: by distance driven, not 5 s (tq187: 5 s = ~60 m at 44 km/h, then paused again)
+do
+  local GRACE_M = edgeguard.RESUME_GRACE_M or 128
+  -- 16 m from the north edge, driving along it and slowly outwards: held, then resumed by the player. tick(): one
+  -- frame at 60 Hz, the car moving while the game runs (a real sample each frame: plausible() keeps its speed)
+  local clock = 100
+  local function tick(g, v, box)
+    clock = clock + 1 / 60
+    if not simTimeAuthority.paused then v.pos = v.pos + vec3(v.vel.x / 60, v.vel.y / 60, 0) end
+    edgeguard.update(g, v, box, clock)
+  end
+  local function resumed(box)
+    simTimeAuthority.pause(false)
+    local g = edgeguard.new()
+    local v = newVeh(-12.5 / 60, box[4] - 16 - 0.5 / 60, GROUND_Z + 0.5, 12.5, 0.5)
+    edgeguard.update(g, v, box, clock)
+    tick(g, v, box)
+    T.check(simTimeAuthority.paused and g.pausedByUs, 'grace: along the edge, slowly outwards: held')
+    simTimeAuthority.pause(false)
+    return g, v
+  end
+  local g, v = resumed(BOX)
+  local x0, again = v.pos.x, nil
+  for _ = 1, 60 * 20 do
+    tick(g, v, BOX)
+    if simTimeAuthority.paused then again = v.pos.x - x0; break end
+  end
+  T.check(again ~= nil and again >= GRACE_M - 1 and again <= GRACE_M + 5,
+    string.format('resumed: no new pause for %d m driven (paused again after %s m)', GRACE_M, tostring(again)))
+  -- the block changed (the box moved): the grace ends at once
+  g, v = resumed(BOX)
+  tick(g, v, BOX)
+  T.check(not simTimeAuthority.paused, 'grace: just resumed, the same block: driving on')
+  local moved = { BOX[1] + 128, BOX[2], BOX[3] + 128, BOX[4] }
+  tick(g, v, moved)
+  T.check(simTimeAuthority.paused and g.grace == nil, 'grace: the block changed: held again at once')
+  -- a new frame (an anchor committed) ends it too
+  g, v = resumed(BOX)
+  tick(g, v, BOX)
+  edgeguard.newFrame(g)
+  edgeguard.update(g, v, BOX, clock)   -- (a fresh sample after the new frame)
+  tick(g, v, BOX)
+  T.check(simTimeAuthority.paused, 'grace: a new frame: held again')
+  -- a rescue ends it: the car off the edge, dropped, set down inside: the guard protects it again
+  g, v = resumed(BOX)
+  tick(g, v, BOX)
+  v.pos = vec3(v.pos.x, BOX[4] + 5, GROUND_Z - 10)
+  local nt = #teleports
+  edgeguard.update(g, v, BOX, clock + 0.1)
+  T.check(#teleports == nt + 1 and g.grace == nil, 'grace: a rescue ends it')
+  T.check(edgeguard.new().grace == nil, 'grace: none on a new guard (its work runs only while one is on)')
+end
+simTimeAuthority.pause(false)
+
+------------------------------------------------------------------------------------------
 -- the ground ray
 
 castRayStatic = nil
