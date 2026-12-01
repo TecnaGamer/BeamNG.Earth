@@ -331,6 +331,9 @@ local pt = received('prepare_terrain')[1]
 T.check(pt.anchorId == 1 and pt.cx == 256 and pt.cy == 0, 'target = snap256(player + 4 s * v) = (256, 0)')
 frames(101) -- a real pending request passes the five-second health threshold
 T.check(not core.serverHealthy(), 'late terrain prefetch still marks normal server health unhealthy')
+-- (the STUCK_S guess is the guard's own: a CPU-bound build sends no progress. The warning distance Autodrive and the banner
+-- go by keeps its healthy cap until the request is TERRAIN_LATE_MAX_S old or an error came, Codex stallfix #9)
+T.check(core._state().guard.warnCap ~= nil, 'a block late past STUCK_S without progress: the warning keeps its healthy cap')
 T.check(core.autodriveReady(), 'late prefetch leaves the existing block usable by Autodrive')
 T.check(core._state().guard.mode ~= 'hold' and calls.importMaps == imports,
   'the existing terrain stays loaded and the distant edge guard does not hold')
@@ -367,6 +370,7 @@ do
 end
 -- a late block on a server that reports progress (load_progress, terrain_*) is not stuck: normal health holds while it
 -- comes; it ends STUCK_S after the last one (tq187 C2)
+local ptFirstId
 do
   local function progress()
     serverSend({ type = 'load_progress', anchorId = 1, ground = { 1, 1 }, roads = { 3, 9 }, trees = { 0, 4 },
@@ -391,11 +395,31 @@ do
   local tp = core._state().terrainPending
   local sent = tp.sentAt
   tp.sentAt = core._state().clock - (core.TERRAIN_LATE_MAX_S or 120) - 1
+  local nPt9 = #received('prepare_terrain')
   for _ = 1, 3 do progress(); frames(20) end
   T.check(not core.serverHealthy(), 'unanswered for TERRAIN_LATE_MAX_S with downloads reported: stuck')
+  T.check(core._state().guard.warnCap == nil, '... the warning loses its healthy cap')
+  -- bounded recovery: a request unanswered for TERRAIN_LATE_MAX_S is sent again once (a new id, the same block), never
+  -- more for it (here already by the silence check above set its age past the limit)
+  local function since()
+    local n, found = 0, false
+    for _, m in ipairs(received('prepare_terrain')) do
+      if found then n = n + 1 end
+      if m.requestId == pt.requestId then found = true end
+    end
+    return n
+  end
+  local re = last('prepare_terrain')
+  T.check(since() == 1 and re.requestId ~= pt.requestId and re.cx == pt.cx and re.cy == pt.cy
+    and tp.requestId == re.requestId and tp.prevId == pt.requestId,
+    string.format('unanswered for TERRAIN_LATE_MAX_S: sent again once, the same block (%d)', since()))
+  frames(60)
+  T.check(since() == 1 and #received('prepare_terrain') == nPt9, '... once only')
+  ptFirstId, pt = pt.requestId, re
   tp.sentAt = sent
 end
-serverSend({ type = 'terrain_error', requestId = pt.requestId, error = 'fixture terrain failure' })
+-- (to its first id: an answer to the request before its re-send is taken)
+serverSend({ type = 'terrain_error', requestId = ptFirstId, error = 'fixture terrain failure' })
 -- (the fake socket delivers a random 0..40-byte slice per frame: a frame can take more than one frame to arrive)
 T.check(pumpUntil(function() return core._state().terrainErrorAt ~= nil end, 20), 'the terrain_error arrives')
 T.check(not core.autodriveReady(), 'an actual terrain error still holds Autodrive')

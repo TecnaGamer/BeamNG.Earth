@@ -1647,7 +1647,8 @@ local function onMessage(msg)
   elseif t == 'terrain_ready' then
     M._terrainFiles.received(msg)
     local p = st.terrainPending
-    if not p or msg.requestId ~= p.requestId or msg.anchorId ~= st.anchorId then return end -- stale
+    if not p or (msg.requestId ~= p.requestId and (p.prevId == nil or msg.requestId ~= p.prevId))
+        or msg.anchorId ~= st.anchorId then return end -- stale (prevId: the answer to it before its re-send came)
     if msg.size ~= terrain.SIZE or msg.cx ~= p.cx or msg.cy ~= p.cy then
       st.terrainPending, st.terrainRetryAt = nil, st.clock + follow.RETRY_S
       setStatus('Unexpected terrain_ready (size ' .. tostring(msg.size) .. ')')
@@ -1680,7 +1681,7 @@ local function onMessage(msg)
     end
   elseif t == 'terrain_error' then
     local p = st.terrainPending
-    if not p or msg.requestId ~= p.requestId then return end
+    if not p or (msg.requestId ~= p.requestId and (p.prevId == nil or msg.requestId ~= p.prevId)) then return end
     st.terrainPending, st.terrainRetryAt = nil, st.clock + follow.RETRY_S
     st.terrainErrorAt = st.clock -- the edge guard holds the car meanwhile
     setStatus('Terrain request failed: ' .. tostring(msg.error))
@@ -2177,6 +2178,23 @@ local function notePlayerPos(force)
   end
 end
 
+-- Bounded recovery of a request unanswered for TERRAIN_LATE_MAX_S: sent again once (a new id; an answer or error to
+-- either is taken), at most one such re-send per TERRAIN_RESEND_GAP_S. The server joins the same build, or answers a
+-- provisional block at once; a request lost on the way gets built. (A per-request heartbeat would tell a hang from a
+-- CPU-bound build: a protocol change, not made here.)
+M.TERRAIN_RESEND_GAP_S = 60
+function M._resendLateTerrain()   -- (a field: the main chunk is at LuaJIT's 200 locals)
+  local tp = st.terrainPending
+  if not tp or tp.ready or tp.prevId or not tp.sentAt or st.clock - tp.sentAt <= M.TERRAIN_LATE_MAX_S then return end
+  if st.clock < (st.terrainResendAt or -math.huge) or tp.anchorId ~= st.anchorId or not net.isConnected() then return end
+  local id = nextId()
+  tp.prevId, tp.requestId = tp.requestId, id
+  st.terrainResendAt = st.clock + M.TERRAIN_RESEND_GAP_S
+  net.send({ type = 'prepare_terrain', requestId = id, anchorId = tp.anchorId, cx = tp.cx, cy = tp.cy })
+  log('W', 'beamngEarth', string.format('terrain request (%d, %d) unanswered for %.0f s: sent again', tp.cx, tp.cy,
+    st.clock - tp.sentAt))
+end
+
 local function updateWorld(dt)
   if (st.pending and (st.pending.purpose == 'teleport' or st.pending.importAt)) or st.teleportRetry then
     if M._anchorload.expired(st.pending, st.teleportRetry, st.clock) then
@@ -2211,6 +2229,7 @@ local function updateWorld(dt)
   local pl = st.player
   if not pl then return end
   notePlayerPos(false)          -- (every places.POS_EVERY_S at most, once moved POS_MOVE_M)
+  M._resendLateTerrain()        -- (a terrain request unanswered for TERRAIN_LATE_MAX_S: once)
 
   st.poseTimer = st.poseTimer + dt
   -- no pose before the resync with a restarted server commits (anchorKnown; hello named the
@@ -2397,13 +2416,17 @@ end
 -- go, Codex stallfix #9), or (not allowPending) one unanswered for STUCK_S with no progress of its own (tp.progressAt,
 -- onMessage) in that time either: a first visit's 70 s block on a server that reports its downloads all along is late,
 -- not stuck (tq187, Brezice). One unanswered for TERRAIN_LATE_MAX_S is stuck whatever comes.
+-- allowPending true: an unanswered request never counts (Autodrive's base health); 'late': only once TERRAIN_LATE_MAX_S
+-- old (the warning distance Autodrive and the banner go by: the STUCK_S guess is the guard's own, a CPU-bound build sends
+-- no progress at all, Codex stallfix #9).
 M.TERRAIN_LATE_MAX_S = 120
 local function terrainStuck(allowPending)
   local tp = st.terrainPending
   local waiting = tp ~= nil and not tp.ready and tp.sentAt ~= nil
   if st.terrainErrorAt ~= nil and (waiting or st.clock - st.terrainErrorAt < ERROR_HOLD_S) then return true end
-  if allowPending or not waiting then return false end
+  if allowPending == true or not waiting then return false end
   local age = st.clock - tp.sentAt
+  if allowPending == 'late' then return age > M.TERRAIN_LATE_MAX_S end
   return age > M.TERRAIN_LATE_MAX_S or st.clock - math.max(tp.sentAt, tp.progressAt or tp.sentAt) > STUCK_S
 end
 -- updateBanner: a request pending this long with nothing at all from the server since (nor since it was sent) gets the
@@ -2424,11 +2447,17 @@ M.serverHealthy = function() return serverHealthy() end
 -- A late prefetch does not remove the ground already loaded. Let the AI keep
 -- using it; the edge guard still uses normal health and protects its boundary.
 -- Connection loss, resync and actual terrain errors continue to hold Autodrive.
+-- The next block is late where the car is: the server not answering (lost, resync, a terrain_error, a request
+-- TERRAIN_LATE_MAX_S old), or a request still unanswered. Never the STUCK_S guess (g.healthy, the guard's own).
+function M._blockLate()   -- (a field: the main chunk is at LuaJIT's 200 locals)
+  local tp = st.terrainPending
+  return not serverHealthy('late') or (tp ~= nil and not tp.ready and tp.sentAt ~= nil)
+end
 M.autodriveReady = function()
   local g = st.guard
   -- An overdue prefetch may wait while usable ground remains. Brake before
   -- its warning becomes a whole-game edge pause; a healthy moving block keeps following normally.
-  return serverHealthy(true) and not (g.pausedByUs or g.mode == 'hold' or (g.mode == 'warn' and not g.healthy))
+  return serverHealthy(true) and not (g.pausedByUs or g.mode == 'hold' or (g.mode == 'warn' and M._blockLate()))
 end
 M.mpStatus = function() return mpanchor.status() end -- console: beamngEarth_core.mpStatus()
 
@@ -2475,7 +2504,8 @@ local function updateGuard()
   -- if the next block is late (a first visit, a busy server) the car is paused at the edge of the collidable ground
   -- instead of driving off it; normally the block follows long before (the pause needs the edge within PAUSE_LEAD_S).
   g.healthy = serverHealthy()
-  g.warnCap = g.healthy and follow.warnCap() or nil    -- (the block follows: warned only when it is late)
+  -- (the block follows: warned only when it is late. Not the STUCK_S guess: Autodrive and the banner go by this warning)
+  g.warnCap = serverHealthy('late') and follow.warnCap() or nil
   if not g.pausedByUs and (guardFailed or st.placeFrames or st.paused) then
     g.mode = 'off'
     return
@@ -2569,7 +2599,7 @@ local function updateBanner(dt)
   local tp = st.terrainPending
   local answering = serverHealthy(true) and not (tp and not tp.ready and tp.sentAt
     and st.clock - math.max(tp.sentAt, st.serverHeardAt or tp.sentAt) > M.TERRAIN_SILENT_S)
-  local late = (not g.healthy and (m == 'warn' or m == 'hold')) and m or nil
+  local late = ((m == 'warn' or m == 'hold') and M._blockLate()) and m or nil
   i.edge = (late and not answering) and late or nil
   i.building = answering and (late or (g.pausedByUs and 'hold')) or nil
   i.dropHold = dropHold.active or nil
