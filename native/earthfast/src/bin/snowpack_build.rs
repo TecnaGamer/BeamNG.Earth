@@ -13,34 +13,70 @@
 //! pinned tzdata), so sea cells and cells far from UTC carry their own clock. The BSNI file carries the fields as i16
 //! (i16::MIN = MISSING, snowpack.rs's wire rule). J2a already quantized; `quantize_record` is the one float step for
 //! any other source (and the tests): NaN is refused in REQUIRED (T2M, PRECIP, HOUR, MONTH), where a kernel default
-//! would make up weather. The clock rule (check_input): the local hour steps +1 (0 or +2 at a daylight-saving change)
-//! and the local month may change only on a step that crosses local midnight, to the next month.
+//! would make up weather. The clock rule (check_input): the local hour steps +1, at most CLOCK_ODD_MAX (2) steps per
+//! cell and input may be 0 or +2 (a daylight-saving change; a third means a stuck or jumping clock), and the local
+//! month may change only on a step that crosses local midnight, to the next month.
+//!
+//! Adapter key: BSNI's `adapter` is J2a's adapter version (the assembler writes snowpack_inputs::ADAPTER_VERSION;
+//! TODO(J2a): that constant does not exist yet at w5j2a 9b620b135, so until it lands the assembler writes
+//! ADAPTER_VERSION_TODO = 0 from this file). The builder does not pin a value: the input's adapter is recorded in the
+//! carry header and keys it like the ground pack (another adapter: cold start), and every input of a build must name
+//! the same one (validation.json "adapter").
+//!
+//! Gaps (the ASSEMBLER's contract, J2c; `fill_gaps` is the reference and the tests pin it): J2a's GfsGrid::cell
+//! returns None for a rejected cell-hour. The assembler never drops a ground-pack cell for a forcing gap (a dropped
+//! cell loses its snowpack for good and counts as a carry mismatch, MISMATCH_PERMILLE, failing the shard); it FILLS
+//! the cell-hour, in this order: (1) the same cell's last valid (unfilled) record at V - 1 .. V - FILL_HOLD_H (6 h),
+//! looking back before the input's start when needed; (2) otherwise the rounded mean, field by field over the
+//! ring-1 neighbours (8 grid points, any shard, land or sea, longitude wrapping) that have a valid record at V
+//! (their own gaps are skipped, never filled first; a MISSING field is left out of its mean; mean =
+//! floor((2 * sum + n) / (2 * n)) in i64); (3) otherwise the shard fails (a regional outage, not one bad point). A
+//! filled record keeps the cell's own z_cell, F_HOUR and F_MONTH (its local clock at V). The input cell's `filled`
+//! is the number of its records (start .. H0 + hours + 6) that were filled. Each shard's stats report `filled`,
+//! `filled_cells` and `cell_records`; finish reports the totals and every shard with a fill ("filled_by_shard") in
+//! validation.json and FAILS the build when filled * 1000 > FILL_PERMILLE (10) * cell_records.
+//!
+//! Sea forcing: a ground-pack land cell whose GFS point is sea (GfsCell.is_sea, e.g. a small island) keeps that sea
+//! forcing (the assembler refuses a cell whose is_sea changes between hours); the input cell's `sea` flag says so and
+//! stats / validation.json count them (`sea_forcing`).
 //!
 //! Hourly settling: the kernel is evaluated EVERY hour, snowfield::fuse_table with prev = the previous hour's bin
 //! states, from per-row runs stepped incrementally: step_band (3 Ground), snowpack::step_roads (10 roads, lookahead 6),
 //! BandRun { depth, age = min(pole, equator), fresh = the snow of the last FRESH_H records, this one included }. That
 //! is snowfield::run_band exactly, so the rows equal a cell_table chain over the same records (j2b_ tests).
 //!
-//! Carry (private, one per shard, magic BSNC v2, zstd): a header (pack format, kernel_sha256 = `metadata()`'s, the
-//! ground pack id of the input) and the state at carry hour H0 + 6 (after the window's records 0..5): every input cell
-//! (absent ones too), RowState per row (S's layout), and a sparse history of (age 1..=35, record) for the records with
-//! PRECIP > 0 (snow is 0 when p is 0 or MISSING, so `fresh` is exact). A published shard can't continue a build (no
-//! history, bins after hour 5), hence the private carry. A carry whose format, kernel or ground pack differs from this
-//! binary's and this input's is never continued: `shard` refuses it with COLD_REQUIRED (exit 3) and the assembler
-//! takes a cold start (a 240 h input, no --carry); `carry-check` answers the same question before the input is
-//! assembled.
+//! Carry (private, one per shard, magic BSNC v2, zstd): a header (pack format u16, kernel_sha256 = `metadata()`'s,
+//! the input's adapter u32, the ground pack id of the input) and the state at carry hour H0 + 6 (after the window's
+//! records 0..5): every input cell (absent ones too), RowState per row (S's layout), and a sparse history of (age
+//! 1..=35, record) for the records with PRECIP > 0 (snow is 0 when p is 0 or MISSING, so `fresh` is exact). A
+//! published shard can't continue a build (no history, bins after hour 5), hence the private carry. A carry whose
+//! format, kernel, adapter or ground pack differs from this binary's and this input's is never continued: `shard`
+//! refuses it with COLD_REQUIRED (exit 3) and the assembler takes a cold start (a 240 h input, no --carry);
+//! `carry-check` answers the same question before the input is assembled.
 //!
 //! Chain of custody: `shard` writes the carry to DIR/staging/carry/<x>/<y>.bsc only; `finish` promotes it to
-//! DIR/carry/<x>/<y>.bsc (the only carry an uploader may take) after the whole build validated, and lists every
-//! carry_out digest in validation.json (the list's SHA-256 is the manifest's `carry_out` input). A warm finish needs
-//! the last good build's manifest.json and validation.json: each warm shard's carry_in must be that build's listed
-//! carry_out for the shard, and the shard must start at that build's H0 + 6.
+//! DIR/carry/<x>/<y>.bsc after the whole build validated, and lists every carry_out digest in validation.json (the
+//! list's SHA-256 is the manifest's `carry_out` input). An uploader takes DIR/carry ONLY when DIR/manifest.json is
+//! present, and exactly the files of validation.json's carry_out list. A warm finish needs the last good build's
+//! manifest.json and validation.json: each warm shard's carry_in must be that build's listed carry_out for the
+//! shard, and the shard must start at that build's H0 + 6. A COLD shard is refused when that build listed a carry_out
+//! for it and its validation's kernel_sha256, ground and adapter equal this build's (a lost carry would leave a
+//! 4-degree seam), unless this H0 is past that carry's reach (H0 > prev H0 + 6 + CATCH_MAX). A deliberate full cold
+//! restart passes no --prev-manifest / --prev-validation.
 //!
-//! Input (BSNI v2, zstd): h0, hours (36), start hour, the ground pack id; cells sorted (cj, ci), each: z_cell, zmin,
-//! zmax, regime, clear layer, the IMS today / day before and the clear day (day YYYYMMDD, k0, counts [u32; 4] per row
-//! from k0), then the forcing records from `start` to H0 + hours + 6; then halo seed points (ci, cj, z_cell, depth mm)
-//! outside the shard. catch = H0 - start. Warm: catch 0..=168 (a gap of up to 7 days, caught up from archived cycles'
-//! f001 - f006 records) and the carry's hour == start. Cold (no carry): catch == 240, each row seeded
+//! Writes: every file is written to <name>.tmp, fsynced, renamed over <name>, then the directory fsynced, so a crash
+//! leaves the old file or the new one. `finish` writes the promoted carries, then validation.json, then manifest.json
+//! LAST; it removes manifest.json FIRST (and `shard` removes the H0's manifest.json and validation.json before it
+//! touches anything: a shard rerun invalidates a finished build). Because `shard` and `finish` delete promoted
+//! carries in --out, both refuse an --out that holds another H0's manifest.json (or one that does not parse) and
+//! then write nothing (not even validation.json): the last good build's directory must never be the next --out.
+//!
+//! Input (BSNI v2, zstd): h0, hours (36), start hour, adapter (u32), the ground pack id; cells sorted (cj, ci), each:
+//! z_cell, zmin, zmax, regime, clear layer, flags (u8: bit 0 = sea forcing, the other bits 0), filled (u16, <= the
+//! cell's record count), the IMS today / day before and the clear day (day YYYYMMDD, k0, counts [u32; 4] per row from
+//! k0), then the forcing records from `start` to H0 + hours + 6; then halo seed points (ci, cj, z_cell, depth mm)
+//! outside the shard. catch = H0 - start. Warm: catch 0..=168 (a gap of up to 7 days, caught up from archived
+//! cycles' f001 - f006 records) and the carry's hour == start. Cold (no carry): catch == 240, each row seeded
 //! Ground::seed(seed_at(profile, z), 0), bins NONE, clean roads; the profile is snowfield::seed_profile of (z_cell,
 //! first record F_DEPTH) of the cells within Chebyshev ring 3 (longitude wraps). During catch-up the evaluations use
 //! this build's observations. A carry cell whose rows differ is matched by row k (new rows start with no snow); such
@@ -57,13 +93,16 @@
 //! CLI:
 //!   shard --input X.bsi [--carry PREV.bsc] --out DIR    -> DIR/<x>/<y>.bsp (if any cell is present),
 //!                                                          DIR/staging/carry/<x>/<y>.bsc, DIR/stats/<x>/<y>.json;
-//!                                                          exit 3 when the carry must not be continued (cold start)
-//!   carry-check --carry PREV.bsc --ground ID             -> "warm <start hour>" or "cold <reason>"
+//!                                                          exit 3 when the carry must not be continued (cold start);
+//!                                                          refuses an --out holding another H0's manifest.json
+//!   carry-check --carry PREV.bsc --ground ID --adapter N -> "warm <start hour>" or "cold <reason>"
 //!   finish --out DIR --h0 YYYYMMDDHH --code-ref REF --sources FILE --inputs-dir D --expect FILE
 //!          [--carry-dir D --prev-manifest FILE --prev-validation FILE]
-//!                                                       -> DIR/validation.json always; when good DIR/carry/... and
+//!                                                       -> DIR/validation.json always (unless --out is refused);
+//!                                                          when good DIR/carry/... and
 //!                                                          DIR/manifest.json (last). --expect: the land shards, one
 //!                                                          "x y" per line; a gap or an extra input fails the build.
+//!          Exit 1 on any failure (validation.json "error" says why).
 //!   selftest | metadata
 #[allow(dead_code)]
 #[path = "../dm.rs"]
@@ -122,6 +161,16 @@ const AGREE_MIN_ROWS: u64 = 100;
 /// Mismatched carry cells allowed (permille of the shard's cells) in a warm build.
 const MISMATCH_PERMILLE: usize = 10;
 const REBUILD_CELLS: usize = 50;
+/// The assembler's gap rule (header "Gaps"): a rejected cell-hour holds the cell's last valid record at most this long.
+pub const FILL_HOLD_H: usize = 6;
+/// Filled cell-records a build may have (permille of all its cell-records); finish fails above it.
+const FILL_PERMILLE: u64 = 10;
+/// Local-hour steps other than +1 (0 or +2: daylight-saving changes) allowed per cell and input.
+const CLOCK_ODD_MAX: usize = 2;
+/// TODO(J2a): the adapter version the assembler writes into BSNI until J2a defines snowpack_inputs::ADAPTER_VERSION
+/// (absent at w5j2a 9b620b135). The builder never compares against it: the input's value keys the carry.
+#[allow(dead_code)]
+pub const ADAPTER_VERSION_TODO: u32 = 0;
 const ZSTD_LEVEL: i32 = 6;
 
 const GOLD_SNOW: u64 = 0xA84B_F5DB_ABA3_307A;
@@ -144,6 +193,54 @@ pub fn quantize_record(v: &[f64; NF]) -> Result<Rec, String> {
         out[f] = snowpack::quantize(f, v[f])?;
     }
     Ok(out)
+}
+
+/// The assembler's gap rule (header "Gaps"), the one definition J2c follows (or calls): one cell's records and the
+/// number filled. `own[i]` is the cell's record at hour i (None: J2a rejected the cell-hour), `nb` the ring-1
+/// neighbours' series over the same hours (their None hours are skipped, never filled first), `clock[i]` the cell's
+/// (local hour, local month) at hour i. The first `lead` hours are look-back only: a hold may reach into them, they
+/// are neither returned nor counted. Err: a cell-hour with no valid record within FILL_HOLD_H hours and no valid
+/// neighbour (the assembler fails the shard). Integers only; the neighbours' order does not matter.
+#[allow(dead_code)]
+pub fn fill_gaps(own: &[Option<Rec>], nb: &[Vec<Option<Rec>>], clock: &[(i32, i32)], lead: usize)
+                 -> Result<(Vec<Rec>, u16), String> {
+    if clock.len() != own.len() || nb.iter().any(|n| n.len() != own.len()) || lead > own.len()
+        || own.len() - lead > u16::MAX as usize {
+        return err("fill: series lengths differ");
+    }
+    let mut out = Vec::with_capacity(own.len() - lead);
+    let mut filled = 0u16;
+    for i in lead..own.len() {
+        if let Some(r) = own[i] {
+            out.push(r);
+            continue;
+        }
+        filled += 1;
+        let held = (1..=FILL_HOLD_H.min(i)).find_map(|k| own[i - k]);
+        let mut r = match held {
+            Some(r) => r,
+            None => {
+                let src: Vec<&Rec> = nb.iter().filter_map(|n| n[i].as_ref()).collect();
+                if src.is_empty() {
+                    return err(format!("fill: hour {i} has no valid record within {FILL_HOLD_H} h and no valid \
+                                        ring-1 neighbour"));
+                }
+                let mut m = [MISSING; NF];
+                for (f, v) in m.iter_mut().enumerate() {
+                    let (sum, n) = src.iter().filter(|r| r[f] != MISSING)
+                        .fold((0i64, 0i64), |(s, n), r| (s + r[f] as i64, n + 1));
+                    if n > 0 {
+                        *v = (2 * sum + n).div_euclid(2 * n) as i32;
+                    }
+                }
+                m
+            }
+        };
+        r[F_HOUR] = clock[i].0;
+        r[F_MONTH] = clock[i].1;
+        out.push(r);
+    }
+    Ok((out, filled))
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -298,6 +395,10 @@ pub struct InCell {
     pub zmax: i16,
     pub regime: u8,
     pub clear_layer: u8,
+    /// The forcing is a GFS sea point's (a land cell such as a small island; header "Sea forcing").
+    pub sea: bool,
+    /// Records the assembler filled (header "Gaps"), at most the cell's record count.
+    pub filled: u16,
     pub today: Obs,
     pub before: Obs,
     pub clear: Obs,
@@ -312,6 +413,8 @@ pub struct Input {
     pub h0: u32,
     pub hours: u16,
     pub start: u32,
+    /// J2a's adapter version (header "Adapter key").
+    pub adapter: u32,
     /// The ground pack (J3 snowground) the cells' heights, regimes and observation rows come from.
     pub ground: String,
     pub cells: Vec<InCell>,
@@ -361,6 +464,7 @@ pub fn encode_input(inp: &Input) -> Result<Vec<u8>, String> {
     w.u32(inp.h0);
     w.u16(inp.hours);
     w.u32(inp.start);
+    w.u32(inp.adapter);
     if !ground_ok(&inp.ground) {
         return err("bad ground pack id");
     }
@@ -377,6 +481,8 @@ pub fn encode_input(inp: &Input) -> Result<Vec<u8>, String> {
         }
         w.u8(c.regime);
         w.u8(c.clear_layer);
+        w.u8(c.sea as u8);
+        w.u16(c.filled);
         for o in [&c.today, &c.before, &c.clear] {
             put_obs(&mut w, o);
         }
@@ -407,7 +513,7 @@ pub fn decode_input(data: &[u8]) -> Result<Input, String> {
         return err("not a BSNI v2 input");
     }
     let mut inp = Input { x: rd.u16()?, y: rd.u16()?, h0: rd.u32()?, hours: rd.u16()?, start: rd.u32()?,
-                          ..Default::default() };
+                          adapter: rd.u32()?, ..Default::default() };
     inp.ground = get_name(&mut rd)?;
     let (n, ns) = (rd.u16()? as usize, rd.u16()? as usize);
     check_window(&inp, n)?;
@@ -415,6 +521,12 @@ pub fn decode_input(data: &[u8]) -> Result<Input, String> {
     for _ in 0..n {
         let mut c = InCell { ci: rd.u16()?, cj: rd.u16()?, z_cell: rd.i16()?, zmin: rd.i16()?, zmax: rd.i16()?,
                              regime: rd.u8()?, clear_layer: rd.u8()?, ..Default::default() };
+        let flags = rd.u8()?;
+        if flags > 1 {
+            return err("unknown cell flags");
+        }
+        c.sea = flags == 1;
+        c.filled = rd.u16()?;
         c.today = get_obs(&mut rd)?;
         c.before = get_obs(&mut rd)?;
         c.clear = get_obs(&mut rd)?;
@@ -528,6 +640,10 @@ pub fn check_input(inp: &Input) -> Result<(), String> {
         if c.forcing.len() != nrec {
             return err(format!("{at} forcing length"));
         }
+        if c.filled as usize > nrec {
+            return err(format!("{at} filled count over its records"));
+        }
+        let mut odd = 0usize;
         for (i, r) in c.forcing.iter().enumerate() {
             for f in 0..NF {
                 let v = r[f];
@@ -547,6 +663,12 @@ pub fn check_input(inp: &Input) -> Result<(), String> {
                 let midnight = r[F_HOUR] < p[F_HOUR];
                 if dh > 2 || dm > 1 || (dm == 1 && !midnight) {
                     return err(format!("{at} record {i} hour or month jumps"));
+                }
+                // 0 or +2 is a daylight-saving change: at most CLOCK_ODD_MAX per input, or the hour is stuck
+                odd += (dh != 1) as usize;
+                if odd > CLOCK_ODD_MAX {
+                    return err(format!("{at} record {i}: over {CLOCK_ODD_MAX} local-hour steps other than +1 \
+                                        (a stuck or jumping clock)"));
                 }
             }
         }
@@ -621,6 +743,8 @@ pub struct Carry {
     pub format: u16,
     /// kernel_sha256() of the binary that wrote it (the kernel sources and this file).
     pub kernel: [u8; 32],
+    /// The adapter version of the input it was built from (header "Adapter key").
+    pub adapter: u32,
     /// The ground pack id of the input it was built from.
     pub ground: String,
     pub x: u16,
@@ -673,6 +797,7 @@ pub fn encode_carry(c: &Carry) -> Result<Vec<u8>, String> {
     w.u16(VERSION);
     w.u16(c.format);
     w.0.extend_from_slice(&c.kernel);
+    w.u32(c.adapter);
     w.u8(c.ground.len() as u8);
     w.0.extend_from_slice(c.ground.as_bytes());
     w.u16(c.x);
@@ -698,21 +823,22 @@ pub fn encode_carry(c: &Carry) -> Result<Vec<u8>, String> {
     deflate(&w.0)
 }
 
-/// The carry's header: (format, kernel, ground), from the inflated bytes.
-fn carry_head(rd: &mut Rd) -> Result<(u16, [u8; 32], String), String> {
+/// The carry's header: (format, kernel, adapter, ground), from the inflated bytes.
+fn carry_head(rd: &mut Rd) -> Result<(u16, [u8; 32], u32, String), String> {
     if rd.take(4)? != CARRY_MAGIC || rd.u16()? != VERSION {
         return err(format!("{COLD_REQUIRED}: not a BSNC v{VERSION} carry"));
     }
     let format = rd.u16()?;
     let kernel: [u8; 32] = rd.take(32)?.try_into().unwrap();
-    Ok((format, kernel, get_name(rd)?))
+    let adapter = rd.u32()?;
+    Ok((format, kernel, adapter, get_name(rd)?))
 }
 
 pub fn decode_carry(data: &[u8]) -> Result<Carry, String> {
     let raw = inflate(data, CARRY_MAX)?;
     let mut rd = Rd { b: &raw, p: 0 };
-    let (format, kernel, ground) = carry_head(&mut rd)?;
-    let mut c = Carry { format, kernel, ground, x: rd.u16()?, y: rd.u16()?, hour: rd.u32()?, cells: Vec::new() };
+    let (format, kernel, adapter, ground) = carry_head(&mut rd)?;
+    let mut c = Carry { format, kernel, adapter, ground, x: rd.u16()?, y: rd.u16()?, hour: rd.u32()?, cells: Vec::new() };
     let n = rd.u16()? as usize;
     if n > (SHARD_CELLS as usize).pow(2) {
         return err("too many carry cells");
@@ -745,15 +871,15 @@ pub fn decode_carry(data: &[u8]) -> Result<Carry, String> {
     Ok(c)
 }
 
-/// Whether a carry may be continued by this binary on an input of ground pack `ground`: Ok(the hour the next input
-/// must start at), or Err(COLD_REQUIRED: why). Only the header decides: a carry this binary would not have written
-/// (another pack format, another kernel_sha256, another ground pack, another carry version) is never continued, so a
-/// kernel or ground change can't mix old state into a new world. A body that fails to decode stays a hard error in
+/// Whether a carry may be continued by this binary on an input of ground pack `ground` and adapter `adapter`: Ok(the
+/// hour the next input must start at), or Err(COLD_REQUIRED: why). Only the header decides: a carry this binary would
+/// not have written (another pack format, another kernel_sha256, another adapter, another ground pack, another carry
+/// version) is never continued, so a kernel, adapter or ground change can't mix old state into a new world. A body that fails to decode stays a hard error in
 /// `shard` (a damaged private file is a fault to look at, not a reason to drop the state silently).
-pub fn carry_check(data: &[u8], ground: &str) -> Result<u32, String> {
+pub fn carry_check(data: &[u8], ground: &str, adapter: u32) -> Result<u32, String> {
     let raw = inflate(data, CARRY_MAX).map_err(|e| format!("{COLD_REQUIRED}: carry unreadable: {e}"))?;
     let mut rd = Rd { b: &raw, p: 0 };
-    let (format, kernel, g) = carry_head(&mut rd).map_err(|e| if e.contains(COLD_REQUIRED) { e }
+    let (format, kernel, ad, g) = carry_head(&mut rd).map_err(|e| if e.contains(COLD_REQUIRED) { e }
                                                               else { format!("{COLD_REQUIRED}: carry header: {e}") })?;
     if format != snowpack::FORMAT {
         return err(format!("{COLD_REQUIRED}: carry is pack format {format}, this binary writes {}", snowpack::FORMAT));
@@ -761,6 +887,9 @@ pub fn carry_check(data: &[u8], ground: &str) -> Result<u32, String> {
     if kernel != kernel_sha256() {
         return err(format!("{COLD_REQUIRED}: carry kernel_sha256 {} is not this binary's {}", snowpack::hex(&kernel),
                            snowpack::hex(&kernel_sha256())));
+    }
+    if ad != adapter {
+        return err(format!("{COLD_REQUIRED}: carry adapter {ad} is not the input's {adapter}"));
     }
     if g != ground {
         return err(format!("{COLD_REQUIRED}: carry ground pack {g} is not the input's {ground}"));
@@ -1040,7 +1169,7 @@ fn opt_hex(v: Option<[u8; 32]>) -> String {
 pub fn build_shard(input: &[u8], carry: Option<&[u8]>) -> Result<Built, String> {
     let inp = decode_input(input)?;
     if let Some(cb) = carry {
-        carry_check(cb, &inp.ground)?;
+        carry_check(cb, &inp.ground, inp.adapter)?;
     }
     let prev = carry.map(decode_carry).transpose()?;
     let catch = inp.catch();
@@ -1087,12 +1216,18 @@ pub fn build_shard(input: &[u8], carry: Option<&[u8]>) -> Result<Built, String> 
         }
         Some(file)
     };
-    let carry_out = encode_carry(&Carry { format: snowpack::FORMAT, kernel: kernel_sha256(), ground: inp.ground.clone(),
-                                          x: inp.x, y: inp.y, hour: inp.h0 + CARRY_AFTER, cells: carry_cells })?;
+    let carry_out = encode_carry(&Carry { format: snowpack::FORMAT, kernel: kernel_sha256(), adapter: inp.adapter,
+                                          ground: inp.ground.clone(), x: inp.x, y: inp.y, hour: inp.h0 + CARRY_AFTER,
+                                          cells: carry_cells })?;
+    let filled: u64 = inp.cells.iter().map(|c| c.filled as u64).sum();
+    let filled_cells = inp.cells.iter().filter(|c| c.filled > 0).count();
+    let sea = inp.cells.iter().filter(|c| c.sea).count();
+    let records = inp.cells.len() as u64 * (catch as u64 + inp.hours as u64 + SNOW_LOOKAHEAD as u64);
     let sha = |b: &[u8]| snowpack::sha256(b);
     let stats = format!(
         "{{\"x\":{},\"y\":{},\"h0\":\"{}\",\"start\":{},\"catch\":{catch},\"cold\":{cold},\"cells\":{},\
          \"present\":{present},\"mismatch\":{mismatch},\"agree\":{agree},\"agree_rows\":{agree_rows},\
+         \"filled\":{filled},\"filled_cells\":{filled_cells},\"cell_records\":{records},\"sea_forcing\":{sea},\
          \"settling\":{settling},\"input_sha256\":\"{}\",\"carry_in_sha256\":{},\"carry_sha256\":\"{}\",\
          \"shard_size\":{},\"shard_sha256\":{}}}\n",
         inp.x, inp.y, snowpack::h0_text(inp.h0), inp.start, inp.cells.len(), snowpack::hex(&sha(input)),
@@ -1105,11 +1240,30 @@ fn xy_path(dir: &Path, x: u16, y: u16, ext: &str) -> PathBuf {
     dir.join(x.to_string()).join(format!("{y}.{ext}"))
 }
 
+/// An atomic write (header "Writes"): <name>.tmp, fsync, rename over <name>, fsync the directory.
 fn write_file(p: &Path, b: &[u8]) -> Result<(), String> {
-    if let Some(d) = p.parent() {
-        std::fs::create_dir_all(d).map_err(|e| format!("snowpack_build: {}: {e}", d.display()))?;
-    }
-    std::fs::write(p, b).map_err(|e| format!("snowpack_build: {}: {e}", p.display()))
+    use std::io::Write;
+    let d = p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    std::fs::create_dir_all(d).map_err(|e| format!("snowpack_build: {}: {e}", d.display()))?;
+    let mut name = p.file_name().ok_or("snowpack_build: a path without a file name")?.to_os_string();
+    name.push(".tmp");
+    let tmp = d.join(name);
+    let res = (|| -> std::io::Result<()> {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(b)?;
+        f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, p)?;
+        // the rename itself is durable once the directory is synced (not possible on every OS: best effort)
+        if let Ok(dir) = std::fs::File::open(d) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    })();
+    res.map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("snowpack_build: {}: {e}", p.display())
+    })
 }
 
 fn read_file(p: &Path, cap: usize) -> Result<Vec<u8>, String> {
@@ -1134,28 +1288,51 @@ fn promoted_carry(out: &Path, x: u16, y: u16) -> PathBuf {
     xy_path(&out.join("carry"), x, y, "bsc")
 }
 
+/// Refuses an --out that holds another H0's manifest.json, or one that does not parse (header "Writes"): `shard`
+/// and `finish` delete promoted carries there, and they may be the carries the next build needs.
+fn check_out(out: &Path, h0: u32) -> Result<(), String> {
+    let p = out.join("manifest.json");
+    if !p.exists() {
+        return Ok(());
+    }
+    match read_file(&p, VALIDATION_MAX).and_then(|b| snowpack::parse_manifest_unhashed(&b)) {
+        Ok(m) if m.h0 == h0 => Ok(()),
+        Ok(m) => err(format!("--out {} holds the manifest.json of H0 {}, not {}: refusing to touch its carries",
+                             out.display(), snowpack::h0_text(m.h0), snowpack::h0_text(h0))),
+        Err(e) => err(format!("--out {} holds a manifest.json that does not parse ({e}): refusing to touch it",
+                              out.display())),
+    }
+}
+
 /// `shard`: the outputs of one input under `out`. The stats file goes last; a failure leaves none of the three. The
-/// carry is staged (DIR/staging/carry); any promoted carry of the shard from an earlier `finish` is removed first.
+/// carry is staged (DIR/staging/carry); the H0's manifest.json and validation.json and any promoted carry of the
+/// shard from an earlier `finish` are removed first (after the --out check).
 pub fn shard_cmd(input: &Path, carry: Option<&Path>, out: &Path) -> Result<Built, String> {
     let ib = read_file(input, INPUT_MAX)?;
     let cb = carry.map(|p| read_file(p, CARRY_MAX)).transpose()?;
-    // (x, y) from the header before anything is checked, to clear stale outputs
+    // (x, y, H0) from the header before anything else is checked: the --out check, then the stale outputs
+    let raw = inflate(&ib, INPUT_MAX)?;
+    if raw.len() < 14 || raw[..4] != IN_MAGIC {
+        return err("not a BSNI input");
+    }
+    let (x, y) = (u16::from_le_bytes([raw[6], raw[7]]), u16::from_le_bytes([raw[8], raw[9]]));
+    let h0 = u32::from_le_bytes([raw[10], raw[11], raw[12], raw[13]]);
+    drop(raw);
+    check_out(out, h0)?;
+    remove(&out.join("manifest.json"));
+    remove(&out.join("validation.json"));
     let built = match build_shard(&ib, cb.as_deref()) {
         Ok(b) => b,
         Err(e) => {
-            if let Ok(inp) = inflate(&ib, INPUT_MAX) {
-                if inp.len() >= 10 {
-                    let (x, y) = (u16::from_le_bytes([inp[6], inp[7]]), u16::from_le_bytes([inp[8], inp[9]]));
-                    for p in [xy_path(out, x, y, "bsp"), staged_carry(out, x, y), promoted_carry(out, x, y),
-                              xy_path(&out.join("stats"), x, y, "json")] {
-                        remove(&p);
-                    }
+            if x < SHARDS_X && y < SHARDS_Y {
+                for p in [xy_path(out, x, y, "bsp"), staged_carry(out, x, y), promoted_carry(out, x, y),
+                          xy_path(&out.join("stats"), x, y, "json")] {
+                    remove(&p);
                 }
             }
             return Err(e);
         }
     };
-    let (x, y) = (built.x, built.y);
     remove(&xy_path(&out.join("stats"), x, y, "json"));
     remove(&promoted_carry(out, x, y));
     match &built.shard {
@@ -1191,6 +1368,8 @@ pub struct Report {
     /// kernel_sha256() of this binary (J4 counts consecutive good warm builds with the same one).
     pub kernel: String,
     pub ground: Option<String>,
+    /// The inputs' adapter version (header "Adapter key").
+    pub adapter: Option<u32>,
     /// The last good build this one continues (None: a cold build, or no warm shard).
     pub prev_build: Option<String>,
     /// The SHA-256 of the carry_in list (the manifest's `bsnc` input).
@@ -1205,6 +1384,14 @@ pub struct Report {
     pub agree: u64,
     pub agree_rows: u64,
     pub rebuilt: u64,
+    /// Filled cell-records (header "Gaps"), the cells with any, all cell-records, and (x, y, filled) of every shard
+    /// with a fill in walk order.
+    pub filled: u64,
+    pub filled_cells: u64,
+    pub cell_records: u64,
+    pub filled_by_shard: Vec<(u16, u16, u64)>,
+    /// Land cells on sea forcing (header "Sea forcing").
+    pub sea_forcing: u64,
     pub cold_start: bool,
     pub goldens: bool,
 }
@@ -1221,12 +1408,16 @@ impl Report {
         let list: Vec<String> = self.carry_out.iter()
             .map(|(x, y, h)| format!("[{x},{y},\"{}\"]", snowpack::hex(h))).collect();
         let out_sha = if self.carry_out.is_empty() { None } else { Some(carry_list_sha(&self.carry_out)) };
+        let fills: Vec<String> = self.filled_by_shard.iter().map(|(x, y, n)| format!("[{x},{y},{n}]")).collect();
         format!("{{\"good\":{},\"build\":{},\"h0\":\"{}\",\"error\":{},\"code_ref\":{},\"kernel_sha256\":\"{}\",\
-                 \"ground\":{},\"prev_build\":{},\"carry_in_sha256\":{},\"carry_out_sha256\":{},\"carry_out\":[{}],\
+                 \"ground\":{},\"adapter\":{},\"filled\":{},\"filled_cells\":{},\"cell_records\":{},\
+                 \"filled_by_shard\":[{}],\"sea_forcing\":{},\"prev_build\":{},\"carry_in_sha256\":{},\"carry_out_sha256\":{},\"carry_out\":[{}],\
                  \"shards_in\":{},\"shards_out\":{},\"cells\":{},\"present\":{},\"bytes\":{},\"agree\":{},\
                  \"agree_rows\":{},\"rebuilt\":{},\"cold_start\":{},\"goldens\":{}}}\n",
                 self.good, s(self.build.as_deref()), snowpack::h0_text(h0), s(self.error.as_deref()),
-                s(Some(self.code_ref.as_str())), self.kernel, s(self.ground.as_deref()), s(self.prev_build.as_deref()),
+                s(Some(self.code_ref.as_str())), self.kernel, s(self.ground.as_deref()),
+                self.adapter.map_or("null".into(), |a| a.to_string()), self.filled, self.filled_cells,
+                self.cell_records, fills.join(","), self.sea_forcing, s(self.prev_build.as_deref()),
                 opt_hex(self.carry_in), opt_hex(out_sha), list.join(","), self.shards_in, self.shards_out,
                 self.cells, self.present, self.bytes, self.agree, self.agree_rows, self.rebuilt, self.cold_start,
                 self.goldens)
@@ -1264,6 +1455,12 @@ pub struct FinishArgs<'a> {
 /// writes validation.json, then manifest.json last. When not: no manifest, no promoted carry (the staged ones stay
 /// for a look), validation.json says why (J4 counts the good ones before the cdn.json key).
 pub fn finish(a: &FinishArgs) -> Report {
+    let mut rep = Report { code_ref: a.code_ref.into(), kernel: snowpack::hex(&kernel_sha256()), ..Default::default() };
+    // another H0's directory: write nothing at all (its validation.json and carries stay as they are)
+    if let Err(e) = check_out(a.out, a.h0) {
+        rep.error = Some(e);
+        return rep;
+    }
     remove(&a.out.join("manifest.json"));
     remove(&a.out.join("validation.json"));
     // a promoted carry is only ever this finish's (shard_cmd removes its shard's too)
@@ -1272,7 +1469,6 @@ pub fn finish(a: &FinishArgs) -> Report {
             remove(&promoted_carry(a.out, x, y));
         }
     }
-    let mut rep = Report { code_ref: a.code_ref.into(), kernel: snowpack::hex(&kernel_sha256()), ..Default::default() };
     let res = finish_checks(a, &mut rep).and_then(|mb| {
         write_file(&a.out.join("validation.json"), rep.json(a.h0).as_bytes())?;
         write_file(&a.out.join("manifest.json"), &mb)
@@ -1296,6 +1492,11 @@ struct Prev {
     build: String,
     h0: u32,
     carry: Vec<(u16, u16, [u8; 32])>,
+    /// Its validation's kernel_sha256, ground and adapter (a cold shard is a lost carry when all three are this
+    /// build's).
+    kernel: Option<String>,
+    ground: Option<String>,
+    adapter: Option<u64>,
 }
 
 fn load_prev(manifest: &Path, validation: &Path) -> Result<Prev, String> {
@@ -1325,7 +1526,9 @@ fn load_prev(manifest: &Path, validation: &Path) -> Result<Prev, String> {
         || m.inputs.iter().find(|i| i.0 == "carry_out").map(|i| i.1) != Some(digest) {
         return err("the previous carry_out list is not the one its manifest names");
     }
-    Ok(Prev { build: m.build, h0: m.h0, carry })
+    let text = |k: &str| v.get(k).and_then(|s| s.as_str()).map(String::from);
+    Ok(Prev { build: m.build, h0: m.h0, carry, kernel: text("kernel_sha256"), ground: text("ground"),
+              adapter: v.get("adapter").and_then(|a| a.as_u64()) })
 }
 
 fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<Vec<u8>, String> {
@@ -1342,6 +1545,9 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<Vec<u8>, String> {
         }
     }
     let prev = a.prev.map(|(m, v)| load_prev(m, v)).transpose()?;
+    if prev.as_ref().is_some_and(|p| p.h0 >= a.h0) {
+        return err("the previous build is not older than this one");
+    }
     rep.prev_build = prev.as_ref().map(|p| p.build.clone());
     let kernel = kernel_sha256();
     let (mut bsni, mut bsnc) = (Sha256::new(), Sha256::new());
@@ -1378,6 +1584,9 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<Vec<u8>, String> {
             if *rep.ground.get_or_insert_with(|| inp.ground.clone()) != inp.ground {
                 return err(format!("input {x}/{y} names another ground pack"));
             }
+            if *rep.adapter.get_or_insert(inp.adapter) != inp.adapter {
+                return err(format!("input {x}/{y} names another adapter"));
+            }
             let sp = xy_path(&a.out.join("stats"), x, y, "json");
             let st: serde_json::Value = serde_json::from_slice(&read_file(&sp, 1 << 16)?)
                 .map_err(|e| format!("snowpack_build: stats {x}/{y}: {e}"))?;
@@ -1392,6 +1601,30 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<Vec<u8>, String> {
             bsnc.update(format!("{x} {y} {}\n", carry_in.map_or("none".into(), |s| snowpack::hex(&s))));
             if cold != carry_in.is_none() || stat_u64(&st, "start")? != inp.start as u64 {
                 return err(format!("stats {x}/{y}: cold start, carry and start disagree"));
+            }
+            // gaps and sea forcing: from the input itself, the stats must agree
+            let nrec = inp.catch() as u64 + inp.hours as u64 + SNOW_LOOKAHEAD as u64;
+            let filled: u64 = inp.cells.iter().map(|c| c.filled as u64).sum();
+            let sea = inp.cells.iter().filter(|c| c.sea).count() as u64;
+            if stat_u64(&st, "filled")? != filled || stat_u64(&st, "sea_forcing")? != sea {
+                return err(format!("stats {x}/{y}: filled or sea_forcing differ from the input"));
+            }
+            rep.filled += filled;
+            rep.filled_cells += inp.cells.iter().filter(|c| c.filled > 0).count() as u64;
+            rep.cell_records += inp.cells.len() as u64 * nrec;
+            rep.sea_forcing += sea;
+            if filled > 0 {
+                rep.filled_by_shard.push((x, y, filled));
+            }
+            if let (true, Some(p)) = (cold, prev.as_ref()) {
+                // a lost carry: the last good build listed one for this shard and nothing that keys it changed
+                let listed = p.carry.binary_search_by_key(&(y, x), |c| (c.1, c.0)).is_ok();
+                let same = p.kernel.as_deref() == Some(rep.kernel.as_str()) && p.ground.as_deref() == Some(&inp.ground)
+                    && p.adapter == Some(inp.adapter as u64);
+                if listed && same && a.h0 <= p.h0 + CARRY_AFTER + CATCH_MAX {
+                    return err(format!("shard {x}/{y} is cold but the last good build {} listed its carry with the same \
+                                        kernel, ground and adapter (a lost carry: refusing the seam)", p.build));
+                }
             }
             if let Some(want) = carry_in {
                 // chain of custody: the carry is the last good build's, for this shard, at its carry hour
@@ -1417,7 +1650,7 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<Vec<u8>, String> {
             }
             let cout = decode_carry(&co)?;
             if cout.hour != a.h0 + CARRY_AFTER || cout.cells.len() != inp.cells.len() || cout.kernel != kernel
-                || cout.format != snowpack::FORMAT || cout.ground != inp.ground {
+                || cout.format != snowpack::FORMAT || cout.ground != inp.ground || cout.adapter != inp.adapter {
                 return err(format!("carry out {x}/{y} not the build's"));
             }
             rep.carry_out.push((x, y, co_sha));
@@ -1462,6 +1695,10 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<Vec<u8>, String> {
     }
     if rep.bytes > BUILD_MAX {
         return err("build over its size cap");
+    }
+    if rep.filled * 1000 > FILL_PERMILLE * rep.cell_records {
+        return err(format!("{} of {} cell-records filled, over {FILL_PERMILLE} permille", rep.filled,
+                           rep.cell_records));
     }
     if rep.agree_rows >= AGREE_MIN_ROWS && rep.agree * 1000 < AGREE_PERMILLE * rep.agree_rows {
         return err(format!("IMS agreement {} of {} under {AGREE_PERMILLE} permille", rep.agree, rep.agree_rows));
@@ -1534,8 +1771,8 @@ fn finish_checks(a: &FinishArgs, rep: &mut Report) -> Result<Vec<u8>, String> {
     let m = snowpack::Manifest { build: build.clone(), h0: a.h0, hours: WINDOW_HOURS, cold_start: rep.cold_start,
                                  code_ref: a.code_ref.into(), inputs, shards: refs };
     let mb = snowpack::encode_manifest(&m)?;
-    // promote the carries last: a copy of the bytes validated (the staged file stays, so finish can be rerun;
-    // finish removes the copies again if a later write fails)
+    // promote the carries last (before validation.json and manifest.json): an atomic copy of the bytes validated (the
+    // staged file stays, so finish can be rerun; finish removes the copies again if a later write fails)
     for &(x, y, h) in &rep.carry_out {
         let b = read_file(&staged_carry(a.out, x, y), CARRY_MAX)?;
         if snowpack::sha256(&b) != h {
@@ -1612,12 +1849,12 @@ fn main() {
             (Some(i), Some(o)) => shard_cmd(Path::new(i), opt("--carry").map(Path::new), Path::new(o)).map(|_| ()),
             _ => err("shard --input X.bsi [--carry PREV.bsc] --out DIR"),
         },
-        Some("carry-check") => match (opt("--carry"), opt("--ground")) {
-            (Some(c), Some(g)) => read_file(Path::new(c), CARRY_MAX).map(|b| match carry_check(&b, g) {
+        Some("carry-check") => match (opt("--carry"), opt("--ground"), opt("--adapter").and_then(|a| a.parse().ok())) {
+            (Some(c), Some(g), Some(ad)) => read_file(Path::new(c), CARRY_MAX).map(|b| match carry_check(&b, g, ad) {
                 Ok(h) => println!("warm {h}"),
                 Err(e) => println!("cold {e}"),
             }),
-            _ => err("carry-check --carry PREV.bsc --ground ID"),
+            _ => err("carry-check --carry PREV.bsc --ground ID --adapter N"),
         },
         Some("finish") => (|| {
             let (out, h0, code_ref, sources, inputs, expect) = match (opt("--out"), opt("--h0"), opt("--code-ref"),
@@ -1712,9 +1949,11 @@ mod j2b_tests {
         let cells = CELLS.iter().enumerate().map(|(k, &(ci, cj, z_cell, zmin, zmax, regime))| {
             let (today, before, clear, clear_layer) = cell_obs(b, k);
             let forcing = all[k][(start - BASE) as usize..(h0 + 42 - BASE) as usize].to_vec();
-            InCell { ci, cj, z_cell, zmin, zmax, regime, clear_layer, today, before, clear, forcing }
+            InCell { ci, cj, z_cell, zmin, zmax, regime, clear_layer, sea: false, filled: 0, today, before, clear,
+                     forcing }
         }).collect();
-        Input { x: SX, y: SY, h0, hours: WINDOW_HOURS, start, ground: GROUND.into(), cells, seeds: vec![HALO] }
+        Input { x: SX, y: SY, h0, hours: WINDOW_HOURS, start, adapter: ADAPTER_VERSION_TODO, ground: GROUND.into(),
+                cells, seeds: vec![HALO] }
     }
 
     fn flat(recs: &[Rec]) -> Vec<i32> {
@@ -1854,7 +2093,7 @@ mod j2b_tests {
         assert!(bad(&|r| r[0] = b'X'));
         assert!(bad(&|r| r.truncate(r.len() - 1)));
         assert!(bad(&|r| r.push(0)));
-        let hdr = 16 + 2 + 32 + 1 + GROUND.len();
+        let hdr = 16 + 2 + 32 + 4 + 1 + GROUND.len();
         assert!(bad(&|r| r[hdr + 7 + 24] = 2)); // the first ground's crust
         assert!(bad(&|r| r[hdr + 7 + 3] = 0x80)); // a negative swe
         let mut c2 = carry.clone();
@@ -2077,7 +2316,7 @@ mod j2b_tests {
         let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
         let cold = build_shard(&encode_input(&input(0, &all)).unwrap(), None).unwrap();
         let i1 = encode_input(&input(1, &all)).unwrap();
-        assert_eq!(carry_check(&cold.carry, GROUND), Ok(H0 + CARRY_AFTER));
+        assert_eq!(carry_check(&cold.carry, GROUND, ADAPTER_VERSION_TODO), Ok(H0 + CARRY_AFTER));
         assert!(build_shard(&i1, Some(&cold.carry)).is_ok());
         let c = decode_carry(&cold.carry).unwrap();
         assert_eq!((c.kernel, c.format, c.ground.as_str()), (kernel_sha256(), snowpack::FORMAT, GROUND));
@@ -2088,11 +2327,18 @@ mod j2b_tests {
         };
         for (what, b) in [("kernel_sha256", tampered(&|t| t.kernel[0] ^= 1)),
                           ("pack format", tampered(&|t| t.format += 1)),
-                          ("ground pack", tampered(&|t| t.ground = "snowground-v3".into()))] {
+                          ("ground pack", tampered(&|t| t.ground = "snowground-v3".into())),
+                          ("adapter", tampered(&|t| t.adapter += 1))] {
             let e = build_shard(&i1, Some(&b)).unwrap_err();
             assert!(e.contains(COLD_REQUIRED) && e.contains(what), "{e}");
-            assert!(carry_check(&b, GROUND).unwrap_err().contains(COLD_REQUIRED));
+            assert!(carry_check(&b, GROUND, ADAPTER_VERSION_TODO).unwrap_err().contains(COLD_REQUIRED));
         }
+        // a new adapter in the input: a cold start
+        let mut i1a = input(1, &all);
+        i1a.adapter += 1;
+        let e = build_shard(&encode_input(&i1a).unwrap(), Some(&cold.carry)).unwrap_err();
+        assert!(e.contains(COLD_REQUIRED) && e.contains("adapter"), "{e}");
+        assert!(carry_check(&cold.carry, GROUND, ADAPTER_VERSION_TODO + 1).is_err());
         // an older carry version, or a new ground pack in the input: a cold start too
         let mut raw = inflate(&cold.carry, CARRY_MAX).unwrap();
         raw[4..6].copy_from_slice(&1u16.to_le_bytes());
@@ -2266,6 +2512,201 @@ mod j2b_tests {
         assert!(check_input(&inp).is_err());
         set(&mut inp, midnight, 2, 1);
         assert!(check_input(&inp).is_err());
+    }
+
+    /// Build b's input as a cold start (240 h of records before its H0).
+    fn cold_input(b: usize, all: &[Vec<Rec>]) -> Input {
+        let mut i = input(b, all);
+        let start = i.h0 - COLD_CATCH;
+        i.start = start;
+        for (k, c) in i.cells.iter_mut().enumerate() {
+            c.forcing = all[k][(start - BASE) as usize..(i.h0 + 42 - BASE) as usize].to_vec();
+        }
+        i
+    }
+
+    fn tree_has_tmp(d: &Path) -> bool {
+        std::fs::read_dir(d).map(|it| it.flatten().any(|e| {
+            let p = e.path();
+            if p.is_dir() { tree_has_tmp(&p) } else { p.to_string_lossy().ends_with(".tmp") }
+        })).unwrap_or(false)
+    }
+
+    #[test]
+    fn j2b_fill_gaps_rule() {
+        let n = 14;
+        let clock: Vec<(i32, i32)> = (0..n).map(|i| ((i % 24) as i32, 7)).collect();
+        let mut own: Vec<Option<Rec>> = (0..n).map(|i| { let mut r = dry(i); r[F_T2M] = 1000 + i as i32; Some(r) }).collect();
+        // hours 3..=11 rejected: 3..=8 hold hour 2 (within 6 h), 9..=11 take the neighbours' mean
+        for r in own.iter_mut().take(12).skip(3) {
+            *r = None;
+        }
+        let nb = |t: i32, tw: i32| -> Vec<Option<Rec>> {
+            (0..n).map(|i| { let mut r = dry(i); r[F_T2M] = t; r[F_TW] = tw; r[F_HOUR] = 99; Some(r) }).collect()
+        };
+        let (a, mut b) = (nb(100, MISSING), nb(101, 40));
+        b[10] = None; // a neighbour's own gap is skipped, not filled first
+        let (recs, filled) = fill_gaps(&own, &[a.clone(), b.clone()], &clock, 0).unwrap();
+        assert_eq!((recs.len(), filled), (n, 9));
+        for i in 3..=8 {
+            let mut want = own[2].unwrap();
+            want[F_HOUR] = clock[i].0;
+            assert_eq!(recs[i], want, "hour {i} holds hour 2 with its own clock");
+        }
+        assert_eq!((recs[9][F_T2M], recs[9][F_TW], recs[9][F_HOUR], recs[9][F_MONTH]), (101, 40, 9, 7)); // round half up
+        assert_eq!((recs[10][F_T2M], recs[10][F_TW]), (100, MISSING));
+        assert_eq!(recs[12], own[12].unwrap());
+        // the neighbours' order does not matter; a hold reaches into the look-back hours, which are not counted
+        assert_eq!(fill_gaps(&own, &[b.clone(), a.clone()], &clock, 0).unwrap().0, recs);
+        let (r2, f2) = fill_gaps(&own, &[a.clone()], &clock, 4).unwrap();
+        assert_eq!((r2.len(), f2, r2[0][F_T2M]), (n - 4, 8, own[2].unwrap()[F_T2M]));
+        // nothing within 6 h and no valid neighbour: the shard fails
+        assert!(fill_gaps(&own, &[], &clock, 0).is_err());
+        assert!(fill_gaps(&own, &[a[..5].to_vec()], &clock, 0).is_err());
+        assert_eq!(FILL_HOLD_H, 6);
+    }
+
+    #[test]
+    fn j2b_filled_and_sea_counted() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let d = tmp("filled");
+        let (ins, out) = (d.join("in"), d.join("out"));
+        let nrec = (COLD_CATCH + 42) as u64;
+        let run = |inp: &Input| -> Report {
+            write_file(&xy_path(&ins, SX, SY, "bsi"), &encode_input(inp).unwrap()).unwrap();
+            shard_cmd(&xy_path(&ins, SX, SY, "bsi"), None, &out).unwrap();
+            fin(&out, &ins, H0, None, &EX, None)
+        };
+        let mut inp = input(0, &all);
+        inp.cells[0].filled = 5;
+        inp.cells[1].sea = true;
+        let rep = run(&inp);
+        assert!(rep.good, "{:?}", rep.error);
+        let st = std::fs::read_to_string(xy_path(&out.join("stats"), SX, SY, "json")).unwrap();
+        assert!(st.contains("\"filled\":5,\"filled_cells\":1,") && st.contains("\"sea_forcing\":1"), "{st}");
+        let v = validation(&out);
+        assert_eq!((v["filled"].as_u64(), v["filled_cells"].as_u64(), v["sea_forcing"].as_u64()), (Some(5), Some(1), Some(1)));
+        assert_eq!(v["cell_records"].as_u64(), Some(3 * nrec));
+        assert_eq!(v["filled_by_shard"], serde_json::json!([[SX, SY, 5]]));
+        assert_eq!(v["adapter"].as_u64(), Some(ADAPTER_VERSION_TODO as u64));
+        // the stats must agree with the input
+        let sp = xy_path(&out.join("stats"), SX, SY, "json");
+        std::fs::write(&sp, st.replace("\"filled\":5,", "\"filled\":4,")).unwrap();
+        assert!(fin(&out, &ins, H0, None, &EX, None).error.unwrap_or_default().contains("filled or sea_forcing"));
+        // over FILL_PERMILLE of the build's cell-records: the build fails (9 of 846 > 10 permille)
+        inp.cells[0].filled = 9;
+        let rep = run(&inp);
+        assert!(!rep.good && rep.error.as_deref().unwrap_or("").contains("permille"), "{:?}", rep.error);
+        assert!(!out.join("manifest.json").exists());
+        assert_eq!(validation(&out)["filled"].as_u64(), Some(9));
+        // a count over the cell's records, unknown flag bits: refused
+        inp.cells[0].filled = nrec as u16 + 1;
+        assert!(check_input(&inp).is_err() && encode_input(&inp).is_err());
+        inp.cells[0].filled = 0;
+        let mut raw = inflate(&encode_input(&inp).unwrap(), INPUT_MAX).unwrap();
+        let flags = 41 + GROUND.len();
+        assert_eq!((raw[flags], raw[flags + 1]), (0, 0));
+        raw[flags] = 2;
+        assert!(decode_input(&deflate(&raw).unwrap()).unwrap_err().contains("flags"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn j2b_clock_stuck_hour() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let base = input(0, &all);
+        // steps at the given records: -1 (the hour repeats, dh 0) or +1 (dh 2)
+        let with = |steps: &[(usize, i32)]| {
+            let mut i = base.clone();
+            for (r, rec) in i.cells[1].forcing.iter_mut().enumerate() {
+                let shift: i32 = steps.iter().filter(|s| s.0 <= r).map(|s| s.1).sum();
+                rec[F_HOUR] = (rec[F_HOUR] + shift).rem_euclid(24);
+            }
+            check_input(&i)
+        };
+        assert!(with(&[(50, -1)]).is_ok());
+        assert!(with(&[(50, -1), (200, 1)]).is_ok());
+        assert!(with(&[(50, -1), (100, -1)]).is_ok());
+        let e = with(&[(50, -1), (100, -1), (150, -1)]).unwrap_err();
+        assert!(e.contains("stuck") && e.contains("record 150"), "{e}");
+        assert!(with(&[(50, 1), (100, -1), (150, 1)]).unwrap_err().contains("stuck"));
+    }
+
+    #[test]
+    fn j2b_atomic_writes_and_out_guard() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let d = tmp("atomic");
+        let f = d.join("a").join("b.json");
+        write_file(&f, b"one").unwrap();
+        write_file(&f, b"two").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"two");
+        assert!(!tree_has_tmp(&d));
+        let (ins1, out1, ins2) = (d.join("in1"), d.join("out1"), d.join("in2"));
+        write_file(&xy_path(&ins1, SX, SY, "bsi"), &encode_input(&input(0, &all)).unwrap()).unwrap();
+        write_file(&xy_path(&ins2, SX, SY, "bsi"), &encode_input(&input(1, &all)).unwrap()).unwrap();
+        shard_cmd(&xy_path(&ins1, SX, SY, "bsi"), None, &out1).unwrap();
+        assert!(fin(&out1, &ins1, H0, None, &EX, None).good);
+        assert!(!tree_has_tmp(&out1));
+        let files = [out1.join("manifest.json"), out1.join("validation.json"), promoted_carry(&out1, SX, SY),
+                     xy_path(&out1, SX, SY, "bsp")];
+        let before: Vec<Vec<u8>> = files.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        // the last good build's directory as the next build's --out: refused, nothing touched
+        let e = shard_cmd(&xy_path(&ins2, SX, SY, "bsi"), Some(&promoted_carry(&out1, SX, SY)), &out1).unwrap_err();
+        assert!(e.contains("holds the manifest.json of H0"), "{e}");
+        let rep = fin(&out1, &ins2, H0 + 6, Some(&out1.join("carry")), &EX, Some(&out1));
+        assert!(!rep.good && rep.error.as_deref().unwrap_or("").contains("refusing"), "{:?}", rep.error);
+        let after: Vec<Vec<u8>> = files.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        assert_eq!(before, after);
+        // a manifest.json that does not parse: refused too
+        let out3 = d.join("out3");
+        write_file(&out3.join("manifest.json"), b"{").unwrap();
+        assert!(shard_cmd(&xy_path(&ins1, SX, SY, "bsi"), None, &out3).unwrap_err().contains("does not parse"));
+        assert!(!fin(&out3, &ins1, H0, None, &EX, None).good && !out3.join("validation.json").exists());
+        // the same H0: a shard rerun takes the finished build down first (manifest.json, validation.json, carry)
+        shard_cmd(&xy_path(&ins1, SX, SY, "bsi"), None, &out1).unwrap();
+        for p in [&files[0], &files[1], &files[2]] {
+            assert!(!p.exists(), "{}", p.display());
+        }
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn j2b_lost_carry_refused() {
+        let all: Vec<Vec<Rec>> = (0..CELLS.len()).map(series).collect();
+        let d = tmp("lost");
+        let (ins1, out1, ins2, out2) = (d.join("in1"), d.join("out1"), d.join("in2"), d.join("out2"));
+        write_file(&xy_path(&ins1, SX, SY, "bsi"), &encode_input(&input(0, &all)).unwrap()).unwrap();
+        write_file(&xy_path(&ins2, SX, SY, "bsi"), &encode_input(&cold_input(1, &all)).unwrap()).unwrap();
+        shard_cmd(&xy_path(&ins1, SX, SY, "bsi"), None, &out1).unwrap();
+        assert!(fin(&out1, &ins1, H0, None, &EX, None).good);
+        shard_cmd(&xy_path(&ins2, SX, SY, "bsi"), None, &out2).unwrap();
+        // the last good build listed a carry for the shard, nothing that keys it changed: a cold shard is refused
+        let rep = fin(&out2, &ins2, H0 + 6, None, &EX, Some(&out1));
+        assert!(rep.error.as_deref().unwrap_or("").contains("lost carry"), "{:?}", rep.error);
+        assert!(!out2.join("manifest.json").exists());
+        // a deliberate full cold restart (no previous build) is allowed
+        assert!(fin(&out2, &ins2, H0 + 6, None, &EX, None).good);
+        // allowed when the previous validation's kernel, ground or adapter differs
+        let vp = out1.join("validation.json");
+        let good_v = std::fs::read(&vp).unwrap();
+        for (k, val) in [("kernel_sha256", serde_json::json!(snowpack::hex(&[3u8; 32]))),
+                         ("ground", serde_json::json!("snowground-v1")), ("adapter", serde_json::json!(99))] {
+            let mut pv: serde_json::Value = serde_json::from_slice(&good_v).unwrap();
+            pv[k] = val;
+            std::fs::write(&vp, serde_json::to_vec(&pv).unwrap()).unwrap();
+            let rep = fin(&out2, &ins2, H0 + 6, None, &EX, Some(&out1));
+            assert!(rep.good, "{k}: {:?}", rep.error);
+        }
+        std::fs::write(&vp, &good_v).unwrap();
+        assert!(!fin(&out2, &ins2, H0 + 6, None, &EX, Some(&out1)).good);
+        // a previous build that is not older: refused (a copy, as finish clears its own --out first)
+        let same = d.join("same");
+        for f in ["manifest.json", "validation.json"] {
+            write_file(&same.join(f), &std::fs::read(out1.join(f)).unwrap()).unwrap();
+        }
+        let e = fin(&out1, &ins1, H0, None, &EX, Some(&same)).error.unwrap_or_default();
+        assert!(e.contains("not older"), "{e}");
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
