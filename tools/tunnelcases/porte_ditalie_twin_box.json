@@ -5129,8 +5129,8 @@
     "field": "twin_wall_end",
     "tol": 0,
     "basis": "rule",
-    "reason": "the prototype has 2 (known rests)",
-    "value": 2
+    "reason": "rule: twin_wall_end 0 (see the rules below); the prototype's 2 are known rests, kept as diagnostics in checks_zero / check_rows",
+    "value": 0
    }
   ]
  },
