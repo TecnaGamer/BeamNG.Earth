@@ -8,7 +8,9 @@
 --          the banner says so
 --   hold   the game's own pause (simTimeAuthority) when the car would reach STOP_M inside an edge within
 --          PAUSE_LEAD_S, heading towards it; it resumes once the block followed (the car well inside again).
---          The player may resume by hand to drive back inwards: no new pause for RESUME_GRACE_S. (It was a
+--          The player may resume by hand to drive on: no new pause until the car has driven RESUME_GRACE_M, the
+--          block changed or a rescue (5 s was ~60 m at 44 km/h: paused again and again along a late first visit's
+--          edge, tq187). (It was a
 --          soft wall setting the car's velocity every frame; the user, 2026-10-18: "use this [the pause] for the
 --          edge system instead of doing whatever it was doing before when it tried to stop the car".)
 --   rescue the car left the block anyway (faster than the wall could brake it, or it was already
@@ -49,7 +51,7 @@ M.PULL_MAX = 2.0        -- m/s: at most
 M.PAUSE_LEAD_S = 0.5    -- s: pause when the car would reach the stop line this soon
 M.PAUSE_MIN_SPEED = 0.3 -- m/s towards the edge below which it is not moving there
 M.RESUME_INSIDE_M = 60  -- m past the stop line before a guard pause resumes by itself
-M.RESUME_GRACE_S = 5    -- s: the player resumed by hand: no new pause meanwhile
+M.RESUME_GRACE_M = 128  -- m driven after the player resumed by hand: no new pause meanwhile (lattice.GRID: a block step)
 -- The speed acted on is the vehicle's velocity, but no faster than it moved since the last frame plus SPEED_SLACK: a car
 -- just spawned (or made active again) can read a velocity it does not have. A BeamMP spawn read 2346 mph at rest: held
 -- (in BeamMP the hold hides the car, simhold.lua), let go the next frame (well inside), held again, every frame: the car
@@ -65,7 +67,28 @@ end
 
 -- The world frame changed (an anchor committed: teleport, rebase, resync): the ground height it
 -- remembers for the rescue is in the old frame's coordinates.
-function M.newFrame(g) g.lastGroundZ, g.lastGroundT, g.lastT = nil, nil, nil end
+function M.newFrame(g) g.lastGroundZ, g.lastGroundT, g.lastT, g.grace = nil, nil, nil, nil end
+
+-- A grace starts: the player resumed by hand (or a rebase / resync takes the car): no new pause until the car has driven
+-- RESUME_GRACE_M, the block changed (box) or a rescue. x, y or box nil: taken at the next update.
+function M.startGrace(g, x, y, box)
+  local gr = g.grace or {}
+  gr.x, gr.y, gr.m = x, y, 0
+  if box then gr[1], gr[2], gr[3], gr[4] = box[1], box[2], box[3], box[4] else gr[1] = nil end
+  g.grace = gr
+end
+
+-- Does the grace still hold (asked only when a pause would trigger)? Once it does not, it is gone.
+function M.inGrace(g, box)
+  local gr = g.grace
+  if not gr then return false end
+  if gr.m < M.RESUME_GRACE_M
+      and (gr[1] == nil or (gr[1] == box[1] and gr[2] == box[2] and gr[3] == box[3] and gr[4] == box[4])) then
+    return true
+  end
+  g.grace = nil
+  return false
+end
 
 -- The highest speed towards an edge at distance d that can still stop STOP_M inside it; negative
 -- (a pull back inwards) inside the stop line.
@@ -101,6 +124,7 @@ function M.step(g, inp)
       and inp.clock - g.lastRescue >= M.RESCUE_GAP_S then
       g.lastRescue = inp.clock
       g.rescues = g.rescues + 1
+      g.grace = nil       -- (set down inside: the guard protects it again)
       local m = min(M.STOP_M, (x1 - x0) / 2, (y1 - y0) / 2)
       return 'hold', nil, { clamp(x, x0 + m, x1 - m), clamp(y, y0 + m, y1 - m), g.lastGroundZ + 1 }
     end
@@ -170,9 +194,16 @@ function M.update(g, veh, box, clock)
   local vx, vy = M.plausible(g, clock, p.x, p.y, vel.x, vel.y)
   local v = { x = vx, y = vy }
   local d = min(p.x - box[1], box[3] - p.x, p.y - box[2], box[4] - p.y)
+  local gr = g.grace
+  if gr then                                      -- (only while a grace runs: the distance driven since)
+    if gr.x then gr.m = gr.m + sqrt((p.x - gr.x) ^ 2 + (p.y - gr.y) ^ 2) end
+    gr.x, gr.y = p.x, p.y
+    if gr[1] == nil then gr[1], gr[2], gr[3], gr[4] = box[1], box[2], box[3], box[4] end
+  end
   if g.pausedByUs then
-    if not simPaused() then                       -- the player resumed: let them drive back inwards
-      g.pausedByUs, g.resumedAt = nil, clock
+    if not simPaused() then                       -- the player resumed: let them drive on
+      g.pausedByUs = nil
+      M.startGrace(g, p.x, p.y, box)
     elseif d > M.STOP_M + M.RESUME_INSIDE_M then  -- the block followed
       M.release(g)
     else
@@ -186,7 +217,7 @@ function M.update(g, veh, box, clock)
   end
   local mode, _, rescue, pause = M.step(g, { clock = clock, x = p.x, y = p.y, z = p.z, vx = v.x, vy = v.y, box = box,
     ground = M.groundBelow(p), warnCap = g.warnCap })
-  if pause and not simPaused() and clock - (g.resumedAt or -math.huge) >= M.RESUME_GRACE_S then
+  if pause and not simPaused() and not M.inGrace(g, box) then
     simPause(true)
     g.pausedByUs = true
   end

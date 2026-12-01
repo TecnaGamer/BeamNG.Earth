@@ -2433,11 +2433,12 @@ end
 local function updateGuard()
   local g = st.guard
   -- a rebase / resync ready to commit moves the car with physics running: a guard pause gives way to it (it re-centres
-  -- the block on the car), and no new pause for RESUME_GRACE_S (the commit waits for the next unpaused frame)
+  -- the block on the car), and no new pause meanwhile (edgeguard.startGrace; the commit waits for the next unpaused
+  -- frame and its new frame ends the grace)
   local p = st.pending
   if g.pausedByUs and p and p.ready and (p.purpose == 'rebase' or p.purpose == 'resync') then
     edgeguard.release(g)
-    g.resumedAt = st.clock
+    edgeguard.startGrace(g, nil, nil, guardBox())
   end
   -- a guard pause runs on until the car is well inside the (followed) block or the player resumes (edgeguard.update).
   -- With a healthy server too (2026-10-19, "I always want the ground ... to have collision ... going at high speeds"):
