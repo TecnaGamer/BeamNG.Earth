@@ -6840,7 +6840,9 @@ def extras(spec, pts, lon, left_hand=False, country=None, osm=None, ws=None, shi
         # the right edge white; a one-way carriageway's left edge yellow where the country says so (MUTCD 3B.09:
         # divided roads, ramps); wider on motorways (TSRGD 1012, RMS: 0.20-0.30 m)
         # Sweden: broken except on motorways, a dual carriageway and a 2+1 road
-        wide = motorway or (st.edge_pattern is not None and spec.oneway and not urban)
+        # Poland (P-7b): 0.24 m on dual carriageways of any class too (one carriageway of a divided road: its median)
+        wide = motorway or (st.edge_pattern is not None and spec.oneway and not urban) \
+            or (st is markings.STYLES.get("PL") and spec.oneway and bool(spec.median))
         ew = markings.MOTESFRI_EDGE_W if barrier else st.edge_motorway if wide else (st.w_urban or st.edge) if urban \
             else st.edge
         epat = None if wide or barrier else st.edge_pattern

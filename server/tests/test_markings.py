@@ -256,6 +256,18 @@ class PolandTest(unittest.TestCase):
         lanes = self.lines(self.extras(14.0, "motorway", oneway=True), "lane")
         self.assertEqual({(w, n) for w, _, n in lanes}, {(0.12, 4.0)})
 
+    def test_a_dual_carriageway_has_the_p7b_edge_whatever_its_class(self):
+        # (one carriageway of a divided expressway / primary: the divided-road classification, Spec.median)
+        for cls in ("trunk", "primary"):
+            sp = roads.Spec(7.0, "paved", False, cls, True, median=20.0)
+            got = self.lines(roads.extras(sp, self.LINE, 19.0, country="PL"), "edge")
+            self.assertEqual({(w, n) for w, _, n in got}, {(0.24, 118.0)}, cls)
+        one_way = self.lines(self.extras(7.0, "primary", oneway=True), "edge")
+        self.assertEqual({(w, n) for w, _, n in one_way}, {(0.12, 118.0)}, "a one-way street, not divided: P-7d")
+        hk = roads.Spec(7.0, "paved", False, "trunk", True, median=20.0)
+        got = self.lines(roads.extras(hk, self.LINE, 114.2, country="HK"), "edge")
+        self.assertEqual({w for w, _, _ in got}, {markings.style("HK").edge}, "Hong Kong's own widths kept")
+
     def test_a_road_under_5_8_m_has_no_centre_line(self):
         self.assertEqual(self.lines(self.extras(5.7), "centre"), [])
         self.assertTrue(self.lines(self.extras(5.9), "centre"))
