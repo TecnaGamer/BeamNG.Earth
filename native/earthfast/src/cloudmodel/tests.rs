@@ -333,17 +333,42 @@ fn pressure_table_and_layer_boundaries() {
     assert_eq!(
         gfs_layers([80, 0, 0], [100000, 70000, 0, 0, 0, 0])
             .unwrap()
-            .0,
+            .layers,
         [80, 80, 0]
+    );
+    // A cloudy deck without pressures stays in its own band and hides the top
+    // when it is the highest cloudy deck; one under a deck with geometry does not.
+    let column = |layers, top, no_geometry| {
+        Some(Column {
+            layers,
+            top,
+            no_geometry,
+        })
+    };
+    assert_eq!(
+        gfs_layers([80, 0, 30], [MISSING_SAMPLE, 70000, 0, 0, 30000, 20000]),
+        column([80, 0, 30], pressure_height_metres(20000), true)
+    );
+    assert_eq!(
+        gfs_layers([80, 30, 0], [100000, 70000, 50000, MISSING_SAMPLE, 0, 0]),
+        column([80, 80, 0], None, true)
+    );
+    assert_eq!(
+        gfs_layers([0, 30, 0], [MISSING_SAMPLE, 0, INVALID_SAMPLE, 30000, 0, 0]),
+        None
     );
     assert_eq!(gfs_layers([80, 0, 0], [70000, 100000, 0, 0, 0, 0]), None);
     assert_eq!(
-        hrrr_layers([60, 20, 40], [6001, 8000]).unwrap().0,
+        hrrr_layers([60, 20, 40], [6001, 8000]).unwrap().layers,
         [0, 0, 60]
     );
     assert_eq!(
         hrrr_layers([60, 20, 40], [MISSING_SAMPLE, 8000]),
-        Some(([60, 20, 40], None))
+        Some(Column {
+            layers: [60, 20, 40],
+            top: None,
+            no_geometry: true
+        })
     );
 }
 
@@ -465,6 +490,7 @@ fn one_permille_budget_counts_distinct_bad_points() {
             native_points: nx * ny,
             bad_points: limit,
             no_top_points: 0,
+            no_geometry_points: 0,
         }
     );
     assert!(decode(limit + 1)
@@ -514,6 +540,54 @@ fn gfs_cloudy_column_without_decks_and_unused_pressures() {
     assert_eq!(pixels[i + 1].to_planes(), [0, 80, 108, 208, 104, 0]);
     assert_eq!(pixels[i + 2], ModPixel::NO_COVERAGE);
     assert_eq!(pixels[i + 3].to_planes(), [0, 0, 0, 0, 255, 0]);
+}
+
+#[test]
+fn gfs_cloudy_deck_without_pressures_keeps_nominal_band() {
+    let mut hour = Fixtures::new(Model::Gfs).decode();
+    let (_, before) = hour.native_pixels().unwrap();
+    let i = grid::GFS_NX;
+    let mut set = |field, at: usize, value| hour.planes.get_mut(&field).unwrap()[at] = value;
+    // i: a cloudy low deck with geometry under a mid deck without a base.
+    // i + 1: a low deck without a top under a high deck with geometry.
+    for (at, covers) in [(i, [40, 120, 0]), (i + 1, [90, 0, 30])] {
+        set(Field::Total, at, 200);
+        for (field, cover) in [Field::Low, Field::Mid, Field::High]
+            .into_iter()
+            .zip(covers)
+        {
+            set(field, at, cover);
+        }
+    }
+    set(Field::MidBase, i, MISSING_SAMPLE);
+    set(Field::LowTop, i + 1, MISSING_SAMPLE);
+    // An unused deck's pressures stay unchecked; an inverted deck is invalid.
+    set(Field::HighBase, i, INVALID_SAMPLE);
+    let (pixels, counts) = hour.native_pixels().unwrap();
+    assert_eq!(counts.bad_points, before.bad_points);
+    assert_eq!(counts.no_geometry_points, before.no_geometry_points + 2);
+    let p = &hour.planes;
+    let height = |field: Field, at: usize| pressure_height_metres(p[&field][at]).unwrap();
+    let low_band =
+        |at| super::band(height(Field::LowBase, at))..=super::band(height(Field::LowTop, at));
+    // The mid deck lacks geometry and is the highest cloudy deck: no top.
+    assert_eq!(pixels[i].top, quantize_top(None));
+    assert!(pixels[i].mid >= 120);
+    for band in low_band(i) {
+        assert!([pixels[i].low, pixels[i].mid, pixels[i].high][band] >= 40);
+    }
+    // The highest cloudy deck has geometry: its top is the column top.
+    assert_eq!(
+        pixels[i + 1].top,
+        quantize_top(Some(height(Field::HighTop, i + 1)))
+    );
+    assert_eq!(pixels[i + 1].low, 90);
+    let base = height(Field::HighBase, i + 1);
+    assert!(super::band(base) <= 2 && pixels[i + 1].high >= 30);
+    hour.planes.get_mut(&Field::HighBase).unwrap()[i + 1] = 2_000;
+    let (pixels, counts) = hour.native_pixels().unwrap();
+    assert_eq!(pixels[i + 1], ModPixel::NO_COVERAGE);
+    assert_eq!(counts.bad_points, before.bad_points + 1);
 }
 
 #[test]
@@ -585,6 +659,7 @@ fn hrrr_cloudy_missing_geometry_and_unused_diagnostics() {
     assert_eq!(hour.plane(Field::EchoTop).unwrap()[0], INVALID_SAMPLE);
     let (pixels, counts) = hour.native_pixels().unwrap();
     assert_eq!(counts.no_top_points, 3);
+    assert_eq!(counts.no_geometry_points, 3);
     assert_eq!(counts.bad_points, 2);
     assert_eq!(pixels[0].to_planes(), [65, 80, 108, 208, 255, 0]);
     assert_eq!(pixels[1], pixels[0]);
@@ -784,7 +859,12 @@ fn pinned_synthetic_mod1() {
 #[ignore = "requires pinned ecCodes and saved complete GFS/HRRR GRIB objects with their inventories"]
 fn real_object_roundtrip() {
     let decoder = crate::snowpack_inputs::fixture_decoder().0;
+    // WXMOD_MODEL=GFS or HRRR runs one model alone; unset runs both.
+    let only = std::env::var("WXMOD_MODEL").ok();
     for (model, prefix, domain) in [(Model::Gfs, "WXMOD_GFS", 1), (Model::Hrrr, "WXMOD_HRRR", 2)] {
+        if only.as_deref().is_some_and(|name| name != model.name()) {
+            continue;
+        }
         let env = |suffix| std::env::var(format!("{prefix}_{suffix}")).unwrap();
         let idx = fs::read(env("IDX")).unwrap();
         let mut object = File::open(env("GRIB")).unwrap();
@@ -808,10 +888,30 @@ fn real_object_roundtrip() {
         assert!(decoded == built.frame);
         let replay = hour.build(domain, domain).unwrap().frame.encode().unwrap();
         assert_eq!(encoded.bytes, replay.bytes);
+        let (pixels, counts) = hour.native_pixels().unwrap();
+        assert_eq!(counts, built.failure_counts);
+        // Total cover in percent over native pixels; GFS pole rows count per copy.
+        let edges = [1, 10, 25, 50, 75, 90, 99];
+        let mut histogram = [0usize; 9];
+        let mut cloudy = 0;
+        for pixel in pixels.iter().filter(|p| **p != ModPixel::NO_COVERAGE) {
+            let percent = u32::from(pixel.tot) * 2 / 5;
+            cloudy += usize::from(pixel.tot > 0);
+            histogram[match pixel.tot {
+                0 => 0,
+                _ => 1 + edges.iter().filter(|&&e| percent >= e).count(),
+            }] += 1;
+        }
         println!(
-            "{model:?} {:?} SHA-256 {:x}",
+            "{model:?} {cycle} f{lead:03} {:?} MOD1 {} B SHA-256 {:x}",
             built.failure_counts,
+            encoded.bytes.len(),
             Sha256::digest(&encoded.bytes)
+        );
+        println!(
+            "{model:?} total cover histogram [0, >0-1, 1-10, 10-25, 25-50, 50-75, 75-90, 90-99, 99-100] % {histogram:?}; \
+             cloudy {cloudy}, no-top share {:.3}",
+            built.failure_counts.no_top_points as f64 / cloudy as f64
         );
     }
     decoder.verify_after().unwrap();

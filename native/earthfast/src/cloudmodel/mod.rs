@@ -21,7 +21,7 @@ pub use isa::pressure_height_metres;
 
 /// Include this in relay cache keys. Bump it when range selection, input digest,
 /// validation, quantization, mapping, or any MOD1 output semantics change.
-pub const ADAPTER_VERSION: u32 = 2;
+pub const ADAPTER_VERSION: u32 = 3;
 
 pub const MISSING_SAMPLE: i32 = i32::MIN;
 pub const INVALID_SAMPLE: i32 = i32::MIN + 1;
@@ -116,6 +116,9 @@ pub struct FailureCounts {
     pub bad_points: usize,
     /// Accepted cloudy locations with no top height. Informational only.
     pub no_top_points: usize,
+    /// Accepted locations with a cloudy deck (GFS) or column (HRRR) whose base or
+    /// top is missing. Its cover stays in its nominal band. Informational only.
+    pub no_geometry_points: usize,
 }
 
 pub struct BuiltFrame {
@@ -138,7 +141,7 @@ impl Plan {
     ) -> Result<DecodedHour, String> {
         self.decode_with(read_range, |message, points| {
             let handle = decoder.message(message)?;
-            Ok((handle.values(points)?, handle.double(c"packingError")?))
+            Ok((handle.values(points)?, handle.packing_error()?))
         })
     }
 
@@ -299,6 +302,7 @@ impl DecodedHour {
         for row in 0..ny {
             let mut bad = 0;
             let mut no_top = 0;
+            let mut no_geometry = 0;
             for i in row * nx..(row + 1) * nx {
                 let [tot, low, mid, high] =
                     covers.map(|plane| u8::try_from(plane[i]).unwrap_or(u8::MAX));
@@ -306,7 +310,11 @@ impl DecodedHour {
                 let geometry = if [tot, low, mid, high].into_iter().any(|cover| cover > 250) {
                     None
                 } else if tot == 0 {
-                    Some((layers, None))
+                    Some(Column {
+                        layers,
+                        top: None,
+                        no_geometry: false,
+                    })
                 } else {
                     match self.model {
                         Model::Gfs => gfs_layers(layers, std::array::from_fn(|n| shape[n][i])),
@@ -314,8 +322,13 @@ impl DecodedHour {
                     }
                 };
                 let pixel = match geometry {
-                    Some(([low, mid, high], top)) => {
+                    Some(Column {
+                        layers: [low, mid, high],
+                        top,
+                        no_geometry: missing,
+                    }) => {
                         no_top += usize::from(tot > 0 && top.is_none());
+                        no_geometry += usize::from(missing);
                         ModPixel {
                             low,
                             mid,
@@ -337,9 +350,11 @@ impl DecodedHour {
                 // A bad copy takes precedence over an accepted copy with no top.
                 counts.bad_points += usize::from(bad > 0);
                 counts.no_top_points += usize::from(bad == 0 && no_top > 0);
+                counts.no_geometry_points += usize::from(bad == 0 && no_geometry > 0);
             } else {
                 counts.bad_points += bad;
                 counts.no_top_points += no_top;
+                counts.no_geometry_points += no_geometry;
             }
         }
         if counts.bad_points * 1000 > counts.native_points * MAX_BAD_PERMILLE {
@@ -364,15 +379,52 @@ fn band(height: i32) -> usize {
     }
 }
 
-fn gfs_layers(covers: [u8; 3], pressures: [i32; 6]) -> Option<([u8; 3], Option<i32>)> {
+/// Band covers for one accepted cloudy location. None from the layer
+/// functions means a physically invalid input, which counts as a bad point.
+#[derive(Debug, PartialEq, Eq)]
+struct Column {
+    layers: [u8; 3],
+    top: Option<i32>,
+    /// A cloudy deck or column had no base or top. Informational only.
+    no_geometry: bool,
+}
+
+/// GFS deck covers are instantaneous at the valid hour, like the total cover,
+/// while NOAA publishes deck base and top pressures only as averages since the
+/// last 6-hour bucket start. An averaged pressure is missing where the deck's
+/// averaged cover is below ~0.3 %, even when the instantaneous deck is cloudy.
+/// That cloudy deck has no geometry: its cover stays in its nominal band
+/// (low, mid, high by definition) and it adds no top. A deck with geometry
+/// spreads its cover over the bands from its base to its top. The column top
+/// is the highest deck top, and is unknown when the highest cloudy deck has no
+/// geometry. Only out-of-range or inverted pressures are invalid.
+///
+/// Measured on the 2026-12-01 00Z f003 object against the instantaneous
+/// isobaric TCDC (band maximum of the 22 levels): this scheme's per-band mean
+/// absolute error is 11.9/14.7/11.8 %, against 13.6/13.0/12.8 % with every deck
+/// in its nominal band and 13.1/14.9/17.1 % with 0-3 h averaged covers. The
+/// averaged covers also exceed the instantaneous total at 315,258 points.
+fn gfs_layers(covers: [u8; 3], pressures: [i32; 6]) -> Option<Column> {
     let mut layers = [0; 3];
     let mut column_top = None;
+    let mut no_geometry = false;
+    let mut highest_has_geometry = true;
     for (i, cover) in covers.into_iter().enumerate() {
         if cover == 0 {
             continue;
         }
-        let base = pressure_height_metres(pressures[i * 2])?;
-        let top = pressure_height_metres(pressures[i * 2 + 1])?;
+        let [base, top] = [pressures[i * 2], pressures[i * 2 + 1]];
+        if [base, top].contains(&INVALID_SAMPLE) {
+            return None;
+        }
+        if [base, top].contains(&MISSING_SAMPLE) {
+            layers[i] = layers[i].max(cover);
+            no_geometry = true;
+            highest_has_geometry = false;
+            continue;
+        }
+        let base = pressure_height_metres(base)?;
+        let top = pressure_height_metres(top)?;
         if base > top {
             return None;
         }
@@ -380,16 +432,25 @@ fn gfs_layers(covers: [u8; 3], pressures: [i32; 6]) -> Option<([u8; 3], Option<i
             *layer = (*layer).max(cover);
         }
         column_top = column_top.max(Some(top));
+        highest_has_geometry = true;
     }
-    Some((layers, column_top))
+    Some(Column {
+        layers,
+        top: column_top.filter(|_| highest_has_geometry),
+        no_geometry,
+    })
 }
 
-fn hrrr_layers(mut covers: [u8; 3], [base, top]: [i32; 2]) -> Option<([u8; 3], Option<i32>)> {
+fn hrrr_layers(mut covers: [u8; 3], [base, top]: [i32; 2]) -> Option<Column> {
     if [base, top].contains(&INVALID_SAMPLE) {
         return None;
     }
     if [base, top].contains(&MISSING_SAMPLE) {
-        return Some((covers, None));
+        return Some(Column {
+            layers: covers,
+            top: None,
+            no_geometry: true,
+        });
     }
     if base > top {
         return None;
@@ -401,7 +462,11 @@ fn hrrr_layers(mut covers: [u8; 3], [base, top]: [i32; 2]) -> Option<([u8; 3], O
         covers = [0; 3];
         covers[band(top)] = cover;
     }
-    Some((covers, Some(top)))
+    Some(Column {
+        layers: covers,
+        top: Some(top),
+        no_geometry: false,
+    })
 }
 
 #[cfg(test)]
