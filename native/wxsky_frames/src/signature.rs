@@ -15,13 +15,13 @@ pub enum EnvelopeKind {
 impl EnvelopeKind {
     fn magic(self) -> [u8; 4] {
         match self {
-            Self::Sources => *b"BNRS",
-            Self::Index => *b"BNRI",
+            Self::Sources => *b"BNCS",
+            Self::Index => *b"BNCI",
         }
     }
 }
 
-/// Adapter for the radar trust policy when J1a/J3 are available.
+/// Adapter for the consumer trust policy.
 pub trait SignatureVerifier {
     fn verify(&self, message: &[u8], signature: &[u8; 64]) -> Result<()>;
 }
@@ -44,7 +44,7 @@ impl SignatureVerifier for StrictEd25519<'_> {
     }
 }
 
-/// BNRS/BNRI offsets: magic 0, fmt 4, zero 5..8, signature 8..72,
+/// BNCS/BNCI offsets: magic 0, fmt 4, zero 5..8, signature 8..72,
 /// u32 LE raw JSON length 72, one zstd frame at 76. The signed message
 /// is the first five bytes followed by the raw JSON. Callers validate the
 /// returned payload schema, expected domain and frame identity.

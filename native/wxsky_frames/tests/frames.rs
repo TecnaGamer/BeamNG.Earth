@@ -1,10 +1,10 @@
 mod support;
 
-use ed25519_dalek::{Signer, SigningKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
 use sha2::{Digest, Sha256};
 use wxsky_frames::{
     open_envelope, CldPixel, EnvelopeKind, Error, Frame, Grid, Head, Header, ModPixel, Pixel,
-    StrictEd25519, Vector, MAX_FILE_BYTES,
+    StrictEd25519, Vector, MAX_FILE_BYTES, MISSING,
 };
 
 fn u32_at(bytes: &[u8], offset: usize) -> usize {
@@ -74,6 +74,7 @@ fn production_grid_shapes_and_domain_bounds() {
     let mut header = Header {
         domain: 1,
         bucket: 500_000,
+        run_init_unix: 1_799_978_400,
         grid: Grid {
             lat0: 90_000_000,
             lon0: -180_000_000,
@@ -86,6 +87,7 @@ fn production_grid_shapes_and_domain_bounds() {
     assert_eq!(header.auxiliary_dimensions::<ModPixel>(), Ok((360, 180)));
     header.grid.lon0 += 250_000;
     assert_eq!(header.auxiliary_dimensions::<ModPixel>(), Ok((360, 180)));
+    header.run_init_unix = 0;
     header.grid = Grid {
         lat0: 71_975_000,
         lon0: -179_975_000,
@@ -103,6 +105,7 @@ fn production_grid_shapes_and_domain_bounds() {
     header.grid.ny -= 1;
     header.grid.lat0 += 50_000;
     assert_eq!(header.auxiliary_dimensions::<CldPixel>(), Err(Error::Grid));
+    header.run_init_unix = 1_799_978_400;
     header.grid = Grid {
         lat0: 49_995_000,
         lon0: -130_005_000,
@@ -172,6 +175,66 @@ fn model_and_satellite_headers_refuse_wrong_magic_version_lengths_and_caps() {
     assert_eq!(
         Frame::<CldPixel>::decode(&vec![0; MAX_FILE_BYTES + 1], &[0; 32]),
         Err(Error::Size)
+    );
+}
+
+#[test]
+fn model_run_init_is_validated_on_both_encode_and_decode() {
+    let mut frame = support::model();
+    let mut blob = support::MOD.to_vec();
+    for invalid in [0, 1_800_000_001, u32::MAX] {
+        frame.header.run_init_unix = invalid;
+        assert!(matches!(frame.encode(), Err(Error::Header)));
+        set_u32(&mut blob, 64, invalid as usize);
+        assert_eq!(
+            Frame::<ModPixel>::decode(&blob, &head_hash(&blob)),
+            Err(Error::Header)
+        );
+    }
+    frame.header.run_init_unix = 1_800_000_000;
+    let encoded = frame.encode().unwrap();
+    assert_eq!(u32_at(&encoded.bytes, 64), 1_800_000_000);
+    assert_eq!(
+        Frame::decode(&encoded.bytes, &encoded.head_sha256),
+        Ok(frame)
+    );
+
+    blob = support::MOD.to_vec();
+    blob[68] = 1;
+    assert_eq!(
+        Frame::<ModPixel>::decode(&blob, &head_hash(&blob)),
+        Err(Error::Header)
+    );
+    let mut frame = support::satellite();
+    frame.header.run_init_unix = 1;
+    assert!(matches!(frame.encode(), Err(Error::Header)));
+}
+
+#[test]
+fn authenticated_model_brackets_require_the_same_run() {
+    let open =
+        |blob: &[u8]| Head::<ModPixel>::open(&blob[..head_end(blob)], &head_hash(blob)).unwrap();
+    let earlier = open(support::MOD);
+    let mut blob = support::MOD.to_vec();
+    set_u32(&mut blob, 16, 500_001);
+    let later = open(&blob);
+    assert_eq!(earlier.require_bracketing_run(&later), Ok(()));
+    assert_eq!(later.require_bracketing_run(&earlier), Err(Error::Header));
+    assert_eq!(earlier.require_bracketing_run(&earlier), Err(Error::Header));
+
+    for (offset, changed) in [(16, 500_002), (64, 1_800_000_000), (24, 179_750_002)] {
+        let original = u32_at(&blob, offset);
+        set_u32(&mut blob, offset, changed);
+        assert_eq!(
+            earlier.require_bracketing_run(&open(&blob)),
+            Err(Error::Header)
+        );
+        set_u32(&mut blob, offset, original);
+    }
+    blob[8] -= 1;
+    assert_eq!(
+        earlier.require_bracketing_run(&open(&blob)),
+        Err(Error::Header)
     );
 }
 
@@ -298,7 +361,7 @@ fn authenticated_pixels_are_checked_after_inflate() {
     let start = head_end(support::MOD);
     let first_len = u32_at(&model_table(), 4);
     let mut raw = zstd::bulk::decompress(&support::MOD[start..start + first_len], 24_576).unwrap();
-    for (index, bad) in [(0, 251), (4096 * 4, 254), (4096 * 5, 0x80)] {
+    for (index, bad) in [(0, 251), (4096 * 3, 0), (4096 * 4, 254), (4096 * 5, 0x80)] {
         let original = raw[index];
         raw[index] = bad;
         let blob = model_with_block(&zstd::bulk::compress(&raw, 19).unwrap());
@@ -314,6 +377,19 @@ fn authenticated_pixels_are_checked_after_inflate() {
     assert_eq!(
         Frame::<ModPixel>::decode(&blob, &head_hash(&blob)),
         Err(Error::Table)
+    );
+}
+
+#[test]
+fn clear_model_pixel_requires_missing_top() {
+    let mut frame = support::model();
+    frame.tiles[0].pixels[0].tot = 0;
+    assert!(matches!(frame.encode(), Err(Error::Pixel)));
+    frame.tiles[0].pixels[0].top = MISSING;
+    let encoded = frame.encode().unwrap();
+    assert_eq!(
+        Frame::decode(&encoded.bytes, &encoded.head_sha256),
+        Ok(frame)
     );
 }
 
@@ -353,30 +429,30 @@ fn fixed_seed_bit_flips_and_every_truncation() {
     mutated_frames::<CldPixel>(support::CLD, 0x1d50_976a);
 }
 
-fn envelope(magic: [u8; 4], raw: &[u8], key: &SigningKey) -> Vec<u8> {
+fn envelope(magic: [u8; 4], raw: &[u8], sign: impl FnOnce(&[u8]) -> Signature) -> Vec<u8> {
     let mut message = magic.to_vec();
     message.push(1);
     let mut bytes = message.clone();
     message.extend_from_slice(raw);
     bytes.extend_from_slice(&[0; 3]);
-    bytes.extend_from_slice(&key.sign(&message).to_bytes());
+    bytes.extend_from_slice(&sign(&message).to_bytes());
     bytes.extend_from_slice(&(raw.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&zstd::bulk::compress(raw, 19).unwrap());
     bytes
 }
 
 #[test]
-fn bnr_signatures_are_strict_and_cover_envelope_kind() {
+fn cloud_signatures_cover_envelope_kind_and_reject_radar_magics() {
     let key = SigningKey::from_bytes(&[0x37; 32]);
     let wrong = SigningKey::from_bytes(&[0x21; 32]);
     let trust = [wrong.verifying_key(), key.verifying_key()];
     let verifier = StrictEd25519(&trust);
     let raw = br#"{"fmt":1}"#;
-    for (magic, kind) in [
-        (*b"BNRI", EnvelopeKind::Index),
-        (*b"BNRS", EnvelopeKind::Sources),
+    for (magic, radar_magic, kind) in [
+        (*b"BNCI", *b"BNRI", EnvelopeKind::Index),
+        (*b"BNCS", *b"BNRS", EnvelopeKind::Sources),
     ] {
-        let mut bytes = envelope(magic, raw, &key);
+        let mut bytes = envelope(magic, raw, |message| key.sign(message));
         assert_eq!(open_envelope(kind, &bytes, &verifier).unwrap(), raw);
         assert_eq!(
             open_envelope(kind, &bytes, &StrictEd25519(&trust[..1])),
@@ -391,8 +467,16 @@ fn bnr_signatures_are_strict_and_cover_envelope_kind() {
             open_envelope(kind, &bytes, &verifier),
             Err(Error::Signature)
         );
+
+        let mut radar = envelope(radar_magic, raw, |message| key.sign(message));
+        assert_eq!(open_envelope(kind, &radar, &verifier), Err(Error::Magic));
+        radar[..4].copy_from_slice(&magic);
+        assert_eq!(
+            open_envelope(kind, &radar, &verifier),
+            Err(Error::Signature)
+        );
     }
-    let mut bytes = envelope(*b"BNRI", raw, &key);
+    let mut bytes = envelope(*b"BNCI", raw, |message| key.sign(message));
     assert_eq!(
         open_envelope(EnvelopeKind::Sources, &bytes, &verifier),
         Err(Error::Magic)
@@ -405,11 +489,34 @@ fn bnr_signatures_are_strict_and_cover_envelope_kind() {
 }
 
 #[test]
+fn cloud_envelope_requires_strict_ed25519_for_small_order_key() {
+    // A = identity, R = basepoint, S = 1. The ordinary verification equation
+    // holds since [H(R,A,M)]A is identity. R itself has prime order.
+    let mut identity = [0; 32];
+    identity[0] = 1;
+    let weak = VerifyingKey::from_bytes(&identity).unwrap();
+    let mut forged = [0; 64];
+    forged[..32].fill(0x66);
+    forged[0] = 0x58;
+    forged[32] = 1;
+    let signature = Signature::from_bytes(&forged);
+    let bytes = envelope(*b"BNCI", br#"{"fmt":1}"#, |message| {
+        assert!(weak.verify(message, &signature).is_ok());
+        assert!(weak.verify_strict(message, &signature).is_err());
+        signature
+    });
+    assert_eq!(
+        open_envelope(EnvelopeKind::Index, &bytes, &StrictEd25519(&[weak])),
+        Err(Error::Signature)
+    );
+}
+
+#[test]
 fn envelope_refuses_versions_lengths_and_trailing_data() {
     let key = SigningKey::from_bytes(&[0x37; 32]);
     let trust = [key.verifying_key()];
     let verifier = StrictEd25519(&trust);
-    let mut bytes = envelope(*b"BNRI", br#"{"fmt":1}"#, &key);
+    let mut bytes = envelope(*b"BNCI", br#"{"fmt":1}"#, |message| key.sign(message));
     bytes[4] = 2;
     assert_eq!(
         open_envelope(EnvelopeKind::Index, &bytes, &verifier),

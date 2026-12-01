@@ -3,7 +3,11 @@ use core::ops::Range;
 use sha2::{Digest, Sha256};
 use zstd::bulk::Decompressor;
 
-use crate::{compression, pixel::Pixel, Error, Result};
+use crate::{
+    compression,
+    pixel::{ModPixel, Pixel},
+    Error, Result,
+};
 
 pub const BLOCK_PX: usize = 64;
 pub const TILE_PIXELS: usize = BLOCK_PX * BLOCK_PX;
@@ -34,11 +38,14 @@ pub struct Grid {
 /// 14 bucket seconds (u16), 16 bucket (u32), 20/24 origin (i32),
 /// 28/32 spacing (u32), 36/38 grid, 40/42 tiles, 44/46 aux (u16 pairs),
 /// 48 input count, 49..52 zero, 52/56 table raw/stored and 60 data (u32),
-/// then 64..128 zero. Aux width is 64 for CLD1 and 0 for degree-based MOD1.
+/// 64 run initialization Unix seconds (u32) for MOD1 or zero for CLD1,
+/// then 68..128 zero. Aux width is 64 for CLD1 and 0 for degree-based MOD1.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Header {
     pub domain: u8,
     pub bucket: u32,
+    /// Nonzero and at or before the MOD1 valid hour. Zero for CLD1.
+    pub run_init_unix: u32,
     pub grid: Grid,
 }
 
@@ -147,12 +154,17 @@ fn is_satellite<P: Pixel>() -> bool {
 
 impl Geometry {
     fn of<P: Pixel>(header: &Header) -> Result<Self> {
-        if !(1..=254).contains(&header.domain)
-            || header
-                .bucket
-                .checked_mul(u32::from(P::BUCKET_SECONDS))
-                .is_none()
-        {
+        let valid_unix = header
+            .bucket
+            .checked_mul(u32::from(P::BUCKET_SECONDS))
+            .ok_or(Error::Header)?;
+        let run_init = header.run_init_unix;
+        let valid_run = if is_satellite::<P>() {
+            run_init == 0
+        } else {
+            (1..=valid_unix).contains(&run_init)
+        };
+        if !(1..=254).contains(&header.domain) || !valid_run {
             return Err(Error::Header);
         }
         let Grid {
@@ -313,6 +325,7 @@ fn write_header<P: Pixel>(
     write_u32(&mut bytes, 52, geometry.raw_table_len() as u32);
     write_u32(&mut bytes, 56, table_stored as u32);
     write_u32(&mut bytes, 60, data_len as u32);
+    write_u32(&mut bytes, 64, header.run_init_unix);
     bytes
 }
 
@@ -327,6 +340,7 @@ fn read_header<P: Pixel>(bytes: &[u8]) -> Result<(Header, Geometry)> {
     let header = Header {
         domain: bytes[8],
         bucket: read_u32(bytes, 16),
+        run_init_unix: read_u32(bytes, 64),
         grid: Grid {
             lat0: read_u32(bytes, 20) as i32,
             lon0: read_u32(bytes, 24) as i32,
@@ -638,5 +652,22 @@ impl<P: Pixel> Head<P> {
             return Err(Error::Table);
         }
         Ok(Tile { pixels })
+    }
+}
+
+impl Head<ModPixel> {
+    /// Require adjacent valid hours from one run, domain and grid before CF1 interpolation.
+    /// `self` is the earlier of the two authenticated heads.
+    pub fn require_bracketing_run(&self, later: &Self) -> Result<()> {
+        let earlier = self.header;
+        let later = later.header;
+        if earlier.bucket.checked_add(1) != Some(later.bucket)
+            || earlier.run_init_unix != later.run_init_unix
+            || earlier.domain != later.domain
+            || earlier.grid != later.grid
+        {
+            return Err(Error::Header);
+        }
+        Ok(())
     }
 }

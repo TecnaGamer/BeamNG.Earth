@@ -1,5 +1,5 @@
 //! Integer MOD1 and CLD1 frames. The wire specification is FORMAT_CLOUD.md.
-//! Authenticate BNRI first, then pass its expected head digest to the frame reader.
+//! Authenticate BNCI first, then pass its expected head digest to the frame reader.
 
 #![forbid(unsafe_code)]
 
@@ -13,8 +13,9 @@ pub use frame::{
     MAX_FILE_BYTES, TILE_PIXELS,
 };
 pub use pixel::{
-    classification, dither_rank, model_flags, quantize_fraction, quantize_top, satellite_quality,
-    CldPixel, ModPixel, Phase, Pixel, MISSING,
+    classification, dither_rank, dither_ranks, model_flags, quantize_fraction, quantize_top,
+    satellite_quality, CldPixel, DitherScale, ModPixel, Phase, Pixel, DITHER_COLS, DITHER_ROWS,
+    MISSING,
 };
 pub use signature::{open_envelope, EnvelopeKind, SignatureVerifier, StrictEd25519};
 

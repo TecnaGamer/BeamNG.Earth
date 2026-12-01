@@ -65,18 +65,65 @@ fn mix(mut value: u32) -> u32 {
     value ^ (value >> 16)
 }
 
-/// A world-locked rank in 0..249. Every aligned 10-row by 25-column patch
-/// contains each rank once. A known fraction f places cloud where rank < f.
+pub const DITHER_ROWS: i32 = 10;
+pub const DITHER_COLS: i32 = 25;
+const DITHER_SAMPLES: usize = (DITHER_ROWS * DITHER_COLS) as usize;
+
+/// Noise lattice spacing in world samples. CF1 maps its cloud types to these scales.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum DitherScale {
+    Cumulus = 4,
+    Stratocumulus = 16,
+    Stratus = 32,
+}
+
+fn value_noise(row: i64, col: i64, scale: i64) -> u32 {
+    let corner_row = row.div_euclid(scale) as u32;
+    let corner_col = col.div_euclid(scale) as u32;
+    let dy = row.rem_euclid(scale) as u64;
+    let dx = col.rem_euclid(scale) as u64;
+    let span = scale as u64;
+    let corner = |r, c| u64::from(mix(r ^ mix(c ^ 0xa511_e9b3)));
+    let east = corner_col.wrapping_add(1);
+    let south = corner_row.wrapping_add(1);
+    let north_value = (span - dx) * corner(corner_row, corner_col) + dx * corner(corner_row, east);
+    let south_value = (span - dx) * corner(south, corner_col) + dx * corner(south, east);
+    let area = span * span;
+    (((span - dy) * north_value + dy * south_value + area / 2) / area) as u32
+}
+
+/// Row-major equalised noise ranks for the aligned cell containing (row, col).
 /// Pass canonical world lattice coordinates so longitude aliases agree.
-pub fn dither_rank(row: i32, col: i32) -> u8 {
-    let patch_row = row.div_euclid(10) as u32;
-    let patch_col = col.div_euclid(25) as u32;
-    let hash = mix(patch_row ^ mix(patch_col ^ 0xa511_e9b3));
-    // Each multiplier is coprime with 250, so the affine map is a permutation.
-    const STRIDES: [u32; 8] = [37, 63, 87, 113, 137, 163, 187, 213];
-    let stride = STRIDES[(hash >> 29) as usize];
-    let index = (row.rem_euclid(10) * 25 + col.rem_euclid(25)) as u32;
-    ((index * stride + hash % 250) % 250) as u8
+/// Each rank occurs once, so exactly f samples are cloudy for a known fraction f.
+pub fn dither_ranks(row: i32, col: i32, scale: DitherScale) -> [u8; DITHER_SAMPLES] {
+    let (row, col) = (i64::from(row), i64::from(col));
+    let (rows, cols) = (i64::from(DITHER_ROWS), i64::from(DITHER_COLS));
+    let origin_row = row.div_euclid(rows) * rows;
+    let origin_col = col.div_euclid(cols) * cols;
+    // The cell's empirical CDF is the equaliser. Break ties by sample index
+    // so even repeated noise values receive one rank per covered sample.
+    let mut samples: [(u32, usize); DITHER_SAMPLES] = core::array::from_fn(|index| {
+        let index_in_cell = index as i64;
+        let noise = value_noise(
+            origin_row + index_in_cell / cols,
+            origin_col + index_in_cell % cols,
+            scale as i64,
+        );
+        (noise, index)
+    });
+    samples.sort_unstable();
+    let mut ranks = [0; DITHER_SAMPLES];
+    for (rank, (_, index)) in samples.into_iter().enumerate() {
+        ranks[index] = rank as u8;
+    }
+    ranks
+}
+
+/// Equalised noise rank at a single world sample. Cloud is placed where rank < f.
+pub fn dither_rank(row: i32, col: i32, scale: DitherScale) -> u8 {
+    let index = row.rem_euclid(DITHER_ROWS) * DITHER_COLS + col.rem_euclid(DITHER_COLS);
+    dither_ranks(row, col, scale)[index as usize]
 }
 
 mod sealed {
@@ -101,7 +148,8 @@ pub trait Pixel: sealed::Sealed + Copy + Eq {
 }
 
 /// MOD1 plane order. Fractions are 0..250 or 255 missing.
-/// Top is 0..250 hectometres MSL or 255 missing. cv packs model flags.
+/// Top is 0..250 hectometres MSL or 255 missing, required when tot is zero.
+/// cv packs model flags.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ModPixel {
     pub low: u8,
@@ -135,6 +183,7 @@ impl Pixel for ModPixel {
         if ![low, mid, high, tot, top]
             .into_iter()
             .all(fraction_or_missing)
+            || (tot == 0 && top != MISSING)
             || cv & 0xe0 != 0
         {
             return Err(Error::Pixel);
@@ -242,23 +291,4 @@ mod tests {
             assert_eq!(CldPixel::from_planes(invalid), Err(Error::Pixel));
         }
     }
-
-    #[test]
-    fn dither_preserves_every_fraction_over_10000_world_cells() {
-        let mut histogram = [0usize; 250];
-        for row in -20..60 {
-            for col in -50..75 {
-                histogram[usize::from(dither_rank(row, col))] += 1;
-            }
-        }
-        assert_eq!(histogram, [40; 250]);
-        assert_ne!(dither_rank(0, 0), dither_rank(10, 0));
-        // Locked reference across a negative patch boundary and at the origin.
-        assert_eq!(
-            [dither_rank(-1, -1), dither_rank(0, 0), dither_rank(0, 1)],
-            DITHER_WITNESS
-        );
-    }
-
-    const DITHER_WITNESS: [u8; 3] = [135, 91, 54];
 }

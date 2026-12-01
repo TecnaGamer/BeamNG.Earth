@@ -1,6 +1,6 @@
 use wxsky_frames::{
     classification, model_flags, quantize_fraction, quantize_top, satellite_quality, CldPixel,
-    Frame, Grid, Header, ModPixel, Phase, Pixel, SourceInput, Tile, Vector,
+    Frame, Grid, Header, ModPixel, Phase, Pixel, SourceInput, Tile, Vector, MISSING,
 };
 
 pub const MOD: &[u8] = include_bytes!("../data/synthetic.mod1");
@@ -37,6 +37,7 @@ pub fn model() -> Frame<ModPixel> {
     let header = Header {
         domain: 250,
         bucket: 500_000,
+        run_init_unix: 1_799_978_400,
         grid: Grid {
             lat0: 70_000_000,
             lon0: 179_750_000,
@@ -56,6 +57,7 @@ pub fn model() -> Frame<ModPixel> {
         ]),
         tiles: tiles(|tile, row, col| {
             let k = ((row * 17 + col * 13 + tile * 23) % 251) as u32;
+            let tot = ((3 * k + 1) % 251) as u8;
             ModPixel {
                 low: quantize_fraction(k, 250).unwrap(),
                 mid: if k % 7 == 0 {
@@ -64,8 +66,12 @@ pub fn model() -> Frame<ModPixel> {
                     ((k + 80) % 251) as u8
                 },
                 high: ((2 * k) % 251) as u8,
-                tot: ((3 * k + 1) % 251) as u8,
-                top: quantize_top(Some((k * 100 + 49) as i32)),
+                tot,
+                top: if tot == 0 {
+                    MISSING
+                } else {
+                    quantize_top(Some((k * 100 + 49) as i32))
+                },
                 cv: model_flags((k % 4) as u8, k % 3 == 0, ((k / 4) % 4) as u8).unwrap(),
             }
         }),
@@ -89,6 +95,7 @@ pub fn satellite() -> Frame<CldPixel> {
         header: Header {
             domain: 251,
             bucket: 2_000_000,
+            run_init_unix: 0,
             grid: Grid {
                 lat0: 69_975_000,
                 lon0: 173_525_000,
