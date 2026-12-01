@@ -532,7 +532,11 @@ class ArchivesOfTest(unittest.TestCase):
             source.write_text(json.dumps(doc))
             with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(source.read_bytes())) as get:
                 self.assertEqual(main(["--release", "0.0.13", "--check"]), 1)
-                get.assert_called_once_with(demmod.COVERAGE_URL, timeout=30)
+                get.assert_called_once()
+                request = get.call_args.args[0]
+                self.assertEqual(request.full_url, demmod.COVERAGE_URL)
+                self.assertTrue(request.get_header("User-agent"))
+                self.assertEqual(get.call_args.kwargs, {"timeout": 30})
             self.assertIn("0.0.14 differs from pin 0.0.13", err.getvalue())
             self.assertEqual(main(args + ["--out", root]), 1)
             doc.update(version="0.0.13", items=[dict(item, size=0)])
