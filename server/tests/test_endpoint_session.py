@@ -221,7 +221,8 @@ class ShortHeightsTest(unittest.TestCase):
                     self.assertIs(rz.lines("lidar", key), lines)
                 self.assertEqual(saved, [])
                 self.assertEqual(len(rz._mem), 0)
-                with mock.patch.object(rz, "_lidar", return_value=lines):
+                with mock.patch.object(rz, "_lidar", return_value=lines), \
+                        mock.patch.object(roadz, "SHORT_FIT_TTL_S", 0.0):   # (past the short fit's memo, final #2)
                     self.assertIs(rz.lines("lidar", key), lines)
                 self.assertEqual(len(saved), 1)
                 self.assertEqual(len(rz._mem), 1)
@@ -287,6 +288,40 @@ class ShortHeightsTest(unittest.TestCase):
                 self.assertNotIn(("gapans", "lidar", str(key)), rz._off)
                 self.assertEqual(rz.gap_answers([key])[key], lines.gaps)
                 self.assertTrue(os.path.exists(dec))
+                self.assertEqual(len(calls), 2)
+
+    def test_short_fit_taken_again_briefly_with_its_faults(self):
+        """tq187 final review #2: a short fit is taken again for SHORT_FIT_TTL_S (its faults replayed in the reader's
+        thread), not measured on every call; measured anew after it."""
+        import mapcells
+        import roadz
+        import threading
+        key = mapcells.CellKey(14, 1, 2)
+        calls = []
+
+        def lidar(k):
+            calls.append(k)
+            revisit.fault(here=True)
+            return roadz.Lines.build([], corrected=True)
+        with tempfile.TemporaryDirectory() as d:
+            rz = self._short_rz(d)
+            with _session(True), mock.patch.object(rz, "_path", return_value=None), \
+                    mock.patch.object(rz, "_lidar", side_effect=lidar):
+                first = rz.lines("lidar", key)
+                self.assertTrue(first.short)
+                got = []
+
+                def read():         # (another thread: the replayed fault is the reader's)
+                    f0 = revisit.thread_faults()
+                    got.append((rz.lines("lidar", key), revisit.thread_faults() - f0))
+                t = threading.Thread(target=read)
+                t.start()
+                t.join()
+                self.assertIs(got[0][0], first)
+                self.assertGreater(got[0][1], 0)
+                self.assertEqual(len(calls), 1)
+                with mock.patch.object(roadz, "SHORT_FIT_TTL_S", 0.0):
+                    self.assertIsNot(rz.lines("lidar", key), first)
                 self.assertEqual(len(calls), 2)
 
     def test_prefetch_counts_a_short_fit_as_failed(self):

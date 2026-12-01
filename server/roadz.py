@@ -230,6 +230,8 @@ PREFETCH_WANT_FAR_M = 24000.0
 PREFETCH_WANT_KEEP_S = 900.0
 PREFETCH_WANT_TRIES = 3
 PREFETCH_RETRY_S = 60.0     # s before a cell whose read failed is read again
+SHORT_FIT_TTL_S = 20.0      # s a short lidar fit is taken again (its faults replayed) before it is measured anew: below
+                            # PREFETCH_RETRY_S, so the prefetch's retry measures it again (tq187 final review #2)
 WANT_DIR = "want"
 _tl = threading.local()     # .prefetch: this thread reads for the prefetch (its reads never stop: _read)
 
@@ -917,6 +919,10 @@ class RoadZ:
                     log.debug("roadz read %s: %s", p, e)
                     got = None
             short = False
+            if got is None and src == "lidar":
+                got = self._short_fit(mk)
+                if got is not None:
+                    return got
             if got is None:
                 t0 = time.monotonic()
                 import revisit
@@ -948,7 +954,8 @@ class RoadZ:
                 # (a measurement whose datum fit read short heights, a stand-in for a failed elevation tile (its faults
                 # in this thread, dem._replay): this build's alone, neither kept on disk nor in memory, so a complete
                 # plan never takes it; tq187 review #3)
-                short = src == "lidar" and (revisit.thread_faults(), revisit.thread_lidar_faults()) != f0
+                f1 = (revisit.thread_faults(), revisit.thread_lidar_faults())
+                short = src == "lidar" and f1 != f0
                 if short:
                     p = None
                 if p:
@@ -971,12 +978,38 @@ class RoadZ:
                 # (marked: another thread's reader, gap_answers' build threads, takes it for no answer, and _segments
                 # does not memoise its heights; round 2 #3)
                 got.short = True
+                with self._lock:    # (taken again for SHORT_FIT_TTL_S, its faults replayed: _short_fit)
+                    memo = self.__dict__.setdefault("_shortfits", OrderedDict())
+                    memo[mk] = (got, f1[0] - f0[0], f1[1] - f0[1], time.monotonic())
+                    memo.move_to_end(mk)
+                    while len(memo) > MEM_CELLS:
+                        memo.popitem(last=False)
                 return got
             with self._lock:
+                self.__dict__.get("_shortfits", {}).pop(mk, None)
                 self._mem[mk] = got
                 while len(self._mem) > MEM_CELLS:
                     self._mem.popitem(last=False)
             return got
+
+    def _short_fit(self, mk):
+        """The short fit of mk measured less than SHORT_FIT_TTL_S ago, its faults replayed in this thread (a short fit
+        is kept nowhere, so each gap_answers / observed call measured the cell again: point clouds and DEM reads for a
+        fit that comes out short again while the elevation tile is down; as seacarve._replay), else None."""
+        with self._lock:
+            memo = self.__dict__.get("_shortfits")
+            hit = memo.get(mk) if memo else None
+            if hit is not None and time.monotonic() - hit[3] >= SHORT_FIT_TTL_S:
+                memo.pop(mk, None)
+                hit = None
+        if hit is None:
+            return None
+        import revisit
+        if hit[1]:
+            revisit.fault(here=True)
+        if hit[2]:
+            revisit.fault(lidar=True)
+        return hit[0]
 
     def _fetch(self, url, headers=None, lane=None):
         res = self.fetcher.get(url, kind="demand", headers=headers, lane=lane)
