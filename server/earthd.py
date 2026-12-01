@@ -710,6 +710,11 @@ SEAT_RETRY_S = 3.0
 SEAT_RETRY_GROWTH = 4
 SEAT_RETRY_MAX_S = 600.0
 SEAT_INPUT_MIN_S = 30.0
+# a repaint of the block in use (Connection.roads_refresh / pads_refresh) that failed or was abandoned: its mark back, asked
+# again after REPAINT_RETRY_S, doubling to REPAINT_RETRY_MAX_S (Server.repaint_failed; Codex stallfix #7: the old short
+# revision stayed for good)
+REPAINT_RETRY_S = 5.0
+REPAINT_RETRY_MAX_S = 120.0
 
 
 def seat_retry_s(n):
@@ -1554,6 +1559,7 @@ class Server:
         self.roads_rebuild = set()      # blocks built before every road cell under them was on disk (roads_refresh)
         self.roads_need = {}            # ... and what each waits for: "roads" (its roads painted) or "landcover"
         self.seat_tries = {}            # block -> [incomplete-seat builds in a row, last build's start, its end] (_hm_done)
+        self.repaint_retry = {}         # block -> (failed repaints in a row, time.monotonic it may be tried again)
         self.seat_input_at = float("-inf")  # (time.monotonic) the latest input a short seat may have lacked (seat_input)
         self.pads_changed_at = 0.0      # (time.monotonic) the last new pad: Connection.pads_refresh waits a little
         self.fast = False               # the player faster than FAST_BASE_V (the latest pose): photos follow blocks
@@ -6388,6 +6394,21 @@ class Server:
             self.roads_need.pop(key, None)
         self.evict_heightmaps(fresh=key)
 
+    def repaint_failed(self, key, marks):
+        """A repaint of block key (roads_refresh / pads_refresh) failed or was abandoned: the old revision stays, and so
+        does its mark (marks: roads_rebuild or pads_rebuild), tried again after a bounded cooldown (repaint_due). The
+        mark was dropped before: the old short revision was kept and never painted again (Codex stallfix #7)."""
+        retry = self.__dict__.setdefault("repaint_retry", {})
+        n = retry[key][0] + 1 if key in retry else 1
+        retry[key] = (n, time.monotonic() + min(REPAINT_RETRY_S * 2 ** min(n - 1, 16), REPAINT_RETRY_MAX_S))
+        if key in self.hm:
+            marks.add(key)
+
+    def repaint_due(self, key, now=None):
+        """Is block key's cooldown after a failed repaint over (repaint_failed)?"""
+        r = getattr(self, "repaint_retry", {}).get(key)
+        return r is None or (time.monotonic() if now is None else now) >= r[1]
+
     async def repaint_terrain(self, anchor, key):
         """Finish the cache replacement even if the connection awaiting its refresh disconnects."""
         old = self.hm.pop(key, None)
@@ -6436,6 +6457,7 @@ class Server:
             self.base_pending.pop(key, None)
             Server._none_tries(self).pop(key, None)
             getattr(self, "seat_tries", {}).pop(key, None)
+            getattr(self, "repaint_retry", {}).pop(key, None)
             # its photos (the base, a refreshed one, the stand-in) with their packed copies in the game's terrain
             # texture cache
             for name in sorted({self.base_name(key), info.get("base") or self.base_name(key), self.quick_base_name(key),
@@ -11865,6 +11887,8 @@ class Connection:
         la, lo, _ = anchor.frame.enu_to_geodetic(np.array([key[1] - half, key[1] + half]),
                                                  np.array([key[2] - half, key[2] + half]), 0.0)
         cells = mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo)))
+        if not Server.repaint_due(s, key):
+            return                          # (its last repaint failed: cooling down, repaint_failed)
         need = s.roads_need.get(key, "landcover")
         if need == "seat" and not Server.seat_retry_due(s, key):
             return                          # (backing off: _hm_done)
@@ -11879,13 +11903,16 @@ class Connection:
                 # (the prefetch lane's process: a correction of the block in use must not hold up the next one the
                 # mod asks for, a first visit's rebuilds queued the follow requests, 2026-11-01)
                 info = await asyncio.shield(s.repaint_terrain(anchor, key))
-            except poolsmod.Abandoned:          # (a teleport left it: the old one stays, quietly)
+            except poolsmod.Abandoned:          # (a teleport left it: the old one stays, quietly; asked again later)
+                Server.repaint_failed(s, key, s.roads_rebuild)
                 return
             except Exception:
                 log.exception("block %s again with its roads (the old one stays)", key)
+                Server.repaint_failed(s, key, s.roads_rebuild)
                 return
             finally:
                 self.roads_busy = False
+            getattr(s, "repaint_retry", {}).pop(key, None)
             s.hm_sent.append(key)
             log.info("block %s built again with its roads (their map cells came after it was built)", key)
             self.send({"type": "terrain_refresh", "anchorId": key[0], **self.terrain_msg(key, info)})
@@ -11976,6 +12003,8 @@ class Connection:
             return
         if getattr(anchor, "stale", ()) or getattr(anchor, "swap_gate", None) is not None:
             return                          # (an older version's block, or a swap under way: only the swap replaces it)
+        if not Server.repaint_due(s, key, now):
+            return                          # (its last repaint failed: cooling down, repaint_failed)
         self.pads_busy = True
         s.pads_rebuild.discard(key)
 
@@ -11984,13 +12013,16 @@ class Connection:
                 # (the prefetch lane's process: a correction of the block in use must not hold up the next one the
                 # mod asks for, a first visit's rebuilds queued the follow requests, 2026-11-01)
                 info = await asyncio.shield(s.repaint_terrain(anchor, key))
-            except poolsmod.Abandoned:          # (a teleport left it: the old one stays, quietly)
+            except poolsmod.Abandoned:          # (a teleport left it: the old one stays, quietly; asked again later)
+                Server.repaint_failed(s, key, s.pads_rebuild)
                 return
             except Exception:
                 log.exception("block %s again with its gas station pads (the old one stays)", key)
+                Server.repaint_failed(s, key, s.pads_rebuild)
                 return
             finally:
                 self.pads_busy = False
+            getattr(s, "repaint_retry", {}).pop(key, None)
             s.base_stale.discard(key)           # (its photo built with them too)
             s.hm_sent.append(key)
             log.info("block %s built again with its gas station pads", key)

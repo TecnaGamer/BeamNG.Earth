@@ -166,5 +166,75 @@ class SeatRetryTest(unittest.TestCase):
             self.assertEqual(spawned, [1])
 
 
+class RepaintRetryTest(unittest.TestCase):
+    """A repaint that failed or was abandoned keeps its mark and is tried again after a bounded cooldown (Codex
+    stallfix #7: the old short revision was kept and never painted again)."""
+
+    def _setup(self, clock):
+        s = _server()
+        s.mapdata = types.SimpleNamespace(has=lambda *a: True)
+        s.hm[KEY] = dict(FULL)
+        s.hm_committed, s.hm_sent = [KEY], []
+        s.pads_rebuild, s.pads_changed_at = set(), 0.0
+        s.base_stale = set()
+        s.anchors = {KEY[0]: types.SimpleNamespace(id=KEY[0], stale=(), swap_gate=None,
+                                                   frame=types.SimpleNamespace(enu_to_geodetic=lambda e, n, h: (
+                                                       [36.0, 36.01], [138.0, 138.01], h)))}
+        s.layout = types.SimpleNamespace(block=1024)
+        spawned = []
+        c = types.SimpleNamespace(s=s, roads_busy=False, pads_busy=False, vel=(0.0, 0.0), spawn=spawned.append,
+                                  send=lambda m: None, terrain_msg=lambda key, info: {})
+        return s, c, spawned
+
+    def _run(self, s, c, refresh, marks, error, clock):
+
+        async def fail(anchor, key):
+            raise error
+        s.repaint_terrain = fail
+        marks.add(KEY)
+        spawned = []
+        c.spawn = spawned.append
+        refresh(c, KEY[0])
+        self.assertEqual(len(spawned), 1)
+        self.assertNotIn(KEY, marks)
+        asyncio.run(spawned.pop())
+        self.assertIn(KEY, marks)                           # (the mark is back)
+        refresh(c, KEY[0])
+        self.assertEqual(spawned, [])                       # (cooling down)
+        first = s.repaint_retry[KEY][1] - clock.t
+        clock.t += first
+        refresh(c, KEY[0])
+        self.assertEqual(len(spawned), 1)                   # (tried again)
+        asyncio.run(spawned.pop())
+        self.assertGreater(s.repaint_retry[KEY][1] - clock.t, first)    # (longer, bounded)
+        for _ in range(12):
+            clock.t = s.repaint_retry[KEY][1]
+            refresh(c, KEY[0])
+            asyncio.run(spawned.pop())
+        self.assertLessEqual(s.repaint_retry[KEY][1] - clock.t, earthd.REPAINT_RETRY_MAX_S)
+
+        async def ok(anchor, key):
+            return dict(FULL)
+        s.repaint_terrain = ok
+        clock.t = s.repaint_retry[KEY][1]
+        refresh(c, KEY[0])
+        asyncio.run(spawned.pop())
+        self.assertNotIn(KEY, s.repaint_retry)              # (cleared on success)
+
+    def test_roads_refresh_failure_requeued_with_cooldown(self):
+        clock = Clock()
+        with _clocked(clock):
+            for error in (RuntimeError("build failed"), earthd.poolsmod.Abandoned()):
+                s, c, _ = self._setup(clock)
+                s.roads_need[KEY] = "roads"
+                self._run(s, c, earthd.Connection.roads_refresh, s.roads_rebuild, error, clock)
+
+    def test_pads_refresh_failure_requeued_with_cooldown(self):
+        clock = Clock()
+        with _clocked(clock), patch.object(earthd, "PADS_REFRESH_IN_USE", True):
+            s, c, _ = self._setup(clock)
+            self._run(s, c, earthd.Connection.pads_refresh, s.pads_rebuild, RuntimeError("build failed"), clock)
+
+
 if __name__ == "__main__":
     unittest.main()
