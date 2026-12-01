@@ -1,5 +1,5 @@
 // Offline check of the Linux patches' target search (bngearth_sigscan.h) against a BeamNG.drive.x64 file:
-//   cc -O2 -o test_sigs test_sigs.c -DPATCH_TERFAST (or -DPATCH_TEXKEEP) -lm -pthread;   ./test_sigs BeamNG.drive.x64 [mode]
+//   cc -O2 -o test_sigs test_sigs.c -DPATCH_TERFAST (or -DPATCH_TEXKEEP or -DPATCH_CLOUDCTL) -lm -pthread;   ./test_sigs BeamNG.drive.x64 [mode]
 // The file is laid out as the loader does (each PT_LOAD at base + vaddr, R_X86_64_RELATIVE relocations applied, so
 // the vtables hold real addresses), then the patch's own locate function runs on it exactly as in the game.
 // mode: "ok" (default) prints the targets; "flip" changes one matched byte of the first function and expects a
@@ -11,8 +11,11 @@
 #elif defined(PATCH_TEXKEEP)
 #include "bngearth_texkeep.c"
 #define IS_TERFAST 0
+#elif defined(PATCH_CLOUDCTL)
+#include "bngearth_cloudctl.c"
+#include "test_cloudctl.h"
 #else
-#error define PATCH_TERFAST or PATCH_TEXKEEP
+#error define PATCH_TERFAST, PATCH_TEXKEEP or PATCH_CLOUDCTL
 #endif
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -64,6 +67,9 @@ static int load(const char *path, struct bnge_main *m) {
 }
 
 int main(int argc, char **argv) {
+#if defined(PATCH_CLOUDCTL)
+    if (argc == 2 && !strcmp(argv[1], "--control")) return test_cloudctl();
+#endif
     if (argc < 2) { fprintf(stderr, "usage: %s BeamNG.drive.x64 [ok|flip|dup]\n", argv[0]); return 2; }
     const char *mode = argc > 2 ? argv[2] : "ok";
     struct bnge_main m;
@@ -73,6 +79,9 @@ int main(int argc, char **argv) {
 #if IS_TERFAST
     struct tf_targets t;
     const struct bnge_sig *sig0 = &tf_bounds;
+#elif defined(PATCH_CLOUDCTL)
+    struct cc_targets t;
+    const struct bnge_sig *sig0 = &cc_regen;
 #else
     struct tk_targets t;
     const struct bnge_sig *sig0 = &tk_create;
@@ -98,6 +107,17 @@ int main(int argc, char **argv) {
                    "vb_body %#lx vb_after %#lx\n", t.bounds - m.base, t.mats - m.base, t.vb - m.base, t.xform - m.base,
                    t.mats_tail - m.base, t.get_transform - m.base, t.vb_scan - m.base, t.vb_body - m.base,
                    t.vb_after - m.base);
+#elif defined(PATCH_CLOUDCTL)
+    r = cc_locate(&m, &t, why, sizeof why) ? NULL : why;
+    if (!r) {
+        const struct bnge_sig *sigs[] = {&cc_regen, &cc_offset, &cc_ctor, &cc_panel, &cc_id};
+        for (size_t i = 0; i < sizeof sigs / sizeof *sigs; i++) {
+            uintptr_t at;
+            int n = bnge_sig_find(&m, sigs[i], &at);
+            printf("%s: %d match at %#lx\n", sigs[i]->name, n, at - m.base);
+        }
+        printf("cloudctl: singleton %#lx id %#lx vtable %#lx\n", t.layer - m.base, t.id - m.base, t.vtable - m.base);
+    }
 #else
     r = tk_locate(&m, &t, why, sizeof why);
     if (!r) {

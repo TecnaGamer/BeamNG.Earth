@@ -9933,6 +9933,9 @@ class Connection:
                  "overtureRelease": _overture_release(),
                  "farFormat": self.s.far_format, "material": farfield.MATERIAL,
                  "nearVisual": self.s.near_visual, "attribution": self.s.attribution()}
+            self.cloudctl = msg.get("cloudCtl") == 1
+            if self.cloudctl:
+                m["clouds"] = self.clouds_flag()
             if getattr(self, "terrain_files", False):
                 m["terrainFiles"] = 1
             if radiomod.TEST in ("on", "fixture"):
@@ -10126,6 +10129,10 @@ class Connection:
         elif kind == "commit_terrain":
             self.commit_terrain(msg)
         elif kind == "pose":
+            if getattr(self, "cloudctl", False) and time.monotonic() >= self.clouds_check_at:
+                was = self.clouds_on
+                if self.clouds_flag() != was:
+                    self.send({"type": "cdn_clouds", "on": self.clouds_on})
             sched = v2host.active()
             if sched is not None:       # (BNE_V2_HOST: the CPU target follows the game's frame time)
                 sched.note_frame(msg.get("frameMs"), msg.get("frameMaxMs"), bool(msg.get("guardHold")))
@@ -11276,6 +11283,13 @@ class Connection:
     def far_loading(self):
         """Is the far field round the active anchor still being built or sent (far_done not owed yet)?"""
         return self.far.dirty or self.far.has_inflight()
+
+    def clouds_flag(self):
+        from cdn import clouds_on
+        self.clouds_check_at = time.monotonic() + 15
+        # (the server's own fetcher: a copy of the switch past its TTL is refreshed in the background, cdn.clouds_on)
+        self.clouds_on = clouds_on(getattr(self.s, "cache_dir", None), getattr(self.s, "net", None))
+        return self.clouds_on
 
     def on_pose(self, msg):
         fast.require(557, "connection_pose")

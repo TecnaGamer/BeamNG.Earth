@@ -50,6 +50,10 @@ per-cell inputs (cip.py) from the tile host; "build" (optional) names the build,
 A build made by other code (cip.code_inputs) is refused by the reader, as with BNE_V2_CIP=on. BNE_V2_CIP (on / off)
 and BNE_V2_CIP_BUILD override it.
 
+"radar" ({"radar": {"clouds": true}}): the volumetric cloud settings (the mod's cloudctl.lua, the engine patch
+cloudctl), sent to the game at its hello and whenever the pose check (every 15 s) sees it change: clouds_on, the copy
+on disk at any age (stale-if-error), refreshed through switch() in the background once past SWITCH_TTL_S.
+
 "dem" / "bngmt": Mapterhorn's z0-12 elevation tiles repacked (dem.MT_CDN_*, the data repo's dem workflow), the release
 the packs were built from; the server's BNGE_DEM_CDN (a release, or "off") overrides it.
 """
@@ -114,6 +118,47 @@ def switch(fetcher, cache_dir):
                 return old
             log.info("cdn: no switch file (%s: %s): off", type(e).__name__, e)
             return {}
+
+
+_clouds = {"lock": threading.Lock(), "thread": None, "next": 0.0}
+CLOUDS_RETRY_S = SWITCH_TTL_S / 6       # (switch()'s backoff base: it has none of its own while no copy exists)
+
+
+def clouds_on(cache_dir, fetcher=None):
+    """The volumetric cloud settings opt-in ({"radar": {"clouds": true}}), read by the companion connection's pose
+    check every 15 s for as long as a session lasts. The copy on disk counts at any age, as switch()'s stale-if-error
+    does for every other switch (a copy past SWITCH_TTL_S read as off turned the clouds back to stock an hour into a
+    session, when the server's start had been the only refresh). With a fetcher, a copy past SWITCH_TTL_S (or none)
+    is refreshed through switch() itself, so through its backoff and lock, in a thread of its own: this caller never
+    waits for the net, and the next check reads what the refresh kept. Missing or malformed: off."""
+    if not cache_dir:
+        return False
+    path = os.path.join(cache_dir, "cdn", "cdn.json")
+    try:
+        stale = time.time() - os.path.getmtime(path) >= SWITCH_TTL_S
+    except OSError:
+        stale = True
+    if stale and fetcher is not None:
+        _refresh_clouds(fetcher, cache_dir)
+    return overturepick.radar_clouds(overturepick.read_switch_file(path))
+
+
+def _refresh_clouds(fetcher, cache_dir):
+    """switch() in a daemon thread, one at a time and at most every CLOUDS_RETRY_S (its backoff then decides whether
+    the net is asked at all)."""
+    def run():
+        try:
+            switch(fetcher, cache_dir)
+        except Exception as e:          # (switch() keeps the copy on disk; the next check tries again)
+            log.info("cdn: the cloud switch's refresh: %s: %s", type(e).__name__, e)
+    with _clouds["lock"]:
+        t, now = _clouds["thread"], time.monotonic()
+        if (t is not None and t.is_alive()) or now < _clouds["next"]:
+            return None
+        _clouds["next"] = now + CLOUDS_RETRY_S
+        t = _clouds["thread"] = threading.Thread(target=run, name="cdn-clouds-switch", daemon=True)
+        t.start()
+        return t
 
 
 AER = "bngaer"
