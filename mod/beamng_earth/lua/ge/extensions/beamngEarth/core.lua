@@ -1303,6 +1303,12 @@ function M._startRoadState()
   end
 end
 
+function M._setCloudCtl(on)
+  M._cloudsEnabled = on
+  local w = rawget(_G, 'beamngEarth_weather')
+  if w and w.setCloudCtl then w.setCloudCtl(on) end
+end
+
 local function onMessage(msg)
   local t = msg.type
   if t == '_connected' then
@@ -1323,6 +1329,7 @@ local function onMessage(msg)
     -- the release this copy of the mod came with (release.lua, written by the packaging: a BeamMP server's copy names
     -- its version, and the app tells the player when it is not its own; none in the dev tree)
     release = M.releaseVersion(),
+      cloudCtl = 1,
       waterguard = sea.GUARD_VERSION,
       terrainFiles = 1, terrainHeld = M._terrainFiles.snapshot(st, M._netq, leaseSession, terrain),
       streamLease = 1, leaseSession = leaseSession, leaseId = leaseId,
@@ -1347,6 +1354,7 @@ local function onMessage(msg)
       readySet = 1 })      -- (it takes a built block near its target: follow.preferReady, 'terrain_ready_set')
     setStatus('Connected to companion server')
   elseif t == '_disconnected' then
+    M._setCloudCtl(false)
     st.roadPatch = nil
     if M._roadstate and not M._roadstate.reset(true) then M._stopRoadState() end
     -- (a generation swap: before its commit it is dropped at the next frame's step; from its commit on it is stepped
@@ -1441,6 +1449,7 @@ local function onMessage(msg)
     -- a new server session: its own gravity message follows the first pose (none with --gravity off)
     local w = rawget(_G, 'beamngEarth_weather')
     if w and w.clearGravity then w.clearGravity() end
+    M._setCloudCtl(msg.clouds == true)
     if M._winter then M._winter.onHello() end   -- (a server without winter: stock grip again after a while)
     st.deshadow = msg.deshadow -- server-side imagery de-shadowing ('lambert' / 'full'; nil = off), shown on the settings page
     st.colormatch = msg.colormatch -- server-side imagery colour-seam removal ('s2'; nil = off), likewise
@@ -1702,6 +1711,8 @@ local function onMessage(msg)
     farfield.onRetex(msg) -- a shown tile's re-rendered texture (--colormatch / --deshadow)
   elseif t == 'catchup' then            -- the server's catch-up boost (a slow frame's context: perfsummary.lua)
     st.catchupOn = msg.on == true
+  elseif t == 'cdn_clouds' then
+    M._setCloudCtl(msg.on == true)
   elseif t == 'weather' then
     -- real weather (server weather.py): applied by the separate beamngEarth_weather extension
     local w = rawget(_G, 'beamngEarth_weather')
@@ -3655,6 +3666,11 @@ end
 local function onExtensionLoaded()
   log('I', 'beamngEarth', 'beamngEarth_core loaded')
   groundcover.enginePatch(false)    -- a flag a crashed game left: stock until our level starts
+  M._setCloudCtl(false)
+  pcall(function()
+    local ctl = '/temp/beamngearth_clouds_ctl'
+    if FS and FS:fileExists(ctl) then FS:removeFile(ctl) end
+  end)
   -- the level select's spawn points: the saved places (levelinfo.lua), from the main menu on
   pcall(places.list)
   pcall(places.syncLevel)

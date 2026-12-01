@@ -12,7 +12,7 @@
 // Only while the BeamNG.Earth level runs (the user, 2026-10-20: the mod effectively off on other maps, where a terrain
 // edited in the World Editor needs its grass updated): the mod creates the flag file temp/beamngearth_gcpatch_on in
 // the game's user folder when its level starts and removes it when it ends (groundcover.lua; lower case: the game's
-// file system writes new names so); a thread here looks for it every FLAG_POLL_MS and writes the byte back and forth.
+// file system writes new names so); a thread here looks for it every BNGE_FLAG_POLL_MS and writes the byte back and forth.
 // Stock until the flag shows up.
 //
 // Nothing on disk is changed. It acts only in the main BeamNG.drive.x64 process (not the CEF helpers,
@@ -34,7 +34,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#define FLAG_POLL_MS 250
+// The cloud settings share the grass level-flag watcher even when the grass patch is off.
+void bnge_cloudctl_init(void);
+void bnge_cloudctl_poll(int on, int level_changed);
+void bnge_cloudctl_no_watcher(void);
 
 #define HANDLER 0x1540350UL /* GroundCover terrain-update handler (vaddr == file offset) */
 #define IMM 0x154037fUL     /* imm8 of `and esi, 0x0E` at 0x154037d (83 e6 0e) */
@@ -111,23 +114,24 @@ static void *watch_flag(void *arg) {
     int on = 0;
     for (;;) {
         int want = access(flag, F_OK) == 0;
-        if (want != on) {
+        if (g_imm && want != on) {
             if (!set_byte(want ? PATCHED : STOCK)) {
                 report_sticky("stopped: mprotect refused%s", NULL);
-                return NULL;
+                g_imm = NULL;
+            } else {
+                report(want ? "applied: grass kept across terrain block moves (BeamNG.Earth level)%s"
+                            : "stock: another level (the grass follows terrain edits)%s", want ? g_how : NULL);
             }
-            on = want;
-            report(on ? "applied: grass kept across terrain block moves (BeamNG.Earth level)%s"
-                      : "stock: another level (the grass follows terrain edits)%s", on ? g_how : NULL);
         }
-        struct timespec ts = {0, FLAG_POLL_MS * 1000000L};
+        bnge_cloudctl_poll(want, want != on);
+        on = want;
+        struct timespec ts = {0, BNGE_FLAG_POLL_MS * 1000000L};
         nanosleep(&ts, NULL);
     }
     return NULL;
 }
 
-__attribute__((constructor)) static void bngearth_gcpatch(void) {
-    if (!bnge_is_main_game()) return;
+static void init_grass(void) {
     if (getenv("BNGEARTH_GCPATCH_OFF")) {
         report_sticky("off (BNGEARTH_GCPATCH_OFF set)%s", NULL);
         return;
@@ -178,11 +182,18 @@ __attribute__((constructor)) static void bngearth_gcpatch(void) {
     if (*imm != STOCK) { report_sticky("not applied: unexpected byte (another build)%s", NULL); return; }
     g_imm = imm;
     g_how = how;
+    report("ready: applied while the BeamNG.Earth level runs%s", how);
+}
+
+__attribute__((constructor)) static void bngearth_gcpatch(void) {
+    if (!bnge_is_main_game()) return;
+    init_grass();
+    bnge_cloudctl_init();
     pthread_t t;
     if (pthread_create(&t, NULL, watch_flag, NULL) != 0) {
-        report_sticky("not applied: no thread for the level flag%s", NULL);
+        if (g_imm) report_sticky("not applied: no thread for the level flag%s", NULL);
+        bnge_cloudctl_no_watcher();
         return;
     }
     pthread_detach(t);
-    report("ready: applied while the BeamNG.Earth level runs%s", how);
 }

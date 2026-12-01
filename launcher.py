@@ -1721,10 +1721,11 @@ def clear_level_flag(user_dir):
     menus and on other maps until the mod next loads and unloads our level."""
     if not user_dir:
         return
-    try:
-        os.remove(os.path.join(user_dir, "temp", "beamngearth_gcpatch_on"))
-    except OSError:
-        pass
+    for name in ("beamngearth_gcpatch_on", "beamngearth_clouds_ctl"):
+        try:
+            os.remove(os.path.join(user_dir, "temp", name))
+        except OSError:
+            pass
 
 
 def watch_game_log(user_dir, since):
@@ -1761,7 +1762,8 @@ def watch_game_log(user_dir, since):
 # that does not apply (a game update it does not recognise: BeamNG 0.40.6 dropped terfast and texkeep unseen, 2026-11-22)
 # is said here as a problem, not left in a file nobody reads; the mod says it in the game too (enginepatches.lua).
 ENGINE_PATCHES = {"gcpatch": "grass kept across terrain block moves", "texkeep": "faster ground texture updates",
-                  "terfast": "faster terrain block swaps", "dtsmooth": "steady game speed"}
+                  "terfast": "faster terrain block swaps", "dtsmooth": "steady game speed",
+                  "cloudctl": "volumetric cloud settings"}
 PATCH_WATCH_S = 600         # s after the game's start the status files are watched (Windows: the attach waits for the game)
 
 
@@ -2832,6 +2834,8 @@ def run(args):
                             restart_times=limiter.times, overture_release=rel)
     server = RestartingServer(start, port, log_path, limiter=limiter)
     beammp = None
+    patch_stop = threading.Event()
+    patch_thread = None
     try:
         row("World server", "starting")
         row("Server log", log_path)
@@ -2887,15 +2891,17 @@ def run(args):
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
                               meanwhile=follow_server if early else None, launch=launch)
             if user_dir and not args.no_gcpatch:
-                # (Linux: the preload library's four; Windows: the launcher's two, attached below)
-                watch_patch_status(user_dir, started_at, ("dtsmooth", "terfast") if IS_WIN else tuple(ENGINE_PATCHES))
+                watch_patch_status(user_dir, started_at,
+                                   ("dtsmooth", "terfast", "cloudctl") if IS_WIN else tuple(ENGINE_PATCHES))
         if IS_WIN and not args.no_gcpatch:
             # the Windows game's engine patches, written into its memory once it runs (enginepatch.py: dtsmooth; off
             # with BNGEARTH_DTSMOOTH_WIN=0 or BNGEARTH_DTSMOOTH_OFF=1)
             try:
                 import enginepatch
-                threading.Thread(target=enginepatch.attach, args=(user_dir,), kwargs={"log": say},
-                                 name="enginepatch", daemon=True).start()
+                patch_thread = threading.Thread(
+                    target=enginepatch.attach, args=(user_dir,),
+                    kwargs={"log": say, "with_cloudctl": True, "stop": patch_stop}, name="enginepatch", daemon=True)
+                patch_thread.start()
             except Exception as e:      # (never in the way of the game)
                 say(f"(engine patches: {e})")
             # ... and terfast (enginepatch_terfast.py: a terrain block swap's cell scans without their divisions;
@@ -2914,6 +2920,9 @@ def run(args):
         if wait_for_game(proc, server):
             row("Game", "closed")
     finally:
+        patch_stop.set()
+        if patch_thread is not None and patch_thread.ident is not None:
+            patch_thread.join()
         if beammp is not None:
             import bmplaunch
             bmplaunch.stop(beammp)

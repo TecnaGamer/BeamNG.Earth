@@ -116,6 +116,21 @@ def switch(fetcher, cache_dir):
             return {}
 
 
+def clouds_on(cache_dir):
+    """Phase A opt-in from the existing cached switch. This reader never fetches the document."""
+    if not cache_dir:
+        return False
+    path = os.path.join(cache_dir, "cdn", "cdn.json")
+    try:
+        if time.time() - os.path.getmtime(path) >= SWITCH_TTL_S:
+            return False
+    except OSError:
+        return False
+    doc = overturepick.read_switch_file(path)
+    radar = doc.get("radar") if doc else None
+    return isinstance(radar, dict) and radar.get("clouds") is True
+
+
 AER = "bngaer"
 
 
