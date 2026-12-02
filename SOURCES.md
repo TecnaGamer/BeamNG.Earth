@@ -38,6 +38,14 @@ For the OpenStreetMap keys read by the server and weekly data builders, see the
 | Overture Maps vector tiles (the bucket behind the CDN) | `overturemaps-extras-us-west-2.s3.us-west-2.amazonaws.com`, `overturemaps-extras-us-west-2.s3.amazonaws.com` | The same tiles, used when the CDN is slower or does not answer. | Only matters while the CDN is down too. | named |
 | Overture Maps file index | `stac.overturemaps.org` | The list of which file holds which part of the world. | The app carries its own copy of the list, which is used instead. | named |
 | OpenStreetMap road details (OSM US Layercake) | `data.openstreetmap.us` | OpenStreetMap's own road tags matched to the roads: lanes, widths, sidewalks, surfaces, speed limits, roads under construction. | Roads keep their width, lane and sidewalk estimates from their class and the land around them. | optional |
+| NVDB Skiltplate, type 96 (Statens vegvesen) | `nvdbapiles.atlas.vegvesen.no` | Surveyed place-name and tunnel-name signs in Norway, opt-in with `BNE_NVDB_SIGNS=on` and direction signs enabled. | Stock road signs. | optional |
+
+For Norwegian name signs, the server asks the official [NVDB read API](https://nvdb-docs.atlas.vegvesen.no/nvdbapil/v4/introduksjon/Oversikt/)
+for type 96 by a zoom-15 bounding box through `netfetch`. The filter selects plain place-name signs (727.1) and
+tunnel-name signs (727.4). It requests EPSG:4326 and includes metadata, properties, geometry and road location,
+then follows the response's `metadata.neste.start` cursor at the same endpoint. Complete cells are cached for
+14 days. The live source is licensed under [NLOD 2.0](https://data.norge.no/nlod/no/2.0). The feature ships
+zero NVDB sign data files, so there are no bundled data SHA-256 values. [NVDB data terms](https://www.nvdb.no/rammer-regelverk/vilkar-og-ansvar/vilkar-for-bruk-av-data/)
 
 ## Terrain heights (elevation)
 
