@@ -320,13 +320,23 @@ def cache_key(game_dir, user_dir):
     return h.hexdigest()[:32]
 
 
-def _profile(user_dir):
-    """The user folder's id in the marker (resolved: links and, on Windows, case and slashes do not matter)."""
-    return hashlib.sha256(_norm_dir(os.path.realpath(user_dir)).encode("utf-8")).hexdigest()[:16]
+def _profile(root):
+    """The user folder's id in the marker: root is the folder resolved once by the caller (os.path.realpath; on
+    Windows, case and slashes do not matter)."""
+    return hashlib.sha256(_norm_dir(root).encode("utf-8")).hexdigest()[:16]
+
+
+def _tree_id(root):
+    """The identity of the tree at root now (its inode / Windows file index), or None."""
+    try:
+        return str(os.stat(root).st_ino)
+    except (OSError, TypeError, ValueError):
+        return None
 
 
 def _marker_entries(backup_dir):
-    """[(profile, key)]: the last successful reset per user folder, oldest first (lines of another format ignored)."""
+    """[(profile, key, tree)]: the last successful reset per user folder, oldest first, with the identity of the tree
+    it was done in (lines of another format ignored)."""
     try:
         got = _read_regular(os.path.join(backup_dir, RESET_MARKER), 64 << 10)
         lines = got[0].decode("utf-8").splitlines() if got else []
@@ -335,22 +345,27 @@ def _marker_entries(backup_dir):
     out = []
     for line in lines:
         f = line.split()
-        if len(f) == 2:
-            out.append((f[0], f[1]))
+        if len(f) == 3:
+            out.append((f[0], f[1], f[2]))
     return out
 
 
-def _marker_done(backup_dir, user_dir, key):
-    """The last reset of this user folder was for key (another build or text since, in this folder: not done)."""
-    return dict(_marker_entries(backup_dir)).get(_profile(user_dir)) == key
+def _marker_done(backup_dir, root, key):
+    """The last reset of this user folder was for key, in the tree at root now (another build or text since in this
+    folder, or another tree put at its path - a restored backup: not done)."""
+    got = {p: (k, t) for p, k, t in _marker_entries(backup_dir)}.get(_profile(root))
+    return got is not None and got == (key, _tree_id(root))
 
 
-def _write_marker(backup_dir, user_dir, key):
-    prof = _profile(user_dir)
-    entries = [e for e in _marker_entries(backup_dir) if e[0] != prof][-(RESET_KEEP - 1):] + [(prof, key)]
+def _write_marker(backup_dir, root, key, tree):
+    """The reset of the tree `tree` (the identity the set-aside opened, refresh_cache) at root recorded for key."""
+    if not tree:
+        return False
+    prof = _profile(root)
+    entries = [e for e in _marker_entries(backup_dir) if e[0] != prof][-(RESET_KEEP - 1):] + [(prof, key, tree)]
     try:
         os.makedirs(backup_dir, exist_ok=True)
-        _write(os.path.join(backup_dir, RESET_MARKER), "".join(f"{p} {k}\n" for p, k in entries))
+        _write(os.path.join(backup_dir, RESET_MARKER), "".join(f"{p} {k} {t}\n" for p, k, t in entries))
     except OSError:
         return False
     return True
@@ -405,23 +420,55 @@ def _absent_or_raise(e, lst):
     raise e
 
 
-class _FdDir:
+def _ident(st):
+    return (st.st_dev, st.st_ino)
+
+
+class _Dir:
+    """The user folder (opened from the path resolved once) and, when present, its temp/shaders: ids holds each
+    level's identity, root first (the marker's tree: Codex r249b P1 #2)."""
+
     def __init__(self):
+        self.ids, self.present = [], False
+
+    def verify(self, root):
+        """The known cache files in temp/shaders now, walked again from root: Refused when the user folder or a
+        level that was opened is another tree now (moved aside and replaced, a link put in), so a set-aside done in
+        one tree never certifies another."""
+        fresh = type(self)()
+        try:
+            fresh.open(root)
+            n = min(len(fresh.ids), len(self.ids))
+            if fresh.ids[:n] != self.ids[:n] or (self.present and not fresh.present):
+                raise Refused("changed while its caches were set aside: left alone")
+            return [x for x in fresh.listdir() if x in CACHE_FILES] if fresh.present else []
+        finally:
+            fresh.close()
+
+
+class _FdDir(_Dir):
+    def __init__(self):
+        super().__init__()
         self.fds = []
 
-    def open(self, user_dir):
-        fd = os.open(user_dir, os.O_RDONLY | os.O_DIRECTORY)        # (the configured folder, resolved once)
+    def open(self, root):
+        flags = os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0)
+        fd = os.open(root, flags)                                   # (the configured folder, resolved once)
         self.fds.append(fd)
+        self.ids.append(_ident(os.fstat(fd)))
         for part in CACHE_DIR.split("/"):
             try:
-                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+                fd = os.open(part, flags | os.O_NOFOLLOW, dir_fd=fd)
             except OSError as e:
-                return _absent_or_raise(e, lambda: os.stat(part, dir_fd=fd, follow_symlinks=False))
+                if _absent_or_raise(e, lambda: os.stat(part, dir_fd=fd, follow_symlinks=False)) is None:
+                    return self
             self.fds.append(fd)
+            self.ids.append(_ident(os.fstat(fd)))
+        self.present = True
         return self
 
     def listdir(self):
-        return os.listdir(self.fds[-1])
+        return os.listdir(self.fds[-1]) if self.present else []
 
     def lstat(self, name):
         return os.stat(name, dir_fd=self.fds[-1], follow_symlinks=False)
@@ -460,12 +507,13 @@ def _unpin(h):
     ctypes.WinDLL("kernel32").CloseHandle(h)
 
 
-class _PathDir:
+class _PathDir(_Dir):
     def __init__(self):
-        self.handles, self.ids, self.path = [], [], None
+        super().__init__()
+        self.handles, self.paths, self.path = [], [], None
 
-    def open(self, user_dir):
-        p = os.path.realpath(user_dir)                              # (the configured folder, resolved once)
+    def open(self, root):
+        p = root                                                    # (the configured folder, resolved once)
         chain = [p]
         for part in CACHE_DIR.split("/"):
             p = os.path.join(p, part)
@@ -477,22 +525,30 @@ class _PathDir:
                     self.handles.append(h)
                 st = os.lstat(p)                                   # (after pinning: it stays what is seen)
             except OSError as e:
-                return _absent_or_raise(e, lambda: os.lstat(p))
+                if k == 0:                  # (the user folder itself: not there is not "no caches")
+                    raise
+                if _absent_or_raise(e, lambda: os.lstat(p)) is None:
+                    return self
             if k and _is_link(st):
                 raise Refused("a link or junction: left alone")
             if not stat.S_ISDIR(st.st_mode):
-                return None
-            self.ids.append((p, st.st_dev, st.st_ino))
-        self.path = p
+                if k:
+                    return self
+                raise NotADirectoryError(errno.ENOTDIR, "not a folder", p)
+            self.ids.append(_ident(st))
+            self.paths.append(p)
+        self.path, self.present = p, True
         return self
 
     def _same(self):
-        for p, dev, ino in self.ids:
+        for p, want in zip(self.paths, self.ids):
             st = os.lstat(p)
-            if _is_link(st) or (st.st_dev, st.st_ino) != (dev, ino):
+            if (_is_link(st) and p != self.paths[0]) or _ident(st) != want:
                 raise Refused("changed while its caches were set aside: left alone")
 
     def listdir(self):
+        if not self.present:
+            return []
         self._same()
         return os.listdir(self.path)
 
@@ -509,13 +565,12 @@ class _PathDir:
         self.handles = []
 
 
-def _open_cache_dir(user_dir):
-    """temp/shaders, opened safely (see above): a _FdDir / _PathDir, or None when it is not there."""
+def _open_cache_dir(root):
+    """The user folder at root (resolved once by the caller) and its temp/shaders, opened safely (see above): a
+    _FdDir / _PathDir (present False when temp/shaders is not there)."""
     d = _FdDir() if _fd_ok() else _PathDir()
     try:
-        if d.open(user_dir) is None:
-            d.close()
-            return None
+        d.open(root)
     except BaseException:
         d.close()
         raise
@@ -553,10 +608,8 @@ def _check(d, name):
 def cache_files(user_dir):
     """The known cache files the game has in temp/shaders now (names, sorted; links and other entries left out)."""
     try:
-        d = _open_cache_dir(user_dir)
+        d = _open_cache_dir(os.path.realpath(user_dir))
     except (OSError, Refused):
-        return []
-    if d is None:
         return []
     try:
         return sorted(n for n in d.listdir() if n in CACHE_FILES and _check(d, n) is None)
@@ -579,17 +632,22 @@ def refresh_cache(user_dir, running=None):
     after the folder's listing and checks and again right before each rename (Codex r249b): a game seen stops the
     renames, the rest reported as (name, RUNNING); after the last rename it is asked once more and the folder listed
     again: a known cache file there (a game that started, wrote it and exited between two answers) is reported."""
-    moved, failed = [], []
     if not user_dir:
-        return moved, failed
+        return [], []
+    return _refresh(os.path.realpath(user_dir), running)[:2]
+
+
+def _refresh(root, running):
+    """refresh_cache for the user folder resolved once (root): (moved, failed, tree), tree the identity of the user
+    folder the set-aside opened, walked and verified (the marker's), None when it could not be opened."""
+    moved, failed = [], []
     try:
-        d = _open_cache_dir(user_dir)
+        d = _open_cache_dir(root)
     except Refused as e:
-        return moved, [(CACHE_DIR, str(e))]
+        return moved, [(CACHE_DIR, str(e))], None
     except OSError as e:                # (not readable: not "no caches"; only a folder confirmed absent is)
-        return moved, [(CACHE_DIR, _err(e))]
-    if d is None:
-        return moved, failed
+        return moved, [(CACHE_DIR, _err(e))], None
+    tree = str(d.ids[0][1])
 
     def alive():
         return running is not None and running() is not False
@@ -608,7 +666,7 @@ def refresh_cache(user_dir, running=None):
         for k, name in enumerate(todo):
             if alive():                 # (right before each rename: a game started meanwhile keeps the rest)
                 failed += [(n, RUNNING) for n in todo[k:]]
-                return moved, failed
+                return moved, failed, tree
             why = _check(d, name)
             if why == "gone":
                 continue
@@ -622,9 +680,10 @@ def refresh_cache(user_dir, running=None):
                 failed.append((name, _err(e)))
         if alive():
             failed.append((CACHE_DIR, RUNNING))
-            return moved, failed
-        # after the last answer: listed again (a cache written back between two closed answers is not certified)
-        for name in sorted(n for n in d.listdir() if n in CACHE_FILES):
+            return moved, failed, tree
+        # after the last answer: walked again from root and listed (a cache written back between two closed
+        # answers is not certified, nor a tree other than the one set aside: Codex r249b)
+        for name in sorted(d.verify(root)):
             if name not in [n for n, _ in failed]:
                 failed.append((name, WRITTEN))
     except Refused as e:
@@ -633,7 +692,7 @@ def refresh_cache(user_dir, running=None):
         failed.append((CACHE_DIR, _err(e)))
     finally:
         d.close()
-    return moved, failed
+    return moved, failed, tree
 
 
 def _running(game_running, still_running):
@@ -654,18 +713,19 @@ def reset_cache(game_dir, user_dir, backup_dir, game_running=False, still_runnin
     out = {"state": "none", "moved": [], "failed": []}
     if not user_dir or not backup_dir:
         return out
-    key = cache_key(game_dir, user_dir)
-    if _marker_done(backup_dir, user_dir, key):
+    root = os.path.realpath(user_dir)       # (resolved once: the key, the scan, the renames and the marker)
+    key = cache_key(game_dir, root)
+    if _marker_done(backup_dir, root, key):
         out["state"] = "done"
         return out
-    moved, failed = refresh_cache(user_dir, running=lambda: _running(game_running, still_running))
+    moved, failed, tree = _refresh(root, lambda: _running(game_running, still_running))
     out["moved"] = moved
     out["failed"] = [f for f in failed if f[1] != RUNNING]
     if out["failed"]:
         out["state"] = "failed"
     elif failed:
         out["state"] = "running"
-    elif not _write_marker(backup_dir, user_dir, key):
+    elif not _write_marker(backup_dir, root, key, tree):
         out["state"] = "failed"
     else:
         out["state"] = "reset"

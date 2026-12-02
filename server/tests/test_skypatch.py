@@ -275,8 +275,8 @@ class LinkTest(CacheFixture, unittest.TestCase):
                         mock.patch.object(skypatch, "_fd_ok", return_value=fd_mode):
                     moved, failed = skypatch.refresh_cache(self.user)
                 self.untouched(out)
-                if fd_mode:     # (bound to the folder that was opened: renamed there)
-                    self.assertEqual((sorted(moved), failed), (sorted(self.ALL), []))
+                if fd_mode:     # (bound to the folder that was opened: renamed there; the swap seen, not certified)
+                    self.assertEqual((sorted(moved), [n for n, _ in failed]), (sorted(self.ALL), ["temp/shaders"]))
                     self.assertTrue(os.path.isfile(os.path.join(shaders + ".moved", "shaders.db.bnge-old")))
                 else:           # (pinned on Windows; elsewhere the change is seen before the rename: stopped)
                     self.assertEqual((moved, [n for n, _ in failed]), ([], ["temp/shaders"]))
@@ -339,6 +339,94 @@ class LinkTest(CacheFixture, unittest.TestCase):
         with open(victim) as fh:
             self.assertEqual(fh.read(), "precious")
 
+
+
+class TreeIdentityTest(CacheFixture, unittest.TestCase):
+    """Codex r249b P1 #2: the scan, the renames and the marker are bound to one user tree: the folder resolved once,
+    the marker naming the tree that was scanned (its identity kept in the marker), and a shaders folder moved aside
+    and replaced during the set-aside never certified."""
+
+    def marker(self):
+        return os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER))
+
+    def state(self, user):
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, user, cache=cache)
+        return cache
+
+    def other_tree(self, name):
+        other = os.path.join(self._d.name, name)
+        os.makedirs(os.path.join(other, "temp", "shaders"))
+        for n in self.ALL:
+            with open(os.path.join(other, "temp", "shaders", n), "w") as fh:
+                fh.write("stale " + name)
+        return other
+
+    def test_shaders_replaced_during_the_scan_not_certified(self):
+        real = os.listdir
+        shaders = self.shaders
+        done = []
+
+        def listdir(p="."):
+            names = real(p)
+            if not done:                        # (moved aside, a new folder with stale caches in its place)
+                done.append(1)
+                os.rename(shaders, shaders + ".moved")
+                os.makedirs(shaders)
+                for n in self.ALL:
+                    with open(os.path.join(shaders, n), "w") as fh:
+                        fh.write("stale")
+            return names
+
+        for fd_mode in (True, False):
+            with self.subTest(fd_mode=fd_mode):
+                done.clear()
+                if self.marker():
+                    os.remove(os.path.join(self.bak, skypatch.RESET_MARKER))
+                with mock.patch.object(skypatch.os, "listdir", side_effect=listdir), \
+                        mock.patch.object(skypatch, "_fd_ok", return_value=fd_mode):
+                    cache = self.state(self.user)
+                self.assertNotEqual(cache["state"], "reset")
+                self.assertFalse(self.marker())
+                import shutil
+                shutil.rmtree(shaders + ".moved", ignore_errors=True)
+
+    @unittest.skipIf(os.name != "posix", "symlinks")
+    def test_root_alias_repointed_during_the_scan(self):
+        a, b = self.user, self.other_tree("userB")
+        link = os.path.join(self._d.name, "userlink")
+        os.symlink(a, link)
+        real = os.listdir
+        done = []
+
+        def listdir(p="."):
+            names = real(p)
+            if not done:                        # (the configured folder now names another tree)
+                done.append(1)
+                os.remove(link)
+                os.symlink(b, link)
+            return names
+
+        with mock.patch.object(skypatch.os, "listdir", side_effect=listdir):
+            self.state(link)
+        cache = self.state(link)                # (tree B was never set aside: not "done")
+        self.assertEqual(cache["state"], "reset")
+        self.assertEqual(len(cache["moved"]), len(self.ALL))
+
+    def test_missing_user_folder_not_certified(self):
+        for fd_mode in (True, False):
+            with self.subTest(fd_mode=fd_mode), mock.patch.object(skypatch, "_fd_ok", return_value=fd_mode):
+                cache = self.state(os.path.join(self._d.name, "nowhere"))
+                self.assertEqual(cache["state"], "failed")
+                self.assertFalse(self.marker())
+
+    def test_user_folder_replaced_after_a_reset(self):
+        self.assertEqual(self.state(self.user)["state"], "reset")
+        os.rename(self.user, self.user + ".old")
+        self.other_tree("user")                 # (a restored backup: the same path, another tree, stale caches)
+        cache = self.state(self.user)
+        self.assertEqual(cache["state"], "reset")
+        self.assertEqual(len(cache["moved"]), len(self.ALL))
 
 class ScanErrorTest(CacheFixture, unittest.TestCase):
     """Codex r249a P1: a listing or stat that fails is not "no caches": reported, the reset left pending (no
