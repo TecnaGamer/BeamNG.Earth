@@ -766,11 +766,22 @@ def game_install_dir():
             return windows_game_dir()
         except Exception:
             return None
+    found = None
     for lib in install._steam_roots():
         d = os.path.join(lib, "steamapps", "common", "BeamNG.drive")
-        if os.path.isdir(os.path.join(d, "shaders")):
-            return d
-    return None
+        if gameinstall.valid_root(d, False) or gameinstall.valid_root(d, True):
+            return d                    # (a library with the game itself first: a leftover shaders/ does not win)
+        if found is None and os.path.isdir(os.path.join(d, "shaders")):
+            found = d
+    return found
+
+
+def sky_game_dir(launch):
+    """The copy skypatch patches: the one this start resolved (resolve_launch), else game_install_dir() (the Windows
+    build under Proton, nothing found)."""
+    if launch is not None and launch.install:
+        return launch.install.root
+    return game_install_dir()
 
 
 def linux_game_exe():
@@ -2823,7 +2834,7 @@ def run(args):
         # the sky's haze from above the atmosphere (the 3D map from orbit; skypatch.py): from the game's own shader
         try:
             import skypatch
-            gdir, cache = game_install_dir(), {}
+            gdir, cache = sky_game_dir(launch), {}       # (the copy this start runs: Codex r249a)
             # the game's shader caches (every graphics API) set aside once per patched sky, never while it runs (a
             # stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249); `running` is from
             # before the copy's question and the mod install, so the game is asked about again right before the

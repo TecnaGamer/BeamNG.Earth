@@ -513,6 +513,69 @@ class BoundedReadTest(CacheFixture, unittest.TestCase):
         self.assertIsNone(skypatch._read_regular(self._d.name, 100))     # (a folder: not read)
 
 
+class PatchFailureTest(CacheFixture, unittest.TestCase):
+    """Codex r249a P2: a failed skyLutSkyP.hlsl write is 'failed' (no cache reset, no marker certifying it), and the
+    launcher patches the copy of the game it starts."""
+
+    SKY_SRC = "float4 main(Conn In) : SV_Target\n{\n    " + skypatch.SKY_OLD + "\n    return 0;\n}\n"
+
+    def sky_fails(self, unpatched_volume):
+        if unpatched_volume:
+            with open(os.path.join(self.game, *skypatch.SHADER.split("/")), "w") as fh:
+                fh.write(SHADER)
+        sky = os.path.join(self.game, *skypatch.SKY.split("/"))
+        with open(sky, "w") as fh:
+            fh.write(self.SKY_SRC)
+        real = skypatch._write
+
+        def write(path, text):
+            if os.path.basename(path) == os.path.basename(sky):
+                raise PermissionError(13, "Permission denied", path)
+            return real(path, text)
+
+        cache = {}
+        with mock.patch.object(skypatch, "_write", side_effect=write):
+            state = skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        return state, cache
+
+    def test_sky_write_failure_already_patched_volume(self):
+        state, cache = self.sky_fails(False)
+        self.assertEqual(state, "failed")
+        self.assertEqual(cache, {})
+        self.assertEqual(self.names(), sorted(self.ALL))
+        self.assertFalse(os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER)))
+
+    def test_sky_write_failure_fresh_patch(self):
+        state, cache = self.sky_fails(True)
+        self.assertEqual(state, "failed")
+        self.assertEqual(self.names(), sorted(self.ALL))
+        self.assertFalse(os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER)))
+
+    def test_launcher_patches_the_resolved_copy(self):
+        import gameinstall
+        import launcher
+        inst = gameinstall.Install(self.game, "steam", "steam")
+        launch = gameinstall.Launch(inst, "native", None, "auto", "direct", None)
+        with mock.patch.object(launcher, "game_install_dir", return_value="/elsewhere"):
+            self.assertEqual(launcher.sky_game_dir(launch), self.game)
+            self.assertEqual(launcher.sky_game_dir(launch._replace(install=None)), "/elsewhere")
+            self.assertEqual(launcher.sky_game_dir(None), "/elsewhere")
+
+    def test_linux_discovery_prefers_a_library_with_the_game(self):
+        import install
+        import launcher
+        libs = [os.path.join(self._d.name, n) for n in ("lib1", "lib2")]
+        for lib in libs:
+            os.makedirs(os.path.join(lib, "steamapps", "common", "BeamNG.drive", "shaders"))
+        exe = os.path.join(libs[1], "steamapps", "common", "BeamNG.drive", launcher.GAME_EXE_LINUX)
+        os.makedirs(os.path.dirname(exe))
+        open(exe, "w").close()
+        with mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None), \
+                mock.patch.object(launcher.os, "name", "posix"), \
+                mock.patch.object(install, "_steam_roots", return_value=libs):
+            self.assertEqual(launcher.game_install_dir(), os.path.dirname(os.path.dirname(exe)))
+
+
 class SkyColourTest(unittest.TestCase):
     """skyLutSkyP.hlsl: the sky's colour from the camera's own place on the planet (curved world far from the
     origin), patched, upgraded on an already patched game, backed up and restored."""

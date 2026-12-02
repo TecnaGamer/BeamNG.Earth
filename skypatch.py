@@ -583,7 +583,7 @@ def cache_line(cache):
 def apply(game_dir, mod_dir, backup_dir, user_dir=None, game_running=False, cache=None, still_running=None):
     """Patch the game's shader in place (its original kept in backup_dir) and set our mod's flag: 'patched',
     'current' (patched already), 'skipped' (no game folder or file, or code we do not know: the flag removed) or
-    'failed' (the game's folder not writable: the flag removed). With the shader patched, the game's shader caches
+    'failed' (the game's folder not writable, a shader write failed: no cache reset then). With the shader patched, the game's shader caches
     are set aside once (reset_cache; not while game_running or still_running() says so); its outcome goes into the
     dict cache. (The shader files are written while a game runs too: each a whole-file os.replace, so the game reads
     the old text or the new; the caches wait for a start with the game closed.)"""
@@ -612,11 +612,11 @@ def _apply(game_dir, mod_dir, backup_dir):
     if unpatched(text) is not None:
         if _mark_main(game_dir, True) == "failed":
             return "failed"
-        if _sky_file(game_dir, backup_dir, True) == "patched":      # (a new key: the caches set aside again)
-            _flag(mod_dir, True)
-            return "patched"
-        _flag(mod_dir, True)
-        return "current"
+        sky = _sky_file(game_dir, backup_dir, True)
+        _flag(mod_dir, True)                                        # (the camera volume is patched either way)
+        if sky == "failed":                     # (reported, no cache reset certifying it: tried again next start)
+            return "failed"
+        return "patched" if sky == "patched" else "current"         # (patched: a new key, the caches set aside)
     new = patched(text)
     if new is None:
         _flag(mod_dir, False)
@@ -631,9 +631,9 @@ def _apply(game_dir, mod_dir, backup_dir):
         return "failed"
     if _mark_main(game_dir, True) == "failed":
         return "failed"
-    _sky_file(game_dir, backup_dir, True)
+    sky = _sky_file(game_dir, backup_dir, True)
     _flag(mod_dir, True)
-    return "patched"
+    return "failed" if sky == "failed" else "patched"
 
 
 def _mark_main(game_dir, on):
