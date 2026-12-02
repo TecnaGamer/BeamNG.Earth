@@ -403,6 +403,58 @@ class ScanErrorTest(CacheFixture, unittest.TestCase):
         self.assertTrue(self.marker())
 
 
+class RunningTest(CacheFixture, unittest.TestCase):
+    """Codex r249a P1: the launcher's game check is old by the time the caches are touched (a prompt, the mod
+    install in between): asked again right before the renames (an unknown answer, a failed process query, defers)
+    and again before the marker (a game started meanwhile may write its stale cache back: retried)."""
+
+    def marker(self):
+        return os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER))
+
+    def run_apply(self, answers):
+        calls = iter(answers)
+        cache = {}
+        state = skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache,
+                               still_running=lambda: next(calls))
+        return state, cache
+
+    def test_started_before_the_renames_defers(self):
+        for answer in (True, None):         # (None: the process query failed: not "closed")
+            with self.subTest(answer=answer):
+                state, cache = self.run_apply([answer])
+                self.assertEqual(cache["state"], "running")
+                self.assertEqual(self.names(), sorted(self.ALL))
+                self.assertFalse(self.marker())
+
+    def test_started_during_the_renames_no_marker(self):
+        state, cache = self.run_apply([False, True])
+        self.assertEqual(cache["state"], "running")
+        self.assertEqual(sorted(cache["moved"]), sorted(self.ALL))
+        self.assertFalse(self.marker())
+        self.fill("stale")                  # (the game wrote its cache back at exit: the next start sets it aside)
+        state, cache = self.run_apply([False, False])
+        self.assertEqual(cache["state"], "reset")
+        self.assertTrue(self.marker())
+
+    def test_closed_throughout_resets(self):
+        state, cache = self.run_apply([False, False])
+        self.assertEqual(cache["state"], "reset")
+        self.assertTrue(self.marker())
+
+    def test_running_at_start_patches_then_resets_next_closed_start(self):
+        """The shader write while the game runs is a whole-file os.replace (the game reads the old or the new text);
+        the caches wait for a closed start."""
+        with open(os.path.join(self.game, *skypatch.SHADER.split("/")), "w") as fh:
+            fh.write(SHADER)
+        cache = {}
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, game_running=True, cache=cache),
+                         "patched")
+        self.assertEqual((cache["state"], self.names()), ("running", sorted(self.ALL)))
+        cache = {}
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache), "current")
+        self.assertEqual(cache["state"], "reset")
+
+
 class SkyColourTest(unittest.TestCase):
     """skyLutSkyP.hlsl: the sky's colour from the camera's own place on the planet (curved world far from the
     origin), patched, upgraded on an already patched game, backed up and restored."""

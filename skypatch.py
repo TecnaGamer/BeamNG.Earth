@@ -485,10 +485,20 @@ def refresh_cache(user_dir):
     return moved, failed
 
 
-def reset_cache(game_dir, user_dir, backup_dir, game_running=False):
+def _running(game_running, still_running):
+    """The game counts as running when the caller said so, or when still_running() (asked now) says True or cannot
+    tell (None: a failed process query is not "closed")."""
+    return bool(game_running) or (still_running is not None and still_running() is not False)
+
+
+def reset_cache(game_dir, user_dir, backup_dir, game_running=False, still_running=None):
     """The caches of every graphics API set aside once per patched sky (cache_key), only while the game is not
     running; the marker written only when every cache file there was moved, so a failure is tried again at the next
-    start. {'state': 'done' | 'reset' | 'failed' | 'running' | 'none', 'moved': [...], 'failed': [(name, error)]}."""
+    start. still_running (a callable: True / False / None for unknown) is asked right before the renames (the
+    caller's game_running is from before its prompts and the mod install) and again before the marker: a game started
+    meanwhile may still write its old cache back, so the set-aside is done again at the next start (a game started
+    after that reads the patched shaders with no cache). {'state': 'done' | 'reset' | 'failed' | 'running' | 'none',
+    'moved': [...], 'failed': [(name, error)]}."""
     out = {"state": "none", "moved": [], "failed": []}
     if not user_dir or not backup_dir:
         return out
@@ -496,11 +506,15 @@ def reset_cache(game_dir, user_dir, backup_dir, game_running=False):
     if key in _marker_keys(backup_dir):
         out["state"] = "done"
         return out
-    if game_running:
+    if _running(game_running, still_running):
         out["state"] = "running"
         return out
     out["moved"], out["failed"] = refresh_cache(user_dir)
-    if out["failed"] or not _write_marker(backup_dir, key):
+    if out["failed"]:
+        out["state"] = "failed"
+    elif _running(False, still_running):
+        out["state"] = "running"
+    elif not _write_marker(backup_dir, key):
         out["state"] = "failed"
     else:
         out["state"] = "reset"
@@ -523,14 +537,16 @@ def cache_line(cache):
     return ""
 
 
-def apply(game_dir, mod_dir, backup_dir, user_dir=None, game_running=False, cache=None):
+def apply(game_dir, mod_dir, backup_dir, user_dir=None, game_running=False, cache=None, still_running=None):
     """Patch the game's shader in place (its original kept in backup_dir) and set our mod's flag: 'patched',
     'current' (patched already), 'skipped' (no game folder or file, or code we do not know: the flag removed) or
     'failed' (the game's folder not writable: the flag removed). With the shader patched, the game's shader caches
-    are set aside once (reset_cache; not while game_running); its outcome goes into the dict cache."""
+    are set aside once (reset_cache; not while game_running or still_running() says so); its outcome goes into the
+    dict cache. (The shader files are written while a game runs too: each a whole-file os.replace, so the game reads
+    the old text or the new; the caches wait for a start with the game closed.)"""
     state = _apply(game_dir, mod_dir, backup_dir)
     if state in ("patched", "current"):
-        out = reset_cache(game_dir, user_dir, backup_dir, game_running)
+        out = reset_cache(game_dir, user_dir, backup_dir, game_running, still_running)
         if cache is not None:
             cache.update(out)
     return state
@@ -594,7 +610,7 @@ def _mark_main(game_dir, on):
     return "done"
 
 
-def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running=False):
+def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running=False, still_running=None):
     """The game's original shader back (the two lines undone) and our flag removed: 'restored', 'original' (not
     patched) or 'failed'. The caches built from the patched shaders set aside (not while game_running) and the
     once-per-patch marker reset, so a later patch sets them aside again."""
@@ -611,17 +627,17 @@ def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running
         old = unpatched(text)
         if old is None:
             if sky == "patched":
-                _undone(user_dir, backup_dir, game_running)
+                _undone(user_dir, backup_dir, game_running, still_running)
                 return "restored"
             return "original"
         _write(src, old)
     except (OSError, TypeError, UnicodeDecodeError):
         return "failed"
-    _undone(user_dir, backup_dir, game_running)
+    _undone(user_dir, backup_dir, game_running, still_running)
     return "restored"
 
 
-def _undone(user_dir, backup_dir, game_running):
+def _undone(user_dir, backup_dir, game_running, still_running=None):
     _clear_marker(backup_dir)
-    if not game_running:
+    if not _running(game_running, still_running):
         refresh_cache(user_dir)

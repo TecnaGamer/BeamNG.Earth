@@ -2825,10 +2825,12 @@ def run(args):
             import skypatch
             gdir, cache = game_install_dir(), {}
             # the game's shader caches (every graphics API) set aside once per patched sky, never while it runs (a
-            # stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249)
+            # stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249); `running` is from
+            # before the copy's question and the mod install, so the game is asked about again right before the
+            # renames and before the marker (game_alive: None when the process query failed, which defers)
             sky = skypatch.apply(gdir, os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
                                  os.path.join(apppaths.data_dir(), "skypatch"), user_dir, game_running=running,
-                                 cache=cache)
+                                 cache=cache, still_running=game_alive)
             if sky == "patched":
                 row("Sky", "the view from orbit fixed (two lines of the game's sky shader; original kept)")
             if skypatch.cache_line(cache):
