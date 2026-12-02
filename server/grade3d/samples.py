@@ -179,25 +179,31 @@ def shared_ground(network, sm):
     junctions should not be fixed separatedly we should expand junction ground road grading, up to a distance variable
     depending on grade and movement on the ground connection node").
 
-    Two roads the map joins leave their node side by side: for as long as the line of one lies within the built half
-    width of the other, the two are on one ground, which holds one height at a place. Each sample of one there (a),
-    with the other's line where it is nearest: between that path's samples j and j + 1 at t of the way, d m from a.
+    Two roads the map joins leave their node side by side: for as long as their travel lanes overlap (their lines
+    nearer than their two lanes' half widths, Member.lane), the two are on one pavement, which holds one height at a
+    place. Each sample of one there (a), with the other's line where it is nearest: between that path's samples j and
+    j + 1 at t of the way, d m from a. By their lanes and not by the widths they are built to (Member.half, core): a
+    slip road's graded core is 16 m wide at Boston's Storrow Drive for 2.4 m of lanes, and the trunk at the foot of
+    its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it, the bridges it climbs to 0.6 g steeper.
     Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
-    is the row's last): two roads merely passing near each other are not one junction. Which of them hold (not where
-    one passes over the other) is the problem's (problem.pose)."""
+    is the row's last): two roads merely passing near each other are not one junction. And on the ground all the way
+    into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two decks
+    meeting at one node at Prague, their ground approaches side by side 35 m before it, were held to each other at
+    their abutments). Which of them hold (not where one passes over the other) is the problem's (problem.pose)."""
     from scipy.spatial import cKDTree
     if len(sm.s) < 2 or not sm.joins:
         return []
     pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
-    half = np.array([float(m.lane) for m in network.members])[sm.member]
-    pr = cKDTree(sm.xy).query_pairs(float(half.max()) + float(sm.h.max()), output_type="ndarray")
+    lane = np.array([float(m.lane) for m in network.members])[sm.member]
+    ground = np.array([m.kind == "ground" for m in network.members])[sm.member]
+    pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + float(sm.h.max()), output_type="ndarray")
     if not len(pr):
         return []
     pr = np.r_[pr, pr[:, ::-1]]
     a, b = pr[:, 0], pr[:, 1]
-    ok = pid[a] != pid[b]
+    ok = (pid[a] != pid[b]) & ground[a] & ground[b]
     a, b = a[ok], b[ok]
-    ok = _to_line(sm, pid, a, b) <= half[b]
+    ok = _to_line(sm, pid, a, b) < lane[a] + lane[b]
     a, b = a[ok], b[ok]
     if not len(a):
         return []

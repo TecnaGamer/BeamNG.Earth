@@ -7887,9 +7887,11 @@ def _lane_pick(px, py, segs, lift):
     keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the winner's level; a road at another gives way)
     P, z, S, deep, hs, rs = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep]
     # (each road's own line keeps its solved height: a road's weight is its depth in its core over its distance from
-    # its line, so on a road's line the others weigh nothing, and at a core's edge that road does. By depth alone a
-    # road's line lay between its height and its neighbour's: a slip road forking 4.8 m from a trench at Bologna had
-    # its centre line 0.23 m under its solved height, back on it where the trench's core ended, #230)
+    # its line, so on a road's line the others weigh nothing, and at a core's edge that road does; between two lines
+    # the ground leans straight from the one to the other (by the square of the distance it was level across each
+    # line and 2.6 times as steep half way). By depth alone a road's line lay between its height and its neighbour's:
+    # a slip road forking 4.8 m from a trench at Bologna had its centre line 0.23 m under its solved height, back on
+    # it where the trench's core ended, #230)
     w = np.maximum(deep, 1e-6) / (np.maximum(hs - deep, 0.0) + LANE_LINE_M)
     num = np.bincount(P, weights=w * z, minlength=len(px))
     den = np.bincount(P, weights=w, minlength=len(px))

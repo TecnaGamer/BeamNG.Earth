@@ -407,8 +407,8 @@ def test_a_road_leaving_a_junction_is_on_its_ground_as_far_as_the_two_lie_side_b
     # (#230, the user: "road leading to junctions should not be fixed separatedly we should expand junction ground road
     # grading, up to a distance variable depending on grade and movement on the ground connection node". The slip road's
     # own terrain climbs 2.4 % from the node; solved alone it lay 0.39 m over the motorway 3.9 m from its line, the one
-    # ground between them leaning 10 %. Its line within the motorway's built width, it leaves that road's ground no
-    # faster than the junction's grade times its distance from it, the faster road standing where it is)
+    # pavement between them leaning 10 %. While their travel lanes overlap it leaves that road's pavement no faster
+    # than the junction's grade times its distance from it, the faster road standing where it is)
     net, sm, _lw, pr, sol, got = _run(_slip_road(), _hillside)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     _held(got)
@@ -431,6 +431,37 @@ def test_only_roads_on_the_ground_are_a_junction_s_ground():
     assert "ground" not in {w for w, _k in pr.why}
 
 
+def _ground_rows(pr):
+    return [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "ground"]
+
+
+def test_the_junction_s_ground_ends_where_the_travel_lanes_part_whatever_width_the_roads_are_built_to():
+    # (Boston's Storrow Drive: a slip road's graded core mapped 16 m wide for 2.4 m of lanes; the trunk at the foot of
+    # its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it by their built widths)
+    ms = [m._replace(half=16.0, core=16.0, lane=2.4) for m in _slip_road()]
+    _net, _sm, _lw, pr = _pose(ms, _hillside)
+    rows = _ground_rows(pr)
+    assert rows
+    assert max(c[5] for c in rows) < problem.JUNCTION_GRADE * 4.8
+
+
+def _twin_approaches(kind):
+    """Two roads side by side 4 m apart, each over a 40 m part of kind, into one node at (0, 0), and a road on."""
+    return [_m("a", _line(-200, 2, -40, 2, 41)), _m("a2", _line(-40, 2, 0, 0, 11), kind, level=float(kind == "deck")),
+            _m("b", _line(-200, -2, -40, -2, 41)), _m("b2", _line(-40, -2, 0, 0, 11), kind, level=float(kind == "deck")),
+            _m("on", _line(0, 0, 200, 0, 51))]
+
+
+def test_the_ground_past_a_deck_is_not_its_node_s_ground():
+    # (Prague: two decks meeting at one node, their ground approaches side by side 35 m before it, held to each other
+    # at their abutments: the decks' ends 0.2 m apart there, each bridge 1.3 g steeper onto its deck)
+    _net, _sm, _lw, pr = _pose(_twin_approaches("deck"))
+    assert not _ground_rows(pr)
+    _net, sm, _lw, pr = _pose(_twin_approaches("ground"))
+    xs = [float(sm.xy[sm.of(c[0])][c[1]][0]) for c in _ground_rows(pr)]
+    assert xs and min(xs) < -150.0                  # (on the ground all the way to the node, they are)
+
+
 def test_the_junction_s_ground_is_a_cost_and_never_a_contradiction():
     # (held 5 m over the road by its clearance and "near" it at once: the clearance holds, the rest is earth moved)
     ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
@@ -442,3 +473,20 @@ def test_the_junction_s_ground_is_a_cost_and_never_a_contradiction():
     sol = solve.solve(pr)
     assert sol.diagnostics["status"] == "Solved", sol.diagnostics
     _held(solve.measure(pr, sol.z))
+
+
+def test_a_block_holds_the_junction_s_ground_of_the_samples_it_has():
+    # (a "near" coupling reads the other path's sample and the next: a block takes it where it has both)
+    _net, sm, _lw, pr, whole, _got = _run(_slip_road(), _hillside)
+    bl = solve.blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0)
+    near = [c for b in bl for c in b.couplings if c[4] == "near"]
+    assert near and all(len(c) == 8 for c in near)
+    for b in bl:
+        for pa, ia, pb, jb, kind, *_r in b.couplings:
+            if kind == "near":
+                assert jb + (_r[2] > 0) <= b.runs[pb][2] - b.runs[pb][1]
+    sol = solve.solve_blocks(pr, sm, block_m=150.0, ramp_m=20.0, margin_m=40.0, workers=1)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    slip = sm.of(1)
+    d = sm.xy[slip][:, 1]
+    assert np.abs(sol.z[slip] - whole.z[slip])[(d > 0.5) & (d <= 4.0)].max() < 0.05

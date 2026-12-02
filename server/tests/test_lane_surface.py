@@ -50,6 +50,12 @@ def test_overlapping_carriageways_at_one_level_go_from_one_surface_to_the_other_
     assert np.allclose(share, 1.0)
     assert np.isclose(z[np.argmin(abs(y - 2.0))], 10.5)
     assert np.abs(np.diff(z)).max() < 0.05          # (no ledge anywhere across)
+    # (each road's own line keeps its solved height, #230: by its depth in its core alone a road's line lay between
+    # its height and its neighbour's, 0.17 m off here; a slip road forking from a trench at Bologna 0.23 m off)
+    assert np.isclose(z[np.argmin(abs(y - 0.0))], 10.0, atol=0.01)
+    assert np.isclose(z[np.argmin(abs(y - 4.0))], 11.0, atol=0.01)
+    between = (y > 0.05) & (y < 3.95)               # (and between the two lines it leans from the one to the other)
+    assert (np.diff(z[between]) > 0).all()
 
 
 def test_where_two_levels_overlap_the_point_is_the_road_s_it_lies_deepest_in():
@@ -73,10 +79,12 @@ def test_a_trench_s_floor_holds_its_surface_where_a_ramp_forks_from_it():
     # overlapping 3 m apart: the trench was left out and its floor was the ramp's ground, 10 cm under it at the portal)
     trench = _plan(0.0, 10.0, 10.0, road_half=7.0, tunnel_section=True)
     ramp = _plan(3.0, 10.0, 9.0, road_half=7.0, open_tunnel=True)
-    z, share = _at([trench, ramp], [(100, -6.0), (100, 0.0)])
+    z, share = _at([trench, ramp], [(100, -6.0), (100, 0.0), (100, 1.5), (100, 3.0)])
     assert np.allclose(share, 1.0)
     assert np.isclose(z[0], 10.0)                   # (in the trench's carriageway alone: its floor)
-    assert 9.0 < z[1] < 10.0 and z[1] > 9.5         # (on its centre line, deeper in its core than the ramp's: nearer its floor)
+    assert np.isclose(z[1], 10.0, atol=0.01)        # (on its own line: its floor)
+    assert 9.0 < z[2] < 10.0                        # (between the two lines: from one to the other)
+    assert np.isclose(z[3], 9.0, atol=0.01)         # (on the ramp's line: the ramp's)
 
 
 def test_a_trench_s_floor_gives_way_to_a_street_on_its_cover_however_deep_in_its_core():
