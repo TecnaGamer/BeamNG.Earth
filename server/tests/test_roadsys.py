@@ -393,11 +393,36 @@ class ChainEndsTest(unittest.TestCase):
         a = np.array([[0.0, 0.0], [50.0, 0.0]])
         b = np.array([[51.8, 0.0], [120.0, 0.0]])
         spec = type("Spec", (), {"width": 8.3})()
-        decks = [("a", a, roadsys._half_width((spec, a))), ("b", b, roadsys._half_width((spec, b)))]
+        decks = [("a", a, roadsys._half_width((spec, a)), np.array([10.0, 10.4])),
+                 ("b", b, roadsys._half_width((spec, b)), np.array([10.5, 11.0]))]
         pts = np.array([[-0.5, 0.0], [50.5, 0.0], [51.3, 0.0], [120.5, 0.0]])
-        got = roadsys._ends_on_decks(pts, ["a", "a", "b", "b"], decks)
+        got = roadsys._ends_on_decks(pts, [10.0, 10.4, 10.5, 11.0], ["a", "a", "b", "b"], decks)
         self.assertEqual(got.tolist(), [False, True, True, False])
         self.assertEqual(roadsys._half_width((None, a)), roadsys.DECK_HALF_MIN_M)
+
+    def test_an_end_under_or_over_another_deck_of_the_chain_is_an_abutment(self):
+        """(tq238 B, Codex r240c #5) _ends_on_decks is level-aware: a ramp's deck end that lies in plan under a motorway
+        deck of its chain 6.5 m over it (railramp: the ramp 59807b36's end under deck 418) is a free end on its own
+        ground, not a deck going on, so chain_heights reads its abutment ground; the deck over it whose end lies over the
+        ramp's deck likewise. An end within ENDS_LEVEL_M of the other deck's height at its foot still goes on (a viaduct's
+        two parts at one level, a 1.5 m step between them included)."""
+        import roadsys
+        spec = type("Spec", (), {"width": 8.3})()
+        ramp = np.array([[0.0, 0.0], [60.0, 0.0]])          # rises 6 -> 9 m, ends at x 60
+        over = np.array([[60.5, -40.0], [60.5, 40.0]])      # crosses over the ramp's end, 15.5 m
+        decks = [("ramp", ramp, roadsys._half_width((spec, ramp)), np.array([6.0, 9.0])),
+                 ("over", over, roadsys._half_width((spec, over)), np.array([15.5, 15.5]))]
+        pts = np.array([[60.5, 0.0], [60.5, 40.5]])
+        got = roadsys._ends_on_decks(pts, [9.0, 15.5], ["ramp", "over"], decks)
+        self.assertEqual(got.tolist(), [False, False])
+        # (the same plan with the motorway at the ramp's level, 1.5 m over its end: it goes on)
+        decks[1] = ("over", over, decks[1][2], np.array([10.5, 10.5]))
+        got = roadsys._ends_on_decks(pts, [9.0, 10.5], ["ramp", "over"], decks)
+        self.assertEqual(got.tolist(), [True, False])
+        # (the foot's height is the other deck's, interpolated along its line: 9.0 at the foot, the end 9.0)
+        decks[1] = ("over", over, decks[1][2], np.array([-0.0 + 18.0, 0.0]))
+        got = roadsys._ends_on_decks(pts, [9.0, 15.5], ["ramp", "over"], decks)
+        self.assertEqual(got.tolist(), [True, False])
 
 
 @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 689, "earthfast 689 (roadsys keep_ends) required")
