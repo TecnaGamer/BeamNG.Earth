@@ -1520,5 +1520,73 @@ class SkewTest(unittest.TestCase):
         self.assertAlmostEqual(float(ri[-1][0]), -3.5 * 0.5 / 0.8660254037844386, places=3)
 
 
+
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 693, "earthfast 693 (keep groups by tunnel) required")
+class LegacyKeepTest(unittest.TestCase):
+    """(693, tq255, Codex r238a #3) A keep entry goes with its tunnel's legacy decision: a record's built mouth keeps
+    unless its tunnel is flagged, the mapped end only when it is (the record-less solve's mouth)."""
+
+    @staticmethod
+    def _lw(d, hand_m):
+        x = min(max(1.0 - d / max(hand_m, 1.0), 0.0), 1.0)
+        return x * x * (3.0 - 2.0 * x)
+
+    def test_pins_legacy_takes_the_active_keep_groups(self):
+        wf = np.ones(3)
+        dbase = np.array([0.0, 5.0, 10.0])
+        kw0 = np.zeros(3)
+        kb = np.full(3, 0.9)
+        km = np.full(3, 0.6)
+        lw = np.array([self._lw(d, 30.0) for d in dbase])
+        for kflags, k in (([False, False], 0.9), ([True, False], 0.0), ([True, True], 0.6), ([False, True], 0.9)):
+            _w, low = fast._ef.roadsys_pins_legacy(wf, dbase, kw0, 30.0, [], [], [], [kb, km], [True, False], kflags)
+            np.testing.assert_allclose(np.asarray(low), (1.0 - k) * lw, rtol=0, atol=1e-12, err_msg=str(kflags))
+
+    def test_pins_near_asks_legacy_for_a_keep_groups_tunnel(self):
+        """The line's own stroke has no tunnel (a deck at a joint, its tunnel on another stroke): pins_near still asks
+        legacy() about the keep group's tunnel and, flagged, digs the crossing low whole (689-692 kept the record's
+        keep: a fifth of the dig)."""
+        import roadsys
+        import roadshape
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        e, n, _ = frame.geodetic_to_enu(np.array([lat0, lat0]), np.array([lon0, lon0 + 0.0002]), 0.0)
+        xy = np.column_stack((np.asarray(e), np.asarray(n)))
+        la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        la, lo = np.round(np.asarray(la), 9), np.round(np.asarray(lo), 9)
+        one = np.ones(2)
+        keeps = (("tf", 40.0001, -75.0001, True, np.full(2, 0.8)),)
+        line = (xy, la, lo, np.zeros(2), 4.0, one, one, np.zeros(2), np.full(2, 0.2),
+                (one, np.zeros(2), np.zeros(2), 30.0, (), keeps))
+        given = []
+
+        def sq_pins(fid_, frame_, sq, cell_fn, ground_ll):
+            if given:
+                return []
+            given.append(sq)
+            return [line]
+        asked = []
+
+        def legacy(f, a, b):
+            asked.append((f, a, b))
+            return f == "tf"
+        seen = []
+        with mock.patch.object(roadsys, "_square_pins", sq_pins), mock.patch.object(roadsys, "_ramp_pins", lambda *a: []), \
+                mock.patch.object(roadshape, "pins_near", lambda blocks, *a: seen.append(blocks[0]["pins"]) or []):
+            roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+                              lambda a, b: np.full(np.shape(a), 5.0), legacy=legacy)
+        self.assertEqual(asked, [("tf", 40.0001, -75.0001)])
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(len(seen[0]), 1)
+        np.testing.assert_allclose(seen[0][0][2], [-5.0, -5.0])
+        # (not flagged: the line's own low, the record's keep in it)
+        seen.clear()
+        given.clear()
+        with mock.patch.object(roadsys, "_square_pins", sq_pins), mock.patch.object(roadsys, "_ramp_pins", lambda *a: []), \
+                mock.patch.object(roadshape, "pins_near", lambda blocks, *a: seen.append(blocks[0]["pins"]) or []):
+            roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+                              lambda a, b: np.full(np.shape(a), 5.0), legacy=lambda f, a, b: False)
+        np.testing.assert_allclose(seen[0][0][2], [-1.0, -1.0])
+
 if __name__ == "__main__":
     unittest.main()

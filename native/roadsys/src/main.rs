@@ -197,11 +197,16 @@ fn main() {
                 put(&p.w); put(&p.low); put(&p.wf); put(&p.dbase); put(&[p.hand_m]);
                 let dts: Vec<&[f64]> = p.tuns.iter().map(|u| u.dt.as_slice()).collect();
                 let dms: Vec<&[f64]> = p.tuns.iter().map(|u| u.dm.as_slice()).collect();
-                for flags in [vec![true; p.tuns.len()], (0..p.tuns.len()).map(|t| t % 2 == 0).collect::<Vec<bool>>()] {
-                    let (w, low) = square::legacy_weights(&p.wf, &p.dbase, &p.kw, p.hand_m, &dts, &dms, &flags);
+                // (693, tq255: the keep groups flagged alike: all, then alternate ones)
+                let kws: Vec<&[f64]> = p.keeps.iter().map(|k| k.kw.as_slice()).collect();
+                let kb: Vec<bool> = p.keeps.iter().map(|k| k.built).collect();
+                for (flags, kfl) in [(vec![true; p.tuns.len()], vec![true; p.keeps.len()]),
+                                     ((0..p.tuns.len()).map(|t| t % 2 == 0).collect::<Vec<bool>>(), (0..p.keeps.len()).map(|g| g % 2 == 0).collect::<Vec<bool>>())] {
+                    let (w, low) = square::legacy_weights(&p.wf, &p.dbase, &p.kw, p.hand_m, &dts, &dms, &flags, &kws, &kb, &kfl);
                     put(&w); put(&low);
                 }
                 for u in &p.tuns { put(&u.dt); put(&u.dm); put(&[u.dist, u.p[0], u.p[1]]); }
+                for k in &p.keeps { put(&k.kw); put(&[k.p[0], k.p[1], k.built as u8 as f64]); }
             }
             std::fs::write(format!("{}/{}.pins", args[3], name), &pb).ok();
         }

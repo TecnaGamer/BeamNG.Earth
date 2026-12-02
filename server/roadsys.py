@@ -109,7 +109,7 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 692        # (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)
+HEIGHTS_KERNEL = 693        # (693, tq255: SQ_FORMAT 5, mlows, keep_by) (692, tq255: keep_ends joint pairs, tunnel_goes_on) earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
 SURFACE_KERNEL = 686        # earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9)
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
@@ -136,7 +136,7 @@ def set_water_fn(fn):
 # (on: 1 / true / yes / on, revisit.switch_on; any other value off with a warning, keyed as the switch unset)
 import revisit as _revisit  # noqa: E402
 TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
-TUNNELS_KERNEL = 692        # (692, tq255: the record's joined0 / joined1 by tunnel_goes_on) (659, 654 on its branch: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel; 689: both take the keep weight kw)
+TUNNELS_KERNEL = 693        # (693, tq255: tunnel_lines' keep groups, roadsys_pins_legacy kws / kbuilt / klegacy) (692, tq255: the record's joined0 / joined1 by tunnel_goes_on) (659, 654 on its branch: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel; 689: both take the keep weight kw)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
 
@@ -1393,18 +1393,26 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
             continue
         tuns = []
         if legacy is not None:
-            wf, dbase, kw, hand_m, rngs = legacy[li]
+            wf, dbase, kw, hand_m, rngs, kgs = legacy[li]
             for tfeat, tdist, tp, dt, dm in rngs:
                 if tfeat and np.isfinite(tdist):
                     tla, tlo, _ = frame.enu_to_geodetic(np.array([tp[0]]), np.array([tp[1]]), 0.0)
                     tuns.append((tfeat, round(float(tdist), 2), round(float(np.asarray(tla)[0]), 9),
                                  round(float(np.asarray(tlo)[0]), 9), np.asarray(dt, np.float64), np.asarray(dm, np.float64)))
+            # (693, tq255, Codex r238a #3) the keep groups: each by its tunnel (feature, mapped end there), built or mapped
+            # (a group without a feature is kept as the record has it: its tunnel is never asked)
+            keeps = []
+            for kfeat, kp, kbuilt, kwg in kgs:
+                kla, klo, _ = frame.enu_to_geodetic(np.array([kp[0]]), np.array([kp[1]]), 0.0)
+                keeps.append((kfeat, round(float(np.asarray(kla)[0]), 9), round(float(np.asarray(klo)[0]), 9), bool(kbuilt),
+                              np.asarray(kwg, np.float64)))
         for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
             if len(run) >= 2:
                 # (640: the run's cut of each tunnel range's distances, unrounded: roadsys_pins_legacy composes them)
                 extra = ((np.ascontiguousarray(np.asarray(wf, np.float64)[run]), np.ascontiguousarray(np.asarray(dbase, np.float64)[run]),
                           np.ascontiguousarray(np.asarray(kw, np.float64)[run]), float(hand_m), tuple((t[0], t[1], t[2], t[3], np.ascontiguousarray(t[4][run]), np.ascontiguousarray(t[5][run]))
-                                               for t in tuns)),) if tuns else ()
+                                               for t in tuns),
+                          tuple((k[0], k[1], k[2], k[3], np.ascontiguousarray(k[4][run])) for k in keeps)),) if (tuns or keeps) else ()
                 out.append((np.ascontiguousarray(pts[run]), np.round(la[run], 9), np.round(lo[run], 9),
                             np.asarray(z[run], np.float64), round(float(half), 3),
                             np.round(np.asarray(w, np.float64)[run], 4), np.round(np.asarray(share, np.float64)[run], 4),
@@ -1462,11 +1470,16 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     if extra and legacy is not None:
                         # (640: each tunnel range on the line's stroke on its own: a tunnel the record does not build as
                         # without the record, the record's own round the rest)
-                        wf, dbase, kw, hand_m, tuns = extra[0]
+                        wf, dbase, kw, hand_m, tuns, keeps = extra[0]
                         flags = [t[1] <= LEGACY_REACH_M and bool(legacy(t[0], t[2], t[3])) for t in tuns]
-                        if any(flags):
+                        # (693, tq255, Codex r238a #3: each keep group by the same decision for its tunnel: a built
+                        # mouth's keep goes with a flagged tunnel, its mapped end's comes; the tunnel may be on another
+                        # stroke, a joint's tunnel arm)
+                        kflags = [bool(k[0]) and bool(np.any(k[4] > 0.0)) and bool(legacy(k[0], k[1], k[2])) for k in keeps]
+                        if any(flags) or any(kflags):
                             w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, kw, hand_m, [t[4] for t in tuns],
-                                                                    [t[5] for t in tuns], flags)
+                                                                    [t[5] for t in tuns], flags, [k[4] for k in keeps],
+                                                                    [k[3] for k in keeps], kflags)
                             w, low = np.round(np.asarray(w2, np.float64), 4), np.round(np.asarray(low2, np.float64), 4)
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():

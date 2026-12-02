@@ -310,33 +310,42 @@ impl RoadsysSquare {
     /// is not a record mouth (inf: none), (689) per point the keep weight of the stroke's kept deck ends (square.rs
     /// keep_w), the stroke's hand-over reach, [(each tunnel range on the stroke: its map
     /// feature, the distance along from the line to it, the line's nearest end of it (x, y), per point the distance
-    /// along to the range, to its record mouths (inf: none))]). Empty lists without the record.
+    /// along to the range, to its record mouths (inf: none))], (693, tq255) [(each keep group: its tunnel's map feature,
+    /// the tunnel's mapped end at that mouth (x, y), built (kept unless that tunnel is flagged legacy; else only when it
+    /// is), per point its keep weight)]; kw is then the fixed entries' only (square.rs PinKeep)). Empty lists without
+    /// the record.
     #[allow(clippy::type_complexity)]
     fn tunnel_lines<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, f64,
-                                                         Vec<(String, f64, (f64, f64), Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>)> {
+                                                         Vec<(String, f64, (f64, f64), Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>,
+                                                         Vec<(String, (f64, f64), bool, Bound<'py, PyArray1<f64>>)>)> {
         roadsys::square::pins(&self.sq).into_iter()
             .map(|p| (PyArray1::from_vec(py, p.wf), PyArray1::from_vec(py, p.dbase), PyArray1::from_vec(py, p.kw), p.hand_m,
-                      p.tuns.into_iter().map(|u| (u.feat, u.dist, (u.p[0], u.p[1]), PyArray1::from_vec(py, u.dt), PyArray1::from_vec(py, u.dm))).collect()))
+                      p.tuns.into_iter().map(|u| (u.feat, u.dist, (u.p[0], u.p[1]), PyArray1::from_vec(py, u.dt), PyArray1::from_vec(py, u.dm))).collect(),
+                      p.keeps.into_iter().map(|k| (k.feat, (k.p[0], k.p[1]), k.built, PyArray1::from_vec(py, k.kw))).collect()))
             .collect()
     }
 }
 
 /// (637, T1 r5) A pin line's (weight, low) with the tunnels flagged in legacy left off the record, each tunnel on its
-/// own (roadsys square.rs legacy_weights; the arrays from RoadsysSquare.tunnel_lines, cut alike).
+/// own (roadsys square.rs legacy_weights; the arrays from RoadsysSquare.tunnel_lines, cut alike). (693, tq255) kws /
+/// kbuilt: its keep groups' weights and sources, klegacy each group's tunnel flagged.
 #[pyfunction]
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn roadsys_pins_legacy<'py>(py: Python<'py>, wf: PyReadonlyArray1<'py, f64>, dbase: PyReadonlyArray1<'py, f64>,
                                 kw: PyReadonlyArray1<'py, f64>, hand_m: f64,
-                                dts: Vec<PyReadonlyArray1<'py, f64>>, dms: Vec<PyReadonlyArray1<'py, f64>>, legacy: Vec<bool>)
+                                dts: Vec<PyReadonlyArray1<'py, f64>>, dms: Vec<PyReadonlyArray1<'py, f64>>, legacy: Vec<bool>,
+                                kws: Vec<PyReadonlyArray1<'py, f64>>, kbuilt: Vec<bool>, klegacy: Vec<bool>)
                                 -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
     let (wf, dbase, kw) = (wf.as_slice()?, dbase.as_slice()?, kw.as_slice()?);
     let dts: Vec<&[f64]> = dts.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
     let dms: Vec<&[f64]> = dms.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
+    let kws: Vec<&[f64]> = kws.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
     if dbase.len() != wf.len() || kw.len() != wf.len() || dts.len() != legacy.len() || dms.len() != legacy.len()
-        || dts.iter().chain(dms.iter()).any(|a| a.len() != wf.len()) {
+        || dts.iter().chain(dms.iter()).any(|a| a.len() != wf.len())
+        || kws.len() != kbuilt.len() || klegacy.len() != kbuilt.len() || kws.iter().any(|a| a.len() != wf.len()) {
         return Err(PyValueError::new_err("roadsys_pins_legacy: inconsistent lengths"));
     }
-    let (w, low) = roadsys::square::legacy_weights(wf, dbase, kw, hand_m, &dts, &dms, &legacy);
+    let (w, low) = roadsys::square::legacy_weights(wf, dbase, kw, hand_m, &dts, &dms, &legacy, &kws, &kbuilt, &klegacy);
     Ok((PyArray1::from_vec(py, w), PyArray1::from_vec(py, low)))
 }
 

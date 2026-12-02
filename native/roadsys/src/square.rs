@@ -25,7 +25,7 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 4;    // 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json
+pub const SQ_FORMAT: u64 = 5;    // 2 (M3); 3 (688, tq240): SqStroke.keep; 4 (689): keep at built mouths and in the key, no QP store counters in json; 5 (693, tq255): mlows apart from lows, keep_by (each keep entry's tunnel)
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -107,6 +107,18 @@ pub fn feature_of(fid: &str) -> &str {
     b.split("~lanes").next().unwrap_or(b)
 }
 
+/// (693, tq255, Codex r238a #3) Whose mouth a keep entry is at: a tunnel the record does not cover (FIXED: kept whatever
+/// is flagged legacy), a record's built mouth (BUILT: kept unless its tunnel is flagged legacy) or the mapped end of a
+/// tunnel the record covers (MAPPED: kept only when it is flagged legacy, as the record-less solve then builds it).
+pub const KEEP_FIXED: u8 = 0;
+pub const KEEP_BUILT: u8 = 1;
+pub const KEEP_MAPPED: u8 = 2;
+
+/// (693, tq255) One keep entry (station x on its stroke) and its tunnel: src (KEEP_*), the tunnel's map feature and the
+/// end of its mapped range at that mouth (feat, p: what Python's legacy(feature, lat, lon) is asked).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeepBy { pub x: f64, pub src: u8, pub feat: String, pub p: P2 }
+
 #[derive(Clone, Debug, Default)]
 pub struct SqStroke {
     pub uid: u64,
@@ -121,6 +133,8 @@ pub struct SqStroke {
     pub hand: Vec<f64>,                     // (M3) where the profile owns the ground: structure ends, floors it is the upper road of
     pub keep: Vec<f64>,                     // (688) those of its hand stations that are deck ends at a tunnel's mouth
     pub lows: Vec<f64>,                     // (M3) floors it is the lower road of (the ground there only dug)
+    pub mlows: Vec<f64>,                    // (693, tq255) its record's portals (runs' mouth ends): dug as lows are, kept apart
+    pub keep_by: Vec<KeepBy>,               // (693, tq255) each keep entry with the tunnel whose mouth gave it (legacy_weights)
     pub hand_m: f64,                        // (M3) m from those over which the ground goes back to the plans' own
     pub floors: Vec<f64>,                   // (M3) stations of the floors it is the upper road of (chain_heights' holds)
     pub tun: Vec<crate::tunnel::Run>,       // (T1, BNE_ROADSYS_TUNNELS) its tunnel record: covered runs (tunnel.rs)
@@ -156,7 +170,7 @@ impl SqStroke {
     }
     /// (M3) 1 at the floors it is the lower road of (lows), falling to 0 over hand_m.
     fn low_w(&self, s: f64) -> f64 {
-        let d = self.lows.iter().fold(f64::INFINITY, |m, &x| m.min(absf(s - x)));
+        let d = self.lows.iter().chain(self.mlows.iter()).fold(f64::INFINITY, |m, &x| m.min(absf(s - x)));
         if d.is_finite() { smooth(1.0 - d / self.hand_m.max(1.0)) } else { 0.0 }
     }
     /// (688) 1 at a deck end that adjoins a tunnel's mouth (keep), falling to 0 over hand_m.
@@ -168,15 +182,12 @@ impl SqStroke {
     fn mouths(&self) -> Vec<f64> {
         self.tun.iter().flat_map(|r| [(r.mouth0, r.s0), (r.mouth1, r.s1)]).filter(|m| m.0).map(|m| m.1).collect()
     }
-    /// (689) low_w split: the lows that are the record's portals (a portal's own approach cut) and the others (the
-    /// floors it is the lower road of). low_w is the larger of the two (smooth is monotone: the same number).
+    /// (689) low_w split: the record's portals (mlows: a portal's own approach cut) and the floors it is the lower road
+    /// of (lows). low_w is the larger of the two (smooth is monotone: the same number). (693, tq255, Codex r238a #3:
+    /// two fields; 689-692 told them apart by station, a crossing at a mouth's own station was taken for the mouth)
     fn low_parts_w(&self, s: f64) -> (f64, f64) {
-        let mouths = self.mouths();
-        let (mut db, mut dm) = (f64::INFINITY, f64::INFINITY);
-        for &x in &self.lows {
-            let d = absf(s - x);
-            if mouths.iter().any(|&m| absf(x - m) < 1e-9) { dm = dm.min(d); } else { db = db.min(d); }
-        }
+        let db = self.lows.iter().fold(f64::INFINITY, |m, &x| m.min(absf(s - x)));
+        let dm = self.mlows.iter().fold(f64::INFINITY, |m, &x| m.min(absf(s - x)));
         let w = |d: f64| if d.is_finite() { smooth(1.0 - d / self.hand_m.max(1.0)) } else { 0.0 };
         (w(db), w(dm))
     }
@@ -394,6 +405,10 @@ impl Square {
             for a in &st.keep { f(&mut b, *a); }
             u(&mut b, st.lows.len() as u64);
             for a in &st.lows { f(&mut b, *a); }
+            u(&mut b, st.mlows.len() as u64);
+            for a in &st.mlows { f(&mut b, *a); }
+            u(&mut b, st.keep_by.len() as u64);
+            for e in &st.keep_by { f(&mut b, e.x); u(&mut b, e.src as u64); f(&mut b, e.p[0]); f(&mut b, e.p[1]); u(&mut b, e.feat.len() as u64); b.extend_from_slice(e.feat.as_bytes()); }
             f(&mut b, st.hand_m);
             u(&mut b, st.floors.len() as u64);
             for a in &st.floors { f(&mut b, *a); }
@@ -478,6 +493,20 @@ impl Square {
             let n = rd(&mut pos)? as usize;
             if n > 100_000_000 { return Err("roadsys square: size".into()); }
             for _ in 0..n { st.lows.push(fl(&mut pos)?); }
+            let n = rd(&mut pos)? as usize;
+            if n > 100_000_000 { return Err("roadsys square: size".into()); }
+            for _ in 0..n { st.mlows.push(fl(&mut pos)?); }
+            let n = rd(&mut pos)? as usize;
+            if n > 100_000_000 { return Err("roadsys square: size".into()); }
+            for _ in 0..n {
+                let x = fl(&mut pos)?;
+                let src = rd(&mut pos)?;
+                if src > KEEP_MAPPED as u64 { return Err("roadsys square: keep source".into()); }
+                let p = [fl(&mut pos)?, fl(&mut pos)?];
+                let l = rd(&mut pos)? as usize;
+                let feat = String::from_utf8(take(&mut pos, l)?).map_err(|e| e.to_string())?;
+                st.keep_by.push(KeepBy { x, src: src as u8, feat, p });
+            }
             st.hand_m = fl(&mut pos)?;
             let n = rd(&mut pos)? as usize;
             if n > 100_000_000 { return Err("roadsys square: size".into()); }
@@ -658,16 +687,28 @@ fn tunnel_goes_on(net: &Net, arms: &[Vec<(usize, bool)>], si: usize, start: bool
 /// deck, a road going on from a third arm's deck), and a loop's ends as its start.
 fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mut [SqStroke]) {
     let at: BTreeMap<usize, usize> = sis.iter().enumerate().map(|(k, &si)| (si, k)).collect();
-    let mouths: Vec<Vec<f64>> = (0..net.strokes.len()).map(|si| {
-        let st = &net.strokes[si];
-        if let Some(&k) = at.get(&si) { if !strokes[k].tun.is_empty() { return strokes[k].mouths(); } }
-        let len = st.len();
+    let ns = net.strokes.len();
+    // (each stroke's tunnel ranges, in sup order; (693) a mouth is (station, its range's index))
+    let ranges: Vec<Vec<(f64, f64)>> = net.strokes.iter().map(|st| st.sup.iter().filter(|u| u.kind == SUP_TUNNEL).map(|u| (u.s0, u.s1)).collect()).collect();
+    let rec: Vec<bool> = (0..ns).map(|si| at.get(&si).map(|&k| !strokes[k].tun.is_empty()).unwrap_or(false)).collect();
+    let mapped: Vec<Vec<(f64, usize)>> = (0..ns).map(|si| {
+        let len = net.strokes[si].len();
         let mut v = Vec::new();
-        for u in st.sup.iter().filter(|u| u.kind == SUP_TUNNEL) {
-            if !(u.s0 <= 1.0 && tunnel_goes_on(net, arms, si, true)) { v.push(u.s0); }
-            if !(u.s1 >= len - 1.0 && tunnel_goes_on(net, arms, si, false)) { v.push(u.s1); }
+        for (r, &(s0, s1)) in ranges[si].iter().enumerate() {
+            if !(s0 <= 1.0 && tunnel_goes_on(net, arms, si, true)) { v.push((s0, r)); }
+            if !(s1 >= len - 1.0 && tunnel_goes_on(net, arms, si, false)) { v.push((s1, r)); }
         }
         v
+    }).collect();
+    // (the record's mouths, each the mouth of the range nearest it, the first of the nearest: pins' owner)
+    let range_d = |s: f64, a: f64, b: f64| -> f64 { if s < a { a - s } else if s > b { s - b } else { 0.0 } };
+    let built: Vec<Vec<(f64, usize)>> = (0..ns).map(|si| {
+        if !rec[si] { return mapped[si].clone(); }
+        strokes[at[&si]].mouths().into_iter().map(|m| {
+            let mut best: Option<(f64, usize)> = None;
+            for (r, &(a, b)) in ranges[si].iter().enumerate() { let d = range_d(m, a, b); if best.map(|x| d < x.0).unwrap_or(true) { best = Some((d, r)); } }
+            (m, best.map(|x| x.1).unwrap_or(0))
+        }).collect()
     }).collect();
     // (arm (o, start)'s deck end within SUP_TOL_M of its node: the nearest, ties the lower station)
     let deck_end = |o: usize, start: bool| -> Option<f64> {
@@ -682,70 +723,101 @@ fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mu
         }
         best.map(|b| b.1)
     };
-    let mouth_at = |o: usize, start: bool| -> bool {
-        mouths[o].iter().any(|&x| { let d = arm_from(net, o, start, x); d >= -SUP_TOL_M && d <= SUP_TOL_M })
-    };
     // (arm (o, start)'s deck reaches its node: hand's deck_there)
     let deck_reaches = |o: usize, start: bool| -> bool {
         let so = &net.strokes[o];
         let e = if start { 0.0 } else { so.len() };
         so.sup.iter().any(|u| u.kind == SUP_STRUCT && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M)
     };
-    let mut keep: Vec<Vec<f64>> = vec![Vec::new(); sis.len()];
-    for a in arms.iter() {
-        if a.len() < 2 { continue; }
-        let decks: Vec<Option<f64>> = a.iter().map(|&(o, os)| deck_end(o, os)).collect();
-        let mut cand: Vec<(f64, usize, usize)> = Vec::new();
-        for (di, &(d, ds)) in a.iter().enumerate() {
-            if decks[di].is_none() { continue; }
-            for (ti, &(t, ts)) in a.iter().enumerate() {
-                if ti == di || !mouth_at(t, ts) { continue; }
-                let c = dot(arm_out(net, d, ds), arm_out(net, t, ts));
-                if c > -JOINT_COS { continue; }
-                let flows = (arm_flows_in(net, d, ds) && arm_flows_out(net, t, ts)) || (arm_flows_in(net, t, ts) && arm_flows_out(net, d, ds));
-                if flows { cand.push((c, di, ti)); }
+    // (one pass over one set of mouths: per kept stroke its keep entries (deck end station, the mouth's stroke, its
+    // range, the mouth's station); every mouth within reach gives one, the stations are 692's)
+    let pass = |mouths: &[Vec<(f64, usize)>]| -> Vec<Vec<(f64, usize, usize, f64)>> {
+        let mouths_at = |o: usize, start: bool| -> Vec<(usize, usize, f64)> {
+            mouths[o].iter().filter(|&&(x, _)| { let d = arm_from(net, o, start, x); d >= -SUP_TOL_M && d <= SUP_TOL_M }).map(|&(x, r)| (o, r, x)).collect()
+        };
+        let mut keep: Vec<Vec<(f64, usize, usize, f64)>> = vec![Vec::new(); sis.len()];
+        for a in arms.iter() {
+            if a.len() < 2 { continue; }
+            let decks: Vec<Option<f64>> = a.iter().map(|&(o, os)| deck_end(o, os)).collect();
+            let tmouths: Vec<Vec<(usize, usize, f64)>> = a.iter().map(|&(o, os)| mouths_at(o, os)).collect();
+            let mut cand: Vec<(f64, usize, usize)> = Vec::new();
+            for (di, &(d, ds)) in a.iter().enumerate() {
+                if decks[di].is_none() { continue; }
+                for (ti, &(t, ts)) in a.iter().enumerate() {
+                    if ti == di || tmouths[ti].is_empty() { continue; }
+                    let c = dot(arm_out(net, d, ds), arm_out(net, t, ts));
+                    if c > -JOINT_COS { continue; }
+                    let flows = (arm_flows_in(net, d, ds) && arm_flows_out(net, t, ts)) || (arm_flows_in(net, t, ts) && arm_flows_out(net, d, ds));
+                    if flows { cand.push((c, di, ti)); }
+                }
+            }
+            if cand.is_empty() { continue; }
+            cand.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)).then(p.2.cmp(&q.2)));
+            let mut used = vec![false; a.len()];
+            let mut joints: Vec<(usize, usize)> = Vec::new();
+            for &(_, di, ti) in &cand {
+                if used[di] || used[ti] { continue; }
+                used[di] = true;
+                used[ti] = true;
+                joints.push((di, ti));
+            }
+            for &(di, ti) in &joints {
+                let (d, _) = a[di];
+                if let (Some(&k), Some(x)) = (at.get(&d), decks[di]) { for &(t, r, xm) in &tmouths[ti] { keep[k].push((x, t, r, xm)); } }
+            }
+            // (the ground roads ending here: the deck each hands over to)
+            for (ri, &(r, rs)) in a.iter().enumerate() {
+                if decks[ri].is_some() || used[ri] { continue; }
+                let k = match at.get(&r) { Some(&k) => k, None => continue };
+                let mut best: Option<(f64, usize)> = None;
+                for (oi, &(o, os)) in a.iter().enumerate() {
+                    if oi == ri || !deck_reaches(o, os) { continue; }
+                    let c = dot(arm_out(net, r, rs), arm_out(net, o, os));
+                    if best.map(|b| c < b.0).unwrap_or(true) { best = Some((c, oi)); }
+                }
+                if let Some((_, oi)) = best {
+                    if let Some(&(_, ti)) = joints.iter().find(|&&(di, _)| di == oi) {
+                        let x = if rs { 0.0 } else { net.strokes[r].len() };
+                        for &(t, rr, xm) in &tmouths[ti] { keep[k].push((x, t, rr, xm)); }
+                    }
+                }
             }
         }
-        if cand.is_empty() { continue; }
-        cand.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)).then(p.2.cmp(&q.2)));
-        let mut used = vec![false; a.len()];
-        let mut joints: Vec<(usize, usize)> = Vec::new();
-        for &(_, di, ti) in &cand {
-            if used[di] || used[ti] { continue; }
-            used[di] = true;
-            used[ti] = true;
-            joints.push((di, ti));
-        }
-        for &(di, _) in &joints {
-            let (d, _) = a[di];
-            if let (Some(&k), Some(x)) = (at.get(&d), decks[di]) { keep[k].push(x); }
-        }
-        // (the ground roads ending here: the deck each hands over to)
-        for (ri, &(r, rs)) in a.iter().enumerate() {
-            if decks[ri].is_some() || used[ri] { continue; }
-            let k = match at.get(&r) { Some(&k) => k, None => continue };
-            let mut best: Option<(f64, usize)> = None;
-            for (oi, &(o, os)) in a.iter().enumerate() {
-                if oi == ri || !deck_reaches(o, os) { continue; }
-                let c = dot(arm_out(net, r, rs), arm_out(net, o, os));
-                if best.map(|b| c < b.0).unwrap_or(true) { best = Some((c, oi)); }
-            }
-            if let Some((_, oi)) = best {
-                if joints.iter().any(|&(di, _)| di == oi) { keep[k].push(if rs { 0.0 } else { net.strokes[r].len() }); }
+        for (k, &si) in sis.iter().enumerate() {
+            for u in net.strokes[si].sup.iter().filter(|u| u.kind == SUP_STRUCT) {
+                for x in [u.s0, u.s1] {
+                    for &(m, r) in &mouths[si] { if absf(x - m) <= SUP_TOL_M { keep[k].push((x, si, r, m)); } }
+                }
             }
         }
-    }
-    for (k, &si) in sis.iter().enumerate() {
-        let st = &net.strokes[si];
-        let mut kk = std::mem::take(&mut keep[k]);
-        for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
-            for x in [u.s0, u.s1] {
-                if mouths[si].iter().any(|&m| absf(x - m) <= SUP_TOL_M) { kk.push(x); }
-            }
-        }
+        keep
+    };
+    // (693, tq255, Codex r238a #3) the record's pass (built mouths where a kept stroke has a record: keep, as 692) and,
+    // where any stroke has one, the mapped pass (what the record-less solve keeps: a tunnel flagged legacy is built so);
+    // each entry tagged with its tunnel (legacy_weights picks the active ones by Python's legacy() decision)
+    let ka = pass(&built);
+    let kb = if rec.iter().any(|&x| x) { pass(&mapped) } else { vec![Vec::new(); sis.len()] };
+    let tag = |x: f64, src: u8, t: usize, r: usize, xm: f64| -> KeepBy {
+        let (a, b) = ranges[t][r];
+        let mid = 0.5 * (a + b);
+        let so = &net.strokes[t];
+        let feat = so.parts.iter().find(|p| mid >= p.s0 - 1e-6 && mid <= p.s1 + 1e-6)
+            .map(|p| feature_of(&net.segs[net.edges[p.edge].seg].fid).to_string()).unwrap_or_default();
+        let end = if absf(xm - a) <= absf(xm - b) { a } else { b };
+        KeepBy { x, src, feat, p: so.line.at(end).0 }
+    };
+    for k in 0..sis.len() {
+        let mut kk: Vec<f64> = ka[k].iter().map(|e| e.0).collect();
         kk.sort_by(|a, b| a.total_cmp(b));
         kk.dedup_by(|a, b| absf(*a - *b) < 1e-9);
         strokes[k].keep = kk;
+        let mut by: Vec<KeepBy> = Vec::new();
+        for &(x, t, r, xm) in &ka[k] { by.push(tag(x, if rec[t] { KEEP_BUILT } else { KEEP_FIXED }, t, r, xm)); }
+        for &(x, t, r, xm) in &kb[k] { if rec[t] { by.push(tag(x, KEEP_MAPPED, t, r, xm)); } }
+        by.sort_by(|a, b| a.x.total_cmp(&b.x).then(a.src.cmp(&b.src)).then(a.feat.cmp(&b.feat))
+            .then(a.p[0].total_cmp(&b.p[0])).then(a.p[1].total_cmp(&b.p[1])));
+        by.dedup();
+        strokes[k].keep_by = by;
     }
 }
 
@@ -883,8 +955,9 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             // entries they kept the plans' ground at the mouth, the tunnel's floor was then lifted onto it (tunnelrec's
             // hand-over) and the streets over it lost their floors: Moscow's Garden Ring under Taganskaya Square
             // 2.4 m under the streets, its tube through them)
-            for r in &runs { if r.mouth0 { ss.lows.push(r.s0); } if r.mouth1 { ss.lows.push(r.s1); } }
-            ss.lows.sort_by(|a, b| a.partial_cmp(b).unwrap());
+            // (693, tq255: in mlows, apart from the crossing lows)
+            for r in &runs { if r.mouth0 { ss.mlows.push(r.s0); } if r.mouth1 { ss.mlows.push(r.s1); } }
+            ss.mlows.sort_by(|a, b| a.total_cmp(b));
             ss.tun = runs;
             ss.tsnap = snaps;
         }
@@ -954,6 +1027,12 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     // (689, Codex r240c: the stations whose ground is kept (keep) are in the bytes' checksum and so in the key; squares
     // without any keyed as before)
     for st in &out.strokes { if !st.keep.is_empty() { h = net::uid_of("keep", &[h, st.uid]); for &x in &st.keep { h = net::uid_of("k", &[h, x.to_bits()]); } } }
+    // (693, tq255: and each keep entry's tunnel, legacy_weights' choice)
+    for st in &out.strokes {
+        if st.keep_by.is_empty() { continue; }
+        h = net::uid_of("keepby", &[h, st.uid]);
+        for e in &st.keep_by { h = net::uid_of("kb", &[h, e.x.to_bits(), e.src as u64, fnv(e.feat.as_bytes()), e.p[0].to_bits(), e.p[1].to_bits()]); }
+    }
     out.key = h;
     let ps = &pr.stats;
     let _ = write!(out.json,
@@ -988,8 +1067,15 @@ pub struct PinRaw { pub feat: String, pub pts: Vec<P2>, pub tan: Vec<P2>, pub w:
                    // inf: none), the stroke's hand-over reach, and each tunnel range on the stroke (PinTun)
                    pub wf: Vec<f64>, pub dbase: Vec<f64>, pub hand_m: f64, pub tuns: Vec<PinTun>,
                    // (689) per point the kept ground's weight round a deck end at a tunnel's mouth (SqStroke::keep_w): it
-                   // takes only the dig of the lows that are not record mouths (dbase's)
-                   pub kw: Vec<f64> }
+                   // takes only the dig of the lows that are not record mouths (dbase's). (693, tq255) Only the entries
+                   // whatever is flagged (KEEP_FIXED); the others by tunnel in keeps
+                   pub kw: Vec<f64>, pub keeps: Vec<PinKeep> }
+
+/// (693, tq255, Codex r238a #3) The keep entries of one tunnel's mouth on a pin line's stroke (SqStroke::keep_by, one
+/// source): the tunnel's map feature and mapped end there (legacy's question), built (KEEP_BUILT: kept unless that
+/// tunnel is flagged legacy; else KEEP_MAPPED: only when it is) and per point their keep weight. In (src, feat, p) order.
+#[derive(Clone, Debug)]
+pub struct PinKeep { pub feat: String, pub p: P2, pub built: bool, pub kw: Vec<f64> }
 
 /// (637) One tunnel range on a pin line's stroke: its map feature, the distance along from the line to it and the
 /// nearest end of it (the first of the nearest in station order), and per point the distance along to the range (dt)
@@ -1005,7 +1091,13 @@ pub struct PinTun { pub feat: String, pub dist: f64, pub p: P2, pub dt: Vec<f64>
 /// needs although another tunnel on its stroke is a fallback (I-395 N, round 4: CS 20 -> 42).
 /// (689) low is the dig weight (SqStroke::dig_w): the base lows' weight less the kept ground's (kw), or the mouths' of the
 /// tunnels the record builds, the larger.
-pub fn legacy_weights(wf: &[f64], dbase: &[f64], kw: &[f64], hand_m: f64, dts: &[&[f64]], dms: &[&[f64]], legacy: &[bool]) -> (Vec<f64>, Vec<f64>) {
+/// (693, tq255, Codex r238a #3) The kept ground's weight is the fixed entries' (kw) and those of each keep group (kws,
+/// PinKeep's, in its order) that the same decision makes active: a built mouth's unless its tunnel is flagged (klegacy),
+/// a mapped end's only when it is. 689-692 kept the built mouth's keep under legacy (a rule-P mouth the legacy solve
+/// never digs saved the crossing cut beside it). None flagged: max(kw, built groups) is keep_w (smooth is monotone).
+#[allow(clippy::too_many_arguments)]
+pub fn legacy_weights(wf: &[f64], dbase: &[f64], kw: &[f64], hand_m: f64, dts: &[&[f64]], dms: &[&[f64]], legacy: &[bool],
+                      kws: &[&[f64]], kbuilt: &[bool], klegacy: &[bool]) -> (Vec<f64>, Vec<f64>) {
     let n = wf.len();
     let (mut w, mut low) = (Vec::with_capacity(n), Vec::with_capacity(n));
     let lw = |d: f64| if d.is_finite() { smooth(1.0 - d / hand_m.max(1.0)) } else { 0.0 };
@@ -1015,9 +1107,11 @@ pub fn legacy_weights(wf: &[f64], dbase: &[f64], kw: &[f64], hand_m: f64, dts: &
         for (t, &leg) in legacy.iter().enumerate() {
             if leg { dt = dt.min(dts[t][i]); } else { dm = dm.min(dms[t][i]); }
         }
+        let mut k = kw[i];
+        for (g, &b) in kbuilt.iter().enumerate() { if b != klegacy[g] { k = k.max(kws[g][i]); } }
         let wt = if dt.is_finite() { smooth(dt / TUNNEL_FADE_M) } else { 1.0 };
         w.push(wf[i] * wt);
-        low.push(((1.0 - kw[i]) * lw(dbase[i])).max(lw(dm)));
+        low.push(((1.0 - k) * lw(dbase[i])).max(lw(dm)));
     }
     (w, low)
 }
@@ -1037,22 +1131,31 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
         let hand_w = |s: f64| -> f64 { st.hand_w(s) };
         let low_w = |s: f64| -> f64 { st.low_w(s) };
         // (636) the record's mouths among the lows; (637) each one the mouth of the tunnel range nearest it (the first
-        // in station order), the other lows the base (dbase)
-        let mouths: Vec<f64> = st.tun.iter().flat_map(|r| [(r.mouth0, r.s0), (r.mouth1, r.s1)]).filter(|m| m.0).map(|m| m.1).collect();
+        // in station order), the other lows the base (dbase); (693, tq255) the mouths are mlows, the crossing lows lows
         let range_d = |s: f64, a: f64, b: f64| -> f64 { if s < a { a - s } else if s > b { s - b } else { 0.0 } };
         let owner = |m: f64| -> Option<usize> {
             let mut best: Option<(f64, usize)> = None;
             for (t, &(a, b)) in tunnels.iter().enumerate() { let d = range_d(m, a, b); if best.map(|x| d < x.0).unwrap_or(true) { best = Some((d, t)); } }
             best.map(|x| x.1)
         };
-        let mut base_lows: Vec<f64> = Vec::new();
+        let mut base_lows: Vec<f64> = st.lows.clone();
         let mut tun_lows: Vec<Vec<f64>> = vec![Vec::new(); tunnels.len()];
-        for &x in &st.lows {
-            match mouths.iter().find(|&&m| absf(x - m) < 1e-9) {
-                Some(&m) => { if let Some(t) = owner(m) { tun_lows[t].push(x); } else { base_lows.push(x); } }
-                None => base_lows.push(x),
+        for &x in &st.mlows { if let Some(t) = owner(x) { tun_lows[t].push(x); } else { base_lows.push(x); } }
+        // (693, tq255) the keep entries: the fixed ones, and per (source, tunnel) the others (keep_by is in that order
+        // within a station; grouped here by first appearance in (src, feat, p) order)
+        let keep_fixed: Vec<f64> = st.keep_by.iter().filter(|e| e.src == KEEP_FIXED).map(|e| e.x).collect();
+        let mut kgroups: Vec<(u8, String, P2, Vec<f64>)> = Vec::new();
+        for e in st.keep_by.iter().filter(|e| e.src != KEEP_FIXED) {
+            match kgroups.iter_mut().find(|g| g.0 == e.src && g.1 == e.feat && g.2[0].to_bits() == e.p[0].to_bits() && g.2[1].to_bits() == e.p[1].to_bits()) {
+                Some(g) => g.3.push(e.x),
+                None => kgroups.push((e.src, e.feat.clone(), e.p, vec![e.x])),
             }
         }
+        kgroups.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2[0].total_cmp(&b.2[0])).then(a.2[1].total_cmp(&b.2[1])));
+        let kwt = |xs: &[f64], s: f64| -> f64 {
+            let d = xs.iter().fold(f64::INFINITY, |m, &x| m.min(absf(s - x)));
+            if d.is_finite() { smooth(1.0 - d / st.hand_m.max(1.0)) } else { 0.0 }
+        };
         let near_d = |xs: &[f64], s: f64| -> f64 { xs.iter().fold(f64::INFINITY, |m, &x| m.min(absf(s - x))) };
         let line_at = |s: f64| -> (P2, P2) {
             let n = st.s.len();
@@ -1111,6 +1214,7 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                     let wt = if sqr.tunnels { 1.0 } else { wt_leg };
                     let c = cur.get_or_insert_with(|| PinRaw { feat: feat.clone(), pts: Vec::new(), tan: Vec::new(), w: Vec::new(), share: Vec::new(), half: 0.0, hand: Vec::new(), low: Vec::new(),
                                                                wf: Vec::new(), dbase: Vec::new(), hand_m: st.hand_m, kw: Vec::new(),
+                                                               keeps: if !sqr.tunnels { Vec::new() } else { kgroups.iter().map(|g| PinKeep { feat: g.1.clone(), p: g.2, built: g.0 == KEEP_BUILT, kw: Vec::new() }).collect() },
                                                                tuns: if !sqr.tunnels { Vec::new() } else { tunnels.iter().map(|&(a, b)| PinTun { feat: st.feature_at(0.5 * (a + b)).unwrap_or("").to_string(), dist: f64::INFINITY, p: [0.0, 0.0], dt: Vec::new(), dm: Vec::new() }).collect() } });
                     // (687, tq240 S1: the kept ground's weight is 0 wherever a low digs, so pins_near's
                     // (1 - hand) * low is the dig; 689: low is the dig's weight, dig_w: the crossing lows' save round a
@@ -1123,7 +1227,8 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                     if sqr.tunnels {
                         c.wf.push(wf.max(hand_w(s)));
                         c.dbase.push(near_d(&base_lows, s));
-                        c.kw.push(st.keep_w(s));
+                        c.kw.push(kwt(&keep_fixed, s));
+                        for (g, kg) in kgroups.iter().enumerate() { c.keeps[g].kw.push(kwt(&kg.3, s)); }
                     }
                     for (t, &(a, b)) in tunnels.iter().enumerate().take(if sqr.tunnels { usize::MAX } else { 0 }) {
                         let d = range_d(s, a, b);
@@ -1423,9 +1528,18 @@ mod tests {
         let mouths: Vec<f64> = st.tun.iter().flat_map(|r| [(r.mouth0, r.s0), (r.mouth1, r.s1)]).filter(|m| m.0).map(|m| m.1).collect();
         assert!(!mouths.is_empty(), "{:?}", st.tun);
         for m in mouths {
-            assert!(st.lows.iter().any(|&x| absf(x - m) < 1e-9), "{} not in lows {:?}", m, st.lows);
+            assert!(st.mlows.iter().any(|&x| absf(x - m) < 1e-9), "{} not in mlows {:?}", m, st.mlows);
             assert!(!st.hand.iter().any(|&x| absf(x - m) < 1e-9), "{} in hand {:?}", m, st.hand);
         }
+    }
+
+    /// (693) legacy_weights over a pin line: its tunnels flagged (flags, PinTun order) and its keep groups' (kflags).
+    fn leg(l: &PinRaw, flags: &[bool], kflags: &[bool]) -> (Vec<f64>, Vec<f64>) {
+        let dts: Vec<&[f64]> = l.tuns.iter().map(|u| u.dt.as_slice()).collect();
+        let dms: Vec<&[f64]> = l.tuns.iter().map(|u| u.dm.as_slice()).collect();
+        let kws: Vec<&[f64]> = l.keeps.iter().map(|k| k.kw.as_slice()).collect();
+        let kb: Vec<bool> = l.keeps.iter().map(|k| k.built).collect();
+        legacy_weights(&l.wf, &l.dbase, &l.kw, l.hand_m, &dts, &dms, flags, &kws, &kb, kflags)
     }
 
     /// (637, T1 r5) Legacy per tunnel: none flagged gives the line's own weights and lows bit for bit, all flagged the
@@ -1451,12 +1565,12 @@ mod tests {
             seen_both = true;
             let dts: Vec<&[f64]> = l.tuns.iter().map(|u| u.dt.as_slice()).collect();
             let dms: Vec<&[f64]> = l.tuns.iter().map(|u| u.dm.as_slice()).collect();
-            let (w0, low0) = legacy_weights(&l.wf, &l.dbase, &l.kw, l.hand_m, &dts, &dms, &[false, false]);
+            let (w0, low0) = leg(l, &[false, false], &vec![false; l.keeps.len()]);
             for i in 0..w0.len() {
                 assert_eq!(w0[i].to_bits(), l.w[i].to_bits(), "w at {}", i);
                 assert_eq!(low0[i].to_bits(), l.low[i].to_bits(), "low at {}", i);
             }
-            let (w1, low1) = legacy_weights(&l.wf, &l.dbase, &l.kw, l.hand_m, &dts, &dms, &[true, true]);
+            let (w1, low1) = leg(l, &[true, true], &vec![false; l.keeps.len()]);
             for i in 0..w1.len() {
                 let dt = dts[0][i].min(dts[1][i]);
                 assert_eq!(w1[i].to_bits(), (l.wf[i] * smooth(dt / TUNNEL_FADE_M)).to_bits());
@@ -1464,7 +1578,7 @@ mod tests {
                 assert_eq!(low1[i].to_bits(), want.to_bits());
             }
             // the second tunnel left off the record: round the first one's mouths the line is still dug, unfaded
-            let (w2, low2) = legacy_weights(&l.wf, &l.dbase, &l.kw, l.hand_m, &dts, &dms, &[false, true]);
+            let (w2, low2) = leg(l, &[false, true], &vec![false; l.keeps.len()]);
             for i in 0..w2.len() {
                 if dms[0][i] < 1.0 && dts[1][i] > TUNNEL_FADE_M {
                     assert!(low2[i] > 0.99 && w2[i] == l.wf[i], "at {}: low {} w {} wf {}", i, low2[i], w2[i], l.wf[i]);
@@ -1501,7 +1615,7 @@ mod tests {
         let st = sq.strokes.iter().find(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
         let mouths = st.mouths();
         let m = *mouths.iter().find(|&&x| absf(x - 494.6) < 0.5).unwrap_or_else(|| panic!("mouths {:?} tun {:?}", mouths, st.tun));
-        assert!(st.lows.iter().any(|&x| absf(x - m) < 1e-9), "lows {:?}", st.lows);
+        assert!(st.mlows.iter().any(|&x| absf(x - m) < 1e-9), "mlows {:?}", st.mlows);
         assert!(st.keep.iter().any(|&x| absf(x - 492.0) < 0.5), "keep {:?} hand {:?}", st.keep, st.hand);
         // (688's dig there: the case Codex r240c found)
         assert!((1.0 - st.keep_w(m)) * st.low_w(m) < 0.5, "keep_w {} low_w {}", st.keep_w(m), st.low_w(m));
@@ -1517,9 +1631,7 @@ mod tests {
                 if l.low[i] > 0.0 { assert!(l.hand[i] == 0.0 && absf(l.low[i] - st.dig_w(x)) < 1e-9, "station {}", x); }
                 if absf(x - m) < 1.0 { seen += 1; assert!(l.low[i] > 0.99, "station {}: low {}", x, l.low[i]); }
             }
-            let dts: Vec<&[f64]> = l.tuns.iter().map(|u| u.dt.as_slice()).collect();
-            let dms: Vec<&[f64]> = l.tuns.iter().map(|u| u.dm.as_slice()).collect();
-            let (w0, low0) = legacy_weights(&l.wf, &l.dbase, &l.kw, l.hand_m, &dts, &dms, &vec![false; l.tuns.len()]);
+            let (w0, low0) = leg(&l, &vec![false; l.tuns.len()], &vec![false; l.keeps.len()]);
             for i in 0..w0.len() {
                 assert_eq!(w0[i].to_bits(), l.w[i].to_bits(), "w at {}", i);
                 assert_eq!(low0[i].to_bits(), l.low[i].to_bits(), "low at {}", i);
@@ -1563,6 +1675,59 @@ mod tests {
         assert!(st0.keep.is_empty(), "keep {:?}", st0.keep);
     }
 
+    /// (tq255, Codex r238a #3) The tunnel of the rule-P test flagged legacy (Python's TunnelProfiles.feature_legacy: the
+    /// record does not build it; the old solve builds it from its mapped ends): the keep its built mouth gave the deck end
+    /// (494) goes with it. The mapped end is 6 m off the deck's end and keeps nothing, so the crossing low at 470 is dug
+    /// whole (low = lw(dbase)). 689-692 kept the built mouth's kw under legacy (the crossing cut lost beside a mouth the
+    /// legacy builder never digs).
+    #[test]
+    fn a_legacy_tunnel_takes_the_keep_of_its_mapped_mouth() {
+        let cliff = |pts: &[P2]| -> Vec<f64> {
+            pts.iter().map(|q| if q[0] > 893.0 && q[0] < 1120.0 { 250.0 } else { 50.0 }).collect()
+        };
+        prof::store_clear();
+        let sq = solve(&gap_place(494.0, 6.0), (0, 0), &cliff, Opts { tunnels: true, ..Default::default() });
+        let st = sq.strokes.iter().find(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
+        assert!(st.keep_w(470.0) > 0.05, "keep_w(470) {} keep {:?}", st.keep_w(470.0), st.keep);
+        // (the entry is the built mouth's, tagged with r's tunnel at its mapped west end (900, 1000); no mapped one)
+        assert!(st.keep_by.iter().any(|e| absf(e.x - 494.0) < 0.5 && e.src == KEEP_BUILT && e.feat == "r" && absf(e.p[0] - 900.0) < 0.5), "keep_by {:?}", st.keep_by);
+        assert!(!st.keep_by.iter().any(|e| e.src == KEEP_MAPPED), "keep_by {:?}", st.keep_by);
+        let mut seen = 0;
+        for l in pins(&sq).into_iter().filter(|l| l.feat == "r") {
+            let lw = |d: f64| if d.is_finite() { smooth(1.0 - d / l.hand_m.max(1.0)) } else { 0.0 };
+            let (_, low) = leg(&l, &vec![true; l.tuns.len()], &l.keeps.iter().map(|k| k.feat == "r").collect::<Vec<bool>>());
+            for i in 0..low.len() {
+                if lw(l.dbase[i]) > 0.05 { seen += 1; }
+                assert!(low[i] >= lw(l.dbase[i]) - 1e-12, "station {}: low {} lw(dbase) {}", l.pts[i][0] - 400.0, low[i], lw(l.dbase[i]));
+            }
+        }
+        assert!(seen > 0, "no pin point round the crossing low");
+    }
+
+    /// (tq255, Codex r238a #3) A crossing low at the very station of a record mouth stays a crossing low: 689-692 told the
+    /// two apart by station, so it was taken for the mouth (its dig the mouth's, gone with a legacy flag) and the base
+    /// lows (low_parts_w's, pins' dbase) never saw it.
+    #[test]
+    fn a_crossing_low_at_a_record_mouths_station_stays_a_crossing_low() {
+        prof::store_clear();
+        let mut sq = solve(&gap_place(492.0, 2.6), (0, 0), &gap_hill, Opts { tunnels: true, ..Default::default() });
+        let k = sq.strokes.iter().position(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
+        let m = *sq.strokes[k].mouths().iter().find(|&&x| absf(x - 494.6) < 0.5).expect("the mouth");
+        // (a lower road crossing at the mouth's own station: a crossing low, as solve's crossings loop pushes it)
+        sq.strokes[k].lows.push(m);
+        sq.strokes[k].lows.sort_by(|a, b| a.total_cmp(b));
+        assert_eq!(sq.strokes[k].low_parts_w(m).0, 1.0, "lows {:?}", sq.strokes[k].lows);
+        let mut seen = 0;
+        for l in pins(&sq).into_iter().filter(|l| l.feat == "r") {
+            for i in 0..l.pts.len() {
+                let x = l.pts[i][0] - 400.0;
+                if absf(x - m) < 20.0 { seen += 1; }
+                assert!(l.dbase[i] <= absf(x - m) + 1e-9, "station {}: dbase {}", x, l.dbase[i]);
+            }
+        }
+        assert!(seen > 0, "no pin point near the mouth");
+    }
+
     /// (689) A deck-tunnel joint at a node: the bridge b's deck ends at the node, the tunnel t (another stroke: a
     /// two-way road) goes on from it, its mapped tunnel starting `mouth` m on; the ramp r joins at the node from the
     /// south, on the ground under the motorway m 25 m before the node. Fort's ramp (stroke 6f8caf): its end and b's deck
@@ -1604,6 +1769,25 @@ mod tests {
             assert!(bk.is_empty() && rk.is_empty(), "{} {} {}: b keep {:?} r keep {:?}", t_north, deck_gap, mouth, bk, rk);
             assert_eq!(dig.to_bits(), low.to_bits());
         }
+    }
+
+    /// (693, tq255, Codex r238a #3) A joint's keep entries are tagged with the tunnel arm's tunnel (another stroke: t, at
+    /// its mapped end by the node), on the deck end and on the ramp handing over to it; without the record all are
+    /// KEEP_FIXED and their stations are keep's.
+    #[test]
+    fn a_joints_keep_entries_carry_the_tunnel_arms_tunnel() {
+        prof::store_clear();
+        let sq = solve(&joint_place(false, 0.0, 2.6), (0, 0), &|q: &[P2]| vec![50.0; q.len()], Opts::default());
+        let mut n = 0;
+        for st in sq.strokes.iter().filter(|x| !x.keep.is_empty()) {
+            let xs: Vec<f64> = st.keep_by.iter().map(|e| e.x).collect();
+            assert_eq!(xs, st.keep, "keep_by {:?}", st.keep_by);
+            for e in &st.keep_by {
+                assert!(e.src == KEEP_FIXED && e.feat == "t" && absf(e.p[0] - 1002.6) < 0.5 && absf(e.p[1] - 1000.0) < 0.5, "{:?}", e);
+                n += 1;
+            }
+        }
+        assert!(n >= 2, "entries {}", n);
     }
 
     /// (tq255, Codex r238a #1) A four-arm node: the west deck b and the east tunnel t are the joint; the north deck n
