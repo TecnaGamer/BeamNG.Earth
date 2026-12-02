@@ -36,7 +36,7 @@ end
 local function pos(n) local p = nodes[n].pos; return p.x, p.y, p.z end
 
 -- the fake game
-local calls, car, layers, moves, roadsIn, graphIn, lane, shove
+local calls, car, layers, moves, roadsIn, graphIn, lane, shove, roadsWhy
 local anchor = {
   geodeticToWorld = function(self, lat, lon, h) return 0, 0, 0 end,
   worldToGeodetic = function(self, x, y, z) return 42 + y / 111320, 13 + x / 82000, 0 end,
@@ -45,7 +45,7 @@ local ctx = {
   anchor = function() return anchor end,
   ready = function() return true end,
   teleport = function(lat, lon, name) calls[#calls + 1] = 'teleport ' .. name; return true end,
-  roadsReady = function() return roadsIn end,
+  roadsReady = function() return roadsIn, not roadsIn and roadsWhy or nil end,
   nodes = function(x, y, r) if graphIn then return nodes end end,
   car = function() return car end,
   surfaces = function(x, y, top, bottom)
@@ -76,8 +76,8 @@ local ctx = {
 local function fresh()
   if tour.running() then tour.stop('test') end
   nodes = {}
-  calls, car, layers, moves, roadsIn, graphIn, lane, shove = {}, { pos = { x = 0, y = 0, z = 0 }, speed = 10 }, { 0 },
-    true, true, true, nil, 0
+  calls, car, layers, moves, roadsIn, graphIn, lane, shove, roadsWhy = {}, { pos = { x = 0, y = 0, z = 0 }, speed = 10 },
+    { 0 }, true, true, true, nil, 0, nil
 end
 local function straight()
   fresh()
@@ -262,6 +262,58 @@ do
   run(two(), 4000)
   T.check(not tour.running() and count('drive') == 0, 'nothing driven')
   T.check(logged('the roads round it not in after 300 s') == 2, 'each junction left')
+end
+
+-- a graph with no way through the junction (a dead end: Mount Fuji's car park, its snow shed cut out of the graph): the
+-- next junction at once, not after LOAD_MAX_S (fork issue #241: the tour stood 60 s at each)
+do
+  fresh()
+  road('w', line(-300, 0, 0, 0, 20, 'J'))
+  local last
+  run(two(), 2000, function(i) last = i end)
+  T.check(not tour.running() and count('drive') == 0 and count('place') == 0, 'a dead end: nothing driven, the tour ended')
+  T.check(logged('done (no drive through it on the navgraph)') == 2, 'each junction said to have no drive')
+  -- (step 2: the first teleport lands, step 40: the second; 0.25 s a step: LOAD_MAX_S would be 240 steps a junction)
+  T.check(last == 40, 'no wait at either: the tour ended at the second landing: step ' .. tostring(last))
+end
+
+-- the graph not in yet is still waited for (LOAD_MAX_S), a dead end or not
+do
+  fresh()
+  road('w', line(-300, 0, 0, 0, 20, 'J'))
+  graphIn = false
+  run(one(), 400, function(i) if i == 160 then graphIn = true end end)
+  T.check(logged('one done (no drive through it on the navgraph)') == 1 and logged('no navgraph') == 0,
+    'the graph waited for, then no drive on it')
+end
+
+-- the log tells the waits: the roads after the teleport and what for, the navgraph after the roads, the car going
+do
+  straight()
+  roadsIn, roadsWhy, graphIn = false, 'tile', false
+  run(one(), 2000, function(i)
+    if i == 162 then roadsWhy = 'solid' end           -- (40 s for tiles, then 20 s for a collision rebuild)
+    if i == 242 then roadsIn = true end
+    if i == 282 then graphIn = true end               -- (the graph 10 s after the roads)
+  end)
+  T.check(logged('one: the roads round it in 60 s after the teleport (40 s for road tiles the server had not sent, 20 s '
+    .. 'for colliders made but not solid before the next collision rebuild)') == 1, 'the roads\' wait and what it was for')
+  T.check(logged('one: the navgraph in 10 s after the roads') == 1, 'the navgraph\'s wait')
+  T.check(logged('s after the drive was picked') == 1, 'the wait for the road\'s surface at the start')
+  T.check(logged('one, drive 1: the car going ') == 1, 'when the car got going')
+  T.check(tour.waitsText({}) == '' and tour.waitsText(nil) == '' and tour.waitsText({ make = 0.2 }) == '',
+    'no stage told, or under half a second: nothing said')
+  T.check(tour.waitsText({ solid = 3, anchor = 1 }) == ' (1 s for the last place\'s roads to go, 3 s for colliders made '
+    .. 'but not solid before the next collision rebuild)', 'in the stages\' order')
+end
+
+-- roads that never come: the log says what they waited for
+do
+  straight()
+  roadsIn, roadsWhy = false, 'make'
+  run(one(), 4000)
+  T.check(logged('one done (the roads round it not in after 300 s (300 s for colliders not made yet))') == 1,
+    'what the roads that never came waited for')
 end
 
 -- the eval set (server/evals/junctions.json) read: every junction, those given by xy too

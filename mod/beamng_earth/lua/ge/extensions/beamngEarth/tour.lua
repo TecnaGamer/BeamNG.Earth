@@ -7,7 +7,8 @@
 --
 -- For each junction: Earth's teleport to it; the roads round it built (roads.readyAround) and the navgraph in; a
 -- drive through it picked on the navgraph (pick: from a node DRIVE_M before the junction's nearest node to one DRIVE_M
--- past it, the straightest way through, one-way roads only their way); the car put at the start facing the way, in a legal
+-- past it, the straightest way through, one-way roads only their way; a graph with no way through it: the next junction
+-- at once); the car put at the start facing the way, in a legal
 -- lane of its road (Earth's own lane rule: the autodrive's recovery puts a stuck car back that way), on the road's surface as
 -- the game has it (waited for: a viaduct's deck comes in later), then checked: the game sets a car it cannot put where it was
 -- asked down elsewhere (a median, a barrier under it), and the AI may not get going from there: the drive then starts again
@@ -15,6 +16,9 @@
 -- GPS set to the end and its autodrive on (the route and arrows on screen, the car's AI in its lane at the legal
 -- speed); when the GPS says it arrived (or after DRIVE_MAX_S) the next. A junction with a road over another (an overpass, an underpass) is driven on each level: a
 -- second pass from the nearest node standing LEVEL_M above or below the first's.
+-- The log tells each wait's seconds (fork issue #241: "why there's such a lag between road showing up and car getting
+-- the path to drive on?"): the roads after the teleport and what they waited for, the navgraph after the roads, the car
+-- put after the drive was picked, the car going after its route was asked.
 --
 -- Moved here from the BeamNG.Dakar rally mod (fork issue #224: the rally mod turned off in the game's mod list left
 -- its tour() with no junctions). The tour's steps are pure but for what ctx gives them (gameCtx below: the game's), so
@@ -22,7 +26,8 @@
 --   ctx.anchor()                  the current geodesy anchor (geodeticToWorld / worldToGeodetic) or nil
 --   ctx.ready()                   Earth can take a teleport now
 --   ctx.teleport(lat, lon, name)  Earth's teleport; true when taken
---   ctx.roadsReady(x, y, r)       the roads within r of x, y are in (true when there is nothing to wait for)
+--   ctx.roadsReady(x, y, r)       the roads within r of x, y are in (true when there is nothing to wait for); when not,
+--                                 also what the wait is for (roads.unreadyAround's stage; the log tells the seconds of each)
 --   ctx.nodes(x, y, r)            the navgraph's nodes (map.getMap().nodes) once it is the current anchor's and covers r
 --                                 round x, y (a teleport leaves the old anchor's graph in the map, in the old frame), or nil
 --   ctx.car()                     { pos = {x, y, z}, speed = m/s } of the player's car or nil
@@ -46,8 +51,8 @@ M.CUTOFF = 0.5             -- a link less drivable than this costs PENALTY times
 M.PENALTY = 10
 M.ROADS_MAX_S = 300        -- s waited at most for the roads round it while Earth is still loading them (a cold cache:
                            -- a first visit's road plans, a busy server)
-M.LOAD_MAX_S = 60          -- s waited at most, once they are in, for the navgraph and a drive through it (and for the
-                           -- road's surface at a drive's start)
+M.LOAD_MAX_S = 60          -- s waited at most, once they are in, for the navgraph (and for the road's surface at a
+                           -- drive's start)
 M.SURFACE_REACH_M = 60     -- m over and under the drive's first node the surfaces are looked for; the car goes on the
                            -- one nearest the node: its road as built (graded, a deck), not a road over or under it
 M.SURFACE_BELOW_M = 10     -- ... but none further under the node than this: the ground far under a viaduct whose deck is not in
@@ -242,6 +247,24 @@ function M.stop(why)
   T = nil
 end
 
+-- What the wait for the roads was spent on (waits: seconds by stage, roads.unreadyAround's), for the log: '' when no
+-- stage was told, else ' (40 s for tiles the server had not sent, ...)' in the stages' order.
+M.WAITS = {
+  { 'anchor', 'the last place\'s roads to go' },
+  { 'tile', 'road tiles the server had not sent' },
+  { 'load', 'colliders the game was importing' },
+  { 'make', 'colliders not made yet' },
+  { 'solid', 'colliders made but not solid before the next collision rebuild' },
+}
+function M.waitsText(waits)
+  local out = {}
+  for _, w in ipairs(M.WAITS) do
+    local s = waits and waits[w[1]]
+    if s and s >= 0.5 then out[#out + 1] = string.format('%.0f s for %s', s, w[2]) end
+  end
+  return #out > 0 and (' (' .. table.concat(out, ', ') .. ')') or ''
+end
+
 -- A teleport landed (onBeamNGEarthTeleported)
 function M.onAnchor()
   if T and T.phase == 'teleporting' then T.phase, T.t = 'loading', 0 end
@@ -283,8 +306,8 @@ local function placeCar()
   ctx.place({ x = x, y = y, z = z + M.PLACE_UP_M }, { x = dx, y = dy })
   T.placed = { x = x, y = y, z = z, off = off }
   ctx.log('I', string.format('junction tour: %s, drive %d: the car put at (%.0f, %.0f), %.1f m %s of the graph\'s line, on the '
-    .. 'surface at %.1f m (the graph: %.1f m)', T.list[T.i].name, T.k, x, y, off or 0, off and (off >= 0 and 'right' or 'left')
-    or 'either side', z, a.z))
+    .. 'surface at %.1f m (the graph: %.1f m), %.0f s after the drive was picked', T.list[T.i].name, T.k, x, y, off or 0,
+    off and (off >= 0 and 'right' or 'left') or 'either side', z, a.z, T.t))
   local e = dv.at[#dv.at]
   local anchor = ctx.anchor()
   local j = T.list[T.i]
@@ -336,7 +359,7 @@ function M.update(dt)
     if ctx.ready() then
       local took, why = ctx.teleport(j.lat, j.lon, 'Junction: ' .. j.name)
       if took then
-        T.phase, T.t, T.roadsIn = 'teleporting', 0, false
+        T.phase, T.t, T.roadsIn, T.waits = 'teleporting', 0, false, {}
       elseif T.t > 30 then
         nextJunction('teleport refused: ' .. tostring(why))
       end
@@ -349,10 +372,14 @@ function M.update(dt)
     local x, y, z = anchor:geodeticToWorld(j.lat, j.lon, 0)
     T.p = { x = x, y = y, z = z }
     if not T.roadsIn then
-      if not ctx.roadsReady(x, y, M.DRIVE_M + 40) then
+      local ready, why = ctx.roadsReady(x, y, M.DRIVE_M + 40)
+      if not ready then
+        if why then T.waits[why] = (T.waits[why] or 0) + dt end
         if T.t < M.ROADS_MAX_S then return end
-        return nextJunction(string.format('the roads round it not in after %d s', M.ROADS_MAX_S))
+        return nextJunction(string.format('the roads round it not in after %d s%s', M.ROADS_MAX_S, M.waitsText(T.waits)))
       end
+      ctx.log('I', string.format('junction tour: %s: the roads round it in %.0f s after the teleport%s', j.name, T.t,
+        M.waitsText(T.waits)))
       T.roadsIn, T.t = true, 0          -- (the navgraph's wait from here)
     end
     local nodes = ctx.nodes(x, y, M.DRIVE_M + 40)
@@ -360,11 +387,12 @@ function M.update(dt)
       if T.t < M.LOAD_MAX_S then return end
       return nextJunction('no navgraph')
     end
+    ctx.log('I', string.format('junction tour: %s: the navgraph in %.0f s after the roads', j.name, T.t))
+    -- (the graph the map has is whole: Earth applies one built in one piece, and ctx.nodes gives it only once it covers
+    -- the drive's reach. One with no way through has none later either: the next junction at once, not after LOAD_MAX_S,
+    -- which the tour stood through at each such junction: Mount Fuji's car park and its snow shed, 60 s each, 2026-12-02)
     T.drives = M.drives(nodes, T.p, math.max(M.NEAR_M, j.radius or 0))
-    if #T.drives == 0 then
-      if T.t < M.LOAD_MAX_S then return end             -- (the navgraph may still be filling in)
-      return nextJunction('no drive through it on the navgraph')
-    end
+    if #T.drives == 0 then return nextJunction('no drive through it on the navgraph') end
     T.k, T.start, T.tries = 1, 1, 0
     T.nodes = nodes
     beginDrive()
@@ -399,7 +427,11 @@ function M.update(dt)
     if car and d2(pos3(car.pos), e) <= M.ARRIVE_M then done = 'arrived' end
     if T.t > 5 and ctx.arrived and ctx.arrived() then done = 'arrived (the GPS)' end
     if car then
-      if not T.moved and d2(pos3(car.pos), T.placed) >= M.START_MOVE_M then T.moved = true end
+      if not T.moved and d2(pos3(car.pos), T.placed) >= M.START_MOVE_M then
+        T.moved = true
+        ctx.log('I', string.format('junction tour: %s, drive %d: the car going %.1f s after its route was asked', j.name,
+          T.k, T.t))
+      end
       if not T.moved and T.t > M.START_S and (car.speed or 0) < 1 then
         T.moved = true
         return restart('the AI did not get it going from there', function() end)
@@ -492,7 +524,8 @@ local function gameCtx()
     roadsReady = function(x, y, r)
       local es, roads = earthState(), earthModule('roads')
       if not (es and es.anchorId and roads) then return true end
-      return roads.readyAround(es.anchorId, x, y, r) and true or false
+      local why = roads.unreadyAround(es.anchorId, x, y, r)
+      return why == nil, why
     end,
     nodes = function(x, y, r)
       local ng, es = earthModule('navgraph'), earthState()
