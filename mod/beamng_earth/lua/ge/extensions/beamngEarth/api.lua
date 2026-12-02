@@ -14,6 +14,8 @@
 --   onBeamNGEarthTeleported(info)     a teleport finished: info.lat / lon where the player is now
 --   onBeamNGEarthRouteArrived(info)   the GPS destination reached: info.lat / lon / name
 --   onBeamNGEarthWaypointReached(info) a GPS waypoint passed (1.2, has('gpsRoute')): info.lat / lon / name / left
+--                                     (both GPS events fire after the GPS's check finished, routeArrived after the
+--                                     GPS cleared: a handler may call gpsSet / gpsSetRoute / gpsClear, and that stays)
 --   onBeamNGEarthAddonOptions(info)   an add-on's options were saved on its Options tab: info.id, info.values
 --   onBeamNGEarthRebased(info)        the world's origin moved (1.7, has('rebase')): info.lat / lon the new origin,
 --                                     oldLat / oldLon the one before (nil at the first), anchorId, purpose, distance
@@ -256,7 +258,10 @@ function M.gpsClear()
   if gps then gps.clear() end
 end
 
--- Route legs are pairs of distance/time. Neither public read may hand an add-on the GPS's own rows.
+-- Route legs as add-ons get them: pairs { dist m, dur s }. The GPS's own rows carry a third element since tq257 (the
+-- leg's end: a 0-based index into the route's points, server routing.leg_ends; gps.legEnds binds each waypoint to it);
+-- that stays internal (no has() name for it), so the public shape is unchanged. Neither public read may hand an add-on
+-- the GPS's own rows.
 local function copyLegs(legs)
   if type(legs) ~= 'table' then return nil end
   local out = {}
