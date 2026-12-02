@@ -665,6 +665,9 @@ def keyed_env(k):
 # abutment ground is the plans' again (687's chain_heights end dig taken out: decks brought down onto lanes under them).
 # BNE_ROADSYS 9 (tq240 Codex r240c, earthfast 689): the kept deck ends found after the solve (square.rs keep_ends: own
 # tunnel's mouth, or a deck-tunnel joint at a node), the record mouth's dig never kept away (dig_w = max), SQ_FORMAT 4.
+# BNE_ROADSYS 15 (tq257 Codex r238b, earthfast 694; roads-general-rule renumbers above, 16): one pairing rule at a
+# node (the active mouths by the legacy flags first, then a maximum matching of deck arms to mouth arms), one legacy
+# question per tunnel end (feature just inside it, its mapped point), the ramp hand-over only with traffic passing.
 # BNE_ROADSYS 14 (tq255 Codex r238a #3, earthfast 693): a tunnel flagged legacy takes its mapped mouth's keep (each keep
 # entry tagged with its tunnel), a crossing low at a record mouth's station stays a crossing low (SQ_FORMAT 5).
 # BNE_ROADSYS 13 (tq255 Codex r238a, earthfast 692; 10 was B, 11 / 12 are roads-general-rule / waterfloor): a joint is one
@@ -721,7 +724,7 @@ ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 24
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 14, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 15, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_TUNNELS": 5}
 
 
