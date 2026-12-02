@@ -1539,6 +1539,7 @@ def _radar_key():
 
 def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
                        gas_stations, buried, lamp_region, country=None, pole_profile=None, de_junctions=False, towns_on=False, wear=None):
+    import nvdb_markings
     import revisit
     import roads as roadsmod      # (ROADS_IN_GROUND: a helper's per-client setting, init())
     import threedmr
@@ -1555,7 +1556,7 @@ def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks,
                     *_radar_key(), bool(towns_on), roadwear.wear_key(wear, lat), bool(roadsmod.ROADS_IN_GROUND),
                     *_surf_tags(geodesy.EnuFrame(lat, lon), *roadsmod_tile_bbox(tx, ty)),
                     _nyc_key(geodesy.EnuFrame(lat, lon), roadsmod_tile_bbox(tx, ty)) if buildings else None,
-                    bool(de_junctions), *de)     # (the German junction parts last)
+                    bool(de_junctions), *de, *nvdb_markings.cache_parts(country))
     wh = _where_enu(lat, lon, *roadsmod_tile_bbox(tx, ty),
                     sidewalks=bool(sidewalks), lift=float(lift), buildings=bool(buildings),
                     **cliff_settings.cache_options,
@@ -2026,7 +2027,10 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
     if roadsurf3.ON:
         cell_fn.lanes_md = _s.md        # (its home cells' lane graphs kept on disk too: roadsurf3.LANES_DISK)
         v3 = {"cell_fn": cell_fn, "signal_fn": lambda keys: furniture.signals_for(_s.md, frame, keys)}
+    import nvdb_markings
+    survey = nvdb_markings.Source(_s.md) if nvdb_markings.enabled(country) else None
     chunks = roadsmod.build_tile(frame, tx, ty, cells, elev, urban, walks=walks, deck_context=ctx, bridges=bridges, widths=_s.widths,
+                                 survey_markings=survey,
                                  sign_obstacles=sign_obstacles, sheet_marks=sheet_marks,
                                  v3=v3,
                                  # (the stations' made-up driveways: no sidewalk across them; nor along a square's
@@ -2678,6 +2682,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
     check, earthd.Server.geo_prebuilt; models_dir: the folder of the 3dmr.eu models' cache, whose local models are
     built in: threedmr.local_signature; de_junctions: the German junction signs, near Germany with the border data
     in use, designs.cache_parts over the content's reach in its own frame)."""
+    import nvdb_markings
     import revisit
     import threedmr
     import geotiles
@@ -2703,7 +2708,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        # (the ground rules: rules, the server's own when it asks, earthd.Server.geo_content_key)
                        ("rules", _ground_rules() if rules is None else rules),
                        _nyc_key(tile.frame, tile.box, cache_dir) if buildings else None,
-                       *deck_key, bool(de_junctions), *de)     # (the German junction parts last)
+                       *deck_key, bool(de_junctions), *de, *nvdb_markings.cache_parts(country))
 
 
 def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations, buried=0.0, lamp_region=None,

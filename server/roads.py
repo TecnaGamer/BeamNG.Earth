@@ -6612,6 +6612,16 @@ def edge_inset(spec, side=None):
     return max(EDGE_LINE['inset'], edge_margin(spec, side)) if highway_shoulders(spec) else EDGE_LINE['inset']
 
 
+def _survey_lines(source, ex, frame, spec, pts, widths=None):
+    if (source is None or frame is None or spec.kind != "paved"
+            or spec.oneway or spec.median or spec.link or (spec.lanes or 2) != 2):
+        return ex
+    import nvdb_markings
+    measured = source.lines(frame, pts, spec.width if widths is None else widths,
+                            edge_inset(spec, 1), edge_inset(spec, -1))
+    return nvdb_markings.overlay(ex, measured)
+
+
 def edge_colour(spec, side):
     return 'line_yellow' if spec.oneway and side == (spec.dir or 1) else 'line_white'
 
@@ -13323,7 +13333,7 @@ def _roof_arrays(roofs):
             np.array([h * roadmesh.TUNNEL_WALL_H / roadmesh.TUNNEL_H for _, _, h in roofs], np.float64))
 
 
-def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
+def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True, survey_markings=None):
     """The chunks of the tunnels crossing the tile box `exact`: the road surface ("deck", "tunnel": the tube is
     built around it, roadmesh.tunnel) and its lines, every one "fixed" at the floor's heights; a surface chunk
     ending at its part's end carries "portal": [start is one, end is one]. Twin tunnels (twin_tunnels): their surfaces
@@ -13331,14 +13341,16 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     the tube round both, with the first's portals."""
     import rampmerges, roadmarkings
     out = []
+    frame = getattr(tunnels, "frame", None)
     opened = tunnels.open_parts(cells, exact) if getattr(tunnels, "open_parts", None) is not None else []
     if opened:
         for fid, spec, xy, z, lon in opened:
             if not np.isfinite(z).all():
                 continue
             pts = np.c_[xy, z]
+            paint = _survey_lines(survey_markings, extras(spec, pts, lon, defer_dashes=True), frame, spec, pts)
             for look, w, line in [(look_of(spec), spec.width, pts)] + [
-                    (lk, w2, ln) for lk, w2, ln in extras(spec, pts, lon, defer_dashes=True)
+                    (lk, w2, ln) for lk, w2, ln in paint
                     if lk["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"])]:
                 for piece in clip_polyline(line, *exact):
                     for c in split(densify(simplify(piece))):
@@ -13406,7 +13418,8 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                                            **({"twin_floor": True, "uw_cover": True} if str(fid).split("#")[0] in subsea
                                               else {})},
                                           spec.width, pts)]
-        for look, w, line in rampmerges.trim(fid, extras(spec, pts, lon, defer_dashes=True), layouts):
+        paint = _survey_lines(survey_markings, extras(spec, pts, lon, defer_dashes=True), frame, spec, pts)
+        for look, w, line in rampmerges.trim(fid, paint, layouts):
             if look["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"]):     # (no ground beside a deck)
                 lines.append((look, w, line))
         jobs.append((fid, (pts[0, :2], pts[-1, :2]), lines, spec))
@@ -15389,7 +15402,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                clearance_out=None, development=None, pole_profile=None, signs=None,
                sign_obstacles=None, roadside_jobs=None, towns=None, mapped_poles=None, de_on=False, de_routes=(),
                driveways_out=None, mapped_lamps=None, wear=None, cover_fn=None, sheet_marks=None, v3=None,
-               drive=None):
+               drive=None, survey_markings=None):
     """The chunks of one tile. cells: the mapgeom.Features of the "roads" layer of every cell touching
     the tile; elev(lat, lon) -> metres (the DEM); urban_fn: as road_specs. Features in several cells are
     taken once (by id). The carriageways, then each road's sidewalks / gutters / markings (extras), cut
@@ -15624,7 +15637,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                 _rs_skew_ground_ends(chunks, skews)
             chunks.extend(face_chunks)
     if tunnels is not None:                     # TunnelProfiles: road surfaces and lines through tunnels
-        tch = _tunnel_chunks(tunnels, cells, (x0, y0, x1, y1), terrain_paint)
+        tch = _tunnel_chunks(tunnels, cells, (x0, y0, x1, y1), terrain_paint, survey_markings)
         chunks.extend(tch)
         import roadmesh
         # (retaining walls: none in a tube either, its vault over them; between twin tunnels' carriageways one stood in
@@ -15962,6 +15975,8 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
             ex = section_lines(ex, *seen[fid][:2], spec, pts, frame, lon, left_hand, line_country, ws)
             if str(country or "").upper() == "SE":
                 ex = way_lines(ex, *seen[fid][:2], spec, pts, lon, left_hand, country, ws, sh)
+        if line_country == "NO" and fid not in jinternal:
+            ex = _survey_lines(survey_markings, ex, frame, spec, pts, ws)
         ex = rampmerges.trim(fid, ex, merge_layouts)
         # (every other road (ne) at its half width + CUT_MARGIN; edge lines not at a road it goes straight on in,
         # centre lines nor at its stems; French paint not at its continuations)
