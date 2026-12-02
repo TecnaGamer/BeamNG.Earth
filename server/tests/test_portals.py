@@ -5,6 +5,8 @@ road and the ground (earthfast.portal_style)."""
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import numpy as np
 
@@ -220,6 +222,56 @@ class Box(unittest.TestCase):
         self.assertGreaterEqual(len(top), 2)
         self.assertGreater(np.ptp(top[:, 0]), 15.0, "a flat roof across")
         self.assertAlmostEqual(sec[:, 1].max(), 5.0)
+
+
+@unittest.skipUnless(portals.ON, "BNE_PORTALS=0")
+class NorwegianBareRock(unittest.TestCase):
+    @staticmethod
+    def fitted(country, enabled, **overrides):
+        import countrybounds
+        from geodesy import EnuFrame
+
+        chunk = dict(n=[[0.0, 0.0, 10.0], [100.0, 0.0, 10.0]], m="road", deck=True, fixed=True, tunnel=True,
+                     portal=[True, False], tunnel_len=100.0, tunnel_h=roadmesh.TUNNEL_H, w=7.0, **overrides)
+        tunnels = SimpleNamespace(frame=EnuFrame(60.3, 12.0), _ground=lambda p: np.where(p[:, 0] >= 1.0, 25.0, 10.0))
+        border = Mock()
+        border.at.return_value = country
+        with patch.object(portals, "NORWAY_ROCK_ON", enabled), patch.object(countrybounds, "bundled", return_value=border):
+            return portals.fit(roads, tunnels, [], [chunk], [])[0]
+
+    def test_foreign_mesh_is_byte_identical(self):
+        foreign = [self.fitted("SE", mode) for mode in (False, True)]
+        self.assertEqual(foreign[0], foreign[1])
+        for before, after in zip(*(roadmesh.tunnel([ch], (0.0, 0.0, 0.0)) for ch in foreign)):
+            if isinstance(before, np.ndarray):
+                self.assertEqual(before.tobytes(), after.tobytes())
+            else:
+                self.assertEqual(before, after)
+
+    def test_water_and_crossings_keep_existing_style(self):
+        for change in ({"uw_cover": True}, {"cap_m": (7.0, None)}):
+            self.assertEqual(self.fitted("NO", True, **change)["fit"][0]["st"], 2)
+
+    @unittest.skipUnless(hasattr(portals.fast._ef, "portal_style_no"), "build earthfast with Norway rock portals")
+    def test_compact_rock_face_preserves_the_aperture(self):
+        base, rock = (self.fitted("NO", mode) for mode in (False, True))
+        self.assertEqual(base["fit"][0]["st"], 2)
+        self.assertEqual(rock["fit"][0]["st"], portals.BARE_ROCK)
+        self.assertEqual((rock["n"], rock["tunnel_h"], rock["w"]), (base["n"], base["tunnel_h"], base["w"]))
+        points, indices, _, materials, material_ids = roadmesh.tunnel([rock], (0.0, 0.0, 0.0))
+        self.assertNotIn(roadmesh.PORTAL_COLLAR, materials)
+        tris = points[indices[material_ids == materials.index(roadmesh.WALL_SCREE)]]
+        self.assertGreater(len(tris), 0)
+        self.assertLessEqual(float(tris[:, :, 2].max()), 10.0 + rock["tunnel_h"] + 0.81)
+        # A forward ray through the open centre must miss the front and backing rock walls at driving height.
+        face = tris[np.ptp(tris[:, :, 0], axis=1) <= 1e-8][:, :, 1:]
+        self.assertGreater(len(face), 0)
+        a, b, c = face.transpose(1, 0, 2)
+        directions = np.stack((b - a, c - b, a - c), axis=1)
+        for lateral in (-2.0, 0.0, 2.0):
+            delta = np.array([lateral, 12.0]) - face
+            cross = directions[:, :, 0] * delta[:, :, 1] - directions[:, :, 1] * delta[:, :, 0]
+            self.assertFalse((np.all(cross > 0, axis=1) | np.all(cross < 0, axis=1)).any())
 
 
 if __name__ == "__main__":

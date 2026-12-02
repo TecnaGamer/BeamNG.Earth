@@ -73,6 +73,12 @@ class KernelTest(unittest.TestCase):
         index.add_page(page(8.0, lat=60.400003), False)
         self.assertEqual(index.widths(self.line), [None])
 
+    def test_empty_page_ends_pagination_even_when_nvdb_sends_a_cursor(self):
+        terminal = b'{"objekter":[],"metadata":{"returnert":0,"neste":{"start":"same"}}}'
+        index = fast._ef.NvdbWidthIndex(7.2, 60.4)
+        self.assertIsNone(fast._ef.nvdb_geometry_page_start(terminal))
+        self.assertIsNone(index.add_page(terminal, False))
+
 
 if __name__ == "__main__":
     unittest.main()

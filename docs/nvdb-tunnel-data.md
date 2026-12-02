@@ -22,8 +22,14 @@ widths (838) and historical widths (583), using the map data cache. It applies
 only to eligible road features that resolve to Norway, have no mapped width,
 and match an unambiguous NVDB width along their full length. The same width is
 available to the road, bridge and tunnel spec builders. Opting in selects a
-separate cache namespace for plans and terrain. Portal shape and height follow
-the `dev` tunnel pipeline and its existing road-height source.
+separate cache namespace for plans and terrain. Tunnel heights come from the
+`dev` tunnel pipeline and its existing road-height source.
+
+`BNE_NORWAY_ROCK_PORTALS=on` enables the compact bare-rock headwall on eligible
+minor-road mountain tunnels in Norway. The selector uses the existing country
+index and terrain fit. The native portal mesh keeps the road opening and uses
+the terrain rock material for its headwall. The existing styles still apply at
+low arches, underwater tubes, roads crossing over a mouth, and shallow slopes.
 
 Inneholder data under norsk lisens for offentlige data (NLOD) tilgjengeliggjort av Statens vegvesen.
 [NVDB data terms](https://www.nvdb.no/rammer-regelverk/vilkar-og-ansvar/vilkar-for-bruk-av-data/)

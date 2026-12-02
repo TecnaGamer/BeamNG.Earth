@@ -51,13 +51,12 @@ fn wkt_line(p: &str) -> Option<Vec<Point>> {
 
 fn wkt_lines(wkt: &str) -> impl Iterator<Item = Vec<Point>> + '_ {
     let (kind, body) = wkt.split_once('(').unwrap_or(("", ""));
-    let mut parts = body.split(')');
     let count = match kind.trim().strip_suffix(" Z").unwrap_or(kind.trim()) {
         "LINESTRING" => 1,
         "MULTILINESTRING" => usize::MAX,
         _ => 0,
     };
-    parts.by_ref().take(count).filter_map(|part| wkt_line(part.trim_start_matches(',')))
+    body.split(')').take(count).filter_map(|part| wkt_line(part.trim_start().trim_start_matches(',')))
 }
 
 fn read_width(row: &Value) -> Option<f64> {
@@ -75,8 +74,12 @@ fn read_width(row: &Value) -> Option<f64> {
 
 fn read_page(body: &[u8]) -> PyResult<(Value, Option<String>)> {
     let response: Value = serde_json::from_slice(body).map_err(|err| PyValueError::new_err(err.to_string()))?;
-    if !response["objekter"].is_array() {
+    let Some(objects) = response["objekter"].as_array() else {
         return Err(PyValueError::new_err("NVDB response is missing its object list"));
+    };
+    // The NVDB endpoint can advertise a cursor on the terminal empty page.
+    if objects.is_empty() {
+        return Ok((response, None));
     }
     let next = &response["metadata"]["neste"];
     let cursor = if next.is_null() {

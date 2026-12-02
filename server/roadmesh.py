@@ -3429,9 +3429,12 @@ def tunnel(chunks, origin, walls=()):
                                    for w in walls if len(w["base"]))
                 stone_p = stone if low else False     # (a full tube's mouth: concrete, its hood or box; stone only
                                                       # on a park's low arch)
+                face_mat, face_uv = (2, STONE_UV_M) if stone_p else (0, CONCRETE_UV_M)
+                if portals.bare_rock(fitd, low):
+                    face_mat, face_uv = 6, SCREE_UV_M
                 nv = _add_blocks(P, T, UV, M, nv, portals.structure(
-                    fitd, np.r_[mid[at], z[at]] - origin, ul, outv, sec, th, hw, STONE_UV_M if stone_p else CONCRETE_UV_M,
-                    near, low), 2 if stone_p else 0, 2 if (low and stone_p) else 7)
+                    fitd, np.r_[mid[at], z[at]] - origin, ul, outv, sec, th, hw, face_uv, near, low),
+                    face_mat, 2 if (low and stone_p) else 7)
                 if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                     # a low arch's top over its mouth (the terrain is cut away there): at the ground behind the
                     # headwall, as wide as the headwall
