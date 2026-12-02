@@ -521,18 +521,26 @@ def _remember(kind, pid, cpus):
     _LAST[(kind, pid)] = sets
 
 
+def _owned(kind, pid, cur, unres=None):
+    """Is CPU set cur (process pid's, or one of its threads') this module's to replace (the rule above)? unres: the
+    process's _unrestricted, when the caller has it."""
+    sets = _LAST.get((kind, pid))
+    if sets is not None and cur in sets:
+        return True
+    unres = _unrestricted(pid) if unres is None else unres
+    if sets is None:
+        return cur == unres or cur == _START.get("cpus")
+    # (a CPU taken away since this module set it: hotplug, a cpuset that shrank. The rest of its own set is no choice)
+    return bool(unres) and any(cur == s & unres for s in sets)
+
+
 def _may_pin(kind, pid):
     """True when process pid's CPU set may be replaced (the rule above); False and said once when set by hand."""
     if kind == "game" and not _LOADED:
         _LOADED.append(1)
         _load_state()
     cur = _affinity(pid)
-    if cur is None:
-        ok = True
-    elif (kind, pid) in _LAST:
-        ok = cur in _LAST[(kind, pid)]
-    else:
-        ok = cur == _unrestricted(pid) or cur == _START.get("cpus")
+    ok = cur is None or _owned(kind, pid, cur)
     if ok and WIN and _win_cpu_sets(pid):       # (CPU Sets: a mask over them would take their place)
         ok, cur = False, cur or frozenset()
     if ok:
@@ -620,12 +628,24 @@ def pin_game(cpus):
                 tids = os.listdir(f"/proc/{pid}/task")
             except OSError:
                 continue
+            unres, own = None, 0
             for tid in tids:
                 try:
-                    os.sched_setaffinity(int(tid), cpus)
+                    tid = int(tid)
+                    if tid != pid:          # (a thread with a set of its own: the player's, or the game's own choice)
+                        cur = frozenset(os.sched_getaffinity(tid))
+                        unres = _unrestricted(pid) if unres is None else unres
+                        if not _owned("game", pid, cur, unres):
+                            own += 1
+                            continue
+                    os.sched_setaffinity(tid, cpus)
                     n += 1
-                except OSError:
+                except (OSError, ValueError):
                     pass
+            if own and _HAND.get(("threads", pid)) != own:
+                _HAND[("threads", pid)] = own
+                if LOG:
+                    LOG("cores: %d of the game's threads have CPU sets of their own: left as they are", own)
         _remember("game", pid, cpus)
     for key in [k for k in _LAST if k[0] == "game" and k[1] not in pids]:
         del _LAST[key]                      # (games that ended)
@@ -693,7 +713,7 @@ def pin_tree(cpus, root=None):
             cur = _affinity()
             if cur and _HAND.get("tree") != cur:
                 _HAND["tree"] = cur
-                _pin_tree(cur)
+                _pin_tree(cur, workers_only=True)   # (the server's own threads keep what the player gave them)
             return 0
         _HAND.pop("tree", None)
     n = _pin_tree(cpus, root)
@@ -702,14 +722,16 @@ def pin_tree(cpus, root=None):
     return n
 
 
-def _pin_tree(cpus, root=None):
+def _pin_tree(cpus, root=None, workers_only=False):
+    """pin_tree without the rule (workers_only: this process's worker processes, not this process itself)."""
     if cpus and WIN:
         if root is None or root == os.getpid():
             # (this process's tree: its worker processes as multiprocessing knows them, no snapshot of all running
             # processes on the machine: CreateToolhelp32Snapshot across thousands of processes was a 6-9 s event
             # loop stall while a teleport or catch-up boost came on under heavy CPU load, 2026-11-15)
             import multiprocessing
-            pids = [os.getpid()] + [p.pid for p in multiprocessing.active_children() if p.pid]
+            pids = [] if workers_only else [os.getpid()]
+            pids += [p.pid for p in multiprocessing.active_children() if p.pid]
             return sum(_win_set(pid, cpus) for pid in pids)
         procs = _win_processes()
         kids = {}
@@ -738,6 +760,8 @@ def _pin_tree(cpus, root=None):
     while todo:
         pid = todo.pop()
         todo += kids.get(pid, [])
+        if workers_only and pid == os.getpid():
+            continue
         try:
             tids = os.listdir(f"/proc/{pid}/task")
         except OSError:

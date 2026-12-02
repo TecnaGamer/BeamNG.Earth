@@ -580,6 +580,9 @@ class HandSetAffinityTest(unittest.TestCase):
         self.aff = {self.ME: self.ALL, self.WORKER: self.ALL, self.GAME: self.ALL}
         self.games = [self.GAME]
         self.logged = []
+        self.unres = self.ALL
+        self.threads = {}                           # pid: its thread ids (default: one, the pid)
+        self.calls = []                             # the thread ids set, in order
 
         def getaff(pid):
             if pid not in self.aff:
@@ -587,12 +590,14 @@ class HandSetAffinityTest(unittest.TestCase):
             return set(self.aff[pid])
 
         def setaff(pid, cpus):
+            self.calls.append(pid or self.ME)
             self.aff[pid or self.ME] = frozenset(cpus)
 
         def listdir(path):
             if path == "/proc":
                 return []
-            return [path.split("/")[2]]             # (one thread per process: /proc/<pid>/task/<pid>)
+            pid = int(path.split("/")[2])           # (/proc/<pid>/task: one thread, the pid, unless self.threads)
+            return [str(t) for t in self.threads.get(pid, [pid])]
 
         class Kid:
             pid = self.WORKER
@@ -602,7 +607,7 @@ class HandSetAffinityTest(unittest.TestCase):
                   mock.patch.object(cpupin.os, "sched_setaffinity", side_effect=setaff, create=True),
                   mock.patch.object(cpupin.os, "listdir", side_effect=listdir),
                   mock.patch.object(cpupin, "game_pids", side_effect=lambda: list(self.games)),
-                  mock.patch.object(cpupin, "_unrestricted", side_effect=lambda pid=None: self.ALL),
+                  mock.patch.object(cpupin, "_unrestricted", side_effect=lambda pid=None: self.unres),
                   mock.patch.object(multiprocessing, "active_children", return_value=[Kid()]),
                   mock.patch.object(cpupin, "LOG", side_effect=lambda *a: self.logged.append(a[0] % a[1:]))):
             p.start()
@@ -655,6 +660,40 @@ class HandSetAffinityTest(unittest.TestCase):
         self.assertGreater(cpupin.pin_tree(self.SERVER), 0)
         self.assertEqual(self.aff[self.ME], self.SERVER)
         self.assertIsNone(cpupin.hand_set("server"))
+
+    def test_a_cpu_taken_away_is_not_a_hand_set(self):
+        # r256a P2: a CPU going offline (or a cpuset shrinking) under the boost's set is no player's choice
+        cpupin.pin_self(self.SERVER)
+        boost = self.SERVER | {3, 4, 5, 11, 12, 13}
+        cpupin.pin_tree(boost)
+        self.unres = self.ALL - {13}
+        self.aff[self.ME] = frozenset(boost - {13})
+        self.assertGreater(cpupin.pin_tree(self.SERVER), 0)
+        self.assertEqual(self.aff[self.ME], self.SERVER)
+        self.assertEqual(self.logged, [])
+
+    def test_a_hand_set_server_set_goes_to_the_workers_only(self):
+        # r256a P2: the server's own threads keep what the player gave them; only the managed workers get it
+        self.threads[self.ME] = [self.ME, 990010]
+        self.aff[990010] = self.ALL
+        cpupin.pin_self(self.SERVER)
+        cpupin.pin_tree(self.SERVER | {5, 13})
+        self.aff[self.ME] = frozenset({0, 1, 2, 3})             # (taskset -p: the main thread only)
+        self.calls.clear()
+        self.assertEqual(cpupin.pin_tree(self.SERVER), 0)
+        self.assertEqual(self.calls, [self.WORKER])
+        self.assertEqual(self.aff[990010], self.SERVER | {5, 13}, "the server's other thread left as it was")
+
+    def test_a_game_thread_pinned_on_its_own_is_left(self):
+        # r256a P2 (Linux): a game thread with a set of its own (neither ours nor every CPU) is not replaced
+        self.threads[self.GAME] = [self.GAME, 990020, 990021]
+        self.aff[990020], self.aff[990021] = self.ALL, frozenset({0})
+        cpupin.pin_self(self.SERVER)
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 2)
+        self.assertEqual((self.aff[self.GAME], self.aff[990020], self.aff[990021]),
+                         (self.GAME_CPUS, self.GAME_CPUS, {0}))
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 2, "the next set: the same two threads")
+        self.assertEqual(self.aff[990021], {0})
 
     def test_baseline_is_not_the_servers_inherited_set(self):
         # r256a P1: the server started on CPUs 0-7 of 16 (a launcher's mask); the player gave the game 0-11 by hand
