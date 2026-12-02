@@ -48,11 +48,11 @@
 -- fromOldFrameDir carry what an add-on kept in game coordinates across the last onBeamNGEarthRebased exactly.
 -- Shapes (1.14, has('shapes')): api.registerShapes(owner, groups) gives the vegetation and street-furniture groups the
 -- app's tiles name (a region's tree species, a group the mod draws nothing for yet) another mod's shapes, with their
--- draw distance and collision: groups = { group = { shapes = { { shape path, height m }, ... }, maxM = m,
--- noCollide = bool } }; api.unregisterShapes(owner) puts back what was there. Register from the
+-- draw distance and collision: groups = { group = { shapes = { { shape path (.dae / .cdae), height m }, ... },
+-- maxM = m, noCollide = bool } }; api.unregisterShapes(owner) puts back what was there. Register from the
 -- onBeamNGEarthShapesCatalog(info) event (api.on('shapesCatalog', fn)): it comes when the vegetation module loads and
 -- again whenever it is loaded afresh, before the world's tiles; the api keeps the registrations and applies them again
--- itself after such a reload. Tiles already shown keep their shapes.
+-- itself after such a reload. Tiles already shown keep their shapes; a shape file not there is skipped.
 local M = {}
 
 M.MAJOR, M.MINOR = 1, 14

@@ -3,7 +3,8 @@
 -- A registration fills a group's catalog (a new group, or one the catalog has: replaced), its draw distance and
 -- collision; a bad one changes nothing; two owners on one group: the latest wins and unregistering puts back the one
 -- under it, then the catalog's own; a fresh vegetation module (a codeswap reload) gets the kept registrations and the
--- shapesCatalog event; M.pick draws the registered shapes.
+-- shapesCatalog event; M.pick draws the registered shapes. A shape path must end in .dae or .cdae and
+-- have no '..'; a shape file not there is skipped (the call still true), not raised.
 local dir = (arg[0]:match('^(.*)[/\\]') or '.')
 local T = dofile(dir .. '/testlib.lua')
 dofile(dir .. '/stubs.lua')
@@ -29,8 +30,8 @@ T.check(count('onBeamNGEarthShapesCatalog') == 1, 'once: not every frame')
 -- a group the catalog lacks (a newer server's species group)
 T.check(trees.CATALOG.au_brushbox == nil, 'no such group before')
 local ok = api.registerShapes('au_flora', {
-  au_brushbox = { shapes = { { '/mods/x/brushbox_a', 12.0 }, { '/mods/x/brushbox_b', 18.0 } }, maxM = 900 },
-  au_hedge = { shapes = { { '/mods/x/lillypilly', 2.0 } }, maxM = 250, noCollide = true },
+  au_brushbox = { shapes = { { '/mods/x/brushbox_a.dae', 12.0 }, { '/mods/x/brushbox_b.dae', 18.0 } }, maxM = 900 },
+  au_hedge = { shapes = { { '/mods/x/lillypilly.dae', 2.0 } }, maxM = 250, noCollide = true },
 })
 T.check(ok == true, 'registered')
 T.check(#trees.CATALOG.au_brushbox == 2 and trees.GROUP_MAX_M.au_brushbox == 900, 'the shapes and the draw distance')
@@ -42,16 +43,42 @@ T.check(shape == '/mods/x/brushbox_b' and math.abs(sc - 17 / 18) < 1e-9, 'pick: 
 local bad, why = api.registerShapes('broken', { au_brushbox = { shapes = { { '', 3 } } } })
 T.check(bad == false and type(why) == 'string', 'a malformed shape: refused, with why')
 T.check(trees.CATALOG.au_brushbox[1][1] == '/mods/x/brushbox_a', 'and the catalog untouched')
-T.check(api.registerShapes('broken', { au_brushbox = { shapes = { { '/a', 3 } }, maxM = -1 } }) == false, 'maxM > 0')
-T.check(api.registerShapes('', { g = { shapes = { { '/a', 3 } } } }) == false, 'an owner is needed')
+T.check(api.registerShapes('broken', { au_brushbox = { shapes = { { '/a.dae', 3 } }, maxM = -1 } }) == false, 'maxM > 0')
+T.check(api.registerShapes('', { g = { shapes = { { '/a.dae', 3 } } } }) == false, 'an owner is needed')
+-- shape paths: a .dae or a .cdae file, never a climb out of a folder
+local nodae, whyExt = api.registerShapes('broken', { au_brushbox = { shapes = { { '/mods/x/brushbox_c.png', 3 } } } })
+T.check(nodae == false and type(whyExt) == 'string', 'a path not ending in .dae or .cdae: refused')
+T.check(api.registerShapes('broken', { au_brushbox = { shapes = { { '/mods/x/brushbox_c', 3 } } } }) == false,
+  'a path with no extension: refused')
+T.check(api.registerShapes('broken', { au_brushbox = { shapes = { { '/mods/x/../../levels/x/tree.dae', 3 } } } }) == false,
+  'a path with ..: refused')
+T.check(trees.CATALOG.au_brushbox[1][1] == '/mods/x/brushbox_a' and trees.registered.broken == nil,
+  'and nothing changed')
+T.check(trees.shapePath('/mods/x/rock.cdae') == '/mods/x/rock.cdae' and trees.shapePath('/mods/x/rock.dae') == '/mods/x/rock',
+  'kept as the catalog keeps them: a .cdae whole, a .dae without its extension (itemType adds it)')
+
+-- a shape file not there: skipped, not raised
+local realFS = FS
+FS = { fileExists = function(_, p) return p ~= '/mods/x/missing.dae' and p ~= '/mods/x/gone.dae' end }
+local okMiss, skippedList = api.registerShapes('missing', {
+  au_bottlebrush = { shapes = { { '/mods/x/missing.dae', 3 }, { '/mods/x/bottlebrush.dae', 4 } } },
+  au_gone = { shapes = { { '/mods/x/gone.dae', 5 } } },
+})
+FS = realFS
+T.check(okMiss == true and type(skippedList) == 'table' and #skippedList == 2, 'a missing file: still true, the skipped paths')
+T.check(#trees.CATALOG.au_bottlebrush == 1 and trees.CATALOG.au_bottlebrush[1][1] == '/mods/x/bottlebrush',
+  'the variants that are there registered')
+T.check(trees.CATALOG.au_gone == nil, 'a group with none of its files there left as it was')
+api.unregisterShapes('missing')
+T.check(trees.CATALOG.au_bottlebrush == nil, 'unregistered')
 
 -- a group the catalog has: replaced, then put back
 local before = trees.CATALOG.shrub
 local beforeMax = trees.GROUP_MAX_M.shrub
-T.check(api.registerShapes('second', { shrub = { shapes = { { '/mods/y/grevillea', 1.5 } }, maxM = 300 } }) == true,
+T.check(api.registerShapes('second', { shrub = { shapes = { { '/mods/y/grevillea.dae', 1.5 } }, maxM = 300 } }) == true,
   'an existing group')
 T.check(trees.CATALOG.shrub[1][1] == '/mods/y/grevillea' and trees.GROUP_MAX_M.shrub == 300, 'replaced')
-T.check(api.registerShapes('third', { shrub = { shapes = { { '/mods/z/banksia', 1.8 } } } }) == true, 'a second owner')
+T.check(api.registerShapes('third', { shrub = { shapes = { { '/mods/z/banksia.dae', 1.8 } } } }) == true, 'a second owner')
 T.check(trees.CATALOG.shrub[1][1] == '/mods/z/banksia' and trees.GROUP_MAX_M.shrub == beforeMax,
   'the latest wins; no maxM: the catalog own distance')
 api.unregisterShapes('third')
@@ -61,7 +88,7 @@ api.unregisterShapes('second')
 T.check(trees.CATALOG.shrub == before and trees.GROUP_MAX_M.shrub == beforeMax, 'then the catalog own')
 
 -- registering again under one owner replaces its earlier registration
-api.registerShapes('au_flora', { au_jacaranda = { shapes = { { '/mods/x/jacaranda', 9.0 } } } })
+api.registerShapes('au_flora', { au_jacaranda = { shapes = { { '/mods/x/jacaranda.dae', 9.0 } } } })
 T.check(trees.CATALOG.au_brushbox == nil and trees.CATALOG.au_hedge == nil and trees.CATALOG.au_jacaranda ~= nil,
   'the owner earlier groups gone with it')
 

@@ -236,15 +236,17 @@ The app's tiles name a group for every tree, bush, rock and piece of street furn
 local api = rawget(_G, 'beamngEarth_api')
 local function register()
   api.registerShapes('my_flora', {
-    street_brushbox = { shapes = { { '/art/shapes/my_flora/brushbox_a', 12.0 }, { '/art/shapes/my_flora/brushbox_b', 18.0 } },
+    street_brushbox = { shapes = { { '/art/shapes/my_flora/brushbox_a.dae', 12.0 }, { '/art/shapes/my_flora/brushbox_b.dae', 18.0 } },
                         maxM = 900 },                 -- drawn out to 900 m
-    garden_hedge = { shapes = { { '/art/shapes/my_flora/hedge_2m', 2.0 } }, maxM = 250, noCollide = true },
+    garden_hedge = { shapes = { { '/art/shapes/my_flora/hedge_2m.dae', 2.0 } }, maxM = 250, noCollide = true },
   })
 end
 function M.onBeamNGEarthShapesCatalog() register() end
 ```
 
 - `shapes`: `{ { shape path, its height in m }, ... }`: one or more variants, each a shape of its own (LODs as the mod's own shapes have them, `<name><pixelsize>`). Keep the variants few: each shape's first item in a session costs a load.
+- A shape path is the file's full path in the game's file system, ending in `.dae` or `.cdae` (a compiled shape), without `..`; any other path refuses the registration (`false, why`), like a height that is not a positive number.
+- A shape file that is not there when you register is skipped, not raised: the call still returns `true`, with the skipped paths as a second value, and the log says which. A group none of whose files are there keeps the shapes it had (the one under it, or the catalog's own).
 - `maxM`: the draw distance (optional: the group's own, if the catalog has the group).
 - `noCollide`: true for items the car drives through (optional: the group's own; otherwise items near the player collide).
 - The latest registration of a group wins; `unregisterShapes` puts back the one under it, another add-on's or the catalog's own. Registering again under the same owner replaces your earlier registration.
