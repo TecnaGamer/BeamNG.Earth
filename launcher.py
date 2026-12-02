@@ -776,11 +776,33 @@ def game_install_dir():
     return found
 
 
-def sky_game_dir(launch):
-    """The copy skypatch patches: the one this start resolved (resolve_launch), else game_install_dir() (the Windows
-    build under Proton, nothing found)."""
+def proton_game_dir():
+    """The copy Steam starts by app id under Proton: the Windows build in the Steam library holding the game's
+    appmanifest (its installdir under steamapps/common), or None (none, or not the Windows build there)."""
+    import re
+    import gameinstall
+    import install
+    for lib in install._steam_roots():
+        manifest = os.path.join(lib, "steamapps", f"appmanifest_{APP_ID}.acf")
+        try:
+            with open(manifest, "rb") as fh:
+                text = fh.read(1 << 16)
+        except OSError:
+            continue
+        m = re.search(rb'"installdir"[ \t]+"([^"\\/\r\n]{1,200})"', text)
+        d = os.path.join(lib, "steamapps", "common", m.group(1).decode("utf-8", "replace") if m else "BeamNG.drive")
+        return d if gameinstall.valid_root(d, True) else None
+    return None
+
+
+def sky_game_dir(launch, build=None):
+    """The copy skypatch patches: the one this start resolved (resolve_launch); under Proton (started through Steam
+    by app id, launch.install unset) the copy Steam starts (proton_game_dir: never a saved native copy or another
+    library: Codex r249b), else game_install_dir()."""
     if launch is not None and launch.install:
         return launch.install.root
+    if build == "proton":
+        return proton_game_dir()
     return game_install_dir()
 
 
@@ -2834,7 +2856,7 @@ def run(args):
         # the sky's haze from above the atmosphere (the 3D map from orbit; skypatch.py): from the game's own shader
         try:
             import skypatch
-            gdir, cache = sky_game_dir(launch), {}       # (the copy this start runs: Codex r249a)
+            gdir, cache = sky_game_dir(launch, build), {}    # (the copy this start runs: Codex r249a, r249b)
             # the game's shader caches (every graphics API) set aside once per patched sky, never while it runs (a
             # stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249); `running` is from
             # before the copy's question and the mod install, so the game is asked about again right before the

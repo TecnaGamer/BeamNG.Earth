@@ -864,6 +864,29 @@ class PatchFailureTest(CacheFixture, unittest.TestCase):
             self.assertEqual(launcher.game_install_dir(), os.path.dirname(os.path.dirname(exe)))
 
 
+    def test_proton_patches_the_copy_steam_starts(self):
+        """Codex r249b P2: under Proton the game starts through Steam by app id (launch.install unset): the copy
+        patched is the Windows build in the library holding Steam's appmanifest for the game, never a saved native
+        copy or an earlier native-only library; none found: nothing patched (not another install)."""
+        import install
+        import launcher
+        libs = [os.path.join(self._d.name, n) for n in ("native", "proton")]
+        native = os.path.join(libs[0], "steamapps", "common", "BeamNG.drive")
+        os.makedirs(os.path.dirname(os.path.join(native, launcher.GAME_EXE_LINUX)))
+        open(os.path.join(native, launcher.GAME_EXE_LINUX), "w").close()       # (a native-only library first)
+        win = os.path.join(libs[1], "steamapps", "common", "BeamNG.drive")
+        os.makedirs(win)
+        open(os.path.join(win, "BeamNG.drive.exe"), "w").close()
+        with open(os.path.join(libs[1], "steamapps", "appmanifest_%s.acf" % launcher.APP_ID), "w") as fh:
+            fh.write('"AppState"\n{\n\t"appid"\t\t"284160"\n\t"installdir"\t\t"BeamNG.drive"\n}\n')
+        with mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=native), \
+                mock.patch.object(launcher.os, "name", "posix"), \
+                mock.patch.object(install, "_steam_roots", return_value=libs):
+            self.assertEqual(launcher.sky_game_dir(None, "proton"), win)
+            os.remove(os.path.join(libs[1], "steamapps", "appmanifest_%s.acf" % launcher.APP_ID))
+            self.assertIsNone(launcher.sky_game_dir(None, "proton"))
+            self.assertEqual(launcher.sky_game_dir(None, "native"), native)     # (native: as before)
+
 class MarkerHistoryTest(CacheFixture, unittest.TestCase):
     """Codex r249a P2: the marker holds the last reset per user folder, not every key ever seen (A -> B -> A with two
     builds sharing one user folder resets each time), and is cleared whenever a shader file is written again (a
