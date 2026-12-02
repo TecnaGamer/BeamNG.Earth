@@ -1039,6 +1039,8 @@ def world(a, b, inputs, build, outdir, meta, layers, build_bnwt):
             except (OSError, ValueError, KeyError) as e:
                 raise SystemExit(f"build {build}: no readable record of shard 0 ({type(e).__name__}: {e})")
             inputs = plan["inputs"]
+            # (a DEM switch other than the records' is refused here: exit 1, SystemExit with a message; a shard
+            # of another switch exits 3 through --expect-build)
             if plan.get("build") != build or cip.build_id(inputs) != build \
                     or inputs.get("code") != cip.code_inputs(b.release):
                 raise SystemExit(f"build {build}: its records are of other code or another build")

@@ -223,6 +223,18 @@ class BuildIdTest(Case):
         with self.switch(None), self.assertRaises(SystemExit) as cm:
             shard(self.fresh())
         self.assertNotIn(cm.exception.code, (0, 3, None))
+        # the assembly of that build's shard records under another switch: exit 1 (SystemExit), no index
+        rec = os.path.join(self.out, f"cip{cip.FORMAT}", "2026-11-18.0", plan["build"], "_build", cip.ARCHIVE, "4")
+        os.makedirs(rec)
+        with open(os.path.join(rec, "0.json"), "w", encoding="utf-8") as fh:
+            json.dump({"plan": {"build": plan["build"], "inputs": plan["inputs"]}}, fh)
+        with self.switch({}), mock.patch("builtins.print"), self.assertRaises(SystemExit) as cm:
+            build_cip.main(["--cache", self.fresh(), "--out", self.out, "--world", "--scope", "content", "--online",
+                            "--lidar", "skip", "--quality", "off", "--pins", pins, "--expect-build", plan["build"],
+                            "--assemble", "--from-shards", "4"])
+        self.assertIn("other code", str(cm.exception.code))
+        self.assertFalse(os.path.exists(os.path.join(self.out, f"cip{cip.FORMAT}", "2026-11-18.0", plan["build"],
+                                                     "index.json")))
         with self.switch(packs):        # (the plan's switch: the plan's build)
             rc, again = self.run_main(self.fresh(), "--pins", pins)
         self.assertEqual((rc, again["build"]), (0, plan["build"]))

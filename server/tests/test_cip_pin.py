@@ -237,6 +237,7 @@ class BuilderDemTest(unittest.TestCase):
                     {"dem": {"bngmt": {"enabled": 1, "release": self.pinned}}}, {"dem": {"bngmt": {"enabled": True}}},
                     {"dem": {"bngmt": {"enabled": True, "release": "../x"}}}):
             with self.subTest(doc=doc):
+                shutil.rmtree(os.path.join(self.cache, "cdn"), True)    # (the last case's cached reply is no input)
                 self.refused(doc)
 
     def test_a_well_formed_switch_reads_as_a_players(self):
