@@ -1116,7 +1116,8 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
             pla, plo = p[0], p[1]
             if (pla.max() < la0 - dla or pla.min() > la1 + dla or plo.max() < lo0 - dlo or plo.min() > lo1 + dlo):
                 continue
-            k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes())
+            k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes(),
+                 p[7].tobytes() if len(p) > 7 else b"")    # (690, tq252 R2: a dig's own taper)
             out.setdefault(k, p)
     return [out[k] for k in sorted(out)]
 

@@ -707,6 +707,18 @@ _STYLE = ("white", "", 0.12, 0.15, 0.15, 0.2, (3.0, 9.0), (3.0, 9.0), (3.0, 9.0)
 SQUARE_M = 2000.0           # native/roadsys square.rs SQUARE_M
 FIELD_REACH_M = 300.0       # m round a shadow tile its knots take the squares' heights (product.rs FIELD_REACH_M)
 CLIP_PAD_M = 5.0            # m past a query's reach its targets' lines are kept (pins_near)
+DIG_TAPER_GRADE = 0.08     # (690, tq252 R2) a dig pin's wall at most this across (its own taper |dz| / this)
+DIG_TAPER_MIN_M = 12.0      # m: never under the plans' own fade (grading.PIN_TAPER_M)
+DIG_TAPER_MAX_M = 62.5      # m: prof.rs DIG_MAX (5 m) / DIG_TAPER_GRADE (grading.pin_pad: every query sees these pins)
+
+
+def dig_taper(dz):
+    """(690, tq252 R2) a dig pin's own taper per knot (earthfast.profile_pin_field qtaper): |dz| / DIG_TAPER_GRADE
+    clamped to DIG_TAPER_MIN_M .. DIG_TAPER_MAX_M, rounded as the pins are (one IEEE division per knot). The fade's
+    smoothstep peaks at 1.5x the mean slope: walls at most 12 %, under the plans' 12 m fade's 0.125 * |dz| per metre."""
+    return np.round(np.clip(np.abs(np.asarray(dz, np.float64)) / DIG_TAPER_GRADE, DIG_TAPER_MIN_M, DIG_TAPER_MAX_M), 4)
+
+
 LEGACY_REACH_M = 250.0      # (636, T1) m along its stroke a line's nearest tunnel decides its legacy weights (pins_near:
                             # past HAND_MAX_M and TUNNEL_FADE_M, the reach of a mouth's dig and of the old fade)
 
@@ -1407,7 +1419,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
 
 def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, legacy=None):
     """grading.PROFILE_PINS under BNE_ROADSYS=heights: the terrain targets of the profile squares within pad_m of the box
-    (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share)]:
+    (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share[, taper])]:
     each line cut to the box grown by pad_m + CLIP_PAD_M (one point past each cut: every segment within pad_m of a
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
     region's squares, sorted by content (roadshape.pins_near). today_ll is read only at those points.
@@ -1486,7 +1498,9 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0)
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
             continue
-        pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share))
+        dz = np.round(dz, 4)
+        # (690, tq252 R2: a dig's own taper, its wall drivable; the kept ends' ramps above take the plans' 12 m)
+        pins.append((pla, plo, dz, np.round(t, 4), half, w, share, dig_taper(dz)))
     return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m)
 
 

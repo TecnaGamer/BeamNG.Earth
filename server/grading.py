@@ -151,6 +151,19 @@ PLAN_SETS_MAX = 16          # cell sets whose merged plans are kept (Grader._pla
 PROFILE_PINS = None
 PIN_TAPER_M = 12.0          # m (T_MAX) past an approach's road edge its change fades out over (the plans' own)
 PIN_GATE_M = (1.0, 3.0)     # m: a point this far from the approach's height today keeps its change in full / none
+PIN_TAPER_KERNEL = 690      # earthfast.profile_pin_field(qtaper=): a dig pin's own taper (tq252 R2)
+
+
+def pin_pad():
+    """m past a query's box its pins are asked for (_pin_field): the widest fade plus the widest road half and a metre.
+    (690, tq252 R2) BNE_ROADSYS=heights: a dig's own taper reaches roadsys.DIG_TAPER_MAX_M; with the plans' 12 m pad
+    one query box saw a wide dig its neighbour did not: seams."""
+    import roadshape
+    import roadsys
+    taper = roadsys.DIG_TAPER_MAX_M if roadsys.HEIGHTS and not roadshape.PROFILE_BUILT else PIN_TAPER_M
+    return max(PIN_TAPER_M, taper) + roadshape.PIN_HALF_MAX_M + 1.0
+
+
 PIN_STATS = {"calls": 0, "pinned": 0, "pins_s": 0.0, "field_s": 0.0}      # (measurements: _pin_field's calls, seconds)
 _PIN_FAILED = set()         # exception type names of the PROFILE_PINS failures logged (_pin_field: once each)
 _PIN_FAILED_LOCK = threading.Lock()
@@ -7683,7 +7696,7 @@ class _Planner:
         t0 = time.perf_counter()
         if e is None:
             e, n, _ = self.frame.geodetic_to_enu(lat, lon, 0.0)
-        pad = PIN_TAPER_M + roadshape.PIN_HALF_MAX_M + 1.0
+        pad = pin_pad()
         try:
             pins = PROFILE_PINS(self, float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max()), pad)
         except Exception as ex:
@@ -7715,6 +7728,12 @@ class _Planner:
             x, y, _ = self.frame.geodetic_to_enu(p[0], p[1], 0.0)
             qxy.append(np.stack([np.asarray(x, np.float64), np.asarray(y, np.float64)], axis=1))
             qoff.append(qoff[-1] + len(p[0]))
+        kw = {}
+        if any(len(p) > 7 for p in pins):
+            # (690, tq252 R2: a dig pin's own taper per knot (roadsys.dig_taper); the others the plans' (the same bits))
+            fast.require(PIN_TAPER_KERNEL, "profile_pin_field(qtaper=)")
+            kw["qtaper"] = np.ascontiguousarray(np.concatenate(
+                [np.asarray(p[7], np.float64) if len(p) > 7 else np.full(len(p[0]), PIN_TAPER_M) for p in pins]))
         got = fast._ef.profile_pin_field(
             np.ascontiguousarray(np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)),
             np.ascontiguousarray(z, np.float64), np.ascontiguousarray(np.concatenate(qxy)), qoff,
@@ -7722,7 +7741,7 @@ class _Planner:
             np.ascontiguousarray(np.concatenate([p[3] for p in pins]), np.float64),
             np.ascontiguousarray(np.concatenate([p[5] for p in pins]), np.float64),
             np.ascontiguousarray(np.concatenate([p[6] for p in pins]), np.float64), [float(p[4]) for p in pins],
-            [PIN_TAPER_M, *PIN_GATE_M] + ([ROAD_LIFT - lift] if roadshape.ROBUST_PROFILE else []))
+            [PIN_TAPER_M, *PIN_GATE_M] + ([ROAD_LIFT - lift] if roadshape.ROBUST_PROFILE else []), **kw)
         PIN_STATS["field_s"] += time.perf_counter() - t1
         PIN_STATS["pinned"] += 1
         return np.asarray(got, np.float64)

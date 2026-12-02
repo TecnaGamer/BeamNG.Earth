@@ -1522,3 +1522,49 @@ class SkewTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DigTaperTest(unittest.TestCase):
+    """(690, tq252 R2) a dig pin's own taper: its wall at most 8 % across (|dz| / 0.08), never under the plans' 12 m,
+    at most DIG_MAX_M / 0.08; the query pad grows to that reach (each query box sees the same pins: no seams)."""
+
+    def test_dig_taper(self):
+        import roadsys
+        got = roadsys.dig_taper(np.array([0.0, -0.5, -2.0, -4.0, -10.0, 3.0]))
+        self.assertEqual(got.tolist(), [12.0, 12.0, 25.0, 50.0, 62.5, 37.5])
+        self.assertEqual(roadsys.DIG_TAPER_MAX_M, 62.5)
+
+    def test_dig_pins_carry_their_taper(self):
+        import roadsys
+        old = roadsys._square_pins
+        self.addCleanup(setattr, roadsys, "_square_pins", old)
+        la = np.linspace(40.0, 40.0005, 6)
+        lo = np.full(6, -74.0)
+        z = np.array([5.0, 5.0, 3.0, 3.0, 5.0, 5.0])
+        line = (np.zeros((6, 2)), la, lo, z, 4.0, np.ones(6), np.ones(6), np.zeros(6), np.ones(6))
+        roadsys._square_pins = lambda fid, frame, sq, cell_fn, ground_ll: [line]
+        pins = roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, lambda a, b: np.full(len(a), 7.0))
+        self.assertEqual(len(pins), 1)
+        self.assertEqual(len(pins[0]), 8)
+        self.assertEqual(pins[0][7].tolist(), roadsys.dig_taper(pins[0][2]).tolist())
+        self.assertEqual(pins[0][7].tolist(), [25.0, 25.0, 50.0, 50.0, 25.0, 25.0])
+
+    def test_pins_differing_in_taper_are_both_kept(self):
+        import roadshape
+        la = np.linspace(40.0, 40.0005, 3)
+        lo = np.full(3, -74.0)
+        base = (la, lo, np.full(3, -1.0), np.full(3, 7.0), 4.0, np.ones(3), np.ones(3))
+        a = base + (np.full(3, 12.5),)
+        b = base + (np.full(3, 20.0),)
+        got = roadshape.pins_near([{"pins": [b, a, base]}], 40.0, -74.0, 40.0005, -74.0, 5.0)
+        self.assertEqual(len(got), 3)
+        self.assertEqual(repr(got), repr(roadshape.pins_near([{"pins": [a, base, b]}], 40.0, -74.0, 40.0005, -74.0, 5.0)))
+
+    def test_pin_pad_covers_the_widest_dig(self):
+        import grading
+        import roadshape
+        import roadsys
+        with mock.patch.object(roadsys, "HEIGHTS", True), mock.patch.object(roadshape, "PROFILE_BUILT", False):
+            self.assertEqual(grading.pin_pad(), roadsys.DIG_TAPER_MAX_M + roadshape.PIN_HALF_MAX_M + 1.0)
+        with mock.patch.object(roadsys, "HEIGHTS", False):
+            self.assertEqual(grading.pin_pad(), grading.PIN_TAPER_M + roadshape.PIN_HALF_MAX_M + 1.0)
