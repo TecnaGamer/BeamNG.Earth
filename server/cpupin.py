@@ -540,7 +540,34 @@ STATE = {"path": None}
 _START = {}                 # "cpus": the server's CPU set before pin_self
 _LAST = {}                  # (kind, pid): {frozenset} this module set on that process last (requested, read back)
 _HAND = {}                  # kind: the hand-set CPU set noticed last
+_IDENT = {}                 # (kind, pid): that process's start time when _LAST's sets were recorded (a reused pid)
+_SAVED = {}                 # "text": STATE["path"]'s content as last read or written (written only when it changes)
 _LOADED = []
+
+
+def _ident(pid=None):
+    """Process pid's (None: this one's) start time, an int that tells a reused pid from the process that had it before
+    (Linux: /proc/<pid>/stat's starttime; Windows: GetProcessTimes' creation time); None when it cannot be read."""
+    pid = os.getpid() if pid is None else int(pid)
+    try:
+        if WIN:
+            import ctypes
+            from ctypes import wintypes
+            k = _k32()
+            h = k.OpenProcess(0x1000, False, pid)              # PROCESS_QUERY_LIMITED_INFORMATION
+            if not h:
+                return None
+            try:
+                t = [wintypes.FILETIME() for _ in range(4)]
+                if not k.GetProcessTimes(wintypes.HANDLE(h), *[ctypes.byref(x) for x in t]):
+                    return None
+                return (t[0].dwHighDateTime << 32) | t[0].dwLowDateTime
+            finally:
+                k.CloseHandle(h)
+        with open(f"/proc/{pid}/stat", encoding="ascii", errors="replace") as f:
+            return int(f.read().rsplit(")", 1)[1].split()[19])
+    except Exception:
+        return None
 
 
 def _affinity(pid=None):
@@ -576,17 +603,25 @@ def _unrestricted(pid=None):
 
 
 def _remember(kind, pid, cpus):
+    """After a successful write: the set requested and the set read back are this module's on that process."""
     sets = {frozenset(c for c in cpus if not WIN or 0 <= c < 64)}
     back = _affinity(pid)
     if back:
         sets.add(back)
     _LAST[(kind, pid)] = sets
+    _IDENT[(kind, pid)] = _ident(pid)
 
 
 def _owned(kind, pid, cur, unres=None):
     """Is CPU set cur (process pid's, or one of its threads') this module's to replace (the rule above)? unres: the
     process's _unrestricted, when the caller has it."""
     sets = _LAST.get((kind, pid))
+    if sets is not None and _IDENT.get((kind, pid)) is not None:
+        now = _ident(pid)
+        if now is not None and now != _IDENT[(kind, pid)]:      # (a reused pid: another process, nothing of ours)
+            _LAST.pop((kind, pid), None)
+            _IDENT.pop((kind, pid), None)
+            sets = None
     if sets is not None and cur in sets:
         return True
     unres = _unrestricted(pid) if unres is None else unres
@@ -616,30 +651,54 @@ def _may_pin(kind, pid):
     return False
 
 
+def _good_set(cpus):
+    return isinstance(cpus, list) and 0 < len(cpus) <= 4096 and all(type(c) is int and 0 <= c < 4096 for c in cpus)
+
+
 def _load_state():
-    """The game's last sets from STATE["path"] ({"game": {"<pid>": [cpus]}}), those of running games only."""
+    """The game's last sets from STATE["path"] ({"game": {"<pid>": {"start": <start time>, "sets": [[cpus], ...]}}}),
+    those of running games whose start time still matches (a reused pid is another game). Each entry and each set
+    checked on its own: a bad one is skipped, the others kept."""
     try:
         with open(STATE["path"], encoding="utf-8") as f:
-            d = json.load(f)
-        running = set(game_pids())
-        for pid, cpus in (d.get("game") or {}).items():
-            pid = int(pid)
-            if pid in running and isinstance(cpus, list) and 0 < len(cpus) <= 4096 \
-                    and all(type(c) is int and 0 <= c < 4096 for c in cpus):
-                _LAST.setdefault(("game", pid), {frozenset(cpus)})
+            text = f.read()
+        _SAVED["text"] = text
+        game = json.loads(text).get("game")
     except (OSError, ValueError, TypeError, AttributeError):
-        pass
+        return
+    if not isinstance(game, dict):
+        return
+    running = set(game_pids())
+    for pid, entry in game.items():
+        try:
+            pid = int(pid)
+            if pid not in running or not isinstance(entry, dict):
+                continue
+            start, sets = entry.get("start"), entry.get("sets")
+            if type(start) is not int or start != _ident(pid) or not isinstance(sets, list):
+                continue
+            good = {frozenset(c) for c in sets if _good_set(c)}
+            if good and ("game", pid) not in _LAST:
+                _LAST[("game", pid)], _IDENT[("game", pid)] = good, start
+        except (ValueError, TypeError, OverflowError):
+            continue
 
 
 def _save_state():
+    """The game's sets to STATE["path"] when they differ from what the file holds (a hello pins the game each time)."""
     if not STATE["path"]:
         return
-    game = {str(pid): sorted(min(sets, key=len)) for (kind, pid), sets in sorted(_LAST.items()) if kind == "game"}
+    game = {str(pid): {"start": _IDENT.get((kind, pid)), "sets": sorted(sorted(c) for c in sets)}
+            for (kind, pid), sets in sorted(_LAST.items()) if kind == "game" and _IDENT.get((kind, pid)) is not None}
+    text = json.dumps({"game": game}, sort_keys=True)
+    if text == _SAVED.get("text"):
+        return
     try:
         tmp = f"{STATE['path']}.{os.getpid()}.tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"game": game}, f)
+            f.write(text)
         os.replace(tmp, STATE["path"])
+        _SAVED["text"] = text
     except OSError:
         pass
 
@@ -683,6 +742,7 @@ def pin_game(cpus):
     for pid in pids:
         if not _may_pin("game", pid):       # (Task Manager's or Process Lasso's: the player's)
             continue
+        n0 = n
         if WIN:
             n += _win_set(pid, cpus)
         else:
@@ -708,9 +768,11 @@ def pin_game(cpus):
                 _HAND[("threads", pid)] = own
                 if LOG:
                     LOG("cores: %d of the game's threads have CPU sets of their own: left as they are", own)
-        _remember("game", pid, cpus)
+        if n > n0:                          # (only a set that took is this module's; a failed write owns nothing)
+            _remember("game", pid, cpus)
     for key in [k for k in _LAST if k[0] == "game" and k[1] not in pids]:
         del _LAST[key]                      # (games that ended)
+        _IDENT.pop(key, None)
     _save_state()
     return n
 

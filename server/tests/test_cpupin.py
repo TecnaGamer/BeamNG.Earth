@@ -672,6 +672,8 @@ class HandSetAffinityTest(unittest.TestCase):
         self.unres = self.ALL
         self.threads = {}                           # pid: its thread ids (default: one, the pid)
         self.calls = []                             # the thread ids set, in order
+        self.idents = {}                            # pid: its start time (default 1)
+        self.fail = set()                           # thread ids whose sched_setaffinity fails
 
         def getaff(pid):
             if pid not in self.aff:
@@ -679,6 +681,8 @@ class HandSetAffinityTest(unittest.TestCase):
             return set(self.aff[pid])
 
         def setaff(pid, cpus):
+            if pid in self.fail:
+                raise PermissionError("not allowed")
             self.calls.append(pid or self.ME)
             self.aff[pid or self.ME] = frozenset(cpus)
 
@@ -697,6 +701,7 @@ class HandSetAffinityTest(unittest.TestCase):
                   mock.patch.object(cpupin.os, "listdir", side_effect=listdir),
                   mock.patch.object(cpupin, "game_pids", side_effect=lambda: list(self.games)),
                   mock.patch.object(cpupin, "_unrestricted", side_effect=lambda pid=None: self.unres),
+                  mock.patch.object(cpupin, "_ident", side_effect=lambda pid=None: self.idents.get(pid, 1)),
                   mock.patch.object(multiprocessing, "active_children", return_value=[Kid()]),
                   mock.patch.object(cpupin, "LOG", side_effect=lambda *a: self.logged.append(a[0] % a[1:]))):
             p.start()
@@ -705,7 +710,7 @@ class HandSetAffinityTest(unittest.TestCase):
 
     def new_process(self, state=None):
         """The module's state as a freshly started server's (the settings page's restart button)."""
-        for d in (cpupin._START, cpupin._LAST, cpupin._HAND):
+        for d in (cpupin._START, cpupin._LAST, cpupin._HAND, cpupin._IDENT, cpupin._SAVED):
             d.clear()
         cpupin._LOADED.clear()
         cpupin._TREE["declined"] = False            # (and no test leaves it set for the next module: test_catchup)
@@ -886,6 +891,71 @@ class HandSetAffinityTest(unittest.TestCase):
         self.new_process(state)
         cpupin.pin_self(self.SERVER)
         self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 0)
+
+    def state_file(self):
+        import tempfile
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return os.path.join(tmp.name, "cpupin.json")
+
+    def test_a_reused_pid_is_not_the_old_game(self):
+        # r256a P2: the restart file keyed by pid alone; a new game with the old one's pid and a hand-set mask equal to
+        # the recorded one was repinned. Entries carry the process's start time now
+        state = self.state_file()
+        self.new_process(state)
+        cpupin.pin_self(self.SERVER)
+        cpupin.pin_game(self.GAME_CPUS)
+        self.new_process(state)
+        self.idents[self.GAME] = 2                              # (another game, the same pid)
+        self.aff[self.GAME] = frozenset(self.GAME_CPUS)         # (the player's Process Lasso rule: the same CPUs)
+        cpupin.pin_self(self.SERVER)
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 0)
+        self.assertEqual(self.aff[self.GAME], self.GAME_CPUS)
+
+    def test_a_failed_write_is_not_ownership(self):
+        # r256a P2: pin_game recorded the set even when no thread took it
+        cpupin.pin_self(self.SERVER)
+        self.fail.add(self.GAME)
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 0)
+        self.assertNotIn(("game", self.GAME), cpupin._LAST)
+        self.fail.clear()
+        self.aff[self.GAME] = frozenset(self.GAME_CPUS)         # (now set by someone else: not ours)
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 0)
+
+    def test_the_file_is_written_only_when_it_changes(self):
+        # r256a P2 / the brief: a hello rewrote temp/beamngEarth/cpupin.json every time
+        state = self.state_file()
+        self.new_process(state)
+        cpupin.pin_self(self.SERVER)
+        with mock.patch.object(cpupin.os, "replace", wraps=os.replace) as rep:
+            for _ in range(3):
+                cpupin.pin_game(self.GAME_CPUS)
+            self.assertEqual(rep.call_count, 1)
+            cpupin.pin_game({0, 1, 8, 9})
+            self.assertEqual(rep.call_count, 2)
+            self.new_process(state)                             # (a restart: the file as it is, not written again)
+            cpupin.pin_self(self.SERVER)
+            self.aff[self.GAME] = frozenset({0, 1, 8, 9})
+            self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 1)
+            self.assertEqual(rep.call_count, 2)
+        import json
+        with open(state) as f:
+            d = json.load(f)
+        self.assertEqual(d["game"][str(self.GAME)]["start"], 1)
+        self.assertIn([0, 1, 8, 9], d["game"][str(self.GAME)]["sets"])
+
+    def test_one_bad_entry_leaves_the_others(self):
+        import json
+        state = self.state_file()
+        with open(state, "w") as f:
+            json.dump({"game": {"x": [1], str(self.GAME + 5): "junk",
+                                str(self.GAME): {"start": 1, "sets": [sorted(self.GAME_CPUS), ["bad"]]}}}, f)
+        self.new_process(state)
+        self.games = [self.GAME, self.GAME + 5]
+        self.aff[self.GAME] = frozenset(self.GAME_CPUS)
+        self.aff[self.GAME + 5] = self.ALL
+        cpupin.pin_self(self.SERVER)
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 2)
 
     def test_unreadable_affinity_pins_as_before(self):
         cpupin.pin_self(self.SERVER)
