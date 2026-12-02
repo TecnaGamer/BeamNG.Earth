@@ -463,13 +463,16 @@ def pin_self(cpus):
 
 # --- the player's own affinity (tq256: "any way to get the server off of the e-cores without setting the affinity
 # every time?"; a set made in Task Manager or by Process Lasso was undone at the next teleport, catch-up or hello) ----
-# The rule: a process's CPU set is replaced only when it is one this module set on it last (or read back after
-# setting it), or at least as wide as what the server inherited at its start (a fresh game, a process nobody narrowed),
-# or cannot be read (as before). Anything else was set by hand: left alone and said once (LOG). The server's own tree:
-# a hand-set CPU set of its main process is also given once to its worker processes (so a lend in force when the
-# player set it does not stay on them) and the boosts leave it alone from then on. The game's last sets are kept in
-# STATE["path"] (the game's temp/beamngEarth/cpupin.json) across the server's restarts (the settings page's restart
-# button: the game still holds the old server's split, which must not read as the player's).
+# The rule: a process's CPU set is replaced only when it is one this module set on it last (requested, or read back
+# after setting it), or, before this module set any on it, when it is the widest the process may have (_unrestricted:
+# every CPU of its cgroup / of the machine, a process nobody narrowed) or the set the server itself started on (a game
+# the same launcher started with the same mask), or when it cannot be read (as before). Anything else (r256a: also a
+# set that merely holds the server's inherited one, a rule putting the server back on its inherited set, Windows CPU
+# Sets on the process) was set by hand: left alone and said once (LOG). The server's own tree: a hand-set CPU set of its
+# main process is also given once to its worker processes (so a lend in force when the player set it does not stay on
+# them) and the boosts leave it alone from then on. The game's last sets are kept in STATE["path"] (the game's
+# temp/beamngEarth/cpupin.json) across the server's restarts (the settings page's restart button: the game still holds
+# the old server's split, which must not read as the player's).
 LOG = None                  # earthd: log.info
 STATE = {"path": None}
 _START = {}                 # "cpus": the server's CPU set before pin_self
@@ -490,6 +493,26 @@ def _affinity(pid=None):
     return None
 
 
+def _unrestricted(pid=None):
+    """The widest CPU set process pid (None: this one) may have, as a frozenset (None when it cannot be told): Windows,
+    the system's affinity mask; Linux, its cgroup's cpuset.cpus.effective (cgroup v2), else the online CPUs."""
+    try:
+        if WIN:
+            return _win_get(pid, system=True)
+        cg = _read_sys(f"/proc/{os.getpid() if pid is None else pid}/cgroup") or ""
+        for line in cg.splitlines():
+            if line.startswith("0::"):
+                eff = cpu_list(_read_sys("/sys/fs/cgroup" + line[3:].strip().rstrip("/") + "/cpuset.cpus.effective"))
+                if eff:
+                    return frozenset(eff)
+        online = cpu_list(_read_sys("/sys/devices/system/cpu/online"))
+        if online:
+            return frozenset(online)
+        return frozenset(range(os.cpu_count() or 0)) or None
+    except Exception:
+        return None
+
+
 def _remember(kind, pid, cpus):
     sets = {frozenset(c for c in cpus if not WIN or 0 <= c < 64)}
     back = _affinity(pid)
@@ -503,15 +526,23 @@ def _may_pin(kind, pid):
     if kind == "game" and not _LOADED:
         _LOADED.append(1)
         _load_state()
-    cur, start = _affinity(pid), _START.get("cpus")
-    if cur is None or start is None or cur in _LAST.get((kind, pid), ()) or cur >= start:
+    cur = _affinity(pid)
+    if cur is None:
+        ok = True
+    elif (kind, pid) in _LAST:
+        ok = cur in _LAST[(kind, pid)]
+    else:
+        ok = cur == _unrestricted(pid) or cur == _START.get("cpus")
+    if ok and WIN and _win_cpu_sets(pid):       # (CPU Sets: a mask over them would take their place)
+        ok, cur = False, cur or frozenset()
+    if ok:
         _HAND.pop((kind, pid), None)
         return True
     if _HAND.get((kind, pid)) != cur:
         _HAND[(kind, pid)] = cur
         if LOG:
             LOG("cores: %s %d's CPUs %s were set by hand (not by BeamNG.Earth): left as they are", kind, pid,
-                ",".join(map(str, sorted(cur))))
+                ",".join(map(str, sorted(cur))) + (" (Windows CPU Sets)" if WIN and _win_cpu_sets(pid) else ""))
     return False
 
 
@@ -743,8 +774,35 @@ def _k32():
     return k
 
 
-def _win_get(pid):
-    """Process pid's (None: this one's) CPUs in processor group 0 as a frozenset, None when it cannot be read."""
+def _win_cpu_sets(pid):
+    """How many default CPU Sets process pid (None: this one) has (Process Lasso's CPU Sets rules, SetProcessDefaultCpuSets;
+    Windows 10 and later), 0 for none or when it cannot be told."""
+    import ctypes
+    from ctypes import wintypes
+    try:
+        k = _k32()
+        f = k.GetProcessDefaultCpuSets
+        f.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+        f.restype = wintypes.BOOL
+        need = wintypes.ULONG(0)
+        own = pid is None or pid == os.getpid()
+        h = k.GetCurrentProcess() if own else k.OpenProcess(0x1000, False, int(pid))
+        if not h:
+            return 0
+        try:
+            if f(h, None, 0, ctypes.byref(need)):
+                return 0                    # (no CPU Sets: the call needs no buffer)
+            return int(need.value) if ctypes.get_last_error() == 122 else 0     # ERROR_INSUFFICIENT_BUFFER
+        finally:
+            if not own:
+                k.CloseHandle(h)
+    except Exception:
+        return 0
+
+
+def _win_get(pid, system=False):
+    """Process pid's (None: this one's) CPUs in processor group 0 as a frozenset (system: the system's, every CPU the
+    process may have), None when it cannot be read."""
     import ctypes
     try:
         k = _k32()
@@ -759,7 +817,7 @@ def _win_get(pid):
                 ok = k.GetProcessAffinityMask(h, ctypes.byref(pm), ctypes.byref(sm))
             finally:
                 k.CloseHandle(h)
-        return (frozenset(_bits(pm.value)) or None) if ok else None
+        return (frozenset(_bits((sm if system else pm).value)) or None) if ok else None
     except Exception:
         return None
 

@@ -102,10 +102,6 @@ class BoostTest(unittest.TestCase):
             mock_snap.assert_not_called()
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class WindowsSplitTest(unittest.TestCase):
     """KyzoFox 1.5.56: the split on Windows, from the cores' processor masks (an i5-11400H: 6 cores, 12 threads)."""
 
@@ -606,6 +602,7 @@ class HandSetAffinityTest(unittest.TestCase):
                   mock.patch.object(cpupin.os, "sched_setaffinity", side_effect=setaff, create=True),
                   mock.patch.object(cpupin.os, "listdir", side_effect=listdir),
                   mock.patch.object(cpupin, "game_pids", side_effect=lambda: list(self.games)),
+                  mock.patch.object(cpupin, "_unrestricted", side_effect=lambda pid=None: self.ALL),
                   mock.patch.object(multiprocessing, "active_children", return_value=[Kid()]),
                   mock.patch.object(cpupin, "LOG", side_effect=lambda *a: self.logged.append(a[0] % a[1:]))):
             p.start()
@@ -651,10 +648,52 @@ class HandSetAffinityTest(unittest.TestCase):
         self.assertEqual(cpupin.hand_set("server"), {0, 1, 2, 3})
         self.aff[self.ME] = frozenset(self.SERVER)              # the server's own set, but not the last one set:
         self.assertEqual(cpupin.pin_tree(boost), 0)             # still the player's (only the last set is ours)
-        self.aff[self.ME] = self.ALL                            # every CPU again (undone by hand): ours, boosts again
-        self.assertGreater(cpupin.pin_tree(boost), 0)
-        self.assertEqual(self.aff[self.ME], boost)
+        self.aff[self.ME] = self.ALL                            # every CPU again by hand: still the player's (r256a:
+        self.assertEqual(cpupin.pin_tree(boost), 0)             # only what this module set last is its own)
+        self.assertEqual(self.aff[self.ME], self.ALL)
+        self.aff[self.ME] = frozenset(boost)                    # back on the very set it set last: its own again
+        self.assertGreater(cpupin.pin_tree(self.SERVER), 0)
+        self.assertEqual(self.aff[self.ME], self.SERVER)
         self.assertIsNone(cpupin.hand_set("server"))
+
+    def test_baseline_is_not_the_servers_inherited_set(self):
+        # r256a P1: the server started on CPUs 0-7 of 16 (a launcher's mask); the player gave the game 0-11 by hand
+        # before the first hello. 0-11 holds 0-7, but it is neither every CPU nor the inherited set: the player's
+        self.aff[self.ME] = frozenset(range(8))
+        self.aff[self.GAME] = frozenset(range(12))
+        cpupin.pin_self({6, 7})
+        self.assertEqual(cpupin.pin_game(set(range(6))), 0)
+        self.assertEqual(self.aff[self.GAME], set(range(12)))
+        self.assertEqual(cpupin.hand_set("game"), set(range(12)))
+        # a game that inherited the same launcher mask as the server (a fresh process) is pinned
+        self.games = [self.GAME + 1]
+        self.aff[self.GAME + 1] = frozenset(range(8))
+        self.assertEqual(cpupin.pin_game(set(range(6))), 1)
+        self.assertEqual(self.aff[self.GAME + 1], set(range(6)))
+
+    def test_a_rule_reapplying_the_inherited_set_is_the_players(self):
+        # r256a P1: a persistent rule (Process Lasso) putting the server back on the set it started with is no leave
+        # to pin again: only the set this module set last is its own
+        self.aff[self.ME] = frozenset(range(8))
+        cpupin.pin_self({6, 7})
+        self.assertGreater(cpupin.pin_tree({4, 5, 6, 7}), 0, "a boost over its own set")
+        self.aff[self.ME] = frozenset(range(8))
+        self.assertEqual(cpupin.pin_tree({6, 7}), 0)
+        self.assertEqual(self.aff[self.ME], set(range(8)))
+
+    def test_windows_cpu_sets_are_the_players(self):
+        # r256a P1: Process Lasso's CPU Sets leave the affinity mask whole; a hard mask over them would win
+        masks = {None: self.ALL, 7: self.ALL, 8: self.ALL}
+        sets = []
+        with mock.patch.object(cpupin, "WIN", True), \
+                mock.patch.object(cpupin, "_win_get", side_effect=lambda pid: masks.get(pid)), \
+                mock.patch.object(cpupin, "_win_cpu_sets", side_effect=lambda pid: 2 if pid == 7 else 0), \
+                mock.patch.object(cpupin, "_win_set", side_effect=lambda pid, cpus: sets.append((pid, set(cpus))) or 1):
+            self.games = [7, 8]
+            cpupin.pin_self(self.SERVER)
+            self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1, "pid 7 has CPU Sets: left; pid 8 pinned")
+            self.assertEqual([pid for pid, _ in sets], [None, 8])
+            self.assertEqual(cpupin.hand_set("game"), self.ALL)
 
     def test_game_set_by_hand_is_kept(self):
         cpupin.pin_self(self.SERVER)
@@ -705,9 +744,14 @@ class HandSetAffinityTest(unittest.TestCase):
         sets = []
         with mock.patch.object(cpupin, "WIN", True), \
                 mock.patch.object(cpupin, "_win_get", side_effect=lambda pid: masks.get(pid)), \
+                mock.patch.object(cpupin, "_win_cpu_sets", return_value=0), \
                 mock.patch.object(cpupin, "_win_set", side_effect=lambda pid, cpus: sets.append((pid, set(cpus))) or 1):
             self.games = [7, 8]
             masks[8] = self.ALL
             cpupin.pin_self(self.SERVER)
             self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1, "pid 7 hand-set, pid 8 pinned")
             self.assertEqual(sets[-1], (8, self.GAME_CPUS))
+
+
+if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)
+    unittest.main()
