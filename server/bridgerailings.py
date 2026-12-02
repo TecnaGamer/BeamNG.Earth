@@ -51,7 +51,7 @@ POST_M = 0.06               # the railing's posts' square section
 POST_EVERY_M = 2.5          # m between railing posts
 
 # In town (the user's photo of a village bridge, 2026-11-28: the Meiergasse over the Hohlenbach in St. Ilgen, Sulzburg-
-# Laufen, OSM way 268148236, 5.4 m: a narrow cap and the railing, no guard rail): the bridge's approach road (town_of)
+# Laufen, OSM way 268148236, 5.4 m: a narrow cap and the railing, no guard rail): the bridge's approach road (chain_town)
 # is a street (TOWN_CLASSES), 50 km/h or less (spec.kmh), or built up (spec.urban). spec.urban alone is not enough:
 # it means built-up land on most of the road's sides, which a village's streets between gardens do not reach (all
 # of St. Ilgen's are urban=False; its streets residential at 30 km/h, the L 125's approaches 70-100 km/h).
@@ -59,8 +59,11 @@ TOWN_CLASSES = {"residential", "living_street"}
 TOWN_KMH = 50.0             # km/h: an approach this fast or slower is in town (Germany's built-up limit)
 TOWN_CAP_W_M = 0.75         # the cap's width in town
 TOWN_RAILING_AT_M = 0.60    # the railing's centre line in town (0.15 m in from the cap's outer face)
-TOWN_REACH_M = 25.0         # m round a run's ends and middle its approaches are looked for
-TOWN_PARALLEL = 0.8         # |cos| between a road segment and the run at least (not the street crossing under it)
+TOWN_REACH_M = 25.0         # m round a bridge's free end its approach is looked for
+TOWN_PARALLEL = 0.8         # |cos| between a road segment and the bridge's end at least (not the street crossing under it)
+JOIN_M = 1.0                # m: a bridge part's end this near another bridge line goes on onto it (a shared node; a long
+                            # way's copies in two cells overlap)
+CHAIN_MAX_PARTS = 400       # bridge lines one bridge is followed through at most (past it: rural, chain_town)
 
 STEEL = "bne_bridge_railing_steel"      # (bridge_railing.materials.json in art/shapes/beamngEarth/bridge_railing)
 
@@ -74,10 +77,11 @@ def key():
     return (VERSION,) if enabled() else ()
 
 
-def railing_decks(frame, parapets, mapped=(), country_fn=None, roads=()):
+def railing_decks(frame, parapets, mapped=(), country_fn=None, towns=None):
     """{deck id: in town} for the parapet runs (roadmesh.parapet_runs) that take this edge: switch on, the run's middle
     point in COUNTRIES, its deck not one a mapped guard rail supports (`mapped`: guardrails' supported_decks_out).
-    In town (town_of on `roads`, the tile's ground carriageways: build_tile roads_out) the edge has no guard rail.
+    In town the edge has no guard rail: towns {the run's "fid" (its deck chunk's bridge): in town} (bridge_towns: the
+    whole bridge classified once, the same in every tile it crosses); a fid not in it (or towns None) is rural.
     country_fn(frame, (x, y, z)) -> ISO code (default euguardrails.country_at). Empty with the switch off."""
     if not enabled() or not parapets:
         return {}
@@ -85,6 +89,7 @@ def railing_decks(frame, parapets, mapped=(), country_fn=None, roads=()):
         import euguardrails
         country_fn = euguardrails.country_at
     mapped = set(mapped or ())
+    towns = towns or {}
     out, seen = {}, {}
     for run in parapets:
         d = run.get("deck")
@@ -102,7 +107,7 @@ def railing_decks(frame, parapets, mapped=(), country_fn=None, roads=()):
             except Exception:
                 seen[cell] = None
         if seen[cell] in COUNTRIES:
-            out[d] = town_of(edge, roads)
+            out[d] = bool(towns.get(run.get("fid"), False))
     return out
 
 
@@ -113,39 +118,186 @@ def in_town(spec):
                 or (kmh is not None and float(kmh) <= TOWN_KMH))
 
 
-def town_of(edge, roads):
-    """Whether the road a parapet run's deck carries is in town (in_town): that of the nearest ground carriageway
-    segment (roads: (fid, spec, centreline (k, >= 2), ...)) within TOWN_REACH_M of the run's two ends or middle and
-    near parallel to the run there (|cos| >= TOWN_PARALLEL: its approaches, not a street crossing under it). False
-    when none is (a rural rule: the guard rail stays)."""
-    edge = np.asarray(edge, np.float64)
-    best, town = TOWN_REACH_M, False
-    k = len(edge)
-    for m in sorted({0, k // 2, k - 1}):
-        p = edge[m]
-        d = edge[min(m + 1, k - 1)] - edge[max(m - 1, 0)]
-        d = d / max(float(dnp.hypot(d[0], d[1])), 1e-9)
-        for item in roads or ():
-            spec, line = item[1], np.asarray(item[2], np.float64)
-            if spec is None or line.ndim != 2 or len(line) < 2:
+def _approach(p, d, roads):
+    """(distance m, spec) of the ground road nearest the point p (2,) within TOWN_REACH_M and near parallel to the unit
+    direction d there (|cos| >= TOWN_PARALLEL: a bridge's approach, not a street crossing under it), or None. roads:
+    [(spec, centreline (k, >= 2))]."""
+    best = None
+    for spec, line in roads or ():
+        line = np.asarray(line, np.float64)
+        if spec is None or line.ndim != 2 or len(line) < 2:
+            continue
+        a, v = line[:-1, :2], np.diff(line[:, :2], axis=0)
+        ln = dnp.hypot(v[:, 0], v[:, 1])
+        ok = ln > 1e-6
+        if not ok.any():
+            continue
+        a, v, ln = a[ok], v[ok], ln[ok]
+        u = v / ln[:, None]
+        t = np.clip(((p - a) * u).sum(axis=1), 0.0, ln)
+        q = a + u * t[:, None]
+        dist = dnp.hypot(q[:, 0] - p[0], q[:, 1] - p[1])
+        par = np.abs(u[:, 0] * d[0] + u[:, 1] * d[1]) >= TOWN_PARALLEL
+        if not par.any():
+            continue
+        j = int(np.argmin(np.where(par, dist, np.inf)))
+        if float(dist[j]) < TOWN_REACH_M and (best is None or float(dist[j]) < best[0]):
+            best = (float(dist[j]), spec)
+    return best
+
+
+def _key(fid, line):
+    """One copy of a bridge part: its id and its ends (a long way's copies in two cells: the same part where their
+    ends agree)."""
+    return (str(fid), tuple(np.round(np.asarray(line, np.float64)[[0, -1], :2], 2).ravel().tolist()))
+
+
+def _goes_on(p, out, line):
+    """Whether a bridge line goes on from the point p: a point of it within JOIN_M of p and one more than JOIN_M beyond
+    p along out (unit: the way out of the part ending at p). A copy of that part ending where it ends does not."""
+    line = np.asarray(line, np.float64)[:, :2]
+    if len(line) < 2:
+        return False
+    a, v = line[:-1], np.diff(line, axis=0)
+    ln2 = (v * v).sum(axis=1)
+    ok = ln2 > 1e-12
+    if not ok.any():
+        return False
+    a, v, ln2 = a[ok], v[ok], ln2[ok]
+    t = np.clip(((p - a) * v).sum(axis=1) / ln2, 0.0, 1.0)
+    q = a + v * t[:, None]
+    if float(dnp.hypot(q[:, 0] - p[0], q[:, 1] - p[1]).min()) > JOIN_M:
+        return False
+    return bool((((line - p) * out).sum(axis=1) > JOIN_M).any())
+
+
+def chain_town(start, near):
+    """Whether a whole bridge is in town, the same answer whichever of its parts asks (the maintainer's review of PR
+    #1587, 2026-12-01: classified per tile from the tile's own roads, a long bridge took the town edge in the tile
+    with its approach and the rural one in a tile in its middle, the cap 0.70 m wider across the seam).
+
+    start: [(fid, line (k, 2))] the asking part's lines; near(p) -> (bridge lines [(fid, line)], ground roads
+    [(spec, line)]) round the point p (2,) (_MapNear: the map's cells within TOWN_REACH_M). The bridge's parts are
+    followed from end to end (an end where another bridge line goes on: _goes_on) to its free ends; the approach of
+    each free end is the ground road nearest it and near parallel to the bridge there (_approach). In town when an
+    approach is (in_town: a bridge into a village has the village's edge, the user's St. Ilgen photo). Returns
+    (in town, the fids of the whole bridge). Rural with no free end, or past CHAIN_MAX_PARTS bridge lines (every part
+    of so large a structure reaches that cap alike)."""
+    seen, fids, todo, done_ends = set(), set(), list(start), set()
+    town = False
+    while todo:
+        fid, line = todo.pop()
+        line = np.asarray(line, np.float64)[:, :2]
+        if len(line) < 2:
+            continue
+        k = _key(fid, line)
+        if k in seen:
+            continue
+        seen.add(k)
+        fids.add(str(fid))
+        if len(seen) > CHAIN_MAX_PARTS:
+            return False, fids
+        for p, q in ((line[0], line[1]), (line[-1], line[-2])):
+            ek = (k, tuple(np.round(p, 2).tolist()))
+            if ek in done_ends:
                 continue
-            a, v = line[:-1, :2], np.diff(line[:, :2], axis=0)
-            ln = dnp.hypot(v[:, 0], v[:, 1])
-            ok = ln > 1e-6
-            if not ok.any():
+            done_ends.add(ek)
+            out = p - q
+            out = out / max(float(dnp.hypot(out[0], out[1])), 1e-9)
+            bridges, ground = near(p)
+            on = [(f, ln) for f, ln in bridges if _key(f, ln) != k and _goes_on(p, out, ln)]
+            if on:
+                todo.extend(on)
                 continue
-            a, v, ln = a[ok], v[ok], ln[ok]
-            u = v / ln[:, None]
-            t = np.clip(((p - a) * u).sum(axis=1), 0.0, ln)
-            q = a + u * t[:, None]
-            dist = dnp.hypot(q[:, 0] - p[0], q[:, 1] - p[1])
-            par = np.abs(u[:, 0] * d[0] + u[:, 1] * d[1]) >= TOWN_PARALLEL
-            if not par.any():
+            got = _approach(p, out, ground)
+            if got is not None and in_town(got[1]):
+                town = True
+    return town, fids
+
+
+class _MapNear:
+    """chain_town's near(p) from the map: the bridge parts (roads.bridge_specs, bridge_parts) and the ground parts
+    (specs_fn(feats): the tile's road specs, roads.road_specs; ground_parts) of the cells (cell_fn(key) -> a cell's
+    roads Features) within TOWN_REACH_M of p, in frame. A cell not at hand faults the build (revisit.fault: the bridge
+    classified without it, the tile not kept)."""
+
+    def __init__(self, frame, cell_fn, specs_fn):
+        self.frame, self.cell_fn, self.specs_fn = frame, cell_fn, specs_fn
+        self.cells = {}
+
+    def _cell(self, key):
+        if str(key) not in self.cells:
+            feats = self.cell_fn(key)
+            if feats is None:
+                import revisit
+                revisit.fault()
+            self.cells[str(key)] = None if feats is None or len(feats) == 0 else feats
+        return self.cells[str(key)]
+
+    def __call__(self, p):
+        import mapcells
+        import mapgeom
+        import roads
+        r = TOWN_REACH_M + JOIN_M
+        x0, y0, x1, y1 = float(p[0]) - r, float(p[1]) - r, float(p[0]) + r, float(p[1]) + r
+        la, lo, _ = self.frame.enu_to_geodetic(np.array([x0, x1, x0, x1]), np.array([y0, y0, y1, y1]), 0.0)
+        bridges, ground = [], []
+        for key in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max())):
+            feats = self._cell(key)
+            if feats is None:
                 continue
-            j = int(np.argmin(np.where(par, dist, np.inf)))
-            if float(dist[j]) < best:
-                best, town = float(dist[j]), in_town(spec)
-    return town
+            bs, gs = roads.bridge_specs(feats), self.specs_fn(feats)
+            boxes = feats.boxes(self.frame)
+            for i in range(len(feats)):
+                if bs[i] is None and gs[i] is None:
+                    continue
+                b = boxes[i]
+                if b[2] < x0 or b[0] > x1 or b[3] < y0 or b[1] > y1:
+                    continue
+                for spec, parts, into in ((bs[i], roads.bridge_parts, bridges), (gs[i], roads.ground_parts, ground)):
+                    if spec is None:
+                        continue
+                    for ring in parts(feats, i):
+                        e, n = mapgeom.enu_xy(feats, self.frame, ring)
+                        if len(e) < 2 or e.max() < x0 or e.min() > x1 or n.max() < y0 or n.min() > y1:
+                            continue
+                        into.append((str(feats.ids[i]) if into is bridges else spec, np.column_stack((e, n))))
+        return bridges, ground
+
+
+def _osm_id(fid):
+    """A deck chunk's fid as the map's feature id (a lane section's "<id>~lanesN-M": lanesections)."""
+    return str(fid).split("~", 1)[0]
+
+
+def bridge_towns(parapets, near):
+    """{fid: in town} for the parapet runs' bridges (their "fid", the deck chunk's), each whole bridge classified once
+    (chain_town) from its own lines round the run's middle (near: chain_town's). Empty with the switch off."""
+    if not enabled() or not parapets:
+        return {}
+    out = {}
+    for run in parapets:
+        fid = run.get("fid")
+        if fid is None or fid in out:
+            continue
+        edge = np.asarray(run["edge"], np.float64)
+        if len(edge) < 2:
+            continue
+        want = _osm_id(fid)
+        start = [(f, ln) for f, ln in near(edge[len(edge) // 2, :2])[0] if _osm_id(f) == want]
+        town, fids = chain_town(start, near)
+        out[fid] = town
+        for f in fids:          # (the bridge's other parts: one answer for all of it)
+            out.setdefault(f, town)
+    return out
+
+
+def tile_towns(frame, parapets, cell_fn, specs_fn):
+    """bridge_towns from the map (_MapNear): cell_fn(key) -> a cell's roads Features, specs_fn(feats) -> its road specs
+    as the tile has them (roads.road_specs with the tile's urban_fn, widths, left_hand). Empty with the switch off."""
+    if not enabled() or not parapets:
+        return {}
+    return bridge_towns(parapets, _MapNear(frame, cell_fn, specs_fn))
 
 
 def _unit(v):

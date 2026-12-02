@@ -3788,8 +3788,12 @@ class Server:
         dmesh = roadmeshmod.deck(chunks, (x0, y0, 0.0), _piers, ctx, _beams,
                                  ground=cover, parapets=parapets,
                                  low_parapet_decks=low_parapet_decks, pads=pads,
-                                 railing_decks=bridgerailings.railing_decks(anchor.frame, parapets, low_parapet_decks,
-                                                                            roads=near_roads))
+                                 railing_decks=bridgerailings.railing_decks(
+                                     anchor.frame, parapets, low_parapet_decks,
+                                     towns=bridgerailings.tile_towns(
+                                         anchor.frame, parapets, cell_fn,
+                                         lambda f: roadsmod.road_specs(f, urban, self.road_widths,
+                                                                       self.left_hand(anchor)))))
         import fences
         try:                        # the mapped stone walls (GitHub #938), in the retaining walls' stone
             rwalls = rwalls + fences.stone_walls(anchor.frame, infra_fn, box, elev, roads=near_roads)

@@ -2213,8 +2213,11 @@ def _tile_parts(mark, frame, tile, zoom, g, buildings, left_hand, mph, gas_stati
         _piers, _beams = buildingsmod.bridge_stub_piers(_bridge_fps, _piers, _beams)
     P.dmesh = roadmeshmod.deck(chunks, (x0, y0, 0.0), _piers, ctx, _beams, ground=cover,
                                parapets=parapets, low_parapet_decks=low_parapet_decks, pads=pads,
-                               railing_decks=bridgerailings.railing_decks(frame, parapets, low_parapet_decks,
-                                                                          roads=near_roads))
+                               railing_decks=bridgerailings.railing_decks(
+                                   frame, parapets, low_parapet_decks,
+                                   towns=bridgerailings.tile_towns(
+                                       frame, parapets, cell_fn,
+                                       lambda f: roadsmod.road_specs(f, urban, _s.widths, left_hand))))
     mark("deck_mesh")
     import fences
     try:                            # the mapped stone walls (GitHub #938), in the retaining walls' stone

@@ -3042,7 +3042,7 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
         _, rb = _slab_ribbons(chunks, ctx, junctions)
     else:
         rb = _rb
-    face_runs = [dict(run, deck=-1-i) for i, c in enumerate(chunks) for run in c.get("deck_runs", ())]
+    face_runs = [dict(run, deck=-1-i, fid=c.get("fid")) for i, c in enumerate(chunks) for run in c.get("deck_runs", ())]
     if not rb and not face_runs:
         return []
     approaches = _ground_carriageways(list(chunks) + list(ground))
@@ -3100,6 +3100,7 @@ def parapet_runs(chunks, context=(), _rb=None, ground=(), pads=()):
                         "mid": mid_[sl],
                         "ends": ends,
                         "deck": n,
+                        "fid": c.get("fid"),        # (its bridge: bridgerailings.bridge_towns)
                         "line": (edge_run + inner_run) * 0.5,
                         "edge": edge_run,
                         "inner": inner_run,
