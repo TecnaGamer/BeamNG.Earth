@@ -42,6 +42,7 @@ import sys
 import threading
 import time
 from collections import Counter, OrderedDict
+from concurrent.futures import Future
 from pathlib import Path
 from runtimeprofiler import ThreadPoolExecutor
 
@@ -1573,25 +1574,56 @@ class Dem:
         d = z - z0
         ax, ay = x >> d, y >> d
         key = (z0, ax, ay)
+        fut = run = None
         with self._lock:
             anc = self._lru.get(key)
             marks = self._lru_short.get(key)
             if anc is not None and _stale(marks):
                 anc = None
+            if anc is None:
+                # (one load of an ancestor at a time in this process: a z12 tile's descendants are made side by side,
+                # and each made it again, the others' mirror claims polled CLAIM_WAIT_S and their raw download's xproc
+                # lock polled too, #217. A load running is waited for, woken at its end; none: this thread's, a
+                # future of the key others wait for. One queued in the pool, not started, is not waited for (a pool
+                # worker waiting on the pool could deadlock): loaded here as below, owning no future of the key)
+                fut = self._inflight.get(key)
+                if fut is None:
+                    run, own = revisit.task(self._load_marked)
+                    fut = self._inflight[key] = revisit.bind(Future(), own)
+                    fut.set_running_or_notify_cancel()
+                elif not (fut.running() or fut.done()):
+                    fut = None
         if anc is not None:
             _replay(marks)
             if marks:           # (an ancestor kept short: the tile made from it is a stand-in too, never mirrored)
                 self._partial()
         else:
-            # (in this thread: a pool worker waiting on the pool could deadlock). It owns no future of the key, so it
-            # publishes a complete tile only: a stand-in stays this descendant's (its faults are this reader's, and the
-            # descendant is partial: _load_tile), not put in the LRU, where tiles() would hand it out ahead of the
-            # owner's healthy load still pending
-            anc, marks = self._load_marked(key)
+            # (made in this thread, its own or with no future of the key). It publishes a complete tile only: a
+            # stand-in stays its readers' (their faults: run's scopes and the future's takers; the descendant is
+            # partial: _load_tile), not put in the LRU, where tiles() would hand it out ahead of an owner's healthy load
+            # still pending
+            if fut is None:
+                anc, marks = self._load_marked(key)
+            elif run is None:
+                anc, marks = fut.result()       # (its faults are this reader's: revisit.bind)
+            else:
+                try:
+                    anc, marks = run(key)
+                except BaseException as e:
+                    with self._lock:
+                        if self._inflight.get(key) is fut:
+                            del self._inflight[key]
+                    fut.set_exception(e)
+                    raise
             if marks is None:
                 with self._lock:
                     self._lru_put(key, anc, marks)
-            else:
+            if run is not None:
+                with self._lock:
+                    if self._inflight.get(key) is fut:
+                        del self._inflight[key]
+                fut.set_result((anc, marks))
+            if marks:
                 self._partial()     # (the descendant made from it is a stand-in too: never mirrored)
         fast.require(565, "DEM ancestor resampling")
         return fast._ef.dem_ancestor(anc, d, x, y)
