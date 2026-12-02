@@ -88,6 +88,7 @@ SITES = {       # name: (fixture prefix, what was reported)
     "boston_storrow_massave": ("drive", "Boston: Storrow and Memorial Drives under Mass Ave, 2.74-3.66 m height limits"),
     "popoli_sr17_aldo_moro": ("drive", "GitHub #187, Popoli: the SR17's deck over Via Aldo Moro's tube, cliffs in its "
                                        "lanes at the deck's ends"),
+    "fuji_subaru_235": ("drive", "#235, Mount Fuji's Subaru Line: a bit of earth over the road, on a bridge's deck at its end"),
     **{name: ("interchange", what) for name, (_issue, what) in interchanges.SITES.items()},
 }
 RADIUS_M = 200.0
