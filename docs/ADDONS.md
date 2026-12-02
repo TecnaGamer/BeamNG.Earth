@@ -152,8 +152,8 @@ end
 
 | function | returns |
 |---|---|
-| `version()` | `major, minor` (1, 13) |
-| `has(name)` | `'pose'`, `'place'`, `'teleport'`, `'gps'`, `'notify'`, `'events'`, `'options'` (1.1), `'gpsRoute'` (1.2), `'inTunnel'`, `'weather'` (1.3), `'places'`, `'buildings'` (1.4), `'speedLimit'` (1.5), `'routeGeometry'`, `'transform'` (1.6), `'routeSteps'`, `'rebase'` (1.7), `'cachedPlaces'` (1.8), `'contentChanged'`, `'loadedBuildings'`, `'towns'`, `'collisionReady'` (1.12), `'groundHeight'`, `'frameChange'` (1.13) |
+| `version()` | `major, minor` (1, 14) |
+| `has(name)` | `'pose'`, `'place'`, `'teleport'`, `'gps'`, `'notify'`, `'events'`, `'options'` (1.1), `'gpsRoute'` (1.2), `'inTunnel'`, `'weather'` (1.3), `'places'`, `'buildings'` (1.4), `'speedLimit'` (1.5), `'routeGeometry'`, `'transform'` (1.6), `'routeSteps'`, `'rebase'` (1.7), `'cachedPlaces'` (1.8), `'contentChanged'`, `'loadedBuildings'`, `'towns'`, `'collisionReady'` (1.12), `'groundHeight'`, `'frameChange'` (1.13), `'shapes'` (1.14) |
 | `earthVersion()` | the app's version (`"1.8.2-beta"`) once connected, else nil |
 | `connected()` | the BeamNG.Earth app connected |
 | `inWorld()` | the BeamNG.Earth level loaded |
@@ -178,6 +178,7 @@ end
 | `collisionReady(x, y, radius)` | 1.12: the colliders round a point (sidewalks, kerbs, decks, buildings) made and in effect |
 | `groundHeight(x, y)` | 1.13: the ground's height at a point anywhere the world is drawn, and whether it is the terrain block's or the far field's (see "The ground" below) |
 | `fromOldFrame(x, y, z)`, `fromOldFrameDir(dx, dy, dz)` | 1.13: a point (a direction) kept in the game coordinates of the frame before the last `onBeamNGEarthRebased`, in today's (see "Things in the world across a rebase or a teleport") |
+| `registerShapes(owner, groups)`, `unregisterShapes(owner)` | 1.14: your shapes for vegetation and street-furniture groups (see "Shapes" below). True, or `false, why` |
 | `on(event, fn)`, `off(handle)` | listeners for the events below |
 
 ### Route maneuvers (1.7)
@@ -225,6 +226,29 @@ Events, as game hooks (any extension defining the function gets it) and as `api.
 | `onBeamNGEarthWaypointReached` | `waypointReached` | `{lat, lon, name, left}`: a GPS waypoint passed (1.2), `left` still ahead |
 | `onBeamNGEarthContentChanged` | `contentChanged` | `{kinds, x0, y0, x1, y1, lat0, lon0, lat1, lon1, changes}` (1.12): the streamed world changed; at most once every 3 s (see "The streamed world") |
 | `onBeamNGEarthRebased` | `rebased` | `{lat, lon, oldLat, oldLon, anchorId, purpose, distance}` (1.7): the world's origin moved to `lat, lon` from `oldLat, oldLon` (nil at the first one), in the frame that moved the world. `purpose` is `'rebase'` (driving on), `'teleport'`, or another of the mod's own moves. `distance` (1.13) is the straight-line (chord) distance in metres between the two origins, through the earth for a long teleport, not the distance along the ground. Every game coordinate an add-on kept is stale: move it with `fromOldFrame` (1.13), or convert again with `toGame` |
+| `onBeamNGEarthShapesCatalog` | `shapesCatalog` | `{}` (1.14): the vegetation module loaded, the first time or afresh (a code reload): register your shapes here |
+
+### Shapes (1.14)
+
+The app's tiles name a group for every tree, bush, rock and piece of street furniture (`deciduous`, `eucalyptus`, `shrub`, `bench`, ...), and the mod draws each group with the shapes of its catalog, the variant nearest the item's height, scaled to it. `registerShapes` gives groups your shapes instead: a region's tree species, or a group the mod draws nothing for yet (a newer app's).
+
+```lua
+local api = rawget(_G, 'beamngEarth_api')
+local function register()
+  api.registerShapes('my_flora', {
+    street_brushbox = { shapes = { { '/art/shapes/my_flora/brushbox_a', 12.0 }, { '/art/shapes/my_flora/brushbox_b', 18.0 } },
+                        maxM = 900 },                 -- drawn out to 900 m
+    garden_hedge = { shapes = { { '/art/shapes/my_flora/hedge_2m', 2.0 } }, maxM = 250, noCollide = true },
+  })
+end
+function M.onBeamNGEarthShapesCatalog() register() end
+```
+
+- `shapes`: `{ { shape path, its height in m }, ... }`: one or more variants, each a shape of its own (LODs as the mod's own shapes have them, `<name><pixelsize>`). Keep the variants few: each shape's first item in a session costs a load.
+- `maxM`: the draw distance (optional: the group's own, if the catalog has the group).
+- `noCollide`: true for items the car drives through (optional: the group's own; otherwise items near the player collide).
+- The latest registration of a group wins; `unregisterShapes` puts back the one under it, another add-on's or the catalog's own. Registering again under the same owner replaces your earlier registration.
+- Tiles already shown keep the shapes they picked; tiles that arrive after take yours. Register from `onBeamNGEarthShapesCatalog` (it comes before the world's tiles, and again after a code reload, when the api also applies your kept registration itself).
 
 ### Places (1.4)
 
