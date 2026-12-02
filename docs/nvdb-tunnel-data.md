@@ -1,0 +1,29 @@
+# Norwegian tunnel data
+
+Run the recipe from the source checkout with the current `earthfast` module
+built by `python tools/build_native.py`. This example fetches a review area near
+Bergen. The output directory can be anywhere outside the source checkout.
+
+```sh
+python tools/prefetch_nvdb_tunnels.py 60.3814 5.3135 --cache-dir /path/to/player/cache --output /path/to/nvdb-review
+```
+
+The script uses the existing regional border index to verify the location. It
+requests [NVDB API v4](https://nvdbapiles.atlas.vegvesen.no/) types 67, 69 and 581
+inside the v025 recipe's 1,250 m search radius, with geometry in EPSG:4326. The
+`netfetch` host policy applies to every request. Each archive contains the raw
+responses in page order. The script prints the SHA-256 of each archive for use
+in review notes. NVDB maintains the live dataset, so later requests can return
+updated objects. Since this split ships zero source data files, there are no
+bundled-data checksums.
+
+`BNE_NVDB_WIDTHS=on` enables separate on-demand requests for calculated paved
+widths (838) and historical widths (583), using the map data cache. It applies
+only to eligible road features that resolve to Norway, have no mapped width,
+and match an unambiguous NVDB width along their full length. The same width is
+available to the road, bridge and tunnel spec builders. Opting in selects a
+separate cache namespace for plans and terrain. Portal shape and height follow
+the `dev` tunnel pipeline and its existing road-height source.
+
+Inneholder data under norsk lisens for offentlige data (NLOD) tilgjengeliggjort av Statens vegvesen.
+[NVDB data terms](https://www.nvdb.no/rammer-regelverk/vilkar-og-ansvar/vilkar-for-bruk-av-data/)

@@ -549,6 +549,8 @@ class MapData:
         roadsys.set_water_fn(lambda key: self.cell(key, layers=("water",), kind="demand").layers.get("water"))
         import germanroads              # (Germany's surveyed road widths, lanes and surfaces, fetched on demand)
         germanroads.configure(cache_dir, self.fetcher)
+        import nvdb_widths
+        self.nvdb_widths = nvdb_widths.Source(self) if nvdb_widths.ON else None
         import roadz                    # (real road / deck / tunnel heights where a source has them: BNE_ROADZ)
         roadz.install(cache_dir, self.fetcher, self)
         self.lane_tags = railtags.LaneTags(cache_dir, self.fetcher) if railtags.LANES_ON else None   # (markings.py)
@@ -967,6 +969,9 @@ class MapData:
         import roads
         if not roads.WIDTH_MODEL_ON or not roads.WINDING_ON:    # (the measured default widths' switches: off keyed)
             v["widths"] = (roads.WIDTH_MODEL_ON, roads.WINDING_ON)
+        if getattr(self, "nvdb_widths", None) is not None:
+            import nvdb_widths
+            v["nvdb_widths"] = nvdb_widths.identity()
         if europewalks.enabled():               # (PR #505's European street edges: the same, keyed only while on)
             v["street_edges"] = europewalks.VERSION
         if levelways.ON:
@@ -1976,6 +1981,8 @@ class MapData:
                 if layer == "roads":
                     f.__dict__["_bnge_gradesep"] = gradesep.hook(self, key)
                     f.__dict__["_bnge_neighbours"] = gradesep.neighbours_hook(self, key)
+                    if getattr(self, "nvdb_widths", None) is not None:
+                        f.__dict__["_nvdb_width_source"] = self.nvdb_widths
                 f.__dict__["_bnge_cell"] = (str(key), layer, json.dumps(self.versions(), sort_keys=True))
             else:
                 f = None if "missing" in arrays else _raster_from(arrays)

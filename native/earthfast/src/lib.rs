@@ -115,6 +115,7 @@ mod farcontent;
 mod sidewalks;
 mod townwalk;
 mod roadz;
+mod nvdb_widths;
 mod fartex;
 mod photojpeg;
 mod leafon;
@@ -6955,6 +6956,7 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(areacover::keys_in_cover, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::las_decode, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::roadz_match, m)?)?;
+    nvdb_widths::register(m)?;
     m.add_function(wrap_pyfunction!(roadz::profile_clean, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::deck_lidar, m)?)?;
     m.add_function(wrap_pyfunction!(roadz::deck_blend, m)?)?;
@@ -8057,6 +8059,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // (675 and 676 went to deckpieces and meshtrim on dev). snowpack::py::register is the one call at the 655 block above.
     // 681 (680 is claimed by radio-s13a-impl): snowpack.rs v1 replay bindings SnowShard.point / road_levels, the
     // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
-    m.add("VERSION", 681)?;
+    m.add("VERSION", 683)?;
     Ok(())
 }
