@@ -117,6 +117,15 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- **World server memory while the far field loads** (players with 32 GB at a winter place saw the server pass its
+  own Max RAM by several GB with 20+ processes): the extra far-tile processes of a loading burst are now counted at
+  the size they grow to (about 1.4 GB each) before they start, the burst is stopped first when the server stays
+  over its limit (its jobs not started go back to the regular far-tile processes), and while the server is over its
+  limit each group of world processes takes one job at a time. With a server-cores setting chosen, the far-tile
+  processes are also capped at two per core. This should lower the memory peaks; the far field may load more
+  slowly while memory is short. A worker process started just as the server was ended (for example from Task
+  Manager) now exits with one line in the log instead of an "Access is denied" traceback, and the road-tile line
+  says "GB of RAM" for the PC's memory.
 - Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until

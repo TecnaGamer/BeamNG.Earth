@@ -2968,6 +2968,26 @@ def run(args):
         stop_server(server)
 
 
+def spawned_child():
+    """multiprocessing.freeze_support(): in the packaged app, a worker process the server spawned runs its job here and
+    exits. A worker started just as its server process was ended (Task Manager, a crash) cannot copy the server's pipe
+    handle (Windows: PermissionError, WinError 5 "Access is denied", in spawn_main): it exits quietly with one line,
+    not a traceback that reads like an error of its own (2026-12-02)."""
+    try:
+        multiprocessing.freeze_support()
+    except OSError as e:
+        from multiprocessing import spawn
+        if not spawn.is_forking(sys.argv):
+            raise
+        try:
+            sys.stderr.write(f"worker process: its server process ended before it started ({type(e).__name__}: {e}); "
+                             "exiting\n")
+            sys.stderr.flush()
+        except Exception:
+            pass
+        sys.exit(0)
+
+
 if __name__ == "__main__":
-    multiprocessing.freeze_support()        # the server's worker processes in the packaged app
+    spawned_child()                         # the server's worker processes in the packaged app
     main()

@@ -131,7 +131,8 @@ class _Pool:
 
 class WatchTest(unittest.TestCase):
     def setUp(self):
-        self.saved = dict(memwatch._state), budget.OVER, budget.LOW_FREE_GB, budget.LIMIT_MB
+        self.saved = (dict(memwatch._state), budget.OVER, budget.LOW_FREE_GB, budget.LIMIT_MB,
+                      getattr(budget, "OVER_LIMIT", False))
         memwatch._state.update(limit=4000.0, peak=0.0, sheds=0, rotations=0)
         budget.LOW_FREE_GB = 1.0
         self.t = [1000.0]
@@ -144,7 +145,7 @@ class WatchTest(unittest.TestCase):
     def tearDown(self):
         memwatch._state.clear()
         memwatch._state.update(self.saved[0])
-        budget.OVER, budget.LOW_FREE_GB, budget.LIMIT_MB = self.saved[1:]
+        budget.OVER, budget.LOW_FREE_GB, budget.LIMIT_MB, budget.OVER_LIMIT = self.saved[1:]
         budget.ROOM_MB, budget.POOL_MB = None, {}
 
     def test_a_burst_starts_only_where_it_fits(self):
@@ -160,9 +161,8 @@ class WatchTest(unittest.TestCase):
         memwatch._state["setting"] = 4.0            # (the player's own Max RAM: the room under it)
         self.assertEqual(self.w.step(mbs, 3200, 8000, [far, road]), "ok")
         self.assertEqual((budget.ROOM_MB, budget.POOL_MB), (800.0, {"far tile": 700, "road tile": 1000}))
-        self.assertTrue(pools.burst_fits("far tile", 1))
-        self.assertFalse(pools.burst_fits("far tile", 2), "two more of 700 MB: not in 800 MB")
-        self.assertTrue(pools.burst_fits("bldfar", 7), "a pool not measured yet: as before")
+        self.assertFalse(pools.burst_fits("far tile", 1), "one more at its working size (1400 MB): not in 800 MB")
+        self.assertFalse(pools.burst_fits("bldfar", 7), "a pool not measured yet: at the working size (tq248)")
         line = memwatch.by_pool(mbs, [far, road])
         self.assertEqual(line, "far tile 2 x 700 max = 1300, road tile 1000, other 900")   # (pid 1: not this process)
         self.assertEqual(memwatch.by_pool({os.getpid(): 1500, 13: 1000}, [road]), "main 1500, road tile 1000")
@@ -170,7 +170,8 @@ class WatchTest(unittest.TestCase):
         self.w.step(mbs, 3200, 8000, [far, road])
         reserve = budget.LOW_FREE_GB * 1e9 / 2 ** 20
         self.assertAlmostEqual(budget.ROOM_MB, 8000 - reserve - 4096.0)
-        self.assertTrue(pools.burst_fits("far tile", 3))
+        self.assertTrue(pools.burst_fits("far tile", 2))
+        self.assertFalse(pools.burst_fits("far tile", 3), "3 x 1400 MB: not in ~2950 MB (tq248)")
         self.w.step(mbs, 3200, 3000, [far, road])
         self.assertEqual(budget.ROOM_MB, 800.0, "the system short: the limit's room")
         memwatch._state["limit"] = 0.0
@@ -199,6 +200,38 @@ class WatchTest(unittest.TestCase):
         self.assertEqual((len(a.rotated), len(b.rotated), len(busy.rotated)), (0, 1, 0),
                          "the largest process's pool without a backlog")
         self.assertEqual(memwatch._state["rotations"], 1)
+
+    def test_burst_stopped_before_any_replacement(self):
+        """tq248 (a player's 10 far-tile processes of 1.4 GB, 2026-12-02): over the limit for HARD_HOLD_S with a burst
+        running, the burst stops ("burst"), in place of the replacement; the pools hand out one job at a time while
+        over (budget.OVER_LIMIT)."""
+        class Burst:
+            def __init__(self):
+                self.extra, self.stops = object(), []
+
+            def stop_burst(self, why):
+                self.stops.append(why)
+                self.extra = None
+                return True
+        a, b = _Pool([11]), _Pool([12, 13], workers=2)
+        burst = Burst()
+        mbs = {1: 1500, 11: 800, 12: 900, 13: 1200}
+        total = sum(mbs.values())                   # 4400 of 4000
+        memwatch._state["setting"] = 4.0
+        self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "shed")
+        self.assertTrue(budget.OVER_LIMIT, "over: the pools one job at a time")
+        self.t[0] += 10
+        self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "wait")
+        self.t[0] += memwatch.HARD_HOLD_S - 10
+        self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "burst")
+        self.assertEqual((len(burst.stops), a.rotated, b.rotated), (1, [], []), "the burst first, no replacement")
+        self.t[0] += 15                             # (over 35 s, the shed 35 s ago: a replacement was due)
+        self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "wait", "the extras' time to finish")
+        self.t[0] += 60
+        self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "rotate")
+        self.assertEqual(len(burst.stops), 1)
+        self.assertEqual(self.w.step({1: 1500, 11: 500}, 2000, 8000, [a, b], [burst]), "ok")
+        self.assertFalse(budget.OVER_LIMIT, "under: as before")
 
     def test_short_system_lowers_the_limit(self):
         memwatch._state["limit"] = 8000.0

@@ -13503,15 +13503,30 @@ def machine_profile(args, small):
         # (by the threads, and at most what the RAM limit holds: budget.desktop_sizes, ~1.2 GB a road process)
         sizes = budget.desktop_sizes()
         args.road_processes = min(budget.road_processes(), sizes[4]) if sizes else budget.road_processes()
-        log.info("road-tile processes: %d (%d threads, %.0f GB, the server's limit %.1f GB)", args.road_processes,
-                 os.cpu_count() or 0, budget.total_gb() or 0, budget.LIMIT_MB / 1024)
+        log.info("road-tile processes: %d (%d threads, %.0f GB of RAM, the server's limit %.1f GB)",
+                 args.road_processes, os.cpu_count() or 0, budget.total_gb() or 0, budget.LIMIT_MB / 1024)
     # more far-tile processes on a big machine, used while the 3D map is open (Server.far_limit), at most what the RAM
-    # limit holds (budget.desktop_sizes: ~0.8 GB a far-tile process)
+    # limit holds (budget.desktop_sizes: ~0.8 GB a far-tile process) and, where the player chose the server's cores
+    # (settings page; BNGE_SERVER_CORES, cpupin.split), two per core: a player's 4-core setting still had 10 far-tile
+    # processes, sized from all 16 CPUs (2026-12-02)
     args.far_max = args.workers
     if not small and (budget.total_gb() or 0) >= 24:
         sizes = budget.desktop_sizes()
-        args.far_max = max(args.workers, min((os.cpu_count() or 4) - 4, FAR_MAX_DESKTOP, sizes[5] if sizes else 99))
+        args.far_max = max(args.workers, min((os.cpu_count() or 4) - 4, FAR_MAX_DESKTOP, sizes[5] if sizes else 99,
+                                             FAR_PER_CORE * _chosen_cores() or 99))
         log.info("far-tile processes: %d (%d at once while driving)", args.far_max, min(args.workers, FAR_DRIVE))
+
+FAR_PER_CORE = 2            # far-tile processes per server core the player chose (machine_profile's far_max)
+
+
+def _chosen_cores():
+    """The server's cores the player chose (BNGE_SERVER_CORES: the settings page, cpupin.apply_player_settings), 0 for
+    Auto or unreadable."""
+    try:
+        return max(0, int(os.environ.get("BNGE_SERVER_CORES", "") or 0))
+    except ValueError:
+        return 0
+
 
 FAST_POOL_KEEP = 2          # the saved areas' fast mode: its road processes, one per CPU thread but these ...
 FAST_POOL_GB = 2.0          # ... and at most one per this much memory (a road process holds ~1-1.5 GB at work) ...

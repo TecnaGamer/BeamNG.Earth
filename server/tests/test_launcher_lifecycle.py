@@ -549,3 +549,31 @@ class StartOrderTest(unittest.TestCase):
 
     def test_server_failing_after_the_game_started(self):
         self.assertEqual(self.run_launcher(server_ok=False), ["server spawned", "beammp", "game", "server waited"])
+
+
+class SpawnedChildTest(unittest.TestCase):
+    """tq248: a worker process spawned as its server process was ended (Task Manager) gets WinError 5 copying the
+    server's pipe handle in spawn_main: one line and a quiet exit, not a traceback."""
+
+    def test_parent_gone_exits_quietly(self):
+        import io
+        err = PermissionError(13, "Access is denied")
+        argv = ["BeamNG.Earth.exe", "--multiprocessing-fork", "parent_pid=1", "pipe_handle=2"]
+        out = io.StringIO()
+        with mock.patch.object(launcher.multiprocessing, "freeze_support", side_effect=err), \
+                mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stderr", out):
+            with self.assertRaises(SystemExit) as cm:
+                launcher.spawned_child()
+        self.assertEqual(cm.exception.code, 0)
+        self.assertEqual(out.getvalue().count("\n"), 1, out.getvalue())
+        self.assertIn("server process ended", out.getvalue())
+
+    def test_not_a_worker_raises(self):
+        with mock.patch.object(launcher.multiprocessing, "freeze_support", side_effect=PermissionError(13, "x")), \
+                mock.patch.object(sys, "argv", ["BeamNG.Earth.exe"]):
+            with self.assertRaises(PermissionError):
+                launcher.spawned_child()
+        with mock.patch.object(launcher.multiprocessing, "freeze_support") as fs, \
+                mock.patch.object(sys, "argv", ["BeamNG.Earth.exe"]):
+            launcher.spawned_child()
+        fs.assert_called_once()

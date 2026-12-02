@@ -297,6 +297,113 @@ class ElasticPoolTest(unittest.TestCase):
         self.assertFalse(p.reap_step(10 ** 6))
 
 
+class OverLimitTest(unittest.TestCase):
+    """tq248 (a player's 22 processes at 25 GB of a 19.6 GB limit, 2026-12-02): bursts counted at their working size
+    (burst_fits), one job at a time per pool while the server is over its limit (budget.OVER_LIMIT), and a burst
+    stopped with its jobs not started moved to the base (ElasticPool.stop_burst). Scheduling only."""
+
+    def setUp(self):
+        import budget
+        saved = getattr(budget, "OVER_LIMIT", False), budget.OVER, budget.ROOM_MB, dict(budget.POOL_MB)
+
+        def restore():
+            budget.OVER_LIMIT, budget.OVER, budget.ROOM_MB = saved[:3]
+            budget.POOL_MB = saved[3]
+        self.addCleanup(restore)
+        self.budget = budget
+
+    def test_burst_counted_at_its_working_size(self):
+        b = self.budget
+        b.ROOM_MB, b.POOL_MB = 4000.0, {"far tile": 700.0}
+        self.assertTrue(pools.burst_fits("far tile", 2), "2 x 1400 in 4000")
+        self.assertFalse(pools.burst_fits("far tile", 3), "fresh 700 MB processes counted at 1400 each: 4200")
+        b.POOL_MB = {"far tile": 1600.0}
+        self.assertTrue(pools.burst_fits("far tile", 2))
+        self.assertFalse(pools.burst_fits("far tile", 3), "the measured size when bigger")
+        self.assertFalse(pools.burst_fits("not measured", 3), "a pool not measured yet: the working size")
+        b.ROOM_MB = None
+        self.assertTrue(pools.burst_fits("far tile", 7), "no limit or no check yet: as before")
+
+    def test_one_job_at_a_time_while_over(self):
+        import time
+        p = pools.RespawningPool("test", 2, mp_context=SPAWN)
+        try:
+            [f.result(timeout=60) for f in [p.submit(time.sleep, 0.3) for _ in range(2)]]     # (both started)
+            self.budget.OVER_LIMIT = True
+            t0 = time.monotonic()
+            futs = [p.submit(time.sleep, 0.5) for _ in range(3)]
+            time.sleep(0.25)
+            self.assertEqual(sum(f.running() or f.done() for f in futs), 1, "one handed to the processes")
+            self.assertEqual(p.inflight, 3, "the held ones counted in flight")
+            dropped = p.submit(time.sleep, 5)
+            self.assertTrue(dropped.cancel(), "a held job can be given up on (result_running's abandon)")
+            for f in futs:
+                self.assertIsNone(f.result(timeout=60))
+            self.assertGreaterEqual(time.monotonic() - t0, 1.4, "one after the other, not two at once")
+            self.budget.OVER_LIMIT = False
+            t0 = time.monotonic()
+            futs = [p.submit(time.sleep, 0.5) for _ in range(2)]
+            [f.result(timeout=60) for f in futs]
+            self.assertLess(time.monotonic() - t0, 0.95, "under the limit: both processes again")
+            self.assertEqual(p.submit(abs, -3).result(timeout=60), 3)
+            deadline = time.monotonic() + 5
+            while (p._handed or p.inflight) and time.monotonic() < deadline:
+                time.sleep(0.05)            # (the done callbacks)
+            self.assertEqual((p._handed, p.inflight, len(p._held)), (0, 0, 0))
+        finally:
+            p.shutdown()
+
+    def test_held_jobs_released_when_back_under(self):
+        import time
+        p = pools.RespawningPool("test", 2, mp_context=SPAWN)
+        try:
+            self.budget.OVER_LIMIT = True
+            futs = [p.submit(time.sleep, 1.0) for _ in range(3)]
+            time.sleep(0.2)
+            self.assertEqual(sum(f.running() or f.done() for f in futs), 1)
+            self.budget.OVER_LIMIT = False
+            deadline = time.monotonic() + 5
+            while sum(f.running() or f.done() for f in futs) < 3 and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.assertEqual(sum(f.running() or f.done() for f in futs), 3, "handed over once back under")
+            [f.result(timeout=60) for f in futs]
+        finally:
+            p.shutdown()
+
+    def test_no_burst_while_over(self):
+        import time
+        p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=3600.0)
+        self.addCleanup(p.shutdown)
+        self.budget.OVER_LIMIT = True
+        futs = [p.submit(time.sleep, 0.2) for _ in range(3)]
+        self.assertIsNone(p.extra, "over the limit: no burst processes")
+        [f.result(timeout=60) for f in futs]
+
+    def test_stop_burst_moves_jobs_not_started_to_the_base(self):
+        import time
+        p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=3600.0)
+        self.addCleanup(p.shutdown)
+        self.assertFalse(p.stop_burst("no burst"))
+        futs = [p.submit(time.sleep, 0.8) for _ in range(5)]
+        ex = p.extra
+        self.assertIsNotNone(ex)
+        self.assertEqual((ex._handed, len(ex._held)), (2, 2), "the extras hold what their processes have not taken")
+        procs = pools._procs(ex._pool)
+        with self.assertLogs("earthd.pools", "INFO") as cm:
+            self.assertTrue(p.stop_burst("over the limit"))
+        self.assertIn("2 jobs not started moved", cm.output[0])
+        self.assertIsNone(p.extra)
+        self.assertEqual(p.extra_stops, 1)
+        self.assertEqual(p.base.inflight, 3, "its own job and the two moved")
+        for f in futs:
+            self.assertIsNone(f.result(timeout=60))
+        deadline = time.monotonic() + 10
+        while any(q.is_alive() for q in procs) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertFalse(any(q.is_alive() for q in procs), "the extras exited")
+        self.assertEqual(p.submit(abs, -4).result(timeout=60), 4, "the base goes on")
+
+
 class RotateTest(unittest.TestCase):
     """The memory watch (budget.ROTATE_MB): a pool whose process is over it gets fresh processes; the jobs already given
     to the old ones finish there (none fails), the old processes exit; nothing with the ceiling off, under it, within

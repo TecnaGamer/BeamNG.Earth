@@ -13,6 +13,10 @@ step (fast.ram_watch), which answers:
   - "rotate": the pool holding the largest process gets fresh processes (pools.RespawningPool.rotate: its jobs finish
     in the old ones, which then exit and give everything back);
   - "ok" / "wait": nothing now.
+Over the limit for HARD_HOLD_S with a far-tile burst running, the burst is stopped first ("burst": its processes take
+no new job and exit after their current one, the jobs not started go to the base processes), in place of a
+replacement. While the server is at or over its limit (budget.OVER_LIMIT) each pool hands its processes one job at a
+time (pools.RespawningPool._admit). These change when jobs run, never what they make.
 No far-tile burst processes start while the room for them is less than they need (budget.ROOM_MB, at the pool's
 biggest process; budget.OVER: none at all): under the player's own Max RAM the room left under it, under Auto at least
 what the system has free past its reserve and the game's share (native ram_burst_room_mb). The
@@ -47,6 +51,9 @@ FLOOR_MB = 3072.0
 # Over the limit in force this long in spite of the sheds and replacements: the limit is too low for this place, said
 # once in the log and in the status line (too_low) until the server is back under it
 TOO_LOW_S = 180.0
+# Over the limit this long (s): a far-tile burst running is stopped (pools.ElasticPool.stop_burst) before any pool's
+# processes are replaced. The same hold as the native step's before a replacement (membudget.rs HARD_HOLD_S)
+HARD_HOLD_S = 20.0
 
 _lock = threading.Lock()
 _pools = []                 # callables -> [RespawningPool]: the pools the watchdog may rotate
@@ -229,8 +236,9 @@ class _Watch:
         self.last_log = clock()
         self.too_low_said = False
 
-    def step(self, mbs, total, avail, pools):
-        """One check: the native step's action carried out. pools: [RespawningPool]. Returns the action."""
+    def step(self, mbs, total, avail, pools, bursts=()):
+        """One check: the native step's action carried out. pools: [RespawningPool]; bursts: the ElasticPools (their
+        burst stopped first, HARD_HOLD_S). Returns the action ("burst": a burst stopped)."""
         now = self.clock()
         with _lock:
             limit = floored(_state["limit"])
@@ -253,8 +261,19 @@ class _Watch:
         elif not limit or total < 0.9 * eff:
             self.over_since = None
         over_s = now - self.over_since if self.over_since is not None else 0.0
-        action, idx, eff = fast.ram_watch(w_limit, total, w_avail, reserve, over_s, now - self.last_shed,
-                                          now - self.last_rotate, cands)
+        budget.OVER_LIMIT = bool(limit) and total >= eff        # (the pools: one job at a time each meanwhile)
+        running = [b for b in bursts if getattr(b, "extra", None) is not None]
+        if budget.OVER_LIMIT and over_s >= HARD_HOLD_S and running:
+            # (the burst's processes before any replacement: a replacement keeps the old processes beside the new ones
+            # until their jobs are done, the burst's stop gives its memory back after them. Counted as a replacement:
+            # the next one waits ROTATE_GAP_S, time for the extras to finish and exit)
+            for b in running:
+                b.stop_burst(f"the server at {total:.0f} MB of its {eff:.0f} MB limit for {over_s:.0f} s")
+            self.last_rotate = now
+            action, idx = "burst", -1
+        else:
+            action, idx, eff = fast.ram_watch(w_limit, total, w_avail, reserve, over_s, now - self.last_shed,
+                                              now - self.last_rotate, cands)
         if over_s >= TOO_LOW_S and not self.too_low_said:
             self.too_low_said = True
             log.warning("memory: the server over its limit of %.0f MB for %.0f s in spite of its sheds and "
@@ -317,7 +336,8 @@ def _loop():
         try:
             with _lock:
                 pools = [rp for p in _pools for rp in _respawning(p)]
+                bursts = [q for q in (getattr(p, "local", p) for p in _pools) if hasattr(q, "stop_burst")]
             mbs, total = measure()
-            w.step(mbs, total, _avail_mb(), pools)
+            w.step(mbs, total, _avail_mb(), pools, bursts)
         except Exception as e:      # (never let the watchdog die)
             log.debug("memwatch: %s: %s", type(e).__name__, e)
