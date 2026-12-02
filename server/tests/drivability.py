@@ -549,7 +549,8 @@ def write_baseline(results):
     for r in results:
         base[r["site"]] = baseline_entry(r)
     base[MEASURED_ON] = _head()
-    BASELINE.write_text(json.dumps(dict(sorted(base.items())), indent=1) + "\n")
+    # (LF as the repository keeps it: on Windows write_text made every line CRLF, a 4,000-line diff, #220)
+    BASELINE.write_text(json.dumps(dict(sorted(base.items())), indent=1) + "\n", newline="\n")
 
 
 def main():
