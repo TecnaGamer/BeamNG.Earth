@@ -784,7 +784,9 @@ def pin_tree(cpus, root=None):
     processes). This process's tree: not over a CPU set the player gave the server by hand (_may_pin), which its
     worker processes are given once instead (0 returned)."""
     if cpus and (root is None or root == os.getpid()):
+        _TREE["declined"] = False
         if not _may_pin("server", os.getpid()):
+            _TREE["declined"] = True
             cur = _affinity()
             if cur and _HAND.get("tree") != cur:
                 _HAND["tree"] = cur
@@ -795,6 +797,15 @@ def pin_tree(cpus, root=None):
     if cpus and n and (root is None or root == os.getpid()):
         _remember("server", os.getpid(), cpus)
     return n
+
+
+_TREE = {"declined": False}
+
+
+def tree_declined():
+    """Did the last pin_tree of this process's tree leave it as it was (a CPU set the player gave the server by hand)?
+    The boosts then neither count themselves on nor squeeze the game (r256a)."""
+    return _TREE["declined"]
 
 
 def _pin_tree(cpus, root=None, workers_only=False):

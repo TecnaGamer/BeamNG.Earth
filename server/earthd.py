@@ -2767,6 +2767,11 @@ class Server:
             if full:
                 try:
                     n = cpupin.pin_tree(full[0])
+                    if cpupin.tree_declined() or not n:
+                        # (the player's own CPU set on the server, or nothing set: no boost in force, the game left)
+                        log.info("full priority loading (%s): not on (%s)", why, "the server's CPUs set by hand"
+                                 if cpupin.tree_declined() else "no thread's CPUs could be set")
+                        return
                     # (the game left on its own cores unless BNGE_FULL_PIN_GAME=on: its threads squeezed onto two and
                     # spread back at the end, three of six cold teleports froze the game for good in its
                     # TextureCooker within a second of the spread, a texture import under way; 2026-11-11)
@@ -2808,6 +2813,10 @@ class Server:
         except OSError as e:
             log.warning("load boost: %s", e)
             return
+        if on and (cpupin.tree_declined() or not n):
+            log.info("load boost (%s): not on (%s)", why, "the server's CPUs set by hand" if cpupin.tree_declined()
+                     else "no thread's CPUs could be set")
+            return
         self.boost_on = on
         log.info("load boost %s (%s): %d threads on CPUs %s", "on" if on else "off", why, n,
                  ",".join(map(str, sorted(cpus))))
@@ -2824,6 +2833,10 @@ class Server:
                 return False
             try:
                 n = cpupin.pin_tree(full[0])
+                if cpupin.tree_declined() or not n:     # (the player's own CPU set on the server: no split, game left)
+                    log.info("%s: not every core (%s)", why, "the server's CPUs set by hand" if cpupin.tree_declined()
+                             else "no thread's CPUs could be set")
+                    return False
                 g = cpupin.pin_game(full[1]) if FULL_PIN_GAME else 0      # (load_boost's FULL_PIN_GAME)
             except OSError as e:
                 log.warning("%s boost: %s", why, e)
@@ -11392,6 +11405,8 @@ class Connection:
                 try:
                     cpupin.pin_tree(self.s.boost_cpus)
                     self.catchup_more = True
+                    if cpupin.tree_declined():      # (the player's own CPU set on the server: left, said by cpupin)
+                        return
                     log.info("catch-up boost: more cores (behind for %.0f s): CPUs %s", now - self.catchup_since,
                              ",".join(map(str, sorted(self.s.boost_cpus))))
                 except OSError as e:

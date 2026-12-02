@@ -708,6 +708,8 @@ class HandSetAffinityTest(unittest.TestCase):
         for d in (cpupin._START, cpupin._LAST, cpupin._HAND):
             d.clear()
         cpupin._LOADED.clear()
+        cpupin._TREE["declined"] = False            # (and no test leaves it set for the next module: test_catchup)
+        self.addCleanup(cpupin._TREE.update, declined=False)
         cpupin.STATE["path"] = state
         self.aff[self.ME] = self.ALL
         self.aff[self.WORKER] = self.ALL
@@ -822,6 +824,31 @@ class HandSetAffinityTest(unittest.TestCase):
             self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1, "pid 7 has CPU Sets: left; pid 8 pinned")
             self.assertEqual([pid for pid, _ in sets], [None, 8])
             self.assertEqual(cpupin.hand_set("game"), self.ALL)
+
+    def test_a_declined_boost_is_not_recorded_as_on(self):
+        # r256a P2: pin_tree declines over a hand-set server set; the boosts' flags, logs and the game's squeeze
+        # (BNGE_FULL_PIN_GAME) followed as if it had been applied
+        cpupin.pin_self(self.SERVER)
+        self.aff[self.ME] = frozenset({0, 1, 2, 3})
+        self.assertEqual(cpupin.pin_tree(self.SERVER | {5, 13}), 0)
+        self.assertTrue(cpupin.tree_declined())
+        import types
+        import earthd
+        games = []
+        for full in (True, False):
+            s = types.SimpleNamespace(boost_on=False, boost_full=False, split_on=False, server_cpus=self.SERVER,
+                                      game_cpus=self.GAME_CPUS, boost_cpus=self.SERVER | {5, 13}, user_dir=None)
+            with self.subTest(full=full), mock.patch.object(earthd, "FULL_PIN_GAME", True), \
+                    mock.patch.object(cpupin, "pin_game", side_effect=lambda cpus: games.append(cpus) or 1), \
+                    mock.patch.object(cpupin, "player_settings", return_value={"teleport_full": full}):
+                earthd.Server.load_boost(s, True, "teleport")
+                self.assertFalse(s.boost_on or s.boost_full)
+                self.assertFalse(earthd.Server.split_boost(s, True, "edge hold"))
+                self.assertFalse(s.split_on)
+        self.assertEqual(games, [], "the game not squeezed")
+        self.aff[self.ME] = frozenset(self.SERVER)              # (back on the set pin_self set: its own again)
+        self.assertGreater(cpupin.pin_tree(self.SERVER), 0)
+        self.assertFalse(cpupin.tree_declined())
 
     def test_game_set_by_hand_is_kept(self):
         cpupin.pin_self(self.SERVER)
