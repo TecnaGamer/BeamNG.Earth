@@ -15,8 +15,10 @@ import os
 
 import numpy as np
 
+import dmath
 import fast
 import dnp
+import heightmap
 
 ON = os.environ.get("BNE_PORTALS", "1") != "0"
 # BNE_TUNNEL_ROAD_OVER (the Revamped roads setting, off by default): a road crossing over a mouth keeps its surface:
@@ -49,13 +51,20 @@ COVER_OVER_BOX = 0.05       # (UNDERWATER_BOX, t1k) ... over a solved underwater
                             # its top 0.3 m over the crown stood 14-15 cm over the sidewalk's ground beside Holland's
                             # New Jersey mouths (ground 0.13 m over the crown), 30 lips there; the ground over it 5 cm
                             # or more now hides it
-COVER_SIDE = 1.5            # m the cover's sides stand outside the tube's wall (past the terrain hole's edge)
+HOLE_REACH = dmath.sqrt(2.0) * heightmap.SQUARE    # m outside a tube's wall, and in front of a mouth's line, the terrain
+                            # can be cut (roads.tunnel_hole_mask): the farthest corner of a square that touches the
+                            # tube, a diagonal of the block's square. What the tile builds reaches as far: the cover's
+                            # sides, the footings beside the walls and the floor in front of a mouth (roadmesh.tunnel).
+                            # Until 2026-12-02 the terrain was cut 0.5 m further sideways than the 1.5 m of the
+                            # cover's sides, and nothing was built in front of a mouth: open pits beside Galleria
+                            # Casagranda's north portal, 5.9 m2 of them (GitHub fork #244)
+COVER_SIDE = 1.5 * heightmap.SQUARE     # m the cover's sides stand outside the tube's wall (past HOLE_REACH)
 COVER_FOOT = 1.0            # m its sides reach under the floor
 COVER_EDGE_M = 0.5          # (T1) m past a record's cover's sides the ground its top follows is read (fit)
 FOLLOW_DIP = 0.2           # (T1) m a record's cover's top lies under the ground it follows (cover(); over 15 cm: no
                             # second surface under the terrain or a road on it, no hand-over lip against it)
 COVER_REACH = 1.0           # the ground over the tube: the lowest of its axis and this far beyond its walls either side
-                            # (the terrain's holes reach TUNNEL_HOLE_MARGIN and a square past the wall)
+                            # (the terrain's holes reach a square past the wall)
 TWIN_GAP = 0.5              # m a headwall keeps from another tube's wall (a twin bore's collar)
 MAJOR = {"motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link"}
 

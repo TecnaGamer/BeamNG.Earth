@@ -11723,7 +11723,7 @@ def wet_run_inside(xy, wet):
 TUNNEL = {"m": "road_asphalt_2lane", "tl": 11.0, "p": 20}     # the road surface in a tunnel (a deck: collides)
 LOW_HOLE_M = 3.0            # m from a low arch's ends: its mouths, flat at its floor (arch_raise) and cut away ...
 LOW_HOLE_STEP = roadmesh.GRID_M + 0.5  # ... the cut a terrain grid step further (the squares from the floor up to the soil)
-TUNNEL_HOLE_MARGIN = 0.5    # m around the tube a portal's terrain hole reaches (above, below and sideways)
+TUNNEL_HOLE_MARGIN = 0.5    # m around the tube a portal's terrain hole reaches (above and below; sideways a low arch's)
 
 
 def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea=None):
@@ -11753,9 +11753,14 @@ def tunnel_hole_mask(parts, u, cx, cy, square, heights=None, mouths=None, subsea
         z = np.asarray(z, np.float64)
         if len(xy) < 2 or not np.isfinite(z).all():
             continue
-        hw = spec.width / 2 + roadmesh.TUNNEL_SHOULDER + TUNNEL_HOLE_MARGIN
         th = (heights or {}).get(_fid, roadmesh.TUNNEL_H)       # heights: a low arch's tube (TunnelProfiles.heights)
         low = th < roadmesh.TUNNEL_H - 0.05
+        # (a full tube's squares: those that touch its inside, to its walls; the kernel takes a square whose centre is
+        # within half a diagonal of that, so its farthest corner lies a diagonal outside the wall at most:
+        # portals.HOLE_REACH, as far as the tile builds under and round it. With TUNNEL_HOLE_MARGIN sideways too the
+        # squares reached 0.5 m past the cover's sides: open pits beside a mouth (GitHub fork #244, 2026-12-02). A low
+        # arch's mouths are cut by the kernel's other rule, by their corners, and keep the margin)
+        hw = spec.width / 2 + roadmesh.TUNNEL_SHOULDER + (TUNNEL_HOLE_MARGIN if low else 0.0)
         if k_ >= n_own and not low:     # a twin tube's mouths, whatever the height (the low arches' cut, no side reach)
             m0, m1 = (mouths or {}).get(_fid, (True, True))
             mouth_mask = np.zeros(u.shape, bool)
