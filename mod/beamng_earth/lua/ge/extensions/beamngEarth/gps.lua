@@ -597,13 +597,11 @@ local function appendTail(gm, e, s0, z0)
   local ray = rawget(_G, 'castRayStatic')
   local z = z0
   local pts = M.routeSlice(e, s0, s0 + M.TAIL_M, M.TAIL_STEP_M)
+  local line = { z = z0, x = pts[1] and pts[1][1], y = pts[1] and pts[1][2] }
   for _, wp in ipairs(rp.path) do wp.fixed = nil end
   for j = 2, #pts do
     local x, y = pts[j][1], pts[j][2]
-    if ray then
-      local ok, d = pcall(ray, vec3(x, y, z + 60), vec3(0, 0, -1), 200)
-      if ok and d and d < 200 then z = z + 60 - d end
-    end
+    if ray then z = M.routeHeight(ray, line, x, y) end
     rp.path[#rp.path + 1] = { pos = vec3(x, y, z) }
   end
   rp:calcDistance()
@@ -1075,12 +1073,10 @@ local function setLineArrows(e, s0, z0)
   if #pts < 2 then return false end
   local ray = rawget(_G, 'castRayStatic')
   local z, path = z0 or 0, {}
+  local line = { z = z }
   for j = 1, #pts do
     local x, y = pts[j][1], pts[j][2]
-    if ray then
-      local ok, d = pcall(ray, vec3(x, y, z + 60), vec3(0, 0, -1), 200)
-      if ok and d and d < 200 then z = z + 60 - d end
-    end
+    if ray then z = M.routeHeight(ray, line, x, y) end
     path[j] = vec3(x, y, z)
   end
   if not gm.endWP or not lineKey then         -- (the markers' state set up once, to a near point: cheap to plan)

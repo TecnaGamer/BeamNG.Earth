@@ -464,20 +464,55 @@ def _part_z(parts, x, y, reach, end_tol=None):
     return None if best is None else best[1]
 
 
-def _open_floor(parts, points, reach=1.5, end_tol=None):
-    """One contiguous open section must cover the whole mapped-tunnel stretch of an edge (reach, end_tol: _part_z's)."""
-    return bool(points) and any(all(_part_z([part], *p, reach, end_tol) is not None for p in points) for part in parts)
+def _built_shares(ll, s):
+    """share -> the share of a road's metres (s: its line's arc in the frame, (k,)) at the map's share of it as the
+    road tiles cut its level ranges (roads.sub_polylines: a share of the lon / lat line's length, its longitudes
+    scaled by the cosine of its mean latitude; ll: that line, (k, 2+) lon, lat). The two measures differ along a road
+    that turns: on Galleria Casagranda's 7.8 km road the graph's portal nodes stood 1.5 to 1.9 m before each built
+    tube's first metre, found no floor there, and every tunnel of the road was left out of the graph (the replay of
+    casagranda_portal, 2026-12-03, GitHub fork #242). Pure."""
+    c = dmath.cos(dmath.radians(float(np.mean(ll[:, 1]))))
+    sd = np.concatenate([[0.0], np.cumsum(dnp.hypot(np.diff(ll[:, 0]) * c, np.diff(ll[:, 1])))])
+    total, length = float(sd[-1]), float(s[-1])
+    if total <= 0.0 or length <= 0.0:
+        return lambda share: float(share)
+    return lambda share: float(dnp.interp(float(share) * total, sd, s)) / length
 
 
-def _open_floor_of(store, fid, points):
-    """_open_floor on fid's own open floors, else on its road family's within the family's sideways reach (a lane
-    section placed beside the line its road's floor was planned on, Codex review of PR #1395)."""
-    own = store.get(fid) if store else None
-    if own:
-        return _open_floor(own, points)
-    if isinstance(store, _Roads):
-        return _open_floor(store.related(fid), points, store.reach(fid), 1.5)
-    return False
+FLOOR_JOIN_M = 1.5      # m between the ends of two floor parts that are one floor going on (_deck_z's reach)
+
+
+def _floor_at(tunnels, open_tunnels, fid, x, y):
+    """(kind, part) of the built floor the road of mapped tunnel fid stands on at (x, y): kind "tube" (a built tube's
+    floor: tunnels) or "open" (a dry open section's: open_tunnels), part its (xy, z); None: neither is built there,
+    nothing to drive on. As _deck_z finds a floor: fid's own parts within 1.5 m, else its road family's within the
+    family's sideways reach and 1.5 m of their ends."""
+    for kind, store in (("tube", tunnels), ("open", open_tunnels)):
+        if not store:
+            continue
+        for part in store.get(fid, ()):
+            if _part_z([part], x, y, 1.5) is not None:
+                return kind, part
+        if isinstance(store, _Roads):
+            for part in store.related(fid):
+                if _part_z([part], x, y, store.reach(fid), end_tol=1.5) is not None:
+                    return kind, part
+    return None
+
+
+def _one_floor(found):
+    """Do the floors found along a stretch (_floor_at's answers, in order along it) make one floor: each point on
+    one, and each two points running on the same part or on parts that join end to end (FLOOR_JOIN_M)? Two open
+    sections with an unbuilt stretch between them do not: nothing carries the road across it."""
+    if not found or any(f is None for f in found):
+        return False
+    for (_ka, a), (_kb, b) in zip(found[:-1], found[1:]):
+        if a is b:
+            continue
+        ea, eb = np.asarray(a[0], np.float64)[[0, -1], :2], np.asarray(b[0], np.float64)[[0, -1], :2]
+        if min(float(dnp.hypot(*(p_ - q_))) for p_ in ea for q_ in eb) > FLOOR_JOIN_M:
+            return False
+    return True
 
 
 def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks=None, tunnels=None, widths=None, left_hand=False,
@@ -619,6 +654,9 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     pmax[1] >= cy - density_r and pmin[1] <= cy + density_r:
                 density_lines.append((p, spec))      # (adaptive traffic: _traffic_profile)
             tunnel_ranges = [(a_, b_) for a_, b_, k_ in roads.level_ranges(feats, i) if k_ == "tunnel"]
+            if tunnel_ranges:           # (where the road tiles cut them: the built tunnel's own ends)
+                share = _built_shares(ll, s)
+                tunnel_ranges = [(share(a_), share(b_)) for a_, b_ in tunnel_ranges]
             # the nodes along it: connectors at their arc length, shape points that bend it, long gaps split
             marks = {}
             if con is not None:
@@ -733,14 +771,15 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                         if hi_ > lo_:
                             arc = [lo_, (lo_ + hi_) / 2, hi_]
                             checks.extend(zip(dnp.interp(arc, s, p[:, 0]), dnp.interp(arc, s, p[:, 1])))
-                    if open_tunnels and _open_floor_of(open_tunnels, fid, checks):
-                        for nm_, _q in ends_in:
-                            open_node[nm_] = fid
-                    elif AI_TUNNELS and _has_parts(tunnels, fid) and w >= TUNNEL_AI_MIN_W and all(
-                            _deck_z(tunnels, fid, float(q_[0]), float(q_[1])) is not None for _, q_ in ends_in):
-                        for nm_, _q in ends_in:
-                            tunnel_node[nm_] = fid      # (the AI's too: through the built tunnel)
-                        in_tunnel = True
+                    # (all of it on a built floor, a tube's or a dry open section's, one going on into the other)
+                    tubes = tunnels if AI_TUNNELS else None
+                    along = [_floor_at(tubes, open_tunnels, fid, float(x_), float(y_)) for x_, y_ in checks]
+                    ends = [_floor_at(tubes, open_tunnels, fid, float(q_[0]), float(q_[1])) for _, q_ in ends_in]
+                    tube = any(f is not None and f[0] == "tube" for f in along + ends)
+                    if _one_floor(along) and None not in ends and (w >= TUNNEL_AI_MIN_W or not tube):
+                        for (nm_, _q), (kind, _part) in zip(ends_in, ends):
+                            (tunnel_node if kind == "tube" else open_node)[nm_] = fid
+                        in_tunnel = tube        # (the AI's too: through the built tunnel)
                     else:
                         lines.append([round(float(xy[j][0]), 1), round(float(xy[j][1]), 1),
                                       round(float(xy[j + 1][0]), 1), round(float(xy[j + 1][1]), 1), driv,
