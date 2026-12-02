@@ -4,16 +4,22 @@ Overture and OSM rarely know a building's roof, so buildings.plan predicts it. W
 as LoD2 models, tools/build_lod2_roofs.py reads them once and keeps one small record per building: where it stands, the
 roof shape as an AdV roofType code (read from the model, or from the roof faces by tools/lod2_classify.py where the
 model has none), the measured height, the height of the roof itself and the way its ridge runs. The records are served as shards of a z10 tile
-(~25 km), one folder per country, <PAGES>/<folder>/<x>/<y>.npz (SOURCES), and fetched like the other shards of
-BeamNG.Earth-data (railtags.py). Nothing is parsed while playing.
+(~25 km), one folder per country and in it one per revision of the shards, <PAGES>/<folder>/r<rev>/<x>/<y>.npz
+(SOURCES, namespace()), and fetched like the other shards of BeamNG.Earth-data (railtags.py). Nothing is parsed while
+playing.
+
+A published revision is never rewritten: shards of another content (a new column, another classification) go to a new
+revision, which this code names (Country.rev), so the disk cache, the shards in memory and the building tiles
+(identity(): MapData.versions(buildings=True)) of one revision never mix with another's. A server reads the revision
+its code names, whatever is on disk from before.
 
 A record joins the footprint it stands in, so the footprints stay the map's. What the map says itself wins: a mapped
 roof:shape or height is kept. Outside the countries' boxes, where a shard is missing, or offline: no records, today's
 predicted roofs. The sources and their licences are in CREDITS.md; each country's credit shows near its shards.
 
   BNE_LOD2_ROOFS=off   no measured roofs
-  BNE_LOD2_DIR         a local folder with <dir>/<folder>/<x>/<y>.npz instead of the site (testing a build before it
-                       is published); nothing is fetched then
+  BNE_LOD2_DIR         a local folder with <dir>/<folder>/r<rev>/<x>/<y>.npz instead of the site (testing a build
+                       before it is published); nothing is fetched then
 """
 import io
 import logging
@@ -45,20 +51,41 @@ NO_RIDGE = 255                  # a shard's ridge for none (a flat roof, a pyram
 RIDGE_AGREE_DEG = 30.0
 
 # A country's shards: its folder on the site (and in the cache), the box nothing outside of asks for one (south, west,
-# north, east), and its credit (credits.FEATURES). A folder per country: each is built and published on its own, and
-# the z10 tiles on a border (Basel, Konstanz) hold each country's records in its own shard.
-Country = namedtuple("Country", "key folder box credit")
+# north, east), its credit (credits.FEATURES) and the revision of its shards this code reads (namespace()). A folder per
+# country: each is built and published on its own, and the z10 tiles on a border (Basel, Konstanz) hold each country's
+# records in its own shard.
+# rev 2: the shards carry each roof's ridge. Rev 1 (the folder itself, before the revisions) has no ridge column: a
+# warm cache kept rev 1's shards while a cold one fetched the new ones, and the two built different roofs under one key
+# (the maintainer's review of PR #1577, 2026-12-01).
+Country = namedtuple("Country", "key folder box credit rev")
 SOURCES = (
-    Country("de", "lod2", (47.2, 5.8, 55.1, 15.1), "roof:lod2-de"),            # the German states (AdV)
-    Country("ch", "lod2-ch", (45.8, 5.9, 47.85, 10.55), "roof:lod2-ch"),      # swissBUILDINGS3D: CH and Liechtenstein
-    Country("ee", "lod2-ee", (57.45, 21.6, 59.85, 28.25), "roof:lod2-ee"),    # Estonia
-    Country("wien", "lod2-wien", (48.11, 16.17, 48.33, 16.58), "roof:lod2-wien"),   # Vienna (the city's roof model)
+    Country("de", "lod2", (47.2, 5.8, 55.1, 15.1), "roof:lod2-de", 2),              # the German states (AdV)
+    Country("ch", "lod2-ch", (45.8, 5.9, 47.85, 10.55), "roof:lod2-ch", 2),        # swissBUILDINGS3D: CH and Liechtenstein
+    Country("ee", "lod2-ee", (57.45, 21.6, 59.85, 28.25), "roof:lod2-ee", 2),      # Estonia
+    Country("wien", "lod2-wien", (48.11, 16.17, 48.33, 16.58), "roof:lod2-wien", 2),   # Vienna (the city's roof model)
 )
 BOX = SOURCES[0].box            # (Germany's: kept for callers that ask for it)
 # AdV roofType -> roof:shape. 5000 (mixed), 9999 (other) and an empty code say nothing about the shape: predicted.
 SHAPES = {1000: "flat", 2100: "skillion", 2200: "skillion", 3100: "gabled", 3200: "hipped", 3300: "half-hipped",
           3400: "mansard", 3500: "pyramidal", 3600: "pyramidal", 3700: "dome", 3800: "skillion", 3900: "round",
           4000: "pyramidal"}
+
+
+def namespace(c):
+    """A country's shards of the revision this code reads: its folder on the site, in the cache and in a local folder
+    ("lod2/r2")."""
+    return f"{c.folder}/r{int(c.rev)}"
+
+
+def identity(md):
+    """The building tiles' key for the measured roofs of map data md: "off" (none), else the revisions read, one per
+    country ("local:" first for a local folder's shards, BNE_LOD2_DIR). A new revision builds the building tiles
+    again; tiles built with another revision's roofs are never served (the review of PR #1577, 2026-12-01)."""
+    src = getattr(md, "lod2_roofs", None)
+    if not ON or src is None:
+        return "off"
+    names = ",".join(namespace(c) for c in SOURCES)
+    return f"local:{names}" if getattr(src, "local", None) else names
 
 
 def tile_of(lat, lon, zoom=ZOOM):
@@ -94,8 +121,9 @@ def credited_near(cache_dir, lat, lon, near_m, local=None):
     got = set()
     for c in SOURCES:
         for x, y in tiles_over(lat - dlat, lon - dlon, lat + dlat, lon + dlon, c.box):
-            path = (os.path.join(local, c.folder, str(x), f"{y}.npz") if local else
-                    os.path.join(cache_dir, "pagesdata", c.folder, f"{x}_{y}.npz"))
+            ns = namespace(c).split("/")
+            path = (os.path.join(local, *ns, str(x), f"{y}.npz") if local else
+                    os.path.join(cache_dir, "pagesdata", *ns, f"{x}_{y}.npz"))
             try:
                 if os.path.getsize(path) > 0:
                     got.add(c.credit)
@@ -115,46 +143,51 @@ class Source:
     def __init__(self, cache_dir, fetcher, local=None):
         self.cache_dir = cache_dir
         self.local = local or local_dir()
-        self.dir = os.path.join(cache_dir, "pagesdata", "lod2") if cache_dir else None     # (Germany's folder)
+        self.dir = (os.path.join(cache_dir, "pagesdata", *namespace(SOURCES[0]).split("/")) if cache_dir else
+                    None)       # (Germany's folder)
         self.fetcher = fetcher
         self.lock = threading.Lock()
-        self.shards = {}            # (folder, x, y) -> {lat, lon, code, height, roof} arrays, or {} none there
+        self.shards = {}            # (namespace, x, y) -> {lat, lon, code, height, roof, ridge} arrays, or {} none there
         self.down_at = 0.0
-        self.sites = {}             # folder -> railtags.Shards: its manifest (pinned, refreshed daily), its "data" host
+        self.sites = {}             # namespace -> railtags.Shards: its manifest (pinned, refreshed daily), its "data" host
 
-    def _site(self, folder):
+    def _site(self, ns):
         with self.lock:
-            s = self.sites.get(folder)
+            s = self.sites.get(ns)
             if s is None:
-                s = self.sites[folder] = railtags.Shards(self.cache_dir, self.fetcher, folder)
-                # (the shards are kept without a build and are in no tile's key: Pages' files whatever build it has, as
-                # before; not the weekly datasets' build check, which would only drop roofs)
+                s = self.sites[ns] = railtags.Shards(self.cache_dir, self.fetcher, ns)
+                # (the shards are kept under their revision, which names them in the building tiles' key (identity),
+                # not under a build: Pages' files whatever build it has, as before, as a revision is never rewritten;
+                # not the weekly datasets' build check, which would only drop roofs)
                 s.manifest.any_build = True
             return s
 
-    def shard(self, x, y, folder="lod2"):
+    def shard(self, x, y, ns=None):
+        """The decoded shard of z10 tile (x, y) of namespace ns (namespace(): Germany's by default), {} none."""
+        ns = ns or namespace(SOURCES[0])
         with self.lock:
-            got = self.shards.get((folder, x, y))
+            got = self.shards.get((ns, x, y))
         if got is not None:
             return got
         if self.local:
             try:
-                with open(os.path.join(self.local, folder, str(x), f"{y}.npz"), "rb") as fh:
+                with open(os.path.join(self.local, *ns.split("/"), str(x), f"{y}.npz"), "rb") as fh:
                     body = fh.read()
             except OSError:
                 body = b""
         else:
-            body = self._fetched(x, y, folder)
+            body = self._fetched(x, y, ns)
             if body is None:
                 return {}
         got = decode(body)
         with self.lock:
-            self.shards[(folder, x, y)] = got
+            self.shards[(ns, x, y)] = got
         return got
 
-    def _fetched(self, x, y, folder):
-        """The shard's bytes from the disk cache or the site (b"": the site has none), None: not had now."""
-        d = os.path.join(self.cache_dir, "pagesdata", folder) if self.cache_dir else None
+    def _fetched(self, x, y, ns):
+        """The shard's bytes from the disk cache or the site (b"": the site has none), None: not had now. ns: the
+        namespace (folder and revision) the shard is kept and asked for under."""
+        d = os.path.join(self.cache_dir, "pagesdata", *ns.split("/")) if self.cache_dir else None
         path = os.path.join(d, f"{x}_{y}.npz") if d else None
         stale_miss = False
         if path and os.path.exists(path):
@@ -174,14 +207,14 @@ class Source:
         try:
             # (the folder's manifest names the host of its shards, data_url: R2 behind the CDN; none had (offline,
             # an old manifest): Pages, as before)
-            site = self._site(folder)
+            site = self._site(ns)
             with netfetch.stale_ok(stale_miss):
                 site.version()
                 body = site.get(f"{x}/{y}.npz")
         except netfetch.NotFound:
             body = b""
         except Exception as e:      # (offline, or not published: the predicted roofs)
-            log.debug("lod2 shard %s %s %s: %s: %s", folder, x, y, type(e).__name__, e)
+            log.debug("lod2 shard %s %s %s: %s: %s", ns, x, y, type(e).__name__, e)
             self.down_at = time.time()
             return b"" if stale_miss else None
         if path:
@@ -198,7 +231,7 @@ class Source:
         lats, lons, _ = frame.enu_to_geodetic(np.array([x0 - m, x1 + m, x0 - m, x1 + m]),
                                               np.array([y0 - m, y0 - m, y1 + m, y1 + m]), 0.0)
         s, w, n, e = float(np.min(lats)), float(np.min(lons)), float(np.max(lats)), float(np.max(lons))
-        shards = [self.shard(x, y, c.folder) for c in SOURCES for x, y in tiles_over(s, w, n, e, c.box)]
+        shards = [self.shard(x, y, namespace(c)) for c in SOURCES for x, y in tiles_over(s, w, n, e, c.box)]
         shards = [sh for sh in shards if sh]
         if not shards:
             return None
@@ -214,9 +247,10 @@ def decode(body):
             out = {"lat": z["lat"].astype(np.float64) / 1e6, "lon": z["lon"].astype(np.float64) / 1e6,
                    "code": z["code"].astype(np.int32), "height": z["height"].astype(np.float32) / 10.0,
                    "roof": z["roof"].astype(np.float32) / 10.0}
-            # the ridge's azimuth (whole degrees 0..179 from grid north, NO_RIDGE none); a shard built before it was
-            # kept has none: every roof's ridge then follows the footprint, as before
-            r = z["ridge"].astype(np.float32) if "ridge" in z.files else np.full(len(out["lat"]), NO_RIDGE, np.float32)
+            # the ridge's azimuth (whole degrees 0..179 from grid north, NO_RIDGE none). Every shard of a revision this
+            # code reads has it: one without it is not of that revision (KeyError: unreadable, none), never read as
+            # roofs without a ridge (the review of PR #1577, 2026-12-01)
+            r = z["ridge"].astype(np.float32)
             out["ridge"] = np.where(r < 180, r, np.nan).astype(np.float32)
             return out
     except (OSError, ValueError, KeyError, EOFError, zipfile.BadZipFile) as e:   # (EOFError: empty, BadZipFile: cut short)
@@ -238,7 +272,7 @@ class Records:
             code.append(s["code"][k][keep])
             height.append(s["height"][k][keep])
             roof.append(s["roof"][k][keep])
-            ridge.append(s["ridge"][k][keep] if "ridge" in s else np.full(int(keep.sum()), np.nan, np.float32))
+            ridge.append(s["ridge"][k][keep])
         self.e, self.n = np.concatenate(e), np.concatenate(n)
         self.code, self.height, self.roof = np.concatenate(code), np.concatenate(height), np.concatenate(roof)
         self.ridge = np.concatenate(ridge)
