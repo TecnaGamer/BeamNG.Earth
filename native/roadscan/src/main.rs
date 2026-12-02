@@ -134,20 +134,40 @@ fn scan_tile(packs: &mut scene::Packs, ti: usize) -> Result<(String, String), St
     Ok((s, metrics.json()))
 }
 
+/// The flags of `scan` after INDEX and OUTDIR, read by position: a flag is only an argument that is in flag position,
+/// so an OUTDIR named "--prune" or a --tiles value of "--prune" is never the flag.
+#[derive(Debug, PartialEq)]
+struct ScanFlags { threads: Option<String>, tiles: Option<String>, force: bool, prune: bool }
+
+fn scan_flags(rest: &[String]) -> ScanFlags {
+    let mut f = ScanFlags { threads: None, tiles: None, force: false, prune: false };
+    let mut it = rest.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--threads" => f.threads = it.next().cloned(),
+            "--tiles" => f.tiles = it.next().cloned(),
+            "--force" => f.force = true,
+            "--prune" => f.prune = true,
+            _ => {}
+        }
+    }
+    f
+}
+
 fn cmd_scan(args: &[String]) {
     let index = PathBuf::from(&args[0]);
     let out = PathBuf::from(&args[1]);
-    let opt = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
-    let threads: usize = opt("--threads").and_then(|v| v.parse().ok()).unwrap_or(2).max(1);
-    let force = args.iter().any(|a| a == "--force");
+    let flags = scan_flags(&args[2..]);
+    let threads: usize = flags.threads.and_then(|v| v.parse().ok()).unwrap_or(2).max(1);
+    let force = flags.force;
     let ix = pack::read_index(&index).unwrap_or_else(|e| die(e));
     let cur = stamp();
-    let want: Option<Vec<String>> = opt("--tiles").map(|v| v.split(',').map(String::from).collect());
+    let want: Option<Vec<String>> = flags.tiles.map(|v| v.split(',').map(String::from).collect());
     let todo: Vec<usize> = (0..ix.tiles.len()).filter(|&i| want.as_ref().map_or(true, |w| w.contains(&ix.tiles[i].key)))
         .filter(|&i| force || tile_stamp(&out.join("tiles").join(format!("{}.tsv", ix.tiles[i].key))).as_deref() != Some(cur.as_str()))
         .collect();
     std::fs::create_dir_all(out.join("tiles")).unwrap_or_else(|e| die(format!("{}: {}", out.display(), e)));
-    let gone = prune_unindexed(&out, &ix.tiles.iter().map(|t| t.key.as_str()).collect(), args.iter().any(|a| a == "--prune"))
+    let gone = prune_unindexed(&out, &ix.tiles.iter().map(|t| t.key.as_str()).collect(), flags.prune)
         .unwrap_or_else(|e| die(e));
     if !gone.is_empty() {
         eprintln!("removed the outputs of {} tiles not in the index (an earlier index's): {}{}", gone.len(),
@@ -397,6 +417,21 @@ mod tests {
     //! road along x, a hole in the terrain, and a hump. The scan must place each defect once, at the right tile.
     use super::*;
     use roadsys::audit::{FLAG_DECK_TOP, KIND_DECK, KIND_ROAD};
+
+    #[test]
+    fn scan_flags_by_position() {
+        let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        // an OUTDIR named --prune is args[1], never part of the flags
+        let args = v(&["idx.bin", "--prune", "--threads", "3"]);
+        assert!(!scan_flags(&args[2..]).prune);
+        assert_eq!(scan_flags(&args[2..]).threads.as_deref(), Some("3"));
+        // a value after --tiles / --threads is a value, not a flag
+        let f = scan_flags(&v(&["--tiles", "--prune", "--threads", "--force"]));
+        assert_eq!(f, ScanFlags { threads: Some("--force".into()), tiles: Some("--prune".into()), force: false, prune: false });
+        // real flags anywhere after OUTDIR
+        let f = scan_flags(&v(&["--force", "--tiles", "a,b", "--prune"]));
+        assert_eq!(f, ScanFlags { threads: None, tiles: Some("a,b".into()), force: true, prune: true });
+    }
 
     fn put_str(b: &mut Vec<u8>, s: &str) { b.extend((s.len() as u16).to_le_bytes()); b.extend(s.as_bytes()); }
     fn put_f(b: &mut Vec<u8>, v: f64) { b.extend(v.to_le_bytes()); }
