@@ -69,7 +69,8 @@
     <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmt(ctx.lat, ctx.lon) }}</div>
       <div class="ctx-item" :class="{ disabled: !!ms.cannotGo }" @click="ctxTeleport">Teleport here</div>
-      <div class="ctx-item" @click="ctxGps">Set GPS destination</div>
+      <div class="ctx-item" @click="ctxGps">Set as destination</div>
+      <div v-if="ms.gps" class="ctx-item" @click="ctxStop">Add stop here</div>
       <div class="ctx-item" @click="ctxSave">Save this place</div>
       <div class="ctx-item" @click="ctxCopy">Copy coordinates</div>
       <div v-if="ms.gps" class="ctx-item" @click="clearGps">Clear GPS</div>
@@ -91,6 +92,21 @@
             {{ ms.gps.autodrive ? "Autodrive on" : "Autodrive" }}</button>
           <button class="map-btn small" @click="clearGps">Clear</button>
         </div>
+        <!-- the stops on the way (right-click "Add stop here"), in the order driven; a stop passed leaves the list -->
+        <div v-if="stops.length" class="gps-stops">
+          <div v-for="(s, i) in stops" :key="'gs' + i" class="gps-stop">
+            <span class="stop-num">{{ i + 1 }}</span>
+            <span class="stop-name" :title="fmt(s.lat, s.lon)">{{ s.name || fmt(s.lat, s.lon) }}</span>
+            <span v-if="stopRows && stopRows[i].dist != null" class="gps-dist">{{ fmtMiles(stopRows[i].dist) }}</span>
+            <button class="map-btn small stop-btn" :disabled="i === 0" title="Earlier" @click="moveStopAt(i, -1)">&#9650;</button>
+            <button class="map-btn small stop-btn" :disabled="i === stops.length - 1" title="Later" @click="moveStopAt(i, 1)">&#9660;</button>
+            <button class="map-btn small stop-btn" title="Remove this stop" @click="removeStopAt(i)">&#10005;</button>
+          </div>
+          <div class="gps-stop">
+            <button class="map-btn small" @click="clearStops">Clear stops</button>
+            <span v-if="ms.gps.avoidHighways" class="gps-warn">Avoid highways does not apply to routes with stops</span>
+          </div>
+        </div>
       </div>
     </div>
 
@@ -102,7 +118,8 @@
       <div v-if="msg" class="confirm-warn">{{ msg }}</div>
       <div class="confirm-btns">
         <button class="map-btn primary" :disabled="!!ms.cannotGo || busy" @click="teleportTo(target.lat, target.lon, '')">Teleport</button>
-        <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">Set GPS</button>
+        <button class="map-btn" @click="setGps(target.lat, target.lon, ''); setTarget(null)">{{ ms.gps ? "Set as destination" : "Set GPS" }}</button>
+        <button v-if="ms.gps" class="map-btn" @click="addStopAt(target.lat, target.lon, ''); setTarget(null)">Add stop</button>
         <button class="map-btn" @click="setTarget(null)">Cancel</button>
       </div>
     </div>
@@ -125,6 +142,7 @@
 import { ref, computed, watch, onMounted, onUnmounted, nextTick } from "vue"
 import { useEvents } from "@/services/events"
 import { LabelLayer } from "./map3dLabels.js"
+import * as stp from "./mapstops.js"
 
 const rootEl = ref(null)
 const labelsEl = ref(null)
@@ -265,9 +283,39 @@ function setTarget(t) {
   // (the place loads while the box is open: earthd preload_place)
   if (t) engineLua(`if beamngEarth_settings and beamngEarth_settings.uiMapPreload then beamngEarth_settings.uiMapPreload(${num(t.lat)}, ${num(t.lon)}) end`)
 }
-function setGps(lat, lon, name) {
+// The route's stops (tq250, GitHub #935 / #886; mapstops.js, the 2D map's): gps.lua keeps them (its waypoints still
+// ahead, read back every poll); every change sends the whole list again with the destination (one new plan).
+const stops = computed(() => stp.toStops(ms.value.gps && ms.value.gps.waypoints))
+const stopRows = computed(() => {
+  const g = ms.value.gps
+  return g && stops.value.length ? stp.legRows(g.legs, stops.value.length, g.remaining, g.eta) : null
+})
+function sendRoute(list, dest, then) {
+  if (!list.length) return setGps(dest.lat, dest.lon, dest.name, then, true)
+  const pts = stp.luaPoints(stp.routePoints(list, dest))
+  if (!pts) return showToast("Not a place on the map")
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapRoute and beamngEarth_settings.uiMapRoute(${pts}) or nil`, r => {
+    if (!r || !r.ok) { showToast((r && r.error) || "The GPS could not take the stops"); return }
+    ms.value = { ...ms.value, gps: { ...(ms.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
+      waypoints: list, legs: null, remaining: null, eta: null, planning: true } }
+    if (then) then()
+  })
+}
+function addStopAt(lat, lon, name) {
+  const g = ms.value.gps
+  const r = stp.addStop(stops.value, { lat, lon: ((lon + 180) % 360 + 360) % 360 - 180, name }, g)
+  if (r.error) { showToast(r.error); return }
+  sendRoute(r.stops, { lat: g.lat, lon: g.lon, name: g.name || "" }, () => showToast(`Stop ${r.stops.length} added`))
+}
+function gpsDest() { const g = ms.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
+function removeStopAt(i) { if (ms.value.gps) sendRoute(stp.removeStop(stops.value, i), gpsDest()) }
+function moveStopAt(i, dir) { if (ms.value.gps) sendRoute(stp.moveStop(stops.value, i, dir), gpsDest()) }
+function clearStops() { if (ms.value.gps) sendRoute([], gpsDest()) }
+// A new destination keeps the stops (only Clear drops them); plain: without them (Clear stops)
+function setGps(lat, lon, name, then, plain) {
+  if (!plain && stops.value.length) return sendRoute(stops.value, { lat, lon, name: name || "" }, then)
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapGps(${num(lat)}, ${num(lon)}, ${luaStr(name || "")}) or nil`, r => {
-    if (r && r.ok) { ms.value = { ...ms.value, gps: { lat, lon, name, planning: true } }; showToast("GPS destination set") }
+    if (r && r.ok) { ms.value = { ...ms.value, gps: { lat, lon, name, planning: true } }; showToast("GPS destination set"); if (then) then() }
   })
 }
 function setAutodrive(on) {
@@ -298,6 +346,7 @@ function toCar() {
 function closeCtx() { ctx.value = null }
 function ctxTeleport() { const c = ctx.value; if (!c || ms.value.cannotGo) return; closeCtx(); teleportTo(c.lat, c.lon, "") }
 function ctxGps() { const c = ctx.value; if (!c) return; closeCtx(); setGps(c.lat, c.lon, "") }
+function ctxStop() { const c = ctx.value; if (!c) return; closeCtx(); addStopAt(c.lat, c.lon, "") }
 function ctxCopy() { const c = ctx.value; if (!c) return; closeCtx(); copyText(`${c.lat.toFixed(6)}, ${c.lon.toFixed(6)}`) }
 function ctxSave() {
   const c = ctx.value
@@ -373,7 +422,7 @@ function onUp(e) {
   const x = d.x0, y = d.y0
   if (d.button === 0) pick(x, y, r => setTarget({ lat: r.lat, lon: r.lon }))
   else if (d.button === 2) pick(x, y, r => {
-    ctx.value = { x: Math.min(x, window.innerWidth - 210), y: Math.min(y, window.innerHeight - 200), lat: r.lat, lon: r.lon }
+    ctx.value = { x: Math.min(x, window.innerWidth - 210), y: Math.min(y, window.innerHeight - 240), lat: r.lat, lon: r.lon }
   })
 }
 
@@ -545,6 +594,14 @@ onUnmounted(() => {
 .gps-chip-row { display: flex; gap: 8px; align-items: center; }
 .gps-dist { color: #9fd3ff; }
 .gps-warn { color: #ffb08a; font-size: 12px; }
+.gps-stops { display: flex; flex-direction: column; gap: 3px; border-top: 1px solid #2a3a4a; padding-top: 5px; }
+.gps-stop { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.stop-num {
+  flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%; background: #ffb81a; color: #3a2600; font-size: 10px;
+  font-weight: 700; line-height: 16px; text-align: center;
+}
+.stop-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-btn.small.stop-btn { padding: 1px 5px; font-size: 10px; }
 .map-notice {
   position: absolute; left: 50%; top: 60px; transform: translateX(-50%); z-index: 9;
   padding: 7px 14px; background: rgba(120, 40, 30, 0.85); border-radius: 4px; font-size: 13px;
