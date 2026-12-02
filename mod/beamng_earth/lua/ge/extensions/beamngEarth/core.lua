@@ -4178,10 +4178,11 @@ function M.requestStations(id, lat, lon, rKm, kinds, mode)
   net.send({ type = 'stations', id = id, lat = lat, lon = lon, r_km = rKm, kinds = kinds, mode = mode })
   return true
 end
-function M.requestRoute(id, lat0, lon0, lat1, lon1, bearing, via)
+-- (key: gps.lua's routeKey, the stop list's identity: the server keeps a failed re-plan's saved route only for it)
+function M.requestRoute(id, lat0, lon0, lat1, lon1, bearing, via, key)
   if not net.isConnected() then return false end
   net.send({ type = 'route', id = id, lat0 = lat0, lon0 = lon0, lat1 = lat1, lon1 = lon1, bearing = bearing,
-    via = via, download = settings.get('routeDownload'), avoid = settings.get('routeAvoidHighways') and true or nil })
+    via = via, key = key, download = settings.get('routeDownload'), avoid = settings.get('routeAvoidHighways') and true or nil })
   return true
 end
 function M.takeRoute(id)

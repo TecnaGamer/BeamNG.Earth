@@ -89,9 +89,63 @@ class RoutingTest(unittest.TestCase):
         data = {"code": "Ok", "routes": [{"distance": 3000, "duration": 200,
                                           "geometry": {"coordinates": [[-76.0, 39.0], [-76.01, 39.01], [-76.02, 39.0]]},
                                           "legs": [{"distance": 1000, "duration": 70}, {"distance": 2000, "duration": 130}]}]}
-        self.assertEqual(routing.parse(data)["legs"], [[1000.0, 70.0], [2000.0, 130.0]])
+        self.assertEqual(routing.parse(data)["legs"], [[1000.0, 70.0, 1], [2000.0, 130.0, 2]])
         data["routes"][0]["legs"] = [{"distance": 3000, "duration": 200}]
         self.assertNotIn("legs", routing.parse(data))
+
+    # tq257 (Codex r250b P1 #1): each stop's place on the line is the router's leg end, an index into the points sent,
+    # on the right lap of a route through the same place twice, kept through simplification
+    def _loop(self):
+        # a figure through X (-76.0, 39.0) twice: start south, X, a loop east, X again (the stop), then north
+        line = [[-76.0, 38.99], [-76.0, 38.995], [-76.0, 39.0], [-75.99, 39.0], [-75.99, 39.01], [-76.0, 39.01],
+                [-76.0, 39.005], [-76.0, 39.0], [-76.01, 39.0], [-76.01, 38.99], [-76.0, 38.99]]
+        return line
+
+    def test_leg_end_on_the_second_lap(self):
+        line = self._loop()
+        legs = [{"distance": 7300, "duration": 500}, {"distance": 2300, "duration": 200}]
+        data = {"code": "Ok", "waypoints": [{"location": line[0]}, {"location": [-76.0, 39.0]}, {"location": line[-1]}],
+                "routes": [{"distance": 9600, "duration": 700, "geometry": {"coordinates": line}, "legs": legs}]}
+        out = routing.parse(data)
+        k = out["legs"][0][2]
+        self.assertEqual(out["points"][k], [39.0, -76.0], "the stop's vertex is X")
+        self.assertGreater(k, 3, "the second pass through X (after the loop), not the first: %d" % k)
+        self.assertEqual(out["legs"][1][2], len(out["points"]) - 1)
+
+    def test_leg_end_out_and_back(self):
+        # out along a road and back on it: the stop at the far end, the start's place passed again at the end
+        line = [[-76.0, 39.0], [-76.0, 39.01], [-76.0, 39.02], [-76.0, 39.01], [-76.0, 39.0]]
+        legs = [{"distance": 2200, "duration": 100}, {"distance": 2200, "duration": 100}]
+        data = {"code": "Ok", "waypoints": [{"location": line[0]}, {"location": line[2]}, {"location": line[-1]}],
+                "routes": [{"distance": 4400, "duration": 200, "geometry": {"coordinates": line}, "legs": legs}]}
+        out = routing.parse(data)
+        self.assertEqual(out["points"][out["legs"][0][2]], [39.02, -76.0])
+
+    def test_leg_ends_kept_through_simplification_and_monotone(self):
+        # a straight line of 50 vertices, stops snapped onto two of them: simplify would drop them all
+        line = [[-76.0, 39.0 + i * 0.0001] for i in range(50)]
+        legs = [{"distance": 1000, "duration": 1}, {"distance": 1000, "duration": 1}, {"distance": 3400, "duration": 1}]
+        data = {"code": "Ok", "waypoints": [{"location": line[0]}, {"location": line[10]}, {"location": line[20]},
+                                            {"location": line[-1]}],
+                "routes": [{"distance": 5400, "duration": 3, "geometry": {"coordinates": line}, "legs": legs}]}
+        out = routing.parse(data)
+        ends = [g[2] for g in out["legs"]]
+        self.assertEqual(len(out["points"]), 4, "only the ends and the two stops stay")
+        self.assertEqual([out["points"][k] for k in ends[:2]], [[39.001, -76.0], [39.002, -76.0]])
+        self.assertEqual(ends, sorted(ends))
+
+    def test_leg_end_without_waypoints_falls_back_to_the_leg_distance(self):
+        line = [[-76.0, 39.0 + i * 0.001] for i in range(11)]       # ~111 m a step
+        legs = [{"distance": 300, "duration": 1}, {"distance": 800, "duration": 1}]
+        data = {"code": "Ok", "routes": [{"distance": 1100, "duration": 2, "geometry": {"coordinates": line},
+                                          "legs": legs}]}
+        ends = routing.leg_ends([(c[1], c[0]) for c in line], None, legs)
+        self.assertEqual(ends, [3])
+        self.assertIn("legs", routing.parse(data))
+
+    def test_coordinate_pair_huge_int(self):
+        self.assertIsNone(routing.coordinate_pair([10 ** 400, 0]))
+        self.assertIsNone(routing.coordinate_pair([0, -(10 ** 400)]))
 
     def test_url(self):
         u = routing.url(39.28, -76.59, 38.9, -77.03)
@@ -127,7 +181,7 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual((s["distance"], s["duration"], s["bearingBefore"], s["bearingAfter"]), (100, 10, 90, 180))
         self.assertEqual(s["location"], {"lat": 64.1, "lon": -21.89})
         self.assertEqual(s["lanes"], turn["intersections"][0]["lanes"], "only the maneuver's lanes")
-        self.assertEqual(got["legs"], [[1000.0, 100.0], [500.0, 50.0]])
+        self.assertEqual(got["legs"], [[1000.0, 100.0, 1], [500.0, 50.0, 1]])
 
     def test_missing_or_bad_steps_do_not_lose_a_route(self):
         data = {"code": "Ok", "routes": [{"distance": 1000, "duration": 60,
