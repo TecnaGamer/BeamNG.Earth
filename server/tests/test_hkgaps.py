@@ -963,6 +963,7 @@ class ChainAcrossCellsTest(unittest.TestCase):
         self.old = (roadz.PROVIDER, os.environ.pop("BNGE_PLAN_RUN", None), revisit.CACHE_DIR)
         revisit.CACHE_DIR = None
         roads._FACTS_MEM.clear()
+        roadz._HK_MEMO.clear()
         p = mock.patch.object(roadz, "sources_at", lambda lat, lon, lidar=None: ["hk"])
         p.start()
         self.addCleanup(p.stop)
@@ -977,6 +978,7 @@ class ChainAcrossCellsTest(unittest.TestCase):
         if run is not None:
             os.environ["BNGE_PLAN_RUN"] = run
         roads._FACTS_MEM.clear()
+        roadz._HK_MEMO.clear()
 
     def layer(self, cell, keep):
         e = self.edge
@@ -1026,6 +1028,36 @@ class ChainAcrossCellsTest(unittest.TestCase):
         south, got = self.south_ranges(None)
         self.assertEqual(got, [])
         self.assertTrue(south.__dict__.get("_lidar_rule"), "not kept: made again once the north cell is in")
+
+    def drop_ranges(self):
+        """The cells' level ranges made again (a cold first visit: made short while answers were not in)."""
+        for k in [k for k in roads._FACTS_MEM if k[1] == "ranges"]:
+            del roads._FACTS_MEM[k]
+
+    def answer(self):
+        e = self.edge
+        return [("p1", self.ll(e + 150), self.ll(e + 60)), ("p2", self.ll(e + 60), self.ll(e - 40))]
+
+    def test_a_reloaded_copy_of_the_cells_takes_their_reach_and_owners(self):
+        with mock.patch.object(roadz, "_hk_rounds", wraps=roadz._hk_rounds) as spy:
+            self.south_ranges(self.answer())
+            made = spy.call_count
+            self.drop_ranges()
+            _south, got = self.south_ranges(self.answer())
+        self.assertGreater(made, 0)
+        self.assertEqual(spy.call_count, made, "the copies' cells made them already in this process")
+        self.assertEqual([k for _a, _b, k in got], ["bridge"])
+        self.assertIn((str(self.north), "hk"), self.asked)
+        self.assertNotIn(str(self.side), {k for k, _s in self.asked})
+
+    def test_owners_made_while_the_neighbours_could_not_be_read_are_not_kept(self):
+        def unread(want=None):
+            raise OSError("no answer")
+        self.south_ranges(self.answer(), unread)
+        self.drop_ranges()
+        self.south_ranges(self.answer())
+        self.assertIn((str(self.north), "hk"), self.asked)
+        self.assertNotIn(str(self.side), {k for k, _s in self.asked}, "made again, with the neighbours")
 
 
 if __name__ == "__main__":

@@ -494,17 +494,53 @@ def _covered(feats):
     return {str(feats.ids[f]) for f, v in zip(t.feature.tolist(), t.value) if "is_covered" in str(v)}
 
 
+_HK_MEMO_LOCK = threading.Lock()
+# hk_chain_owners' cells and each neighbour's reach, by the cell (_bnge_cell: the cell, the layer, the map data's
+# versions) beyond the layer object, as roads._FACTS_MEM: the map data's memory cache reloads the layers, and each
+# reloaded copy made them again, 407 times for the 69 cells of a cold first visit at Kwun Tong, ~10 s each
+# (2026-12-01). Not roads._cell_memo: that shares nothing of a layer on the lidar rule, and these do not read the lidar.
+_HK_MEMO = OrderedDict()
+HK_MEMO_KEPT = 1024         # entries (a few road ids or cell names each)
+
+
+def _hk_kept(feats, name, make):
+    """make() of roads layer feats, kept on it and in _HK_MEMO by its cell (a stand-in's not: _bnge_fallback). make
+    returns (value, whole): one made short (not whole) is kept nowhere."""
+    st = feats.__dict__
+    got = st.get(name)
+    if got is not None:
+        return got
+    cid = st.get("_bnge_cell") if "_bnge_fallback" not in st else None
+    mk = (cid, name) if cid is not None else None
+    if mk is not None:
+        with _HK_MEMO_LOCK:
+            got = _HK_MEMO.get(mk)
+            if got is not None:
+                _HK_MEMO.move_to_end(mk)
+        if got is not None:
+            st[name] = got
+            return got
+    got, whole = make()
+    if whole:
+        st[name] = got
+        if mk is not None:
+            with _HK_MEMO_LOCK:
+                _HK_MEMO[mk] = got
+                while len(_HK_MEMO) > HK_MEMO_KEPT:
+                    _HK_MEMO.popitem(last=False)
+    return got
+
+
 def _hk_reach(feats, key):
     """The ids of the roads cell key's Hong Kong rounds may find a stretch on (feats: its roads layer, with every road
     touching it): every round's candidates (_hk_rounds) from its own first ones on (_box_candidates), each one's whole
-    line taken for a stretch (a real one ends there or before it). Kept on feats."""
-    got = feats.__dict__.get("_hk_reach")
-    if got is None:
+    line taken for a stretch (a real one ends there or before it). Pure in feats: kept by its cell (_hk_kept)."""
+    def make():
         def whole(new):
             return [(c[0], tuple(float(v) for v in c[1][0]), tuple(float(v) for v in c[1][-1])) for c in new]
         asked, _got = _hk_rounds(feats, _box_candidates(feats, key), _covered(feats), whole)
-        got = feats.__dict__["_hk_reach"] = {c[0] for a in asked[:-1] for c in a}     # (asked[-1]: the approaches')
-    return got
+        return frozenset(c[0] for a in asked[:-1] for c in a), True     # (asked[-1]: the approaches')
+    return _hk_kept(feats, "_hk_reach", make)
 
 
 def hk_chain_owners(feats):
@@ -512,7 +548,8 @@ def hk_chain_owners(feats):
     on a road whose level ranges are made in feats' cell (its home cell, roads.HOME_RANGES_ON; every road of feats
     without): a stretch going on from a deck there over pieces in a row (_hk_rounds) may end on a piece at home here,
     where no bridge and no candidate leads to that cell (review of PR 1449). By _hk_reach, from the layers at hand (a
-    cell without one has no roads to reach); every one when they could not be read."""
+    cell without one has no roads to reach); every one when they could not be read (not kept). Kept by the cell
+    (_hk_kept)."""
     import roads
     me = feats.__dict__.get("_bnge_cell")
     hook = feats.__dict__.get("_bnge_neighbours")
@@ -522,23 +559,26 @@ def hk_chain_owners(feats):
         key = mapcells.CellKey(*(int(v) for v in str(me[0]).split("/")))
     except (TypeError, ValueError):     # (not a z/x/y cell: a test's name)
         return set()
-    ids = feats.ids.tolist()
-    mine = ({fid for fid, home in zip(ids, roads._home_cells(feats)) if home == me[0]} if roads.HOME_RANGES_ON
-            else set(ids))
-    want = {str(k): k for k in key.neighbours() if "hk" in sources_at(*k.center(), True)}
-    if not mine or not want:
-        return set()
-    try:
-        layers = roads._near_layers(hook, set(want))
-    except Exception as e:              # (asked: gap_answers' rule and fault while one is not in)
-        log.debug("hk chain owners of %s: %s: %s", me[0], type(e).__name__, e)
-        return set(want.values())
-    out = set()
-    for f in layers:
-        name = (f.__dict__.get("_bnge_cell") or (None,))[0] if f is not None else None
-        if name in want and _hk_reach(f, want[name]) & mine:
-            out.add(want[name])
-    return out
+
+    def make():
+        ids = feats.ids.tolist()
+        mine = ({fid for fid, home in zip(ids, roads._home_cells(feats)) if home == me[0]} if roads.HOME_RANGES_ON
+                else set(ids))
+        want = {str(k): k for k in key.neighbours() if "hk" in sources_at(*k.center(), True)}
+        if not mine or not want:
+            return frozenset(), True
+        try:
+            layers = roads._near_layers(hook, set(want))
+        except Exception as e:          # (asked: gap_answers' rule and fault while one is not in)
+            log.debug("hk chain owners of %s: %s: %s", me[0], type(e).__name__, e)
+            return frozenset(want.values()), False
+        out = set()
+        for f in layers:
+            name = (f.__dict__.get("_bnge_cell") or (None,))[0] if f is not None else None
+            if name in want and _hk_reach(f, want[name]) & mine:
+                out.add(want[name])
+        return frozenset(out), True
+    return _hk_kept(feats, "_hk_chain_owners", make)
 
 
 def _hk_rounds(feats, cands, covered, answer):
