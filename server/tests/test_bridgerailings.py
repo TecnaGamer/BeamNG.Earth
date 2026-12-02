@@ -33,7 +33,45 @@ class Decks(unittest.TestCase):
             runs = [_run(0), _run(1, 2000.0, 2040.0), _run(-1, 4000.0, 4040.0)]
             # deck 1 has a mapped guard rail (the map's rail wins); deck -1 (a road-system face) lies in France
             self.assertEqual(br.railing_decks(None, runs, mapped={1}, country_fn=_de), {0: False})
-            self.assertEqual(br.key(), (br.VERSION,))
+
+    def test_key_names_the_border_data(self):
+        """The maintainer's review of PR #1587 (2026-12-01): the mesh depends on the border index, so its identity is
+        in the key while the railings are on."""
+        import germany
+        with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}),                 unittest.mock.patch.object(germany, "signature", return_value="bands-v1:abc"):
+            self.assertEqual(br.key(), (br.VERSION, "bands-v1:abc"))
+        with unittest.mock.patch.object(germany, "signature", return_value="bands-v1:abc" + germany.ABSENT),                 unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
+            self.assertEqual(br.key(), (br.VERSION, "bands-v1:abc" + germany.ABSENT), "no border data: keyed apart")
+
+    def test_failed_border_lookup_faults(self):
+        """A border lookup that fails leaves the stock parapet and the build is not kept (revisit.fault)."""
+        import germany
+        import revisit
+
+        class Frame:            # (St. Ilgen, Sulzburg-Laufen, round the origin)
+            def enu_to_geodetic(self, e, n, u=0.0):
+                return 47.858 + np.asarray(n) / 111e3, 7.690 + np.asarray(e) / 75e3, 0.0
+        with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
+            with unittest.mock.patch.object(germany, "_index", return_value=None), revisit.scope() as short:
+                self.assertEqual(br.railing_decks(Frame(), [_run(0)]), {})
+            self.assertGreater(short.n, 0, "the default lookup failed: faulted")
+
+            def broken(_frame, _p):
+                raise OSError("band file gone")
+            with revisit.scope() as short:
+                self.assertEqual(br.railing_decks(None, [_run(0)], country_fn=broken), {})
+            self.assertGreater(short.n, 0, "a lookup that raised: faulted")
+            with unittest.mock.patch.object(germany, "_index", return_value=_Bands("DE")), revisit.scope() as short:
+                self.assertEqual(br.railing_decks(Frame(), [_run(0)]), {0: False})
+            self.assertEqual(short.n, 0, "a lookup that answers: kept")
+
+
+class _Bands:
+    def __init__(self, code):
+        self.code = code
+
+    def codes_at(self, pts):
+        return [self.code] * len(pts)
 
 
 class _Spec:
