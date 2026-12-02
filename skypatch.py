@@ -214,7 +214,7 @@ SKY_NEW = ("float3 worldPos = eyePosWorld * 1e-3 + float3(0, 0, Atmosphere.Botto
            "max(length(worldPos), 1e-6);")
 
 
-def _sky_file(game_dir, backup_dir, on):
+def _sky_file(game_dir, backup_dir, on, marker_dir=None):
     """skyLutSkyP.hlsl's camera line patched (on) or back: 'done', 'skipped' (not the code we know) or 'failed'."""
     path = os.path.join(game_dir, *SKY.split("/")) if game_dir else None
     try:
@@ -230,14 +230,14 @@ def _sky_file(game_dir, backup_dir, on):
             os.makedirs(backup_dir, exist_ok=True)
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
             _write(os.path.join(backup_dir, f"skyLutSkyP.{digest}.hlsl"), text)
-            _write(path, text.replace(SKY_OLD, SKY_NEW))
+            _game_write(marker_dir, path, text.replace(SKY_OLD, SKY_NEW))
         except OSError:
             return "failed"
         return "patched"
     if SKY_NEW not in text:
         return "done"
     try:
-        _write(path, text.replace(SKY_NEW, SKY_OLD))
+        _game_write(marker_dir, path, text.replace(SKY_NEW, SKY_OLD))
     except OSError:
         return "failed"
     return "patched"
@@ -380,11 +380,49 @@ def _write_marker(backup_dir, root, key, tree):
 
 
 def _clear_marker(backup_dir):
-    if backup_dir:
-        try:
-            os.remove(os.path.join(backup_dir, RESET_MARKER))
-        except OSError:
-            pass
+    """The marker removed: True when it is gone (or there is no backup_dir to hold one), False when it is still there
+    (it could not be removed)."""
+    if not backup_dir:
+        return True
+    try:
+        os.remove(os.path.join(backup_dir, RESET_MARKER))
+    except FileNotFoundError:
+        pass
+    except OSError:
+        return False
+    return True
+
+
+def _game_write(backup_dir, path, text):
+    """A game shader file written, the marker cleared first (Codex r249b): every user folder's caches may hold builds
+    of the text being replaced, and a patch stopping partway must not leave a marker certifying them. A marker that
+    cannot be removed: the file is not written (OSError), so the old text and the old marker stay together."""
+    if not _clear_marker(backup_dir):
+        raise PermissionError(errno.EACCES, "the shader-cache marker could not be cleared", path)
+    _write(path, text)
+
+
+def _forget_other(game_dir, user_dir, backup_dir):
+    """This user folder's marker entry dropped when it is for another key: another build or shader text started
+    from this launcher with this folder (patched, current, skipped or failed, its reset done or not) leaves its own
+    builds in the caches, so going back to the build of the entry is a new reset (Codex r249b)."""
+    if not user_dir or not backup_dir:
+        return
+    root = os.path.realpath(user_dir)
+    prof, entries = _profile(root), _marker_entries(backup_dir)
+    if not any(p == prof for p, _, _ in entries):
+        return
+    key = cache_key(game_dir, root)
+    if all(k == key for p, k, _ in entries if p == prof):
+        return
+    rest = [e for e in entries if e[0] != prof]
+    try:
+        if rest:
+            _write(os.path.join(backup_dir, RESET_MARKER), "".join(f"{p} {k} {t}\n" for p, k, t in rest))
+        else:
+            _clear_marker(backup_dir)
+    except OSError:
+        _clear_marker(backup_dir)
 
 
 # Never outside temp/shaders (Codex r249a, r249b): the folder is reached from the user folder (resolved once) one
@@ -914,6 +952,7 @@ def apply(game_dir, mod_dir, backup_dir, user_dir=None, game_running=False, cach
     says so; the marker cleared first when a shader file was written this start); its outcome goes into the dict
     cache. (The shader files are written while a game runs too: each a whole-file os.replace, so the game reads
     the old text or the new; the caches wait for a start with the game closed.)"""
+    _forget_other(game_dir, user_dir, backup_dir)
     state = _apply(game_dir, mod_dir, backup_dir)
     if state == "patched":
         # a shader file written this start: it was stock (a game update, Steam's repair, a restore), so every user
@@ -941,13 +980,15 @@ def _apply(game_dir, mod_dir, backup_dir):
         _flag(mod_dir, False)
         return "skipped"
     if unpatched(text) is not None:
-        if _mark_main(game_dir, True) == "failed":
+        main = _mark_main(game_dir, True, backup_dir)
+        if main == "failed":
             return "failed"
-        sky = _sky_file(game_dir, backup_dir, True)
+        sky = _sky_file(game_dir, backup_dir, True, backup_dir)
         _flag(mod_dir, True)                                        # (the camera volume is patched either way)
         if sky == "failed":                     # (reported, no cache reset certifying it: tried again next start)
             return "failed"
-        return "patched" if sky == "patched" else "current"         # (patched: a new key, the caches set aside)
+        # any shader file written this start (the compute shader's marker line too: Codex r249b) is a new reset
+        return "patched" if "patched" in (sky, main) else "current"
     new = patched(text)
     if new is None:
         _flag(mod_dir, False)
@@ -956,30 +997,33 @@ def _apply(game_dir, mod_dir, backup_dir):
         os.makedirs(backup_dir, exist_ok=True)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
         _write(os.path.join(backup_dir, f"RenderSkyRayMarching.{digest}.hlsl"), text)
-        _write(src, new)
+        _game_write(backup_dir, src, new)
     except OSError:
         _flag(mod_dir, False)
         return "failed"
-    if _mark_main(game_dir, True) == "failed":
+    if _mark_main(game_dir, True, backup_dir) == "failed":
         return "failed"
-    sky = _sky_file(game_dir, backup_dir, True)
+    sky = _sky_file(game_dir, backup_dir, True, backup_dir)
     _flag(mod_dir, True)
     return "failed" if sky == "failed" else "patched"
 
 
-def _mark_main(game_dir, on):
-    """The marker line on (first line) / off in the game's compute shader: 'done' or 'failed'."""
+def _mark_main(game_dir, on, marker_dir=None):
+    """The marker line on (first line) / off in the game's compute shader: 'patched' (written), 'done' (as it should
+    be already) or 'failed'."""
     path = os.path.join(game_dir, *MAIN.split("/"))
     try:
         text = _read_text(path)
         has = text.startswith(MAIN_MARK)
         if on and not has:
-            _write(path, MAIN_MARK + text)
+            _game_write(marker_dir, path, MAIN_MARK + text)
         elif not on and has:
-            _write(path, text[len(MAIN_MARK):])
-    except OSError:
+            _game_write(marker_dir, path, text[len(MAIN_MARK):])
+        else:
+            return "done"
+    except (OSError, UnicodeDecodeError):
         return "failed"
-    return "done"
+    return "patched"
 
 
 def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running=False, still_running=None):
@@ -991,8 +1035,8 @@ def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running
     _clear_marker(backup_dir)       # (whatever the outcome; without backup_dir the next patch's write clears it)
     sky = "done"
     if game_dir:
-        _mark_main(game_dir, False)
-        sky = _sky_file(game_dir, None, False)
+        _mark_main(game_dir, False, backup_dir)
+        sky = _sky_file(game_dir, None, False, backup_dir)
     src = os.path.join(game_dir, *SHADER.split("/")) if game_dir else None
     try:
         text = _read_text(src)
@@ -1002,7 +1046,7 @@ def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running
                 _undone(user_dir, backup_dir, game_running, still_running)
                 return "restored"
             return "original"
-        _write(src, old)
+        _game_write(backup_dir, src, old)
     except (OSError, TypeError, UnicodeDecodeError):
         return "failed"
     _undone(user_dir, backup_dir, game_running, still_running)

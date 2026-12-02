@@ -920,6 +920,59 @@ class MarkerHistoryTest(CacheFixture, unittest.TestCase):
         self.fill("stock build")
         self.assertEqual(self.state(), "reset")
 
+    def test_compute_shader_rewrite_resets(self):
+        """Codex r249b P2 (reproduced): only skyCameraVolume.hlsl back to stock (its marker line gone) with the other
+        shaders current: the rewrite is a shader write, the marker cleared, the caches set aside."""
+        self.assertEqual(self.state(), "reset")
+        with open(os.path.join(self.game, *skypatch.MAIN.split("/")), "w") as fh:
+            fh.write("x\n")
+        self.fill("stock build")
+        cache = {}
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache), "patched")
+        self.assertEqual(cache["state"], "reset")
+
+    def test_patch_stopped_partway_clears_marker_first(self):
+        self.assertEqual(self.state(), "reset")
+        self.stock_files()
+        real = skypatch._write
+        game = os.path.realpath(self.game)
+
+        def write(path, text):
+            if os.path.realpath(path).startswith(game) and path.endswith("skyCameraVolume.hlsl"):
+                raise PermissionError(13, "Permission denied", path)
+            return real(path, text)
+
+        with mock.patch.object(skypatch, "_write", side_effect=write):
+            self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, cache={}), "failed")
+        self.assertEqual(skypatch._marker_entries(self.bak), [])
+
+    def test_marker_not_removable_no_shader_write(self):
+        self.assertEqual(self.state(), "reset")
+        self.stock_files()
+        with mock.patch.object(skypatch.os, "remove", side_effect=PermissionError(13, "Permission denied")), \
+                mock.patch.object(skypatch, "_write_marker", return_value=False):
+            self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, cache={}), "failed")
+        with open(os.path.join(self.game, *skypatch.SHADER.split("/"))) as fh:
+            self.assertEqual(fh.read(), SHADER)         # (left stock: a marker certifying old caches never stays)
+
+    def test_other_build_deferred_then_back_resets(self):
+        b = self.second_game(7)
+        self.assertEqual(self.state(), "reset")
+        cache = {}
+        skypatch.apply(b, self.mod, self.bak, self.user, game_running=True, cache=cache)
+        self.assertEqual(cache["state"], "running")     # (B's reset deferred; B then runs with this folder)
+        self.fill("B")
+        self.assertEqual(self.state(), "reset")
+
+    def test_other_build_skipped_then_back_resets(self):
+        b = self.second_game(7)
+        self.assertEqual(self.state(), "reset")
+        with open(os.path.join(b, *skypatch.SHADER.split("/")), "w") as fh:
+            fh.write("// code we do not know\n")
+        self.assertEqual(skypatch.apply(b, self.mod, self.bak, self.user, cache={}), "skipped")
+        self.fill("B")
+        self.assertEqual(self.state(), "reset")
+
     def test_restore_original_clears_marker(self):
         self.assertEqual(self.state(), "reset")
         self.stock_files()
