@@ -59,19 +59,35 @@ pub(crate) fn dir_version(dir: &Path) -> Result<Option<String>, String> {
     let mut seen: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
     for p in &names {
         let Some(st) = tile_stamp(p) else {
-            return Err(format!("{}: a tile without a version stamp (scanned before version 4): rescan {}", p.display(), dir.display()));
+            return Err(format!("{}: a tile without a version stamp (scanned before version 4): run `roadscan scan INDEX {}` again \
+                                (it rescans such tiles and removes tiles not in the index)", p.display(), dir.display()));
         };
         seen.entry(st).or_insert_with(|| p.display().to_string());
     }
     if seen.len() > 1 {
         let all: Vec<String> = seen.iter().map(|(st, p)| format!("{} (e.g. {})", st, p)).collect();
-        return Err(format!("{}: tiles of mixed versions: {}; rescan with one scanner", dir.display(), all.join(", ")));
+        return Err(format!("{}: tiles of mixed versions: {}; run `roadscan scan INDEX {}` again with one scanner (it rescans the \
+                            tiles of other versions and removes tiles not in the index)", dir.display(), all.join(", "), dir.display()));
     }
     Ok(seen.into_keys().next())
 }
 
 /// The audit version in a stamp ("" when it has none).
 pub(crate) fn stamp_audit(st: &str) -> &str { st.split(" audit_version=").nth(1).unwrap_or("") }
+
+/// Removes DIR/tiles' outputs (.tsv, .audit.json, .err) of tiles not in the index (an earlier index's: no scan with
+/// this one rescans them, and rank would read them with the others). Their keys, sorted.
+pub(crate) fn prune_unindexed(dir: &Path, keys: &std::collections::BTreeSet<&str>) -> Vec<String> {
+    let mut gone: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    let Ok(rd) = std::fs::read_dir(dir.join("tiles")) else { return Vec::new() };
+    for e in rd.filter_map(|e| e.ok()) {
+        let n = e.file_name().to_string_lossy().to_string();
+        let Some(key) = [".tsv", ".audit.json", ".err"].iter().find_map(|x| n.strip_suffix(x)) else { continue };
+        if keys.contains(key) { continue; }
+        if std::fs::remove_file(e.path()).is_ok() { gone.insert(key.to_string()); }
+    }
+    gone.into_iter().collect()
+}
 
 fn die(msg: String) -> ! { eprintln!("roadscan: {}", msg); std::process::exit(2) }
 
@@ -113,6 +129,11 @@ fn cmd_scan(args: &[String]) {
         .filter(|&i| force || tile_stamp(&out.join("tiles").join(format!("{}.tsv", ix.tiles[i].key))).as_deref() != Some(cur.as_str()))
         .collect();
     std::fs::create_dir_all(out.join("tiles")).unwrap_or_else(|e| die(format!("{}: {}", out.display(), e)));
+    let gone = prune_unindexed(&out, &ix.tiles.iter().map(|t| t.key.as_str()).collect());
+    if !gone.is_empty() {
+        eprintln!("removed the outputs of {} tiles not in the index (an earlier index's): {}{}", gone.len(),
+                  gone.iter().take(5).cloned().collect::<Vec<_>>().join(", "), if gone.len() > 5 { ", .." } else { "" });
+    }
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
     let failed = AtomicUsize::new(0);
@@ -193,7 +214,9 @@ fn cmd_rank(args: &[String]) {
         j.push_str(&format!("{}:{{\"minor\":{},\"major\":{},\"critical\":{}}}", rank::json_str(kind), c[1], c[2], c[3]));
     }
     j.push_str("},\"issues\":[\n");
-    let mut t = format!("{}\n", rank::ISSUE_HEADER);
+    // (issues.tsv's first line: the stamp of the tiles it was ranked from; compare and report refuse it when the tiles
+    // have another since)
+    let mut t = format!("{}\n{}\n", st.clone().unwrap_or_else(stamp), rank::ISSUE_HEADER);
     for (k, i) in issues.iter().enumerate() {
         if k > 0 { j.push_str(",\n"); }
         j.push_str(&rank::issue_json(i, k + 1));
@@ -209,9 +232,24 @@ fn cmd_rank(args: &[String]) {
     eprintln!("{} findings in {} tiles -> {} issues", recs.len(), n_tiles, issues.len());
 }
 
-pub(crate) fn read_issues(dir: &Path) -> Vec<rank::Row> {
+pub(crate) fn read_issues(dir: &Path) -> Vec<rank::Row> { issues_checked(dir).unwrap_or_else(|e| die(e)) }
+
+/// DIR/issues.tsv's rows, an error unless it is stamped with the stamp of DIR's tiles (ranked before its tiles were
+/// rescanned, or by a rank before version 4: rank again).
+pub(crate) fn issues_checked(dir: &Path) -> Result<Vec<rank::Row>, String> {
     let p = dir.join("issues.tsv");
-    std::fs::read_to_string(&p).unwrap_or_else(|e| die(format!("{}: {}", p.display(), e))).lines().filter_map(rank::parse_issue).collect()
+    let text = std::fs::read_to_string(&p).map_err(|e| format!("{}: {}", p.display(), e))?;
+    let first = text.lines().next().unwrap_or("");
+    if !first.starts_with("#roadscan ") {
+        return Err(format!("{}: no version stamp (ranked before version 4): run `roadscan rank {}` again", p.display(), dir.display()));
+    }
+    if let Some(tiles) = dir_version(dir)? {
+        if first != tiles {
+            return Err(format!("{}: ranked from tiles of another version ({}; the tiles now: {}): run `roadscan rank {}` again",
+                               p.display(), first, tiles, dir.display()));
+        }
+    }
+    Ok(text.lines().filter_map(rank::parse_issue).collect())
 }
 
 pub(crate) fn scanned(dir: &Path) -> std::collections::BTreeSet<String> {
@@ -412,6 +450,22 @@ mod tests {
         w("c.tsv", "#roadscan scan_version=3 audit_version=9\n");
         assert!(dir_version(&dir).unwrap_err().contains("mixed versions"));
         assert_eq!(tile_stamp(&dir.join("tiles").join("missing.tsv")), None);
+        // a tile not in the index (an earlier index's) is removed by the next scan, with its other outputs
+        std::fs::write(dir.join("tiles").join("c.audit.json"), "{}").unwrap();
+        std::fs::write(dir.join("tiles").join("d.err"), "x").unwrap();
+        let keys: std::collections::BTreeSet<&str> = ["a", "b"].into_iter().collect();
+        assert_eq!(prune_unindexed(&dir, &keys), vec!["c".to_string(), "d".to_string()]);
+        assert_eq!(dir_version(&dir), Ok(Some(cur.clone())));
+        assert!(dir.join("tiles").join("a.tsv").exists() && !dir.join("tiles").join("c.audit.json").exists());
+        // issues.tsv: refused unstamped, or stamped by tiles of another version; read when its stamp is the tiles'
+        let row = "1\tlip\t2\t1.0\t40.1\t-75.1\t25.0\t1\t0\tprimary\tw1\tg17_10_20\tnan\t1\t0";
+        let wi = |first: &str| std::fs::write(dir.join("issues.tsv"), format!("{}{}\n{}\n", first, rank::ISSUE_HEADER, row)).unwrap();
+        wi("");
+        assert!(issues_checked(&dir).unwrap_err().contains("no version stamp"));
+        wi("#roadscan scan_version=3 audit_version=9\n");
+        assert!(issues_checked(&dir).unwrap_err().contains("another version"));
+        wi(&format!("{}\n", cur));
+        assert_eq!(issues_checked(&dir).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
