@@ -12884,9 +12884,10 @@ async def main_async(args, restart=None):
                           roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on"))
         far_n = max(args.workers, getattr(args, "far_max", args.workers))
         far_base = min(args.workers, FAR_DRIVE)
-        # (over_limit_gate, here and for the far buildings and the late work: the background pools take one job at a
-        # time while the server is over its memory limit, pools.RespawningPool._admit. Never the block lanes, the
-        # road tiles or the photos: the player's own blocks and the roads under the car wait for those)
+        # (over_limit_gate, here and for the far buildings: the background pools take one job at a time while the
+        # server is over its memory limit, pools.RespawningPool._admit. Never the block lanes, the road tiles, the
+        # photos or the late pool: the player's own blocks and the roads under the car wait for those (the late pool:
+        # a short-seat block's rebuild a request can join, a live road geotile's retry; Codex r248b P1-3))
         far_kw = dict(mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
                       initargs=(args.cache_dir, args.offline, args.roads == "on",
                                 args.grading == "on" and args.roads == "on",
@@ -12934,7 +12935,7 @@ async def main_async(args, restart=None):
     if road_pool is not None and not compact and latework.ON and revisitmod.ON:
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
         late_pool = poolsmod.RespawningPool(
-            "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late, over_limit_gate=True,
+            "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,

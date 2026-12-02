@@ -359,7 +359,8 @@ class RespawningPool:
         # the processes are handed one job at a time (half of them once budget.GATE_RELAXED), the rest held here, not
         # queued in the executor: jobs of minutes went on being started in every process while the server was far
         # over its limit, where a shed only acts between jobs. Only for background work (earthd: the far tiles, the
-        # far buildings, the late pool): never a pool the player's own blocks or road tiles run in. Bounded: a job
+        # far buildings): never a pool whose jobs a player's request can wait on (the blocks, the road tiles, the late
+        # pool's seat rebuilds and live geotile retries). Bounded: a job
         # handed over GATE_SLOT_S ago no longer holds the next one back. Without it (the default) every job goes
         # straight to the executor, as before. A held job is never moved to another pool: it runs in this one
         self.over_limit_gate = bool(over_limit_gate)

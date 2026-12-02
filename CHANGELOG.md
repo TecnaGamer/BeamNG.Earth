@@ -121,7 +121,7 @@ What changed in each release of BeamNG.Earth, newest first.
   whole far field was built): the extra far-tile processes of a loading burst are now counted at the size they grow
   to (about 1.4 GB each) before they start. When the server stays over its limit, the burst is stopped first: its
   processes finish the tiles they have and exit, and no other processes are replaced until they are gone. While the
-  server is over its limit, the background work (far tiles, far buildings, late rebuilds) takes one job at a time;
+  server is over its limit, the background work (far tiles and far buildings) takes one job at a time;
   the terrain and roads around the car are not held back. With a server-cores setting chosen, the far-tile
   processes are also capped at two per core. This should lower the memory peaks; the far field may load more
   slowly while memory is short. A worker process started just as the server was closed should now leave one line

@@ -395,17 +395,25 @@ class OverLimitTest(unittest.TestCase):
             p.shutdown()
 
     def test_the_server_gates_only_its_background_pools(self):
-        """earthd's pools: over_limit_gate on the far tiles, the far buildings and the late work only (the block
-        lanes, the road tiles and the photos are what the player waits for)."""
+        """earthd's pools: over_limit_gate on the far tiles and the far buildings only (the block lanes, the road
+        tiles and the photos are what the player waits for). Not the late pool (Codex r248b P1-3): a short-seat
+        block's rebuild goes there (Server.block_pool) and stays in hm_inflight, where a request for the block joins
+        its future once its cached copy was evicted, and a live road geotile's retry goes there (short_geo): a held
+        job there was a player's wait behind the gate."""
         import re
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "earthd.py"), encoding="utf-8") as f:
             src = f.read()
-        self.assertEqual(src.count("over_limit_gate=True"), 3)
+        self.assertEqual(src.count("over_limit_gate=True"), 2)
         gated = set()
         for m in re.finditer(r"over_limit_gate=True", src):
             before = src[:m.start()]
             gated.add(re.findall(r"(far_kw = dict\(|\"[a-z ]+\", )", before)[-1])
-        self.assertEqual(gated, {"far_kw = dict(", '"far building", ', '"late", '})
+        self.assertEqual(gated, {"far_kw = dict(", '"far building", '})
+        late = src.index('poolsmod.RespawningPool(\n            "late"')
+        self.assertNotIn("over_limit_gate", src[late:src.index(")", src.index("initargs=", late))])
+        # (the late pool still carries work the player can wait on: if either route goes, this test's reason does)
+        self.assertIn("return self.late_pool", src)
+        self.assertIn('pool = getattr(self, "late_pool", None) if (gx, gy) in pending', src)
 
     def test_a_long_job_holds_the_next_back_only_so_long(self):
         """The bounded wait: a job handed over GATE_SLOT_S ago no longer counts against the gate (a hung job, a job of
