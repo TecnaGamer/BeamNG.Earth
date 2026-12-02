@@ -140,6 +140,23 @@ def test_a_contradiction_is_named_by_what_lies_round_it():
     assert named and all("mid deck" in ln or "lo deck" in ln or "hi deck" in ln for ln in named), named
 
 
+def test_a_curve_law_in_a_contradiction_is_named():
+    # (a deck of three samples 10 m apart, a vertical curve of 100 m: its grade changes 0.1 at most at the middle one;
+    # both ends joined to a street's one sample, the middle 5 m over it: a change of 1.0. The curve's law is a row of
+    # the grade change's two parts, whose heights the search reads through the equality row that defines them, #216)
+    deck = dict(t=np.full(3, 10.0), w=np.zeros(3), xy=np.array([[0.0, 0.0], [10.0, 0.0], [20.0, 0.0]]),
+                R=np.full(3, 100.0), ds=np.full(2, 10.0), glim=np.full(2, 0.5))
+    street = dict(t=np.full(1, 10.0), w=np.ones(1), xy=np.array([[10.0, 5.0]]), R=np.zeros(1), ds=np.zeros(0),
+                  glim=np.zeros(0))
+    pr = problem.Problem([deck, street], [(0, 0, 1, 0, "eq", 0.0), (0, 2, 1, 0, "eq", 0.0), (0, 1, 1, 0, "ge", 5.0)],
+                         [("join", 0), ("join", 1), ("clear", 0)], ["the deck", "the street"])
+    with pytest.raises(solve.NotSolved):
+        solve.solve(pr)
+    named = solve.conflict(pr)
+    assert len(named) == 2 and any("vertical curve 100 m of [the deck]" in ln for ln in named) and \
+        any(ln.startswith("clearance 5.00 m") for ln in named), named
+
+
 def test_a_problem_with_an_answer_has_no_conflict():
     _net, _sm, _lw, pr = _pose(_grid_with_bridges())
     assert solve.conflict(pr) == []
