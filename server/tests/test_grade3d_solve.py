@@ -358,3 +358,34 @@ def test_two_roads_at_one_level_are_no_volumes_whatever_they_overlap():
     ms = [_m("a", _line(-300, 0, 300, 0, 61)), _m("b", _line(-200, 4, 200, 4, 41))]
     _net, sm, _lw, pr = _pose(ms)
     assert sm.volumes == [] and pr.couplings == []
+
+
+# Casagranda's car park helix (#226; 45.877, 10.848, frame metres less (10000, -7450)): a service road up a deck, its
+# level-2 piece round a tight turn and down onto its level-1 piece, which loops round under it and leaves on the ground:
+# one path crossing over itself, its two passes a whole turn (36 m) apart along it.
+_HELIX_UP = [(25.1, 26.3), (25.1, 26.4), (25.5, 28.1), (28.4, 31.0), (32.2, 31.0), (40.9, 24.8)]
+_HELIX_DOWN = [(22.2, 24.8), (26.7, 30.6), (30.1, 31.8), (32.6, 31.8), (34.7, 29.8), (35.9, 26.9), (35.9, 23.1),
+               (33.4, 20.6), (31.8, 20.2), (30.1, 19.8), (26.8, 21.4), (25.1, 24.3), (25.1, 26.3)]
+
+
+def _helix():
+    return [_m("lead", _line(140.9, 24.8, 40.9, 24.8, 21), "deck", "service", level=1.0),
+            _m("up", _HELIX_UP, "deck", "service", level=2.0),
+            _m("down", _HELIX_DOWN, "deck", "service", level=1.0),
+            _m("away", _line(22.2, 24.8, -12.3, -20.1, 13), cls="service")]
+
+
+def test_a_road_crossing_over_itself_is_held_over_its_other_pass_not_over_its_own_stretch():
+    # (#226: the crossing's sample windows, extended across the angle as if both roads were straight, ran toward each
+    # other along the one road, and every window sample was paired with the crossing's other sample: the level-2 piece
+    # 5 m over the level-1 piece 20 m further along it, which no grade holds; every block round it had no answer, and
+    # every road tile there failed)
+    net, sm, _lw, pr, sol, got = _run(_helix())
+    assert len(net.paths) == 1, "the helix is one road"
+    assert any(pa == pb and lay.upper for pa, _ia, pb, _ib, lay in sm.crossings), "it crosses over itself"
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    s = sm.s[sm.of(0)]
+    for (_pu, iu, _pl, il, kind, _need), why in zip(pr.couplings, pr.why):
+        if kind == "ge":
+            assert abs(float(s[iu]) - float(s[il])) > 30.0, ("held over its other pass only", why, s[iu], s[il])

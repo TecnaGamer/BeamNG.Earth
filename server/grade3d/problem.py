@@ -6,7 +6,8 @@ and the clearances), every coupling a constraint.
 - A join holds the two paths at one height: a road meeting another in the map is continuous.
 - A clearance (step 2) holds the upper path over the lower by its need, wherever the lower runs under the upper's
   carriageway (the lower's samples within the upper's half width and CLEAR_PAD_M of the crossing, across the angle they
-  cross at) and the upper over the lower's.
+  cross at) and the upper over the lower's (over). A road crossing over itself (a car park's helix, #226) is held over
+  its other pass where they stand over each other, never over a stretch of itself just before or after the crossing.
 - Where the volumes of two paths at two levels intersect (samples.volumes, #155): the upper over the lower by its need
   at every pair of the intersection ("clear", ("volume", a, b) of members a and b: one group, named as a clearance).
 - A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
@@ -61,6 +62,54 @@ def _reach(samples, p, i, other, k_other, half):
     return list(range(max(0, i - k), min(n - 1, i + k) + 1))
 
 
+def _off_line(pts, line):
+    """Each point's plan distance (m) from a polyline (line: (k, 2), k >= 1)."""
+    line = np.asarray(line, np.float64)[:, :2]
+    pts = np.asarray(pts, np.float64).reshape(-1, 2)
+    if len(line) < 2:
+        return np.hypot(*(pts - line[0]).T)
+    a, ab = line[:-1], np.diff(line, axis=0)
+    t = np.clip(((pts[:, None, :] - a) * ab).sum(-1) / np.maximum((ab * ab).sum(-1), 1e-12), 0.0, 1.0)
+    return np.hypot(*(a + ab * t[..., None] - pts[:, None, :]).transpose(2, 0, 1)).min(axis=1)
+
+
+def over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l):
+    """The clearance pairs {(upper sample, lower sample)} of a crossing of member mu (path pu, its sample iu) over
+    member ml (path pl, sample il). The windows round it (_reach) extend the crossing across the angle as if both were
+    straight there.
+
+    Two roads (pu != pl): each window sample with the crossing's other sample (the lower's under the upper's crossing
+    sample, the upper's over the lower's): each road continuous along its own window.
+
+    A road crossing over itself (pu == pl: a car park's helix): the two windows run toward each other along the one
+    road, so a window sample paired with the crossing's other sample was a stretch of that same road just before or
+    after it, nearer along it than the crossing's two samples: a 5 m clearance between samples 20 m apart on it, which
+    no grade holds, where the two passes stand a whole turn (36 m) apart (#226, Casagranda's helix: the blocks round it
+    with no answer, every road tile there failed). Its two passes are paired where they stand over each other: each
+    window keeps the samples nearer, along the road, to its own crossing sample than to the other's (its pass) and not
+    on the member it crosses; each of them within the other road (half: its half width and CLEAR_PAD_M of the other
+    member's line) with the other pass's sample nearest it in plan; and the crossing's own two samples."""
+    if pu != pl:
+        pairs = {(iu, j) for j in _reach(samples, pl, il, pu, iu, half_u)}
+        return pairs | {(j, il) for j in _reach(samples, pu, iu, pl, il, half_l)}
+    s = samples.s[samples.of(pu)]
+    mem = samples.member[samples.of(pu)]
+    su, sl = float(s[iu]), float(s[il])
+    uw = [j for j in _reach(samples, pu, iu, pl, il, half_l) if mem[j] != ml and abs(s[j] - su) < abs(s[j] - sl)]
+    lw = [j for j in _reach(samples, pl, il, pu, iu, half_u) if mem[j] != mu and abs(s[j] - sl) < abs(s[j] - su)]
+    pairs = {(iu, il)}
+    if not uw or not lw:
+        return pairs
+    xu, xl = samples.xy[samples.of(pu)][uw], samples.xy[samples.of(pl)][lw]
+    lines = network.net.lines
+    d = np.hypot(*(xu[:, None, :] - xl[None, :, :]).transpose(2, 0, 1))      # (upper, lower) plan distances
+    for a in np.flatnonzero(_off_line(xu, lines[ml]) <= half_l):
+        pairs.add((uw[a], lw[int(np.argmin(d[a]))]))
+    for b in np.flatnonzero(_off_line(xl, lines[mu]) <= half_u):
+        pairs.add((uw[int(np.argmin(d[:, b]))], lw[b]))
+    return pairs
+
+
 def name(network, path):
     """What a path is made of: its members' keys, kinds, classes and levels."""
     out = []
@@ -95,9 +144,7 @@ def pose(network, samples, laws):
             ((pb, ib, lay.b), (pa, ia, lay.a))
         half_u = float(network.members[mu].half) + CLEAR_PAD_M
         half_l = float(network.members[ml].half) + CLEAR_PAD_M
-        pairs = {(iu, j) for j in _reach(samples, pl, il, pu, iu, half_u)}
-        pairs |= {(j, il) for j in _reach(samples, pu, iu, pl, il, half_l)}
-        for ju, jl in sorted(pairs):
+        for ju, jl in sorted(over(network, samples, pu, iu, mu, pl, il, ml, half_u, half_l)):
             add((pu, ju, pl, jl, "ge", float(lay.need)), ("clear", k))
     for pa, ia, pb, ib, lay in samples.volumes:
         if lay.upper is None:
