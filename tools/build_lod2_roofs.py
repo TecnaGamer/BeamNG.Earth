@@ -5,7 +5,8 @@ Each source's tiles are fetched one at a time, reduced to one small row per buil
 CityGML never lie on disk at once (rows: ~20 bytes; shards: ~7 bytes a building).
 
   python tools/build_lod2_roofs.py fetch HE [workers]    resumable: <root>/out/HE.done, HE.csv.gz
-  python tools/build_lod2_roofs.py shards DIR HE BY ...  <DIR>/<x>/<y>.npz and manifest.json
+  python tools/build_lod2_roofs.py shards DIR HE BY ...  <DIR>/<x>/<y>.npz and manifest.json; DIR is the
+                                                         revision's folder, published as it: .../lod2/r2
   python tools/build_lod2_roofs.py validate URL ...      lod2_classify blind on German tiles vs their roofType
 
 Sources: the German states (two-letter codes: AdV CityGML with its roofType); CH (swissBUILDINGS3D 3.0, Switzerland and
@@ -201,7 +202,7 @@ def row(el, epsg, part):
     out = {"x": round(c[0], 2), "y": round(c[1], 2), "epsg": epsg, "area": round(c[2], 1), "roof": roof or "",
            "height": "" if height is None else round(height, 2), "z0": round(min(zs), 2) if zs else "",
            "zr": round(zr, 2) if rz else "", "zt": round(max(rz), 2) if rz else "",
-           "ridge": "" if az is None else round(az), "part": int(part)}
+           "ridge": "" if az is None else round(az, 1), "part": int(part)}
     if BLIND and roofs:
         out["blind"] = lod2_classify.classify(roofs)      # (validate: the faces' answer beside the model's own)
     return out
@@ -502,7 +503,7 @@ def swiss_rows(gdb):
             yield {"x": round(c[0], 2), "y": round(c[1], 2), "epsg": 2056, "area": round(area, 1),
                    "roof": str(code) if code else "", "height": round(h, 2) if math.isfinite(h) else "",
                    "z0": round(z0, 2) if math.isfinite(z0) else "", "zr": "" if zr is None else round(zr, 2),
-                   "zt": "" if zt is None else round(zt, 2), "ridge": "" if az is None else round(az),
+                   "zt": "" if zt is None else round(zt, 2), "ridge": "" if az is None else round(az, 1),
                    "part": int(len(fl) > 1)}
 
 
@@ -643,7 +644,7 @@ def true_ridge(tr, x, y, lon, lat, az):
     records at grid x, y (lon, lat: the same in degrees; tr: the grid -> EPSG:4326 transformer, to_wgs84). The grid
     convergence added: in a conformal grid an angle from grid north is the same angle from the grid north's true
     azimuth, that of a GRID_STEP_M step along it: east N cos(lat) dlon, north M dlat, whose ratio needs only the
-    ellipsoid's eccentricity (N / M = (1 - e2 sin^2 lat) / (1 - e2))."""
+    ellipsoid's eccentricity (N / M = (1 - e2 sin^2 lat) / (1 - e2)). Rounded once, here: the rows keep a tenth."""
     out = np.full(len(az), NO_RIDGE, np.uint8)
     k = np.isfinite(az)
     if k.any():
@@ -676,7 +677,15 @@ def spool(tmp, epsg, v):
             f.write(r[sl].tobytes())
 
 
+# DIR of `shards` is the revision's folder (".../lod2/r2"), published as it, and the manifest names the revision: a
+# folder of one revision's content cannot be published as another's unnoticed (the review of PR #1577, 2026-12-02).
+REV_DIR = re.compile(r"r(\d+)")
+
+
 def build(dest, states):
+    m = REV_DIR.fullmatch(os.path.basename(os.path.normpath(dest)))
+    if not m:
+        raise SystemExit(f"shards: {dest} is not a revision's folder (.../<folder>/r<rev>, server/lod2roofs.SOURCES)")
     per = {}
     total = files = records = 0
     with tempfile.TemporaryDirectory(dir=ROOT) as tmp:
@@ -701,8 +710,8 @@ def build(dest, states):
             files += 1
             records += len(r)
     with open(os.path.join(dest, "manifest.json"), "w", encoding="utf-8") as fh:
-        json.dump({"built": time.strftime("%Y-%m-%d"), "states": per, "records": records, "shards": files}, fh,
-                  indent=1)
+        json.dump({"built": time.strftime("%Y-%m-%d"), "rev": int(m.group(1)), "states": per, "records": records,
+                   "shards": files}, fh, indent=1)
     print("records", records, "shards", files, "MB", round(total / 1e6, 1), "bytes/record", round(total / records, 1))
 
 
