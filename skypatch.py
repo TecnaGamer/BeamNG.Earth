@@ -14,8 +14,11 @@ lines changed, nothing done to code we do not know (a game update's own file is 
 left alone if it changed). restore() puts the original back. A flag file in our mod tells horizon.lua that the
 atmosphere needs no raising any more.
 """
+import errno
 import hashlib
 import os
+import stat
+import tempfile
 
 SHADER = "shaders/common/sky/RenderSkyRayMarching.h.hlsl"
 FLAG = "lua/ge/extensions/beamngEarth/skypatch_flag.lua"     # (the mod's horizon.lua: the shell stays as it is)
@@ -54,10 +57,27 @@ def unpatched(text):
 
 
 def _write(path, text):
-    tmp = path + ".bnge-tmp"
-    with open(tmp, "w", encoding="utf-8", newline="") as fh:
-        fh.write(text)
-    os.replace(tmp, path)
+    """path's new text, atomically: a new temporary file of our own beside it (mkstemp: O_EXCL, never an existing
+    file or a link opened and truncated) renamed over it (os.replace replaces a link at path, never writes through
+    it); the file's permissions kept."""
+    folder, base = os.path.split(path)
+    try:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    except OSError:
+        mode = None
+    fd, tmp = tempfile.mkstemp(prefix=base + ".", suffix=".bnge-tmp", dir=folder or ".")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
+            fh.write(text)
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 
 def _flag(mod_dir, on):
@@ -109,8 +129,7 @@ def _sky_file(game_dir, backup_dir, on):
         try:
             os.makedirs(backup_dir, exist_ok=True)
             digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-            with open(os.path.join(backup_dir, f"skyLutSkyP.{digest}.hlsl"), "w", encoding="utf-8", newline="") as fh:
-                fh.write(text)
+            _write(os.path.join(backup_dir, f"skyLutSkyP.{digest}.hlsl"), text)
             _write(path, text.replace(SKY_OLD, SKY_NEW))
         except OSError:
             return "failed"
@@ -127,7 +146,7 @@ def _sky_file(game_dir, backup_dir, on):
 # The game's compiled-shader caches in the user folder's temp/shaders, one set per graphics API (listed on a Windows test
 # PC and on Linux, 2026-12-02): it keeps serving the old build of the camera volume from them after the patch (tq249: a
 # shaders.d3d12.db written days after the patch still drew objects black above the atmosphere on D3D12; moving it aside
-# fixed it). Every *.db there is set aside (a renderer named later included), nothing outside temp/shaders.
+# fixed it). Exactly these names are set aside, nothing outside temp/shaders (below).
 CACHE_DIR = "temp/shaders"
 CACHE_FILES = ("shaders.db",                                    # DirectX 11
                "shaders.d3d12.db", "pipelinecache.d3d12.db",    # DirectX 12
@@ -225,32 +244,234 @@ def _clear_marker(backup_dir):
             pass
 
 
-def cache_files(user_dir):
-    """The cache files the game has in temp/shaders now (names, sorted)."""
-    d = os.path.join(user_dir, *CACHE_DIR.split("/"))
+# Never outside temp/shaders (Codex r249a): the folder is reached from the user folder (resolved once) one level at a
+# time, a link or junction at temp, at shaders or at a cache file refused and reported (never followed, never moved),
+# and only the known names in CACHE_FILES renamed. POSIX: the folder's descriptor opened with O_NOFOLLOW, the listing
+# and every rename relative to it (a link swapped in later changes nothing). Windows (no dir_fd): each level held
+# open without delete sharing (_pin: it cannot be renamed or replaced by a junction while held), checked for reparse
+# points after pinning and its identity checked again before every rename.
+_REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
+
+
+class Refused(Exception):
+    """A link or junction where the cache folder should be, or a folder that changed under us: left alone."""
+
+
+def _is_link(st):
+    """An lstat result that is a symlink, or (Windows) any reparse point: a junction, a mount point, a symlink."""
+    return stat.S_ISLNK(st.st_mode) or bool(getattr(st, "st_file_attributes", 0) & _REPARSE_POINT)
+
+
+def _fd_ok():
+    """The descriptor-relative calls are there (Linux, macOS; not Windows)."""
+    return (os.replace in os.supports_dir_fd and os.stat in os.supports_dir_fd and os.listdir in os.supports_fd
+            and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY"))
+
+
+def _absent_or_raise(e, lst):
+    """A folder level that could not be opened: None when it is not there or not a folder (no caches: confirmed),
+    Refused for a link, else the error itself."""
+    if e.errno == errno.ENOENT:
+        return None
     try:
-        names = os.listdir(d)
-    except OSError:
+        st = lst()
+    except FileNotFoundError:
+        return None
+    if _is_link(st):
+        raise Refused("a link or junction: left alone")
+    if not stat.S_ISDIR(st.st_mode):
+        return None
+    raise e
+
+
+class _FdDir:
+    def __init__(self):
+        self.fds = []
+
+    def open(self, user_dir):
+        fd = os.open(user_dir, os.O_RDONLY | os.O_DIRECTORY)        # (the configured folder, resolved once)
+        self.fds.append(fd)
+        for part in CACHE_DIR.split("/"):
+            try:
+                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            except OSError as e:
+                return _absent_or_raise(e, lambda: os.stat(part, dir_fd=fd, follow_symlinks=False))
+            self.fds.append(fd)
+        return self
+
+    def listdir(self):
+        return os.listdir(self.fds[-1])
+
+    def lstat(self, name):
+        return os.stat(name, dir_fd=self.fds[-1], follow_symlinks=False)
+
+    def replace(self, a, b):
+        os.replace(a, b, src_dir_fd=self.fds[-1], dst_dir_fd=self.fds[-1])
+
+    def close(self):
+        for fd in reversed(self.fds):
+            os.close(fd)
+        self.fds = []
+
+
+def _pin(path):
+    """Windows: path held open without FILE_SHARE_DELETE (FILE_FLAG_OPEN_REPARSE_POINT: a junction itself, not its
+    target), so it cannot be renamed, removed or replaced while held; the handle, or None elsewhere."""
+    if os.name != "nt":
+        return None
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                wintypes.DWORD, wintypes.HANDLE)
+    # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES (a data access: the share mode counts), FILE_SHARE_READ | WRITE,
+    # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder) | FILE_FLAG_OPEN_REPARSE_POINT
+    h = k32.CreateFileW(path, 0x0081, 0x1 | 0x2, None, 3, 0x02000000 | 0x00200000, None)
+    if h is None or h == wintypes.HANDLE(-1).value:
+        err = ctypes.get_last_error()
+        raise FileNotFoundError(errno.ENOENT, "not found", path) if err in (2, 3) else ctypes.WinError(err)
+    return h
+
+
+def _unpin(h):
+    import ctypes
+    ctypes.WinDLL("kernel32").CloseHandle(h)
+
+
+class _PathDir:
+    def __init__(self):
+        self.handles, self.ids, self.path = [], [], None
+
+    def open(self, user_dir):
+        p = os.path.realpath(user_dir)                              # (the configured folder, resolved once)
+        chain = [p]
+        for part in CACHE_DIR.split("/"):
+            p = os.path.join(p, part)
+            chain.append(p)
+        for k, p in enumerate(chain):
+            try:
+                h = _pin(p)
+                if h is not None:
+                    self.handles.append(h)
+                st = os.lstat(p)                                   # (after pinning: it stays what is seen)
+            except OSError as e:
+                return _absent_or_raise(e, lambda: os.lstat(p))
+            if k and _is_link(st):
+                raise Refused("a link or junction: left alone")
+            if not stat.S_ISDIR(st.st_mode):
+                return None
+            self.ids.append((p, st.st_dev, st.st_ino))
+        self.path = p
+        return self
+
+    def _same(self):
+        for p, dev, ino in self.ids:
+            st = os.lstat(p)
+            if _is_link(st) or (st.st_dev, st.st_ino) != (dev, ino):
+                raise Refused("changed while its caches were set aside: left alone")
+
+    def listdir(self):
+        self._same()
+        return os.listdir(self.path)
+
+    def lstat(self, name):
+        return os.lstat(os.path.join(self.path, name))
+
+    def replace(self, a, b):
+        self._same()
+        os.replace(os.path.join(self.path, a), os.path.join(self.path, b))
+
+    def close(self):
+        for h in self.handles:
+            _unpin(h)
+        self.handles = []
+
+
+def _open_cache_dir(user_dir):
+    """temp/shaders, opened safely (see above): a _FdDir / _PathDir, or None when it is not there."""
+    d = _FdDir() if _fd_ok() else _PathDir()
+    try:
+        if d.open(user_dir) is None:
+            d.close()
+            return None
+    except BaseException:
+        d.close()
+        raise
+    return d
+
+
+def _check(d, name):
+    """None when name and its set-aside slot are plain files (or the slot is free), 'gone' when name vanished, else
+    why it is left alone."""
+    try:
+        st = d.lstat(name)
+    except FileNotFoundError:
+        return "gone"
+    if _is_link(st):
+        return "a link or junction: left alone"
+    if not stat.S_ISREG(st.st_mode):
+        return "not a plain file: left alone"
+    try:
+        st = d.lstat(name + OLD_SUFFIX)
+    except FileNotFoundError:
+        return None
+    if _is_link(st) or not stat.S_ISREG(st.st_mode):
+        return f"its {OLD_SUFFIX} is not a plain file: left alone"
+    return None
+
+
+def cache_files(user_dir):
+    """The known cache files the game has in temp/shaders now (names, sorted; links and other entries left out)."""
+    try:
+        d = _open_cache_dir(user_dir)
+    except (OSError, Refused):
         return []
-    return sorted(n for n in names if (n in CACHE_FILES or n.lower().endswith(".db"))
-                  and os.path.isfile(os.path.join(d, n)))
+    if d is None:
+        return []
+    try:
+        return sorted(n for n in d.listdir() if n in CACHE_FILES and _check(d, n) is None)
+    except (OSError, Refused):
+        return []
+    finally:
+        d.close()
 
 
 def refresh_cache(user_dir):
     """The game's compiled shaders set aside (renamed *.bnge-old, the previous such copy replaced), so it builds them
     again from the patched files; the game's next start takes longer once. (moved, failed): names, and (name, error)
-    for each that could not be moved (Windows: open in a running game) - never swallowed."""
+    for each that could not be moved (Windows: open in a running game; a link) - never swallowed. Never outside
+    temp/shaders (see above)."""
     moved, failed = [], []
     if not user_dir:
         return moved, failed
-    d = os.path.join(user_dir, *CACHE_DIR.split("/"))
-    for name in cache_files(user_dir):
-        p = os.path.join(d, name)
-        try:
-            os.replace(p, p + OLD_SUFFIX)
-            moved.append(name)
-        except OSError as e:
-            failed.append((name, e.strerror or type(e).__name__))
+    try:
+        d = _open_cache_dir(user_dir)
+    except Refused as e:
+        return moved, [(CACHE_DIR, str(e))]
+    except OSError:
+        return moved, failed
+    if d is None:
+        return moved, failed
+    try:
+        for name in sorted(n for n in d.listdir() if n in CACHE_FILES):
+            why = _check(d, name)
+            if why == "gone":
+                continue
+            if why:
+                failed.append((name, why))
+                continue
+            try:
+                d.replace(name, name + OLD_SUFFIX)
+                moved.append(name)
+            except OSError as e:
+                failed.append((name, e.strerror or type(e).__name__))
+    except Refused as e:
+        failed.append((CACHE_DIR, str(e)))
+    except OSError:
+        pass
+    finally:
+        d.close()
     return moved, failed
 
 
@@ -335,9 +556,7 @@ def _apply(game_dir, mod_dir, backup_dir):
     try:
         os.makedirs(backup_dir, exist_ok=True)
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
-        with open(os.path.join(backup_dir, f"RenderSkyRayMarching.{digest}.hlsl"), "w", encoding="utf-8",
-                  newline="") as fh:
-            fh.write(text)
+        _write(os.path.join(backup_dir, f"RenderSkyRayMarching.{digest}.hlsl"), text)
         _write(src, new)
     except OSError:
         _flag(mod_dir, False)

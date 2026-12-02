@@ -56,9 +56,8 @@ class CacheTest(unittest.TestCase):
             self.assertTrue(os.path.exists(db))            # (patched already: the cache is the patched one)
 
 
-class AllCachesTest(unittest.TestCase):
-    """tq249: the compiled-shader caches of every graphics API set aside once per patched sky (a stale
-    shaders.d3d12.db kept the unpatched camera volume: objects black above the atmosphere on D3D12)."""
+class CacheFixture:
+    """A game patched on the old logic, a user folder with every graphics API's cache, an old-style marker."""
 
     ALL = ("shaders.db", "shaders.d3d12.db", "pipelinecache.d3d12.db", "shaders.vk.db", "pipelinecache.vk.db")
 
@@ -91,6 +90,11 @@ class AllCachesTest(unittest.TestCase):
 
     def names(self):
         return sorted(os.listdir(self.shaders))
+
+
+class AllCachesTest(CacheFixture, unittest.TestCase):
+    """tq249: the compiled-shader caches of every graphics API set aside once per patched sky (a stale
+    shaders.d3d12.db kept the unpatched camera volume: objects black above the atmosphere on D3D12)."""
 
     def test_every_api_set_aside_once(self):
         cache = {}
@@ -190,6 +194,146 @@ class AllCachesTest(unittest.TestCase):
         import ntpath
         self.assertEqual(skypatch._norm_dir("C:\\Users\\A\\BeamNG\\", ntpath),
                          skypatch._norm_dir("c:/users/a/beamng", ntpath))
+
+
+class LinkTest(CacheFixture, unittest.TestCase):
+    """Codex r249a P1: the set-aside never leaves <user>/temp/shaders through a link (a symlink, a Windows junction)
+    at temp, at shaders or at a cache file, never renames a name outside the known cache files, and the marker's
+    write never opens an existing file or link."""
+
+    def outside(self):
+        out = os.path.join(self._d.name, "outside")
+        os.makedirs(out, exist_ok=True)
+        for n in self.ALL:
+            with open(os.path.join(out, n), "w") as fh:
+                fh.write("precious")
+        return out
+
+    def untouched(self, out):
+        self.assertEqual(sorted(os.listdir(out)), sorted(self.ALL))
+        for n in self.ALL:
+            with open(os.path.join(out, n)) as fh:
+                self.assertEqual(fh.read(), "precious")
+
+    def no_marker(self):
+        self.assertFalse(os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER)))
+
+    def test_linked_shaders_dir_refused(self):
+        out = self.outside()
+        os.rename(self.shaders, self.shaders + ".real")
+        os.symlink(out, self.shaders)
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.untouched(out)
+        self.assertEqual(cache["state"], "failed")
+        self.assertIn("temp/shaders", skypatch.cache_line(cache))
+        self.no_marker()
+
+    def test_linked_temp_refused(self):
+        out = self.outside()
+        outer = os.path.join(self._d.name, "outer")
+        os.makedirs(outer)
+        os.rename(out, os.path.join(outer, "shaders"))
+        temp = os.path.join(self.user, "temp")
+        os.rename(temp, temp + ".real")
+        os.symlink(outer, temp)
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.untouched(os.path.join(outer, "shaders"))
+        self.assertEqual(cache["state"], "failed")
+        self.no_marker()
+
+    def test_linked_cache_file_left_alone(self):
+        out = self.outside()
+        link = os.path.join(self.shaders, "shaders.vk.db")
+        os.remove(link)
+        os.symlink(os.path.join(out, "shaders.vk.db"), link)
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.untouched(out)
+        self.assertTrue(os.path.islink(link))
+        self.assertIn("shaders.vk.db", [n for n, _ in cache["failed"]])
+        self.no_marker()
+
+    def test_link_swapped_in_after_the_listing(self):
+        """The folder replaced by a link between the listing and the renames (a race): the renames stay in the
+        folder that was checked (POSIX: bound to its open descriptor) or stop (Windows: pinned, checked again)."""
+        out = self.outside()
+        real_listdir = os.listdir
+        shaders = self.shaders
+
+        def listdir(p="."):
+            names = real_listdir(p)
+            if not os.path.islink(shaders):
+                os.rename(shaders, shaders + ".moved")
+                os.symlink(out, shaders)
+            return names
+
+        for fd_mode in (True, False):
+            with self.subTest(fd_mode=fd_mode):
+                with mock.patch.object(skypatch.os, "listdir", side_effect=listdir), \
+                        mock.patch.object(skypatch, "_fd_ok", return_value=fd_mode):
+                    moved, failed = skypatch.refresh_cache(self.user)
+                self.untouched(out)
+                if fd_mode:     # (bound to the folder that was opened: renamed there)
+                    self.assertEqual((sorted(moved), failed), (sorted(self.ALL), []))
+                    self.assertTrue(os.path.isfile(os.path.join(shaders + ".moved", "shaders.db.bnge-old")))
+                else:           # (pinned on Windows; elsewhere the change is seen before the rename: stopped)
+                    self.assertEqual((moved, [n for n, _ in failed]), ([], ["temp/shaders"]))
+                os.remove(shaders)
+                os.rename(shaders + ".moved", shaders)
+                self.fill("old")
+
+    def test_junction_refused_without_dir_fd(self):
+        """Windows: no dir_fd; a junction is a reparse point that is not a symlink (st_file_attributes)."""
+        real_lstat = os.lstat
+        shaders = os.path.realpath(self.shaders)
+
+        class St:
+            def __init__(self, st):
+                self.st_mode, self.st_dev, self.st_ino = st.st_mode, st.st_dev, st.st_ino
+                self.st_file_attributes = 0x400
+
+        def lstat(p, *a, **k):
+            st = real_lstat(p, *a, **k)
+            return St(st) if os.path.normpath(str(p)) == shaders else st
+
+        with mock.patch.object(skypatch, "_fd_ok", return_value=False), \
+                mock.patch.object(skypatch.os, "lstat", side_effect=lstat):
+            moved, failed = skypatch.refresh_cache(self.user)
+        self.assertEqual(moved, [])
+        self.assertEqual([n for n, _ in failed], ["temp/shaders"])
+        self.assertEqual(self.names(), sorted(self.ALL))
+
+    def test_path_mode_moves_plain_files(self):
+        with mock.patch.object(skypatch, "_fd_ok", return_value=False):
+            moved, failed = skypatch.refresh_cache(self.user)
+        self.assertEqual((sorted(moved), failed), (sorted(self.ALL), []))
+
+    def test_only_known_names_renamed(self):
+        for n in ("future.db", "notes.txt"):
+            with open(os.path.join(self.shaders, n), "w") as fh:
+                fh.write("x")
+        moved, failed = skypatch.refresh_cache(self.user)
+        self.assertEqual(sorted(moved), sorted(self.ALL))
+        self.assertTrue(os.path.isfile(os.path.join(self.shaders, "future.db")))
+
+    def test_old_copy_slot_not_a_file(self):
+        os.makedirs(os.path.join(self.shaders, "shaders.db" + skypatch.OLD_SUFFIX))
+        moved, failed = skypatch.refresh_cache(self.user)
+        self.assertEqual([n for n, _ in failed], ["shaders.db"])
+        self.assertTrue(os.path.isfile(os.path.join(self.shaders, "shaders.db")))
+
+    def test_marker_temp_link_not_written_through(self):
+        victim = os.path.join(self._d.name, "victim")
+        with open(victim, "w") as fh:
+            fh.write("precious")
+        os.symlink(victim, os.path.join(self.bak, skypatch.RESET_MARKER + ".bnge-tmp"))
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.assertEqual(cache["state"], "reset")
+        with open(victim) as fh:
+            self.assertEqual(fh.read(), "precious")
 
 
 class SkyColourTest(unittest.TestCase):
