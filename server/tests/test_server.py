@@ -1760,8 +1760,8 @@ class MachineProfileTest(unittest.TestCase):
             self.assertTrue(earthd.photo_process(4, True))
 
     def test_far_processes_by_the_chosen_cores(self):
-        """tq248: a 32 GB, 16-thread PC set to 4 server cores had 10 far-tile processes (sized from os.cpu_count()):
-        at most FAR_PER_CORE per chosen core; Auto as before."""
+        """tq248: the far-tile processes were sized from os.cpu_count() whatever server cores the player chose: at
+        most FAR_PER_CORE per chosen core; Auto as before."""
         import budget
         for cores, want in (("", 10), ("auto", 10), ("4", 8), ("2", 4), ("1", earthd.WORKERS), ("8", 10)):
             a = self._args()

@@ -132,7 +132,7 @@ class _Pool:
 class WatchTest(unittest.TestCase):
     def setUp(self):
         self.saved = (dict(memwatch._state), budget.OVER, budget.LOW_FREE_GB, budget.LIMIT_MB,
-                      getattr(budget, "OVER_LIMIT", False))
+                      getattr(budget, "OVER_LIMIT", False), getattr(budget, "GATE_RELAXED", False))
         memwatch._state.update(limit=4000.0, peak=0.0, sheds=0, rotations=0)
         budget.LOW_FREE_GB = 1.0
         self.t = [1000.0]
@@ -145,7 +145,7 @@ class WatchTest(unittest.TestCase):
     def tearDown(self):
         memwatch._state.clear()
         memwatch._state.update(self.saved[0])
-        budget.OVER, budget.LOW_FREE_GB, budget.LIMIT_MB, budget.OVER_LIMIT = self.saved[1:]
+        budget.OVER, budget.LOW_FREE_GB, budget.LIMIT_MB, budget.OVER_LIMIT, budget.GATE_RELAXED = self.saved[1:]
         budget.ROOM_MB, budget.POOL_MB = None, {}
 
     def test_a_burst_starts_only_where_it_fits(self):
@@ -202,36 +202,105 @@ class WatchTest(unittest.TestCase):
         self.assertEqual(memwatch._state["rotations"], 1)
 
     def test_burst_stopped_before_any_replacement(self):
-        """tq248 (a player's 10 far-tile processes of 1.4 GB, 2026-12-02): over the limit for HARD_HOLD_S with a burst
-        running, the burst stops ("burst"), in place of the replacement; the pools hand out one job at a time while
-        over (budget.OVER_LIMIT)."""
+        """tq248: over the limit for HARD_HOLD_S with a burst running, the burst stops ("burst"), in place of the
+        replacement; no pool's processes are replaced while the stopped burst's processes are alive (Codex r248a
+        P1-2), however long; then the replacement."""
         class Burst:
+            name = "far tile"
+
             def __init__(self):
-                self.extra, self.stops = object(), []
+                self.extra, self.stops, self.alive = object(), [], []
 
             def stop_burst(self, why):
                 self.stops.append(why)
-                self.extra = None
+                self.extra, self.alive = None, [21, 22]
                 return True
+
+            def draining(self):
+                return len(self.alive)
+
+            def draining_pids(self):
+                return list(self.alive)
         a, b = _Pool([11]), _Pool([12, 13], workers=2)
         burst = Burst()
         mbs = {1: 1500, 11: 800, 12: 900, 13: 1200}
         total = sum(mbs.values())                   # 4400 of 4000
         memwatch._state["setting"] = 4.0
         self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "shed")
-        self.assertTrue(budget.OVER_LIMIT, "over: the pools one job at a time")
         self.t[0] += 10
         self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "wait")
+        self.assertTrue(budget.OVER_LIMIT, "over at two checks running: the background pools one job at a time")
         self.t[0] += memwatch.HARD_HOLD_S - 10
         self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "burst")
         self.assertEqual((len(burst.stops), a.rotated, b.rotated), (1, [], []), "the burst first, no replacement")
-        self.t[0] += 15                             # (over 35 s, the shed 35 s ago: a replacement was due)
-        self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "wait", "the extras' time to finish")
-        self.t[0] += 60
-        self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "rotate")
-        self.assertEqual(len(burst.stops), 1)
+        mbs.update({21: 100, 22: 100})
+        for _ in range(4):                          # (a replacement was due all along: 100 s of the burst's jobs)
+            self.t[0] += 25
+            self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "wait", "its processes still alive")
+        self.assertEqual((a.rotated, b.rotated, memwatch._state["rotations"]), ([], [], 0))
+        self.assertIn("far tile (stopping) 2 x 100", memwatch.by_pool(mbs, [a, b], [burst]))
+        burst.alive = []
+        self.t[0] += 5
+        self.assertEqual(self.w.step(mbs, total, 8000, [a, b], [burst]), "rotate", "gone: the replacement at once")
+        self.assertEqual((len(burst.stops), memwatch._state["rotations"]), (1, 1))
         self.assertEqual(self.w.step({1: 1500, 11: 500}, 2000, 8000, [a, b], [burst]), "ok")
         self.assertFalse(budget.OVER_LIMIT, "under: as before")
+
+    def test_a_refused_replacement_is_not_counted(self):
+        """pools.RespawningPool.rotate refuses (False) while a stopped burst drains or its pool is broken: asked
+        again at the next check, not after ROTATE_GAP_S."""
+        a = _Pool([11])
+        a.rotate = lambda why, now=None: False
+        mbs = {1: 1500, 11: 2900}
+        memwatch._state["setting"] = 4.0
+        self.assertEqual(self.w.step(mbs, 4400, 8000, [a]), "shed")
+        self.t[0] += 25
+        self.assertEqual(self.w.step(mbs, 4400, 8000, [a]), "wait")
+        self.assertEqual(memwatch._state["rotations"], 0)
+        a.rotate = lambda why, now=None: True
+        self.t[0] += 5
+        self.assertEqual(self.w.step(mbs, 4400, 8000, [a]), "rotate")
+
+    def test_gate_hysteresis(self):
+        """budget.OVER_LIMIT (Codex r248a P1-3): on at two checks running at or over the limit, off only under 97 %
+        of it; relaxed after GATE_RELAX_S on."""
+        g = memwatch._Gate()
+        lim = 10000.0
+        self.assertEqual(g.step(lim, 10100, lim, 0), (False, False), "one check over: not yet")
+        self.assertEqual(g.step(lim, 9990, lim, 5), (False, False))
+        self.assertEqual(g.step(lim, 10100, lim, 10), (False, False), "over, under, over: still not two running")
+        self.assertEqual(g.step(lim, 10000, lim, 15), (True, False), "two running: on")
+        self.assertEqual(g.step(lim, 9990, lim, 20), (True, False), "just under: kept (one check let the backlog go)")
+        self.assertEqual(g.step(lim, 9701, lim, 25), (True, False))
+        self.assertEqual(g.step(lim, 9699, lim, 30), (False, False), "3 % under: off")
+        self.assertEqual(g.step(lim, 10100, lim, 35), (False, False), "and two checks to come back on")
+        self.assertEqual(g.step(lim, 10100, lim, 40), (True, False))
+        self.assertEqual(g.step(lim, 10100, lim, 40 + memwatch.GATE_RELAX_S - 1), (True, False))
+        self.assertEqual(g.step(lim, 10100, lim, 40 + memwatch.GATE_RELAX_S), (True, True),
+                         "on that long without getting under: relaxed, not kept at one job for good")
+        self.assertEqual(g.step(lim, 9000, lim, 999), (False, False))
+        self.assertEqual(g.step(lim, 10100, lim, 1004), (False, False))
+        self.assertEqual(g.step(lim, 10100, lim, 1009), (True, False), "a new time over: one job at a time again")
+        self.assertEqual(g.step(0.0, 10100, 0.0, 1014), (False, False), "no limit: off")
+
+    def test_gate_flags_follow_the_checks(self):
+        a = _Pool([11])
+        mbs = {1: 1500, 11: 2900}
+        memwatch._state["setting"] = 4.0
+        self.w.step(mbs, 4400, 8000, [a])
+        self.assertFalse(budget.OVER_LIMIT, "the first check over the limit")
+        self.t[0] += 5
+        self.w.step(mbs, 4400, 8000, [a])
+        self.assertEqual((budget.OVER_LIMIT, budget.GATE_RELAXED), (True, False))
+        self.t[0] += 5
+        self.w.step(mbs, 3950, 8000, [a])
+        self.assertTrue(budget.OVER_LIMIT, "just under the limit: kept")
+        self.t[0] += memwatch.GATE_RELAX_S
+        self.w.step(mbs, 4400, 8000, [a])
+        self.assertEqual((budget.OVER_LIMIT, budget.GATE_RELAXED), (True, True))
+        self.t[0] += 5
+        self.w.step(mbs, 3000, 8000, [a])
+        self.assertEqual((budget.OVER_LIMIT, budget.GATE_RELAXED), (False, False))
 
     def test_short_system_lowers_the_limit(self):
         memwatch._state["limit"] = 8000.0

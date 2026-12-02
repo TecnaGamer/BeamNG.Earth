@@ -13,10 +13,13 @@ step (fast.ram_watch), which answers:
   - "rotate": the pool holding the largest process gets fresh processes (pools.RespawningPool.rotate: its jobs finish
     in the old ones, which then exit and give everything back);
   - "ok" / "wait": nothing now.
-Over the limit for HARD_HOLD_S with a far-tile burst running, the burst is stopped first ("burst": its processes take
-no new job and exit after their current one, the jobs not started go to the base processes), in place of a
-replacement. While the server is at or over its limit (budget.OVER_LIMIT) each pool hands its processes one job at a
-time (pools.RespawningPool._admit). These change when jobs run, never what they make.
+Over the limit for HARD_HOLD_S with a far-tile burst running, the burst is stopped first ("burst": its processes get
+no new job, finish the ones they were given and exit; no job moves to another process), in place of a replacement;
+and no pool's processes are replaced while a stopped burst's are still alive (a replacement beside them would add to
+the memory they are about to give back). While the server is over its limit (budget.OVER_LIMIT: two checks running at
+or over it, until 3 % under it, _Gate) the background pools (far tiles, far buildings, late work) hand their
+processes one job at a time (pools.RespawningPool._admit), half of their processes at once after GATE_RELAX_S; the
+pools of the player's own blocks and road tiles are never held. These change when jobs run, never what they make.
 No far-tile burst processes start while the room for them is less than they need (budget.ROOM_MB, at the pool's
 biggest process; budget.OVER: none at all): under the player's own Max RAM the room left under it, under Auto at least
 what the system has free past its reserve and the game's share (native ram_burst_room_mb). The
@@ -54,6 +57,33 @@ TOO_LOW_S = 180.0
 # Over the limit this long (s): a far-tile burst running is stopped (pools.ElasticPool.stop_burst) before any pool's
 # processes are replaced. The same hold as the native step's before a replacement (membudget.rs HARD_HOLD_S)
 HARD_HOLD_S = 20.0
+# budget.OVER_LIMIT (the background pools' one job at a time): on once the server is at or over its limit for
+# GATE_ENTER_N checks running, off only once it is under GATE_LEAVE_FRAC of it (checks every CHECK_S flipped it either
+# way at the limit: one check under it let the whole backlog go). On for GATE_RELAX_S all the same (the server's own
+# process alone over the limit, a limit too low for the place: TOO_LOW_S), the gate is relaxed to half of each pool's
+# processes (budget.GATE_RELAXED) until the server is back under: one job at a time has not helped and is not kept
+# for good
+GATE_ENTER_N = 2
+GATE_LEAVE_FRAC = 0.97
+GATE_RELAX_S = TOO_LOW_S
+
+
+class _Gate:
+    """budget.OVER_LIMIT's hysteresis. step(limit, total, eff, now) -> (on, relaxed)."""
+
+    def __init__(self):
+        self.on, self.n, self.since = False, 0, None
+
+    def step(self, limit, total, eff, now):
+        if not limit:
+            self.on, self.n, self.since = False, 0, None
+            return False, False
+        self.n = self.n + 1 if total >= eff else 0
+        if not self.on and self.n >= GATE_ENTER_N:
+            self.on, self.since = True, now
+        elif self.on and total < GATE_LEAVE_FRAC * eff:
+            self.on, self.since = False, None
+        return self.on, bool(self.on and now - self.since >= GATE_RELAX_S)
 
 _lock = threading.Lock()
 _pools = []                 # callables -> [RespawningPool]: the pools the watchdog may rotate
@@ -71,6 +101,14 @@ def _respawning(p):
         ex = getattr(p, "extra", None)
         return [p.base] + ([ex] if ex is not None else [])
     return [p] if hasattr(p, "rotate") else []
+
+
+def _draining(burst):
+    """How many processes of an ElasticPool's stopped bursts are still alive (pools.ElasticPool.draining)."""
+    try:
+        return int(burst.draining())
+    except Exception:
+        return 0
 
 
 def register(*pools):
@@ -112,10 +150,11 @@ def measure():
     return mbs, sum(mbs.values())
 
 
-def by_pool(mbs, pools):
+def by_pool(mbs, pools, bursts=()):
     """Where the server's memory is (the log's summary and shed lines): "main 3700, block 2 x 1500 = 3000, ..." (MB;
-    biggest first): the main process, each pool's processes (pools: [RespawningPool]), and the rest ("other": far-tile
-    burst processes, pools not registered)."""
+    biggest first): the main process, each pool's processes (pools: [RespawningPool]), a stopped burst's processes
+    still finishing their jobs (bursts: the ElasticPools; "far tile (stopping)"), and the rest ("other": replaced
+    processes finishing their jobs, pools not registered)."""
     seen, rows = set(), []
     me = os.getpid()
     if me in mbs:
@@ -131,6 +170,15 @@ def by_pool(mbs, pools):
         seen.update(pids)
         if got:
             named.setdefault(str(getattr(p, "name", "pool")), []).extend(got)
+    for b in bursts:
+        try:
+            pids = list(b.draining_pids())
+        except Exception:
+            pids = []
+        got = [mbs[pid] for pid in pids if pid in mbs and pid not in seen]
+        seen.update(pids)
+        if got:
+            named.setdefault(f"{getattr(b, 'name', 'pool')} (stopping)", []).extend(got)
     rows += sorted(named.items())
     rest = [mb for pid, mb in mbs.items() if pid not in seen]
     if rest:
@@ -235,10 +283,12 @@ class _Watch:
         self.last_shed = self.last_rotate = -1e9
         self.last_log = clock()
         self.too_low_said = False
+        self.gate = _Gate()
 
     def step(self, mbs, total, avail, pools, bursts=()):
         """One check: the native step's action carried out. pools: [RespawningPool]; bursts: the ElasticPools (their
-        burst stopped first, HARD_HOLD_S). Returns the action ("burst": a burst stopped)."""
+        burst stopped first, HARD_HOLD_S; no replacement while a stopped one's processes are alive). Returns the
+        action ("burst": a burst stopped)."""
         now = self.clock()
         with _lock:
             limit = floored(_state["limit"])
@@ -261,19 +311,22 @@ class _Watch:
         elif not limit or total < 0.9 * eff:
             self.over_since = None
         over_s = now - self.over_since if self.over_since is not None else 0.0
-        budget.OVER_LIMIT = bool(limit) and total >= eff        # (the pools: one job at a time each meanwhile)
+        # (the background pools: one job at a time each meanwhile, pools.RespawningPool over_limit_gate)
+        budget.OVER_LIMIT, budget.GATE_RELAXED = self.gate.step(limit, total, eff, now)
         running = [b for b in bursts if getattr(b, "extra", None) is not None]
-        if budget.OVER_LIMIT and over_s >= HARD_HOLD_S and running:
+        if limit and total >= eff and over_s >= HARD_HOLD_S and running:
             # (the burst's processes before any replacement: a replacement keeps the old processes beside the new ones
-            # until their jobs are done, the burst's stop gives its memory back after them. Counted as a replacement:
-            # the next one waits ROTATE_GAP_S, time for the extras to finish and exit)
+            # until their jobs are done, the burst's stop gives its memory back after them)
             for b in running:
                 b.stop_burst(f"the server at {total:.0f} MB of its {eff:.0f} MB limit for {over_s:.0f} s")
-            self.last_rotate = now
             action, idx = "burst", -1
         else:
             action, idx, eff = fast.ram_watch(w_limit, total, w_avail, reserve, over_s, now - self.last_shed,
                                               now - self.last_rotate, cands)
+            if action == "rotate" and any(_draining(b) for b in bursts):
+                # (a stopped burst's processes still finish their jobs: new processes beside them would add to the
+                # memory they are about to give back. Not counted as a replacement: asked again at the next check)
+                action, idx = "wait", -1
         if over_s >= TOO_LOW_S and not self.too_low_said:
             self.too_low_said = True
             log.warning("memory: the server over its limit of %.0f MB for %.0f s in spite of its sheds and "
@@ -307,12 +360,14 @@ class _Watch:
             share = SHED_SHARE * eff / max(1, len(mbs))    # (the biggest processes: a shed costs a worker its warm caches)
             budget.shed_ask(share)
             log.info("memory: the server at %.0f MB of %.0f (%d processes): caches dropped where over %.0f MB (%s)",
-                     total, eff, len(mbs), share, by_pool(mbs, pools))
+                     total, eff, len(mbs), share, by_pool(mbs, pools, bursts))
         elif action == "rotate":
-            self.last_rotate = now
             p = pools[idx]
-            p.rotate(f"the server at {total:.0f} MB of its {eff:.0f} MB limit for {over_s:.0f} s, a process at "
-                     f"{cands[idx][0]:.0f} MB", now)
+            if p.rotate(f"the server at {total:.0f} MB of its {eff:.0f} MB limit for {over_s:.0f} s, a process at "
+                        f"{cands[idx][0]:.0f} MB", now) is False:
+                action = "wait"         # (refused: a broken pool, a stopped burst still alive; asked again)
+            else:
+                self.last_rotate = now
         with _lock:
             _state.update(total=total, eff=eff, processes=len(mbs), avail=avail, action=action,
                           peak=max(_state["peak"], total), tooLow=self.too_low_said)
@@ -325,7 +380,7 @@ class _Watch:
             log.info("memory: the server at %.0f MB of %.0f (%d processes, peak %.0f, %s available; %d sheds, %d "
                      "replacements so far): %s", total, eff, len(mbs), _state["peak"],
                      f"{avail:.0f} MB" if avail >= 0 else "unknown", _state["sheds"], _state["rotations"],
-                     by_pool(mbs, pools))
+                     by_pool(mbs, pools, bursts))
         return action
 
 

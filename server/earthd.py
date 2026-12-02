@@ -12884,7 +12884,10 @@ async def main_async(args, restart=None):
                           roadsmod.ROADS_IN_GROUND, args.gas_stations == "on" and args.roads == "on"))
         far_n = max(args.workers, getattr(args, "far_max", args.workers))
         far_base = min(args.workers, FAR_DRIVE)
-        far_kw = dict(mp_context=ctx, initializer=blockworker.init,
+        # (over_limit_gate, here and for the far buildings and the late work: the background pools take one job at a
+        # time while the server is over its memory limit, pools.RespawningPool._admit. Never the block lanes, the
+        # road tiles or the photos: the player's own blocks and the roads under the car wait for those)
+        far_kw = dict(mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
                       initargs=(args.cache_dir, args.offline, args.roads == "on",
                                 args.grading == "on" and args.roads == "on",
                                 args.road_widths == "on" and args.roads == "on", False, None,
@@ -12923,7 +12926,7 @@ async def main_async(args, restart=None):
     far_bld_pool = None
     if road_pool is not None and args.buildings == "on" and not compact:     # (compact: in the road processes)
         far_bld_pool = poolsmod.RespawningPool(   # far building tiles (blockworker.far_buildings_tile)
-            "far building", 1, mp_context=ctx, initializer=blockworker.init,
+            "far building", 1, mp_context=ctx, initializer=blockworker.init, over_limit_gate=True,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       args.airports == "on", args.sea == "on", NICE_FAR_BUILDINGS, roadsmod.ROADS_IN_GROUND))
@@ -12931,7 +12934,7 @@ async def main_async(args, restart=None):
     if road_pool is not None and not compact and latework.ON and revisitmod.ON:
         # road content built short, built again once its lidar is in (latework.py): the lowest priority
         late_pool = poolsmod.RespawningPool(
-            "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late,
+            "late", latework.processes(), mp_context=ctx, initializer=blockworker.init_late, over_limit_gate=True,
             initargs=(args.cache_dir, args.offline, True, args.grading == "on", args.road_widths == "on",
                       args.surface == "on", None, logging.getLogger().level,
                       args.airports == "on", args.sea == "on", NICE_LATE, roadsmod.ROADS_IN_GROUND,
@@ -13507,8 +13510,8 @@ def machine_profile(args, small):
                  args.road_processes, os.cpu_count() or 0, budget.total_gb() or 0, budget.LIMIT_MB / 1024)
     # more far-tile processes on a big machine, used while the 3D map is open (Server.far_limit), at most what the RAM
     # limit holds (budget.desktop_sizes: ~0.8 GB a far-tile process) and, where the player chose the server's cores
-    # (settings page; BNGE_SERVER_CORES, cpupin.split), two per core: a player's 4-core setting still had 10 far-tile
-    # processes, sized from all 16 CPUs (2026-12-02)
+    # (settings page; BNGE_SERVER_CORES, cpupin.split), two per core: a server set to a few cores still had the far-tile
+    # processes of all the machine's CPUs (2026-12-02)
     args.far_max = args.workers
     if not small and (budget.total_gb() or 0) >= 24:
         sizes = budget.desktop_sizes()

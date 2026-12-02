@@ -552,28 +552,103 @@ class StartOrderTest(unittest.TestCase):
 
 
 class SpawnedChildTest(unittest.TestCase):
-    """tq248: a worker process spawned as its server process was ended (Task Manager) gets WinError 5 copying the
-    server's pipe handle in spawn_main: one line and a quiet exit, not a traceback."""
+    """tq248: a worker process spawned as its server process was ended cannot copy the server's pipe handle in
+    spawn_main (Windows: OSError, winerror 5): one line and exit code ORPHAN_EXIT, not a traceback. Only that case
+    (Codex r248a P2-5): winerror 5, raised by the handle copy, the parent process gone. Everything else is raised."""
 
-    def test_parent_gone_exits_quietly(self):
+    ARGV = ["BeamNG.Earth.exe", "--multiprocessing-fork", "parent_pid=4242", "pipe_handle=2"]
+
+    @staticmethod
+    def denied(winerror=5):
+        e = PermissionError(13, "Access is denied")
+        e.winerror = winerror           # (settable everywhere; the constructor takes it on Windows only)
+        return e
+
+    @staticmethod
+    def raiser(filename, func, exc):
+        """A function named func in a file named filename that raises exc: its frame is the traceback's innermost."""
+        scope = {"exc": exc}
+        exec(compile(f"def {func}(*a, **k):\n    raise exc\n", filename, "exec"), scope)
+        return scope[func]
+
+    def handle_copy(self, exc):
+        """freeze_support as it fails in a worker whose parent is gone: spawn_main -> reduction.duplicate raising."""
+        import multiprocessing.reduction as red
+        return self.raiser(red.__file__, "duplicate", exc)
+
+    def call(self, freeze_support, gone=True, argv=None):
         import io
-        err = PermissionError(13, "Access is denied")
-        argv = ["BeamNG.Earth.exe", "--multiprocessing-fork", "parent_pid=1", "pipe_handle=2"]
         out = io.StringIO()
-        with mock.patch.object(launcher.multiprocessing, "freeze_support", side_effect=err), \
-                mock.patch.object(sys, "argv", argv), mock.patch.object(sys, "stderr", out):
-            with self.assertRaises(SystemExit) as cm:
+        with mock.patch.object(launcher.multiprocessing, "freeze_support", side_effect=freeze_support), \
+                mock.patch.object(launcher, "_process_gone", return_value=gone) as probe, \
+                mock.patch.object(sys, "argv", argv or self.ARGV), mock.patch.object(sys, "stderr", out):
+            try:
                 launcher.spawned_child()
-        self.assertEqual(cm.exception.code, 0)
-        self.assertEqual(out.getvalue().count("\n"), 1, out.getvalue())
-        self.assertIn("server process ended", out.getvalue())
+            finally:
+                self.probe, self.err = probe, out.getvalue()
+
+    def test_parent_gone_exits_with_one_line(self):
+        with self.assertRaises(SystemExit) as cm:
+            self.call(self.handle_copy(self.denied()))
+        self.assertEqual(cm.exception.code, launcher.ORPHAN_EXIT)
+        self.assertNotIn(launcher.ORPHAN_EXIT, (0, 1), "not success, not Python's own traceback code")
+        self.assertEqual(self.err.count("\n"), 1, self.err)
+        self.assertIn("server process ended", self.err)
+        self.probe.assert_called_once_with(4242)
+        import multiprocessing.spawn as spawn
+        with self.assertRaises(SystemExit):
+            self.call(self.raiser(spawn.__file__, "spawn_main", self.denied()))     # (OpenProcess / the C calls there)
+
+    def test_parent_alive_raises(self):
+        with self.assertRaises(PermissionError):
+            self.call(self.handle_copy(self.denied()), gone=False)
+        self.assertEqual(self.err, "")
+
+    def test_another_error_code_raises(self):
+        for winerror in (None, 6, 87):
+            with self.assertRaises(PermissionError):
+                self.call(self.handle_copy(self.denied(winerror)))
+        self.probe.assert_not_called()
+
+    def test_an_error_from_elsewhere_in_the_start_raises(self):
+        """winerror 5 with the parent gone, but not from the handle copy: the worker's preparation, its unpickling,
+        its job, a file of the same name outside multiprocessing."""
+        import multiprocessing.spawn as spawn
+        for filename, func in ((spawn.__file__, "_main"), (spawn.__file__, "prepare"),
+                               (os.path.join(os.sep, "app", "blockworker.py"), "init"),
+                               (os.path.join(os.sep, "app", "reduction.py"), "duplicate")):
+            with self.assertRaises(PermissionError, msg=f"{filename} {func}"):
+                self.call(self.raiser(filename, func, self.denied()))
+        with self.assertRaises(PermissionError):
+            self.call(self.denied())            # (no traceback at all: raised by the mock itself)
 
     def test_not_a_worker_raises(self):
-        with mock.patch.object(launcher.multiprocessing, "freeze_support", side_effect=PermissionError(13, "x")), \
-                mock.patch.object(sys, "argv", ["BeamNG.Earth.exe"]):
-            with self.assertRaises(PermissionError):
-                launcher.spawned_child()
+        with self.assertRaises(PermissionError):
+            self.call(self.handle_copy(self.denied()), argv=["BeamNG.Earth.exe"])
+        with self.assertRaises(PermissionError):
+            self.call(self.handle_copy(self.denied()), gone=False,
+                      argv=["BeamNG.Earth.exe", "--multiprocessing-fork", "pipe_handle=2"])
         with mock.patch.object(launcher.multiprocessing, "freeze_support") as fs, \
                 mock.patch.object(sys, "argv", ["BeamNG.Earth.exe"]):
             launcher.spawned_child()
         fs.assert_called_once()
+
+    def test_fork_parent_pid(self):
+        self.assertEqual(launcher._fork_parent_pid(self.ARGV), 4242)
+        self.assertIsNone(launcher._fork_parent_pid(["BeamNG.Earth.exe"]))
+        self.assertIsNone(launcher._fork_parent_pid(["x", "--multiprocessing-fork", "pipe_handle=2"]))
+        self.assertIsNone(launcher._fork_parent_pid(["x", "--multiprocessing-fork", "parent_pid=abc"]))
+        self.assertIsNone(launcher._fork_parent_pid(["x", "--multiprocessing-fork", "parent_pid=0"]))
+
+    @unittest.skipIf(sys.platform == "win32", "os.kill's probe: not Windows (the handle wait there)")
+    def test_process_gone_probe(self):
+        import subprocess
+        self.assertFalse(launcher._process_gone(os.getpid()), "this process runs")
+        self.assertFalse(launcher._process_gone(None))
+        self.assertFalse(launcher._process_gone(0), "never signal 0's process group")
+        self.assertFalse(launcher._process_gone(-1))
+        p = subprocess.Popen([sys.executable, "-c", "pass"])
+        p.wait()
+        self.assertTrue(launcher._process_gone(p.pid), "ended and reaped")
+        with mock.patch.object(launcher.os, "kill", side_effect=PermissionError(1, "not permitted")):
+            self.assertFalse(launcher._process_gone(4242), "cannot tell: taken for alive")

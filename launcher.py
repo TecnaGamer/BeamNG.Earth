@@ -2968,24 +2968,93 @@ def run(args):
         stop_server(server)
 
 
+ORPHAN_EXIT = 3             # a spawned worker's exit code when its server process ended before it started (not 0:
+#                             the worker did no work; not 1: Python's own for a traceback)
+ERROR_ACCESS_DENIED = 5
+PARENT_GONE_WAIT_MS = 2000  # a server process being ended is waited for this long before it is taken for alive
+
+
+def _fork_parent_pid(argv):
+    """The parent's process id in a spawned worker's command line ("--multiprocessing-fork parent_pid=N
+    pipe_handle=H", multiprocessing.spawn), None when it is not one or names no parent."""
+    from multiprocessing import spawn
+    if not spawn.is_forking(argv):
+        return None
+    for arg in argv[2:]:
+        name, _, value = arg.partition("=")
+        if name == "parent_pid":
+            try:
+                return int(value) or None
+            except ValueError:
+                return None
+    return None
+
+
+def _process_gone(pid, wait_ms=PARENT_GONE_WAIT_MS):
+    """True only when process pid is known to have ended (or ends within wait_ms); False when it runs or nothing can
+    be told. Windows: its handle opened and waited on, never os.kill (signal 0 there is CTRL_C_EVENT, sent to the
+    process's console group); elsewhere os.kill's signal 0 (a probe: nothing is sent)."""
+    if not pid or pid <= 0:
+        return False
+    if sys.platform == "win32":
+        import _winapi
+        synchronize = 0x00100000
+        try:
+            h = _winapi.OpenProcess(synchronize, False, pid)
+        except OSError as e:
+            return getattr(e, "winerror", None) == 87       # (ERROR_INVALID_PARAMETER: no process of that id)
+        try:
+            return _winapi.WaitForSingleObject(h, int(wait_ms)) == _winapi.WAIT_OBJECT_0
+        except OSError:
+            return False
+        finally:
+            _winapi.CloseHandle(h)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _from_handle_copy(exc):
+    """Was exc raised by the spawned worker's copy of its parent's pipe handle: the innermost frame of its traceback
+    multiprocessing's reduction.duplicate or spawn.spawn_main itself (the handle calls are C), not anything later in
+    the worker's start (its preparation, its unpickling, its job)?"""
+    tb = exc.__traceback__
+    if tb is None:
+        return False
+    while tb.tb_next is not None:
+        tb = tb.tb_next
+    code = tb.tb_frame.f_code
+    where = (os.path.basename(code.co_filename), code.co_name)
+    return where in (("reduction.py", "duplicate"), ("spawn.py", "spawn_main")) and \
+        os.path.basename(os.path.dirname(code.co_filename)) == "multiprocessing"
+
+
 def spawned_child():
     """multiprocessing.freeze_support(): in the packaged app, a worker process the server spawned runs its job here and
-    exits. A worker started just as its server process was ended (Task Manager, a crash) cannot copy the server's pipe
-    handle (Windows: PermissionError, WinError 5 "Access is denied", in spawn_main): it exits quietly with one line,
-    not a traceback that reads like an error of its own (2026-12-02)."""
+    exits. One failure is handled, every other is raised as before: a worker started just as its server process was
+    ended cannot copy the server's pipe handle. That is an OSError with winerror 5 ("Access is denied") raised by the
+    handle copy in spawn_main (_from_handle_copy) while the parent process named in the command line is gone
+    (_process_gone). It leaves one line, not a traceback that reads like an error of its own, and exits ORPHAN_EXIT:
+    nonzero, the worker did nothing (nobody is left to read the code; a live parent's pool would see a dead worker
+    either way)."""
     try:
         multiprocessing.freeze_support()
     except OSError as e:
-        from multiprocessing import spawn
-        if not spawn.is_forking(sys.argv):
+        if getattr(e, "winerror", None) != ERROR_ACCESS_DENIED or not _from_handle_copy(e):
+            raise
+        parent = _fork_parent_pid(sys.argv)
+        if parent is None or not _process_gone(parent):
             raise
         try:
-            sys.stderr.write(f"worker process: its server process ended before it started ({type(e).__name__}: {e}); "
-                             "exiting\n")
+            sys.stderr.write("worker process: its server process ended before it started; exiting\n")
             sys.stderr.flush()
         except Exception:
             pass
-        sys.exit(0)
+        sys.exit(ORPHAN_EXIT)
 
 
 if __name__ == "__main__":

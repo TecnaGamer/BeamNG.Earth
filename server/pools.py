@@ -24,6 +24,12 @@ log = logging.getLogger("earthd.pools")
 RESPAWN_S = 10.0
 QUEUED_POLL_S = 1.0
 GATE_POLL_S = 0.5       # s between a pool's looks at budget.OVER_LIMIT while jobs wait in it (RespawningPool._gate_loop)
+# The gate's bounded wait: a job handed over this long ago (s) no longer counts against the gate's cap, so a job that
+# hangs or takes minutes holds the next one back this long at most (the gate slows the background work, never stops it)
+GATE_SLOT_S = 120.0
+# A stopped burst's processes still finishing their jobs hold every pool's replacement back (rotate) this long at most
+# (s): past it they are taken for hung and the replacements go on beside them
+DRAIN_BLOCK_S = 600.0
 
 
 def tasks_per_child_kw(n):
@@ -331,7 +337,7 @@ def _relay(inner, outer):
 class RespawningPool:
     """ProcessPoolExecutor(*args, **kwargs) made again when broken. submit / shutdown as the executor's."""
 
-    def __init__(self, name, *args, hung_s=None, tasks_per_child=0, hold_past_workers=False, **kwargs):
+    def __init__(self, name, *args, hung_s=None, tasks_per_child=0, over_limit_gate=False, **kwargs):
         kwargs = dict(kwargs, initializer=functools.partial(_named_init, name, kwargs.get("initializer")),
                       initargs=tuple(kwargs.get("initargs", ())))         # (its processes named: proc_name)
         self.name, self._args, self._kwargs = name, args, kwargs
@@ -349,15 +355,22 @@ class RespawningPool:
         self._low, self._low_active = collections.deque(), 0
         self._low_cv = threading.Condition()
         self._low_thread = None
-        # The gate (_admit): while the server is over its memory limit (budget.OVER_LIMIT, memwatch.py) the processes
-        # are handed one job at a time, the rest held here, not queued in the executor (a player's 22 processes went on
-        # taking far tiles of 4 minutes each at 25 GB of a 19.6 GB limit, 2026-12-02); hold_past_workers (an
-        # ElasticPool's extras): never more jobs handed than processes, so the jobs not started yet can move to the
-        # base when the burst stops (take_held / adopt). Otherwise every job goes straight to the executor, as before
-        self.hold_past_workers = bool(hold_past_workers)
+        # The gate (over_limit_gate; _admit): while the server is over its memory limit (budget.OVER_LIMIT, memwatch.py)
+        # the processes are handed one job at a time (half of them once budget.GATE_RELAXED), the rest held here, not
+        # queued in the executor: jobs of minutes went on being started in every process while the server was far
+        # over its limit, where a shed only acts between jobs. Only for background work (earthd: the far tiles, the
+        # far buildings, the late pool): never a pool the player's own blocks or road tiles run in. Bounded: a job
+        # handed over GATE_SLOT_S ago no longer holds the next one back. Without it (the default) every job goes
+        # straight to the executor, as before. A held job is never moved to another pool: it runs in this one
+        self.over_limit_gate = bool(over_limit_gate)
         self._held = collections.deque()        # (outer future, fn, args, kwargs) not handed over yet
-        self._handed = 0                        # jobs handed to the executor (or the tasks_per_child queue), not done
+        self._handed = {}                       # token -> when handed to the executor (time.monotonic()), not done
+        self._handed_n = 0
         self._gate_cv = threading.Condition()
+        # (held while a held job is taken out and given to the executor, and by shutdown: never a job taken out of
+        # _held and its executor shut down before it got there. Taken before _gate_cv and self._lock, never under them)
+        self._dispatch_lock = threading.Lock()
+        self._closing = False                   # (shutdown: nothing held from then on)
         self._gate_thread = None
         # tasks_per_child (tasks_per_child_kw; 0: off): the pool's own queue (_gen_loop). A "generation" is one
         # executor's processes: it is handed tasks_per_child jobs a process, at most `workers` at once (none waits
@@ -406,21 +419,37 @@ class RespawningPool:
         return self._to_pool(fn, args, kwargs)
 
     def _cap(self):
-        """The most jobs handed over at once now: 1 while the server is over its memory limit, the processes' count
-        for hold_past_workers, else None (no cap)."""
+        """The most jobs handed over at once now: None (no cap) unless this pool is gated and the server is over its
+        memory limit; then 1, or half the processes once the gate is relaxed (budget.GATE_RELAXED)."""
         import budget
-        if budget.OVER_LIMIT:
-            return 1
-        return self.workers if self.hold_past_workers else None
+        if not self.over_limit_gate or not budget.OVER_LIMIT:
+            return None
+        return max(1, (self.workers + 1) // 2) if budget.GATE_RELAXED else 1
+
+    def _open(self, now):
+        """(under _gate_cv) May one more job be handed over at now? Jobs handed over GATE_SLOT_S ago or more are not
+        counted (the bounded wait)."""
+        if self._closing:
+            return True
+        cap = self._cap()
+        if cap is None:
+            return True
+        return sum(1 for t in self._handed.values() if now - t < GATE_SLOT_S) < cap
+
+    def _hand(self, now):
+        """(under _gate_cv) A job counted as handed over at now: its token (_unhand)."""
+        self._handed_n += 1
+        self._handed[self._handed_n] = now
+        return self._handed_n
 
     def _admit(self, fn, args, kwargs):
-        """submit's job handed over at once (its executor future, as before) unless the gate holds it (_cap reached,
+        """submit's job handed over at once (its executor future, as before) unless the gate holds it (_open False,
         or others wait before it): then a future of our own, running once the gate thread hands it over."""
-        cap = self._cap()
+        if not self.over_limit_gate:
+            return self._route(fn, args, kwargs)
         with self._gate_cv:
-            if not self._held and (cap is None or self._handed < cap):
-                self._handed += 1
-                outer = None
+            if self._closing or (not self._held and self._open(time.monotonic())):
+                token, outer = self._hand(time.monotonic()), None
             else:
                 outer = concurrent.futures.Future()
                 self._held.append((outer, fn, args, kwargs))
@@ -431,9 +460,9 @@ class RespawningPool:
         try:
             inner = self._route(fn, args, kwargs)
         except BaseException:
-            self._unhand(None)
+            self._unhand(token)
             raise
-        inner.add_done_callback(self._unhand)
+        inner.add_done_callback(lambda _f, t=token: self._unhand(t))
         return inner
 
     def _start_gate(self):
@@ -442,65 +471,72 @@ class RespawningPool:
             self._gate_thread = threading.Thread(target=self._gate_loop, daemon=True, name=f"{self.name}-gate")
             self._gate_thread.start()
 
-    def _unhand(self, _fut):
-        # (may run under self._lock, a cancelled future's callback in _renew / recycle: only _gate_cv here, and the
-        # gate thread never takes self._lock under _gate_cv)
+    def _unhand(self, token):
+        # (may run under self._lock, a cancelled future's callback in _renew / recycle: only _gate_cv here, and
+        # nothing takes self._lock or _dispatch_lock under _gate_cv)
         with self._gate_cv:
-            self._handed = max(0, self._handed - 1)
+            self._handed.pop(token, None)
             if self._held:
                 self._gate_cv.notify()
 
     def _gate_loop(self):
         while True:
             try:
-                self._gate_step()
+                self._gate_wait()
+                self._dispatch_one()
             except Exception as e:      # (never let the gate's thread die)
                 log.warning("%s gate: %s: %s", self.name, type(e).__name__, e)
                 time.sleep(1.0)
 
-    def _gate_step(self):
-        """One held job handed over once fewer than _cap() are (budget.OVER_LIMIT looked at every GATE_POLL_S while
-        jobs wait)."""
+    def _gate_wait(self):
+        """Until a held job may be handed over (budget.OVER_LIMIT and the handed jobs' ages looked at every
+        GATE_POLL_S while jobs wait)."""
         with self._gate_cv:
-            while True:
-                cap = self._cap()
-                if self._held and (cap is None or self._handed < cap):
-                    outer, fn, args, kwargs = self._held.popleft()
-                    if not outer.set_running_or_notify_cancel():
-                        continue                    # (cancelled while it waited: result_running's abandon)
-                    self._handed += 1
-                    break
+            while not (self._held and self._open(time.monotonic())):
                 self._gate_cv.wait(timeout=GATE_POLL_S if self._held else None)
-        try:                            # (outside _gate_cv: _to_pool takes self._lock)
-            inner = self._route(fn, args, kwargs)
-        except BaseException as e:
-            self._unhand(None)
-            outer.set_exception(e)
-            return
-        inner.add_done_callback(self._unhand)
-        inner.add_done_callback(lambda f, o=outer: _relay(f, o))
 
-    def take_held(self):
-        """The jobs held and not handed over yet, taken out of this pool: [(future, fn, args, kwargs)] (adopt)."""
-        with self._gate_cv:
-            jobs = list(self._held)
-            self._held.clear()
-        return jobs
-
-    def adopt(self, jobs):
-        """Another pool's held jobs (take_held) run here, their futures kept: counted in flight and held at this
-        pool's gate until handed over."""
-        for outer, fn, args, kwargs in jobs:
-            with self._count_lock:
-                self.inflight += 1
-            if self.hung_s:
-                with self._live_lock:
-                    self._live[outer] = None
-            outer.add_done_callback(self._done)
+    def _dispatch_one(self, force=False):
+        """The first held job handed to the executor, when one may be (force: whatever the gate says: shutdown's).
+        True when a job was taken out of _held. Taking it out and giving it to the executor are one step under
+        _dispatch_lock, which shutdown holds too: stopping a pool (ElasticPool.stop_burst, shutdown) between the two
+        left the job with "cannot schedule new futures after shutdown" (Codex r248a)."""
+        with self._dispatch_lock:
             with self._gate_cv:
-                self._held.append((outer, fn, args, kwargs))
-                self._start_gate()
-                self._gate_cv.notify()
+                while True:
+                    if not self._held or not (force or self._open(time.monotonic())):
+                        return False
+                    outer, fn, args, kwargs = self._held.popleft()
+                    if outer.set_running_or_notify_cancel():
+                        break                       # (else cancelled while it waited: result_running's abandon)
+                token = self._hand(time.monotonic())
+            self._gap()
+            try:                        # (outside _gate_cv: _to_pool takes self._lock, under which callbacks run)
+                inner = self._route(fn, args, kwargs)
+            except BaseException as e:
+                self._unhand(token)
+                outer.set_exception(e)
+                return True
+        inner.add_done_callback(lambda _f, t=token: self._unhand(t))
+        inner.add_done_callback(lambda f, o=outer: _relay(f, o))
+        return True
+
+    def _close_gate(self, cancel_futures=False):
+        """shutdown's first step: the gate's held jobs cancelled, or handed to the executor whatever the gate says
+        (they run in this pool's processes like the jobs queued in the executor, wait or not). Nothing is held from
+        now on, and a job the gate's thread was handing over is in the executor when this returns."""
+        with self._gate_cv:
+            self._closing = True
+            if cancel_futures:
+                while self._held:
+                    self._held.popleft()[0].cancel()
+            self._gate_cv.notify_all()
+        while self._dispatch_one(force=True):
+            pass
+        with self._dispatch_lock:
+            pass
+
+    def _gap(self):
+        """(tests: the moment between a held job's leaving _held and its reaching the executor)"""
 
     def submit(self, fn, *args, **kwargs):
         fut = self._admit(fn, args, kwargs)
@@ -576,7 +612,7 @@ class RespawningPool:
                     break
                 self._gen_cv.wait(timeout=1.0)
         if job is None:                 # (outside _gen_cv: rotate takes self._lock, under which done callbacks may run)
-            if not self.rotate(f"{limit} jobs done"):
+            if not self.rotate(f"{limit} jobs done", idle=True):
                 time.sleep(0.2)         # (broken meanwhile: made again at the next step)
             return
         if not isinstance(job, tuple):  # (the broken executor: made again, a new generation; too soon: wait)
@@ -816,9 +852,14 @@ class RespawningPool:
             return False                    # (a backlog: it would run in the old processes beside the new ones)
         return self.rotate(f"a process at {max(mbs):.0f} MB, over {budget.ROTATE_MB} MB", now)
 
-    def rotate(self, why, now=None):
+    def rotate(self, why, now=None, idle=False):
         """A fresh pool for the jobs from now on; the old one finishes what it was given (queued and running jobs: none
-        fails) and its processes exit after, giving their memory back (budget.ROTATE_MB). True when rotated."""
+        fails) and its processes exit after, giving their memory back (budget.ROTATE_MB). True when rotated. Not while
+        a stopped burst's processes still finish their jobs (bursts_draining: new processes beside them would add to
+        the memory the stop is giving back); idle: the old processes have nothing left to run and exit at once
+        (tasks_per_child's generation), rotated all the same."""
+        if not idle and bursts_draining():
+            return False
         with self._lock:
             old = self._pool
             if getattr(old, "_broken", False):
@@ -838,12 +879,7 @@ class RespawningPool:
         return True
 
     def shutdown(self, wait=True, *, cancel_futures=False):
-        with self._gate_cv:                 # (the gate's held jobs: cancelled, or handed over first, as asked)
-            if cancel_futures:
-                while self._held:
-                    self._held.popleft()[0].cancel()
-            while wait and self._held:
-                self._gate_cv.wait(timeout=1.0)
+        self._close_gate(cancel_futures)
         if self.tasks_per_child:            # (its own queue: cancelled, or handed over and finished first, as asked)
             with self._gen_cv:
                 if cancel_futures:
@@ -863,9 +899,34 @@ REAP_CHECK_S = 5.0
 
 
 # A burst process counted at least this big (MB) when a burst is let in (burst_fits): the far-tile processes are fresh
-# and small when a teleport's burst starts (0.7-0.8 GB) and grow to 1.15-1.5 GB at work (a player's 10 far-tile
-# processes at 13-16 GB of a 19.6 GB limit, 2026-12-02; desktop_sizes counts 820 MB each)
+# and small when a teleport's burst starts (0.7-0.8 GB) and can grow to about twice that at work, where a burst let
+# in at the fresh size took the server well past its limit (2026-12-02; desktop_sizes counts 820 MB each)
 BURST_PROCESS_MB = 1400.0
+
+
+# Stopped bursts whose processes have not all ended yet: [[name, RespawningPool, [multiprocessing.Process], since]]
+# (ElasticPool._detach). While any is here no pool's processes are replaced (RespawningPool.rotate) and no new burst
+# starts: their memory is still held, and counted (memwatch.measure: every live child process)
+_draining = []
+_draining_lock = threading.Lock()
+
+
+def bursts_draining(now=None, pool=None):
+    """How many processes of stopped bursts are still alive (finishing the jobs they were given), those stopped
+    DRAIN_BLOCK_S ago or more left out (taken for hung: a replacement is not held back for good). pool: an
+    ElasticPool's own only, however long ago."""
+    now = time.monotonic() if now is None else now
+    n = 0
+    with _draining_lock:
+        for d in list(_draining):
+            d[2] = [p for p in d[2] if _running(p)]
+            if not d[2]:
+                _draining.remove(d)
+            elif pool is not None:
+                n += len(d[2]) if d[4] is pool else 0
+            elif now - d[3] < DRAIN_BLOCK_S:
+                n += len(d[2])
+    return n
 
 
 def burst_fits(name, n):
@@ -906,8 +967,38 @@ class ElasticPool:
 
     @property
     def inflight(self):
+        """Jobs submitted and not done: the base's, the burst's, and those a stopped burst's processes still run or
+        have queued (the server's live work is busy until they are done: Server.live_busy)."""
         ex = self.extra
-        return self.base.inflight + (ex.inflight if ex is not None else 0)
+        n = self.base.inflight + (ex.inflight if ex is not None else 0)
+        if _draining:
+            with _draining_lock:
+                n += sum(d[1].inflight for d in _draining if d[4] is self and any(_running(p) for p in d[2]))
+        return n
+
+    def draining(self):
+        """How many processes of this pool's stopped bursts are still alive."""
+        return bursts_draining(pool=self) if _draining else 0
+
+    def draining_pids(self):
+        """Their process ids (memwatch.by_pool: named in the memory lines)."""
+        with _draining_lock:
+            return [p.pid for d in _draining if d[4] is self for p in d[2] if _running(p)]
+
+    def _detach(self, ex, now=None):
+        """A burst's pool (taken out of self.extra under self._lock by the caller) stopped: no new job reaches it, the
+        jobs it was given (running, queued in its executor, held at its gate) finish in its own processes, which then
+        exit. None is moved to another process. Its processes are remembered until they end (_draining)."""
+        ex._close_gate()            # (its held jobs in its executor first: the processes they start are listed below)
+        with ex._lock:              # (taken now: the executor's shutdown drops its own list of them)
+            procs = [p for p in _procs(ex._pool) + list(ex._retired) if _running(p)]
+        with _draining_lock:
+            _draining.append([self.name, ex, procs, time.monotonic() if now is None else now, self])
+        try:
+            ex.shutdown(wait=False)
+        except Exception:
+            pass
+        return len(procs)
 
     @property
     def respawns(self):
@@ -920,14 +1011,13 @@ class ElasticPool:
         if not self.extra_n or self.base.inflight < self.base_n or self._within_base():
             return self.base.submit(fn, *args, **kwargs)
         with self._lock:            # (the reaper stops them under it: never a submit to a pool shut down)
-            if self.extra is None and not burst_fits(self.name, self.extra_n):
+            if self.extra is None and (self.draining() or not burst_fits(self.name, self.extra_n)):
                 # (nor a burst that would take the server over its memory limit: its processes as big as the base's;
-                # checked here, under the lock the reaper detaches them with)
+                # nor one beside a stopped burst's processes still finishing their jobs. Checked here, under the lock
+                # the reaper detaches them with)
                 return self.base.submit(fn, *args, **kwargs)
             if self.extra is None:
-                # (hold_past_workers: its jobs not started yet can go back to the base, stop_burst)
-                self.extra = RespawningPool(self.name, self.extra_n, *self._args, hold_past_workers=True,
-                                            **self._kwargs)
+                self.extra = RespawningPool(self.name, self.extra_n, *self._args, **self._kwargs)
                 self.extra_starts += 1
                 log.info("%s: %d more processes for a burst (they stop after %.0f s without a job)", self.name,
                          self.extra_n, self.idle_s)
@@ -970,33 +1060,26 @@ class ElasticPool:
                 return False
             self.extra, self._idle_since = None, None
             self.extra_stops += 1
-        try:
-            ex.shutdown(wait=False)
-        except Exception:
-            pass
+        self._detach(ex, now)
         log.info("%s: the %d burst processes stopped (idle %.0f s)", self.name, self.extra_n, self.idle_s)
         return True
 
     def stop_burst(self, why):
         """The burst stopped now, busy or not (memwatch: the server over its memory limit for HARD_HOLD_S, before any
-        pool's processes are replaced; the extras are the cheapest memory to give back): the extras take no new job,
-        the jobs held in them and not started yet go to the base (adopt), and they exit once their current jobs are
-        done. True when a burst was running."""
+        pool's processes are replaced; the extras are the cheapest memory to give back): the extras get no new job,
+        finish the jobs they were given (running and queued: none moves to another process, none fails) and exit
+        after. Until then their jobs count in inflight, no new burst starts and no pool's processes are replaced
+        (bursts_draining). True when a burst was running."""
         with self._lock:
             ex = self.extra
             if ex is None:
                 return False
             self.extra, self._idle_since = None, None
             self.extra_stops += 1
-        moved = ex.take_held()
-        if moved:
-            self.base.adopt(moved)
-        try:
-            ex.shutdown(wait=False)
-        except Exception:
-            pass
-        log.info("%s: the %d burst processes stopped (%s): they exit after their current jobs, %d jobs not started "
-                 "moved to the %d base processes", self.name, self.extra_n, why, len(moved), self.base_n)
+        left = ex.inflight
+        n = self._detach(ex)
+        log.info("%s: the burst stopped (%s): its %d processes finish the %d jobs they were given and exit; the "
+                 "%d base processes take the rest", self.name, why, n, left, self.base_n)
         return True
 
     def shutdown(self, *args, **kwargs):
