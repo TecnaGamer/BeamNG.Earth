@@ -1044,7 +1044,7 @@ class MapData:
     def freeze_manifests(self, wait_s=None):
         """The server's main process, before its workers start: the run's build of every weekly dataset decided now
         (pagesdata.Manifest's session: rails, lanes, stations, signs, drive, FRA crossings, the OSM tag / year / colour /
-        area archives, the tall buildings, the regional scenery), each in a thread of its own: the pin on disk at once,
+        area archives, the measured roofs' revisions, the tall buildings, the regional scenery), each in a thread of its own: the pin on disk at once,
         a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
         those (the workers inherit the session's folder), so the tiles, plans and cell facts of one session are of one
         build each, and a first run's are keyed with the builds from its first tile on (versions). Returns a function
@@ -1079,6 +1079,13 @@ class MapData:
                 import dedom
                 import types
                 out.append(types.SimpleNamespace(name="dedecks", frozen=lambda: dedom.manifest().current()))
+            roofs = getattr(self, "lod2_roofs", None)
+            if roofs is not None and not roofs.local:   # (the measured roofs' revisions: their builds are in the
+                import lod2roofs                        # building tiles' key, lod2roofs.identity)
+                import types
+                for c in lod2roofs.SOURCES:
+                    ns = lod2roofs.namespace(c)
+                    out.append(types.SimpleNamespace(name=ns, frozen=lambda ns=ns: roofs.build(ns)))
             try:
                 import bldhz            # (the horizon ring's tall buildings, the same way)
                 tall = bldhz.source(self)

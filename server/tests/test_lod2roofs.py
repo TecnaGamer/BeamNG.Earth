@@ -14,8 +14,11 @@ import buildings as bld  # noqa: E402
 import geodesy  # noqa: E402
 import lod2roofs as lr  # noqa: E402
 import netfetch  # noqa: E402
+import pagesdata  # noqa: E402
 
 LAT, LON = 50.9, 9.1
+BUILT = "2026-12-01"
+MANIFEST = ('{"built": "%s"}' % BUILT).encode()     # (a revision's manifest on the site: its build)
 
 
 def shard(rows, ridge=True):
@@ -38,14 +41,23 @@ class Body:
 
 
 class Fetcher:
-    def __init__(self, body=None, error=None):
-        self.body, self.error, self.urls = body, error, []
+    """The site: every revision's manifest (MANIFEST; None: not published, 404) and every shard (body, or error)."""
+
+    def __init__(self, body=None, error=None, manifest=MANIFEST):
+        self.body, self.error, self.manifest, self.urls = body, error, manifest, []
 
     def get(self, url, kind="demand", **_):
         self.urls.append(url)
+        if url.endswith("/manifest.json"):
+            if self.manifest is None:
+                raise netfetch.NotFound(url)
+            return Body(self.manifest)
         if self.error:
             raise self.error
         return Body(self.body)
+
+    def shards(self):
+        return [u for u in self.urls if u.endswith(".npz")]
 
 
 def ring(cx, cy, r=6.0):
@@ -53,6 +65,9 @@ def ring(cx, cy, r=6.0):
 
 
 class Base(unittest.TestCase):
+    def setUp(self):
+        pagesdata.session_reset()           # (each test a server run of its own: the manifests decided again)
+
     def records(self, rows):
         frame = geodesy.EnuFrame(LAT, LON)
         src = lr.Source(None, Fetcher(shard(rows)))
@@ -186,15 +201,16 @@ class ShardTest(Base):
         self.assertEqual(len(f.urls), asked)
 
     def test_a_missing_shard_kept_on_disk_is_asked_again_after_a_week(self):
-        """A 404 is kept as an empty file (no asking again every session), but not for good: before the shards were
+        """A 404 is kept on disk (no asking again every session), but not for good: before the shards were
         published every German tile answered 404, and those players would never have got the roofs."""
         import os, tempfile, time
         with tempfile.TemporaryDirectory() as d:
             f = Fetcher(error=netfetch.NotFound("none"))
             frame = geodesy.EnuFrame(LAT, LON)
             self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
-            kept = [os.path.join(dp, n) for dp, _, ns in os.walk(d) for n in ns if n.endswith(".npz")]
-            self.assertTrue(kept and all(os.path.getsize(p) == 0 for p in kept))
+            kept = [os.path.join(dp, n) for dp, _, ns in os.walk(d) for n in ns if n.endswith(lr.MISS_SUFFIX)]
+            self.assertTrue(kept)
+            self.assertFalse([n for _, _, ns in os.walk(d) for n in ns if n.endswith(".npz")])
             asked = len(f.urls)
             lr.Source(d, f).tile(frame, -200, -200, 200, 200)
             self.assertEqual(len(f.urls), asked, "a fresh miss on disk: not asked again")
@@ -276,13 +292,83 @@ class RevisionTest(Base):
         from types import SimpleNamespace
         md = SimpleNamespace(lod2_roofs=lr.Source(None, None))
         got = lr.identity(md)
-        self.assertEqual(got.split(","), [f"{c.folder}/r{c.rev}" for c in lr.SOURCES])
+        self.assertEqual(got.split(","), [f"{c.folder}/r{c.rev}@none" for c in lr.SOURCES])
         self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=None)), "off")
-        self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=lr.Source(None, None, local="d"))), "local:" + got)
+        self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=lr.Source(None, None, local="d"))),
+                         "local:" + ",".join(f"{c.folder}/r{c.rev}" for c in lr.SOURCES))
         bumped = tuple(c._replace(rev=c.rev + 1) if c.key == "de" else c for c in lr.SOURCES)
         from unittest import mock
         with mock.patch.object(lr, "SOURCES", bumped):
             self.assertNotEqual(lr.identity(md), got)
+
+    def test_a_revision_not_published_yet_builds_no_roofs_under_the_final_key(self):
+        """A server started before its revision is on the site: its manifest is a 404, so the run reads no shards of
+        it (none asked, none kept) and the building tiles are keyed "@none"; the first run after the publication keys
+        them with the build and reads the shards. Keyed by the revision alone, the 404s were kept for a week and the
+        tiles built meanwhile kept the predicted roofs for good (the review of PR #1577, 2026-12-02)."""
+        from types import SimpleNamespace
+        ns = lr.namespace(lr.SOURCES[0])
+        frame = geodesy.EnuFrame(LAT, LON)
+        with tempfile.TemporaryDirectory() as d:
+            f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)]), manifest=None)
+            src = lr.Source(d, f)
+            before = lr.identity(SimpleNamespace(lod2_roofs=src))
+            self.assertIn(f"{ns}@none", before.split(","))
+            self.assertIsNone(src.tile(frame, -200, -200, 200, 200))
+            self.assertEqual(f.shards(), [])
+            self.assertFalse([n for _, _, names in os.walk(d) for n in names
+                              if n.endswith((".npz", lr.MISS_SUFFIX))])
+            pagesdata.session_reset()           # (the next run, after the publication)
+            f.manifest = MANIFEST
+            src = lr.Source(d, f)
+            after = lr.identity(SimpleNamespace(lod2_roofs=src))
+            self.assertIn(f"{ns}@{BUILT}", after.split(","))
+            self.assertNotEqual(after, before)
+            rec = src.tile(frame, -200, -200, 200, 200)
+            self.assertEqual(rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))["roof_shape"], "gabled")
+
+    def test_a_published_revisions_404_is_kept_for_its_build_only(self):
+        """A shard the site does not have under a published manifest is kept as such (not asked again each run); a
+        later build of the revision (a state added) asks again."""
+        x, y = lr.tile_of(LAT, LON)
+        frame = geodesy.EnuFrame(LAT, LON)
+        with tempfile.TemporaryDirectory() as d:
+            f = Fetcher(error=netfetch.NotFound("none"))
+            self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
+            miss = os.path.join(d, "pagesdata", *lr.namespace(lr.SOURCES[0]).split("/"), f"{x}_{y}{lr.MISS_SUFFIX}")
+            with open(miss, encoding="utf-8") as fh:
+                self.assertEqual(fh.read(), BUILT)
+            asked = len(f.shards())
+            pagesdata.session_reset()
+            self.assertIsNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
+            self.assertEqual(len(f.shards()), asked, "the same build: not asked again")
+            pagesdata.session_reset()
+            for c in lr.SOURCES:                # (the next build published, and pinned for this run)
+                pin = os.path.join(d, "pagesdata", *lr.namespace(c).split("/"), "manifest.json")
+                os.makedirs(os.path.dirname(pin), exist_ok=True)
+                with open(pin, "w", encoding="utf-8") as fh:
+                    fh.write('{"built": "2026-12-08"}')
+            f.error, f.body = None, shard([(LAT, LON, 3100, 9.0, 3.0, 0)])
+            self.assertIsNotNone(lr.Source(d, f).tile(frame, -200, -200, 200, 200))
+            self.assertGreater(len(f.shards()), asked, "another build: asked again")
+
+    def test_the_revisions_builds_are_decided_before_the_workers_start(self):
+        """MapData.freeze_manifests decides each revision's manifest with the weekly datasets', so a run's first
+        building tiles are keyed as its later ones."""
+        from types import SimpleNamespace
+        import mapdata
+        f = Fetcher()
+        src = lr.Source(None, f)
+        md = SimpleNamespace(lod2_roofs=src, cache_dir=None, fetcher=None)
+        for k in ("rail_tags", "lane_tags", "station_tags", "drive_tags", "highway_signs"):
+            setattr(md, k, None)
+        md._osm_shards = lambda: None
+        md.weekly_builds = lambda: {}
+        mapdata.MapData.freeze_manifests(md, wait_s=10.0)()
+        for c in lr.SOURCES:
+            self.assertIn(f"{lr.railtags.PAGES}/{lr.namespace(c)}/manifest.json", f.urls)
+        self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=src)).split(","),
+                         [f"{lr.namespace(c)}@{BUILT}" for c in lr.SOURCES])
 
     def test_building_tile_keys_name_the_revisions(self):
         """The tiles that draw buildings (blockworker._md_versions(True), MapData.versions(buildings=True)) are keyed
