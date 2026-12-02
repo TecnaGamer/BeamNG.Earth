@@ -492,6 +492,9 @@ class StartPlaceTest(unittest.TestCase):
         p = mock.patch.object(mtarchive, "BINDINGS_URL", "https://cdn.example/archives.json")
         p.start()
         self.addCleanup(p.stop)
+        p = mock.patch.dict(demmod._list_too_large, clear=True)    # (its once-per-process warning: per test here)
+        p.start()
+        self.addCleanup(p.stop)
 
     def disk(self, bound, listed=None, age=0.0):
         listed = self.NAMES if listed is None else listed
@@ -1017,6 +1020,37 @@ class StartPlaceTest(unittest.TestCase):
         self.assertFalse(ep, "the older list: no archive listed under the start")
         self.assertEqual(lp.read_bytes(), _list(["6-20-20.pmtiles"]))
 
+    def test_file_list_refused_for_its_size_is_warned_once(self):
+        """Codex r205l P2-1: a file list refused for its size, with no older copy, leaves the session without regional
+        archives: the start says so in one warning naming the size (not again from the unbound-place question), and
+        so does the unbound-place question for a copy on disk past the cap."""
+        self.disk(["6-34-22.pmtiles"])
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        lp.unlink()
+        big = _list(self.NAMES) + b" " * mtarchive.LIST_MAX_BYTES
+        with mock.patch.dict(demmod._list_too_large, clear=True), self.assertLogs("earthd.dem", "WARNING") as logs:
+            (ep, why), calls = self.decide(result=big)
+            self.assertEqual(len(calls), 2)                 # (the CDN's list, then Mapterhorn's: both refused)
+            self.assertEqual((ep, why), (False, None))
+            self.assertFalse(lp.exists())
+            demmod.warn_list_too_large()                    # (once per process)
+        sized = [r.getMessage() for r in logs.records if "rejected for its size" in r.getMessage()]
+        self.assertEqual(len(sized), 1, sized)
+        self.assertIn(str(mtarchive.LIST_MAX_BYTES), sized[0])
+        lp.write_bytes(big)
+        with mock.patch.dict(demmod._list_too_large, clear=True), mock.patch.dict(os.environ), \
+                mock.patch.multiple(revisit, _endpoint=[], _switches=[], _code=[]), \
+                mock.patch.dict(demmod._coverage, index=None, archives=None, doc=None, at=-1e18, failed=False), \
+                self.assertLogs("earthd.dem", "WARNING") as logs:
+            os.environ.pop(revisit.ENDPOINT_ENV, None)
+            reader = demmod.Dem(self.root, fetcher=FakeFetcher())
+            self.assertIsNotNone(reader.archives)
+            self.assertEqual(demmod.unreadable_at(reader, *BREZICE), [])
+            self.assertEqual(demmod.unreadable_at(reader, *BREZICE), [])
+        sized = [r.getMessage() for r in logs.records if "rejected for its size" in r.getMessage()]
+        self.assertEqual(len(sized), 1, sized)
+        self.assertIn("on disk", sized[0])
+
     def test_oversized_copies_on_disk_and_snapshots_are_not_read(self):
         """Codex r205k P2-1: a cached binding or file list past its cap is no copy (read again; here the host is down:
         unknown, pinned), and a run snapshot past its cap is none (read as before)."""
@@ -1034,7 +1068,7 @@ class StartPlaceTest(unittest.TestCase):
         for env, cap in ((mtarchive.START_BINDINGS_ENV, mtarchive.BINDINGS_MAX_BYTES),
                          (mtarchive.START_LIST_ENV, mtarchive.LIST_MAX_BYTES)):
             snap = Path(self.tmp.name, f"snap-{env}.json")
-            snap.write_bytes(b"{}" + b" " * cap)
+            snap.write_bytes(b"{" + b" " * cap)          # (cap + 1: the first byte refused; Codex r205l nit)
             with mock.patch.dict(os.environ, {env: str(snap)}):
                 self.assertIsNone(mtarchive.run_snapshot(env), env)
             snap.write_bytes(b"{}" + b" " * (cap - 2))
@@ -1048,9 +1082,13 @@ class StartPlaceTest(unittest.TestCase):
         entry = {"md5": f"{1:032x}", "size": 1000, "mirrors": {mtarchive.HOSTS[0]: '"tag"'}}
         bad = [{"6-34-22.pmtiles": dict(entry, mirrors={"evil.example.org": '"tag"'}),
                 "6-20-20.pmtiles": dict(entry, mirrors={"other.example.org": '"tag"'})},
-               {"6-34-22.pmtiles": dict(entry, md5="not-an-md5")}]
+               {"6-34-22.pmtiles": dict(entry, md5="not-an-md5")},
+               # (Codex r205l P2-2: an ETag with a line break or a control character, a size of 1e999)
+               {"6-34-22.pmtiles": dict(entry, mirrors={mtarchive.HOSTS[0]: '"tag"\r\nX-Evil: 1'})},
+               {"6-34-22.pmtiles": dict(entry, mirrors={mtarchive.HOSTS[0]: '"t\x01ag"'})},
+               {"6-34-22.pmtiles": dict(entry, size="SIZE")}]
         for archives in bad:
-            body = json.dumps({"format": 1, "archives": archives}).encode()
+            body = json.dumps({"format": 1, "archives": archives}).replace('"SIZE"', "1e999").encode()
             with self.assertRaises(mtarchive.NoValidEntry):
                 mtarchive.bindings_of(body)
             bp = self.disk(["6-34-22.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)

@@ -192,7 +192,7 @@ def coverage_index(doc):
 
 def read_file_list(body, release):
     """(the document, coverage_index of it) of Mapterhorn's file list body for release. Raises ValueError."""
-    doc = json.loads(body)
+    doc = mtarchive._loads(body)
     if not isinstance(doc, dict) or doc.get("version") != release:
         raise ValueError(f"file list does not identify Mapterhorn release {release}")
     items = doc.get("items")
@@ -202,6 +202,32 @@ def read_file_list(body, release):
     if not idx:
         raise ValueError("no z6 files listed")
     return doc, idx
+
+
+# The file list refused for its size (past mtarchive.LIST_MAX_BYTES, Codex r205l P2-1): the first such refusal, so a
+# session that ends up with no list says why, once (warn_list_too_large), instead of falling silent
+_list_too_large = {}
+_list_too_large_lock = threading.Lock()
+
+
+def _note_list_too_large(what):
+    with _list_too_large_lock:
+        _list_too_large.setdefault("why", what)
+
+
+def warn_list_too_large():
+    """One warning per process, when the file list was refused for its size (_note_list_too_large) and the caller is
+    left without one: the start's choice (start_endpoint_session) and the unbound-place question (unreadable_at)."""
+    with _list_too_large_lock:
+        why = _list_too_large.get("why")
+        if why is None or _list_too_large.get("warned"):
+            return
+        _list_too_large["warned"] = True
+    log.warning("elevation: Mapterhorn's file list for release %s was rejected for its size (%s; the client's cap is "
+                "%d bytes): no regional archive can be chosen or read this session, its zoom 13 and deeper heights "
+                "come from the tile endpoint where it is asked and builds there stay provisional. A release whose "
+                "list exceeds the cap must not be activated (docs/HOSTING.md)", pinned_release(), why,
+                mtarchive.LIST_MAX_BYTES)
 
 
 def fetch_file_list(fetcher, release, stale, read=None):
@@ -218,11 +244,17 @@ def fetch_file_list(fetcher, release, stale, read=None):
             body = fetcher.get(url, kind="demand", max_bytes=mtarchive.LIST_MAX_BYTES).body
             doc, idx = read(body)
     except (OSError, ValueError) as e:
+        if isinstance(e, netfetch.TooLarge):
+            _note_list_too_large(f"{url}: {e}")
         if url not in _list_warned:
             _list_warned.add(url)
             log.warning("dem: pinned Mapterhorn list %s unusable (%s); using the live list", url, e)
         with netfetch.stale_ok(stale is not None):
-            body = fetcher.get(COVERAGE_URL, kind="demand", max_bytes=mtarchive.LIST_MAX_BYTES).body
+            try:
+                body = fetcher.get(COVERAGE_URL, kind="demand", max_bytes=mtarchive.LIST_MAX_BYTES).body
+            except netfetch.TooLarge as e2:
+                _note_list_too_large(f"{COVERAGE_URL}: {e2}")
+                raise
             doc, idx = read(body)
     return body, doc, idx
 
@@ -246,6 +278,12 @@ def start_read_list(cache_dir, fetcher, offline=False):
     path = os.path.join(cache_dir, MAPTERHORN["name"], release_dir(release), mtrelease.LIST_NAME)
     stale = disk = None
     data, age = mtarchive._read_aged(path, mtarchive.LIST_MAX_BYTES)
+    if data is None:
+        try:
+            if os.path.getsize(path) > mtarchive.LIST_MAX_BYTES:
+                _note_list_too_large(f"{path} on disk")
+        except OSError:
+            pass
     if data is not None:
         try:
             doc = read_file_list(data, release)[0]
@@ -392,6 +430,7 @@ def _start_endpoint_session(cache_dir, fetcher, offline, start, env, snaps):
     items, ldata, lkept = start_read_list(cache_dir, fetcher)
     if items is None:
         _log_kept(kept)
+        warn_list_too_large()
         return False, None
     if lkept:
         kept.append("file list")
@@ -426,6 +465,8 @@ def unreadable_at(reader, lat, lon):
     bindings = arcs._bind["doc"]
     if not items:
         items = start_archive_items(reader.cache_dir, None, offline=True)
+        if not items:
+            warn_list_too_large()
     if bindings is None:
         bindings = mtarchive.start_bindings(reader.cache_dir, None, offline=True)
     if not items or bindings is None:

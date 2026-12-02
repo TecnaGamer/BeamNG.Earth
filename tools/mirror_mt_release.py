@@ -3,6 +3,8 @@
 
 The original JSON includes every archive's metadata. Only this file is downloaded.
 Use --source FILE to stage a saved upstream list after the live version advances.
+A list larger than the client's cap (mtarchive.LIST_MAX_BYTES) is refused: the client would read no regional archive
+for that release, so it must not be activated (docs/HOSTING.md).
 """
 import argparse
 import json
@@ -49,6 +51,9 @@ def main(argv=None):
             return 0
 
         import mtarchive
+        if len(body) > mtarchive.LIST_MAX_BYTES:
+            raise ValueError(f"list of {len(body)} bytes is past the client's cap of {mtarchive.LIST_MAX_BYTES} "
+                             "(mtarchive.LIST_MAX_BYTES): this release must not be activated")
         items = doc.get("items")
         if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
             raise ValueError("invalid archive list")

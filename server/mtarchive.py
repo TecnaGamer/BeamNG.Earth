@@ -95,11 +95,32 @@ SNAPSHOT_TOUCH_S = 600.0
 # before it is buffered, parsed, saved or copied into a run snapshot: a failed read (stale-if-error: the older copy
 # kept), never a withdrawal, never written. The binding: 3,429 bytes for 18 archives (~190 each), so 1 MiB holds
 # thousands, far past the file list's 458 archives. The file list: 0.0.13's download_urls.json is 161,912 bytes
-# (458 archives); 640 KiB is ~4x that (a pinned release's list never grows).
+# (458 archives); 4 MiB is ~26x that, room for a future release's longer list while still bounded (Codex r205l
+# P2-1: a list past it disables the regional archives for that whole release, so a release whose list is larger is
+# never activated: docs/HOSTING.md, tools/mirror_mt_release.py refuses to stage it).
 BINDINGS_MAX_BYTES = 1 << 20
-LIST_MAX_BYTES = 640 << 10
-_NAME = re.compile(r"^6-(\d+)-(\d+)\.pmtiles$")
-_MD5 = re.compile(r"^[0-9a-f]{32}$")
+LIST_MAX_BYTES = 4 << 20
+_NAME = re.compile(r"^6-([0-9]+)-([0-9]+)\.pmtiles\Z")     # (\Z, not $: no trailing line break; ASCII digits)
+_MD5 = re.compile(r"^[0-9a-f]{32}\Z")
+# An ETag the client can send as If-Match (Codex r205l P2-2): 1 to 128 visible ASCII characters (RFC 9110's
+# entity-tag characters), so no line break, no control character, no space, nothing the HTTP client refuses
+_ETAG = re.compile(r"^[!-~]{1,128}\Z")
+
+
+def _count(v):
+    """v, a JSON integer greater than 0 (a size); ValueError for anything else: a bool, a float (1e999, 7.5), a
+    string, 0 or less (Codex r205l P2-2: no OverflowError out of int(), no truncated float)."""
+    if type(v) is not int or v <= 0:
+        raise ValueError(f"not a positive integer: {v!r}")
+    return v
+
+
+def _loads(body):
+    """json.loads, raising ValueError for any document it cannot read (a nesting too deep: RecursionError)."""
+    try:
+        return json.loads(body)
+    except RecursionError:
+        raise ValueError("JSON nested too deeply") from None
 
 
 class TooBig(OSError):
@@ -116,18 +137,18 @@ def bindings_of(body):
     {"format": 1, "archives": {name: {"md5", "size", "mirrors": {host: ETag}}}}); malformed entries left out, only the
     hosts of MIRRORS. Raises ValueError for a file that is not one, NoValidEntry (a ValueError) for a nonempty
     "archives" none of whose entries is valid ({} only for an empty one: the withdrawal). Pure."""
-    doc = json.loads(body)
+    doc = _loads(body)
     if not isinstance(doc, dict) or doc.get("format") != 1 or not isinstance(doc.get("archives"), dict):
         raise ValueError("not a binding file (format 1)")
     out = {}
     for name, e in doc["archives"].items():
         try:
-            md5, size, mirrors = str(e["md5"]).lower(), int(e["size"]), e["mirrors"]
-        except (KeyError, TypeError, ValueError):
+            md5, size, mirrors = e["md5"].lower(), _count(e["size"]), e["mirrors"]
+        except (KeyError, TypeError, ValueError, AttributeError):
             continue
-        if not _NAME.match(str(name)) or not _MD5.match(md5) or size <= 0 or not isinstance(mirrors, dict):
+        if not _NAME.match(str(name)) or not _MD5.match(md5) or not isinstance(mirrors, dict):
             continue
-        m = {h: str(t) for h, t in mirrors.items() if h in HOSTS and isinstance(t, str) and 0 < len(t) <= 128}
+        m = {h: t for h, t in mirrors.items() if h in HOSTS and isinstance(t, str) and _ETAG.match(t)}
         if m:
             out[str(name)] = {"md5": md5, "size": size, "mirrors": m}
     if doc["archives"] and not out:
@@ -151,11 +172,13 @@ def archives_of(doc):
         try:
             name = str(it["name"])
             m = _NAME.match(name)
-            md5 = str(it["md5sum"]).lower()
-            size, minz, maxz = int(it["size"]), int(it.get("min_zoom", MIN_ZOOM)), int(it["max_zoom"])
-        except (KeyError, TypeError, ValueError):
+            md5 = it["md5sum"].lower()
+            size, minz, maxz = _count(it["size"]), it.get("min_zoom", MIN_ZOOM), it["max_zoom"]
+            if type(minz) is not int or type(maxz) is not int:
+                raise ValueError("zoom not an integer")
+        except (KeyError, TypeError, ValueError, AttributeError):
             continue
-        if m is None or not _MD5.match(md5) or size <= 0 or minz != MIN_ZOOM or maxz < MIN_ZOOM:
+        if m is None or not _MD5.match(md5) or minz != MIN_ZOOM or maxz < MIN_ZOOM:
             continue
         out[(int(m.group(1)), int(m.group(2)))] = {"name": name, "md5": md5, "size": size, "max_zoom": maxz}
     return out

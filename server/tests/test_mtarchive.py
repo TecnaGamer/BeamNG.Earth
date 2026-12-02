@@ -556,6 +556,25 @@ class ArchivesOfTest(unittest.TestCase):
                 ns["main"](["--release", "0.0.13", "--check"])
         self.assertEqual(failed.exception.code, 2)
 
+    def test_mirror_tool_refuses_a_list_past_the_client_cap(self):
+        """Codex r205l P2-1: a list the client would refuse (mtarchive.LIST_MAX_BYTES) is never staged."""
+        tool = Path(__file__).resolve().parents[2] / "tools" / "mirror_mt_release.py"
+        main = runpy.run_path(str(tool))["main"]
+        item = {"name": "6-18-24.pmtiles", "md5sum": "a" * 32, "size": 17, "min_zoom": 13, "max_zoom": 16}
+        body = json.dumps({"version": "0.0.13", "items": [item]}).encode()
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            source = Path(root, "source.json")
+            source.write_bytes(body)
+            args = ["--release", "0.0.13", "--source", str(source), "--out", root]
+            with mock.patch.object(mtarchive, "LIST_MAX_BYTES", len(body) - 1), self.assertRaises(SystemExit) as failed:
+                main(args)
+            self.assertEqual(failed.exception.code, 2)
+            self.assertIn("must not be activated", err.getvalue())
+            self.assertFalse(Path(root, "dem/mapterhorn/0.0.13/download_urls.json").exists())
+            with mock.patch.object(mtarchive, "LIST_MAX_BYTES", len(body)):
+                self.assertEqual(main(args), 0)
+
     def test_archives_of(self):
         doc = {"items": [{"name": "planet.pmtiles", "md5sum": "0" * 32, "size": 5, "min_zoom": 0, "max_zoom": 12},
                          {"name": "6-18-24.pmtiles", "md5sum": "A" * 32, "size": 7, "min_zoom": 13, "max_zoom": 16},
@@ -563,6 +582,13 @@ class ArchivesOfTest(unittest.TestCase):
                          {"name": "../x.pmtiles", "md5sum": "a" * 32, "size": 7, "min_zoom": 13, "max_zoom": 16}]}
         self.assertEqual(mtarchive.archives_of(doc),
                          {(18, 24): {"name": "6-18-24.pmtiles", "md5": "a" * 32, "size": 7, "max_zoom": 16}})
+        # (Codex r205l P2-2: the same class in the file list: no OverflowError, no float, no trailing line break)
+        it = doc["items"][1]
+        for bad in ({"size": 7.5}, {"size": True}, {"size": "7"}, {"max_zoom": 16.0}, {"min_zoom": "13"},
+                    {"md5sum": "a" * 32 + "\n"}, {"name": "6-18-24.pmtiles\n"}):
+            self.assertEqual(mtarchive.archives_of({"items": [dict(it, **bad)]}), {}, bad)
+        raw = json.dumps({"items": [dict(it, size="S")]}).replace('"S"', "1e999")
+        self.assertEqual(mtarchive.archives_of(json.loads(raw)), {})
 
     def test_bindings_of(self):
         doc = {"format": 1, "archives": {
@@ -575,6 +601,25 @@ class ArchivesOfTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             mtarchive.bindings_of(json.dumps({"format": 2, "archives": {}}))
         self.assertEqual(mtarchive.bindings_of(json.dumps({"archives": {}, "format": 1})), {})     # (the withdrawal)
+        # (Codex r205l P2-2: an ETag the HTTP client cannot send, a size that is no positive JSON integer, an MD5 or a
+        # name with a trailing line break: invalid entries, never an exception other than ValueError)
+        ok = {"md5": "a" * 32, "size": 7, "mirrors": {SRC: '"e1"'}}
+        for bad in ({"mirrors": {SRC: '"e1"\n'}}, {"mirrors": {SRC: '"e1"\r\nX-A: b'}}, {"mirrors": {SRC: '"e\x00"'}},
+                    {"mirrors": {SRC: '"e\x7f"'}}, {"mirrors": {SRC: '"e 1"'}}, {"mirrors": {SRC: '"\u00e9"'}},
+                    {"mirrors": {SRC: ""}}, {"mirrors": {SRC: "x" * 129}}, {"size": 7.5}, {"size": 7.0},
+                    {"size": -7}, {"size": 0}, {"size": True}, {"size": "7"}, {"md5": "a" * 32 + "\n"}, {"md5": 7}):
+            with self.assertRaises(mtarchive.NoValidEntry, msg=bad):
+                mtarchive.bindings_of(json.dumps({"format": 1, "archives": {"6-18-24.pmtiles": dict(ok, **bad)}}))
+        with self.assertRaises(mtarchive.NoValidEntry):
+            mtarchive.bindings_of(json.dumps({"format": 1, "archives": {"6-18-24.pmtiles\n": ok}}))
+        for raw in ("1e999", "-1e999", "1e400"):
+            body = json.dumps({"format": 1, "archives": {"6-18-24.pmtiles": dict(ok, size="S")}}).replace('"S"', raw)
+            with self.assertRaises(mtarchive.NoValidEntry, msg=raw):
+                mtarchive.bindings_of(body)
+        with self.assertRaises(ValueError):
+            mtarchive.bindings_of("[" * 200000)
+        self.assertEqual(mtarchive.bindings_of(json.dumps({"format": 1, "archives": {"6-18-24.pmtiles": ok}})),
+                         {"6-18-24.pmtiles": ok})
         with self.assertRaises(mtarchive.NoValidEntry):     # (nonempty, nothing valid: no withdrawal; Codex r205k)
             mtarchive.bindings_of(json.dumps(dict(doc, archives={k: v for k, v in doc["archives"].items()
                                                                  if k != "6-18-24.pmtiles"})))
