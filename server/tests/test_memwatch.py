@@ -204,7 +204,7 @@ class WatchTest(unittest.TestCase):
     def test_burst_stopped_before_any_replacement(self):
         """tq248: over the limit for HARD_HOLD_S with a burst running, the burst stops ("burst"), in place of the
         replacement; no pool's processes are replaced while the stopped burst's processes are alive (Codex r248a
-        P1-2), however long; then the replacement."""
+        P1-2), up to pools.DRAIN_BLOCK_S (the fake burst here counts them however long); then the replacement."""
         class Burst:
             name = "far tile"
 
@@ -260,6 +260,40 @@ class WatchTest(unittest.TestCase):
         a.rotate = lambda why, now=None: True
         self.t[0] += 5
         self.assertEqual(self.w.step(mbs, 4400, 8000, [a]), "rotate")
+
+    def test_a_hung_stopped_burst_holds_the_replacements_back_only_so_long(self):
+        """Codex r248b P1-2: the watchdog turned a due replacement into "wait" while ElasticPool.draining() counted
+        the stopped burst's live processes of any age, so one hung burst process held every replacement back for good
+        (rotate's own DRAIN_BLOCK_S bound never reached). A real ElasticPool, its stopped burst's process alive (a
+        stand-in, never ending): held back within DRAIN_BLOCK_S of the stop, the replacement after it."""
+        import multiprocessing
+        import time
+        import pools
+        burst = pools.ElasticPool("far tile", 1, 2, mp_context=multiprocessing.get_context("spawn"), idle_s=0)
+        self.addCleanup(burst.shutdown)
+        proc = mock.Mock(pid=4343, _popen=mock.Mock(returncode=None))
+        entry = ["far tile", mock.Mock(inflight=1), [proc], time.monotonic(), burst, False]
+        with pools._draining_lock:
+            pools._draining.append(entry)
+
+        def forget():
+            with pools._draining_lock:
+                if entry in pools._draining:
+                    pools._draining.remove(entry)
+        self.addCleanup(forget)
+        a = _Pool([11])
+        mbs = {1: 1500, 11: 2900, 4343: 100}
+        memwatch._state["setting"] = 4.0
+        self.assertEqual(self.w.step(mbs, 4500, 8000, [a], [burst]), "shed")
+        self.t[0] += 25
+        self.assertEqual(self.w.step(mbs, 4500, 8000, [a], [burst]), "wait", "stopped just now: held back")
+        self.assertEqual(a.rotated, [])
+        entry[3] = time.monotonic() - pools.DRAIN_BLOCK_S - 1      # (stopped past the bound: taken for hung)
+        self.t[0] += 5
+        self.assertEqual(self.w.step(mbs, 4500, 8000, [a], [burst]), "rotate", "not held back for good")
+        self.assertEqual(len(a.rotated), 1)
+        self.assertEqual(burst.draining_pids(), [4343], "still named in the memory lines while alive")
+        self.assertEqual(burst.inflight, 1, "and its job still in flight")
 
     def test_gate_hysteresis(self):
         """budget.OVER_LIMIT (Codex r248a P1-3): on at two checks running at or over the limit, off only under 97 %

@@ -104,7 +104,8 @@ def _respawning(p):
 
 
 def _draining(burst):
-    """How many processes of an ElasticPool's stopped bursts are still alive (pools.ElasticPool.draining)."""
+    """How many processes of an ElasticPool's stopped bursts are still alive, those stopped pools.DRAIN_BLOCK_S ago or
+    more left out (pools.ElasticPool.draining: a hung one holds the replacements back that long at most)."""
     try:
         return int(burst.draining())
     except Exception:

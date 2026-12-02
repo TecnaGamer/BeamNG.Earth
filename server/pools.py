@@ -917,7 +917,10 @@ _draining_lock = threading.Lock()
 def bursts_draining(now=None, pool=None):
     """How many processes of stopped bursts are still alive (finishing the jobs they were given), those stopped
     DRAIN_BLOCK_S ago or more left out (taken for hung: a replacement is not held back for good). pool: an
-    ElasticPool's own only, however long ago."""
+    ElasticPool's own only (ElasticPool.draining), bounded the same: it holds back memwatch's replacements and the
+    pool's next burst, and either held back by a hung process for good was Codex r248b P1-2. Bounded progress: every
+    entry stops counting DRAIN_BLOCK_S after its stop, whatever its processes do (their memory is still measured by
+    memwatch, and their jobs still counted in inflight while they live)."""
     now = time.monotonic() if now is None else now
     n = 0
     with _draining_lock:
@@ -926,9 +929,7 @@ def bursts_draining(now=None, pool=None):
             live = len(d[2]) or (1 if d[5] else 0)
             if not live:
                 _draining.remove(d)
-            elif pool is not None:
-                n += live if d[4] is pool else 0
-            elif now - d[3] < DRAIN_BLOCK_S:
+            elif now - d[3] < DRAIN_BLOCK_S and (pool is None or d[4] is pool):
                 n += live
     return n
 
@@ -985,7 +986,8 @@ class ElasticPool:
         return n
 
     def draining(self):
-        """How many processes of this pool's stopped bursts are still alive."""
+        """How many processes of this pool's stopped bursts are still alive, those stopped DRAIN_BLOCK_S ago or more
+        left out (bursts_draining; draining_pids lists them all)."""
         return bursts_draining(pool=self) if _draining else 0
 
     def draining_pids(self):
