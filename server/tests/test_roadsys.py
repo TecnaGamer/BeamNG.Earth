@@ -1641,5 +1641,41 @@ class PinBoxTest(unittest.TestCase):
         b = self._field(frame, pe, pn, (e0 - 50.0, n0 - 50.0, e0 + 70.0, n0 + 450.0))
         self.assertEqual(a.tobytes(), b.tobytes(), (a, b))
 
+class PinTaperVersionTest(unittest.TestCase):
+    """(694, Codex r252r P2) a dig pin's own taper (qtaper) needs a native module that has it: an R1-only build claimed
+    690 too and passed the check, then rejected qtaper. Every distinct native behaviour its own version."""
+
+    def _ask(self, version):
+        import grading
+        import roadsys
+        from types import SimpleNamespace
+        frame = roadsys.region(40.0, -74.0)[1]
+        la = np.linspace(40.0, 40.0005, 3)
+        lo = np.full(3, -74.0)
+        pin = (la, lo, np.full(3, -2.0), np.full(3, 7.0), 4.0, np.ones(3), np.ones(3), np.full(3, 25.0))
+        field = mock.Mock(return_value=[0.0, 0.0])
+        real = fast._ef
+
+        class Ef:       # (the loaded module but for its version and the field)
+            VERSION = version
+            profile_pin_field = field
+
+            def __getattr__(self, name):
+                return getattr(real, name)
+        ef = Ef()
+        with mock.patch.object(fast, "_ef", ef), mock.patch.object(grading, "PROFILE_PINS", lambda *a: [pin]):
+            grading._Planner._pin_field(SimpleNamespace(frame=frame), la[:2], lo[:2], None, None, np.full(2, 7.0))
+        return field
+
+    def test_a_690_module_is_not_asked_for_qtaper(self):
+        with self.assertRaises(fast.NativeMissing):
+            self._ask(690)
+        self.assertIn("qtaper", self._ask(694).call_args.kwargs)
+
+    def test_the_kernels_name_694(self):
+        import grading
+        import roadsys
+        self.assertEqual((grading.PIN_TAPER_KERNEL, roadsys.HEIGHTS_KERNEL, roadsys.SURFACE_KERNEL), (694, 694, 694))
+
 if __name__ == "__main__":
     unittest.main()

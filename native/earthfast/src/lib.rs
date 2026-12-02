@@ -8062,6 +8062,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 686: QP_FORMAT 9 (685's constant stayed 7): the face floors at matching points of the two roads (prof.rs
     // face_pairs: the lower road's point under the deck's, not its crossing station; a skewed crossing over a graded road).
     // And square.rs: the crossed faces' edges in SqStroke.floors (roadsys_floor_points: chain_heights' holds).
-    m.add("VERSION", 690)?;      // (690: QP_FORMAT 10 landing_dig, profile_pin_field qtaper, tq252; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
+    m.add("VERSION", 694)?;      // (694: QP_FORMAT 11 landing knot bounds whatever the centre's credit, profile_pin_field qtaper under its own number (an R1-only build claimed 690), tq255; roads-worse-fix holds 693: the branch landing second renumbers above the other; 690: QP_FORMAT 10 landing_dig, profile_pin_field qtaper, tq252; 687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground; 689: keep_ends pass, dig_w = max(kept base, mouth), roadsys_pins_legacy kw, roadsys_end_digs removed, SQ_FORMAT 4)
     Ok(())
 }

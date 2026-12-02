@@ -151,7 +151,7 @@ PLAN_SETS_MAX = 16          # cell sets whose merged plans are kept (Grader._pla
 PROFILE_PINS = None
 PIN_TAPER_M = 12.0          # m (T_MAX) past an approach's road edge its change fades out over (the plans' own)
 PIN_GATE_M = (1.0, 3.0)     # m: a point this far from the approach's height today keeps its change in full / none
-PIN_TAPER_KERNEL = 690      # earthfast.profile_pin_field(qtaper=): a dig pin's own taper (tq252 R2)
+PIN_TAPER_KERNEL = 694      # earthfast.profile_pin_field(qtaper=): a dig pin's own taper (tq252 R2; 694: an R1-only build claimed 690 too, Codex r252r)
 
 
 def pin_pad():
