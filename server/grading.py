@@ -7740,6 +7740,7 @@ LANE_CHUNK = 1 << 18    # points lane_surface takes at a time (its point-segment
 LANE_UNDER_M = 2.45     # m: surfaces further apart than this where carriageways overlap are two levels (the least headroom
                         # a road under another has: a car park aisle's 2.3 m and its margin, docs/solver_design_constraints.md)
 LANE_HELD = 1.0e6       # m added to a road's depth where its line holds the point (_lane_pick: before any core's depth)
+LANE_LINE_M = 0.01      # m: a point this near a road's line is on it (_lane_pick's weights)
 
 
 def lane_surface(px, py, pack, lift=0.0):
@@ -7885,7 +7886,11 @@ def _lane_pick(px, py, segs, lift):
     level[P[win]] = z[win]
     keep = np.abs(z - level[P]) <= LANE_UNDER_M          # (the winner's level; a road at another gives way)
     P, z, S, deep, hs, rs = P[keep], z[keep], S[keep], deep[keep], hs[keep], rs[keep]
-    w = np.maximum(deep, 1e-6)
+    # (each road's own line keeps its solved height: a road's weight is its depth in its core over its distance from
+    # its line, so on a road's line the others weigh nothing, and at a core's edge that road does. By depth alone a
+    # road's line lay between its height and its neighbour's: a slip road forking 4.8 m from a trench at Bologna had
+    # its centre line 0.23 m under its solved height, back on it where the trench's core ended, #230)
+    w = np.maximum(deep, 1e-6) / (np.maximum(hs - deep, 0.0) + LANE_LINE_M)
     num = np.bincount(P, weights=w * z, minlength=len(px))
     den = np.bincount(P, weights=w, minlength=len(px))
     share = np.zeros(len(px))

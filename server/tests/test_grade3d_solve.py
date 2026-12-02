@@ -206,9 +206,10 @@ def test_problem_holds_joins_equal_and_clearances_over():
     ms = [_m("a", _line(0, 0, 200, 0)), _m("x", _line(100, -100, 100, 100), "deck", level=1.0),
           _m("t", _line(200, 0, 200, 80)), _m("u", _line(200, 0, 300, -50))]
     _net, _sm, _lw, pr = _pose(ms)
-    assert {w for w, _k in pr.why} == {"join", "clear"}
+    # ("ground": t and u leave a's end side by side, one ground with each other while their lines overlap, #230)
+    assert {w for w, _k in pr.why} == {"join", "clear", "ground"}
     for c, (what, _k) in zip(pr.couplings, pr.why):
-        assert c[4] == ("eq" if what == "join" else "ge")
+        assert c[4] == {"join": "eq", "clear": "ge", "ground": "near"}[what]
     clear = [c for c, (what, _k) in zip(pr.couplings, pr.why) if what == "clear"]
     assert len(clear) >= 3 and len({c[3] for c in clear}) >= 3     # (the lower held along the deck's width)
 
@@ -389,3 +390,55 @@ def test_a_road_crossing_over_itself_is_held_over_its_other_pass_not_over_its_ow
     for (_pu, iu, _pl, il, kind, _need), why in zip(pr.couplings, pr.why):
         if kind == "ge":
             assert abs(float(s[iu]) - float(s[il])) > 30.0, ("held over its other pass only", why, s[iu], s[il])
+
+
+def _hillside(xy):
+    """Flat at 10 m south of y = 0, rising 10 % to the north."""
+    return 10.0 + 0.1 * np.maximum(np.asarray(xy, np.float64)[:, 1], 0.0)
+
+
+def _slip_road():
+    """A motorway along x on flat ground and a slip road leaving its node at (0, 0) at 14 degrees, up a hillside."""
+    return [_m("main", _line(-300, 0, 300, 0, 151), cls="motorway"),
+            _m("slip", _line(0, 0, 194, 48.5, 51), cls="service")]
+
+
+def test_a_road_leaving_a_junction_is_on_its_ground_as_far_as_the_two_lie_side_by_side():
+    # (#230, the user: "road leading to junctions should not be fixed separatedly we should expand junction ground road
+    # grading, up to a distance variable depending on grade and movement on the ground connection node". The slip road's
+    # own terrain climbs 2.4 % from the node; solved alone it lay 0.39 m over the motorway 3.9 m from its line, the one
+    # ground between them leaning 10 %. Its line within the motorway's built width, it leaves that road's ground no
+    # faster than the junction's grade times its distance from it, the faster road standing where it is)
+    net, sm, _lw, pr, sol, got = _run(_slip_road(), _hillside)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(got)
+    key = [str(m.key) for m in net.members]
+    main, slip = (sm.of(net.at[key.index(k)][0]) for k in ("main", "slip"))
+    assert np.abs(sol.z[main] - 10.0).max() < 0.02
+    d, z = sm.xy[slip][:, 1], sol.z[slip]
+    near = (d > 0.5) & (d <= 4.0)
+    assert near.sum() >= 3
+    assert (np.abs(z[near] - 10.0) <= problem.JUNCTION_GRADE * d[near] + 0.02).all(), (d[near], z[near])
+    assert (_hillside(sm.xy[slip][near]) - 10.0 > problem.JUNCTION_GRADE * d[near] + 0.05).any(), "its terrain is higher"
+    far = d > 30.0
+    assert np.abs(z[far] - _hillside(sm.xy[slip][far])).max() < 0.05     # (past the junction, on its own terrain)
+
+
+def test_only_roads_on_the_ground_are_a_junction_s_ground():
+    # (a tunnel or a deck leaving the node is made to leave the ground: held to the street beside it, DC's Capitol
+    # Crossing motorway stayed at street level past its portal)
+    _net, _sm, _lw, pr = _pose(_street_and_ramp("tunnel", -1.0, (-200.0, -60.0)))
+    assert "ground" not in {w for w, _k in pr.why}
+
+
+def test_the_junction_s_ground_is_a_cost_and_never_a_contradiction():
+    # (held 5 m over the road by its clearance and "near" it at once: the clearance holds, the rest is earth moved)
+    ms = [_m("w", _line(-400, 0, -100, 0)), _m("deck", _line(-100, 0, 100, 0), "deck", level=1.0),
+          _m("e", _line(100, 0, 400, 0)), _m("under", _line(0, -300, 0, 300))]
+    _net, _sm, _lw, pr = _pose(ms)
+    pu, iu, pl, il = next(c[:4] for c in pr.couplings if c[4] == "ge")
+    pr.couplings.append((pu, iu, pl, il, "near", 0.0, 1000.0, 0.0))
+    pr.why.append(("ground", 0))
+    sol = solve.solve(pr)
+    assert sol.diagnostics["status"] == "Solved", sol.diagnostics
+    _held(solve.measure(pr, sol.z))
