@@ -236,7 +236,8 @@ class BuilderTest(unittest.TestCase):
             dest = os.path.join(root, "lod2", "r7")
             self.built(root, rows, dest)
             with open(os.path.join(dest, "manifest.json"), encoding="utf-8") as fh:
-                self.assertEqual(json.load(fh)["rev"], 7)
+                m = json.load(fh)
+            self.assertEqual((m["rev"], m["importer"]), (7, self.B.IMPORTER))
 
     def test_shards_only_from_a_complete_import_of_this_revision(self):
         """fetch classifies while it turns a tile into rows and skips the tiles in its .done log: a resumed or repeated
@@ -400,6 +401,7 @@ class BuilderTest(unittest.TestCase):
                 + surface("GroundSurface", [[(0, 0, 0), (0, 8, 0), (10, 8, 0), (10, 0, 0)]])
                 + surface("RoofSurface", roof_faces) + "</bldg:Building>")
 
+    @unittest.skipUnless(HAS_LXML, "reading a model needs lxml")
     def test_a_mixed_or_other_roof_type_gets_its_shape_from_the_faces(self):
         """roofType 5000 (mixed) and 9999 (other) name no shape: the game drew a predicted roof (flat on a large
         building) where the faces show a plain gable (2026-11-27: 640 of 826 "mixed" roofs on four LGL tiles)."""
@@ -412,6 +414,7 @@ class BuilderTest(unittest.TestCase):
         r = self.B.row(etree.fromstring(self.german("3200", gable)), 25832, False)
         self.assertEqual(r["roof"], "3200")                 # (a shape the model names stays the model's)
 
+    @unittest.skipUnless(HAS_LXML, "reading a model needs lxml")
     def test_a_mixed_roof_the_faces_say_nothing_clear_about_stays_mixed(self):
         from lxml import etree
         upright = [[(0, 0, 6), (10, 0, 6), (10, 0, 9)]]     # (upright only: no shape)
@@ -419,6 +422,7 @@ class BuilderTest(unittest.TestCase):
         self.assertEqual(r["roof"], "5000")
         self.assertAlmostEqual(r["zt"] - r["zr"], 3.0, 2)  # (its roof height as before: the faces' span)
 
+    @unittest.skipUnless(HAS_LXML, "reading a model needs lxml")
     def test_a_shapeless_roof_with_one_level_face_stays_shapeless(self):
         """A 9999 block with one level roof face is not a measured flat roof (2026-11-27: 95 % of them have a
         whole-metre height; a house drawn with its predicted gable turned flat): it keeps its code."""
@@ -431,6 +435,7 @@ class BuilderTest(unittest.TestCase):
         r = self.B.row(etree.fromstring(self.german("", level)), 25832, False)
         self.assertEqual(r["roof"], str(C.FLAT))            # (no roofType at all: the faces still say flat)
 
+    @unittest.skipUnless(HAS_LXML, "reading a model needs lxml")
     def test_validate_leaves_the_models_shapeless_codes_be(self):
         from lxml import etree
         gable = [[(x, y, z + 6) for x, y, z in r] for r in gabled()]
