@@ -247,7 +247,7 @@ def decode(body):
             out = {"lat": z["lat"].astype(np.float64) / 1e6, "lon": z["lon"].astype(np.float64) / 1e6,
                    "code": z["code"].astype(np.int32), "height": z["height"].astype(np.float32) / 10.0,
                    "roof": z["roof"].astype(np.float32) / 10.0}
-            # the ridge's azimuth (whole degrees 0..179 from grid north, NO_RIDGE none). Every shard of a revision this
+            # the ridge's azimuth (whole degrees 0..179 from true north, NO_RIDGE none). Every shard of a revision this
             # code reads has it: one without it is not of that revision (KeyError: unreadable, none), never read as
             # roofs without a ridge (the review of PR #1577, 2026-12-01)
             r = z["ridge"].astype(np.float32)
@@ -306,7 +306,7 @@ class Records:
         return int(ii[np.argmax(self.height[ii])])
 
     def ridge_of(self, ii, i):
-        """The ridge (degrees 0..180 from grid north) record i gives the footprint its records ii stand in, or None:
+        """The ridge (degrees 0..180 from true north) record i gives the footprint its records ii stand in, or None:
         it has none, or another record's ridge there runs more than RIDGE_AGREE_DEG off it."""
         az = float(self.ridge[i])
         if not np.isfinite(az):
