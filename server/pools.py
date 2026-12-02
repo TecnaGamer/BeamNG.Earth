@@ -406,12 +406,30 @@ class RespawningPool:
 
     def _to_pool(self, fn, args, kwargs):
         """The job given to the executor (made again when broken): the executor's future."""
+        def to(pool):
+            try:
+                return runtimeprofiler.collector.submit(_shedding(pool.submit), self.name, fn, args, kwargs)
+            except BrokenProcessPool:
+                return runtimeprofiler.collector.submit(_shedding(self._renew(pool).submit), self.name, fn, args,
+                                                        kwargs)
         with self._lock:
             pool = self._pool
-        try:
-            return runtimeprofiler.collector.submit(_shedding(pool.submit), self.name, fn, args, kwargs)
-        except BrokenProcessPool:
-            return runtimeprofiler.collector.submit(_shedding(self._renew(pool).submit), self.name, fn, args, kwargs)
+        # (rotate / recycle may replace and shut down the executor between the look above and its submit: the job goes
+        # to the one in use then, "cannot schedule new futures after shutdown" only when this pool itself is shut down
+        # (the executor read is still the one in use). Bounded: one more try per replacement seen, 3 at most; Codex
+        # r248b P2)
+        for _ in range(3):
+            try:
+                return to(pool)
+            except BrokenProcessPool:
+                raise
+            except RuntimeError as e:
+                with self._lock:
+                    cur = self._pool
+                if cur is pool or "after shutdown" not in str(e):
+                    raise
+                pool = cur
+        return to(pool)
 
     def _route(self, fn, args, kwargs):
         """A job handed over: to tasks_per_child's queue or the executor. Its future."""
@@ -483,24 +501,31 @@ class RespawningPool:
     def _gate_loop(self):
         while True:
             try:
-                self._gate_wait()
+                if not self._gate_wait():
+                    return              # (closed, nothing held: nothing can be held any more; Codex r248b P2)
                 self._dispatch_one()
-            except Exception as e:      # (never let the gate's thread die)
+            except Exception as e:      # (never let the gate's thread die while it has work)
                 log.warning("%s gate: %s: %s", self.name, type(e).__name__, e)
                 time.sleep(1.0)
 
     def _gate_wait(self):
         """Until a held job may be handed over (budget.OVER_LIMIT and the handed jobs' ages looked at every
-        GATE_POLL_S while jobs wait)."""
+        GATE_POLL_S while jobs wait): True; False once the pool is closed with nothing held (_close_gate notifies)."""
         with self._gate_cv:
             while not (self._held and self._open(time.monotonic())):
+                if self._closing and not self._held:
+                    return False
                 self._gate_cv.wait(timeout=GATE_POLL_S if self._held else None)
+            return True
 
     def _dispatch_one(self, force=False):
         """The first held job handed to the executor, when one may be (force: whatever the gate says: shutdown's).
         True when a job was taken out of _held. Taking it out and giving it to the executor are one step under
         _dispatch_lock, which shutdown holds too: stopping a pool (ElasticPool.stop_burst, shutdown) between the two
-        left the job with "cannot schedule new futures after shutdown" (Codex r248a)."""
+        left the job with "cannot schedule new futures after shutdown" (Codex r248a). No future's callbacks run under
+        _dispatch_lock (a failed handoff's exception is set after it is released: a callback may shut the pool down,
+        Codex r248b P2); under it only _gate_cv and the executor's submit (self._lock), which never take it."""
+        failed = None
         with self._dispatch_lock:
             with self._gate_cv:
                 while True:
@@ -515,8 +540,10 @@ class RespawningPool:
                 inner = self._route(fn, args, kwargs)
             except BaseException as e:
                 self._unhand(token)
-                outer.set_exception(e)
-                return True
+                failed = e
+        if failed is not None:
+            outer.set_exception(failed)
+            return True
         inner.add_done_callback(lambda _f, t=token: self._unhand(t))
         inner.add_done_callback(lambda f, o=outer: _relay(f, o))
         return True

@@ -225,6 +225,68 @@ class HungDumpTest(unittest.TestCase):
         self.assertIn("None", r.stdout)                 # (and the job ran to its end: not stopped)
 
 
+class GateLifecycleTest(unittest.TestCase):
+    """Codex r248b P2: the executor replaced (rotate) between a submit's look at it and the submit; a failed handoff's
+    callback re-entering shutdown under _dispatch_lock; the gate's thread left waiting for good once closed."""
+
+    def setUp(self):
+        import budget
+        saved = getattr(budget, "OVER_LIMIT", False), getattr(budget, "GATE_RELAXED", False)
+
+        def restore():
+            budget.OVER_LIMIT, budget.GATE_RELAXED = saved
+        self.addCleanup(restore)
+        budget.OVER_LIMIT, budget.GATE_RELAXED = True, False
+
+    def _held(self):
+        """A gated pool whose one slot is taken (a job handed over just now, a count only) and a job held at its gate."""
+        import time
+        p = pools.RespawningPool("test", 1, mp_context=SPAWN, over_limit_gate=True)
+        self.addCleanup(p.shutdown, wait=False, cancel_futures=True)
+        with p._gate_cv:
+            p._hand(time.monotonic())
+        fut = p.submit(abs, -1)
+        self.assertEqual(len(p._held), 1)
+        return p, fut
+
+    def test_a_submit_racing_a_rotation_reaches_the_new_executor(self):
+        p = pools.RespawningPool("test", 1, mp_context=SPAWN)
+        self.addCleanup(p.shutdown)
+        old = p._pool
+        real = old.submit
+
+        def racing(*a, **k):                # (rotate() between _to_pool's look at the executor and its submit)
+            old.submit = real
+            self.assertTrue(p.rotate("test"))
+            return real(*a, **k)
+        old.submit = racing
+        self.assertEqual(p.submit(abs, -3).result(timeout=60), 3, "no 'cannot schedule new futures after shutdown'")
+        self.assertIsNot(p._pool, old)
+
+    def test_a_failed_handoffs_callback_may_shut_the_pool_down(self):
+        import threading
+        p, fut = self._held()
+
+        def boom(*_a):
+            raise RuntimeError("no executor")
+        p._route = boom
+        fut.add_done_callback(lambda _f: p.shutdown(wait=False))
+        t = threading.Thread(target=p._dispatch_one, kwargs={"force": True}, daemon=True)
+        t.start()
+        t.join(10)
+        self.assertFalse(t.is_alive(), "the callback's shutdown waited for the _dispatch_lock its own thread held")
+        self.assertIsInstance(fut.exception(timeout=0), RuntimeError)
+
+    def test_the_gate_thread_ends_once_closed(self):
+        p, fut = self._held()
+        th = p._gate_thread
+        self.assertTrue(th.is_alive())
+        p.shutdown(wait=False, cancel_futures=True)
+        self.assertTrue(fut.cancelled())
+        th.join(10)
+        self.assertFalse(th.is_alive(), "nothing can be held any more: the thread ends")
+
+
 class ElasticPoolTest(unittest.TestCase):
     """pools.ElasticPool: the far-tile processes past the driving ones only while a burst uses them (GitHub #1114: 22
     server processes in 1.9.x, every far-tile process kept for the session from the first loading boost on)."""
