@@ -220,7 +220,8 @@ class PlayerSettingsTest(unittest.TestCase):
         with open(os.path.join(mod, "ui", "ui-vue", "mods", "beamngEarth", "earthSettingsStore.js"),
                   encoding="utf-8") as f:
             page = f.read()
-        for key, want in (("serverCores", ("auto",) + cpupin.CORE_CHOICES), ("serverPriority", cpupin.PRIORITIES)):
+        for key, want in (("serverCores", ("auto",) + cpupin.CORE_CHOICES), ("serverPriority", cpupin.PRIORITIES),
+                          ("serverCoreClass", cpupin.CORE_CLASSES)):
             with self.subTest(key=key):
                 m = re.search(key + r" = \{ kind = 'enum', default = '(\w+)', values = \{ ([^}]*) \}", lua)
                 self.assertIsNotNone(m, "the mod's setting")
@@ -229,6 +230,27 @@ class PlayerSettingsTest(unittest.TestCase):
                 row = re.search(r'\{ id: "' + key + r'".*?options: \[([^\]]*)\]', page, re.S)
                 self.assertIsNotNone(row, "the page's row")
                 self.assertEqual(tuple(re.findall(r'value: "(\w+)"', row.group(1))), want)
+
+    def test_core_class_setting(self):
+        # tq256: the page's "World server CPU core type" reaches split as BNGE_SERVER_CORE_CLASS, unless set by hand
+        self.assertEqual(cpupin.player_settings(self.write({"serverCoreClass": "performance"})),
+                         {"core_class": "performance"})
+        for v in ("auto", "turbo", None, 3):
+            with self.subTest(v=v):
+                self.assertEqual(cpupin.player_settings(self.write({"serverCoreClass": v})), {}, "auto: the default")
+        env = {}
+        self.assertEqual(cpupin.apply_player_settings(self.write({"serverCoreClass": "efficiency"}), 10, 10, env),
+                         (10, ["efficiency cores first"]))
+        self.assertEqual(env, {cpupin.CORE_CLASS_ENV: "efficiency"})
+        env = {cpupin.CORE_CLASS_ENV: "auto"}
+        cpupin.apply_player_settings(self.write({"serverCoreClass": "efficiency"}), 10, 10, env)
+        self.assertEqual(env, {cpupin.CORE_CLASS_ENV: "auto"}, "set by hand: it wins")
+        import srvrestart
+        self.assertIn("serverCoreClass", srvrestart.SERVER_KEYS)
+        self.assertEqual(srvrestart.view({"serverCoreClass": "performance"})["serverCoreClass"], "performance")
+        self.assertEqual(srvrestart.view({"serverCoreClass": "x"})["serverCoreClass"], "auto")
+        import blockcache
+        self.assertIn(cpupin.CORE_CLASS_ENV, blockcache._ENV_IGNORED, "scheduling only: in no block's key")
 
     def test_3dmr_models_switch(self):
         # the page's "3D models from 3dmr.eu" (settings.lua models3dmr, on by default): off reaches the worker

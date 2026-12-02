@@ -13872,6 +13872,7 @@ def run(ap, args):
             os.environ.setdefault("BNGE_USER_DIR", os.path.abspath(args.user_dir))
         # (set by hand, so the page's value cannot change them: the restart button leaves them out, srvrestart.py)
         hand = [k for k, on in (("serverCores", os.environ.get("BNGE_SERVER_CORES")),
+                                ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),
                                 ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE)) if on]
         args.nice, chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE)    # the cores' split below
         if chosen:

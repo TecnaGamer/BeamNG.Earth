@@ -38,7 +38,7 @@ CHILD_JOIN_S = 5.0                      # s each worker process gets to end afte
 # The settings whose start-time values the server reports: those a supervisor applies (put in the environment before
 # the server starts) and those the server applies itself at its start (cpupin.apply_player_settings)
 SUPERVISOR_KEYS = ("groundGrid", "groundSource")     # (+ every experimental.IDS)
-SERVER_KEYS = ("serverCores", "serverPriority", "models3dmr")
+SERVER_KEYS = ("serverCores", "serverCoreClass", "serverPriority", "models3dmr")
 GROUND_ENV = "BNGE_GROUND_SQUARE"       # (heightmap.ground_square)
 # The Graphics page's Ground (the user, 2026-11-27: "Also I want to make generated ground default"): "generated" (the
 # default: nothing in the environment, genground.ON) or "photos" (GEN_GROUND_ENV=off: the 1 m aerial photos as before).
@@ -64,6 +64,8 @@ def view(settings, environ=None):
     out["groundSource"] = ground_source(d)
     cores = str(d.get("serverCores", "auto"))
     out["serverCores"] = cores if cores in cpupin.CORE_CHOICES else "auto"
+    core_class = str(d.get("serverCoreClass", "auto"))
+    out["serverCoreClass"] = core_class if core_class in cpupin.CORE_CLASSES else "auto"
     out["serverPriority"] = "normal" if str(d.get("serverPriority", "low")) == "normal" else "low"
     out["models3dmr"] = d.get("models3dmr") is not False
     try:

@@ -357,6 +357,7 @@ def core_capacities(cores, read=None, win=None, win_records=None):
 MOD_SETTINGS = ("settings", "beamngEarth.json")
 LIGHT_GROUND_PRESETS = ("low", "medium")   # the mod's quality presets whose groundGrid is "2" (settings.lua PRESETS)
 CORE_CHOICES = ("1", "2", "3", "4", "6", "8")
+# (the settings page's "World server CPU core type", serverCoreClass: CORE_CLASSES below, "auto" the default)
 PRIORITIES = ("low", "normal")
 
 
@@ -381,6 +382,9 @@ def player_settings(user_dir):
         out["cores"] = int(cores)
     if str(d.get("serverPriority", "low")) == "normal":
         out["priority"] = "normal"
+    core_class = str(d.get("serverCoreClass", "auto"))     # (the page's "World server CPU core type", tq256)
+    if core_class in CORE_CLASSES[1:]:
+        out["core_class"] = core_class
     if d.get("teleportPriority") is True:
         out["teleport_full"] = True
     if d.get("telemetry") is False:                 # (the settings page's Anonymous usage statistics: telemetry.py)
@@ -418,7 +422,7 @@ def player_settings(user_dir):
 
 def apply_player_settings(user_dir, nice, default_nice, environ=None):
     """The settings page's choices (player_settings) applied where the player set nothing by hand: the cores as
-    BNGE_SERVER_CORES in environ (default os.environ; split reads it), "normal" priority as niceness 0 when nice is
+    BNGE_SERVER_CORES in environ (default os.environ; split reads it), the core type as BNGE_SERVER_CORE_CLASS, "normal" priority as niceness 0 when nice is
     still default_nice (a --nice given wins), the 3dmr.eu models off as BNE_3DMR=off (threedmr.enabled). Returns (the
     niceness to use, [what changed] for the log)."""
     environ = os.environ if environ is None else environ
@@ -426,6 +430,9 @@ def apply_player_settings(user_dir, nice, default_nice, environ=None):
     if chosen.get("cores") and not environ.get("BNGE_SERVER_CORES"):
         environ["BNGE_SERVER_CORES"] = str(chosen["cores"])
         notes.append(f"{chosen['cores']} cores")
+    if chosen.get("core_class") and not environ.get(CORE_CLASS_ENV):
+        environ[CORE_CLASS_ENV] = chosen["core_class"]     # (split reads it: only where the cores are of two classes)
+        notes.append(f"{chosen['core_class']} cores first")
     if chosen.get("priority") == "normal" and nice == default_nice:
         nice = 0
         notes.append("normal priority")
