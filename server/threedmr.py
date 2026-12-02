@@ -59,7 +59,7 @@ TAG_KEY = "3dmr"
 API_URL = "https://3dmr.eu/api/model/{}"
 SEARCH_URL = "https://3dmr.eu/api/search/{lat:.6f}/{lon:.6f}/{range_m}"
 INFO_URL = "https://3dmr.eu/api/info/{id}"
-FEATURE_VERSION = 31  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
+FEATURE_VERSION = 32  # what a baked model is made of: in the roads revisit-cache key and the model bridges' cached
 # decks (bridge_<id>_v<n>.json); bumped whenever a model is baked differently (the sections, the OSM yaw, the bridge
 # deck, the one-sided materials) or a tile with a model bridge is built differently round it (28: model_position's
 # new order - a tagged OSM way's own centroid, then buildings._custom_tile_entries' nearest-footprint level - can
@@ -1443,6 +1443,7 @@ BRIDGE_APPROACH_GRADE_MAX = 0.18
 BRIDGE_APPROACH_GAP_MAX_M = 6.0
 BRIDGE_APPROACH_MAX_M = 64.0
 BRIDGE_APPROACH_DECK_BLEND_M = 12.0
+BRIDGE_APPROACH_DRAW_CLEAR_M = 0.04  # leave the imported asphalt visible where the overlay is nearly coplanar
 BRIDGE_SLAB_M = 0.5  # m thick, the collision slab (closed: its top faces up whatever side the engine collides)
 BRIDGE_SLAB_VERTS_MAX = 60000  # Torque's 16-bit index buffer: coarser across the bridge over this
 BRIDGE_REACH_M = 2000.0  # m from a tile a bridge model's centre may stand and its deck still reach into it
@@ -1817,8 +1818,11 @@ def _fit_bridge_approach(X, Y, V, z, ok, end, inside, inward, min_steps, du, app
         fitted[ix] = material_ids[nearest[selected]]
         if inner_steps and np.any(rise[selected] > 0.):
             lifted = selected[rise[selected] > 0.]
-            z[np.ix_(inner, columns[lifted])] = blend[:, lifted]
-            fitted[np.ix_(inner, cols)] = material_ids[nearest[selected]]
+            lifted_ix = np.ix_(inner[1:], columns[lifted])
+            lifted_z = blend[1:, lifted]
+            draws = lifted_z - z[lifted_ix] >= BRIDGE_APPROACH_DRAW_CLEAR_M
+            z[lifted_ix] = lifted_z
+            fitted[lifted_ix] = np.where(draws, material_ids[nearest[lifted]], -1)
     return fitted
 
 
