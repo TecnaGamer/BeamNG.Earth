@@ -263,6 +263,23 @@ class AllCachesTest(CacheFixture, unittest.TestCase):
         self.assertEqual(skypatch.graphics_api(self.user, "vk"), "Vulkan (--gfx)")
         self.assertEqual(skypatch.graphics_api(None), "unknown")
 
+    def test_renderer_line_parse_is_linear(self):
+        """Codex r249b P2: a malformed long line of repeated device prefixes is parsed in linear time (the regex
+        rescanned the rest of the line for each prefix: seconds on the launcher's start path)."""
+        import time
+        p = b"Attempting to create GFX device 0: ("
+        with open(os.path.join(self.user, "beamng.log"), "wb") as fh:
+            fh.write((p * ((128 << 10) // len(p))) + b"\n")
+        t = time.monotonic()
+        self.assertEqual(skypatch.graphics_api(self.user), "unknown")
+        self.assertLess(time.monotonic() - t, 0.5)
+        lines = [b"Attempting to create GFX device 0: AMD Radeon (TM) (Vulkan) [x]",       # (the last group wins)
+                 b"x Attempting to create GFX device 12: NVIDIA (RTX) 3060 (D3D12)\r",      # (at the line end)
+                 b"Attempting to create GFX device 1: Intel (DirectX 11)   [out]",
+                 b"Attempting to create GFX device 1: bad (too long a name for it here) [x]",
+                 b"Attempting to create GFX device x: bad (Vulkan) [x]"]
+        self.assertEqual([skypatch._gfx_device(x) for x in lines], [b"Vulkan", b"D3D12", b"DirectX 11", None, None])
+
     def test_user_dir_key_is_case_blind_on_windows(self):
         import ntpath
         self.assertEqual(skypatch._norm_dir("C:\\Users\\A\\BeamNG\\", ntpath),

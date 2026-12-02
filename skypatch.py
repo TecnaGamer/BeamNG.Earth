@@ -296,7 +296,6 @@ API_NAMES = {"dx11": "DirectX 11", "dx12": "D3D12", "vk": "Vulkan"}
 def graphics_api(user_dir, gfx=""):
     """The renderer for the diagnostics line: the launcher's --gfx, else the device the game's last log created, or
     'unknown' (nothing sent anywhere)."""
-    import re
     if gfx:
         return f"{API_NAMES.get(gfx, gfx)} (--gfx)"
     try:
@@ -305,9 +304,48 @@ def graphics_api(user_dir, gfx=""):
         return "unknown"
     found = []
     for text in (got or ()):                # (its first MiB and its last: the newest device line wins)
-        found += re.findall(rb"Attempting to create GFX device \d+: [^\r\n]*?\(([A-Za-z0-9 ]{1,20})\)\s*(?:\[|$)",
-                            text, re.M)
+        for line in text.split(b"\n"):
+            name = _gfx_device(line)
+            if name:
+                found.append(name)
     return f"{found[-1].decode('ascii', 'replace')} (last run)" if found else "unknown"
+
+
+_GFX_PREFIX = b"Attempting to create GFX device "
+_GFX_NAME = frozenset(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 ")
+
+
+def _gfx_device(line):
+    """The renderer in one log line ('... GFX device 0: NVIDIA GeForce RTX 3060 (D3D12) [with output ...]'): the
+    first '(' 1-20 letters, digits or spaces ')' after the first 'device N: ' that is followed by '[' or the line's
+    end, or None. Linear in the line (Codex r249b: the regex this replaces rescanned the rest of a malformed line
+    once per repeated prefix); every '(' is looked at once, its name at most 21 bytes on."""
+    line = line.rstrip(b"\r")
+    n = len(line)
+    i = line.find(_GFX_PREFIX)
+    while i >= 0:
+        j = i + len(_GFX_PREFIX)
+        k = j
+        while k < n and 48 <= line[k] <= 57:
+            k += 1
+        if k > j and line[k:k + 2] == b": ":
+            break
+        i = line.find(_GFX_PREFIX, j)
+    else:
+        return None
+    p = line.find(b"(", k + 2)
+    while p >= 0:
+        q = p + 1
+        while q < n and q - p <= 21 and line[q] in _GFX_NAME:
+            q += 1
+        if q < n and line[q] == 41 and 1 <= q - p - 1 <= 20:        # ')'
+            r = q + 1
+            while r < n and line[r] in b" \t\x0b\x0c":
+                r += 1
+            if r == n or line[r] == 91:                             # '[' or the line's end
+                return line[p + 1:q]
+        p = line.find(b"(", p + 1)
+    return None
 
 
 def cache_key(game_dir):
