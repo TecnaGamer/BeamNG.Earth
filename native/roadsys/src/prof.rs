@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 10;           // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig)
+pub const QP_FORMAT: u64 = 11;           // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig); 11 (tq255, Codex r252r P2): the landing's knot bounds whatever the centre's credit
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -513,6 +513,25 @@ fn landing_ramp(open: f64, floor: f64) -> f64 {
 /// only past what the grades reach from the section's held ends, ach_hi). (DIG_MAX, infinity) where
 /// the upper is not on a structure there, the lower is not on the ground, or no end is free. Pure: + - * / and
 /// comparisons; ground linear at the knots.
+/// (QP 10, R1) The lower road's ground knots i0..=i1 under the deck's face (within face_reach's dl of the crossing at
+/// ls) at a landing, each with its least height: its ground less the dig landing_dig credits at its own point (the
+/// upper's station over it); a knot credited the whole DIG_MAX is left to add_spans' own bound. Whatever the centre's
+/// credit (QP 11, Codex r252r P2: QP 10 bounded the knots only when the centre's was short, so a face knot in the
+/// landing beside a fully credited centre kept the generic 5 m the face floor did not credit). Pure: as landing_dig.
+fn landing_knot_bounds(net: &Net, g: &[Vec<f64>], h: &[f64], cont: &[(bool, bool)], up: usize, us: f64, lo: usize, ls: f64,
+                       floor: f64, i0: usize, i1: usize) -> Vec<(usize, f64)> {
+    let mut out = Vec::new();
+    let (_du, dl, c) = face_reach(net, up, us, lo, ls);
+    for i in i0..=i1 {
+        let s = (i as f64 * h[lo]).min(net.strokes[lo].len());
+        if absf(s - ls) > dl || net.strokes[lo].support_at(s).kind != SUP_GROUND { continue; }
+        let (d, _) = landing_dig(net, g, h, cont, up, us + (s - ls) * c, lo, s, floor);
+        if !(d < DIG_MAX) { continue; }
+        out.push((i, g[lo][i] - d));
+    }
+    out
+}
+
 fn landing_dig(net: &Net, g: &[Vec<f64>], h: &[f64], cont: &[(bool, bool)], up: usize, us: f64, lo: usize, ls: f64, floor: f64) -> (f64, f64) {
     let st = &net.strokes[up];
     let sup = st.support_at(us);
@@ -1362,19 +1381,10 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                             let gd = at_knots(&g[lo], h[lo], ls_) - dig;
                             if gd > lf { lf = gd; }
                             // (and the lower road's ground knots under the deck's face may dip only that far)
-                            if dig < DIG_MAX {
-                                let (_du, dl, c) = face_reach(net, up, us, lo, ls_);
-                                let (i0, i1) = (spl.i0, spl.i1);
-                                for i in i0..=i1 {
-                                    let s = (i as f64 * h[lo]).min(net.strokes[lo].len());
-                                    if absf(s - ls_) > dl || net.strokes[lo].support_at(s).kind != SUP_GROUND { continue; }
-                                    let (d, _) = landing_dig(net, &g, &h, &cont, up, us + (s - ls_) * c, lo, s, true_floor);
-                                    if !(d < DIG_MAX) { continue; }
-                                    let v = spl.base + i - spl.i0;
-                                    let b = g[lo][i] - d;
-                                    let e = dig_bounds.entry(v).or_insert(b);
-                                    if b > *e { *e = b; }
-                                }
+                            for (i, b) in landing_knot_bounds(net, &g, &h, &cont, up, us, lo, ls_, true_floor, spl.i0, spl.i1) {
+                                let v = spl.base + i - spl.i0;
+                                let e = dig_bounds.entry(v).or_insert(b);
+                                if b > *e { *e = b; }
                             }
                         }
                         lo_floor = lf;
@@ -1814,6 +1824,41 @@ mod tests {
         assert_eq!(dig_at(15.0, 0.0), 0.0);
         let mid = dig_at(40.0, 0.0);        // (open 4 m: part of the dig)
         assert!(mid > 0.0 && mid < DIG_MAX, "{mid}");
+    }
+
+    /// (QP 10, R1, Codex r252r P2) At a skewed crossing the face reaches nearer the deck's free end than the centre:
+    /// the centre credited the whole dig, a face knot only part of it, keeps its own tighter bound (690 bounded the
+    /// knots only when the centre's credit was short, so that knot could dig the generic 5 m the face floor did not
+    /// credit).
+    #[test]
+    fn a_face_knot_in_the_landing_is_bounded_though_the_centre_is_not() {
+        let (sx, cx) = (0.5, 0.8660254037844386);
+        let bounds_at = |x_end: f64| {
+            let place = crate::io::Place { segs: vec![seg("p", &[[-600.0 * sx, -600.0 * cx], [600.0 * sx, 600.0 * cx]], Some((300.0 / 1200.0, (600.0 + x_end) / 1200.0))),
+                                                     seg("q", &[[0.0, -600.0], [0.0, 600.0]], None)], ..Default::default() };
+            let net = crate::net::build(&place, &[0, 1]);
+            let (h, nk, _) = knot_points(&net, None);
+            let g: Vec<Vec<f64>> = nk.iter().map(|&m| vec![10.0; m]).collect();
+            let cont = struct_cont(&net);
+            let cr = net.crossings.iter().find(|c| !c.along).unwrap();
+            let (up, us, lo, ls) = if cr.upper == cr.a { (cr.a, cr.sa, cr.b, cr.sb) } else { (cr.b, cr.sb, cr.a, cr.sa) };
+            let centre = landing_dig(&net, &g, &h, &cont, up, us, lo, ls, cr.floor).0;
+            let got = landing_knot_bounds(&net, &g, &h, &cont, up, us, lo, ls, cr.floor, 0, nk[lo] - 1);
+            (centre, got)
+        };
+        let mut seen = false;
+        for k in 0..200 {
+            let x_end = 20.0 + k as f64;
+            let (centre, got) = bounds_at(x_end);
+            if centre == DIG_MAX && !got.is_empty() {
+                assert!(got.iter().all(|&(_, b)| b > 10.0 - DIG_MAX && b <= 10.0), "{x_end}: {got:?}");
+                seen = true;
+            }
+        }
+        // (and some deck end has the centre credited in full with a face knot short of it)
+        assert!(seen, "no deck end gave a face knot a tighter bound than its centre");
+        // (a deck end far off: every knot credited in full, no bound)
+        assert!(bounds_at(400.0).1.is_empty());
     }
 
     /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,
