@@ -1454,7 +1454,8 @@ local function step(anchor, player)
         local sent = sentVias or {}
         local ends = M.legEnds(r.legs, #r.points, #sent)
         for k, w in ipairs(sent) do w.vtx = ends[k] end
-        stopPrev = nil
+        -- (distances along the new plan: the old plan's progress is no hint there, a loop's other lap would win)
+        stopPrev, progressS = nil, nil
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
         autoForce = true
       else

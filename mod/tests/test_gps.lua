@@ -447,104 +447,276 @@ do
   G.clear()
   beamngEarth_core, getPlayerVehicle, beamngEarth_api = savedCore, savedGet, savedApi
 end
--- tq250: a stop picked off the road (in a field beside it) is passed where the planned route comes nearest it: OSRM
--- snaps the route to the road, and 40 m from the clicked spot was never reached, so the destination never arrived
+-- tq257 (Codex r250a/r250b): ONE rule passes a stop. Its place is the router's leg end, an index into the planned points
+-- (G.legEnds), bound to the waypoint objects sent with that plan; it is passed when the car's progress along the plan
+-- crosses it, on the line, at a speed it can drive (G.stopCrossed). Pure parts first, then a table of scenarios.
 do
-  local m = G.viaMarks({ { 0, 0 }, { 2, 0 } }, nil, { { lat = 1, lon = 0.002 } })
-  T.check(m[1] and m[1].i == 1 and math.abs(m[1].t - 0.5) < 1e-9, 'no legs: the nearest point of the line')
-  m = G.viaMarks({ { 0, 0 }, { 1, 0 }, { 1, 1 } }, nil, { { lat = 2, lon = 0.5 } })
-  T.check(m[1] and m[1].i == 2 and math.abs(m[1].t - 0.5) < 1e-9, 'the nearest of several segments')
-  m = G.viaMarks({ { 0, 0 }, { 1, 0 } }, nil, { { lat = -1, lon = 0 } })
-  T.check(m[1] and m[1].i == 1 and m[1].t == 0, 'before the start: the start')
-  T.check(next(G.viaMarks({ { 0, 0 } }, nil, { { lat = 1, lon = 1 } })) == nil and next(G.viaMarks(nil, nil, {})) == nil,
-    'no line: none')
-  -- out and back on one road (lat 0 -> 2 -> 0), a stop at lat 1: the legs say it is on the way back
-  m = G.viaMarks({ { 0, 0 }, { 2, 0 }, { 0, 0 } }, { { 3, 0 }, { 1, 0 } }, { { lat = 1, lon = 0 } })
-  T.check(m[1] and m[1].i == 2 and math.abs(m[1].t - 0.5) < 1e-6, 'legs: the way back, not the nearer pass out')
-  -- marks never go back; a stop passed while the plan came leaves its leg in front (the last #stops + 1 legs count)
-  m = G.viaMarks({ { 0, 0 }, { 2, 0 }, { 0, 0 } }, { { 1, 0 }, { 2, 0 }, { 1, 0 } }, { { lat = 1, lon = 0 } })
-  T.check(m[1] and m[1].i == 2 and math.abs(m[1].t - 0.5) < 1e-6, 'an extra leg in front: the later legs used')
-
-  local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
-  local check = G.CHECK_S
-  G.CHECK_S = 0
-  local answer = nil
-  beamngEarth_core = { requestRoute = function() return true end,
-    takeRoute = function() local r = answer; answer = nil return r end }
-  getPlayerVehicle = function() return nil end
-  local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }
-  G.clear()
-  T.check(G.setRoute({ { lat = 1, lon = 0.2, name = 'Field' }, { lat = 2, lon = 0, name = 'End' } }), 'route set')
-  G.update(anchor, { x = 0, y = 0, lat = 0, lon = 0 })
-  answer = { points = { { 0, 0 }, { 2, 0 } }, dist = 2000, dur = 100, legs = { { 1000, 50 }, { 1000, 50 } } }
-  G.update(anchor, { x = 0, y = 0, lat = 0, lon = 0 })
-  T.check(G.route() and #G.status().waypoints == 1, 'planned, the stop ahead')
-  G.update(anchor, { x = 0, y = 995, lat = 0.995, lon = 0 })
-  T.check(G.status().waypoints == nil, 'passed on the road beside it (200 m from the clicked spot)')
-  G.clear()
-  G.CHECK_S = check
-  beamngEarth_core, getPlayerVehicle = savedCore, savedGet
+  local e = G.legEnds({ { 1, 1, 3 }, { 1, 1, 7 }, { 1, 1, 9 } }, 10, 2)
+  T.check(e[1] == 4 and e[2] == 8, 'legEnds: 0-based leg ends as 1-based vertices')
+  T.check(next(G.legEnds({ { 1, 1, 3 }, { 1, 1, 9 } }, 10, 2)) == nil, 'legEnds: legs not one more than the stops sent: none')
+  T.check(next(G.legEnds(nil, 10, 0)) == nil and next(G.legEnds({ { 1, 1 } }, 10, 1)) == nil, 'legEnds: no legs: none')
+  e = G.legEnds({ { 1, 1, 7 }, { 1, 1, 3 }, { 1, 1, 9 } }, 10, 2)
+  T.check(e[1] == 8 and e[2] == nil, 'legEnds: a leg end going back: a gap')
+  e = G.legEnds({ { 1, 1, 2.5 }, { 1, 1, 10 }, { 1, 1, 9 } }, 10, 2)
+  T.check(e[1] == nil and e[2] == nil, 'legEnds: a fraction or past the last point: a gap')
+  e = G.legEnds({ { 1, 1, -1 }, { 1, 1, 'x' }, { 1, 1, 9 } }, 10, 2)
+  T.check(e[1] == nil and e[2] == nil, 'legEnds: negative or not a number: a gap')
+  local function c(s0, off0, s1, off1, dt, v, carry)
+    return G.stopCrossed({ s = s0, off = off0, at = 0, speed = v, carry = carry }, { s = s1, off = off1, at = dt, speed = v },
+      1000)
+  end
+  T.check(c(990, 0, 1010, 0, 1, 20), 'stopCrossed: across the mark on the line')
+  T.check(c(980, 0, 1000, 0, 1, 20), 'stopCrossed: to the mark')
+  T.check(c(1020, 0, 1025, 0, 1, 5) and not c(1031, 0, 1040, 0, 1, 9), 'stopCrossed: from at most STOP_BACK_M past it')
+  T.check(not c(950, 0, 990, 0, 1, 40), 'stopCrossed: still before it')
+  T.check(not c(990, 31, 1010, 0, 1, 20) and not c(990, 0, 1010, 31, 1, 20), 'stopCrossed: off the line at either check')
+  T.check(not c(10, 0, 1600, 0, 1, 20), 'stopCrossed: a teleport over it')
+  T.check(c(800, 0, 1180, 0, 1, 223), 'stopCrossed: 223 m/s within 60 + 1.5 v dt')
+  T.check(not c(800, 0, 1180, 0, 30, 0), 'stopCrossed: standing still for long is no licence to jump')
+  T.check(not c(800, 0, 1180, 0, 30, 20) and c(800, 0, 1180, 0, 30, 20, 300),
+    'stopCrossed: time counted at most STOP_DT_MAX_S; the recovery carry allowed')
+  T.check(not G.stopCrossed(nil, { s = 1, off = 0, at = 0 }, 0) and not G.stopCrossed({ s = 0, off = 0, at = 0 },
+    { s = 1, off = 0, at = 1 }, nil), 'stopCrossed: no check before or no mark: not passed')
 end
--- tq255 (Codex r250a P1): a stop is passed where the car crosses the router's leg boundary along the route, not when it
--- happens to be sampled inside a 40 m circle round the clicked spot; an earlier leg passing near the stop does not
--- count; a stop jumped over (teleport) is routed back to.
 do
   local K = 111320          -- (a true-scale anchor at the equator: metres)
   local function ll(x, y) return { y / K, x / K } end
-  local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
-  local check, reroute = G.CHECK_S, G.REROUTE_S
-  G.CHECK_S, G.REROUTE_S = 0, 0
-  local answer, sent = nil, 0
-  beamngEarth_core = { requestRoute = function() sent = sent + 1 return true end,
+  local function pt(x, y, name) return { lat = y / K, lon = x / K, name = name } end
+  -- points every ~10 m along corners {{x, y}...}; at[k]: corner k's index (0-based, as the server sends it)
+  local function polyline(cs)
+    local pts, at = { ll(cs[1][1], cs[1][2]) }, { 0 }
+    for k = 2, #cs do
+      local a, b = cs[k - 1], cs[k]
+      local n = math.max(1, math.floor(math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2) / 10 + 0.5))
+      for j = 1, n do pts[#pts + 1] = ll(a[1] + (b[1] - a[1]) * j / n, a[2] + (b[2] - a[2]) * j / n) end
+      at[k] = #pts - 1
+    end
+    return pts, at
+  end
+  -- where along corners cs a car is after s metres
+  local function along(cs, s)
+    for k = 2, #cs do
+      local a, b = cs[k - 1], cs[k]
+      local L = math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2)
+      if s <= L then return a[1] + (b[1] - a[1]) * s / L, a[2] + (b[2] - a[2]) * s / L end
+      s = s - L
+    end
+    return cs[#cs][1], cs[#cs][2]
+  end
+  local function length(cs)
+    local L = 0
+    for k = 2, #cs do L = L + math.sqrt((cs[k][1] - cs[k - 1][1]) ^ 2 + (cs[k][2] - cs[k - 1][2]) ^ 2) end
+    return L
+  end
+
+  local saved = { rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle'), rawget(_G, 'beamngEarth_api'),
+    rawget(_G, 'beamngEarth_settings'), os.clock, G.REROUTE_S }
+  local clock, answer, requests, events, listener, avoid = 0, nil, {}, {}, nil, false
+  os.clock = function() return clock end
+  G.REROUTE_S = 0
+  beamngEarth_core = {
+    requestRoute = function(id, la0, lo0, la1, lo1, b, via, key)
+      requests[#requests + 1] = { x = lo0 * K, y = la0 * K, via = via, key = key }
+      return true
+    end,
     takeRoute = function() local r = answer; answer = nil return r end }
+  beamngEarth_api = { _event = function(ev, info)
+    events[#events + 1] = { ev, info }
+    if listener then listener(ev, info) end
+  end }
+  beamngEarth_settings = { get = function(k) return k == 'routeAvoidHighways' and avoid or nil end }
   getPlayerVehicle = function() return nil end
   local anchor = { geodeticToEnu = function(_, lat, lon) return lon * K, lat * K, 0 end }
-  local function at(x, y) G.update(anchor, { x = x, y = y, lat = y / K, lon = x / K }) end
-  local function plan(stops, points, legs)
-    G.clear()
-    T.check(G.setRoute(stops), 'route set')
-    at(0, 0)
-    answer = { points = points, dist = 1, dur = 100, legs = legs }
-    at(0, 0)
+  local lastX, lastY = nil, nil
+  -- one check a second (the GPS's CHECK_S), the car's velocity from the last check unless given
+  local function at(x, y, vx, vy)
+    clock = clock + 1
+    if not vx then vx, vy = lastX and x - lastX or 0, lastY and y - lastY or 0 end
+    lastX, lastY = x, y
+    local ok, err = pcall(G.update, anchor, { x = x, y = y, lat = y / K, lon = x / K, vx = vx, vy = vy })
+    T.check(ok, 'update without error: ' .. tostring(err))
   end
-  -- 39 m beside a straight road: the car is checked at 990 m and 1010 m, never inside the circle (an 18 m chord)
-  local sx, sy = 39, 1000
-  plan({ { lat = sy / K, lon = sx / K, name = 'Field' }, { lat = 2000 / K, lon = 0, name = 'End' } },
-    { ll(0, 0), ll(0, 2000) }, { { 1000, 50 }, { 1000, 50 } })
-  T.check(G.route() and #G.status().waypoints == 1, '39 m: planned, the stop ahead')
-  local rev = G.status().stopsRev
-  for y = 10, 1010, 20 do at(0, y) end
-  T.check(G.status() and G.status().waypoints == nil, '39 m beside the road: passed where the leg ends')
-  T.check(rev and G.status().stopsRev ~= rev, 'a stop passed: a new stops revision (the maps\' edits check it)')
-  at(0, 2000)
-  T.check(G.status() == nil, '39 m beside the road: the destination then arrives')
-  -- a loop: out north on x = 0, back south on x = 10 to the stop (10, 1000), on to the end (10, 0). Driving north
-  -- the car passes 10 m from the stop on leg 1; it is that leg 2 reaches it.
-  plan({ { lat = 1000 / K, lon = 10 / K, name = 'Back' }, { lat = 0, lon = 10 / K, name = 'End' } },
-    { ll(0, 0), ll(0, 2000), ll(10, 2000), ll(10, 1000), ll(10, 0) }, { { 3010, 150 }, { 1000, 50 } })
-  for y = 100, 1500, 100 do at(0, y) end
-  T.check(G.status() and #(G.status().waypoints or {}) == 1, 'loop: passing near the stop on leg 1 does not pass it')
-  at(0, 2000) at(10, 2000)
-  for y = 1900, 1100, -100 do at(10, y) end
-  T.check(#(G.status().waypoints or {}) == 1, 'loop: still ahead on leg 2 before it')
-  at(10, 1000)
-  T.check(G.status() and G.status().waypoints == nil, 'loop: passed on leg 2')
-  for y = 900, 0, -100 do at(10, y) end
-  T.check(G.status() == nil, 'loop: then arrived')
-  -- a long road (vertices every 2 m): a teleport from 10 m to 1600 m jumps over the stop at 1000 m; it is not passed,
-  -- and the GPS plans again (through it)
-  local pts = {}
-  for k = 0, 1000 do pts[#pts + 1] = ll(0, 2 * k) end
-  plan({ { lat = sy / K, lon = sx / K, name = 'Field' }, { lat = 2000 / K, lon = 0, name = 'End' } }, pts,
-    { { 1000, 50 }, { 1000, 50 } })
-  at(0, 10)
-  local before = sent
-  at(0, 1600)
-  T.check(#(G.status().waypoints or {}) == 1, 'teleported over the stop: not passed')
-  T.check(sent == before + 1, 'teleported over the stop: planned again')
+  -- drive along corners cs at v m/s from s0 to s1 (inclusive)
+  local function drive(cs, v, s0, s1)
+    s0, s1 = s0 or 0, s1 or length(cs)
+    local s = s0
+    while true do
+      at(along(cs, s))
+      if s >= s1 then break end
+      s = math.min(s1, s + v)
+    end
+  end
+  -- the route set (stops: {x, y, name}...; the last the destination), planned along corners with the stops at corners
+  -- stopAt[k]
+  local function plan(stops, cs, stopAt)
+    G.clear()
+    events, requests, lastX, lastY = {}, {}, nil, nil
+    local list = {}
+    for k, s in ipairs(stops) do list[k] = pt(s[1], s[2], s[3]) end
+    T.check(G.setRoute(list), 'route set')
+    at(cs[1][1], cs[1][2])
+    local pts, idx = polyline(cs)
+    local legs = {}
+    for k = 1, #stopAt do legs[k] = { 1, 1, idx[stopAt[k]] } end
+    legs[#legs + 1] = { 1, 1, #pts - 1 }
+    answer = { points = pts, dist = length(cs), dur = 100, legs = legs }
+    at(cs[1][1], cs[1][2])
+    T.check(G.route() ~= nil and #(G.status().waypoints or {}) == #stopAt, 'planned, the stops ahead')
+    return pts, idx
+  end
+  local function reached()
+    local out = {}
+    for _, ev in ipairs(events) do
+      if ev[1] == 'waypointReached' then out[#out + 1] = ev[2].name elseif ev[1] == 'routeArrived' then out[#out + 1] = '#' end
+    end
+    return table.concat(out, ',')
+  end
+
+  local straight = { { 0, 0 }, { 0, 1000 }, { 0, 2000 } }
+  -- a loop crossing itself at X = (0, 1000): north, east, south, west through X again, on south to the end
+  local loop = { { 0, 0 }, { 0, 1000 }, { 0, 2000 }, { 500, 2000 }, { 500, 1000 }, { 0, 1000 }, { -500, 1000 },
+    { -500, 0 } }
+  -- out and back on one road: the stop on the way back
+  local outback = { { 0, 0 }, { 0, 1000 }, { 0, 2000 }, { 0, 1000 }, { 0, 500 } }
+  local shapes = {
+    { name = 'straight, the stop 39 m off the road', cs = straight, stops = { { 39, 1000, 'A' }, { 0, 2000, 'D' } },
+      at = { 2 } },
+    { name = 'loop, the stop on the second pass', cs = loop, stops = { { 0, 1000, 'A' }, { -500, 0, 'D' } }, at = { 6 },
+      notBefore = 3000 },
+    { name = 'out and back, the stop on the way back', cs = outback, stops = { { 0, 1000, 'A' }, { 0, 500, 'D' } },
+      at = { 4 }, notBefore = 2500 },
+    { name = 'two stops', cs = { { 0, 0 }, { 0, 800 }, { 0, 1600 }, { 0, 2400 } },
+      stops = { { 0, 800, 'A' }, { 0, 1600, 'B' }, { 0, 2400, 'D' } }, at = { 2, 3 } },
+  }
+  for _, sh in ipairs(shapes) do
+    for _, v in ipairs({ 20, 223 }) do
+      local tag = sh.name .. ' at ' .. v .. ' m/s: '
+      plan(sh.stops, sh.cs, sh.at)
+      if sh.notBefore then
+        drive(sh.cs, v, 0, sh.notBefore)
+        T.check(reached() == '', tag .. 'not passed on the earlier pass through its place')
+        drive(sh.cs, v, sh.notBefore)
+      else
+        drive(sh.cs, v)
+      end
+      local want = {}
+      for k = 1, #sh.at do want[k] = sh.stops[k][3] end
+      want[#want + 1] = '#'
+      T.check(reached() == table.concat(want, ','), tag .. 'each passed once in order, then arrived (' .. reached() .. ')')
+      T.check(#requests == 1, tag .. 'no plan asked again (' .. #requests .. ')')
+    end
+  end
+
+  -- a road beside the route (40, 80, 120 m): the stop is never passed from it; past it, the GPS plans back to it
+  for _, d in ipairs({ 40, 80, 120 }) do
+    plan({ { 0, 1000, 'A' }, { 0, 2000, 'D' } }, straight, { 2 })
+    local early = #requests
+    drive({ { d, 0 }, { d, 1040 } }, 20)
+    T.check(reached() == '' and (d >= 120 or #requests == early), 'parallel ' .. d .. ' m: not passed, no plan before it')
+    drive({ { d, 1040 }, { d, 1200 } }, 20)
+    local r = requests[#requests]
+    T.check(reached() == '' and #requests > early and r.y > 1060 and r.via and #r.via == 1
+      and math.abs(r.via[1][1] * K - 1000) < 1e-6, 'parallel ' .. d .. ' m: past it, planned back through it')
+  end
+
+  -- a teleport over the stop: not passed, planned again from there; the new plan's leg end then passes it
+  local function teleportOver()
+    plan({ { 0, 1000, 'A' }, { 0, 2000, 'D' } }, straight, { 2 })
+    drive(straight, 20, 0, 100)
+    local n = #requests
+    at(0, 1600, 0, 0)
+    T.check(reached() == '' and #requests == n + 1 and #requests[#requests].via == 1, 'teleport over it: not passed, '
+      .. 'planned again through it')
+  end
+  teleportOver()
+  local back = { { 0, 1600 }, { 0, 1700 }, { -20, 1700 }, { -20, 1000 }, { 0, 1000 }, { 0, 2000 } }
+  local bpts, bidx = polyline(back)
+  answer = { points = bpts, dist = length(back), dur = 100, legs = { { 1, 1, bidx[5] }, { 1, 1, #bpts - 1 } } }
+  drive(back, 20)
+  T.check(reached() == 'A,#', 'teleport, then the plan back: passed once, then arrived (' .. reached() .. ')')
+
+  -- a failed re-plan keeps the old plan: driven back to the stop on it, it is passed once
+  teleportOver()
+  answer = { error = 'no route' }
+  drive({ { 0, 1600 }, { 0, 1005 } }, 20)
+  T.check(reached() == 'A', 'failed re-plan, driven back to it: passed once (' .. reached() .. ')')
+  drive({ { 0, 1000 }, { 0, 2000 } }, 20)
+  T.check(reached() == 'A,#', 'failed re-plan: then arrived, the stop not again (' .. reached() .. ')')
+
+  -- a listener on waypointReached replaces the route or clears it: no error, and its state stays
+  plan({ { 0, 1000, 'A' }, { 0, 2000, 'D' } }, straight, { 2 })
+  listener = function(ev)
+    if ev == 'waypointReached' then
+      T.check(G.setRoute({ pt(500, 500, 'C'), pt(900, 900, 'E') }), 'listener: setRoute from the event')
+    end
+  end
+  drive(straight, 20, 0, 1100)
+  listener = nil
+  local st = G.status()
+  T.check(reached() == 'A' and st and st.name == 'E' and st.waypoints and st.waypoints[1].name == 'C',
+    'listener replaced the route: the new one stays')
+  at(0, 1120)
+  T.check(#requests >= 2 and requests[#requests].via and math.abs(requests[#requests].via[1][2] * K - 500) < 1e-6,
+    'listener replaced the route: planned through its stop')
+  plan({ { 0, 1000, 'A' }, { 0, 2000, 'D' } }, straight, { 2 })
+  listener = function(ev) if ev == 'waypointReached' then G.clear() end end
+  drive(straight, 20, 0, 1100)
+  listener = nil
+  T.check(reached() == 'A' and G.status() == nil, 'listener cleared the route: cleared, no error')
+  -- ... and on routeArrived (fired after the GPS cleared): its new route stays
+  plan({ { 0, 1000, 'A' }, { 0, 2000, 'D' } }, straight, { 2 })
+  listener = function(ev) if ev == 'routeArrived' then G.setDestination(0, 500 / K, 'next') end end
+  drive(straight, 20)
+  listener = nil
+  T.check(reached() == 'A,#' and G.status() and G.status().name == 'next', 'routeArrived listener: its new destination stays')
+
+  -- two stops passed between two checks: both, in order, in that one update
+  plan({ { 0, 1000, 'A' }, { 0, 1010, 'B' }, { 0, 2000, 'D' } }, { { 0, 0 }, { 0, 1000 }, { 0, 1010 }, { 0, 2000 } },
+    { 2, 3 })
+  drive(straight, 40, 30, 990)
+  T.check(reached() == '', 'two stops 10 m apart: not yet')
+  at(0, 1030)
+  T.check(reached() == 'A,B', 'two stops 10 m apart: both passed in one check, in order (' .. reached() .. ')')
+
+  -- a plan in flight while stop 1 passes: stop 2 takes ITS leg end from the plan (bound to the objects sent), not stop
+  -- 1's; asked at y = 900 (the setting changed), answered at y = 1100
+  local cs3 = { { 0, 0 }, { 0, 1000 }, { 0, 1500 }, { 0, 2000 } }
+  plan({ { 0, 1000, 'A' }, { 0, 1500, 'B' }, { 0, 2000, 'D' } }, cs3, { 2, 3 })
+  drive(cs3, 20, 0, 880)
+  avoid = true
+  at(0, 900)
+  T.check(#requests == 2 and #requests[2].via == 2, 'plan in flight: asked with both stops')
+  drive(cs3, 20, 920, 1100)
+  T.check(reached() == 'A', 'plan in flight: stop 1 passed on the old plan')
+  local fresh = { { 0, 900 }, { 0, 1000 }, { 0, 1500 }, { 0, 2000 } }
+  local fpts, fidx = polyline(fresh)
+  answer = { points = fpts, dist = length(fresh), dur = 100,
+    legs = { { 1, 1, fidx[2] }, { 1, 1, fidx[3] }, { 1, 1, #fpts - 1 } } }
+  drive(cs3, 20, 1120, 1480)
+  T.check(reached() == 'A' and #requests == 2, 'plan in flight: stop 2 not passed early, nothing asked again')
+  drive(cs3, 20, 1500, 1520)
+  T.check(reached() == 'A,B', 'plan in flight: stop 2 passed at its own leg end (' .. reached() .. ')')
+  drive(cs3, 20, 1540)
+  T.check(reached() == 'A,B,#' and #requests == 2, 'plan in flight: then arrived')
+  avoid = false
+
+  -- a new plan's distances start again: asked at y = 1000 (2000 m along the old plan), it goes out to the stop and back
+  -- through the car's place (1000 m along it); the old progress must not put the car on that later stretch
+  local old = { { 0, -1000 }, { 0, 1500 }, { 0, 600 } }
+  plan({ { 0, 1500, 'A' }, { 0, 600, 'D' } }, old, { 2 })
+  drive(old, 20, 0, 2000)
+  avoid = true
+  local re = { { 0, 1000 }, { 0, 1500 }, { 0, 600 } }
+  local rpts, ridx = polyline(re)
+  answer = { points = rpts, dist = length(re), dur = 100, legs = { { 1, 1, ridx[2] }, { 1, 1, #rpts - 1 } } }
+  drive(old, 20, 2020)
+  T.check(reached() == 'A,#' and #requests == 2, 'a new plan through the car\'s place twice: on its first stretch, the '
+    .. 'stop passed, arrived, nothing asked again (' .. reached() .. ', ' .. #requests .. ' requests)')
+  avoid = false
+
   G.clear()
-  G.CHECK_S, G.REROUTE_S = check, reroute
-  beamngEarth_core, getPlayerVehicle = savedCore, savedGet
+  beamngEarth_core, getPlayerVehicle, beamngEarth_api, beamngEarth_settings, os.clock, G.REROUTE_S =
+    saved[1], saved[2], saved[3], saved[4], saved[5], saved[6]
 end
 -- Maneuvers follow the accepted plan, survive a failed replan and disappear with a new destination.
 do
