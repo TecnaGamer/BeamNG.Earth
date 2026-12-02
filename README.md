@@ -415,7 +415,11 @@ You can help support development by reporting [issues](https://github.com/TecnaG
 - Offline play from the download cache (with a size cap and "clear cache").
 - Overlapping physics blocks reuse raw land-cover classifications in a bounded native cache. Updated source
   data invalidates them; terrain slopes, underwater materials and road surfaces are still computed afresh.
-- **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores, at most half) and its
+- **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores, at most half), the
+  **World server CPU core type** for CPUs with performance and efficiency cores (Intel 12th gen and newer; Auto:
+  every efficiency core plus one performance core, the game keeping at least four performance cores; Performance;
+  Efficiency first, the old split; `BNGE_SERVER_CORE_CLASS=auto|performance|efficiency`; CPUs whose cores are all
+  alike split as before) and its
   priority (Low: the game always comes first; Normal: the map loads faster on a busy CPU), from the next world server
   restart; and
   **Full priority loading**: when you join the world and after a teleport, the app builds the place on every CPU core
