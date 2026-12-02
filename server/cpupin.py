@@ -766,9 +766,11 @@ def pin_self(cpus):
     out = Applied()
     if not cpus or not (WIN or hasattr(os, "sched_setaffinity")):
         return out
-    _START["cpus"] = _affinity()      # (what the server inherited: the launcher's, a taskset's or start /affinity's)
+    _START["cpus"] = start = _affinity()   # (what the server inherited: the launcher's, a taskset's or start /affinity's)
     out.main, n, hand, failed = _apply("server", os.getpid(), cpus)
     out.add(n, hand, failed)
+    if not out.on and out.main != "hand" and start and start != frozenset(cpus):
+        _apply("server", os.getpid(), start)   # (no split then: the threads that took it back where they started)
     return out
 
 

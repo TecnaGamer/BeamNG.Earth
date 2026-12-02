@@ -1048,6 +1048,22 @@ class HandSetAffinityTest(unittest.TestCase):
         self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.SERVER, self.SERVER))
         self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER)})
 
+    def test_pin_self_refused_leaves_no_half_split(self):
+        # (tq257 own pass: earthd splits nothing when pin_self is not wholly on; the threads that took the server's set
+        # go back where they started, or the server would run squeezed beside a game on every core)
+        self.threads[self.ME] = [self.ME, 990010]
+        self.aff[990010] = self.ALL
+        self.refuse.add(990010)
+        r = cpupin.pin_self(self.SERVER)
+        self.assertEqual((r.main, r.on), ("partial", False))
+        self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.ALL, self.ALL))
+        self.new_process()
+        self.refuse = {self.ME}
+        self.aff[990010] = self.ALL
+        r = cpupin.pin_self(self.SERVER)
+        self.assertEqual((r.main, r.on), ("failed", False))
+        self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.ALL, self.ALL))
+
     def test_another_thread_refused_and_the_boost_rolls_back(self):
         # r256b P1: a squeeze half in force (some threads lent, one not) with nothing recorded to end it
         self.threads[self.ME] = [self.ME, 990010]
