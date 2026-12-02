@@ -56,6 +56,50 @@ def unpatched(text):
     return text.replace(NEW, OLD) if text.count(NEW) == 2 else None
 
 
+READ_MAX = 16 << 20                 # a shader or the marker over this is not read (they are KB)
+
+
+def _read_regular(path, limit, tail=0):
+    """(head, tail): up to `limit` bytes from the start of a regular file and, with tail, up to `tail` bytes from
+    its end past the head; None for anything but a regular file. Never blocks on a FIFO (opened O_NONBLOCK, then
+    fstat; Windows has no FIFOs in the file system, a stat first), never reads without a bound. OSError raised."""
+    if os.name == "nt" and not stat.S_ISREG(os.stat(path).st_mode):
+        return None
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return None
+
+        def read(n):
+            out = b""
+            while len(out) < n:
+                b = os.read(fd, min(n - len(out), 1 << 20))
+                if not b:
+                    break
+                out += b
+            return out
+
+        head = read(limit)
+        end = b""
+        if tail and len(head) == limit:
+            size = os.fstat(fd).st_size
+            if size > limit:
+                os.lseek(fd, max(limit, size - tail), os.SEEK_SET)
+                end = read(tail)
+        return head, end
+    finally:
+        os.close(fd)
+
+
+def _read_text(path):
+    """A shader's whole text (utf-8, newlines as they are); OSError for anything but a regular file under READ_MAX."""
+    got = _read_regular(path, READ_MAX + 1)
+    if got is None or len(got[0]) > READ_MAX:
+        raise OSError(errno.EINVAL, "not a regular file of a shader's size", path)
+    return got[0].decode("utf-8")
+
+
 def _write(path, text):
     """path's new text, atomically: a new temporary file of our own beside it (mkstemp: O_EXCL, never an existing
     file or a link opened and truncated) renamed over it (os.replace replaces a link at path, never writes through
@@ -86,14 +130,13 @@ def _flag(mod_dir, on):
     try:
         if on:
             try:
-                with open(flag, encoding="utf-8") as fh:
-                    if fh.read() == FLAG_TEXT:
-                        return
+                got = _read_regular(flag, 4096)
+                if got and got[0] == FLAG_TEXT.encode("utf-8"):
+                    return
             except OSError:
                 pass
             os.makedirs(os.path.dirname(flag), exist_ok=True)
-            with open(flag, "w", encoding="utf-8") as fh:
-                fh.write(FLAG_TEXT)
+            _write(flag, FLAG_TEXT)
         elif os.path.isfile(flag):
             os.remove(flag)
     except OSError:
@@ -117,8 +160,7 @@ def _sky_file(game_dir, backup_dir, on):
     """skyLutSkyP.hlsl's camera line patched (on) or back: 'done', 'skipped' (not the code we know) or 'failed'."""
     path = os.path.join(game_dir, *SKY.split("/")) if game_dir else None
     try:
-        with open(path, encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        text = _read_text(path)
     except (OSError, TypeError, UnicodeDecodeError):
         return "skipped"
     if on:
@@ -168,14 +210,13 @@ def game_build(game_dir):
     """'0.40.6.0 (buildbot 312033)' from the game's integrity.json (its head and its tail: the file is ~2 MB), or ''."""
     import re
     try:
-        path = os.path.join(game_dir, "integrity.json")
-        size = os.path.getsize(path)
-        with open(path, "rb") as fh:
-            head = fh.read(4096)
-            fh.seek(max(0, size - 4096))
-            tail = fh.read()
+        got = _read_regular(os.path.join(game_dir, "integrity.json"), 4096, tail=4096)
     except (OSError, TypeError):
         return ""
+    if got is None:
+        return ""
+    head, tail = got
+    tail = tail or head                     # (a file under 4 KB: all of it in head)
     v = re.search(rb'"version"\s*:\s*"([^"\\]{1,40})"', tail)
     b = re.search(rb'"buildinfo"\s*:\s*"(buildbot \d+)', head)
     out = v.group(1).decode("ascii", "replace") if v else ""
@@ -194,12 +235,13 @@ def graphics_api(user_dir, gfx=""):
     if gfx:
         return f"{API_NAMES.get(gfx, gfx)} (--gfx)"
     try:
-        with open(os.path.join(user_dir, "beamng.log"), "rb") as fh:
-            text = fh.read(1 << 20)
+        got = _read_regular(os.path.join(user_dir, "beamng.log"), 1 << 20, tail=1 << 20)
     except (OSError, TypeError):
         return "unknown"
-    found = re.findall(rb"Attempting to create GFX device \d+: [^\r\n]*?\(([A-Za-z0-9 ]{1,20})\)\s*(?:\[|$)", text,
-                       re.M)
+    found = []
+    for text in (got or ()):                # (its first MiB and its last: the newest device line wins)
+        found += re.findall(rb"Attempting to create GFX device \d+: [^\r\n]*?\(([A-Za-z0-9 ]{1,20})\)\s*(?:\[|$)",
+                            text, re.M)
     return f"{found[-1].decode('ascii', 'replace')} (last run)" if found else "unknown"
 
 
@@ -210,8 +252,9 @@ def cache_key(game_dir, user_dir):
     h.update(_norm_dir(user_dir).encode("utf-8") + b"\0")
     for rel in (SHADER, MAIN, SKY):
         try:
-            with open(os.path.join(game_dir, *rel.split("/")), "rb") as fh:
-                h.update(fh.read())
+            got = _read_regular(os.path.join(game_dir, *rel.split("/")), READ_MAX)
+            if got:
+                h.update(got[0])
         except (OSError, TypeError):
             pass
         h.update(b"\0")
@@ -220,8 +263,8 @@ def cache_key(game_dir, user_dir):
 
 def _marker_keys(backup_dir):
     try:
-        with open(os.path.join(backup_dir, RESET_MARKER), encoding="utf-8") as fh:
-            return [k for k in fh.read().split() if k]
+        got = _read_regular(os.path.join(backup_dir, RESET_MARKER), 64 << 10)
+        return [k for k in got[0].decode("utf-8").split() if k] if got else []
     except (OSError, TypeError, UnicodeDecodeError):
         return []
 
@@ -562,8 +605,7 @@ def _apply(game_dir, mod_dir, backup_dir):
                 pass
     src = os.path.join(game_dir, *SHADER.split("/")) if game_dir else None
     try:
-        with open(src, encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        text = _read_text(src)
     except (OSError, TypeError, UnicodeDecodeError):
         _flag(mod_dir, False)
         return "skipped"
@@ -598,8 +640,7 @@ def _mark_main(game_dir, on):
     """The marker line on (first line) / off in the game's compute shader: 'done' or 'failed'."""
     path = os.path.join(game_dir, *MAIN.split("/"))
     try:
-        with open(path, encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        text = _read_text(path)
         has = text.startswith(MAIN_MARK)
         if on and not has:
             _write(path, MAIN_MARK + text)
@@ -622,8 +663,7 @@ def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running
         sky = _sky_file(game_dir, None, False)
     src = os.path.join(game_dir, *SHADER.split("/")) if game_dir else None
     try:
-        with open(src, encoding="utf-8", newline="") as fh:
-            text = fh.read()
+        text = _read_text(src)
         old = unpatched(text)
         if old is None:
             if sky == "patched":

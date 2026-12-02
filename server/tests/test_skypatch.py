@@ -455,6 +455,64 @@ class RunningTest(CacheFixture, unittest.TestCase):
         self.assertEqual(cache["state"], "reset")
 
 
+@unittest.skipIf(not hasattr(os, "mkfifo"), "needs FIFOs")
+class BoundedReadTest(CacheFixture, unittest.TestCase):
+    """Codex r249a P1: the launcher's reads (the game's log, integrity.json, the marker, the shaders hashed for the
+    key) never block on a FIFO and never read without a bound; the renderer line found past the log's first MiB."""
+
+    def finishes(self, fifo, fn, *a, **k):
+        import threading
+        box = []
+        t = threading.Thread(target=lambda: box.append(fn(*a, **k)), daemon=True)
+        t.start()
+        t.join(5)
+        if t.is_alive():                    # (unblock the reader so the run can end)
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+            t.join(5)
+            self.fail(f"{fn.__name__} blocked on the FIFO {os.path.basename(fifo)}")
+        return box[0]
+
+    def fifo(self, path):
+        if os.path.exists(path):
+            os.remove(path)
+        os.mkfifo(path)
+        return path
+
+    def test_fifo_log(self):
+        f = self.fifo(os.path.join(self.user, "beamng.log"))
+        self.assertEqual(self.finishes(f, skypatch.graphics_api, self.user), "unknown")
+
+    def test_fifo_integrity(self):
+        f = self.fifo(os.path.join(self.game, "integrity.json"))
+        self.assertEqual(self.finishes(f, skypatch.game_build, self.game), "")
+
+    def test_fifo_marker(self):
+        f = self.fifo(os.path.join(self.bak, skypatch.RESET_MARKER))
+        out = self.finishes(f, skypatch.reset_cache, self.game, self.user, self.bak)
+        self.assertEqual(out["state"], "reset")         # (not read; replaced by the new marker file)
+        self.assertTrue(os.path.isfile(f))
+
+    def test_fifo_shader(self):
+        f = self.fifo(os.path.join(self.game, *skypatch.SKY.split("/")))
+        self.finishes(f, skypatch.cache_key, self.game, self.user)
+        self.assertEqual(self.finishes(f, skypatch.apply, self.game, self.mod, self.bak, self.user), "current")
+
+    def test_renderer_line_past_the_first_mib(self):
+        with open(os.path.join(self.user, "beamng.log"), "w") as fh:
+            fh.write("  1.0|D|gfx| Attempting to create GFX device 0: Old GPU (D3D12) [with output x]\n")
+            fh.write(("  2.0|I|filler| " + "x" * 100 + "\n") * 20000)
+            fh.write("  9.0|D|gfx| Attempting to create GFX device 0: AMD Radeon (Vulkan) [with output y]\n")
+        self.assertEqual(skypatch.graphics_api(self.user), "Vulkan (last run)")
+
+    def test_regular_reads_bounded(self):
+        p = os.path.join(self._d.name, "big")
+        with open(p, "wb") as fh:
+            fh.write(b"a" * 5000 + b"b" * 5000)
+        head, tail = skypatch._read_regular(p, 100, tail=100)
+        self.assertEqual((head, tail), (b"a" * 100, b"b" * 100))
+        self.assertIsNone(skypatch._read_regular(self._d.name, 100))     # (a folder: not read)
+
+
 class SkyColourTest(unittest.TestCase):
     """skyLutSkyP.hlsl: the sky's colour from the camera's own place on the planet (curved world far from the
     origin), patched, upgraded on an already patched game, backed up and restored."""
