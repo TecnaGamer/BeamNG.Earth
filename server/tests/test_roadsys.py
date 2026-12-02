@@ -1521,30 +1521,187 @@ class SkewTest(unittest.TestCase):
 
 
 
-@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 693, "earthfast 693 (keep groups by tunnel) required")
+def _keep_blob(qs, cases=()):
+    """(694, tq257) square.rs legacy_blob in Python, for fake tunnel_lines: qs [(feature, (x, y))]; cases [(x, own, me,
+    arms)], own / an arm's mouths (fixed, built [end], mapped [end]), an arm (id, start, (out x, y), fin, fout, deck,
+    reach, mouths)."""
+    import struct
+
+    def u(v):
+        return struct.pack("<Q", int(v))
+
+    def f(v):
+        return struct.pack("<d", float(v))
+
+    def end(e):
+        fb = e[0].encode()
+        return u(len(fb)) + fb + f(e[1][0]) + f(e[1][1])
+
+    def mouths(m):
+        fixed, built, mapped = m
+        return (u(bool(fixed)) + u(len(built)) + b"".join(end(e) for e in built) + u(len(mapped))
+                + b"".join(end(e) for e in mapped))
+    b = b"RSKC" + u(len(qs)) + b"".join(end(q) for q in qs) + u(len(cases))
+    for x, own, me, arms in cases:
+        b += f(x) + mouths(own) + u(me) + u(len(arms))
+        for aid, start, out, fin, fout, deck, reach, m in arms:
+            b += u(aid) + u(int(start) | int(fin) << 1 | int(fout) << 2 | int(deck) << 3 | int(reach) << 4) + f(out[0]) + f(out[1])
+            b += mouths(m)
+    return b
+
+
+NOM = (False, (), ())           # (no mouths)
+
+
+def _arm(aid, deg, deck, m=NOM):
+    import math
+    r = math.radians(deg)
+    return (aid, True, (math.cos(r), math.sin(r)), True, True, deck, deck, m)
+
+
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 694, "earthfast 694 (keep cases, one question per tunnel end) required")
 class LegacyKeepTest(unittest.TestCase):
-    """(693, tq255, Codex r238a #3) A keep entry goes with its tunnel's legacy decision: a record's built mouth keeps
-    unless its tunnel is flagged, the mapped end only when it is (the record-less solve's mouth)."""
+    """(694, tq257, Codex r238b #1 #3) The keep cases are the stored problem, resolved under the legacy flags in Rust (the
+    active mouths first, then one matching per node); each tunnel END is one question, asked once per line, only for a
+    line in the query box and only where its answer can change that line's weights."""
 
     @staticmethod
     def _lw(d, hand_m):
         x = min(max(1.0 - d / max(hand_m, 1.0), 0.0), 1.0)
         return x * x * (3.0 - 2.0 * x)
 
-    def test_pins_legacy_takes_the_active_keep_groups(self):
-        wf = np.ones(3)
-        dbase = np.array([0.0, 5.0, 10.0])
-        kw0 = np.zeros(3)
-        kb = np.full(3, 0.9)
-        km = np.full(3, 0.6)
-        lw = np.array([self._lw(d, 30.0) for d in dbase])
-        for kflags, k in (([False, False], 0.9), ([True, False], 0.0), ([True, True], 0.6), ([False, True], 0.9)):
-            _w, low = fast._ef.roadsys_pins_legacy(wf, dbase, kw0, 30.0, [], [], [], [kb, km], [True, False], kflags)
-            np.testing.assert_allclose(np.asarray(low), (1.0 - k) * lw, rtol=0, atol=1e-12, err_msg=str(kflags))
+    def test_pins_legacy_resolves_the_keep_cases_under_the_flags(self):
+        """Point 0: an own-stroke case by a built mouth (kw 0.9) and one by the mapped end of the same tunnel end (0.6):
+        0.9 unflagged, 0.6 flagged. Points 1 / 2: Codex r238b #1's node, decks at 180 and 210 degrees, tunnel ta at 0
+        (its built mouth at the node, no mapped end there) and tb at 5 (built and mapped there): the 180 deck is kept
+        whatever is flagged; the 210 deck only while ta's mouth is there (693 kept 210 with tb when ta was flagged)."""
+        A, TA, TB = ("a", (1.0, 2.0)), ("ta", (3.0, 4.0)), ("tb", (5.0, 6.0))
+        qs = [A, TA, TB]
+        arms = [_arm(1, 180.0, True), _arm(2, 210.0, True), _arm(3, 0.0, False, (False, [TA], [])),
+                _arm(4, 5.0, False, (False, [TB], [TB]))]
+        cases = [(0.0, (False, [A], []), 0, []), (0.0, (False, [], [A]), 0, []), (0.0, NOM, 0, arms), (0.0, NOM, 1, arms)]
+        blob = _keep_blob(qs, cases)
+        kws = [np.array([0.9, 0, 0]), np.array([0.6, 0, 0]), np.array([0, 0.5, 0]), np.array([0, 0, 0.7])]
+        wf, dbase = np.ones(3), np.zeros(3)
+        for fa in (False, True):
+            for fta in (False, True):
+                for ftb in (False, True):
+                    flags = [fa, fta, ftb]
+                    w, low = fast._ef.roadsys_pins_legacy(wf, dbase, 30.0, [], flags, kws, blob)
+                    k = [0.6 if fa else 0.9, 0.5, 0.0 if fta else 0.7]
+                    np.testing.assert_allclose(np.asarray(low), [1.0 - x for x in k], rtol=0, atol=1e-12, err_msg=str(flags))
+                    np.testing.assert_array_equal(np.asarray(w), wf)
+        with self.assertRaises(ValueError):         # (one flag per question, every byte read)
+            fast._ef.roadsys_pins_legacy(wf, dbase, 30.0, [], [False, False], kws, blob)
+        with self.assertRaises(ValueError):
+            fast._ef.roadsys_pins_legacy(wf, dbase, 30.0, [], [False] * 3, kws, blob + b"\0")
 
-    def test_pins_near_asks_legacy_for_a_keep_groups_tunnel(self):
+    def test_need_is_exactly_the_questions_that_can_change_the_weights(self):
+        """_legacy_run's need, over random lines (ranges near and past LEGACY_REACH_M, mouths in and out of the hand,
+        keep cases with weight and without, questions without a feature): asking only those (the rest answering
+        built) gives the weights of asking every question, bit for bit, for every answer."""
+        import roadsys
+        rng = np.random.default_rng(257)
+        feats = ["", "t1", "t2", "t3", "t4"]
+        for trial in range(300):
+            n = int(rng.integers(2, 7))
+            nq = int(rng.integers(1, 6))
+            qs = [(feats[int(rng.integers(0, 5))] if i else feats[int(rng.integers(1, 5))], (float(i), float(trial))) for i in range(nq)]
+            hand_m = float(rng.choice([0.5, 20.0, 40.0]))
+            tuns = []
+            for _ in range(int(rng.integers(0, 3))):
+                dist = float(rng.choice([0.0, 30.0, 119.0, 249.0, 250.0, 251.0, 400.0]))
+                dt = dist + rng.choice([0.0, 5.0, 300.0], n)
+                dms = [np.where(rng.random(n) < 0.3, np.inf, rng.choice([0.0, hand_m - 0.1, hand_m, hand_m + 5.0], n)) for _ in (0, 1)]
+                tuns.append((dist, int(rng.integers(0, 2)), int(rng.integers(0, nq)), int(rng.integers(0, nq)), dt, dms[0], dms[1]))
+            cases, kcs = [], []
+            for _ in range(int(rng.integers(0, 3))):
+                q = sorted({int(rng.integers(0, nq)) for _ in range(2)})
+                e = [qs[i] for i in q]
+                if rng.random() < 0.5:
+                    cases.append((0.0, (False, e[:1], e[1:]), 0, []))
+                else:
+                    cases.append((0.0, NOM, 0, [_arm(1, 180.0, True), _arm(2, 0.0, False, (False, e[:1], e[1:]))]))
+                kcs.append((tuple(q), np.where(rng.random(n) < 0.5, 0.0, rng.random(n))))
+            blob = _keep_blob(qs, cases)
+            lq = (rng.random(n), rng.choice([0.0, 10.0, np.inf], n), hand_m, tuple((q[0], 40.0, -75.0 + i) for i, q in enumerate(qs)),
+                  tuns, kcs, blob)
+            run = np.arange(n)
+            extra = roadsys._legacy_run(lq, run)
+            need = extra[0][7] if extra else ()
+            self.assertTrue(all(qs[i][0] for i in need))
+            for _ in range(4):
+                ans = [bool(rng.random() < 0.5) and bool(q[0]) for q in qs]
+                full = fast._ef.roadsys_pins_legacy(lq[0], lq[1], hand_m, [t[1:] for t in tuns], ans, [k[1] for k in kcs], blob)
+                part = [a and i in need for i, a in enumerate(ans)]
+                if not any(part):           # (pins_near keeps the line's own: all unflagged)
+                    part_w = fast._ef.roadsys_pins_legacy(lq[0], lq[1], hand_m, [t[1:] for t in tuns], [False] * nq, [k[1] for k in kcs], blob)
+                else:
+                    part_w = fast._ef.roadsys_pins_legacy(*extra[0][:3], list(extra[0][4]), part, list(extra[0][5]), blob)
+                for a, b in zip(full, part_w):
+                    np.testing.assert_array_equal(np.asarray(a), np.asarray(b), err_msg=f"trial {trial} ans {ans} need {need}")
+
+    def _two_lines(self):
+        """Two pin lines either side of a short tunnel (20 m, ends ta / tb: each END's own feature and point), each
+        with the range's two questions, its facing end within reach, the other end's record mouth within the hand
+        (so both ends are needed by both lines) and a keep case at its facing end: the same questions, asked by both."""
+        import roadsys
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        e, n, _ = frame.geodetic_to_enu(np.array([lat0] * 4), np.array([lon0, lon0 + 0.0002, lon0 + 0.00044, lon0 + 0.00064]), 0.0)
+        xy = np.column_stack((np.asarray(e), np.asarray(n)))
+        qs = [("ta", tuple(xy[1])), ("tb", tuple(xy[2]))]
+        cases = [(0.0, (False, [qs[0]], []), 0, []), (0.0, (False, [qs[1]], []), 0, [])]
+        blob = _keep_blob(qs, cases)
+        west = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 0, 0, 1, np.array([17.0, 0.0]), np.array([17.0, 0.0]), np.array([37.0, 20.0]))],
+                [((0,), np.array([0.0, 0.8])), ((1,), np.zeros(2))], blob)
+        east = (np.ones(2), np.zeros(2), 30.0, qs, [(0.0, 1, 0, 1, np.array([0.0, 17.0]), np.array([20.0, 37.0]), np.array([0.0, 17.0]))],
+                [((0,), np.zeros(2)), ((1,), np.array([0.8, 0.0]))], blob)
+        return frame, xy, west, east
+
+    def test_one_question_per_tunnel_end_asked_once_per_line_and_alike_from_both_sides(self):
+        """(Codex r238b #3) Both lines ask about ta and tb, each once, with the same (feature, lat, lon) bit for bit (693
+        asked the range at the end nearest each line with the middle's feature, and its keep group at the end nearest
+        the mouth: one line could drop a mouth's dig and keep its ground)."""
+        import roadsys
+        frame, xy, west, east = self._two_lines()
+        lw_, le_ = roadsys._legacy_line(frame, west), roadsys._legacy_line(frame, east)
+        self.assertEqual(lw_[3], le_[3])
+        for a, b in zip(lw_[3], le_[3]):
+            self.assertEqual((a[1].hex(), a[2].hex()), (b[1].hex(), b[2].hex()))
+        xw, xe = roadsys._legacy_run(lw_, np.arange(2)), roadsys._legacy_run(le_, np.arange(2))
+        self.assertEqual(xw[0][7], (0, 1))
+        self.assertEqual(xe[0][7], (0, 1))
+        la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
+        la, lo = np.round(np.asarray(la), 9), np.round(np.asarray(lo), 9)
+        one = np.ones(2)
+        lines = [(xy[:2], la[:2], lo[:2], np.zeros(2), 4.0, one, one, np.zeros(2), np.full(2, 0.2)) + xw,
+                 (xy[2:], la[2:], lo[2:], np.zeros(2), 4.0, one, one, np.zeros(2), np.full(2, 0.2)) + xe]
+        for flag_a in (False, True):
+            asked = []
+            given = []
+
+            def sq_pins(*a):
+                if given:
+                    return []
+                given.append(1)
+                return lines
+
+            def legacy(f, a, b, flag_a=flag_a):
+                asked.append((f, a, b))
+                return flag_a and f == "ta"
+            with mock.patch.object(roadsys, "_square_pins", sq_pins), mock.patch.object(roadsys, "_ramp_pins", lambda *a: []), \
+                    mock.patch.object(__import__("roadshape"), "pins_near", lambda blocks, *a: []):
+                roadsys.pins_near(40.0 - 0.0001, -75.0 - 0.0001, 40.0 + 0.0001, -75.0 + 0.0008, 10.0, None,
+                                  lambda a, b: np.full(np.shape(a), 5.0), legacy=legacy)
+            self.assertEqual(len(asked), 4)
+            self.assertEqual(asked[:2], asked[2:])          # (each line once each, the same questions)
+            self.assertEqual(len(set(asked[:2])), 2)
+            self.assertEqual(sorted({q[0] for q in asked}), ["ta", "tb"])
+
+    def test_pins_near_asks_legacy_for_a_keep_cases_tunnel(self):
         """The line's own stroke has no tunnel (a deck at a joint, its tunnel on another stroke): pins_near still asks
-        legacy() about the keep group's tunnel and, flagged, digs the crossing low whole (689-692 kept the record's
+        legacy() about the keep case's tunnel end and, flagged, digs the crossing low whole (689-692 kept the record's
         keep: a fifth of the dig)."""
         import roadsys
         import roadshape
@@ -1555,44 +1712,36 @@ class LegacyKeepTest(unittest.TestCase):
         la, lo, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
         la, lo = np.round(np.asarray(la), 9), np.round(np.asarray(lo), 9)
         one = np.ones(2)
-        keeps = (("tf", 40.0001, -75.0001, True, np.full(2, 0.8)),)
-        line = (xy, la, lo, np.zeros(2), 4.0, one, one, np.zeros(2), np.full(2, 0.2),
-                (one, np.zeros(2), np.zeros(2), 30.0, (), keeps))
-        given = []
+        tf = ("tf", (float(xy[0, 0]) + 10.0, float(xy[0, 1])))
+        tl = (one, np.zeros(2), 30.0, [tf], [], [((0,), np.full(2, 0.8))], _keep_blob([tf], [(0.0, (False, [tf], []), 0, [])]))
+        lq = roadsys._legacy_line(frame, tl)
+        line = (xy, la, lo, np.zeros(2), 4.0, one, one, np.zeros(2), np.full(2, 0.2)) + roadsys._legacy_run(lq, np.arange(2))
+        for flag, want in ((True, -5.0), (False, -1.0)):
+            given, asked, seen = [], [], []
 
-        def sq_pins(fid_, frame_, sq, cell_fn, ground_ll):
-            if given:
-                return []
-            given.append(sq)
-            return [line]
-        asked = []
+            def sq_pins(fid_, frame_, sq, cell_fn, ground_ll):
+                if given:
+                    return []
+                given.append(sq)
+                return [line]
 
-        def legacy(f, a, b):
-            asked.append((f, a, b))
-            return f == "tf"
-        seen = []
-        with mock.patch.object(roadsys, "_square_pins", sq_pins), mock.patch.object(roadsys, "_ramp_pins", lambda *a: []), \
-                mock.patch.object(roadshape, "pins_near", lambda blocks, *a: seen.append(blocks[0]["pins"]) or []):
-            roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
-                              lambda a, b: np.full(np.shape(a), 5.0), legacy=legacy)
-        self.assertEqual(asked, [("tf", 40.0001, -75.0001)])
-        self.assertEqual(len(seen), 1)
-        self.assertEqual(len(seen[0]), 1)
-        np.testing.assert_allclose(seen[0][0][2], [-5.0, -5.0])
-        # (not flagged: the line's own low, the record's keep in it)
-        seen.clear()
-        given.clear()
-        with mock.patch.object(roadsys, "_square_pins", sq_pins), mock.patch.object(roadsys, "_ramp_pins", lambda *a: []), \
-                mock.patch.object(roadshape, "pins_near", lambda blocks, *a: seen.append(blocks[0]["pins"]) or []):
-            roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
-                              lambda a, b: np.full(np.shape(a), 5.0), legacy=lambda f, a, b: False)
-        np.testing.assert_allclose(seen[0][0][2], [-1.0, -1.0])
+            def legacy(f, a, b, flag=flag):
+                asked.append((f, a, b))
+                return flag and f == "tf"
+            with mock.patch.object(roadsys, "_square_pins", sq_pins), mock.patch.object(roadsys, "_ramp_pins", lambda *a: []), \
+                    mock.patch.object(roadshape, "pins_near", lambda blocks, *a: seen.append(blocks[0]["pins"]) or []):
+                roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+                                  lambda a, b: np.full(np.shape(a), 5.0), legacy=legacy)
+            self.assertEqual(asked, [lq[3][0]])
+            self.assertEqual(len(seen), 1)
+            self.assertEqual(len(seen[0]), 1)
+            np.testing.assert_allclose(seen[0][0][2], [want, want])
 
     def _square_env(self, tunnels, keep=False):
         """A context running _square_pins / _square_pins_in for real over one fake square (one two-point line, z 0, low
-        0.2; keep: one keep group, tunnel "tf" built, weight 0.8) with BNE_ROADSYS_TUNNELS at tunnels: the tests above
-        patch _square_pins whole and never reached its legacy-None path (tq255: an unbound keeps there failed every
-        pins query with the switch off)."""
+        0.2; keep: one keep case at a built mouth of tunnel end "tf", weight 0.8) with BNE_ROADSYS_TUNNELS at tunnels:
+        the tests above patch _square_pins whole and never reached its legacy-None path (tq255: an unbound keeps there
+        failed every pins query with the switch off)."""
         import contextlib
         import roadsys
         lat0, lon0 = 40.0, -75.0
@@ -1602,6 +1751,7 @@ class LegacyKeepTest(unittest.TestCase):
         one = np.ones(2)
         sq = (int(np.floor(xy[0, 0] / roadsys.SQUARE_M)), int(np.floor(xy[0, 1] / roadsys.SQUARE_M)))
         calls = []
+        tf = ("tf", (float(xy[0, 0]), float(xy[0, 1])))
 
         class Square:
             def __init__(self, q):
@@ -1614,8 +1764,12 @@ class LegacyKeepTest(unittest.TestCase):
 
             def tunnel_lines(self):
                 calls.append("tunnel_lines")
-                kg = [("tf", xy[0].copy(), True, np.full(2, 0.8))] if keep else []
-                return [] if self.q != sq else [(one, np.zeros(2), np.zeros(2), 30.0, [], kg)]
+                if self.q != sq:
+                    return []
+                if keep:
+                    return [(one, np.zeros(2), 30.0, [tf], [], [((0,), np.full(2, 0.8))],
+                             _keep_blob([tf], [(0.0, (False, [tf], []), 0, [])]))]
+                return [(one, np.zeros(2), 30.0, [], [], [], _keep_blob([]))]
 
             def info(self):
                 return (0, "fake", 0)
@@ -1631,7 +1785,7 @@ class LegacyKeepTest(unittest.TestCase):
         return env, (lat0, lon0, fid, frame, sq, calls)
 
     def test_square_pins_without_the_tunnels_switch(self):
-        """BNE_ROADSYS_TUNNELS off (legacy None): the line as dev has it, no extra (no tunnel ranges, no keep groups),
+        """BNE_ROADSYS_TUNNELS off (legacy None): the line as dev has it, no extra (no tunnel ranges, no keep cases),
         and no exception (551fccf91 read an unbound keeps here: 62 of 65 gate places graded without pins)."""
         import roadsys
         env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(False)
@@ -1642,20 +1796,21 @@ class LegacyKeepTest(unittest.TestCase):
         self.assertEqual(len(got[0]), 9)        # (no tunnel / keep extra)
         np.testing.assert_allclose(got[0][8], [0.2, 0.2])
 
-    def test_square_pins_keep_groups_with_the_tunnels_switch(self):
-        """BNE_ROADSYS_TUNNELS on: the keep groups ride on the line (feature, lat, lon, built, weights), no tunnel
-        ranges; a square with neither has no extra."""
+    def test_square_pins_keep_cases_with_the_tunnels_switch(self):
+        """BNE_ROADSYS_TUNNELS on: the line carries its questions (feature, lat, lon), keep weights, blob and need; a
+        line no question can change has no extra."""
         import roadsys
         env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(True, keep=True)
         with env():
             got = roadsys._square_pins(fid, frame, sq, None, None)
         self.assertEqual(calls, ["tunnel_lines"])
         self.assertEqual(len(got[0]), 10)
-        _wf, _db, _kw, _hm, tuns, keeps = got[0][9]
+        _wf, _db, _hm, qll, tuns, kws, blob, need = got[0][9]
         self.assertEqual(tuns, ())
-        self.assertEqual([k[0] for k in keeps], ["tf"])
-        self.assertTrue(keeps[0][3])
-        np.testing.assert_allclose(keeps[0][4], [0.8, 0.8])
+        self.assertEqual([q[0] for q in qll], ["tf"])
+        self.assertEqual(need, (0,))
+        np.testing.assert_allclose(kws[0], [0.8, 0.8])
+        self.assertTrue(blob.startswith(b"RSKC"))
         env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(True)
         with env():
             got = roadsys._square_pins(fid, frame, sq, None, None)
@@ -1664,7 +1819,7 @@ class LegacyKeepTest(unittest.TestCase):
 
     def test_pins_near_through_the_squares_both_switches(self):
         """pins_near over _square_pins for real: tunnels off the line's own low (legacy never asked, whatever it is
-        given); on, a flagged keep group's tunnel digs the low whole, an unflagged one keeps the record's keep."""
+        given); on, a flagged keep case's tunnel end digs the low whole, an unflagged one keeps the record's keep."""
         import roadsys
         import roadshape
         for tunnels, keep, flag, want in ((False, False, True, -1.0), (True, True, True, -5.0), (True, True, False, -1.0)):
@@ -1681,6 +1836,18 @@ class LegacyKeepTest(unittest.TestCase):
             self.assertEqual(len(seen), 1, (tunnels, flag))
             self.assertEqual(len(seen[0]), 1, (tunnels, flag))
             np.testing.assert_allclose(seen[0][0][2], [want, want], err_msg=str((tunnels, flag)))
+
+    def test_a_line_outside_the_box_asks_nothing(self):
+        """(Codex r238b nit) The square is read, its line has a needed question, but no point of it is in the query's
+        box: legacy() is not asked (693 asked before clipping: a remote lookup and an incomplete query for nothing)."""
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(True, keep=True)
+        asked = []
+        with env():
+            roadsys.pins_near(lat0 + 0.0020, lon0 - 0.0001, lat0 + 0.0021, lon0 + 0.0003, 10.0, None,
+                              lambda a, b: np.full(np.shape(a), 5.0), legacy=lambda f, a, b: asked.append(f) or True)
+        self.assertEqual(calls, ["tunnel_lines"], "the line's square was read")
+        self.assertEqual(asked, [])
 
     def test_pin_field_swallows_no_roadsys_pins_error(self):
         """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per
