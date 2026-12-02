@@ -713,6 +713,35 @@ class OverLimitTest(unittest.TestCase):
             self.assertEqual(pools.bursts_draining(), 0)
             self.assertTrue(other.rotate("test"), "replacements again once it is gone")
 
+    def test_inflight_never_misses_a_burst_started_while_it_counts(self):
+        """Codex r248c P2: inflight read the idle burst (extra), then the base. In between the reaper stopped that
+        burst (its processes gone), a submit started a new one while the base was busy, and the base's job ended: the
+        count was 0 with the new burst at work. Played at the base's read: the new burst counted."""
+        p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=0)
+        p.base.shutdown(wait=False)
+        old = pools.RespawningPool("test", 2, mp_context=SPAWN)
+        new = pools.RespawningPool("test", 2, mp_context=SPAWN)
+        for q in (old, new):
+            self.addCleanup(q.shutdown, wait=False)
+        p.extra, new.inflight = old, 1          # (the old burst idle; the new one's job, a count)
+        played = []
+
+        class Base:
+            @property
+            def inflight(self):
+                if not played:                  # (inflight's base read: the reaper, a submit, the base job's end)
+                    played.append(True)
+                    p.idle_s = 1.0
+                    p.reap_step(0.0)
+                    self_test.assertTrue(p.reap_step(10.0))
+                    self_test.assertEqual(pools.bursts_draining(), 0, "the old burst's processes gone")
+                    p.extra = new
+                return 0
+        self_test = self
+        p.base = Base()
+        self.assertEqual(p.inflight, 1, "the new burst's job counted")
+        self.assertTrue(played)
+
     def test_a_hung_stopped_burst_does_not_block_replacements_for_good(self):
         proc = unittest.mock.Mock(pid=4242, _popen=unittest.mock.Mock(returncode=None))
         entry = ["test", unittest.mock.Mock(inflight=1), [proc], 1000.0, None, False]

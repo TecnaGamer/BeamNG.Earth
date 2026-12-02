@@ -1044,13 +1044,19 @@ class ElasticPool:
         have queued (the server's live work is busy until they are done: Server.live_busy)."""
         # (without self._lock: read on the event loop, and submit holds it while an executor starts processes. Never
         # short: _detach lists a burst in _draining before it leaves self.extra, extra is read first here, and the
-        # pool read as extra is not counted twice)
-        ex = self.extra
-        n = self.base.inflight + (ex.inflight if ex is not None else 0)
-        if _draining:
-            with _draining_lock:
-                n += sum(d[1].inflight for d in _draining
-                         if d[4] is self and d[1] is not ex and (d[5] or any(_running(p) for p in d[2])))
+        # pool read as extra is not counted twice. Read again when extra changed while it counted: a burst stopped and
+        # a new one started between the extra's read and the base's was missed (Codex r248c P2). A pool once out of
+        # extra never comes back, and ex is held here (its id not reused): extra the same object after the count
+        # means it was that pool all along. Bounded: bursts start and stop seconds apart, the last count after 4)
+        for _ in range(4):
+            ex = self.extra
+            n = self.base.inflight + (ex.inflight if ex is not None else 0)
+            if _draining:
+                with _draining_lock:
+                    n += sum(d[1].inflight for d in _draining
+                             if d[4] is self and d[1] is not ex and (d[5] or any(_running(p) for p in d[2])))
+            if self.extra is ex:
+                break
         return n
 
     def draining(self):
