@@ -789,10 +789,11 @@ class MainProcessPinsTest(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.dir, True)
         # (a street under a motorway bridge, and a second street: every map cell holds them, as test_grading's FakeMD)
+        # (690, tq252 R1: a 400 m deck, its street 200 m from either end: dug; the 160 m one's street was at its landing)
         from test_grading import FakeMD
         self.md = FakeMD(features(
             [[(-500, 0), (500, 0)], [(0, -500), (0, 500)], [(-400, 250), (400, 250)]],
-            ["residential", "motorway", "secondary"], levels=[(1, 1.0, 0.42, 0.58)], flags=[(1, "is_bridge", 0.42, 0.58)]))
+            ["residential", "motorway", "secondary"], levels=[(1, 1.0, 0.3, 0.7)], flags=[(1, "is_bridge", 0.3, 0.7)]))
         xs = np.linspace(-180.0, 180.0, 37)
         X, Y = np.meshgrid(xs, xs)
         la, lo, _ = FRAME.enu_to_geodetic(X.ravel(), Y.ravel(), 0.0)

@@ -1520,9 +1520,6 @@ class SkewTest(unittest.TestCase):
         self.assertAlmostEqual(float(ri[-1][0]), -3.5 * 0.5 / 0.8660254037844386, places=3)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class DigTaperTest(unittest.TestCase):
     """(690, tq252 R2) a dig pin's own taper: its wall at most 8 % across (|dz| / 0.08), never under the plans' 12 m,
@@ -1568,3 +1565,81 @@ class DigTaperTest(unittest.TestCase):
             self.assertEqual(grading.pin_pad(), roadsys.DIG_TAPER_MAX_M + roadshape.PIN_HALF_MAX_M + 1.0)
         with mock.patch.object(roadsys, "HEIGHTS", False):
             self.assertEqual(grading.pin_pad(), grading.PIN_TAPER_M + roadshape.PIN_HALF_MAX_M + 1.0)
+
+
+class PinBoxTest(unittest.TestCase):
+    """(694, Codex r252r P1) a point's pin change is a property of the point and the roads, not of the query box: a
+    line whose visible part has no dig was dropped in a small box and kept in a larger one that saw its dig 250 m on,
+    so the same point moved 4.27 m in one query and 0.0025 m in the other."""
+
+    def _setup(self, shapes=None):
+        """Lines (e, n, z) in the region's frame (default: two 400 m parallel lines 20 m apart, the first with a 5 m dig
+        from 250 m on, the second dug 5 m all along; today 7 m), one square's."""
+        import grading
+        import roadsys
+        fid, frame = roadsys.region(40.0, -74.0)
+        e0, n0 = 100.0, 100.0
+        if shapes is None:
+            nk = 161                                    # 400 m at 2.5 m
+            n = n0 + 2.5 * np.arange(nk)
+            shapes = [(np.full(nk, e0 + de), n, np.where(n - n0 >= digfrom, 2.0, 7.0))
+                      for de, digfrom in ((0.0, 250.0), (20.0, 0.0))]
+        lines = []
+        for e, n, z in shapes:
+            nk = len(e)
+            la, lo, _ = frame.enu_to_geodetic(e, n, 0.0)
+            la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
+            lines.append((np.stack([e, n], axis=1), la, lo, np.asarray(z, np.float64), 4.0, np.ones(nk), np.ones(nk),
+                          np.zeros(nk), np.ones(nk)))
+        sq = (int(e0 // roadsys.SQUARE_M), int(n0 // roadsys.SQUARE_M))
+        old = roadsys._square_pins
+        self.addCleanup(setattr, roadsys, "_square_pins", old)
+        roadsys._square_pins = lambda f, fr, q, cell_fn, ground_ll: list(lines) if (f, tuple(q)) == (fid, sq) else []
+        today = lambda a, b: np.full(len(a), 7.0)
+        for patch in (mock.patch.object(roadsys, "HEIGHTS", True), mock.patch.object(roadsys, "KEEP_ON", False),
+                      mock.patch.object(grading, "PROFILE_PINS",
+                                        lambda pl, a, b, c, d, pad: roadsys.pins_near(a, b, c, d, pad, None, today))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        return frame, e0, n0
+
+    def _field(self, frame, pe, pn, box):
+        """The change at the points (pe, pn) asked with the query box (e0, n0, e1, n1) (its corners are points too,
+        as a block's are)."""
+        import grading
+        from types import SimpleNamespace
+        e = np.concatenate([np.asarray(pe, np.float64), [box[0], box[2]]])
+        n = np.concatenate([np.asarray(pn, np.float64), [box[1], box[3]]])
+        la, lo, _ = frame.enu_to_geodetic(e, n, 0.0)
+        got = grading._Planner._pin_field(SimpleNamespace(frame=frame), np.asarray(la, np.float64),
+                                          np.asarray(lo, np.float64), e, n, np.full(len(e), 7.0))
+        return np.asarray(got if got is not None else np.zeros(len(e)), np.float64)[:len(pe)]
+
+    def test_a_point_changes_alike_in_every_box(self):
+        frame, e0, n0 = self._setup()
+        pe, pn = np.array([e0, e0 + 10.0, e0 + 20.0]), np.array([n0 + 50.0, n0 + 50.0, n0 + 50.0])
+        small = self._field(frame, pe, pn, (e0 - 5.0, n0 + 45.0, e0 + 25.0, n0 + 55.0))
+        large = self._field(frame, pe, pn, (e0 - 5.0, n0 + 45.0, e0 + 25.0, n0 + 400.0))
+        other = self._field(frame, pe, pn, (e0 - 200.0, n0 - 100.0, e0 + 25.0, n0 + 60.0))
+        self.assertEqual(small.tobytes(), large.tobytes(), (small, large))
+        self.assertEqual(small.tobytes(), other.tobytes(), (small, other))
+        # (on the line without a dig here its own ground holds; the dug line's own 5 m dig)
+        self.assertLess(abs(small[0]), 0.05)
+        self.assertAlmostEqual(small[2], -5.0, places=3)
+
+    def test_a_line_leaving_and_reentering_the_box_counts_once(self):
+        """A U-shaped line (legs 30 m apart, its bottom 300 m on) seen as two runs in a small box is still one member:
+        its nearest segment once, not each leg's (the far leg's 2 m dig pulled the near leg's 5 m)."""
+        e0, n0 = 100.0, 100.0
+        up = n0 + 2.5 * np.arange(121)
+        e = np.concatenate([np.full(121, e0), e0 + 2.5 * np.arange(1, 12), np.full(121, e0 + 30.0)])
+        n = np.concatenate([up, np.full(11, up[-1]), up[::-1]])
+        z = np.concatenate([np.full(121 + 6, 2.0), np.full(5 + 121, 5.0)])
+        frame, _, _ = self._setup([(e, n, z)])
+        pe, pn = np.array([e0 + 12.0]), np.array([n0 + 50.0])
+        a = self._field(frame, pe, pn, (e0 + 7.0, n0 + 45.0, e0 + 17.0, n0 + 55.0))
+        b = self._field(frame, pe, pn, (e0 - 50.0, n0 - 50.0, e0 + 70.0, n0 + 450.0))
+        self.assertEqual(a.tobytes(), b.tobytes(), (a, b))
+
+if __name__ == "__main__":
+    unittest.main()

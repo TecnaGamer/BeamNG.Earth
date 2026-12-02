@@ -86,7 +86,7 @@ class LegacyPins(unittest.TestCase):
 
         def line(*tuns):
             return (np.zeros((6, 2)), la, lo, np.full(6, 5.0), 4.0, np.ones(6), np.ones(6), np.zeros(6), np.ones(6),
-                    (np.ones(6), inf, 40.0, tuns))
+                    (np.ones(6), inf, np.zeros(6), 40.0, tuns))
         # "tun" nearest (1 m, its mouth on the line), "rec" farther (200 m along: past its fade, its mouth too)
         near = ("tun", 1.0, 40.0, -74.0, np.full(6, 1.0), np.zeros(6))
         other = ("rec", 200.0, 40.0005, -74.0, np.full(6, 200.0), np.full(6, 200.0))
@@ -110,7 +110,7 @@ class LegacyPins(unittest.TestCase):
         a = ("tun", 125.0, 40.0, -74.0, np.full(6, 125.0), np.full(6, 125.0))
         b = ("rec", 130.0, 40.0005, -74.0, np.full(6, 130.0), np.full(6, 130.0))
         lines[:] = [(np.zeros((6, 2)), la, lo, np.full(6, 5.0), 4.0, np.ones(6), np.ones(6), np.zeros(6), np.ones(6),
-                     (np.ones(6), inf, 200.0, (a, b)))]
+                     (np.ones(6), inf, np.zeros(6), 200.0, (a, b)))]
         part = roadsys.pins_near(40.0, -74.0, 40.0005, -74.0, 5.0, None, today, legacy=lambda f, a, b: f == "tun")
         u = 1.0 - 130.0 / 200.0
         self.assertTrue(part)

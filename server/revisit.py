@@ -667,6 +667,10 @@ def keyed_env(k):
 # tunnel's mouth, or a deck-tunnel joint at a node), the record mouth's dig never kept away (dig_w = max), SQ_FORMAT 4.
 # BNE_ROADSYS 11 (tq252, earthfast 690; 10 is roads-worse-fix's, tq238 B: whichever lands second renumbers): no dig
 # credited to a floor at a deck's landing (prof.rs landing_dig, QP_FORMAT 10), dig pins tapered at most 8 % (R2).
+# BNE_ROADSYS 15 (tq255, Codex r252r; earthfast 694): pins_near's members a property of the line, not of the query box
+# (a line that can dig is one member wherever the box cuts it, ordered by its identity); the landing's knot bounds also
+# where only the face is in it. Renumbering: roads-worse-fix holds earthfast 693 / BNE_ROADSYS 14 / SQ_FORMAT 5; the
+# branch landing second takes numbers above the other's.
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -718,7 +722,7 @@ ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 24
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 11, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 15, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_TUNNELS": 5}
 
 
