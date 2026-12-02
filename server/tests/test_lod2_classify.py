@@ -205,18 +205,21 @@ class BuilderTest(unittest.TestCase):
         from lxml import etree
         self.assertIsNone(self.B.row(etree.fromstring(self.gml("30")), 3301, False))
 
-    def built(self, root, rows, dest):
+    def built(self, root, rows, dest, mark=True):
         """Shards built into dest from a state's rows [(x, y, roofType, height, ridge degrees or "")] in EPSG:25832
-        (ZONE32 standing in for pyproj's)."""
+        (ZONE32 standing in for pyproj's), a complete import of this IMPORTER revision (mark False: one without its
+        .complete mark)."""
         import csv, gzip, os
         os.makedirs(os.path.join(root, "out"), exist_ok=True)
-        with gzip.open(os.path.join(root, "out", "XX.csv.gz"), "wt", newline="") as f:
-            w = csv.writer(f)
-            for x, y, code, h, az in rows:
-                w.writerow([x, y, 25832, 120.0, code, h, 300.0, 305.0, 308.0, az, 0])
         old, self.B.ROOT = self.B.ROOT, root
         grid, self.B.to_wgs84 = self.B.to_wgs84, lambda epsg: ZONE32
         try:
+            with gzip.open(self.B.out_path("XX", "csv.gz"), "wt", newline="") as f:
+                w = csv.writer(f)
+                for x, y, code, h, az in rows:
+                    w.writerow([x, y, 25832, 120.0, code, h, 300.0, 305.0, 308.0, az, 0])
+            if mark:
+                open(self.B.out_path("XX", "complete"), "w").close()
             self.B.build(dest, ["XX"])
         finally:
             self.B.ROOT, self.B.to_wgs84 = old, grid
@@ -234,6 +237,73 @@ class BuilderTest(unittest.TestCase):
             self.built(root, rows, dest)
             with open(os.path.join(dest, "manifest.json"), encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh)["rev"], 7)
+
+    def test_shards_only_from_a_complete_import_of_this_revision(self):
+        """fetch classifies while it turns a tile into rows and skips the tiles in its .done log: a resumed or repeated
+        import kept the old classification, or mixed old and new rows (the maintainer's review of PR #1578,
+        2026-12-01). The rows of another revision (HE.csv.gz, revision 1) and an import without its .complete mark
+        build nothing."""
+        import csv, gzip, os, tempfile
+        row = [500000.0, 5300000.0, 25832, 120.0, "3100", 9.0, 300.0, 305.0, 308.0, 0, 0]
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "out"))
+            with gzip.open(os.path.join(root, "out", "XX.csv.gz"), "wt", newline="") as f:
+                csv.writer(f).writerow(row)                     # (revision 1's rows)
+            old, self.B.ROOT = self.B.ROOT, root
+            try:
+                with self.assertRaises(SystemExit):
+                    self.B.build(os.path.join(root, "lod2", "r2"), ["XX"])
+            finally:
+                self.B.ROOT = old
+            with self.assertRaises(SystemExit):
+                self.built(root, [(500000.0, 5300000.0, "3100", 9.0, 0)], os.path.join(root, "lod2", "r2"), mark=False)
+            self.assertFalse(os.path.exists(os.path.join(root, "lod2", "r2")))
+            self.assertEqual(len(self.built(root, [(500000.0, 5300000.0, "3100", 9.0, 0)],
+                                            os.path.join(root, "lod2", "r2"))), 1)
+
+    def test_fetch_resumes_only_its_own_revision_and_marks_it_complete(self):
+        """A .done log of another revision is not this one's: every tile is fetched again into this revision's rows;
+        a run with a failed tile leaves no .complete mark, the run that does the rest writes it."""
+        import os, tempfile
+        from types import SimpleNamespace
+        from unittest import mock
+
+        class Pool:
+            def __init__(self, *a, **k):
+                pass
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def imap_unordered(self, f, jobs):
+                return map(f, jobs)
+
+        fail = {"b"}
+
+        def work(job):
+            name = job[0]
+            if name in fail:
+                return name, None, 0, "http 500"
+            import gzip
+            return name, gzip.compress(f"{name},0\n".encode()), 1, 1
+        with tempfile.TemporaryDirectory() as root:
+            os.makedirs(os.path.join(root, "out"))
+            with open(os.path.join(root, "out", "XX.done"), "w") as f:
+                f.write("a\nb\n")                             # (revision 1's log)
+            with mock.patch.object(self.B, "ROOT", root), mock.patch.object(self.B, "TMP", root), \
+                    mock.patch.object(self.B, "mp", SimpleNamespace(Pool=Pool)), \
+                    mock.patch.object(self.B, "jobs", lambda state: [("a", "u"), ("b", "u")]), \
+                    mock.patch.object(self.B, "work", work):
+                self.B.fetch("XX")
+                self.assertFalse(self.B.complete("XX"))
+                self.assertEqual([r[0] for r in self.B.rows("XX")], ["a"])
+                fail.clear()
+                self.B.fetch("XX")
+                self.assertTrue(self.B.complete("XX"))
+                self.assertEqual([r[0] for r in self.B.rows("XX")], ["a", "b"])   # (a not fetched again)
 
     def test_the_shards_keep_each_roofs_ridge(self):
         """The rows had the ridge from the start, the shards left it out: every roof's ridge then followed its
