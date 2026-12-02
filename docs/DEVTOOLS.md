@@ -273,6 +273,26 @@ level after a console teleport).
   "the server has no download cache" when it sent no `cache` after its hello: no answer would come);
   `uiState().status.cache` = `{ line, clears, clearedBytes, clearedText }`.
 
+## Junction tour (`tour.lua`, fork issue #224; moved from the BeamNG.Dakar rally mod)
+
+A console script with no UI. It drives every junction of the eval set (`server/evals/junctions.json`) with the AI, one
+after the other, for one recording.
+- `beamngEarth_tour.start()` starts the tour, lightest junctions first. `beamngEarth_tour.start('popoli_sr17_aldo_moro')`
+  starts from that junction on.
+- `beamngEarth_tour.status()` shows where it is; `beamngEarth_tour.stop()` stops it.
+
+At start the mod asks the server for the set (`junctions`; the reply is `junctions_result`). Release zips leave out
+`server/evals/`, so there the reply is an error and no tour starts.
+
+For each junction the tour:
+1. teleports there;
+2. waits for the roads round it (`roads.readyAround`, up to 300 s) and for the current anchor's navgraph;
+3. picks a drive through it, about 160 m either side, and a second drive on another level if there is one;
+4. puts the car in a legal lane on the road surface the game has;
+5. sets Earth's GPS to the drive's end and turns on its autodrive.
+
+The tests are `mod/tests/test_tour.lua` and `server/tests/test_junctions_request.py`.
+
 ## Visual benchmark (tools/benchmark.py; built offline 2026-10-11, in-game run pending)
 ROADMAP "Automated visual checks" and "Principle: improvements must generalise": every tuning
 change is checked on a fixed, diverse set of places with before/after screenshots and numbers, plus
