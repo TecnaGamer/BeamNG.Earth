@@ -7,7 +7,7 @@ import unittest
 
 import numpy as np
 
-from checks import Terrain, boundary_rings, fragments, lane_metrics, outline_metrics
+from checks import Terrain, audit_input, boundary_rings, fragments, lane_metrics, outline_metrics
 from common import HERE, REVAMPED, digest, places, read, save
 from compare import historical, isolate, pair, ranking, store_definition, worst_places, TILE_FIELDS, LANE_FIELDS, UNITS
 
@@ -64,6 +64,21 @@ class MeshChecks(unittest.TestCase):
         self.assertTrue(100 < got["double_owner_terrain_m2"] < 200, got)
         self.assertTrue(3 <= got["parapet_in_cw_m"] <= 8, got)
         self.assertNotIn("handover_lip_over_5mm", {k for k, v in got.items() if v})
+
+    def test_audit_input_carries_the_road_class_of_each_line(self):
+        """The CLS1 section (the clearance floor by the class of the road under a deck): count, then length + class."""
+        import struct
+        from checks import audit_input
+        terrain = Terrain.__new__(Terrain)
+        terrain.origin = np.array([0, 0])
+        terrain.z = np.zeros((2, 2))
+        terrain.mat = np.zeros((2, 2), int)
+        lines = [dict(level="ground", width=8., xy=[[0., 0.], [1., 0.]], cls="service"),
+                 dict(level="bridge", width=8., xy=[[0., 0.], [1., 0.]])]
+        with tempfile.TemporaryDirectory() as temp:
+            audit_input(Path(temp) / "a.bin", [[0, 0], [1, 0], [1, 1], [0, 1]], terrain, [], lines)
+            blob = (Path(temp) / "a.bin").read_bytes()
+        self.assertEqual(blob[blob.index(b"CLS1"):], b"CLS1" + struct.pack("<I", 2) + b"\x07service" + b"\x00")
 
     def test_terrain_parity_and_holes(self):
         terrain = Terrain.__new__(Terrain)

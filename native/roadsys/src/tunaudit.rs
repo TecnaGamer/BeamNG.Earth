@@ -347,7 +347,7 @@ mod tests {
         let mut t = Terrain { n, ox: -20, oy: -20, z: vec![10.0; n * n], hole: vec![0; n * n] };
         for y in 20..23 { for x in 20..23 { t.hole[y * n + x] = 1; } }       // squares (0..3, 0..3)
         Scene { quad: [[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]], terrain: t, tris,
-                lines: vec![Line { level: 0, width: 4.0, xy: vec![[-14.0, -10.0], [14.0, -10.0]] }], near: vec![] }
+                lines: vec![Line { level: 0, width: 4.0, xy: vec![[-14.0, -10.0], [14.0, -10.0]], cls: String::new() }], near: vec![] }
     }
 
     fn plate(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Vec<Tri> {
@@ -391,8 +391,8 @@ mod tests {
             mk([[x0, y0, f(x0) + 5.0], [x0, y1, f(x0) + 5.0], [x1, y1, f(x1) + 5.0]]),
         ];
         Scene { quad: [[-25.0, -25.0], [25.0, -25.0], [25.0, 25.0], [-25.0, 25.0]], terrain: t, tris,
-                lines: vec![Line { level: 2, width: 4.0, xy: vec![[0.0, 0.0], [20.0, 0.0]] },
-                            Line { level: 0, width: 4.0, xy: vec![[-20.0, 0.0], [0.0, 0.0]] }], near: vec![] }
+                lines: vec![Line { level: 2, width: 4.0, xy: vec![[0.0, 0.0], [20.0, 0.0]], cls: String::new() },
+                            Line { level: 0, width: 4.0, xy: vec![[-20.0, 0.0], [0.0, 0.0]], cls: String::new() }], near: vec![] }
     }
 
     #[test]

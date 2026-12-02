@@ -12,7 +12,7 @@
 //! - `parapet_in_cw_m`: barrier / parapet walls crossing a lane at its own level, in metres of lane cells (D8);
 //! - `handover_lip`: the step between a colliding top's free edge and the surface it hands over to (the terrain, or
 //!   another collider at a joint) where a lane crosses it (D1);
-//! - clearance under structures against the floors (`clearance_short`: under 4.25 m to the lowest overhead part;
+//! - clearance under structures against the floors (`clearance_short`: under the floor of the road class below (4.25 m; 4.0 m service/track) to the lowest overhead part;
 //!   `clearance_excess`: road to road over 7.6 m, the ski-ramp side) (D3, D4);
 //! - `tcracks` (a vertex of another piece strictly inside a free edge, in lanes), `folds` (down-facing triangles on
 //!   an up-facing road surface in lanes), zero-area triangles, the longest triangle edge (D6, D7);
@@ -32,6 +32,7 @@
 //!   u32 entries; each: u8 kind (KIND_*), u8 collides, u32 triangles, per triangle u8 flags (FLAG_*) + 9 x f64
 //!     (CCW seen from above for an upward face);
 //!   u32 lines; each: u8 level (0 ground, 1 bridge, 2 tunnel), f64 width, u32 points, points x 2 f64;
+//!   optionally "CLS1", u32 lines, each u8 length + the road class (the clearance floor by the class under a deck);
 //!   optionally (9) "NEAR", u32 triangles, each: u32 entry (the neighbour tile's own numbering), u8 kind, 9 x f64: the
 //!   colliding upward tops of the resident tiles round this one (only the hand-over lip reads them: a slab cut by the
 //!   tile's edge goes on in the next tile).
@@ -96,7 +97,18 @@ pub const DOWN: u8 = 1;
 pub const STEEP: u8 = 2;
 pub const FLAT0: u8 = 3;     // zero area
 
-pub struct Line { pub level: u8, pub width: f64, pub xy: Vec<[f64; 2]> }
+pub struct Line { pub level: u8, pub width: f64, pub xy: Vec<[f64; 2]>, pub cls: String }
+
+/// The clearance floor (m) a deck over a lane of the road class must keep (the audit's `clearance_short`): the class of
+/// the road UNDER the deck decides (the lane being driven, not the deck's own road). The user's decision (2026-12-02):
+/// 4.0 m for service and track roads (their approved design floors, 2025-11-24), 4.25 m for everything else.
+pub const CLEARANCE_FLOOR_DEFAULT_M: f64 = 4.25;
+pub const CLEARANCE_FLOORS_M: &[(&str, f64)] = &[("service", 4.0), ("track", 4.0)];
+pub fn clearance_floor(cls: &str) -> f64 {
+    let c = cls.trim().to_ascii_lowercase();
+    let base = c.strip_suffix("_link").unwrap_or(&c);
+    CLEARANCE_FLOORS_M.iter().find(|(k, _)| *k == base).map_or(CLEARANCE_FLOOR_DEFAULT_M, |(_, v)| *v)
+}
 
 pub struct Scene { pub quad: [[f64; 2]; 4], pub terrain: Terrain, pub tris: Vec<Tri>, pub lines: Vec<Line>,
                   /// (9) the neighbour tiles' colliding tops (the input's NEAR section): the hand-over lip's only
@@ -161,7 +173,17 @@ pub fn parse(b: &[u8]) -> Result<Scene, String> {
         let np = r.u32()? as usize;
         let mut xy = Vec::with_capacity(np);
         for _ in 0..np { let x = r.f64()?; let y = r.f64()?; xy.push([x, y]); }
-        lines.push(Line { level, width, xy });
+        lines.push(Line { level, width, xy, cls: String::new() });
+    }
+    // optional "CLS1": u32 n (= the lines), each u8 length + the road class's ASCII bytes (the floor table above)
+    if r.b.len() >= r.i + 4 && &r.b[r.i..r.i + 4] == b"CLS1" {
+        r.take(4)?;
+        let n = r.u32()? as usize;
+        if n != nl { return Err("audit input: CLS1 count differs from the lines".into()); }
+        for l in lines.iter_mut() {
+            let k = r.u8()? as usize;
+            l.cls = String::from_utf8_lossy(r.take(k)?).into_owned();
+        }
     }
     let mut near = Vec::new();
     if r.b.len() >= r.i + 4 && &r.b[r.i..r.i + 4] == b"NEAR" {
@@ -717,9 +739,14 @@ pub fn audit(sc: &Scene) -> Metrics {
             m.add("under_structure_cells", 1.0);
             let gap = over_min - drive;
             if gap < 2.5 { m.add("opening_blocked_m2", area); }
-            if gap < 4.25 { m.add("clearance_short_cells", 1.0); }
-            if gap < 4.25 && std::env::var("ROADSYS_AUDIT_DUMP").is_ok() { eprintln!("CS {:.1} {:.1} gap {:.2} drive {:.2} top {:.2}", x, y, gap, drive, top_above); }
-            if gap < 4.25 && sink { note(Finding { z: drive, v: gap, ..cell("CS", s) }); }
+            let floor = clearance_floor(&sc.lines[s.line as usize].cls);
+            if gap < floor { m.add("clearance_short_cells", 1.0); }
+            if floor < CLEARANCE_FLOOR_DEFAULT_M {          // (the per-class sums of the by-class audit: short, and cleared by the lower floor)
+                if gap < floor { m.add("clearance_short_cells_lowfloor", 1.0); }
+                else if gap < CLEARANCE_FLOOR_DEFAULT_M { m.add("clearance_relieved_cells", 1.0); }
+            }
+            if gap < floor && std::env::var("ROADSYS_AUDIT_DUMP").is_ok() { eprintln!("CS {:.1} {:.1} gap {:.2} drive {:.2} top {:.2}", x, y, gap, drive, top_above); }
+            if gap < floor && sink { note(Finding { z: drive, v: gap, ..cell("CS", s) }); }
             if top_above.is_finite() {
                 let rr = top_above - drive;
                 r2r.push(rr);
@@ -1012,7 +1039,7 @@ mod tests {
         vec![mk([[x0, y0, z], [x1, y0, z], [x1, y1, z]]), mk([[x0, y0, z], [x1, y1, z], [x0, y1, z]])]
     }
 
-    fn road_line(level: u8) -> Line { Line { level, width: 8.0, xy: vec![[-40.0, 0.0], [40.0, 0.0]] } }
+    fn road_line(level: u8) -> Line { Line { level, width: 8.0, xy: vec![[-40.0, 0.0], [40.0, 0.0]], cls: String::new() } }
 
     #[test]
     fn terrain_matches_the_lattice() {
@@ -1060,7 +1087,7 @@ mod tests {
     #[test]
     fn a_slab_going_on_past_its_own_seam_or_the_tiles_edge_is_no_lip() {
         // (9) a deck top on the ground 6 cm over the terrain up to x = 0: the lips over 20 mm at its edge there
-        let line = || vec![Line { level: 1, width: 8.0, xy: vec![[-40.0, 0.0], [40.0, 0.0]] }];
+        let line = || vec![Line { level: 1, width: 8.0, xy: vec![[-40.0, 0.0], [40.0, 0.0]], cls: String::new() }];
         let at0 = |sc: &Scene| audit_findings(sc).1.iter()
             .filter(|f| f.code == "LIP" && f.x.abs() < 0.5 && f.v > 20.0).count();
         let z = 5.06;
@@ -1117,7 +1144,7 @@ mod tests {
     fn a_step_across_a_tunnel_lane_is_counted_and_a_steady_grade_is_not() {
         // two tunnel floors side by side under one lane (the Milchbucktunnel, 2026-11-23: two carriageways of one
         // bore on floors 1.5 m apart, a hand-over lip never seen as one, nothing within 15 cm of the edge)
-        let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 0.0, 10.0);
         sc.tris.extend(rect(1, KIND_TUNNEL, true, 0, -30.0, 0.0, 30.0, 5.0, 11.5));
@@ -1127,14 +1154,14 @@ mod tests {
         assert!((m.m["lane_step_max_m"] - 1.5).abs() < 1e-6, "{:?}", m.m);
         assert_eq!(m.m.get("lane_step_cells_ground"), None);
         // one floor at a steady 10 % grade: no step along or across
-        let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = slope_rect(0, KIND_TUNNEL, -30.0, -5.0, 30.0, 5.0, 10.0, 0.10);
         let m = audit(&sc);
         assert_eq!(m.m.get("lane_step_cells"), None, "{:?}", m.m);
         assert!(m.m["lane_cells"] > 500.0);
         // a 20 cm ledge along the lane: counted along it
-        let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = Line { level: 2, width: 9.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_TUNNEL, true, 0, -30.0, -5.0, 0.0, 5.0, 10.0);
         sc.tris.extend(rect(1, KIND_TUNNEL, true, 0, 0.0, -5.0, 30.0, 5.0, 10.2));
@@ -1147,7 +1174,7 @@ mod tests {
     fn ground_in_a_tunnel_lane_and_a_lane_with_no_vault_are_counted() {
         // a tunnel lane on its floor at 10 m and no vault over it (a road under the hill without its tube: the
         // Milchbucktunnel's ramps past its bore, 2026-11-23); then a vault at 16.8 m; then the ground at 12 m in it
-        let line = || Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = || Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line()], near: vec![] };
         sc.tris = rect(0, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 10.0);
         let m = audit(&sc);
@@ -1167,7 +1194,7 @@ mod tests {
     fn a_tunnel_lane_runs_on_its_deck_not_on_its_arch() {
         // a low arch: its road deck at 10 m, the vault's underside at 15 m, its stone top facing up at 15.6 m under
         // the ground at 16.2 m: the lane on its deck, roofed, no ground in it
-        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 16.2), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -4.0, 30.0, 4.0, 10.0);
         sc.tris.extend(rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 9.9));
@@ -1182,7 +1209,7 @@ mod tests {
         assert_eq!(m.m.get("envelope_intrusion_terrain_m2"), None, "{:?}", m.m);
         assert_eq!(m.m.get("hole_cells"), None, "{:?}", m.m);
         // and an open stretch of a tunnel's line, on the ground: no hole
-        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 3.0), tris: vec![], lines: vec![line], near: vec![] };
         let m = audit(&sc);
         assert_eq!(m.m.get("hole_cells"), None, "{:?}", m.m);
@@ -1193,7 +1220,7 @@ mod tests {
         // a tunnel lane on its deck at 10 m in its tube (vault 16.8 m); over x in [-5, 5] another tunnel crosses 22 m
         // over it (its deck at 32 m, its vault at 37 m), over x in [10, 20] a railway tunnel 13 m under it (its floor
         // at -3 m, its vault at 3 m): the lane on its own floor all along, roofed, no step
-        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 60.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -4.0, 30.0, 4.0, 10.0);
         let down = |mut v: Vec<Tri>| { for t in v.iter_mut() { t.p.swap(1, 2); t.cls = classify(&t.p); } v };
@@ -1213,7 +1240,7 @@ mod tests {
         // (5) a box: its deck at 10 m from x = -20 on (the tile's clip before it), its vault's underside and its roof's
         // top at 15 m, another tube's vault at 17.3 m over the roof, the ground at 16 m: a row seeded on the roof (the
         // lowest roofed candidate where the deck is clipped) takes the deck under it where it starts, not the roof
-        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 16.0), tris: vec![], lines: vec![line], near: vec![] };
         let down = |mut v: Vec<Tri>| { for t in v.iter_mut() { t.p.swap(1, 2); t.cls = classify(&t.p); } v };
         sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -20.0, -4.0, 30.0, 4.0, 10.0);
@@ -1225,7 +1252,7 @@ mod tests {
         let t = m.m.get("envelope_intrusion_terrain_m2").copied().unwrap_or(0.0);
         assert!(t > 0.0 && t <= 45.0, "{:?}", m.m);
         // a drawn road over the vault of another under it (a double deck) keeps its own floor
-        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]] };
+        let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: String::new() };
         let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 40.0), tris: vec![], lines: vec![line], near: vec![] };
         sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -4.0, 30.0, 4.0, 15.5);
         sc.tris.extend(rect(0, KIND_DECK, true, FLAG_DECK_TOP, -20.0, -4.0, 30.0, 4.0, 10.0));
@@ -1246,5 +1273,28 @@ mod tests {
         assert!(m.m["opening_blocked_m2"] > 10.0);
         assert!(m.m["clearance_short_cells"] > 10.0);
         assert!(m.m["envelope_overhead_m2"] > 10.0);
+    }
+
+    #[test]
+    fn the_clearance_floor_is_by_the_class_of_the_road_under_the_deck() {
+        assert_eq!(clearance_floor("service"), 4.0);
+        assert_eq!(clearance_floor("track"), 4.0);
+        assert_eq!(clearance_floor("Service"), 4.0);
+        for c in ["motorway", "primary", "residential", "unclassified", ""] { assert_eq!(clearance_floor(c), 4.25, "{c}"); }
+        // a deck 4.1 m over the lane: short over a motorway, clear over a service road
+        let run = |cls: &str| {
+            let mut line = road_line(0);
+            line.cls = cls.to_string();
+            let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![line], near: vec![] };
+            sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -5.0, -6.0, 5.0, 6.0, 4.6);
+            let mut low = rect(0, KIND_DECK, true, 0, -5.0, -6.0, 5.0, 6.0, 4.1);
+            for t in low.iter_mut() { t.p.swap(1, 2); t.cls = classify(&t.p); }
+            sc.tris.extend(low);
+            audit(&sc).m.get("clearance_short_cells").copied().unwrap_or(0.0)
+        };
+        assert!(run("motorway") > 10.0);
+        assert_eq!(run("service"), 0.0);
+        assert_eq!(run("track"), 0.0);
+        assert!(run("") > 10.0);
     }
 }
