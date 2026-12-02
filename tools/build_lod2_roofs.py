@@ -170,8 +170,11 @@ SHAPELESS = {"5000", "9999"}
 # repeated import kept the old rows, or mixed old and new ones (the maintainer's review of PR #1578, 2026-12-01). So
 # the log, the rows and the errors are named by it (out_path: HE.i2.csv.gz), and `shards` reads only a state whose
 # import of this revision is complete (its .complete mark: every tile of the state's list done, none failed).
-# Raised whenever row() changes what it writes. 1: the files without a revision in their name. 2: a "mixed" (5000)
-# or "other" (9999) roof takes the shape its faces show (SHAPELESS).
+# Raised whenever what a tile's rows hold changes: row(), swiss_rows() or tools/lod2_classify.py (classify_rise,
+# split_untyped and classify feed both). It is one for every source: a raise fetches each country again, also one whose
+# rows would not change (the review of PR #1578's fixes, 2026-12-02). 1: the files without a revision in their name.
+# 2: a "mixed" (5000) or "other" (9999) roof takes the shape its faces show (SHAPELESS); the ridge's grid bearing is
+# kept to a tenth of a degree (rounded once, in the shards: true_ridge).
 IMPORTER = 2
 
 
@@ -749,8 +752,8 @@ def build(dest, states):
             files += 1
             records += len(r)
     with open(os.path.join(dest, "manifest.json"), "w", encoding="utf-8") as fh:
-        json.dump({"built": time.strftime("%Y-%m-%d"), "rev": int(m.group(1)), "states": per, "records": records,
-                   "shards": files}, fh, indent=1)
+        json.dump({"built": time.strftime("%Y-%m-%d"), "rev": int(m.group(1)), "importer": IMPORTER, "states": per,
+                   "records": records, "shards": files}, fh, indent=1)
     print("records", records, "shards", files, "MB", round(total / 1e6, 1), "bytes/record", round(total / records, 1))
 
 
