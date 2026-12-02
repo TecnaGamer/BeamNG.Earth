@@ -716,8 +716,12 @@ def hand_set(kind):
                  if isinstance(key, tuple) and key[0] == kind), None)
 
 
+WINE_LOADERS = ("wine64-preloader", "wine-preloader", "wine64", "wine")
+
+
 def game_pids():
-    """The running game's main processes (not its CEF helpers) of this user."""
+    """The running game's main processes (not its CEF helpers) of this user: Linux, its native build or its Windows
+    build under Wine / Proton."""
     if WIN:                 # (its helpers too: on the game's CPUs, where they belong)
         return [pid for pid, _pp, exe in _win_processes() if exe.lower() == WIN_EXE]
     out = []
@@ -729,11 +733,16 @@ def game_pids():
             if uid is not None and os.stat(f"/proc/{d}").st_uid != uid:
                 continue
             exe = os.path.basename(os.readlink(f"/proc/{d}/exe"))
-            if exe != EXE:
+            if exe != EXE and exe not in WINE_LOADERS:
                 continue
             with open(f"/proc/{d}/cmdline", "rb") as f:
-                if b"--type=" in f.read():
-                    continue
+                cmd = f.read()
+            if b"--type=" in cmd:
+                continue
+            # (the Windows game under Wine / Proton beside a native server, the AppImage's Proton route, r256a: the
+            # loader's first argument is the game's Windows path)
+            if exe != EXE and cmd.split(b"\0")[0].replace(b"\\", b"/").rsplit(b"/", 1)[-1].lower() != WIN_EXE.encode():
+                continue
             out.append(int(d))
         except OSError:
             continue

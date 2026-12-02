@@ -995,5 +995,31 @@ class HandSetAffinityTest(unittest.TestCase):
             self.assertEqual(sets[-1], (8, self.GAME_CPUS))
 
 
+
+class GamePidsTest(unittest.TestCase):
+    def test_proton_game_found_helpers_not(self):
+        # r256a P3: the AppImage's native server with the Windows game under Proton: the game's process is a wine
+        # preloader whose first argument names BeamNG.drive.x64.exe (its CEF helpers carry --type=)
+        import io
+        procs = {"11": ("/usr/bin/BeamNG.drive.x64", b"BeamNG.drive.x64\0"),
+                 "12": ("/proton/bin/wine64-preloader", b"Z:\\games\\BeamNG.drive\\Bin64\\BeamNG.drive.x64.exe\0"),
+                 "13": ("/proton/bin/wine64-preloader", b"C:\\x\\BeamNG.drive.x64.exe\0--type=gpu-process\0"),
+                 "14": ("/proton/bin/wine64-preloader", b"C:\\windows\\system32\\services.exe\0"),
+                 "15": ("/usr/bin/bash", b"bash\0BeamNG.drive.x64.exe\0")}
+        real_open = open
+
+        def fake_open(path, *a, **k):
+            parts = str(path).split("/")
+            if len(parts) == 4 and parts[1] == "proc" and parts[3] == "cmdline":
+                return io.BytesIO(procs[parts[2]][1])
+            return real_open(path, *a, **k)
+        with mock.patch.object(cpupin, "WIN", False), \
+                mock.patch.object(cpupin.os, "listdir", return_value=list(procs) + ["self"]), \
+                mock.patch.object(cpupin.os, "stat", return_value=mock.Mock(st_uid=os.getuid())), \
+                mock.patch.object(cpupin.os, "readlink", side_effect=lambda p: procs[p.split("/")[2]][0]), \
+                mock.patch("builtins.open", side_effect=fake_open):
+            self.assertEqual(cpupin.game_pids(), [11, 12])
+
+
 if __name__ == "__main__":         # (last: run as a script, every class above is defined by now)
     unittest.main()
