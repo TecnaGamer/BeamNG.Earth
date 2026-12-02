@@ -229,6 +229,14 @@ def choose_user_dir(args):
 GENERATED = ("lua/ge/extensions/beamngEarth/skypatch_flag.lua",)
 
 
+def _generated_tmp(rel):
+    """A temporary file of a GENERATED file's atomic write (skypatch._write: <name>.<random>.bnge-tmp) a hard kill
+    left behind: not a change of the mod (Codex r249b)."""
+    if not rel.endswith(".bnge-tmp"):
+        return False
+    return any(rel.startswith(g + ".") and "/" not in rel[len(g):] for g in GENERATED)
+
+
 def tree_hash(path, skip=()):
     h = hashlib.sha256()
     for dirpath, dirnames, filenames in os.walk(path):
@@ -236,7 +244,7 @@ def tree_hash(path, skip=()):
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, path).replace(os.sep, "/")
-            if rel in GENERATED or rel in skip:
+            if rel in GENERATED or rel in skip or _generated_tmp(rel):
                 continue
             h.update(rel.encode())
             with open(full, "rb") as f:

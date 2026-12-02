@@ -100,25 +100,83 @@ def _read_text(path):
     return got[0].decode("utf-8")
 
 
+TMP_SUFFIX = ".bnge-tmp"
+
+
 def _write(path, text):
-    """path's new text, atomically: a new temporary file of our own beside it (mkstemp: O_EXCL, never an existing
-    file or a link opened and truncated) renamed over it (os.replace replaces a link at path, never writes through
-    it); the file's permissions kept."""
+    """path's new text, atomically: a new temporary file of our own beside it (O_CREAT | O_EXCL: never an existing
+    file or a link opened and truncated) renamed over it (a rename replaces a link at path, never writes through it);
+    the file's permissions kept, set through the temporary file's descriptor (never a chmod by name, which a link
+    swapped in for the temporary name would redirect: Codex r249b). POSIX: the folder opened once and the create,
+    the permissions and the rename relative to it. Windows (no dir_fd): mkstemp, the read-only bit through the
+    descriptor where Python has os.fchmod (3.13+; else left as created), os.replace by name (Windows modes are only
+    that bit; a link there is a replaced entry, never written through)."""
     folder, base = os.path.split(path)
+    data = text.encode("utf-8")
+    if _fd_ok():
+        dfd = os.open(folder or ".", os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_CLOEXEC", 0))
+        try:
+            _write_at(dfd, base, data)
+        finally:
+            os.close(dfd)
+        return
     try:
-        mode = stat.S_IMODE(os.stat(path).st_mode)
+        st = os.lstat(path)
+        mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else None
     except OSError:
         mode = None
-    fd, tmp = tempfile.mkstemp(prefix=base + ".", suffix=".bnge-tmp", dir=folder or ".")
+    fd, tmp = tempfile.mkstemp(prefix=base + ".", suffix=TMP_SUFFIX, dir=folder or ".")
     try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
-            fh.write(text)
-        if mode is not None:
-            os.chmod(tmp, mode)
+        try:
+            _write_all(fd, data)
+            if mode is not None and hasattr(os, "fchmod"):
+                os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
         os.replace(tmp, path)
     except BaseException:
         try:
             os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _write_all(fd, data):
+    view = memoryview(data)
+    while view:
+        view = view[os.write(fd, view):]
+
+
+def _write_at(dfd, base, data):
+    """POSIX: base in the folder dfd replaced atomically (see _write), every call relative to dfd."""
+    import secrets
+    try:
+        st = os.stat(base, dir_fd=dfd, follow_symlinks=False)
+        mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else None
+    except OSError:
+        mode = None
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | getattr(os, "O_CLOEXEC", 0)
+    for _ in range(100):
+        tmp = f"{base}.{secrets.token_hex(6)}{TMP_SUFFIX}"
+        try:
+            fd = os.open(tmp, flags, 0o600, dir_fd=dfd)
+            break
+        except FileExistsError:
+            continue
+    else:
+        raise FileExistsError(errno.EEXIST, "no free temporary name", base)
+    try:
+        try:
+            _write_all(fd, data)
+            if mode is not None:
+                os.fchmod(fd, mode)
+        finally:
+            os.close(fd)
+        os.replace(tmp, base, src_dir_fd=dfd, dst_dir_fd=dfd)
+    except BaseException:
+        try:
+            os.unlink(tmp, dir_fd=dfd)
         except OSError:
             pass
         raise

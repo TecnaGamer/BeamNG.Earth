@@ -739,5 +739,98 @@ class PatchTest(unittest.TestCase):
             self.assertIn(skypatch.FLAG, install.GENERATED)
 
 
+class TempWriteTest(unittest.TestCase):
+    """Codex r249b P1 #3: the temporary file's permissions are set through its descriptor (a link swapped in for the
+    temporary name in a writable folder redirects nothing), published relative to the folder opened once, and a
+    temporary file a hard kill left beside the flag is not a change of the mod."""
+
+    @unittest.skipIf(os.name != "posix", "symlinks and modes")
+    def test_chmod_not_redirected_through_a_link(self):
+        with tempfile.TemporaryDirectory() as d:
+            victim = os.path.join(d, "victim")
+            with open(victim, "w") as fh:
+                fh.write("precious")
+            os.chmod(victim, 0o600)
+            dest = os.path.join(d, "dir", "file.txt")
+            os.makedirs(os.path.dirname(dest))
+            with open(dest, "w") as fh:
+                fh.write("old")
+            os.chmod(dest, 0o755)
+            real_chmod, real_fdopen = os.chmod, os.fdopen
+
+            def swap(name):                 # (the race: the temporary entry becomes a link to the victim)
+                for n in os.listdir(os.path.dirname(dest)):
+                    if n.endswith(".bnge-tmp"):
+                        t = os.path.join(os.path.dirname(dest), n)
+                        os.rename(t, t + ".x")
+                        os.symlink(victim, t)
+
+            def chmod(p, *a, **k):
+                swap(p)
+                return real_chmod(p, *a, **k)
+
+            with mock.patch.object(skypatch.os, "chmod", side_effect=chmod):
+                try:
+                    skypatch._write(dest, "new")
+                except OSError:
+                    pass
+            self.assertEqual(os.stat(victim).st_mode & 0o777, 0o600)
+            with open(victim) as fh:
+                self.assertEqual(fh.read(), "precious")
+            with open(dest) as fh:
+                self.assertEqual(fh.read(), "new")
+            self.assertEqual(os.stat(dest).st_mode & 0o777, 0o755)        # (its permissions kept)
+            self.assertFalse(os.path.islink(dest))
+
+    def test_no_chmod_by_name_in_either_mode(self):
+        """The Windows path (mock-tested here: no dir_fd) sets the mode through the descriptor too, never by name."""
+        with tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "file.txt")
+            with open(dest, "w") as fh:
+                fh.write("old")
+            for fd_mode in (True, False):
+                with self.subTest(fd_mode=fd_mode), \
+                        mock.patch.object(skypatch, "_fd_ok", return_value=fd_mode), \
+                        mock.patch.object(skypatch.os, "chmod", side_effect=AssertionError("chmod by name")):
+                    skypatch._write(dest, f"new {fd_mode}")
+                with open(dest) as fh:
+                    self.assertEqual(fh.read(), f"new {fd_mode}")
+            self.assertEqual(os.listdir(d), ["file.txt"])
+
+    def test_published_relative_to_the_folder_opened_once(self):
+        if not skypatch._fd_ok():
+            self.skipTest("descriptor-relative calls (POSIX)")
+        with tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "dir", "file.txt")
+            os.makedirs(os.path.dirname(dest))
+            calls = []
+            real = os.replace
+
+            def replace(a, b, **k):
+                calls.append(k)
+                return real(a, b, **k)
+
+            with mock.patch.object(skypatch.os, "replace", side_effect=replace):
+                skypatch._write(dest, "new")
+            self.assertEqual(len(calls), 1)
+            self.assertIsInstance(calls[0].get("src_dir_fd"), int)
+            self.assertEqual(calls[0].get("src_dir_fd"), calls[0].get("dst_dir_fd"))
+            self.assertEqual(os.listdir(os.path.dirname(dest)), ["file.txt"])
+
+    def test_leftover_temp_beside_the_flag_is_not_a_mod_change(self):
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "a.lua"), "w") as fh:
+                fh.write("x")
+            before = install.tree_hash(d)
+            p = os.path.join(d, *skypatch.FLAG.split("/"))
+            os.makedirs(os.path.dirname(p))
+            with open(p + ".k2j3h4.bnge-tmp", "w") as fh:     # (a hard kill mid-write)
+                fh.write("half")
+            self.assertEqual(install.tree_hash(d), before)
+            with open(os.path.join(os.path.dirname(p), "other.lua.bnge-tmp"), "w") as fh:
+                fh.write("not ours")        # (only the generated files' own temporaries are left out)
+            self.assertNotEqual(install.tree_hash(d), before)
+
+
 if __name__ == "__main__":
     unittest.main()
