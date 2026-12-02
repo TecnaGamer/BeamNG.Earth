@@ -1,7 +1,6 @@
 """Mapillary traffic signs for the area being streamed. The access token stays on this computer."""
 from functools import lru_cache
-from contextlib import contextmanager
-from contextvars import ContextVar
+from mapillaryinputs import build_inputs, state
 import getpass
 import json
 import logging
@@ -108,9 +107,6 @@ def epoch():
     return time.strftime("%Y-%m", time.gmtime())
 
 
-_pinned = ContextVar("pl_sign_cells", default=None)
-
-
 class _BudgetExhausted(Exception):
     pass
 
@@ -139,22 +135,10 @@ class _TileInputs:
         self.budget = None
 
 
-@contextmanager
-def build_inputs():
-    """Share a tile's snapshots and fetch budget across key calculation and placement."""
-    if _pinned.get() is not None:
-        yield
-        return
-    reset = _pinned.set(_TileInputs())
-    try:
-        yield
-    finally:
-        _pinned.reset(reset)
-
 
 def snapshot(key, cache_dir, fetcher):
     import revisit
-    pinned = _pinned.get()
+    pinned = state("signs", _TileInputs)
     cache_key = (cache_dir, key)
     if pinned is not None and cache_key in pinned.cells:
         rows, short = pinned.cells[cache_key]
@@ -198,7 +182,7 @@ def fetch_cell(key, cache_dir, fetcher):
         revisit.fault(here=True)
         return old
 
-    pinned = _pinned.get()
+    pinned = state("signs", _TileInputs)
     budget = pinned.budget if pinned is not None else None
     if budget is None:
         budget = _FetchBudget()
