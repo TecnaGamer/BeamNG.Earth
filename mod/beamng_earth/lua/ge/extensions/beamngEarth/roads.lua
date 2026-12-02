@@ -3742,36 +3742,57 @@ function M.setHold(on) holdActive = on and true or false end
 -- Are the road tiles of anchor aid within r of (x, y) all in, their colliders (decks, tunnels, sidewalks, buildings)
 -- made and solid (made before the last collision rebuild)? Only what collides counts: the drawn road surface, building
 -- facades and wires come when they come (in Manhattan they kept a drop hold 20 s). Roads off: yes.
-function M.readyAround(aid, x, y, r)
-  if not M.enabled then return true end
-  if anchorId ~= aid then return false end
+function M.readyAround(aid, x, y, r) return M.unreadyAround(aid, x, y, r) == nil end
+
+-- What a wait for M.readyAround waits for, the earliest stage first (M.unreadyAround's answers)
+M.UNREADY = { anchor = 1, tile = 2, load = 3, make = 4, solid = 5 }
+
+-- Pure: the stage tile t (key's; here: its geometry is in, for this anchor) is at, or nil when its colliders are solid:
+-- 'tile' not in, 'load' its colliders in the import queue (busy), 'make' one not made, 'solid' one made since the last
+-- collision rebuild (reloadAt: solid from the next one).
+function M.unreadyTile(t, here, isBusy, reloadAt)
+  if not here then return 'tile' end
+  if isBusy then return 'load' end
+  local why
+  for what in pairs(t.colWant or {}) do
+    if not t[what] then return 'make' end
+    if ((t.colAt and t.colAt[what]) or math.huge) >= reloadAt then why = 'solid' end
+  end
+  return why
+end
+
+-- Why M.readyAround says no: nil when the tiles within r of (x, y) are all in and their colliders solid, else the earliest
+-- stage one of them is at and that tile's key: 'anchor' (the roads are still another anchor's), 'tile' (not in yet: not
+-- sent, or a geotile whose skin is not this anchor's), 'load', 'make', 'solid' (M.unreadyTile). A standing car's wait at
+-- 'solid' ends with the next collision rebuild, whatever makes it: late colliders farther than M.needReach from a car
+-- under FAST_MS ask for none (the rebuild by deadline above); core's drop hold asks at once (M.setHold).
+function M.unreadyAround(aid, x, y, r)
+  if not M.enabled then return nil end
+  if anchorId ~= aid then return 'anchor' end
   local busy = {}
   for _, q in ipairs(walkQ) do
     if not q.renderOnly and q.what ~= 'road' and q.what ~= 'wire' then busy[q.key] = true end
   end
+  local rank, why, at = M.UNREADY, nil, nil
   local n = M.TILE_M
   if M.geo then           -- (geotiles: those whose quads come within r, their skins this anchor's)
     for _, k in ipairs(M.geoKeysNear(x, y, r)) do
       local key = geoKey(k)
       local t = tiles[key]
-      if not t or busy[key] or not t.skin or t.skin.anchor ~= aid then return false end
-      for what in pairs(t.colWant or {}) do
-        if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then return false end
-      end
+      local w = M.unreadyTile(t, t ~= nil and t.skin ~= nil and t.skin.anchor == aid, busy[key], lastReloadAt)
+      if w and (not why or rank[w] < rank[why]) then why, at = w, key end
     end
-    return true
+    return why, at
   end
   for gx = math.floor((x - r) / n), math.floor((x + r) / n) do
     for gy = math.floor((y - r) / n), math.floor((y + r) / n) do
       local key = tileKey(aid, gx .. '_' .. gy)
       local t = tiles[key]
-      if not t or t.ghost or busy[key] then return false end
-      for what in pairs(t.colWant or {}) do
-        if not t[what] or ((t.colAt and t.colAt[what]) or math.huge) >= lastReloadAt then return false end
-      end
+      local w = M.unreadyTile(t, t ~= nil and not t.ghost, busy[key], lastReloadAt)
+      if w and (not why or rank[w] < rank[why]) then why, at = w, key end
     end
   end
-  return true
+  return why, at
 end
 
 -- The buildings of the road tiles whose buildings are made, within r m of (x, y) in the current anchor's world (api.lua

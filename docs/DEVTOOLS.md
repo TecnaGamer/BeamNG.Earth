@@ -286,10 +286,21 @@ At start the mod asks the server for the set (`junctions`; the reply is `junctio
 
 For each junction the tour:
 1. teleports there;
-2. waits for the roads round it (`roads.readyAround`, up to 300 s) and for the current anchor's navgraph;
-3. picks a drive through it, about 160 m either side, and a second drive on another level if there is one;
+2. waits for the roads round it (`roads.readyAround`, up to 300 s) and for the current anchor's navgraph (up to 60 s
+   more);
+3. picks a drive through it, about 160 m either side, and a second drive on another level if there is one. A graph
+   with no way through the junction (a dead end, a tunnel cut out of the graph) has none later either, so the tour
+   goes to the next junction at once;
 4. puts the car in a legal lane on the road surface the game has;
 5. sets Earth's GPS to the drive's end and turns on its autodrive.
+
+The game's log (`beamng.log`, lines of `beamngEarth.tour`) tells each wait in seconds (fork issue #241):
+- `the roads round it in N s after the teleport (...)`, with the seconds of each stage the tiles within 200 m were at
+  (`roads.unreadyAround`): tiles the server had not sent, colliders being imported, colliders not made, colliders made
+  but not solid before the next collision rebuild;
+- `the navgraph in N s after the roads`;
+- `the car put at ... N s after the drive was picked` (the wait for the road's surface at the start);
+- `the car going N s after its route was asked` (the GPS route and the AI's start).
 
 The tests are `mod/tests/test_tour.lua` and `server/tests/test_junctions_request.py`.
 
