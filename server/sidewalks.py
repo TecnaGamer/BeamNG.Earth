@@ -307,7 +307,11 @@ class Builder:
         from europewalks import LOW_EDGE_HEIGHT
 
         h = walk.get("height", walk.get("h", CURB_H))
-        style = {"h": h, "europe": walk.get("europe", False), "surface": walk.get("surface")}
+        surface = walk.get("surface")
+        european = walk.get("europe", False)
+        roadside_concrete = walk.get("mapped") and surface in {"concrete", "slabs"}
+        style = {"h": h, "europe": european and not roadside_concrete,
+                 "surface": None if roadside_concrete else surface}
         town_mat = walk.get("town_mat", 1) if V2 else 1
         if V2 and style["surface"]:
             town_mat = TOWN_FOOTWAY.get(style["surface"]) or _ef.town_slab(style["surface"], "", False)
@@ -325,7 +329,7 @@ class Builder:
         curb, out = run_geometry(walk["pts"], walk["side"], width, walk.get("end_n") if V2 else None)
         slab = BRICK if town_mat != 1 or (walk.get("brick") and style["surface"] is None and "town_mat" not in walk) else 1
         ramps = walk.get("ramps", ()) if h > LOW_EDGE_HEIGHT else ()
-        self.add_run(curb, out, width, caps=walk["caps"], ramps=ramps, slab=slab, taper=style["europe"],
+        self.add_run(curb, out, width, caps=walk["caps"], ramps=ramps, slab=slab, taper=european,
                      mat=int(walk.get("mat", 0)) or (town_mat if town_mat != 1 else 0), **style)
         # Independently mapped pavements need the sampled profile in either material palette.
         profiled = walk.get("mapped") and "hv" in walk
