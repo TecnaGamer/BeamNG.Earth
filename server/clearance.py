@@ -554,9 +554,16 @@ def gap_lines(roads, decks, tunnels):
         pts = np.asarray(pts, np.float64)
         if len(pts) >= 2 and np.isfinite(pts[:, :3]).all() and spec.cls not in NOT_TRUCK:
             parts.setdefault(str(fid), []).append((spec, pts[:, :3]))
+    import roads as roadsmod
     built = {}
-    for fid, _spec, xy, _z, _lon in list(decks or ()) + list(tunnels or ()):
+    for fid, _spec, xy, _z, _lon in decks or ():
         built.setdefault(str(fid), []).append(np.asarray(xy, np.float64)[:, :2])
+    # (a tunnel part's id is its road's with the section and the part after it, "fid.j#n": under its own id it filled
+    # no gap, and every tunnel of 3 to 120 m between two ground parts was logged as an unbuilt bridge buried in the
+    # hill: the trucks 20 to 64 m inside Galleria Casagranda's southern tube "hit terrain by 3.50 m", 2026-12-02,
+    # GitHub fork #236)
+    for fid, _spec, xy, _z, _lon in tunnels or ():
+        built.setdefault(roadsmod._tunnel_road(fid), []).append(np.asarray(xy, np.float64)[:, :2])
     out = []
     for fid, ps in parts.items():
         for i in range(len(ps)):
