@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 7;            // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m
+pub const QP_FORMAT: u64 = 7;            // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*)
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -65,6 +65,13 @@ const DECK_DEPTH: f64 = crate::net::DECK_FULL_M;   // net.rs crossings' floor: c
 // a stacked kit's thinner slab comes with M3)
 const STACK_DEPTH: f64 = crate::net::DECK_FULL_M;
 const FLOOR_SLACK: f64 = 0.05;
+/// (QP 8) a crossing's floor held over the crossed face, not only where the two centrelines cross (DESIGN 3.3: "the
+/// floor applies over the crossed face plus 1 m each side"): the upper's profile at the lower's two edges (+ this margin)
+/// and the lower's at the upper's two edges. A floor held at one point let the deck fall away from it in a tent over a
+/// wide road (a 14 m motorway carriageway: the deck 1.6 m short of its floor at the outer shoulder, tq238)
+const FACE_MARGIN_M: f64 = 1.0;
+const FACE_SIN_MIN: f64 = 0.25;         // (a shallower crossing's face taken at this angle: the along floors hold the rest)
+const FACE_REACH_MAX_M: f64 = 20.0;     // (m from the crossing point at most)
 const MEASURED_APART_M: f64 = 2.0;
 const MEASURED_MIN_CLEAR_M: f64 = 2.0;
 const RAIL_UNDER_M: f64 = 0.5;      // (M5) m a railway line's ground lies under the deck's own ground at least to be under it  // (M5) m a measured deck stands over the road under it at least for its floor to hold
@@ -98,6 +105,8 @@ pub struct ProfStats {
     pub floors_relaxed: usize,          // floors the grade limits cannot reach from the sections' held ends
     pub floors_measured_out: usize,     // (M3) floors left out: both decks measured there, closer than the floor
     pub floors_measured: usize,         // (M5) floors at the clearance a measured deck keeps over the road under it
+    pub floor_faces: usize,             // (QP 8) face floors (a crossing's floor at the crossed face's edges, FACE_*)
+    pub floor_faces_met: usize,
     pub floor_relax_max_m: f64,
     pub stacked: usize,                 // floors of a double deck (the lower deck's clearance + STACK_DEPTH)
     pub grade_viol: usize,
@@ -376,6 +385,11 @@ impl Qp {
                     stats.crossings += 1;
                     if short <= 0.05 { stats.floors_met += 1; }
                     if short > stats.floor_short_max_m { stats.floor_short_max_m = short; }
+                }
+                5 => {
+                    let short = if c.orig.is_nan() { short } else { c.orig - v };
+                    stats.floor_faces += 1;
+                    if short <= 0.05 { stats.floor_faces_met += 1; }
                 }
                 _ => {}
             }
@@ -1220,11 +1234,13 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     // the floor where that is less: neither the deck lifted off its measurement nor the road under it dug
                     // out (a street under the JFX's measured viaduct was dug 0.9 m for a floor the real deck does not keep)
                     let mut floor = cr.floor;
+                    let mut measured = false;
                     if ou.is_finite() && !ol.is_finite() && !tier_a[lo].is_empty() {
                         let have = ou - at_knots(&tier_a[lo], h[lo], ls_);
                         if have < floor {
                             if have < MEASURED_MIN_CLEAR_M { stats.floors_measured_out += 1; continue; }
                             floor = have;
+                            measured = true;
                             stats.floors_measured += 1;
                         }
                     }
@@ -1274,6 +1290,54 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                             net.strokes[up].cls, su.kind, net.strokes[up].kmh, us, net.strokes[up].len(), net.strokes[lo].cls, sl.kind, ls_, net.strokes[lo].len(), cr.floor, joined[k], lo_in, cr.p[0], cr.p[1])));
                     }
                     qp.cons.push(Ineq { f: mklin(&t), bound, ge: true, w: W_FLOOR, kind: 4, orig });
+                    // (QP 8) the face: the upper at the lower's edges over the lower's crossing point, the lower at the
+                    // upper's edges under the upper's; each relaxed to its own reach as the centre is (a measured
+                    // deck keeps its measurement; the along floors are every 10 m already)
+                    if !cr.along && !measured {
+                        let (tu, tl) = (net.strokes[up].line.at(us).1, net.strokes[lo].line.at(ls_).1);
+                        let sin = { let v = absf(cross(tu, tl)); if v < FACE_SIN_MIN { FACE_SIN_MIN } else { v } };
+                        let cos = absf(dot(tu, tl));
+                        let half = |si: usize, s: f64| -> f64 {
+                            let mut off = Vec::new();
+                            net.strokes[si].offsets(s, &mut off);
+                            if off.is_empty() { 3.5 } else { off[0].max(-off[off.len() - 1]) }
+                        };
+                        let (hu, hl) = (half(up, us), half(lo, ls_));
+                        let du = ((hl + hu * cos) / sin + FACE_MARGIN_M).min(FACE_REACH_MAX_M);
+                        let dl = ((hu + hl * cos) / sin + FACE_MARGIN_M).min(FACE_REACH_MAX_M);
+                        let gl_up = grade_limit(net, up);
+                        let (u0, u1) = (spu.i0 as f64 * h[up], spu.i1 as f64 * h[up]);
+                        let spl = if joint { sec_at(lo, ls_).map(|sl| spans.iter().find(|sp| sp.si == lo && sp.i0 == secs[sl].i0).copied().unwrap()) } else { None };
+                        let gl_lo = grade_limit(net, lo);
+                        let lo_len = net.strokes[lo].len();
+                        for (xu, xl) in [(us - du, ls_), (us + du, ls_), (us, ls_ - dl), (us, ls_ + dl)] {
+                            let xu = clampf(xu, u0, u1);
+                            let mut te = Vec::new();
+                            lin_sec(&spu, h[up], xu, 1.0, &mut te);
+                            let ach = { let (a, b) = (tier_a[up][spu.i0] + gl_up * (xu - u0).max(0.0), tier_a[up][spu.i1] + gl_up * (u1 - xu).max(0.0)); if a < b { a } else { b } };
+                            let (lf, mut be);
+                            if let Some(spl) = spl {
+                                let (l0, l1) = (spl.i0 as f64 * h[lo], spl.i1 as f64 * h[lo]);
+                                let xl = clampf(xl, l0, l1);
+                                lin_sec(&spl, h[lo], xl, -1.0, &mut te);
+                                let (a, b) = (tier_a[lo][spl.i0] - gl_lo * (xl - l0).max(0.0), tier_a[lo][spl.i1] - gl_lo * (l1 - xl).max(0.0));
+                                let mut v = if a > b { a } else { b };
+                                if net.strokes[lo].support_at(xl).kind == SUP_GROUND {
+                                    let gd = at_knots(&g[lo], h[lo], xl) - DIG_MAX;
+                                    if gd > v { v = gd; }
+                                }
+                                lf = v;
+                                be = true_floor;
+                            } else {
+                                lf = at_knots(&tier_a[lo], h[lo], clampf(xl, 0.0, lo_len));
+                                be = true_floor + lf;
+                            }
+                            let reach_e = ach - lf - FLOOR_SLACK;
+                            let mut orig_e = f64::NAN;
+                            if true_floor > reach_e { orig_e = be; be -= true_floor - reach_e.max(0.0); }
+                            qp.cons.push(Ineq { f: mklin(&te), bound: be, ge: true, w: W_FLOOR, kind: 5, orig: orig_e });
+                        }
+                    }
                 }
                 _ if !(in_a && in_b && joined[k]) => {}
                 1 => {
@@ -1514,6 +1578,35 @@ mod tests {
         let (a, b, n) = solve_pair(20.0);
         assert_eq!(n, 0);
         assert!(absf(a - b) > 1.0, "{a} {b}");
+    }
+
+    /// (QP 8) A short deck over a wide road holds its floor over the whole crossed face, not only over the lower
+    /// road's centreline: a 72 m deck over a 4-lane motorway on flat ground stands at least the floor over the lower
+    /// road at both of its edges (the deck fell away from a point floor in a tent, 1.6 m short at the shoulders, tq238).
+    #[test]
+    fn a_deck_holds_its_floor_over_the_whole_crossed_face() {
+        let mut lo = seg("q", &[[0.0, -600.0], [0.0, 600.0]], None);
+        lo.cls_s = "motorway".into(); lo.cls = 1; lo.lanes = 4; lo.pave = 16.0; lo.drive = 14.0; lo.kmh = 110.0;
+        let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((0.47, 0.53))), lo], ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        store_clear();
+        let g = |p: &[P2]| -> Vec<f64> { vec![10.0; p.len()] };
+        let pr = solve(&net, &g, None);
+        assert_eq!(net.crossings.len(), 1);
+        let cr = &net.crossings[0];
+        let up = cr.upper;
+        let lo = if up == cr.a { cr.b } else { cr.a };
+        let (sl, _) = net.strokes[lo].line.project([0.0, 0.0], 0.0, net.strokes[lo].len());
+        let mut off = Vec::new();
+        net.strokes[lo].offsets(sl, &mut off);
+        let hl = off[0].max(-off[off.len() - 1]);
+        assert!(hl > 6.0, "{hl}");
+        let z_lo = pr.at(lo, sl);
+        for x in [-hl, 0.0, hl] {
+            let (su, _) = net.strokes[up].line.project([x, 0.0], 0.0, net.strokes[up].len());
+            let z = pr.at(up, su);
+            assert!(z - z_lo >= cr.floor - 0.06, "x {x}: {z} over {z_lo}, floor {}", cr.floor);
+        }
     }
 
     /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,
