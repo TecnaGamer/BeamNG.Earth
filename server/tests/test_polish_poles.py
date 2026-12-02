@@ -168,7 +168,7 @@ class PolishPolesTest(unittest.TestCase):
             return service
 
         target = powerlines.tower_row(powerlines.G_POLE, powerlines.POLE_H, 400., 90., 0., 0.)
-        indexes = [roads.build_tile(frame, tx, 0, [service], flat, clearance_only=True) for tx in range(2)]
+        indexes = [roads.build_clearance(frame, tx, 0, [service], flat) for tx in range(2)]
         self.assertTrue(indexes[0].clear(target))  # The span's tile cannot see the service road.
         self.assertFalse(indexes[1].clear(target))
         for with_bands in (False, True):

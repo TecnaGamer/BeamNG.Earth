@@ -256,9 +256,9 @@ def adjacent_clearance(frame, tx, cell_fn, elev, bridges, urban, widths, left_ha
                 view.elev = bridges.elev
         with revisit.scope() as reads:
             cells = [cell_fn(k) for k in roads.cells_of_tile(fr, owner, owner_ty, margin)]
-            index = roads.build_tile(fr, owner, owner_ty, cells, elev, urban, bridges=view, widths=widths,
-                                     left_hand=left_hand, country=country, clearance_only=True,
-                                     v3={"cell_fn": cell_fn} if roadsurf3.ON else None)
+            index = roads.build_clearance(fr, owner, owner_ty, cells, elev, urban, bridges=view, widths=widths,
+                                         left_hand=left_hand, country=country,
+                                         v3={"cell_fn": cell_fn} if roadsurf3.ON else None)
         return index if reads.kept_until()[0] else None, roads._Mapper(frame, fr)
 
     def clear(group, h, tower):

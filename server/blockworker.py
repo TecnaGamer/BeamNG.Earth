@@ -44,9 +44,9 @@ import grading as gradingmod
 import heightmap
 import l0roads
 import mapdata as mapdatamod
+import mapillaryinputs
 import mappedpoles
 import polishpoles
-import mapillarypoles
 import netfetch
 import plancache
 import roadwidth as roadwidthmod
@@ -1522,7 +1522,7 @@ def _radar_key():
     return (() if sig is None else (sig,)) + droprails.key()
 
 
-@mapillarypoles.build_inputs()
+@mapillaryinputs.build_inputs()
 def _roads_tile_cached(aid, lat, lon, zoom, tx, ty, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
                        gas_stations, buried, lamp_region, country=None, pole_profile=None, de_junctions=False, towns_on=False, wear=None):
     import revisit
@@ -2693,7 +2693,7 @@ def _geo_content_key(key, zoom, buildings, left_hand, mph, gas_stations, buried,
                        *deck_key, bool(de_junctions), *de)     # (the German junction parts last)
 
 
-@mapillarypoles.build_inputs()
+@mapillaryinputs.build_inputs()
 def prebuild_geo(gx, gy, zoom, scratch, buildings, left_hand, mph, gas_stations, buried=0.0, lamp_region=None,
                  country=None, scratch_vfs="/x", pole_profile=None, wait_gaps=False, de_junctions=False, towns_on=False, wear=None):
     """Saved areas' world phase (areas.py, the user 2026-10-29: "pre generate along a route or area"): geotile (gx, gy)'s
@@ -2763,7 +2763,7 @@ def _skin_key(ckey, lat, lon, zoom, sidewalks, lift, q, wear=None, seat=None):
                        float(heightmapmod.SQUARE), *(() if seat is None else (seat.key,)), *snowroad.skin_key(wear))
 
 
-@mapillarypoles.build_inputs()
+@mapillaryinputs.build_inputs()
 def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, sidewalks, lift, buildings, left_hand,
                       mph, q, gas_stations, buried=0.0, lamp_region=None, country=None, pole_profile=None,
                       de_junctions=False, towns_on=False, wear=None):
@@ -2803,7 +2803,7 @@ def prebuild_geo_skin(aid, lat, lon, zoom, gx, gy, gzoom, scratch, scratch_vfs, 
 
 
 @profile_step('Road geometry')
-@mapillarypoles.build_inputs()
+@mapillaryinputs.build_inputs()
 def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_stations, buried, lamp_region,
                  country, pole_profile=None, de_junctions=False, towns_on=False, wear=None):
     """Geotile (gx, gy)'s content (_write_geo_content), from the revisit cache (kind "roadsg": its key, settings and
@@ -3781,7 +3781,7 @@ def _publish_skin(private, out_dir, vfs_dir, names, info, follow):
     return path, dict(info, h=digest, names=files)
 
 
-@mapillarypoles.build_inputs()
+@mapillaryinputs.build_inputs()
 def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, lift, buildings, left_hand, mph, q,
               gas_stations, buried=0.0, lamp_region=None, country=None, content=True, skin=True, exact=None, pole_profile=None,
               de_junctions=False, towns_on=False, wear=None, deck_follow=None):

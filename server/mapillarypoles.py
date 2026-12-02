@@ -1,8 +1,7 @@
 """Read triangulated utility poles from Mapillary's zoom-14 point-feature tiles."""
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
-from contextvars import ContextVar
+from mapillaryinputs import build_inputs, state
 from functools import lru_cache
 import hashlib
 import struct
@@ -61,21 +60,9 @@ def _tile(cell):
 
 # Pin the inputs of nested content and skin builds together. Cache probes can
 # refresh expired observations in the background. Road workers also fetch misses.
-_job = ContextVar("mapillary_pole_cells", default=None)
 MAX_AGE = 7 * 86400
 COORD = struct.Struct("<dd")
 
-
-@contextmanager
-def build_inputs():
-    if _job.get() is not None:
-        yield
-        return
-    reset = _job.set({})
-    try:
-        yield
-    finally:
-        _job.reset(reset)
 
 
 # Optional live observations never hold up a road worker. The road cache key
@@ -154,7 +141,7 @@ def observations(extent, *, fetch):
     south, west, north, east = extent
     positions = set()
     complete = True
-    pinned = _job.get()
+    pinned = state("poles", dict)
     for cell in mapcells.cells_for_bbox(*extent, z=14):
         if pinned is not None:
             if cell not in pinned:
@@ -170,7 +157,7 @@ def observations(extent, *, fetch):
 
 
 def signature(extent):
-    rows, complete = observations(extent, fetch=_job.get() is not None)
+    rows, complete = observations(extent, fetch=state("poles", dict) is not None)
     digest = hashlib.sha256()
     for point in rows:
         digest.update(COORD.pack(*point))
