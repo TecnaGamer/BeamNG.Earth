@@ -602,10 +602,12 @@ function engineLua(script, cb) {
 }
 
 // ---- state from Lua (every second) -------------------------------------------------------
+let gpsWrites = 0       // GPS writes sent (sendGps): a poll sent before one has the GPS from before it (st.adoptPoll)
 function poll() {
+  const writes = gpsWrites
   engineLua("beamngEarth_settings and beamngEarth_settings.uiMapState and beamngEarth_settings.uiMapState() or nil", s => {
     if (!s) { state.value = { places: [], recent: [], missing: true }; return }
-    state.value = { ...s, places: toArray(s.places), recent: toArray(s.recent) }
+    state.value = st.adoptPoll({ ...s, places: toArray(s.places), recent: toArray(s.recent) }, state.value, writes, gpsWrites)
     if (!s.others && playersPanel.value) closePlayers()   // (out of the session: not open again by itself in the next)
     if (followingPlayer()) {
       const o = followedPlayer.value
@@ -2026,19 +2028,29 @@ const stopMarkers = computed(() => {
   return stops.value.map((s, i) => { const p = screen(s.lat, s.lon); return { n: i + 1, name: s.name, sx: p.x, sy: p.y } })
     .filter(m => onScreen({ x: m.sx, y: m.sy }))
 })
-// rev: the stops' revision the list was made from (undefined: the polled one; null: none, Clear)
-function sendRoute(list, dest, then, rev) {
-  const g = state.value.gps
-  const call = st.routeCall(st.routePoints(list, dest), rev === undefined ? g && g.stopsRev : rev)
-  if (!call) return showToast("Not a place on the map")
+// Every GPS write (tq257): points, the stops and the destination last (one: a plain destination; none: Clear), sent
+// with the GPS state's revision the page has (st.currentRev) through settings.uiMapRoute. Taken: the page adopts the
+// answer's revision and gps (null: cleared). Stale (the GPS changed meanwhile: a stop passed, arrived, another edit):
+// nothing written, said, and the page polls the GPS's state at once.
+function sendGps(points, gps, then) {
+  const call = st.routeCall(points, st.currentRev(state.value))
+  if (!call) { showToast(points.every(p => p && Number.isFinite(p.lat)) ? "The GPS is not ready yet" : "Not a place on the map"); poll(); return }
+  gpsWrites++
   engineLua(call, r => {
-    if (!r || !r.ok) { showToast((r && r.error) || "The GPS could not take the stops"); return }
-    state.value = { ...state.value, gps: { ...(state.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
-      waypoints: list, stopsRev: r.rev, legs: null, remaining: null, eta: null, planning: true } }
+    if (!r || !r.ok) {
+      showToast((r && r.error) || "The GPS could not take the stops")
+      if (r && r.stale) poll()
+      return
+    }
+    state.value = { ...state.value, gpsRev: r.rev, gps: gps && { ...gps, stopsRev: r.rev } }
     routePts.value = []
     routeVersion = 0
     if (then) then()
   })
+}
+function sendRoute(list, dest, then) {
+  sendGps(st.routePoints(list, dest), { ...(state.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
+    waypoints: list, legs: null, remaining: null, eta: null, planning: true }, then)
 }
 function addStopAt(lat, lon, name) {
   const g = state.value.gps
@@ -2049,7 +2061,7 @@ function addStopAt(lat, lon, name) {
 function gpsDest() { const g = state.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
 function removeStopAt(i) { if (state.value.gps) sendRoute(st.removeStop(stops.value, i), gpsDest()) }
 function moveStopAt(i, dir) { if (state.value.gps) sendRoute(st.moveStop(stops.value, i, dir), gpsDest()) }
-function clearStops() { if (state.value.gps) sendRoute([], gpsDest(), null, null) }
+function clearStops() { if (state.value.gps) sendRoute([], gpsDest()) }
 // A new destination keeps the stops (only Clear drops them); plain: without them (Clear stops)
 function setGps(lat, lon, name, then, plain) {
   if (!plain && stops.value.length) {
@@ -2057,14 +2069,8 @@ function setGps(lat, lon, name, then, plain) {
     if (c.error) return showToast(c.error)
     return sendRoute(stops.value, { lat, lon, name: name || "" }, then)
   }
-  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapGps(${luaNum(lat)}, ${luaNum(lon)}, ${luaStr(name || "")}) or nil`, r => {
-    if (r && r.ok) {
-      state.value = { ...state.value, gps: { lat, lon, name, planning: true } }
-      routePts.value = []
-      routeVersion = 0
-      if (then) then()
-    }
-  })
+  const p = st.place(lat, lon, name)
+  sendGps([p], { lat: p.lat, lon: p.lon, name, planning: true }, then)
 }
 // the car drives itself along the route; turned on, the map closes so the drive can be watched
 function setAutodrive(on) {
@@ -2081,9 +2087,7 @@ function toggleAvoidHighways() {          // (the GPS plans the route again by i
 }
 function clearGps() {
   closeCtx()
-  engineLua("beamngEarth_settings and beamngEarth_settings.uiMapGps(nil) or nil", () => {
-    state.value = { ...state.value, gps: null }
-  })
+  sendGps([], null)
 }
 // the planned route (server routing.py), fetched when its version changes; drawn done (grey) / ahead (blue)
 const routePts = ref([])

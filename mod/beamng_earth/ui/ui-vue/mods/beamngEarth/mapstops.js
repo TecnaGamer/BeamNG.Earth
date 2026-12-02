@@ -1,7 +1,7 @@
 // The GPS route's stops on the maps (GitHub #935 / #886: a charging stop on the way, a route with several stops).
 // Pure: no timers or engine calls. The stops live in gps.lua (its waypoints still ahead, M.setRoute); the maps send
 // the whole list again on every change (settings.uiMapRoute), in the order of the list, the destination last, with
-// the revision of the list it was made from (routeCall).
+// the revision of the GPS state it was made from (routeCall); a plain destination and Clear go the same way.
 
 export const MAX_STOPS = 10       // (gps.lua MAX_VIA, server routing.MAX_VIA)
 export const DUP_M = 30           // a stop this close to another or to the destination is the same place
@@ -56,6 +56,8 @@ export function moveStop(stops, i, dir) {
 }
 
 export function routePoints(stops, dest) { return [...stops, dest] }
+// a place for routeCall from a click, a search result or a marker (numeric strings taken; null and blank are no place)
+export function place(lat, lon, name) { return { lat: coord(lat), lon: coord(lon), name: name || "" } }
 
 // a Lua string literal (control characters become spaces), as EarthMap.vue's luaStr
 function luaStr(v) {
@@ -69,14 +71,32 @@ export function luaPoints(points) {
   return "{" + points.map(p => `{${String(p.lat)},${String(p.lon)},${luaStr(p.name || "")}}`).join(",") + "}"
 }
 
-// The Lua call that sends points (the stops and the destination) to the GPS: rev, the stops' revision the list was
-// made from (gps.status().stopsRev; null: none, Clear), so an edit from a list the GPS changed since (a stop passed,
-// another edit taken first) is refused rather than written back (tq255). null when luaPoints refuses the points.
+// The Lua call that sends points (the stops, the destination last) to the GPS, the ONE call every map write goes
+// through (tq257): set the destination (one point), the stops, or Clear (no points). rev: the GPS state's revision the
+// edit was made from (currentRev); a write made from a state the GPS changed since (a stop passed, arrived, another
+// edit taken first, a reload) is refused there, never written over it. null when the points are not places or the
+// revision is not known (no write without one).
 export function routeCall(points, rev) {
-  const pts = luaPoints(points)
+  if (!Number.isInteger(rev)) return null
+  const pts = points.length ? luaPoints(points) : "{}"
   if (!pts) return null
-  const r = Number.isInteger(rev) ? String(rev) : "nil"
-  return `beamngEarth_settings and beamngEarth_settings.uiMapRoute and beamngEarth_settings.uiMapRoute(${pts}, ${r}) or nil`
+  return `beamngEarth_settings and beamngEarth_settings.uiMapRoute and beamngEarth_settings.uiMapRoute(${pts}, ${rev}) or nil`
+}
+
+// The GPS state's revision as the last poll (settings.uiMapState: gpsRev, also with no destination) or the last
+// write's answer left it, or null.
+export function currentRev(state) {
+  const g = state && state.gps
+  if (g && Number.isInteger(g.stopsRev)) return g.stopsRev
+  return state && Number.isInteger(state.gpsRev) ? state.gpsRev : null
+}
+
+// A poll's answer (next) for the page's state (prev). writesAtIssue, writes: the page's count of GPS writes sent when
+// the poll went out and now. A poll sent before a write describes the GPS before it (the bridge answers in order): its
+// GPS part is dropped for the page's own (the write's answer adopted the new revision); the rest is taken.
+export function adoptPoll(next, prev, writesAtIssue, writes) {
+  if (!next || writesAtIssue === writes) return next
+  return { ...next, gps: prev ? prev.gps : null, gpsRev: prev ? prev.gpsRev : null }
 }
 
 // The rows of the stops' list: { dist m, dur s } to each stop still ahead, then to the destination. legs: the planned

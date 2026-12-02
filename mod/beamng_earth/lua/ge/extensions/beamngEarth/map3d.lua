@@ -856,12 +856,13 @@ local function drawRoute(a, dt)
   end
 end
 
--- the screen's GPS buttons: a route to the view's target / none
-function M.gpsHere(name)
+-- the screen's GPS button: a route to the view's target (a plain destination), through the maps' one write
+-- (settings.uiMapRoute: rev, the GPS state's revision the page saw; a stale one is refused)
+function M.gpsHere(name, rev)
   local s = M.state()
   local stg = rawget(_G, 'beamngEarth_settings')
-  if not s.lat or not stg or not stg.uiMapGps then return {ok = false} end
-  return stg.uiMapGps(s.lat, s.lon, name or '')
+  if not s.lat or not stg or not stg.uiMapRoute then return {ok = false} end
+  return stg.uiMapRoute({ { s.lat, s.lon, name or '' } }, rev)
 end
 
 -- The world's origin follows the view (the user, 2026-11-07: zooming into a spot a continent away "the screen stays

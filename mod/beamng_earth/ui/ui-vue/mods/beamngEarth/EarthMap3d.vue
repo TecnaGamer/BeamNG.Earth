@@ -236,12 +236,19 @@ function saveView() {
     if (res && res.ok !== false) { placesMsg.value = `Saved "${name}"`; saveName.value = "" }
   })
 }
+// the screen's GPS buttons: a route to the view's target (map3d.gpsHere: a plain destination) / none; both through the
+// one write with the GPS state's revision (settings.uiMapRoute, tq257)
 function routeHere() {
-  engineLua(`beamngEarth_map3d.gpsHere(${luaStr((place.value || "").split(",")[0])})`, r => {
-    msg.value = r && r.ok === false ? "No route: the GPS could not plan one" : ""
+  const rev = stp.currentRev(ms.value)
+  if (rev === null) { msg.value = "The GPS is not ready yet"; pollMap(); return }
+  gpsWrites++
+  engineLua(`beamngEarth_map3d.gpsHere(${luaStr((place.value || "").split(",")[0])}, ${rev})`, r => {
+    msg.value = r && r.stale ? r.error : r && r.ok === false ? "No route: the GPS could not plan one" : ""
+    if (r && r.ok) ms.value = { ...ms.value, gpsRev: r.rev, gps: ms.value.gps && { ...ms.value.gps, stopsRev: r.rev, waypoints: null } }
+    pollMap()
   })
 }
-function clearRoute() { engineLua("if beamngEarth_settings and beamngEarth_settings.uiMapGps then beamngEarth_settings.uiMapGps(nil) end") }
+function clearRoute() { sendGps([], null) }
 
 // ---- the 2D map's state, menus and boxes (settings.uiMapState: the GPS, whether a teleport may go now, the car)
 const ms = ref({})
@@ -249,9 +256,11 @@ const ctx = ref(null)
 const target = ref(null)
 const toast = ref("")
 let toastTimer = null
+let gpsWrites = 0       // GPS writes sent: a poll sent before one has the GPS from before it (stp.adoptPoll)
 function pollMap() {
+  const writes = gpsWrites
   engineLua("beamngEarth_settings and beamngEarth_settings.uiMapState and beamngEarth_settings.uiMapState() or nil", r => {
-    if (r) ms.value = r
+    if (r) ms.value = stp.adoptPoll(r, ms.value, writes, gpsWrites)
   })
 }
 function showToast(t) { toast.value = t; clearTimeout(toastTimer); toastTimer = setTimeout(() => { toast.value = "" }, 1500) }
@@ -290,17 +299,26 @@ const stopRows = computed(() => {
   const g = ms.value.gps
   return g && stops.value.length ? stp.legRows(g.legs, stops.value.length, g.remaining, g.eta) : null
 })
-// rev: the stops' revision the list was made from (undefined: the polled one; null: none, Clear)
-function sendRoute(list, dest, then, rev) {
-  const g = ms.value.gps
-  const call = stp.routeCall(stp.routePoints(list, dest), rev === undefined ? g && g.stopsRev : rev)
-  if (!call) return showToast("Not a place on the map")
+// Every GPS write (tq257; EarthMap.vue's sendGps): points, the stops and the destination last (one: a plain
+// destination; none: Clear), with the GPS state's revision the page has, through settings.uiMapRoute. Taken: the
+// answer's revision and gps (null: cleared) adopted. Stale: nothing written, said, polled at once.
+function sendGps(points, gps, then) {
+  const call = stp.routeCall(points, stp.currentRev(ms.value))
+  if (!call) { showToast(points.every(p => p && Number.isFinite(p.lat)) ? "The GPS is not ready yet" : "Not a place on the map"); pollMap(); return }
+  gpsWrites++
   engineLua(call, r => {
-    if (!r || !r.ok) { showToast((r && r.error) || "The GPS could not take the stops"); return }
-    ms.value = { ...ms.value, gps: { ...(ms.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
-      waypoints: list, stopsRev: r.rev, legs: null, remaining: null, eta: null, planning: true } }
+    if (!r || !r.ok) {
+      showToast((r && r.error) || "The GPS could not take the stops")
+      if (r && r.stale) pollMap()
+      return
+    }
+    ms.value = { ...ms.value, gpsRev: r.rev, gps: gps && { ...gps, stopsRev: r.rev } }
     if (then) then()
   })
+}
+function sendRoute(list, dest, then) {
+  sendGps(stp.routePoints(list, dest), { ...(ms.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
+    waypoints: list, legs: null, remaining: null, eta: null, planning: true }, then)
 }
 function addStopAt(lat, lon, name) {
   const g = ms.value.gps
@@ -311,7 +329,7 @@ function addStopAt(lat, lon, name) {
 function gpsDest() { const g = ms.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
 function removeStopAt(i) { if (ms.value.gps) sendRoute(stp.removeStop(stops.value, i), gpsDest()) }
 function moveStopAt(i, dir) { if (ms.value.gps) sendRoute(stp.moveStop(stops.value, i, dir), gpsDest()) }
-function clearStops() { if (ms.value.gps) sendRoute([], gpsDest(), null, null) }
+function clearStops() { if (ms.value.gps) sendRoute([], gpsDest()) }
 // A new destination keeps the stops (only Clear drops them); plain: without them (Clear stops)
 function setGps(lat, lon, name, then, plain) {
   if (!plain && stops.value.length) {
@@ -319,9 +337,8 @@ function setGps(lat, lon, name, then, plain) {
     if (c.error) return showToast(c.error)
     return sendRoute(stops.value, { lat, lon, name: name || "" }, then)
   }
-  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapGps(${num(lat)}, ${num(lon)}, ${luaStr(name || "")}) or nil`, r => {
-    if (r && r.ok) { ms.value = { ...ms.value, gps: { lat, lon, name, planning: true } }; showToast("GPS destination set"); if (then) then() }
-  })
+  const p = stp.place(lat, lon, name)
+  sendGps([p], { lat: p.lat, lon: p.lon, name, planning: true }, () => { showToast("GPS destination set"); if (then) then() })
 }
 function setAutodrive(on) {
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiGpsAutodrive(${on ? "true" : "false"}) or nil`, r => {
@@ -332,7 +349,7 @@ function setAutodrive(on) {
 }
 function clearGps() {
   ctx.value = null
-  engineLua("beamngEarth_settings and beamngEarth_settings.uiMapGps(nil) or nil", () => { ms.value = { ...ms.value, gps: null } })
+  sendGps([], null)
 }
 function teleportTo(lat, lon, name) {
   if (ms.value.cannotGo || lat == null) return

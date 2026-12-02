@@ -920,36 +920,61 @@ do
   local q = settings.detectQuality({ name = 'AMD Custom GPU 0405 (RADV VANGOGH)', memoryMB = 1024 }, 16e9)
   T.check(q == 'medium' and settings.PRESETS[q].plumeDetail == 'low', 'a Steam Deck starts on the lightest plumes')
 end
--- tq250: the maps' GPS stops go to gps.setRoute; its refusal comes back as the error
+-- tq250/tq257: the maps' ONE GPS write: the stops go to gps.setRoute (its refusal comes back as the error), one point is
+-- a plain destination, none is Clear; every write needs the GPS state's revision
 do
   local savedGps = package.loaded['beamngEarth/gps']
-  local got
-  package.loaded['beamngEarth/gps'] = { setRoute = function(points)
-    got = points
-    if #points > 11 then return false, 'at most 11 points' end
-    return true
-  end }
-  local r = settings.uiMapRoute({ { 1, 2, 'Stop' }, { 3, 4, 'Home' } })
-  T.check(r.ok == true and r.error == nil and got[2][3] == 'Home', 'stops and destination passed through')
+  local got, cleared, rev = nil, false, 41
+  package.loaded['beamngEarth/gps'] = {
+    stopsRev = function() return rev end,
+    clear = function() cleared, rev = true, rev + 1 end,
+    setRoute = function(points)
+      got = points
+      if #points > 11 then return false, 'at most 11 points' end
+      rev = rev + 1
+      return true
+    end }
+  local r = settings.uiMapRoute({ { 1, 2, 'Stop' }, { 3, 4, 'Home' } }, 41)
+  T.check(r.ok == true and r.error == nil and got[2][3] == 'Home' and r.rev == 42, 'stops and destination passed through')
   local many = {}
   for k = 1, 12 do many[k] = { k, k, '' } end
-  r = settings.uiMapRoute(many)
-  T.check(r.ok == false and r.error == 'at most 11 points', 'a refusal says why')
+  r = settings.uiMapRoute(many, 42)
+  T.check(r.ok == false and r.error == 'at most 11 points' and not r.stale and r.rev == 42, 'a refusal says why')
+  got = nil
+  for _, bad in ipairs({ { nil, 'missing' }, { '42', 'a string' }, { 42.5, 'a fraction' }, { 0 / 0, 'NaN' },
+    { 41, 'an older one' } }) do
+    r = settings.uiMapRoute({ { 1, 2, 'Home' } }, bad[1])
+    T.check(not r.ok and r.stale and r.rev == 42 and got == nil, 'revision ' .. bad[2] .. ': refused, nothing written')
+  end
+  r = settings.uiMapRoute({}, 41)
+  T.check(not r.ok and r.stale and not cleared, 'Clear from an older revision: refused, the GPS stays')
+  r = settings.uiMapRoute({}, 42)
+  T.check(r.ok and cleared and r.rev == 43 and got == nil, 'Clear: the GPS cleared, the new revision back')
+  r = settings.uiMapRoute({ { 5, 6, 'Plain' } }, 43)
+  T.check(r.ok and #got == 1 and got[1][3] == 'Plain' and r.rev == 44, 'one point: a plain destination')
+  T.check(settings.uiMapGps == nil, 'no unconditional GPS write left for the maps')
   package.loaded['beamngEarth/gps'] = savedGps
 end
--- tq255 (Codex r250a P2 #3): a map's edit carries the stops' revision it was made from; one made from a list the GPS
--- has changed since (a stop passed, another edit taken first) is refused, not written over it
+-- tq255/tq257 (Codex r250a P2 #3, r250b P2 #5): with the real GPS, an edit made from a state the GPS has changed since
+-- (a stop passed, another edit taken first) is refused, not written over it; the poll has the revision with no route
 do
   local gps = require('beamngEarth/gps')
   gps.clear()
-  local r = settings.uiMapRoute({ { 1, 1, 'A' }, { 2, 2, 'B' }, { 3, 3, 'Home' } })
-  T.check(r.ok and type(r.rev) == 'number', 'stops set: the new revision comes back')
+  local st0 = settings.uiMapState()
+  T.check(st0.gps == nil and type(st0.gpsRev) == 'number' and st0.gpsRev == gps.stopsRev(),
+    'no destination: the poll still has the revision')
+  local r = settings.uiMapRoute({ { 1, 1, 'A' }, { 2, 2, 'B' }, { 3, 3, 'Home' } }, st0.gpsRev)
+  T.check(r.ok and type(r.rev) == 'number' and r.rev ~= st0.gpsRev, 'stops set: the new revision comes back')
   local rev = gps.status().stopsRev
   T.check(rev == r.rev, 'status() has the same revision')
   r = settings.uiMapRoute({ { 2, 2, 'B' }, { 3, 3, 'Home' } }, rev)       -- (remove A, from the polled list)
   T.check(r.ok and r.rev ~= rev, 'an edit from the current list is taken')
   r = settings.uiMapRoute({ { 2, 2, 'B' }, { 1, 1, 'A' }, { 3, 3, 'Home' } }, rev)   -- (a second edit, same list)
   T.check(not r.ok and r.stale and #gps.status().waypoints == 1, 'an edit from an older list is refused, A stays gone')
+  r = settings.uiMapRoute({}, rev)
+  T.check(not r.ok and r.stale and gps.status() ~= nil, 'Clear from an older list: refused')
+  r = settings.uiMapRoute({}, gps.stopsRev())
+  T.check(r.ok and gps.status() == nil, 'Clear from the current one: cleared')
   gps.clear()
 end
 T.done('test_settings')

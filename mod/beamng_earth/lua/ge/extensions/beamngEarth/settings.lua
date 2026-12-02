@@ -1218,6 +1218,7 @@ function M.uiMapState()
     attribution = core and core.attribution and core.attribution() or '',
     creditsByArea = core and core.creditsByArea and core.creditsByArea() or nil,
     gps = require('beamngEarth/gps').status(),
+    gpsRev = require('beamngEarth/gps').stopsRev(),  -- (also with no destination: the maps' writes are made from it)
     metric = require('beamngEarth/gps').metric(),     -- (the game's length unit with no GPS route: the Players list)
     weather = localWeatherBadge(),
   }
@@ -1237,24 +1238,23 @@ function M.uiMapTeleport(lat, lon, name)
   return { ok = ok and true or false, error = (not ok) and why or nil }
 end
 
--- The map's right-click "Set GPS destination" / "Clear GPS" (gps.lua: the game's own route arrows).
-function M.uiMapGps(lat, lon, name)
-  local gps = require('beamngEarth/gps')
-  if lat == nil then gps.clear() return { ok = true } end
-  return { ok = gps.setDestination(lat, lon, name) }
-end
-
--- The maps' GPS stops (tq250, GitHub #935 / #886): points { {lat, lon, name}... }, the stops in order, the destination
--- last (gps.setRoute). rev: the stops' revision (gps.status().stopsRev) the edit was made from, nil for none (Clear):
--- one the GPS has changed since (a stop passed, another edit taken first) is refused (stale), not written over it
--- (tq255, Codex r250a). { ok, error, stale, rev: the revision now }.
+-- The maps' ONE GPS write (tq250/tq257, GitHub #935 / #886): set the destination, the stops, or Clear. points
+-- { {lat, lon, name}... }: the stops in order, the destination last (gps.setRoute; one point: a plain destination; none:
+-- Clear). rev: the GPS state's revision the edit was made from (gps.stopsRev, uiMapState's gpsRev), required: a write
+-- from any other (a stop passed, arrived, another edit taken first, a reload, none given) is refused (stale), never
+-- written over the GPS (tq255/tq257, Codex r250a/r250b). { ok, error, stale, rev: the revision now }.
 function M.uiMapRoute(points, rev)
   local gps = require('beamngEarth/gps')
-  if rev ~= nil and rev ~= gps.stopsRev() then
-    return { ok = false, stale = true, error = 'The stops changed meanwhile: try again', rev = gps.stopsRev() }
+  local now = gps.stopsRev()
+  if type(rev) ~= 'number' or rev ~= now then
+    return { ok = false, stale = true, error = 'The GPS changed meanwhile: try again', rev = now }
+  end
+  if type(points) == 'table' and next(points) == nil then
+    gps.clear()
+    return { ok = true, rev = gps.stopsRev() }
   end
   local ok, why = gps.setRoute(points)
-  return { ok = ok == true, error = (not ok) and why or nil, rev = gps.stopsRev and gps.stopsRev() or nil }
+  return { ok = ok == true, error = (not ok) and why or nil, rev = gps.stopsRev() }
 end
 
 -- The map's GPS "Autodrive": the player's car drives itself along the route (gps.lua) / stops doing so.

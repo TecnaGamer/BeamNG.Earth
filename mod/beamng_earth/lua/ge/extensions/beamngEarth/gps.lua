@@ -81,10 +81,11 @@ M.AUTO_DAMAGE = 20000
 local dest = nil        -- { lat, lon, name }
 local vias = {}         -- { { lat, lon, name, vtx }... } the waypoints still ahead, in order (M.setRoute); vtx: its
                         -- place on the current plan's points (the leg end), nil without one
-local stopsRev = 0      -- the GPS state's revision: bumped by every change of the destination or the waypoints (set,
-                        -- passed, cleared, arrived; changed()); the maps' edits are made from one (settings.uiMapRoute)
 local routeKey = (os.time() % 100000) * 1000   -- the stop list's identity: new when the destination or the waypoints are
                         -- set, kept while they are passed (server same_route: a failed re-plan keeps only its own route)
+local stopsRev = routeKey -- the GPS state's revision: bumped by every change of the destination or the waypoints (set,
+                        -- passed, cleared, arrived; changed()); the maps' edits are made from one (settings.uiMapRoute;
+                        -- started from the clock: a page's revision from before a reload is not taken after it)
 local sentVias = nil    -- the waypoint objects sent with the pending request (its leg ends are theirs, in this order)
 local stopPrev = nil    -- the car on the current plan at the last check with waypoints ahead: { s, off, at, speed,
                         -- carry } (nil: none since this plan; M.stopCrossed)
