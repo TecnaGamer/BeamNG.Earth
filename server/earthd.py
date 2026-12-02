@@ -10244,8 +10244,9 @@ class Connection:
                 self.spawn(self.check_update())     # a newer version on GitHub: the mod says so (updates.py)
             if getattr(self.s, "game_cpus", None):  # the game off the server's cores (cpupin.py)
                 n = cpupin.pin_game(self.s.game_cpus)
-                log.info("the game's %d %s on CPUs %s", n, "processes" if sys.platform == "win32" else "threads",
-                         ",".join(map(str, sorted(self.s.game_cpus))))
+                if n or not cpupin.hand_set("game"):    # (else said once: the player's own CPU set, left alone)
+                    log.info("the game's %d %s on CPUs %s", n, "processes" if sys.platform == "win32" else "threads",
+                             ",".join(map(str, sorted(self.s.game_cpus))))
         elif kind == "prepare_anchor":
             self.spawn(self.prepare_anchor(msg))
         elif kind == "server_list":             # the BeamNG.Earth servers for the tab in BeamMP's browser
@@ -13009,6 +13010,9 @@ async def main_async(args, restart=None):
 
     server.game_cpus = getattr(args, "game_cpus", None)    # (cpupin.py: the game pinned at each hello)
     server.server_cpus = getattr(args, "server_cpus", None)
+    cpupin.LOG = log.info           # (a CPU set the player made by hand is left alone and said once: cpupin._may_pin)
+    if server.game_cpus and getattr(server, "root", None) and os.path.isdir(server.root):
+        cpupin.STATE["path"] = os.path.join(server.root, "cpupin.json")  # (the game's sets across restarts)
     # (the settings page's "Restart world server", srvrestart.py: main's start-time view, the supervisor's mark)
     server.start_settings = getattr(args, "start_settings", None)
     server.start_fixed = getattr(args, "start_fixed", None) or []
