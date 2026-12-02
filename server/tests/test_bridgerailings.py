@@ -49,25 +49,117 @@ class Town(unittest.TestCase):
         self.assertFalse(br.in_town(_Spec(cls="secondary", kmh=100.0)), "the L 125")
         self.assertFalse(br.in_town(_Spec(cls="tertiary", kmh=None)))
 
-    def test_long_bridge_reads_its_ends(self):
-        edge = np.column_stack((np.linspace(0.0, 400.0, 41), np.full(41, 5.0)))   # the middle 200 m from either end
-        approach = ("w1", _Spec(cls="residential", kmh=30.0), np.array([[-60.0, 0.0], [-2.0, 0.0]]))
-        self.assertTrue(br.town_of(edge, [approach]))
-
-    def test_town_from_the_approach_not_the_street_under(self):
-        edge = _run(0)["edge"]                  # along x at y 5, x 0..40
-        approach = ("w1", _Spec(cls="residential", kmh=30.0), np.array([[-60.0, 0.0], [-2.0, 0.0]]))   # in town
-        under = ("w2", _Spec(), np.array([[20.0, -30.0], [20.0, 30.0]]))      # a rural road crossing under
-        self.assertTrue(br.town_of(edge, [approach, under]))
-        self.assertFalse(br.town_of(edge, [under]), "a crossing road is not the bridge's own")
-        self.assertFalse(br.town_of(edge, []), "none near: rural, the guard rail stays")
-        far = ("w3", _Spec(urban=True), np.array([[-200.0, 0.0], [-150.0, 0.0]]))
-        self.assertFalse(br.town_of(edge, [far]))
+    def test_approach_not_the_street_under(self):
+        approach = (_Spec(cls="residential", kmh=30.0), np.array([[-60.0, 0.0], [-2.0, 0.0]]))   # in town
+        under = (_Spec(), np.array([[0.0, -30.0], [0.0, 30.0]]))          # a rural road crossing under the end
+        p, d = np.array([0.0, 0.0]), np.array([-1.0, 0.0])
+        self.assertTrue(br.in_town(br._approach(p, d, [approach, under])[1]))
+        self.assertIsNone(br._approach(p, d, [under]), "a crossing road is not the bridge's own")
+        self.assertIsNone(br._approach(p, d, []), "none near: rural, the guard rail stays")
+        far = (_Spec(urban=True), np.array([[-200.0, 0.0], [-150.0, 0.0]]))
+        self.assertIsNone(br._approach(p, d, [far]))
 
     def test_railing_decks_carry_town(self):
         with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
-            approach = ("w1", _Spec(urban=True), np.array([[-60.0, 0.0], [-2.0, 0.0]]))
-            self.assertEqual(br.railing_decks(None, [_run(0)], country_fn=_de, roads=[approach]), {0: True})
+            run = dict(_run(0), fid="b1")
+            self.assertEqual(br.railing_decks(None, [run], country_fn=_de, towns={"b1": True}), {0: True})
+            self.assertEqual(br.railing_decks(None, [run], country_fn=_de), {0: False}, "not classified: rural")
+
+
+def _line(x0, x1, y=0.0):
+    return np.column_stack((np.linspace(x0, x1, 7), np.full(7, y)))
+
+
+class _Map:
+    """chain_town's near(p) over a made-up map: every line with a point within TOWN_REACH_M + JOIN_M of p (a tile's
+    cells round the point; a long way's copies in two cells as two lines)."""
+
+    def __init__(self, bridges, ground):
+        self.bridges, self.ground = bridges, ground
+
+    def __call__(self, p):
+        r = br.TOWN_REACH_M + br.JOIN_M
+
+        def close(line):
+            line = np.asarray(line, np.float64)
+            dense = np.concatenate([np.linspace(a, b, 50) for a, b in zip(line[:-1], line[1:])])
+            return bool((np.hypot(*(dense - p).T) <= r).any())
+        return ([(f, ln) for f, ln in self.bridges if close(ln)], [(s, ln) for s, ln in self.ground if close(ln)])
+
+
+class WholeBridge(unittest.TestCase):
+    """The maintainer's review of PR #1587 (2026-12-01): one long bridge, one edge in every tile it crosses."""
+
+    VILLAGE = (_Spec(cls="residential", kmh=30.0), np.array([[-60.0, 0.0], [0.0, 0.0]]))
+    COUNTRY_ROAD = (_Spec(cls="secondary", kmh=100.0), np.array([[900.0, 0.0], [960.0, 0.0]]))
+    UNDER = (_Spec(cls="residential", kmh=30.0), np.array([[450.0, -40.0], [450.0, 40.0]]))   # a street under it
+
+    def _map(self, ground):
+        # a 900 m bridge of three ways, the middle one in two cells (copies overlapping by 50 m)
+        return _Map([("a", _line(0.0, 300.0)), ("b", _line(300.0, 475.0)), ("b", _line(425.0, 600.0)),
+                     ("c", _line(600.0, 900.0))], ground)
+
+    def test_two_tiles_one_edge(self):
+        """The approach is in the end tile only: the tile in the bridge's middle takes the same town edge."""
+        near = self._map([self.VILLAGE, self.COUNTRY_ROAD, self.UNDER])
+        end_tile = [dict(_run(0, 10.0, 290.0, 5.0), fid="a")]          # with the village street at x < 0
+        mid_tile = [dict(_run(0, 310.0, 590.0, 5.0), fid="b")]         # no approach within 300 m of it
+        with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
+            t_end, t_mid = br.bridge_towns(end_tile, near), br.bridge_towns(mid_tile, near)
+            self.assertEqual(t_end, {"a": True, "b": True, "c": True})
+            self.assertEqual(t_mid, t_end)
+            d_end = br.railing_decks(None, end_tile, country_fn=_de, towns=t_end)
+            d_mid = br.railing_decks(None, mid_tile, country_fn=_de, towns=t_mid)
+        self.assertEqual(d_end, {0: True})
+        self.assertEqual(d_mid, d_end)
+        # the cap as wide in both tiles (rural in the middle tile was CAP_W_M - TOWN_CAP_W_M = 0.70 m wider)
+        widths = []
+        for run in (end_tile[0], mid_tile[0]):
+            (cp, _ct, _cu), _steel = br.mesh(run["edge"], run["out"], run["z"], d_end[0])
+            widths.append(float(cp[:, 1].max() - cp[:, 1].min()))
+        self.assertAlmostEqual(widths[0], widths[1], places=9)
+        self.assertAlmostEqual(widths[0], br.TOWN_CAP_W_M, places=6)
+
+    def test_rural_bridge_rural_in_every_tile(self):
+        near = self._map([(_Spec(), self.VILLAGE[1]), self.COUNTRY_ROAD, self.UNDER])
+        with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
+            for x0 in (10.0, 310.0, 610.0):
+                got = br.bridge_towns([dict(_run(0, x0, x0 + 280.0, 5.0), fid="abc"[int(x0 // 300)])], near)
+                self.assertEqual(got, {"a": False, "b": False, "c": False}, "the street under it is no approach")
+
+    def test_chain_town_ends(self):
+        town, fids = br.chain_town([("b", _line(300.0, 475.0))], self._map([self.COUNTRY_ROAD]))
+        self.assertEqual((town, fids), (False, {"a", "b", "c"}))
+        town, _f = br.chain_town([("c", _line(600.0, 900.0))],
+                                 self._map([(_Spec(cls="tertiary", kmh=50.0), self.COUNTRY_ROAD[1])]))
+        self.assertTrue(town, "50 km/h at the far end")
+
+    def test_lane_section_fid(self):
+        near = self._map([self.VILLAGE])
+        with unittest.mock.patch.dict(os.environ, {"BNE_BRIDGE_RAILINGS": "on"}):
+            got = br.bridge_towns([dict(_run(0, 310.0, 590.0, 5.0), fid="b~lanes0-1")], near)
+        self.assertTrue(got["b~lanes0-1"])
+
+    def test_off(self):
+        with unittest.mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("BNE_BRIDGE_RAILINGS", None)
+            self.assertEqual(br.bridge_towns([dict(_run(0), fid="a")], self._map([self.VILLAGE])), {})
+            self.assertEqual(br.tile_towns(None, [dict(_run(0), fid="a")], None, None), {})
+
+    def test_parapet_runs_carry_fid(self):
+        runs = roadmesh.parapet_runs(Deck.CHUNKS)
+        self.assertEqual({r["fid"] for r in runs}, {"railed", "plain"})
+
+    def test_cell_not_at_hand_faults(self):
+        import revisit
+
+        class Frame:
+            def enu_to_geodetic(self, e, n, u=0.0):
+                return 47.85 + np.asarray(n) / 111e3, 7.70 + np.asarray(e) / 75e3, 0.0
+        near = br._MapNear(Frame(), lambda key: None, lambda f: [])
+        with revisit.scope() as short:
+            self.assertEqual(near(np.array([0.0, 0.0])), ([], []))
+        self.assertGreater(short.n, 0)
 
     def test_town_edge_has_no_guard_rail(self):
         run = _run(0)
