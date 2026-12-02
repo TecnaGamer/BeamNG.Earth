@@ -932,9 +932,13 @@ class MapData:
         years' and colours' builds too ("osmyears": osmyears.identity, "osmcolours": osmcolours.identity, each frozen
         per process; "off" / "none" without one)."""
         if buildings:
+            import lod2roofs
             import osmcolours
             import osmyears
-            return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self))
+            # ("lod2": the measured roofs' shard revisions, lod2roofs.identity: tiles built with another revision's
+            # roofs are not served, the review of PR #1577, 2026-12-01)
+            return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self),
+                        lod2=lod2roofs.identity(self))
         import europewalks
 
         rails = getattr(self, "rail_tags", None)
