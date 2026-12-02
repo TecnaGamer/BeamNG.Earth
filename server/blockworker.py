@@ -1616,7 +1616,7 @@ def _md_versions(buildings=False):
     import osmcolours
     import osmyears
     return dict(md.versions(), osmyears=osmyears.identity(md), osmcolours=osmcolours.identity(md),
-                lod2=lod2roofs.identity(md))     # (the measured roofs' shard revisions, MapData.versions)
+                lod2=lod2roofs.identity(md))     # (the measured roofs' shard revisions and builds, MapData.versions)
 
 
 def _nyc_key(frame, box, cache_dir=None):

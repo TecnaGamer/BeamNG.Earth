@@ -984,8 +984,8 @@ class MapData:
             import lod2roofs
             import osmcolours
             import osmyears
-            # ("lod2": the measured roofs' shard revisions, lod2roofs.identity: tiles built with another revision's
-            # roofs are not served, the review of PR #1577, 2026-12-01)
+            # ("lod2": the measured roofs' shard revisions and builds, lod2roofs.identity: tiles built with another
+            # revision's or build's roofs are not served, the review of PR #1577, 2026-12-01)
             return dict(self.versions(), osmyears=osmyears.identity(self), osmcolours=osmcolours.identity(self),
                         lod2=lod2roofs.identity(self))
         import europewalks
@@ -1044,8 +1044,8 @@ class MapData:
     def freeze_manifests(self, wait_s=None):
         """The server's main process, before its workers start: the run's build of every weekly dataset decided now
         (pagesdata.Manifest's session: rails, lanes, stations, signs, drive, FRA crossings, the OSM tag / year / colour /
-        area archives, the measured roofs' revisions, the tall buildings, the regional scenery), each in a thread of its own: the pin on disk at once,
-        a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
+        area archives, the measured roofs' revisions, the tall buildings, the regional scenery), each in a thread of
+        its own: the pin on disk at once, a first run's fetched (pagesdata.FETCH_WAIT_S at most, else none for the run). Every process of the run reads
         those (the workers inherit the session's folder), so the tiles, plans and cell facts of one session are of one
         build each, and a first run's are keyed with the builds from its first tile on (versions). Returns a function
         that waits for them (wait_s at most; None: FETCH_WAIT_S and a little): called before the worker processes
