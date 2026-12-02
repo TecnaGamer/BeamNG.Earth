@@ -543,9 +543,47 @@ class OverLimitTest(unittest.TestCase):
         self.assertTrue(other.rotate("test"), "replacements again once they are gone")
         self.assertEqual(p.submit(abs, -4).result(timeout=60), 4, "the base goes on")
 
+    def test_a_stopping_burst_is_counted_from_the_moment_it_leaves_extra(self):
+        """Codex r248b P1-1: stop_burst and the reaper took the burst out of self.extra, then _detach listed it in
+        _draining: in between its jobs were in no count (inflight), and neither a new burst (submit's draining check)
+        nor another pool's replacement (rotate) saw it. Paused there (its _close_gate, _detach's first step): counted
+        all along. No processes: the burst's jobs are a count."""
+        other = pools.RespawningPool("other", 1, mp_context=SPAWN)
+        self.addCleanup(other.shutdown)
+        for how in ("stop", "reap"):
+            p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=0)
+            self.addCleanup(p.shutdown)
+            ex = pools.RespawningPool("test", 2, mp_context=SPAWN)
+            self.addCleanup(ex.shutdown)
+            ex.inflight = 2 if how == "stop" else 0     # (stop: two jobs given to the burst; reap: an idle one)
+            p.extra = ex
+            seen = {}
+            real = ex._close_gate
+
+            def paused(*a, p=p, real=real, seen=seen, **k):
+                if not seen:                        # (the first call: shutdown's own comes after)
+                    seen.update(inflight=p.inflight, own=p.draining(), all=pools.bursts_draining(),
+                                rotated=other.rotate("test"))
+                return real(*a, **k)
+            ex._close_gate = paused
+            if how == "stop":
+                self.assertTrue(p.stop_burst("test"))
+            else:
+                import time
+                p.idle_s, t0 = 1.0, time.monotonic()        # (the reaper's clock: since, DRAIN_BLOCK_S)
+                p.reap_step(t0 - 5.0)
+                self.assertTrue(p.reap_step(t0))
+            self.assertEqual(seen["inflight"], ex.inflight, how)
+            self.assertGreater(seen["own"], 0, f"{how}: no new burst beside it (submit's check)")
+            self.assertGreater(seen["all"], 0, how)
+            self.assertFalse(seen["rotated"], f"{how}: no replacement beside it")
+            self.assertEqual(other.rotations, 0)
+            ex.inflight = 0
+            self.assertEqual(pools.bursts_draining(), 0, f"{how}: no process of its own: forgotten once settled")
+
     def test_a_hung_stopped_burst_does_not_block_replacements_for_good(self):
         proc = unittest.mock.Mock(pid=4242, _popen=unittest.mock.Mock(returncode=None))
-        entry = ["test", unittest.mock.Mock(inflight=1), [proc], 1000.0, None]
+        entry = ["test", unittest.mock.Mock(inflight=1), [proc], 1000.0, None, False]
         with pools._draining_lock:
             pools._draining.append(entry)
         try:

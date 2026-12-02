@@ -904,9 +904,12 @@ REAP_CHECK_S = 5.0
 BURST_PROCESS_MB = 1400.0
 
 
-# Stopped bursts whose processes have not all ended yet: [[name, RespawningPool, [multiprocessing.Process], since]]
-# (ElasticPool._detach). While any is here no pool's processes are replaced (RespawningPool.rotate) and no new burst
-# starts: their memory is still held, and counted (memwatch.measure: every live child process)
+# Stopped bursts whose processes have not all ended yet: [[name, RespawningPool, [multiprocessing.Process], since,
+# ElasticPool, pending]] (ElasticPool._detach). While any is here no pool's processes are replaced (RespawningPool.rotate)
+# and no new burst starts: their memory is still held, and counted (memwatch.measure: every live child process).
+# pending: listed in the same step (under the ElasticPool's _lock) as the burst left ElasticPool.extra, its processes
+# not all known yet (its gate's held jobs may start more): counted as draining however few are listed, so there is no
+# moment where its jobs are in no inflight and a new burst or a replacement does not see it (Codex r248b P1-1)
 _draining = []
 _draining_lock = threading.Lock()
 
@@ -920,12 +923,13 @@ def bursts_draining(now=None, pool=None):
     with _draining_lock:
         for d in list(_draining):
             d[2] = [p for p in d[2] if _running(p)]
-            if not d[2]:
+            live = len(d[2]) or (1 if d[5] else 0)
+            if not live:
                 _draining.remove(d)
             elif pool is not None:
-                n += len(d[2]) if d[4] is pool else 0
+                n += live if d[4] is pool else 0
             elif now - d[3] < DRAIN_BLOCK_S:
-                n += len(d[2])
+                n += live
     return n
 
 
@@ -969,11 +973,15 @@ class ElasticPool:
     def inflight(self):
         """Jobs submitted and not done: the base's, the burst's, and those a stopped burst's processes still run or
         have queued (the server's live work is busy until they are done: Server.live_busy)."""
+        # (without self._lock: read on the event loop, and submit holds it while an executor starts processes. Never
+        # short: _detach lists a burst in _draining before it leaves self.extra, extra is read first here, and the
+        # pool read as extra is not counted twice)
         ex = self.extra
         n = self.base.inflight + (ex.inflight if ex is not None else 0)
         if _draining:
             with _draining_lock:
-                n += sum(d[1].inflight for d in _draining if d[4] is self and any(_running(p) for p in d[2]))
+                n += sum(d[1].inflight for d in _draining
+                         if d[4] is self and d[1] is not ex and (d[5] or any(_running(p) for p in d[2])))
         return n
 
     def draining(self):
@@ -986,19 +994,36 @@ class ElasticPool:
             return [p.pid for d in _draining if d[4] is self for p in d[2] if _running(p)]
 
     def _detach(self, ex, now=None):
-        """A burst's pool (taken out of self.extra under self._lock by the caller) stopped: no new job reaches it, the
-        jobs it was given (running, queued in its executor, held at its gate) finish in its own processes, which then
-        exit. None is moved to another process. Its processes are remembered until they end (_draining)."""
-        ex._close_gate()            # (its held jobs in its executor first: the processes they start are listed below)
-        with ex._lock:              # (taken now: the executor's shutdown drops its own list of them)
+        """(under self._lock, just before the caller takes ex out of self.extra) A burst's pool stopped: listed in
+        _draining at once (pending), so its jobs stay in inflight and no new burst or replacement starts in between.
+        _drain, outside the lock, finishes the stop. The entry."""
+        with ex._lock:
             procs = [p for p in _procs(ex._pool) + list(ex._retired) if _running(p)]
+        d = [self.name, ex, procs, time.monotonic() if now is None else now, self, True]
         with _draining_lock:
-            _draining.append([self.name, ex, procs, time.monotonic() if now is None else now, self])
+            _draining.append(d)
+        return d
+
+    @staticmethod
+    def _drain(d):
+        """_detach's entry d: no new job reaches its pool, the jobs it was given (running, queued in its executor, held
+        at its gate) finish in its own processes, which then exit. None is moved to another process. Its processes are
+        remembered until they end; the entry no longer pending once they are all listed. Their count."""
+        ex = d[1]
+        try:
+            ex._close_gate()        # (its held jobs in its executor first: the processes they start are listed below)
+            with ex._lock:          # (taken now: the executor's shutdown drops its own list of them)
+                procs = [p for p in _procs(ex._pool) + list(ex._retired) if _running(p)]
+            with _draining_lock:
+                d[2] = list({id(p): p for p in d[2] + procs}.values())
+        finally:
+            with _draining_lock:    # (never pending for good: a failed stop is forgotten with its last process)
+                d[5] = False
         try:
             ex.shutdown(wait=False)
         except Exception:
             pass
-        return len(procs)
+        return len(d[2])
 
     @property
     def respawns(self):
@@ -1058,9 +1083,10 @@ class ElasticPool:
                 return False
             if now - self._idle_since < self.idle_s:
                 return False
+            d = self._detach(ex, now)       # (listed first: inflight)
             self.extra, self._idle_since = None, None
             self.extra_stops += 1
-        self._detach(ex, now)
+        self._drain(d)
         log.info("%s: the %d burst processes stopped (idle %.0f s)", self.name, self.extra_n, self.idle_s)
         return True
 
@@ -1074,10 +1100,11 @@ class ElasticPool:
             ex = self.extra
             if ex is None:
                 return False
+            d = self._detach(ex)            # (listed first: inflight)
             self.extra, self._idle_since = None, None
             self.extra_stops += 1
         left = ex.inflight
-        n = self._detach(ex)
+        n = self._drain(d)
         log.info("%s: the burst stopped (%s): its %d processes finish the %d jobs they were given and exit; the "
                  "%d base processes take the rest", self.name, why, n, left, self.base_n)
         return True
