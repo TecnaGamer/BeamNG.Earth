@@ -91,14 +91,31 @@ START_LIST_ENV = "BNGE_MT_START_LIST"
 # clears them (cache.RUN_KEEP)
 SNAPSHOT_KEEP_S = 30 * 86400.0
 SNAPSHOT_TOUCH_S = 600.0
+# Byte caps of the two metadata documents (Codex r205k P2-1): a larger answer, local file or cached copy is refused
+# before it is buffered, parsed, saved or copied into a run snapshot: a failed read (stale-if-error: the older copy
+# kept), never a withdrawal, never written. The binding: 3,429 bytes for 18 archives (~190 each), so 1 MiB holds
+# thousands, far past the file list's 458 archives. The file list: 0.0.13's download_urls.json is 161,912 bytes
+# (458 archives); 640 KiB is ~4x that (a pinned release's list never grows).
+BINDINGS_MAX_BYTES = 1 << 20
+LIST_MAX_BYTES = 640 << 10
 _NAME = re.compile(r"^6-(\d+)-(\d+)\.pmtiles$")
 _MD5 = re.compile(r"^[0-9a-f]{32}$")
+
+
+class TooBig(OSError):
+    """A local metadata file past its cap (BINDINGS_MAX_BYTES, LIST_MAX_BYTES): a failed read, not a document."""
+
+
+class NoValidEntry(ValueError):
+    """A binding whose nonempty "archives" leaves no valid entry (bindings_of; Codex r205k P2-2): a bad document, kept
+    out as a failed refresh (the older copy kept), never the withdrawal an empty "archives" is."""
 
 
 def bindings_of(body):
     """{archive name: {"md5", "size", "mirrors": {host: ETag}}} of a binding file (tools/build_mt_bindings.py's JSON:
     {"format": 1, "archives": {name: {"md5", "size", "mirrors": {host: ETag}}}}); malformed entries left out, only the
-    hosts of MIRRORS. Raises ValueError for a file that is not one. Pure."""
+    hosts of MIRRORS. Raises ValueError for a file that is not one, NoValidEntry (a ValueError) for a nonempty
+    "archives" none of whose entries is valid ({} only for an empty one: the withdrawal). Pure."""
     doc = json.loads(body)
     if not isinstance(doc, dict) or doc.get("format") != 1 or not isinstance(doc.get("archives"), dict):
         raise ValueError("not a binding file (format 1)")
@@ -113,6 +130,8 @@ def bindings_of(body):
         m = {h: str(t) for h, t in mirrors.items() if h in HOSTS and isinstance(t, str) and 0 < len(t) <= 128}
         if m:
             out[str(name)] = {"md5": md5, "size": size, "mirrors": m}
+    if doc["archives"] and not out:
+        raise NoValidEntry(f"none of the binding's {len(doc['archives'])} archives is a valid entry")
     return out
 
 
@@ -165,10 +184,9 @@ def _bindings_body(fetcher):
         import imagery as imagerymod
         url = f"{imagerymod.CDN_BASE}/dem/mapterhorn/archives.json"
     if not url.startswith(("https://", "http://")):
-        with open(url, "rb") as f:
-            return f.read()
+        return _read_capped(url, BINDINGS_MAX_BYTES)
     with netfetch.html_missing():    # (the CDN's page for a file it does not have: no host failure, as a 404)
-        return fetcher.get(url, kind="demand").body
+        return fetcher.get(url, kind="demand", max_bytes=BINDINGS_MAX_BYTES).body
 
 
 def endpoint_session(dem_dir, fetcher, offline=False):
@@ -186,8 +204,20 @@ def endpoint_session(dem_dir, fetcher, offline=False):
     return start_read_bindings(dem_dir, fetcher)[0] == {}
 
 
-def _read(path):
+def _read_capped(path, cap):
+    """The bytes of the file at path, reading no more than one byte past cap; TooBig (an OSError) past it."""
+    with open(path, "rb") as f:
+        data = f.read(cap + 1)
+    if len(data) > cap:
+        raise TooBig(f"{path}: larger than {cap} bytes")
+    return data
+
+
+def _read(path, cap=None):
+    """The bytes of the file at path, or None (unreadable, or past cap bytes: _read_capped)."""
     try:
+        if cap is not None:
+            return _read_capped(path, cap)
         with open(path, "rb") as f:
             return f.read()
     except OSError:
@@ -240,15 +270,20 @@ def unreadable(dem_dir, items, bindings, tiles):
                   and not readable(dem_dir, it, bindings))
 
 
-def _read_aged(path):
+def _read_aged(path, cap):
     """(bytes, age in s) of a file from one open file (its bytes and its fstat together: a replacement between a read
-    and a stat never pairs old bytes with a fresh mtime, Codex r205h P1-1), or (None, None)."""
+    and a stat never pairs old bytes with a fresh mtime, Codex r205h P1-1), or (None, None), also for a file past cap
+    bytes (no more than one byte past it read: as no copy, Codex r205k P2-1)."""
     try:
         with open(path, "rb") as f:
             mtime = os.fstat(f.fileno()).st_mtime
-            return f.read(), time.time() - mtime
+            data = f.read(cap + 1)
     except OSError:
         return None, None
+    if len(data) > cap:
+        log.warning("mtarchive: %s is larger than %d bytes: not read", path, cap)
+        return None, None
+    return data, time.time() - mtime
 
 
 _snap_warned = set()
@@ -256,20 +291,20 @@ _snap_warned = set()
 
 def run_snapshot(env):
     """The bytes of this run's snapshot that variable env names (START_BINDINGS_ENV, START_LIST_ENV), or None: none
-    this run, or its file gone (logged once: the reader then reads as it did before the snapshot)."""
+    this run, or its file gone or past its cap (logged once: the reader then reads as it did before the snapshot)."""
     # (each read by its literal name: test_plan_neutral's guard allows no environment read by a computed name)
     if env == START_BINDINGS_ENV:
-        path = os.environ.get("BNGE_MT_START_BINDINGS")
+        path, cap = os.environ.get("BNGE_MT_START_BINDINGS"), BINDINGS_MAX_BYTES
     else:
-        path = os.environ.get("BNGE_MT_START_LIST")
+        path, cap = os.environ.get("BNGE_MT_START_LIST"), LIST_MAX_BYTES
     if not path:
         return None
-    data = _read(path)
+    data = _read(path, cap)
     if data is None and env not in _snap_warned:
         # (the cache never evicts it, cache.RUN_KEEP, and the main process writes it again within SNAPSHOT_TOUCH_S:
         # only a hand deleting it meanwhile, or the disk refusing the read)
         _snap_warned.add(env)
-        log.warning("mtarchive: the run's metadata snapshot %s (%s) is gone: read as before", env, path)
+        log.warning("mtarchive: the run's metadata snapshot %s (%s) is gone or unreadable: read as before", env, path)
     return data
 
 
@@ -284,9 +319,11 @@ def write_snapshot(dem_dir, kind, data, token):
     be written (the run then has none: its workers read as before and the start's choice is the one it makes without
     data, a pinned session). Other snapshots untouched for SNAPSHOT_KEEP_S go: no live launch's is ever that old (its
     keeper touches them, keep_snapshots), and the age is the one of the stat made just before the unlink."""
+    if len(data) > (BINDINGS_MAX_BYTES if kind == "binding" else LIST_MAX_BYTES):     # (never: the reads are capped)
+        return None
     folder = os.path.join(dem_dir, "mtarchive", NAMESPACE, "start")
     path = os.path.join(folder, f"{kind}-{token}.json")
-    if not _write(path, data) or _read(path) != data:
+    if not _write(path, data) or _read(path, len(data)) != data:
         return None
     try:
         names = os.listdir(folder)
@@ -360,7 +397,7 @@ def keep_snapshots_once():
     for path, data in snaps.items():
         try:
             os.utime(path)
-            ok = _read(path) == data        # (after the touch: a file gone between the two is written below)
+            ok = _read(path, len(data)) == data     # (after the touch: a file gone between the two is written below)
         except OSError:
             ok = False
         if ok:
@@ -393,7 +430,7 @@ def start_read_bindings(dem_dir, fetcher, offline=False):
             except ValueError:
                 pass
     path = os.path.join(dem_dir, "mtarchive", NAMESPACE, "bindings.json")
-    disk, age = _read_aged(path)
+    disk, age = _read_aged(path, BINDINGS_MAX_BYTES)
     old = None
     if disk is not None:
         try:
@@ -408,6 +445,12 @@ def start_read_bindings(dem_dir, fetcher, offline=False):
         with netfetch.stale_ok(old is not None):
             body = _bindings_body(fetcher)
         doc = bindings_of(body)
+    except NoValidEntry as e:
+        # (a nonempty binding none of whose entries holds: unsupported mirrors, bad MD5s; Codex r205k P2-2. A bad
+        # document, not the withdrawal an empty one is: a failed refresh, the older copy kept, never written)
+        log.warning("mtarchive: the archives' binding read at the start is unusable (%s)%s", e,
+                    ": the older copy kept" if old is not None else "")
+        return (old, disk, True) if old is not None else (None, None, False)
     except (netfetch.NotFound, netfetch.HtmlPage, ValueError) as e:
         # (the production CDN answers a file it does not have with HTTP 200 and an HTML page, which the CDN host's
         # binary policy raises before any parse: no binding there, as a 404; tq187 review. A captive portal's page
@@ -745,7 +788,7 @@ class Archives:
                 except ValueError:
                     pass
             path = os.path.join(self.root, "bindings.json")
-            disk = _read(path)
+            disk = _read(path, BINDINGS_MAX_BYTES)
             try:
                 age = time.time() - os.path.getmtime(path)
             except OSError:

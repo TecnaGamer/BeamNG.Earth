@@ -293,6 +293,12 @@ decision blocks (see below).
   and its place choice rests on them, so a bound start can stay pinned. To withdraw the archives, publish an empty
   binding (`{"format": 1, "archives": {}}`), never delete the file: the empty one replaces the older copy at each
   player's next refresh of it (once their copy is a day old).
+  Only an empty `archives` withdraws: a nonempty one none of whose entries is valid (every mirror unsupported, a bad
+  MD5; `mtarchive.NoValidEntry`) is a failed refresh, logged once as a warning, the older copy kept and never
+  replaced (with none, the start is unknown: pinned). **Size caps (r205k):** the binding is read to 1 MiB at most
+  (`mtarchive.BINDINGS_MAX_BYTES`; 3.4 KB holds 18 archives) and the file list to 640 KiB (`LIST_MAX_BYTES`, ~4x the
+  0.0.13 list's 162 KB): a larger answer, `BNGE_MT_BINDINGS` file, copy on disk or run snapshot is a failed read
+  (stale-if-error, never a withdrawal, never saved).
   A binding that gains the archive mid-run changes nothing until the
   next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
   endpoint for that run (slower first visit there, nothing kept, heights consistent).

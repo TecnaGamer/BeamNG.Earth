@@ -391,10 +391,12 @@ class _Fetcher:
     def __init__(self, result):
         self.result, self.calls = result, []
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         self.calls.append(url)
         if isinstance(self.result, Exception):
             raise self.result
+        if max_bytes is not None and len(self.result) > max_bytes:     # (as netfetch.Fetcher.get)
+            raise netfetch.TooLarge(f"{url}: body past {max_bytes} bytes", url, netfetch.host_of(url))
 
         class R:
             body = self.result
@@ -745,7 +747,7 @@ class StartPlaceTest(unittest.TestCase):
         deadlines = []
 
         class Slow:
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 window = netfetch._window.get()
                 if window is None:
                     raise AssertionError("a start read with no deadline")
@@ -784,7 +786,7 @@ class StartPlaceTest(unittest.TestCase):
         calls = []
 
         class Hang:
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 calls.append(url)
                 window = netfetch._window.get()
                 clock[0] += 1.0                 # (never answers; the window ends it)
@@ -965,6 +967,110 @@ class StartPlaceTest(unittest.TestCase):
         bp2 = self.disk(["6-20-20.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
         self.assertTrue(self.decide(result=netfetch.NotFound("404", status=404))[0][0])
         self.assertTrue(bp2.exists())
+
+    def test_oversized_binding_is_a_failed_refresh_never_saved(self):
+        """Codex r205k P2-1: a binding past BINDINGS_MAX_BYTES, from the net or a local override file, is a failed
+        read: an older copy kept and never replaced; without one, unknown (a pinned session). Never a withdrawal, even
+        when the oversized document is a valid empty binding."""
+        big_empty = json.dumps({"format": 1, "archives": {}}).encode() + b" " * mtarchive.BINDINGS_MAX_BYTES
+        self.assertEqual(mtarchive.bindings_of(big_empty), {})             # (valid but for its size)
+        bp = self.disk(["6-34-22.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        old = bp.read_bytes()
+        (ep, _why), calls = self.decide(result=big_empty)
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(ep)
+        self.assertEqual(bp.read_bytes(), old)
+        bp.unlink()
+        self.assertEqual(self.decide(result=big_empty)[0], (False, None))
+        self.assertFalse(bp.exists(), "never saved")
+        local = Path(self.tmp.name, "archives.json")
+        local.write_bytes(big_empty)
+        bp = self.disk(["6-34-22.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        with mock.patch.object(mtarchive, "BINDINGS_URL", str(local)):
+            self.assertEqual(self.decide(), ((False, None), []))
+        self.assertEqual(bp.read_bytes(), old)
+
+    def test_oversized_binding_through_the_production_fetcher(self):
+        """The cap reaches netfetch.Fetcher (TooLarge): the CDN's oversized answer keeps the older copy."""
+        from test_netfetch import FakeTransport
+        big_empty = json.dumps({"format": 1, "archives": {}}).encode() + b" " * mtarchive.BINDINGS_MAX_BYTES
+        tr = FakeTransport(script={r"archives\.json": [(200, {"content-type": "application/json"}, big_empty, 0.0)]})
+        f = netfetch.Fetcher(transport=tr, sleep=lambda s: None)
+        bp = self.disk(["6-34-22.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        old = bp.read_bytes()
+        with self.assertRaises(netfetch.TooLarge), netfetch.stale_ok():
+            mtarchive._bindings_body(f)
+        self.assertEqual(demmod.start_endpoint_session(self.root, f, False, BREZICE), (False, None))
+        self.assertEqual(bp.read_bytes(), old)
+
+    def test_oversized_file_list_is_a_failed_refresh_never_saved(self):
+        """Codex r205k P2-1: a file list past LIST_MAX_BYTES (the CDN's and Mapterhorn's) is a failed read: the older
+        list kept and not replaced."""
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
+        t = lp.stat().st_mtime - demmod.COVERAGE_MAX_AGE_S - 60.0
+        os.utime(lp, (t, t))
+        big = _list(self.NAMES) + b" " * mtarchive.LIST_MAX_BYTES
+        self.assertTrue(demmod.read_file_list(big, demmod.pinned_release())[1])      # (valid but for its size)
+        (ep, _why), calls = self.decide(result=big)
+        self.assertEqual(len(calls), 2)                 # (the CDN's list, then Mapterhorn's: both refused)
+        self.assertFalse(ep, "the older list: no archive listed under the start")
+        self.assertEqual(lp.read_bytes(), _list(["6-20-20.pmtiles"]))
+
+    def test_oversized_copies_on_disk_and_snapshots_are_not_read(self):
+        """Codex r205k P2-1: a cached binding or file list past its cap is no copy (read again; here the host is down:
+        unknown, pinned), and a run snapshot past its cap is none (read as before)."""
+        bp = self.disk(["6-34-22.pmtiles"])
+        bp.write_bytes(bp.read_bytes() + b" " * mtarchive.BINDINGS_MAX_BYTES)
+        (ep, _why), calls = self.decide(result=netfetch.HostUnavailable("down"))
+        self.assertEqual(calls, ["https://cdn.example/archives.json"])
+        self.assertFalse(ep)
+        self.disk(["6-34-22.pmtiles"])
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        lp.write_bytes(_list(self.NAMES) + b" " * mtarchive.LIST_MAX_BYTES)
+        (ep, _why), calls = self.decide(result=netfetch.HostUnavailable("down"))
+        self.assertEqual(len(calls), 2)                 # (the list asked again: CDN, Mapterhorn)
+        self.assertFalse(ep)
+        for env, cap in ((mtarchive.START_BINDINGS_ENV, mtarchive.BINDINGS_MAX_BYTES),
+                         (mtarchive.START_LIST_ENV, mtarchive.LIST_MAX_BYTES)):
+            snap = Path(self.tmp.name, f"snap-{env}.json")
+            snap.write_bytes(b"{}" + b" " * cap)
+            with mock.patch.dict(os.environ, {env: str(snap)}):
+                self.assertIsNone(mtarchive.run_snapshot(env), env)
+            snap.write_bytes(b"{}" + b" " * (cap - 2))
+            with mock.patch.dict(os.environ, {env: str(snap)}):
+                self.assertEqual(len(mtarchive.run_snapshot(env)), cap, env)
+
+    def test_binding_with_no_valid_entry_is_a_failed_refresh_not_a_withdrawal(self):
+        """Codex r205k P2-2: a nonempty binding whose every entry bindings_of drops (an unsupported mirror on each, a
+        bad MD5) is a bad document: the older binding kept (one warning), never replaced; without one, unknown (a
+        pinned session). Only an empty "archives" withdraws."""
+        entry = {"md5": f"{1:032x}", "size": 1000, "mirrors": {mtarchive.HOSTS[0]: '"tag"'}}
+        bad = [{"6-34-22.pmtiles": dict(entry, mirrors={"evil.example.org": '"tag"'}),
+                "6-20-20.pmtiles": dict(entry, mirrors={"other.example.org": '"tag"'})},
+               {"6-34-22.pmtiles": dict(entry, md5="not-an-md5")}]
+        for archives in bad:
+            body = json.dumps({"format": 1, "archives": archives}).encode()
+            with self.assertRaises(mtarchive.NoValidEntry):
+                mtarchive.bindings_of(body)
+            bp = self.disk(["6-34-22.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+            old = bp.read_bytes()
+            with self.assertLogs("earthd.dem", "WARNING") as logs:
+                (ep, _why), calls = self.decide(result=body)
+            self.assertEqual(len([r for r in logs.records if "unusable" in r.getMessage()]), 1)
+            self.assertEqual(len(calls), 1)
+            self.assertFalse(ep, "the older binding: the start's archive bound")
+            self.assertEqual(bp.read_bytes(), old)
+            bp.unlink()
+            self.assertEqual(self.decide(result=body)[0], (False, None))
+            self.assertFalse(bp.exists(), "never saved")
+        # (an explicit empty binding still withdraws, the older copy replaced)
+        empty = json.dumps({"archives": {}, "format": 1}).encode()
+        bp = self.disk(["6-34-22.pmtiles"], age=mtarchive.BIND_MAX_AGE_S + 60.0)
+        (ep, why), _calls = self.decide(result=empty)
+        self.assertTrue(ep)
+        self.assertIn("no binding", why)
+        self.assertEqual(bp.read_bytes(), empty)
 
     def test_earthd_run_chooses_the_mode_before_the_server_starts(self):
         """Codex tq205b r1: earthd.run()'s wiring, driven for real (main()'s parser, run(), the start's choice, the

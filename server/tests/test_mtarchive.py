@@ -77,7 +77,7 @@ class ArchiveFetcher:
         self.served = []                    # hosts that answered with data (not a 412 / 404 / failure)
         self.lock = threading.Lock()
 
-    def get(self, url, *, kind="demand", headers=None, lane=None):
+    def get(self, url, *, kind="demand", headers=None, lane=None, max_bytes=None):
         host = netfetch.host_of(url)
         if lane is not None:
             with self.lock:
@@ -451,7 +451,7 @@ class ReleaseIdentityTest(_Base):
         other = Sparse(len(self.other), whole=self.other)
         get0 = f.get
 
-        def get(url, *, kind="demand", headers=None):     # (the second mirror holds the other copy)
+        def get(url, *, kind="demand", headers=None, max_bytes=None):  # (the second mirror holds the other copy)
             if netfetch.host_of(url) == MTD:
                 f.archives = {"6-18-24.pmtiles": other}
                 try:
@@ -574,6 +574,10 @@ class ArchivesOfTest(unittest.TestCase):
                          {"6-18-24.pmtiles": {"md5": "a" * 32, "size": 7, "mirrors": {SRC: '"e1"'}}})
         with self.assertRaises(ValueError):
             mtarchive.bindings_of(json.dumps({"format": 2, "archives": {}}))
+        self.assertEqual(mtarchive.bindings_of(json.dumps({"archives": {}, "format": 1})), {})     # (the withdrawal)
+        with self.assertRaises(mtarchive.NoValidEntry):     # (nonempty, nothing valid: no withdrawal; Codex r205k)
+            mtarchive.bindings_of(json.dumps(dict(doc, archives={k: v for k, v in doc["archives"].items()
+                                                                 if k != "6-18-24.pmtiles"})))
 
     @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= mtarchive.NATIVE, "earthfast 304")
     def test_ranges(self):

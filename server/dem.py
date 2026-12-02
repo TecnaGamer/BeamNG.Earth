@@ -206,7 +206,8 @@ def read_file_list(body, release):
 
 def fetch_file_list(fetcher, release, stale, read=None):
     """(body, document, index) of release's file list from the project's host, else Mapterhorn's live list (stale: an
-    older list in hand, so a failure faults no build). read: read_file_list for the release (Dem._read_coverage)."""
+    older list in hand, so a failure faults no build). read: read_file_list for the release (Dem._read_coverage). Each
+    answer is read to mtarchive.LIST_MAX_BYTES at most: a larger one is a failed read (netfetch.TooLarge)."""
     import imagery
     if read is None:
         def read(body):
@@ -214,14 +215,14 @@ def fetch_file_list(fetcher, release, stale, read=None):
     url = f"{imagery.CDN_BASE}/{mtrelease.LIST_PATH.format(release=release)}"
     try:
         with netfetch.stale_ok():  # A failed CDN read can still be satisfied by the live list.
-            body = fetcher.get(url, kind="demand").body
+            body = fetcher.get(url, kind="demand", max_bytes=mtarchive.LIST_MAX_BYTES).body
             doc, idx = read(body)
     except (OSError, ValueError) as e:
         if url not in _list_warned:
             _list_warned.add(url)
             log.warning("dem: pinned Mapterhorn list %s unusable (%s); using the live list", url, e)
         with netfetch.stale_ok(stale is not None):
-            body = fetcher.get(COVERAGE_URL, kind="demand").body
+            body = fetcher.get(COVERAGE_URL, kind="demand", max_bytes=mtarchive.LIST_MAX_BYTES).body
             doc, idx = read(body)
     return body, doc, idx
 
@@ -244,7 +245,7 @@ def start_read_list(cache_dir, fetcher, offline=False):
                 pass
     path = os.path.join(cache_dir, MAPTERHORN["name"], release_dir(release), mtrelease.LIST_NAME)
     stale = disk = None
-    data, age = mtarchive._read_aged(path)
+    data, age = mtarchive._read_aged(path, mtarchive.LIST_MAX_BYTES)
     if data is not None:
         try:
             doc = read_file_list(data, release)[0]
@@ -918,8 +919,7 @@ class Dem:
             stale = None        # (an older list on disk: kept when the refresh below fails, so plans don't change
             try:                # with whether one download worked: offline, a host down, a frozen test cache)
                 age = now - os.path.getmtime(path)
-                with open(path, "rb") as f:
-                    doc, idx = self._read_coverage(f.read())
+                doc, idx = self._read_coverage(mtarchive._read_capped(path, mtarchive.LIST_MAX_BYTES))
                 if age < COVERAGE_MAX_AGE_S:
                     c.update(index=idx, at=now - age, failed=False, doc=doc, archives=mtarchive.archives_of(doc))
                     return c.get(field)

@@ -58,7 +58,7 @@ class Fetcher(TerrariumFetcher):
                      for k, x0 in SHEETS.items()}
         self.downloads, self.queries = [], []
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         u = urllib.parse.urlsplit(url)
         if u.hostname == hklidar.SHEET_HOST:
             self.downloads.append(u.path)

@@ -1219,7 +1219,8 @@ class DriveBase(unittest.TestCase):
                # (tq205b: a session with no start place stays pinned, the fresh user folder here has none, and the
                # teleport's place may lie in archives the CDN's binding has no copy of yet: Server.unbound_place says
                # so once per archive; the drive's checks are of the far field and the blocks, roads are off)
-               and "which this session cannot read (no bound copy)" not in ln]
+               and not re.search(r" WARNING earthd: elevation: .* which this session cannot read \(no bound copy\)",
+                                 ln)]
         built = re.findall(r"INFO earthd: terrain \((\d+), (-?[\d.]+), (-?[\d.]+)\) z", log)
         hm_built = len(built)
         asked = set(re.findall(r"terrain_ready \((\d+), (-?[\d.]+), (-?[\d.]+)\)", log))
