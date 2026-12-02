@@ -777,22 +777,29 @@ def game_install_dir():
 
 
 def proton_game_dir():
-    """The copy Steam starts by app id under Proton: the Windows build in the Steam library holding the game's
-    appmanifest (its installdir under steamapps/common), or None (none, or not the Windows build there)."""
+    """The copy Steam starts by app id under Proton, or None: the Windows build named by the game's appmanifest
+    (its installdir under steamapps/common), only when exactly one Steam library of every Steam found (desktop,
+    Flatpak, Snap) holds that manifest. Two manifests (two Steam installs with the game, a stale one in another
+    library), a manifest without an installdir, or not the Windows build there: nothing is patched - which Steam
+    starts the game, and from where, is not guessed (Codex r249a, r249b, r249c). The manifest is read bounded and
+    only as a regular file (never a FIFO: skypatch._read_regular)."""
     import re
     import gameinstall
     import install
+    import skypatch
+    found = []
     for lib in install._steam_roots():
-        manifest = os.path.join(lib, "steamapps", f"appmanifest_{APP_ID}.acf")
         try:
-            with open(manifest, "rb") as fh:
-                text = fh.read(1 << 16)
+            got = skypatch._read_regular(os.path.join(lib, "steamapps", f"appmanifest_{APP_ID}.acf"), 1 << 16)
         except OSError:
             continue
-        m = re.search(rb'"installdir"[ \t]+"([^"\\/\r\n]{1,200})"', text)
-        d = os.path.join(lib, "steamapps", "common", m.group(1).decode("utf-8", "replace") if m else "BeamNG.drive")
-        return d if gameinstall.valid_root(d, True) else None
-    return None
+        if got is None:
+            return None                         # (something that is not a file where the manifest is: not guessed)
+        m = re.search(rb'"installdir"[ \t]+"([^"\\/\r\n]{1,200})"', got[0])
+        found.append(os.path.join(lib, "steamapps", "common", m.group(1).decode("utf-8", "replace")) if m else None)
+    if len(found) != 1 or found[0] is None:
+        return None
+    return found[0] if gameinstall.valid_root(found[0], True) else None
 
 
 def sky_game_dir(launch, build=None):
@@ -2857,17 +2864,22 @@ def run(args):
         try:
             import skypatch
             gdir, cache = sky_game_dir(launch, build), {}    # (the copy this start runs: Codex r249a, r249b)
-            # the game's shader caches (every graphics API) set aside once per patched sky, never while it runs (a
-            # stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249); `running` is from
-            # before the copy's question and the mod install, so the game is asked about again right before the
-            # renames and before the marker (game_alive: None when the process query failed, which defers)
+            # the game's shader caches (every graphics API) set aside once per patch, never recorded as done while
+            # the game runs (a stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249).
+            # `running` is from before the copy's question and the mod install: skypatch asks again around the
+            # renames (game_alive: None when the process query failed, which defers like a running game)
             sky = skypatch.apply(gdir, os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
-                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir, game_running=running,
-                                 cache=cache, still_running=game_alive)
+                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir, cache=cache,
+                                 running=lambda: bool(running) or game_alive() is not False)
             if sky == "patched":
                 row("Sky", "the view from orbit fixed (two lines of the game's sky shader; original kept)")
-            if skypatch.cache_line(cache):
+            # (where the caches cannot be set aside safely - Windows - the manual step is said when a shader file
+            # was written this start, not at every start)
+            if skypatch.cache_line(cache) and (cache.get("state") != "unsupported" or sky == "patched"):
                 row("Sky", skypatch.cache_line(cache))
+            if build == "proton" and gdir is None:
+                row("Sky", "not patched: the game's Steam copy could not be told apart (its app manifest in none or "
+                           "in more than one Steam library)")
             # diagnostics for reports (a log line only, nothing sent): the game's build, its renderer, the patch
             row("Sky shader", f"{sky}, caches {cache.get('state', 'none')}; game {skypatch.game_build(gdir) or '?'}; "
                               f"graphics API {skypatch.graphics_api(user_dir, getattr(args, 'gfx', ''))}")

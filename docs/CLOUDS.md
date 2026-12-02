@@ -22,7 +22,7 @@ Updated 2026-12-01 (tq181) with the probe results: §1 markers, new §1a, and §
   - Atmosphere classes in the engine: ScatterSky, SkyBox, TimeOfDay, Precipitation, ForestWindEmitter. There is no Lightning class (storm.lua draws its own) and no fog volume class (fog is LevelInfo height fog).
   - Stock cloud art: art/skies/clouds/cloud1-3.png and clouds_normal_displacement.png.
 - **Shader edits:**
-  - A mod cannot override shaders/common/*: our skypatch.py:32 says "copies ... put in our mod (the game never read them)". The launcher patches the install in place and sets aside the shader caches of every graphics API in temp/shaders (shaders.db, shaders.d3d12.db + pipelinecache.d3d12.db, shaders.vk.db + pipelinecache.vk.db) once per patched sky, with the game closed (skypatch.py reset_cache; a stale shaders.d3d12.db kept objects black above the atmosphere on D3D12, tq249).
+  - A mod cannot override shaders/common/*: our skypatch.py:32 says "copies ... put in our mod (the game never read them)". The launcher patches the install in place and sets aside the shader caches of every graphics API in temp/shaders (shaders.db, shaders.d3d12.db + pipelinecache.d3d12.db, shaders.vk.db + pipelinecache.vk.db) once per patch id, with the game closed, on Linux and under Proton only (not on Windows yet); done is a record file inside temp/shaders itself (skypatch.py reset_cache; a stale shaders.d3d12.db kept objects black above the atmosphere on D3D12, tq249).
   - So a cloud-shader patch is possible, but it still has no input channel for radar data. The weather pass gets only seed and dim (cloudWeather2D.cs.hlsl:6-11).
 
 ## 1a. Measured engine facts (tq180 probes, Deck, 2026-12-01)
