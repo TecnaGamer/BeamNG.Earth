@@ -1846,7 +1846,8 @@ class LegacyKeepTest(unittest.TestCase):
         with env():
             roadsys.pins_near(lat0 + 0.0020, lon0 - 0.0001, lat0 + 0.0021, lon0 + 0.0003, 10.0, None,
                               lambda a, b: np.full(np.shape(a), 5.0), legacy=lambda f, a, b: asked.append(f) or True)
-        self.assertEqual(calls, ["tunnel_lines"], "the line's square was read")
+        # (the box grown by pad_m may span more squares than the home one: each is read, the others are empty)
+        self.assertTrue(calls and set(calls) == {"tunnel_lines"}, ("the line's square was read", calls))
         self.assertEqual(asked, [])
 
     def test_pin_field_swallows_no_roadsys_pins_error(self):
