@@ -2823,11 +2823,19 @@ def run(args):
         # the sky's haze from above the atmosphere (the 3D map from orbit; skypatch.py): from the game's own shader
         try:
             import skypatch
-            sky = skypatch.apply(game_install_dir(), os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
-                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir)
+            gdir, cache = game_install_dir(), {}
+            # the game's shader caches (every graphics API) set aside once per patched sky, never while it runs (a
+            # stale shaders.d3d12.db drew objects black above the atmosphere on D3D12: tq249)
+            sky = skypatch.apply(gdir, os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
+                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir, game_running=running,
+                                 cache=cache)
             if sky == "patched":
-                row("Sky", "the view from orbit fixed (two lines of the game's sky shader; original kept; the game "
-                           "builds its shaders again once)")
+                row("Sky", "the view from orbit fixed (two lines of the game's sky shader; original kept)")
+            if skypatch.cache_line(cache):
+                row("Sky", skypatch.cache_line(cache))
+            # diagnostics for reports (a log line only, nothing sent): the game's build, its renderer, the patch
+            row("Sky shader", f"{sky}, caches {cache.get('state', 'none')}; game {skypatch.game_build(gdir) or '?'}; "
+                              f"graphics API {skypatch.graphics_api(user_dir, getattr(args, 'gfx', ''))}")
         except Exception as e:      # (never in the way of a start)
             row("Sky", f"not patched ({type(e).__name__}: {e})")
     extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra

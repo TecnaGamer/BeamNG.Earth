@@ -3,6 +3,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -53,6 +54,142 @@ class CacheTest(unittest.TestCase):
                 fh.write("new")
             self.assertEqual(skypatch.apply(game, mod, bak, user), "current")
             self.assertTrue(os.path.exists(db))            # (patched already: the cache is the patched one)
+
+
+class AllCachesTest(unittest.TestCase):
+    """tq249: the compiled-shader caches of every graphics API set aside once per patched sky (a stale
+    shaders.d3d12.db kept the unpatched camera volume: objects black above the atmosphere on D3D12)."""
+
+    ALL = ("shaders.db", "shaders.d3d12.db", "pipelinecache.d3d12.db", "shaders.vk.db", "pipelinecache.vk.db")
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        d = self._d.name
+        self.game, self.mod, self.bak, self.user = (os.path.join(d, n) for n in ("game", "mod", "bak", "user"))
+        src = os.path.join(self.game, *skypatch.SHADER.split("/"))
+        os.makedirs(os.path.dirname(src))
+        with open(src, "w") as fh:
+            fh.write(skypatch.patched(SHADER))      # (patched on the old logic already: only the vk dbs were moved)
+        with open(os.path.join(self.game, *skypatch.MAIN.split("/")), "w") as fh:
+            fh.write(skypatch.MAIN_MARK + "x\n")
+        with open(os.path.join(self.game, "integrity.json"), "w") as fh:
+            fh.write('{"buildinfo": "buildbot 1 on GitLab", "integritydata": [], "version": "0.40.6.0"}')
+        self.shaders = os.path.join(self.user, "temp", "shaders")
+        os.makedirs(self.shaders)
+        os.makedirs(self.bak)
+        with open(os.path.join(self.bak, "cache-reset"), "w") as fh:    # (an old-style marker: not ours)
+            fh.write("done\n")
+        self.fill("old")
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def fill(self, text):
+        for n in self.ALL:
+            with open(os.path.join(self.shaders, n), "w") as fh:
+                fh.write(text)
+
+    def names(self):
+        return sorted(os.listdir(self.shaders))
+
+    def test_every_api_set_aside_once(self):
+        cache = {}
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache), "current")
+        self.assertEqual(cache["state"], "reset")
+        self.assertEqual(sorted(cache["moved"]), sorted(self.ALL))
+        self.assertEqual(self.names(), sorted(n + ".bnge-old" for n in self.ALL))
+        self.assertTrue(os.path.isfile(os.path.join(self.bak, skypatch.RESET_MARKER)))
+        self.fill("new")                            # (the game built them again from the patched shaders)
+        cache = {}
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache), "current")
+        self.assertEqual(cache["state"], "done")    # second start: nothing moved
+        self.assertEqual(len(self.names()), 10)
+        with open(os.path.join(self.shaders, "shaders.d3d12.db")) as fh:
+            self.assertEqual(fh.read(), "new")
+
+    def test_backups_not_accumulated(self):
+        skypatch.apply(self.game, self.mod, self.bak, self.user)
+        self.fill("new")
+        os.remove(os.path.join(self.bak, skypatch.RESET_MARKER))    # (as after a game update: a new key)
+        skypatch.apply(self.game, self.mod, self.bak, self.user)
+        self.assertEqual(self.names(), sorted(n + ".bnge-old" for n in self.ALL))
+        with open(os.path.join(self.shaders, "shaders.db.bnge-old")) as fh:
+            self.assertEqual(fh.read(), "new")      # one generation: the newer copy replaced the older
+
+    def test_game_update_resets_again(self):
+        skypatch.apply(self.game, self.mod, self.bak, self.user)
+        self.fill("new")
+        with open(os.path.join(self.game, "integrity.json"), "w") as fh:
+            fh.write('{"buildinfo": "buildbot 2 on GitLab", "integritydata": [], "version": "0.40.7.0"}')
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.assertEqual(cache["state"], "reset")
+
+    def test_locked_file_leaves_no_marker_and_is_reported(self):
+        real = os.replace
+        locked = os.path.join(self.shaders, "shaders.d3d12.db")
+
+        def replace(a, b):
+            if os.path.abspath(a) == os.path.abspath(locked):
+                raise PermissionError(32, "The process cannot access the file", a)
+            return real(a, b)
+
+        cache = {}
+        with mock.patch.object(skypatch.os, "replace", side_effect=replace):
+            skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.assertEqual(cache["state"], "failed")
+        self.assertEqual([n for n, _ in cache["failed"]], ["shaders.d3d12.db"])
+        self.assertFalse(os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER)))
+        self.assertIn("shaders.d3d12.db", skypatch.cache_line(cache))
+        cache = {}                                  # the next start retries (the file free again)
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.assertEqual(cache["state"], "reset")
+        self.assertEqual(cache["moved"], ["shaders.d3d12.db"])
+        self.assertTrue(os.path.isfile(os.path.join(self.bak, skypatch.RESET_MARKER)))
+
+    def test_game_running_nothing_happens(self):
+        cache = {}
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, game_running=True, cache=cache),
+                         "current")
+        self.assertEqual(cache["state"], "running")
+        self.assertEqual(self.names(), sorted(self.ALL))
+        self.assertFalse(os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER)))
+
+    def test_restore_resets_the_marker(self):
+        skypatch.apply(self.game, self.mod, self.bak, self.user)
+        self.assertTrue(os.path.isfile(os.path.join(self.bak, skypatch.RESET_MARKER)))
+        self.fill("patched build")
+        self.assertEqual(skypatch.restore(self.game, self.mod, self.user, backup_dir=self.bak), "restored")
+        self.assertFalse(os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER)))
+        self.assertEqual(self.names(), sorted(n + ".bnge-old" for n in self.ALL))
+
+    def test_only_temp_shaders_touched(self):
+        other = os.path.join(self.user, "temp", "shaders.db")      # (same name, outside temp/shaders)
+        with open(other, "w") as fh:
+            fh.write("x")
+        sub = os.path.join(self.shaders, "sub")
+        os.makedirs(sub)
+        with open(os.path.join(sub, "shaders.db"), "w") as fh:
+            fh.write("x")
+        skypatch.apply(self.game, self.mod, self.bak, self.user)
+        self.assertTrue(os.path.isfile(other))
+        self.assertTrue(os.path.isfile(os.path.join(sub, "shaders.db")))
+
+    def test_game_build_and_api(self):
+        self.assertEqual(skypatch.game_build(self.game), "0.40.6.0 (buildbot 1)")
+        self.assertEqual(skypatch.game_build(None), "")
+        with open(os.path.join(self.user, "beamng.log"), "w") as fh:
+            fh.write("  5.9|D|gfx|  - name:NVIDIA GeForce RTX 3060 (D3D12), outputName:x, gfx:D3D12\n"
+                     "  5.9|D|gfx| Attempting to create GFX device 0: NVIDIA GeForce RTX 3060 (D3D12) "
+                     "[with output \\\\.\\DISPLAY1]\n")
+        self.assertEqual(skypatch.graphics_api(self.user), "D3D12 (last run)")
+        self.assertEqual(skypatch.graphics_api(self.user, "vk"), "Vulkan (--gfx)")
+        self.assertEqual(skypatch.graphics_api(None), "unknown")
+
+    def test_user_dir_key_is_case_blind_on_windows(self):
+        import ntpath
+        self.assertEqual(skypatch._norm_dir("C:\\Users\\A\\BeamNG\\", ntpath),
+                         skypatch._norm_dir("c:/users/a/beamng", ntpath))
 
 
 class SkyColourTest(unittest.TestCase):
