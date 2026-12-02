@@ -44,7 +44,8 @@ overwritten), whatever Pages serves meanwhile; a shard checks first that the pin
 "pinned build unavailable", not a retry of the same thing). A build days later, a rerun, reads the same file (cip.yml:
 the bucket's cip<FORMAT>/<release>/<build>/pins.json) and resumes the same build id. Without --pins the run decides the
 pin set itself at its start (one session for its worker processes too). Exit 3 (--expect-build) now only means other
-code or other switches than the build's.
+code or other switches than the build's. The DEM switch (cdn.json "dem" -> "bngmt", BNGE_DEM_CDN overriding it) is
+resolved as a player's server resolves it (dem_switch): the heights' source id is in the code inputs.
 """
 import argparse
 import gzip
@@ -91,6 +92,31 @@ SCOPES = {"all": None, "content": ("transportation", "buildings", "places"), "ro
 # the planet build's: the rasters stay on their sources (WorldCover / the canopy model: ~2 / ~100-200 kB a land cell, a
 # planet of ~109 M land cells would be ~0.2 / several TB for ~1-4 MB of a cold visit's downloads)
 WORLD_LAYERS = VECTOR
+
+
+# --- the DEM switch: the heights' source as a player's server resolves it --------------------------------------------
+def dem_switch(cache, online):
+    """The Mapterhorn pack release this run's heights read (None: the endpoint), resolved as a player's server does at
+    its start (earthd.main; build_lidarz / build_decisions do the same): BNGE_DEM_CDN if set, else cdn.json's "dem" ->
+    "bngmt" release (or "off"), written to the environment the spawned unit workers inherit and to mtrelease in this
+    process (its module may be imported already). cip.code_inputs' "dem" and "lidar" hold dem.source_cache_id(): a build
+    made without this (the endpoint's id) is refused by every player whose switch turns the packs on (tq228)."""
+    import mtrelease
+    if "BNGE_DEM_CDN" not in os.environ:
+        import cdn
+        import netfetch
+        try:
+            rel = cdn.dem_release(netfetch.Fetcher(offline=not online), cache)
+        except Exception as e:      # (as earthd: the endpoint then, the inputs say so)
+            print(f"build_cip: cdn.json: {type(e).__name__}: {e}", file=sys.stderr)
+            rel = None
+        os.environ["BNGE_DEM_CDN"] = rel or "off"
+    env = os.environ["BNGE_DEM_CDN"].strip()
+    rel = None if env.lower() in ("", "off", "0", "none") else env
+    if rel is not None and not mtrelease.release_ok(rel):
+        rel = None                  # (mtrelease's own rule at its import)
+    mtrelease.MT_CDN_RELEASE = rel
+    return rel
 
 
 # --- the pin set: every weekly dataset's build, decided once for a build (see the docstring) --------------------------
@@ -764,6 +790,9 @@ def main(argv=None):
     layers = tuple(x for x in (a.layers or ",".join(WORLD_LAYERS if a.world else DEFAULT_LAYERS)).split(",") if x)
     if a.pins and a.write_pins:
         ap.error("--pins and --write-pins: one or the other")
+    # (before anything reads the heights' source id: the Builder's workers, cip.code_inputs)
+    rel = dem_switch(a.cache, a.online)
+    print(f"build_cip: DEM {'Mapterhorn packs ' + rel if rel else 'endpoint (no packs)'}", file=sys.stderr)
     import pagesdata
     pins = load_pins(a.pins) if a.pins else None
     # (the run's one decision of every weekly dataset, in every worker process too: the pin set's, else this run's own)

@@ -169,6 +169,10 @@ class BuildIdTest(Case):
                 self.store, self.stats, self.partial, self.lidar = True, {}, True, "skip"
                 self.only, self.lidar_cells, self.cap, self.quality = None, None, 0, False
         self.enterContext(mock.patch.object(build_cip, "Builder", Fake))
+        # (the DEM switch given: build_cip.dem_switch reads no cdn.json from the network; test_cip_pin covers it)
+        os.environ["BNGE_DEM_CDN"] = "off"
+        import mtrelease
+        self.enterContext(mock.patch.object(mtrelease, "MT_CDN_RELEASE", None))
         self.out = tempfile.mkdtemp(prefix="cippins-out-")
         self.addCleanup(shutil.rmtree, self.out, True)
 
