@@ -13,8 +13,7 @@
 //! - `handover_lip`: the step between a colliding top's free edge and the surface it hands over to (the terrain, or
 //!   another collider at a joint) where a lane crosses it (D1);
 //! - clearance under structures against the floors (`clearance_short`: under the floor of the class of the lane below
-//!   (4.25 m; 4.0 m for the classes "service" and "track") to the lowest overhead part; a ground lane, and (10) a
-//!   bridge or tunnel lane in keys of their own);
+//!   (4.25 m; 4.0 m for the classes "service" and "track") to the lowest overhead part; ground lanes only);
 //!   `clearance_excess`: road to road over 7.6 m, the ski-ramp side) (D3, D4);
 //! - `tcracks` (a vertex of another piece strictly inside a free edge, in lanes), `folds` (down-facing triangles on
 //!   an up-facing road surface in lanes), zero-area triangles, the longest triangle edge (D6, D7);
@@ -477,17 +476,14 @@ pub struct Metrics { pub m: BTreeMap<&'static str, f64> }
 ///    entry's own other tops of its kind (not across a steep face of its own), LIP_OUT outside the edge, are candidates too (a slab cut by the tile's edge, or one going on past a
 ///    T seam of its own mesh, measured the terrain under it: 96-120 mm at Fort McHenry's east mouth where the two
 ///    slabs met within 1-14 mm). Only handover_lip_* move.
-/// 10 (tq240, 2026-12-02): the clearance floor is the class's of the lane under the structure (clearance_floor: 4.0 m
-///    for "service" and "track" lanes, the input's CLS1 section; 4.25 m for every other or no class), at every level:
-///    `clearance_short_cells` the ground lanes' (as in 9 at 4.25 m), new clearance_short_cells_bridge (a bridge lane
-///    under a railway, a gantry or a deck over it) and clearance_short_cells_tunnel (a tunnel lane on its traced floor
-///    under its vault), unscored: 400 legacy inputs (2026-12-02) gave 44k tunnel cells, gaps mostly 1-2.5 m (other
-///    structure over the traced floor, already in envelope_overhead_m2), which would swamp the scored key. New
+/// 10 (tq240, 2026-12-02): the clearance floor is the class's of the ground lane under the structure (clearance_floor:
+///    4.0 m for "service" and "track" lanes, the input's CLS1 section; 4.25 m for every other or no class), inside
+///    9's under-structure guard: `clearance_short_cells` the ground lanes' (as in 9 for 4.25 m lanes). New keys only
 ///    clearance_short_cells_lowfloor / clearance_relieved_cells: the 4.0 m lanes' cells short, and those only the
-///    lower floor clears (gap in [4.0, 4.25)), any level. Every other key as in 9. Still blind: a bridge lane's drive
-///    height is the highest deck top at its cell, so the lower deck of a stack (a ramp under a flyover, a double-deck
-///    bridge) is read on the upper deck there and its clearance (like its other checks) is not measured on its own
-///    deck.
+///    lower floor clears (gap in [4.0, 4.25)). Every other key as in 9 (an input without CLS1 gives 9's bytes but
+///    audit_version). Bridge and tunnel lanes are not scored by class: still blind, a bridge lane's drive height is
+///    the highest deck top at its cell, so the lower deck of a stack (a ramp under a flyover, a double-deck bridge) is
+///    read on the upper deck there and its clearance (like its other checks) is not measured on its own deck.
 pub const AUDIT_VERSION: f64 = 10.0;
 const LIP_OUT: f64 = 0.02;      // m outside a free edge the surface it hands over to is looked for in its own entry (9)
 const NEAR_ENTRY: u32 = 1 << 30;    // the neighbour tiles' entries are numbered from here (9)
