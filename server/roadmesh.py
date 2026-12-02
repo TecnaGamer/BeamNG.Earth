@@ -3550,7 +3550,7 @@ def _room_prisms(room, origin, lo, hi, lanes=False):
         if np.any(np.minimum(a, b) - reach > hi) or np.any(np.maximum(a, b) + reach < lo):
             continue
         u = np.array([-t[i][1], t[i][0], 0.0])
-        d3 = (b - a) / max(float(np.sqrt(np.sum((b - a) ** 2))), 1e-9)
+        d3 = (b - a) / max(float(dnp.norm(b - a)), 1e-9)
         q = a + u * sec[:, :1] + up * sec[:, 1:2]           # (the section at a: a closed convex outline)
         mid = a + up * centre
         N, D = [], []
@@ -3560,14 +3560,14 @@ def _room_prisms(room, origin, lo, hi, lanes=False):
             if ln < 1e-9:
                 continue
             n = n / ln
-            if float(n @ (mid - q[j])) > 0:
+            if float(dnp.vecdot(n, mid - q[j])) > 0:
                 n = -n
             N.append(n)
-            D.append(float(n @ q[j]) - skin)
+            D.append(float(dnp.vecdot(n, q[j])) - skin)
         for n, p, more in ((np.array([-bis[i][0], -bis[i][1], 0.0]), a, i == 0 and mouths[0]),
                            (np.array([bis[i + 1][0], bis[i + 1][1], 0.0]), b, i == len(line) - 2 and mouths[1])):
             N.append(n)
-            D.append(float(n @ p) + (ROOM_OUT_M if more else 0.0))
+            D.append(float(dnp.vecdot(n, p)) + (ROOM_OUT_M if more else 0.0))
         pts = np.concatenate([q, q + (b - a)])
         out.append((np.array(N), np.array(D), pts.min(axis=0) - hw - ROOM_OUT_M, pts.max(axis=0) + hw + ROOM_OUT_M))
     return out
@@ -3579,7 +3579,7 @@ def _cut_outside(poly, N, D):
     (poly stays as it was). Pure."""
     out, cur = [], poly
     for n, d in zip(N, D):
-        s = cur[:, :3] @ n - d
+        s = dnp.vecdot(cur[:, :3], n) - d
         if np.all(s <= 1e-9):
             continue
         if np.all(s >= -1e-9):
@@ -3599,7 +3599,7 @@ def _cut_outside(poly, N, D):
             out.append(np.array(front))
         cur = np.array(back)
     e = cur[1:, :3] - cur[0, :3]
-    if float(np.sum(np.sqrt(np.sum(np.cross(e[:-1], e[1:]) ** 2, axis=1)))) < 1e-6:
+    if float(np.sum(dnp.norm(np.cross(e[:-1], e[1:]), axis=1))) < 1e-6:
         return None                     # (it only touches the room)
     return out
 
