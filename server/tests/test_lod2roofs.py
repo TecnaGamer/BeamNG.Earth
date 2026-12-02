@@ -18,16 +18,16 @@ import netfetch  # noqa: E402
 LAT, LON = 50.9, 9.1
 
 
-def shard(rows):
-    """npz bytes of [(lat, lon, code, height m, roof m)], or [(..., ridge degrees)] (lr.NO_RIDGE: none): a shard
-    without the ridge column is one built before the ridge was kept."""
+def shard(rows, ridge=True):
+    """npz bytes of [(lat, lon, code, height m, roof m)] or [(..., ridge degrees)] (lr.NO_RIDGE: none, the default);
+    ridge False: without the ridge column (a shard of revision 1, before the ridge was kept)."""
     a = np.array(rows, np.float64)
     buf = io.BytesIO()
     cols = dict(lat=np.round(a[:, 0] * 1e6).astype(np.int32), lon=np.round(a[:, 1] * 1e6).astype(np.int32),
                 code=a[:, 2].astype(np.int16), height=np.round(a[:, 3] * 10).astype(np.uint16),
                 roof=np.round(a[:, 4] * 10).astype(np.uint16))
-    if a.shape[1] > 5:
-        cols["ridge"] = a[:, 5].astype(np.uint8)
+    if ridge:
+        cols["ridge"] = (a[:, 5] if a.shape[1] > 5 else np.full(len(a), lr.NO_RIDGE)).astype(np.uint8)
     np.savez_compressed(buf, **cols)
     return buf.getvalue()
 
@@ -123,13 +123,15 @@ class RidgeTest(Base):
         _, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, 90)], along_east=False)
         self.assertTrue(spec.across)
 
-    def test_a_shard_without_the_ridge_draws_as_before(self):
-        at, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0)])
-        self.assertNotIn("roof_ridge", at)
-        self.assertFalse(spec.across)
+    def test_a_roof_without_a_ridge_follows_its_footprint(self):
         at, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, lr.NO_RIDGE)])
         self.assertNotIn("roof_ridge", at)
         self.assertFalse(spec.across)
+
+    def test_a_shard_without_the_ridge_column_is_not_of_this_revision(self):
+        """A revision 1 shard has no ridge column: read as one of this revision it drew other roofs than the
+        revision's own (the review of PR #1577, 2026-12-01). It reads as none."""
+        self.assertEqual(lr.decode(shard([(LAT, LON, 3100, 9.0, 3.0)], ridge=False)), {})
 
     def test_the_maps_orientation_and_direction_win(self):
         _, spec = self.spec([(LAT, LON, 3100, 9.0, 3.0, 0)], roof_orientation="along")
@@ -241,6 +243,63 @@ class ShardTest(Base):
         self.assertEqual(lr.decode(b"not a shard"), {})
 
 
+class RevisionTest(Base):
+    """The shards of each revision are kept, asked for and keyed under it: a warm cache's revision 1 shards (no ridge)
+    and a cold one's revision 2 built different roofs under one key (the maintainer's review of PR #1577,
+    2026-12-01)."""
+
+    def test_a_warm_caches_older_shard_is_neither_read_nor_kept_in_its_place(self):
+        with tempfile.TemporaryDirectory() as d:
+            x, y = lr.tile_of(LAT, LON)
+            old = os.path.join(d, "pagesdata", "lod2", f"{x}_{y}.npz")          # (revision 1: the folder itself)
+            os.makedirs(os.path.dirname(old))
+            with open(old, "wb") as fh:
+                fh.write(shard([(LAT, LON, 1000, 30.0, 0.0)], ridge=False))
+            f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)]))
+            rec = lr.Source(d, f).tile(geodesy.EnuFrame(LAT, LON), -200, -200, 200, 200)
+            at = rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))
+            self.assertEqual((at["roof_shape"], at["roof_ridge"]), ("gabled", 0.0))
+            ns = lr.namespace(lr.SOURCES[0])
+            self.assertIn(f"{lr.railtags.PAGES}/{ns}/{x}/{y}.npz", f.urls)
+            self.assertTrue(os.path.getsize(os.path.join(d, "pagesdata", *ns.split("/"), f"{x}_{y}.npz")) > 0)
+            with open(old, "rb") as fh:
+                self.assertEqual(lr.decode(fh.read()), {})              # (left as it was, never read)
+
+    def test_the_shards_in_memory_are_keyed_by_revision(self):
+        src = lr.Source(None, Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)])))
+        x, y = lr.tile_of(LAT, LON)
+        src.shards[("lod2", x, y)] = {"stale": True}                    # (an older revision's key)
+        self.assertIn("ridge", src.shard(x, y, lr.namespace(lr.SOURCES[0])))
+        self.assertIn((lr.namespace(lr.SOURCES[0]), x, y), src.shards)
+
+    def test_identity_names_every_countrys_revision(self):
+        from types import SimpleNamespace
+        md = SimpleNamespace(lod2_roofs=lr.Source(None, None))
+        got = lr.identity(md)
+        self.assertEqual(got.split(","), [f"{c.folder}/r{c.rev}" for c in lr.SOURCES])
+        self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=None)), "off")
+        self.assertEqual(lr.identity(SimpleNamespace(lod2_roofs=lr.Source(None, None, local="d"))), "local:" + got)
+        bumped = tuple(c._replace(rev=c.rev + 1) if c.key == "de" else c for c in lr.SOURCES)
+        from unittest import mock
+        with mock.patch.object(lr, "SOURCES", bumped):
+            self.assertNotEqual(lr.identity(md), got)
+
+    def test_building_tile_keys_name_the_revisions(self):
+        """The tiles that draw buildings (blockworker._md_versions(True), MapData.versions(buildings=True)) are keyed
+        on the revisions; the others are not."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import blockworker
+        import mapdata
+        md = SimpleNamespace(lod2_roofs=lr.Source(None, None), fetcher=None, cache_dir=None,
+                             versions=lambda: {"pipeline": 1})
+        with mock.patch.object(blockworker, "_s", SimpleNamespace(md=md)):
+            self.assertNotIn("lod2", blockworker._md_versions())
+            self.assertEqual(blockworker._md_versions(True)["lod2"], lr.identity(md))
+        v = mapdata.MapData.versions(md, buildings=True)
+        self.assertEqual((v["lod2"], v["pipeline"]), (lr.identity(md), 1))
+
+
 if __name__ == "__main__":
     unittest.main()
 
@@ -253,8 +312,8 @@ class CreditTest(unittest.TestCase):
         lat, lon = 52.52, 13.405                    # (Berlin)
         self.assertFalse(lr.credited_near(d, lat, lon, 500.0))
         x, y = lr.tile_of(lat, lon)
-        os.makedirs(os.path.join(d, "pagesdata", "lod2"))
-        path = os.path.join(d, "pagesdata", "lod2", f"{x}_{y}.npz")
+        os.makedirs(os.path.join(d, "pagesdata", "lod2", f"r{lr.SOURCES[0].rev}"))
+        path = os.path.join(d, "pagesdata", "lod2", f"r{lr.SOURCES[0].rev}", f"{x}_{y}.npz")
         open(path, "wb").close()                    # (a 404 kept as an empty file: no records, no credit)
         self.assertFalse(lr.credited_near(d, lat, lon, 500.0))
         with open(path, "wb") as fh:
@@ -285,8 +344,9 @@ class CountriesTest(unittest.TestCase):
 
     def local(self, d, folder, lat, lon, rows):
         x, y = lr.tile_of(lat, lon)
-        os.makedirs(os.path.join(d, folder, str(x)), exist_ok=True)
-        with open(os.path.join(d, folder, str(x), f"{y}.npz"), "wb") as fh:
+        rev = f"r{next(c.rev for c in lr.SOURCES if c.folder == folder)}"
+        os.makedirs(os.path.join(d, folder, rev, str(x)), exist_ok=True)
+        with open(os.path.join(d, folder, rev, str(x), f"{y}.npz"), "wb") as fh:
             fh.write(shard(rows))
 
     def test_a_local_folder_is_read_and_nothing_fetched(self):
