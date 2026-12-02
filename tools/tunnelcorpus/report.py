@@ -6,7 +6,8 @@ the built portal's offset from the real one (refs.json) and the mapped tag end's
 A mouth's built portal: the nearest PORTAL line of its .portals.txt within NEAR_M of the real face (the audit's: where
 a tunnel lane's centre row goes from no vault to a vault); its tag end: the nearest TAGEND.
 
-The audit's version is read per tile, never summed: a label whose tiles were audited by different versions exits 2
+The audit's version is read per tile, never summed (a tile without one is "unversioned", a version of its own): a
+label whose tiles were audited by different versions exits 2
 (rebuild it with one); labels of different versions are reported side by side but not judged against each other (the
 per-mouth "worse" list is skipped)."""
 import argparse
@@ -66,9 +67,11 @@ def main():
             built += 1
             m = {}
             for t in json.loads(f.read_text())["tiles"].values():
+                # (a tile without the key: "unversioned", a version of its own, so it never passes as another's)
+                versions.add(t["metrics"].get("audit_version", "unversioned"))
                 for k, v in t["metrics"].items():
                     if k == "audit_version":
-                        versions.add(v)
+                        continue
                     elif k in MAXES:
                         m[k] = max(m.get(k, 0.0), v)
                     else:
@@ -84,9 +87,9 @@ def main():
             if te is not None:
                 tags.append(te)
             out["mouths"].setdefault(pid, {})[lab] = dict(m, portal_m=po, tagend_m=te)
-        out["audit_versions"][lab] = sorted(versions)
+        out["audit_versions"][lab] = sorted(versions, key=str)
         if len(versions) > 1:
-            print(f"report: label {lab} mixes audit versions {sorted(versions)}: rebuild it with one auditor", file=sys.stderr)
+            print(f"report: label {lab} mixes audit versions {sorted(versions, key=str)}: rebuild it with one auditor", file=sys.stderr)
             sys.exit(2)
         out["sums"][lab] = dict(sums, built=built, failed=failed)
         out["maxes"][lab] = mx
