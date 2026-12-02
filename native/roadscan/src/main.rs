@@ -31,7 +31,47 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Raised whenever a finding's meaning or a threshold changes; compare refuses two versions.
-pub const SCAN_VERSION: u32 = 3;     // (3: edge_drop, the real step off a lane's free edge; lips no regression of their own)
+/// (3: edge_drop, the real step off a lane's free edge; lips no regression of their own. 4: the audit's version 10, the
+/// clearance floor by the class of the lane under a structure; every tile's TSV stamped with both versions.)
+pub const SCAN_VERSION: u32 = 4;
+
+/// The first line of every tile's TSV: the scanner's and the audit's versions it was written by. A tile without it
+/// (before 4) or with another is rescanned on resume, and rank / compare / report refuse a scan dir whose tiles differ.
+pub fn stamp() -> String {
+    format!("#roadscan scan_version={} audit_version={}", SCAN_VERSION, roadsys::audit::AUDIT_VERSION)
+}
+
+/// A tile TSV's stamp (its first line when it is one), None for a legacy tile or one that cannot be read.
+fn tile_stamp(path: &Path) -> Option<String> {
+    use std::io::BufRead;
+    let mut line = String::new();
+    std::io::BufReader::new(std::fs::File::open(path).ok()?).read_line(&mut line).ok()?;
+    let line = line.trim_end_matches(['\n', '\r']);
+    line.starts_with("#roadscan ").then(|| line.to_string())
+}
+
+/// The one stamp of every tile in DIR/tiles (None with no tiles); an error for a legacy (unstamped) tile or for tiles
+/// of different versions (a scan resumed with another scanner: rescan it).
+pub(crate) fn dir_version(dir: &Path) -> Result<Option<String>, String> {
+    let mut names: Vec<PathBuf> = std::fs::read_dir(dir.join("tiles")).map(|r| r.filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().map_or(false, |x| x == "tsv")).collect()).unwrap_or_default();
+    names.sort();
+    let mut seen: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    for p in &names {
+        let Some(st) = tile_stamp(p) else {
+            return Err(format!("{}: a tile without a version stamp (scanned before version 4): rescan {}", p.display(), dir.display()));
+        };
+        seen.entry(st).or_insert_with(|| p.display().to_string());
+    }
+    if seen.len() > 1 {
+        let all: Vec<String> = seen.iter().map(|(st, p)| format!("{} (e.g. {})", st, p)).collect();
+        return Err(format!("{}: tiles of mixed versions: {}; rescan with one scanner", dir.display(), all.join(", ")));
+    }
+    Ok(seen.into_keys().next())
+}
+
+/// The audit version in a stamp ("" when it has none).
+pub(crate) fn stamp_audit(st: &str) -> &str { st.split(" audit_version=").nth(1).unwrap_or("") }
 
 fn die(msg: String) -> ! { eprintln!("roadscan: {}", msg); std::process::exit(2) }
 
@@ -67,9 +107,11 @@ fn cmd_scan(args: &[String]) {
     let threads: usize = opt("--threads").and_then(|v| v.parse().ok()).unwrap_or(2).max(1);
     let force = args.iter().any(|a| a == "--force");
     let ix = pack::read_index(&index).unwrap_or_else(|e| die(e));
+    let cur = stamp();
     let want: Option<Vec<String>> = opt("--tiles").map(|v| v.split(',').map(String::from).collect());
     let todo: Vec<usize> = (0..ix.tiles.len()).filter(|&i| want.as_ref().map_or(true, |w| w.contains(&ix.tiles[i].key)))
-        .filter(|&i| force || !out.join("tiles").join(format!("{}.tsv", ix.tiles[i].key)).exists()).collect();
+        .filter(|&i| force || tile_stamp(&out.join("tiles").join(format!("{}.tsv", ix.tiles[i].key))).as_deref() != Some(cur.as_str()))
+        .collect();
     std::fs::create_dir_all(out.join("tiles")).unwrap_or_else(|e| die(format!("{}: {}", out.display(), e)));
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
@@ -88,13 +130,19 @@ fn cmd_scan(args: &[String]) {
                     match scan_tile(&mut packs, ti) {
                         Ok((tsv, metrics)) => {
                             let r = write_atomic(&dir.join(format!("{}.audit.json", key)), metrics.as_bytes())
-                                .and_then(|_| write_atomic(&dir.join(format!("{}.tsv", key)), format!("{}\n{}", rank::HEADER, tsv).as_bytes()));
+                                .and_then(|_| write_atomic(&dir.join(format!("{}.tsv", key)), format!("{}\n{}\n{}", cur, rank::HEADER, tsv).as_bytes()));
                             if let Err(e) = r { eprintln!("{}: {}", key, e); failed.fetch_add(1, Ordering::SeqCst); }
                             let _ = std::fs::remove_file(dir.join(format!("{}.err", key)));
                         }
                         Err(e) => {
                             eprintln!("{}: {}", key, e);
                             let _ = std::fs::write(dir.join(format!("{}.err", key)), e);
+                            // a stale tile's old output goes with it (rank would mix it with this version's tiles)
+                            let tsv = dir.join(format!("{}.tsv", key));
+                            if tile_stamp(&tsv).as_deref() != Some(cur.as_str()) {
+                                let _ = std::fs::remove_file(&tsv);
+                                let _ = std::fs::remove_file(dir.join(format!("{}.audit.json", key)));
+                            }
                             failed.fetch_add(1, Ordering::SeqCst);
                         }
                     }
@@ -130,6 +178,7 @@ fn cmd_rank(args: &[String]) {
     let opt = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
     let route = opt("--route").map(|p| rank::Route::new(&pack::read_route(Path::new(&p)).unwrap_or_else(|e| die(e))));
     let halfwidth: f64 = opt("--halfwidth").and_then(|v| v.parse().ok()).unwrap_or(40.0);
+    let st = dir_version(&dir).unwrap_or_else(|e| die(e));
     let recs = read_tiles(&dir);
     let tiles: std::collections::BTreeSet<&str> = recs.iter().map(|r| r.tile.as_str()).collect();
     let n_tiles = std::fs::read_dir(dir.join("tiles")).map(|r| r.filter_map(|e| e.ok())
@@ -137,8 +186,8 @@ fn cmd_rank(args: &[String]) {
     let issues = rank::rank(&recs, route.as_ref(), halfwidth);
     let mut by: std::collections::BTreeMap<&str, [usize; 4]> = std::collections::BTreeMap::new();
     for i in &issues { by.entry(i.kind).or_default()[i.sev as usize] += 1; }
-    let mut j = format!("{{\"scan_version\":{},\"tiles\":{},\"tiles_with_findings\":{},\"findings\":{},\"route_miles\":{},\"halfwidth_m\":{},\"by_kind\":{{",
-        SCAN_VERSION, n_tiles, tiles.len(), recs.len(), rank::num(route.as_ref().map_or(f64::NAN, |r| r.len_m() / 1609.344)), halfwidth);
+    let mut j = format!("{{\"scan_version\":{},\"audit_version\":{},\"tiles\":{},\"tiles_with_findings\":{},\"findings\":{},\"route_miles\":{},\"halfwidth_m\":{},\"by_kind\":{{",
+        SCAN_VERSION, rank::json_str(st.as_deref().map_or("", stamp_audit)), n_tiles, tiles.len(), recs.len(), rank::num(route.as_ref().map_or(f64::NAN, |r| r.len_m() / 1609.344)), halfwidth);
     for (k, (kind, c)) in by.iter().enumerate() {
         if k > 0 { j.push(','); }
         j.push_str(&format!("{}:{{\"minor\":{},\"major\":{},\"critical\":{}}}", rank::json_str(kind), c[1], c[2], c[3]));
@@ -177,9 +226,18 @@ fn version_of(dir: &Path) -> String {
         .unwrap_or_default()
 }
 
+/// Both scan dirs' tiles of one stamp each, and the same one (dies otherwise).
+fn same_versions(a: &Path, b: &Path) {
+    let (va, vb) = (dir_version(a).unwrap_or_else(|e| die(e)), dir_version(b).unwrap_or_else(|e| die(e)));
+    if va != vb {
+        die(format!("tile versions differ ({} vs {}): scan both with one scanner", va.unwrap_or_default(), vb.unwrap_or_default()));
+    }
+}
+
 fn cmd_compare(args: &[String]) {
     let (a_dir, b_dir, out) = (PathBuf::from(&args[0]), PathBuf::from(&args[1]), PathBuf::from(&args[2]));
     if version_of(&a_dir) != version_of(&b_dir) { die(format!("scan versions differ ({} vs {}): scan both with one scanner", version_of(&a_dir), version_of(&b_dir))); }
+    same_versions(&a_dir, &b_dir);
     let (a, b) = (read_issues(&a_dir), read_issues(&b_dir));
     let (ta, tb) = (scanned(&a_dir), scanned(&b_dir));
     let both = |t: &str| ta.contains(t) && tb.contains(t);
@@ -213,10 +271,13 @@ fn cmd_report(args: &[String]) {
     let scan = PathBuf::from(&args[0]);
     let opt = |f: &str| args.iter().position(|a| a == f).and_then(|i| args.get(i + 1)).cloned();
     let against = opt("--against").map(PathBuf::from);
+    let st = dir_version(&scan).unwrap_or_else(|e| die(e));
+    if let Some(a) = &against { same_versions(a, &scan); }
     let o = report::Opts { against: against.as_deref(), top: opt("--top").and_then(|v| v.parse().ok()).unwrap_or(30),
                            title: opt("--title").unwrap_or_else(|| scan.to_string_lossy().to_string()),
                            miles: opt("--miles").and_then(|v| v.parse().ok()).unwrap_or(f64::NAN),
-                           px: opt("--px").and_then(|v| v.parse().ok()).unwrap_or(480).clamp(64, 2048) };
+                           px: opt("--px").and_then(|v| v.parse().ok()).unwrap_or(480).clamp(64, 2048),
+                           audit: st.as_deref().map_or("", stamp_audit).to_string() };
     let ix = pack::read_index(&scan.join("index.bin")).unwrap_or_else(|e| die(e));
     let mut packs = scene::Packs::new(&ix);
     let rows = read_issues(&scan);
@@ -325,6 +386,33 @@ mod tests {
             put_f(&mut b, xa - offset); put_f(&mut b, 0.0); put_f(&mut b, xb - offset); put_f(&mut b, 0.0);
         }
         b
+    }
+
+    #[test]
+    fn tiles_are_stamped_and_a_dir_of_mixed_or_unstamped_tiles_is_refused() {
+        let dir = std::env::temp_dir().join(format!("roadscan-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("tiles")).unwrap();
+        assert_eq!(dir_version(&dir), Ok(None));
+        let cur = stamp();
+        assert_eq!(cur, format!("#roadscan scan_version={} audit_version=10", SCAN_VERSION));
+        assert_eq!(stamp_audit(&cur), "10");
+        let rec = "LIP\t40.1\t-75.1\t10.000\t25.0000\t1\t3\t0\tw1\tprimary\tg17_10_20";
+        let w = |name: &str, first: &str| std::fs::write(dir.join("tiles").join(name), format!("{}{}\n{}\n", first, rank::HEADER, rec)).unwrap();
+        w("a.tsv", &format!("{}\n", cur));
+        w("b.tsv", &format!("{}\n", cur));
+        assert_eq!(dir_version(&dir), Ok(Some(cur.clone())));
+        assert_eq!(tile_stamp(&dir.join("tiles").join("a.tsv")), Some(cur.clone()));
+        // the stamp and the header are no records: the tile's one finding only
+        assert_eq!(read_tiles(&dir).len(), 2);
+        // a legacy tile (no stamp), or one of another version: refused
+        w("c.tsv", "");
+        assert_eq!(tile_stamp(&dir.join("tiles").join("c.tsv")), None);
+        assert!(dir_version(&dir).unwrap_err().contains("without a version stamp"));
+        w("c.tsv", "#roadscan scan_version=3 audit_version=9\n");
+        assert!(dir_version(&dir).unwrap_err().contains("mixed versions"));
+        assert_eq!(tile_stamp(&dir.join("tiles").join("missing.tsv")), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
