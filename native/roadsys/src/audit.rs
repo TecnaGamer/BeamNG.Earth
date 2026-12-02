@@ -123,10 +123,19 @@ pub struct Scene { pub quad: [[f64; 2]; 4], pub terrain: Terrain, pub tris: Vec<
 struct Rd<'a> { b: &'a [u8], i: usize }
 impl Rd<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], String> {
-        if self.i + n > self.b.len() { return Err("audit input: truncated".into()); }
+        if n > self.left() { return Err("audit input: truncated".into()); }
         let s = &self.b[self.i..self.i + n];
         self.i += n;
         Ok(s)
+    }
+    /// The bytes not read yet.
+    fn left(&self) -> usize { self.b.len() - self.i }
+    /// A declared count of records of at least `min` bytes each: refused at once when they cannot fit in the bytes
+    /// left (so no allocation is ever sized from a count the input cannot back).
+    fn count(&mut self, min: usize) -> Result<usize, String> {
+        let n = self.u32()? as usize;
+        if n > self.left() / min { return Err("audit input: truncated (a count past the input's end)".into()); }
+        Ok(n)
     }
     fn u8(&mut self) -> Result<u8, String> { Ok(self.take(1)?[0]) }
     fn u32(&mut self) -> Result<u32, String> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
@@ -144,24 +153,38 @@ pub fn classify(p: &[[f64; 3]; 3]) -> u8 {
     if n[2] > 0.45 * l { UP } else if n[2] < -0.7 * l { DOWN } else { STEEP }
 }
 
+/// The input's bounds (a malformed input is refused with an error, never allowed to abort or hang the process): the
+/// terrain's origin in metres either way, a line's length along it, and the lane sample loop's iterations (samples:
+/// stations x places across, on the segments near the quad), which sizes the audit's per-cell memory. The largest of
+/// 9211 real inputs (2026-12-02) needed 193k sample iterations, lines at most 30 m wide and 11 km from the origin.
+const ORIGIN_MAX: i64 = 1 << 40;
+const LINE_LEN_MAX: f64 = 1e8;
+const SAMPLE_WORK_MAX: f64 = 1e7;
+const TRI_BYTES: usize = 1 + 72;            // flags + 9 f64
+const NEAR_BYTES: usize = 4 + 1 + 72;       // entry + kind + 9 f64
+const LINE_BYTES: usize = 1 + 8 + 4;        // level + width + points (none)
+
 pub fn parse(b: &[u8]) -> Result<Scene, String> {
     let mut r = Rd { b, i: 0 };
     if r.take(8)? != b"RSAUDIT1" { return Err("audit input: bad magic".into()); }
     let mut quad = [[0.0; 2]; 4];
     for q in quad.iter_mut() { q[0] = r.f64()?; q[1] = r.f64()?; }
+    if quad.iter().any(|q| !q[0].is_finite() || !q[1].is_finite()) { return Err("audit input: non-finite quad".into()); }
     let n = r.u32()? as usize;
     let (ox, oy) = (r.i64()?, r.i64()?);
     if n > 20000 { return Err("audit input: terrain too large".into()); }
+    if ox.unsigned_abs() > ORIGIN_MAX as u64 || oy.unsigned_abs() > ORIGIN_MAX as u64 { return Err("audit input: terrain origin out of range".into()); }
+    if r.left() < n * n * 5 { return Err("audit input: truncated".into()); }
     let mut z = Vec::with_capacity(n * n);
     for _ in 0..n * n { z.push(r.f32()?); }
     let hole = r.take(n * n)?.to_vec();
     let terrain = Terrain { n, ox, oy, z, hole };
-    let ne = r.u32()? as usize;
+    let ne = r.count(2 + 4)?;
     let mut tris = Vec::new();
     for e in 0..ne {
         let kind = r.u8()?;
         let collides = r.u8()? != 0;
-        let nt = r.u32()? as usize;
+        let nt = r.count(TRI_BYTES)?;
         for _ in 0..nt {
             let flags = r.u8()?;
             let mut p = [[0.0; 3]; 3];
@@ -171,16 +194,20 @@ pub fn parse(b: &[u8]) -> Result<Scene, String> {
             tris.push(Tri { p, entry: e as u32, kind, collides, flags, cls });
         }
     }
-    let nl = r.u32()? as usize;
+    let nl = r.count(LINE_BYTES)?;
     let mut lines = Vec::with_capacity(nl);
     for _ in 0..nl {
         let level = r.u8()?;
         let width = r.f64()?;
-        let np = r.u32()? as usize;
+        let np = r.count(16)?;
         let mut xy = Vec::with_capacity(np);
         for _ in 0..np { let x = r.f64()?; let y = r.f64()?; xy.push([x, y]); }
+        if !width.is_finite() || xy.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+            return Err("audit input: non-finite line".into());
+        }
         lines.push(Line { level, width, xy, cls: String::new() });
     }
+    if sample_work(&quad, &lines)? > SAMPLE_WORK_MAX { return Err("audit input: lanes too long or too wide for the tile".into()); }
     // the optional sections (the header): NEAR (9) and CLS1 (10), each at most once, in either order; anything else
     // after them is left unread as before
     let mut near = Vec::new();
@@ -191,7 +218,7 @@ pub fn parse(b: &[u8]) -> Result<Scene, String> {
             if seen_near { return Err("audit input: NEAR twice".into()); }
             seen_near = true;
             r.take(4)?;
-            let nn = r.u32()? as usize;
+            let nn = r.count(NEAR_BYTES)?;
             for _ in 0..nn {
                 let e = r.u32()?;
                 let kind = r.u8()?;
@@ -204,7 +231,7 @@ pub fn parse(b: &[u8]) -> Result<Scene, String> {
             if seen_cls { return Err("audit input: CLS1 twice".into()); }
             seen_cls = true;
             r.take(4)?;
-            let n = r.u32()? as usize;
+            let n = r.count(1)?;
             if n != nl { return Err("audit input: CLS1 count differs from the lines".into()); }
             for l in lines.iter_mut() {
                 let k = r.u8()? as usize;
@@ -269,6 +296,12 @@ fn clip_z(t: &Tri, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<(f64, f64)> {
     Some((lo, hi))
 }
 
+/// Is the cell span i0..=i1 x j0..=j1 over `max` cells (exact for any i64 bounds: no overflow)?
+fn span_over(i0: i64, i1: i64, j0: i64, j1: i64, max: i128) -> bool {
+    let (ni, nj) = (i1 as i128 - i0 as i128 + 1, j1 as i128 - j0 as i128 + 1);
+    ni > max || nj > max || ni * nj > max
+}
+
 pub(crate) struct Grid { cells: BTreeMap<(i64, i64), Vec<u32>> }
 
 impl Grid {
@@ -280,7 +313,7 @@ impl Grid {
             for v in &t.p { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
             let (i0, i1) = ((x0 / GRID).floor() as i64, (x1 / GRID).floor() as i64);
             let (j0, j1) = ((y0 / GRID).floor() as i64, (y1 / GRID).floor() as i64);
-            if (i1 - i0 + 1) * (j1 - j0 + 1) > 40000 { continue; }    // (a triangle over 400 m: counted as long below)
+            if span_over(i0, i1, j0, j1, 40000) { continue; }    // (a triangle over 400 m: counted as long below)
             for i in i0..=i1 { for j in j0..=j1 { cells.entry((i, j)).or_default().push(k as u32); } }
         }
         Grid { cells }
@@ -304,6 +337,31 @@ impl Grid {
 /// A lane sample cell: centre, level, the line it belongs to, its station along the line (0.5 m steps from the
 /// line's start) and its place across it (0.5 m steps from the centre line, left positive).
 struct Sample { x: f64, y: f64, level: u8, line: u32, station: i64, across: i64 }
+
+/// The lane sample loop's iterations (samples, below) at most, as f64 (no overflow): per line, the segments near the
+/// quad, (their length / CELL + 2) stations x the places across. An error for a line longer than LINE_LEN_MAX along
+/// it (its stations, counted from its start, would stop advancing in f64).
+fn sample_work(q: &[[f64; 2]; 4], lines: &[Line]) -> Result<f64, String> {
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for p in q { for k in 0..2 { lo[k] = lo[k].min(p[k]); hi[k] = hi[k].max(p[k]); } }
+    let mut work = 0.0;
+    for l in lines {
+        let h = l.width / 2.0 - MARGIN;
+        let nlat = if h < CELL / 2.0 { 0.0 } else { ((h - CELL / 2.0) / CELL).floor() };
+        let mut dist = 0.0;
+        for j in 0..l.xy.len().saturating_sub(1) {
+            let (a, b) = (l.xy[j], l.xy[j + 1]);
+            let seg = ((b[0] - a[0]) * (b[0] - a[0]) + (b[1] - a[1]) * (b[1] - a[1])).sqrt();
+            dist += seg;
+            if !(dist <= LINE_LEN_MAX) { return Err("audit input: a line too long".into()); }
+            if seg < 1e-3 { continue; }
+            let near = a[0].max(b[0]) >= lo[0] - 20.0 && a[0].min(b[0]) <= hi[0] + 20.0
+                && a[1].max(b[1]) >= lo[1] - 20.0 && a[1].min(b[1]) <= hi[1] + 20.0;
+            if near { work += (seg / CELL + 2.0) * (2.0 * nlat + 1.0); }
+        }
+    }
+    Ok(work)
+}
 
 fn samples(sc: &Scene) -> Vec<Sample> {
     let q = &sc.quad;
@@ -360,7 +418,7 @@ impl LaneMask {
                 let (y0, y1) = (a[1].min(b[1]) - r, a[1].max(b[1]) + r);
                 let (i0, i1) = ((x0 / 8.0).floor() as i64, (x1 / 8.0).floor() as i64);
                 let (j0, j1) = ((y0 / 8.0).floor() as i64, (y1 / 8.0).floor() as i64);
-                if (i1 - i0 + 1) * (j1 - j0 + 1) > 20000 { continue; }
+                if span_over(i0, i1, j0, j1, 20000) { continue; }
                 for i in i0..=i1 { for jj in j0..=j1 { cells.entry((i, jj)).or_default().push((li, j)); } }
             }
         }
@@ -436,6 +494,18 @@ const NEAR_ENTRY: u32 = 1 << 30;    // the neighbour tiles' entries are numbered
 const LIP_NEAR_XY: f64 = 1.0;   // m round a free edge's sample its lane cells are looked for (the cells stop 0.5 m in)
 const LIP_LEVEL: f64 = 1.0;     // m: a lane cell driven within this of the edge's height is at its level
 
+/// The indices i in 0..n whose key(i) lies in [lo, hi], key monotone in i (either way): one interval, half-open
+/// (binary searches: key is called O(log n) times).
+fn mono_range(n: usize, key: impl Fn(usize) -> i64, lo: i64, hi: i64) -> (usize, usize) {
+    if n == 0 { return (0, 0); }
+    let first = |pred: &dyn Fn(i64) -> bool| {
+        let (mut a, mut b) = (0usize, n);
+        while a < b { let m = a + (b - a) / 2; if pred(key(m)) { b = m } else { a = m + 1 } }
+        a
+    };
+    if key(0) <= key(n - 1) { (first(&|k| k >= lo), first(&|k| k > hi)) } else { (first(&|k| k <= hi), first(&|k| k < lo)) }
+}
+
 /// (6) Is a free edge's sample (x, y, its height z) at a lane's own level: a lane cell (lane_z: drivable heights by
 /// 0.5 m bucket) within LIP_NEAR_XY driven within LIP_LEVEL of z.
 fn lane_level(lane_z: &BTreeMap<(i64, i64), Vec<f64>>, x: f64, y: f64, z: f64) -> bool {
@@ -443,7 +513,8 @@ fn lane_level(lane_z: &BTreeMap<(i64, i64), Vec<f64>>, x: f64, y: f64, z: f64) -
     let (bx, by) = ((x / CELL).floor() as i64, (y / CELL).floor() as i64);
     for i in -r..=r {
         for j in -r..=r {
-            if let Some(v) = lane_z.get(&(bx + i, by + j)) {
+            let (Some(kx), Some(ky)) = (bx.checked_add(i), by.checked_add(j)) else { continue };
+            if let Some(v) = lane_z.get(&(kx, ky)) {
                 if v.iter().any(|&h| (h - z).abs() <= LIP_LEVEL) { return true; }
             }
         }
@@ -472,8 +543,7 @@ fn fmt(v: f64) -> String {
 
 /// One located cell of the audit (tools/roadscan, the corridor scanner): what ROADSYS_AUDIT_DUMP prints, as data.
 /// `code`: "SA" (every lane cell: z = drive height or NaN in a hole, v = the terrain's, kind = what was driven on:
-/// 0 terrain, else 1 + the entry kind), "HOLE", "DO", "EN" (mask: the kinds), "TE", "RF", "CS" (v = the gap; a ground
-/// lane), "CSU" (v = the gap; a bridge or tunnel lane under a structure, AUDIT_VERSION 10), "PI",
+/// 0 terrain, else 1 + the entry kind), "HOLE", "DO", "EN" (mask: the kinds), "TE", "RF", "CS" (v = the gap), "PI",
 /// "PARAPET", "STEP" (v = the second difference, kind 1 along / 2 across), "DROP" (v = mm: the nearest surface off a
 /// lane's free edge however far, roadscan's edge_drop), "LIP" (v = mm, kind = the top's kind,
 /// mask 1 = to the terrain), "HO", "HE", "MOUTH" (v = the step, m), "MOUTHHOLE". Collected only inside
@@ -763,26 +833,20 @@ pub fn audit(sc: &Scene) -> Metrics {
             if dump { eprintln!("RF {:.3} {:.3} drive {:.2} line {}", x, y, drive, s.line); }
             if sink { note(Finding { z: drive, ..cell("RF", s) }); }
         }
-        // (10) clearance by the class of the lane under the structure, at every level: the lowest overhead part over
-        // the drive height (a ground lane: `clearance_short_cells`, CS, as before 10; a bridge lane under a railway or
-        // a deck over it, a tunnel lane under its vault: their own keys and CSU, kept out of the scored ground key).
-        // Infinite (nothing overhead) is never short.
-        let gap = over_min - drive;
-        let floor = clearance_floor(&sc.lines[s.line as usize].cls);
-        if gap < floor {
-            m.add(match s.level { 0 => "clearance_short_cells", 1 => "clearance_short_cells_bridge", _ => "clearance_short_cells_tunnel" }, 1.0);
-            if dump && s.level == 0 { eprintln!("CS {:.1} {:.1} gap {:.2} drive {:.2} top {:.2}", x, y, gap, drive, top_above); }
-            if dump && s.level != 0 { eprintln!("CSU {:.1} {:.1} lvl {} gap {:.2} drive {:.2}", x, y, s.level, gap, drive); }
-            if sink { note(Finding { z: drive, v: gap, ..cell(if s.level == 0 { "CS" } else { "CSU" }, s) }); }
-        }
-        if floor < CLEARANCE_FLOOR_DEFAULT_M {          // (the per-class sums: short at the lower floor, and cleared only by it)
-            if gap < floor { m.add("clearance_short_cells_lowfloor", 1.0); }
-            else if gap < CLEARANCE_FLOOR_DEFAULT_M { m.add("clearance_relieved_cells", 1.0); }
-        }
         if s.level == 0 && (over_min.is_finite() || top_above.is_finite()) && over_min < drive + 15.0 {
             m.add("under_structure_cells", 1.0);
             let gap = over_min - drive;
             if gap < 2.5 { m.add("opening_blocked_m2", area); }
+            // (10) the clearance floor by the class of this ground lane (4.25 m with no class or another, as before
+            // 10); the 4.0 m lanes' sums: short at their floor, and cleared only by it
+            let floor = clearance_floor(&sc.lines[s.line as usize].cls);
+            if gap < floor { m.add("clearance_short_cells", 1.0); }
+            if gap < floor && dump { eprintln!("CS {:.1} {:.1} gap {:.2} drive {:.2} top {:.2}", x, y, gap, drive, top_above); }
+            if gap < floor && sink { note(Finding { z: drive, v: gap, ..cell("CS", s) }); }
+            if floor < CLEARANCE_FLOOR_DEFAULT_M {
+                if gap < floor { m.add("clearance_short_cells_lowfloor", 1.0); }
+                else if gap < CLEARANCE_FLOOR_DEFAULT_M { m.add("clearance_relieved_cells", 1.0); }
+            }
             if top_above.is_finite() {
                 let rr = top_above - drive;
                 r2r.push(rr);
@@ -840,6 +904,16 @@ pub fn audit(sc: &Scene) -> Metrics {
     for &(z, x, y, _level) in heights.values() {
         if z.is_finite() { lane_z.entry(((x / CELL).floor() as i64, (y / CELL).floor() as i64)).or_default().push(z); }
     }
+    // the buckets lane_level can find a lane cell in (lane_z's span and LIP_NEAR_XY round it): a free edge's samples
+    // outside them are skipped by index ranges (mono_range), not visited one by one (an edge of any length)
+    let lz_span = {
+        let r = (LIP_NEAR_XY / CELL).ceil() as i64;
+        let (mut b0, mut b1) = ([i64::MAX; 2], [i64::MIN; 2]);
+        for &(kx, ky) in lane_z.keys() { b0 = [b0[0].min(kx), b0[1].min(ky)]; b1 = [b1[0].max(kx), b1[1].max(ky)]; }
+        if lane_z.is_empty() { None } else {
+            Some(([b0[0].saturating_sub(r), b0[1].saturating_sub(r)], [b1[0].saturating_add(r), b1[1].saturating_add(r)]))
+        }
+    };
     let mut lips: Vec<f64> = Vec::new();
     let mut lips_terrain: Vec<f64> = Vec::new();
     let mut lips_tunnel: Vec<f64> = Vec::new();
@@ -897,24 +971,23 @@ pub fn audit(sc: &Scene) -> Metrics {
             if !in_quad(&sc.quad, mid) { continue; }
             // T-cracks: a vertex of another piece strictly inside the free edge (2 mm, 5 cm in z)
             if mask.inside(&sc.lines, mid[0], mid[1], 0.3) {
-                let mut crack = false;
                 let (gx0, gx1) = ((a[0].min(b[0]) / 4.0).floor() as i64, (a[0].max(b[0]) / 4.0).floor() as i64);
                 let (gy0, gy1) = ((a[1].min(b[1]) / 4.0).floor() as i64, (a[1].max(b[1]) / 4.0).floor() as i64);
-                'cr: for gx in gx0..=gx1 {
-                    for gy in gy0..=gy1 {
-                        let Some(vs) = vgrid.get(&(gx, gy)) else { continue };
-                        for &(q, _e) in vs {
-                            let u = ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / (len * len);
-                            if u <= 0.01 || u >= 0.99 { continue; }
-                            let d = cross2([dx, dy], [q[0] - a[0], q[1] - a[1]]).abs() / len;
-                            if d > 0.002 { continue; }
-                            let ze = a[2] + (b[2] - a[2]) * u;
-                            if (q[2] - ze).abs() > 0.05 { continue; }
-                            crack = true;
-                            break 'cr;
-                        }
-                    }
-                }
+                let hit = |vs: &Vec<([f64; 3], u32)>| vs.iter().any(|&(q, _e)| {
+                    let u = ((q[0] - a[0]) * dx + (q[1] - a[1]) * dy) / (len * len);
+                    if u <= 0.01 || u >= 0.99 { return false; }
+                    let d = cross2([dx, dy], [q[0] - a[0], q[1] - a[1]]).abs() / len;
+                    if d > 0.002 { return false; }
+                    let ze = a[2] + (b[2] - a[2]) * u;
+                    (q[2] - ze).abs() <= 0.05
+                });
+                // (any vertex at all: the same answer by the buckets the edge spans or, for an edge spanning more
+                // buckets than there are, by every bucket in its span)
+                let crack = if span_over(gx0, gx1, gy0, gy1, vgrid.len() as i128) {
+                    vgrid.iter().any(|(&(gx, gy), vs)| gx >= gx0 && gx <= gx1 && gy >= gy0 && gy <= gy1 && hit(vs))
+                } else {
+                    (gx0..=gx1).any(|gx| (gy0..=gy1).any(|gy| vgrid.get(&(gx, gy)).map_or(false, |vs| hit(vs))))
+                };
                 if crack { m.add(if *collides { "tcracks_collider" } else { "tcracks_road" }, 1.0); }
             }
             // (kerbs and walks step on purpose: the kerb metrics count them; tops of the drivable products only)
@@ -926,7 +999,11 @@ pub fn audit(sc: &Scene) -> Metrics {
             let mut inn = [-dy / len, dx / len];
             if inn[0] * (c[0] - a[0]) + inn[1] * (c[1] - a[1]) < 0.0 { inn = [-inn[0], -inn[1]]; }
             let n = ((len / 0.25).ceil() as usize).max(1);
-            for i in 0..n {
+            let Some((s0, s1)) = lz_span else { continue };
+            let at = |i: usize, k: usize| (a[k] + [dx, dy][k] * ((i as f64 + 0.5) / n as f64)) / CELL;
+            let rx = mono_range(n, |i| at(i, 0).floor() as i64, s0[0], s1[0]);
+            let ry = mono_range(n, |i| at(i, 1).floor() as i64, s0[1], s1[1]);
+            for i in rx.0.max(ry.0)..rx.1.min(ry.1) {
                 let u = (i as f64 + 0.5) / n as f64;
                 let p = [a[0] + dx * u, a[1] + dy * u];
                 if !mask.inside(&sc.lines, p[0], p[1], 0.3) { continue; }
@@ -1379,52 +1456,144 @@ mod tests {
     }
 
     #[test]
-    fn a_lane_off_the_ground_is_judged_under_what_is_over_it() {
-        // (10) a bridge lane on its deck at 10 m under a railway's underside at 14.1 m, and a tunnel lane on its floor
-        // at 10 m under its vault at 14.1 m: short by the class of the lane, like a ground lane's, in their own keys
-        // (the scored clearance_short_cells stays the ground lanes'); nothing over: clear
-        let get = |m: &Metrics, k: &str| m.m.get(k).copied().unwrap_or(0.0);
-        let bridge = |cls: &str, over: bool| {
+    fn stacked_bridge_and_tunnel_lanes_are_not_scored_by_class() {
+        // (10) the class rule reads ground lanes only (a bridge lane's drive height is the highest deck top at its cell,
+        // so a stack's lower deck is read on the upper one): a bridge lane under a railway's underside 4.1 m up, and a
+        // tunnel lane under its vault 4.1 m up, give the same bytes for every class, with no class keys
+        let class_key = |j: &str| ["clearance_short_cells_bridge", "clearance_short_cells_tunnel", "relieved", "lowfloor"].iter().any(|k| j.contains(k));
+        let bridge = |cls: &str| {
             let mut line = road_line(1);
             line.cls = cls.into();
             let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![line], near: vec![] };
             sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -5.0, 30.0, 5.0, 10.0);
-            if over {
-                sc.tris.extend(rect(1, KIND_RAIL, true, 0, -3.0, -8.0, 3.0, 8.0, 14.6));
-                sc.tris.extend(down(rect(1, KIND_RAIL, true, 0, -3.0, -8.0, 3.0, 8.0, 14.1)));
-            }
-            audit_findings(&sc)
+            sc.tris.extend(rect(1, KIND_RAIL, true, 0, -3.0, -8.0, 3.0, 8.0, 14.6));
+            sc.tris.extend(down(rect(1, KIND_RAIL, true, 0, -3.0, -8.0, 3.0, 8.0, 14.1)));
+            audit(&sc).json()
         };
-        let (m, f) = bridge("primary", true);
-        assert!(get(&m, "clearance_short_cells_bridge") > 10.0, "{:?}", m.m);
-        assert_eq!(m.m.get("clearance_short_cells"), None, "(the scored key: ground lanes only, as in 9)");
-        assert_eq!(m.m.get("clearance_short_cells_tunnel"), None);
-        assert!(!f.iter().any(|f| f.code == "CS"));
-        assert!(f.iter().filter(|f| f.code == "CSU").all(|f| f.level == 1 && (f.v - 4.1).abs() < 1e-9));
-        assert_eq!(f.iter().filter(|f| f.code == "CSU").count() as f64, get(&m, "clearance_short_cells_bridge"));
-        assert_eq!(m.m.get("under_structure_cells"), None, "(ground lanes only, as before 10)");
-        let (m, _) = bridge("track", true);
-        assert_eq!(m.m.get("clearance_short_cells_bridge"), None, "{:?}", m.m);
-        assert!(get(&m, "clearance_relieved_cells") > 10.0);
-        let (m, _) = bridge("primary", false);
-        assert_eq!((m.m.get("clearance_short_cells"), m.m.get("clearance_short_cells_bridge")), (None, None), "{:?}", m.m);
-
-        let tunnel = |cls: &str, vault: f64| {
+        let b = bridge("service");
+        assert!(!class_key(&b), "{b}");
+        assert!(b.contains("\"envelope_overhead_m2\":"), "(the rail is over the lane) {b}");
+        assert_eq!(b, bridge("primary"));
+        assert_eq!(b, bridge(""));
+        let tunnel = |cls: &str| {
             let line = Line { level: 2, width: 7.0, xy: vec![[-25.0, 0.0], [25.0, 0.0]], cls: cls.into() };
             let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 60.0), tris: vec![], lines: vec![line], near: vec![] };
             sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -4.0, 30.0, 4.0, 10.0);
-            sc.tris.extend(down(rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, vault)));
+            sc.tris.extend(down(rect(1, KIND_TUNNEL, true, 0, -30.0, -5.0, 30.0, 5.0, 14.1)));
+            audit(&sc).json()
+        };
+        let t = tunnel("track");
+        assert!(!class_key(&t), "{t}");
+        assert_eq!(t, tunnel("motorway"));
+        assert_eq!(t, tunnel(""));
+        // two decks: a motorway bridge lane (level 1) 6 m under an upper deck whose service lane runs 4.10 m under a
+        // railway: adding the lower lane adds no class keys (and the upper lane's class none either)
+        let stack = |with_lower: bool, upper_cls: &str| {
+            let mut upper = Line { level: 1, width: 8.0, xy: vec![[0.0, -40.0], [0.0, 40.0]], cls: upper_cls.into() };
+            upper.cls = upper_cls.into();
+            let mut lines = vec![upper];
+            if with_lower { let mut l = road_line(1); l.cls = "motorway".into(); lines.push(l); }
+            let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines, near: vec![] };
+            sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -5.0, 30.0, 5.0, 10.0);
+            sc.tris.extend(rect(1, KIND_DECK, true, FLAG_DECK_TOP, -5.0, -30.0, 5.0, 30.0, 16.5));
+            sc.tris.extend(down(rect(1, KIND_DECK, true, 0, -5.0, -30.0, 5.0, 30.0, 16.0)));
+            sc.tris.extend(rect(2, KIND_RAIL, true, 0, -8.0, -3.0, 8.0, 3.0, 21.1));
+            sc.tris.extend(down(rect(2, KIND_RAIL, true, 0, -8.0, -3.0, 8.0, 3.0, 20.6)));
+            audit(&sc).json()
+        };
+        for with_lower in [false, true] {
+            let j = stack(with_lower, "service");
+            assert!(!class_key(&j), "{with_lower}: {j}");
+            assert_eq!(j, stack(with_lower, "primary"), "{with_lower}");
+        }
+    }
+
+    /// The fixed part of an input up to the terrain: the quad of quad(30), a terrain of n (no data after it).
+    fn head(n: u32) -> Vec<u8> {
+        let mut b = b"RSAUDIT1".to_vec();
+        for q in quad(30.0) { b.extend(q[0].to_le_bytes()); b.extend(q[1].to_le_bytes()); }
+        b.extend(n.to_le_bytes());
+        b.extend(0i64.to_le_bytes());
+        b.extend(0i64.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn a_short_input_declaring_huge_counts_is_refused_at_once() {
+        let max = u32::MAX.to_le_bytes();
+        let mut cases: Vec<(&str, Vec<u8>)> = Vec::new();
+        cases.push(("terrain 20000 with no data", head(20000)));
+        let mut b = head(0); b.extend(max); cases.push(("entries", b));
+        let mut b = head(0); b.extend(1u32.to_le_bytes()); b.extend([KIND_DECK, 1]); b.extend(max); cases.push(("tris", b));
+        let mut b = head(0); b.extend(0u32.to_le_bytes()); b.extend(max); cases.push(("lines", b));
+        let mut b = head(0); b.extend(0u32.to_le_bytes()); b.extend(1u32.to_le_bytes()); b.push(0); b.extend(8.0f64.to_le_bytes());
+        b.extend(max); cases.push(("points", b));
+        let mut b = head(0); b.extend(0u32.to_le_bytes()); b.extend(0u32.to_le_bytes()); b.extend(b"NEAR"); b.extend(max);
+        cases.push(("NEAR", b));
+        let mut b = head(0); b.extend(0u32.to_le_bytes()); b.extend(0u32.to_le_bytes()); b.extend(b"CLS1"); b.extend(max);
+        cases.push(("CLS1", b));
+        for (what, b) in cases {
+            let t0 = std::time::Instant::now();
+            assert!(parse(&b).is_err(), "{what}");
+            assert!(run(&b).is_err(), "{what}");
+            assert!(t0.elapsed().as_secs_f64() < 1.0, "{what}: {:?}", t0.elapsed());
+        }
+        // the same input with the counts it backs (0) parses
+        let mut b = head(0); b.extend(0u32.to_le_bytes()); b.extend(0u32.to_le_bytes());
+        assert!(parse(&b).is_ok());
+    }
+
+    #[test]
+    fn huge_but_finite_coordinates_run_and_huge_lanes_are_refused() {
+        // a tris triangle and a NEAR triangle out at +-1e300 (finite): the audit runs to the end, no panic, no hang
+        let base = || Scene { quad: quad(30.0), terrain: flat_terrain(80, 0.0), tris: vec![], lines: vec![road_line(0)], near: vec![] };
+        let far = [[-1e300, -1e300, 0.0], [1e300, -1e300, 1e300], [0.0, 1e300, -1e300]];
+        let mut sc = base();
+        sc.tris = rect(0, KIND_DECK, true, FLAG_DECK_TOP, -30.0, -5.0, 30.0, 5.0, 0.2);
+        sc.tris.push(Tri { p: far, entry: 1, kind: KIND_DECK, collides: true, flags: FLAG_DECK_TOP, cls: classify(&far) });
+        sc.near.push(Tri { p: far, entry: NEAR_ENTRY + 2, kind: KIND_DECK, collides: true, flags: 0, cls: classify(&far) });
+        let j = run(&blob(&sc, &["NEAR"])).unwrap();
+        assert!(j.contains("\"audit_version\":"), "{j}");
+        assert_eq!(j, audit(&sc).json());
+        // a lane 1e300 m wide, or 1e200 m long: refused
+        let mut wide = base();
+        wide.lines[0].width = 1e300;
+        assert!(parse(&blob(&wide, &[])).is_err());
+        let mut long = base();
+        long.lines[0].xy = vec![[-1e200, 0.0], [1e200, 0.0]];
+        assert!(parse(&blob(&long, &[])).is_err());
+        let mut far_off = base();
+        far_off.lines[0].xy = vec![[1e200, 0.0], [1e200, 10.0]];
+        assert!(parse(&blob(&far_off, &[])).is_ok(), "(a short lane far from the tile is no work)");
+    }
+
+    #[test]
+    fn a_wall_standing_on_the_ground_at_2_pow_57_is_no_structure_over_the_lane_as_in_9() {
+        // at 2^57 m one f64 step is 32 m: drive + 1.0 == drive, so a steep deck wall whose foot is exactly the drive
+        // height across the lane is "overhead" (zl >= drive + 1.0) with gap 0, and drive + 15.0 == drive keeps it out
+        // of the under-structure guard: no under_structure_cells and no clearance_short_cells (v9's bytes), whatever
+        // the class (the class rule sits inside that guard)
+        let z = (1u64 << 57) as f64;
+        assert_eq!(z + 1.0, z);
+        let run_cls = |cls: &str| {
+            let mut line = road_line(0);
+            line.cls = cls.into();
+            let mut sc = Scene { quad: quad(30.0), terrain: flat_terrain(80, z as f32), tris: vec![], lines: vec![line], near: vec![] };
+            let mk = |p: [[f64; 3]; 3]| Tri { p, entry: 0, kind: KIND_DECK, collides: true, flags: 0, cls: classify(&p) };
+            sc.tris.push(mk([[0.1, -5.0, z], [0.1, 5.0, z], [0.1, 5.0, z + 64.0]]));
+            sc.tris.push(mk([[0.1, -5.0, z], [0.1, 5.0, z + 64.0], [0.1, -5.0, z + 64.0]]));
+            assert_eq!(sc.tris[0].cls, STEEP);
             audit(&sc)
         };
-        let m = tunnel("primary", 14.1);
-        assert!(get(&m, "clearance_short_cells_tunnel") > 10.0, "{:?}", m.m);
-        assert_eq!(m.m.get("clearance_short_cells"), None);
-        assert_eq!(m.m.get("tunnel_roofless_cells"), None);
-        let m = tunnel("service", 14.1);
-        assert_eq!(m.m.get("clearance_short_cells_tunnel"), None, "{:?}", m.m);
-        assert!(get(&m, "clearance_relieved_cells") > 10.0);
-        let m = tunnel("primary", 16.8);
-        assert_eq!(m.m.get("clearance_short_cells_tunnel"), None, "{:?}", m.m);
+        for cls in ["", "service", "motorway"] {
+            let m = run_cls(cls);
+            assert!(m.m["lane_cells"] > 100.0, "{cls}: {:?}", m.m);
+            assert!(m.m.get("envelope_overhead_m2").is_some(), "(the wall is read as overhead) {cls}: {:?}", m.m);
+            assert_eq!(m.m.get("under_structure_cells"), None, "{cls}: {:?}", m.m);
+            assert_eq!(m.m.get("clearance_short_cells"), None, "{cls}: {:?}", m.m);
+            assert_eq!((m.m.get("clearance_relieved_cells"), m.m.get("clearance_short_cells_lowfloor")), (None, None), "{cls}");
+        }
+        assert_eq!(run_cls("service").json(), run_cls("").json());
     }
 
     /// A scene as checks.py's audit_input writes it: entries by runs of (entry, kind, collides); then the optional
