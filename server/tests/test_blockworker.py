@@ -888,6 +888,33 @@ class MainProcessPinsTest(unittest.TestCase):
                     g.apply(self.la, self.lo, self.base, grading.ROAD_LIFT)
 
 
+class SquareDiskKeyTest(unittest.TestCase):
+    """(689, tq240 Codex r240c) The profile squares' disk key (kind "rssq") holds plan_elev's optional inputs: with
+    BNE_TUNNEL_LIDS=on only a grading server makes lids (state.lids) and lays them on the squares' ground, so a server
+    grading and one not shared a key over different ground; the embankments (embankfield.of) likewise. Neither: the
+    key as before."""
+
+    def test_lids_and_embankments_are_in_the_key(self):
+        import revisit
+        keys = []
+
+        def fake_key(kind, *parts):
+            keys.append((kind,) + parts)
+            return "k%d" % len(keys)
+        md = SimpleNamespace(versions=lambda: {"osm": 1})
+        with mock.patch.object(revisit, "ON", True), mock.patch.object(revisit, "key", fake_key), \
+                mock.patch.object(revisit, "load", lambda *a: None), \
+                mock.patch.object(blockworker, "_main", None):
+            for lids, emb in ((None, None), (object(), None), (None, object())):
+                with mock.patch.object(blockworker, "_s", SimpleNamespace(cache_dir="/nonexistent", md=md, lids=lids, widths=None)), \
+                        mock.patch.object(blockworker.embankfield, "of", lambda st, _e=emb: _e):
+                    load, _save = blockworker._square_disk()
+                    self.assertIsNone(load("sq"))
+        self.assertEqual(keys[0], ("rssq", "sq", {"osm": 1}))
+        self.assertEqual(keys[1], ("rssq", "sq", {"osm": 1}, "lids"))
+        self.assertEqual(keys[2], ("rssq", "sq", {"osm": 1}, "embank", ""))
+
+
 class TestStateAgain(unittest.TestCase):
     def test_a_new_state_never_grades_through_the_last_ones_frames(self):
         """init made again in a process (tools/widecorpus build.py: one per place) starts its geotile frames' graders

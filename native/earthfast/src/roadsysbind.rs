@@ -307,14 +307,15 @@ impl RoadsysSquare {
 
     /// (637, T1 r5) per line of pins(), in its order, what roadsys_pins_legacy needs to leave any of its stroke's tunnels
     /// off the record, each on its own: (the weight before any tunnel fade, the distance along to the nearest low that
-    /// is not a record mouth (inf: none), the stroke's hand-over reach, [(each tunnel range on the stroke: its map
+    /// is not a record mouth (inf: none), (689) per point the keep weight of the stroke's kept deck ends (square.rs
+    /// keep_w), the stroke's hand-over reach, [(each tunnel range on the stroke: its map
     /// feature, the distance along from the line to it, the line's nearest end of it (x, y), per point the distance
     /// along to the range, to its record mouths (inf: none))]). Empty lists without the record.
     #[allow(clippy::type_complexity)]
-    fn tunnel_lines<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, f64,
+    fn tunnel_lines<'py>(&self, py: Python<'py>) -> Vec<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>, f64,
                                                          Vec<(String, f64, (f64, f64), Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)>)> {
         roadsys::square::pins(&self.sq).into_iter()
-            .map(|p| (PyArray1::from_vec(py, p.wf), PyArray1::from_vec(py, p.dbase), p.hand_m,
+            .map(|p| (PyArray1::from_vec(py, p.wf), PyArray1::from_vec(py, p.dbase), PyArray1::from_vec(py, p.kw), p.hand_m,
                       p.tuns.into_iter().map(|u| (u.feat, u.dist, (u.p[0], u.p[1]), PyArray1::from_vec(py, u.dt), PyArray1::from_vec(py, u.dm))).collect()))
             .collect()
     }
@@ -324,17 +325,18 @@ impl RoadsysSquare {
 /// own (roadsys square.rs legacy_weights; the arrays from RoadsysSquare.tunnel_lines, cut alike).
 #[pyfunction]
 #[allow(clippy::type_complexity)]
-pub fn roadsys_pins_legacy<'py>(py: Python<'py>, wf: PyReadonlyArray1<'py, f64>, dbase: PyReadonlyArray1<'py, f64>, hand_m: f64,
+pub fn roadsys_pins_legacy<'py>(py: Python<'py>, wf: PyReadonlyArray1<'py, f64>, dbase: PyReadonlyArray1<'py, f64>,
+                                kw: PyReadonlyArray1<'py, f64>, hand_m: f64,
                                 dts: Vec<PyReadonlyArray1<'py, f64>>, dms: Vec<PyReadonlyArray1<'py, f64>>, legacy: Vec<bool>)
                                 -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
-    let (wf, dbase) = (wf.as_slice()?, dbase.as_slice()?);
+    let (wf, dbase, kw) = (wf.as_slice()?, dbase.as_slice()?, kw.as_slice()?);
     let dts: Vec<&[f64]> = dts.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
     let dms: Vec<&[f64]> = dms.iter().map(|a| a.as_slice()).collect::<Result<_, _>>()?;
-    if dbase.len() != wf.len() || dts.len() != legacy.len() || dms.len() != legacy.len()
+    if dbase.len() != wf.len() || kw.len() != wf.len() || dts.len() != legacy.len() || dms.len() != legacy.len()
         || dts.iter().chain(dms.iter()).any(|a| a.len() != wf.len()) {
         return Err(PyValueError::new_err("roadsys_pins_legacy: inconsistent lengths"));
     }
-    let (w, low) = roadsys::square::legacy_weights(wf, dbase, hand_m, &dts, &dms, &legacy);
+    let (w, low) = roadsys::square::legacy_weights(wf, dbase, kw, hand_m, &dts, &dms, &legacy);
     Ok((PyArray1::from_vec(py, w), PyArray1::from_vec(py, low)))
 }
 
@@ -444,29 +446,6 @@ pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysS
         let tv = [t[[i, 0]], t[[i, 1]]];
         let tt = if tv[0] == 0.0 && tv[1] == 0.0 { None } else { Some(tv) };
         roadsys::square::weights(q).iter().find_map(|(k, _w)| m.get(k).and_then(|s| s.sample_depth(q, tt, &feats[i]))).unwrap_or(f64::NAN)
-    }).collect();
-    Ok(PyArray1::from_vec(py, out))
-}
-
-/// (687, tq240 S1) The dig weight of the ground at each point for a road running along tans[i] (square.rs
-/// Square::dig_at, in the square that holds the point; 0: no such square given, or no stroke there): the part of
-/// (profile - plans' ground, where below) the built ground takes there. chain_heights lowers a deck end's abutment
-/// ground by it, as the terrain's targets are (pins).
-#[pyfunction]
-pub fn roadsys_end_digs<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysSquare>>, pts: PyReadonlyArray2<'py, f64>,
-                             tans: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
-    let (p, t) = (pts.as_array(), tans.as_array());
-    if p.ncols() != 2 || t.ncols() != 2 || t.nrows() != p.nrows() {
-        return Err(PyValueError::new_err("roadsys_end_digs: inconsistent columns"));
-    }
-    let mut m: BTreeMap<(i64, i64), &roadsys::square::Square> = BTreeMap::new();
-    for s in &squares { m.insert(s.sq.sq, &s.sq); }
-    let out: Vec<f64> = (0..p.nrows()).map(|i| {
-        let q = [p[[i, 0]], p[[i, 1]]];
-        let tv = [t[[i, 0]], t[[i, 1]]];
-        let tt = if tv[0] == 0.0 && tv[1] == 0.0 { None } else { Some(tv) };
-        if !(q[0].is_finite() && q[1].is_finite()) { return 0.0; }
-        m.get(&roadsys::square::sq_of(q)).map(|s| s.dig_at(q, tt)).unwrap_or(0.0)
     }).collect();
     Ok(PyArray1::from_vec(py, out))
 }
@@ -925,7 +904,6 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_square, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_deck_depth, m)?)?;
-    m.add_function(wrap_pyfunction!(roadsys_end_digs, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_end_lifts, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_kept_ends, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_approach_run, m)?)?;

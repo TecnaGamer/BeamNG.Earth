@@ -198,7 +198,7 @@ fn main() {
                 let dts: Vec<&[f64]> = p.tuns.iter().map(|u| u.dt.as_slice()).collect();
                 let dms: Vec<&[f64]> = p.tuns.iter().map(|u| u.dm.as_slice()).collect();
                 for flags in [vec![true; p.tuns.len()], (0..p.tuns.len()).map(|t| t % 2 == 0).collect::<Vec<bool>>()] {
-                    let (w, low) = square::legacy_weights(&p.wf, &p.dbase, p.hand_m, &dts, &dms, &flags);
+                    let (w, low) = square::legacy_weights(&p.wf, &p.dbase, &p.kw, p.hand_m, &dts, &dms, &flags);
                     put(&w); put(&low);
                 }
                 for u in &p.tuns { put(&u.dt); put(&u.dm); put(&[u.dist, u.p[0], u.p[1]]); }

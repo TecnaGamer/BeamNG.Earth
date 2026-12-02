@@ -400,6 +400,77 @@ class ChainEndsTest(unittest.TestCase):
         self.assertEqual(roadsys._half_width((None, a)), roadsys.DECK_HALF_MIN_M)
 
 
+@unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= 689, "earthfast 689 (roadsys keep_ends) required")
+class EndGroundTest(unittest.TestCase):
+    def test_a_free_ends_abutment_ground_is_the_plans_undug(self):
+        """(688/689, tq240) chain_heights brings a free deck end onto the plans' ground just past it, undug: 687 took
+        off it the dig a floor's lower road gets there (the motorway m passes under the road u's deck 24 m past its own
+        deck's north end, so a low reaches the end's approach point), and a partial dig brought whole decks 0.4-0.6 m
+        down onto the lanes of the decks under them (seal). The ends handed to roadsys_end_lifts are the plans' ground
+        (store.elev, 30 m: over the deck end, where the dig would have lowered it)."""
+        from unittest import mock
+        import roadsys
+        import geotiles
+        import mapcells
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        rows = bridge_network() + [seg("u|0", [[-600, 60], [0, 60]], cls=3, bridge=(0.4, 0.6))]
+        # (a low reaches the deck end's approach point: m is the lower road of u's floor there)
+        fast._ef.roadsys_clear()
+        sq = fast._ef.roadsys_square(table(rows), (-1, 0), ground)
+        reach = [float(l[7][i]) for l in sq.pins() if l[0] == "m" for i in range(len(l[1]))
+                 if abs(l[1][i][0] + 300.0) < 1.0 and 36.0 < l[1][i][1] < 40.0]
+        self.assertTrue(reach and max(reach) > 0.05, reach)
+        cc = roadsys._Cells(cell_fn=lambda k: None)
+        tab = None
+
+        def fake_table(key):
+            return dict(tab, cell=str(key))
+        home = mapcells.cell_of(lat0, lon0)
+        cc.table = fake_table
+        ids, texts, nums, ints, lls, cons, rng = [], [], [], [], [], [], []
+        for fid_, _cell, t, n, i, p, c, r in rows:
+            la, lo, _ = frame.enu_to_geodetic(p[:, 0], p[:, 1], 0.0)
+            ids.append(fid_); texts.append(t); nums.append(n); ints.append(i)
+            lls.append(np.column_stack((np.asarray(lo), np.asarray(la)))); cons.append(list(c)); rng.append(list(r))
+        tab = dict(ids=ids, texts=texts, nums=nums, ints=ints, ll=lls, cons=cons, rng=rng, cell=str(home))
+        roadsys._cells_of[roadsys._reads_of(fake_table)[0]] = (roadsys._reads_of(fake_table)[1], cc)
+        self.addCleanup(roadsys._cells_of.pop, id(fake_table), None)
+        self.addCleanup(roadsys._squares.clear)
+        store = type("S", (), {})()
+        store.frame = geotiles.WorldFrame(lat0, lon0)
+        store.cell_fn = fake_table
+        store.elev = lambda la, lo: np.full(np.shape(la), 30.0)
+
+        def g_ll(la, lo):
+            e, n, _ = frame.geodetic_to_enu(np.asarray(la), np.asarray(lo), 0.0)
+            return ground(e, n)
+        ys = np.linspace(-36.0, 36.0, 7)
+        la, lo, _ = frame.enu_to_geodetic(np.full(7, -300.0), ys, 0.0)
+        e, n, _ = store.frame.geodetic_to_enu(la, lo, 0.0)
+        deck = np.column_stack((e, n))
+        seen = []
+        real = fast._ef.roadsys_end_lifts
+
+        def spy(plist, ends, *a, **kw):
+            seen.append(list(ends))
+            return real(plist, ends, *a, **kw)
+        roadsys._squares.clear()
+        with mock.patch.object(fast._ef, "roadsys_end_lifts", spy):
+            got = roadsys.chain_heights(store, [("m", 0)], {("m", 0): (None, deck, np.zeros(7), None)}, g_ll)
+        self.assertIsNotNone(got)
+        self.assertEqual(len(seen), 1)
+        z = got["deck_z"][("m", 0)]
+        self.assertLess(float(z[-1]), 30.0 - 1.0, "the deck end under the plans' ground: a dig would lower it")
+        self.assertEqual(len(seen[0]), 1)
+        for gu, (a, b) in zip(seen[0][0], ((deck[0], deck[1]), (deck[-1], deck[-2]))):
+            d = a - b
+            pt = a + d / np.hypot(d[0], d[1]) * roadsys.END_PAST_M
+            pla, plo, _ = store.frame.enu_to_geodetic(np.array([pt[0]]), np.array([pt[1]]), 0.0)
+            want = float(np.asarray(store.frame.geodetic_to_enu(pla, plo, np.array([30.0]))[2])[0])
+            self.assertAlmostEqual(gu, want, places=9)
+
+
 class KeptEndsTest(unittest.TestCase):
     """(M5 round 8, surface 12) A short chain keeps its profile's deck end where the plans' ground past it lies in a
     hollow, and its approach is ramped to it: the kept end's approach read along its own map feature to the first

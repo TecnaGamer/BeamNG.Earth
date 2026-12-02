@@ -109,7 +109,7 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 688        # earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)
+HEIGHTS_KERNEL = 689        # earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
 SURFACE_KERNEL = 686        # earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9)
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
@@ -136,7 +136,7 @@ def set_water_fn(fn):
 # (on: 1 / true / yes / on, revisit.switch_on; any other value off with a warning, keyed as the switch unset)
 import revisit as _revisit  # noqa: E402
 TUNNELS = _revisit.switch_on("BNE_ROADSYS_TUNNELS", log) and SURFACE
-TUNNELS_KERNEL = 659        # (659, 654 on its branch: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel)
+TUNNELS_KERNEL = 689        # (659, 654 on its branch: RoadsysSquare.tunnel_lines, roadsys_pins_legacy: legacy per tunnel; 689: both take the keep weight kw)
 XSEC = os.environ.get("BNE_ROADSYS_XSEC", "off").strip().lower() == "on"
 XSEC_KERNEL = 617           # earthfast.RoadsysSegments(xsec=...), native/roadsys xsec.rs (617: with areas=, fit= in one binary; trunk 616 has no xsec)
 
@@ -1263,7 +1263,7 @@ def chain_heights(store, comp, parts, ground_ll=None):
         on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
         gu = np.where(on_deck, np.nan, gu)
         # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
-        # floor's lower road there (square.rs dig_at, roadsys_end_digs); a partial dig brought whole decks 0.4-0.6 m
+        # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m
         # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a
         # level-aware on-deck test, APPROACH-GROUND-DESIGN.md S2)
         # (M5 round 8: the ends a short chain keeps at its profile's heights, their approaches ramped to them: KEEP_*)
@@ -1378,7 +1378,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
             continue
         tuns = []
         if legacy is not None:
-            wf, dbase, hand_m, rngs = legacy[li]
+            wf, dbase, kw, hand_m, rngs = legacy[li]
             for tfeat, tdist, tp, dt, dm in rngs:
                 if tfeat and np.isfinite(tdist):
                     tla, tlo, _ = frame.enu_to_geodetic(np.array([tp[0]]), np.array([tp[1]]), 0.0)
@@ -1388,7 +1388,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
             if len(run) >= 2:
                 # (640: the run's cut of each tunnel range's distances, unrounded: roadsys_pins_legacy composes them)
                 extra = ((np.ascontiguousarray(np.asarray(wf, np.float64)[run]), np.ascontiguousarray(np.asarray(dbase, np.float64)[run]),
-                          float(hand_m), tuple((t[0], t[1], t[2], t[3], np.ascontiguousarray(t[4][run]), np.ascontiguousarray(t[5][run]))
+                          np.ascontiguousarray(np.asarray(kw, np.float64)[run]), float(hand_m), tuple((t[0], t[1], t[2], t[3], np.ascontiguousarray(t[4][run]), np.ascontiguousarray(t[5][run]))
                                                for t in tuns)),) if tuns else ()
                 out.append((np.ascontiguousarray(pts[run]), np.round(la[run], 9), np.round(lo[run], 9),
                             np.asarray(z[run], np.float64), round(float(half), 3),
@@ -1447,10 +1447,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     if extra and legacy is not None:
                         # (640: each tunnel range on the line's stroke on its own: a tunnel the record does not build as
                         # without the record, the record's own round the rest)
-                        wf, dbase, hand_m, tuns = extra[0]
+                        wf, dbase, kw, hand_m, tuns = extra[0]
                         flags = [t[1] <= LEGACY_REACH_M and bool(legacy(t[0], t[2], t[3])) for t in tuns]
                         if any(flags):
-                            w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, hand_m, [t[4] for t in tuns],
+                            w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, kw, hand_m, [t[4] for t in tuns],
                                                                     [t[5] for t in tuns], flags)
                             w, low = np.round(np.asarray(w2, np.float64), 4), np.round(np.asarray(low2, np.float64), 4)
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
@@ -1479,8 +1479,9 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
         # smoothings fought everywhere, the buried and the bumps; raising the approaches to the profile's deck ends
         # buried the roads beside them and steepened their ramps)
         # (687, tq240 S1: hand is 0 wherever a low digs (square.rs pins: the dig is the low's own, dig_w), so a floor's
-        # lower road is dug also inside the reach of its own structure's end; 688: save round a deck end at a tunnel's
-        # mouth, where hand is that end's own weight (square.rs keep))
+        # lower road is dug also inside the reach of its own structure's end; 688/689: hand is 0 and low is the dig weight
+        # dig_w wherever a low digs: a kept deck end (at its own tunnel's mouth or a deck-tunnel joint, square.rs keep_ends)
+        # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)))
         d0 = z - t
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0)
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:

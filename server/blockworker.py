@@ -5283,13 +5283,26 @@ def _square_disk():
         return None
 
     def load(name):
-        k = revisit.key("rssq", name, _md_versions())
+        k = revisit.key("rssq", name, _md_versions(), *_ground_state(st))
         got = revisit.load(st.cache_dir, "rssq", k)
         return None if got is None else got[0].get("sq")
 
     def save(name, data):
-        revisit.store(st.cache_dir, "rssq", revisit.key("rssq", name, _md_versions()), {"sq": data})
+        revisit.store(st.cache_dir, "rssq", revisit.key("rssq", name, _md_versions(), *_ground_state(st)), {"sq": data})
     return load, save
+
+
+def _ground_state(st):
+    """(689, tq240 Codex r240c) The optional inputs of plan_elev, the squares' ground, as key parts: the tunnels' lids
+    (state.lids: made only where grading is on, so with BNE_TUNNEL_LIDS=on a server grading and one not shared a key
+    over different ground) and the embankments (embankfield.of: with the road widths or without). () when neither:
+    the keys as before."""
+    out = ()
+    if getattr(st, "lids", None) is not None:
+        out += ("lids",)
+    if embankfield.of(st) is not None:
+        out += ("embank", "widths" if (getattr(st, "widths", None) or getattr(st, "road_widths", None)) else "")
+    return out
 
 
 if _roadsys.HEIGHTS:
