@@ -760,6 +760,60 @@ class OverLimitTest(unittest.TestCase):
         self.assertEqual(p.inflight, 1, "the new burst's job counted")
         self.assertTrue(played)
 
+    def test_inflight_never_reads_0_across_a_burst_started_and_stopped_while_it_counts(self):
+        """Codex r248d P2: inflight read extra (None), then a burst started while the base was busy, the base's job
+        ended (the base read 0), the drain list was scanned before the burst was listed, and the burst was stopped
+        before the last look at extra: None is None, the count 0 with the burst's job pending all along (Server.live_busy
+        let a saved area's download step start). Played with that order: never 0 (a start or stop while it counts is
+        seen, and a count that never settles reads busy)."""
+        import concurrent.futures
+        burst = pools.RespawningPool("test", 2, mp_context=SPAWN)
+        self.addCleanup(burst.shutdown, wait=False)
+        proc = unittest.mock.Mock(pid=4243, _popen=unittest.mock.Mock(returncode=None))
+        burst._retired = [proc]                 # (its process at work on the job)
+
+        def submit(fn, *args, **kwargs):
+            burst.inflight += 1
+            return concurrent.futures.Future()
+        burst.submit = submit
+
+        def forget():
+            with pools._draining_lock:
+                pools._draining[:] = [d for d in pools._draining if d[1] is not burst]
+        self.addCleanup(forget)
+        armed, started = [], []
+
+        class P(pools.ElasticPool):
+            @property
+            def extra(s):
+                if armed:                       # (the first look at extra after the start: the burst stopped)
+                    armed.clear()
+                    s.stop_burst("test")
+                return s.__dict__.get("_extra")
+
+            @extra.setter
+            def extra(s, v):
+                s.__dict__["_extra"] = v
+
+        p = P("test", 1, 2, mp_context=SPAWN, idle_s=0)
+        p.base.shutdown(wait=False)
+
+        class Base:
+            busy = 1
+
+            @property
+            def inflight(s):
+                if not started:                 # (inflight's base read: a burst starts, then the base job ends)
+                    started.append(True)
+                    with unittest.mock.patch.object(pools, "RespawningPool", lambda *a, **k: burst):
+                        p.submit(abs, -1)
+                    s.busy = 0
+                    armed.append(True)
+                return s.busy
+        p.base = Base()
+        self.assertEqual(p.inflight, 1, "the burst's job counted")
+        self.assertEqual((p.extra_starts, p.extra_stops, armed), (1, 1, []))
+
     def test_a_hung_stopped_burst_does_not_block_replacements_for_good(self):
         proc = unittest.mock.Mock(pid=4242, _popen=unittest.mock.Mock(returncode=None))
         entry = ["test", unittest.mock.Mock(inflight=1), [proc], 1000.0, None, False]

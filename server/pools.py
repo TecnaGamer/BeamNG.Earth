@@ -336,8 +336,9 @@ def _relay(inner, outer):
 
 # Locks and what each protects (tq255, Codex r248c). Order, outermost first: a lock is only ever taken while holding
 # those above it, never one above it while holding it:
-#   1. ElasticPool._lock: its extra (which pool is the burst), _idle_since; a burst's start (submit) and its stop
-#      (_detach, then extra = None) are each one step under it.
+#   1. ElasticPool._lock: its extra (which pool is the burst), _changes, _idle_since; a burst's start (submit) and its
+#      stop (_detach, then extra = None) are each one step under it, _changes counted just after extra is set
+#      (_set_extra; ElasticPool.inflight reads both without the lock and counts again when _changes moved).
 #   2. RespawningPool._dispatch_lock: a held job taken out of _held and given to the executor, one step (_dispatch_one);
 #      shutdown's _close_gate waits for it.
 #   3. RespawningPool._lock: _pool (which executor is in use), _shut, _retired, _last, respawns. A swap of _pool
@@ -1030,6 +1031,9 @@ class ElasticPool:
         self._lock = threading.Lock()
         self._idle_since = None
         self.extra_starts = self.extra_stops = 0
+        # extra's changes so far (under self._lock, each just after extra is set: _set_extra): inflight's reads
+        # settle only when none came between its first look and its last
+        self._changes = 0
         # want(): the jobs its caller runs at once now (earthd: Server.far_limit, 3 while driving, 10 with the 3D map
         # open or the loading boost on): no extras while it is within the base. Without it a job finishing and the
         # next submitted at once could find the base still counting the old one (its future's callbacks run after its
@@ -1044,20 +1048,31 @@ class ElasticPool:
         have queued (the server's live work is busy until they are done: Server.live_busy)."""
         # (without self._lock: read on the event loop, and submit holds it while an executor starts processes. Never
         # short: _detach lists a burst in _draining before it leaves self.extra, extra is read first here, and the
-        # pool read as extra is not counted twice. Read again when extra changed while it counted: a burst stopped and
-        # a new one started between the extra's read and the base's was missed (Codex r248c P2). A pool once out of
-        # extra never comes back, and ex is held here (its id not reused): extra the same object after the count
-        # means it was that pool all along. Bounded: bursts start and stop seconds apart, the last count after 4)
+        # pool read as extra is not counted twice. A count is taken only when extra did not change while it counted:
+        # _changes the same before the first look and after the last (every start and stop of a burst adds one, just
+        # after it sets extra, and a burst's first job is submitted after that). The extra's identity alone missed a
+        # burst started and stopped in between, None before and after (Codex r248c P2, r248d P2). Bounded: 4 counts;
+        # one that never settles reads busy (the largest count, at least 1: a burst started meanwhile was given a
+        # job), never short, as Server.live_busy needs (a saved area's download step waits)
+        most = 0
         for _ in range(4):
+            changes = self._changes
             ex = self.extra
             n = self.base.inflight + (ex.inflight if ex is not None else 0)
             if _draining:
                 with _draining_lock:
                     n += sum(d[1].inflight for d in _draining
                              if d[4] is self and d[1] is not ex and (d[5] or any(_running(p) for p in d[2])))
-            if self.extra is ex:
-                break
-        return n
+            if self._changes == changes and self.extra is ex:
+                return n
+            most = max(most, n)
+        return max(most, 1)
+
+    def _set_extra(self, ex):
+        """(under self._lock) extra set to ex (a burst started, or None: stopped), then counted as a change
+        (inflight)."""
+        self.extra = ex
+        self._changes += 1
 
     def draining(self):
         """How many processes of this pool's stopped bursts are still alive, those stopped DRAIN_BLOCK_S ago or more
@@ -1118,7 +1133,7 @@ class ElasticPool:
                 # the reaper detaches them with)
                 return self.base.submit(fn, *args, **kwargs)
             if self.extra is None:
-                self.extra = RespawningPool(self.name, self.extra_n, *self._args, **self._kwargs)
+                self._set_extra(RespawningPool(self.name, self.extra_n, *self._args, **self._kwargs))
                 self.extra_starts += 1
                 log.info("%s: %d more processes for a burst (they stop after %.0f s without a job)", self.name,
                          self.extra_n, self.idle_s)
@@ -1160,7 +1175,8 @@ class ElasticPool:
             if now - self._idle_since < self.idle_s:
                 return False
             d = self._detach(ex, now)       # (listed first: inflight)
-            self.extra, self._idle_since = None, None
+            self._set_extra(None)
+            self._idle_since = None
             self.extra_stops += 1
         self._drain(d)
         log.info("%s: the %d burst processes stopped (idle %.0f s)", self.name, self.extra_n, self.idle_s)
@@ -1177,7 +1193,8 @@ class ElasticPool:
             if ex is None:
                 return False
             d = self._detach(ex)            # (listed first: inflight)
-            self.extra, self._idle_since = None, None
+            self._set_extra(None)
+            self._idle_since = None
             self.extra_stops += 1
         left = ex.inflight
         n = self._drain(d)
@@ -1187,7 +1204,8 @@ class ElasticPool:
 
     def shutdown(self, *args, **kwargs):
         with self._lock:
-            ex, self.extra = self.extra, None
+            ex = self.extra
+            self._set_extra(None)
         if ex is not None:
             ex.shutdown(*args, **kwargs)
         return self.base.shutdown(*args, **kwargs)
