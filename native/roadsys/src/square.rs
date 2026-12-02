@@ -541,7 +541,7 @@ pub fn need(net: &Net) -> Vec<bool> {
 
 /// (T1) The tunnel record of stroke si (tunnel.rs) from its profile and ground, the side ground read for the knots
 /// round its tunnels (one g_of call, the knots' order: replayed as asked).
-fn tunnel_record(net: &Net, si: usize, pr: &prof::Profiles, ends: &[Vec<usize>], g_of: &dyn Fn(&[P2]) -> Vec<f64>)
+fn tunnel_record(net: &Net, si: usize, pr: &prof::Profiles, arms: &[Vec<(usize, bool)>], g_of: &dyn Fn(&[P2]) -> Vec<f64>)
                  -> (Vec<crate::tunnel::Run>, Vec<crate::tunnel::Snap>) {
     use crate::tunnel::{stroke_record, StrokeIn, SIDE_OFFS, X_MAX};
     let st = &net.strokes[si];
@@ -571,14 +571,6 @@ fn tunnel_record(net: &Net, si: usize, pr: &prof::Profiles, ends: &[Vec<usize>],
         if gz.len() < (k + 1) * 6 { break; }
         for j in 0..3 { side_l[i][j] = gz[k * 6 + j]; side_r[i][j] = gz[k * 6 + 3 + j]; }
     }
-    // a range's end at a stroke end where another stroke goes on in a tunnel: a joint
-    let joined = |node: usize| -> bool {
-        ends[node].iter().any(|&o| o != si && {
-            let so = &net.strokes[o];
-            let e = if so.n0 == node { 0.0 } else { so.len() };
-            so.sup.iter().any(|u| u.kind == SUP_TUNNEL && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M)
-        })
-    };
     // (636) the roads crossing over its tunnels on the ground (the floors net.rs holds): each one's footprint along this
     // stroke, its half width over the crossing's sine (at least HELD_SIN) + HELD_PAD_M either side
     let mut held: Vec<(f64, f64)> = Vec::new();
@@ -603,91 +595,157 @@ fn tunnel_record(net: &Net, si: usize, pr: &prof::Profiles, ends: &[Vec<usize>],
         held.push((s_lo - r, s_lo + r));
     }
     held.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.total_cmp(&b.1)));
-    let inp = StrokeIn { s: &s, z, g, side_l: &side_l, side_r: &side_r, ranges: &ranges, joined0: joined(st.n0), joined1: joined(st.n1), kmh: st.kmh, held: &held };
+    let inp = StrokeIn { s: &s, z, g, side_l: &side_l, side_r: &side_r, ranges: &ranges, joined0: tunnel_goes_on(net, arms, si, true), joined1: tunnel_goes_on(net, arms, si, false), kmh: st.kmh, held: &held };
     stroke_record(&inp)
 }
 
-/// (689, Codex r240c) Each kept stroke's keep: its deck ends at a tunnel's mouth (SqStroke::keep_w), made once every kept
-/// stroke's record is (its built mouths). A mouth is a portal end of a tunnel: the record's (runs' mouth ends: rule P's
-/// snapped portal, not the mapped end) where the stroke has one, else the mapped range's end that is no joint (no other
-/// stroke goes on in a tunnel there). A deck end is at a mouth when
-/// - its own stroke's mouth is within SUP_TOL_M of it (a deck straight into its own tunnel), or
-/// - it is the deck end of a joint at a node: a deck D ending there and a tunnel T whose mouth is there, T going on
-///   from D (their ways out of the node within JOINT_COS of opposite), the deck end and the mouth each within
-///   SUP_TOL_M of the node: two map ends (two ways' bridge and tunnel tags), each with its own tolerance, so they may be
-///   up to 2 SUP_TOL_M apart along the road (fort's joint: deck end 2.14 m before the node, portal 2.61 m past it; no
-///   approach road fits between a deck end and a portal that near, the ground there is the abutment's and the portal
-///   face's); the deck end D's own end there, or any stroke's end at that node handing over to that deck (hand's
-///   deck_there: a ramp joining the bridge at its portal).
-/// 688 took any end within SUP_TOL_M of anywhere in a tunnel range, any tunnel arm at a node (a side road's), and the
-/// mapped ends only (a portal rule P moves out was missed).
-fn keep_ends(net: &Net, ends: &[Vec<usize>], sis: &[usize], strokes: &mut [SqStroke]) {
-    let at: BTreeMap<usize, usize> = sis.iter().enumerate().map(|(k, &si)| (si, k)).collect();
-    // (another stroke goes on in a tunnel at node from si's end there: tunnel_record's joint)
-    let joined = |si: usize, node: usize| ends[node].iter().any(|&o| o != si && {
+/// (tq255) The arms at each node: (stroke, start) for each stroke end there, the start before the end, by stroke. A
+/// loop (n0 == n1) has two arms at its node, each read from its own end.
+fn node_arms(net: &Net) -> Vec<Vec<(usize, bool)>> {
+    let mut arms: Vec<Vec<(usize, bool)>> = vec![Vec::new(); net.nodes.len()];
+    for (si, st) in net.strokes.iter().enumerate() { arms[st.n0].push((si, true)); arms[st.n1].push((si, false)); }
+    arms
+}
+
+/// (tq255) The way out of its node along stroke o's start end (start) or its last end.
+fn arm_out(net: &Net, o: usize, start: bool) -> P2 {
+    let so = &net.strokes[o];
+    if start { so.line.at(0.0).1 } else { let t = so.line.at(so.len()).1; [-t[0], -t[1]] }
+}
+
+/// (tq255) Station x of stroke o as a distance from its start end (start) or its last end.
+fn arm_from(net: &Net, o: usize, start: bool, x: f64) -> f64 { if start { x } else { net.strokes[o].len() - x } }
+
+/// (tq255) Traffic may enter the node from arm (o, start) / leave the node along it: a one-way stroke runs along its
+/// stations (net.rs strokes: a one-way along its flow), so it leaves at its start and enters at its end.
+fn arm_flows_in(net: &Net, o: usize, start: bool) -> bool { !net.strokes[o].oneway || !start }
+fn arm_flows_out(net: &Net, o: usize, start: bool) -> bool { !net.strokes[o].oneway || start }
+
+/// (tq255, Codex r238a #2) Stroke si's tunnel range at its start end (start) or its last end goes on in another arm's
+/// tunnel there (a joint: no portal): an arm at that node whose own tunnel range reaches its end there (within the
+/// record's 1 m, stroke_record's at_start / at_end) and whose way out of the node is within JOINT_COS of straight on
+/// from si's. One check for the record (stroke_record's joined0 / joined1) and the mapped fallback (keep_ends).
+/// 689 took any arm whose tunnel range came within SUP_TOL_M of its end, at any angle: a side road's tunnel starting
+/// 2 m up its arm hid the straight tunnel's portal.
+fn tunnel_goes_on(net: &Net, arms: &[Vec<(usize, bool)>], si: usize, start: bool) -> bool {
+    let st = &net.strokes[si];
+    let node = if start { st.n0 } else { st.n1 };
+    let me = arm_out(net, si, start);
+    arms[node].iter().any(|&(o, os)| (o, os) != (si, start) && {
         let so = &net.strokes[o];
-        let e = if so.n0 == node { 0.0 } else { so.len() };
-        so.sup.iter().any(|u| u.kind == SUP_TUNNEL && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M)
-    });
+        let len = so.len();
+        let reaches = so.sup.iter().any(|u| u.kind == SUP_TUNNEL && if os { u.s0 <= 1.0 } else { u.s1 >= len - 1.0 });
+        reaches && dot(me, arm_out(net, o, os)) <= -JOINT_COS
+    })
+}
+
+/// (689, Codex r240c; tq255, Codex r238a #1 #2) Each kept stroke's keep: its deck ends at a tunnel's mouth
+/// (SqStroke::keep_w), made once every kept stroke's record is (its built mouths). A mouth is a portal end of a tunnel:
+/// the record's (runs' mouth ends: rule P's snapped portal, not the mapped end) where the stroke has one, else the
+/// mapped range's end where no other arm's tunnel goes on (tunnel_goes_on). A deck end is at a mouth when
+/// - its own stroke's mouth is within SUP_TOL_M of it (a deck straight into its own tunnel), or
+/// - it is the deck end of a joint at a node: an arm D whose deck ends there and an arm T whose mouth is there, each
+///   within SUP_TOL_M of the node (two map ends, each with its own tolerance: fort's joint is a deck end 2.14 m before
+///   the node and a portal 2.61 m past it), T going on from D (their ways out within JOINT_COS of opposite) and the
+///   traffic able to pass from one to the other (one-way strokes: in along one, out along the other). Each arm is in
+///   one joint at most: the pairs are taken most opposite first (then by arm order), so two decks at a Y never both
+///   claim one mouth and a deck the flow rules out is none.
+///   A ground road ending at that node (no deck end of its own there) keeps its end when the deck it hands over to (of
+///   the arms whose deck reaches the node, the one its way out is most opposite) is that joint's D: a ramp joining the
+///   bridge at its portal (fort's), not a road going on from another deck there.
+/// 688 took any end within SUP_TOL_M of anywhere in a tunnel range, any tunnel arm at a node (a side road's), and the
+/// mapped ends only (a portal rule P moves out was missed); 689 any deck and any tunnel arm at the node (a Y's second
+/// deck, a road going on from a third arm's deck), and a loop's ends as its start.
+fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mut [SqStroke]) {
+    let at: BTreeMap<usize, usize> = sis.iter().enumerate().map(|(k, &si)| (si, k)).collect();
     let mouths: Vec<Vec<f64>> = (0..net.strokes.len()).map(|si| {
         let st = &net.strokes[si];
         if let Some(&k) = at.get(&si) { if !strokes[k].tun.is_empty() { return strokes[k].mouths(); } }
         let len = st.len();
         let mut v = Vec::new();
         for u in st.sup.iter().filter(|u| u.kind == SUP_TUNNEL) {
-            if !(u.s0 <= 1.0 && joined(si, st.n0)) { v.push(u.s0); }
-            if !(u.s1 >= len - 1.0 && joined(si, st.n1)) { v.push(u.s1); }
+            if !(u.s0 <= 1.0 && tunnel_goes_on(net, arms, si, true)) { v.push(u.s0); }
+            if !(u.s1 >= len - 1.0 && tunnel_goes_on(net, arms, si, false)) { v.push(u.s1); }
         }
         v
     }).collect();
-    // (the way out of node along stroke o)
-    let out_dir = |o: usize, node: usize| -> P2 {
-        let so = &net.strokes[o];
-        if so.n0 == node { so.line.at(0.0).1 } else { let t = so.line.at(so.len()).1; [-t[0], -t[1]] }
-    };
-    // (the distance from node of o's nearest deck end there / its nearest mouth there, within SUP_TOL_M)
-    let from_node = |o: usize, node: usize, x: f64| -> f64 { let so = &net.strokes[o]; if so.n0 == node { x } else { so.len() - x } };
-    let deck_d = |o: usize, node: usize| -> f64 {
-        net.strokes[o].sup.iter().filter(|u| u.kind == SUP_STRUCT).flat_map(|u| [u.s0, u.s1])
-            .map(|x| from_node(o, node, x)).filter(|&d| d >= -SUP_TOL_M && d <= SUP_TOL_M).fold(f64::INFINITY, |m, d| m.min(absf(d)))
-    };
-    let mouth_d = |o: usize, node: usize| -> f64 {
-        mouths[o].iter().map(|&x| from_node(o, node, x)).filter(|&d| d >= -SUP_TOL_M && d <= SUP_TOL_M).fold(f64::INFINITY, |m, d| m.min(absf(d)))
-    };
-    // (the joints at node whose deck is d: Some(true) when d is one; joint(node, None): any)
-    let joint = |node: usize, deck: Option<usize>| -> bool {
-        ends[node].iter().any(|&d| deck.map(|x| x == d).unwrap_or(true) && {
-            let dd = deck_d(d, node);
-            dd.is_finite() && ends[node].iter().any(|&t| t != d && {
-                let dt = mouth_d(t, node);
-                dt.is_finite() && dot(out_dir(d, node), out_dir(t, node)) <= -JOINT_COS
-            })
-        })
-    };
-    for (k, &si) in sis.iter().enumerate() {
-        let st = &net.strokes[si];
-        let len = st.len();
-        let mut keep: Vec<f64> = Vec::new();
-        for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
+    // (arm (o, start)'s deck end within SUP_TOL_M of its node: the nearest, ties the lower station)
+    let deck_end = |o: usize, start: bool| -> Option<f64> {
+        let mut best: Option<(f64, f64)> = None;
+        for u in net.strokes[o].sup.iter().filter(|u| u.kind == SUP_STRUCT) {
             for x in [u.s0, u.s1] {
-                let own = mouths[si].iter().any(|&m| absf(x - m) <= SUP_TOL_M);
-                let at0 = x <= SUP_TOL_M && deck_d(si, st.n0) == absf(x) && joint(st.n0, Some(si));
-                let at1 = x >= len - SUP_TOL_M && deck_d(si, st.n1) == absf(len - x) && joint(st.n1, Some(si));
-                if own || at0 || at1 { keep.push(x); }
+                let d = arm_from(net, o, start, x);
+                if !(d >= -SUP_TOL_M && d <= SUP_TOL_M) { continue; }
+                let c = (absf(d), x);
+                if best.map(|b| c.0 < b.0 || (c.0 == b.0 && c.1 < b.1)).unwrap_or(true) { best = Some(c); }
             }
         }
-        // (its ends handing over to another stroke's deck there: hand's deck_there)
-        for (start, node) in [(true, st.n0), (false, st.n1)] {
-            let deck_there = ends[node].iter().any(|&o| o != si && {
-                let so = &net.strokes[o];
-                let e = if so.n0 == node { 0.0 } else { so.len() };
-                so.sup.iter().any(|u| u.kind == SUP_STRUCT && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M)
-            });
-            if deck_there && joint(node, None) { keep.push(if start { 0.0 } else { len }); }
+        best.map(|b| b.1)
+    };
+    let mouth_at = |o: usize, start: bool| -> bool {
+        mouths[o].iter().any(|&x| { let d = arm_from(net, o, start, x); d >= -SUP_TOL_M && d <= SUP_TOL_M })
+    };
+    // (arm (o, start)'s deck reaches its node: hand's deck_there)
+    let deck_reaches = |o: usize, start: bool| -> bool {
+        let so = &net.strokes[o];
+        let e = if start { 0.0 } else { so.len() };
+        so.sup.iter().any(|u| u.kind == SUP_STRUCT && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M)
+    };
+    let mut keep: Vec<Vec<f64>> = vec![Vec::new(); sis.len()];
+    for a in arms.iter() {
+        if a.len() < 2 { continue; }
+        let decks: Vec<Option<f64>> = a.iter().map(|&(o, os)| deck_end(o, os)).collect();
+        let mut cand: Vec<(f64, usize, usize)> = Vec::new();
+        for (di, &(d, ds)) in a.iter().enumerate() {
+            if decks[di].is_none() { continue; }
+            for (ti, &(t, ts)) in a.iter().enumerate() {
+                if ti == di || !mouth_at(t, ts) { continue; }
+                let c = dot(arm_out(net, d, ds), arm_out(net, t, ts));
+                if c > -JOINT_COS { continue; }
+                let flows = (arm_flows_in(net, d, ds) && arm_flows_out(net, t, ts)) || (arm_flows_in(net, t, ts) && arm_flows_out(net, d, ds));
+                if flows { cand.push((c, di, ti)); }
+            }
         }
-        keep.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        keep.dedup_by(|a, b| absf(*a - *b) < 1e-9);
-        strokes[k].keep = keep;
+        if cand.is_empty() { continue; }
+        cand.sort_by(|p, q| p.0.total_cmp(&q.0).then(p.1.cmp(&q.1)).then(p.2.cmp(&q.2)));
+        let mut used = vec![false; a.len()];
+        let mut joints: Vec<(usize, usize)> = Vec::new();
+        for &(_, di, ti) in &cand {
+            if used[di] || used[ti] { continue; }
+            used[di] = true;
+            used[ti] = true;
+            joints.push((di, ti));
+        }
+        for &(di, _) in &joints {
+            let (d, _) = a[di];
+            if let (Some(&k), Some(x)) = (at.get(&d), decks[di]) { keep[k].push(x); }
+        }
+        // (the ground roads ending here: the deck each hands over to)
+        for (ri, &(r, rs)) in a.iter().enumerate() {
+            if decks[ri].is_some() || used[ri] { continue; }
+            let k = match at.get(&r) { Some(&k) => k, None => continue };
+            let mut best: Option<(f64, usize)> = None;
+            for (oi, &(o, os)) in a.iter().enumerate() {
+                if oi == ri || !deck_reaches(o, os) { continue; }
+                let c = dot(arm_out(net, r, rs), arm_out(net, o, os));
+                if best.map(|b| c < b.0).unwrap_or(true) { best = Some((c, oi)); }
+            }
+            if let Some((_, oi)) = best {
+                if joints.iter().any(|&(di, _)| di == oi) { keep[k].push(if rs { 0.0 } else { net.strokes[r].len() }); }
+            }
+        }
+    }
+    for (k, &si) in sis.iter().enumerate() {
+        let st = &net.strokes[si];
+        let mut kk = std::mem::take(&mut keep[k]);
+        for u in st.sup.iter().filter(|u| u.kind == SUP_STRUCT) {
+            for x in [u.s0, u.s1] {
+                if mouths[si].iter().any(|&m| absf(x - m) <= SUP_TOL_M) { kk.push(x); }
+            }
+        }
+        kk.sort_by(|a, b| a.total_cmp(b));
+        kk.dedup_by(|a, b| absf(*a - *b) < 1e-9);
+        strokes[k].keep = kk;
     }
 }
 
@@ -713,6 +771,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     let inside = |p: P2, b: [f64; 4]| p[0] >= b[0] && p[0] <= b[2] && p[1] >= b[1] && p[1] <= b[3];
     let mut ends: Vec<Vec<usize>> = vec![Vec::new(); net.nodes.len()];
     for (si, st) in net.strokes.iter().enumerate() { ends[st.n0].push(si); ends[st.n1].push(si); }
+    let arms = node_arms(&net);
     // (a section's end at a node is held with it, not free, only when every other arm there is in its component)
     let in_comp_at = |node: usize, me: usize, cid: usize| -> bool {
         let others: Vec<usize> = ends[node].iter().copied().filter(|&o| o != me).collect();
@@ -818,7 +877,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         ss.lows.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.hand_m = clampf(0.5 * reach, HAND_MIN_M, HAND_MAX_M);
         if opts.tunnels && st.sup.iter().any(|u| u.kind == SUP_TUNNEL) {
-            let (runs, snaps) = tunnel_record(&net, si, &pr, &ends, g_of);
+            let (runs, snaps) = tunnel_record(&net, si, &pr, &arms, g_of);
             // (the portals are where the profile owns the ground: the approach meets the floor there, dug down to it
             // where the profile lies under the plans' own (a lows entry: pins_near's dig, faded over hand_m). As hand
             // entries they kept the plans' ground at the mouth, the tunnel's floor was then lifted onto it (tunnelrec's
@@ -832,7 +891,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         out.strokes.push(ss);
         sis.push(si);
     }
-    keep_ends(&net, &ends, &sis, &mut out.strokes);
+    keep_ends(&net, &arms, &sis, &mut out.strokes);
     out.tunnels = opts.tunnels;
     out.strokes.sort_by(|a, b| a.uid.cmp(&b.uid).then(a.s.first().partial_cmp(&b.s.first()).unwrap()));
     out.index();
@@ -1545,5 +1604,98 @@ mod tests {
             assert!(bk.is_empty() && rk.is_empty(), "{} {} {}: b keep {:?} r keep {:?}", t_north, deck_gap, mouth, bk, rk);
             assert_eq!(dig.to_bits(), low.to_bits());
         }
+    }
+
+    /// (tq255, Codex r238a #1) A four-arm node: the west deck b and the east tunnel t are the joint; the north deck n
+    /// ends there too and the south road s goes on from it (n's ground-level continuation). s hands over to n, not to
+    /// the joint's deck: it keeps nothing (689: deck_there found n, joint(node, None) found b, s lost part of its
+    /// crossing cut 25 m before the node).
+    #[test]
+    fn a_road_going_on_from_another_deck_at_a_joint_keeps_nothing() {
+        let b = seg("b|0", &[[400.0, 1000.0], [1000.0, 1000.0]], 4, 1, 60.0, &[("n", 1)], Some((0.8, 1.0)));
+        let mut t = seg("t|0", &[[1000.0, 1000.0], [1600.0, 1000.0]], 4, 0, 60.0, &[("n", 0)], None);
+        t.tunnel = vec![(2.6 / 600.0, 0.5)];
+        t.level = vec![(2.6 / 600.0, 0.5, -1.0)];
+        let n = seg("n|0", &[[1000.0, 1600.0], [1000.0, 1000.0]], 4, 1, 60.0, &[("n", 1)], Some((0.8, 1.0)));
+        let s = seg("s|0", &[[1000.0, 400.0], [1000.0, 1000.0]], 4, 0, 50.0, &[("n", 1)], None);
+        let mut m = seg("m|0", &[[700.0, 975.0], [1300.0, 975.0]], 1, 1, 100.0, &[], Some((0.4, 0.6)));
+        m.cls_s = "motorway".into();
+        prof::store_clear();
+        let sq = solve(&Place { segs: vec![b, t, n, s, m], ..Default::default() }, (0, 0), &|q: &[P2]| vec![50.0; q.len()], Opts::default());
+        let bs = sq.strokes.iter().find(|x| x.feature_at(590.0) == Some("b") && x.on_structure(590.0)).expect("b");
+        let ss = sq.strokes.iter().find(|x| x.feature_at(575.0) == Some("s")).expect("s");
+        assert!(bs.keep.iter().any(|&x| absf(x - 600.0) < 0.5), "b keep {:?}", bs.keep);
+        assert!(ss.keep.is_empty(), "s keep {:?}", ss.keep);
+        assert_eq!(ss.dig_w(575.0).to_bits(), ss.low_w(575.0).to_bits());
+    }
+
+    /// (tq255, Codex r238a #1) A Y of two one-way decks at a tunnel's mouth: d1 flows into the node and on into the
+    /// one-way tunnel t, d2 flows out of the node (both ways out within 45 degrees of t's): only d1 is the joint's deck
+    /// (689 kept both). The south road r makes the node a four-arm one (no fork, no strokes joined through it).
+    #[test]
+    fn a_one_way_deck_flowing_away_from_a_one_way_tunnel_is_no_joint() {
+        let d1 = seg("d1|0", &[[400.0, 1000.0], [1000.0, 1000.0]], 4, 1, 60.0, &[("n", 1)], Some((0.8, 1.0)));
+        let d2 = seg("d2|0", &[[1000.0, 1000.0], [400.0, 940.0]], 4, 1, 60.0, &[("n", 0)], Some((0.0, 0.2)));
+        let mut t = seg("t|0", &[[1000.0, 1000.0], [1600.0, 1000.0]], 4, 1, 60.0, &[("n", 0)], None);
+        t.tunnel = vec![(2.6 / 600.0, 0.5)];
+        t.level = vec![(2.6 / 600.0, 0.5, -1.0)];
+        let r = seg("r|0", &[[1000.0, 400.0], [1000.0, 1000.0]], 4, 0, 50.0, &[("n", 1)], None);
+        prof::store_clear();
+        let sq = solve(&Place { segs: vec![d1, d2, t, r], ..Default::default() }, (0, 0), &|q: &[P2]| vec![50.0; q.len()], Opts::default());
+        let s1 = sq.strokes.iter().find(|x| x.feature_at(590.0) == Some("d1") && x.on_structure(590.0)).expect("d1");
+        let s2 = sq.strokes.iter().find(|x| x.feature_at(10.0) == Some("d2") && x.on_structure(10.0)).expect("d2");
+        assert!(s1.keep.iter().any(|&x| absf(x - 600.0) < 0.5), "d1 keep {:?}", s1.keep);
+        assert!(s2.keep.is_empty(), "d2 keep {:?}", s2.keep);
+    }
+
+    /// (tq255, Codex r238a #2) The deck b ends at the node, the straight tunnel t starts there (its mouth at the node), a
+    /// tunnel on the north arm u starts 2 m up it. u does not go on from t (90 degrees): t's mouth is a mouth, in the
+    /// mapped fallback and in the record (689's `joined` took u's range + SUP_TOL_M as t's continuation, so t had no mouth
+    /// and b kept nothing).
+    #[test]
+    fn a_side_tunnel_near_a_node_hides_no_mouth() {
+        let place = || {
+            let b = seg("b|0", &[[400.0, 1000.0], [1000.0, 1000.0]], 4, 1, 60.0, &[("n", 1)], Some((0.8, 1.0)));
+            let mut t = seg("t|0", &[[1000.0, 1000.0], [1600.0, 1000.0]], 4, 0, 60.0, &[("n", 0)], None);
+            t.tunnel = vec![(0.0, 0.5)];
+            t.level = vec![(0.0, 0.5, -1.0)];
+            let mut u = seg("u|0", &[[1000.0, 1000.0], [1000.0, 1600.0]], 4, 0, 60.0, &[("n", 0)], None);
+            u.tunnel = vec![(2.0 / 600.0, 0.5)];
+            u.level = vec![(2.0 / 600.0, 0.5, -1.0)];
+            let r = seg("r|0", &[[1000.0, 400.0], [1000.0, 1000.0]], 4, 0, 50.0, &[("n", 1)], None);
+            Place { segs: vec![b, t, u, r], ..Default::default() }
+        };
+        let hill = |q: &[P2]| -> Vec<f64> { q.iter().map(|p| if p[0] > 1000.0 || p[1] > 1000.0 { 90.0 } else { 50.0 }).collect() };
+        for tunnels in [false, true] {
+            prof::store_clear();
+            let sq = solve(&place(), (0, 0), &hill, Opts { tunnels, ..Default::default() });
+            let bs = sq.strokes.iter().find(|x| x.feature_at(590.0) == Some("b") && x.on_structure(590.0)).expect("b");
+            assert!(bs.keep.iter().any(|&x| absf(x - 600.0) < 0.5), "tunnels {}: b keep {:?}", tunnels, bs.keep);
+            if tunnels {
+                let ts = sq.strokes.iter().find(|x| x.feature_at(10.0) == Some("t") && !x.tun.is_empty()).expect("t's record");
+                assert!(ts.mouths().iter().any(|&x| x < 0.5), "t's mouths {:?} tun {:?}", ts.mouths(), ts.tun);
+            }
+        }
+    }
+
+    /// (tq255, Codex r238a #2) A loop stroke (both ends at the node) whose deck ends at its far end there, the tunnel t
+    /// going on from it: that end is read as the end's own (689 read every end at a loop's node as its start: the deck
+    /// end at station len was never seen).
+    #[test]
+    fn a_loops_terminal_deck_end_at_a_joint_keeps() {
+        let l = seg("l|0", &[[1000.0, 1000.0], [1000.0, 1600.0], [400.0, 1600.0], [400.0, 1000.0], [1000.0, 1000.0]], 4, 0, 60.0,
+                    &[("n", 0), ("x", 2), ("n", 4)], Some((0.9, 1.0)));
+        let mut t = seg("t|0", &[[1000.0, 1000.0], [1600.0, 1000.0]], 4, 0, 60.0, &[("n", 0)], None);
+        t.tunnel = vec![(2.6 / 600.0, 0.5)];
+        t.level = vec![(2.6 / 600.0, 0.5, -1.0)];
+        let r = seg("r|0", &[[1000.0, 400.0], [1000.0, 1000.0]], 4, 0, 50.0, &[("n", 1)], None);
+        let p = Place { segs: vec![l, t, r], ..Default::default() };
+        let net = net::build_opts(&p, &(0..p.segs.len()).collect::<Vec<_>>(), Opts::default());
+        let li = net.strokes.iter().position(|st| st.n0 == st.n1).expect("a loop stroke");
+        let len = net.strokes[li].len();
+        prof::store_clear();
+        let sq = solve(&p, (0, 0), &|q: &[P2]| vec![50.0; q.len()], Opts::default());
+        let ls = sq.strokes.iter().find(|x| x.uid == net.strokes[li].uid).expect("the loop's stroke");
+        assert!(ls.keep.iter().any(|&x| absf(x - len) < 0.5), "loop len {} keep {:?}", len, ls.keep);
     }
 }

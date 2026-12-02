@@ -665,6 +665,9 @@ def keyed_env(k):
 # abutment ground is the plans' again (687's chain_heights end dig taken out: decks brought down onto lanes under them).
 # BNE_ROADSYS 9 (tq240 Codex r240c, earthfast 689): the kept deck ends found after the solve (square.rs keep_ends: own
 # tunnel's mouth, or a deck-tunnel joint at a node), the record mouth's dig never kept away (dig_w = max), SQ_FORMAT 4.
+# BNE_ROADSYS 13 (tq255 Codex r238a, earthfast 692; 10 was B, 11 / 12 are roads-general-rule / waterfloor): a joint is one
+# deck arm and one tunnel arm (most opposite first, one-way flow passing), a ground road keeps only handing over to that
+# deck, a side tunnel no longer hides a portal (tunnel_goes_on), a loop's ends read per end.
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -716,7 +719,7 @@ ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 24
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 9, "BNE_ROADSYS_XSEC": 1,
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 13, "BNE_ROADSYS_XSEC": 1,
                    "BNE_ROADSYS_TUNNELS": 5}
 
 
