@@ -222,6 +222,19 @@ class BuilderTest(unittest.TestCase):
             self.B.ROOT, self.B.to_wgs84 = old, grid
         return [os.path.join(dp, n) for dp, _, ns in os.walk(dest) for n in ns if n.endswith(".npz")]
 
+    def test_the_manifest_names_the_revision_of_its_folder(self):
+        """A folder of one revision's content cannot be published as another's unnoticed: DIR is the revision's
+        folder, and its manifest names it (the review of PR #1577, 2026-12-02)."""
+        import json, os, tempfile
+        rows = [(500000.0, 5300000.0, "3100", 9.0, 92.0)]
+        with tempfile.TemporaryDirectory() as root:
+            with self.assertRaises(SystemExit):
+                self.built(root, rows, os.path.join(root, "shards"))
+            dest = os.path.join(root, "lod2", "r7")
+            self.built(root, rows, dest)
+            with open(os.path.join(dest, "manifest.json"), encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh)["rev"], 7)
+
     def test_the_shards_keep_each_roofs_ridge(self):
         """The rows had the ridge from the start, the shards left it out: every roof's ridge then followed its
         footprint (2026-11-27). A row without one is NO_RIDGE, and so is a flat roof's longest level edge (the review
