@@ -17,13 +17,17 @@ CAP_W_M out (past the slab's own PARAPET_W: the deck reads wider by the cap, as 
 carried CORNICE_D_M down. A deck whose edge has a mapped guard rail keeps it (the map's rail wins). Nothing changes
 with the switch off. The railing's posts and rails follow World-to-BeamNG's bridge railing
 (world_to_beamng/bridges/bridge_mesh.py), with the guard rail and the cap added."""
+import logging
 import os
 
 import numpy as np
 
 import dnp
 
-VERSION = "bridge-railings-4"     # 4: the whole bridge town or rural (chain_town), the border data keyed (key)
+log = logging.getLogger("bridgerailings")
+_warned = False             # the town classification's failure is logged once per process (tile_towns)
+
+VERSION = "bridge-railings-5"     # 5: the whole bridge town only when every approach is (chain_town); 4: whole bridge, border data keyed
 COUNTRIES = {"DE"}          # ISO codes whose road bridges get this edge (each added with its own evidence; _country_at
                             # looks up Germany alone, a country added needs a lookup that faults alike)
 
@@ -73,15 +77,20 @@ def enabled():
     return os.environ.get("BNE_BRIDGE_RAILINGS", "off").strip().lower() in {"1", "on", "true"}
 
 
-def key():
-    """The road tiles' revisit key part: VERSION and the border data the edge's country is read from
-    (germany.signature: countrybounds' algorithm and the regional build's stamp, marked absent without the data) while
-    on, nothing otherwise (every key built without it unchanged). The mesh depends on the border index: keyed by the
-    code version alone, a tile built with the stock parapet while the borders were missing was kept under the same key
-    as one built with them (the maintainer's review of PR #1587, 2026-12-01)."""
+def key(frame, box):
+    """The road tiles' revisit key part for the frame-local box (x0, y0, x1, y1) of the tile's reach (designs.tile_reach):
+    VERSION and the border data the edge's country is read from (germany.signature: countrybounds' algorithm and the
+    regional build's stamp, marked absent without the data) while on and the box meets germany.BOX; () otherwise (the
+    switch off, or a tile away from Germany: its key exactly as before and the border data not asked, as designs.cache_parts
+    does). The mesh depends on the border index: keyed by the code version alone, a tile built with the stock parapet
+    while the borders were missing was kept under the same key as one built with them (the maintainer's review of PR
+    #1587, 2026-12-01)."""
     if not enabled():
         return ()
+    import designs
     import germany
+    if not designs.near(frame, box):
+        return ()
     return (VERSION, germany.signature())
 
 
@@ -197,12 +206,15 @@ def chain_town(start, near):
     start: [(fid, line (k, 2))] the asking part's lines; near(p) -> (bridge lines [(fid, line)], ground roads
     [(spec, line)]) round the point p (2,) (_MapNear: the map's cells within TOWN_REACH_M). The bridge's parts are
     followed from end to end (an end where another bridge line goes on: _goes_on) to its free ends; the approach of
-    each free end is the ground road nearest it and near parallel to the bridge there (_approach). In town when an
-    approach is (in_town: a bridge into a village has the village's edge, the user's St. Ilgen photo). Returns
-    (in town, the fids of the whole bridge). Rural with no free end, or past CHAIN_MAX_PARTS bridge lines (every part
-    of so large a structure reaches that cap alike)."""
+    each free end is the ground road nearest it and near parallel to the bridge there (_approach). In town only when
+    EVERY free end that has an approach is in town (in_town); one rural end makes the bridge rural, with the guard rail
+    (the user's ruling, 2026-12-02: the guard rail follows the faster road on the bridge, so a bridge from a village
+    street onto a 100 km/h country road keeps it; St. Ilgen's Meiergasse has a village street at both ends). An end with
+    no approach found counts for nothing; a bridge with no approach at any end keeps the previous default (rural).
+    Returns (in town, the fids of the whole bridge). Rural also past CHAIN_MAX_PARTS bridge lines (every part of so
+    large a structure reaches that cap alike)."""
     seen, fids, todo, done_ends = set(), set(), list(start), set()
-    town = False
+    ends = []                   # in_town of each free end's approach
     while todo:
         fid, line = todo.pop()
         line = np.asarray(line, np.float64)[:, :2]
@@ -228,9 +240,9 @@ def chain_town(start, near):
                 todo.extend(on)
                 continue
             got = _approach(p, out, ground)
-            if got is not None and in_town(got[1]):
-                town = True
-    return town, fids
+            if got is not None:
+                ends.append(in_town(got[1]))
+    return bool(ends) and all(ends), fids
 
 
 class _MapNear:
@@ -312,10 +324,25 @@ def bridge_towns(parapets, near):
 
 def tile_towns(frame, parapets, cell_fn, specs_fn):
     """bridge_towns from the map (_MapNear): cell_fn(key) -> a cell's roads Features, specs_fn(feats) -> its road specs
-    as the tile has them (roads.road_specs with the tile's urban_fn, widths, left_hand). Empty with the switch off."""
+    as the tile has them (roads.road_specs with the tile's urban_fn, widths, left_hand). Empty with the switch off.
+    A failure in the walk (a cell that does not load, a bug) must not take the tile's deck mesh down with it: logged
+    once, the build faulted (revisit.fault: not kept) and every bridge rural, as with the switch off for its edge."""
     if not enabled() or not parapets:
         return {}
-    return bridge_towns(parapets, _MapNear(frame, cell_fn, specs_fn))
+    try:
+        return bridge_towns(parapets, _MapNear(frame, cell_fn, specs_fn))
+    except Exception as ex:
+        import pools
+        if isinstance(ex, pools.Abandoned):
+            raise
+        import revisit
+        global _warned
+        if not _warned:
+            _warned = True
+            log.warning("bridge railings: town classification failed (%s: %s); the tile's bridges take the rural edge",
+                        type(ex).__name__, ex)
+        revisit.fault()
+        return {}
 
 
 def _unit(v):
