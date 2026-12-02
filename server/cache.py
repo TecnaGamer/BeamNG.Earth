@@ -76,7 +76,7 @@ WALK_YIELD_N = 500
 # very low I/O priority, low memory priority), so on a slow disk their tens of thousands of directory reads and deletes
 # queue behind the join's reads instead of in front of them. On a cache on a 5400 rpm USB hard disk the walk took ~4 min
 # and ran right through a join (the first block late). A walk a caller waits for (walk_soon: a clear, the map's cache
-# view) leaves the mode. "0": off
+# view) leaves the mode, and so does the walk before it rebuilds the index under the lock that reads take. "0": off
 WALK_BACKGROUND = os.environ.get("BNGE_CACHE_WALK_BACKGROUND", "1") != "0"
 INDEX_HEADER = "# beamng-earth cache index 1"
 # evicted and cleared. The app's built caches too (2026-11-03, a player's cache 25 GB under a 20 GB cap: they were
@@ -144,6 +144,25 @@ def background_io(on=True):
         return bool(k32.SetThreadPriority(k32.GetCurrentThread(), mode))
     except (OSError, AttributeError):
         return False
+
+
+class BackgroundIO:
+    """The calling thread in the background mode (background_io) until end(), unless `wanted` (an Event: something
+    waits for this thread's work) is set: not entered if it is set already, left at the next poll() (between batches)
+    if it is set later. Begin and end balanced on the thread; nothing elsewhere than Windows."""
+
+    def __init__(self, wanted=None):
+        self.wanted = wanted
+        self.on = not (wanted is not None and wanted.is_set()) and background_io(True)
+
+    def poll(self):
+        if self.on and self.wanted is not None and self.wanted.is_set():
+            self.end()
+
+    def end(self):
+        if self.on:
+            background_io(False)
+            self.on = False
 
 
 def _marker(key, size):
@@ -486,6 +505,9 @@ class Cache(NoCache):
                         found[key] = (st.st_size, st.st_mtime)
                         if de.name.endswith(missindex.SUFFIX) and de.name[:-len(missindex.SUFFIX)].isdigit():
                             legacy.setdefault(d, []).append((int(de.name[:-len(missindex.SUFFIX)]), st.st_mtime))
+        if self._walk_bg:       # (the index rebuilt under self._lock at normal priority: Cache.read / used wait on it)
+            background_io(False)
+            self._walk_bg = False
         with self._lock:
             entries = {}
             for key, (size, mtime) in found.items():
@@ -793,7 +815,7 @@ class Cache(NoCache):
             log.exception("cache: start-up walk failed; no eviction this session")
             return
         finally:
-            if self._walk_bg:       # (eviction and the index saves on this thread at normal priority)
+            if self._walk_bg:       # (scan left it before its lock; a walk that failed before that leaves it here)
                 background_io(False)
                 self._walk_bg = False
         # (its own thread: deleting ~200k old marker files, or a cleared cache, takes minutes on Windows; eviction must
@@ -810,7 +832,7 @@ class Cache(NoCache):
     def _background(self):
         """After the start-up walk, on a thread of its own: the old 404 markers migrated, then what a clear_all moved
         aside deleted (in the background mode too, WALK_BACKGROUND: a thread of its own that nothing waits for)."""
-        background_io(True)
+        bg = BackgroundIO()
         try:
             self.migrate_misses()
         except Exception:
@@ -820,6 +842,8 @@ class Cache(NoCache):
                 sweep_trash(self.root)
         except Exception:
             log.exception("cache: cleared folders not deleted")
+        finally:
+            bg.end()
 
     def close(self):
         """Stop the thread and save the index (the server's shutdown)."""
