@@ -184,7 +184,7 @@ COVERAGE_RETRY_MAX_S = 86400.0      # a stale list's failed refreshes: asked aga
 _coverage = {"index": None, "at": -1e18, "lock": threading.Lock()}
 
 
-COVERAGE_DEPTH_MAX = 30     # a listed depth past this (or under 0) is no zoom: a malformed list (check_coverage_items)
+COVERAGE_DEPTH_MAX = mtarchive.DEPTH_MAX     # a listed depth past this (or under 0) is no zoom: a malformed list
 
 
 def check_coverage_items(items):
@@ -195,8 +195,9 @@ def check_coverage_items(items):
     set_dem_caps). So checked before any conversion: such a list is a malformed read, as any other. The items it keys
     are the parser's own choice, mirrored here: str(name) up to its first ".", split on "-", exactly "6", x, y, and a
     "max_zoom" key (an item without one is left out there, as before). max_zoom: a JSON integer (no bool, no float) in
-    0..COVERAGE_DEPTH_MAX; x and y: ASCII digits (8 at most), under 2 ** COVERAGE_ZOOM. Pure."""
-    prefix, n = str(COVERAGE_ZOOM), 1 << COVERAGE_ZOOM
+    0..COVERAGE_DEPTH_MAX; x and y: mtarchive.z6_coord (ASCII digits, 8 at most, under 2 ** COVERAGE_ZOOM), the
+    same rule as the archive names a binding may hold (mtarchive.bindings_of). Pure."""
+    prefix = str(COVERAGE_ZOOM)
     for item in items:
         parts = str(item.get("name", "")).split(".")[0].split("-")
         if len(parts) != 3 or parts[0] != prefix or "max_zoom" not in item:
@@ -206,7 +207,7 @@ def check_coverage_items(items):
             raise ValueError(f"Mapterhorn file list: {parts[0]}-{parts[1][:16]}-{parts[2][:16]}: max_zoom {depth!r:.32} "
                              f"is no zoom")
         for v in parts[1:]:
-            if not (0 < len(v) <= 8 and v.isascii() and v.isdigit() and int(v) < n):
+            if not mtarchive.z6_coord(v):
                 raise ValueError(f"Mapterhorn file list: z{prefix} tile {v[:16]!r} out of range")
 
 

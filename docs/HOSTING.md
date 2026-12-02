@@ -241,7 +241,8 @@ decision blocks (see below).
   each other in the archive come in one read.
 - **Binding file:** `dem/mapterhorn/archives.json` on the tile host, built by `tools/build_mt_bindings.py --out
   archives.json [--names ...] [--mirrors data.source.coop ...] [--max-gb N] [--merge old.json]` (exit status 3 when it
-  was asked to hash and bound nothing): each mirror's copy of each archive read whole (4 range reads of 64 MiB in
+  was asked to hash and bound nothing; exit status 2 for a `--names` the list does not hold; it never writes a binding
+  of no entry, nor replaces `--out` with one: an empty binding is a withdrawal, published only by hand, below): each mirror's copy of each archive read whole (4 range reads of 64 MiB in
   flight on kept connections, `If-Match` its ETag) through MD5; a copy whose MD5 is the list's gets its ETag recorded. Without an entry (and
   for multipart copies, whose ETag is not their MD5) the client uses the tile endpoint for that archive. Every archive
   once per mirror per Mapterhorn release (8.9 TiB per mirror for release 0.0.13): start with the regions players
@@ -294,7 +295,8 @@ decision blocks (see below).
   binding (`{"format": 1, "archives": {}}`), never delete the file: the empty one replaces the older copy at each
   player's next refresh of it (once their copy is a day old).
   Only an empty `archives` withdraws: a nonempty one none of whose entries is valid (every mirror unsupported or its ETag not exactly one strong tag `"..."`: no weak `W/"x"`, bare token or `*`; a bad
-  MD5, a size that is no positive JSON integer such as `1e999`; `mtarchive.NoValidEntry`) is a failed refresh, logged once as a warning, the older copy kept and never
+  MD5, a name no file list the client accepts can hold, such as `6-64-0.pmtiles` (the list's own tile rule,
+  `mtarchive.z6_coord`: digits under 64), a size that is no positive JSON integer such as `1e999`; `mtarchive.NoValidEntry`) is a failed refresh, logged once as a warning, the older copy kept and never
   replaced (with none, the start is unknown: pinned). The file list's zoom-6 entries likewise: a `max_zoom` that is no JSON integer in 0-30 (`1e999`, `16.0`, `"16"`) or a tile name out of range makes the whole list a failed read (`dem.check_coverage_items`: the live list, then the older copy). **Size caps (r205k):** the binding is read to 1 MiB at most
   (`mtarchive.BINDINGS_MAX_BYTES`; 3.4 KB holds 18 archives) and the file list to 4 MiB (`LIST_MAX_BYTES`, ~26x the
   0.0.13 list's 162 KB): a larger answer, `BNGE_MT_BINDINGS` file, copy on disk or run snapshot is a failed read

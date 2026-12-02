@@ -601,7 +601,8 @@ class ArchivesOfTest(unittest.TestCase):
             args = ["--release", "0.0.13", "--source", str(source), "--out", root]
             for bad in (item(18, 25, 31), dict(item(18, 25, 16), name="6-64-0.pmtiles")):
                 body = json.dumps({"version": "0.0.13", "items": good + [bad]}).encode()
-                self.assertEqual(len(mtarchive.archives_of(json.loads(body))), len(good), "archives_of takes it")
+                # (archives_of leaves it out too: the same rule, mtarchive.z6_tile / DEPTH_MAX; Codex r205o P2-1)
+                self.assertEqual(len(mtarchive.archives_of(json.loads(body))), len(good) - 1, "planet left out")
                 with self.assertRaises(ValueError):
                     demmod.read_file_list(body, "0.0.13")
                 source.write_bytes(body)
@@ -626,8 +627,13 @@ class ArchivesOfTest(unittest.TestCase):
         # (Codex r205l P2-2: the same class in the file list: no OverflowError, no float, no trailing line break)
         it = doc["items"][1]
         for bad in ({"size": 7.5}, {"size": True}, {"size": "7"}, {"max_zoom": 16.0}, {"min_zoom": "13"},
-                    {"md5sum": "a" * 32 + "\n"}, {"name": "6-18-24.pmtiles\n"}):
+                    {"md5sum": "a" * 32 + "\n"}, {"name": "6-18-24.pmtiles\n"},
+                    # (Codex r205o P2-1: a tile or a depth the list's own check refuses, dem.check_coverage_items)
+                    {"name": "6-64-0.pmtiles"}, {"name": "6-0-64.pmtiles"}, {"name": "6-000000001-2.pmtiles"},
+                    {"name": "6-\uff11-2.pmtiles"}, {"max_zoom": 31}):
             self.assertEqual(mtarchive.archives_of({"items": [dict(it, **bad)]}), {}, bad)
+        self.assertEqual(mtarchive.archives_of({"items": [dict(it, name="6-63-0.pmtiles", max_zoom=30)]}),
+                         {(63, 0): {"name": "6-63-0.pmtiles", "md5": "a" * 32, "size": 7, "max_zoom": 30}})
         raw = json.dumps({"items": [dict(it, size="S")]}).replace('"S"', "1e999")
         self.assertEqual(mtarchive.archives_of(json.loads(raw)), {})
 
@@ -677,9 +683,41 @@ class ArchivesOfTest(unittest.TestCase):
             mtarchive.bindings_of("[" * 200000)
         self.assertEqual(mtarchive.bindings_of(json.dumps({"format": 1, "archives": {"6-18-24.pmtiles": ok}})),
                          {"6-18-24.pmtiles": ok})
+        # (Codex r205o P2-1: an archive name no list the client accepts can hold, 6-64-0 (zoom-6 tiles are under 64):
+        # no valid entry, so a binding of it alone is NoValidEntry (the older copy kept), never a binding of it)
+        for name in ("6-64-0.pmtiles", "6-0-64.pmtiles", "6-99999999-0.pmtiles", "6-000000001-2.pmtiles",
+                     "6-18-24.pmtiles\n", "7-18-24.pmtiles", "6--1-2.pmtiles", "6-1-2.pmtile"):
+            with self.assertRaises(mtarchive.NoValidEntry, msg=name):
+                mtarchive.bindings_of(json.dumps({"format": 1, "archives": {name: ok}}))
+            self.assertEqual(mtarchive.bindings_of(json.dumps({"format": 1, "archives": {
+                name: ok, "6-63-63.pmtiles": ok}})), {"6-63-63.pmtiles": ok}, name)
         with self.assertRaises(mtarchive.NoValidEntry):     # (nonempty, nothing valid: no withdrawal; Codex r205k)
             mtarchive.bindings_of(json.dumps(dict(doc, archives={k: v for k, v in doc["archives"].items()
                                                                  if k != "6-18-24.pmtiles"})))
+
+    def test_binding_names_follow_the_lists_tile_rule(self):
+        """Codex r205o P2-1: one rule (mtarchive.z6_coord) for the tiles a file list may name (dem.check_coverage_items
+        refuses the list) and the archive names a binding may hold (bindings_of) or a list's archives_of takes."""
+        self.assertEqual(demmod.COVERAGE_ZOOM, mtarchive.COVERAGE_ZOOM)
+        self.assertEqual(demmod.COVERAGE_DEPTH_MAX, mtarchive.DEPTH_MAX)
+        ok = {"md5": "a" * 32, "size": 7, "mirrors": {SRC: '"e1"'}}
+        for x in ("0", "1", "63", "063", "00000063", "64", "000000063", "99", "1" * 9, "\u0661", "\uff11", "+1", ""):
+            name = f"6-{x}-5.pmtiles"
+            try:
+                demmod.check_coverage_items([{"name": name, "max_zoom": 16}])
+                listed = True
+            except ValueError:
+                listed = False
+            self.assertEqual(mtarchive.z6_coord(x), listed, x)
+            try:
+                bound = name in mtarchive.bindings_of(json.dumps({"format": 1, "archives": {name: ok}}))
+            except mtarchive.NoValidEntry:
+                bound = False
+            self.assertEqual(bound, listed, x)
+            arcs = mtarchive.archives_of({"items": [{"name": name, "md5sum": "a" * 32, "size": 7, "min_zoom": 13,
+                                                     "max_zoom": 16}]})
+            self.assertEqual(bool(arcs), listed, x)
+        self.assertFalse(mtarchive.z6_coord(5))
 
     @unittest.skipUnless(fast.AVAILABLE and getattr(fast._ef, "VERSION", 0) >= mtarchive.NATIVE, "earthfast 304")
     def test_ranges(self):

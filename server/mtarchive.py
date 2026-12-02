@@ -101,6 +101,26 @@ SNAPSHOT_TOUCH_S = 600.0
 BINDINGS_MAX_BYTES = 1 << 20
 LIST_MAX_BYTES = 4 << 20
 _NAME = re.compile(r"^6-([0-9]+)-([0-9]+)\.pmtiles\Z")     # (\Z, not $: no trailing line break; ASCII digits)
+TILE_DIGITS_MAX = 8             # a zoom-6 tile coordinate's digits at most (z6_coord)
+DEPTH_MAX = 30                  # a listed max_zoom past this (or under 0) is no zoom (dem.check_coverage_items)
+
+
+def z6_coord(v):
+    """Is v (a str) a zoom-6 tile coordinate the client takes: ASCII digits, 1 to TILE_DIGITS_MAX of them, under
+    2 ** COVERAGE_ZOOM. The one rule of the file list's check (dem.check_coverage_items: a list naming another is
+    refused whole) and of the archive names bindings_of and archives_of take (Codex r205o P2-1: a binding naming
+    6-64-0, which no list the client accepts can hold, was a valid entry). Pure."""
+    return (isinstance(v, str) and 0 < len(v) <= TILE_DIGITS_MAX and v.isascii() and v.isdigit()
+            and int(v) < (1 << COVERAGE_ZOOM))
+
+
+def z6_tile(name):
+    """(x, y) of a regional archive's name "6-<x>-<y>.pmtiles" (_NAME) whose coordinates are z6_coord, else None.
+    Pure."""
+    m = _NAME.match(name) if isinstance(name, str) else None
+    if m is None or not (z6_coord(m.group(1)) and z6_coord(m.group(2))):
+        return None
+    return int(m.group(1)), int(m.group(2))
 _MD5 = re.compile(r"^[0-9a-f]{32}\Z")
 # An ETag a copy can be bound by (Codex r205l P2-2, r205m P2-1): exactly one strong entity-tag, RFC 9110's
 # DQUOTE *etagc DQUOTE (etagc: %x21 / %x23-7E, visible ASCII but the double quote; obs-text left out), 128 characters
@@ -155,7 +175,7 @@ def bindings_of(body):
             md5, size, mirrors = e["md5"].lower(), _count(e["size"]), e["mirrors"]
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
-        if not _NAME.match(str(name)) or not _MD5.match(md5) or not isinstance(mirrors, dict):
+        if z6_tile(str(name)) is None or not _MD5.match(md5) or not isinstance(mirrors, dict):
             continue
         m = {h: t for h, t in mirrors.items() if h in HOSTS and strong_etag(t)}
         if m:
@@ -180,16 +200,16 @@ def archives_of(doc):
     for it in doc.get("items", ()) if isinstance(doc, dict) else ():
         try:
             name = str(it["name"])
-            m = _NAME.match(name)
+            xy = z6_tile(name)
             md5 = it["md5sum"].lower()
             size, minz, maxz = _count(it["size"]), it.get("min_zoom", MIN_ZOOM), it["max_zoom"]
             if type(minz) is not int or type(maxz) is not int:
                 raise ValueError("zoom not an integer")
         except (KeyError, TypeError, ValueError, AttributeError):
             continue
-        if m is None or not _MD5.match(md5) or minz != MIN_ZOOM or maxz < MIN_ZOOM:
+        if xy is None or not _MD5.match(md5) or minz != MIN_ZOOM or not MIN_ZOOM <= maxz <= DEPTH_MAX:
             continue
-        out[(int(m.group(1)), int(m.group(2)))] = {"name": name, "md5": md5, "size": size, "max_zoom": maxz}
+        out[xy] = {"name": name, "md5": md5, "size": size, "max_zoom": maxz}
     return out
 
 
