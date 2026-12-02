@@ -109,7 +109,7 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 687        # earthfast.roadsys_heights_reads / roadsys_heights (687: roadsys_end_digs, the pins' hand 0 where a low digs; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)
+HEIGHTS_KERNEL = 688        # earthfast.roadsys_heights_reads / roadsys_heights (687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
 SURFACE_KERNEL = 686        # earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9)
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
@@ -1262,20 +1262,10 @@ def chain_heights(store, comp, parts, ground_ll=None):
                   for k in keys]
         on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
         gu = np.where(on_deck, np.nan, gu)
-        # (687, tq240 S1: the abutment ground is the ground as built: where the road is the lower one of a floor near
-        # its deck's end the terrain is dug to the profile (pins_near: low * min(profile - plans, 0)), so the end's
-        # ground is the plans' less the same dig (square.rs dig_at, the same weight). Read undug, the end was lifted
-        # back onto a ground that the dig then took away)
-        epf = np.column_stack([np.asarray(v, np.float64) for v in frame.geodetic_to_enu(la, lo, 0.0)[:2]])
-        etan = []
-        for k in ks:
-            d = decks[keys.index(k)]
-            etan += [d[0] - d[1], d[-1] - d[-2]]
-        etan = np.asarray(etan, np.float64)
-        etan = etan / np.maximum(np.sqrt(etan[:, 0] * etan[:, 0] + etan[:, 1] * etan[:, 1]), 1e-9)[:, None]
-        dig = np.asarray(fast._ef.roadsys_end_digs(sqs, np.ascontiguousarray(epf), np.ascontiguousarray(etan)), np.float64)
-        zend0 = np.array([v for k in ks for v in (float(out[k][0]), float(out[k][-1]))], np.float64)
-        gu = gu + dig * np.minimum(zend0 - gu, 0.0)
+        # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
+        # floor's lower road there (square.rs dig_at, roadsys_end_digs); a partial dig brought whole decks 0.4-0.6 m
+        # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a
+        # level-aware on-deck test, APPROACH-GROUND-DESIGN.md S2)
         # (M5 round 8: the ends a short chain keeps at its profile's heights, their approaches ramped to them: KEEP_*)
         if KEEP_ON:
             gu, kept_ends = _keep_ends(store, sf, ks, parts_in, plist, ep, gu)
@@ -1489,7 +1479,8 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
         # smoothings fought everywhere, the buried and the bumps; raising the approaches to the profile's deck ends
         # buried the roads beside them and steepened their ramps)
         # (687, tq240 S1: hand is 0 wherever a low digs (square.rs pins: the dig is the low's own, dig_w), so a floor's
-        # lower road is dug also inside the reach of its own structure's end; chain_heights' end ground takes the same)
+        # lower road is dug also inside the reach of its own structure's end; 688: save round a deck end at a tunnel's
+        # mouth, where hand is that end's own weight (square.rs keep))
         d0 = z - t
         dz = (1.0 - hand) * low * np.minimum(d0, 0.0)
         if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:

@@ -8062,6 +8062,6 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 686: QP_FORMAT 9 (685's constant stayed 7): the face floors at matching points of the two roads (prof.rs
     // face_pairs: the lower road's point under the deck's, not its crossing station; a skewed crossing over a graded road).
     // And square.rs: the crossed faces' edges in SqStroke.floors (roadsys_floor_points: chain_heights' holds).
-    m.add("VERSION", 687)?;      // (687: roadsys_end_digs, tq240 S1)
+    m.add("VERSION", 688)?;      // (687: roadsys_end_digs, tq240 S1; 688: square.rs keep, SQ_FORMAT 3: a deck end at a tunnel's mouth keeps its ground)
     Ok(())
 }

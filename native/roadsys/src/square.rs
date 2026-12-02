@@ -25,7 +25,7 @@ use crate::prof;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-pub const SQ_FORMAT: u64 = 2;    // 2 (M3)
+pub const SQ_FORMAT: u64 = 3;    // 2 (M3); 3 (688, tq240): SqStroke.keep
 pub const SQUARE_M: f64 = 2000.0;
 pub const BAND_M: f64 = 250.0;
 pub const MARGIN_M: f64 = 850.0;
@@ -118,6 +118,7 @@ pub struct SqStroke {
     pub secs: Vec<(f64, f64, bool, bool, f64)>,   // Tier B sections: (s0, s1, free at s0, free at s1, fade length)
     pub anchors: Vec<f64>,                  // structure ends and floors (the shares' anchors)
     pub hand: Vec<f64>,                     // (M3) where the profile owns the ground: structure ends, floors it is the upper road of
+    pub keep: Vec<f64>,                     // (688) those of its hand stations that are deck ends at a tunnel's mouth
     pub lows: Vec<f64>,                     // (M3) floors it is the lower road of (the ground there only dug)
     pub hand_m: f64,                        // (M3) m from those over which the ground goes back to the plans' own
     pub floors: Vec<f64>,                   // (M3) stations of the floors it is the upper road of (chain_heights' holds)
@@ -157,12 +158,20 @@ impl SqStroke {
         let d = self.lows.iter().fold(f64::INFINITY, |m, &x| m.min(absf(s - x)));
         if d.is_finite() { smooth(1.0 - d / self.hand_m.max(1.0)) } else { 0.0 }
     }
+    /// (688) 1 at a deck end that adjoins a tunnel's mouth (keep), falling to 0 over hand_m.
+    fn keep_w(&self, s: f64) -> f64 {
+        let d = self.keep.iter().fold(f64::INFINITY, |m, &x| m.min(absf(s - x)));
+        if d.is_finite() { smooth(1.0 - d / self.hand_m.max(1.0)) } else { 0.0 }
+    }
     /// (687, tq240 S1) The part of (the profile's height less the plans' ground, where below it) the built ground takes
     /// at station s: the low's own weight, whatever else is near. A floor's lower road is built at the height the floor
     /// was solved against; before, a low inside the reach of the stroke's own structure end or upper floor (hand) was
     /// not dug, and the decks over it came down onto a road that stayed up (a ramp 2 m over its profile under two
     /// motorway decks, 30 m past its own deck's end).
-    pub fn dig_w(&self, s: f64) -> f64 { self.low_w(s) }
+    /// (688) Save round a deck end at a tunnel's mouth (keep): the plans' ground there is the hillside the portal is cut
+    /// into, kept as before 687. 687 dug a ramp's ground beside a bridge-to-tunnel joint 4.8 m into the portal's face
+    /// (the cover over the tube's first metres gone: steps, envelope and buried cells round the mouth).
+    pub fn dig_w(&self, s: f64) -> f64 { (1.0 - self.keep_w(s)) * self.low_w(s) }
     /// (station, offset) of q on the kept knots' polyline (nearest; ties the first) and the tangent there.
     fn project(&self, q: P2) -> (f64, f64, P2) {
         let mut best = (f64::INFINITY, 0.0, [1.0, 0.0]);
@@ -359,6 +368,8 @@ impl Square {
             for a in &st.anchors { f(&mut b, *a); }
             u(&mut b, st.hand.len() as u64);
             for a in &st.hand { f(&mut b, *a); }
+            u(&mut b, st.keep.len() as u64);
+            for a in &st.keep { f(&mut b, *a); }
             u(&mut b, st.lows.len() as u64);
             for a in &st.lows { f(&mut b, *a); }
             f(&mut b, st.hand_m);
@@ -439,6 +450,9 @@ impl Square {
             let n = rd(&mut pos)? as usize;
             if n > 100_000_000 { return Err("roadsys square: size".into()); }
             for _ in 0..n { st.hand.push(fl(&mut pos)?); }
+            let n = rd(&mut pos)? as usize;
+            if n > 100_000_000 { return Err("roadsys square: size".into()); }
+            for _ in 0..n { st.keep.push(fl(&mut pos)?); }
             let n = rd(&mut pos)? as usize;
             if n > 100_000_000 { return Err("roadsys square: size".into()); }
             for _ in 0..n { st.lows.push(fl(&mut pos)?); }
@@ -665,7 +679,17 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         ss.anchors.sort_by(|a, b| a.partial_cmp(b).unwrap());
         // (M3) the ground the profile owns: round its structures' ends and the floors it is the upper road of; round
         // the floors it is the lower road of only its digs; elsewhere the plans' own (pins, pins_near)
+        // (688) a deck end at a tunnel's mouth (keep): a tunnel of its own ending within SUP_TOL_M of it, or, at its
+        // stroke's end, of a stroke ending at that node (a bridge straight into a tunnel, a ramp joining them there)
+        let node_tun = |node: usize| ends[node].iter().any(|&o| {
+            let so = &net.strokes[o];
+            let e = if so.n0 == node { 0.0 } else { so.len() };
+            so.sup.iter().any(|u| u.kind == SUP_TUNNEL && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M)
+        });
+        let at_mouth = |x: f64| st.sup.iter().any(|u| u.kind == SUP_TUNNEL && x >= u.s0 - SUP_TOL_M && x <= u.s1 + SUP_TOL_M)
+            || (x <= SUP_TOL_M && node_tun(st.n0)) || (x >= len - SUP_TOL_M && node_tun(st.n1));
         for u in &st.sup { if u.kind == SUP_STRUCT { ss.hand.push(u.s0); ss.hand.push(u.s1); } }
+        for u in &st.sup { if u.kind == SUP_STRUCT { for x in [u.s0, u.s1] { if at_mouth(x) { ss.keep.push(x); } } } }
         // (and its ends at a node where another stroke's structure ends: the deck end it hands over to)
         for (start, node) in [(true, st.n0), (false, st.n1)] {
             let deck_there = ends[node].iter().any(|&o| o != si && {
@@ -673,7 +697,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
                 let e = if so.n0 == node { 0.0 } else { so.len() };
                 so.sup.iter().any(|u| u.kind == SUP_STRUCT && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M)
             });
-            if deck_there { ss.hand.push(if start { 0.0 } else { len }); }
+            if deck_there { let x = if start { 0.0 } else { len }; ss.hand.push(x); if at_mouth(x) { ss.keep.push(x); } }
         }
         for c in &net.crossings {
             let (sa_, sb_) = (if c.a == si { Some(c.sa) } else { None }, if c.b == si { Some(c.sb) } else { None });
@@ -694,6 +718,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         for r in net.rail_floors.iter().filter(|r| r.si == si) { ss.hand.push(r.s); ss.floors.push(r.s); }
         ss.floors.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.hand.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        ss.keep.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.lows.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.hand_m = clampf(0.5 * reach, HAND_MIN_M, HAND_MAX_M);
         if opts.tunnels && st.sup.iter().any(|u| u.kind == SUP_TUNNEL) {
@@ -920,9 +945,9 @@ pub fn pins(sqr: &Square) -> Vec<PinRaw> {
                                                                wf: Vec::new(), dbase: Vec::new(), hand_m: st.hand_m,
                                                                tuns: if !sqr.tunnels { Vec::new() } else { tunnels.iter().map(|&(a, b)| PinTun { feat: st.feature_at(0.5 * (a + b)).unwrap_or("").to_string(), dist: f64::INFINITY, p: [0.0, 0.0], dt: Vec::new(), dm: Vec::new() }).collect() } });
                     // (687, tq240 S1: the kept ground's weight is 0 wherever a low digs, so pins_near's
-                    // (1 - hand) * low is dig_w: the dig is the low's own)
+                    // (1 - hand) * low is dig_w: the dig is the low's own; 688: but a deck end's at a tunnel's mouth, keep_w)
                     let lw = low_w(s);
-                    c.hand.push(if lw > 0.0 { 0.0 } else { hand_w(s) });
+                    c.hand.push(if lw > 0.0 { st.keep_w(s) } else { hand_w(s) });
                     c.low.push(lw);
                     // (each tunnel range on the stroke: its distances, and the line's nearest end of it, first of the nearest
                     // in station order; with the record only)
@@ -1158,6 +1183,40 @@ mod tests {
         // (the street over which the ramp is the upper road: its own low, as ever)
         assert!(sq.dig_at([940.0, 1000.0], Some([0.0, 1.0])) > 0.99);
         assert_eq!(sq.dig_at([400.0, 400.0], None), 0.0);
+    }
+
+    /// (688, tq240) A deck end at a tunnel's mouth keeps the plans' ground round it (keep) even where a low digs: there
+    /// the plans' ground is the hillside the portal is cut into. 687 gave every low the dig inside a deck end's reach:
+    /// a ramp beside a bridge-to-tunnel joint was dug 4.8 m into the portal's face. Here the ramp r runs on the ground
+    /// under the motorway m's deck (station 470), over a short deck (480 - 492) and straight into a tunnel: the dig at
+    /// 470 is (1 - keep) * low; the deck end not at a mouth (480) gives no keep.
+    #[test]
+    fn a_deck_end_at_a_tunnels_mouth_keeps_the_ground_a_low_beside_it_would_dig() {
+        let mut r = seg("r|0", &[[400.0, 1000.0], [1600.0, 1000.0]], 4, 1, 60.0, &[], Some((0.4, 0.41)));
+        r.tunnel = vec![(0.41, 0.6)];
+        r.level = vec![(0.4, 0.41, 1.0), (0.41, 0.6, -1.0)];
+        let mut m = seg("m|0", &[[870.0, 400.0], [870.0, 1600.0]], 1, 1, 100.0, &[], Some((0.45, 0.55)));
+        m.cls_s = "motorway".into();
+        let p = Place { segs: vec![r, m], ..Default::default() };
+        prof::store_clear();
+        let sq = solve(&p, (0, 0), &|q: &[P2]| vec![50.0; q.len()], Opts::default());
+        let st = sq.strokes.iter().find(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
+        assert!(st.lows.iter().any(|&x| absf(x - 470.0) < 0.5), "lows {:?}", st.lows);
+        assert!(st.keep.iter().any(|&x| absf(x - 492.0) < 0.5) && !st.keep.iter().any(|&x| absf(x - 480.0) < 0.5), "keep {:?} hand {:?}", st.keep, st.hand);
+        assert!(st.keep_w(470.0) > 0.05, "keep_w {} (hand_m {})", st.keep_w(470.0), st.hand_m);
+        let line = pins(&sq).into_iter().find(|l| l.feat == "r" && l.pts.iter().any(|q| absf(q[0] - 870.0) < 1.5))
+            .expect("the ramp's ground under the motorway");
+        let mut seen = 0;
+        for (i, q) in line.pts.iter().enumerate() {
+            let x = q[0] - 400.0;
+            assert!(absf((1.0 - line.hand[i]) * line.low[i] - st.dig_w(x)) < 1e-9, "station {}", x);
+            if line.low[i] > 0.0 { assert!(absf(line.hand[i] - st.keep_w(x)) < 1e-9, "station {}: hand {} keep {}", x, line.hand[i], st.keep_w(x)); }
+            if absf(x - 470.0) < 1.5 { seen += 1; assert!(line.hand[i] > 0.05 && st.dig_w(x) < line.low[i] - 0.05, "station {}: hand {} low {}", x, line.hand[i], line.low[i]); }
+        }
+        assert!(seen > 0);
+        // (the square's bytes carry keep)
+        let back = Square::from_bytes(&sq.to_bytes()).unwrap();
+        assert_eq!(back.strokes.iter().map(|x| x.keep.clone()).collect::<Vec<_>>(), sq.strokes.iter().map(|x| x.keep.clone()).collect::<Vec<_>>());
     }
 
     /// (T1, 631) With the tunnel record a street on the ground over a tunnel holds a floor; a deck over it does not (a
