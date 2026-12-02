@@ -131,8 +131,8 @@ class _Rows:
 def program(chains, couplings, why):
     """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n), x = [z (n), p, q
     (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at each
-    curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|)]; groups one per A_ub
-    row. Each |.| of a sample is two parts of one equality row, not a column over two rows: the dual simplex's basis is
+    curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|), e (a "near"
+    coupling's metres past its value: the junctions' ground, problem.shared)]; groups one per A_ub row. Each |.| of a sample is two parts of one equality row, not a column over two rows: the dual simplex's basis is
     a row each, and Yokohama's block of 4,142 members took 25.4 s on 330,912 rows with them as two rows each, 3.3 s on
     126,816 and 85,281 equalities as parts (#216). The same cost: the least sum of two parts is the |.|."""
     off, ab = _flat(chains, couplings)
@@ -167,10 +167,12 @@ def program(chains, couplings, why):
     P0, Q0 = n, n + m
     VP0, VQ0 = n + 2 * m, n + 2 * m + kv
     F0 = n + 2 * m + 2 * kv
-    ncol = F0 + len(free)
-    rows, eqs = _Rows(), _Rows()
     eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
     ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
+    near = [k for k, c in enumerate(couplings) if c[4] == "near"]
+    E0 = F0 + len(free)
+    ncol = E0 + len(near)
+    rows, eqs = _Rows(), _Rows()
     if eq:
         e = np.asarray(eq)
         eqs.add([ab[e, 0], ab[e, 1]], [1.0, -1.0], [float(couplings[k][5]) for k in eq], ("join",))
@@ -199,11 +201,22 @@ def program(chains, couplings, why):
     if ge:
         g = np.asarray(ge)
         rows.add([ab[g, 1], ab[g, 0]], [1.0, -1.0], [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
+    if near:
+        # (|z_a - ((1 - t) z_j + t z_j+1)| - e <= its value, e >= 0 costing its weight: no row of it can contradict)
+        g = np.asarray(near)
+        tt = np.array([float(couplings[k][7]) for k in near])
+        j0 = ab[g, 1]
+        j1 = j0 + (tt > 0)
+        E = E0 + np.arange(len(near))
+        allow = np.array([float(couplings[k][5]) for k in near])
+        rows.add([ab[g, 0], j0, j1, E], [1.0, -(1.0 - tt), -tt, -1.0], allow, ("earth",))
+        rows.add([ab[g, 0], j0, j1, E], [-1.0, 1.0 - tt, tt, -1.0], allow, ("earth",))
     A, b = rows.matrix(ncol)
     A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
     tie = TIE * unit * (a_ds + b_ds) / 2.0
-    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit)]
+    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit),
+              [float(couplings[k][6]) for k in near]]
     bounds = [(None, None)] * n + [(0.0, None)] * (ncol - n)
     return c, A, b, A_eq, b_eq, bounds, rows.g, n
 
@@ -474,7 +487,9 @@ def block_of(problem, samples, c0, c1, reach, path_of=None):
         fa, fb = samples.off[c[0]] + c[1] % n_a, samples.off[c[2]] + c[3] % n_b
         if run_of[fa] < 0 or run_of[fb] < 0:
             continue
-        cps.append((int(run_of[fa]), int(pos_in[fa]), int(run_of[fb]), int(pos_in[fb])) + tuple(c[4:6]))
+        if c[4] == "near" and c[7] > 0 and (fb + 1 >= len(run_of) or run_of[fb + 1] != run_of[fb]):
+            continue                    # (its other side's two samples are one run's)
+        cps.append((int(run_of[fa]), int(pos_in[fa]), int(run_of[fb]), int(pos_in[fb])) + tuple(c[4:]))
         why.append(w)
     return Block((np.asarray(c0, np.float64), np.asarray(c1, np.float64)), runs, cps, why, np.concatenate(idx))
 

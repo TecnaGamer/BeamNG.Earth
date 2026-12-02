@@ -40,6 +40,7 @@ class Samples:
     joins: list
     crossings: list
     volumes: list = field(default_factory=list)
+    shared: list = field(default_factory=list)      # (shared_ground: the junctions' ground)
 
     def of(self, p):
         """slice of path p's samples in the flat arrays."""
@@ -151,7 +152,75 @@ def sample(network, layers=()):
                  cat(mems, 0).astype(np.int64), joins, crossings)
     from . import layers as _layers
     sm.volumes = volumes(network, sm, _layers.Reach(network))
+    sm.shared = shared_ground(network, sm)
     return sm
+
+
+def _foot(sm, pid, a, b):
+    """(j, t, d) of each sample a on the line of sample b's path by b: the foot of a on it lies between that path's
+    samples j and j + 1 (flat indices) at t of the way (0..1), d m from a."""
+    q = sm.xy[a]
+    j = b.astype(np.int64).copy()
+    t = np.zeros(len(a))
+    d = np.hypot(*(q - sm.xy[b]).T)
+    for j0, j1 in ((b - 1, b), (b, b + 1)):
+        ok = (j0 >= sm.off[pid[b]]) & (j1 < sm.off[pid[b] + 1])
+        u = sm.xy[np.where(ok, j0, b)]
+        ab = sm.xy[np.where(ok, j1, b)] - u
+        tt = np.clip(np.einsum("ij,ij->i", q - u, ab) / np.maximum(np.einsum("ij,ij->i", ab, ab), 1e-12), 0.0, 1.0)
+        dd = np.hypot(*(u + tt[:, None] * ab - q).T)
+        better = ok & (dd < d - 1e-9)
+        j, t, d = np.where(better, j0, j), np.where(better, tt, t), np.where(better, dd, d)
+    return j, t, d
+
+
+def shared_ground(network, sm):
+    """[(path a, sample a, path b, sample j, t, d, stretch)]: the junctions' ground (#230, the user: "road leading to
+    junctions should not be fixed separatedly we should expand junction ground road grading, up to a distance variable
+    depending on grade and movement on the ground connection node").
+
+    Two roads the map joins leave their node side by side: for as long as their travel lanes overlap (their lines
+    nearer than their two lanes' half widths, Member.lane), the two are on one pavement, which holds one height at a
+    place. Each sample of one there (a), with the other's line where it is nearest: between that path's samples j and
+    j + 1 at t of the way, d m from a. By their lanes and not by the widths they are built to (Member.half, core): a
+    slip road's graded core is 16 m wide at Boston's Storrow Drive for 2.4 m of lanes, and the trunk at the foot of
+    its 3.8 m bank, 12 to 16 m from its line for 200 m, was held to it, the bridges it climbs to 0.6 g steeper.
+    Only on the stretch of the two paths' overlap that runs into a join of the two (_stretches, _merging: its number
+    is the row's last): two roads merely passing near each other are not one junction. And on the ground all the way
+    into that join, the node on the ground too: the ground past a deck or a tunnel is not its node's (two decks
+    meeting at one node at Prague, their ground approaches side by side 35 m before it, were held to each other at
+    their abutments). Which of them hold (not where one passes over the other) is the problem's (problem.pose)."""
+    from scipy.spatial import cKDTree
+    if len(sm.s) < 2 or not sm.joins:
+        return []
+    pid = np.repeat(np.arange(len(sm.h)), np.diff(sm.off))
+    lane = np.array([float(m.lane) for m in network.members])[sm.member]
+    ground = np.array([m.kind == "ground" for m in network.members])[sm.member]
+    pr = cKDTree(sm.xy).query_pairs(2.0 * float(lane.max()) + float(sm.h.max()), output_type="ndarray")
+    if not len(pr):
+        return []
+    pr = np.r_[pr, pr[:, ::-1]]
+    a, b = pr[:, 0], pr[:, 1]
+    ok = (pid[a] != pid[b]) & ground[a] & ground[b]
+    a, b = a[ok], b[ok]
+    ok = _to_line(sm, pid, a, b) < lane[a] + lane[b]
+    a, b = a[ok], b[ok]
+    if not len(a):
+        return []
+    stretch = _stretches(sm, pid, a, b)
+    into = _merging(sm, a, b, stretch)
+    ok = np.isin(stretch, np.fromiter(into, np.int64, len(into)))
+    a, b, stretch = a[ok], b[ok], stretch[ok]
+    if not len(a):
+        return []
+    j, t, d = _foot(sm, pid, a, b)
+    # (one row per sample and other path: its nearest place on that path's line)
+    o = np.lexsort((np.hypot(*(sm.xy[a] - sm.xy[b]).T), d, pid[b], a))
+    a, b, j, t, d, stretch = a[o], b[o], j[o], t[o], d[o], stretch[o]
+    first = np.r_[True, (a[1:] != a[:-1]) | (pid[b][1:] != pid[b][:-1])]
+    return [(int(pid[x]), int(x - sm.off[pid[x]]), int(pid[y]), int(jj - sm.off[pid[y]]), float(tt), float(dd), int(c))
+            for x, y, jj, tt, dd, c in zip(a[first].tolist(), b[first].tolist(), j[first].tolist(), t[first].tolist(),
+                                           d[first].tolist(), stretch[first].tolist())]
 
 
 def _to_line(sm, pid, a, b):
