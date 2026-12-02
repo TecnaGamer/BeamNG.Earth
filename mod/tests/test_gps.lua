@@ -443,13 +443,20 @@ end
 -- tq250: a stop picked off the road (in a field beside it) is passed where the planned route comes nearest it: OSRM
 -- snaps the route to the road, and 40 m from the clicked spot was never reached, so the destination never arrived
 do
-  local la, lo, d = G.nearestOnRoute({ { 0, 0 }, { 2, 0 } }, 1, 0.002)
-  T.check(la and math.abs(la - 1) < 1e-9 and math.abs(lo) < 1e-9 and math.abs(d - 222.6) < 1, 'nearest on a segment')
-  la, lo = G.nearestOnRoute({ { 0, 0 }, { 1, 0 }, { 1, 1 } }, 2, 0.5)
-  T.check(math.abs(la - 1) < 1e-9 and math.abs(lo - 0.5) < 1e-9, 'the nearest of several segments')
-  la, lo = G.nearestOnRoute({ { 0, 0 }, { 1, 0 } }, -1, 0)
-  T.check(la == 0 and lo == 0, 'past the end: the end')
-  T.check(G.nearestOnRoute({ { 0, 0 } }, 1, 1) == nil and G.nearestOnRoute(nil, 1, 1) == nil, 'no line: none')
+  local m = G.viaMarks({ { 0, 0 }, { 2, 0 } }, nil, { { lat = 1, lon = 0.002 } })
+  T.check(m[1] and m[1].i == 1 and math.abs(m[1].t - 0.5) < 1e-9, 'no legs: the nearest point of the line')
+  m = G.viaMarks({ { 0, 0 }, { 1, 0 }, { 1, 1 } }, nil, { { lat = 2, lon = 0.5 } })
+  T.check(m[1] and m[1].i == 2 and math.abs(m[1].t - 0.5) < 1e-9, 'the nearest of several segments')
+  m = G.viaMarks({ { 0, 0 }, { 1, 0 } }, nil, { { lat = -1, lon = 0 } })
+  T.check(m[1] and m[1].i == 1 and m[1].t == 0, 'before the start: the start')
+  T.check(next(G.viaMarks({ { 0, 0 } }, nil, { { lat = 1, lon = 1 } })) == nil and next(G.viaMarks(nil, nil, {})) == nil,
+    'no line: none')
+  -- out and back on one road (lat 0 -> 2 -> 0), a stop at lat 1: the legs say it is on the way back
+  m = G.viaMarks({ { 0, 0 }, { 2, 0 }, { 0, 0 } }, { { 3, 0 }, { 1, 0 } }, { { lat = 1, lon = 0 } })
+  T.check(m[1] and m[1].i == 2 and math.abs(m[1].t - 0.5) < 1e-6, 'legs: the way back, not the nearer pass out')
+  -- marks never go back; a stop passed while the plan came leaves its leg in front (the last #stops + 1 legs count)
+  m = G.viaMarks({ { 0, 0 }, { 2, 0 }, { 0, 0 } }, { { 1, 0 }, { 2, 0 }, { 1, 0 } }, { { lat = 1, lon = 0 } })
+  T.check(m[1] and m[1].i == 2 and math.abs(m[1].t - 0.5) < 1e-6, 'an extra leg in front: the later legs used')
 
   local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
   local check = G.CHECK_S
@@ -469,6 +476,65 @@ do
   T.check(G.status().waypoints == nil, 'passed on the road beside it (200 m from the clicked spot)')
   G.clear()
   G.CHECK_S = check
+  beamngEarth_core, getPlayerVehicle = savedCore, savedGet
+end
+-- tq255 (Codex r250a P1): a stop is passed where the car crosses the router's leg boundary along the route, not when it
+-- happens to be sampled inside a 40 m circle round the clicked spot; an earlier leg passing near the stop does not
+-- count; a stop jumped over (teleport) is routed back to.
+do
+  local K = 111320          -- (a true-scale anchor at the equator: metres)
+  local function ll(x, y) return { y / K, x / K } end
+  local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
+  local check, reroute = G.CHECK_S, G.REROUTE_S
+  G.CHECK_S, G.REROUTE_S = 0, 0
+  local answer, sent = nil, 0
+  beamngEarth_core = { requestRoute = function() sent = sent + 1 return true end,
+    takeRoute = function() local r = answer; answer = nil return r end }
+  getPlayerVehicle = function() return nil end
+  local anchor = { geodeticToEnu = function(_, lat, lon) return lon * K, lat * K, 0 end }
+  local function at(x, y) G.update(anchor, { x = x, y = y, lat = y / K, lon = x / K }) end
+  local function plan(stops, points, legs)
+    G.clear()
+    T.check(G.setRoute(stops), 'route set')
+    at(0, 0)
+    answer = { points = points, dist = 1, dur = 100, legs = legs }
+    at(0, 0)
+  end
+  -- 39 m beside a straight road: the car is checked at 990 m and 1010 m, never inside the circle (an 18 m chord)
+  local sx, sy = 39, 1000
+  plan({ { lat = sy / K, lon = sx / K, name = 'Field' }, { lat = 2000 / K, lon = 0, name = 'End' } },
+    { ll(0, 0), ll(0, 2000) }, { { 1000, 50 }, { 1000, 50 } })
+  T.check(G.route() and #G.status().waypoints == 1, '39 m: planned, the stop ahead')
+  for y = 10, 1010, 20 do at(0, y) end
+  T.check(G.status() and G.status().waypoints == nil, '39 m beside the road: passed where the leg ends')
+  at(0, 2000)
+  T.check(G.status() == nil, '39 m beside the road: the destination then arrives')
+  -- a loop: out north on x = 0, back south on x = 10 to the stop (10, 1000), on to the end (10, 0). Driving north
+  -- the car passes 10 m from the stop on leg 1; it is that leg 2 reaches it.
+  plan({ { lat = 1000 / K, lon = 10 / K, name = 'Back' }, { lat = 0, lon = 10 / K, name = 'End' } },
+    { ll(0, 0), ll(0, 2000), ll(10, 2000), ll(10, 1000), ll(10, 0) }, { { 3010, 150 }, { 1000, 50 } })
+  for y = 100, 1500, 100 do at(0, y) end
+  T.check(G.status() and #(G.status().waypoints or {}) == 1, 'loop: passing near the stop on leg 1 does not pass it')
+  at(0, 2000) at(10, 2000)
+  for y = 1900, 1100, -100 do at(10, y) end
+  T.check(#(G.status().waypoints or {}) == 1, 'loop: still ahead on leg 2 before it')
+  at(10, 1000)
+  T.check(G.status() and G.status().waypoints == nil, 'loop: passed on leg 2')
+  for y = 900, 0, -100 do at(10, y) end
+  T.check(G.status() == nil, 'loop: then arrived')
+  -- a long road (vertices every 2 m): a teleport from 10 m to 1600 m jumps over the stop at 1000 m; it is not passed,
+  -- and the GPS plans again (through it)
+  local pts = {}
+  for k = 0, 1000 do pts[#pts + 1] = ll(0, 2 * k) end
+  plan({ { lat = sy / K, lon = sx / K, name = 'Field' }, { lat = 2000 / K, lon = 0, name = 'End' } }, pts,
+    { { 1000, 50 }, { 1000, 50 } })
+  at(0, 10)
+  local before = sent
+  at(0, 1600)
+  T.check(#(G.status().waypoints or {}) == 1, 'teleported over the stop: not passed')
+  T.check(sent == before + 1, 'teleported over the stop: planned again')
+  G.clear()
+  G.CHECK_S, G.REROUTE_S = check, reroute
   beamngEarth_core, getPlayerVehicle = savedCore, savedGet
 end
 -- Maneuvers follow the accepted plan, survive a failed replan and disappear with a new destination.
