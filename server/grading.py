@@ -7746,8 +7746,14 @@ def lane_surface(px, py, pack, lift=0.0):
     """(surface (n,), share (n,)) of the roads at the points, or None (#154: the solve is the decision, the build only
     realises it). Under a road plan's carriageway (road_half each side) the ground is its solved line, tilted by its
     bank, plus lift: share 1. Over its shoulder (to its core's half width, round past its ends as the grading's core)
-    the share falls to 0, the grading round it taking over. A covered tube's section (PLAN_TUNNEL) and what is no road
-    (a railway's bed) hold nothing.
+    the share falls to 0, the grading round it taking over. What is no road (a railway's bed) holds nothing. A tunnel's
+    section in the open (PLAN_TUNNEL, PLAN_OPEN_TUNNEL: a trench, drawn on the ground as any road, roads._tunnel_chunks)
+    is a carriageway on the ground and holds its floor: left out, the floor of Paris's Voie AX at its trench's mouth
+    under the Porte Maillot was the ground of the ramp forking from it, 10 cm under the floor at the portal (#229). A
+    trench's floor gives way to any other road there at another level, however deep in its core the point lies: the
+    streets on its cover keep their ground (held as any road, it was their ground metres down, a 7 to 14 m step on the
+    Porte Maillot's primaries, DC's Capitol Crossing and Vienna's Mooslacken). It holds beside its line only, not round
+    past its ends, where the portal, the deck or the road it goes on into hold the ground.
     Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
     its level (within LANE_UNDER_M): those the solve has not made one surface yet (#155), the surface going from one to
     the other across the overlap (each weighted by how deep in its core the point lies, so it is continuous at every
@@ -7769,7 +7775,8 @@ def lane_surface(px, py, pack, lift=0.0):
 def _lane_segments(pack, px, py):
     """The road segments of the pack near the points, as lane_surface reads them: (a, b, za, zb, h, rh, rid, ba, bb,
     ends (k, 2): where the grading ends the road's own ground on its left, then its right (Plan.cut's line; NaN: none),
-    links (k,): bit 1 a segment of the plan before it, bit 2 one after it (the pack's lk)), or None."""
+    links (k,): bit 1 a segment of the plan before it, bit 2 one after it (the pack's lk), trench (k,): a covered
+    tunnel's section in the open (PLAN_TUNNEL)), or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
     if not len(px) or not pack.n or not (np.isfinite(px) & np.isfinite(py)).any():
@@ -7779,13 +7786,14 @@ def _lane_segments(pack, px, py):
         return None
     a, b, za, zb, h, rh, rid, rk, _ab, cut, ba, bb, st, lk, _abd = got
     rk, st, rh, h = np.asarray(rk), np.asarray(st).astype(np.int64), np.asarray(rh, np.float64), np.asarray(h, np.float64)
-    use = (rk >= 0) & ((st & PLAN_TUNNEL) == 0) & np.isfinite(za) & np.isfinite(zb) & (rh > 0)
+    use = (rk >= 0) & np.isfinite(za) & np.isfinite(zb) & (rh > 0)
     if not use.any():
         return None
     return (np.asarray(a, np.float64)[use], np.asarray(b, np.float64)[use], np.asarray(za, np.float64)[use],
             np.asarray(zb, np.float64)[use], np.maximum(h[use], rh[use]), rh[use], np.asarray(rid)[use],
             np.nan_to_num(np.asarray(ba, np.float64)[use]), np.nan_to_num(np.asarray(bb, np.float64)[use]),
-            np.asarray(cut, np.float64)[use][:, [0, 3]], np.asarray(lk).astype(np.int64)[use])
+            np.asarray(cut, np.float64)[use][:, [0, 3]], np.asarray(lk).astype(np.int64)[use],
+            (st[use] & PLAN_TUNNEL) != 0)
 
 
 def _lane_pairs(px, py, a, b, reach):
@@ -7812,7 +7820,7 @@ def _lane_pick(px, py, segs, lift):
     """lane_surface's (surface, share) at the points from _lane_segments' segs."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
-    a, b, za, zb, h, rh, rid, ba, bb, ends, links = segs
+    a, b, za, zb, h, rh, rid, ba, bb, ends, links, trench = segs
     P, S = _lane_pairs(px, py, a, b, h)
     if not len(P):
         return None
@@ -7837,20 +7845,39 @@ def _lane_pick(px, py, segs, lift):
         return None
     beside = ((t >= 0.0) | ((links[S] & 1) > 0)) & ((t <= 1.0) | ((links[S] & 2) > 0))
     held = np.isfinite(line) & beside
-    P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held = (P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on],
-                                                       ln[on], hs[on], rs[on], held[on])
+    P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held, beside = (
+        P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on], ln[on], hs[on], rs[on], held[on], beside[on])
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S]) + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r, hs, rs, held = P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order]
+    P, z, d, S, r, hs, rs, held, beside = (P[order], z[order], d[order], S[order], r[order], hs[order], rs[order],
+                                           held[order], beside[order])
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
+    # (a trench's floor beside its line only, by its segment nearest the point, never round past its ends: it ends at
+    # a portal, at the deck its road comes off or at its road on the ground, each holding the ground past it. Past its
+    # end, its segment before the last (a segment after it, so "beside" on a bend's outside) held the points 6 m on:
+    # the floor's height there stood the ground 0.6 m over Casagranda's deck, #229)
+    first &= beside | ~trench[S]
     P, z, S, deep, hs, rs, held = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
                                    held[first])
     # (the level the point keeps: a road's whose line holds it, before the deepest core's: a road at another level
     # whose own line is missing there reached into the lanes of the road the line holds them for, #173)
     rank = deep + np.where(held, LANE_HELD, 0.0)
+    # (a trench's floor gives way to the other roads there at another level, whatever its depth: its floor is metres
+    # under the streets on its cover beside and over it, which keep their ground (one terrain holds one level; the tube
+    # and its walls are built round the floor). At its own level it is one of them, as any road: where a ramp forks
+    # from it the ground goes from one to the other, #229)
+    tr = trench[S]
+    if tr.any() and not tr.all():
+        other = np.full(len(px), -np.inf)
+        np.maximum.at(other, P[~tr], rank[~tr])
+        olevel = np.full(len(px), np.nan)
+        ow = ~tr & (rank >= other[P])
+        olevel[P[ow]] = z[ow]
+        stay = ~tr | ~np.isfinite(olevel[P]) | (np.abs(z - olevel[P]) <= LANE_UNDER_M)
+        P, z, S, deep, hs, rs, rank = P[stay], z[stay], S[stay], deep[stay], hs[stay], rs[stay], rank[stay]
     best = np.full(len(px), -np.inf)
     np.maximum.at(best, P, rank)
     win = rank >= best[P]
