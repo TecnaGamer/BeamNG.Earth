@@ -128,14 +128,48 @@ class UntypedTest(unittest.TestCase):
         self.assertEqual(C.classify(roofs), C.GABLED)
 
 
+HAS_LXML = importlib.util.find_spec("lxml") is not None
+HAS_PYPROJ = importlib.util.find_spec("pyproj") is not None
+
+
+class SphericalTM:
+    """A transverse Mercator grid on a sphere (Snyder, Map Projections - A Working Manual, USGS PP 1395, 1987, eqs.
+    8-1, 8-3 and their inverse 8-6, 8-7), central meridian lon0, UTM's scale and false easting: the builder's grid in
+    the tests without pyproj (CI, the server's venv). Its grid convergence is exactly atan(tan(lon - lon0) sin(lat))."""
+    R, K0, FE = 6371000.0, 0.9996, 500000.0
+
+    def __init__(self, lon0):
+        self.lon0 = lon0
+
+    def forward(self, lon, lat):
+        """(x, y) of lon, lat."""
+        phi, dl = math.radians(lat), math.radians(lon - self.lon0)
+        b = math.cos(phi) * math.sin(dl)
+        return (0.5 * self.R * self.K0 * math.log((1 + b) / (1 - b)) + self.FE,
+                self.R * self.K0 * math.atan2(math.tan(phi), math.cos(dl)))
+
+    def transform(self, x, y):
+        """(lon, lat) of grid x, y (the builder's to_wgs84)."""
+        xs = (np.asarray(x, np.float64) - self.FE) / (self.R * self.K0)
+        d = np.asarray(y, np.float64) / (self.R * self.K0)
+        return (self.lon0 + np.degrees(np.arctan2(np.sinh(xs), np.cos(d))),
+                np.degrees(np.arcsin(np.sin(d) / np.cosh(xs))))
+
+
+ZONE32 = SphericalTM(9.0)       # (EPSG:25832's central meridian)
+
+
+def gamma(lat, lon, lon0=9.0):
+    """The transverse Mercator grid convergence in degrees (Snyder 1987, ch. 8)."""
+    return math.degrees(math.atan(math.tan(math.radians(lon - lon0)) * math.sin(math.radians(lat))))
+
+
 class BuilderTest(unittest.TestCase):
+    """The builder's own functions; only reading a model needs lxml and only a real grid pyproj (each test that does
+    says so). The regressions of the reviews of PR #1577 run without either, in CI (2026-12-02)."""
+
     @classmethod
     def setUpClass(cls):
-        try:
-            import lxml  # noqa: F401
-            import pyproj  # noqa: F401
-        except ImportError:
-            raise unittest.SkipTest("the builder needs lxml and pyproj")
         s = importlib.util.spec_from_file_location("build_lod2_roofs", ROOT / "tools" / "build_lod2_roofs.py")
         cls.B = importlib.util.module_from_spec(s)
         s.loader.exec_module(cls.B)
@@ -155,6 +189,7 @@ class BuilderTest(unittest.TestCase):
                 f'<bldg:lod2MultiSurface><gml:MultiSurface>{polys}</gml:MultiSurface></bldg:lod2MultiSurface>'
                 f'</bldg:Building>')
 
+    @unittest.skipUnless(HAS_LXML, "reading a model needs lxml")
     def test_an_estonian_building_gets_its_shape_from_the_faces(self):
         from lxml import etree
         r = self.B.row(etree.fromstring(self.gml()), 3301, False)
@@ -165,12 +200,14 @@ class BuilderTest(unittest.TestCase):
         self.assertAlmostEqual(r["zt"] - r["zr"], 3.0, 2)
         self.assertEqual(r["ridge"], 90)                    # (the ridge runs east-west: along the 10 m side)
 
+    @unittest.skipUnless(HAS_LXML, "reading a model needs lxml")
     def test_foundations_and_ruins_are_left_out(self):
         from lxml import etree
         self.assertIsNone(self.B.row(etree.fromstring(self.gml("30")), 3301, False))
 
     def built(self, root, rows, dest):
-        """Shards built into dest from a state's rows [(x, y, roofType, height, ridge degrees or "")] in EPSG:25832."""
+        """Shards built into dest from a state's rows [(x, y, roofType, height, ridge degrees or "")] in EPSG:25832
+        (ZONE32 standing in for pyproj's)."""
         import csv, gzip, os
         os.makedirs(os.path.join(root, "out"), exist_ok=True)
         with gzip.open(os.path.join(root, "out", "XX.csv.gz"), "wt", newline="") as f:
@@ -178,10 +215,11 @@ class BuilderTest(unittest.TestCase):
             for x, y, code, h, az in rows:
                 w.writerow([x, y, 25832, 120.0, code, h, 300.0, 305.0, 308.0, az, 0])
         old, self.B.ROOT = self.B.ROOT, root
+        grid, self.B.to_wgs84 = self.B.to_wgs84, lambda epsg: ZONE32
         try:
             self.B.build(dest, ["XX"])
         finally:
-            self.B.ROOT = old
+            self.B.ROOT, self.B.to_wgs84 = old, grid
         return [os.path.join(dp, n) for dp, _, ns in os.walk(dest) for n in ns if n.endswith(".npz")]
 
     def test_the_shards_keep_each_roofs_ridge(self):
@@ -193,7 +231,7 @@ class BuilderTest(unittest.TestCase):
                 (500200.0, 5300000.0, "3100", 8.0, 179.6), (500300.0, 5300000.0, "1000", 6.0, 45.0),
                 (500400.0, 5300000.0, "5000", 6.0, 30.0)]
         with tempfile.TemporaryDirectory() as root:
-            shards = self.built(root, rows, os.path.join(root, "shards"))
+            shards = self.built(root, rows, os.path.join(root, "lod2", "r2"))
             self.assertEqual(len(shards), 1)
             with np.load(shards[0]) as z:
                 order = np.argsort(z["lon"])
@@ -223,9 +261,8 @@ class BuilderTest(unittest.TestCase):
         whose row has the azimuth of its longest level edge (85 degrees): the annex said the ridges disagree and the
         roof turned back along the footprint (the review of PR #1577, 2026-12-01). On zone 32's central meridian (9 E)
         grid and true north are one."""
-        from pyproj import Transformer
         lat, lon = 50.9, 9.0
-        x, y = Transformer.from_crs(4326, 25832, always_xy=True).transform(lon, lat)
+        x, y = ZONE32.forward(lon, lat)
         at, spec = self.planned([(x, y, "3100", 9.0, 0.0), (x, y + 2.0, "1000", 4.0, 85.0)], lat, lon)
         self.assertEqual(at["roof_ridge"], 0.0)
         self.assertTrue(spec.across)
@@ -235,24 +272,21 @@ class BuilderTest(unittest.TestCase):
         decision the grid convergence turns the roof (the review of PR #1577, 2026-12-01): at 48.6 N 13.0 E (Lower
         Bavaria, EPSG:25832, 4 degrees east of zone 32's meridian) gamma = atan(tan(4 deg) * sin(48.6 deg)) = 3.0
         degrees, so a grid bearing of 43 is 46 from true north: nearer east than north, across a north-south house.
-        Taken as 43 it ran along it. West of the meridian (Aachen, 50.8 N 6.1 E) the convergence is -2.2 degrees."""
-        from pyproj import Transformer
-        to_grid = Transformer.from_crs(4326, 25832, always_xy=True)
-
-        def gamma(lat, lon):
-            return math.degrees(math.atan(math.tan(math.radians(lon - 9.0)) * math.sin(math.radians(lat))))
+        Taken as 43 it ran along it. West of the meridian (Aachen, 50.8 N 6.1 E) the convergence is -2.2 degrees.
+        The grid is ZONE32 (a sphere's transverse Mercator, Snyder's formulas): no pyproj needed."""
         lat, lon = 48.6, 13.0
-        x, y = to_grid.transform(lon, lat)
+        x, y = ZONE32.forward(lon, lat)
         at, spec = self.planned([(x, y, "3100", 9.0, 43.0)], lat, lon, along_east=False)
         self.assertEqual(at["roof_ridge"], round(43.0 + gamma(lat, lon)))
         self.assertEqual(at["roof_ridge"], 46.0)
         self.assertTrue(spec.across)
         lat, lon = 50.8, 6.1
-        x, y = to_grid.transform(lon, lat)
+        x, y = ZONE32.forward(lon, lat)
         at, _ = self.planned([(x, y, "3100", 9.0, 48.0)], lat, lon)
         self.assertEqual(at["roof_ridge"], round(48.0 + gamma(lat, lon)))
         self.assertEqual(at["roof_ridge"], 46.0)
 
+    @unittest.skipUnless(HAS_PYPROJ, "a real grid needs pyproj")
     def test_the_convergence_of_every_sources_grid(self):
         """true_ridge measures the convergence for any grid: zero on a meridian of the grid, and the transverse
         Mercator formula's value in UTM 33N (Berlin) too; LV95 (2056, Bern its origin) about zero at its origin."""
