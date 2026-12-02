@@ -277,6 +277,24 @@ class GateLifecycleTest(unittest.TestCase):
         self.assertFalse(t.is_alive(), "the callback's shutdown waited for the _dispatch_lock its own thread held")
         self.assertIsInstance(fut.exception(timeout=0), RuntimeError)
 
+    def test_no_cancelled_jobs_callback_runs_under_the_gates_lock(self):
+        """Codex r248c P2: shutdown(cancel_futures=True) cancelled the held jobs under _gate_cv. A callback shutting
+        the pool down then waited for _dispatch_lock while the gate's thread held it waiting for _gate_cv. Every
+        callback runs with neither held (the lock order above RespawningPool); tasks_per_child's queue (_gen_cv) the
+        same."""
+        p, fut = self._held()
+        q = pools.RespawningPool("test", 1, mp_context=SPAWN, tasks_per_child=1)
+        self.addCleanup(q.shutdown, wait=False, cancel_futures=True)
+        q._gen_thread = object()            # (no queue thread: the job stays queued until shutdown)
+        gen = q._queue_gen(abs, (-1,), {})
+        seen = {}
+        fut.add_done_callback(lambda _f: seen.update(gate=p._gate_cv._is_owned(), dispatch=p._dispatch_lock.locked()))
+        gen.add_done_callback(lambda _f: seen.update(gen=q._gen_cv._is_owned()))
+        p.shutdown(wait=False, cancel_futures=True)
+        q.shutdown(wait=False, cancel_futures=True)
+        self.assertTrue(fut.cancelled() and gen.cancelled())
+        self.assertEqual(seen, {"gate": False, "dispatch": False, "gen": False})
+
     def test_the_gate_thread_ends_once_closed(self):
         p, fut = self._held()
         th = p._gate_thread

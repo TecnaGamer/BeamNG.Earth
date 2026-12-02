@@ -346,6 +346,8 @@ def _relay(inner, outer):
 #   4. Leaves, which take no other lock while held: _draining_lock (_draining, each entry's process list and pending
 #      flag; rotate decides and swaps under it, inside self._lock); _gate_cv (_held, _handed, _closing); _count_lock
 #      (inflight); _live_lock (_live); _low_cv, _gen_cv (their queues).
+# Callbacks: no Future is cancelled or given its result or exception by this module with 2 or a leaf held (a callback
+# may shut the pool down, which takes 2 and _gate_cv: _close_gate, shutdown, _dispatch_one; Codex r248b, r248c P2).
 # A burst's lifecycle: started under 1; stopped under 1 by _detach, which lists it in _draining (pending) before it
 # leaves extra; _drain (outside 1) hands its held jobs to its own executor and shuts it down; the entry is forgotten
 # once its processes have all ended. No executor is swapped beside a listed burst (rotate, under 3 then
@@ -571,10 +573,12 @@ class RespawningPool:
         now on, and a job the gate's thread was handing over is in the executor when this returns."""
         with self._gate_cv:
             self._closing = True
+            dropped = list(self._held) if cancel_futures else []
             if cancel_futures:
-                while self._held:
-                    self._held.popleft()[0].cancel()
+                self._held.clear()
             self._gate_cv.notify_all()
+        for job in dropped:             # (cancelled outside _gate_cv: a callback may shut the pool down, which takes
+            job[0].cancel()             # _dispatch_lock, held by a gate thread waiting for _gate_cv; Codex r248c P2)
         while self._dispatch_one(force=True):
             pass
         with self._dispatch_lock:
@@ -937,9 +941,12 @@ class RespawningPool:
         self._close_gate(cancel_futures)
         if self.tasks_per_child:            # (its own queue: cancelled, or handed over and finished first, as asked)
             with self._gen_cv:
+                dropped = list(self._gen) if cancel_futures else []
                 if cancel_futures:
-                    while self._gen:
-                        self._gen.popleft()[0].cancel()
+                    self._gen.clear()
+            for job in dropped:             # (outside _gen_cv, as _close_gate's: no callback under a leaf lock)
+                job[0].cancel()
+            with self._gen_cv:
                 while wait and (self._gen or self._gen_active):
                     self._gen_cv.wait(timeout=1.0)
         with self._lock:
