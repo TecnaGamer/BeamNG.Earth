@@ -230,6 +230,42 @@ class BuilderTest(unittest.TestCase):
         self.assertEqual(at["roof_ridge"], 0.0)
         self.assertTrue(spec.across)
 
+    def test_the_ridge_is_kept_from_true_north(self):
+        """A row's ridge is a bearing in the source's grid; the server reads it as east / north. Near the 45 degree
+        decision the grid convergence turns the roof (the review of PR #1577, 2026-12-01): at 48.6 N 13.0 E (Lower
+        Bavaria, EPSG:25832, 4 degrees east of zone 32's meridian) gamma = atan(tan(4 deg) * sin(48.6 deg)) = 3.0
+        degrees, so a grid bearing of 43 is 46 from true north: nearer east than north, across a north-south house.
+        Taken as 43 it ran along it. West of the meridian (Aachen, 50.8 N 6.1 E) the convergence is -2.2 degrees."""
+        from pyproj import Transformer
+        to_grid = Transformer.from_crs(4326, 25832, always_xy=True)
+
+        def gamma(lat, lon):
+            return math.degrees(math.atan(math.tan(math.radians(lon - 9.0)) * math.sin(math.radians(lat))))
+        lat, lon = 48.6, 13.0
+        x, y = to_grid.transform(lon, lat)
+        at, spec = self.planned([(x, y, "3100", 9.0, 43.0)], lat, lon, along_east=False)
+        self.assertEqual(at["roof_ridge"], round(43.0 + gamma(lat, lon)))
+        self.assertEqual(at["roof_ridge"], 46.0)
+        self.assertTrue(spec.across)
+        lat, lon = 50.8, 6.1
+        x, y = to_grid.transform(lon, lat)
+        at, _ = self.planned([(x, y, "3100", 9.0, 48.0)], lat, lon)
+        self.assertEqual(at["roof_ridge"], round(48.0 + gamma(lat, lon)))
+        self.assertEqual(at["roof_ridge"], 46.0)
+
+    def test_the_convergence_of_every_sources_grid(self):
+        """true_ridge measures the convergence for any grid: zero on a meridian of the grid, and the transverse
+        Mercator formula's value in UTM 33N (Berlin) too; LV95 (2056, Bern its origin) about zero at its origin."""
+        from pyproj import Transformer
+        for epsg, lat, lon, lon0 in ((25833, 52.52, 13.405, 15.0), (25832, 50.9, 9.0, 9.0), (2056, 46.95, 7.44, None)):
+            x, y = Transformer.from_crs(4326, epsg, always_xy=True).transform(lon, lat)
+            tr = Transformer.from_crs(epsg, 4326, always_xy=True)
+            got = self.B.true_ridge(tr, np.array([x, x]), np.array([y, y]), np.array([lon, lon]), np.array([lat, lat]),
+                                    np.array([90.0, np.nan]))
+            want = 90.0 + (math.degrees(math.atan(math.tan(math.radians(lon - lon0)) * math.sin(math.radians(lat))))
+                           if lon0 is not None else 0.0)
+            self.assertEqual(got.tolist(), [round(want), self.B.NO_RIDGE], epsg)
+
     def test_a_point_inside_a_u_shaped_footprint(self):
         u = np.array([(0, 0), (30, 0), (30, 20), (20, 20), (20, 5), (10, 5), (10, 20), (0, 20)], float)
         x, y, _ = self.B._point_in(u)

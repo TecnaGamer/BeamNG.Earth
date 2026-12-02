@@ -44,7 +44,7 @@ except ImportError:     # (loaded by its path into another process, a test: that
     pass
 import numpy as np
 from lxml import etree
-from pyproj import Transformer
+from pyproj import Geod, Transformer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lod2_classify  # noqa: E402
@@ -54,8 +54,8 @@ OUT = os.path.join(ROOT, "out")
 TMP = os.path.join(ROOT, "tmp")
 ZOOM = 10
 CHUNK = 1 << 20
-# ridge: the azimuth of the roof's ridge in whole degrees 0..179 from grid north (ridge()), NO_RIDGE none (a flat roof,
-# a pyramid). It was in the rows from the start but left out of the shards, so every roof's ridge followed its
+# ridge: the azimuth of the roof's ridge in whole degrees 0..179 from true north (true_ridge()), NO_RIDGE none (a flat
+# roof, a pyramid). It was in the rows from the start but left out of the shards, so every roof's ridge followed its
 # footprint's long axis (server/lod2roofs.py, buildings.ridge_frame). The rows already fetched have it: `shards` again
 # is enough, no new download.
 RECORD = np.dtype([("lat", "<i4"), ("lon", "<i4"), ("code", "<i2"), ("height", "<u2"), ("roof", "<u2"),
@@ -68,6 +68,15 @@ NO_RIDGE = 255
 # finite azimuth vetoed the main roof's ridge in lod2roofs.Records.ridge_of (the maintainer's review of PR #1577,
 # 2026-12-01).
 RIDGED = {2100, 2200, 3100, 3200, 3300, 3400, 3800, 3900}
+# The rows' ridge is a bearing in the source's grid (ridge(): from the grid's north, UTM 32N / 33N for the German
+# states, LV95 for CH, L-EST97 for EE, MGI Gauss-Krueger for Vienna); the server turns it into an east / north vector
+# (buildings.ridge_frame), so the shards keep it from true north. The two differ by the grid convergence: up to ~3
+# degrees at the edges of a UTM zone in Germany (gamma = atan(tan(lon - lon0) * sin(lat)) on the sphere, Snyder, Map
+# Projections - A Working Manual, USGS PP 1395, 1987, ch. 8; 3.0 degrees at 48.6 N 13.0 E in EPSG:25832), enough to
+# turn a roof near the 45 degree decision (the maintainer's review of PR #1577, 2026-12-01). It is measured for any of
+# the grids: the true azimuth (WGS84 geodesic) of a step of GRID_STEP_M along grid north at the record.
+GRID_STEP_M = 10.0          # m along grid north (the convergence changes by < 1e-4 degrees over it)
+GEOD = Geod(ellps="WGS84")
 
 
 FIELDS = ("x", "y", "epsg", "area", "roof", "height", "z0", "zr", "zt", "ridge", "part")
@@ -585,7 +594,8 @@ def num(s):
 
 
 def read(state):
-    """(epsg, rows) of a state, a chunk at a time: (x, y, code, height, roof height, ridge degrees or NO_RIDGE)."""
+    """(epsg, rows) of a state, a chunk at a time: (x, y, code, height, roof height, ridge degrees from grid north or
+    NaN: none)."""
     out = {}
     for x, y, epsg, area, roof, height, z0, zr, zt, ridge, part in rows(state):
         try:
@@ -601,8 +611,7 @@ def read(state):
             continue
         v = out.setdefault(int(epsg or 0), [])
         az = num(ridge)
-        ok = math.isfinite(az) and code in RIDGED
-        v.append((float(x), float(y), code, h, rh, round(az) % 180 if ok else NO_RIDGE))
+        v.append((float(x), float(y), code, h, rh, az if code in RIDGED else float("nan")))
         if len(v) >= CHUNK:
             yield int(epsg or 0), v
             out[int(epsg or 0)] = []
@@ -615,15 +624,30 @@ def tiles(lat, lon):
     return ((lon + 180) / 360 * n).astype(np.int32), ((1 - np.arcsinh(np.tan(r)) / math.pi) / 2 * n).astype(np.int32)
 
 
+def true_ridge(tr, x, y, lon, lat, az):
+    """Whole degrees 0..179 from true north of the ridges az (degrees from the grid's north, NaN: none -> NO_RIDGE) of
+    records at grid x, y (lon, lat: the same in degrees; tr: the grid -> EPSG:4326 transformer). The grid convergence
+    (GRID_STEP_M) added: in a conformal grid an angle from grid north is the same angle from the grid north's true
+    azimuth."""
+    out = np.full(len(az), NO_RIDGE, np.uint8)
+    k = np.isfinite(az)
+    if k.any():
+        lon2, lat2 = tr.transform(x[k], y[k] + GRID_STEP_M)
+        north, _, _ = GEOD.inv(lon[k], lat[k], lon2, lat2)
+        out[k] = np.round(np.mod(az[k] + np.asarray(north), 180.0)) % 180
+    return out
+
+
 def spool(tmp, epsg, v):
     """Rows onto the end of their tiles' files: a country does not have to fit in memory."""
     a = np.array(v, np.float64)
-    lon, lat = Transformer.from_crs(epsg, 4326, always_xy=True).transform(a[:, 0], a[:, 1])
+    tr = Transformer.from_crs(epsg, 4326, always_xy=True)
+    lon, lat = tr.transform(a[:, 0], a[:, 1])
     r = np.empty(len(a), RECORD)
     r["lat"], r["lon"] = np.round(lat * 1e6), np.round(lon * 1e6)
     r["code"], r["height"] = a[:, 2], np.round(a[:, 3] * 10)
     r["roof"] = np.round(np.minimum(a[:, 4], 200) * 10)
-    r["ridge"] = a[:, 5]
+    r["ridge"] = true_ridge(tr, a[:, 0], a[:, 1], lon, lat, a[:, 5])
     tx, ty = tiles(lat, lon)
     t = tx.astype(np.int64) * (1 << ZOOM) + ty
     order = np.argsort(t, kind="stable")
