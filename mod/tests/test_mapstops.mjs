@@ -78,3 +78,9 @@ assert.ok(st.addStop([], { lat: null, lon: null }, dest).error, 'null: not a pla
 assert.ok(st.addStop([], { lat: '', lon: '' }, dest).error, 'blank: not a place')
 assert.ok(st.addStop([], a, { lat: null, lon: null }).error, 'a null destination: none')
 assert.equal(st.luaPoints([{ lat: null, lon: 2 }]), null)
+// tq255 (Codex r250a P2 #5): a new destination keeps the stops, so the 30 m rule holds for it too, naming the stop
+assert.match(st.checkDest([a, b], { lat: 40.1001, lon: -75 }).error, /Stop 1/, 'on stop 1: refused, named')
+assert.match(st.checkDest([a, b], { lat: b.lat, lon: b.lon }).error, /Stop 2/, 'on the last stop: refused, named')
+assert.equal(st.checkDest([a, b], { lat: 40.5, lon: -75 }).error, undefined, 'elsewhere: taken')
+assert.equal(st.checkDest([], { lat: 40.1, lon: -75 }).error, undefined, 'no stops: anything')
+assert.ok(st.checkDest([a], { lat: null, lon: 1 }).error, 'not a place')

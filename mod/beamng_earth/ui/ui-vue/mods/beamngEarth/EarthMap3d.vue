@@ -314,7 +314,11 @@ function moveStopAt(i, dir) { if (ms.value.gps) sendRoute(stp.moveStop(stops.val
 function clearStops() { if (ms.value.gps) sendRoute([], gpsDest(), null, null) }
 // A new destination keeps the stops (only Clear drops them); plain: without them (Clear stops)
 function setGps(lat, lon, name, then, plain) {
-  if (!plain && stops.value.length) return sendRoute(stops.value, { lat, lon, name: name || "" }, then)
+  if (!plain && stops.value.length) {
+    const c = stp.checkDest(stops.value, { lat, lon })
+    if (c.error) return showToast(c.error)
+    return sendRoute(stops.value, { lat, lon, name: name || "" }, then)
+  }
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapGps(${num(lat)}, ${num(lon)}, ${luaStr(name || "")}) or nil`, r => {
     if (r && r.ok) { ms.value = { ...ms.value, gps: { lat, lon, name, planning: true } }; showToast("GPS destination set"); if (then) then() }
   })

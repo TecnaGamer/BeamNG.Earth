@@ -33,6 +33,15 @@ export function addStop(stops, stop, dest) {
   return { stops: [...stops, s] }
 }
 
+// {} when dest may be the destination of a route through stops (a new destination keeps them), or { error } naming
+// the stop within DUP_M of it (A -> B -> A, a stop on the destination: tq255, Codex r250a) or saying it is no place
+export function checkDest(stops, dest) {
+  const d = dest && { lat: coord(dest.lat), lon: coord(dest.lon) }
+  if (!valid(d)) return { error: "Not a place on the map" }
+  const k = stops.findIndex(p => metres(p, d) < DUP_M)
+  return k < 0 ? {} : { error: `Stop ${k + 1} is already there: remove it first` }
+}
+
 export function removeStop(stops, i) {
   return i >= 0 && i < stops.length ? stops.filter((_, k) => k !== i) : stops.slice()
 }
