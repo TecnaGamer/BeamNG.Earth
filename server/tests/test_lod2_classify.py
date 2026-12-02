@@ -169,30 +169,66 @@ class BuilderTest(unittest.TestCase):
         from lxml import etree
         self.assertIsNone(self.B.row(etree.fromstring(self.gml("30")), 3301, False))
 
+    def built(self, root, rows, dest):
+        """Shards built into dest from a state's rows [(x, y, roofType, height, ridge degrees or "")] in EPSG:25832."""
+        import csv, gzip, os
+        os.makedirs(os.path.join(root, "out"), exist_ok=True)
+        with gzip.open(os.path.join(root, "out", "XX.csv.gz"), "wt", newline="") as f:
+            w = csv.writer(f)
+            for x, y, code, h, az in rows:
+                w.writerow([x, y, 25832, 120.0, code, h, 300.0, 305.0, 308.0, az, 0])
+        old, self.B.ROOT = self.B.ROOT, root
+        try:
+            self.B.build(dest, ["XX"])
+        finally:
+            self.B.ROOT = old
+        return [os.path.join(dp, n) for dp, _, ns in os.walk(dest) for n in ns if n.endswith(".npz")]
+
     def test_the_shards_keep_each_roofs_ridge(self):
         """The rows had the ridge from the start, the shards left it out: every roof's ridge then followed its
-        footprint (2026-11-27). A row without one (a flat roof) is NO_RIDGE; 179.6 degrees is 0."""
-        import csv, gzip, os, tempfile
+        footprint (2026-11-27). A row without one is NO_RIDGE, and so is a flat roof's longest level edge (the review
+        of PR #1577, 2026-12-01); 179.6 degrees is 0."""
+        import os, tempfile
         rows = [(500000.0, 5300000.0, "3100", 9.0, 92.0), (500100.0, 5300000.0, "1000", 6.0, ""),
-                (500200.0, 5300000.0, "3100", 8.0, 179.6)]
+                (500200.0, 5300000.0, "3100", 8.0, 179.6), (500300.0, 5300000.0, "1000", 6.0, 45.0),
+                (500400.0, 5300000.0, "5000", 6.0, 30.0)]
         with tempfile.TemporaryDirectory() as root:
-            os.makedirs(os.path.join(root, "out"))
-            with gzip.open(os.path.join(root, "out", "XX.csv.gz"), "wt", newline="") as f:
-                w = csv.writer(f)
-                for x, y, code, h, az in rows:
-                    w.writerow([x, y, 25832, 120.0, code, h, 300.0, 305.0, 308.0, az, 0])
-            old, self.B.ROOT = self.B.ROOT, root
-            try:
-                dest = os.path.join(root, "shards")
-                self.B.build(dest, ["XX"])
-            finally:
-                self.B.ROOT = old
-            shards = [os.path.join(dp, n) for dp, _, ns in os.walk(dest) for n in ns if n.endswith(".npz")]
+            shards = self.built(root, rows, os.path.join(root, "shards"))
             self.assertEqual(len(shards), 1)
             with np.load(shards[0]) as z:
                 order = np.argsort(z["lon"])
-                self.assertEqual(z["ridge"][order].tolist(), [92, self.B.NO_RIDGE, 0])
-                self.assertEqual(z["code"][order].tolist(), [3100, 1000, 3100])
+                N = self.B.NO_RIDGE
+                self.assertEqual(z["ridge"][order].tolist(), [92, N, 0, N, N])
+                self.assertEqual(z["code"][order].tolist(), [3100, 1000, 3100, 1000, 5000])
+
+    def planned(self, rows, lat, lon, along_east=True):
+        """(attributes, plan) of a 16 x 8 m house at lat, lon (its long side east-west, or north-south) from shards
+        the builder made of rows: the producer's output read as the server reads it (lod2roofs, buildings.plan)."""
+        import os, tempfile
+        sys.path.insert(0, str(ROOT / "server"))
+        import buildings as bld
+        import geodesy
+        import lod2roofs as lr
+        hx, hy = (8.0, 4.0) if along_east else (4.0, 8.0)
+        e, n = np.array([-hx, hx, hx, -hx]), np.array([-hy, -hy, hy, hy])
+        with tempfile.TemporaryDirectory() as root:
+            site = os.path.join(root, "site")
+            self.built(root, rows, os.path.join(site, *lr.namespace(lr.SOURCES[0]).split("/")))
+            rec = lr.Source(None, None, local=site).tile(geodesy.EnuFrame(lat, lon), -200, -200, 200, 200)
+            at = rec.fill({"class": "house", "roof_shape": None, "height": None, "seed_id": "a"}, e, n)
+        return at, bld.plan(np.stack([e, n], 1), at)
+
+    def test_a_flat_annex_does_not_veto_the_main_roofs_ridge(self):
+        """A gabled house (ridge north-south across its east-west footprint) with a flat annex in the same outline
+        whose row has the azimuth of its longest level edge (85 degrees): the annex said the ridges disagree and the
+        roof turned back along the footprint (the review of PR #1577, 2026-12-01). On zone 32's central meridian (9 E)
+        grid and true north are one."""
+        from pyproj import Transformer
+        lat, lon = 50.9, 9.0
+        x, y = Transformer.from_crs(4326, 25832, always_xy=True).transform(lon, lat)
+        at, spec = self.planned([(x, y, "3100", 9.0, 0.0), (x, y + 2.0, "1000", 4.0, 85.0)], lat, lon)
+        self.assertEqual(at["roof_ridge"], 0.0)
+        self.assertTrue(spec.across)
 
     def test_a_point_inside_a_u_shaped_footprint(self):
         u = np.array([(0, 0), (30, 0), (30, 20), (20, 20), (20, 5), (10, 5), (10, 20), (0, 20)], float)
