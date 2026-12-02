@@ -3728,7 +3728,7 @@ def tunnel(chunks, origin, walls=()):
     makes its slab) a tube of concrete (TUNNEL_SIDE) faced inwards: shoulders, walls and a vault TUNNEL_H over the
     floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. A tube that
     joins others inside the hill (its "rooms", roads.tube_joins) is one room with them: none of its walls, vault,
-    lamps or faces inside theirs, none of its shoulders on their lanes (_room_cut). A full tube has a floor under
+    lamps or faces inside theirs, none of its shoulders on their lanes (_room_cut). A tube has a floor under
     every square of terrain its holes can take (portals.HOLE_REACH): footings beside its walls (_tube_footings) and a
     floor in front of each mouth (_mouth_floor). (positions, tris, uvs, materials, tri material index) or None.
     Pure."""
@@ -3819,9 +3819,10 @@ def tunnel(chunks, origin, walls=()):
             nv = _tunnel_lamps(P, T, UV, M, nv, mid, u, z, hw, origin)
         fits = c.get("fit") or (None, None)
         new_portal = portals.ON
-        if not low and k >= 2:
+        if k >= 2:
             # its footings and a floor in front of each mouth: under every square the terrain's holes can take. (Inside
-            # another tube's room they go as its walls do: _room_cut)
+            # another tube's room they go as its walls do: _room_cut.) A low tube's too: the squares of its mouths are
+            # cut up to roads.TUNNEL_HOLE_MARGIN outside its walls (GitHub fork #248)
             org = np.asarray(origin, np.float64)
             nv = _tube_footings(P, T, UV, M, nv, mid, u, z, hw, org)
             for e_, at in enumerate((0, k - 1)):
