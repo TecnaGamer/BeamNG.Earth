@@ -448,6 +448,29 @@ pub fn roadsys_deck_depth<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysS
     Ok(PyArray1::from_vec(py, out))
 }
 
+/// (687, tq240 S1) The dig weight of the ground at each point for a road running along tans[i] (square.rs
+/// Square::dig_at, in the square that holds the point; 0: no such square given, or no stroke there): the part of
+/// (profile - plans' ground, where below) the built ground takes there. chain_heights lowers a deck end's abutment
+/// ground by it, as the terrain's targets are (pins).
+#[pyfunction]
+pub fn roadsys_end_digs<'py>(py: Python<'py>, squares: Vec<PyRef<'py, RoadsysSquare>>, pts: PyReadonlyArray2<'py, f64>,
+                             tans: PyReadonlyArray2<'py, f64>) -> PyResult<Bound<'py, PyArray1<f64>>> {
+    let (p, t) = (pts.as_array(), tans.as_array());
+    if p.ncols() != 2 || t.ncols() != 2 || t.nrows() != p.nrows() {
+        return Err(PyValueError::new_err("roadsys_end_digs: inconsistent columns"));
+    }
+    let mut m: BTreeMap<(i64, i64), &roadsys::square::Square> = BTreeMap::new();
+    for s in &squares { m.insert(s.sq.sq, &s.sq); }
+    let out: Vec<f64> = (0..p.nrows()).map(|i| {
+        let q = [p[[i, 0]], p[[i, 1]]];
+        let tv = [t[[i, 0]], t[[i, 1]]];
+        let tt = if tv[0] == 0.0 && tv[1] == 0.0 { None } else { Some(tv) };
+        if !(q[0].is_finite() && q[1].is_finite()) { return 0.0; }
+        m.get(&roadsys::square::sq_of(q)).map(|s| s.dig_at(q, tt)).unwrap_or(0.0)
+    }).collect();
+    Ok(PyArray1::from_vec(py, out))
+}
+
 /// (M3) A bridge chain's lifts onto its abutments' ground (native/roadsys endmatch.rs): parts [(points (n, 2), heights
 /// (n,))], ends [(ground just past its first end, past its last end)] (NaN: not read) -> the lift per part vertex.
 #[pyfunction]
@@ -902,6 +925,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(roadsys_square, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_blend, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_deck_depth, m)?)?;
+    m.add_function(wrap_pyfunction!(roadsys_end_digs, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_end_lifts, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_kept_ends, m)?)?;
     m.add_function(wrap_pyfunction!(roadsys_approach_run, m)?)?;
