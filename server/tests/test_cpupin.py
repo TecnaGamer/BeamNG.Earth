@@ -535,14 +535,39 @@ class HybridSplitTest(unittest.TestCase):
         server, game = self.split(hybrid(6, 4), want="8")              # (never fewer than 4 P-cores for the game)
         self.check_game_fast(hybrid(6, 4), game)
 
-    def test_auto_too_few_p_cores_falls_back_to_position(self):
-        # an i5-12450H, 4P+4E: the game would keep 3 P-cores, so by position (the E-cores) as before ...
+    def test_auto_too_few_p_cores_takes_slow_cores_only(self):
+        # an i5-12450H, 4P+4E: the game keeps its 4 P-cores, the server the E-cores (as before) ...
         server, game = self.split(hybrid(4, 4))
         self.assertEqual(server, {8, 9, 10, 11})
         self.assertIn("only 4 fast cores", cpupin.describe())
-        # ... but "8 cores" now reaches past the E-cores: half of the 12 CPUs, not of the 8 cores (it stopped at 4)
+        # ... and a 4P+2E at the default count too (r256a P2: by position it took a P-core as well)
+        server, game = self.split(hybrid(4, 2))
+        self.assertEqual(server, {8, 9})
+        self.check_game_fast(hybrid(4, 2), game)
+        # the user (2026-12-02): an explicit count overrides the floor. "8 cores" reaches past the E-cores to half of
+        # the 12 CPUs (it stopped at 4), the game keeping 3 P-cores, and the startup line says so
         self.assertEqual(old_split(hybrid(4, 4)[0], environ={"BNGE_SERVER_CORES": "8"})[0], {8, 9, 10, 11})
         self.assertEqual(self.split(hybrid(4, 4), want="8")[0], {6, 7, 8, 9, 10, 11})
+        self.assertIn("BNGE_SERVER_CORES=8 leaves the game 3 fast cores", cpupin.describe())
+
+    def test_an_explicit_count_overrides_the_floor(self):
+        # 5P+2E (12 CPUs): auto at 3 cores stopped at 1 P + 2 E to leave the game 4 P-cores; the count is given now
+        self.assertEqual(self.split(hybrid(5, 2))[0], {8, 9, 10, 11}, "the default count: the floor kept")
+        server, game = self.split(hybrid(5, 2), want="3")
+        self.assertEqual(server, {6, 7, 8, 9, 10, 11})
+        self.assertIn("leaves the game 3 fast cores", cpupin.describe())
+        # performance at 6 on a 13600K: 5 P-cores (half of the 20 CPUs), the game 1 P-core and the E-cores
+        server, game = self.split(hybrid(6, 8), "performance", want="6")
+        self.assertEqual(server, set(range(2, 12)))
+        self.assertIn("leaves the game 1 fast core", cpupin.describe())
+        # the lower bound: the game keeps half of the CPUs and of the cores and at least one fast core
+        for machine in (hybrid(4, 4), hybrid(5, 2), hybrid(6, 8), hybrid(2, 8), hybrid(8, 16, smt=False)):
+            for mode in ("auto", "performance", "efficiency"):
+                for want in ("1", "2", "3", "4", "6", "8"):
+                    with self.subTest(n=len(machine[0]), mode=mode, want=want):
+                        server, game = self.split(machine, mode, want)
+                        self.assertLessEqual(len(server), len(server | game) // 2)
+                        self.check_game_fast(machine, game, 1)
 
     def test_efficiency_is_by_position(self):
         # the last cores as before, the cap now half of the CPUs: the same split, or more E-cores where the old cap of

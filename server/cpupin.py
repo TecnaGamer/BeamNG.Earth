@@ -105,10 +105,11 @@ def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
     - "auto" (the default): every slow core and the last fast core (the server's main process runs its event loop and
       serial plan path on one thread: on an E-core that path is roughly 0.6 of the speed), then more fast cores from
       the end until the server holds k fast cores' worth, never more than half of the CPUs and never leaving the game
-      fewer than GAME_MIN_FAST fast cores. Fewer than GAME_MIN_FAST + 1 fast cores: "efficiency" (the game needs its
-      fast cores more than the server's main process does);
+      fewer than GAME_MIN_FAST fast cores. Fewer than GAME_MIN_FAST + 1 fast cores: the slow cores only (the game needs
+      its fast cores more than the server's main process does; with an explicit count, by position as "efficiency");
     - "performance": the last k fast cores, the slow cores to the game, the game keeping GAME_MIN_FAST fast cores
-      (else "auto")."""
+      (else "auto").
+    An explicit count (want > 0) overrides the GAME_MIN_FAST floor (the user, 2026-12-02); the how says so."""
     if len(cores) < 4:
         return None, None, "too few cores"
     k = _k(cores, share, want)
@@ -118,20 +119,32 @@ def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
     fast = [i for i, c in enumerate(caps) if c >= 1.0]
     slow = [i for i, c in enumerate(caps) if c < 1.0]
     half = sum(len(cpus) for _, cpus in cores) // 2
+    # the user, 2026-12-02: a count the player chose (want > 0: BNGE_SERVER_CORES, the settings page's serverCores) is
+    # given even where it leaves the game fewer than GAME_MIN_FAST fast cores; still never more than half of the CPUs
+    # and of the cores, and the game keeps one fast core at least
+    floor = 1 if want > 0 else GAME_MIN_FAST
 
     def sets(idx):
         idx = set(idx)
         return ({c for i, (_, cpus) in enumerate(cores) if i in idx for c in cpus},
                 {c for i, (_, cpus) in enumerate(cores) if i not in idx for c in cpus})
+
+    def note(server, how):
+        left = sum(1 for i in fast if not set(cores[i][1]) & server)
+        if want > 0 and left < GAME_MIN_FAST:
+            how += (f"; BNGE_SERVER_CORES={want} leaves the game {left} fast core{'s' if left != 1 else ''} "
+                    f"(the default keeps {GAME_MIN_FAST})")
+        return how
     if mode == "performance":
         take, used = [], 0
         for i in reversed(fast):
-            if len(take) >= min(k, len(fast) - GAME_MIN_FAST) or used + len(cores[i][1]) > half:
+            if len(take) >= min(k, len(fast) - floor) or used + len(cores[i][1]) > half:
                 break
             take.append(i)
             used += len(cores[i][1])
         if take:
-            return (*sets(take), f"performance: {len(take)} fast cores")
+            s, g = sets(take)
+            return s, g, note(s, f"performance: {len(take)} fast cores")
         mode = "auto"
     if mode == "auto" and len(fast) > GAME_MIN_FAST:
         take, used = [fast[-1]], len(cores[fast[-1]][1])
@@ -140,15 +153,28 @@ def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
                 take.append(i)
                 used += len(cores[i][1])
         worth, nf = 1.0 + sum(caps[i] for i in take[1:]), 1
-        while worth < k and len(fast) - nf > GAME_MIN_FAST and used + len(cores[fast[-nf - 1]][1]) <= half:
+        while worth < k and len(fast) - nf > floor and used + len(cores[fast[-nf - 1]][1]) <= half:
             nf += 1
             take.append(fast[-nf])
             used += len(cores[fast[-nf]][1])
             worth += 1.0
-        return (*sets(take), f"auto: {len(take) - nf} slow + {nf} fast cores")
+        s, g = sets(take)
+        return s, g, note(s, f"auto: {len(take) - nf} slow + {nf} fast cores")
+    if mode == "auto" and want <= 0:
+        # (GAME_MIN_FAST fast cores or fewer, the default count: the slow cores only, from the last, until they hold k
+        # cores' worth of the widest core's CPUs or half of the CPUs; by position took a fast core past them, r256a)
+        need, take, used = k * max(len(cpus) for _, cpus in cores), [], 0
+        for i in reversed(slow):
+            if used >= need or used + len(cores[i][1]) > half:
+                break
+            take.append(i)
+            used += len(cores[i][1])
+        if take:
+            s, g = sets(take)
+            return s, g, f"auto: only {len(fast)} fast cores, {len(take)} slow cores"
     s, g = _by_position(cores, k, cpu_cap=True)
     why = "efficiency" if mode == "efficiency" else f"auto: only {len(fast)} fast cores, by position"
-    return s, g, why
+    return s, g, note(s, why)
 
 
 INFO = {}                   # the last split's detection and choice (describe(); the server's startup line)
