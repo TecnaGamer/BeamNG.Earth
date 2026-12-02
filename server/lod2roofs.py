@@ -65,12 +65,15 @@ RIDGE_AGREE_DEG = 30.0
 # rev 2: the shards carry each roof's ridge. Rev 1 (the folder itself, before the revisions) has no ridge column: a
 # warm cache kept rev 1's shards while a cold one fetched the new ones, and the two built different roofs under one key
 # (the maintainer's review of PR #1577, 2026-12-01).
+# rev 3 (Germany, Vienna: the sources whose models type a roof "mixed" 5000 or "other" 9999): those roofs take the shape
+# their faces show (tools/build_lod2_roofs.SHAPELESS, its IMPORTER 2). Switzerland's and Estonia's rows never carry
+# those codes (their shapes are read from the faces already) and stay at rev 2 (the review of PR #1578, 2026-12-01).
 Country = namedtuple("Country", "key folder box credit rev")
 SOURCES = (
-    Country("de", "lod2", (47.2, 5.8, 55.1, 15.1), "roof:lod2-de", 2),              # the German states (AdV)
+    Country("de", "lod2", (47.2, 5.8, 55.1, 15.1), "roof:lod2-de", 3),              # the German states (AdV)
     Country("ch", "lod2-ch", (45.8, 5.9, 47.85, 10.55), "roof:lod2-ch", 2),        # swissBUILDINGS3D: CH and Liechtenstein
     Country("ee", "lod2-ee", (57.45, 21.6, 59.85, 28.25), "roof:lod2-ee", 2),      # Estonia
-    Country("wien", "lod2-wien", (48.11, 16.17, 48.33, 16.58), "roof:lod2-wien", 2),   # Vienna (the city's roof model)
+    Country("wien", "lod2-wien", (48.11, 16.17, 48.33, 16.58), "roof:lod2-wien", 3),   # Vienna (the city's roof model)
 )
 BOX = SOURCES[0].box            # (Germany's: kept for callers that ask for it)
 # AdV roofType -> roof:shape. 5000 (mixed), 9999 (other) and an empty code say nothing about the shape: predicted.
