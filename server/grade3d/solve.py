@@ -55,24 +55,29 @@ _HIGHS_RUNNING = []
 
 def _highs_worker():
     while True:
-        fut, args, kw = _HIGHS_Q.get()
+        fut, args, kw, queued = _HIGHS_Q.get()
         if not fut.set_running_or_notify_cancel():
             continue
         try:
-            fut.set_result(linprog(*args, method="highs", **kw))
+            t0, c0 = time.perf_counter(), time.thread_time()
+            res = linprog(*args, method="highs", **kw)
+            # (what the solve took: queued, its wall time, its own thread's CPU time; the block's log line says them)
+            res.queued_s, res.wall_s, res.cpu_s = t0 - queued, time.perf_counter() - t0, time.thread_time() - c0
+            fut.set_result(res)
         except BaseException as e:      # (the caller's to raise)
             fut.set_exception(e)
 
 
 def highs(*args, **kw):
-    """scipy.optimize.linprog(*args, method="highs", **kw) on one of the process's HiGHS threads, waited for."""
+    """scipy.optimize.linprog(*args, method="highs", **kw) on one of the process's HiGHS threads, waited for; the result
+    also says the seconds it was queued (queued_s), its wall seconds (wall_s) and its thread's CPU seconds (cpu_s)."""
     with _HIGHS_LOCK:
         while len(_HIGHS_RUNNING) < HIGHS_THREADS:
             t = threading.Thread(target=_highs_worker, daemon=True, name="highs_%d" % len(_HIGHS_RUNNING))
             t.start()
             _HIGHS_RUNNING.append(t)
     fut = Future()
-    _HIGHS_Q.put((fut, args, kw))
+    _HIGHS_Q.put((fut, args, kw, time.perf_counter()))
     return fut.result()
 
 
@@ -124,8 +129,12 @@ class _Rows:
 
 
 def program(chains, couplings, why):
-    """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n), x = [z (n), u (m:
-    |z - t| of the samples that cost), v (k: |grade change| at each curve's sample)]; groups one per A_ub row."""
+    """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n), x = [z (n), p, q
+    (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at each
+    curve's sample vp - vq, its |change| vp + vq), f (a free piece's |mean height - its ground's|)]; groups one per A_ub
+    row. Each |.| of a sample is two parts of one equality row, not a column over two rows: the dual simplex's basis is
+    a row each, and Yokohama's block of 4,142 members took 25.4 s on 330,912 rows with them as two rows each, 3.3 s on
+    126,816 and 85,281 equalities as parts (#216). The same cost: the least sum of two parts is the |.|."""
     off, ab = _flat(chains, couplings)
     n = int(off[-1])
     t = np.concatenate([np.asarray(c["t"], np.float64) for c in chains]) if chains else np.zeros(0)
@@ -155,18 +164,24 @@ def program(chains, couplings, why):
     p_of = np.concatenate(p_of) if p_of else np.zeros(0, np.int64)
     kv = len(mid)
     free = _free(couplings, off, ab, n, w)
-    ncol = n + m + kv + len(free)
-    rows = _Rows()
+    P0, Q0 = n, n + m
+    VP0, VQ0 = n + 2 * m, n + 2 * m + kv
+    F0 = n + 2 * m + 2 * kv
+    ncol = F0 + len(free)
+    rows, eqs = _Rows(), _Rows()
+    eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
+    ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
+    if eq:
+        e = np.asarray(eq)
+        eqs.add([ab[e, 0], ab[e, 1]], [1.0, -1.0], [float(couplings[k][5]) for k in eq], ("join",))
     for j, idx in enumerate(free):
         # (|its mean height - its ground's mean| <= its column: the free piece sits where its ground is)
         k = len(idx)
-        cols = [np.array([i]) for i in idx] + [np.array([n + m + kv + j])]
+        cols = [np.array([i]) for i in idx] + [np.array([F0 + j])]
         mean_t = float(t[idx].mean())
         rows.add(cols, [np.array([1.0 / k])] * k + [np.array([-1.0])], [mean_t], ("earth",))
         rows.add(cols, [np.array([-1.0 / k])] * k + [np.array([-1.0])], [-mean_t], ("earth",))
-    U = n + np.arange(m)
-    rows.add([cost, U], [1.0, -1.0], t[cost], ("earth",))               # z - u <= t
-    rows.add([cost, U], [-1.0, -1.0], -t[cost], ("earth",))             # -z - u <= -t
+    eqs.add([cost, P0 + np.arange(m), Q0 + np.arange(m)], [1.0, -1.0, 1.0], t[cost], ("earth",))   # z - p + q = t
     for p, c in enumerate(chains):
         k = len(c["t"])
         if k < 2:
@@ -176,35 +191,20 @@ def program(chains, couplings, why):
         rows.add([i + 1, i], [1.0, -1.0], lim, ("grade", p))
         rows.add([i + 1, i], [-1.0, 1.0], lim, ("grade", p))
     if kv:
-        # (grade after - grade before: (z+ - z) / b - (z - z-) / a, at most (a + b) / 2 / R either way)
+        # (grade after - grade before: (z+ - z) / b - (z - z-) / a = vp - vq; |it| = vp + vq at most (a + b) / 2 / R)
         ca, cb = 1.0 / a_ds, 1.0 / b_ds
-        cols = [mid - 1, mid, mid + 1]
-        vals = [ca, -(ca + cb), cb]
-        bend = (a_ds + b_ds) / 2.0 / rad
-        grp = [("curve", int(p)) for p in p_of]
-        rows.add(cols, vals, bend, grp)
-        rows.add(cols, [-x for x in vals], bend, grp)
-        V = n + m + np.arange(kv)
-        rows.add(cols + [V], vals + [-1.0], np.zeros(kv), ("earth",))
-        rows.add(cols + [V], [-x for x in vals] + [-1.0], np.zeros(kv), ("earth",))
-    eq = [k for k, c in enumerate(couplings) if c[4] == "eq"]
-    ge = [k for k, c in enumerate(couplings) if c[4] == "ge"]
+        VP, VQ = VP0 + np.arange(kv), VQ0 + np.arange(kv)
+        eqs.add([mid - 1, mid, mid + 1, VP, VQ], [ca, -(ca + cb), cb, -1.0, 1.0], np.zeros(kv), ("earth",))
+        rows.add([VP, VQ], [1.0, 1.0], (a_ds + b_ds) / 2.0 / rad, [("curve", int(p)) for p in p_of])
     if ge:
         g = np.asarray(ge)
         rows.add([ab[g, 1], ab[g, 0]], [1.0, -1.0], [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
     A, b = rows.matrix(ncol)
-    if eq:
-        e = np.asarray(eq)
-        A_eq = sp.csr_matrix((np.r_[np.ones(len(eq)), -np.ones(len(eq))],
-                              (np.r_[np.arange(len(eq)), np.arange(len(eq))], np.r_[ab[e, 0], ab[e, 1]])),
-                             shape=(len(eq), ncol))
-        b_eq = np.array([float(couplings[k][5]) for k in eq])
-    else:
-        A_eq, b_eq = None, None
+    A_eq, b_eq = eqs.matrix(ncol) if eqs.n else (None, None)
     unit = float(np.median(w[cost])) if m else 1.0
-    span = (a_ds + b_ds) / 2.0
-    c = np.r_[np.zeros(n), w[cost], TIE * unit * span, np.full(len(free), TIE_FREE * unit)]
-    bounds = [(None, None)] * n + [(0.0, None)] * (m + kv + len(free))
+    tie = TIE * unit * (a_ds + b_ds) / 2.0
+    c = np.r_[np.zeros(n), w[cost], w[cost], tie, tie, np.full(len(free), TIE_FREE * unit)]
+    bounds = [(None, None)] * n + [(0.0, None)] * (ncol - n)
     return c, A, b, A_eq, b_eq, bounds, rows.g, n
 
 
@@ -265,10 +265,18 @@ def _irreducible(A, b, A_eq, b_eq, bounds, groups, xy):
     for g in gid:
         if g[0] == "earth":
             earth[gid[g]] = True
-    # (each group's heights: the columns of its rows that are heights)
+    # (each group's heights: the columns of its rows that are heights, and the heights of the equality rows that define
+    # its other columns: a curve's law is a row of its grade change's two parts, z's change equal to their difference)
     Ac = A.tocsr()
-    at = {g: np.unique(Ac[gid[g]].indices) for g in todo}
-    at = {g: c[c < n] for g, c in at.items()}
+    Ec = None if A_eq is None else A_eq.tocsc()
+    Er = None if A_eq is None else A_eq.tocsr()
+    at = {}
+    for g in todo:
+        cols = np.unique(Ac[gid[g]].indices)
+        own = cols[cols >= n]
+        if Ec is not None and len(own):
+            cols = np.r_[cols, Er[np.unique(Ec[:, own].indices)].indices]
+        at[g] = np.unique(cols[cols < n])
     hot = [g for g in _where(A, b, A_eq, b_eq, bounds, gid, todo) if len(at[g])]
     if hot:
         from scipy.spatial import cKDTree
@@ -331,12 +339,19 @@ def _solve(chains, couplings, why, names, what):
     res = highs(c, A_ub=A, b_ub=b, A_eq=A_eq, b_eq=b_eq, bounds=bounds)
     if res.status == 2:
         raise NotSolved("grade3d: %s has no answer: its laws and clearances cannot hold together with the map's joins "
-                        "(%d paths, %d rows; what contradicts: server/evals/block_conflict.py)" % (
-                            what, len(chains), int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0]))))
+                        "(%d paths, %d rows, LP %s; what contradicts: server/evals/block_conflict.py)" % (
+                            what, len(chains), int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
+                            _lp_time(res)))
     if res.status != 0:
         raise NotSolved("grade3d: %s not solved: %s" % (what, res.message))
     return res.x[:n], dict(status="Solved", rows=int(A.shape[0]) + (0 if A_eq is None else int(A_eq.shape[0])),
-                           objective=float(res.fun))
+                           objective=float(res.fun), lp=_lp_time(res))
+
+
+def _lp_time(res):
+    """{queued_s, wall_s, cpu_s, nit} of a highs() result (its log's)."""
+    return dict(queued_s=round(res.queued_s, 2), wall_s=round(res.wall_s, 2), cpu_s=round(res.cpu_s, 2),
+                nit=int(getattr(res, "nit", 0) or 0))
 
 
 def solve(problem):

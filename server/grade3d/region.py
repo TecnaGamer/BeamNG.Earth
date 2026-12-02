@@ -165,7 +165,7 @@ def _solve_block(planner, bx, by):
         z[b.idx] = zb
     prof = outputs.profiles(net, sm, z)
     dk = decks.find(net, sm, pr, z, c0, c1) if b is not None else []
-    diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm)}
+    diag = {"status": d.get("status"), "rows": d.get("rows"), "members": len(ms), "samples": len(sm), "lp": d.get("lp")}
     return Block((c0, c1), _segments(prof), time.perf_counter() - t0, diag, dk)
 
 
@@ -217,8 +217,8 @@ def block(planner, bx, by):
                 dg = got.diagnostics
                 log.log(logging.WARNING if got.seconds > BLOCK_SLOW_S else logging.INFO,
                         "grading: 3D solve block (%d, %d) of region %s: %.1f s, %s (%s members, %s samples, %s rows, "
-                        "%d decks)", bx, by, planner.region, got.seconds, dg.get("status"), dg.get("members"),
-                        dg.get("samples"), dg.get("rows"), len(got.decks))
+                        "%d decks; LP %s)", bx, by, planner.region, got.seconds, dg.get("status"), dg.get("members"),
+                        dg.get("samples"), dg.get("rows"), len(got.decks), dg.get("lp"))
                 if dg.get("members") and dg.get("status") != "Solved":
                     log.warning("grading: 3D block (%d, %d) of region %s: its core has no solved heights (%s)",
                                 bx, by, planner.region, dg)
