@@ -651,6 +651,50 @@ class OverLimitTest(unittest.TestCase):
             ex.inflight = 0
             self.assertEqual(pools.bursts_draining(), 0, f"{how}: no process of its own: forgotten once settled")
 
+    def test_no_rotation_lands_beside_a_burst_stopped_after_its_look(self):
+        """Codex r248c P1: rotate() looked at bursts_draining(), then took its lock and replaced the executor: a burst
+        stopped in between (a process of its own still finishing) was missed, the replacement's processes started
+        beside it, and one aimed at the burst's own pool gave its held jobs to a fresh executor. The stop played at
+        that moment (as the look returns): no replacement, of another pool nor of the burst's own (idle or not)."""
+        for target in ("other", "burst"):
+            p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=0)
+            self.addCleanup(p.shutdown)
+            ex = pools.RespawningPool("test", 2, mp_context=SPAWN)
+            self.addCleanup(ex.shutdown)
+            other = pools.RespawningPool("other", 1, mp_context=SPAWN)
+            self.addCleanup(other.shutdown)
+            live = unittest.mock.Mock(pid=4243, _popen=unittest.mock.Mock(returncode=None))  # (finishing its job)
+            ex._retired = [live]
+            p.extra = ex
+
+            def forget(ex=ex, live=live):
+                live._popen.returncode = 0
+                with pools._draining_lock:
+                    pools._draining[:] = [d for d in pools._draining if d[1] is not ex]
+            self.addCleanup(forget)
+            pool = other if target == "other" else ex
+            old = pool._pool
+            real, seen = pools.bursts_draining, []
+
+            def look(*a, p=p, real=real, seen=seen, **k):
+                n = real(*a, **k)
+                if not seen:                        # (rotate's look done: the burst stops now)
+                    seen.append(n)
+                    self.assertTrue(p.stop_burst("test"))
+                return n
+            with unittest.mock.patch.object(pools, "bursts_draining", look):
+                rotated = pool.rotate("test")
+            self.assertEqual(seen, [0], f"{target}: the look saw no stopped burst")
+            self.assertEqual(pools.bursts_draining(), 1, f"{target}: its process still finishing")
+            self.assertFalse(rotated, f"{target}: no replacement beside it")
+            self.assertIs(pool._pool, old, target)
+            if target == "burst":
+                self.assertFalse(ex.rotate("test", idle=True), "a stopped burst's own pool: never, idle or not")
+                self.assertIs(ex._pool, old)
+            forget()
+            self.assertEqual(pools.bursts_draining(), 0)
+            self.assertTrue(other.rotate("test"), "replacements again once it is gone")
+
     def test_a_hung_stopped_burst_does_not_block_replacements_for_good(self):
         proc = unittest.mock.Mock(pid=4242, _popen=unittest.mock.Mock(returncode=None))
         entry = ["test", unittest.mock.Mock(inflight=1), [proc], 1000.0, None, False]

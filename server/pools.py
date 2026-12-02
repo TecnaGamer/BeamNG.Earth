@@ -334,6 +334,22 @@ def _relay(inner, outer):
         outer.set_result(inner.result())
 
 
+# Locks and what each protects (tq255, Codex r248c). Order, outermost first: a lock is only ever taken while holding
+# those above it, never one above it while holding it:
+#   1. ElasticPool._lock: its extra (which pool is the burst), _idle_since; a burst's start (submit) and its stop
+#      (_detach, then extra = None) are each one step under it.
+#   2. RespawningPool._dispatch_lock: a held job taken out of _held and given to the executor, one step (_dispatch_one);
+#      shutdown's _close_gate waits for it.
+#   3. RespawningPool._lock: _pool (which executor is in use), _shut, _retired, _last, respawns. A swap of _pool
+#      (rotate, recycle, _renew) is made under it. A future's done callbacks may run under it (a broken or recycled
+#      executor's shutdown cancels its futures), so the callbacks of this module take only the leaves below.
+#   4. Leaves, which take no other lock while held: _draining_lock (_draining, each entry's process list and pending
+#      flag; rotate decides and swaps under it, inside self._lock); _gate_cv (_held, _handed, _closing); _count_lock
+#      (inflight); _live_lock (_live); _low_cv, _gen_cv (their queues).
+# A burst's lifecycle: started under 1; stopped under 1 by _detach, which lists it in _draining (pending) before it
+# leaves extra; _drain (outside 1) hands its held jobs to its own executor and shuts it down; the entry is forgotten
+# once its processes have all ended. No executor is swapped beside a listed burst (rotate, under 3 then
+# _draining_lock), nor in a listed burst's own pool.
 class RespawningPool:
     """ProcessPoolExecutor(*args, **kwargs) made again when broken. submit / shutdown as the executor's."""
 
@@ -343,6 +359,7 @@ class RespawningPool:
         self.name, self._args, self._kwargs = name, args, kwargs
         self._lock = threading.Lock()
         self._pool = ProcessPoolExecutor(*args, **kwargs)
+        self._shut = False          # (shutdown called: under self._lock)
         self._last = -float("inf")
         self.respawns = 0
         self.inflight = 0           # jobs submitted and not done (Server.live_busy: the saved areas' downloads wait)
@@ -887,12 +904,22 @@ class RespawningPool:
         the memory the stop is giving back); idle: the old processes have nothing left to run and exit at once
         (tasks_per_child's generation), rotated all the same."""
         if not idle and bursts_draining():
-            return False
+            return False                    # (the quick look, without self._lock; decided again below)
         with self._lock:
             old = self._pool
-            if getattr(old, "_broken", False):
-                return False                # (broken: _renew's to make again)
-            self._pool = ProcessPoolExecutor(*self._args, **self._kwargs)
+            if self._shut or getattr(old, "_broken", False):
+                return False                # (shut down: a stopped burst's pool among them; broken: _renew's to make)
+            # The decision and the swap in one step under _draining_lock (lock order: self._lock, then _draining_lock):
+            # a burst stopped after the quick look is listed (ElasticPool._detach) either before this, and seen here,
+            # or after the swap, which is then a replacement made before the stop. Looked at, then swapped outside it,
+            # a stop in between was missed (Codex r248c P1). Never this pool once it is a stopped burst's, idle or not:
+            # its held jobs go to its own executor (_drain's _close_gate). The executor made under the lock starts no
+            # process (that waits for its first submit)
+            with _draining_lock:
+                if any(d[1] is self for d in _draining) or (
+                        not idle and _drain_count(time.monotonic())):
+                    return False
+                self._pool = ProcessPoolExecutor(*self._args, **self._kwargs)
             self._last_rotate = time.monotonic() if now is None else now
             self.rotations += 1
             # (its processes' CPU still counted while they finish (overdue), and they are killed by recycle: taken
@@ -916,6 +943,7 @@ class RespawningPool:
                 while wait and (self._gen or self._gen_active):
                     self._gen_cv.wait(timeout=1.0)
         with self._lock:
+            self._shut = True               # (no rotation from now on: rotate)
             pool = self._pool
         return pool.shutdown(wait=wait, cancel_futures=cancel_futures)
 
@@ -950,15 +978,20 @@ def bursts_draining(now=None, pool=None):
     entry stops counting DRAIN_BLOCK_S after its stop, whatever its processes do (their memory is still measured by
     memwatch, and their jobs still counted in inflight while they live)."""
     now = time.monotonic() if now is None else now
-    n = 0
     with _draining_lock:
-        for d in list(_draining):
-            d[2] = [p for p in d[2] if _running(p)]
-            live = len(d[2]) or (1 if d[5] else 0)
-            if not live:
-                _draining.remove(d)
-            elif now - d[3] < DRAIN_BLOCK_S and (pool is None or d[4] is pool):
-                n += live
+        return _drain_count(now, pool)
+
+
+def _drain_count(now, pool=None):
+    """(under _draining_lock) bursts_draining's count at now; entries whose processes have all ended forgotten."""
+    n = 0
+    for d in list(_draining):
+        d[2] = [p for p in d[2] if _running(p)]
+        live = len(d[2]) or (1 if d[5] else 0)
+        if not live:
+            _draining.remove(d)
+        elif now - d[3] < DRAIN_BLOCK_S and (pool is None or d[4] is pool):
+            n += live
     return n
 
 
