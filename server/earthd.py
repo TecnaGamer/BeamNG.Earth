@@ -8546,15 +8546,24 @@ def route_profile_smooth(z):
 
 
 def same_route_dest(dest, msg):
-    """Is route request msg bound for dest ((lat, lon): the saved route's destination, or None)? Within
-    ROUTE_SAME_DEST_DEG: a re-plan of the saved route (off route, a retried 429) moves only its start. Pure."""
+    """Is route request msg bound for dest ((lat, lon[, vias]): the saved route's destination and the stops it went
+    through in order, or None)? Within ROUTE_SAME_DEST_DEG, through the same stops, or the later of them (the leading
+    ones passed: re-plans leave them out): a re-plan of the saved route (off route, a retried 429) moves only its start.
+    Reordered or other stops are another route (tq255, Codex r250a). Pure."""
     if dest is None:
         return False
     try:
         lat, lon = float(msg["lat1"]), float(msg["lon1"])
     except (KeyError, TypeError, ValueError):
         return False
-    return abs(lat - dest[0]) <= ROUTE_SAME_DEST_DEG and abs(lon - dest[1]) <= ROUTE_SAME_DEST_DEG
+    if abs(lat - dest[0]) > ROUTE_SAME_DEST_DEG or abs(lon - dest[1]) > ROUTE_SAME_DEST_DEG:
+        return False
+    saved = list(dest[2]) if len(dest) > 2 else []
+    via = routingmod.via_points(msg.get("via"))
+    if len(via) > len(saved):
+        return False
+    return all(abs(a[0] - b[0]) <= ROUTE_SAME_DEST_DEG and abs(a[1] - b[1]) <= ROUTE_SAME_DEST_DEG
+               for a, b in zip(via, saved[len(saved) - len(via):]))
 
 
 class Connection:
@@ -8671,7 +8680,7 @@ class Connection:
         self.decks = None                       # ... its deckspans.Spans (made at the first pose)
         self.route_dl_version = 0               # bumped by every route(): supersedes a running route_download job
         self.route_points = []                  # the last planned route's points ([lat, lon]: a saved route's)
-        self.route_dest = None                  # that route's asked destination (lat, lon): a failed re-plan toward
+        self.route_dest = None                  # that route's asked destination (lat, lon, vias): a failed re-plan toward
                                                 # it keeps route_points (the mod keeps drawing the route it has)
         self.sea_busy = False                   # a water-tile plan is running (sea_tiles)
         self.sea_checked = None                 # (anchor id, 512 m square, monotonic, complete) of the last plan
@@ -8774,8 +8783,14 @@ class Connection:
                  {True: ", highways avoided", False: ", highways not avoided"}.get(out.get("avoided"), ""),
                  (" (" + out["error"] + ")") if "error" in out else "")
         self.send(out)
+        if version != self.route_dl_version:
+            # (a newer request came while this one planned: it is the saved route and the corridor download; stops
+            # reordered twice, the first plan finishing last, overwrote the second for Pre-cache route, tq255 r250a)
+            log.info("route %s: superseded while planning, not saved", msg.get("id"))
+            return
         if "error" not in out:
-            self.route_points, self.route_dest = out["points"], (float(msg["lat1"]), float(msg["lon1"]))
+            self.route_points = out["points"]
+            self.route_dest = (float(msg["lat1"]), float(msg["lon1"]), tuple(routingmod.via_points(msg.get("via"))))
         elif not same_route_dest(self.route_dest, msg):
             # a failed plan toward a NEW destination: the mod draws no route (gps.lua setDestination dropped its
             # own), so pre-cache must see none either; a failed RE-plan of the saved destination keeps the points

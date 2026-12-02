@@ -112,6 +112,42 @@ class RouteRetryTest(unittest.TestCase):
         asyncio.run(earthd.Connection.route(c, dict(self.MSG)))
         self.assertEqual(sent, [])
 
+    # tq255 (Codex r250a P1 #2): stops reordered twice, the first plan finishing last: it is answered (the mod matches
+    # by id) but not saved over the newer one, and starts no corridor download
+    def test_a_superseded_plan_is_not_saved(self):
+        A = {"points": [[1.0, 1.0], [1.5, 1.5], [2.0, 2.0]], "dist": 1000.0, "dur": 60.0}
+        B = {"points": [[1.0, 1.0], [1.7, 1.2], [2.0, 2.0]], "dist": 1100.0, "dur": 70.0}
+        c, sent = connection()
+
+        def plan(*a):                               # (A: a newer request B comes and is saved while A plans)
+            c.route_dl_version += 1
+            c.route_points, c.route_dest = B["points"], (2.0, 2.0, ((1.7, 1.2),))
+            return dict(A)
+        earthd.routingmod.plan = plan
+        msg = {"id": 5, "lat0": 1.0, "lon0": 1.0, "lat1": 2.0, "lon1": 2.0, "via": [[1.5, 1.5]]}
+        asyncio.run(earthd.Connection.route(c, msg))
+        self.assertEqual(sent[0]["points"], A["points"], "A still answered (by its id)")
+        self.assertEqual(c.route_points, B["points"], "B, the newer plan, stays the saved route")
+        self.assertEqual(c.downloads, [], "no corridor download for the superseded plan")
+
+    # ... and a failed re-plan keeps the saved route only when it goes through the same stops in order (the leading
+    # ones may have been passed); a reorder that fails drops it, like a new destination
+    def test_a_failed_plan_with_reordered_stops_drops_the_route(self):
+        self.answers(self.PLANNED, netfetch.FetchFailed("HTTP 500"))
+        c, sent = connection()
+        via = [[63.8, -17.5], [63.9, -17.1]]
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG, via=via)))
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG, id=3, via=via[::-1])))
+        self.assertEqual(c.route_points, [], "reordered stops: the mod draws no route")
+
+    def test_a_failed_replan_past_a_stop_keeps_the_route(self):
+        self.answers(self.PLANNED, netfetch.FetchFailed("HTTP 500"))
+        c, sent = connection()
+        via = [[63.8, -17.5], [63.9, -17.1]]
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG, via=via)))
+        asyncio.run(earthd.Connection.route(c, dict(self.MSG, id=3, lat0=63.85, via=via[1:])))
+        self.assertEqual(c.route_points, self.PLANNED["points"], "the first stop passed: the same route")
+
 
 if __name__ == "__main__":
     unittest.main()
