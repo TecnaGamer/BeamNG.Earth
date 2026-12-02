@@ -2326,18 +2326,31 @@ M.registered = {}       -- owner -> { seq, groups = { group -> { shapes, maxM, n
 local saved = {}        -- group -> { CATALOG, GROUP_MAX_M, NO_COLLIDE } before its first registration (false: none)
 local regSeq = 0
 
-local function shapeList(list)
+-- Pure: a registered shape path as the catalog keeps it (itemType adds '.dae' to a plain name and takes a '.cdae' as
+-- it is), or nil: a path must end in .dae or .cdae and must not climb out of a folder ('..').
+function M.shapePath(p)
+  if type(p) ~= 'string' or p == '' or p:find('..', 1, true) then return nil end
+  if p:sub(-5) == '.cdae' and #p > 5 then return p end
+  if p:sub(-4) == '.dae' and #p > 4 then return p:sub(1, -5) end
+  return nil
+end
+
+-- the variants of a registration: nil (malformed) or the list, the ones whose file is not there left out (skipped:
+-- their paths added to skipped)
+local function shapeList(list, skipped)
   if type(list) ~= 'table' or #list == 0 then return nil end
   local out = {}
-  for i, v in ipairs(list) do
-    if type(v) ~= 'table' or type(v[1]) ~= 'string' or v[1] == '' or type(v[2]) ~= 'number' or not (v[2] > 0) then
-      return nil
-    end
-    out[i] = { v[1], v[2] }
+  for _, v in ipairs(list) do
+    local p = type(v) == 'table' and M.shapePath(v[1])
+    if not p or type(v[2]) ~= 'number' or not (v[2] > 0) then return nil end
+    if FS and FS.fileExists and not FS:fileExists(v[1]) then skipped[#skipped + 1] = v[1]
+    else out[#out + 1] = { p, v[2] } end
   end
   return out
 end
 
+-- (called only by register / unregister, never from M.update's Forest row loop: the rows read CATALOG, GROUP_MAX_M and
+-- NO_COLLIDE as they always did, so a registration costs nothing per frame or per row)
 local function applyGroup(g)
   local top, topSeq
   for _, r in pairs(M.registered) do
@@ -2356,23 +2369,27 @@ local function applyGroup(g)
   end
 end
 
--- groups: { group = { shapes = { { shape path, its height m }, ... }, maxM = draw distance m (optional),
--- noCollide = true / false (optional: the group's own, else collides near the player) } }. Returns true, or false and
--- why (nothing changes then). Registering again under the same owner replaces its earlier registration.
+-- groups: { group = { shapes = { { shape path (.dae / .cdae), its height m }, ... }, maxM = draw distance m (optional),
+-- noCollide = true / false (optional: the group's own, else collides near the player) } }. Returns true (and the
+-- paths skipped, their file not there, or nil), or false and why (nothing changes then). A group none of whose files
+-- are there is left as it was. Registering again under the same owner replaces its earlier registration.
 function M.register(owner, groups)
   if type(owner) ~= 'string' or owner == '' then return false, 'owner: a non-empty string' end
   if type(groups) ~= 'table' or next(groups) == nil then return false, 'groups: a table of group -> entry' end
-  local ok = {}
+  local ok, skipped = {}, {}
   for g, e in pairs(groups) do
-    local list = type(e) == 'table' and shapeList(e.shapes)
+    local list = type(e) == 'table' and shapeList(e.shapes, skipped)
     if type(g) ~= 'string' or g == '' or not list then
-      return false, 'group ' .. tostring(g) .. ': shapes = { { path, height }, ... }'
+      return false, 'group ' .. tostring(g) .. ': shapes = { { path ending .dae or .cdae, no "..", height > 0 }, ... }'
     end
     local maxM = e.maxM ~= nil and tonumber(e.maxM) or nil
     if e.maxM ~= nil and not (maxM and maxM > 0) then return false, 'group ' .. g .. ': maxM > 0' end
     local nc = nil
     if e.noCollide ~= nil then nc = e.noCollide and true or false end
-    ok[g] = { shapes = list, maxM = maxM, noCollide = nc }
+    if #list > 0 then ok[g] = { shapes = list, maxM = maxM, noCollide = nc } end
+  end
+  if #skipped > 0 and log then
+    log('W', 'beamngEarth.trees', 'shapes of ' .. owner .. ': no such file, skipped: ' .. table.concat(skipped, ', '))
   end
   M.unregister(owner)
   regSeq = regSeq + 1
@@ -2381,7 +2398,7 @@ function M.register(owner, groups)
     if saved[g] == nil then saved[g] = { M.CATALOG[g] or false, M.GROUP_MAX_M[g] or false, M.NO_COLLIDE[g] or false } end
     applyGroup(g)
   end
-  return true
+  return true, #skipped > 0 and skipped or nil
 end
 
 function M.unregister(owner)
