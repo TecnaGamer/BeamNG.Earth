@@ -1946,8 +1946,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_32(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 32)
+    def test_version_is_33(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 33)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
@@ -2263,7 +2263,10 @@ class BridgeDeckTest(unittest.TestCase):
             return np.where(y < 0., 6., 10.4)
 
         with tempfile.TemporaryDirectory() as d:
-            slab = threedmr.write_bridge_deck(d, 7654, surf, road_approaches=lanes, approach_ground=ground)
+            paint = [{"m": "line_white", "w": .15, "tl": 6.,
+                      "n": [[-50., -3., 0.], [-38., -3., 0.]]}]
+            slab = threedmr.write_bridge_deck(d, 7654, surf, road_approaches=lanes, approach_ground=ground,
+                                            approach_paint=paint)
             approach = cdae.read(os.path.join(d, slab["approach"]))
         top = slab["verts"][:len(slab["verts"]) // 2]
         low = top[top[:, 1] == -3.]
@@ -2273,8 +2276,22 @@ class BridgeDeckTest(unittest.TestCase):
         self.assertLessEqual(np.max(np.abs(np.diff(low[:, 2]) / 2.)), threedmr.BRIDGE_APPROACH_GRADE_MAX)
         self.assertAlmostEqual(high[high[:, 0] == -40., 2][0], 10.4)
         self.assertEqual(high[high[:, 0] == -28., 2][0], 10.)
+        self.assertIn("line_white", {m["name"] for m in approach["materials"]})
         self.assertLess(approach["bounds"][3], -28., "the visual overlay stops before it coincides with the deck")
         self.assertFalse(np.any((top[:, 1] == 0.) & (top[:, 0] < -40. - threedmr.BRIDGE_APRON_M)))
+
+    def test_approach_markings_clip_to_the_surface_and_follow_its_grade(self):
+        from roadmesh import MARK_MIN_M
+
+        top = np.array([[0., 0., 1.], [4., 0., 2.], [4., 4., 2.], [0., 4., 1.]])
+        chunks = [{"m": "line_white", "w": .2, "tl": 5., "n": [[-2., 2., 0.], [6., 2., 0.]]},
+                  {"m": "line_yellow", "w": .2, "tl": 5., "n": [[-2., 6., 0.], [6., 6., 0.]]}]
+        paint = list(threedmr._bridge_approach_paint(top, [[0, 1, 2], [0, 2, 3]], chunks))
+        self.assertEqual({m for _, _, m in paint}, {"line_white"})
+        pts = np.concatenate([p for p, _, _ in paint])
+        self.assertAlmostEqual(pts[:, 0].min(), 0.)
+        self.assertAlmostEqual(pts[:, 0].max(), 4.)
+        np.testing.assert_allclose(pts[:, 2], 1. + .25 * pts[:, 0] + MARK_MIN_M)
 
     def test_far_off_ends_do_not_lean(self):
         tilt = threedmr.bridge_tilt(self.surf, lambda x, y: -100.0, 22)
