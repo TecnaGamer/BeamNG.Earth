@@ -943,8 +943,6 @@ def _stations_near(line, pts, reach):
 
 END_PAST_M = 0.5            # m past a deck's free end its approach's ground is read (chain_heights' lift)
 DECK_HALF_MIN_M = 2.0       # m: a deck part's half width at least, for the ends on another deck (_ends_on_decks)
-ENDS_LEVEL_M = 2.5          # m an end may lie off another deck's height at its foot and still go on onto it (_ends_on_decks;
-                            # a stacked deck lies a clearance, 4.5 m and more, plus its depth over or under)
 # (M5 round 8, BNE_ROADSYS=surface 12, earthfast 643; road shape first) A short chain keeps its profile's deck end where
 # the plans' ground past it lies in a hollow of the elevation, and its approach is ramped to the deck instead (native/
 # roadsys endmatch.rs kept_ends / approach_run / ramp_dz; pins_near's ramps). The profile squares solve each deck within
@@ -1159,16 +1157,12 @@ def _half_width(part):
     return max(DECK_HALF_MIN_M, 0.5 * w)
 
 
-def _ends_on_decks(pts, zs, owner, decks):
-    """(n,) bool: each point (n, 2) at height zs[i] within the half width of a deck line of decks [(key, line (m, 2),
-    half, z (m,) per vertex)] other than its owner's (owner: n keys) and of the same chain, and within ENDS_LEVEL_M of
-    that deck's height at its foot (z along the line, linear): an end there goes on onto that deck. A deck over or under
-    the end (a stacked interchange: the floor between them is a clearance and more) leaves it a free end on its own
-    ground (tq238 B, Codex r240c #5: railramp's ramp end under deck 418 was left at its profile, 3 m off its ground)."""
+def _ends_on_decks(pts, owner, decks):
+    """(n,) bool: each point (n, 2) within the half width of a deck line of decks [(key, line (m, 2), half)] other
+    than its owner's (owner: n keys) and of the same chain: an end there goes on onto that deck."""
     out = np.zeros(len(pts), bool)
     for i, (x, y) in enumerate(np.asarray(pts, np.float64)):
-        ze = float(zs[i])
-        for k, line, half, lz in decks:
+        for k, line, half in decks:
             if k == owner[i] or len(line) < 2:
                 continue
             a, b = line[:-1], line[1:]
@@ -1177,10 +1171,7 @@ def _ends_on_decks(pts, zs, owner, decks):
             t = np.clip(np.where(l2 > 1e-12, ((x - a[:, 0]) * ab[:, 0] + (y - a[:, 1]) * ab[:, 1])
                                  / np.where(l2 > 1e-12, l2, 1.0), 0.0), 0.0, 1.0)
             fx, fy = a[:, 0] + t * ab[:, 0] - x, a[:, 1] + t * ab[:, 1] - y
-            lz = np.asarray(lz, np.float64)
-            fz = lz[:-1] + t * (lz[1:] - lz[:-1])
-            hit = (fx * fx + fy * fy <= half * half) & (np.abs(fz - ze) <= ENDS_LEVEL_M)
-            if bool(hit.any()):
+            if float(np.min(fx * fx + fy * fy)) <= half * half:
                 out[i] = True
                 break
     return out
@@ -1267,17 +1258,14 @@ def chain_heights(store, comp, parts, ground_ll=None):
         # (M5: an end whose approach point lies on another deck of the chain is no abutment: the deck goes on there
         # (two parts of one viaduct a metre or two apart, past endmatch's JOIN_M), so no ground is read for it. The
         # ground under the next deck brought a viaduct's joint down to the floor of the valley: an 8 m V, railramp)
-        # (tq238 B: level-aware, the end's profile height against the other deck's at its foot: a deck over or under
-        # the end leaves it on its ground)
-        others = [(k, np.asarray(parts_in[k][1], np.float64)[:, :2], _half_width(parts_in[k]),
-                   np.asarray(out[k], np.float64)) for k in ks]
-        zend = [float(z) for k in ks for z in (out[k][0], out[k][-1])]
-        on_deck = _ends_on_decks(ep, zend, [k for k in ks for _ in (0, 1)], others)
+        others = [(k, np.asarray(parts_in[k][1], np.float64)[:, :2], _half_width(parts_in[k]))
+                  for k in keys]
+        on_deck = _ends_on_decks(ep, [k for k in ks for _ in (0, 1)], others)
         gu = np.where(on_deck, np.nan, gu)
         # (688, tq240: a free end's abutment ground is the plans', undug. 687 took off it the dig the profile gives a
         # floor's lower road there (square.rs dig_at; the binding roadsys_end_digs, removed in 689); a partial dig brought whole decks 0.4-0.6 m
         # down onto the lanes of other decks under them (seal: envelope 82 -> 227 m2). The end's dug ground waits for a
-        # level-aware on-deck test, APPROACH-GROUND-DESIGN.md S2; the test is level-aware since tq238 B, the dig not back)
+        # level-aware on-deck test, APPROACH-GROUND-DESIGN.md S2)
         # (M5 round 8: the ends a short chain keeps at its profile's heights, their approaches ramped to them: KEEP_*)
         if KEEP_ON:
             gu, kept_ends = _keep_ends(store, sf, ks, parts_in, plist, ep, gu)
