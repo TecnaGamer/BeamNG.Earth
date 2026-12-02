@@ -44,7 +44,7 @@ ON = os.environ.get("BNE_LOD2_ROOFS", "on") != "off"
 ZOOM = 10
 RETRY_S = 3600                  # unreachable: asked again after this long
 CELL_M = 32.0                   # the grid a tile's records are looked up in
-NO_RIDGE = 255                  # a shard's ridge for none (a flat roof, a pyramid, a shard built before the ridge was kept)
+NO_RIDGE = 255                  # a shard's ridge for none (a flat roof, a pyramid: tools/build_lod2_roofs.RIDGED)
 # Several records in one footprint (a terrace, a farmhouse and its barn under one map outline): the tallest names the
 # building, its ridge only when every record's ridge runs within this of it (degrees). A cross wing's or a barn's
 # ridge would turn the whole outline's roof.

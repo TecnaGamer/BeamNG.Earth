@@ -61,6 +61,13 @@ CHUNK = 1 << 20
 RECORD = np.dtype([("lat", "<i4"), ("lon", "<i4"), ("code", "<i2"), ("height", "<u2"), ("roof", "<u2"),
                    ("ridge", "u1")])
 NO_RIDGE = 255
+# The roofType codes whose roof has a ridge (or a high eave) that says which way it runs: lean-to (2100, 2200),
+# gabled, hipped, half-hipped, mansard (3100..3400), sawtooth (3800) and barrel (3900). Every other code is NO_RIDGE in
+# the shards: flat (1000), pyramid, cone, dome, spire (3500..3700, 4000), and mixed (5000), other (9999) or none (0),
+# whose shape is predicted. ridge() gives a flat roof the azimuth of its longest level edge, and a flat annex's
+# finite azimuth vetoed the main roof's ridge in lod2roofs.Records.ridge_of (the maintainer's review of PR #1577,
+# 2026-12-01).
+RIDGED = {2100, 2200, 3100, 3200, 3300, 3400, 3800, 3900}
 
 
 FIELDS = ("x", "y", "epsg", "area", "roof", "height", "z0", "zr", "zt", "ridge", "part")
@@ -594,7 +601,8 @@ def read(state):
             continue
         v = out.setdefault(int(epsg or 0), [])
         az = num(ridge)
-        v.append((float(x), float(y), code, h, rh, round(az) % 180 if math.isfinite(az) else NO_RIDGE))
+        ok = math.isfinite(az) and code in RIDGED
+        v.append((float(x), float(y), code, h, rh, round(az) % 180 if ok else NO_RIDGE))
         if len(v) >= CHUNK:
             yield int(epsg or 0), v
             out[int(epsg or 0)] = []
