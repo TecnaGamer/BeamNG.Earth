@@ -156,9 +156,17 @@ pub fn classify(p: &[[f64; 3]; 3]) -> u8 {
 /// terrain's origin in metres either way, a line's length along it, and the lane sample loop's iterations (samples:
 /// stations x places across, on the segments near the quad), which sizes the audit's per-cell memory. The largest of
 /// 9211 real inputs (2026-12-02) needed 193k sample iterations, lines at most 30 m wide and 11 km from the origin.
+/// BUCKET_ENTRIES_MAX bounds the grids (bucket_entries: the triangle Grids' and the LaneMask's entries, counted before
+/// any is allocated): the largest of 9216 real inputs (2026-12-02: ~/bnge-tests tunnelcorpus, roadsys, widecorpus and
+/// the review caches' audit.bin) needs 693k (tun-fortmchenry-e g8dR, 137k triangles; the median 155k): the cap is 11x
+/// that. Crafted inputs just under the cap with every entry in a cell of its own (narrow tops, wide tops, wide lanes)
+/// peaked at 0.8-1.0 GB resident in the whole audit (real tiles share cells: 24-76 MB for the two largest).
+/// Within these bounds a crafted input can still be slow, not unbounded: some checks visit every triangle listed in a
+/// cell for every sample there (quadratic in the triangles stacked over one place: minutes, not a hang).
 const ORIGIN_MAX: i64 = 1 << 40;
 const LINE_LEN_MAX: f64 = 1e8;
 const SAMPLE_WORK_MAX: f64 = 1e7;
+const BUCKET_ENTRIES_MAX: i128 = 8_000_000;
 const TRI_BYTES: usize = 1 + 72;            // flags + 9 f64
 const NEAR_BYTES: usize = 4 + 1 + 72;       // entry + kind + 9 f64
 const LINE_BYTES: usize = 1 + 8 + 4;        // level + width + points (none)
@@ -240,6 +248,12 @@ pub fn parse(b: &[u8]) -> Result<Scene, String> {
             break;
         }
     }
+    // (the grids' bucket entries: every triangle up to TRI_SPAN_MAX cells in up to 8 grids, every lane segment up to
+    // SEG_SPAN_MAX; a few hundred kilobytes of wide triangles or of a wide lane's repeated points asked for gigabytes)
+    let need = bucket_entries(&tris, &lines, &near);
+    if need > BUCKET_ENTRIES_MAX {
+        return Err(format!("audit input: triangles or lanes too wide for the tile ({} grid bucket entries, at most {})", need, BUCKET_ENTRIES_MAX));
+    }
     Ok(Scene { quad, terrain, tris, lines, near })
 }
 
@@ -295,37 +309,148 @@ fn clip_z(t: &Tri, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<(f64, f64)> {
     Some((lo, hi))
 }
 
-/// Is the cell span i0..=i1 x j0..=j1 over `max` cells (exact for any i64 bounds: no overflow)?
-fn span_over(i0: i64, i1: i64, j0: i64, j1: i64, max: i128) -> bool {
+/// The cells of the span i0..=i1 x j0..=j1, None when over `max` (exact for any i64 bounds: no overflow).
+fn span_cells(i0: i64, i1: i64, j0: i64, j1: i64, max: i128) -> Option<i128> {
     let (ni, nj) = (i1 as i128 - i0 as i128 + 1, j1 as i128 - j0 as i128 + 1);
-    ni > max || nj > max || ni * nj > max
+    if ni > max || nj > max || ni * nj > max { None } else { Some(ni * nj) }
 }
 
-pub(crate) struct Grid { cells: BTreeMap<(i64, i64), Vec<u32>> }
+/// Is the cell span i0..=i1 x j0..=j1 over `max` cells?
+fn span_over(i0: i64, i1: i64, j0: i64, j1: i64, max: i128) -> bool { span_cells(i0, i1, j0, j1, max).is_none() }
+
+const TRI_SPAN_MAX: i128 = 40000;   // 2 m cells: a triangle spanning more is left out of a Grid (counted as long below)
+const SEG_SPAN_MAX: i128 = 20000;   // 8 m cells: a lane segment spanning more is left out of the LaneMask
+
+/// A triangle's Grid cells (its XY box in GRID buckets) and their count, None when over TRI_SPAN_MAX.
+fn tri_span(t: &Tri) -> Option<((i64, i64, i64, i64), i128)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for v in &t.p { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
+    let (i0, i1) = ((x0 / GRID).floor() as i64, (x1 / GRID).floor() as i64);
+    let (j0, j1) = ((y0 / GRID).floor() as i64, (y1 / GRID).floor() as i64);
+    span_cells(i0, i1, j0, j1, TRI_SPAN_MAX).map(|n| ((i0, i1, j0, j1), n))
+}
+
+/// A lane segment's LaneMask cells (its box grown by the half width, 8 m buckets) and their count; None for a
+/// segment LaneMask::inside never matches (under 1e-6 m: its own test) or one over SEG_SPAN_MAX.
+fn seg_span(l: &Line, j: usize) -> Option<((i64, i64, i64, i64), i128)> {
+    let (a, b) = (l.xy[j], l.xy[j + 1]);
+    let ab = [b[0] - a[0], b[1] - a[1]];
+    if ab[0] * ab[0] + ab[1] * ab[1] < 1e-12 { return None; }
+    let r = l.width / 2.0;
+    let (x0, x1) = (a[0].min(b[0]) - r, a[0].max(b[0]) + r);
+    let (y0, y1) = (a[1].min(b[1]) - r, a[1].max(b[1]) + r);
+    let (i0, i1) = ((x0 / 8.0).floor() as i64, (x1 / 8.0).floor() as i64);
+    let (j0, j1) = ((y0 / 8.0).floor() as i64, (y1 / 8.0).floor() as i64);
+    span_cells(i0, i1, j0, j1, SEG_SPAN_MAX).map(|n| ((i0, i1, j0, j1), n))
+}
+
+// The audit's triangle grids (audit; tunaudit's two): what each keeps. bucket_entries counts the same.
+fn keep_col_flat(t: &Tri) -> bool { t.collides && (t.cls == UP || t.cls == DOWN) }
+fn keep_col_steep(t: &Tri) -> bool { t.collides && t.cls == STEEP }
+fn keep_deck_top(t: &Tri) -> bool { t.kind == KIND_DECK && t.flags & FLAG_DECK_TOP != 0 && t.cls == UP }
+fn keep_floors(t: &Tri) -> bool {
+    (t.kind == KIND_DECK && t.flags & FLAG_DECK_SIDE != 0 || t.kind == KIND_TUNNEL || t.kind == KIND_ROAD) && t.cls == UP
+}
+fn keep_vaults(t: &Tri) -> bool { t.kind == KIND_TUNNEL && t.cls == DOWN }
+fn keep_near_flat(t: &Tri) -> bool { t.cls == UP }
+const TRI_GRIDS: [fn(&Tri) -> bool; 7] = [keep_col_flat, keep_col_steep, keep_deck_top, keep_floors, keep_vaults,
+                                          crate::tunaudit::is_flat, crate::tunaudit::is_steep];
+
+/// The bucket entries the audit's grids will hold for an input (every Grid's kept triangles' cells, the NEAR grid's,
+/// and the LaneMask's segments' cells), counted before anything is allocated (i128: no overflow). parse refuses an
+/// input past BUCKET_ENTRIES_MAX.
+pub fn bucket_entries(tris: &[Tri], lines: &[Line], near: &[Tri]) -> i128 {
+    let mut n: i128 = 0;
+    for t in tris {
+        let k = TRI_GRIDS.iter().filter(|keep| keep(t)).count() as i128;
+        if k > 0 { if let Some((_, _, c)) = tri_place(t) { n += k * c; } }
+    }
+    for t in near { if keep_near_flat(t) { if let Some((_, _, c)) = tri_place(t) { n += c; } } }
+    for l in lines { for j in 0..l.xy.len().saturating_sub(1) { if let Some((_, c)) = seg_span(l, j) { n += c; } } }
+    n
+}
+
+/// Triangle buckets: a triangle is in every GRID cell of its XY box. A narrow one (box up to WIDE_MIN cells) is
+/// listed in each of those cells; a wide one (a deck's 400 m side) once per COARSE x COARSE block of cells its box
+/// meets, with its box, and a query keeps it where the box holds the queried cell: the same triangles in the same
+/// (ascending) order as listing it in every cell, at most a few thousand entries per triangle instead of 40000 (the
+/// bucket budget, bucket_entries).
+pub(crate) struct Grid {
+    cells: BTreeMap<(i64, i64), Vec<u32>>,
+    blocks: BTreeMap<(i64, i64), Vec<u32>>,     // indices into wide
+    wide: Vec<(u32, [i64; 4])>,                 // (triangle, its box i0 i1 j0 j1)
+}
+const WIDE_MIN: i128 = 64;
+const COARSE: i64 = 16;
+
+/// Where a triangle goes in a Grid and how many entries it takes: None (left out: over TRI_SPAN_MAX), its box with
+/// wide = false (listed in each cell) or true (once per COARSE block).
+fn tri_place(t: &Tri) -> Option<([i64; 4], bool, i128)> {
+    let ((i0, i1, j0, j1), n) = tri_span(t)?;
+    if n <= WIDE_MIN { return Some(([i0, i1, j0, j1], false, n)); }
+    let (b0, b1, c0, c1) = (i0.div_euclid(COARSE), i1.div_euclid(COARSE), j0.div_euclid(COARSE), j1.div_euclid(COARSE));
+    Some(([i0, i1, j0, j1], true, (b1 as i128 - b0 as i128 + 1) * (c1 as i128 - c0 as i128 + 1)))
+}
 
 impl Grid {
     fn new(tris: &[Tri], keep: impl Fn(&Tri) -> bool) -> Grid {
-        let mut cells: BTreeMap<(i64, i64), Vec<u32>> = BTreeMap::new();
+        let mut g = Grid { cells: BTreeMap::new(), blocks: BTreeMap::new(), wide: Vec::new() };
         for (k, t) in tris.iter().enumerate() {
             if !keep(t) { continue; }
-            let (mut x0, mut y0, mut x1, mut y1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-            for v in &t.p { x0 = x0.min(v[0]); y0 = y0.min(v[1]); x1 = x1.max(v[0]); y1 = y1.max(v[1]); }
-            let (i0, i1) = ((x0 / GRID).floor() as i64, (x1 / GRID).floor() as i64);
-            let (j0, j1) = ((y0 / GRID).floor() as i64, (y1 / GRID).floor() as i64);
-            if span_over(i0, i1, j0, j1, 40000) { continue; }    // (a triangle over 400 m: counted as long below)
-            for i in i0..=i1 { for j in j0..=j1 { cells.entry((i, j)).or_default().push(k as u32); } }
+            let Some((bx, wide, _)) = tri_place(t) else { continue };
+            let [i0, i1, j0, j1] = bx;
+            if wide {
+                let w = g.wide.len() as u32;
+                g.wide.push((k as u32, bx));
+                for bi in i0.div_euclid(COARSE)..=i1.div_euclid(COARSE) {
+                    for bj in j0.div_euclid(COARSE)..=j1.div_euclid(COARSE) { g.blocks.entry((bi, bj)).or_default().push(w); }
+                }
+            } else {
+                for i in i0..=i1 { for j in j0..=j1 { g.cells.entry((i, j)).or_default().push(k as u32); } }
+            }
         }
-        Grid { cells }
+        g
     }
-    fn at(&self, x: f64, y: f64) -> &[u32] {
-        self.cells.get(&((x / GRID).floor() as i64, (y / GRID).floor() as i64)).map(|v| v.as_slice()).unwrap_or(&[])
+    /// The triangles whose box holds (x, y)'s cell, ascending.
+    fn at(&self, x: f64, y: f64) -> std::borrow::Cow<'_, [u32]> {
+        let (i, j) = ((x / GRID).floor() as i64, (y / GRID).floor() as i64);
+        let narrow = self.cells.get(&(i, j)).map(|v| v.as_slice()).unwrap_or(&[]);
+        let Some(ws) = self.blocks.get(&(i.div_euclid(COARSE), j.div_euclid(COARSE))) else { return narrow.into() };
+        let mut hit = ws.iter().map(|&w| self.wide[w as usize]).filter(|(_, b)| b[0] <= i && i <= b[1] && b[2] <= j && j <= b[3])
+            .map(|(k, _)| k).peekable();
+        if hit.peek().is_none() { return narrow.into(); }
+        // (two ascending lists, no triangle in both: merged)
+        let mut out = Vec::with_capacity(narrow.len() + ws.len());
+        let mut a = narrow.iter().copied().peekable();
+        loop {
+            match (a.peek(), hit.peek()) {
+                (Some(&p), Some(&q)) => { if p < q { out.push(p); a.next(); } else { out.push(q); hit.next(); } }
+                (Some(_), None) => { out.extend(a); break; }
+                (None, Some(_)) => { out.extend(hit); break; }
+                (None, None) => break,
+            }
+        }
+        out.into()
     }
     /// Triangle ids of every cell meeting the square (deduplicated, ascending).
     fn around(&self, x0: f64, y0: f64, x1: f64, y1: f64, out: &mut Vec<u32>) {
         out.clear();
-        for i in (x0 / GRID).floor() as i64..=(x1 / GRID).floor() as i64 {
-            for j in (y0 / GRID).floor() as i64..=(y1 / GRID).floor() as i64 {
+        let (i0, i1) = ((x0 / GRID).floor() as i64, (x1 / GRID).floor() as i64);
+        let (j0, j1) = ((y0 / GRID).floor() as i64, (y1 / GRID).floor() as i64);
+        for i in i0..=i1 {
+            for j in j0..=j1 {
                 if let Some(v) = self.cells.get(&(i, j)) { out.extend_from_slice(v); }
+            }
+        }
+        if !self.wide.is_empty() {
+            for bi in i0.div_euclid(COARSE)..=i1.div_euclid(COARSE) {
+                for bj in j0.div_euclid(COARSE)..=j1.div_euclid(COARSE) {
+                    let Some(ws) = self.blocks.get(&(bi, bj)) else { continue };
+                    for &w in ws {
+                        let (k, b) = self.wide[w as usize];
+                        if b[0] <= i1 && i0 <= b[1] && b[2] <= j1 && j0 <= b[3] { out.push(k); }
+                    }
+                }
             }
         }
         out.sort_unstable();
@@ -403,22 +528,17 @@ fn samples(sc: &Scene) -> Vec<Sample> {
     out
 }
 
-/// In-lane test for points (edge samples): within the mapped half width less 0.3 m of a line, any level.
-struct LaneMask { cells: BTreeMap<(i64, i64), Vec<(usize, usize)>> }
+/// In-lane test for points (edge samples): within the mapped half width less 0.3 m of a line, any level. 8 m buckets of
+/// (line, segment) (u32: the input's counts are u32).
+struct LaneMask { cells: BTreeMap<(i64, i64), Vec<(u32, u32)>> }
 
 impl LaneMask {
     fn new(lines: &[Line]) -> LaneMask {
-        let mut cells: BTreeMap<(i64, i64), Vec<(usize, usize)>> = BTreeMap::new();
+        let mut cells: BTreeMap<(i64, i64), Vec<(u32, u32)>> = BTreeMap::new();
         for (li, l) in lines.iter().enumerate() {
-            let r = l.width / 2.0;
             for j in 0..l.xy.len().saturating_sub(1) {
-                let (a, b) = (l.xy[j], l.xy[j + 1]);
-                let (x0, x1) = (a[0].min(b[0]) - r, a[0].max(b[0]) + r);
-                let (y0, y1) = (a[1].min(b[1]) - r, a[1].max(b[1]) + r);
-                let (i0, i1) = ((x0 / 8.0).floor() as i64, (x1 / 8.0).floor() as i64);
-                let (j0, j1) = ((y0 / 8.0).floor() as i64, (y1 / 8.0).floor() as i64);
-                if span_over(i0, i1, j0, j1, 20000) { continue; }
-                for i in i0..=i1 { for jj in j0..=j1 { cells.entry((i, jj)).or_default().push((li, j)); } }
+                let Some(((i0, i1, j0, j1), _)) = seg_span(l, j) else { continue };
+                for i in i0..=i1 { for jj in j0..=j1 { cells.entry((i, jj)).or_default().push((li as u32, j as u32)); } }
             }
         }
         LaneMask { cells }
@@ -426,6 +546,7 @@ impl LaneMask {
     fn inside(&self, lines: &[Line], x: f64, y: f64, margin: f64) -> bool {
         let Some(v) = self.cells.get(&((x / 8.0).floor() as i64, (y / 8.0).floor() as i64)) else { return false };
         for &(li, j) in v {
+            let (li, j) = (li as usize, j as usize);
             let l = &lines[li];
             let (a, b) = (l.xy[j], l.xy[j + 1]);
             let ab = [b[0] - a[0], b[1] - a[1]];
@@ -669,11 +790,11 @@ pub fn audit(sc: &Scene) -> Metrics {
     let tris = &sc.tris;
     let ter = &sc.terrain;
     // colliding up / down faces (vertical rays) and every colliding face (column clipping)
-    let col_flat = Grid::new(tris, |t| t.collides && (t.cls == UP || t.cls == DOWN));
-    let col_steep = Grid::new(tris, |t| t.collides && t.cls == STEEP);
-    let deck_top = Grid::new(tris, |t| t.kind == KIND_DECK && t.flags & FLAG_DECK_TOP != 0 && t.cls == UP);
-    let floors = Grid::new(tris, |t| (t.kind == KIND_DECK && t.flags & FLAG_DECK_SIDE != 0 || t.kind == KIND_TUNNEL || t.kind == KIND_ROAD) && t.cls == UP);
-    let vaults = Grid::new(tris, |t| t.kind == KIND_TUNNEL && t.cls == DOWN);
+    let col_flat = Grid::new(tris, keep_col_flat);
+    let col_steep = Grid::new(tris, keep_col_steep);
+    let deck_top = Grid::new(tris, keep_deck_top);
+    let floors = Grid::new(tris, keep_floors);
+    let vaults = Grid::new(tris, keep_vaults);
     let ss = samples(sc);
     let track = tunnel_floors(sc, &ss, &deck_top, &floors, &vaults);
     let mut roofed: BTreeMap<(u32, i64, i64), bool> = BTreeMap::new();     // (tunaudit: the built portals)
@@ -701,7 +822,7 @@ pub fn audit(sc: &Scene) -> Metrics {
         m.add("lane_cells", 1.0);
         let zt = ter.at(x, y);
         hits.clear();
-        for &k in col_flat.at(x, y) {
+        for &k in col_flat.at(x, y).iter() {
             let t = &tris[k as usize];
             if t.cls != UP { continue; }
             if let Some(z) = ray(t, x, y) { hits.push((z, t.entry)); }
@@ -763,7 +884,7 @@ pub fn audit(sc: &Scene) -> Metrics {
         let mut top_above = f64::INFINITY;      // lowest deck top above (road to road)
         let mut intr = false;
         let mut intr_kind = [false; 10];
-        for &k in col_flat.at(x, y) {
+        for &k in col_flat.at(x, y).iter() {
             let t = &tris[k as usize];
             let Some(z) = ray(t, x, y) else { continue };
             if z <= lo { continue; }
@@ -775,7 +896,7 @@ pub fn audit(sc: &Scene) -> Metrics {
         }
         // overhead parts further up (above the envelope: road to road)
         if s.level == 0 {
-            for &k in deck_top.at(x, y) {
+            for &k in deck_top.at(x, y).iter() {
                 if let Some(z) = ray(&tris[k as usize], x, y) { if z > drive + 2.0 && z < top_above && z < drive + 15.0 { top_above = z; } }
             }
         }
@@ -913,7 +1034,7 @@ pub fn audit(sc: &Scene) -> Metrics {
     let mut lips: Vec<f64> = Vec::new();
     let mut lips_terrain: Vec<f64> = Vec::new();
     let mut lips_tunnel: Vec<f64> = Vec::new();
-    let near_flat = Grid::new(&sc.near, |t| t.cls == UP);
+    let near_flat = Grid::new(&sc.near, keep_near_flat);
     // (9) the edges of each entry's steep faces: a top's free edge on one is a step the entry makes on purpose (a
     // kerb, a tube's raised shoulder), not a seam of its own mesh
     let mut walls: std::collections::BTreeSet<(u32, (i64, i64, i64), (i64, i64, i64))> = std::collections::BTreeSet::new();
@@ -1012,7 +1133,7 @@ pub fn audit(sc: &Scene) -> Metrics {
                 let zt_in = ter.at(pin[0], pin[1]);
                 let mut hidden = zt_in.is_finite() && zt_in > zin + 0.001 && zt_in <= zin + 0.15;
                 if !hidden {
-                    for &k in col_flat.at(pin[0], pin[1]) {
+                    for &k in col_flat.at(pin[0], pin[1]).iter() {
                         let t = &tris[k as usize];
                         if t.cls != UP || t.entry == *entry { continue; }
                         if let Some(z) = ray(t, pin[0], pin[1]) { if z > zin + 0.001 && z <= zin + 0.15 { hidden = true; break; } }
@@ -1026,7 +1147,7 @@ pub fn audit(sc: &Scene) -> Metrics {
                     let mut all = f64::INFINITY;
                     let zt = ter.at(p[0], p[1]);
                     if zt.is_finite() { all = (zt - ze).abs(); }
-                    for &k in col_flat.at(p[0], p[1]) {
+                    for &k in col_flat.at(p[0], p[1]).iter() {
                         let t = &tris[k as usize];
                         if t.cls != UP || t.entry == *entry { continue; }
                         if let Some(z) = ray(t, p[0], p[1]) { let d = (z - ze).abs(); if d < all { all = d; } }
@@ -1040,7 +1161,7 @@ pub fn audit(sc: &Scene) -> Metrics {
                 let mut terrain = false;
                 let zt = ter.at(p[0], p[1]);
                 if zt.is_finite() && (zt - ze).abs() <= 0.15 { best = (zt - ze).abs(); terrain = true; }
-                for &k in col_flat.at(p[0], p[1]) {
+                for &k in col_flat.at(p[0], p[1]).iter() {
                     let t = &tris[k as usize];
                     if t.cls != UP || t.entry == *entry { continue; }
                     if let Some(z) = ray(t, p[0], p[1]) {
@@ -1051,7 +1172,7 @@ pub fn audit(sc: &Scene) -> Metrics {
                 // (9) just outside the edge: the entry's own other triangles (a T seam of its mesh) and the neighbour
                 // tiles' tops (a slab cut by the tile's edge), the surface going on there
                 let pout = [p[0] - LIP_OUT * inn[0], p[1] - LIP_OUT * inn[1]];
-                for &k in col_flat.at(pout[0], pout[1]) {
+                for &k in col_flat.at(pout[0], pout[1]).iter() {
                     let t = &tris[k as usize];
                     if !seamed || t.cls != UP || t.entry != *entry || k == owner || t.flags != tri.flags { continue; }
                     if let Some(z) = ray(t, pout[0], pout[1]) {
@@ -1059,7 +1180,7 @@ pub fn audit(sc: &Scene) -> Metrics {
                         if d <= 0.15 && d < best { best = d; terrain = false; other = (t.entry, t.kind); }
                     }
                 }
-                for &k in near_flat.at(pout[0], pout[1]) {
+                for &k in near_flat.at(pout[0], pout[1]).iter() {
                     let t = &sc.near[k as usize];
                     if let Some(z) = ray(t, pout[0], pout[1]) {
                         let d = (z - ze).abs();
@@ -1537,6 +1658,109 @@ mod tests {
         // the same input with the counts it backs (0) parses
         let mut b = head(0); b.extend(0u32.to_le_bytes()); b.extend(0u32.to_le_bytes());
         assert!(parse(&b).is_ok());
+    }
+
+    /// head(0), no triangles, one ground lane of width w through pts.
+    fn lane_blob(w: f64, pts: &[[f64; 2]]) -> Vec<u8> {
+        let mut b = head(0);
+        b.extend(0u32.to_le_bytes());
+        b.extend(1u32.to_le_bytes());
+        b.push(0);
+        b.extend(w.to_le_bytes());
+        b.extend((pts.len() as u32).to_le_bytes());
+        for p in pts { b.extend(p[0].to_le_bytes()); b.extend(p[1].to_le_bytes()); }
+        b
+    }
+
+    /// head(0), n colliding deck tops (one entry), each the triangle t, no lanes.
+    fn tris_blob(n: u32, t: [[f64; 3]; 3]) -> Vec<u8> {
+        let mut b = head(0);
+        b.extend(1u32.to_le_bytes());
+        b.extend([KIND_DECK, 1]);
+        b.extend(n.to_le_bytes());
+        for _ in 0..n { b.push(FLAG_DECK_TOP); for v in t { for c in v { b.extend(c.to_le_bytes()); } } }
+        b.extend(0u32.to_le_bytes());
+        b
+    }
+
+    #[test]
+    fn inputs_whose_grids_would_need_gigabytes_are_refused_before_allocating() {
+        // (Codex r240f) a 1000 m wide lane of 20000 points (320 KB) and 10000 colliding deck tops 394 m wide (730 KB)
+        // aborted under a 2 GB address space: every segment listed in up to 20000 8 m cells, every triangle in up to
+        // 40000 2 m cells in each of its grids. The counts come from bucket_entries (nothing allocated by the asserts).
+        let wide_lane = |pts: &[[f64; 2]]| Line { level: 0, width: 1000.0, xy: pts.to_vec(), cls: String::new() };
+        // one point 20000 times: zero-length segments, which LaneMask::inside never matches, are listed nowhere
+        let same = vec![[0.0, 0.0]; 20000];
+        assert_eq!(bucket_entries(&[], &[wide_lane(&same)], &[]), 0);
+        let t0 = std::time::Instant::now();
+        assert!(run(&lane_blob(1000.0, &same)).is_ok());
+        assert!(t0.elapsed().as_secs_f64() < 5.0, "{:?}", t0.elapsed());
+        // points 0.5 mm apart (under 1 mm: no sample work) each in 126 x 126 cells: 3.2e8 entries, refused at once
+        let zig: Vec<[f64; 2]> = (0..20000).map(|i| [if i % 2 == 0 { 0.0 } else { 0.0005 }, 0.0]).collect();
+        assert_eq!(bucket_entries(&[], &[wide_lane(&zig)], &[]), 19999 * 126 * 126);
+        let t0 = std::time::Instant::now();
+        let e = parse(&lane_blob(1000.0, &zig)).err().expect("refused");
+        assert!(e.starts_with("audit input: triangles or lanes too wide"), "{e}");
+        assert!(run(&lane_blob(1000.0, &zig)).is_err());
+        assert!(t0.elapsed().as_secs_f64() < 5.0, "{:?}", t0.elapsed());
+        // the deck tops: 198 x 198 cells each (39204, under TRI_SPAN_MAX), so wide: 14 x 14 blocks in each of the 3
+        // grids keeping them (col_flat, deck_top, tunaudit's flat), not 39204 cells
+        let t = [[-197.0, -197.0, 0.0], [197.0, -197.0, 0.0], [-197.0, 197.0, 0.0]];
+        let tri = Tri { p: t, entry: 0, kind: KIND_DECK, collides: true, flags: FLAG_DECK_TOP, cls: classify(&t) };
+        assert_eq!(tri_span(&tri).map(|s| s.1), Some(39204));
+        assert_eq!(tri_place(&tri).map(|p| (p.1, p.2)), Some((true, 196)));
+        assert_eq!(bucket_entries(&vec![tri; 10000], &[], &[]), 10000 * 3 * 196);
+        let t0 = std::time::Instant::now();
+        assert!(run(&tris_blob(10000, t)).is_ok());
+        assert!(t0.elapsed().as_secs_f64() < 30.0, "{:?}", t0.elapsed());
+        // twice as many: 11.76M entries, over the cap, refused at once
+        assert!(bucket_entries(&vec![tri; 20000], &[], &[]) > BUCKET_ENTRIES_MAX);
+        let t0 = std::time::Instant::now();
+        assert!(parse(&tris_blob(20000, t)).err().expect("refused").starts_with("audit input: triangles or lanes too wide"));
+        assert!(t0.elapsed().as_secs_f64() < 5.0, "{:?}", t0.elapsed());
+    }
+
+    #[test]
+    fn the_grid_lists_what_every_cell_of_a_box_would() {
+        // narrow and wide triangles (wide: listed per COARSE block with their box) against a plain per-cell listing:
+        // the same ids in the same order at every point, and the same around() sets
+        let mut seed: u64 = 12345;
+        let mut rnd = move |lo: f64, hi: f64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            lo + (hi - lo) * ((seed >> 11) as f64 / (1u64 << 53) as f64)
+        };
+        let mut tris = Vec::new();
+        for k in 0..300 {
+            let s = if k % 3 == 0 { rnd(20.0, 390.0) } else { rnd(0.1, 12.0) };
+            let (x, y) = (rnd(-300.0, 300.0), rnd(-300.0, 300.0));
+            let p = [[x, y, 0.0], [x + s * rnd(0.0, 1.0), y + s * rnd(-1.0, 1.0), 0.0], [x - s * rnd(-1.0, 1.0), y + s, 0.0]];
+            tris.push(Tri { p, entry: k, kind: KIND_DECK, collides: true, flags: 0, cls: classify(&p) });
+        }
+        let g = Grid::new(&tris, |t| t.entry % 7 != 3);
+        assert!(!g.wide.is_empty() && !g.cells.is_empty());
+        let mut plain: BTreeMap<(i64, i64), Vec<u32>> = BTreeMap::new();
+        for (k, t) in tris.iter().enumerate() {
+            if t.entry % 7 == 3 { continue; }
+            let Some(((i0, i1, j0, j1), _)) = tri_span(t) else { continue };
+            for i in i0..=i1 { for j in j0..=j1 { plain.entry((i, j)).or_default().push(k as u32); } }
+        }
+        let (mut got, mut want) = (Vec::new(), Vec::new());
+        for _ in 0..4000 {
+            let (x, y) = (rnd(-700.0, 700.0), rnd(-700.0, 700.0));
+            let cell = ((x / GRID).floor() as i64, (y / GRID).floor() as i64);
+            assert_eq!(&*g.at(x, y), plain.get(&cell).map(|v| v.as_slice()).unwrap_or(&[]), "{x} {y}");
+            let h = rnd(0.0, 40.0);
+            g.around(x - h, y - h, x + h, y + h, &mut got);
+            want.clear();
+            for i in ((x - h) / GRID).floor() as i64..=((x + h) / GRID).floor() as i64 {
+                for j in ((y - h) / GRID).floor() as i64..=((y + h) / GRID).floor() as i64 {
+                    if let Some(v) = plain.get(&(i, j)) { want.extend_from_slice(v); }
+                }
+            }
+            want.sort_unstable();
+            want.dedup();
+            assert_eq!(got, want, "{x} {y} {h}");
+        }
     }
 
     #[test]
