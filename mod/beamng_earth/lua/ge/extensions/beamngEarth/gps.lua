@@ -292,9 +292,14 @@ local function requestRoute(player)
   end
 end
 
+-- a latitude and longitude: numbers (not NaN), in range (tq255, Codex r250a: NaN passed the < and > checks)
+local function placeOk(lat, lon)
+  return lat ~= nil and lon ~= nil and lat == lat and lon == lon and math.abs(lat) <= 90 and math.abs(lon) <= 180
+end
+
 function M.setDestination(lat, lon, name)
   lat, lon = tonumber(lat), tonumber(lon)
-  if not lat or not lon then return false end
+  if not placeOk(lat, lon) then return false end
   dest = { lat = lat, lon = lon, name = name }
   autoFinished = nil
   vias, stopsRev = {}, stopsRev + 1
@@ -312,8 +317,9 @@ function M.routeStops(points)
   if type(points) ~= 'table' then return nil, 'no points' end
   local out = {}
   for _, p in ipairs(points) do
+    if #out >= M.MAX_VIA + 1 then return nil, 'at most ' .. (M.MAX_VIA + 1) .. ' points' end   -- (before the rest)
     local lat, lon = tonumber(type(p) == 'table' and (p.lat or p[1])), tonumber(type(p) == 'table' and (p.lon or p[2]))
-    if not lat or not lon or lat < -90 or lat > 90 or lon < -180 or lon > 180 then return nil, 'bad coordinates' end
+    if not placeOk(lat, lon) then return nil, 'bad coordinates' end
     out[#out + 1] = { lat = lat, lon = lon, name = type(p.name) == 'string' and p.name or (type(p[3]) == 'string' and p[3]) or nil }
   end
   if #out == 0 then return nil, 'no points' end

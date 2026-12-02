@@ -8,6 +8,8 @@ export const DUP_M = 30           // a stop this close to another or to the dest
 
 const toArray = v => (Array.isArray(v) ? v : v && typeof v === "object" ? Object.values(v) : [])
 const valid = p => !!p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180
+// a coordinate: a number, or a numeric string; null, blank and the rest NaN (Number(null) and Number("") are 0: tq255)
+const coord = v => typeof v === "number" ? v : typeof v === "string" && v.trim() !== "" ? Number(v) : NaN
 
 function metres(a, b) {
   const rad = Math.PI / 180, x = Math.sin((b.lat - a.lat) * rad / 2), y = Math.sin((b.lon - a.lon) * rad / 2)
@@ -17,14 +19,14 @@ function metres(a, b) {
 
 // gps.status().waypoints as the page gets it (a Lua array may come as an object keyed "1", "2", ...)
 export function toStops(waypoints) {
-  return toArray(waypoints).map(w => ({ lat: Number(w && w.lat), lon: Number(w && w.lon),
+  return toArray(waypoints).map(w => ({ lat: coord(w && w.lat), lon: coord(w && w.lon),
     name: w && typeof w.name === "string" ? w.name : "" })).filter(valid)
 }
 
 // { stops } with stop appended (before the destination), or { error } (no destination, bad place, full, duplicate)
 export function addStop(stops, stop, dest) {
   if (!valid(dest)) return { error: "Set a destination first" }
-  const s = stop && { lat: Number(stop.lat), lon: Number(stop.lon), name: typeof stop.name === "string" ? stop.name : "" }
+  const s = stop && { lat: coord(stop.lat), lon: coord(stop.lon), name: typeof stop.name === "string" ? stop.name : "" }
   if (!valid(s)) return { error: "Not a place on the map" }
   if (stops.length >= MAX_STOPS) return { error: `At most ${MAX_STOPS} stops on a route` }
   if ([...stops, dest].some(p => metres(p, s) < DUP_M)) return { error: "Already on the route" }

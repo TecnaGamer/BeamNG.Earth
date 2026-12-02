@@ -335,17 +335,26 @@ def valhalla_steps(maneuvers, pts):
     return out
 
 
+def coordinate_pair(p):
+    """(lat, lon) from p, a [lat, lon] list or tuple of two numbers (not bools or strings) in range, else None. NaN and
+    infinities fail the range. Pure. (tq255, Codex r250a: a string was a pair of its first two characters.)"""
+    if not isinstance(p, (list, tuple)) or len(p) != 2:
+        return None
+    if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in p):
+        return None
+    la, lo = float(p[0]), float(p[1])
+    return (la, lo) if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0 else None
+
+
 def via_points(raw):
-    """A route message's via ([[lat, lon], ...]) as [(lat, lon)]: the valid coordinates, at most MAX_VIA. Pure."""
+    """A route message's via ([[lat, lon], ...]) as [(lat, lon)]: the valid pairs (coordinate_pair) of its first
+    MAX_VIA entries (the mod never sends more; a longer list is not read on). Pure."""
     out = []
-    for p in raw if isinstance(raw, (list, tuple)) else ():
-        try:
-            la, lo = float(p[0]), float(p[1])
-        except (TypeError, ValueError, IndexError, KeyError):
-            continue
-        if -90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0:
-            out.append((la, lo))
-    return out[:MAX_VIA]
+    for p in raw[:MAX_VIA] if isinstance(raw, (list, tuple)) else ():
+        q = coordinate_pair(p)
+        if q is not None:
+            out.append(q)
+    return out
 
 
 def plan(lat0, lon0, lat1, lon1, net=None, bearing=None, via=(), avoid_highways=False):

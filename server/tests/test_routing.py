@@ -78,6 +78,13 @@ class RoutingTest(unittest.TestCase):
         self.assertEqual(routing.via_points(None), [])
         self.assertEqual(len(routing.via_points([[1, 1]] * 50)), routing.MAX_VIA)
 
+    def test_via_points_take_number_pairs_only_and_stop_at_the_cap(self):     # (tq255, Codex r250a P2 #4)
+        self.assertEqual(routing.via_points(["12", "3,4"]), [], "a string is not a pair (its characters)")
+        self.assertEqual(routing.via_points([[True, False], [None, 1], ["1", "2"]]), [], "booleans, null, strings")
+        self.assertEqual(routing.via_points([[float("nan"), 1], [1, float("inf")], [1, 2, 3], [1, 2]]), [(1.0, 2.0)])
+        self.assertEqual(routing.via_points([["x", 0]] * routing.MAX_VIA + [[1, 1]] * 1000), [],
+                         "only the first MAX_VIA entries are read (the mod never sends more)")
+
     def test_parse_legs(self):
         data = {"code": "Ok", "routes": [{"distance": 3000, "duration": 200,
                                           "geometry": {"coordinates": [[-76.0, 39.0], [-76.01, 39.01], [-76.02, 39.0]]},

@@ -8748,7 +8748,13 @@ class Connection:
         ...] the route passes through in order, routing.MAX_VIA at most; legs: with via, each leg's). Also (re)starts this route's corridor prefetch
         (route_download, routeahead.py; download: "off", "ahead" (ROUTE_AHEAD_MAX_M, the default) or "route" (the
         whole route, up to ROUTE_WHOLE_MAX_M)). A failed plan toward the saved route's destination (a re-plan)
-        keeps the saved points; toward a new destination it drops them (same_route_dest)."""
+        keeps the saved points; toward a new destination it drops them (same_route_dest). Endpoints that are not
+        numbers in range are refused before anything else (the saved route and its download stay)."""
+        if (routingmod.coordinate_pair([msg.get("lat0"), msg.get("lon0")]) is None
+                or routingmod.coordinate_pair([msg.get("lat1"), msg.get("lon1")]) is None):
+            self.send({"type": "route_result", "id": msg.get("id"), "points": [], "dist": 0.0, "dur": 0.0,
+                       "error": "bad coordinates"})
+            return
         self.route_dl_version += 1
         version = self.route_dl_version
         out = {"type": "route_result", "id": msg.get("id"), "points": [], "dist": 0.0, "dur": 0.0}

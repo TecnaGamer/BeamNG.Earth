@@ -407,6 +407,13 @@ do
   local many = {}
   for k = 1, G.MAX_VIA + 2 do many[k] = { lat = k, lon = k } end
   T.check(G.routeStops(many) == nil, 'more than MAX_VIA waypoints: refused')
+  -- tq255 (Codex r250a P2 #4): NaN is not a coordinate; the count is enforced while reading
+  T.check(G.routeStops({ { 0 / 0, 1 }, { 1, 1 } }) == nil and G.routeStops({ { 1, 0 / 0 } }) == nil, 'NaN: refused')
+  T.check(not G.setDestination(0 / 0, 1) and not G.setDestination(1, math.huge) and not G.setDestination(91, 0),
+    'a NaN, infinite or out-of-range destination: refused')
+  many[#many] = { lat = 'x', lon = 0 }
+  local _, why2 = G.routeStops(many)
+  T.check(why2 == 'at most ' .. (G.MAX_VIA + 1) .. ' points', 'too many: refused at the cap, before the rest is read')
 
   local sent = {}
   local savedCore, savedGet, savedApi = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle'), rawget(_G, 'beamngEarth_api')

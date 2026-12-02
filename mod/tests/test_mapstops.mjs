@@ -72,3 +72,9 @@ assert.equal(st.routeCall([a, dest], 7),
 assert.ok(st.routeCall([dest], null).endsWith('uiMapRoute({{40,-75,"Home"}}, nil) or nil'), 'no revision: nil')
 assert.ok(st.routeCall([dest], '1); os.exit(').endsWith(', nil) or nil'), 'a revision is a number or nothing')
 assert.equal(st.routeCall([], 3), null)
+// tq255 (Codex r250a P2 #4): null or blank coordinates are not 0
+assert.deepEqual(st.toStops([{ lat: null, lon: 2 }, { lat: '', lon: 2 }, { lat: 1, lon: ' ' }, { lon: 3 }]), [])
+assert.ok(st.addStop([], { lat: null, lon: null }, dest).error, 'null: not a place')
+assert.ok(st.addStop([], { lat: '', lon: '' }, dest).error, 'blank: not a place')
+assert.ok(st.addStop([], a, { lat: null, lon: null }).error, 'a null destination: none')
+assert.equal(st.luaPoints([{ lat: null, lon: 2 }]), null)

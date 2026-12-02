@@ -149,5 +149,17 @@ class RouteRetryTest(unittest.TestCase):
         self.assertEqual(c.route_points, self.PLANNED["points"], "the first stop passed: the same route")
 
 
+    def test_bad_endpoints_are_refused_before_planning(self):   # (tq255, Codex r250a P2 #4)
+        calls = self.answers(self.PLANNED)
+        for bad in ({"lat0": "nan"}, {"lon1": float("inf")}, {"lat1": 91.0}, {"lon0": None}, {"lat1": True}):
+            c, sent = connection()
+            c.route_points, c.route_dest = [[1.0, 1.0], [2.0, 2.0]], (2.0, 2.0, ())
+            asyncio.run(earthd.Connection.route(c, dict(self.MSG, **bad)))
+            self.assertEqual(sent[0]["error"], "bad coordinates", bad)
+            self.assertEqual(c.route_points, [[1.0, 1.0], [2.0, 2.0]], "the saved route stays")
+            self.assertEqual(c.route_dl_version, 0, "nor is the running download superseded")
+        self.assertEqual(calls, [])
+
+
 if __name__ == "__main__":
     unittest.main()
