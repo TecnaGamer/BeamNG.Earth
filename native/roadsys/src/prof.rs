@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 9;            // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs)
+pub const QP_FORMAT: u64 = 10;           // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs); 10 (tq252 R1): no dig credited at a deck's landing (landing_dig)
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -125,6 +125,8 @@ const MEASURED_MIN_CLEAR_M: f64 = 2.0;
 const RAIL_UNDER_M: f64 = 0.5;      // (M5) m a railway line's ground lies under the deck's own ground at least to be under it  // (M5) m a measured deck stands over the road under it at least for its floor to hold
 const MEASURED_NEAR_M: f64 = 60.0;  // (M3) m from a floor its decks' measurements are looked for  // (M3) m two measured decks may lie closer than a floor before it is left out
 const DIG_MAX: f64 = 5.0;          // (M5: 2 -> 5 m, the user 2026-11-24: where the floor needs more than the comfort limits allow the deck to lift, the road under is cut, the one solve weighing both by class)
+const OPEN_MIN: f64 = 2.5;         // (QP 10, R1) m a deck's landing opens over the road's ground at most for no dig to be credited (the audit's opening_blocked height)
+const LANDING_STEP_M: f64 = 0.5;   // (QP 10) m past a structure interval's end its stroke is looked at for another structure going on
 const OBS_W: f64 = 50.0;
 const W_CHORD: f64 = 0.05;          // a deck knot's pull toward its approaches' chord (per m: a ground knot's 1)
 const CHORD_OUT_M: f64 = 10.0;
@@ -489,6 +491,43 @@ pub fn struct_cont(net: &Net) -> Vec<(bool, bool)> {
         };
         (one(true), one(false))
     }).collect()
+}
+
+/// (QP 10, R1) The share of DIG_MAX a floor may take from the road under it by the opening the deck can give there with
+/// no dig (open, m) and the floor (m): 0 up to OPEN_MIN, 1 from the floor on, linear between. A floor at or under
+/// OPEN_MIN: 1 once the opening passes OPEN_MIN. Pure: - / and comparisons.
+fn landing_ramp(open: f64, floor: f64) -> f64 {
+    if !(open > OPEN_MIN) { return 0.0; }
+    if !(floor > OPEN_MIN) || open >= floor { return 1.0; }
+    clampf((open - OPEN_MIN) / (floor - OPEN_MIN), 0.0, 1.0)
+}
+
+/// (QP 10, R1, tq252) The dig (m) a floor of the upper stroke at station us over the lower at ls may take from the lower
+/// road: DIG_MAX x landing_ramp(open, floor), open = the least over the upper's structure's FREE ends E (the structure
+/// does not go on past it into another stroke's or another structure) of ground(E) + the upper's grade limit x the
+/// distance along it from E, less the lower's ground: the most the deck can stand over the lower road's ground and
+/// still meet the ground at its mapped end. Near a free end (the deck's LANDING) a road there meets the ramp at grade or
+/// runs beside it, it is no underpass: the road is not dug for the floor (jfx: a 5 m pit over 25 x 80 m); the deck and
+/// its approach take it, or it relaxes where the grades cannot reach it (floors_relaxed).
+/// Returns (the dig, the landing's top: the least ground(E) + grade x distance; diagnostics only: the floor still relaxes
+/// only past what the grades reach from the section's held ends, ach_hi). (DIG_MAX, infinity) where
+/// the upper is not on a structure there, the lower is not on the ground, or no end is free. Pure: + - * / and
+/// comparisons; ground linear at the knots.
+fn landing_dig(net: &Net, g: &[Vec<f64>], h: &[f64], cont: &[(bool, bool)], up: usize, us: f64, lo: usize, ls: f64, floor: f64) -> (f64, f64) {
+    let st = &net.strokes[up];
+    let sup = st.support_at(us);
+    if sup.kind != SUP_STRUCT || net.strokes[lo].support_at(ls).kind != SUP_GROUND || g[up].is_empty() || g[lo].is_empty() { return (DIG_MAX, f64::INFINITY); }
+    let len = st.len();
+    let gl = grade_limit(net, up);
+    let (a, b) = (sup.s0.max(0.0), sup.s1.min(len));
+    // (free: not where the structure goes on past the stroke's end, nor into another structure interval of its own)
+    let fa = !(cont[up].0 && a <= END_CONT_M) && !(a > LANDING_STEP_M && st.support_at(a - LANDING_STEP_M).kind == SUP_STRUCT);
+    let fb = !(cont[up].1 && b >= len - END_CONT_M) && !(b < len - LANDING_STEP_M && st.support_at(b + LANDING_STEP_M).kind == SUP_STRUCT);
+    let mut top = f64::INFINITY;
+    if fa { let v = at_knots(&g[up], h[up], a) + gl * (us - a).max(0.0); if v < top { top = v; } }
+    if fb { let v = at_knots(&g[up], h[up], b) + gl * (b - us).max(0.0); if v < top { top = v; } }
+    if !top.is_finite() { return (DIG_MAX, f64::INFINITY); }
+    (DIG_MAX * landing_ramp(top - at_knots(&g[lo], h[lo], ls), floor), top)
 }
 
 /// The objective and limits of stroke spans: DEM following, smoothing, grade, comfort, deck over ground, tunnel cover.
@@ -1249,6 +1288,8 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
         let mut twin_terms: Vec<Lin> = Vec::new();
         let mut couple_dbg: Vec<String> = Vec::new();
         let mut floor_dbg: Vec<(usize, String)> = Vec::new();
+        // (QP 10, R1) a ground knot's least height under a deck's landing (variable -> bound; the highest of its floors')
+        let mut dig_bounds: BTreeMap<usize, f64> = BTreeMap::new();
         for (k, c) in cpl.iter().enumerate() {
             let in_a = root[c.a] == root[mem[0]];
             let in_b = root[c.b] == root[mem[0]];
@@ -1304,6 +1345,9 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     let ach_hi = { let (i0, i1) = (spu.i0, spu.i1); let gl = grade_limit(net, up);
                         let (a, b) = (tier_a[up][i0] + gl * (us - i0 as f64 * h[up]).max(0.0), tier_a[up][i1] + gl * (i1 as f64 * h[up] - us).max(0.0));
                         if a < b { a } else { b } };
+                    // (QP 10, R1) at a deck's landing: the dig credited (the top is not a limit on the deck: an overpass's
+                    // approach embankment past its mapped end lifts it, the 72 m deck over a motorway below)
+                    let (dig, _top) = landing_dig(net, &g, &h, &cont, up, us, lo, ls_, true_floor);
                     let joint = lo_in && joined[k];
                     let lo_floor;
                     if joint {
@@ -1314,8 +1358,24 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                         let (a, b) = (tier_a[lo][spl.i0] - gl * (ls_ - spl.i0 as f64 * h[lo]).max(0.0), tier_a[lo][spl.i1] - gl * (spl.i1 as f64 * h[lo] - ls_).max(0.0));
                         let mut lf = if a > b { a } else { b };
                         if net.strokes[lo].support_at(ls_).kind == SUP_GROUND {
-                            let gd = at_knots(&g[lo], h[lo], ls_) - DIG_MAX;
+                            // (QP 10, R1: at a deck's landing less or no dig is credited: the floor relaxes instead)
+                            let gd = at_knots(&g[lo], h[lo], ls_) - dig;
                             if gd > lf { lf = gd; }
+                            // (and the lower road's ground knots under the deck's face may dip only that far)
+                            if dig < DIG_MAX {
+                                let (_du, dl, c) = face_reach(net, up, us, lo, ls_);
+                                let (i0, i1) = (spl.i0, spl.i1);
+                                for i in i0..=i1 {
+                                    let s = (i as f64 * h[lo]).min(net.strokes[lo].len());
+                                    if absf(s - ls_) > dl || net.strokes[lo].support_at(s).kind != SUP_GROUND { continue; }
+                                    let (d, _) = landing_dig(net, &g, &h, &cont, up, us + (s - ls_) * c, lo, s, true_floor);
+                                    if !(d < DIG_MAX) { continue; }
+                                    let v = spl.base + i - spl.i0;
+                                    let b = g[lo][i] - d;
+                                    let e = dig_bounds.entry(v).or_insert(b);
+                                    if b > *e { *e = b; }
+                                }
+                            }
                         }
                         lo_floor = lf;
                     } else {
@@ -1355,6 +1415,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                             let mut te = Vec::new();
                             lin_sec(&spu, h[up], xu, 1.0, &mut te);
                             let ach = { let (a, b) = (tier_a[up][spu.i0] + gl_up * (xu - u0).max(0.0), tier_a[up][spu.i1] + gl_up * (u1 - xu).max(0.0)); if a < b { a } else { b } };
+                            let (dig_e, _) = landing_dig(net, &g, &h, &cont, up, xu, lo, clampf(xl, 0.0, lo_len), true_floor);
                             let (lf, mut be);
                             if let Some(spl) = spl {
                                 let (l0, l1) = (spl.i0 as f64 * h[lo], spl.i1 as f64 * h[lo]);
@@ -1363,7 +1424,7 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                                 let (a, b) = (tier_a[lo][spl.i0] - gl_lo * (xl - l0).max(0.0), tier_a[lo][spl.i1] - gl_lo * (l1 - xl).max(0.0));
                                 let mut v = if a > b { a } else { b };
                                 if net.strokes[lo].support_at(xl).kind == SUP_GROUND {
-                                    let gd = at_knots(&g[lo], h[lo], xl) - DIG_MAX;
+                                    let gd = at_knots(&g[lo], h[lo], xl) - dig_e;
                                     if gd > v { v = gd; }
                                 }
                                 lf = v;
@@ -1415,6 +1476,10 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     couple_dbg.push(format!("nose branch {} trunk {} at {:?} joint {}", si, sn.trunk, net.strokes[si].line.at(snap_station(si, start)).0, sn.joint));
                 }
             }
+        }
+        // (QP 10, R1) the landing's dig bounds, by variable (the same weight and kind as add_spans' DIG_MAX bound)
+        for (&v, &b) in &dig_bounds {
+            qp.cons.push(Ineq { f: mklin(&[(v, 1.0)]), bound: b, ge: true, w: W_SIDE, kind: 3, orig: f64::NAN });
         }
         // (M3) a branch's knots past its nose lie on its trunk's surface: coupled to the trunk where the trunk is in
         // this component, else held at the trunk's Tier A
@@ -1695,6 +1760,60 @@ mod tests {
         }
         assert!(lo_gap >= cr.floor - 0.02, "short of its floor: {lo_gap} of {}", cr.floor);
         assert!(hi_gap <= cr.floor + 0.25, "a face edge held over the wrong point: {hi_gap} over a floor of {}", cr.floor);
+    }
+
+    /// (QP 10, R1) A street crossing 15 m from a deck's free mapped end on level ground is at the deck's LANDING: the
+    /// deck can stand at most its class grade x 15 m (1.5 m) over the street there and still meet the ground at its end,
+    /// so the street is not dug for the floor (QP 9 dug it 2.5 m here, to DIG_MAX at jfx: a 5 m pit); the deck takes it.
+    #[test]
+    fn a_street_at_a_decks_landing_is_not_dug() {
+        // (the deck from x -50 to its free end at x 15; the street at x 0)
+        let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((550.0 / 1200.0, 615.0 / 1200.0))),
+                                                 seg("q", &[[0.0, -600.0], [0.0, 600.0]], None)], ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        store_clear();
+        let g = |p: &[P2]| -> Vec<f64> { vec![10.0; p.len()] };
+        let pr = solve(&net, &g, None);
+        let cr = net.crossings.iter().find(|c| !c.along).unwrap();
+        let lo = if cr.upper == cr.a { cr.b } else { cr.a };
+        let (sl, _) = net.strokes[lo].line.project([0.0, 0.0], 0.0, net.strokes[lo].len());
+        for d in [-6.0, 0.0, 6.0] {
+            let z = pr.at(lo, sl + d);
+            assert!(absf(z - 10.0) <= 0.1, "the street dug at its crossing {d}: {z}");
+        }
+        // (the floor is the deck's: met by lifting it and its approach past the mapped end, or relaxed where out of reach)
+        let (su, _) = net.strokes[cr.upper].line.project([0.0, 0.0], 0.0, net.strokes[cr.upper].len());
+        let gap = pr.at(cr.upper, su) - pr.at(lo, sl);
+        assert!(gap >= cr.floor - 0.06 || pr.stats.floors_relaxed >= 1, "{gap} of {}: {:?}", cr.floor, pr.stats);
+    }
+
+    /// (QP 10, R1) The dig credited to a floor by the opening the deck can give from its free ends: none where it opens
+    /// at most OPEN_MIN over the lower road's ground, all of DIG_MAX from the floor on, linear between; an underpass 120 m
+    /// from a deck's end keeps its whole dig, and an end the structure goes on past is no landing.
+    #[test]
+    fn an_underpass_away_from_the_end_keeps_its_dig() {
+        assert_eq!(landing_ramp(1.0, 7.0), 0.0);
+        assert_eq!(landing_ramp(OPEN_MIN, 7.0), 0.0);
+        assert_eq!(landing_ramp(7.0, 7.0), 1.0);
+        assert_eq!(landing_ramp(9.0, 7.0), 1.0);
+        assert!(absf(landing_ramp(4.75, 7.0) - 0.5) < 1e-12);
+        assert_eq!(landing_ramp(2.0, 2.0), 0.0);       // (a floor at or under OPEN_MIN: the opening alone decides)
+        assert_eq!(landing_ramp(2.6, 2.0), 1.0);
+        let dig_at = |x_end: f64, x_lo: f64| {
+            let place = crate::io::Place { segs: vec![seg("p", &[[-600.0, 0.0], [600.0, 0.0]], Some((300.0 / 1200.0, (600.0 + x_end) / 1200.0))),
+                                                     seg("q", &[[x_lo, -600.0], [x_lo, 600.0]], None)], ..Default::default() };
+            let net = crate::net::build(&place, &[0, 1]);
+            let (h, nk, _) = knot_points(&net, None);
+            let g: Vec<Vec<f64>> = nk.iter().map(|&m| vec![10.0; m]).collect();
+            let cont = struct_cont(&net);
+            let cr = net.crossings.iter().find(|c| !c.along).unwrap();
+            let (up, us, lo, ls) = if cr.upper == cr.a { (cr.a, cr.sa, cr.b, cr.sb) } else { (cr.b, cr.sb, cr.a, cr.sa) };
+            landing_dig(&net, &g, &h, &cont, up, us, lo, ls, cr.floor).0
+        };
+        assert_eq!(dig_at(120.0, 0.0), DIG_MAX);
+        assert_eq!(dig_at(15.0, 0.0), 0.0);
+        let mid = dig_at(40.0, 0.0);        // (open 4 m: part of the dig)
+        assert!(mid > 0.0 && mid < DIG_MAX, "{mid}");
     }
 
     /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,
