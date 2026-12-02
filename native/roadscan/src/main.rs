@@ -1,10 +1,13 @@
 //! roadscan: the corridor road scanner's core (tools/roadscan/roadscan.py is the glue: corridor, builds, packs, report).
 //!
-//!   roadscan scan INDEX OUTDIR [--threads N] [--tiles KEY,KEY] [--force]
+//!   roadscan scan INDEX OUTDIR [--threads N] [--tiles KEY,KEY] [--force] [--prune]
 //!       every tile of INDEX (pack.rs) scanned: its scene with its neighbours (scene.rs), the M0 audit's located cells
 //!       (roadsys audit::audit_findings) and the scanner's own checks (checks.rs), the findings inside the tile's own
 //!       quad written to OUTDIR/tiles/KEY.tsv (and its audit metrics to KEY.audit.json); tiles already scanned are kept
-//!       (resumable); one thread per tile, the output the same with any thread count.
+//!       (resumable); one thread per tile, the output the same with any thread count. Tiles of OUTDIR not in INDEX are
+//!       removed, but a scan refuses (--prune overrides) when over half of the stamped tiles there are not in INDEX.
+//!       Known limit: the issues.tsv stamp (rank) only catches a version change: tiles rescanned by hand under the same
+//!       version after rank are not noticed, so run rank again after any scan.
 //!   roadscan rank OUTDIR [--route ROUTE.bin] [--halfwidth M]
 //!       every tile's findings clustered into issues (rank.rs): OUTDIR/issues.json, issues.tsv, summary.tsv.
 //!   roadscan compare A_DIR B_DIR OUTDIR
@@ -77,16 +80,31 @@ pub(crate) fn stamp_audit(st: &str) -> &str { st.split(" audit_version=").nth(1)
 
 /// Removes DIR/tiles' outputs (.tsv, .audit.json, .err) of tiles not in the index (an earlier index's: no scan with
 /// this one rescans them, and rank would read them with the others). Their keys, sorted.
-pub(crate) fn prune_unindexed(dir: &Path, keys: &std::collections::BTreeSet<&str>) -> Vec<String> {
+/// Refused (nothing removed) when more than half of the stamped tiles there would go, unless `allow` (--prune): a wrong
+/// INDEX must not wipe a folder silently. Also removes `*.tmpPID` leftovers (an interrupted write_atomic) over a day old.
+pub(crate) fn prune_unindexed(dir: &Path, keys: &std::collections::BTreeSet<&str>, allow: bool) -> Result<Vec<String>, String> {
+    let tiles = dir.join("tiles");
+    let Ok(rd) = std::fs::read_dir(&tiles) else { return Ok(Vec::new()) };
+    let files: Vec<(String, PathBuf)> = rd.filter_map(|e| e.ok()).map(|e| (e.file_name().to_string_lossy().to_string(), e.path())).collect();
+    let day = std::time::Duration::from_secs(86400);
+    for (n, path) in &files {
+        let stale = n.rsplit_once(".tmp").map_or(false, |(_, pid)| !pid.is_empty() && pid.bytes().all(|b| b.is_ascii_digit()))
+            && std::fs::metadata(path).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).map_or(false, |a| a > day);
+        if stale { let _ = std::fs::remove_file(path); }
+    }
+    let stamped: Vec<&str> = files.iter().filter_map(|(n, p)| n.strip_suffix(".tsv").filter(|_| tile_stamp(p).is_some())).collect();
+    let would = stamped.iter().filter(|k| !keys.contains(*k)).count();
+    if !allow && would * 2 > stamped.len() {
+        return Err(format!("{} of the {} stamped tiles in {} are not in this index (is it the right INDEX?); pass --prune to remove them",
+                           would, stamped.len(), tiles.display()));
+    }
     let mut gone: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    let Ok(rd) = std::fs::read_dir(dir.join("tiles")) else { return Vec::new() };
-    for e in rd.filter_map(|e| e.ok()) {
-        let n = e.file_name().to_string_lossy().to_string();
+    for (n, path) in &files {
         let Some(key) = [".tsv", ".audit.json", ".err"].iter().find_map(|x| n.strip_suffix(x)) else { continue };
         if keys.contains(key) { continue; }
-        if std::fs::remove_file(e.path()).is_ok() { gone.insert(key.to_string()); }
+        if std::fs::remove_file(path).is_ok() { gone.insert(key.to_string()); }
     }
-    gone.into_iter().collect()
+    Ok(gone.into_iter().collect())
 }
 
 fn die(msg: String) -> ! { eprintln!("roadscan: {}", msg); std::process::exit(2) }
@@ -129,7 +147,8 @@ fn cmd_scan(args: &[String]) {
         .filter(|&i| force || tile_stamp(&out.join("tiles").join(format!("{}.tsv", ix.tiles[i].key))).as_deref() != Some(cur.as_str()))
         .collect();
     std::fs::create_dir_all(out.join("tiles")).unwrap_or_else(|e| die(format!("{}: {}", out.display(), e)));
-    let gone = prune_unindexed(&out, &ix.tiles.iter().map(|t| t.key.as_str()).collect());
+    let gone = prune_unindexed(&out, &ix.tiles.iter().map(|t| t.key.as_str()).collect(), args.iter().any(|a| a == "--prune"))
+        .unwrap_or_else(|e| die(e));
     if !gone.is_empty() {
         eprintln!("removed the outputs of {} tiles not in the index (an earlier index's): {}{}", gone.len(),
                   gone.iter().take(5).cloned().collect::<Vec<_>>().join(", "), if gone.len() > 5 { ", .." } else { "" });
@@ -358,7 +377,7 @@ fn cmd_plan(args: &[String]) {
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let usage = "usage: roadscan scan INDEX OUTDIR [--threads N] [--tiles K,..] [--force] | rank OUTDIR [--route R.bin] [--halfwidth M] | compare A B OUT | plan INDEX LAT LON HALF PX OUT.ppm [LAT,LON ..]";
+    let usage = "usage: roadscan scan INDEX OUTDIR [--threads N] [--tiles K,..] [--force] [--prune] | rank OUTDIR [--route R.bin] [--halfwidth M] | compare A B OUT | plan INDEX LAT LON HALF PX OUT.ppm [LAT,LON ..]";
     match args.get(1).map(String::as_str) {
         Some("scan") if args.len() >= 4 => cmd_scan(&args[2..]),
         Some("rank") if args.len() >= 3 => cmd_rank(&args[2..]),
@@ -454,7 +473,19 @@ mod tests {
         std::fs::write(dir.join("tiles").join("c.audit.json"), "{}").unwrap();
         std::fs::write(dir.join("tiles").join("d.err"), "x").unwrap();
         let keys: std::collections::BTreeSet<&str> = ["a", "b"].into_iter().collect();
-        assert_eq!(prune_unindexed(&dir, &keys), vec!["c".to_string(), "d".to_string()]);
+        // (a wrong INDEX: most stamped tiles not in it: refused, nothing removed, unless --prune)
+        let wrong: std::collections::BTreeSet<&str> = ["z"].into_iter().collect();
+        assert!(prune_unindexed(&dir, &wrong, false).unwrap_err().contains("--prune"));
+        assert!(dir.join("tiles").join("a.tsv").exists() && dir.join("tiles").join("c.audit.json").exists());
+        // a write_atomic leftover is removed once over a day old, not before
+        let (old, new) = (dir.join("tiles").join("x.tmp123"), dir.join("tiles").join("y.tmp124"));
+        std::fs::write(&old, "x").unwrap();
+        std::fs::write(&new, "x").unwrap();
+        std::fs::File::options().write(true).open(&old).unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86400)).unwrap();
+        assert_eq!(prune_unindexed(&dir, &keys, false), Ok(vec!["c".to_string(), "d".to_string()]));
+        assert!(!old.exists() && new.exists());
+        std::fs::remove_file(&new).unwrap();
         assert_eq!(dir_version(&dir), Ok(Some(cur.clone())));
         assert!(dir.join("tiles").join("a.tsv").exists() && !dir.join("tiles").join("c.audit.json").exists());
         // issues.tsv: refused unstamped, or stamped by tiles of another version; read when its stamp is the tiles'

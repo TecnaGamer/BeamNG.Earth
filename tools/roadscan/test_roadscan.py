@@ -26,5 +26,18 @@ class Glue(unittest.TestCase):
             roadscan.corridor_dir("../x")
 
 
+    def test_audit_versions(self):
+        import validate
+        self.assertEqual(validate.run_audit_versions({}), set())
+        tiles = {"a": {"metrics": {"audit_version": 10}}, "b": {"metrics": {}}, "c": {}, "d": {"metrics": {"audit_version": "x"}}}
+        self.assertEqual(validate.run_audit_versions(tiles), {10.0, "unversioned"})
+        with tempfile.TemporaryDirectory() as d:
+            out = Path(d)
+            (out / "issues.json").write_text(json.dumps({"issues": []}))
+            self.assertIsNone(validate.scan_audit_version(out))
+            (out / "issues.json").write_text(json.dumps({"issues": [], "audit_version": "10"}))
+            self.assertEqual(validate.scan_audit_version(out), 10.0)
+
+
 if __name__ == "__main__":
     unittest.main()
