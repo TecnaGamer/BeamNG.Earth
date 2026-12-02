@@ -348,8 +348,8 @@ function M.setMarker(lat, lon)
   lat, lon = tonumber(lat), tonumber(lon)
   marker = (lat and lon) and {lat = lat, lon = lon} or nil
 end
-local pinTarget, pinGps = nil, nil
-local function drawPin(a, lat, lon, colour)
+local pinTarget, pinGps, pinStop, pinTextOk = nil, nil, nil, true
+local function drawPin(a, lat, lon, colour, number)
   if not debugDrawer then return end
   local g = core_camera.getGlobalCameras()[M.CAMERA]
   local x, y, z = a:geodeticToEnu(lat, lon, (g and g.ground) or 0)
@@ -358,8 +358,14 @@ local function drawPin(a, lat, lon, colour)
   local base = vec3(x, y, z)
   local d = math.max(1, (core_camera.getPosition() - base):length())
   local s = d * 0.012
+  if number then s = s * 0.8 end
   debugDrawer:drawCylinder(base, base + vec3(0, 0, s * 4), s * 0.12, colour)
   debugDrawer:drawSphere(base + vec3(0, 0, s * 4), s * 0.7, colour)
+  -- a stop's number above its pin (pcall'd: a build without drawTextAdvanced keeps the plain pins)
+  if number and pinTextOk and rawget(_G, 'String') then
+    pinTextOk = pcall(debugDrawer.drawTextAdvanced, debugDrawer, base + vec3(0, 0, s * 5.4), String(tostring(number)),
+      ColorF(1, 1, 1, 1), true, false, ColorI(150, 85, 0, 220))
+  end
 end
 local function drawPins(a)
   if marker then
@@ -370,6 +376,11 @@ local function drawPins(a)
   if okG and gs and gs.lat and gs.lon then
     pinGps = pinGps or ColorF(0.16, 0.55, 1, 0.95)
     drawPin(a, gs.lat, gs.lon, pinGps)
+    -- the route's stops still ahead, numbered in the order driven (gps.status().waypoints is nil without any)
+    if gs.waypoints then
+      pinStop = pinStop or ColorF(1, 0.72, 0.1, 0.95)
+      for i, w in ipairs(gs.waypoints) do drawPin(a, w.lat, w.lon, pinStop, i) end
+    end
   end
 end
 M._drawPins = drawPins
