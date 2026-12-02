@@ -272,12 +272,14 @@ class WatchTest(unittest.TestCase):
         burst = pools.ElasticPool("far tile", 1, 2, mp_context=multiprocessing.get_context("spawn"), idle_s=0)
         self.addCleanup(burst.shutdown)
         proc = mock.Mock(pid=4343, _popen=mock.Mock(returncode=None))
-        entry = ["far tile", mock.Mock(inflight=1), [proc], time.monotonic(), burst, False]
-        with pools._draining_lock:
+        stopped = mock.Mock(_state=pools.SHUT, _procs_now=lambda: [proc])      # (its pool shut, the process alive)
+        entry = pools._Stop(stopped, burst, time.monotonic())
+        with pools._L:
             pools._draining.append(entry)
+            burst.inflight = 1          # (the job that process runs: the pool's own count, pools.py rule 2)
 
         def forget():
-            with pools._draining_lock:
+            with pools._L:
                 if entry in pools._draining:
                     pools._draining.remove(entry)
         self.addCleanup(forget)
@@ -288,12 +290,12 @@ class WatchTest(unittest.TestCase):
         self.t[0] += 25
         self.assertEqual(self.w.step(mbs, 4500, 8000, [a], [burst]), "wait", "stopped just now: held back")
         self.assertEqual(a.rotated, [])
-        entry[3] = time.monotonic() - pools.DRAIN_BLOCK_S - 1      # (stopped past the bound: taken for hung)
+        entry.since = time.monotonic() - pools.DRAIN_BLOCK_S - 1      # (stopped past the bound: taken for hung)
         self.t[0] += 5
         self.assertEqual(self.w.step(mbs, 4500, 8000, [a], [burst]), "rotate", "not held back for good")
         self.assertEqual(len(a.rotated), 1)
         self.assertEqual(burst.draining_pids(), [4343], "still named in the memory lines while alive")
-        self.assertEqual(burst.inflight, 1, "and its job still in flight")
+        self.assertEqual(burst.inflight, 1, "and its job still in flight: no expiry takes it out of the count")
 
     def test_gate_hysteresis(self):
         """budget.OVER_LIMIT (Codex r248a P1-3): on at two checks running at or over the limit, off only under 97 %

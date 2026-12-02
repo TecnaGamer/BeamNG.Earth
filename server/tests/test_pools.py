@@ -1,4 +1,6 @@
 """pools.py: a process pool whose worker died is made again (GitHub #76, #91)."""
+import concurrent.futures
+import contextlib
 import os
 import sys
 import unittest
@@ -14,6 +16,91 @@ import multiprocessing  # noqa: E402
 # could fork while another thread held a lock, and the new worker never started: test_a_hung_worker_is_restarted hung
 # the CI 600 s (2026-11-05, ubuntu-22.04, Python 3.12) in the final shutdown
 SPAWN = multiprocessing.get_context("spawn")
+
+
+class StandIn:
+    """A ProcessPoolExecutor stand-in (stand_in: patched over pools.ProcessPoolExecutor): no process, a job running in
+    one of its `_max_workers` places or queued behind them until the test ends it (finish, die). It notes (faults)
+    every call made to it while the caller holds pools._L (pools.py's rule 3) and every submit after its shutdown
+    (rule 4)."""
+    made, faults, born_broken = [], [], False
+
+    def __init__(self, *args, **kwargs):
+        self._max_workers = args[0] if args else 1
+        self._processes, self._broken = {}, StandIn.born_broken
+        self.shut, self.jobs, self.tries = [], [], 0
+        StandIn.made.append(self)
+
+    def submit(self, call, fn, args, kwargs):
+        self.tries += 1
+        if pools._L.held():
+            StandIn.faults.append("submit under _L")
+        if self._broken:
+            raise BrokenProcessPool("stand-in: broken")
+        if self.shut:
+            StandIn.faults.append("submit after shutdown")
+            raise RuntimeError("cannot schedule new futures after shutdown")
+        f = concurrent.futures.Future()
+        self.jobs.append([f, fn, args, kwargs, False])
+        self._start()
+        return f
+
+    def _start(self):
+        """The queued jobs moved to the free places (running: no longer cancelled, as the executor's)."""
+        for j in self.jobs:
+            if sum(1 for k in self.jobs if k[4] and not k[0].done()) >= self._max_workers:
+                break
+            if not j[4] and not j[0].done():
+                j[4] = j[0].set_running_or_notify_cancel()
+
+    def left(self):
+        return [j for j in self.jobs if not j[0].done()]
+
+    def finish(self, n=None):
+        """Its first n jobs not done (all of them) run, each as its place frees. How many."""
+        done = 0
+        while self.left() and (n is None or done < n):
+            self._start()
+            f, fn, args, kwargs, _running = self.left()[0]
+            try:
+                f.set_result(fn(*args, **kwargs))
+            except Exception as e:
+                f.set_exception(e)
+            done += 1
+        self._start()
+        return done
+
+    def die(self):
+        """Its process died: broken, its jobs failed (as the executor's own thread does)."""
+        self._broken = True
+        for j in self.left():
+            j[0].set_exception(BrokenProcessPool("stand-in: died"))
+
+    def shutdown(self, wait=True, *, cancel_futures=False):
+        if pools._L.held():
+            StandIn.faults.append("shutdown under _L")
+        self.shut.append((wait, cancel_futures))
+        if cancel_futures:
+            for j in self.left():
+                if not j[4]:
+                    j[0].cancel()
+
+
+@contextlib.contextmanager
+def stand_in():
+    """pools with StandIn executors, no queue thread (RespawningPool._THREAD: the test runs _pump itself) and no
+    memory watch thread; the stopped bursts listed meanwhile forgotten after."""
+    StandIn.made, StandIn.faults, StandIn.born_broken = [], [], False
+    with pools._L:
+        before = list(pools._draining)
+    try:
+        with unittest.mock.patch.object(pools, "ProcessPoolExecutor", StandIn), \
+                unittest.mock.patch.object(pools.RespawningPool, "_THREAD", False), \
+                unittest.mock.patch.object(pools.RespawningPool, "_mem_watch", lambda self: None):
+            yield StandIn
+    finally:
+        with pools._L:
+            pools._draining[:] = [d for d in pools._draining if d in before]
 
 
 class NameTest(unittest.TestCase):
@@ -227,7 +314,8 @@ class HungDumpTest(unittest.TestCase):
 
 class GateLifecycleTest(unittest.TestCase):
     """Codex r248b P2: the executor replaced (rotate) between a submit's look at it and the submit; a failed handoff's
-    callback re-entering shutdown under _dispatch_lock; the gate's thread left waiting for good once closed."""
+    callback re-entering shutdown under a lock its thread held; the gate's thread left waiting for good once closed.
+    (tq257: the locks those were are one, pools._L, and nothing is called out under it.)"""
 
     def setUp(self):
         import budget
@@ -238,12 +326,17 @@ class GateLifecycleTest(unittest.TestCase):
         self.addCleanup(restore)
         budget.OVER_LIMIT, budget.GATE_RELAXED = True, False
 
-    def _held(self):
-        """A gated pool whose one slot is taken (a job handed over just now, a count only), a job held at its gate."""
+    def _held(self, thread=True):
+        """A gated pool whose one slot is taken (a job handed over just now, a count only), a job held at its gate.
+        thread False: no queue thread, the test runs _pump."""
         import time
+        if not thread:
+            patch = unittest.mock.patch.object(pools.RespawningPool, "_THREAD", False)
+            patch.start()
+            self.addCleanup(patch.stop)
         p = pools.RespawningPool("test", 1, mp_context=SPAWN, over_limit_gate=True)
         self.addCleanup(p.shutdown, wait=False, cancel_futures=True)
-        with p._gate_cv:
+        with pools._L:
             p._hand(time.monotonic())
         fut = p.submit(abs, -1)
         self.assertEqual(len(p._held), 1)
@@ -255,7 +348,7 @@ class GateLifecycleTest(unittest.TestCase):
         old = p._pool
         real = old.submit
 
-        def racing(*a, **k):                # (rotate() between _to_pool's look at the executor and its submit)
+        def racing(*a, **k):                # (rotate() between the choice of the executor and its submit)
             old.submit = real
             self.assertTrue(p.rotate("test"))
             return real(*a, **k)
@@ -263,59 +356,69 @@ class GateLifecycleTest(unittest.TestCase):
         self.assertEqual(p.submit(abs, -3).result(timeout=60), 3, "no 'cannot schedule new futures after shutdown'")
         self.assertIsNot(p._pool, old)
 
-    def test_a_submit_tries_three_executors_at_most(self):
-        """Codex r248c nit: _to_pool said 3 tries at most and made 4 (3 in its loop, one after). Every executor
-        replaced under the submit: the error after the third."""
-        p = pools.RespawningPool("test", 1, mp_context=SPAWN)
-        self.addCleanup(p.shutdown)
-        real, tries = p._pool, []
+    def test_a_submit_tries_two_executors_at_most(self):
+        """Codex r248c nit: _to_pool said 3 tries at most and made 4. tq257: no executor is shut down under a job on
+        its way to it (rule 4), so the retry after "cannot schedule new futures after shutdown" is gone with its
+        count: a broken executor is made again once, the second one's error is the caller's, and any other error is
+        the caller's at once."""
+        with stand_in() as ex:
+            p = pools.RespawningPool("test", 1)
+            ex.born_broken = ex.made[0]._broken = True
+            with self.assertLogs("earthd.pools", "WARNING"):
+                with self.assertRaises(BrokenProcessPool):
+                    p.submit(abs, -1)
+            self.assertEqual(([e.tries for e in ex.made], p.respawns, p.inflight), ([1, 1], 1, 0))
+            self.assertEqual(ex.made[0].shut, [(False, True)], "the broken one shut down")
+            ex.born_broken = False
+            q = pools.RespawningPool("test", 1)
 
-        class Replaced:
-            def submit(self, *_a, **_k):
-                tries.append(self)
-                p._pool = Replaced()        # (rotated under it, again)
-                raise RuntimeError("cannot schedule new futures after shutdown")
-        p._pool = Replaced()
-        with self.assertRaises(RuntimeError):
-            p._to_pool(abs, (-1,), {})
-        p._pool = real
-        self.assertEqual(len(tries), 3)
+            def boom(*_a):
+                raise RuntimeError("no executor")
+            q._pool.submit = boom
+            with self.assertRaises(RuntimeError):
+                q.submit(abs, -1)
+            self.assertEqual((len(ex.made), q.respawns, q.inflight), (3, 0, 0), "not tried again")
+            self.assertEqual(ex.faults, [])
 
     def test_a_failed_handoffs_callback_may_shut_the_pool_down(self):
         import threading
-        p, fut = self._held()
+        p, fut = self._held(thread=False)
 
-        def boom(*_a):
+        def boom(*_a, **_k):
             raise RuntimeError("no executor")
-        p._route = boom
+        p._pool.submit = boom
         fut.add_done_callback(lambda _f: p.shutdown(wait=False))
-        t = threading.Thread(target=p._dispatch_one, kwargs={"force": True}, daemon=True)
+        with pools._L:
+            p._handed.clear()               # (the slot free again: the held job's turn)
+        t = threading.Thread(target=p._pump, daemon=True)
         t.start()
         t.join(10)
-        self.assertFalse(t.is_alive(), "the callback's shutdown waited for the _dispatch_lock its own thread held")
+        self.assertFalse(t.is_alive(), "the callback's shutdown waited for a lock its own thread held")
         self.assertIsInstance(fut.exception(timeout=0), RuntimeError)
+        self.assertEqual((p._state, p.inflight), (pools.SHUT, 0))
 
     def test_no_cancelled_jobs_callback_runs_under_the_gates_lock(self):
-        """Codex r248c P2: shutdown(cancel_futures=True) cancelled the held jobs under _gate_cv. A callback shutting
-        the pool down then waited for _dispatch_lock while the gate's thread held it waiting for _gate_cv. Every
-        callback runs with neither held (the lock order above RespawningPool); tasks_per_child's queue (_gen_cv) the
-        same."""
-        p, fut = self._held()
+        """Codex r248c P2: shutdown(cancel_futures=True) cancelled the held jobs under the gate's lock. A callback
+        shutting the pool down then waited for a second lock while the gate's thread held it waiting for the first.
+        Every callback runs with pools._L not held (rule 3), tasks_per_child's queue the same, and may shut the pool
+        down itself."""
+        p, fut = self._held(thread=False)
         q = pools.RespawningPool("test", 1, mp_context=SPAWN, tasks_per_child=1)
         self.addCleanup(q.shutdown, wait=False, cancel_futures=True)
-        q._gen_thread = object()            # (no queue thread: the job stays queued until shutdown)
-        gen = q._queue_gen(abs, (-1,), {})
+        gen = q.submit(abs, -1)             # (no queue thread: the job stays queued until shutdown)
+        self.assertEqual(len(q._gen), 1)
         seen = {}
-        fut.add_done_callback(lambda _f: seen.update(gate=p._gate_cv._is_owned(), dispatch=p._dispatch_lock.locked()))
-        gen.add_done_callback(lambda _f: seen.update(gen=q._gen_cv._is_owned()))
+        fut.add_done_callback(lambda _f: seen.update(gate=pools._L.held(), again=p.shutdown(wait=False)))
+        gen.add_done_callback(lambda _f: seen.update(gen=pools._L.held()))
         p.shutdown(wait=False, cancel_futures=True)
         q.shutdown(wait=False, cancel_futures=True)
         self.assertTrue(fut.cancelled() and gen.cancelled())
-        self.assertEqual(seen, {"gate": False, "dispatch": False, "gen": False})
+        self.assertEqual(seen, {"gate": False, "again": None, "gen": False})
+        self.assertEqual((p.inflight, q.inflight, p._state, q._state), (0, 0, pools.SHUT, pools.SHUT))
 
     def test_the_gate_thread_ends_once_closed(self):
         p, fut = self._held()
-        th = p._gate_thread
+        th = p._thread
         self.assertTrue(th.is_alive())
         p.shutdown(wait=False, cancel_futures=True)
         self.assertTrue(fut.cancelled())
@@ -486,7 +589,7 @@ class OverLimitTest(unittest.TestCase):
             t0 = time.monotonic()
             futs = [p.submit(time.sleep, 0.5) for _ in range(2)]
             self.assertEqual((len(p._held), len(p._handed)), (0, 0), "straight to the executor")
-            self.assertIsNone(p._gate_thread)
+            self.assertIsNone(p._thread, "no queue thread")
             [f.result(timeout=60) for f in futs]
             self.assertLess(time.monotonic() - t0, 0.95, "both processes at once")
         finally:
@@ -566,7 +669,8 @@ class OverLimitTest(unittest.TestCase):
     def test_stop_between_a_held_jobs_leaving_the_gate_and_reaching_the_executor(self):
         """Codex r248a P1-1: the gate's thread had taken a job out of the held ones and marked it running, the burst
         was stopped and its executor shut down, and the job then failed with "cannot schedule new futures after
-        shutdown". Exactly that interleaving: the stop waits for the handover (_dispatch_lock), the job runs."""
+        shutdown". Exactly that interleaving: the executor's shutdown waits for the job on its way (rule 4; the stop
+        itself no longer waits, tq257), the job runs."""
         import threading
         import time
         p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=3600.0, over_limit_gate=True)
@@ -577,29 +681,35 @@ class OverLimitTest(unittest.TestCase):
         [f.result(timeout=60) for f in first]
         in_gap, go = threading.Event(), threading.Event()
         executor = ex._pool
-
-        def gap():
-            in_gap.set()
-            go.wait(30)
-        ex._gap = gap
+        real = executor.submit
         self.budget.OVER_LIMIT = True
         running = ex.submit(time.sleep, 0.5)        # (the one job handed over while over the limit)
+
+        def gap(*a, **k):                           # (chosen for this executor, not in it yet)
+            in_gap.set()
+            go.wait(30)
+            return real(*a, **k)
+        executor.submit = gap
         held = ex.submit(abs, -7)
         self.assertEqual(len(ex._held), 1)
-        self.assertTrue(in_gap.wait(30), "the gate's thread took the held job out once the first was done")
+        self.assertTrue(in_gap.wait(30), "the queue's thread took the held job out once the first was done")
         self.assertEqual(len(ex._held), 0)
         self.assertTrue(held.running(), "out of the gate, not in the executor yet: the gap")
-        stopped = threading.Thread(target=p.stop_burst, args=("over the limit",), daemon=True)
-        stopped.start()
-        stopped.join(0.5)
-        self.assertTrue(stopped.is_alive(), "the stop waits for the handover")
+        self.assertTrue(p.stop_burst("over the limit"))
+        time.sleep(0.3)
+        self.assertEqual(ex._state, pools.DRAINING, "not shut while a job is on its way")
         self.assertFalse(executor._shutdown_thread, "its executor not shut down under the job")
+        self.assertGreater(p.draining(), 0, "and counted meanwhile")
+        with self.assertRaises(RuntimeError):
+            ex.submit(abs, -8)                      # (no new job: refused at once)
         go.set()
-        stopped.join(30)
-        self.assertFalse(stopped.is_alive())
-        self.assertTrue(executor._shutdown_thread)
         self.assertEqual(held.result(timeout=60), 7, "the job ran: no RuntimeError from a shut-down executor")
         self.assertIsNone(running.result(timeout=60))
+        deadline = time.monotonic() + 10
+        while not executor._shutdown_thread and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(executor._shutdown_thread, "shut down once the job was in it")
+        self.assertEqual(ex._state, pools.SHUT)
 
     def test_no_burst_while_over(self):
         import time
@@ -650,52 +760,66 @@ class OverLimitTest(unittest.TestCase):
         self.assertEqual(p.submit(abs, -4).result(timeout=60), 4, "the base goes on")
 
     def test_a_stopping_burst_is_counted_from_the_moment_it_leaves_extra(self):
-        """Codex r248b P1-1: stop_burst and the reaper took the burst out of self.extra, then _detach listed it in
-        _draining: in between its jobs were in no count (inflight), and neither a new burst (submit's draining check)
-        nor another pool's replacement (rotate) saw it. Paused there (its _close_gate, _detach's first step): counted
-        all along. No processes: the burst's jobs are a count."""
-        other = pools.RespawningPool("other", 1, mp_context=SPAWN)
-        self.addCleanup(other.shutdown)
-        for how in ("stop", "reap"):
-            p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=0)
-            self.addCleanup(p.shutdown)
-            ex = pools.RespawningPool("test", 2, mp_context=SPAWN)
-            self.addCleanup(ex.shutdown)
-            ex.inflight = 2 if how == "stop" else 0     # (stop: two jobs given to the burst; reap: an idle one)
-            p.extra = ex
-            seen = {}
-            real = ex._close_gate
+        """Codex r248b P1-1: stop_burst and the reaper took the burst out of self.extra, then listed it in _draining:
+        in between its jobs were in no count (inflight), and neither a new burst (submit's draining check) nor another
+        pool's replacement (rotate) saw it. tq257: one step under pools._L; looked at from the first thing either does
+        after that step (the burst pool's _pump): counted. Stand-in executors: the jobs stay pending."""
+        with stand_in() as made:
+            other = pools.RespawningPool("other", 1)
+            for how in ("stop", "reap"):
+                p = pools.ElasticPool("test", 1, 2, idle_s=0)
+                futs = [p.submit(abs, -i) for i in range(3)]        # (one in the base, two in the burst)
+                ex = p.extra
+                self.assertEqual((p.inflight, p.base.inflight, ex.inflight), (3, 1, 2))
+                if how == "reap":                                   # (an idle burst)
+                    ex._pool.finish()
+                    self.assertEqual((p.inflight, ex.inflight), (1, 0))
+                seen = {}
+                real = ex._pump
 
-            def paused(*a, p=p, real=real, seen=seen, **k):
-                if not seen:                        # (the first call: shutdown's own comes after)
-                    seen.update(inflight=p.inflight, own=p.draining(), all=pools.bursts_draining(),
-                                rotated=other.rotate("test"))
-                return real(*a, **k)
-            ex._close_gate = paused
-            if how == "stop":
-                self.assertTrue(p.stop_burst("test"))
-            else:
-                import time
-                p.idle_s, t0 = 1.0, time.monotonic()        # (the reaper's clock: since, DRAIN_BLOCK_S)
-                p.reap_step(t0 - 5.0)
-                self.assertTrue(p.reap_step(t0))
-            self.assertEqual(seen["inflight"], ex.inflight, how)
-            self.assertGreater(seen["own"], 0, f"{how}: no new burst beside it (submit's check)")
-            self.assertGreater(seen["all"], 0, how)
-            self.assertFalse(seen["rotated"], f"{how}: no replacement beside it")
-            self.assertEqual(other.rotations, 0)
-            ex.inflight = 0
-            self.assertEqual(pools.bursts_draining(), 0, f"{how}: no process of its own: forgotten once settled")
+                def paused(*a, p=p, ex=ex, real=real, seen=seen, **k):
+                    if not seen:
+                        seen.update(extra=p.extra, state=ex._state, inflight=p.inflight, own=p.draining(),
+                                    all=pools.bursts_draining(), rotated=other.rotate("test"), new=p.submit(abs, -9))
+                    return real(*a, **k)
+                ex._pump = paused
+                if how == "stop":
+                    self.assertTrue(p.stop_burst("test"))
+                else:
+                    import time
+                    p.idle_s, t0 = 1.0, time.monotonic()        # (the reaper's clock: since, DRAIN_BLOCK_S)
+                    p.reap_step(t0 - 5.0)
+                    self.assertTrue(p.reap_step(t0))
+                self.assertEqual((seen["extra"], seen["state"]), (None, pools.DRAINING), how)
+                self.assertEqual(seen["inflight"], 3 if how == "stop" else 1, how)
+                self.assertGreater(seen["own"], 0, f"{how}: no new burst beside it (submit's check)")
+                self.assertGreater(seen["all"], 0, how)
+                self.assertFalse(seen["rotated"], f"{how}: no replacement beside it")
+                self.assertEqual(other.rotations, 0)
+                self.assertIsNone(p.extra, f"{how}: the job submitted meanwhile started no burst")
+                self.assertEqual(p.extra_starts, 1)
+                self.assertEqual(ex._state, pools.SHUT)
+                self.assertEqual(pools.bursts_draining(), 0, f"{how}: no process of its own: forgotten once shut")
+                self.assertEqual(p.inflight, 4 if how == "stop" else 2, f"{how}: its jobs counted until done")
+                for e in made.made:
+                    e.finish()
+                self.assertEqual(p.inflight, 0)
+                self.assertTrue(all(f.done() for f in futs))
+            self.assertEqual(made.faults, [])
 
     def test_no_rotation_lands_beside_a_burst_stopped_after_its_look(self):
         """Codex r248c P1: rotate() looked at bursts_draining(), then took its lock and replaced the executor: a burst
         stopped in between (a process of its own still finishing) was missed, the replacement's processes started
-        beside it, and one aimed at the burst's own pool gave its held jobs to a fresh executor. The stop played at
-        that moment (as the look returns): no replacement, of another pool nor of the burst's own (idle or not)."""
+        beside it, and one aimed at the burst's own pool gave its held jobs to a fresh executor. tq257: the look and
+        the replacement are one step under pools._L, so a stop asked for at that moment (as the look returns) waits
+        for the whole step and lands after it; and from the stop on there is no replacement, of another pool nor of
+        the burst's own (idle or not)."""
+        import threading
         for target in ("other", "burst"):
             p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=0)
             self.addCleanup(p.shutdown)
             ex = pools.RespawningPool("test", 2, mp_context=SPAWN)
+            ex._burst = True
             self.addCleanup(ex.shutdown)
             other = pools.RespawningPool("other", 1, mp_context=SPAWN)
             self.addCleanup(other.shutdown)
@@ -705,28 +829,41 @@ class OverLimitTest(unittest.TestCase):
 
             def forget(ex=ex, live=live):
                 live._popen.returncode = 0
-                with pools._draining_lock:
-                    pools._draining[:] = [d for d in pools._draining if d[1] is not ex]
+                with pools._L:
+                    pools._draining[:] = [d for d in pools._draining if d.pool is not ex]
             self.addCleanup(forget)
             pool = other if target == "other" else ex
             old = pool._pool
-            real, seen = pools.bursts_draining, []
+            real, seen, stops = pools._drain_count, [], []
 
-            def look(*a, p=p, real=real, seen=seen, **k):
+            def look(*a, p=p, real=real, seen=seen, stops=stops, **k):
                 n = real(*a, **k)
-                if not seen:                        # (rotate's look done: the burst stops now)
-                    seen.append(n)
-                    self.assertTrue(p.stop_burst("test"))
+                if not seen:                        # (rotate's look done: the burst's stop asked for now)
+                    seen.append((n, pools._L.held()))
+                    stops.append(threading.Thread(target=p.stop_burst, args=("test",), daemon=True))
+                    stops[0].start()
+                    stops[0].join(0.3)
+                    seen.append((stops[0].is_alive(), p.extra is not None))
                 return n
-            with unittest.mock.patch.object(pools, "bursts_draining", look):
+            with unittest.mock.patch.object(pools, "_drain_count", look):
                 rotated = pool.rotate("test")
-            self.assertEqual(seen, [0], f"{target}: the look saw no stopped burst")
+                stops[0].join(30)
+            self.assertEqual(seen, [(0, True), (True, True)], f"{target}: looked under _L; the stop waited")
+            self.assertTrue(rotated, f"{target}: no burst was stopped at its look: the replacement came first")
+            self.assertFalse(stops[0].is_alive())
+            self.assertIsNone(p.extra)
+            new = pool._pool
+            self.assertIsNot(new, old)
             self.assertEqual(pools.bursts_draining(), 1, f"{target}: its process still finishing")
-            self.assertFalse(rotated, f"{target}: no replacement beside it")
-            self.assertIs(pool._pool, old, target)
-            if target == "burst":
-                self.assertFalse(ex.rotate("test", idle=True), "a stopped burst's own pool: never, idle or not")
-                self.assertIs(ex._pool, old)
+            self.assertFalse(pool.rotate("test"), f"{target}: no replacement beside it")
+            self.assertFalse(other.rotate("test"))
+            self.assertFalse(p.base.rotate("test"))
+            self.assertFalse(ex.rotate("test", idle=True), "a stopped burst's own pool: never, idle or not")
+            kept = ex._pool
+            with self.assertLogs("earthd.pools", "WARNING"):
+                self.assertTrue(ex.recycle("test"))
+            self.assertIs(ex._pool, kept, "nor an executor made by a recycle of the stopped burst")
+            self.assertIs(pool._pool, new, target)
             forget()
             self.assertEqual(pools.bursts_draining(), 0)
             self.assertTrue(other.rotate("test"), "replacements again once it is gone")
@@ -734,99 +871,69 @@ class OverLimitTest(unittest.TestCase):
     def test_inflight_never_misses_a_burst_started_while_it_counts(self):
         """Codex r248c P2: inflight read the idle burst (extra), then the base. In between the reaper stopped that
         burst (its processes gone), a submit started a new one while the base was busy, and the base's job ended: the
-        count was 0 with the new burst at work. Played at the base's read: the new burst counted."""
-        p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=0)
-        p.base.shutdown(wait=False)
-        old = pools.RespawningPool("test", 2, mp_context=SPAWN)
-        new = pools.RespawningPool("test", 2, mp_context=SPAWN)
-        for q in (old, new):
-            self.addCleanup(q.shutdown, wait=False)
-        p.extra, new.inflight = old, 1          # (the old burst idle; the new one's job, a count)
-        played = []
-
-        class Base:
-            @property
-            def inflight(self):
-                if not played:                  # (inflight's base read: the reaper, a submit, the base job's end)
-                    played.append(True)
-                    p.idle_s = 1.0
-                    p.reap_step(0.0)
-                    self_test.assertTrue(p.reap_step(10.0))
-                    self_test.assertEqual(pools.bursts_draining(), 0, "the old burst's processes gone")
-                    p.extra = new
-                return 0
-        self_test = self
-        p.base = Base()
-        self.assertEqual(p.inflight, 1, "the new burst's job counted")
-        self.assertTrue(played)
+        count was 0 with the new burst at work. tq257: inflight is the pool's own counter (rule 2), no sum to read
+        short; that order of events played, the count right after each."""
+        with stand_in() as made:
+            p = pools.ElasticPool("test", 1, 2, idle_s=0)
+            a, b = p.submit(abs, -1), p.submit(abs, -2)     # (the base's job; a burst's)
+            old = p.extra
+            self.assertEqual((p.inflight, p.base.inflight, old.inflight), (2, 1, 1))
+            b.set_result(2)                                 # (not held: the executor's own future)
+            self.assertEqual(p.inflight, 1)
+            import time
+            p.idle_s, t0 = 1.0, time.monotonic()
+            p.reap_step(t0 - 5.0)
+            self.assertTrue(p.reap_step(t0), "the idle burst stopped")
+            self.assertEqual((p.inflight, pools.bursts_draining()), (1, 0), "the old burst's processes gone")
+            c = p.submit(abs, -3)                           # (the base busy: a new burst)
+            self.assertIsNot(p.extra, old)
+            self.assertEqual((p.extra_starts, p.inflight), (2, 2))
+            a.set_result(1)                                 # (the base's job ends)
+            self.assertEqual((p.base.inflight, p.extra.inflight), (0, 1))
+            self.assertEqual(p.inflight, 1, "the new burst's job counted")
+            c.set_result(3)
+            self.assertEqual(p.inflight, 0)
+            self.assertEqual(made.faults, [])
 
     def test_inflight_never_reads_0_across_a_burst_started_and_stopped_while_it_counts(self):
         """Codex r248d P2: inflight read extra (None), then a burst started while the base was busy, the base's job
         ended (the base read 0), the drain list was scanned before the burst was listed, and the burst was stopped
         before the last look at extra: None is None, the count 0 with the burst's job pending all along (Server.live_busy
-        let a saved area's download step start). Played with that order: never 0 (a start or stop while it counts is
-        seen, and a count that never settles reads busy)."""
-        import concurrent.futures
-        burst = pools.RespawningPool("test", 2, mp_context=SPAWN)
-        self.addCleanup(burst.shutdown, wait=False)
-        proc = unittest.mock.Mock(pid=4243, _popen=unittest.mock.Mock(returncode=None))
-        burst._retired = [proc]                 # (its process at work on the job)
-
-        def submit(fn, *args, **kwargs):
-            burst.inflight += 1
-            return concurrent.futures.Future()
-        burst.submit = submit
-
-        def forget():
-            with pools._draining_lock:
-                pools._draining[:] = [d for d in pools._draining if d[1] is not burst]
-        self.addCleanup(forget)
-        armed, started = [], []
-
-        class P(pools.ElasticPool):
-            @property
-            def extra(s):
-                if armed:                       # (the first look at extra after the start: the burst stopped)
-                    armed.clear()
-                    s.stop_burst("test")
-                return s.__dict__.get("_extra")
-
-            @extra.setter
-            def extra(s, v):
-                s.__dict__["_extra"] = v
-
-        p = P("test", 1, 2, mp_context=SPAWN, idle_s=0)
-        p.base.shutdown(wait=False)
-
-        class Base:
-            busy = 1
-
-            @property
-            def inflight(s):
-                if not started:                 # (inflight's base read: a burst starts, then the base job ends)
-                    started.append(True)
-                    with unittest.mock.patch.object(pools, "RespawningPool", lambda *a, **k: burst):
-                        p.submit(abs, -1)
-                    s.busy = 0
-                    armed.append(True)
-                return s.busy
-        p.base = Base()
-        self.assertEqual(p.inflight, 1, "the burst's job counted")
-        self.assertEqual((p.extra_starts, p.extra_stops, armed), (1, 1, []))
+        let a saved area's download step start). tq257: the pool's own counter; that order of events played: never 0
+        before the burst's job is done, whatever extra and the drain list say."""
+        with stand_in() as made:
+            p = pools.ElasticPool("test", 1, 2, idle_s=0)
+            a = p.submit(abs, -1)
+            self.assertIsNone(p.extra)
+            b = p.submit(abs, -2)                           # (a burst starts)
+            burst = p.extra
+            a.set_result(1)                                 # (the base's job ends)
+            self.assertEqual((p.inflight, p.base.inflight), (1, 0))
+            self.assertTrue(p.stop_burst("test"))
+            self.assertEqual((p.extra, p.draining(), burst._state), (None, 0, pools.SHUT),
+                             "no burst, none listed (a stand-in has no process)")
+            self.assertEqual(p.inflight, 1, "the burst's job counted")
+            self.assertEqual((p.extra_starts, p.extra_stops), (1, 1))
+            b.set_result(2)
+            self.assertEqual(p.inflight, 0)
+            self.assertEqual(made.faults, [])
 
     def test_a_hung_stopped_burst_does_not_block_replacements_for_good(self):
         proc = unittest.mock.Mock(pid=4242, _popen=unittest.mock.Mock(returncode=None))
-        entry = ["test", unittest.mock.Mock(inflight=1), [proc], 1000.0, None, False]
-        with pools._draining_lock:
+        burst = unittest.mock.Mock(_state=pools.SHUT)       # (its pool shut, its process never ending)
+        burst._procs_now = lambda: [proc] if proc._popen.returncode is None else []
+        entry = pools._Stop(burst, None, 1000.0)
+        with pools._L:
             pools._draining.append(entry)
         try:
             self.assertEqual(pools.bursts_draining(now=1000.0 + pools.DRAIN_BLOCK_S - 1), 1)
             self.assertEqual(pools.bursts_draining(now=1000.0 + pools.DRAIN_BLOCK_S), 0, "taken for hung")
+            self.assertIn(entry, pools._draining, "alive: still listed (its memory is named, memwatch.by_pool)")
             proc._popen.returncode = 0
             self.assertEqual(pools.bursts_draining(now=1001.0), 0)
             self.assertNotIn(entry, pools._draining, "ended: forgotten")
         finally:
-            with pools._draining_lock:
+            with pools._L:
                 if entry in pools._draining:
                     pools._draining.remove(entry)
 
@@ -1074,45 +1181,30 @@ class TasksPerChildTest(unittest.TestCase):
                 p.shutdown(wait=False, cancel_futures=True)
 
     def test_a_shutdown_without_wait_strands_no_queued_job(self):
-        """Codex r248d P2: shutdown(wait=False) left the queue's jobs in place and refused every rotation from then on
-        (_shut): a generation that had had its jobs could never hand over the next, whose future stayed pending for
-        ever. Played step by step with an executor stand-in: the queued job runs in a fresh generation, the last
-        executor is shut down once the queue is empty, and a submit after the shutdown is refused."""
-        import concurrent.futures
-        made = []
-
-        class Executor:
-            _processes = {}
-
-            def __init__(self, *args, **kwargs):
-                self._max_workers, self.shut = 1, []
-                made.append(self)
-
-            def submit(self, call, fn, args, kwargs):
-                if self.shut:
-                    raise RuntimeError("cannot schedule new futures after shutdown")
-                f = concurrent.futures.Future()
-                f.set_result(fn(*args, **kwargs))
-                return f
-
-            def shutdown(self, wait=True, *, cancel_futures=False):
-                self.shut.append((wait, cancel_futures))
-
-        with unittest.mock.patch.object(pools, "ProcessPoolExecutor", Executor):
+        """Codex r248d P2: shutdown(wait=False) left the queue's jobs in place and refused every rotation from then on:
+        a generation that had had its jobs could never hand over the next, whose future stayed pending for ever.
+        Played step by step with an executor stand-in: the queued job runs in a fresh generation, the last executor
+        is shut down once the queue is empty, and a submit after the shutdown is refused."""
+        with stand_in() as ex:
             p = pools.RespawningPool("test", 1, **pools.tasks_per_child_kw(1))
-            p._gen_thread = object()            # (no queue thread: its steps played here)
             first, second = p.submit(abs, -1), p.submit(abs, -2)
-            p._gen_step()                       # (the first job: the generation has had its one job)
+            p._pump()                           # (the first job handed over: the generation has had its one job)
+            self.assertEqual((len(ex.made[0].jobs), len(p._gen), p.inflight), (1, 1, 2))
+            ex.made[0].finish()
             self.assertEqual(first.result(timeout=0), 1)
             p.shutdown(wait=False)
-            for _ in range(4):
-                p._gen_step()
+            self.assertEqual((p._state, len(p._gen)), (pools.SHUT, 0), "the queued job handed over by the shutdown")
+            self.assertEqual(len(ex.made), 2, "in one fresh generation")
+            self.assertEqual(p.inflight, 1)
+            ex.made[1].finish()
             self.assertEqual(second.result(timeout=0), 2, "the queued job ran")
-            self.assertEqual(len(made), 2, "in one fresh generation")
-            self.assertTrue(all(e.shut for e in made), "every executor shut down once the queue is empty")
-            self.assertEqual(made[-1].shut, [(False, False)], "the last one once, as asked")
+            p._pump()
+            self.assertEqual(len(ex.made), 2, "no executor made in a shut pool")
+            self.assertTrue(all(e.shut for e in ex.made), "every executor shut down once the queue is empty")
+            self.assertEqual(ex.made[-1].shut, [(False, False)], "the last one once, as asked")
             with self.assertRaises(RuntimeError):
                 p.submit(abs, -3)
+            self.assertEqual((p.inflight, ex.faults), (0, []))
 
     def test_a_burst_has_no_generation_queue(self):
         """A stopped burst's pool is never rotated: with tasks_per_child, a generation of its that had had its jobs
