@@ -118,10 +118,6 @@ def _fd_ok():
     return _FD_OK
 
 
-def _ident(st):
-    return (st.st_dev, st.st_ino)
-
-
 TMP_SUFFIX = ".bnge-tmp"
 
 
@@ -163,10 +159,12 @@ def _write_all(fd, data):
 
 
 def _write_at(dfd, base, data):
-    """POSIX: base in the folder dfd replaced atomically (see _write), every call relative to dfd. The temporary
-    file's descriptor stays open across the rename and the entry now at base is compared with it (device, inode):
-    an entry put at the temporary name meanwhile (a link) would have been published instead of our file; that is an
-    OSError (the caller's 'failed'), never taken as written. (The foreign entry is left: not ours to remove.)"""
+    """POSIX: base in the folder dfd replaced atomically (see _write), every call relative to dfd. After the rename
+    the entry at base is read back (itself, never through a link: O_NOFOLLOW; a regular file; bounded) and must
+    hold our bytes: an entry put at the temporary name meanwhile (a link) would have been published instead of our
+    file; that is an OSError (the caller's 'failed'), never taken as written. (The foreign entry is left: not ours
+    to remove. Read back by content, not by inode: inode numbers are not stable on every file system a Steam
+    library is on.)"""
     try:
         st = os.stat(base, dir_fd=dfd, follow_symlinks=False)
         mode = stat.S_IMODE(st.st_mode) if stat.S_ISREG(st.st_mode) else None
@@ -194,7 +192,8 @@ def _write_at(dfd, base, data):
             except OSError:
                 pass
             raise
-        if _ident(os.fstat(fd)) != _ident(os.stat(base, dir_fd=dfd, follow_symlinks=False)):
+        got = _read_regular(base, len(data) + 1, dir_fd=dfd)
+        if got is None or got[0] != data:
             raise OSError(errno.ESTALE, "another entry was published in its place", base)
     finally:
         os.close(fd)
