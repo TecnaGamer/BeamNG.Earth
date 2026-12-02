@@ -3660,13 +3660,78 @@ def _room_cut(P, T, UV, M, nv, t0, floors, v0, rooms, origin):
     return nv
 
 
+FOOT_DIP_M = 0.03          # m under the floor's line a tube's footings and a mouth's floor in front lie: under the
+                           # ground where the terrain is kept (never a second surface at its height), a floor where
+                           # it is cut
+FOOT_OVER_M = 0.05         # m they reach past portals.HOLE_REACH (a cut square's farthest corner lies on them)
+
+
+def _foot_strip(P, T, UV, M, nv, a, b, away, origin):
+    """A strip of concrete (material 0) between the rows a and b ((k, 3) each) for tunnel()'s lists, its faces looking
+    away from the points away ((k, 3), one per row), its uvs by the metre. Returns the new vertex count."""
+    k = len(a)
+    i = np.arange(k - 1)
+    tri = np.concatenate([np.stack([i, k + i, k + i + 1], 1), np.stack([i, k + i + 1, i + 1], 1)])
+    pts = np.concatenate([a, b]) - origin
+    nrm = np.cross(pts[tri[:, 1]] - pts[tri[:, 0]], pts[tri[:, 2]] - pts[tri[:, 0]])
+    cen = (pts[tri[:, 0]] + pts[tri[:, 1]] + pts[tri[:, 2]]) / 3
+    flip = (nrm * (cen - (np.concatenate([away[i], away[i]]) - origin))).sum(1) < 0
+    tri[flip] = tri[flip][:, ::-1]
+    along = np.concatenate(([0.0], np.cumsum(dnp.hypot(*np.diff(a[:, :2], axis=0).T))))
+    P.append(pts)
+    UV.append(np.column_stack((np.concatenate((along, along)),
+                               np.concatenate((np.zeros(k), dnp.norm(b - a, axis=1))))) / CONCRETE_UV_M)
+    T.append(tri + nv)
+    M.append(0)
+    return nv + 2 * k
+
+
+def _tube_footings(P, T, UV, M, nv, mid, u, z, hw, origin):
+    """The footings of a tube: beside each wall, all along it, a strip of concrete floor from the wall's foot out to
+    portals.HOLE_REACH (and FOOT_OVER_M), FOOT_DIP_M under the floor's line, its outer edge down portals.COVER_FOOT.
+    Where the ground does not cover the tube the terrain's squares that touch it are cut (roads.tunnel_hole_mask), and
+    what of them lies outside the wall had nothing under it: an open pit beside the tube (GitHub fork #244,
+    2026-12-02). Under the hill they lie in the rock. mid, u (unit left), z: the tube's rows. Returns the new vertex
+    count."""
+    out = portals.HOLE_REACH + FOOT_OVER_M
+    zt = z - FOOT_DIP_M
+    axis = np.c_[mid, zt]
+    for sg in (1.0, -1.0):
+        foot = np.c_[mid + u * sg * hw, zt]                 # (the wall's foot, the footing's edge, its skirt's foot)
+        edge = np.c_[mid + u * sg * (hw + out), zt]
+        nv = _foot_strip(P, T, UV, M, nv, foot, edge, foot - (0.0, 0.0, 1.0), origin)
+        nv = _foot_strip(P, T, UV, M, nv, edge, edge - (0.0, 0.0, portals.COVER_FOOT), axis, origin)
+    return nv
+
+
+def _mouth_floor(P, T, UV, M, nv, p, zp, ul, outv, hw, rise, origin):
+    """The floor in front of a mouth: concrete from the mouth's line (p (2,) its middle, zp the floor there, ul unit
+    left, outv unit out of the tube) out to portals.HOLE_REACH (and FOOT_OVER_M), as wide as the tube's footings,
+    FOOT_DIP_M under the floor's line (rise: its height over the mouth's floor at that distance), its front and sides
+    down portals.COVER_FOOT. The terrain's squares that touch the tube reach that far in front of its mouth, and where the
+    ground rises beside the mouth they are cut that far out (roads.tunnel_hole_mask): the tunnel's floor began on the
+    mouth's line and they had nothing under them (GitHub fork #244, 2026-12-02). Returns the new vertex count."""
+    d = portals.HOLE_REACH + FOOT_OVER_M
+    half = hw + d
+    z0, z1 = zp - FOOT_DIP_M, zp + rise - FOOT_DIP_M
+    back = np.array([[*(p + ul * half), z0], [*(p - ul * half), z0]])           # (on the mouth's line: left, right)
+    front = np.array([[*(p + ul * half + outv * d), z1], [*(p - ul * half + outv * d), z1]])
+    nv = _foot_strip(P, T, UV, M, nv, back, front, back - (0.0, 0.0, 1.0), origin)
+    inside = np.tile(np.r_[p, zp - 0.5 * portals.COVER_FOOT], (2, 1))
+    for row in (front, np.array([back[0], front[0]]), np.array([back[1], front[1]])):   # (its front and its sides)
+        nv = _foot_strip(P, T, UV, M, nv, row, row - (0.0, 0.0, portals.COVER_FOOT), inside, origin)
+    return nv
+
+
 def tunnel(chunks, origin, walls=()):
     """The tunnels of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
     makes its slab) a tube of concrete (TUNNEL_SIDE) faced inwards: shoulders, walls and a vault TUNNEL_H over the
     floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. A tube that
     joins others inside the hill (its "rooms", roads.tube_joins) is one room with them: none of its walls, vault,
-    lamps or faces inside theirs, none of its shoulders on their lanes (_room_cut). (positions, tris, uvs, materials,
-    tri material index) or None. Pure."""
+    lamps or faces inside theirs, none of its shoulders on their lanes (_room_cut). A full tube has a floor under
+    every square of terrain its holes can take (portals.HOLE_REACH): footings beside its walls (_tube_footings) and a
+    floor in front of each mouth (_mouth_floor). (positions, tris, uvs, materials, tri material index) or None.
+    Pure."""
     tc = [c for c in chunks if c.get("tunnel") and not c.get("no_tube")]     # (twins: one tube_only round both)
     rb = [(r, c) for r, c in zip(ribbons(tc), tc) if r[5] is not None] if tc else []
     if not rb and not walls:
@@ -3754,6 +3819,20 @@ def tunnel(chunks, origin, walls=()):
             nv = _tunnel_lamps(P, T, UV, M, nv, mid, u, z, hw, origin)
         fits = c.get("fit") or (None, None)
         new_portal = portals.ON
+        if not low and k >= 2:
+            # its footings and a floor in front of each mouth: under every square the terrain's holes can take. (Inside
+            # another tube's room they go as its walls do: _room_cut)
+            org = np.asarray(origin, np.float64)
+            nv = _tube_footings(P, T, UV, M, nv, mid, u, z, hw, org)
+            for e_, at in enumerate((0, k - 1)):
+                if not portal[e_]:
+                    continue
+                nb = 1 if at == 0 else k - 2
+                tt = mid[at] - mid[nb]
+                ln = max(float(dnp.hypot(*tt)), 1e-9)
+                # (on the floor's line, on out of the mouth: the road's own, whatever the ground beside it does)
+                rise = float(z[at] - z[nb]) / ln * (portals.HOLE_REACH + FOOT_OVER_M)
+                nv = _mouth_floor(P, T, UV, M, nv, mid[at], float(z[at]), u[at], tt / ln, hw, rise, org)
         if new_portal and not low and c.get("ground") is not None and len(c["ground"]) == len(c["n"]) and k >= 2:
             # the tube's outside where the ground does not cover it (portals.cover: a box, soil on its top); the
             # chunk's ground at the ribbon's rows, by the arc along it
