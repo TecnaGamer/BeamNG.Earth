@@ -23,8 +23,9 @@ import numpy as np
 
 import dnp
 
-VERSION = "bridge-railings-3"
-COUNTRIES = {"DE"}          # ISO codes whose road bridges get this edge (each added with its own evidence)
+VERSION = "bridge-railings-4"     # 4: the whole bridge town or rural (chain_town), the border data keyed (key)
+COUNTRIES = {"DE"}          # ISO codes whose road bridges get this edge (each added with its own evidence; _country_at
+                            # looks up Germany alone, a country added needs a lookup that faults alike)
 
 # Across the edge, in metres outward from the road's edge (the parapet run's "edge" lies SLAB_W_M past it), and up
 # from the road's surface there. After the user's two photos (2026-11-28) and the usual German cap (RiZ-ING Kap):
@@ -73,8 +74,23 @@ def enabled():
 
 
 def key():
-    """The road tiles' revisit key part: VERSION while on, nothing otherwise (every key built without it unchanged)."""
-    return (VERSION,) if enabled() else ()
+    """The road tiles' revisit key part: VERSION and the border data the edge's country is read from
+    (germany.signature: countrybounds' algorithm and the regional build's stamp, marked absent without the data) while
+    on, nothing otherwise (every key built without it unchanged). The mesh depends on the border index: keyed by the
+    code version alone, a tile built with the stock parapet while the borders were missing was kept under the same key
+    as one built with them (the maintainer's review of PR #1587, 2026-12-01)."""
+    if not enabled():
+        return ()
+    import germany
+    return (VERSION, germany.signature())
+
+
+def _country_at(frame, point):
+    """"DE" where the point (x, y, z in frame) is in Germany (germany.de_at: countrybounds' borders), else None. A
+    lookup that fails is not Germany and faults the build (revisit.fault, in germany.contains): the stock parapet built
+    then is not kept."""
+    import germany
+    return "DE" if bool(germany.de_at(frame, np.array([float(point[0])]), np.array([float(point[1])]))[0]) else None
 
 
 def railing_decks(frame, parapets, mapped=(), country_fn=None, towns=None):
@@ -82,12 +98,12 @@ def railing_decks(frame, parapets, mapped=(), country_fn=None, towns=None):
     point in COUNTRIES, its deck not one a mapped guard rail supports (`mapped`: guardrails' supported_decks_out).
     In town the edge has no guard rail: towns {the run's "fid" (its deck chunk's bridge): in town} (bridge_towns: the
     whole bridge classified once, the same in every tile it crosses); a fid not in it (or towns None) is rural.
-    country_fn(frame, (x, y, z)) -> ISO code (default euguardrails.country_at). Empty with the switch off."""
+    country_fn(frame, (x, y, z)) -> ISO code (default _country_at); one that raises is no country there and faults the
+    build (revisit.fault: its stock parapet not kept). Empty with the switch off."""
     if not enabled() or not parapets:
         return {}
     if country_fn is None:
-        import euguardrails
-        country_fn = euguardrails.country_at
+        country_fn = _country_at
     mapped = set(mapped or ())
     towns = towns or {}
     out, seen = {}, {}
@@ -105,6 +121,8 @@ def railing_decks(frame, parapets, mapped=(), country_fn=None, towns=None):
             try:
                 seen[cell] = country_fn(frame, (float(mid[0]), float(mid[1]), z))
             except Exception:
+                import revisit
+                revisit.fault()
                 seen[cell] = None
         if seen[cell] in COUNTRIES:
             out[d] = bool(towns.get(run.get("fid"), False))
