@@ -349,37 +349,54 @@ function M.setMarker(lat, lon)
   marker = (lat and lon) and {lat = lat, lon = lon} or nil
 end
 local pinTarget, pinGps, pinStop, pinTextOk = nil, nil, nil, true
-local function drawPin(a, lat, lon, colour, number)
-  if not debugDrawer then return end
+-- The pins' places on the ground ({ {base, colour, number}... }), found again only when the GPS state changes
+-- (gps.stopsRev), the anchor or the clicked spot does, or every PIN_REFRESH_S (the ground streams in under them): a
+-- route with 10 stops costs no surface queries and no gps.status() per frame (tq257, Codex r250b).
+M.PIN_REFRESH_S = 2
+local pins = { list = {}, rev = nil, anchor = nil, marker = nil, at = -math.huge }
+local function pinAt(a, lat, lon, colour, number)
   local g = core_camera.getGlobalCameras()[M.CAMERA]
   local x, y, z = a:geodeticToEnu(lat, lon, (g and g.ground) or 0)
   local gz = be and be:getSurfaceHeightBelow(vec3(x, y, z + 9000))
   if gz and gz == gz and gz > z - 600 and gz < z + 9000 then z = gz end
-  local base = vec3(x, y, z)
-  local d = math.max(1, (core_camera.getPosition() - base):length())
-  local s = d * 0.012
-  if number then s = s * 0.8 end
-  debugDrawer:drawCylinder(base, base + vec3(0, 0, s * 4), s * 0.12, colour)
-  debugDrawer:drawSphere(base + vec3(0, 0, s * 4), s * 0.7, colour)
-  -- a stop's number above its pin (pcall'd: a build without drawTextAdvanced keeps the plain pins)
-  if number and pinTextOk and rawget(_G, 'String') then
-    pinTextOk = pcall(debugDrawer.drawTextAdvanced, debugDrawer, base + vec3(0, 0, s * 5.4), String(tostring(number)),
-      ColorF(1, 1, 1, 1), true, false, ColorI(150, 85, 0, 220))
-  end
+  pins.list[#pins.list + 1] = { base = vec3(x, y, z), colour = colour, number = number }
 end
-local function drawPins(a)
+local function placePins(a)
+  local okG, gps = pcall(require, 'beamngEarth/gps')
+  local rev = okG and gps.stopsRev and gps.stopsRev() or nil
+  local now = os.clock()
+  if rev ~= nil and rev == pins.rev and a == pins.anchor and marker == pins.marker
+    and now - pins.at < M.PIN_REFRESH_S then return end
+  pins.list, pins.rev, pins.anchor, pins.marker, pins.at = {}, rev, a, marker, now
   if marker then
     pinTarget = pinTarget or ColorF(1, 0.42, 0.11, 0.95)
-    drawPin(a, marker.lat, marker.lon, pinTarget)
+    pinAt(a, marker.lat, marker.lon, pinTarget)
   end
-  local okG, gs = pcall(function() return require('beamngEarth/gps').status() end)
-  if okG and gs and gs.lat and gs.lon then
+  local gs = okG and gps.status and gps.status()
+  if gs and gs.lat and gs.lon then
     pinGps = pinGps or ColorF(0.16, 0.55, 1, 0.95)
-    drawPin(a, gs.lat, gs.lon, pinGps)
+    pinAt(a, gs.lat, gs.lon, pinGps)
     -- the route's stops still ahead, numbered in the order driven (gps.status().waypoints is nil without any)
     if gs.waypoints then
       pinStop = pinStop or ColorF(1, 0.72, 0.1, 0.95)
-      for i, w in ipairs(gs.waypoints) do drawPin(a, w.lat, w.lon, pinStop, i) end
+      for i, w in ipairs(gs.waypoints) do pinAt(a, w.lat, w.lon, pinStop, i) end
+    end
+  end
+end
+local function drawPins(a)
+  if not debugDrawer then return end
+  placePins(a)
+  local cam = core_camera.getPosition()
+  for _, p in ipairs(pins.list) do
+    local base, number = p.base, p.number
+    local s = math.max(1, (cam - base):length()) * 0.012
+    if number then s = s * 0.8 end
+    debugDrawer:drawCylinder(base, base + vec3(0, 0, s * 4), s * 0.12, p.colour)
+    debugDrawer:drawSphere(base + vec3(0, 0, s * 4), s * 0.7, p.colour)
+    -- a stop's number above its pin (pcall'd: a build without drawTextAdvanced keeps the plain pins)
+    if number and pinTextOk and rawget(_G, 'String') then
+      pinTextOk = pcall(debugDrawer.drawTextAdvanced, debugDrawer, base + vec3(0, 0, s * 5.4), String(tostring(number)),
+        ColorF(1, 1, 1, 1), true, false, ColorI(150, 85, 0, 220))
     end
   end
 end
