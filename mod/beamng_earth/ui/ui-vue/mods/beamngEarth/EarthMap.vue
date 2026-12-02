@@ -141,6 +141,11 @@
       <div v-if="gpsScreen" class="marker gps" :style="{ left: gpsScreen.x + 'px', top: gpsScreen.y + 'px' }">
         <div class="flag"></div>
       </div>
+      <!-- the route's stops, numbered in the order driven (mapstops.js; gps.lua's waypoints still ahead) -->
+      <div v-for="m in stopMarkers" :key="'st' + m.n" class="marker stop" :style="{ left: m.sx + 'px', top: m.sy + 'px' }"
+           :title="m.name">
+        <div class="stop-pin">{{ m.n }}</div>
+      </div>
       <!-- Search preview is an event-driven marker; distant results are pinned to the view edge. -->
       <div v-if="searchPreview" class="marker search-preview" :class="{ outside: searchPreview.offscreen }"
            :style="{ left: searchPreview.x + 'px', top: searchPreview.y + 'px' }">
@@ -212,7 +217,9 @@
               <svg class="result-icon" viewBox="0 0 24 24" aria-hidden="true"><path :d="r.icon" /></svg>
               <span class="result-copy">
                 <span class="result-heading"><span class="result-name">{{ r.saved ? '★ ' : '' }}{{ r.name }}</span>
-                  <span class="result-kind">{{ r.groupLabel }}</span></span>
+                  <span class="result-kind">{{ r.groupLabel }}</span>
+                  <span v-if="state.gps" class="result-stop" role="button" title="Add as a stop on the GPS route, before the destination"
+                        @click.stop="pickResult(r, true)">+ Stop</span></span>
                 <span class="result-meta">{{ r.meta }}</span>
                 <span v-if="r.description" class="result-description">{{ r.description }}</span>
               </span>
@@ -327,7 +334,8 @@
     <div v-if="ctx" class="ctx-menu" :style="{ left: ctx.x + 'px', top: ctx.y + 'px' }" @mousedown.stop @contextmenu.prevent>
       <div class="ctx-where">{{ fmtLatLon(ctx.lat, ctx.lon) }}</div>
       <div class="ctx-item" :class="{ disabled: !!state.cannotGo }" @click="ctxTeleport">Teleport here</div>
-      <div class="ctx-item" @click="ctxGps">Set GPS destination</div>
+      <div class="ctx-item" @click="ctxGps">Set as destination</div>
+      <div v-if="state.gps" class="ctx-item" @click="ctxStop">Add stop here</div>
       <div class="ctx-item" @click="ctxNearest">Nearest station from here</div>
       <div class="ctx-item" @click="ctxSave">Save this place</div>
       <div class="ctx-item" @click="ctxCopy">Copy coordinates</div>
@@ -362,6 +370,29 @@
         </button>
         <button class="map-btn small" @click="clearGps">Clear</button>
       </div>
+      <!-- the stops on the way (right-click "Add stop here", a search result's "+ Stop"): in the order driven, each
+           with its leg; a stop passed leaves the list -->
+      <div v-if="stops.length" class="gps-stops">
+        <div v-for="(s, i) in stops" :key="'gs' + i" class="gps-stop">
+          <span class="stop-num">{{ i + 1 }}</span>
+          <span class="stop-name" :title="fmtLatLon(s.lat, s.lon)">{{ s.name || fmtLatLon(s.lat, s.lon) }}</span>
+          <span v-if="stopRows && stopRows[i].dist != null" class="gps-dist">{{ fmtMiles(stopRows[i].dist) }}<template
+            v-if="stopRows[i].dur != null">, {{ fmtDur(stopRows[i].dur) }}</template></span>
+          <button class="map-btn small stop-btn" :disabled="i === 0" title="Earlier" @click="moveStopAt(i, -1)">&#9650;</button>
+          <button class="map-btn small stop-btn" :disabled="i === stops.length - 1" title="Later" @click="moveStopAt(i, 1)">&#9660;</button>
+          <button class="map-btn small stop-btn" title="Remove this stop" @click="removeStopAt(i)">&#10005;</button>
+        </div>
+        <div class="gps-stop">
+          <span class="stop-num dest">&#9873;</span>
+          <span class="stop-name">{{ state.gps.name || fmtLatLon(state.gps.lat, state.gps.lon) }}</span>
+          <span v-if="stopRows && stopRows[stops.length].dist != null" class="gps-dist">{{ fmtMiles(stopRows[stops.length].dist) }}<template
+            v-if="stopRows[stops.length].dur != null">, {{ fmtDur(stopRows[stops.length].dur) }}</template></span>
+        </div>
+        <div class="gps-stop">
+          <button class="map-btn small" @click="clearStops">Clear stops</button>
+          <span v-if="state.gps.avoidHighways" class="gps-warn">Avoid highways does not apply to routes with stops</span>
+        </div>
+      </div>
     </div>
     <!-- the route's elevation profile (server routing.resample + dem.sample, smoothed), with where the car is on it: a
          box of its own under the GPS box (the user, 2026-10-27) -->
@@ -372,6 +403,7 @@
         <svg :width="ELEV_W" :height="ELEV_H" class="elev-svg">
           <polygon :points="elevStats.area" class="elev-area" />
           <polyline :points="elevStats.line" class="elev-line" />
+          <line v-for="(x, i) in elevStats.ticks" :key="'et' + i" :x1="x" y1="0" :x2="x" :y2="ELEV_H" class="elev-stop" />
           <line :x1="elevStats.markerX" y1="0" :x2="elevStats.markerX" :y2="ELEV_H" class="elev-marker" />
         </svg>
         <div class="elev-minmax"><span>{{ fmtHeight(elevStats.maxE) }}</span><span>{{ fmtHeight(elevStats.minE) }}</span></div>
@@ -538,6 +570,7 @@ import * as ms from "./mapstations.js"
 import * as mp from "./mapplants.js"
 import * as ma from "./mapaircraft.js"
 import * as sm from "./mapsearch.js"
+import * as st from "./mapstops.js"
 import layerData from "./maplayers.js"
 import { BngSelect } from "@/common/components/base"
 
@@ -1910,7 +1943,7 @@ function onContext(ev) {
   const p = localXY(ev)
   const v = view.value
   const ll = mm.fromScreen(p.x, p.y, v.lat, v.lon, v.z, w.value, h.value)
-  ctx.value = { x: Math.min(p.x, w.value - 210), y: Math.min(p.y, h.value - 170), lat: ll.lat, lon: ll.lon }
+  ctx.value = { x: Math.min(p.x, w.value - 210), y: Math.min(p.y, h.value - 250), lat: ll.lat, lon: ll.lon }
 }
 function closeCtx() { ctx.value = null }
 // picked from the right-click menu: straight away (a second "Teleport here?" with the same choices was one click too
@@ -1975,7 +2008,50 @@ function ctxGps() {
   closeCtx()
   setGps(c.lat, c.lon, "")
 }
-function setGps(lat, lon, name, then) {
+function ctxStop() {
+  if (!ctx.value) return
+  const c = ctx.value
+  closeCtx()
+  addStopAt(c.lat, c.lon, "")
+}
+// The route's stops (tq250, GitHub #935 / #886): gps.lua keeps them (its waypoints still ahead, read back every poll);
+// every change sends the whole list again with the destination (settings.uiMapRoute: one new plan).
+const stops = computed(() => st.toStops(state.value.gps && state.value.gps.waypoints))
+const stopRows = computed(() => {
+  const g = state.value.gps
+  return g && stops.value.length ? st.legRows(g.legs, stops.value.length, g.remaining, g.eta) : null
+})
+const stopMarkers = computed(() => {
+  view.value; w.value; h.value
+  return stops.value.map((s, i) => { const p = screen(s.lat, s.lon); return { n: i + 1, name: s.name, sx: p.x, sy: p.y } })
+    .filter(m => onScreen({ x: m.sx, y: m.sy }))
+})
+function sendRoute(list, dest, then) {
+  if (!list.length) return setGps(dest.lat, dest.lon, dest.name, then, true)
+  const pts = st.luaPoints(st.routePoints(list, dest))
+  if (!pts) return showToast("Not a place on the map")
+  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapRoute and beamngEarth_settings.uiMapRoute(${pts}) or nil`, r => {
+    if (!r || !r.ok) { showToast((r && r.error) || "The GPS could not take the stops"); return }
+    state.value = { ...state.value, gps: { ...(state.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
+      waypoints: list, legs: null, remaining: null, eta: null, planning: true } }
+    routePts.value = []
+    routeVersion = 0
+    if (then) then()
+  })
+}
+function addStopAt(lat, lon, name) {
+  const g = state.value.gps
+  const r = st.addStop(stops.value, { lat, lon: mm.wrapLon(lon), name }, g)
+  if (r.error) { showToast(r.error); return }
+  sendRoute(r.stops, { lat: g.lat, lon: g.lon, name: g.name || "" }, () => showToast(`Stop ${r.stops.length} added`))
+}
+function gpsDest() { const g = state.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
+function removeStopAt(i) { if (state.value.gps) sendRoute(st.removeStop(stops.value, i), gpsDest()) }
+function moveStopAt(i, dir) { if (state.value.gps) sendRoute(st.moveStop(stops.value, i, dir), gpsDest()) }
+function clearStops() { if (state.value.gps) sendRoute([], gpsDest()) }
+// A new destination keeps the stops (only Clear drops them); plain: without them (Clear stops)
+function setGps(lat, lon, name, then, plain) {
+  if (!plain && stops.value.length) return sendRoute(stops.value, { lat, lon, name: name || "" }, then)
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapGps(${luaNum(lat)}, ${luaNum(lon)}, ${luaStr(name || "")}) or nil`, r => {
     if (r && r.ok) {
       state.value = { ...state.value, gps: { lat, lon, name, planning: true } }
@@ -2045,7 +2121,8 @@ const elevStats = computed(() => {
   const line = pts.map(p => `${xs(p[0]).toFixed(1)},${ys(p[1]).toFixed(1)}`).join(" ")
   const remaining = state.value.gps && state.value.gps.remaining
   const frac = remaining != null ? Math.max(0, Math.min(1, 1 - remaining / total)) : 0
-  return { line, area: `0,${ELEV_H} ${line} ${ELEV_W},${ELEV_H}`, minE, maxE, up, down, markerX: xs(frac * total) }
+  const ticks = st.stopTicks(state.value.gps && state.value.gps.legs, total).map(d => xs(d).toFixed(1))
+  return { line, area: `0,${ELEV_H} ${line} ${ELEV_W},${ELEV_H}`, minE, maxE, up, down, markerX: xs(frac * total), ticks }
 })
 function routePath(from, to) {
   const pts = routePts.value.slice(from, to)
@@ -2296,7 +2373,7 @@ function onSearch() {
   })
 }
 
-function pickResult(r) {
+function pickResult(r, asStop) {
   searchSeq++
   clearTimeout(searchTimer)
   clearTimeout(searchPollTimer)
@@ -2311,7 +2388,8 @@ function pickResult(r) {
   const label = r.detail ? `${name}, ${r.detail}` : name
   follow.value = false
   view.value = { lat: r.lat, lon: r.lon, z: Math.max(view.value.z, 13) }
-  setGps(r.lat, r.lon, label)      // a search result: the route there (Teleport: the GPS box or right-click)
+  if (asStop) addStopAt(r.lat, r.lon, label)     // its "+ Stop": a stop before the destination
+  else setGps(r.lat, r.lon, label)      // a search result: the route there (Teleport: the GPS box or right-click)
 }
 
 // ---- teleport ------------------------------------------------------------------------------
@@ -2745,6 +2823,27 @@ const fmtLatLon = mm.fmtLatLon
 .map-grid .route-line { stroke: #3aa0ff; stroke-width: 5; }
 .map-grid .route-done { stroke: rgba(200, 200, 200, 0.6); stroke-width: 4; }
 .marker.gps { z-index: 3; }
+.marker.stop { z-index: 3; }
+.marker.stop .stop-pin {
+  position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+  border: 2px solid #36a3ff; color: #0d3a66; font-size: 11px; font-weight: 700; line-height: 18px; text-align: center;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
+}
+.gps-stops { display: flex; flex-direction: column; gap: 3px; border-top: 1px solid #2a3a4a; padding-top: 5px; }
+.gps-stop { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.stop-num {
+  flex-shrink: 0; width: 16px; height: 16px; border-radius: 50%; background: #fff; color: #0d3a66; font-size: 10px;
+  font-weight: 700; line-height: 16px; text-align: center;
+}
+.stop-num.dest { background: #36a3ff; color: #fff; }
+.stop-name { max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.map-btn.small.stop-btn { padding: 1px 5px; font-size: 10px; }
+.elev-stop { stroke: rgba(255, 255, 255, 0.55); stroke-width: 1; stroke-dasharray: 2 2; }
+.result-stop {
+  flex-shrink: 0; margin-left: auto; padding: 1px 6px; border: 1px solid #36a3ff; border-radius: 3px; color: #9fd3ff;
+  font-size: 10px; cursor: pointer;
+}
+.result-stop:hover { background: rgba(54, 163, 255, 0.3); }
 .marker.gps .flag {
   position: absolute; left: -9px; top: -9px; width: 18px; height: 18px; border-radius: 50% 50% 50% 0;
   transform: rotate(-45deg); background: #36a3ff; border: 2px solid #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, 0.6);
