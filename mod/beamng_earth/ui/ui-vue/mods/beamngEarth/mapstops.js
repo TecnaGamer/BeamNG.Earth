@@ -1,6 +1,7 @@
 // The GPS route's stops on the maps (GitHub #935 / #886: a charging stop on the way, a route with several stops).
 // Pure: no timers or engine calls. The stops live in gps.lua (its waypoints still ahead, M.setRoute); the maps send
-// the whole list again on every change (settings.uiMapRoute), in the order of the list, the destination last.
+// the whole list again on every change (settings.uiMapRoute), in the order of the list, the destination last, with
+// the revision of the list it was made from (routeCall).
 
 export const MAX_STOPS = 10       // (gps.lua MAX_VIA, server routing.MAX_VIA)
 export const DUP_M = 30           // a stop this close to another or to the destination is the same place
@@ -55,6 +56,16 @@ function luaStr(v) {
 export function luaPoints(points) {
   if (!points.length || points.length > MAX_STOPS + 1 || !points.every(valid)) return null
   return "{" + points.map(p => `{${String(p.lat)},${String(p.lon)},${luaStr(p.name || "")}}`).join(",") + "}"
+}
+
+// The Lua call that sends points (the stops and the destination) to the GPS: rev, the stops' revision the list was
+// made from (gps.status().stopsRev; null: none, Clear), so an edit from a list the GPS changed since (a stop passed,
+// another edit taken first) is refused rather than written back (tq255). null when luaPoints refuses the points.
+export function routeCall(points, rev) {
+  const pts = luaPoints(points)
+  if (!pts) return null
+  const r = Number.isInteger(rev) ? String(rev) : "nil"
+  return `beamngEarth_settings and beamngEarth_settings.uiMapRoute and beamngEarth_settings.uiMapRoute(${pts}, ${r}) or nil`
 }
 
 // The rows of the stops' list: { dist m, dur s } to each stop still ahead, then to the destination. legs: the planned

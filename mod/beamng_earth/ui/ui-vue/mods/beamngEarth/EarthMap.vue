@@ -2026,14 +2026,15 @@ const stopMarkers = computed(() => {
   return stops.value.map((s, i) => { const p = screen(s.lat, s.lon); return { n: i + 1, name: s.name, sx: p.x, sy: p.y } })
     .filter(m => onScreen({ x: m.sx, y: m.sy }))
 })
-function sendRoute(list, dest, then) {
-  if (!list.length) return setGps(dest.lat, dest.lon, dest.name, then, true)
-  const pts = st.luaPoints(st.routePoints(list, dest))
-  if (!pts) return showToast("Not a place on the map")
-  engineLua(`beamngEarth_settings and beamngEarth_settings.uiMapRoute and beamngEarth_settings.uiMapRoute(${pts}) or nil`, r => {
+// rev: the stops' revision the list was made from (undefined: the polled one; null: none, Clear)
+function sendRoute(list, dest, then, rev) {
+  const g = state.value.gps
+  const call = st.routeCall(st.routePoints(list, dest), rev === undefined ? g && g.stopsRev : rev)
+  if (!call) return showToast("Not a place on the map")
+  engineLua(call, r => {
     if (!r || !r.ok) { showToast((r && r.error) || "The GPS could not take the stops"); return }
     state.value = { ...state.value, gps: { ...(state.value.gps || {}), lat: dest.lat, lon: dest.lon, name: dest.name,
-      waypoints: list, legs: null, remaining: null, eta: null, planning: true } }
+      waypoints: list, stopsRev: r.rev, legs: null, remaining: null, eta: null, planning: true } }
     routePts.value = []
     routeVersion = 0
     if (then) then()
@@ -2048,7 +2049,7 @@ function addStopAt(lat, lon, name) {
 function gpsDest() { const g = state.value.gps; return { lat: g.lat, lon: g.lon, name: g.name || "" } }
 function removeStopAt(i) { if (state.value.gps) sendRoute(st.removeStop(stops.value, i), gpsDest()) }
 function moveStopAt(i, dir) { if (state.value.gps) sendRoute(st.moveStop(stops.value, i, dir), gpsDest()) }
-function clearStops() { if (state.value.gps) sendRoute([], gpsDest()) }
+function clearStops() { if (state.value.gps) sendRoute([], gpsDest(), null, null) }
 // A new destination keeps the stops (only Clear drops them); plain: without them (Clear stops)
 function setGps(lat, lon, name, then, plain) {
   if (!plain && stops.value.length) return sendRoute(stops.value, { lat, lon, name: name || "" }, then)

@@ -937,4 +937,19 @@ do
   T.check(r.ok == false and r.error == 'at most 11 points', 'a refusal says why')
   package.loaded['beamngEarth/gps'] = savedGps
 end
+-- tq255 (Codex r250a P2 #3): a map's edit carries the stops' revision it was made from; one made from a list the GPS
+-- has changed since (a stop passed, another edit taken first) is refused, not written over it
+do
+  local gps = require('beamngEarth/gps')
+  gps.clear()
+  local r = settings.uiMapRoute({ { 1, 1, 'A' }, { 2, 2, 'B' }, { 3, 3, 'Home' } })
+  T.check(r.ok and type(r.rev) == 'number', 'stops set: the new revision comes back')
+  local rev = gps.status().stopsRev
+  T.check(rev == r.rev, 'status() has the same revision')
+  r = settings.uiMapRoute({ { 2, 2, 'B' }, { 3, 3, 'Home' } }, rev)       -- (remove A, from the polled list)
+  T.check(r.ok and r.rev ~= rev, 'an edit from the current list is taken')
+  r = settings.uiMapRoute({ { 2, 2, 'B' }, { 1, 1, 'A' }, { 3, 3, 'Home' } }, rev)   -- (a second edit, same list)
+  T.check(not r.ok and r.stale and #gps.status().waypoints == 1, 'an edit from an older list is refused, A stays gone')
+  gps.clear()
+end
 T.done('test_settings')

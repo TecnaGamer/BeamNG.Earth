@@ -505,8 +505,10 @@ do
   plan({ { lat = sy / K, lon = sx / K, name = 'Field' }, { lat = 2000 / K, lon = 0, name = 'End' } },
     { ll(0, 0), ll(0, 2000) }, { { 1000, 50 }, { 1000, 50 } })
   T.check(G.route() and #G.status().waypoints == 1, '39 m: planned, the stop ahead')
+  local rev = G.status().stopsRev
   for y = 10, 1010, 20 do at(0, y) end
   T.check(G.status() and G.status().waypoints == nil, '39 m beside the road: passed where the leg ends')
+  T.check(rev and G.status().stopsRev ~= rev, 'a stop passed: a new stops revision (the maps\' edits check it)')
   at(0, 2000)
   T.check(G.status() == nil, '39 m beside the road: the destination then arrives')
   -- a loop: out north on x = 0, back south on x = 10 to the stop (10, 1000), on to the end (10, 0). Driving north

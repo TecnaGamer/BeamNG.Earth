@@ -1245,10 +1245,16 @@ function M.uiMapGps(lat, lon, name)
 end
 
 -- The maps' GPS stops (tq250, GitHub #935 / #886): points { {lat, lon, name}... }, the stops in order, the destination
--- last (gps.setRoute). { ok, error }.
-function M.uiMapRoute(points)
-  local ok, why = require('beamngEarth/gps').setRoute(points)
-  return { ok = ok == true, error = (not ok) and why or nil }
+-- last (gps.setRoute). rev: the stops' revision (gps.status().stopsRev) the edit was made from, nil for none (Clear):
+-- one the GPS has changed since (a stop passed, another edit taken first) is refused (stale), not written over it
+-- (tq255, Codex r250a). { ok, error, stale, rev: the revision now }.
+function M.uiMapRoute(points, rev)
+  local gps = require('beamngEarth/gps')
+  if rev ~= nil and rev ~= gps.stopsRev() then
+    return { ok = false, stale = true, error = 'The stops changed meanwhile: try again', rev = gps.stopsRev() }
+  end
+  local ok, why = gps.setRoute(points)
+  return { ok = ok == true, error = (not ok) and why or nil, rev = gps.stopsRev and gps.stopsRev() or nil }
 end
 
 -- The map's GPS "Autodrive": the player's car drives itself along the route (gps.lua) / stops doing so.

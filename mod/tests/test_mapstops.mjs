@@ -64,3 +64,11 @@ assert.deepEqual(st.legRows({ 1: { 1: 1000, 2: 60 }, 2: { 1: 2000, 2: 120 } }, 1
 assert.deepEqual(st.stopTicks(legs, 12000), [2000, 6000])
 assert.deepEqual(st.stopTicks([[1000, 60]], 1000), [])
 assert.deepEqual(st.stopTicks(null, 1000), [])
+
+// tq255 (Codex r250a P2 #3): the call carries the stops' revision the edit was made from (gps.status().stopsRev), so
+// a list the GPS changed since (a stop passed, another edit first) is refused instead of written back; none for Clear
+assert.equal(st.routeCall([a, dest], 7),
+  'beamngEarth_settings and beamngEarth_settings.uiMapRoute and beamngEarth_settings.uiMapRoute({{40.1,-75,"Charger"},{40,-75,"Home"}}, 7) or nil')
+assert.ok(st.routeCall([dest], null).endsWith('uiMapRoute({{40,-75,"Home"}}, nil) or nil'), 'no revision: nil')
+assert.ok(st.routeCall([dest], '1); os.exit(').endsWith(', nil) or nil'), 'a revision is a number or nothing')
+assert.equal(st.routeCall([], 3), null)

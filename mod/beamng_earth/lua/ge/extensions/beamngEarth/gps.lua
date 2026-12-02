@@ -70,6 +70,7 @@ M.AUTO_DAMAGE = 20000
 
 local dest = nil        -- { lat, lon, name }
 local vias = {}         -- { { lat, lon, name }... } the waypoints still ahead, in order (M.setRoute)
+local stopsRev = 0       -- bumped on every change of vias: the maps' edits are made from one (settings.uiMapRoute)
 local route = nil       -- { points = {{lat, lon}...}, dist, dur, version } | false (no route: steering) | nil (none yet)
 local routeVersion = 0
 local routeError = nil
@@ -296,7 +297,7 @@ function M.setDestination(lat, lon, name)
   if not lat or not lon then return false end
   dest = { lat = lat, lon = lon, name = name }
   autoFinished = nil
-  vias = {}
+  vias, stopsRev = {}, stopsRev + 1
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
   leastRemaining, routeFails = nil, 0
   routedTo, lastCheck, lastRequest = nil, -math.huge, -math.huge     -- plan and route at the next update
@@ -400,9 +401,12 @@ function M.setRoute(points)
   if not stops then return false, why end
   local last = table.remove(stops)
   if not M.setDestination(last.lat, last.lon, last.name) then return false, 'bad coordinates' end
-  vias = stops
+  vias, stopsRev = stops, stopsRev + 1
   return true
 end
+
+-- The stops' revision: changes whenever the waypoints ahead do (set, passed, cleared).
+function M.stopsRev() return stopsRev end
 
 -- The waypoints still ahead: { { lat, lon, name }... } (a copy).
 function M.waypoints()
@@ -414,7 +418,7 @@ end
 function M.clear()
   surfaceGap=false
   if auto then M.setAutodrive(false) end
-  vias = {}
+  vias, stopsRev = {}, stopsRev + 1
   dest, route, routeError, pendingId, enu, info = nil, nil, nil, nil, nil, nil
   downloadProgress = nil
   clearArrows()
@@ -442,7 +446,7 @@ function M.status()
            autodrive = auto, autoNodes = autoPath and #autoPath or nil, off = info and info.off, arrows = routedTo,
            avoided = route and route.avoided, avoidHighways = avoidHighways(),
            routeDownload = downloadProgress, replans = M.noProgressReplans, recoveries = M.autoRecoveries,
-           waypoints = #vias > 0 and M.waypoints() or nil, legs = route and route.legs or nil }
+           waypoints = #vias > 0 and M.waypoints() or nil, stopsRev = stopsRev, legs = route and route.legs or nil }
 end
 
 -- The planned route for the map: { version, points = {{lat, lon}...}, dist, dur, elev = {{distM, elevM}...} } or nil.
@@ -1403,6 +1407,7 @@ local function passVias(anchor, player, e, here, off, floor)
     local s = mk and e.cum[mk.i + 1] and e.cum[mk.i] + mk.t * (e.cum[mk.i + 1] - e.cum[mk.i]) or nil
     if not M.viaPassed(s, here, off, math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2), floor) then return s end
     table.remove(vias, 1)
+    stopsRev = stopsRev + 1
     if ui_message then pcall(ui_message, 'Waypoint: ' .. (w.name or 'reached'), 5, 'beamngEarthGps') end
     local api = rawget(_G, 'beamngEarth_api')
     if api and api._event then
