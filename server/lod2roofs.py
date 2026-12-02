@@ -238,7 +238,15 @@ class Source:
                 pass
         # (a "none there" answer past MISS_TTL_S stays the answer while the site cannot be asked: stale-if-error, its
         # failure faults no build, netfetch.stale_ok)
-        if self.fetcher is None or time.time() - self.down_at < RETRY_S:
+        if self.fetcher is None:
+            return b"" if stale_miss else None
+        if time.time() - self.down_at < RETRY_S:
+            if not stale_miss:
+                # (the first failure faulted through FetchError; every shard asked within RETRY_S of it is none
+                # as well, and a tile built from it would keep its predicted roofs under "@<built>" for good: the
+                # review of PR #1577, 2026-12-02. A later visit builds it with them, as osmyears does in DOWN_S)
+                import revisit
+                revisit.fault()
             return b"" if stale_miss else None
         try:
             # (the folder's manifest names the host of its shards, data_url: R2 behind the CDN; none had (an old

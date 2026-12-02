@@ -200,6 +200,19 @@ class ShardTest(Base):
         self.assertIsNone(src.tile(frame, -200, -200, 200, 200))
         self.assertEqual(len(f.urls), asked)
 
+    def test_a_shard_not_asked_while_offline_faults_the_build_as_the_first_failure_did(self):
+        """After one failed fetch the next RETRY_S answers none without asking; a tile built then must not be kept
+        under "@<built>" with predicted roofs (the review of PR #1577, 2026-12-02): every such answer faults."""
+        import revisit
+        src = lr.Source(None, Fetcher(error=OSError("offline")))
+        x, y = lr.tile_of(LAT, LON)
+        ns = lr.namespace(lr.SOURCES[0])
+        self.assertEqual(src.shard(x, y, ns), {})           # (asked, failed: down_at set)
+        before = revisit.faults()
+        self.assertEqual(src.shard(x + 1, y, ns), {})       # (inside RETRY_S: not asked)
+        self.assertGreater(revisit.faults(), before)
+        self.assertEqual(len(src.fetcher.shards()), 1)
+
     def test_a_missing_shard_kept_on_disk_is_asked_again_after_a_week(self):
         """A 404 is kept on disk (no asking again every session), but not for good: before the shards were
         published every German tile answered 404, and those players would never have got the roofs."""
