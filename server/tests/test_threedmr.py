@@ -1946,8 +1946,8 @@ class FeatureVersionTest(unittest.TestCase):
     """FEATURE_VERSION in the roads revisit-cache key: a tile built before 3dmr geo-search existed must not
     come back from the cache without it running."""
 
-    def test_version_is_29(self):
-        self.assertEqual(threedmr.FEATURE_VERSION, 29)
+    def test_version_is_30(self):
+        self.assertEqual(threedmr.FEATURE_VERSION, 30)
 
     def test_revisit_key_changes_with_feature_version(self):
         base = (
@@ -2229,6 +2229,29 @@ class BridgeDeckTest(unittest.TestCase):
         (ua, _v, za), (ub, _v2, zb) = threedmr._deck_ends(self.surf)
         self.assertAlmostEqual(za + threedmr.tilt_dz(tilt, [[ua, 0.0]])[0], 2.0 + threedmr.BRIDGE_END_EPS_M, places=6)
         self.assertAlmostEqual(zb + threedmr.tilt_dz(tilt, [[ub, 0.0]])[0], 2.0 + threedmr.BRIDGE_END_EPS_M, places=6)
+
+    def test_visible_road_approach_uses_the_collision_surface(self):
+        u = np.arange(-40., 42., 2.)
+        surf = {"ax": 0, "u0": u[0], "du": 2., "v0": -3., "dv": 1.,
+                "z": np.repeat((10. + .04 * u)[:, None], 7, axis=1)}
+        approaches = [(-40., 0., 4., "road_asphalt_2lane"), (40., 0., 4., "m_gm_concrete_plain")]
+
+        def ground(x, y):
+            return np.where(x < 0., 8.25 + .01 * (x + 40.), 11.45 - .02 * (x - 40.))
+
+        with tempfile.TemporaryDirectory() as d:
+            old = threedmr.write_bridge_deck(d, 7654, surf)
+            slab = threedmr.write_bridge_deck(d, 7654, surf, road_approaches=approaches, approach_ground=ground)
+            shape = cdae.read(os.path.join(d, slab["approach"]))
+            self.assertEqual({m["name"] for m in shape["materials"]}, {"road_asphalt_2lane", "m_gm_concrete_plain"})
+        n = len(slab["verts"]) // 2
+        top = slab["verts"][:n]
+        inside = np.abs(top[:, 0]) <= 40.
+        np.testing.assert_array_equal(top[inside], old["verts"][:n][inside])
+        outer = (np.abs(top[:, 0]) == 48.) & (np.abs(top[:, 1]) <= 2.)
+        np.testing.assert_allclose(top[outer, 2], ground(top[outer, 0], top[outer, 1]))
+        beside = np.abs(top[:, 1]) > 2.
+        np.testing.assert_array_equal(top[beside], old["verts"][:n][beside])
 
     def test_far_off_ends_do_not_lean(self):
         tilt = threedmr.bridge_tilt(self.surf, lambda x, y: -100.0, 22)
