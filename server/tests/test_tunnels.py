@@ -1380,6 +1380,110 @@ class MouthHandover(unittest.TestCase):
             self.assertIsNone(roads.mouth_ends(tun, lambda key: None, None, (0.0, 0.0, 1.0, 1.0)))
 
 
+class TubeJunction(unittest.TestCase):
+    """GitHub fork #244 (Galleria Casagranda, 2026-12-02): a short service tunnel leaves a main tunnel's line inside its
+    tube. It was built as a tube of its own from the main road's centre line: its wall stood across a lane."""
+
+    MAIN = ("main.0#0", Spec(8.6, "paved", False, "primary"), np.array([[0.0, 0.0], [100.0, 0.0], [200.0, 0.0]]),
+            np.array([10.0, 10.0, 10.0]), 0.0)
+
+    def stub(self, z=10.0, x=100.0, fid="stub.0#0"):
+        return (fid, Spec(4.0, "paved", False, "service"), np.array([[x, 0.0], [x, -9.0]]), np.array([z, z]), 0.0)
+
+    def tunnels(self, parts):
+        return types.SimpleNamespace(parts=lambda cells, box: parts)
+
+    def test_an_end_on_another_tube_s_side_joins_it(self):
+        self.assertEqual(roads.tube_joins([self.MAIN, self.stub()]), {(1, 0): {0}})
+        self.assertEqual(roads.tube_joins([self.MAIN, self.stub(z=16.0)]), {}, "a tunnel over it: no junction")
+        self.assertEqual(roads.tube_joins([self.MAIN, self.stub(x=260.0)]), {}, "apart")
+
+    def test_two_parts_end_to_end_are_one_tube_and_three_a_junction(self):
+        sp = Spec(8.6, "paved", False, "primary")
+        a = ("a.0#0", sp, np.array([[0.0, 0.0], [100.0, 0.0]]), np.array([10.0, 10.0]), 0.0)
+        b = ("b.0#0", sp, np.array([[100.0, 0.0], [200.0, 10.0]]), np.array([10.0, 10.0]), 0.0)
+        c = ("c.0#0", sp, np.array([[100.0, 0.0], [200.0, -40.0]]), np.array([10.0, 10.0]), 0.0)
+        self.assertEqual(roads.tube_joins([a, b]), {})
+        self.assertEqual(roads.tube_joins([a, b, c]), {(0, 1): {1, 2}, (1, 0): {0, 2}, (2, 0): {0, 1}})
+
+    def test_no_mouth_where_it_joins_and_each_tube_knows_the_other_s_room(self):
+        ch = roads._tunnel_chunks(self.tunnels([self.MAIN, self.stub()]), [], (-50.0, -50.0, 250.0, 50.0))
+        tubes = {round(float(c["w"]), 1): c for c in ch if c.get("tunnel") and c.get("deck")}
+        self.assertEqual(tubes[4.0]["portal"], [False, True], "the stub's end in the main tube is no mouth")
+        self.assertEqual(tubes[8.6]["portal"], [True, True])
+        self.assertEqual([r["w"] for r in tubes[4.0]["rooms"]], [8.6])
+        self.assertEqual([(r["w"], r["out"]) for r in tubes[8.6]["rooms"]], [(4.0, [False, True])])
+
+    def test_twin_bores_are_no_junction(self):
+        sp = Spec(11.0, "paved", False, "trunk")
+        a = ("a", sp, np.array([[0.0, 0.0], [220.0, 0.0]]), np.array([10.0, 11.0]), 0.0)
+        b = ("b", sp, np.array([[215.0, 5.0], [5.0, 5.0]]), np.array([10.98, 10.02]), 0.0)    # (its ends in a's tube)
+        self.assertTrue(roads.tube_joins([a, b]))
+        ch = roads._tunnel_chunks(self.tunnels([a, b]), [], (-50.0, -50.0, 300.0, 300.0))
+        self.assertTrue(any(c.get("tube_only") for c in ch), "one tube round both")
+        self.assertFalse(any(c.get("rooms") for c in ch))
+        self.assertTrue(all(c["portal"] == [True, True] for c in ch if c.get("tube_only")))
+
+    def hits(self, parts, chunks):
+        import clearance
+        lines = clearance.tile_lines([], [], parts, [], 0.0)
+        meshes = clearance.tile_meshes((0.0, 0.0, 0.0), tunnel=roadmesh.tunnel(chunks, (0.0, 0.0, 0.0)))
+        return [(lines[h.line].fid, h.what) for h in
+                clearance.find(lines, lambda x, y: np.ones(np.shape(x), bool), None, meshes)]
+
+    def test_no_wall_of_either_tube_in_the_other_s_room(self):
+        parts = [self.MAIN, self.stub()]
+        box = (-50.0, -50.0, 250.0, 50.0)
+        with mock.patch.object(roads, "tube_joins", lambda parts: {}):
+            before = roads._tunnel_chunks(self.tunnels(parts), [], box)
+        self.assertIn(("main.0#0", "tunnel"), self.hits(parts, before), "without the rule: a wall across the main lanes")
+        ch = roads._tunnel_chunks(self.tunnels(parts), [], box)
+        self.assertEqual(self.hits(parts, ch), [], "a truck passes on each road")
+        P, T = roadmesh.tunnel(ch, (0.0, 0.0, 0.0))[:2]
+        tri = P[T]
+        lo, hi = tri.min(axis=1), tri.max(axis=1)
+
+        def crossing(x0, x1, y0, y1, z0, z1):
+            return int(((hi[:, 0] > x0) & (lo[:, 0] < x1) & (hi[:, 1] > y0) & (lo[:, 1] < y1)
+                        & (hi[:, 2] > z0) & (lo[:, 2] < z1)).sum())
+        hw = 4.3 + roadmesh.TUNNEL_SHOULDER
+        # the main tube's wall is open where the stub leaves it (the stub's carriageway, a truck's height) ...
+        self.assertEqual(crossing(98.5, 101.5, -hw - 0.2, -hw + 0.2, 10.5, 14.0), 0)
+        # ... and whole beside the opening and on the other side
+        self.assertGreater(crossing(80.0, 90.0, -hw - 0.2, -hw + 0.2, 10.5, 14.0), 0)
+        self.assertGreater(crossing(98.5, 101.5, hw - 0.2, hw + 0.2, 10.5, 14.0), 0)
+        # the stub's own tube goes on outside the main tube's wall
+        self.assertGreater(crossing(96.0, 97.2, -8.5, -6.5, 10.5, 14.0), 0)
+        # no shoulder of the stub on the main road's lanes, none of the main tube's across the stub's lanes; both where
+        # neither road's lanes are (the stub's beside its lanes under the main tube's shoulder and beyond)
+        self.assertEqual(crossing(96.0, 104.0, -4.2, 4.2, 9.9, 10.1), 0)
+        self.assertEqual(crossing(98.2, 101.8, -hw + 0.1, -4.4, 9.9, 10.1), 0)
+        self.assertGreater(crossing(102.2, 103.0, -hw + 0.1, -4.4, 9.9, 10.1), 0)
+        self.assertGreater(crossing(102.2, 103.0, -8.5, -6.0, 9.9, 10.1), 0)
+        self.assertAlmostEqual(float(P[:, 2].min()), 10.0 - 2.0, places=3, msg="the mouths' faces to their feet")
+
+    def test_a_tube_over_another_keeps_its_wall(self):
+        parts = [self.MAIN, self.stub(z=20.0)]
+        ch = roads._tunnel_chunks(self.tunnels(parts), [], (-50.0, -50.0, 250.0, 50.0))
+        self.assertFalse(any(c.get("rooms") for c in ch))
+        self.assertTrue(all(c["portal"] == [True, True] for c in ch if c.get("tunnel") and c.get("deck")))
+
+    def test_the_rooms_move_with_the_chunk_s_frame(self):
+        import blockworker
+        import geodesy
+        src, dst = geodesy.EnuFrame(45.0, 10.0), geodesy.EnuFrame(45.001, 10.001)
+        ch = [c for c in roads._tunnel_chunks(self.tunnels([self.MAIN, self.stub()]), [], (-50.0, -50.0, 250.0, 50.0))
+              if c.get("rooms")]
+        out = blockworker._map_chunks(src, dst, ch)
+        for a, b in zip(ch, out):
+            ra, rb = np.asarray(a["rooms"][0]["n"]), np.asarray(b["rooms"][0]["n"])
+            self.assertGreater(float(np.abs(ra - rb).max()), 50.0)
+            # the room keeps its place against the chunk's own line
+            da = np.asarray(a["n"], np.float64)[0, :2] - ra[0, :2]
+            db = np.asarray(b["n"], np.float64)[0, :2] - rb[0, :2]
+            self.assertLess(abs(float(np.hypot(*da)) - float(np.hypot(*db))), 0.01)
+
+
 def types_none():
     """A tunnels object with no parts (block_arch_raise's own read)."""
     import types

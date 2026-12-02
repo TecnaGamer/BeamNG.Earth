@@ -3500,11 +3500,173 @@ def _retaining_walls(walls, origin, P, T, UV, M, nv):
     return nv
 
 
+ROOM_SKIN_M = 0.01         # m inside a tube's section its room begins (_room_prisms): the shell of a tube it is one room
+                           # with stays where it lies on this tube's own shell (two parts going on in one line)
+ROOM_OUT_M = 3.0           # m out of its mouth a joined tube's room runs on: the cover of the tube it joins
+                           # (portals.COVER_SIDE outside that tube's wall, crossed at 30 degrees or more) is open there too
+ROOM_FLOOR_M = 1.0         # m over and under a tube's floor its carriageway reaches as a room for another tube's
+                           # shoulders (_room_prisms lanes: more than roads.TUBE_JOIN_DZ and the floors' slopes across it)
+
+
+def _room_prisms(room, origin, lo, hi, lanes=False):
+    """The room of a tube that a chunk's tube joins (its "rooms", roads.tube_joins: {"n": the tube's line (k, 3), "w":
+    its road's width, "tunnel_h", "concrete", "out": [its start is a mouth, its end is one]}) as convex prisms, one per
+    segment of the line near the box lo..hi ((3,), tile-local): [(N (p, 3), D (p,), its box's low and high corner)], a
+    point x inside a prism where N @ x <= D for every plane. The room is the tube's clear space: ROOM_SKIN_M inside
+    its section (_tunnel_section, the shape tunnel() gives that tube) from ROOM_FLOOR_M under its floor up, between
+    its line's ends and ROOM_OUT_M out of an end that is a mouth, the prisms meeting on the bisector of each bend
+    (another tube's shoulders are not cut by it: by the lanes). lanes: its carriageway
+    instead (the road's width, ROOM_FLOOR_M over and under its floor, between its line's ends): where another tube's
+    shoulder would lie on its lanes. Pure."""
+    line = np.asarray(room["n"], np.float64) - origin
+    if len(line) < 2:
+        return []
+    th = float(room.get("tunnel_h") or TUNNEL_H)
+    hw = float(room["w"]) / 2 + TUNNEL_SHOULDER
+    low = th < TUNNEL_H - 0.05
+    stone = low and not room.get("concrete")
+    if lanes:
+        w2 = float(room["w"]) / 2
+        sec = np.array([(w2, -ROOM_FLOOR_M), (w2, ROOM_FLOOR_M), (-w2, ROOM_FLOOR_M), (-w2, -ROOM_FLOOR_M)])
+        skin, centre, mouths = 0.0, 0.0, (False, False)
+    else:
+        # (wall to wall over the vault, and back under the floor: a wall's foot left on the floor was a 5 cm sill
+        # across the lanes)
+        sec = _tunnel_section(hw, th, low, box=low and not stone and portals.ON)[1:-1].copy()
+        sec[[0, -1], 1] = -ROOM_FLOOR_M
+        skin, centre, mouths = ROOM_SKIN_M, th / 2, room.get("out") or (False, False)
+    d = np.diff(line[:, :2], axis=0)
+    t = d / np.maximum(dnp.hypot(d[:, 0], d[:, 1]), 1e-9)[:, None]
+    bis = np.empty((len(line), 2))
+    bis[0], bis[-1] = t[0], t[-1]
+    if len(t) > 1:
+        b_ = t[:-1] + t[1:]
+        bis[1:-1] = b_ / np.maximum(dnp.hypot(b_[:, 0], b_[:, 1]), 1e-9)[:, None]
+    up = np.array([0.0, 0.0, 1.0])
+    reach = 2 * hw + th + ROOM_OUT_M
+    out = []
+    for i in range(len(line) - 1):
+        a, b = line[i], line[i + 1]
+        if np.any(np.minimum(a, b) - reach > hi) or np.any(np.maximum(a, b) + reach < lo):
+            continue
+        u = np.array([-t[i][1], t[i][0], 0.0])
+        d3 = (b - a) / max(float(dnp.norm(b - a)), 1e-9)
+        q = a + u * sec[:, :1] + up * sec[:, 1:2]           # (the section at a: a closed convex outline)
+        mid = a + up * centre
+        N, D = [], []
+        for j in range(len(q)):
+            n = np.cross(q[(j + 1) % len(q)] - q[j], d3)
+            ln = float(np.sqrt(np.sum(n * n)))
+            if ln < 1e-9:
+                continue
+            n = n / ln
+            if float(dnp.vecdot(n, mid - q[j])) > 0:
+                n = -n
+            N.append(n)
+            D.append(float(dnp.vecdot(n, q[j])) - skin)
+        for n, p, more in ((np.array([-bis[i][0], -bis[i][1], 0.0]), a, i == 0 and mouths[0]),
+                           (np.array([bis[i + 1][0], bis[i + 1][1], 0.0]), b, i == len(line) - 2 and mouths[1])):
+            N.append(n)
+            D.append(float(dnp.vecdot(n, p)) + (ROOM_OUT_M if more else 0.0))
+        pts = np.concatenate([q, q + (b - a)])
+        out.append((np.array(N), np.array(D), pts.min(axis=0) - hw - ROOM_OUT_M, pts.max(axis=0) + hw + ROOM_OUT_M))
+    return out
+
+
+def _cut_outside(poly, N, D):
+    """The part of the convex polygon poly (k, c: x, y, z, then whatever its corners carry) outside the convex room
+    N @ x <= D, as convex polygons in poly's winding ([] when all of it is inside); None when no part of it is inside
+    (poly stays as it was). Pure."""
+    out, cur = [], poly
+    for n, d in zip(N, D):
+        s = dnp.vecdot(cur[:, :3], n) - d
+        if np.all(s <= 1e-9):
+            continue
+        if np.all(s >= -1e-9):
+            return None
+        front, back = [], []
+        k = len(cur)
+        for i in range(k):
+            j = (i + 1) % k
+            (front if s[i] > 0 else back).append(cur[i])
+            if (s[i] > 0) != (s[j] > 0):
+                x = cur[i] + (cur[j] - cur[i]) * (s[i] / (s[i] - s[j]))
+                front.append(x)
+                back.append(x)
+        if len(back) < 3:
+            return None
+        if len(front) >= 3:
+            out.append(np.array(front))
+        cur = np.array(back)
+    e = cur[1:, :3] - cur[0, :3]
+    if float(np.sum(dnp.norm(np.cross(e[:-1], e[1:]), axis=1))) < 1e-6:
+        return None                     # (it only touches the room)
+    return out
+
+
+def _room_cut(P, T, UV, M, nv, t0, floors, v0, rooms, origin):
+    """tunnel()'s lists with what a chunk's tube added (its triangle sets from T[t0] on, its vertices from v0 on) cut
+    out of the rooms of the tubes it joins (the chunk's "rooms", roads.tube_joins): a triangle inside a room is left
+    out, one that crosses its boundary is cut there (its corners' uvs with it), so the two tubes' shells meet along
+    the line where one passes through the other: an opening in each as wide and high as the other. The sets `floors`
+    (the tube's shoulders: floor) are cut out of the other tubes' carriageways only: a shoulder is floor beside a
+    joined tube's lanes, never a strip of concrete on them. Returns the new vertex count."""
+    if len(T) <= t0:
+        return nv
+    pts, uvs = np.concatenate(P), np.concatenate(UV)
+    own = pts[v0:]
+    box = own.min(axis=0), own.max(axis=0)
+    shell = [pr for r in rooms for pr in _room_prisms(r, origin, *box)]
+    lanes = [pr for r in rooms for pr in _room_prisms(r, origin, *box, lanes=True)]
+    for ti in range(t0, len(T)):
+        tri = T[ti]
+        prisms = lanes if ti in floors else shell
+        if not len(tri) or not prisms:
+            continue
+        V = np.concatenate([pts[tri], uvs[tri]], axis=2)       # (n, 3, 5)
+        lo, hi = V[:, :, :3].min(axis=1), V[:, :, :3].max(axis=1)
+        near = np.zeros(len(tri), bool)
+        for _N, _D, blo, bhi in prisms:
+            near |= ((hi >= blo) & (lo <= bhi)).all(axis=1)
+        whole, cut = np.ones(len(tri), bool), []
+        for i in np.flatnonzero(near):
+            polys, touched = [V[i]], False
+            for N_, D_, blo, bhi in prisms:
+                nxt = []
+                for pl in polys:
+                    got = None
+                    if not (np.any(pl[:, :3].max(axis=0) < blo) or np.any(pl[:, :3].min(axis=0) > bhi)):
+                        got = _cut_outside(pl, N_, D_)
+                    if got is None:
+                        nxt.append(pl)
+                    else:
+                        touched = True
+                        nxt.extend(got)
+                polys = nxt
+            if touched:
+                whole[i] = False
+                cut.extend(polys)
+        if whole.all():
+            continue
+        T[ti] = tri[whole]
+        fan = [pl[[0, j, j + 1]] for pl in cut for j in range(1, len(pl) - 1)]
+        if fan:
+            F = np.concatenate(fan)
+            P.append(F[:, :3])
+            UV.append(F[:, 3:5])
+            T.append(nv + np.arange(len(F), dtype=np.int64).reshape(-1, 3))
+            M.append(M[ti])
+            nv += len(F)
+    return nv
+
+
 def tunnel(chunks, origin, walls=()):
     """The tunnels of a tile as one colliding mesh: around every "tunnel" chunk (its road surface: a deck, deck()
     makes its slab) a tube of concrete (TUNNEL_SIDE) faced inwards: shoulders, walls and a vault TUNNEL_H over the
-    floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. (positions,
-    tris, uvs, materials, tri material index) or None. Pure."""
+    floor; at a chunk end that is a portal ("portal") a face around the opening, seen from both sides. A tube that
+    joins others inside the hill (its "rooms", roads.tube_joins) is one room with them: none of its walls, vault,
+    lamps or faces inside theirs, none of its shoulders on their lanes (_room_cut). (positions, tris, uvs, materials,
+    tri material index) or None. Pure."""
     tc = [c for c in chunks if c.get("tunnel") and not c.get("no_tube")]     # (twins: one tube_only round both)
     rb = [(r, c) for r, c in zip(ribbons(tc), tc) if r[5] is not None] if tc else []
     if not rb and not walls:
@@ -3513,6 +3675,7 @@ def tunnel(chunks, origin, walls=()):
                                             # 4 soil)
     nv = _retaining_walls(walls, np.asarray(origin, np.float64), P, T, UV, M, 0) if walls else 0
     for (left, right, v, _, _, z), c in rb:
+        t0, v0, floor_sets = len(T), nv, set()      # (what this chunk adds: _room_cut)
         # a piece ending at a tile edge reaches TUNNEL_OVERLAP past it: the next tile's piece meets it there without a
         # hairline of daylight (2026-10-17, inside Eisenhower)
         portal = c.get("portal") or (False, False)
@@ -3580,6 +3743,8 @@ def tunnel(chunks, origin, walls=()):
             ax = np.concatenate([axis[i], axis[i]])
             flip = (nrm * (ax - cen)).sum(1) < 0
             tri[flip] = tri[flip][:, ::-1]
+            if j == 0 or j == m - 2:
+                floor_sets.add(len(T))              # (the shoulders: floor, cut out of a joined tube's lanes only)
             # a low arch is seen from outside too (where its thin cover is cut away: its stone, not a hole)
             T.append(np.concatenate([tri, tri[:, ::-1]]) if low and j >= 2 and j < m - 3 else tri)
             M.append(mat)
@@ -3667,6 +3832,8 @@ def tunnel(chunks, origin, walls=()):
             if low and (cap_m is None or cap_m >= LOW_CAP_MIN):
                 nv = _arch_cap(P, T, UV, M, nv, mid, u, z, at, k, float(np.max(o[:, 0])), float(o[:, 1].max()), th, origin,
                                LOW_CAP_M if cap_m is None else min(LOW_CAP_M, float(cap_m)), 2 if stone else 0)
+        if c.get("rooms"):
+            nv = _room_cut(P, T, UV, M, nv, t0, floor_sets, v0, c["rooms"], np.asarray(origin, np.float64))
     allm = [TUNNEL_SIDE, TUNNEL_LIGHT, TUNNEL_STONE, TUNNEL_STONE_IN, TUNNEL_SOIL, TUNNEL_INNER, WALL_SCREE,
             PORTAL_COLLAR]
     Tall = np.concatenate(T)

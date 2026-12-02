@@ -13562,6 +13562,66 @@ def tube_groups(parts, subsea, rec):
     return rows, twins
 
 
+TUBE_JOIN_DZ = 0.5      # m: a tube's end this near another tube's floor, inside its room, joins it (tube_joins)
+
+
+def tube_joins(parts):
+    """Where the tunnel parts ([(fid, spec, xy, z, lon)]) meet inside the hill as a junction: {(n, e): {m, ...}}: the
+    end e (0 its start, 1 its end) of part n (an index into parts) lies in the tubes of the parts m, on their floors
+    (within a tube's half width and shoulder of its line and TUBE_JOIN_DZ of its height there): no mouth there, and
+    the tubes of n and each m are one room, where one's wall, vault or portal face inside the other is left out
+    (_tunnel_chunks: "portal", "rooms"; roadmesh.tunnel). A junction is an end on another part's side (away from
+    that part's ends: the map's node of both in the middle of one), or a joint three or more parts' ends meet at
+    (CHAIN_JOIN_M, the chain's joints). Two parts going on end to end are no junction: one tube, as before. Galleria
+    Casagranda's 11 m service driveway leaves the main road's line 19 m inside its south tube: a tube of its own stood
+    across the east lane, a wall from the floor to the vault (GitHub fork #244, 2026-12-02). Pure."""
+    import roadmesh
+    ok = [n for n, p in enumerate(parts) if len(p[2]) >= 2 and np.isfinite(np.asarray(p[3], np.float64)).all()]
+    xy = {n: np.asarray(parts[n][2], np.float64)[:, :2] for n in ok}
+    zs = {n: np.asarray(parts[n][3], np.float64) for n in ok}
+    arc = {n: np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy[n], axis=0).T))] for n in ok}
+    half = {n: parts[n][1].width / 2 + roadmesh.TUNNEL_SHOULDER for n in ok}
+    ends = {}
+
+    def floor_at(m, p):
+        """(distance, arc, floor height) of part m's line at its point nearest p."""
+        a, b = xy[m][:-1], xy[m][1:]
+        ab = b - a
+        t = np.clip(np.sum((p - a) * ab, axis=1) / np.maximum(np.sum(ab * ab, axis=1), 1e-12), 0.0, 1.0)
+        d = dnp.hypot(*(a + t[:, None] * ab - p).T)
+        i = int(np.argmin(d))
+        return float(d[i]), float(arc[m][i] + t[i] * (arc[m][i + 1] - arc[m][i])), \
+            float(zs[m][i] + t[i] * (zs[m][i + 1] - zs[m][i]))
+
+    nk = _EndJoin(CHAIN_JOIN_M)
+    at = {}                                     # joint -> [(part, end)]
+    for n in ok:
+        for e, i in ((0, 0), (1, -1)):
+            at.setdefault(nk(xy[n][i]), []).append((n, e))
+    for joint in at.values():
+        if len({n for n, _e in joint}) < 3:
+            continue
+        for n, e in joint:
+            for m, f in joint:
+                if m != n and abs(zs[n][-e] - zs[m][-f]) <= TUBE_JOIN_DZ:
+                    ends.setdefault((n, e), set()).add(m)
+    if not ok:
+        return ends
+    lo = np.array([xy[m].min(axis=0) - half[m] for m in ok])       # (the tubes' boxes: a city tile has hundreds of parts)
+    hi = np.array([xy[m].max(axis=0) + half[m] for m in ok])
+    for n in ok:
+        for e, i in ((0, 0), (1, -1)):
+            p = xy[n][i]
+            for k in np.flatnonzero(np.all((p >= lo) & (p <= hi), axis=1)):
+                m = ok[k]
+                if m == n:
+                    continue
+                d, s, z = floor_at(m, p)
+                if d <= half[m] and CHAIN_JOIN_M < s < arc[m][-1] - CHAIN_JOIN_M and abs(zs[n][i] - z) <= TUBE_JOIN_DZ:
+                    ends.setdefault((n, e), set()).add(m)
+    return ends
+
+
 def _shell_lanes(parts):
     """Pack the public carriageways around shared tubes, including open sections and joining lanes."""
     lanes = [(sp, np.c_[xy, z]) for _, sp, xy, z, _ in parts
@@ -13639,7 +13699,26 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
     rows, twins = tube_groups(parts, subsea, rec)
     in_row = {n for members, _l, _w in rows for n in members}
     twinned = {k for i, j, _, _ in twins for k in (i, j)} | in_row
-    jobs = []                                   # (fid, its ends, [(look, width, line)])
+    # (the tubes that meet inside the hill as a junction, tube_joins: no mouth where one joins another, and neither's
+    # wall or vault in the other's room, roadmesh.tunnel's "rooms"; the bores of one shared tube are no junction)
+    one_tube = {n: frozenset(members) for members, _l, _w in rows for n in members}
+    one_tube.update({k: frozenset((i, j)) for i, j, _, _ in twins for k in (i, j)})
+    joins = {k: v - one_tube.get(k[0], frozenset()) for k, v in tube_joins(parts).items()}
+    joins = {k: v for k, v in joins.items() if v}
+    partners = {}
+    for (n, _e), ms in joins.items():
+        for m in ms:
+            partners.setdefault(n, set()).add(m)
+            partners.setdefault(m, set()).add(n)
+    index = {p[0]: n for n, p in enumerate(parts)}
+
+    def mouth_of(n):
+        """[its start is a mouth, its end is one] of part n: its profile's mouths, but an end in another tube."""
+        on = tunnels.mouth(parts[n][0]) if getattr(tunnels, "mouth", None) is not None else (True, True)
+        return [bool(on[e]) and (n, e) not in joins for e in (0, 1)]
+
+    shells = {}                                 # part -> [(line (k, 3), width, height, concrete, mouths)]: its tubes
+    jobs = []                                   # (fid, its ends, [(look, width, line)], spec, the parts in its tube)
     shell_lanes = _shell_lanes([*parts, *opened]) if subsea and (rows or twins) else None
     twin_floors = {}
 
@@ -13665,7 +13744,12 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                 look["_cut_ends"] = (not np.array_equal(run[0], original[0]),
                                      not np.array_equal(run[-1], original[-1]))
             ends = (original[0, :2], original[-1, :2])
-            jobs.append((fid, ends, [(look, w, run)], spec))
+            owners = frozenset(members) if shared else frozenset((q,))
+            out_ = [bool(on and float(dnp.hypot(*(run[at, :2] - original[at, :2]))) < 0.5)
+                    for on, at in zip(mouth_of(q), (0, -1))]
+            for m_ in sorted(owners):
+                shells.setdefault(m_, []).append((run, w, height(q), spec.cls in CONCRETE_WALL_CLASSES, out_))
+            jobs.append((fid, ends, [(look, w, run)], spec, owners))
 
     for members, line, width in rows:
         if len(line) >= 2:
@@ -13688,9 +13772,12 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
         for look, w, line in rampmerges.trim(fid, extras(spec, pts, lon, defer_dashes=True), layouts):
             if look["m"] not in (SIDEWALK["m"], GUTTER["m"], EDGE_DECAL["m"]):     # (no ground beside a deck)
                 lines.append((look, w, line))
-        jobs.append((fid, (pts[0, :2], pts[-1, :2]), lines, spec))
+        if look is not None and n not in twinned:
+            shells[n] = [(pts, spec.width, tunnels.height(fid) if getattr(tunnels, "height", None) is not None
+                          else roadmesh.TUNNEL_H, spec.cls in CONCRETE_WALL_CLASSES, mouth_of(n))]
+        jobs.append((fid, (pts[0, :2], pts[-1, :2]), lines, spec, frozenset((n,))))
     joints = _floor_joints(parts) if UNDERWATER_BOX else {}
-    for fid, ends, lines, spec in jobs:
+    for fid, ends, lines, spec, owners in jobs:
         length = max((float(dnp.hypot(*np.diff(np.asarray(ln)[:, :2], axis=0).T).sum()) for _, _, ln in lines
                       if len(ln) >= 2), default=0.0)
         for look, w, line in lines:
@@ -13768,7 +13855,15 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                                 if c0 is not None or c1 is not None:
                                     atc = lambda p: c0 if dnp.hypot(*(p - ends[0])) < 0.5 else c1    # noqa: E731
                                     ch["cap_m"] = [atc(c[0, :2]), atc(c[-1, :2])]
-                            m0, m1 = tunnels.mouth(fid) if getattr(tunnels, "mouth", None) is not None else (True, True)
+                            # (an end in another tube, on its floor: no mouth; and the tubes it is one room with)
+                            m0, m1 = mouth_of(index[fid])
+                            if not look.get("no_tube"):
+                                rooms = [{"n": np.asarray(ln, np.float64).tolist(), "w": float(w_), "tunnel_h": float(h_),
+                                          "concrete": bool(cc), "out": list(out_)}
+                                         for m_ in sorted({q_ for o in owners for q_ in partners.get(o, ())} - owners)
+                                         for ln, w_, h_, cc, out_ in shells.get(m_, ())]
+                                if rooms:
+                                    ch["rooms"] = rooms
                             isp = lambda p: bool((dnp.hypot(*(p - ends[0])) < 0.5 and m0) or      # noqa: E731
                                                  (dnp.hypot(*(p - ends[1])) < 0.5 and m1))
                             ch["portal"] = [isp(c[at, :2]) and not stopped for at, stopped
@@ -18093,7 +18188,7 @@ def write_tile(out_dir, vfs_dir, aid, tx, ty, chunks, walks=None, road_mesh=None
     # (from PR #41, Madderose) with a road mesh the mod makes no DecalRoads: their chunks were ~36 % of the file it
     # parses on its main thread
     data = {"v": VERSION, "chunks": [] if road_mesh is not None or not decals else
-            [{k: v for k, v in c.items() if k != "waterguard"} for c in chunks
+            [{k: v for k, v in c.items() if k not in ("waterguard", "rooms")} for c in chunks
              if not c.get("tube_only") and not c.get("wear")]}     # (road wear: a mesh's only, roadwear.py)
     if cliff_mesh is not None:
         import cliffscene
