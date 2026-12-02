@@ -2766,21 +2766,21 @@ class Server:
                 if not half_only and cpupin.player_settings(self.user_dir).get("teleport_full") else None
             if full:
                 try:
-                    n = cpupin.pin_tree(full[0])
-                    if cpupin.tree_declined() or not n:
-                        # (the player's own CPU set on the server, or nothing set: no boost in force, the game left)
-                        log.info("full priority loading (%s): not on (%s)", why, "the server's CPUs set by hand"
-                                 if cpupin.tree_declined() else "no thread's CPUs could be set")
+                    r = cpupin.boost_tree(full[0], self.server_cpus)
+                    if not r.on:
+                        # (the player's own CPU set on the server, or a write refused (rolled back): no boost in force,
+                        # the game left; tq257: from what was applied, not what was asked)
+                        log.info("full priority loading (%s): not on (%s)", why, r.why())
                         return
                     # (the game left on its own cores unless BNGE_FULL_PIN_GAME=on: its threads squeezed onto two and
                     # spread back at the end, three of six cold teleports froze the game for good in its
                     # TextureCooker within a second of the spread, a texture import under way; 2026-11-11)
-                    g = cpupin.pin_game(full[1]) if FULL_PIN_GAME else 0
+                    g = cpupin.pin_game(full[1]).n if FULL_PIN_GAME else 0
                 except OSError as e:
                     log.warning("full priority loading: %s", e)
                 else:
                     self.boost_on = self.boost_full = True
-                    log.info("full priority loading on (%s): %d server threads on CPUs %s, the game's %d on %s", why, n,
+                    log.info("full priority loading on (%s): %d server threads on CPUs %s, the game's %d on %s", why, r.n,
                              ",".join(map(str, sorted(full[0]))), g, ",".join(map(str, sorted(full[1]))))
                     return
             if full_only:
@@ -2809,16 +2809,15 @@ class Server:
         if not cpus:
             return
         try:
-            n = cpupin.pin_tree(cpus)
+            r = cpupin.boost_tree(cpus, self.server_cpus) if on else cpupin.pin_tree(cpus)
         except OSError as e:
             log.warning("load boost: %s", e)
             return
-        if on and (cpupin.tree_declined() or not n):
-            log.info("load boost (%s): not on (%s)", why, "the server's CPUs set by hand" if cpupin.tree_declined()
-                     else "no thread's CPUs could be set")
+        if on and not r.on:
+            log.info("load boost (%s): not on (%s)", why, r.why())
             return
         self.boost_on = on
-        log.info("load boost %s (%s): %d threads on CPUs %s", "on" if on else "off", why, n,
+        log.info("load boost %s (%s): %d threads on CPUs %s", "on" if on else "off", why, r.n,
                  ",".join(map(str, sorted(cpus))))
 
     def split_boost(self, on, why):
@@ -2832,17 +2831,18 @@ class Server:
             if not full:
                 return False
             try:
-                n = cpupin.pin_tree(full[0])
-                if cpupin.tree_declined() or not n:     # (the player's own CPU set on the server: no split, game left)
-                    log.info("%s: not every core (%s)", why, "the server's CPUs set by hand" if cpupin.tree_declined()
-                             else "no thread's CPUs could be set")
+                # (back to the boost in force, or the server's own set, when it did not wholly take)
+                r = cpupin.boost_tree(full[0], self.boost_cpus if self.boost_on and self.boost_cpus
+                                      else self.server_cpus)
+                if not r.on:                            # (the player's own CPU set on the server: no split, game left)
+                    log.info("%s: not every core (%s)", why, r.why())
                     return False
-                g = cpupin.pin_game(full[1]) if FULL_PIN_GAME else 0      # (load_boost's FULL_PIN_GAME)
+                g = cpupin.pin_game(full[1]).n if FULL_PIN_GAME else 0    # (load_boost's FULL_PIN_GAME)
             except OSError as e:
                 log.warning("%s boost: %s", why, e)
                 return False
             self.split_on = True
-            log.info("%s: every core (%d server threads on CPUs %s, the game's %d on %s)", why, n,
+            log.info("%s: every core (%d server threads on CPUs %s, the game's %d on %s)", why, r.n,
                      ",".join(map(str, sorted(full[0]))), g, ",".join(map(str, sorted(full[1]))))
             return True
         if not getattr(self, "split_on", False):
@@ -2851,7 +2851,12 @@ class Server:
         if self.boost_full:
             return False                # (full priority loading came meanwhile: its split stays)
         try:
-            cpupin.pin_tree(self.boost_cpus if self.boost_on and self.boost_cpus else self.server_cpus)
+            if self.boost_on and self.boost_cpus:
+                # (back to the boost in force; a boost that does not wholly take again is rolled back and off)
+                if not cpupin.boost_tree(self.boost_cpus, self.server_cpus).on:
+                    self.boost_on = False
+            else:
+                cpupin.pin_tree(self.server_cpus)
             if FULL_PIN_GAME:
                 cpupin.pin_game(getattr(self, "game_cpus", None))
         except OSError as e:
@@ -10256,9 +10261,9 @@ class Connection:
             if self.s.update_check:
                 self.spawn(self.check_update())     # a newer version on GitHub: the mod says so (updates.py)
             if getattr(self.s, "game_cpus", None):  # the game off the server's cores (cpupin.py)
-                n = cpupin.pin_game(self.s.game_cpus)
-                if n or not cpupin.hand_set("game"):    # (else said once: the player's own CPU set, left alone)
-                    log.info("the game's %d %s on CPUs %s", n, "processes" if sys.platform == "win32" else "threads",
+                r = cpupin.pin_game(self.s.game_cpus)
+                if r.n or not r.hand:               # (else said once by cpupin: the player's own CPU set, left alone)
+                    log.info("the game's %d %s on CPUs %s", r.n, "processes" if sys.platform == "win32" else "threads",
                              ",".join(map(str, sorted(self.s.game_cpus))))
         elif kind == "prepare_anchor":
             self.spawn(self.prepare_anchor(msg))
@@ -11403,9 +11408,12 @@ class Connection:
                 # (behind all along: the larger lend, cpupin.boosted's half. A first visit at 100 mph on one core more:
                 # the road tiles were never ahead of the car, 216 of 232 polls, nyc_speed.py 2026-11-02)
                 try:
-                    cpupin.pin_tree(self.s.boost_cpus)
-                    self.catchup_more = True
-                    if cpupin.tree_declined():      # (the player's own CPU set on the server: left, said by cpupin)
+                    # (back on the smaller lend in force when the larger does not wholly take; tq257: the log from
+                    # what was applied)
+                    r = cpupin.boost_tree(self.s.boost_cpus, getattr(self.s, "catchup_cpus", None) or self.s.boost_cpus)
+                    self.catchup_more = True        # (tried once either way)
+                    if not r.on:
+                        log.info("catch-up boost: no more cores (%s)", r.why())
                         return
                     log.info("catch-up boost: more cores (behind for %.0f s): CPUs %s", now - self.catchup_since,
                              ",".join(map(str, sorted(self.s.boost_cpus))))
@@ -13025,7 +13033,7 @@ async def main_async(args, restart=None):
 
     server.game_cpus = getattr(args, "game_cpus", None)    # (cpupin.py: the game pinned at each hello)
     server.server_cpus = getattr(args, "server_cpus", None)
-    cpupin.LOG = log.info           # (a CPU set the player made by hand is left alone and said once: cpupin._may_pin)
+    cpupin.LOG = log.info           # (a CPU set the player made by hand is left alone and said once: cpupin._apply)
     if server.game_cpus and getattr(server, "root", None) and os.path.isdir(server.root):
         cpupin.STATE["path"] = os.path.join(server.root, "cpupin.json")  # (the game's sets across restarts)
     # (the settings page's "Restart world server", srvrestart.py: main's start-time view, the supervisor's mark)
@@ -13912,6 +13920,7 @@ def run(ap, args):
                 log.info("server priority: %s", how)
         except (OSError, AttributeError) as e:
             log.warning("could not lower the process priority: %s", e)
+    auto_sched = args.sched == "auto"
     if args.sched == "auto":
         # Idle scheduling keeps the server off the game's CPU time when they share cores; with cores of its own (the
         # split below) it only made every server process equal: the workers' niceness (the ground under the car
@@ -13944,9 +13953,21 @@ def run(ap, args):
             # (the native kernels' threads per call, earthfast par.rs: inherited by the worker processes; the CPU set
             # caps them anyway, this only on a machine of few cores: before pin_self, which narrows what it counts)
             cap = cpupin.native_threads(server_cpus if game_cpus else None)
-            if cap and not os.environ.get("BNGE_NATIVE_THREADS"):
+            r = cpupin.pin_self(server_cpus)
+            if server_cpus and not r.on:
+                # (tq257: the server not wholly on its set (Windows CPU Sets on it, a write refused): no split, the
+                # game left on every core, the scheduling as without one)
+                log.info("cores: not split (%s)", r.why())
+                server_cpus = game_cpus = None
+                if auto_sched and args.sched == "normal" and hasattr(os, "sched_setscheduler") \
+                        and hasattr(os, "SCHED_IDLE"):
+                    try:
+                        os.sched_setscheduler(0, os.SCHED_IDLE, os.sched_param(0))
+                        args.sched = "idle"
+                    except OSError as e:
+                        log.warning("could not set idle scheduling: %s", e)
+            if server_cpus and cap and not os.environ.get("BNGE_NATIVE_THREADS"):
                 os.environ["BNGE_NATIVE_THREADS"] = str(cap)
-            cpupin.pin_self(server_cpus)
             if server_cpus:
                 # (tools/session_report.py reads the start of this line; tq256: the core classes and choice after it)
                 log.info("cores: the server on CPUs %s, the game on %s (cpupin.py; --pin off); %s",

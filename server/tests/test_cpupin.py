@@ -775,6 +775,49 @@ class PlanInvariantTest(unittest.TestCase):
                         self.assertTrue(prev <= server)
                     prev = server
 
+    def test_boosts_keep_the_games_fast_floor(self):
+        # the boosts over every plan of the grid: the lend takes whole game cores and leaves the game min(4, its fast
+        # cores) unshared; full priority keeps the game on its fast cores first
+        checked = 0
+        for name, cores, caps in plan_grid():
+            if len(set(caps)) < 2 or len(cores) < 4:
+                continue
+            ncaps = [c / max(caps) for c in caps]
+            fast = frozenset(c for (_, cpus), cap in zip(cores, ncaps) if cap >= 1.0 for c in cpus)
+
+            def sib(usable=None, cores=cores):
+                return [(k, c) for k, c in cores if usable is None or set(c) <= set(usable)]
+            for want in (0, 2):
+                server, game, how = cpupin.plan_split(cores, caps, want=want)
+                game_fast = [set(cpus) for _, cpus in cores if set(cpus) <= game and set(cpus) <= fast]
+                game_cores = [set(cpus) for _, cpus in cores if set(cpus) <= game]
+                msg = f"{name} want={want}: {server}"
+                with mock.patch.object(cpupin, "_siblings", side_effect=sib), \
+                        mock.patch.dict(cpupin.FAST, {"cpus": fast}):
+                    for share in (cpupin.LEND_SHARE, 0.25, 1.0):
+                        boost = cpupin.boosted(server, game, share)
+                        if boost is None:
+                            continue
+                        lent = boost - server
+                        self.assertTrue(server <= boost and lent and lent <= game, msg)
+                        for cpus in game_cores:
+                            self.assertTrue(cpus <= lent or not cpus & lent, msg)
+                        kept = sum(1 for cpus in game_fast if not cpus & lent)
+                        self.assertGreaterEqual(kept, min(cpupin.GAME_MIN_FAST, len(game_fast)), msg)
+                        self.assertLessEqual(sum(1 for cpus in game_cores if cpus <= lent),
+                                             int(len(game_cores) * share), msg)
+                    full = cpupin.full_split(server, game)
+                    if full is None:
+                        self.assertLessEqual(len(game_cores), cpupin.FULL_GAME_CORES, msg)
+                        continue
+                    self.assertEqual(full[0], server | game, msg)
+                    kept = [cpus for cpus in game_cores if cpus <= full[1]]
+                    self.assertEqual(len(kept), cpupin.FULL_GAME_CORES, msg)
+                    self.assertEqual(sum(1 for cpus in kept if cpus <= fast),
+                                     min(cpupin.FULL_GAME_CORES, len(game_fast)), msg)
+                checked += 1
+        self.assertGreater(checked, 1000)
+
     def test_examples(self):
         # 13600K 6P+8E, auto: every E-core and one P-core (9 of 14 physical cores, 10 of 20 CPUs: the user's choice)
         server, game, how = cpupin.plan_split(*topology(6, 8))
@@ -813,7 +856,7 @@ class HandSetAffinityTest(unittest.TestCase):
         self.calls = []                             # the thread ids set, in order
         self.idents = {}                            # pid: its start time (default 1)
         self.ident_calls = []                       # the pids _ident was asked for
-        self.fail = set()                           # thread ids whose sched_setaffinity fails
+        self.refuse = set()                           # thread ids whose sched_setaffinity fails
         self.unreadable = set()                     # thread ids whose sched_getaffinity fails (not ESRCH)
 
         def getaff(pid):
@@ -824,7 +867,7 @@ class HandSetAffinityTest(unittest.TestCase):
             return set(self.aff[pid])
 
         def setaff(pid, cpus):
-            if pid in self.fail:
+            if pid in self.refuse:
                 raise PermissionError("not allowed")
             self.calls.append(pid or self.ME)
             self.aff[pid or self.ME] = frozenset(cpus)
@@ -995,12 +1038,12 @@ class HandSetAffinityTest(unittest.TestCase):
         self.threads[self.ME] = [self.ME, 990010]
         self.aff[990010] = self.ALL
         cpupin.pin_self(self.SERVER)
-        self.fail.add(self.ME)
+        self.refuse.add(self.ME)
         r = cpupin.pin_tree(self.BOOST)
         self.assertEqual((r.main, r.on), ("failed", False))
         self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.SERVER, self.BOOST))
         self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER), self.BOOST})
-        self.fail.clear()
+        self.refuse.clear()
         self.assertTrue(cpupin.pin_tree(self.SERVER).on, "both threads back on the server's set")
         self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.SERVER, self.SERVER))
         self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER)})
@@ -1010,7 +1053,7 @@ class HandSetAffinityTest(unittest.TestCase):
         self.threads[self.ME] = [self.ME, 990010]
         self.aff[990010] = self.ALL
         cpupin.pin_self(self.SERVER)
-        self.fail.add(990010)
+        self.refuse.add(990010)
         r = cpupin.boost_tree(self.BOOST, self.SERVER)
         self.assertEqual((r.main, r.on), ("partial", False))
         self.assertEqual((self.aff[self.ME], self.aff[990010], self.aff[self.WORKER]),
@@ -1020,16 +1063,25 @@ class HandSetAffinityTest(unittest.TestCase):
     def test_worker_only_success_is_not_on(self):
         # r256b P1: the workers lent the game's cores while the server itself refused: never a boost in force
         cpupin.pin_self(self.SERVER)
-        self.fail.add(self.ME)
+        self.refuse.add(self.ME)
         r = cpupin.boost_tree(self.BOOST, self.SERVER)
         self.assertFalse(r.on)
         self.assertGreater(r.n, 0, "(a worker took it before the roll back)")
         self.assertEqual((self.aff[self.ME], self.aff[self.WORKER]), (self.SERVER, self.SERVER))
-        self.fail.clear()
-        self.fail.add(self.WORKER)                              # and the other way: a worker refused
+        self.refuse.clear()
+        self.refuse.add(self.WORKER)                              # and the other way: a worker refused
         r = cpupin.boost_tree(self.BOOST, self.SERVER)
         self.assertEqual((r.main, r.on), ("partial", False))
         self.assertEqual(self.aff[self.ME], self.SERVER)
+
+    def test_a_worker_on_the_servers_previous_set_is_ours(self):
+        # (found in tq257's own pass: the workers' inherited sets were read after the server's own apply had replaced
+        # its record, so a worker started on the server's set read as the player's and was never lent)
+        cpupin.pin_self(self.SERVER)
+        self.aff[self.WORKER] = frozenset(self.SERVER)          # (started after pin_self)
+        r = cpupin.pin_tree(self.BOOST)
+        self.assertEqual((r.on, r.hand), (True, 0))
+        self.assertEqual(self.aff[self.WORKER], self.BOOST)
 
     def test_a_declined_boost_is_not_rolled_over_the_players_set(self):
         cpupin.pin_self(self.SERVER)
@@ -1054,7 +1106,7 @@ class HandSetAffinityTest(unittest.TestCase):
         sets = [frozenset(self.GAME_CPUS), frozenset({0, 1, 8, 9}), frozenset({0, 1, 2, 3, 8, 9, 10, 11})]
         hand = {}
         for step in range(300):
-            self.fail = {t for t in tids if rng.random() < 0.3}
+            self.refuse = {t for t in tids if rng.random() < 0.3}
             if rng.random() < 0.1:
                 t = rng.choice(tids[1:])
                 hand[t] = self.aff[t] = frozenset({rng.randrange(16)})     # the player's set on one thread
@@ -1069,7 +1121,7 @@ class HandSetAffinityTest(unittest.TestCase):
                     self.assertTrue(before[t] in rec or before[t] == self.ALL, f"step {step}: replaced a set not ours")
             held = {self.aff[t] for t in tids if t not in hand}
             self.assertEqual(self.owned("game", self.GAME), held, f"step {step}")
-            self.assertEqual(r.failed, len([t for t in self.fail if t not in hand and before[t] != target]))
+            self.assertEqual(r.failed, len([t for t in self.refuse if t not in hand and before[t] != target]))
 
     def test_one_identity_read_per_process_and_apply(self):
         # r256b P3: _ident read once per thread (101 calls for a game of 100 threads)
@@ -1110,6 +1162,38 @@ class HandSetAffinityTest(unittest.TestCase):
             sets.clear()
             r = cpupin.pin_self(self.SERVER)
             self.assertEqual((r.main, r.on, sets), ("hand", False, []))
+
+    def test_a_declined_boost_is_not_recorded_as_on(self):
+        # r256a P2 / tq257: the boosts' flags, logs and the game's squeeze (BNGE_FULL_PIN_GAME) follow what was
+        # applied: over a hand-set server set, and when a write was refused (rolled back to the server's own set)
+        import types
+        import earthd
+        for case in ("hand", "refused"):
+            self.new_process()
+            cpupin.pin_self(self.SERVER)
+            if case == "hand":
+                self.aff[self.ME] = frozenset({0, 1, 2, 3})
+            else:
+                self.aff[self.WORKER] = frozenset(self.SERVER)  # (a worker started after pin_self: its set inherited)
+                self.refuse.add(self.WORKER)
+            games = []
+            for full in (True, False):
+                s = types.SimpleNamespace(boost_on=False, boost_full=False, split_on=False, server_cpus=self.SERVER,
+                                          game_cpus=self.GAME_CPUS, boost_cpus=self.SERVER | {5, 13}, user_dir=None,
+                                          catchup_cpus=None)
+                with self.subTest(case=case, full=full), mock.patch.object(earthd, "FULL_PIN_GAME", True), \
+                        mock.patch.object(cpupin, "pin_game", side_effect=lambda cpus: games.append(cpus) or 1), \
+                        mock.patch.object(cpupin, "player_settings", return_value={"teleport_full": full}):
+                    earthd.Server.load_boost(s, True, "teleport")
+                    self.assertFalse(s.boost_on or s.boost_full)
+                    self.assertFalse(earthd.Server.split_boost(s, True, "edge hold"))
+                    self.assertFalse(s.split_on)
+                    if case == "refused":
+                        self.assertEqual(self.aff[self.ME], self.SERVER, "rolled back")
+            self.assertEqual(games, [], "the game not squeezed")
+            self.refuse.clear()
+        self.aff[self.ME] = frozenset(self.SERVER)              # (back on the set pin_self set: its own again)
+        self.assertTrue(cpupin.pin_tree(self.SERVER).on)
 
     def test_game_set_by_hand_is_kept(self):
         cpupin.pin_self(self.SERVER)
@@ -1200,11 +1284,11 @@ class HandSetAffinityTest(unittest.TestCase):
     def test_a_failed_write_is_not_ownership(self):
         # r256a P2: pin_game recorded the set even when no thread took it
         cpupin.pin_self(self.SERVER)
-        self.fail.add(self.GAME)
+        self.refuse.add(self.GAME)
         r = cpupin.pin_game(self.GAME_CPUS)
         self.assertEqual((r.n, r.failed, r.on), (0, 1, False))
         self.assertEqual(self.owned("game", self.GAME), {self.ALL}, "what it still holds, not what was asked")
-        self.fail.clear()
+        self.refuse.clear()
         self.aff[self.GAME] = frozenset(self.GAME_CPUS)         # (now set by someone else: not ours)
         self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
 

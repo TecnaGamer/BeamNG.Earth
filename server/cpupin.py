@@ -948,6 +948,7 @@ def pin_tree(cpus):
     if not cpus or not (WIN or hasattr(os, "sched_setaffinity")):
         return out
     me = os.getpid()
+    before = _OWN.get(("server", me), (None, frozenset()))[1]
     out.main, n, hand, failed = _apply("server", me, cpus)
     out.add(n, hand, failed)
     target = cpus
@@ -955,7 +956,9 @@ def pin_tree(cpus):
         target = _affinity()
         if not target:
             return out
-    inherit = _OWN.get(("server", me), (None, frozenset()))[1]
+    # (a worker without a record of its own holds what the server held when it started: the server's sets before this
+    # apply, or after it for one started meanwhile)
+    inherit = before | _OWN.get(("server", me), (None, frozenset()))[1]
     kids = _workers()
     for pid in kids:
         _state, n, hand, failed = _apply("worker", pid, target, inherit)
