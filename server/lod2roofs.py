@@ -13,6 +13,14 @@ revision, which this code names (Country.rev), so the disk cache, the shards in 
 (identity(): MapData.versions(buildings=True)) of one revision never mix with another's. A server reads the revision
 its code names, whatever is on disk from before.
 
+Each revision's manifest is decided once for the server run, as the weekly datasets' are (pagesdata.Manifest's session,
+MapData.freeze_manifests), and its build ("built", or "none": not published yet, a first run offline) is in the
+building tiles' key next to the revision (identity()). A revision without a manifest this run has no shards: a server
+that starts before its revision is published builds predicted roofs keyed "@none", and builds them again with the
+roofs in the first run after the publication (the review of PR #1577, 2026-12-02: keyed by the revision alone, those
+tiles kept the predicted roofs for good). A shard the site does not have (404) is kept as such only for the build that
+answered it (Source._fetched).
+
 A record joins the footprint it stands in, so the footprints stay the map's. What the map says itself wins: a mapped
 roof:shape or height is kept. Outside the countries' boxes, where a shard is missing, or offline: no records, today's
 predicted roofs. The sources and their licences are in CREDITS.md; each country's credit shows near its shards.
@@ -78,14 +86,17 @@ def namespace(c):
 
 
 def identity(md):
-    """The building tiles' key for the measured roofs of map data md: "off" (none), else the revisions read, one per
-    country ("local:" first for a local folder's shards, BNE_LOD2_DIR). A new revision builds the building tiles
-    again; tiles built with another revision's roofs are never served (the review of PR #1577, 2026-12-01)."""
+    """The building tiles' key for the measured roofs of map data md: "off" (none), else per country the revision read
+    and the run's build of it, "lod2/r2@2026-12-01" ("@none": no manifest this run, no measured roofs from it), or for a
+    local folder's shards (BNE_LOD2_DIR) "local:" and the revisions. A new revision or build builds the building tiles
+    again; tiles built with another's roofs, or without them, are never served (the reviews of PR #1577, 2026-12-01 and
+    2026-12-02)."""
     src = getattr(md, "lod2_roofs", None)
     if not ON or src is None:
         return "off"
-    names = ",".join(namespace(c) for c in SOURCES)
-    return f"local:{names}" if getattr(src, "local", None) else names
+    if getattr(src, "local", None):
+        return "local:" + ",".join(namespace(c) for c in SOURCES)
+    return ",".join(f"{namespace(c)}@{src.build(namespace(c)) or 'none'}" for c in SOURCES)
 
 
 def tile_of(lat, lon, zoom=ZOOM):
@@ -134,6 +145,7 @@ def credited_near(cache_dir, lat, lon, near_m, local=None):
 
 
 MISS_TTL_S = 7 * 86400     # s: a shard the site did not have (404) asked again after this
+MISS_SUFFIX = ".miss"       # beside <x>_<y>.npz: the site had no such shard in the build this file names
 
 
 class Source:
@@ -160,7 +172,16 @@ class Source:
                 # not under a build: Pages' files whatever build it has, as before, as a revision is never rewritten;
                 # not the weekly datasets' build check, which would only drop roofs)
                 s.manifest.any_build = True
+                # (no manifest this run is "@none" in the building tiles' key, identity: not a fault, osmyears' way)
+                s.manifest.fault_none = False
             return s
+
+    def build(self, ns):
+        """The run's build of namespace ns (its manifest's "built"), None: no manifest this run (not published yet,
+        offline on a first run). Decided once for the run in every process (pagesdata.Manifest's session; the main
+        process decides it before its workers start, MapData.freeze_manifests); without a fetcher, the pin on disk."""
+        m = self._site(ns).manifest
+        return m.build() if self.fetcher is not None else m.known()
 
     def shard(self, x, y, ns=None):
         """The decoded shard of z10 tile (x, y) of namespace ns (namespace(): Germany's by default), {} none."""
@@ -176,7 +197,12 @@ class Source:
             except OSError:
                 body = b""
         else:
-            body = self._fetched(x, y, ns)
+            built = self.build(ns)
+            if built is None:       # (no manifest this run: none, as its "@none" in the building tiles' key says)
+                with self.lock:
+                    self.shards[(ns, x, y)] = {}
+                return {}
+            body = self._fetched(x, y, ns, built)
             if body is None:
                 return {}
         got = decode(body)
@@ -184,20 +210,30 @@ class Source:
             self.shards[(ns, x, y)] = got
         return got
 
-    def _fetched(self, x, y, ns):
+    def _fetched(self, x, y, ns, built):
         """The shard's bytes from the disk cache or the site (b"": the site has none), None: not had now. ns: the
-        namespace (folder and revision) the shard is kept and asked for under."""
+        namespace (folder and revision) the shard is kept and asked for under; built: the run's build of it."""
         d = os.path.join(self.cache_dir, "pagesdata", *ns.split("/")) if self.cache_dir else None
         path = os.path.join(d, f"{x}_{y}.npz") if d else None
+        miss = os.path.join(d, f"{x}_{y}{MISS_SUFFIX}") if d else None
         stale_miss = False
         if path and os.path.exists(path):
             try:
-                # (a shard the site didn't have, kept as an empty file, is asked again after MISS_TTL_S: before the
-                # shards were published every tile answered 404, and kept for good the roofs never came)
-                stale_miss = os.path.getsize(path) == 0 and time.time() - os.path.getmtime(path) > MISS_TTL_S
-                if not stale_miss:
-                    with open(path, "rb") as fh:
-                        return fh.read()
+                with open(path, "rb") as fh:
+                    got = fh.read()
+                if got:             # (an empty one: a 404 kept before the misses named their build, asked again)
+                    return got
+            except OSError:
+                pass
+        if miss and os.path.exists(miss):
+            try:
+                # (a shard the site didn't have is kept as such for the build that answered it, and asked again after
+                # MISS_TTL_S: a later build that adds a state has shards its predecessor answered 404 for)
+                with open(miss, encoding="utf-8") as fh:
+                    same = fh.read() == built
+                stale_miss = same and time.time() - os.path.getmtime(miss) > MISS_TTL_S
+                if same and not stale_miss:
+                    return b""
             except OSError:
                 pass
         # (a "none there" answer past MISS_TTL_S stays the answer while the site cannot be asked: stale-if-error, its
@@ -205,21 +241,24 @@ class Source:
         if self.fetcher is None or time.time() - self.down_at < RETRY_S:
             return b"" if stale_miss else None
         try:
-            # (the folder's manifest names the host of its shards, data_url: R2 behind the CDN; none had (offline,
-            # an old manifest): Pages, as before)
+            # (the folder's manifest names the host of its shards, data_url: R2 behind the CDN; none had (an old
+            # manifest): Pages, as before)
             site = self._site(ns)
             with netfetch.stale_ok(stale_miss):
                 site.version()
                 body = site.get(f"{x}/{y}.npz")
         except netfetch.NotFound:
             body = b""
-        except Exception as e:      # (offline, or not published: the predicted roofs)
+        except Exception as e:      # (offline: the predicted roofs)
             log.debug("lod2 shard %s %s %s: %s: %s", ns, x, y, type(e).__name__, e)
             self.down_at = time.time()
             return b"" if stale_miss else None
-        if path:
+        if d:
             os.makedirs(d, exist_ok=True)
-            pagesdata.write_atomic(path, body)      # (a name of this process and thread's own)
+            if body:
+                pagesdata.write_atomic(path, body)      # (a name of this process and thread's own)
+            else:
+                pagesdata.write_atomic(miss, built.encode("utf-8"))
         return body
 
     def tile(self, frame, x0, y0, x1, y1):
