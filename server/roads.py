@@ -13824,10 +13824,15 @@ def _tunnel_chunks(tunnels, cells, exact, terrain_paint=True):
                             # of the next section's: 66 -> 30 crack points there) put the dry tunnels' wider slabs into
                             # their walls' and openings' room: 12 more of them worse on the drivability keys)
                             ch["slab_pad"] = BOX_FLOOR_PAD_M
-                        if look.get("tunnel") and look.get("deck") and UNDERWATER_BOX and not look.get("no_tube"):
+                        if look.get("tunnel") and look.get("deck") and not look.get("no_tube"):
                             # (t1k: a floor in its own tube keeps its whole width under another deck over it: its tube
                             # does, roadmesh.trim_overlaps; pulled in, its edge stood 0.25-0.5 m off its own tube's
                             # shoulder under a floor 3.3 m over it at Bergen's Lovstakk junctions, a crack along the lanes)
+                            # (In every mode since 2026-12-02, GitHub fork #248: a tunnel's own next part counted as
+                            # such a deck where the floor falls 0.3 m or more within their widths of the joint: an 8 m
+                            # low piece leading into its full tube on a 9 % grade had its floor's left edge pulled in
+                            # by 1.1 to 3.1 m, 5.6 m2 of the left lane with the terrain cut and no floor; the replay of
+                            # casagranda_portal)
                             ch["keep_edges"] = True
                         if look.get("tunnel") and look.get("deck") and joints:
                             # (t1j: a floor's end at a joint with the next section's or part's floor ends on the
