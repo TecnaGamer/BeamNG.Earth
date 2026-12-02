@@ -75,20 +75,15 @@ def _k(cores, share, want):
     return k
 
 
-def _by_position(cores, k, cpu_cap=False):
+def _by_position(cores, k):
     """(server, game): the last cores (with their siblings) until they hold k cores of the widest core's CPUs, never
-    more than half of the cores (cpu_cap: never more than half of the CPUs, at least one core). Pure."""
+    more than half of the cores. The split of one class of cores as it always was, byte for byte (frozen: tq256's
+    OneClassSameSplitTest replays the old code). Pure."""
     need = k * max(len(cpus) for _, cpus in cores)
     n = have = 0
-    if not cpu_cap:                     # (one class of cores: the split as it always was, byte for byte)
-        while n < len(cores) // 2 and have < need:
-            n += 1
-            have += len(cores[-n][1])
-    else:
-        half = sum(len(cpus) for _, cpus in cores) // 2
-        while n < len(cores) - 1 and have < need and (n == 0 or have + len(cores[-n - 1][1]) <= half):
-            n += 1
-            have += len(cores[-n][1])
+    while n < len(cores) // 2 and have < need:
+        n += 1
+        have += len(cores[-n][1])
     server = {c for _, cpus in cores[-n:] for c in cpus}
     game = {c for _, cpus in cores[:-n] for c in cpus}
     return server, game
@@ -96,85 +91,86 @@ def _by_position(cores, k, cpu_cap=False):
 
 def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
     """(server CPU set, game CPU set, how) for cores [(key, [cpus])] in core order and caps (core_capacities: each
-    core's capacity, 1.0 for the fast ones, or None when the cores are of one class). Pure.
+    core's capacity, 1.0 for the fast ones, or None when the cores are of one class). Pure: the one place the split is
+    decided (tq257; the invariants below are what PlanInvariantTest checks over a grid of topologies and requests).
 
-    One class (AMD, Intel before the 12th generation, a Steam Deck, or no detection): split_by_position as always.
-    Two classes (Intel 12th generation and later, numbered P-cores first and E-cores last):
-    - "efficiency": by position (the E-cores first, as before), capped at half of the CPUs, not of the cores (an
-      i5-12450H's "8 cores" gave its 4 one-thread E-cores and no more: half of its 8 cores);
-    - "auto" (the default): every slow core and the last fast core (the server's main process runs its event loop and
-      serial plan path on one thread: on an E-core that path is roughly 0.6 of the speed), then more fast cores from
-      the end until the server holds k fast cores' worth, never more than half of the CPUs and never leaving the game
-      fewer than GAME_MIN_FAST fast cores. Fewer than GAME_MIN_FAST + 1 fast cores: the slow cores only (the game needs
-      its fast cores more than the server's main process does; with an explicit count, by position as "efficiency");
-    - "performance": the last k fast cores, the slow cores to the game, the game keeping GAME_MIN_FAST fast cores
-      (else "auto").
-    An explicit count (want > 0) overrides the GAME_MIN_FAST floor (the user, 2026-12-02); the how says so."""
+    One class (AMD, Intel before the 12th generation, a Steam Deck, or no detection): _by_position, the old split.
+    Two classes (Intel 12th generation and later), one greedy pass over an order of the cores per mode:
+      auto        the last fast core, then the slow cores from the last, then the other fast cores from the last
+      efficiency  the slow cores from the last, then the fast cores from the last
+      performance the fast cores from the last only ("auto" when the game cannot spare one)
+    taking a core unless it would put the server over half of the CPUs or leave the game fewer fast cores than its
+    floor, and stopping:
+      an explicit count (want > 0: BNGE_SERVER_CORES, the settings page's serverCores) at k physical cores of either
+      kind (k = want, at most half of the cores); the game's floor is then one fast core (the user, 2026-12-02: the
+      count overrides the four-P-core floor);
+      the default count: auto takes every slow core that fits and the fast cores past the first only while the
+      server's worth (fast 1.0, slow its capacity) is under k; efficiency stops once it holds k of the widest core's
+      CPUs (the old split's measure); performance at k fast cores; the game's floor min(GAME_MIN_FAST, fast cores).
+    Invariants (two classes): the sets are disjoint, together every CPU of cores, neither empty; the server holds at
+    most half of the CPUs; the game keeps >= 1 fast core, and >= min(GAME_MIN_FAST, fast cores) without a count; a
+    count k gives the server at most k physical cores; auto without a count gives the server a fast core whenever there
+    are more than GAME_MIN_FAST, and every slow core that fits under half of the CPUs (the user, 2026-12-02: "all
+    E-cores + at least one P-core"; so not at most half of the physical cores: a 13600K's server holds 9 of 14)."""
     if len(cores) < 4:
         return None, None, "too few cores"
     k = _k(cores, share, want)
+    top = max(caps) if caps else 0
+    if caps and len(caps) == len(cores) and top > 0:
+        caps = [c / top for c in caps]          # (the fastest present is the fast class: a test's or an offline core's)
     if not caps or len(caps) != len(cores) or all(c >= 1.0 for c in caps):
         s, g = _by_position(cores, k)
         return s, g, "one class"
+    explicit = want > 0
+    width = [len(cpus) for _, cpus in cores]
     fast = [i for i, c in enumerate(caps) if c >= 1.0]
     slow = [i for i, c in enumerate(caps) if c < 1.0]
-    half = sum(len(cpus) for _, cpus in cores) // 2
-    # the user, 2026-12-02: a count the player chose (want > 0: BNGE_SERVER_CORES, the settings page's serverCores) is
-    # given even where it leaves the game fewer than GAME_MIN_FAST fast cores; still never more than half of the CPUs
-    # and of the cores, and the game keeps one fast core at least
-    floor = 1 if want > 0 else GAME_MIN_FAST
-
-    def sets(idx):
-        idx = set(idx)
-        return ({c for i, (_, cpus) in enumerate(cores) if i in idx for c in cpus},
-                {c for i, (_, cpus) in enumerate(cores) if i not in idx for c in cpus})
-
-    def note(server, how):
-        left = sum(1 for i in fast if not set(cores[i][1]) & server)
-        if want > 0 and left < GAME_MIN_FAST:
-            how += (f"; BNGE_SERVER_CORES={want} leaves the game {left} fast core{'s' if left != 1 else ''} "
-                    f"(the default keeps {GAME_MIN_FAST})")
-        return how
+    half = sum(width) // 2
+    floor = 1 if explicit else min(GAME_MIN_FAST, len(fast))
+    spare = len(fast) - floor                   # fast cores the server may take
+    how = mode
+    if mode == "performance" and spare <= 0:
+        mode, how = "auto", f"performance: no fast core to spare of {len(fast)}, auto"
     if mode == "performance":
-        take, used = [], 0
-        for i in reversed(fast):
-            if len(take) >= min(k, len(fast) - floor) or used + len(cores[i][1]) > half:
-                break
-            take.append(i)
-            used += len(cores[i][1])
-        if take:
-            s, g = sets(take)
-            return s, g, note(s, f"performance: {len(take)} fast cores")
+        order = fast[::-1]
+    elif mode == "efficiency":
+        order = slow[::-1] + fast[::-1]
+    else:
         mode = "auto"
-    if mode == "auto" and len(fast) > GAME_MIN_FAST:
-        take, used = [fast[-1]], len(cores[fast[-1]][1])
-        for i in reversed(slow):        # every slow core that fits under half of the CPUs
-            if used + len(cores[i][1]) <= half:
-                take.append(i)
-                used += len(cores[i][1])
-        worth, nf = 1.0 + sum(caps[i] for i in take[1:]), 1
-        while worth < k and len(fast) - nf > floor and used + len(cores[fast[-nf - 1]][1]) <= half:
-            nf += 1
-            take.append(fast[-nf])
-            used += len(cores[fast[-nf]][1])
-            worth += 1.0
-        s, g = sets(take)
-        return s, g, note(s, f"auto: {len(take) - nf} slow + {nf} fast cores")
-    if mode == "auto" and want <= 0:
-        # (GAME_MIN_FAST fast cores or fewer, the default count: the slow cores only, from the last, until they hold k
-        # cores' worth of the widest core's CPUs or half of the CPUs; by position took a fast core past them, r256a)
-        need, take, used = k * max(len(cpus) for _, cpus in cores), [], 0
-        for i in reversed(slow):
-            if used >= need or used + len(cores[i][1]) > half:
+        order = fast[-1:] + slow[::-1] + fast[-2::-1]
+    take, used, worth, nfast = [], 0, 0.0, 0
+    for i in order:
+        is_fast = caps[i] >= 1.0
+        if explicit:
+            if len(take) >= k:
                 break
-            take.append(i)
-            used += len(cores[i][1])
-        if take:
-            s, g = sets(take)
-            return s, g, f"auto: only {len(fast)} fast cores, {len(take)} slow cores"
-    s, g = _by_position(cores, k, cpu_cap=True)
-    why = "efficiency" if mode == "efficiency" else f"auto: only {len(fast)} fast cores, by position"
-    return s, g, note(s, why)
+        elif mode == "efficiency" and used >= k * max(width):
+            break
+        elif mode == "performance" and len(take) >= k:
+            break
+        elif mode == "auto" and is_fast and nfast and worth >= k:
+            continue                            # (fast cores past the first only while the worth is short of k)
+        if used + width[i] > half or (is_fast and nfast >= spare):
+            continue
+        take.append(i)
+        used += width[i]
+        worth += min(1.0, caps[i])
+        nfast += is_fast
+    if not take:
+        return None, None, f"{how}: no core fits"
+    idx = set(take)
+    server = {c for i, (_, cpus) in enumerate(cores) if i in idx for c in cpus}
+    game = {c for i, (_, cpus) in enumerate(cores) if i not in idx for c in cpus}
+    how += f": {len(take) - nfast} slow + {nfast} fast cores"
+    left = len(fast) - nfast
+    if explicit:
+        how += f" (BNGE_SERVER_CORES={want}"
+        if left < GAME_MIN_FAST:
+            how += f" leaves the game {left} fast core{'s' if left != 1 else ''}; the default keeps {GAME_MIN_FAST}"
+        how += ")"
+    elif not nfast and len(fast) <= GAME_MIN_FAST:
+        how += f" (only {len(fast)} fast cores: the game keeps them)"
+    return server, game, how
 
 
 INFO = {}                   # the last split's detection and choice (describe(); the server's startup line)

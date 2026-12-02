@@ -577,13 +577,15 @@ class HybridSplitTest(unittest.TestCase):
         self.assertTrue({10, 11, 20, 21} <= server, "the last P-core and both LP-E cores")
         self.assertIn(12, game, "the E-core that did not fit under half of the CPUs")
 
-    def test_auto_more_fast_cores_for_a_bigger_count(self):
-        # a 12600K at "4 cores": 4 E = 2.5 P-cores' worth + 1 P < 4: one more P-core, the game keeping 4
-        server, game = self.split(hybrid(6, 4), want="4")
+    def test_auto_more_fast_cores_for_a_bigger_share(self):
+        # a 12600K at half of its cores (k = 5): 4 E = 2.5 P-cores' worth + 1 P < 5: one more P-core, the game keeping 4
+        server, game = self.split(hybrid(6, 4), share=0.5)
         self.assertEqual(server, {8, 9, 10, 11, 12, 13, 14, 15})
         self.check_game_fast(hybrid(6, 4), game)
-        server, game = self.split(hybrid(6, 4), want="8")              # (never fewer than 4 P-cores for the game)
-        self.check_game_fast(hybrid(6, 4), game)
+        # an explicit count is physical cores of either kind (tq257, r256b: "4 cores" gave 6 of them): 1 P + 3 E
+        server, game = self.split(hybrid(6, 4), want="4")
+        self.assertEqual(server, {10, 11, 13, 14, 15})
+        self.assertIn("auto: 3 slow + 1 fast cores (BNGE_SERVER_CORES=4)", cpupin.describe())
 
     def test_auto_too_few_p_cores_takes_slow_cores_only(self):
         # an i5-12450H, 4P+4E: the game keeps its 4 P-cores, the server the E-cores (as before) ...
@@ -594,17 +596,18 @@ class HybridSplitTest(unittest.TestCase):
         server, game = self.split(hybrid(4, 2))
         self.assertEqual(server, {8, 9})
         self.check_game_fast(hybrid(4, 2), game)
-        # the user (2026-12-02): an explicit count overrides the floor. "8 cores" reaches past the E-cores to half of
-        # the 12 CPUs (it stopped at 4), the game keeping 3 P-cores, and the startup line says so
+        # the user (2026-12-02): an explicit count overrides the floor. "8 cores" (at most half of the 8 cores: 4) is
+        # one P-core and three E-cores, the game keeping 3 P-cores, and the startup line says so
         self.assertEqual(old_split(hybrid(4, 4)[0], environ={"BNGE_SERVER_CORES": "8"})[0], {8, 9, 10, 11})
-        self.assertEqual(self.split(hybrid(4, 4), want="8")[0], {6, 7, 8, 9, 10, 11})
+        self.assertEqual(self.split(hybrid(4, 4), want="8")[0], {6, 7, 9, 10, 11})
         self.assertIn("BNGE_SERVER_CORES=8 leaves the game 3 fast cores", cpupin.describe())
 
     def test_an_explicit_count_overrides_the_floor(self):
-        # 5P+2E (12 CPUs): auto at 3 cores stopped at 1 P + 2 E to leave the game 4 P-cores; the count is given now
-        self.assertEqual(self.split(hybrid(5, 2))[0], {8, 9, 10, 11}, "the default count: the floor kept")
-        server, game = self.split(hybrid(5, 2), want="3")
-        self.assertEqual(server, {6, 7, 8, 9, 10, 11})
+        # 4P+2E (10 CPUs, 6 cores): the default count leaves the game its 4 P-cores (the E-cores only); "3 cores" is
+        # given: 1 P + 2 E, the game keeping 3 P-cores
+        self.assertEqual(self.split(hybrid(4, 2))[0], {8, 9}, "the default count: the floor kept")
+        server, game = self.split(hybrid(4, 2), want="3")
+        self.assertEqual(server, {6, 7, 8, 9})
         self.assertIn("leaves the game 3 fast cores", cpupin.describe())
         # performance at 6 on a 13600K: 5 P-cores (half of the 20 CPUs), the game 1 P-core and the E-cores
         server, game = self.split(hybrid(6, 8), "performance", want="6")
@@ -673,6 +676,119 @@ class HybridSplitTest(unittest.TestCase):
     def test_unknown_class_setting_is_auto(self):
         self.assertEqual(self.split(hybrid(6, 8), "turbo"), self.split(hybrid(6, 8), "auto"))
         self.assertEqual(cpupin.core_class({cpupin.CORE_CLASS_ENV: " Performance "}), "performance")
+
+
+def topology(p, e, smt=True, lp=0, layout="intel", packages=1, offline=()):
+    """(cores, caps) of a synthetic two-class machine: p fast cores (two threads each when smt), e slow cores (0.625)
+    and lp low-power ones (0.39) of one thread; layout "intel" (fast first), "slow-first", "interleave" or "fast-last"
+    (one fast core numbered after every slow one); packages copies of it; offline: CPU ids missing (a sibling or a
+    whole core offline, or outside the process's affinity)."""
+    kinds = ["f"] * p + ["e"] * e + ["l"] * lp
+    if layout == "slow-first":
+        kinds = ["e"] * e + ["l"] * lp + ["f"] * p
+    elif layout == "interleave":
+        kinds = [x for pair in zip(["f"] * p, ["e"] * p) for x in pair][:2 * min(p, e)]
+        kinds += ["f"] * (p - min(p, e)) + ["e"] * (e - min(p, e)) + ["l"] * lp
+    elif layout == "fast-last":
+        kinds = ["f"] * (p - 1) + ["e"] * e + ["l"] * lp + ["f"] * min(p, 1)
+    cores, caps, c = [], [], 0
+    for pkg in range(packages):
+        for i, kind in enumerate(kinds):
+            cpus = [c, c + 1] if kind == "f" and smt else [c]
+            c += len(cpus)
+            cpus = [x for x in cpus if x not in offline]
+            if cpus:
+                cores.append(((pkg, i), cpus))
+                caps.append({"f": 1.0, "e": 0.625, "l": 0.39}[kind])
+    return cores, caps
+
+
+def plan_grid():
+    """Every (name, cores, caps) of the grid PlanInvariantTest walks."""
+    for p in (1, 2, 4, 5, 6, 8):
+        for e in (1, 2, 4, 8, 16):
+            for smt in (True, False):
+                for lp in (0, 2):
+                    for layout in ("intel", "slow-first", "interleave", "fast-last"):
+                        for packages, offline in ((1, ()), (2, ()), (1, (1,)), (1, (0, 1))):
+                            cores, caps = topology(p, e, smt, lp, layout, packages, offline)
+                            yield f"{p}P+{e}E+{lp}LP smt={smt} {layout} x{packages} off={offline}", cores, caps
+
+
+class PlanInvariantTest(unittest.TestCase):
+    """tq257: plan_split's invariants (its docstring) over every topology of plan_grid and every request; one class
+    replays the old split (OneClassSameSplitTest). Codex r256b P2: a fast core numbered last went to the server and left
+    the game none; an explicit count gave more physical cores than asked; the sweep never looked at physical cores."""
+
+    def test_invariants_on_two_classes(self):
+        checked = 0
+        for name, cores, caps in plan_grid():
+            if len(set(caps)) < 2:
+                continue
+            allc = {c for _, cpus in cores for c in cpus}
+            caps = [c / max(caps) for c in caps]    # (plan_split's own: the fastest present is the fast class)
+            fast = [set(cpus) for (_, cpus), cap in zip(cores, caps) if cap >= 1.0]
+            slow = [set(cpus) for (_, cpus), cap in zip(cores, caps) if cap < 1.0]
+            for mode in ("auto", "performance", "efficiency"):
+                for want in (0, 1, 2, 3, 4, 6, 8):
+                    for share in (cpupin.SERVER_SHARE, 0.5):
+                        server, game, how = cpupin.plan_split(cores, caps, share, want, mode)
+                        if len(cores) < 4:
+                            self.assertIsNone(server)
+                            continue
+                        msg = f"{name} mode={mode} want={want} share={share}: {how} -> {server}"
+                        self.assertIsNotNone(server, msg)
+                        self.assertTrue(server and game, msg)
+                        self.assertFalse(server & game, msg)
+                        self.assertEqual(server | game, allc, msg)
+                        self.assertLessEqual(len(server), len(allc) // 2, msg)
+                        for cpus in fast + slow:            # whole cores only
+                            self.assertTrue(cpus <= server or cpus <= game, msg)
+                        game_fast = sum(1 for cpus in fast if cpus <= game)
+                        self.assertGreaterEqual(game_fast, 1 if want else min(cpupin.GAME_MIN_FAST, len(fast)), msg)
+                        n_server = sum(1 for cpus in fast + slow if cpus <= server)
+                        if want:
+                            self.assertLessEqual(n_server, min(want, len(cores) // 2), msg)
+                        if mode == "auto" and not want:
+                            if len(fast) > cpupin.GAME_MIN_FAST:
+                                self.assertTrue(any(cpus <= server for cpus in fast), msg)
+                            for cpus in slow:               # every slow core that fits
+                                self.assertTrue(cpus <= server or len(server) + len(cpus) > len(allc) // 2, msg)
+                        if mode == "performance" and "auto" not in how:
+                            self.assertFalse(any(cpus <= server for cpus in slow), msg)
+                        self.assertEqual((server, game, how), cpupin.plan_split(cores, caps, share, want, mode))
+                        checked += 1
+        self.assertGreater(checked, 10000)
+
+    def test_an_explicit_count_grows_the_server_only(self):
+        # a bigger count never takes a core back (one order per mode, the same caps)
+        for name, cores, caps in plan_grid():
+            if len(set(caps)) < 2 or len(cores) < 4:
+                continue
+            for mode in ("auto", "performance", "efficiency"):
+                prev = set()
+                for want in range(1, len(cores) // 2 + 2):
+                    server = cpupin.plan_split(cores, caps, cpupin.SERVER_SHARE, want, mode)[0]
+                    with self.subTest(name, mode=mode, want=want):
+                        self.assertTrue(prev <= server)
+                    prev = server
+
+    def test_examples(self):
+        # 13600K 6P+8E, auto: every E-core and one P-core (9 of 14 physical cores, 10 of 20 CPUs: the user's choice)
+        server, game, how = cpupin.plan_split(*topology(6, 8))
+        self.assertEqual(server, {10, 11} | set(range(12, 20)))
+        # 4P+4E at "8 cores": at most 4 physical cores (r256b: 5 of 8), one P-core and three E-cores
+        server, game, how = cpupin.plan_split(*topology(4, 4), want=8)
+        self.assertEqual(server, {6, 7, 9, 10, 11})
+        self.assertIn("leaves the game 3 fast cores", how)
+        # one fast core numbered last (r256b): never the server's, at any count or mode
+        cores, caps = topology(1, 8, layout="fast-last")
+        for mode in ("auto", "performance", "efficiency"):
+            for want in (0, 1, 4, 8):
+                server, game, how = cpupin.plan_split(cores, caps, want=want, mode=mode)
+                self.assertTrue(set(cores[-1][1]) <= game, (mode, want, how))
+        # 4P+4E auto: the E-cores only, the game keeps its 4 P-cores
+        self.assertEqual(cpupin.plan_split(*topology(4, 4))[0], {8, 9, 10, 11})
 
 
 class HandSetAffinityTest(unittest.TestCase):
