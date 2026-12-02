@@ -178,6 +178,7 @@ def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
 
 
 INFO = {}                   # the last split's detection and choice (describe(); the server's startup line)
+FAST = {}                   # "cpus": the fast cores' CPUs where the last split saw two classes (the boosts' choice)
 
 
 def split(share=SERVER_SHARE, read=None):
@@ -200,6 +201,9 @@ def split(share=SERVER_SHARE, read=None):
         caps, source = core_capacities(cores, read)
     mode = core_class()
     server, game, how = plan_split(cores, caps, share, _want(), mode)
+    FAST.clear()
+    if caps and len(caps) == len(cores) and any(c < 1.0 for c in caps):
+        FAST["cpus"] = frozenset(c for (_, cpus), cap in zip(cores, caps) if cap >= 1.0 for c in cpus)
     INFO.clear()
     INFO.update(source=source, mode=mode, how=how, cores=len(cores),
                 fast=sum(1 for c in caps if c >= 1.0) if caps else len(cores),
@@ -732,6 +736,9 @@ def full_split(server_cpus, game_cpus, keep=FULL_GAME_CORES):
     cores = [cpus for _, cpus in _siblings(sorted(set(game_cpus)))]
     if len(cores) <= keep:
         return None
+    fast = FAST.get("cpus")
+    if fast:                # (two classes: the game's fast cores first, r256a)
+        cores = sorted(cores, key=lambda cpus: not set(cpus) <= fast)
     return set(server_cpus) | set(game_cpus), {c for cpus in cores[:keep] for c in cpus}
 
 
@@ -745,6 +752,16 @@ def boosted(server_cpus, game_cpus, share=LEND_SHARE):
     k = int(len(cores) * share)
     if k <= 0:
         return None
+    fast = FAST.get("cpus")
+    if fast:
+        # (two classes, r256a: the game's slow cores lent first, from the last, then its fast ones while it keeps
+        # GAME_MIN_FAST of them unshared; a planning floor, its frame time unmeasured)
+        quick = [cpus for cpus in cores if set(cpus) <= fast]
+        order = [cpus for cpus in reversed(cores) if cpus not in quick] + list(reversed(quick))
+        lend = order[:min(k, len(order) - min(len(quick), GAME_MIN_FAST))]
+        if not lend:
+            return None
+        return set(server_cpus) | {c for cpus in lend for c in cpus}
     return set(server_cpus) | {c for cpus in cores[-k:] for c in cpus}
 
 

@@ -520,6 +520,7 @@ class HybridSplitTest(unittest.TestCase):
         p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
         p.start()
         self.addCleanup(p.stop)
+        self.addCleanup(cpupin.FAST.clear)
 
     def split(self, machine, mode="", want="", share=cpupin.SERVER_SHARE):
         cores, files = machine
@@ -600,6 +601,37 @@ class HybridSplitTest(unittest.TestCase):
                         server, game = self.split(machine, mode, want)
                         self.assertLessEqual(len(server), len(server | game) // 2)
                         self.check_game_fast(machine, game, 1)
+
+    def test_boosts_keep_the_games_fast_cores(self):
+        # r256a P2: a 13600K at auto leaves the game 5 P-cores; the teleport boost lent 2 of them (3 left) and the
+        # catch-up's larger lend the same. The lends now take slow cores first and leave the game 4 fast cores
+        machine = hybrid(6, 8)
+        server, game = self.split(machine)
+        self.assertEqual(game, set(range(10)))
+        with mock.patch.object(cpupin, "_siblings", side_effect=lambda usable=None: [
+                (k, c) for k, c in machine[0] if usable is None or set(c) <= set(usable)]):
+            self.assertEqual(cpupin.boosted(server, game) - server, {8, 9})
+            self.assertEqual(cpupin.boosted(server, game, 0.25) - server, {8, 9})
+            self.check_game_fast(machine, game - (cpupin.boosted(server, game) - server))
+            # one class (no FAST): the lend as before
+            cpupin.FAST.clear()
+            self.assertEqual(cpupin.boosted(server, game) - server, {6, 7, 8, 9})
+
+    def test_boost_lends_slow_cores_first_and_full_split_keeps_fast_ones(self):
+        # an interleaved topology (slow cores first): the game holds E-cores and P-cores
+        cores = [((0, i), [i]) for i in range(4)] + [((0, 4 + i), [4 + 2 * i, 5 + 2 * i]) for i in range(8)]
+        caps = {c: (640 if c < 4 else 1024) for c in range(20)}
+        machine = (cores, capacity_files(caps))
+        sib = lambda usable=None: [(k, c) for k, c in cores if usable is None or set(c) <= set(usable)]  # noqa: E731
+        server, game = self.split(machine, "performance", "1")
+        self.assertEqual(server, {18, 19})
+        with mock.patch.object(cpupin, "_siblings", side_effect=sib):
+            lent = cpupin.boosted(server, game) - server        # int(11 * 0.5) = 5 cores: the 4 E-cores first
+            self.assertTrue({0, 1, 2, 3} <= lent)
+            self.check_game_fast(machine, game - lent)
+            with mock.patch.object(cpupin, "FULL_GAME_CORES", 2):
+                full = cpupin.full_split(server, game)
+            self.assertEqual(full[1], {4, 5, 6, 7}, "BNGE_FULL_PIN_GAME's two cores: fast ones")
 
     def test_efficiency_is_by_position(self):
         # the last cores as before, the cap now half of the CPUs: the same split, or more E-cores where the old cap of
