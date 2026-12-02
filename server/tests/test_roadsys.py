@@ -1588,5 +1588,131 @@ class LegacyKeepTest(unittest.TestCase):
                               lambda a, b: np.full(np.shape(a), 5.0), legacy=lambda f, a, b: False)
         np.testing.assert_allclose(seen[0][0][2], [-1.0, -1.0])
 
+    def _square_env(self, tunnels, keep=False):
+        """A context running _square_pins / _square_pins_in for real over one fake square (one two-point line, z 0, low
+        0.2; keep: one keep group, tunnel "tf" built, weight 0.8) with BNE_ROADSYS_TUNNELS at tunnels: the tests above
+        patch _square_pins whole and never reached its legacy-None path (tq255: an unbound keeps there failed every
+        pins query with the switch off)."""
+        import contextlib
+        import roadsys
+        lat0, lon0 = 40.0, -75.0
+        fid, frame = roadsys.region(lat0, lon0)
+        e, n, _ = frame.geodetic_to_enu(np.array([lat0, lat0]), np.array([lon0, lon0 + 0.0002]), 0.0)
+        xy = np.column_stack((np.asarray(e), np.asarray(n)))
+        one = np.ones(2)
+        sq = (int(np.floor(xy[0, 0] / roadsys.SQUARE_M)), int(np.floor(xy[0, 1] / roadsys.SQUARE_M)))
+        calls = []
+
+        class Square:
+            def __init__(self, q):
+                self.q = tuple(q)
+
+            def pins(self):
+                if self.q != sq:        # (pins_near's box spans more squares: the line is the home square's)
+                    return []
+                return [("f1", xy, np.tile([1.0, 0.0], (2, 1)), one, one, 4.0, np.zeros(2), np.full(2, 0.2))]
+
+            def tunnel_lines(self):
+                calls.append("tunnel_lines")
+                kg = [("tf", xy[0].copy(), True, np.full(2, 0.8))] if keep else []
+                return [] if self.q != sq else [(one, np.zeros(2), np.zeros(2), 30.0, [], kg)]
+
+            def info(self):
+                return (0, "fake", 0)
+
+        @contextlib.contextmanager
+        def env():
+            with mock.patch.object(roadsys, "TUNNELS", tunnels), mock.patch.dict(roadsys._pins, clear=True), \
+                    mock.patch.object(roadsys, "square", lambda f, fr, q, *a, **k: Square(q)), \
+                    mock.patch.object(fast._ef, "roadsys_squares_of_box", lambda box: [sq]), \
+                    mock.patch.object(fast._ef, "roadsys_blend", lambda nb, pts, *a: np.zeros(len(pts))), \
+                    mock.patch.object(roadsys, "_ramp_pins", lambda *a: []):
+                yield
+        return env, (lat0, lon0, fid, frame, sq, calls)
+
+    def test_square_pins_without_the_tunnels_switch(self):
+        """BNE_ROADSYS_TUNNELS off (legacy None): the line as dev has it, no extra (no tunnel ranges, no keep groups),
+        and no exception (551fccf91 read an unbound keeps here: 62 of 65 gate places graded without pins)."""
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(False)
+        with env():
+            got = roadsys._square_pins(fid, frame, sq, None, None)
+        self.assertEqual(calls, [])
+        self.assertEqual(len(got), 1)
+        self.assertEqual(len(got[0]), 9)        # (no tunnel / keep extra)
+        np.testing.assert_allclose(got[0][8], [0.2, 0.2])
+
+    def test_square_pins_keep_groups_with_the_tunnels_switch(self):
+        """BNE_ROADSYS_TUNNELS on: the keep groups ride on the line (feature, lat, lon, built, weights), no tunnel
+        ranges; a square with neither has no extra."""
+        import roadsys
+        env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(True, keep=True)
+        with env():
+            got = roadsys._square_pins(fid, frame, sq, None, None)
+        self.assertEqual(calls, ["tunnel_lines"])
+        self.assertEqual(len(got[0]), 10)
+        _wf, _db, _kw, _hm, tuns, keeps = got[0][9]
+        self.assertEqual(tuns, ())
+        self.assertEqual([k[0] for k in keeps], ["tf"])
+        self.assertTrue(keeps[0][3])
+        np.testing.assert_allclose(keeps[0][4], [0.8, 0.8])
+        env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(True)
+        with env():
+            got = roadsys._square_pins(fid, frame, sq, None, None)
+        self.assertEqual(calls, ["tunnel_lines"])
+        self.assertEqual(len(got[0]), 9)
+
+    def test_pins_near_through_the_squares_both_switches(self):
+        """pins_near over _square_pins for real: tunnels off the line's own low (legacy never asked, whatever it is
+        given); on, a flagged keep group's tunnel digs the low whole, an unflagged one keeps the record's keep."""
+        import roadsys
+        import roadshape
+        for tunnels, keep, flag, want in ((False, False, True, -1.0), (True, True, True, -5.0), (True, True, False, -1.0)):
+            env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(tunnels, keep)
+            seen, asked = [], []
+
+            def legacy(f, a, b, flag=flag, asked=asked):
+                asked.append(f)
+                return flag
+            with env(), mock.patch.object(roadshape, "pins_near", lambda blocks, *a: seen.append(blocks[0]["pins"]) or []):
+                roadsys.pins_near(lat0 - 0.0001, lon0 - 0.0001, lat0 + 0.0001, lon0 + 0.0003, 10.0, None,
+                                  lambda a, b: np.full(np.shape(a), 5.0), legacy=legacy)
+            self.assertEqual(asked, ["tf"] if tunnels else [], (tunnels, flag))
+            self.assertEqual(len(seen), 1, (tunnels, flag))
+            self.assertEqual(len(seen[0]), 1, (tunnels, flag))
+            np.testing.assert_allclose(seen[0][0][2], [want, want], err_msg=str((tunnels, flag)))
+
+    def test_pin_field_swallows_no_roadsys_pins_error(self):
+        """grading._pin_field catches every PROFILE_PINS exception (the player gets a world), logs it at ERROR once per
+        type and records it in grading._PIN_FAILED: the hook a test reads. Over roadsys.pins_near on the real square
+        path, both switches, nothing is swallowed (551fccf91's UnboundLocalError was: that gate graded without pins)."""
+        import logging
+        import types
+        import grading
+        import roadsys
+        for tunnels in (False, True):
+            env, (lat0, lon0, fid, frame, sq, calls) = self._square_env(tunnels, keep=tunnels)
+            pins = lambda pl, a0, b0, a1, b1, pad: roadsys.pins_near(  # noqa: E731
+                a0, b0, a1, b1, pad, None, lambda a, b: np.full(np.shape(a), 5.0), legacy=lambda f, a, b: True)
+            planner = types.SimpleNamespace(frame=frame)
+            lat = np.array([lat0, lat0 + 0.00001])
+            lon = np.array([lon0 + 0.0001, lon0 + 0.0001])
+            with env(), mock.patch.object(grading, "PROFILE_PINS", pins), mock.patch.object(grading, "_PIN_FAILED", set()):
+                with self.assertNoLogs("earthd.grading", level=logging.ERROR):
+                    got = grading._Planner._pin_field(planner, lat, lon, None, None, np.zeros(2))
+                self.assertEqual(grading._PIN_FAILED, set(), tunnels)
+            self.assertIsNotNone(got, tunnels)
+
+        # (the hook itself: a pins error is swallowed, logged and recorded)
+        def boom(*a):
+            raise UnboundLocalError("keeps")
+        with mock.patch.object(grading, "PROFILE_PINS", boom), mock.patch.object(grading, "_PIN_FAILED", set()), \
+                mock.patch.object(revisit, "fault", lambda *a, **k: None):
+            with self.assertLogs("earthd.grading", level=logging.ERROR) as cm:
+                self.assertIsNone(grading._Planner._pin_field(types.SimpleNamespace(frame=frame), lat, lon, None, None,
+                                                              np.zeros(2)))
+            self.assertEqual(grading._PIN_FAILED, {"UnboundLocalError"})
+        self.assertIn("road profile pins failed", cm.output[0])
+
 if __name__ == "__main__":
     unittest.main()

@@ -1391,7 +1391,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         idx = np.flatnonzero(ok)
         if len(idx) < 2:
             continue
-        tuns = []
+        tuns, keeps = [], []        # (tq255: both empty without the switch: no extra, the line as dev has it)
         if legacy is not None:
             wf, dbase, kw, hand_m, rngs, kgs = legacy[li]
             for tfeat, tdist, tp, dt, dm in rngs:
@@ -1401,7 +1401,6 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
                                  round(float(np.asarray(tlo)[0]), 9), np.asarray(dt, np.float64), np.asarray(dm, np.float64)))
             # (693, tq255, Codex r238a #3) the keep groups: each by its tunnel (feature, mapped end there), built or mapped
             # (a group without a feature is kept as the record has it: its tunnel is never asked)
-            keeps = []
             for kfeat, kp, kbuilt, kwg in kgs:
                 kla, klo, _ = frame.enu_to_geodetic(np.array([kp[0]]), np.array([kp[1]]), 0.0)
                 keeps.append((kfeat, round(float(np.asarray(kla)[0]), 9), round(float(np.asarray(klo)[0]), 9), bool(kbuilt),
