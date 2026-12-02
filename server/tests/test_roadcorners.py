@@ -83,7 +83,8 @@ class CurbCornerPaintTest(unittest.TestCase):
 
         for in_ground in (False, True):
             with self.subTest(in_ground=in_ground), patch.object(drivefeat, "ENDS", True), \
-                    patch.object(roads, "ROADS_IN_GROUND", in_ground), patch.object(roadcorners, "_CACHE", OrderedDict()):
+                    patch.object(roads, "ROADS_IN_GROUND", in_ground), patch.object(roadcorners, "_CACHE", OrderedDict()), \
+                    patch("countrybounds.bundled", return_value=SimpleNamespace(at=lambda *_: "US")):
                 f = features([[(10, 80), (50, 80)]], ["residential"], widths=[(0, 6.)])
                 lat, lon, _ = FRAME.enu_to_geodetic(50., 80., 0.)
                 tags = drivetags.DriveTags(None, None)
@@ -97,7 +98,7 @@ class CurbCornerPaintTest(unittest.TestCase):
                     self.assertFalse(roadcorners._CACHE)
                     with revisit.scope() as retried:
                         pads = surface.corner_pads(FRAME, 0., 0., 256., [f])
-                    self.assertTrue(retried.complete)
+                    self.assertTrue(retried.complete, retried.why_not())
                     self.assertEqual(len(pads), 1)
                     walks = []
                     chunks = roads.build_tile(FRAME, 0, 0, [f], flat, walks=walks)

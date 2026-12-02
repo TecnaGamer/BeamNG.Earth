@@ -564,14 +564,12 @@ def _build_islands(s, g):
 
 
 def _build_corners(s, bounds):
-    """surface.corner_pads of the square bounds (roadcorners.pads and curb_pads: the corner group of its rounded
-    bounds), in metres."""
+    """surface.corner_pads of the square bounds, including curb returns from the same entry, in metres."""
     import roadcorners
     import surface as sf
     if not s.roads:
         return _polys_spec([])
-    pads = (roadcorners.pads(s.roads, s.urban, s.widths, s.frame, bounds=bounds, grow=sf.PHOTO_ROAD_EDGE_M)
-            + roadcorners.curb_pads(s.roads, s.urban, s.widths, s.frame, bounds=bounds, grow=sf.PHOTO_ROAD_EDGE_M))
+    pads = roadcorners.pads(s.roads, s.urban, s.widths, s.frame, bounds=bounds, grow=sf.PHOTO_ROAD_EDGE_M, curbs=True)
     return _polys_spec(lonlat_polys(s.frame, pads))
 
 

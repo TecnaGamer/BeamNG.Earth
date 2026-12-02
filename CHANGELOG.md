@@ -117,6 +117,7 @@ What changed in each release of BeamNG.Earth, newest first.
 - Each of these can be switched off on the Weather page.
 
 ### Fixed
+- Roads and sea-floor profiles near bridges and tunnels should come out the same on every computer: the carriageway solver is intended to stop on an iteration cap instead of a clock, so a slow machine no longer plans different heights.
 - Reduced the chance of frame-rate dips and of blurry far tiles: standing still with many trees waiting now spends a smaller
   slice of each frame on them (the full budget stays for teleports and loading), a far imagery texture is not assigned until
   a second after the server wrote it (the game sometimes refused a file that new), and after a slow far-field object the
@@ -205,6 +206,8 @@ What changed in each release of BeamNG.Earth, newest first.
   without holding back the rest of the area.
 
 ### Changed
+- Cached terrain should stay consistent when Mapterhorn updates its elevation data. After this update, go online once
+  and let your saved area or route finish downloading before your next offline drive.
 - Painting roads, car parks and pads into the ground photos should take less time and memory (about half the time
   per photo on a four-core server share; the pictures are the same).
 - **Generated ground is now the default.** The ground's and the roofs' colours are made from 10 m satellite colour
@@ -228,6 +231,8 @@ What changed in each release of BeamNG.Earth, newest first.
 - Terrain blocks should be built a little faster on machines with several cores: more of the ground's per-point work
   (elevation, positions, water depth, land cover and the server's maths) is split over the world server's few threads,
   with the same ground as before.
+- Finish fading cirrus to zero when real weather reports no high cloud, so the renderer does not keep an invisible
+  cirrus layer active.
 
 ## 1.10.1 beta (2026-11-15)
 

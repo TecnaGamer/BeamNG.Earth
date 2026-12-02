@@ -29,7 +29,7 @@
 //!   the same fades (R2).
 //! - No audio is ever recorded, cached, re-hosted or relayed.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 #![deny(clippy::disallowed_methods)]
 
 pub mod dsp;

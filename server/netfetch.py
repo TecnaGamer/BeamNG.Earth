@@ -254,13 +254,15 @@ POLICIES = {
     # camera rises above the clouds; public domain, no key)
     "gibs.earthdata.nasa.gov": HostPolicy(rate=8.0, burst=40.0, max_conc=6, daily_budget=6000, cache_ttl=3 * 3600.0,
                                           miss_ttl=3600.0, timeout=20.0, max_attempts=2, optional=True, **TILE_HOST),
-    # NOAA IMS 1 km snow cover (snowfield.py, local weather S1, BNE_LOCAL_WEATHER=snowfield): one ~3 MB day file a
-    # day (two after a gap), public domain, no key; a 404 is "not published yet" (the day's file comes ~14 UTC)
-    "noaadata.apps.nsidc.org": HostPolicy(rate=0.2, burst=2.0, max_conc=1, daily_budget=12, daily_hard=24,
+    # NOAA IMS 1 km snow cover (snowfield.py): one ~3 MB file a day (two after a gap), fetched on demand.
+    # NSIDC lists no rate limit for G02156. We keep the rate and daily caps low to be polite.
+    # A 404 means "not published yet" (the day's file comes ~14 UTC).
+    "noaadata.apps.nsidc.org": HostPolicy(rate=0.2, burst=2.0, max_conc=1, daily_budget=24, daily_hard=48,
                                           miss_ttl=3 * 3600.0, timeout=60.0, max_attempts=2, optional=True,
                                           binary=True),
-    # 20 variables a request = 2 Open-Meteo calls: 500 requests = 1,000 calls a day, hard
-    "api.open-meteo.com": HostPolicy(rate=0.1, burst=2.0, max_conc=1, daily_budget=500, daily_hard=500,
+    # At 2 calls per forecast request, our daily caps are 2,000 soft and 3,000 hard calls.
+    # Free tier: 10,000/day, 5,000/hour and 600/minute per IP and application (terms read 2026-11-30).
+    "api.open-meteo.com": HostPolicy(rate=0.25, burst=4.0, max_conc=1, daily_budget=1000, daily_hard=1500,
                                      cache_ttl=900.0, miss_ttl=None, max_wait=15.0, timeout=10.0, optional=True,
                                      gzip=True),
     # live air traffic (airtraffic.py; off by default, the player's own switch): one ask per ~15 s while it is on and
@@ -480,6 +482,8 @@ POLICIES["orthos.its.ny.gov"] = replace(POLICIES["orthos.its.ny.gov"], rate=2.0,
 _CDN_HOST = os.environ.get("BNGE_CDN_BASE", "https://tiles.tgforever.net").split("://", 1)[-1].split("/", 1)[0]
 POLICIES[_CDN_HOST] = HostPolicy(rate=50.0, burst=200.0, max_conc=16, daily_budget=60000, allow_prefetch=True,
                                  offline_ok=True, miss_ttl=30 * DAY, **TILE_HOST)
+POLICIES[_CDN_HOST + "#snowpack"] = replace(POLICIES[_CDN_HOST], max_attempts=1, timeout=5.0, connect_timeout=3.0,
+                                           miss_ttl=None, optional=True)
 # A self-hosted BeamMP collector gets the server list's limits too (keep existing policies for known hosts).
 _SERVER_LIST_HOST = urlsplit(os.environ.get("BNGE_SERVER_LIST_URL", "https://earth.tgforever.net/servers")).hostname
 if _SERVER_LIST_HOST:
@@ -678,6 +682,11 @@ class BadResponse(FetchFailed):
     """A 200 that is not the data (an HTML error page from a tile host)."""
 
 
+class HtmlPage(BadResponse):
+    """A 2xx answer that is an HTML page where a binary policy's host should send data (_classify): the host answered,
+    with no file at that address (a CDN's fallback page; tq187: mtarchive.endpoint_session reads it as no binding)."""
+
+
 class TooLarge(BadResponse):
     """A body past the caller's max_bytes (Fetcher.get), on the wire or decoded: not read further, not asked again."""
 
@@ -704,6 +713,22 @@ def stale_ok(on=True):
         yield
     finally:
         _quiet.on = prev
+
+
+_htmlmiss = threading.local()   # set inside html_missing()
+
+
+@contextmanager
+def html_missing():
+    """with html_missing(): an HTML page a binary policy's host answers this thread's requests with is that host's
+    "no such file" (a CDN's fallback page: mtarchive's archives.json), raised as HtmlPage but, as a 404, no failure of
+    the host's breaker (tq187 final review: a missing binding counted toward opening the CDN host's circuit)."""
+    prev = getattr(_htmlmiss, "on", False)
+    _htmlmiss.on = True
+    try:
+        yield
+    finally:
+        _htmlmiss.on = prev
 
 
 class RequestCancelled(Exception):
@@ -2081,8 +2106,12 @@ class Fetcher:
             ctype = rh.get("content-type", "")
             head = (body or b"")[:64].lstrip().lower()
             if p.binary and ("text/html" in ctype or head.startswith((b"<!doctype html", b"<html"))):
-                self._failed(h)
-                return BadResponse(f"{url}: an HTML page instead of data", url, h.name, status=status)
+                if getattr(_htmlmiss, "on", False):
+                    self._count(h, "s404")
+                    self._succeeded(h)      # (the host answered, with no file there: html_missing)
+                else:
+                    self._failed(h)
+                return HtmlPage(f"{url}: an HTML page instead of data", url, h.name, status=status)
             if p.slow_ms is not None and elapsed * 1000 > p.slow_ms:
                 self._failed(h)
             else:

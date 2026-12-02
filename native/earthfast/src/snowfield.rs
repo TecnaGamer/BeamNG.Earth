@@ -151,20 +151,39 @@ pub struct BandRun {
 /// The kernel at height z (m) of a cell (its model ground z_cell m, latitude x 100) through the records up to `upto`,
 /// from a seed depth (mm) at that height: one downscaled hour feeds the three packs.
 pub fn run_band(recs: &[&[i32]], upto: usize, z: i32, z_cell: i32, lat_e2: i32, seed_mm: i64) -> BandRun {
-    let site = Site { z, z_cell, lat_e2, built: 0, forest: false, aspect: 0 };
+    run_band_state(recs, upto, z, z_cell, lat_e2, seed_mm).1
+}
+
+/// The site a band row's kernel runs at (row height z m, the cell's model ground z_cell m, latitude x 100): open,
+/// flat, not built up (the aspects enter through the sun on the slope only). The snow pack's road replay uses it too.
+pub fn band_site(z: i32, z_cell: i32, lat_e2: i32) -> Site {
+    Site { z, z_cell, lat_e2, built: 0, forest: false, aspect: 0 }
+}
+
+/// One hour of a band's three packs (open ground facing the pole, facing the equator, the forest floor) from one
+/// record at the band's site: the hour as downscaled there.
+pub fn step_band(g: &mut [Ground; 3], r: &[i32], site: &Site) -> snow::Hour {
+    let h = snow::downscale(r, site);
+    g[0].step(&h, false, snow::radiation_index(-1, site.lat_e2, h.month));
+    g[1].step(&h, false, snow::radiation_index(1, site.lat_e2, h.month));
+    g[2].step(&h, true, 1000);
+    h
+}
+
+/// run_band with the three packs' states after the last record (the snow pack's S part: snowpack.rs).
+pub fn run_band_state(recs: &[&[i32]], upto: usize, z: i32, z_cell: i32, lat_e2: i32, seed_mm: i64)
+                      -> ([Ground; 3], BandRun) {
+    let site = band_site(z, z_cell, lat_e2);
     let mut g = [Ground::seed(seed_mm, 0); 3];
     let mut fresh = 0i64;
     let last = upto.min(recs.len().saturating_sub(1));
     for (i, r) in recs.iter().enumerate().take(last + 1) {
-        let h = snow::downscale(r, &site);
-        g[0].step(&h, false, snow::radiation_index(-1, lat_e2, h.month));
-        g[1].step(&h, false, snow::radiation_index(1, lat_e2, h.month));
-        g[2].step(&h, true, 1000);
+        let h = step_band(&mut g, r, &site);
         if i + FRESH_H > last {
             fresh += h.snow;
         }
     }
-    BandRun { depth: [g[0].depth(), g[1].depth(), g[2].depth()], age: g[0].age.min(g[1].age) as i64, fresh }
+    (g, BandRun { depth: [g[0].depth(), g[1].depth(), g[2].depth()], age: g[0].age.min(g[1].age) as i64, fresh })
 }
 
 /// What the maps say at row k for one column (0 pole, 1 equator): the snow share (permille) of the row's pixels when
@@ -333,18 +352,35 @@ pub fn cell_table_with(f: &[i32], upto: usize, z_cell: i32, lat_e2: i32, zmin: i
                        -> (i32, Vec<[i64; ROW_COLS]>, Vec<(i32, [BinState; 3])>, Vec<BandRun>) {
     let recs = snow::rows(f);
     let (k_lo, n) = band_rows(zmin, zmax);
+    let runs: Vec<BandRun> = (0..n).map(|i| {
+        let z = (k_lo + i as i32) * BAND_M;
+        if recs.is_empty() {
+            BandRun::default()
+        } else {
+            run_band(&recs, upto, z, z_cell, lat_e2, seed_at(seed, z as i64))
+        }
+    }).collect();
+    let (rows, states) = fuse_table(k_lo, &runs, today, k0_today, before, k0_before, clear, k0_clear, prev, fp);
+    (k_lo, rows, states, runs)
+}
+
+/// The fusion half of cell_table_with: the rows k_lo.. (one per kernel run in `runs`) and their new bin states from
+/// each row's kernel run, the maps' counts and the previous evaluation's states. The snow pack's builder
+/// (bin/snowpack_build.rs) steps the runs hour by hour from a carried state and calls this, so its rows are
+/// cell_table's by construction.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+pub fn fuse_table(k_lo: i32, runs: &[BandRun], today: &[[u32; 4]], k0_today: i32, before: &[[u32; 4]],
+                  k0_before: i32, clear: &[[u32; 4]], k0_clear: i32, prev: &[(i32, [BinState; 3])], fp: &Fusion)
+                  -> (Vec<[i64; ROW_COLS]>, Vec<(i32, [BinState; 3])>) {
+    let n = runs.len();
     let (k0_today, k0_before) = (k0_today + fp.shift_rows, k0_before + fp.shift_rows);
     let (lt, lb) = (obs_lines(today, k0_today), obs_lines(before, k0_before));
     let lc = obs_lines(clear, k0_clear);
     let mut rows = Vec::with_capacity(n);
-    let mut runs = Vec::with_capacity(n);
     let mut states = Vec::with_capacity(n);
-    for i in 0..n {
+    for (i, &run) in runs.iter().enumerate() {
         let k = k_lo + i as i32;
         let z = k * BAND_M;
-        let run = if recs.is_empty() { BandRun::default() } else {
-            run_band(&recs, upto, z, z_cell, lat_e2, seed_at(seed, z as i64))
-        };
         let pb = prev.iter().find(|p| p.0 == k).map(|p| p.1).unwrap_or([BinState::NONE; 3]);
         let mut st = [BinState::NONE; 3];
         let mut row = [0i64; ROW_COLS];
@@ -375,7 +411,6 @@ pub fn cell_table_with(f: &[i32], upto: usize, z_cell: i32, lat_e2: i32, zmin: i
         row[6] = if any { snow::age_class(run.age) } else { 0 };
         row[7] = flags;
         rows.push(row);
-        runs.push(run);
         states.push((k, st));
     }
     // the maps' thin cover is "observed, depth unknown": never deeper than the kernel's own snow higher up (a D2 slope
@@ -398,7 +433,7 @@ pub fn cell_table_with(f: &[i32], upto: usize, z_cell: i32, lat_e2: i32, zmin: i
             }
         }
     }
-    (k_lo, rows, states, runs)
+    (rows, states)
 }
 
 /// A table's own snowline for a column (0 pole, 1 equator): the snowobs line through its rows, each row counted snow

@@ -1,0 +1,14 @@
+1:0:d=2026010100:PRATE:surface:0-1 hour ave fcst:
+2:203:d=2026010100:HGT:surface:1 hour fcst:
+3:382:d=2026010100:TMP:2 m above ground:1 hour fcst:
+4:729:d=2026010100:DPT:2 m above ground:1 hour fcst:
+5:908:d=2026010100:UGRD:10 m above ground:1 hour fcst:
+6:1087:d=2026010100:VGRD:10 m above ground:1 hour fcst:
+7:1266:d=2026010100:TMP:surface:1 hour fcst:
+8:1445:d=2026010100:HGT:0C isotherm:1 hour fcst:
+9:1624:d=2026010100:SNOD:surface:1 hour fcst:
+10:1803:d=2026010100:RH:2 m above ground:1 hour fcst:
+11:1982:d=2026010100:TCDC:entire atmosphere:1 hour fcst:
+12:2161:d=2026010100:PRATE:surface:1 hour fcst:
+13:2340:d=2026010100:DSWRF:surface:0-1 hour ave fcst:
+14:2543:d=2026010100:LAND:surface:1 hour fcst:

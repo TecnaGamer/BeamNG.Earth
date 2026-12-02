@@ -13,13 +13,13 @@
 
 use super::decode::Failure;
 use super::http::{Attempt, BodyKind, Response, Transport};
-use super::limits::{invalid, MAX_REQUESTS_PER_MIN};
+use super::limits::{before, invalid, timeout, MAX_REQUESTS_PER_MIN};
 use super::slot::SlotWorker;
 use super::{hls, icy, playlist, sniff, ts};
 use crate::urlrule::{Resolver, StreamUrl, UrlError};
 use std::io::{self, Read};
 use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// URLs tried per open (the voice line's cap).
 pub const MAX_URLS: usize = 4;
@@ -39,6 +39,9 @@ pub const PREFIX_BYTES: usize = 8 * 1024;
 pub const HLS_MIN_BPS: u64 = 64_000;
 /// Consecutive failed HLS segment fetches skipped before the stream counts as failed.
 const SEGMENT_SKIPS: u32 = 3;
+/// Limit reloads and elapsed time while a read is waiting for segment audio.
+const HLS_IDLE_RELOADS: u32 = 8;
+const HLS_IDLE_TIME: Duration = Duration::from_secs(75);
 const ICY_READ: usize = 8 * 1024;
 
 /// What the synth reports about one open (the state line's slot entry).
@@ -185,6 +188,7 @@ where
             return Err(r.failure());
         }
     };
+    attempt.start_discovery();
     let mut worker = Some(worker);
     let mut last = Reason::Connect;
     for (index, url) in urls.iter().take(MAX_URLS).enumerate() {
@@ -250,6 +254,7 @@ where
     let format = sniff::sniff(&prefix);
     match format {
         Mp3 | Id3Only | AacLc | HeAac | OggVorbis | OggFlac | Flac => {
+            body.resp.start_audio()?;
             {
                 let mut r = lock(report);
                 r.url = Some(index);
@@ -330,6 +335,7 @@ where
             }
         }
     };
+    attempt.finish_discovery()?;
     {
         let mut r = lock(report);
         r.url = Some(index);
@@ -338,17 +344,13 @@ where
     }
     let w = worker.take().ok_or_else(|| invalid("slot already used"))?;
     attempt.set_request_ceiling(hls_ceiling(&media));
-    Ok(w.run(HlsReader {
+    Ok(w.run(HlsReader::new(
         attempt,
         media_url,
         media,
         depth,
-        last: None,
-        segment: Vec::new(),
-        pos: 0,
-        skipped: 0,
         report,
-    }))
+    )))
 }
 
 /// The response body with ICY metadata taken out (titles go to the report).
@@ -460,8 +462,9 @@ pub fn segment_audio(mut bytes: Vec<u8>) -> io::Result<Vec<u8>> {
 
 /// The media playlist played as one byte stream: segments in order from the live edge, reloads when they run out.
 /// A decoder reset at a discontinuity is not done in R1: ADTS and MPEG audio resynchronise on their own.
-struct HlsReader<'a, 'r, T: Transport, R> {
-    attempt: &'a mut Attempt<'static, T, R>,
+struct HlsReader<'a, 'g, 'r, T: Transport, R> {
+    attempt: &'a mut Attempt<'g, T, R>,
+    reload_url: StreamUrl,
     media_url: StreamUrl,
     media: hls::Media,
     depth: usize,
@@ -469,7 +472,34 @@ struct HlsReader<'a, 'r, T: Transport, R> {
     segment: Vec<u8>,
     pos: usize,
     skipped: u32,
+    idle_until: Option<Instant>,
+    idle_reloads: u32,
     report: &'r Mutex<Report>,
+}
+
+impl<'a, 'g, 'r, T: Transport, R> HlsReader<'a, 'g, 'r, T, R> {
+    fn new(
+        attempt: &'a mut Attempt<'g, T, R>,
+        media_url: StreamUrl,
+        media: hls::Media,
+        depth: usize,
+        report: &'r Mutex<Report>,
+    ) -> Self {
+        Self {
+            attempt,
+            reload_url: media_url.clone(),
+            media_url,
+            media,
+            depth,
+            last: None,
+            segment: Vec::new(),
+            pos: 0,
+            skipped: 0,
+            idle_until: None,
+            idle_reloads: 0,
+            report,
+        }
+    }
 }
 
 /// The per-host rolling ceiling for a live media playlist: its segments a minute (the shortest segment, at least
@@ -493,15 +523,28 @@ fn reload_wait(target: Duration) -> Duration {
     (target / 2).clamp(Duration::from_millis(500), Duration::from_secs(10))
 }
 
-impl<T: Transport, R: Resolver> Read for HlsReader<'_, '_, T, R> {
+impl<T: Transport, R: Resolver> Read for HlsReader<'_, '_, '_, T, R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        if out.is_empty() {
+            return Ok(0);
+        }
         loop {
             if self.pos < self.segment.len() {
                 let n = out.len().min(self.segment.len() - self.pos);
                 out[..n].copy_from_slice(&self.segment[self.pos..self.pos + n]);
                 self.pos += n;
+                self.idle_until = None;
+                self.idle_reloads = 0;
                 return Ok(n);
             }
+            let end = if self.media.end_list {
+                None
+            } else {
+                let now = self.attempt.now();
+                let end = *self.idle_until.get_or_insert(now + HLS_IDLE_TIME);
+                before(now, end)?;
+                Some(end)
+            };
             let next = match self.media.next(self.last.as_ref()) {
                 hls::Next::Play { segment, missed, .. } => Some((
                     missed,
@@ -523,7 +566,8 @@ impl<T: Transport, R: Resolver> Read for HlsReader<'_, '_, T, R> {
                 Some((missed, uri, duration, mark)) => {
                     self.last = Some(mark);
                     if missed > 0 {
-                        lock(self.report).missed += missed;
+                        let mut report = lock(self.report);
+                        report.missed = report.missed.saturating_add(missed);
                     }
                     self.attempt.budget_fetch(HLS_FETCH_REQUESTS);
                     let fetched = self.media_url.join(&uri).map_err(io::Error::other).and_then(|url| {
@@ -531,9 +575,16 @@ impl<T: Transport, R: Resolver> Read for HlsReader<'_, '_, T, R> {
                             duration,
                             target_duration: self.media.target_duration,
                         };
-                        self.attempt.get(&url, kind)?.into_bytes()
+                        self.attempt.get_before(&url, kind, end)?.into_bytes()
                     });
-                    match fetched.and_then(segment_audio) {
+                    let audio = fetched.and_then(segment_audio).and_then(|audio| {
+                        if audio.is_empty() {
+                            Err(invalid("empty HLS segment"))
+                        } else {
+                            Ok(audio)
+                        }
+                    });
+                    match audio {
                         Ok(audio) => {
                             self.segment = audio;
                             self.pos = 0;
@@ -549,12 +600,19 @@ impl<T: Transport, R: Resolver> Read for HlsReader<'_, '_, T, R> {
                     }
                 }
                 None => {
-                    self.attempt.pause(reload_wait(self.media.target_duration))?;
+                    if self.idle_reloads >= HLS_IDLE_RELOADS {
+                        return Err(timeout());
+                    }
+                    self.attempt.pause(reload_wait(self.media.target_duration), end)?;
                     self.attempt.budget_fetch(HLS_FETCH_REQUESTS);
-                    let body = self.attempt.get(&self.media_url, BodyKind::M3u8)?.into_bytes()?;
+                    let response = self.attempt.get_before(&self.reload_url, BodyKind::M3u8, end)?;
+                    let final_url = response.url().clone();
+                    let body = response.into_bytes()?;
+                    self.idle_reloads += 1;
                     match hls::parse(&body, self.depth).map_err(hls_error)? {
                         hls::Playlist::Media(m) => {
                             self.attempt.set_request_ceiling(hls_ceiling(&m));
+                            self.media_url = final_url;
                             self.media = m;
                         }
                         hls::Playlist::Master(_) => return Err(hls_error(hls::Error::MissingHeader)),
@@ -569,8 +627,8 @@ impl<T: Transport, R: Resolver> Read for HlsReader<'_, '_, T, R> {
 mod tests {
     use super::*;
     use crate::stream::fixture::{FixtureResolver, FixtureTransport};
+    use crate::stream::http::tests::{ok, redirect, Script};
     use crate::stream::slot::{Slot, State};
-    use std::time::Instant;
 
     fn url(s: &str) -> StreamUrl {
         StreamUrl::parse(s).unwrap()
@@ -634,6 +692,137 @@ mod tests {
 
     const MP3: &[u8] = include_bytes!("../../tests/fixtures/tone.mp3");
     const AAC: &[u8] = include_bytes!("../../tests/fixtures/tone.aac");
+
+    #[test]
+    fn https_m3u_and_pls_entries_cannot_downgrade() {
+        for (host, name, text) in [
+            ("m3u.fixture.example", "list.m3u", "#EXTM3U\nhttp://cdn.example/tone.mp3\n"),
+            ("pls.fixture.example", "list.pls", "[playlist]\nFile1=http://cdn.example/tone.mp3\n"),
+        ] {
+            let (result, report, _, _) = run(
+                vec![(name, text.as_bytes().to_vec()), ("tone.mp3", [MP3, MP3, MP3].concat())],
+                &[&format!("https://{host}/{name}")],
+            );
+            assert_eq!(result, Err(Failure::Connection));
+            assert_eq!(report.reason, Some(Reason::Refused(UrlError::Downgrade)));
+        }
+    }
+
+    #[test]
+    fn https_hls_variant_cannot_downgrade() {
+        let master = b"#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=64000,CODECS=\"mp4a.40.2\"\nhttp://cdn.example/live.m3u8\n";
+        let (result, report, _, _) = run(
+            vec![("master.m3u8", master.to_vec())],
+            &["https://variant.fixture.example/master.m3u8"],
+        );
+        assert_eq!(result, Err(Failure::Connection));
+        assert_eq!(report.reason, Some(Reason::Refused(UrlError::Downgrade)));
+    }
+
+    fn manifest(sequence: u64, target: u64, segment: &str) -> String {
+        format!("#EXTM3U\n#EXT-X-TARGETDURATION:{target}\n#EXT-X-MEDIA-SEQUENCE:{sequence}\n#EXTINF:2,\n{segment}\n")
+    }
+
+    fn media(text: &str) -> hls::Media {
+        let hls::Playlist::Media(media) = hls::parse(text.as_bytes(), 0).unwrap() else {
+            panic!("expected a media playlist");
+        };
+        media
+    }
+
+    #[test]
+    fn https_hls_segment_cannot_downgrade() {
+        let s = Script::new([ok(AAC)]);
+        let limits = Mutex::default();
+        let mut attempt = s.attempt(&limits, 10);
+        let report = Mutex::default();
+        let mut reader = HlsReader::new(
+            &mut attempt,
+            url("https://radio.example/a/live.m3u8"),
+            media(&(manifest(0, 2, "http://cdn.example/seg.aac") + "#EXT-X-ENDLIST\n")),
+            0,
+            &report,
+        );
+        assert_eq!(reader.read(&mut [0; 1]).unwrap(), 0);
+        assert!(s.requests().is_empty());
+    }
+
+    #[test]
+    fn unchanged_live_hls_stalls_after_reload_or_time_budget() {
+        for (target, reloads, elapsed) in [
+            (2, HLS_IDLE_RELOADS, Duration::from_secs(u64::from(HLS_IDLE_RELOADS))),
+            (60, 7, HLS_IDLE_TIME),
+        ] {
+            let text = manifest(1, target, "one.aac");
+            let s = Script::new(
+                [ok(AAC)].into_iter().chain((0..reloads).map(|_| ok(text.as_bytes()))),
+            );
+            let limits = Mutex::default();
+            let mut attempt = s.attempt(&limits, 10);
+            let report = Mutex::default();
+            let mut reader = HlsReader::new(
+                &mut attempt, url("https://radio.example/live.m3u8"), media(&text), 0, &report,
+            );
+            let mut audio = vec![0; AAC.len()];
+            reader.read_exact(&mut audio).unwrap();
+            assert_eq!(audio, AAC);
+            let start = s.now();
+            let error = reader.read(&mut [0; 1]).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            assert_eq!(s.now() - start, elapsed);
+            assert_eq!(s.requests().len(), reloads as usize + 1);
+        }
+    }
+
+    #[test]
+    fn hls_segments_use_each_reloads_final_url() {
+        let s = Script::new([
+            ok(AAC),
+            redirect("https://cdn.example/b/live.m3u8"),
+            ok(manifest(1, 2, "next.aac").as_bytes()),
+            ok(AAC),
+            redirect("https://other.example/c/live.m3u8"),
+            ok((manifest(2, 2, "next.aac") + "#EXT-X-ENDLIST\n").as_bytes()),
+            ok(AAC),
+        ]);
+        let limits = Mutex::default();
+        let mut attempt = s.attempt(&limits, 10);
+        let report = Mutex::default();
+        let mut reader = HlsReader::new(
+            &mut attempt, url("https://radio.example/a/live.m3u8"),
+            media(&manifest(0, 2, "first.aac")), 0, &report,
+        );
+        let mut audio = Vec::new();
+        reader.read_to_end(&mut audio).unwrap();
+        assert_eq!(audio, [AAC, AAC, AAC].concat());
+        let requests = s.requests();
+        assert!(requests[1].starts_with("GET /a/live.m3u8 HTTP/1.1\r\nHost: radio.example\r\n"));
+        assert!(requests[3].starts_with("GET /b/next.aac HTTP/1.1\r\nHost: cdn.example\r\n"));
+        assert!(requests[4].starts_with("GET /a/live.m3u8 HTTP/1.1\r\nHost: radio.example\r\n"));
+        assert!(requests[6].starts_with("GET /c/next.aac HTTP/1.1\r\nHost: other.example\r\n"));
+    }
+
+    #[test]
+    fn missed_hls_segments_saturate_across_sequence_resets() {
+        let s = Script::new([ok(AAC)].into_iter().chain(
+            [u64::MAX, 0, u64::MAX].into_iter().flat_map(|seq| {
+                [ok(manifest(seq, 2, "seg.aac").as_bytes()), ok(AAC)]
+            }),
+        ));
+        let limits = Mutex::default();
+        let mut attempt = s.attempt(&limits, 10);
+        let report = Mutex::default();
+        let mut reader = HlsReader::new(
+            &mut attempt, url("https://radio.example/live.m3u8"),
+            media(&manifest(0, 2, "seg.aac")), 0, &report,
+        );
+        let mut audio = vec![0; AAC.len()];
+        for expected in [0, u64::MAX - 1, u64::MAX - 1, u64::MAX] {
+            reader.read_exact(&mut audio).unwrap();
+            assert_eq!(audio, AAC);
+            assert_eq!(lock(&report).missed, expected);
+        }
+    }
 
     #[test]
     fn a_playlist_entry_that_is_refused_is_skipped_for_the_next() {

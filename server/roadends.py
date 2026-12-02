@@ -23,7 +23,7 @@ import drivetags
 
 log = logging.getLogger("earthd.roadends")
 
-NATIVE = 670
+NATIVE = 682
 REACH_M = 4.0               # tolerance for a node on a road whose current OSM and rendered geometry differ
 SEGS = 32                   # a disc's sides
 BIG = ("US", "CA", "MX", "AU", "NZ", "BR", "AR", "CL")
@@ -153,19 +153,20 @@ def circle_edges(pads, rows, box):
 
 
 def circle_meshes(pads, rows, box):
-    """Draw the same footprint in mesh mode, at the height of the road at the circle."""
+    """Draw each circle's part inside the exact tile bounds, at the height of the road at the circle."""
+    from mapgeom import clip_ring
     import roads
     chunks = []
     for pad in pads:
         x, y = pad["centre"]
-        if not (box[0] <= x < box[2] and box[1] <= y < box[3]):
+        ring = clip_ring(pad["fills"][0][:, :2], box)
+        if ring is None:
             continue
         matches = [(float(d.min()), float(pts[d.argmin(), 2]), spec)
                    for fid, spec, pts, _ in rows if fid == pad["fid"]
                    for d in (dnp.hypot(pts[:, 0] - x, pts[:, 1] - y),)]
         _, z, spec = min(matches, key=lambda item: item[0])
-        fill = pad["fills"][0].copy()
-        fill[:, 2] = z
+        fill = np.column_stack((ring[:-1], np.full(len(ring) - 1, z)))
         look = roads.look_of(spec, pad["fid"])
         chunks.append({"m": look["m"], "w": 0., "tl": look["tl"], "p": look["p"],
                        "poly": np.round(fill, 4).tolist(), "n": []})

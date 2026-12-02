@@ -571,7 +571,6 @@ pub fn line_feet<'py>(py: Python<'py>, lines: Vec<PyReadonlyArray2<'py, f64>>, p
 
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(calming_apply, m)?)?;
-    m.add_function(wrap_pyfunction!(drive_pads, m)?)?;
     m.add_function(wrap_pyfunction!(drive_marks, m)?)?;
     m.add_function(wrap_pyfunction!(line_feet, m)?)?;
     Ok(())
