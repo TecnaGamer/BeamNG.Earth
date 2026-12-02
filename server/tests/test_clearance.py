@@ -144,6 +144,12 @@ class GapTest(unittest.TestCase):
         self.assertEqual([ln for ln in cl.tile_lines(self.parts(), deck, [], [], 0.58) if ln.gap], [])
         tun = [("road-1", self.SPEC, np.c_[np.linspace(-12.0, 12.0, 4), np.zeros(4)], np.full(4, 50.0), 0.0)]
         self.assertEqual([ln for ln in cl.tile_lines(self.parts(), [], tun, [], 0.58) if ln.gap], [])
+        # (a tunnel part under the id the tunnels give it: its road's, the section and the part, GitHub fork #236)
+        tun = [("road-1.3#1", *tun[0][1:])]
+        self.assertEqual([ln for ln in cl.tile_lines(self.parts(), [], tun, [], 0.58) if ln.gap], [])
+        other = [("road-2.3#1", *tun[0][1:])]
+        self.assertEqual(len([ln for ln in cl.tile_lines(self.parts(), [], other, [], 0.58) if ln.gap]), 1,
+                         "another road's tunnel fills nothing")
         self.assertEqual([ln for ln in cl.tile_lines(self.parts(gap=1.0), [], [], [], 0.58) if ln.gap], [], "joined parts")
         self.assertEqual([ln for ln in cl.tile_lines(self.parts(gap=300.0), [], [], [], 0.58) if ln.gap], [], "far apart")
         hairpin = [("r", self.SPEC, np.c_[np.linspace(0, 50, 5), np.zeros(5), np.zeros(5)], 0.0),
