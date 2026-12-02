@@ -9,6 +9,7 @@ import os
 import shutil
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -90,19 +91,24 @@ class PinTest(unittest.TestCase):
         self.assertEqual(expected_code(pin)["dem"][2], dem._source_cache_id(pin["dem_cdn"], True))
 
 
+def packs_doc(rel, enabled=True):
+    return {"dem": {"bngmt": {"enabled": enabled, "release": rel}}}
+
+
 @unittest.skipUnless(HAVE, "needs earthfast with cip")
 class BuilderDemTest(unittest.TestCase):
     """tools/build_cip.py's heights' source id is a player's for the same cdn.json switch (before any of its workers or
-    cip.code_inputs read it)."""
+    cip.code_inputs read it); a switch it cannot read or parse stops an online build (no guessed "off": r228c); and
+    the switch it resolves is this invocation's alone."""
 
     def setUp(self):
+        env = mock.patch.dict(os.environ, {})
+        env.start()                     # (before build_cip's import: its BNE_V2_CIP=off stays in here)
+        self.addCleanup(env.stop)
         import build_cip
         self.build_cip = build_cip
         self.cache = tempfile.mkdtemp(prefix="cippin-")
         self.addCleanup(shutil.rmtree, self.cache, True)
-        env = mock.patch.dict(os.environ, {})
-        env.start()
-        self.addCleanup(env.stop)
         os.environ.pop("BNGE_DEM_CDN", None)
         os.environ.pop(pagesdata.SESSION_ENV, None)
         pagesdata.session_reset()
@@ -110,11 +116,20 @@ class BuilderDemTest(unittest.TestCase):
         rel = mock.patch.object(mtrelease, "MT_CDN_RELEASE", None)       # (restored after each test)
         rel.start()
         self.addCleanup(rel.stop)
+        self.pinned = load_pin()["dem_cdn"]
 
-    def builder_sees(self, switch_release, online=True):
-        """What build_cip.main's Builder sees (the switch: cdn.dem_release stubbed): the env its spawned workers
-        inherit and its code inputs' "dem"."""
-        import cdn
+    def keep(self, doc, age_s=0.0):
+        """A copy of cdn.json on disk, age_s old (cdn.switch's place for it)."""
+        import overturepick
+        path = os.path.join(self.cache, "cdn", "cdn.json")
+        overturepick.keep_switch(path, doc)
+        t = time.time() - age_s
+        os.utime(path, (t, t))
+
+    def builder_sees(self, net, online=True):
+        """What build_cip.main's Builder sees, cdn.json from the network being net (a dict, None: not an object, an
+        exception: raised): the env its spawned workers inherit and its code inputs' "dem"."""
+        import overturepick
         seen = {}
 
         class Stop(Exception):
@@ -129,43 +144,125 @@ class BuilderDemTest(unittest.TestCase):
 
         asked = []
 
-        def dem_release(fetcher, cache_dir):
-            asked.append((fetcher.offline_flag, cache_dir))
-            return switch_release
+        def get_switch(get):
+            asked.append(True)
+            if isinstance(net, BaseException):
+                raise net
+            return net
 
-        with mock.patch.object(cdn, "dem_release", dem_release), \
+        with mock.patch.object(overturepick, "get_switch", get_switch), \
                 mock.patch.object(self.build_cip, "Builder", Fake), mock.patch("builtins.print"):
             with self.assertRaises(Stop):
                 self.build_cip.main(["--cache", self.cache, "--out", os.path.join(self.cache, "out"), "--world",
                                      "--inputs-only", *(["--online"] if online else [])])
-        seen["asked"] = asked
+        seen["asked"] = len(asked)
         return seen
 
+    def refused(self, net):
+        """build_cip.main stops before its Builder: the switch unknown."""
+        import overturepick
+        built = []
+
+        class Fake:
+            def __init__(self, *a, **k):
+                built.append(True)
+
+        def get_switch(get):
+            if isinstance(net, BaseException):
+                raise net
+            return net
+
+        with mock.patch.object(overturepick, "get_switch", get_switch), \
+                mock.patch.object(self.build_cip, "Builder", Fake), mock.patch("builtins.print"):
+            with self.assertRaises(SystemExit) as cm:
+                self.build_cip.main(["--cache", self.cache, "--out", os.path.join(self.cache, "out"), "--world",
+                                     "--inputs-only", "--online"])
+        self.assertEqual(built, [], "nothing built")
+        self.assertNotEqual(cm.exception.code, 0)
+        self.assertIsNone(os.environ.get("BNGE_DEM_CDN"), "the switch left unset")
+        self.assertIsNone(mtrelease.MT_CDN_RELEASE)
+        return str(cm.exception.code)
+
     def test_packs_switch_on(self):
-        got = self.builder_sees("0.0.13")
-        self.assertEqual(got["asked"], [(False, self.cache)], "the switch asked of the network (online)")
-        self.assertEqual(got["env"], "0.0.13", "the spawned unit workers' switch")
-        self.assertEqual(got["dem"], player_dem("0.0.13"))
-        self.assertEqual(got["dem"][2], dem._source_cache_id("0.0.13", True))
+        got = self.builder_sees(packs_doc(self.pinned))
+        self.assertEqual(got["asked"], 1, "the switch asked of the network (online, no copy on disk)")
+        self.assertEqual(got["env"], self.pinned, "the spawned unit workers' switch")
+        self.assertEqual(got["dem"], player_dem(self.pinned))
+        self.assertEqual(got["dem"][2], dem._source_cache_id(self.pinned, True))
         self.assertEqual(got["lidar_dem"][-1], got["dem"][2])
         self.assertEqual(got["dem"], expected_code(load_pin())["dem"], "the pinned packs id (cip_pin.json)")
 
     def test_packs_switch_off(self):
-        got = self.builder_sees(None)
-        self.assertEqual(got["env"], "off")
-        self.assertEqual(got["dem"], player_dem(None))
-        self.assertEqual(got["dem"][2], dem._source_cache_id(mtrelease.MT_RELEASE, False))
+        for doc in ({}, {"dem": {}}, {"dem": {"bngmt": {"enabled": False, "release": self.pinned}}}):
+            with self.subTest(doc=doc):
+                got = self.builder_sees(doc)
+                self.assertEqual(got["env"], "off")
+                self.assertEqual(got["dem"], player_dem(None))
+                self.assertEqual(got["dem"][2], dem._source_cache_id(mtrelease.MT_RELEASE, False))
+
+    def test_a_fresh_copy_is_the_switch(self):
+        self.keep(packs_doc(self.pinned))
+        got = self.builder_sees(OSError("not asked"))
+        self.assertEqual(got["asked"], 0, "a copy within SWITCH_TTL_S: no network (as cdn.switch)")
+        self.assertEqual(got["dem"], player_dem(self.pinned))
 
     def test_offline_reads_the_cached_switch(self):
-        got = self.builder_sees("0.0.13", online=False)
-        self.assertEqual(got["asked"], [(True, self.cache)], "offline: the switch file on disk alone")
-        self.assertEqual(got["dem"], player_dem("0.0.13"))
+        self.keep(packs_doc(self.pinned), age_s=10 * 86400)
+        got = self.builder_sees(OSError("offline"), online=False)
+        self.assertEqual(got["asked"], 0, "offline: the switch file on disk alone, at any age")
+        self.assertEqual(got["dem"], player_dem(self.pinned))
+
+    def test_offline_without_a_copy_is_off(self):
+        got = self.builder_sees(OSError("offline"), online=False)
+        self.assertEqual(got["dem"], player_dem(None))
 
     def test_the_environment_overrides_the_switch(self):
         os.environ["BNGE_DEM_CDN"] = "off"
-        got = self.builder_sees("0.0.13")
-        self.assertEqual(got["asked"], [], "BNGE_DEM_CDN set: the switch not read (as earthd)")
+        got = self.builder_sees(packs_doc(self.pinned))
+        self.assertEqual(got["asked"], 0, "BNGE_DEM_CDN set: the switch not read (as earthd)")
         self.assertEqual(got["dem"], player_dem(None))
+        self.assertEqual(os.environ.get("BNGE_DEM_CDN"), "off", "the override kept after the run")
+
+    def test_an_unreadable_switch_stops_an_online_build(self):
+        # (r228c: an empty cache and a failed read resolved to off, the endpoint's id every packs player refuses)
+        import netfetch
+        self.assertIn("unknown", self.refused(netfetch.Offline("down", "u", "h")))
+        self.assertIn("unknown", self.refused(None))        # (not an object, or past SWITCH_MAX_BYTES)
+        # a stale copy is no authority: the live switch may have moved since
+        self.keep(packs_doc(self.pinned), age_s=10 * 86400)
+        self.refused(OSError("down"))
+
+    def test_a_malformed_dem_switch_stops_the_build(self):
+        for doc in ({"dem": "on"}, {"dem": {"bngmt": True}}, {"dem": {"bngmt": {"enabled": "false"}}},
+                    {"dem": {"bngmt": {"enabled": 1, "release": self.pinned}}}, {"dem": {"bngmt": {"enabled": True}}},
+                    {"dem": {"bngmt": {"enabled": True, "release": "../x"}}}):
+            with self.subTest(doc=doc):
+                self.refused(doc)
+
+    def test_a_well_formed_switch_reads_as_a_players(self):
+        import cdn
+        for doc in ({}, {"dem": None}, {"dem": {}}, {"dem": {"bngmt": None}}, {"dem": {"bngmt": {}}},
+                    packs_doc(self.pinned), packs_doc(f" {self.pinned} "), packs_doc(self.pinned, False),
+                    packs_doc("0.0.14"), {"imagery": {}, "dem": {"bngmt": {"enabled": True, "release": "0.0.12"}}}):
+            with self.subTest(doc=doc), mock.patch.object(cdn, "switch", lambda f, c, d=doc: d):
+                self.assertEqual(self.build_cip.dem_of_switch(doc), cdn.dem_release(None, self.cache))
+
+    def test_the_switch_is_the_invocations_alone(self):
+        # (r228c: a second main() in this interpreter took the first's switch for an override, and other
+        # cip.code_inputs() callers saw its DEM input)
+        before = cip.code_inputs("x")["dem"]
+        on = self.builder_sees(packs_doc(self.pinned))
+        self.assertIsNone(os.environ.get("BNGE_DEM_CDN"), "BNGE_DEM_CDN unset again")
+        self.assertIsNone(mtrelease.MT_CDN_RELEASE, "mtrelease as before")
+        self.assertEqual(cip.code_inputs("x")["dem"], before)
+        shutil.rmtree(os.path.join(self.cache, "cdn"))      # (the copy the first run kept: another job's cache)
+        off = self.builder_sees({})
+        self.assertEqual(off["asked"], 1, "the second run reads its own switch")
+        self.assertEqual(off["dem"], player_dem(None))
+        self.assertNotEqual(on["dem"], off["dem"])
+        with mock.patch.object(mtrelease, "MT_CDN_RELEASE", "0.0.12"):     # (a caller's own, kept too)
+            self.builder_sees(packs_doc(self.pinned))
+            self.assertEqual(mtrelease.MT_CDN_RELEASE, "0.0.12")
 
 
 if __name__ == "__main__":
