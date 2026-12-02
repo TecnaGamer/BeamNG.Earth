@@ -1073,6 +1073,55 @@ class TasksPerChildTest(unittest.TestCase):
             finally:
                 p.shutdown(wait=False, cancel_futures=True)
 
+    def test_a_shutdown_without_wait_strands_no_queued_job(self):
+        """Codex r248d P2: shutdown(wait=False) left the queue's jobs in place and refused every rotation from then on
+        (_shut): a generation that had had its jobs could never hand over the next, whose future stayed pending for
+        ever. Played step by step with an executor stand-in: the queued job runs in a fresh generation, the last
+        executor is shut down once the queue is empty, and a submit after the shutdown is refused."""
+        import concurrent.futures
+        made = []
+
+        class Executor:
+            _processes = {}
+
+            def __init__(self, *args, **kwargs):
+                self._max_workers, self.shut = 1, []
+                made.append(self)
+
+            def submit(self, call, fn, args, kwargs):
+                if self.shut:
+                    raise RuntimeError("cannot schedule new futures after shutdown")
+                f = concurrent.futures.Future()
+                f.set_result(fn(*args, **kwargs))
+                return f
+
+            def shutdown(self, wait=True, *, cancel_futures=False):
+                self.shut.append((wait, cancel_futures))
+
+        with unittest.mock.patch.object(pools, "ProcessPoolExecutor", Executor):
+            p = pools.RespawningPool("test", 1, **pools.tasks_per_child_kw(1))
+            p._gen_thread = object()            # (no queue thread: its steps played here)
+            first, second = p.submit(abs, -1), p.submit(abs, -2)
+            p._gen_step()                       # (the first job: the generation has had its one job)
+            self.assertEqual(first.result(timeout=0), 1)
+            p.shutdown(wait=False)
+            for _ in range(4):
+                p._gen_step()
+            self.assertEqual(second.result(timeout=0), 2, "the queued job ran")
+            self.assertEqual(len(made), 2, "in one fresh generation")
+            self.assertTrue(all(e.shut for e in made), "every executor shut down once the queue is empty")
+            self.assertEqual(made[-1].shut, [(False, False)], "the last one once, as asked")
+            with self.assertRaises(RuntimeError):
+                p.submit(abs, -3)
+
+    def test_a_burst_has_no_generation_queue(self):
+        """A stopped burst's pool is never rotated: with tasks_per_child, a generation of its that had had its jobs
+        would hold the rest of its queue for ever (Codex r248d P2). The base keeps it."""
+        p = pools.ElasticPool("test", 1, 2, mp_context=SPAWN, idle_s=0, **pools.tasks_per_child_kw(3))
+        self.addCleanup(p.shutdown, wait=False, cancel_futures=True)
+        self.assertEqual(p.base.tasks_per_child, 3)
+        self.assertNotIn("tasks_per_child", p._kwargs)
+
     def test_shutdown_waits_for_the_queue(self):
         import time
         p = pools.RespawningPool("test", 1, mp_context=SPAWN, **pools.tasks_per_child_kw(1))

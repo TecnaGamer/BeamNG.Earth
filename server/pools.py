@@ -346,13 +346,17 @@ def _relay(inner, outer):
 #      executor's shutdown cancels its futures), so the callbacks of this module take only the leaves below.
 #   4. Leaves, which take no other lock while held: _draining_lock (_draining, each entry's process list and pending
 #      flag; rotate decides and swaps under it, inside self._lock); _gate_cv (_held, _handed, _closing); _count_lock
-#      (inflight); _live_lock (_live); _low_cv, _gen_cv (their queues).
+#      (inflight); _live_lock (_live); _low_cv, _gen_cv (their queues; _gen_cv also _gen_closed and _gen_close:
+#      shutdown decides under it, inside self._lock, whether the queue's thread shuts the executor down).
 # Callbacks: no Future is cancelled or given its result or exception by this module with 2 or a leaf held (a callback
 # may shut the pool down, which takes 2 and _gate_cv: _close_gate, shutdown, _dispatch_one; Codex r248b, r248c P2).
 # A burst's lifecycle: started under 1; stopped under 1 by _detach, which lists it in _draining (pending) before it
 # leaves extra; _drain (outside 1) hands its held jobs to its own executor and shuts it down; the entry is forgotten
 # once its processes have all ended. No executor is swapped beside a listed burst (rotate, under 3 then
-# _draining_lock), nor in a listed burst's own pool.
+# _draining_lock), nor in a listed burst's own pool (a burst has no tasks_per_child queue: ElasticPool).
+# A shut pool (_shut) is never rotated but by tasks_per_child's queue, and only while shutdown(wait=False) left it
+# jobs: they are handed over in fresh generations, and the last executor is shut down by the queue's thread outside
+# every lock once they are done (_gen_step); none is stranded (Codex r248d P2).
 class RespawningPool:
     """ProcessPoolExecutor(*args, **kwargs) made again when broken. submit / shutdown as the executor's."""
 
@@ -404,6 +408,10 @@ class RespawningPool:
         self._gen_active = 0                    # handed over and not done
         self._gen_jobs, self._gen_pool = 0, None    # jobs handed to the executor _gen_pool so far
         self._gen_thread = None
+        # (shutdown: no job queued from then on; _gen_close: the shutdown's call left to the queue's thread, made once
+        # the queue is empty and its jobs done (shutdown(wait=False) with jobs still queued: they run first, in fresh
+        # generations as needed). Both under _gen_cv)
+        self._gen_closed, self._gen_close = False, None
         # hung_s: a job running (out of the queue) this long means its process hangs: the pool is recycled whoever waits
         # for it (GitHub #1058: four road processes stopped finishing jobs after a teleport; the AI road graph's and
         # the terrain patches' bare .result() never timed out, the road geotiles behind them never left the queue to
@@ -612,6 +620,8 @@ class RespawningPool:
         """tasks_per_child's submit: a future of our own, the job in _gen until _gen_loop hands it over."""
         outer = concurrent.futures.Future()
         with self._gen_cv:
+            if self._gen_closed:
+                raise RuntimeError("cannot schedule new futures after shutdown")
             self._gen.append((outer, fn, args, kwargs))
             if self._gen_thread is None:
                 self._gen_thread = threading.Thread(target=self._gen_loop, daemon=True, name=f"{self.name}-gen")
@@ -622,7 +632,8 @@ class RespawningPool:
     def _gen_loop(self):
         while True:
             try:
-                self._gen_step()
+                if self._gen_step() is False:
+                    return              # (shut down, the queue empty and its jobs done: nothing can be queued)
             except Exception as e:      # (never let the queue's thread die)
                 log.warning("%s queue: %s: %s", self.name, type(e).__name__, e)
                 time.sleep(1.0)
@@ -630,10 +641,15 @@ class RespawningPool:
     def _gen_step(self):
         """One step of tasks_per_child's queue: a job handed to a free process, or the pool rotated when its
         generation has had its jobs and finished them (at once, not at the next submit: an idle server gets the
-        memory back; the fresh executor starts its processes with its first job)."""
+        memory back; the fresh executor starts its processes with its first job). False once the pool is shut down,
+        the queue empty and its jobs done (the executor shut down here when shutdown left that to it)."""
         limit = self.tasks_per_child * self.workers
         with self._gen_cv:
             while True:
+                if self._gen_closed and not self._gen and self._gen_active == 0:
+                    close, self._gen_close = self._gen_close, None
+                    job = False
+                    break
                 # (read without self._lock: _renew cancels a broken pool's futures under it, and their callbacks
                 # (_gen_done) wait for _gen_cv, held here)
                 pool = self._pool
@@ -661,8 +677,14 @@ class RespawningPool:
                     self._gen_jobs += 1
                     break
                 self._gen_cv.wait(timeout=1.0)
+        if job is False:                # (outside _gen_cv and self._lock: the executor's shutdown may run callbacks)
+            if close is not None:
+                with self._lock:
+                    pool = self._pool
+                pool.shutdown(wait=False, cancel_futures=close)
+            return False
         if job is None:                 # (outside _gen_cv: rotate takes self._lock, under which done callbacks may run)
-            if not self.rotate(f"{limit} jobs done", idle=True):
+            if not self.rotate(f"{limit} jobs done", idle=True, gen=True):
                 time.sleep(0.2)         # (broken meanwhile: made again at the next step)
             return
         if not isinstance(job, tuple):  # (the broken executor: made again, a new generation; too soon: wait)
@@ -902,17 +924,19 @@ class RespawningPool:
             return False                    # (a backlog: it would run in the old processes beside the new ones)
         return self.rotate(f"a process at {max(mbs):.0f} MB, over {budget.ROTATE_MB} MB", now)
 
-    def rotate(self, why, now=None, idle=False):
+    def rotate(self, why, now=None, idle=False, gen=False):
         """A fresh pool for the jobs from now on; the old one finishes what it was given (queued and running jobs: none
         fails) and its processes exit after, giving their memory back (budget.ROTATE_MB). True when rotated. Not while
         a stopped burst's processes still finish their jobs (bursts_draining: new processes beside them would add to
         the memory the stop is giving back); idle: the old processes have nothing left to run and exit at once
-        (tasks_per_child's generation), rotated all the same."""
+        (tasks_per_child's generation), rotated all the same. gen: that generation's rotation (_gen_step), the only one
+        a shut pool still makes: shutdown(wait=False) leaves the queued jobs to the queue's thread, and one generation
+        full would otherwise hold them in the queue for ever (Codex r248d P2)."""
         if not idle and bursts_draining():
             return False                    # (the quick look, without self._lock; decided again below)
         with self._lock:
             old = self._pool
-            if self._shut or getattr(old, "_broken", False):
+            if (self._shut and not (gen and self._gen_closed and self._gen)) or getattr(old, "_broken", False):
                 return False                # (shut down: a stopped burst's pool among them; broken: _renew's to make)
             # The decision and the swap in one step under _draining_lock (lock order: self._lock, then _draining_lock):
             # a burst stopped after the quick look is listed (ElasticPool._detach) either before this, and seen here,
@@ -939,9 +963,10 @@ class RespawningPool:
         return True
 
     def shutdown(self, wait=True, *, cancel_futures=False):
-        self._close_gate(cancel_futures)
-        if self.tasks_per_child:            # (its own queue: cancelled, or handed over and finished first, as asked)
+        self._close_gate(cancel_futures)    # (the gate's held jobs in tasks_per_child's queue, or cancelled, first)
+        if self.tasks_per_child:            # (its own queue: cancelled, or handed over and finished, as asked)
             with self._gen_cv:
+                self._gen_closed = True     # (nothing queued from now on: _queue_gen)
                 dropped = list(self._gen) if cancel_futures else []
                 if cancel_futures:
                     self._gen.clear()
@@ -951,8 +976,20 @@ class RespawningPool:
                 while wait and (self._gen or self._gen_active):
                     self._gen_cv.wait(timeout=1.0)
         with self._lock:
-            self._shut = True               # (no rotation from now on: rotate)
+            self._shut = True               # (no rotation from now on but the queue's own: rotate)
             pool = self._pool
+            if self.tasks_per_child:
+                with self._gen_cv:          # (a leaf under self._lock: the lock order)
+                    if self._gen or self._gen_active:
+                        # wait=False with jobs still queued (or one on its way to the executor): the queue's thread
+                        # hands them over, in fresh generations as needed, and shuts the last executor down once
+                        # they are done (_gen_step). Shut down now, the next job could reach no executor, and a full
+                        # generation could make no new one: the jobs stranded (Codex r248d P2)
+                        self._gen_close = bool(cancel_futures)
+                        self._gen_cv.notify_all()
+                        pool = None
+        if pool is None:
+            return None
         return pool.shutdown(wait=wait, cancel_futures=cancel_futures)
 
 
@@ -1023,7 +1060,10 @@ class ElasticPool:
 
     def __init__(self, name, base, extra, *args, idle_s=None, **kwargs):
         self.name, self.base_n, self.extra_n = name, max(1, int(base)), max(0, int(extra))
-        self._args, self._kwargs = args, kwargs
+        # (a burst without tasks_per_child's queue: its processes exit when it stops anyway, and a stopped burst's pool
+        # is never rotated (RespawningPool.rotate), so a generation of its that had had its jobs would hold the rest
+        # of its queue for ever; Codex r248d P2)
+        self._args, self._kwargs = args, {k: v for k, v in kwargs.items() if k != "tasks_per_child"}
         self.base = RespawningPool(name, self.base_n, *args, **kwargs)
         self.extra = None
         self.workers = self.base_n + self.extra_n
