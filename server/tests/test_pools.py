@@ -263,6 +263,24 @@ class GateLifecycleTest(unittest.TestCase):
         self.assertEqual(p.submit(abs, -3).result(timeout=60), 3, "no 'cannot schedule new futures after shutdown'")
         self.assertIsNot(p._pool, old)
 
+    def test_a_submit_tries_three_executors_at_most(self):
+        """Codex r248c nit: _to_pool said 3 tries at most and made 4 (3 in its loop, one after). Every executor
+        replaced under the submit: the error after the third."""
+        p = pools.RespawningPool("test", 1, mp_context=SPAWN)
+        self.addCleanup(p.shutdown)
+        real, tries = p._pool, []
+
+        class Replaced:
+            def submit(self, *_a, **_k):
+                tries.append(self)
+                p._pool = Replaced()        # (rotated under it, again)
+                raise RuntimeError("cannot schedule new futures after shutdown")
+        p._pool = Replaced()
+        with self.assertRaises(RuntimeError):
+            p._to_pool(abs, (-1,), {})
+        p._pool = real
+        self.assertEqual(len(tries), 3)
+
     def test_a_failed_handoffs_callback_may_shut_the_pool_down(self):
         import threading
         p, fut = self._held()

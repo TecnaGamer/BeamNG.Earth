@@ -436,8 +436,8 @@ class RespawningPool:
         # (rotate / recycle may replace and shut down the executor between the look above and its submit: the job goes
         # to the one in use then, "cannot schedule new futures after shutdown" only when this pool itself is shut down
         # (the executor read is still the one in use). Bounded: one more try per replacement seen, 3 at most; Codex
-        # r248b P2)
-        for _ in range(3):
+        # r248b P2; the last of the 3 tries after the loop, Codex r248c nit)
+        for _ in range(2):
             try:
                 return to(pool)
             except BrokenProcessPool:
