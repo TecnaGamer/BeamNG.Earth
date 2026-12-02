@@ -412,6 +412,38 @@ class CoreClassDetectionTest(unittest.TestCase):
         self.assertEqual(src, "cpu_core/cpu_atom")
         self.assertEqual(caps, [1.0] * 8 + [cpupin.SLOW_WORTH] * 4)
 
+    def test_pmu_classes_before_capacity_numbers(self):
+        # r256a P2: capacities 1024 / 880 / 450 put the 880 E-cores among the fast ones by ratio; the PMU lists (with
+        # cpu_lowpower) say which cores are which, the numbers only weigh them
+        cores, _ = hybrid(8, 4, lp=2)
+        caps = {c: 1024 for c in range(16)}
+        caps.update({16: 880, 17: 880, 18: 880, 19: 880, 20: 450, 21: 450})
+        files = capacity_files(caps)
+        self.assertEqual(cpupin.core_capacities(cores, sys_reader(files), win=False)[0][8:12], [1.0] * 4,
+                         "(the numbers alone: the E-cores fast)")
+        files.update({"/sys/devices/cpu_core/cpus": "0-15\n", "/sys/devices/cpu_atom/cpus": "16-19\n",
+                      "/sys/devices/cpu_lowpower/cpus": "20-21\n"})
+        got, src = cpupin.core_capacities(cores, sys_reader(files), win=False)
+        self.assertEqual(src, "cpu_core/cpu_atom/cpu_lowpower")
+        self.assertEqual(got[:8], [1.0] * 8)
+        self.assertTrue(all(c < cpupin.SLOW_RATIO for c in got[8:]), got)
+        self.assertLess(got[12], got[8], "the LP-E cores weigh less than the E-cores")
+        # three complete lists and no capacity files (an older kernel): still the classes
+        pmu = {k: v for k, v in files.items() if "/sys/devices/cpu_" in k and "/cpus" in k}
+        got, src = cpupin.core_capacities(cores, sys_reader(pmu), win=False)
+        self.assertEqual(got, [1.0] * 8 + [cpupin.SLOW_WORTH] * 4 + [cpupin.LOWPOWER_WORTH] * 2)
+        # lists that overlap: not hardware classes, the next source
+        bad = dict(pmu, **{"/sys/devices/cpu_atom/cpus": "15-19\n"})
+        self.assertIsNone(cpupin.core_capacities(cores, sys_reader(bad), win=False)[0])
+
+    def test_max_freq_alone_needs_corroboration(self):
+        # r256a P2: cores of one width (no SMT) told apart by cpuinfo_max_freq alone: not enough to change the split
+        cores = [((0, c), [c]) for c in range(12)]
+        f = {c: 5700000 if c < 8 else 4400000 for c in range(12)}
+        caps, src = cpupin.core_capacities(cores, sys_reader(capacity_files(f, "freq")), win=False)
+        self.assertIsNone(caps)
+        self.assertIn("uncorroborated", src)
+
     def test_max_freq_last(self):
         cores, _ = hybrid(6, 4)
         f = {c: 4400000 for c in range(12)}

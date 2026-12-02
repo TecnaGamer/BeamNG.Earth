@@ -276,25 +276,51 @@ def _numbers(cpus, read, fmt):
     return out
 
 
+PMU_CLASSES = (("cpu_core", 1.0), ("cpu_atom", None), ("cpu_lowpower", None))   # (Intel's hybrid PMUs, kernel 5.13+)
+LOWPOWER_WORTH = 0.4        # a low-power E-core's worth (a Core Ultra's LP-E cores) where the source gives no ratio
+
+
+def _pmu_classes(cpus, read):
+    """({cpu: worth}, source) from the hybrid PMUs' CPU lists when they are disjoint, hold every CPU and name a fast
+    class and a slow one; ({}, "") otherwise. The worths: each CPU's cpu_capacity share of the fastest where those
+    numbers set every slow CPU below every fast one (capped under SLOW_RATIO: the lists say slow), else SLOW_WORTH
+    (cpu_atom) and LOWPOWER_WORTH (cpu_lowpower)."""
+    lists, seen = {}, set()
+    for name, _ in PMU_CLASSES:
+        got = set(cpu_list(read(f"/sys/devices/{name}/cpus"))) & set(cpus)
+        if got & seen:
+            return {}, ""
+        seen |= got
+        if got:
+            lists[name] = got
+    if "cpu_core" not in lists or len(lists) < 2 or seen != set(cpus):
+        return {}, ""
+    worth = {c: (1.0 if name == "cpu_core" else SLOW_WORTH if name == "cpu_atom" else LOWPOWER_WORTH)
+             for name, got in lists.items() for c in got}
+    nums = _numbers(cpus, read, "/sys/devices/system/cpu/cpu{}/cpu_capacity")
+    if nums and max(nums[c] for c in cpus if worth[c] < 1.0) < min(nums[c] for c in lists["cpu_core"]):
+        top = max(nums.values())
+        worth = {c: (1.0 if w >= 1.0 else min(nums[c] / top, round(SLOW_RATIO * 0.99, 3))) for c, w in worth.items()}
+    return worth, "/".join(name for name, _ in PMU_CLASSES if name in lists)
+
+
 def linux_cpu_capacities(cpus, read=None):
     """({cpu: capacity relative to the fastest, 0..1}, source) from the first /sys source that tells the CPUs apart
-    by more than SLOW_RATIO ({}, "one class" when none does). Missing or unreadable files: the next source."""
+    ({}, "one class" when none does). The hybrid PMUs' lists first (hardware classes, r256a: capacities 1024 / 880 /
+    450 put an 880 E-core among the fast ones by ratio), then cpu_capacity and cpuinfo_max_freq by SLOW_RATIO (the
+    last needs corroboration: core_capacities). Missing or unreadable files: the next source."""
     read = read or _read_sys
     cpus = sorted(set(cpus))
     if not cpus:
         return {}, "one class"
+    worth, name = _pmu_classes(cpus, read)
+    if worth:
+        return worth, name
     base = "/sys/devices/system/cpu/cpu{}/"
-    for fmt, name in ((base + "cpu_capacity", "cpu_capacity"), (None, "cpu_core/cpu_atom"),
-                      (base + "cpufreq/cpuinfo_max_freq", "cpuinfo_max_freq")):
-        if fmt is None:     # the hybrid PMUs' CPU lists (Intel, kernel 5.13+): no ratio, SLOW_WORTH for the atoms
-            big, small = set(cpu_list(read("/sys/devices/cpu_core/cpus"))), set(cpu_list(read("/sys/devices/cpu_atom/cpus")))
-            if not (big & set(cpus)) or not (small & set(cpus)) or any(c not in big and c not in small for c in cpus):
-                continue
-            vals = {c: (1.0 if c in big else SLOW_WORTH) for c in cpus}
-        else:
-            vals = _numbers(cpus, read, fmt)
-            if not vals:
-                continue
+    for fmt, name in ((base + "cpu_capacity", "cpu_capacity"), (base + "cpufreq/cpuinfo_max_freq", "cpuinfo_max_freq")):
+        vals = _numbers(cpus, read, fmt)
+        if not vals:
+            continue
         top = max(vals.values())
         rel = {c: v / top for c, v in vals.items()}
         if min(rel.values()) < SLOW_RATIO:
@@ -376,6 +402,12 @@ def core_capacities(cores, read=None, win=None, win_records=None):
             caps.append(max(per_cpu[c] for c in cpus))
         top = max(caps)
         caps = [1.0 if c >= SLOW_RATIO * top else round(c / top, 3) for c in caps]
+        if source == "cpuinfo_max_freq" and any(c < 1.0 for c in caps):
+            # (maximum frequencies alone: a binning or a firmware cap can look like a class. Taken only where the slow
+            # cores are also the narrow ones, every one of fewer threads than every fast core: Intel's E-cores)
+            width = [len(cpus) for _, cpus in cores]
+            if max(w for w, c in zip(width, caps) if c < 1.0) >= min(w for w, c in zip(width, caps) if c >= 1.0):
+                return None, source + " uncorroborated"
         return (caps if any(c < 1.0 for c in caps) else None), source
     except Exception as e:      # (a /sys or kernel32 surprise: the split as before)
         return None, f"not detected ({type(e).__name__})"
