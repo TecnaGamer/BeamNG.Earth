@@ -17,6 +17,9 @@
 //!   dz linear between the member's knots at the foot; nearest segment per member
 //!   (ties: the lower segment). On the member's line, away from other members, the graded height today plus dz: the
 //!   solve's height exactly.
+//! (690, tq252 R2) A member may carry its own taper per knot (qtaper: a dig's at most 8 % across, roadsys.dig_taper),
+//! linear between its knots at the foot like dz, for both its distance weight and its share's reach; without it every
+//! member takes params' taper (the same bits as before).
 //! Pure, basic IEEE operations and sqrt only (no FMA, no libm), fixed loop order: the same on every platform.
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -30,12 +33,25 @@ pub struct Pin {
     pub h: Vec<f64>,
     pub w: Vec<f64>,
     pub sh: Vec<f64>,       // (its share along it: 1 at its abutment, less away from it, 523)
+    pub tp: Vec<f64>,       // (690: its taper per knot; empty: params' taper)
+    pub tmax: f64,          // (the largest of tp; 0 when empty)
     pub half: f64,
     pub lo: [f64; 2],
     pub hi: [f64; 2],
 }
 
 pub fn pin(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f64>, half: f64) -> Pin {
+    pin_t(xy, dz, h, w, sh, Vec::new(), half)
+}
+
+/// (690) A member with its own taper per knot (tp: as many as its knots, each > 0).
+pub fn pin_t(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f64>, tp: Vec<f64>, half: f64) -> Pin {
+    let mut tmax = 0.0f64;
+    for &t in &tp {
+        if t > tmax {
+            tmax = t;
+        }
+    }
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
     for p in &xy {
@@ -48,7 +64,7 @@ pub fn pin(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f6
             }
         }
     }
-    Pin { xy, dz, h, w, sh, half, lo, hi }
+    Pin { xy, dz, h, w, sh, tp, tmax, half, lo, hi }
 }
 
 fn smooth(f: f64) -> f64 {
@@ -63,12 +79,13 @@ pub fn field_core(pts: &[[f64; 2]], z: &[f64], pins: &[Pin], prm: &[f64]) -> Vec
     for (v, p) in pts.iter().enumerate() {
         let (mut sw2, mut swdz, mut wmax) = (0.0f64, 0.0f64, 0.0f64);
         for q in pins {
-            let reach = q.half + taper;
+            let own = !q.tp.is_empty();
+            let reach = q.half + if own { q.tmax } else { taper };
             if p[0] < q.lo[0] - reach || p[0] > q.hi[0] + reach || p[1] < q.lo[1] - reach || p[1] > q.hi[1] + reach {
                 continue;
             }
             let m = q.xy.len();
-            let (mut best, mut bdz, mut bh, mut bw, mut bs) = (f64::INFINITY, 0.0f64, 0.0f64, 0.0f64, 0.0f64);
+            let (mut best, mut bdz, mut bh, mut bw, mut bs, mut bt) = (f64::INFINITY, 0.0f64, 0.0f64, 0.0f64, 0.0f64, taper);
             for j in 0..m.saturating_sub(1) {
                 let (s0, s1) = (q.xy[j], q.xy[j + 1]);
                 let (ex, ey) = (s1[0] - s0[0], s1[1] - s0[1]);
@@ -82,8 +99,13 @@ pub fn field_core(pts: &[[f64; 2]], z: &[f64], pins: &[Pin], prm: &[f64]) -> Vec
                     bh = q.h[j] + t * (q.h[j + 1] - q.h[j]);
                     bw = q.w[j] + t * (q.w[j + 1] - q.w[j]);
                     bs = q.sh[j] + t * (q.sh[j + 1] - q.sh[j]);
+                    if own {
+                        bt = q.tp[j] + t * (q.tp[j + 1] - q.tp[j]);
+                    }
                 }
             }
+            // (690: the member's own taper at the foot; without one, params' (reach as above))
+            let (taper, reach) = if own { (bt, q.half + bt) } else { (taper, reach) };
             if !(best < reach) {
                 continue;
             }
@@ -132,13 +154,15 @@ fn check_off(off: &[i64], n: usize) -> bool {
 }
 
 /// profile_pin_field(points (n, 2), their graded heights (n,), pin knots (m, 2), pin offsets, pin dz (m,), pin heights
-/// today (m,), pin fades (m,), pin shares (m,), pin half widths, params) -> the change per point (n,): see the module's notes.
+/// today (m,), pin fades (m,), pin shares (m,), pin half widths, params, qtaper (m,) or None: each knot's own taper,
+/// 690) -> the change per point (n,): see the module's notes.
 #[pyfunction]
+#[pyo3(signature = (pxy, pz, qxy, qoff, qdz, qh, qw, qs, qhalf, params, qtaper=None))]
 pub fn profile_pin_field<'py>(py: Python<'py>, pxy: PyReadonlyArray2<'py, f64>, pz: PyReadonlyArray1<'py, f64>,
                               qxy: PyReadonlyArray2<'py, f64>, qoff: Vec<i64>, qdz: PyReadonlyArray1<'py, f64>,
                               qh: PyReadonlyArray1<'py, f64>, qw: PyReadonlyArray1<'py, f64>, qs: PyReadonlyArray1<'py, f64>,
                               qhalf: Vec<f64>,
-                              params: Vec<f64>)
+                              params: Vec<f64>, qtaper: Option<PyReadonlyArray1<'py, f64>>)
                               -> PyResult<Vec<f64>> {
     let (pxy, pz, qxy, qdz, qh, qw, qs) = (pxy.as_array(), pz.as_array(), qxy.as_array(), qdz.as_array(),
                                            qh.as_array(), qw.as_array(), qs.as_array());
@@ -148,12 +172,20 @@ pub fn profile_pin_field<'py>(py: Python<'py>, pxy: PyReadonlyArray2<'py, f64>, 
         || !(PIN_PARAMS..=PIN_PARAMS + 1).contains(&params.len()) || !(params[0] > 0.0) || !(params[2] > params[1]) {
         return Err(PyValueError::new_err("profile_pin_field: bad shapes"));
     }
+    let qt: Vec<f64> = match &qtaper {
+        Some(a) => a.as_array().iter().copied().collect(),
+        None => Vec::new(),
+    };
+    if qtaper.is_some() && (qt.len() != qxy.nrows() || !qt.iter().all(|&t| t > 0.0 && t.is_finite())) {
+        return Err(PyValueError::new_err("profile_pin_field: bad qtaper"));
+    }
     let pts: Vec<[f64; 2]> = (0..pxy.nrows()).map(|k| [pxy[[k, 0]], pxy[[k, 1]]]).collect();
     let z: Vec<f64> = pz.iter().copied().collect();
     let pins: Vec<Pin> = (0..qhalf.len()).map(|i| {
         let r = qoff[i] as usize..qoff[i + 1] as usize;
-        pin(r.clone().map(|k| [qxy[[k, 0]], qxy[[k, 1]]]).collect(), r.clone().map(|k| qdz[k]).collect(),
-            r.clone().map(|k| qh[k]).collect(), r.clone().map(|k| qw[k]).collect(), r.map(|k| qs[k]).collect(), qhalf[i])
+        let tp = if qt.is_empty() { Vec::new() } else { qt[r.clone()].to_vec() };
+        pin_t(r.clone().map(|k| [qxy[[k, 0]], qxy[[k, 1]]]).collect(), r.clone().map(|k| qdz[k]).collect(),
+              r.clone().map(|k| qh[k]).collect(), r.clone().map(|k| qw[k]).collect(), r.map(|k| qs[k]).collect(), tp, qhalf[i])
     }).collect();
     Ok(py.detach(|| field_core(&pts, &z, &pins, &params)))
 }
@@ -175,6 +207,29 @@ mod tests {
         assert_eq!(got[2], 0.0);                       // (past it)
         assert_eq!(got[3], 0.0);                       // (a road 7 m over the approach: its own)
         assert!(got[4] > 0.0 && got[4] < 2.0);         // (behind the first knot, under the deck end: tapered)
+    }
+
+    /// (690, tq252 R2) A member's own taper widens its fade: 2 m of dig over a 25 m taper (8 %) still pulls a point
+    /// 20 m past its edge, which a 12 m taper left alone; a taper equal to params' gives params' bits exactly.
+    #[test]
+    fn own_taper_widens_the_fade() {
+        let mk = |tp: Vec<f64>| pin_t(vec![[0.0, 0.0], [100.0, 0.0]], vec![-2.0, -2.0], vec![10.0, 10.0], vec![1.0, 1.0], vec![1.0, 1.0], tp, 5.0);
+        let pts = [[50.0, 0.0], [50.0, 11.0], [50.0, 25.0]];
+        let z = [10.0, 10.0, 10.0];
+        let base = field_core(&pts, &z, &[mk(Vec::new())], &PRM);
+        let same = field_core(&pts, &z, &[mk(vec![12.0, 12.0])], &PRM);
+        assert_eq!(base, same);
+        let wide = field_core(&pts, &z, &[mk(vec![25.0, 25.0])], &PRM);
+        assert_eq!(base[2], 0.0);
+        assert!(wide[2] < 0.0 && wide[2] > -2.0, "{:?}", wide);
+        assert!(wide[1] < base[1], "{:?} {:?}", wide, base);
+        assert_eq!(wide[0], -2.0);
+        // (the wall's steepest step over 1 m: at most 1.5 x 2 m / 25 m, the smoothstep's peak)
+        let xs: Vec<[f64; 2]> = (0..40).map(|k| [50.0, 5.0 + k as f64]).collect();
+        let f = field_core(&xs, &vec![10.0; 40], &[mk(vec![25.0, 25.0])], &PRM);
+        for k in 1..40 {
+            assert!((f[k] - f[k - 1]).abs() <= 1.5 * 2.0 / 25.0 + 1e-9, "{k}: {:?}", f);
+        }
     }
 
     #[test]
