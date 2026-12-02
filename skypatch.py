@@ -327,10 +327,18 @@ def _profile(root):
 
 
 def _tree_id(root):
-    """The identity of the tree at root now (its inode / Windows file index), or None."""
+    """The identity of the tree at root now (its inode; Windows: its file index through a handle, as _NtDir reads
+    it), or None."""
     try:
-        return str(os.stat(root).st_ino)
-    except (OSError, TypeError, ValueError):
+        if _fd_ok():
+            return str(os.stat(root).st_ino)
+        api = _win_api()
+        h = api.open_root(root)
+        try:
+            return str(api.info(h)[1][1])
+        finally:
+            api.close(h)
+    except (OSError, TypeError, ValueError, Refused):
         return None
 
 
@@ -379,12 +387,16 @@ def _clear_marker(backup_dir):
             pass
 
 
-# Never outside temp/shaders (Codex r249a): the folder is reached from the user folder (resolved once) one level at a
-# time, a link or junction at temp, at shaders or at a cache file refused and reported (never followed, never moved),
-# and only the known names in CACHE_FILES renamed. POSIX: the folder's descriptor opened with O_NOFOLLOW, the listing
-# and every rename relative to it (a link swapped in later changes nothing). Windows (no dir_fd): each level held
-# open without delete sharing (_pin: it cannot be renamed or replaced by a junction while held), checked for reparse
-# points after pinning and its identity checked again before every rename.
+# Never outside temp/shaders (Codex r249a, r249b): the folder is reached from the user folder (resolved once) one
+# level at a time, a link or junction at temp, at shaders or at a cache file refused and reported (never followed,
+# never moved), and only the known names in CACHE_FILES renamed. No path string is resolved twice for an operation:
+# POSIX: the folder's descriptor opened with O_NOFOLLOW, the listing and every rename relative to it (a link swapped
+# in later changes nothing). Windows (no dir_fd): the same through handles (_WinApi): each level opened with
+# NtCreateFile relative to the handle above it (FILE_OPEN_REPARSE_POINT: a junction is opened itself and refused),
+# held without delete sharing, listed through its handle, and each cache file opened relative to the shaders handle
+# and renamed through its own handle (FileRenameInformation, RootDirectory = the shaders handle): a junction put on
+# a held folder later (FILE_WRITE_ATTRIBUTES is outside the share check) is never resolved. Elsewhere without dir_fd:
+# refused. After the renames the tree is walked again from the resolved user folder and compared level by level.
 _REPARSE_POINT = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0x400)
 
 
@@ -482,93 +494,239 @@ class _FdDir(_Dir):
         self.fds = []
 
 
-def _pin(path):
-    """Windows: path held open without FILE_SHARE_DELETE (FILE_FLAG_OPEN_REPARSE_POINT: a junction itself, not its
-    target), so it cannot be renamed, removed or replaced while held; the handle, or None elsewhere."""
+# NTSTATUS values _WinApi turns into Python's errors
+_NT_ERRORS = {0xC0000034: (FileNotFoundError, errno.ENOENT, "not found"),
+              0xC000003A: (FileNotFoundError, errno.ENOENT, "not found"),
+              0xC0000103: (NotADirectoryError, errno.ENOTDIR, "not a folder"),
+              0xC00000BA: (IsADirectoryError, errno.EISDIR, "a folder"),
+              0xC0000043: (PermissionError, errno.EACCES, "in use (the game running?)"),
+              0xC0000022: (PermissionError, errno.EACCES, "access denied"),
+              0xC0000035: (FileExistsError, errno.EEXIST, "exists")}
+
+
+def _nt_error(status, name):
+    status &= 0xFFFFFFFF
+    cls, num, text = _NT_ERRORS.get(status, (OSError, errno.EIO, f"NTSTATUS 0x{status:08X}"))
+    return cls(num, text, name)
+
+
+def _rename_info(dir_handle, new_name):
+    """FILE_RENAME_INFORMATION for NtSetInformationFile: ReplaceIfExists TRUE, RootDirectory = dir_handle (the target
+    name relative to it), the name in UTF-16 (layout: BOOLEAN padded to a pointer, HANDLE, ULONG length, WCHARs)."""
+    import ctypes
+    import struct
+    ptr = ctypes.sizeof(ctypes.c_void_p)
+    name = new_name.encode("utf-16-le")
+    buf = ctypes.create_string_buffer(2 * ptr + 4 + len(name) + 2)
+    struct.pack_into("B", buf, 0, 1)
+    struct.pack_into("Q" if ptr == 8 else "I", buf, ptr, dir_handle or 0)
+    struct.pack_into("I", buf, 2 * ptr, len(name))
+    buf[2 * ptr + 4:2 * ptr + 4 + len(name)] = name
+    return buf
+
+
+def _parse_full_dir_info(raw):
+    """[(name, attributes)] from a FILE_FULL_DIR_INFO buffer (GetFileInformationByHandleEx): NextEntryOffset @0,
+    FileAttributes @56, FileNameLength (bytes) @60, FileName @68."""
+    import struct
+    out, off = [], 0
+    while off + 68 <= len(raw):
+        nxt, = struct.unpack_from("I", raw, off)
+        attrs, nlen = struct.unpack_from("II", raw, off + 56)
+        name = bytes(raw[off + 68:off + 68 + nlen]).decode("utf-16-le", "replace")
+        if name not in (".", ".."):
+            out.append((name, attrs))
+        if not nxt:
+            break
+        off += nxt
+    return out
+
+
+class _WinApi:
+    """The Win32 / NT calls _NtDir needs (ctypes, Windows only; a handle is an int). Only mock-tested off Windows
+    (the tests play these calls on POSIX descriptors)."""
+
+    def __init__(self):
+        import ctypes
+        from ctypes import wintypes as w
+        self.c, self.w = ctypes, w
+        self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        self.nt = ctypes.WinDLL("ntdll")
+        self.k32.CreateFileW.restype = w.HANDLE
+        self.k32.CreateFileW.argtypes = (w.LPCWSTR, w.DWORD, w.DWORD, w.LPVOID, w.DWORD, w.DWORD, w.HANDLE)
+        self.k32.CloseHandle.argtypes = (w.HANDLE,)
+        self.k32.GetFileInformationByHandle.argtypes = (w.HANDLE, w.LPVOID)
+        self.k32.GetFileInformationByHandleEx.argtypes = (w.HANDLE, ctypes.c_int, w.LPVOID, w.DWORD)
+        self.nt.NtCreateFile.restype = ctypes.c_long
+        self.nt.NtCreateFile.argtypes = (ctypes.POINTER(w.HANDLE), w.DWORD, w.LPVOID, w.LPVOID, w.LPVOID, w.ULONG,
+                                         w.ULONG, w.ULONG, w.ULONG, w.LPVOID, w.ULONG)
+        self.nt.NtSetInformationFile.restype = ctypes.c_long
+        self.nt.NtSetInformationFile.argtypes = (w.HANDLE, w.LPVOID, w.LPVOID, w.ULONG, ctypes.c_int)
+
+        class UnicodeString(ctypes.Structure):
+            _fields_ = [("Length", w.USHORT), ("MaximumLength", w.USHORT), ("Buffer", w.LPWSTR)]
+
+        class ObjectAttributes(ctypes.Structure):
+            _fields_ = [("Length", w.ULONG), ("RootDirectory", w.HANDLE), ("ObjectName", ctypes.POINTER(UnicodeString)),
+                        ("Attributes", w.ULONG), ("SecurityDescriptor", w.LPVOID), ("SecurityQos", w.LPVOID)]
+
+        class IoStatus(ctypes.Structure):
+            _fields_ = [("Status", ctypes.c_void_p), ("Information", ctypes.c_size_t)]
+
+        class ByHandleInfo(ctypes.Structure):
+            _fields_ = [("attrs", w.DWORD), ("t", w.DWORD * 6), ("volume", w.DWORD), ("size_hi", w.DWORD),
+                        ("size_lo", w.DWORD), ("links", w.DWORD), ("index_hi", w.DWORD), ("index_lo", w.DWORD)]
+
+        self.UnicodeString, self.ObjectAttributes, self.IoStatus, self.ByHandleInfo = \
+            UnicodeString, ObjectAttributes, IoStatus, ByHandleInfo
+
+    def open_root(self, path):
+        """The user folder (resolved once): FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, shared for
+        reading and writing only, FILE_FLAG_BACKUP_SEMANTICS (a folder)."""
+        h = self.k32.CreateFileW(path, 0x00100081, 0x1 | 0x2, None, 3, 0x02000000, None)
+        if h is None or h == self.w.HANDLE(-1).value:
+            err = self.c.get_last_error()
+            if err in (2, 3):
+                raise FileNotFoundError(errno.ENOENT, "not found", path)
+            raise self.c.WinError(err)
+        return h
+
+    def open_at(self, dir_h, name, directory=None, delete=False):
+        """name in the folder dir_h (one component, no path resolved again): NtCreateFile with RootDirectory = dir_h,
+        OBJ_CASE_INSENSITIVE (Windows' own lookup), FILE_OPEN, FILE_OPEN_REPARSE_POINT (a junction or link opened
+        itself, never followed), synchronous. directory True: a folder held (FILE_LIST_DIRECTORY, no delete
+        sharing); False: a file (DELETE when delete, shared with the game); None: either (attributes only)."""
+        c = self.c
+        if directory:
+            access, share, opts = 0x00100081, 0x1 | 0x2, 0x1
+        else:
+            access, share, opts = 0x00100080 | (0x10000 if delete else 0), 0x1 | 0x2 | 0x4, \
+                0x40 if directory is False else 0
+        opts |= 0x20 | 0x00200000                   # FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT
+        buf = c.create_unicode_buffer(name)
+        us = self.UnicodeString(len(name) * 2, len(name) * 2 + 2, c.cast(buf, self.w.LPWSTR))
+        oa = self.ObjectAttributes(c.sizeof(self.ObjectAttributes), dir_h, c.pointer(us), 0x40, None, None)
+        io = self.IoStatus()
+        h = self.w.HANDLE()
+        st = self.nt.NtCreateFile(c.byref(h), access, c.byref(oa), c.byref(io), None, 0, share, 1, opts, None, 0)
+        if st < 0:
+            raise _nt_error(st, name)
+        return h.value
+
+    def info(self, h):
+        """(attributes, (volume serial, file index))."""
+        bi = self.ByHandleInfo()
+        if not self.k32.GetFileInformationByHandle(h, self.c.byref(bi)):
+            raise self.c.WinError(self.c.get_last_error())
+        return bi.attrs, (bi.volume, (bi.index_hi << 32) | bi.index_lo)
+
+    def listdir(self, h):
+        """[(name, attributes)] through the folder's handle (FileFullDirectoryRestartInfo, then FileFullDirectoryInfo
+        until ERROR_NO_MORE_FILES)."""
+        out, cls = [], 15
+        buf = self.c.create_string_buffer(64 << 10)
+        while True:
+            if not self.k32.GetFileInformationByHandleEx(h, cls, buf, len(buf)):
+                err = self.c.get_last_error()
+                if err == 18:
+                    return out
+                raise self.c.WinError(err)
+            out += _parse_full_dir_info(buf.raw)
+            cls = 14
+
+    def rename_at(self, h, dir_h, new_name):
+        """The file open as h renamed to new_name in the folder dir_h, replacing a file there (NtSetInformationFile,
+        FileRenameInformation)."""
+        info = _rename_info(dir_h, new_name)
+        io = self.IoStatus()
+        st = self.nt.NtSetInformationFile(h, self.c.byref(io), info, len(info), 10)
+        if st < 0:
+            raise _nt_error(st, new_name)
+
+    def close(self, h):
+        self.k32.CloseHandle(h)
+
+
+def _win_api():
+    """The handle calls for the Windows mode; elsewhere without dir_fd there is no safe rename: refused."""
     if os.name != "nt":
-        return None
-    import ctypes
-    from ctypes import wintypes
-    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    k32.CreateFileW.restype = wintypes.HANDLE
-    k32.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
-                                wintypes.DWORD, wintypes.HANDLE)
-    # FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES (a data access: the share mode counts), FILE_SHARE_READ | WRITE,
-    # OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS (a folder) | FILE_FLAG_OPEN_REPARSE_POINT
-    h = k32.CreateFileW(path, 0x0081, 0x1 | 0x2, None, 3, 0x02000000 | 0x00200000, None)
-    if h is None or h == wintypes.HANDLE(-1).value:
-        err = ctypes.get_last_error()
-        raise FileNotFoundError(errno.ENOENT, "not found", path) if err in (2, 3) else ctypes.WinError(err)
-    return h
+        raise Refused("no descriptor- or handle-relative renames here: left alone")
+    return _WinApi()
 
 
-def _unpin(h):
-    import ctypes
-    ctypes.WinDLL("kernel32").CloseHandle(h)
+class _St:
+    """An lstat-like result from a handle's attributes (_check reads st_mode and st_file_attributes)."""
+
+    def __init__(self, attrs):
+        self.st_file_attributes = attrs
+        self.st_mode = stat.S_IFDIR if attrs & 0x10 else stat.S_IFREG
 
 
-class _PathDir(_Dir):
+class _NtDir(_Dir):
+    """Windows: the user folder and temp/shaders held through handles, every name opened relative to the handle
+    above it and renamed through handles (see above)."""
+
     def __init__(self):
         super().__init__()
-        self.handles, self.paths, self.path = [], [], None
+        self.api, self.handles = _win_api(), []
 
     def open(self, root):
-        p = root                                                    # (the configured folder, resolved once)
-        chain = [p]
+        h = self.api.open_root(root)                                # (the configured folder, resolved once)
+        self.handles.append(h)
+        attrs, fid = self.api.info(h)
+        if not attrs & 0x10:
+            raise NotADirectoryError(errno.ENOTDIR, "not a folder", root)
+        self.ids.append(fid)
         for part in CACHE_DIR.split("/"):
-            p = os.path.join(p, part)
-            chain.append(p)
-        for k, p in enumerate(chain):
             try:
-                h = _pin(p)
-                if h is not None:
-                    self.handles.append(h)
-                st = os.lstat(p)                                   # (after pinning: it stays what is seen)
-            except OSError as e:
-                if k == 0:                  # (the user folder itself: not there is not "no caches")
-                    raise
-                if _absent_or_raise(e, lambda: os.lstat(p)) is None:
-                    return self
-            if k and _is_link(st):
+                h = self.api.open_at(self.handles[-1], part, directory=True)
+            except FileNotFoundError:
+                return self                                         # (not there: no caches)
+            except NotADirectoryError:          # (a file, or a link to one: a link refused, a file is no caches)
+                h = self.api.open_at(self.handles[-1], part)
+                try:
+                    if self.api.info(h)[0] & _REPARSE_POINT:
+                        raise Refused("a link or junction: left alone")
+                finally:
+                    self.api.close(h)
+                return self
+            self.handles.append(h)
+            attrs, fid = self.api.info(h)
+            if attrs & _REPARSE_POINT:
                 raise Refused("a link or junction: left alone")
-            if not stat.S_ISDIR(st.st_mode):
-                if k:
-                    return self
-                raise NotADirectoryError(errno.ENOTDIR, "not a folder", p)
-            self.ids.append(_ident(st))
-            self.paths.append(p)
-        self.path, self.present = p, True
+            self.ids.append(fid)
+        self.present = True
         return self
 
-    def _same(self):
-        for p, want in zip(self.paths, self.ids):
-            st = os.lstat(p)
-            if (_is_link(st) and p != self.paths[0]) or _ident(st) != want:
-                raise Refused("changed while its caches were set aside: left alone")
-
     def listdir(self):
-        if not self.present:
-            return []
-        self._same()
-        return os.listdir(self.path)
+        return [n for n, _ in self.api.listdir(self.handles[-1])] if self.present else []
 
     def lstat(self, name):
-        return os.lstat(os.path.join(self.path, name))
+        h = self.api.open_at(self.handles[-1], name)
+        try:
+            return _St(self.api.info(h)[0])
+        finally:
+            self.api.close(h)
 
     def replace(self, a, b):
-        self._same()
-        os.replace(os.path.join(self.path, a), os.path.join(self.path, b))
+        h = self.api.open_at(self.handles[-1], a, directory=False, delete=True)
+        try:
+            if self.api.info(h)[0] & (_REPARSE_POINT | 0x10):
+                raise OSError(errno.ELOOP, "a link or junction: left alone", a)
+            self.api.rename_at(h, self.handles[-1], b)
+        finally:
+            self.api.close(h)
 
     def close(self):
-        for h in self.handles:
-            _unpin(h)
+        for h in reversed(self.handles):
+            self.api.close(h)
         self.handles = []
 
 
 def _open_cache_dir(root):
     """The user folder at root (resolved once by the caller) and its temp/shaders, opened safely (see above): a
-    _FdDir / _PathDir (present False when temp/shaders is not there)."""
-    d = _FdDir() if _fd_ok() else _PathDir()
+    _FdDir / _NtDir (present False when temp/shaders is not there)."""
+    d = _FdDir() if _fd_ok() else _NtDir()
     try:
         d.open(root)
     except BaseException:

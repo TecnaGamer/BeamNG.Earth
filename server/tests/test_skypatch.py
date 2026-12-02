@@ -56,6 +56,74 @@ class CacheTest(unittest.TestCase):
             self.assertTrue(os.path.exists(db))            # (patched already: the cache is the patched one)
 
 
+
+class FakeWinApi:
+    """skypatch._WinApi (NtCreateFile relative to a held handle, FILE_OPEN_REPARSE_POINT; the listing and the rename
+    through handles) played on POSIX descriptors, so _NtDir's logic runs on a real folder here. The Win32 calls
+    themselves are only mock-tested: there is no Windows run in these tests."""
+
+    DIR, REPARSE = 0x10, 0x400
+    reparse_names = ()                  # (names reported as reparse points: a junction in place)
+
+    def __init__(self):
+        self.where = {}
+
+    def open_root(self, path):
+        return os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+
+    def open_at(self, dir_h, name, directory=None, delete=False):
+        try:
+            fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | (os.O_DIRECTORY if directory else 0), dir_fd=dir_h)
+        except OSError as e:
+            import errno
+            if e.errno not in (errno.ELOOP, errno.ENOTDIR):
+                raise
+            if not stat_islnk(os.stat(name, dir_fd=dir_h, follow_symlinks=False)):
+                raise
+            if directory:               # (Windows opens a directory link itself; a file link is not a folder)
+                if not os.path.isdir(os.path.join(f"/proc/self/fd/{dir_h}", name)):
+                    raise NotADirectoryError(errno.ENOTDIR, "not a folder", name)
+            fd = os.open(name, os.O_PATH | os.O_NOFOLLOW, dir_fd=dir_h)     # (the link itself, as Windows does)
+        st = os.fstat(fd)
+        if directory is False and stat_isdir(st):
+            os.close(fd)
+            raise IsADirectoryError(21, "a folder", name)
+        self.where[fd] = (dir_h, name)
+        return fd
+
+    def info(self, h):
+        st = os.fstat(h)
+        attrs = (self.DIR if stat_isdir(st) else 0) | (self.REPARSE if stat_islnk(st) else 0)
+        if self.where.get(h, (None, None))[1] in self.reparse_names:
+            attrs |= self.REPARSE
+        return attrs, (st.st_dev, st.st_ino)
+
+    def listdir(self, h):
+        out = []
+        for n in os.listdir(h):
+            st = os.stat(n, dir_fd=h, follow_symlinks=False)
+            attrs = (self.DIR if stat_isdir(st) else 0) | (self.REPARSE if stat_islnk(st) else 0)
+            out.append((n, attrs | (self.REPARSE if n in self.reparse_names else 0)))
+        return out
+
+    def rename_at(self, h, dir_h, new_name):
+        src_dir, name = self.where[h]
+        os.replace(name, new_name, src_dir_fd=src_dir, dst_dir_fd=dir_h)
+
+    def close(self, h):
+        self.where.pop(h, None)
+        os.close(h)
+
+
+def stat_isdir(st):
+    import stat
+    return stat.S_ISDIR(st.st_mode)
+
+
+def stat_islnk(st):
+    import stat
+    return stat.S_ISLNK(st.st_mode)
+
 class CacheFixture:
     """A game patched on the old logic, a user folder with every graphics API's cache, an old-style marker."""
 
@@ -79,6 +147,11 @@ class CacheFixture:
         with open(os.path.join(self.bak, "cache-reset"), "w") as fh:    # (an old-style marker: not ours)
             fh.write("done\n")
         self.fill("old")
+        self.real_win_api = getattr(skypatch, "_win_api", None)
+        if hasattr(skypatch, "_win_api"):           # (the Windows mode (_fd_ok False) on a fake of its calls)
+            p = mock.patch.object(skypatch, "_win_api", FakeWinApi)
+            p.start()
+            self.addCleanup(p.stop)
 
     def tearDown(self):
         self._d.cleanup()
@@ -275,35 +348,66 @@ class LinkTest(CacheFixture, unittest.TestCase):
                         mock.patch.object(skypatch, "_fd_ok", return_value=fd_mode):
                     moved, failed = skypatch.refresh_cache(self.user)
                 self.untouched(out)
-                if fd_mode:     # (bound to the folder that was opened: renamed there; the swap seen, not certified)
-                    self.assertEqual((sorted(moved), [n for n, _ in failed]), (sorted(self.ALL), ["temp/shaders"]))
-                    self.assertTrue(os.path.isfile(os.path.join(shaders + ".moved", "shaders.db.bnge-old")))
-                else:           # (pinned on Windows; elsewhere the change is seen before the rename: stopped)
-                    self.assertEqual((moved, [n for n, _ in failed]), ([], ["temp/shaders"]))
+                # (bound to the folder that was opened, its descriptor or handle: renamed there; the swap seen when
+                # the tree is walked again: not certified)
+                self.assertEqual((sorted(moved), [n for n, _ in failed]), (sorted(self.ALL), ["temp/shaders"]))
+                self.assertTrue(os.path.isfile(os.path.join(shaders + ".moved", "shaders.db.bnge-old")))
+                for n in os.listdir(shaders + ".moved"):
+                    os.rename(os.path.join(shaders + ".moved", n),
+                              os.path.join(shaders + ".moved", n.replace(skypatch.OLD_SUFFIX, "")))
                 os.remove(shaders)
                 os.rename(shaders + ".moved", shaders)
                 self.fill("old")
 
     def test_junction_refused_without_dir_fd(self):
-        """Windows: no dir_fd; a junction is a reparse point that is not a symlink (st_file_attributes)."""
-        real_lstat = os.lstat
-        shaders = os.path.realpath(self.shaders)
-
-        class St:
-            def __init__(self, st):
-                self.st_mode, self.st_dev, self.st_ino = st.st_mode, st.st_dev, st.st_ino
-                self.st_file_attributes = 0x400
-
-        def lstat(p, *a, **k):
-            st = real_lstat(p, *a, **k)
-            return St(st) if os.path.normpath(str(p)) == shaders else st
+        """Windows: no dir_fd; a junction is a reparse point that is not a symlink (its attributes, read through the
+        handle opened with FILE_OPEN_REPARSE_POINT)."""
+        class Junction(FakeWinApi):
+            reparse_names = ("shaders",)
 
         with mock.patch.object(skypatch, "_fd_ok", return_value=False), \
-                mock.patch.object(skypatch.os, "lstat", side_effect=lstat):
+                mock.patch.object(skypatch, "_win_api", Junction):
             moved, failed = skypatch.refresh_cache(self.user)
         self.assertEqual(moved, [])
         self.assertEqual([n for n, _ in failed], ["temp/shaders"])
         self.assertEqual(self.names(), sorted(self.ALL))
+
+    def test_links_refused_in_windows_mode(self):
+        """The link cases above through the Windows mode's handle calls (mock-tested: played on POSIX)."""
+        with mock.patch.object(skypatch, "_fd_ok", return_value=False):
+            for case in (self.test_linked_cache_file_left_alone, self.test_linked_shaders_dir_refused):
+                with self.subTest(case=case.__name__):
+                    case()
+
+    def test_no_safe_rename_refused_elsewhere(self):
+        if os.name == "nt":
+            self.skipTest("Windows has the handle calls")
+        with mock.patch.object(skypatch, "_fd_ok", return_value=False), \
+                mock.patch.object(skypatch, "_win_api", self.real_win_api):
+            moved, failed = skypatch.refresh_cache(self.user)
+        self.assertEqual((moved, [n for n, _ in failed]), ([], ["temp/shaders"]))
+
+    def test_reparse_change_between_check_and_rename(self):
+        """Codex r249b P1 #1: shaders turned into a junction in place after the last check (FILE_WRITE_ATTRIBUTES is
+        outside the share check): the Windows mode renames through the held handles (NtCreateFile relative to the
+        shaders handle, FileRenameInformation with that RootDirectory), never by a path that resolves again."""
+        out = self.outside()
+        shaders = self.shaders
+        real = os.replace
+
+        def replace(a, b, **k):
+            if not os.path.islink(shaders):             # (right before the first rename: a link at its name)
+                os.rename(shaders, shaders + ".moved")
+                os.symlink(out, shaders)
+            return real(a, b, **k)
+
+        with mock.patch.object(skypatch, "_fd_ok", return_value=False), \
+                mock.patch.object(skypatch.os, "replace", side_effect=replace):
+            moved, failed = skypatch.refresh_cache(self.user)
+        self.untouched(out)
+        self.assertEqual(sorted(moved), sorted(self.ALL))       # (renamed in the folder that was opened)
+        self.assertTrue(os.path.isfile(os.path.join(shaders + ".moved", "shaders.db" + skypatch.OLD_SUFFIX)))
+        self.assertEqual([n for n, _ in failed], ["temp/shaders"])      # (the change seen: not certified)
 
     def test_descriptor_mode_on_posix(self):
         if os.name == "posix":
@@ -427,6 +531,42 @@ class TreeIdentityTest(CacheFixture, unittest.TestCase):
         cache = self.state(self.user)
         self.assertEqual(cache["state"], "reset")
         self.assertEqual(len(cache["moved"]), len(self.ALL))
+
+
+class WinLayoutTest(unittest.TestCase):
+    """The Windows mode's buffers, checked off Windows (the calls themselves are not run here)."""
+
+    def test_rename_info_layout(self):
+        import ctypes
+        import struct
+        ptr = ctypes.sizeof(ctypes.c_void_p)
+        buf = skypatch._rename_info(0x1234, "shaders.db.bnge-old")
+        self.assertEqual(buf.raw[0], 1)                                 # ReplaceIfExists
+        self.assertEqual(struct.unpack_from("Q" if ptr == 8 else "I", buf, ptr)[0], 0x1234)    # RootDirectory
+        n = len("shaders.db.bnge-old") * 2
+        self.assertEqual(struct.unpack_from("I", buf, 2 * ptr)[0], n)
+        self.assertEqual(buf.raw[2 * ptr + 4:2 * ptr + 4 + n].decode("utf-16-le"), "shaders.db.bnge-old")
+
+    def test_full_dir_info_parse(self):
+        import struct
+
+        def entry(name, attrs, last=False):
+            raw = name.encode("utf-16-le")
+            size = (68 + len(raw) + 7) & ~7
+            b = bytearray(size)
+            struct.pack_into("I", b, 0, 0 if last else size)
+            struct.pack_into("II", b, 56, attrs, len(raw))
+            b[68:68 + len(raw)] = raw
+            return bytes(b)
+
+        raw = entry(".", 0x10) + entry("Shaders.D3D12.db", 0x20) + entry("j", 0x410, last=True) + b"\0" * 64
+        self.assertEqual(skypatch._parse_full_dir_info(raw), [("Shaders.D3D12.db", 0x20), ("j", 0x410)])
+
+    def test_nt_errors(self):
+        self.assertIsInstance(skypatch._nt_error(-0x3fffffcc, "x"), FileNotFoundError)      # 0xC0000034
+        self.assertIsInstance(skypatch._nt_error(0xC0000043, "x"), PermissionError)
+        self.assertIsInstance(skypatch._nt_error(0xC0000103, "x"), NotADirectoryError)
+        self.assertEqual(type(skypatch._nt_error(0xC0000001, "x")), OSError)
 
 class ScanErrorTest(CacheFixture, unittest.TestCase):
     """Codex r249a P1: a listing or stat that fails is not "no caches": reported, the reset left pending (no
