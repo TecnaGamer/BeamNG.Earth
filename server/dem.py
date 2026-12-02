@@ -184,10 +184,39 @@ COVERAGE_RETRY_MAX_S = 86400.0      # a stale list's failed refreshes: asked aga
 _coverage = {"index": None, "at": -1e18, "lock": threading.Lock()}
 
 
+COVERAGE_DEPTH_MAX = 30     # a listed depth past this (or under 0) is no zoom: a malformed list (check_coverage_items)
+
+
+def check_coverage_items(items):
+    """ValueError when an item the native coverage parser (earthfast dem_coverage) keys has a zoom or a tile that is
+    not a plain integer in range (Codex r205m P2-2): its int() of a max_zoom of 1e999 raised OverflowError past every
+    ValueError handler (the CDN -> live fallback, the stale copy kept, the start's own), a float or a numeric string
+    was truncated or parsed into the index, an out-of-range tile or depth reached u32 / u8 fields (covermap's
+    set_dem_caps). So checked before any conversion: such a list is a malformed read, as any other. The items it keys
+    are the parser's own choice, mirrored here: str(name) up to its first ".", split on "-", exactly "6", x, y, and a
+    "max_zoom" key (an item without one is left out there, as before). max_zoom: a JSON integer (no bool, no float) in
+    0..COVERAGE_DEPTH_MAX; x and y: ASCII digits (8 at most), under 2 ** COVERAGE_ZOOM. Pure."""
+    prefix, n = str(COVERAGE_ZOOM), 1 << COVERAGE_ZOOM
+    for item in items:
+        parts = str(item.get("name", "")).split(".")[0].split("-")
+        if len(parts) != 3 or parts[0] != prefix or "max_zoom" not in item:
+            continue
+        depth = item["max_zoom"]
+        if type(depth) is not int or not 0 <= depth <= COVERAGE_DEPTH_MAX:
+            raise ValueError(f"Mapterhorn file list: {parts[0]}-{parts[1][:16]}-{parts[2][:16]}: max_zoom {depth!r:.32} "
+                             f"is no zoom")
+        for v in parts[1:]:
+            if not (0 < len(v) <= 8 and v.isascii() and v.isdigit() and int(v) < n):
+                raise ValueError(f"Mapterhorn file list: z{prefix} tile {v[:16]!r} out of range")
+
+
 def coverage_index(doc):
-    """{(x, y) of a z6 tile: the deepest zoom Mapterhorn has under it} from its download_urls.json. Pure."""
+    """{(x, y) of a z6 tile: the deepest zoom Mapterhorn has under it} from its download_urls.json. Raises ValueError
+    for a list whose z6 entries the native parser would misread (check_coverage_items). Pure."""
     fast.require(565, "Mapterhorn coverage index")
-    return fast._ef.dem_coverage(doc.get("items", ()), COVERAGE_ZOOM)
+    items = doc.get("items", ())
+    check_coverage_items(items)
+    return fast._ef.dem_coverage(items, COVERAGE_ZOOM)
 
 
 def read_file_list(body, release):

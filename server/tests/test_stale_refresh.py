@@ -197,7 +197,11 @@ class BindingsTest(Case):
             mtarchive.HOSTS[0]: "ETAG"}}}})
         bad = [tmpl.replace('"SIZE"', "7").replace("ETAG", '\\"e\\"\\r\\nX-Evil: 1'),
                tmpl.replace('"SIZE"', "7").replace("ETAG", '\\"e\\u0007\\"'),
-               tmpl.replace('"SIZE"', "1e999").replace("ETAG", '\\"e\\"')]
+               tmpl.replace('"SIZE"', "1e999").replace("ETAG", '\\"e\\"'),
+               # (Codex r205m P2-1: a weak tag, "*", a bare token: no strong ETag)
+               tmpl.replace('"SIZE"', "7").replace("ETAG", 'W/\\"e\\"'),
+               tmpl.replace('"SIZE"', "7").replace("ETAG", "*"),
+               tmpl.replace('"SIZE"', "7").replace("ETAG", "e")]
         for body in bad:
             a = mtarchive.Archives(self.dir, Site(body.encode()), {})
             os.makedirs(a.root, exist_ok=True)

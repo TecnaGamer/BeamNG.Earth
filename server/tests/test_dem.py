@@ -201,6 +201,50 @@ class CoverageTest(unittest.TestCase):
     def test_index(self):
         self.assertEqual(demmod.coverage_index(self.DOC), {(10, 22): 16, (11, 22): 13})
 
+    def test_malformed_z6_entry_is_a_bad_list(self):
+        """Codex r205m P2-2: a z6 entry the native parser would misread (a zoom no JSON integer in range: 1e999 its
+        int(inf) OverflowError, a float or a string truncated or parsed, a tile out of z6's range) makes the list
+        malformed (ValueError, checked before any conversion: the normal fallback); an entry without max_zoom is left
+        out as before, a name the parser does not key (planet, 4 parts) is not looked at."""
+        import json
+        it = self.DOC["items"][1]
+        for raw in ("1e999", "-1e999", "Infinity", "NaN", "16.0", "7.5", '"16"', "true", "null", "[]", "{}", "31",
+                    "-1", "1" + "0" * 30):
+            body = json.dumps(dict(self.DOC, items=[dict(it, max_zoom="Z")])).replace('"Z"', raw)
+            with self.assertRaises(ValueError, msg=raw):
+                demmod.read_file_list(body.encode(), demmod.MT_RELEASE)
+        for name in ("6-a-22.pmtiles", "6-64-22.pmtiles", "6-10-99999999999.pmtiles", "6-1_0-22.pmtiles",
+                     "6-\u0661-22.pmtiles", "6- 10-22.pmtiles", "6--22.pmtiles", "6-000000010-22.pmtiles"):
+            body = json.dumps(dict(self.DOC, items=[dict(it, name="N")])).replace('"N"', f'"{name}"')
+            with self.assertRaises(ValueError, msg=name):
+                demmod.read_file_list(body.encode(), demmod.MT_RELEASE)
+        ok = [{"name": "planet.pmtiles", "max_zoom": "x"}, {"name": "6-1-2-3.pmtiles", "max_zoom": 1e300},
+              {"name": "6-12-22.pmtiles"}, {"name": "6-010-22.pmtiles", "max_zoom": 30}, it]
+        self.assertEqual(demmod.coverage_index({"items": ok}), {(10, 22): 16})
+        self.assertEqual(demmod.coverage_index({"items": [dict(it, max_zoom=0), dict(it, name="6-63-0.pmtiles")]}),
+                         {(10, 22): 0, (63, 0): 16})
+
+    def test_malformed_pinned_list_falls_back_to_the_live_list(self):
+        """Codex r205m P2-2: the CDN's list with a max_zoom of 1e999 is unusable (one warning), the live list read."""
+        import json
+        import netfetch
+        bad = json.dumps(self.DOC).replace('"max_zoom": 16', '"max_zoom": 1e999').encode()
+        good = json.dumps(self.DOC).encode()
+
+        class F:
+            calls = []
+
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
+                self.calls.append(url)
+
+                class R:
+                    body = bad if url == PINNED_LIST else good
+                return R()
+        with netfetch.stale_ok():
+            body, _doc, idx = demmod.fetch_file_list(F(), demmod.MT_RELEASE, None)
+        self.assertEqual((body, idx), (good, {(10, 22): 16, (11, 22): 13}))
+        self.assertEqual(F.calls, [PINNED_LIST, demmod.COVERAGE_URL])
+
     def test_unlisted_tiles_are_not_asked(self):
         import json
 

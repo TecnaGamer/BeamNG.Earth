@@ -100,8 +100,8 @@ def hash_copy(url, size, chunk=CHUNK, ahead=4):
     body, etag, total = _get(url, 0, first)
     if total != size:
         raise Changed(f"{url}: {total} bytes, the list says {size}")
-    if not etag:
-        raise Changed(f"{url}: no ETag (cannot be pinned)")
+    if not mtarchive.strong_etag(etag):      # (the client binds a copy by one strong ETag alone: mtarchive._ETAG)
+        raise Changed(f"{url}: ETag {etag or 'none'} is not one strong ETag (cannot be pinned)")
     md5.update(body)
     offs = list(range(first, size, chunk))
     t = time.time()

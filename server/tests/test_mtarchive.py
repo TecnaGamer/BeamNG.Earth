@@ -612,6 +612,22 @@ class ArchivesOfTest(unittest.TestCase):
                 mtarchive.bindings_of(json.dumps({"format": 1, "archives": {"6-18-24.pmtiles": dict(ok, **bad)}}))
         with self.assertRaises(mtarchive.NoValidEntry):
             mtarchive.bindings_of(json.dumps({"format": 1, "archives": {"6-18-24.pmtiles\n": ok}}))
+        # (Codex r205m P2-1: exactly one strong ETag per mirror, RFC 9110's DQUOTE *etagc DQUOTE: not a weak tag, a
+        # bare token, "*", a list, nor a quote inside; never sendable as an If-Match that can match)
+        for tag in ('W/"e1"', 'w/"e1"', "e1", "*", '"*', '"e1", "e2"', '"e1","e2"', '"e"1"', '"e1', 'e1"',
+                    '"' + "x" * 127 + '"'):
+            self.assertFalse(mtarchive.strong_etag(tag), tag)
+            with self.assertRaises(mtarchive.NoValidEntry, msg=tag):
+                mtarchive.bindings_of(json.dumps({"format": 1, "archives": {
+                    "6-18-24.pmtiles": dict(ok, mirrors={SRC: tag})}}))
+        # (one strong ETag a mirror can have beside a weak one: the entry kept by its strong copy alone)
+        self.assertEqual(mtarchive.bindings_of(json.dumps({"format": 1, "archives": {
+            "6-18-24.pmtiles": dict(ok, mirrors={SRC: '"e1"', MTD: 'W/"e2"'})}}))["6-18-24.pmtiles"]["mirrors"],
+            {SRC: '"e1"'})
+        # (the real tags' shapes: R2's / S3's multipart "<md5>-<parts>", a single part's "<md5>", the empty opaque-tag)
+        for tag in ('"402f7ccb3cab040ced079d067b470043-2787"', '"' + "d" * 32 + '"', '""', '"' + "x" * 126 + '"',
+                    '"!#~"'):
+            self.assertTrue(mtarchive.strong_etag(tag), tag)
         for raw in ("1e999", "-1e999", "1e400"):
             body = json.dumps({"format": 1, "archives": {"6-18-24.pmtiles": dict(ok, size="S")}}).replace('"S"', raw)
             with self.assertRaises(mtarchive.NoValidEntry, msg=raw):

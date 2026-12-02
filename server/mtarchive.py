@@ -102,9 +102,18 @@ BINDINGS_MAX_BYTES = 1 << 20
 LIST_MAX_BYTES = 4 << 20
 _NAME = re.compile(r"^6-([0-9]+)-([0-9]+)\.pmtiles\Z")     # (\Z, not $: no trailing line break; ASCII digits)
 _MD5 = re.compile(r"^[0-9a-f]{32}\Z")
-# An ETag the client can send as If-Match (Codex r205l P2-2): 1 to 128 visible ASCII characters (RFC 9110's
-# entity-tag characters), so no line break, no control character, no space, nothing the HTTP client refuses
-_ETAG = re.compile(r"^[!-~]{1,128}\Z")
+# An ETag a copy can be bound by (Codex r205l P2-2, r205m P2-1): exactly one strong entity-tag, RFC 9110's
+# DQUOTE *etagc DQUOTE (etagc: %x21 / %x23-7E, visible ASCII but the double quote; obs-text left out), 128 characters
+# at most: no line break, no control character, no space, nothing the HTTP client refuses. Not a weak tag (W/"x":
+# If-Match compares strongly, so it never matches, every read a 412), not a bare token, not "*" (it passes any copy's
+# If-Match, then the answer's ETag never equals it), not a list ("a", "b"). A binding entry none of whose mirrors has
+# one is left out (all of them: NoValidEntry, the older copy kept)
+_ETAG = re.compile(r'^"[!#-~]{0,126}"\Z')
+
+
+def strong_etag(t):
+    """Is t one strong ETag a copy can be bound by (_ETAG)? Pure."""
+    return isinstance(t, str) and _ETAG.match(t) is not None
 
 
 def _count(v):
@@ -148,7 +157,7 @@ def bindings_of(body):
             continue
         if not _NAME.match(str(name)) or not _MD5.match(md5) or not isinstance(mirrors, dict):
             continue
-        m = {h: t for h, t in mirrors.items() if h in HOSTS and isinstance(t, str) and _ETAG.match(t)}
+        m = {h: t for h, t in mirrors.items() if h in HOSTS and strong_etag(t)}
         if m:
             out[str(name)] = {"md5": md5, "size": size, "mirrors": m}
     if doc["archives"] and not out:
@@ -505,8 +514,8 @@ def _meta_file(folder, name, size):
     another shape ("bad" not a list of strings, "etag" not a dict of strings: Codex r205g #4, a record of the right
     size missing "bad" passed readable() and then raised KeyError in Region.__init__; one rule for both now)."""
     try:
-        with open(os.path.join(folder, "meta.json"), encoding="utf-8") as f:
-            m = json.load(f)
+        with open(os.path.join(folder, "meta.json"), "rb") as f:
+            m = _loads(f.read())    # (a nesting too deep a ValueError too: no RecursionError past readable's handler)
         if (isinstance(m, dict) and m.get("size") == size
                 and isinstance(m.get("bad"), list) and all(isinstance(b, str) for b in m["bad"])
                 and isinstance(m.get("etag"), dict)

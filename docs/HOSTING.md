@@ -293,9 +293,9 @@ decision blocks (see below).
   and its place choice rests on them, so a bound start can stay pinned. To withdraw the archives, publish an empty
   binding (`{"format": 1, "archives": {}}`), never delete the file: the empty one replaces the older copy at each
   player's next refresh of it (once their copy is a day old).
-  Only an empty `archives` withdraws: a nonempty one none of whose entries is valid (every mirror unsupported or its ETag no visible-ASCII tag, a bad
+  Only an empty `archives` withdraws: a nonempty one none of whose entries is valid (every mirror unsupported or its ETag not exactly one strong tag `"..."`: no weak `W/"x"`, bare token or `*`; a bad
   MD5, a size that is no positive JSON integer such as `1e999`; `mtarchive.NoValidEntry`) is a failed refresh, logged once as a warning, the older copy kept and never
-  replaced (with none, the start is unknown: pinned). **Size caps (r205k):** the binding is read to 1 MiB at most
+  replaced (with none, the start is unknown: pinned). The file list's zoom-6 entries likewise: a `max_zoom` that is no JSON integer in 0-30 (`1e999`, `16.0`, `"16"`) or a tile name out of range makes the whole list a failed read (`dem.check_coverage_items`: the live list, then the older copy). **Size caps (r205k):** the binding is read to 1 MiB at most
   (`mtarchive.BINDINGS_MAX_BYTES`; 3.4 KB holds 18 archives) and the file list to 4 MiB (`LIST_MAX_BYTES`, ~26x the
   0.0.13 list's 162 KB): a larger answer, `BNGE_MT_BINDINGS` file, copy on disk or run snapshot is a failed read
   (stale-if-error, never a withdrawal, never saved). A list refused for its size leaves that release with no

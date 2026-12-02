@@ -1020,6 +1020,29 @@ class StartPlaceTest(unittest.TestCase):
         self.assertFalse(ep, "the older list: no archive listed under the start")
         self.assertEqual(lp.read_bytes(), _list(["6-20-20.pmtiles"]))
 
+    def test_malformed_list_zoom_is_a_failed_refresh_and_the_snapshot_published(self):
+        """Codex r205m P2-2: a refreshed file list whose zoom the native coverage parser cannot take (max_zoom 1e999:
+        int(inf), OverflowError) is a failed read like any malformed one: the CDN -> live fallback, then the older
+        list kept and not replaced, the start's choice made from it and its snapshot published to the workers (no
+        exception out of the start: its outer handler had chosen pinned with the saved snapshot never published)."""
+        lp = Path(self.root, "mapterhorn", demmod.release_dir(demmod.pinned_release()), "download_urls.json")
+        good = json.loads(_list(self.NAMES))
+        for raw in ("1e999", "-1e999", "16.0", "7.5", '"16"', "true", "null", "[]", "31", "-1", "1" + "0" * 30):
+            body = json.dumps(dict(good, items=[dict(good["items"][0], max_zoom="Z")] + good["items"][1:]))
+            body = body.replace('"Z"', raw).encode()
+            with self.assertRaises(ValueError, msg=raw):
+                demmod.read_file_list(body, demmod.pinned_release())
+            self.disk(["6-20-20.pmtiles"], listed=["6-20-20.pmtiles"])
+            old = lp.read_bytes()
+            t = lp.stat().st_mtime - demmod.COVERAGE_MAX_AGE_S - 60.0
+            os.utime(lp, (t, t))
+            (ep, _why), calls, env = self.snap_decide(body)
+            self.assertEqual(len(calls), 2, raw)        # (the CDN's list, then Mapterhorn's: both malformed)
+            self.assertFalse(ep, "the older list: no archive listed under the start")
+            self.assertEqual(lp.read_bytes(), old, "never saved")
+            self.assertEqual(Path(env[mtarchive.START_LIST_ENV]).read_bytes(), old, "the older list published")
+            mtarchive.stop_keeper()
+
     def test_file_list_refused_for_its_size_is_warned_once(self):
         """Codex r205l P2-1: a file list refused for its size, with no older copy, leaves the session without regional
         archives: the start says so in one warning naming the size (not again from the unbound-place question), and
@@ -1086,7 +1109,10 @@ class StartPlaceTest(unittest.TestCase):
                # (Codex r205l P2-2: an ETag with a line break or a control character, a size of 1e999)
                {"6-34-22.pmtiles": dict(entry, mirrors={mtarchive.HOSTS[0]: '"tag"\r\nX-Evil: 1'})},
                {"6-34-22.pmtiles": dict(entry, mirrors={mtarchive.HOSTS[0]: '"t\x01ag"'})},
-               {"6-34-22.pmtiles": dict(entry, size="SIZE")}]
+               {"6-34-22.pmtiles": dict(entry, size="SIZE")},
+               # (Codex r205m P2-1: no strong ETag on any mirror: weak, a bare token, "*")
+               {"6-34-22.pmtiles": dict(entry, mirrors={mtarchive.HOSTS[0]: 'W/"tag"', mtarchive.HOSTS[1]: "*"})},
+               {"6-34-22.pmtiles": dict(entry, mirrors={mtarchive.HOSTS[0]: "tag"})}]
         for archives in bad:
             body = json.dumps({"format": 1, "archives": archives}).replace('"SIZE"', "1e999").encode()
             with self.assertRaises(mtarchive.NoValidEntry):

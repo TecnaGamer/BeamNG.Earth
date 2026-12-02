@@ -46,6 +46,16 @@ class HashTest(unittest.TestCase):
         self.assertEqual(sorted((c[1], c[2]) for c in f.calls),
                          [(a, min(len(data), a + 999)) for a in range(0, len(data), 999)])
 
+    def test_no_strong_etag_not_pinned(self):
+        """Codex r205m P2-1: a copy answering with no strong ETag (weak, a bare token, "*", none) is never bound: the
+        client would leave it out (mtarchive.strong_etag)."""
+        data = os.urandom(3000)
+        for tag in ('W/"e-3"', "e-3", "*", ""):
+            f = FakeCopies({SRC: (data, tag)})
+            with mock.patch.object(bmb, "_get", f.get), self.assertRaises(bmb.Changed, msg=tag):
+                bmb.hash_copy(f"https://{SRC}/x/6-1-2.pmtiles", len(data), chunk=999, ahead=4)
+            self.assertEqual(len(f.calls), 1, "nothing read past the first range")
+
     def _run(self, copies, items, args):
         with tempfile.TemporaryDirectory() as d:
             lst = os.path.join(d, "urls.json")
