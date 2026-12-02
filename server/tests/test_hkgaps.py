@@ -1050,6 +1050,43 @@ class ChainAcrossCellsTest(unittest.TestCase):
         self.assertIn((str(self.north), "hk"), self.asked)
         self.assertNotIn(str(self.side), {k for k, _s in self.asked})
 
+    def on_disk(self):
+        import shutil
+        import tempfile
+        old, d = (revisit.CACHE_DIR, revisit.ON), tempfile.mkdtemp()
+        revisit.CACHE_DIR, revisit.ON = d, True
+
+        def done():
+            revisit.CACHE_DIR, revisit.ON = old
+            shutil.rmtree(d, True)
+        self.addCleanup(done)
+
+    def owners(self, neighbours):
+        south = self.layer(KEY, ["p2", "r0"])
+        south.__dict__["_bnge_neighbours"] = neighbours
+        return roadz.hk_chain_owners(south)
+
+    def test_the_next_process_reads_the_owners_from_disk(self):
+        self.on_disk()
+        north, side = self.layer(self.north, ["b0", "p1", "p2"]), self.layer(self.side, ["r0"])
+        self.assertEqual(self.owners(lambda want=None: [north, side]), {self.north})
+        roadz._HK_MEMO.clear()
+
+        def unread(want=None):
+            raise OSError("not read")
+        self.assertEqual(self.owners(unread), {self.north}, "from disk, the neighbours not read")
+
+    def test_owners_made_with_a_stand_in_neighbour_are_not_kept(self):
+        self.on_disk()
+        north, side = self.layer(self.north, ["b0", "p1", "p2"]), self.layer(self.side, ["r0"])
+        north.__dict__["_bnge_fallback"] = 0.0
+        self.assertEqual(self.owners(lambda want=None: [north, side]), {self.north})
+        roadz._HK_MEMO.clear()
+
+        def unread(want=None):
+            raise OSError("not read")
+        self.assertIn(self.side, self.owners(unread), "made again: every neighbour, none read")
+
     def test_owners_made_while_the_neighbours_could_not_be_read_are_not_kept(self):
         def unread(want=None):
             raise OSError("no answer")

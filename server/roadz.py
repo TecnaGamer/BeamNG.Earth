@@ -501,11 +501,13 @@ _HK_MEMO_LOCK = threading.Lock()
 # (2026-12-01). Not roads._cell_memo: that shares nothing of a layer on the lidar rule, and these do not read the lidar.
 _HK_MEMO = OrderedDict()
 HK_MEMO_KEPT = 1024         # entries (a few road ids or cell names each)
+HK_CHAIN_FORMAT = 1         # hk_chain_owners' cells on disk (roads._facts_store): bump when what they are made of changes
 
 
-def _hk_kept(feats, name, make):
-    """make() of roads layer feats, kept on it and in _HK_MEMO by its cell (a stand-in's not: _bnge_fallback). make
-    returns (value, whole): one made short (not whole) is kept nowhere."""
+def _hk_kept(feats, name, make, store=None):
+    """make() of roads layer feats, kept on it and in _HK_MEMO by its cell (a stand-in's not: _bnge_fallback), and
+    handed to store. make returns (value, whole): one made short (not whole, or this thread faulted while it ran) is
+    kept nowhere."""
     st = feats.__dict__
     got = st.get(name)
     if got is not None:
@@ -520,14 +522,18 @@ def _hk_kept(feats, name, make):
         if got is not None:
             st[name] = got
             return got
+    import revisit
+    f0 = revisit.thread_faults()
     got, whole = make()
-    if whole:
+    if whole and revisit.thread_faults() == f0:
         st[name] = got
         if mk is not None:
             with _HK_MEMO_LOCK:
                 _HK_MEMO[mk] = got
                 while len(_HK_MEMO) > HK_MEMO_KEPT:
                     _HK_MEMO.popitem(last=False)
+            if store is not None:
+                store(got)
     return got
 
 
@@ -548,8 +554,10 @@ def hk_chain_owners(feats):
     on a road whose level ranges are made in feats' cell (its home cell, roads.HOME_RANGES_ON; every road of feats
     without): a stretch going on from a deck there over pieces in a row (_hk_rounds) may end on a piece at home here,
     where no bridge and no candidate leads to that cell (review of PR 1449). By _hk_reach, from the layers at hand (a
-    cell without one has no roads to reach); every one when they could not be read (not kept). Kept by the cell
-    (_hk_kept)."""
+    cell without one has no roads to reach); every one when they could not be read (not kept, nor any made with a
+    stand-in's). Kept by the cell (_hk_kept) and on disk with its facts (roads._facts_store, HK_CHAIN_FORMAT): the
+    next visit's process has them without making its neighbours' reach (12 to 48 thread-s of each first warm plan of
+    four places, 2026-12-02)."""
     import roads
     me = feats.__dict__.get("_bnge_cell")
     hook = feats.__dict__.get("_bnge_neighbours")
@@ -560,7 +568,17 @@ def hk_chain_owners(feats):
     except (TypeError, ValueError):     # (not a z/x/y cell: a test's name)
         return set()
 
+    loaded = []
+
     def make():
+        kept = roads._facts_load(feats, "hkchain", HK_CHAIN_FORMAT)
+        try:
+            if isinstance(kept, list):
+                got = frozenset(mapcells.CellKey(*(int(v) for v in str(n).split("/"))) for n in kept)
+                loaded.append(True)
+                return got, True
+        except (TypeError, ValueError):
+            pass
         ids = feats.ids.tolist()
         mine = ({fid for fid, home in zip(ids, roads._home_cells(feats)) if home == me[0]} if roads.HOME_RANGES_ON
                 else set(ids))
@@ -572,13 +590,19 @@ def hk_chain_owners(feats):
         except Exception as e:          # (asked: gap_answers' rule and fault while one is not in)
             log.debug("hk chain owners of %s: %s: %s", me[0], type(e).__name__, e)
             return frozenset(want.values()), False
-        out = set()
+        out, whole = set(), True
         for f in layers:
             name = (f.__dict__.get("_bnge_cell") or (None,))[0] if f is not None else None
-            if name in want and _hk_reach(f, want[name]) & mine:
-                out.add(want[name])
-        return frozenset(out), True
-    return _hk_kept(feats, "_hk_chain_owners", make)
+            if name in want:
+                whole = whole and "_bnge_fallback" not in f.__dict__
+                if _hk_reach(f, want[name]) & mine:
+                    out.add(want[name])
+        return frozenset(out), whole
+
+    def store(got):
+        if not loaded:
+            roads._facts_store(feats, "hkchain", HK_CHAIN_FORMAT, sorted(str(k) for k in got))
+    return _hk_kept(feats, "_hk_chain_owners", make, store)
 
 
 def _hk_rounds(feats, cands, covered, answer):
