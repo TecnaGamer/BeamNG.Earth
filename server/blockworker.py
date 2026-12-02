@@ -3038,6 +3038,11 @@ def _map_chunks(src, dst, chunks):
             if ov is not None:
                 o = np.asarray(ov, np.float64)
                 out[k][f"ov{e}"] = geotiles.world_map(src, dst, np.c_[o[:, :2], np.zeros(len(o))])[:, :2].tolist()
+    # (the rooms of the tubes a tube joins, roads.tube_joins: their lines mapped as its nodes are)
+    for k, c in enumerate(chunks):
+        if c.get("rooms"):
+            out[k]["rooms"] = [{**r, "n": geotiles.world_map(src, dst, np.asarray(r["n"], np.float64)).tolist()}
+                               for r in c["rooms"]]
     # (road revamp v2 P2b, BNE_ROADSHAPE=sheet: an exit's union's outer edge mapped as the nodes are)
     for k, c in enumerate(chunks):
         if c.get("sx"):
