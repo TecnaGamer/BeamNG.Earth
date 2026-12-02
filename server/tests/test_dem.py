@@ -69,7 +69,7 @@ class FakeFetcher:
     def __init__(self, allow=1000):
         self.calls, self.allow = [], allow
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import netfetch
         if url.endswith("/download_urls.json"):      # (no file list here: every tile asked)
             raise netfetch.HostUnavailable("no coverage list in this test")
@@ -95,7 +95,7 @@ class TerrariumFetcher:
     def __init__(self, mapterhorn_fails=False):
         self.calls, self.mapterhorn_fails = [], mapterhorn_fails
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import io
         import netfetch
         from PIL import Image
@@ -157,7 +157,7 @@ class MirrorTest(unittest.TestCase):
 class LidarDepthFetcher(TerrariumFetcher):
     """Mapterhorn with lidar to z14 (height = 100 + zoom, the whole tile) and nothing at z15 (404)."""
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import io
         import netfetch
         from PIL import Image
@@ -201,11 +201,55 @@ class CoverageTest(unittest.TestCase):
     def test_index(self):
         self.assertEqual(demmod.coverage_index(self.DOC), {(10, 22): 16, (11, 22): 13})
 
+    def test_malformed_z6_entry_is_a_bad_list(self):
+        """Codex r205m P2-2: a z6 entry the native parser would misread (a zoom no JSON integer in range: 1e999 its
+        int(inf) OverflowError, a float or a string truncated or parsed, a tile out of z6's range) makes the list
+        malformed (ValueError, checked before any conversion: the normal fallback); an entry without max_zoom is left
+        out as before, a name the parser does not key (planet, 4 parts) is not looked at."""
+        import json
+        it = self.DOC["items"][1]
+        for raw in ("1e999", "-1e999", "Infinity", "NaN", "16.0", "7.5", '"16"', "true", "null", "[]", "{}", "31",
+                    "-1", "1" + "0" * 30):
+            body = json.dumps(dict(self.DOC, items=[dict(it, max_zoom="Z")])).replace('"Z"', raw)
+            with self.assertRaises(ValueError, msg=raw):
+                demmod.read_file_list(body.encode(), demmod.MT_RELEASE)
+        for name in ("6-a-22.pmtiles", "6-64-22.pmtiles", "6-10-99999999999.pmtiles", "6-1_0-22.pmtiles",
+                     "6-\u0661-22.pmtiles", "6- 10-22.pmtiles", "6--22.pmtiles", "6-000000010-22.pmtiles"):
+            body = json.dumps(dict(self.DOC, items=[dict(it, name="N")])).replace('"N"', f'"{name}"')
+            with self.assertRaises(ValueError, msg=name):
+                demmod.read_file_list(body.encode(), demmod.MT_RELEASE)
+        ok = [{"name": "planet.pmtiles", "max_zoom": "x"}, {"name": "6-1-2-3.pmtiles", "max_zoom": 1e300},
+              {"name": "6-12-22.pmtiles"}, {"name": "6-010-22.pmtiles", "max_zoom": 30}, it]
+        self.assertEqual(demmod.coverage_index({"items": ok}), {(10, 22): 16})
+        self.assertEqual(demmod.coverage_index({"items": [dict(it, max_zoom=0), dict(it, name="6-63-0.pmtiles")]}),
+                         {(10, 22): 0, (63, 0): 16})
+
+    def test_malformed_pinned_list_falls_back_to_the_live_list(self):
+        """Codex r205m P2-2: the CDN's list with a max_zoom of 1e999 is unusable (one warning), the live list read."""
+        import json
+        import netfetch
+        bad = json.dumps(self.DOC).replace('"max_zoom": 16', '"max_zoom": 1e999').encode()
+        good = json.dumps(self.DOC).encode()
+
+        class F:
+            calls = []
+
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
+                self.calls.append(url)
+
+                class R:
+                    body = bad if url == PINNED_LIST else good
+                return R()
+        with netfetch.stale_ok():
+            body, _doc, idx = demmod.fetch_file_list(F(), demmod.MT_RELEASE, None)
+        self.assertEqual((body, idx), (good, {(10, 22): 16, (11, 22): 13}))
+        self.assertEqual(F.calls, [PINNED_LIST, demmod.COVERAGE_URL])
+
     def test_unlisted_tiles_are_not_asked(self):
         import json
 
         class Fetcher(LidarDepthFetcher):
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 if url.endswith("/download_urls.json"):
                     self.calls.append(url)
 
@@ -234,13 +278,51 @@ class CoverageTest(unittest.TestCase):
             demmod._coverage.update(saved)
 
 
+    def test_oversized_list_is_never_read_nor_saved(self):
+        """Codex r205k P2-1: a file list past mtarchive.LIST_MAX_BYTES, on disk or from either host, is no list (a
+        failed read; the older copy on disk kept and not replaced)."""
+        import json
+        import netfetch
+        big = json.dumps(self.DOC).encode() + b" " * demmod.mtarchive.LIST_MAX_BYTES
+
+        class Big(LidarDepthFetcher):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
+                if url.endswith("/download_urls.json"):
+                    self.calls.append(url)
+                    if max_bytes is not None and len(big) > max_bytes:
+                        raise netfetch.TooLarge(f"{url}: body past {max_bytes} bytes", url, "host")
+
+                    class R:
+                        body = big
+                    return R()
+                return super().get(url, kind=kind, headers=headers)
+        with netfetch.stale_ok(), self.assertRaises(netfetch.TooLarge):
+            demmod.fetch_file_list(Big(), demmod.MT_RELEASE, None)
+        saved = dict(demmod._coverage)
+        try:
+            with tempfile.TemporaryDirectory() as d:
+                path = os.path.join(d, "mapterhorn", demmod.MT_RELEASE, "download_urls.json")
+                os.makedirs(os.path.dirname(path))
+                with open(path, "wb") as fh:
+                    fh.write(big)                       # (fresh, valid but for its size)
+                demmod._coverage.clear()
+                demmod._coverage.update(index=None, at=-1e18, failed=False, lock=saved["lock"])
+                f = Big()
+                self.assertIsNone(demmod.Dem(d, fetcher=f)._coverage(), "neither the copy nor an answer")
+                self.assertEqual(f.calls, [PINNED_LIST, demmod.COVERAGE_URL])
+                with open(path, "rb") as fh:
+                    self.assertEqual(fh.read(), big, "nothing saved over it")
+        finally:
+            demmod._coverage.clear()
+            demmod._coverage.update(saved)
+
     def test_stale_list_kept_when_refresh_fails(self):
         """A list on disk older than COVERAGE_MAX_AGE_S is still used when the refresh fails (offline, the host down, a
         frozen test cache): plans don't change with whether one download worked."""
         import json
 
         class Down(LidarDepthFetcher):
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 if url.endswith("/download_urls.json"):
                     self.calls.append(url)
                     raise OSError("offline")
@@ -278,7 +360,7 @@ class CoverageTest(unittest.TestCase):
         class Site(LidarDepthFetcher):
             answer = netfetch.Offline
 
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 if url.endswith("/download_urls.json"):
                     self.calls.append(url)
                     a = self.answer
@@ -359,7 +441,7 @@ class CoverageTest(unittest.TestCase):
                 self.assertFalse(reader._listed(14, 0, 0))
                 self.assertEqual(reader._archive_items()[(10, 22)]["md5"], item["md5sum"])
             self.assertTrue(build.complete)
-            fetcher.get.assert_called_once_with(PINNED_LIST, kind="demand")
+            fetcher.get.assert_called_once_with(PINNED_LIST, kind="demand", max_bytes=demmod.mtarchive.LIST_MAX_BYTES)
 
             # A fresh release snapshot serves both hot callers even while a refresh holds the lock.
             lock = mock.MagicMock()
@@ -393,7 +475,8 @@ class CoverageTest(unittest.TestCase):
                     self.assertTrue(reader.coarse_at(0, 0))
                 self.assertTrue(build.complete)
                 self.assertEqual(fetcher.get.call_args_list,
-                                 [mock.call(url, kind="demand") for url in (PINNED_LIST, demmod.COVERAGE_URL)])
+                                 [mock.call(url, kind="demand", max_bytes=demmod.mtarchive.LIST_MAX_BYTES)
+                                  for url in (PINNED_LIST, demmod.COVERAGE_URL)])
                 self.assertEqual(Path(reader._src_dir(demmod.MAPTERHORN), "download_urls.json").read_bytes(), good)
 
     def test_list_from_another_release_cannot_supply_archives_or_depths(self):
@@ -556,7 +639,7 @@ class NoWriteTest(unittest.TestCase):
         import netfetch
 
         class F(TerrariumFetcher):
-            def get(self, url, *, kind="demand", headers=None):
+            def get(self, url, *, kind="demand", headers=None, max_bytes=None):
                 if "/9/" in url:
                     self.calls.append(url)
                     raise netfetch.NotFound(url)
@@ -602,7 +685,7 @@ class PackFetcher(TerrariumFetcher):
         import netfetch
         return netfetch.miss_alive(path, None)
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import netfetch
         import tilepack
         if "/dem/mapterhorn/" not in url:
@@ -726,7 +809,7 @@ class TileSetFetcher:
         self.calls = []
         self.lock = threading.Lock()
 
-    def get(self, url, *, kind="demand", headers=None):
+    def get(self, url, *, kind="demand", headers=None, max_bytes=None):
         import io
         import netfetch
         from PIL import Image
