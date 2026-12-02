@@ -90,16 +90,18 @@ class BoostTest(unittest.TestCase):
     @unittest.skipUnless(hasattr(os, "sched_getaffinity"), "Linux")
     def test_pin_tree_keeps_this_process(self):
         cpus = os.sched_getaffinity(0)
-        self.assertGreaterEqual(cpupin.pin_tree(cpus), 1)
+        self.assertIn(cpupin.pin_tree(cpus).main, ("ok", "hand"))     # (hand: this run under a taskset of its own)
         self.assertEqual(os.sched_getaffinity(0), cpus)
+        cpupin._OWN.clear()
 
     def test_pin_tree_windows_active_children(self):
         with mock.patch.object(cpupin, "WIN", True), \
                 mock.patch.object(cpupin, "_win_set", return_value=1), \
                 mock.patch.object(cpupin, "_win_processes") as mock_snap:
-            n = cpupin.pin_tree({0, 1})
-            self.assertGreaterEqual(n, 1)
+            r = cpupin.pin_tree({0, 1})
+            self.assertGreaterEqual(r.n, 1)
             mock_snap.assert_not_called()
+        cpupin._OWN.clear()
 
 
 class WindowsSplitTest(unittest.TestCase):
@@ -792,23 +794,31 @@ class PlanInvariantTest(unittest.TestCase):
 
 
 class HandSetAffinityTest(unittest.TestCase):
-    """tq256: a CPU set the player gave the game or the server by hand (Task Manager, Process Lasso, taskset) is no
-    longer undone at the next teleport, catch-up or hello; the boosts still switch the server's own sets."""
+    """tq256/tq257 (I2): a CPU set the player gave the game or the server by hand (Task Manager, Process Lasso, taskset)
+    is never replaced; cpupin replaces only a set it confirmed on that very target last (or what the kernel made of it),
+    or, before any write, the target's unrestricted / start set; the record (_OWN) changes only from confirmed writes;
+    the callers read the result (Applied), not what they asked."""
     ME, WORKER, GAME = os.getpid(), 990001, 990002
     ALL = frozenset(range(16))
     SERVER, GAME_CPUS = {6, 7, 14, 15}, {0, 1, 2, 3, 4, 5, 8, 9, 10, 11, 12, 13}
+    BOOST = frozenset(SERVER | {3, 4, 5, 11, 12, 13})       # (cpupin.boosted's half of the game's cores)
 
     def setUp(self):
         self.aff = {self.ME: self.ALL, self.WORKER: self.ALL, self.GAME: self.ALL}
         self.games = [self.GAME]
+        self.kids = [self.WORKER]
         self.logged = []
         self.unres = self.ALL
         self.threads = {}                           # pid: its thread ids (default: one, the pid)
         self.calls = []                             # the thread ids set, in order
         self.idents = {}                            # pid: its start time (default 1)
+        self.ident_calls = []                       # the pids _ident was asked for
         self.fail = set()                           # thread ids whose sched_setaffinity fails
+        self.unreadable = set()                     # thread ids whose sched_getaffinity fails (not ESRCH)
 
         def getaff(pid):
+            if pid in self.unreadable:
+                raise PermissionError("not allowed")
             if pid not in self.aff:
                 raise OSError("no such process")
             return set(self.aff[pid])
@@ -825,8 +835,12 @@ class HandSetAffinityTest(unittest.TestCase):
             pid = int(path.split("/")[2])           # (/proc/<pid>/task: one thread, the pid, unless self.threads)
             return [str(t) for t in self.threads.get(pid, [pid])]
 
-        class Kid:
-            pid = self.WORKER
+        def ident(pid=None):
+            self.ident_calls.append(pid)
+            return self.idents.get(pid, 1)
+
+        def kids():
+            return [type("Kid", (), {"pid": pid})() for pid in self.kids]
         import multiprocessing
         for p in (mock.patch.object(cpupin, "WIN", False),
                   mock.patch.object(cpupin.os, "sched_getaffinity", side_effect=getaff, create=True),
@@ -834,72 +848,87 @@ class HandSetAffinityTest(unittest.TestCase):
                   mock.patch.object(cpupin.os, "listdir", side_effect=listdir),
                   mock.patch.object(cpupin, "game_pids", side_effect=lambda: list(self.games)),
                   mock.patch.object(cpupin, "_unrestricted", side_effect=lambda pid=None: self.unres),
-                  mock.patch.object(cpupin, "_ident", side_effect=lambda pid=None: self.idents.get(pid, 1)),
-                  mock.patch.object(multiprocessing, "active_children", return_value=[Kid()]),
+                  mock.patch.object(cpupin, "_ident", side_effect=ident),
+                  mock.patch.object(multiprocessing, "active_children", side_effect=kids),
                   mock.patch.object(cpupin, "LOG", side_effect=lambda *a: self.logged.append(a[0] % a[1:]))):
             p.start()
             self.addCleanup(p.stop)
         self.new_process()
+        self.addCleanup(self.new_process)           # (no test leaves a record for the next module: test_catchup)
 
     def new_process(self, state=None):
         """The module's state as a freshly started server's (the settings page's restart button)."""
-        for d in (cpupin._START, cpupin._LAST, cpupin._HAND, cpupin._IDENT, cpupin._SAVED):
+        for d in (cpupin._START, cpupin._OWN, cpupin._SAID, cpupin._SAVED):
             d.clear()
-        cpupin._LOADED.clear()
-        cpupin._TREE["declined"] = False            # (and no test leaves it set for the next module: test_catchup)
-        self.addCleanup(cpupin._TREE.update, declined=False)
         cpupin.STATE["path"] = state
         self.aff[self.ME] = self.ALL
         self.aff[self.WORKER] = self.ALL
 
+    def owned(self, kind, pid):
+        rec = cpupin._OWN.get((kind, pid))
+        return None if rec is None else {frozenset(s) for s in rec[1]}
+
     def test_boosts_switch_as_before(self):
-        cpupin.pin_self(self.SERVER)
+        r = cpupin.pin_self(self.SERVER)
+        self.assertTrue(r.on)
         self.assertEqual(self.aff[self.ME], self.SERVER)
-        boost = self.SERVER | {3, 4, 5, 11, 12, 13}             # (cpupin.boosted's half of the game's cores)
-        self.assertGreater(cpupin.pin_tree(boost), 0)
-        self.assertEqual((self.aff[self.ME], self.aff[self.WORKER]), (boost, boost))
-        self.assertGreater(cpupin.pin_tree(self.SERVER), 0, "off again")
+        self.assertTrue(cpupin.pin_tree(self.BOOST).on)
+        self.assertEqual((self.aff[self.ME], self.aff[self.WORKER]), (self.BOOST, self.BOOST))
+        self.assertTrue(cpupin.pin_tree(self.SERVER).on, "off again")
         full = self.SERVER | self.GAME_CPUS
-        self.assertGreater(cpupin.pin_tree(full), 0, "full priority loading")
-        self.assertGreater(cpupin.pin_tree(self.SERVER), 0)
+        self.assertTrue(cpupin.pin_tree(full).on, "full priority loading")
+        self.assertTrue(cpupin.pin_tree(self.SERVER).on)
         self.assertEqual(self.aff[self.WORKER], self.SERVER)
         self.assertEqual(self.logged, [])
 
     def test_server_set_by_hand_is_kept(self):
         cpupin.pin_self(self.SERVER)
-        boost = self.SERVER | {3, 4, 5, 11, 12, 13}
-        cpupin.pin_tree(boost)                                  # a teleport's boost on ...
+        cpupin.pin_tree(self.BOOST)                             # a teleport's boost on ...
         self.aff[self.ME] = frozenset({0, 1, 2, 3})             # ... and the player's Task Manager change
-        self.assertEqual(cpupin.pin_tree(self.SERVER), 0, "the boost's end leaves it")
+        r = cpupin.pin_tree(self.SERVER)
+        self.assertEqual((r.main, r.on), ("hand", False), "the boost's end leaves it")
         self.assertEqual(self.aff[self.ME], {0, 1, 2, 3})
         self.assertEqual(self.aff[self.WORKER], {0, 1, 2, 3}, "the workers follow the player's choice, not the lend")
-        self.assertEqual(len(self.logged), 1)
-        self.assertIn("set by hand", self.logged[0])
-        self.aff[self.WORKER] = boost                           # (a worker moved meanwhile: not chased every time)
-        self.assertEqual(cpupin.pin_tree(boost), 0)
-        self.assertEqual(self.aff[self.WORKER], boost)
-        self.assertEqual(len(self.logged), 1, "said once")
-        self.assertEqual(cpupin.hand_set("server"), {0, 1, 2, 3})
+        said = [x for x in self.logged if f"server {self.ME}'s" in x]
+        self.assertEqual(len(said), 1)
+        self.assertIn("set by hand", said[0])
+        self.aff[self.WORKER] = self.BOOST                      # (a worker moved meanwhile: not chased every time)
+        self.assertEqual(cpupin.pin_tree(self.BOOST).main, "hand")
+        self.assertEqual(self.aff[self.WORKER], self.BOOST)
+        self.assertEqual(len([x for x in self.logged if f"server {self.ME}'s" in x]), 1, "said once")
+        self.assertEqual(self.owned("server", self.ME), {self.BOOST}, "the record: what was set last, not the hand set")
         self.aff[self.ME] = frozenset(self.SERVER)              # the server's own set, but not the last one set:
-        self.assertEqual(cpupin.pin_tree(boost), 0)             # still the player's (only the last set is ours)
+        self.assertEqual(cpupin.pin_tree(self.BOOST).main, "hand")      # still the player's
         self.aff[self.ME] = self.ALL                            # every CPU again by hand: still the player's (r256a:
-        self.assertEqual(cpupin.pin_tree(boost), 0)             # only what this module set last is its own)
+        self.assertEqual(cpupin.pin_tree(self.BOOST).main, "hand")      # only what this module set last is its own)
         self.assertEqual(self.aff[self.ME], self.ALL)
-        self.aff[self.ME] = frozenset(boost)                    # back on the very set it set last: its own again
-        self.assertGreater(cpupin.pin_tree(self.SERVER), 0)
+        self.aff[self.ME] = frozenset(self.BOOST)               # back on the very set it set last: its own again
+        self.assertTrue(cpupin.pin_tree(self.SERVER).on)
         self.assertEqual(self.aff[self.ME], self.SERVER)
-        self.assertIsNone(cpupin.hand_set("server"))
+        self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER)})
 
     def test_a_cpu_taken_away_is_not_a_hand_set(self):
         # r256a P2: a CPU going offline (or a cpuset shrinking) under the boost's set is no player's choice
         cpupin.pin_self(self.SERVER)
-        boost = self.SERVER | {3, 4, 5, 11, 12, 13}
-        cpupin.pin_tree(boost)
+        cpupin.pin_tree(self.BOOST)
         self.unres = self.ALL - {13}
-        self.aff[self.ME] = frozenset(boost - {13})
-        self.assertGreater(cpupin.pin_tree(self.SERVER), 0)
+        self.aff[self.ME] = frozenset(self.BOOST - {13})
+        self.assertTrue(cpupin.pin_tree(self.SERVER).on)
         self.assertEqual(self.aff[self.ME], self.SERVER)
         self.assertEqual(self.logged, [])
+
+    def test_a_disjoint_cpuset_is_not_a_hand_set(self):
+        # r256b P1: the cgroup's cpuset moved off every CPU of the set: the kernel gives the thread the whole new cpuset
+        cpupin.pin_self(self.SERVER)
+        self.unres = frozenset({0, 1, 2, 3})
+        self.aff[self.ME] = self.unres
+        self.calls.clear()
+        self.assertEqual(cpupin.pin_tree({2, 3}).main, "ok")
+        self.assertEqual(self.calls[0], self.ME)
+        self.assertEqual(self.logged, [])
+        # a set the player made inside the new cpuset is still the player's
+        self.aff[self.ME] = frozenset({0, 1})
+        self.assertEqual(cpupin.pin_tree({3}).main, "hand")
 
     def test_a_hand_set_server_set_goes_to_the_workers_only(self):
         # r256a P2: the server's own threads keep what the player gave them; only the managed workers get it
@@ -909,20 +938,31 @@ class HandSetAffinityTest(unittest.TestCase):
         cpupin.pin_tree(self.SERVER | {5, 13})
         self.aff[self.ME] = frozenset({0, 1, 2, 3})             # (taskset -p: the main thread only)
         self.calls.clear()
-        self.assertEqual(cpupin.pin_tree(self.SERVER), 0)
+        self.assertEqual(cpupin.pin_tree(self.SERVER).main, "hand")
         self.assertEqual(self.calls, [self.WORKER])
         self.assertEqual(self.aff[990010], self.SERVER | {5, 13}, "the server's other thread left as it was")
+
+    def test_the_main_thread_decides_whatever_its_number(self):
+        # (thread ids are not ordered: the main thread is read first even when another's id is lower)
+        self.threads[self.GAME] = [5, self.GAME]
+        self.aff[5] = self.ALL
+        self.aff[self.GAME] = frozenset({0, 1})                 # the player's
+        self.calls.clear()
+        r = cpupin.pin_game(self.GAME_CPUS)
+        self.assertEqual((r.n, r.hand), (0, 1))
+        self.assertEqual(self.calls, [])
 
     def test_a_game_thread_pinned_on_its_own_is_left(self):
         # r256a P2 (Linux): a game thread with a set of its own (neither ours nor every CPU) is not replaced
         self.threads[self.GAME] = [self.GAME, 990020, 990021]
         self.aff[990020], self.aff[990021] = self.ALL, frozenset({0})
         cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 2)
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 2)
         self.assertEqual((self.aff[self.GAME], self.aff[990020], self.aff[990021]),
                          (self.GAME_CPUS, self.GAME_CPUS, {0}))
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 2, "the next set: the same two threads")
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 2, "the next set: the same two threads")
         self.assertEqual(self.aff[990021], {0})
+        self.assertEqual(self.owned("game", self.GAME), {frozenset({0, 1, 8, 9})}, "the player's thread not recorded")
 
     def test_baseline_is_not_the_servers_inherited_set(self):
         # r256a P1: the server started on CPUs 0-7 of 16 (a launcher's mask); the player gave the game 0-11 by hand
@@ -930,13 +970,14 @@ class HandSetAffinityTest(unittest.TestCase):
         self.aff[self.ME] = frozenset(range(8))
         self.aff[self.GAME] = frozenset(range(12))
         cpupin.pin_self({6, 7})
-        self.assertEqual(cpupin.pin_game(set(range(6))), 0)
+        r = cpupin.pin_game(set(range(6)))
+        self.assertEqual((r.n, r.hand, r.on), (0, 1, False))
         self.assertEqual(self.aff[self.GAME], set(range(12)))
-        self.assertEqual(cpupin.hand_set("game"), set(range(12)))
+        self.assertIsNone(self.owned("game", self.GAME))
         # a game that inherited the same launcher mask as the server (a fresh process) is pinned
         self.games = [self.GAME + 1]
         self.aff[self.GAME + 1] = frozenset(range(8))
-        self.assertEqual(cpupin.pin_game(set(range(6))), 1)
+        self.assertEqual(cpupin.pin_game(set(range(6))).n, 1)
         self.assertEqual(self.aff[self.GAME + 1], set(range(6)))
 
     def test_a_rule_reapplying_the_inherited_set_is_the_players(self):
@@ -944,71 +985,157 @@ class HandSetAffinityTest(unittest.TestCase):
         # to pin again: only the set this module set last is its own
         self.aff[self.ME] = frozenset(range(8))
         cpupin.pin_self({6, 7})
-        self.assertGreater(cpupin.pin_tree({4, 5, 6, 7}), 0, "a boost over its own set")
+        self.assertTrue(cpupin.pin_tree({4, 5, 6, 7}).on, "a boost over its own set")
         self.aff[self.ME] = frozenset(range(8))
-        self.assertEqual(cpupin.pin_tree({6, 7}), 0)
+        self.assertEqual(cpupin.pin_tree({6, 7}).main, "hand")
         self.assertEqual(self.aff[self.ME], set(range(8)))
+
+    def test_the_main_thread_refused(self):
+        # r256b P1 (partial write): the main thread's write refused, another's taken: not on; both sets stay ours
+        self.threads[self.ME] = [self.ME, 990010]
+        self.aff[990010] = self.ALL
+        cpupin.pin_self(self.SERVER)
+        self.fail.add(self.ME)
+        r = cpupin.pin_tree(self.BOOST)
+        self.assertEqual((r.main, r.on), ("failed", False))
+        self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.SERVER, self.BOOST))
+        self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER), self.BOOST})
+        self.fail.clear()
+        self.assertTrue(cpupin.pin_tree(self.SERVER).on, "both threads back on the server's set")
+        self.assertEqual((self.aff[self.ME], self.aff[990010]), (self.SERVER, self.SERVER))
+        self.assertEqual(self.owned("server", self.ME), {frozenset(self.SERVER)})
+
+    def test_another_thread_refused_and_the_boost_rolls_back(self):
+        # r256b P1: a squeeze half in force (some threads lent, one not) with nothing recorded to end it
+        self.threads[self.ME] = [self.ME, 990010]
+        self.aff[990010] = self.ALL
+        cpupin.pin_self(self.SERVER)
+        self.fail.add(990010)
+        r = cpupin.boost_tree(self.BOOST, self.SERVER)
+        self.assertEqual((r.main, r.on), ("partial", False))
+        self.assertEqual((self.aff[self.ME], self.aff[990010], self.aff[self.WORKER]),
+                         (self.SERVER, self.SERVER, self.SERVER), "rolled back to the server's own set")
+        self.assertEqual(self.logged, [])
+
+    def test_worker_only_success_is_not_on(self):
+        # r256b P1: the workers lent the game's cores while the server itself refused: never a boost in force
+        cpupin.pin_self(self.SERVER)
+        self.fail.add(self.ME)
+        r = cpupin.boost_tree(self.BOOST, self.SERVER)
+        self.assertFalse(r.on)
+        self.assertGreater(r.n, 0, "(a worker took it before the roll back)")
+        self.assertEqual((self.aff[self.ME], self.aff[self.WORKER]), (self.SERVER, self.SERVER))
+        self.fail.clear()
+        self.fail.add(self.WORKER)                              # and the other way: a worker refused
+        r = cpupin.boost_tree(self.BOOST, self.SERVER)
+        self.assertEqual((r.main, r.on), ("partial", False))
+        self.assertEqual(self.aff[self.ME], self.SERVER)
+
+    def test_a_declined_boost_is_not_rolled_over_the_players_set(self):
+        cpupin.pin_self(self.SERVER)
+        self.aff[self.ME] = frozenset({0, 1, 2, 3})
+        self.calls.clear()
+        r = cpupin.boost_tree(self.BOOST, self.SERVER)
+        self.assertEqual((r.main, r.on), ("hand", False))
+        self.assertEqual(self.aff[self.ME], {0, 1, 2, 3})
+        self.assertEqual(self.calls, [self.WORKER], "the worker given the player's set, once")
+
+    def test_ownership_changes_only_from_confirmed_writes(self):
+        # property: over a run of applies with writes refused at random, the record of a target always equals the
+        # sets its threads hold from this module, and a set the player made (outside every recorded set) is never
+        # replaced
+        import random
+        rng = random.Random(257)
+        tids = [self.GAME, 990030, 990031]
+        self.threads[self.GAME] = tids
+        for t in tids:
+            self.aff[t] = self.ALL
+        cpupin.pin_self(self.SERVER)
+        sets = [frozenset(self.GAME_CPUS), frozenset({0, 1, 8, 9}), frozenset({0, 1, 2, 3, 8, 9, 10, 11})]
+        hand = {}
+        for step in range(300):
+            self.fail = {t for t in tids if rng.random() < 0.3}
+            if rng.random() < 0.1:
+                t = rng.choice(tids[1:])
+                hand[t] = self.aff[t] = frozenset({rng.randrange(16)})     # the player's set on one thread
+            before = dict(self.aff)
+            rec = self.owned("game", self.GAME) or set()
+            target = rng.choice(sets)
+            r = cpupin.pin_game(target)
+            for t in tids:
+                if t in hand:
+                    self.assertEqual(self.aff[t], hand[t], f"step {step}: the player's set replaced")
+                elif self.aff[t] != before[t]:
+                    self.assertTrue(before[t] in rec or before[t] == self.ALL, f"step {step}: replaced a set not ours")
+            held = {self.aff[t] for t in tids if t not in hand}
+            self.assertEqual(self.owned("game", self.GAME), held, f"step {step}")
+            self.assertEqual(r.failed, len([t for t in self.fail if t not in hand and before[t] != target]))
+
+    def test_one_identity_read_per_process_and_apply(self):
+        # r256b P3: _ident read once per thread (101 calls for a game of 100 threads)
+        self.threads[self.GAME] = [self.GAME] + list(range(991000, 991099))
+        for t in self.threads[self.GAME]:
+            self.aff[t] = self.ALL
+        cpupin.pin_self(self.SERVER)
+        self.ident_calls.clear()
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 100)
+        self.assertEqual(self.ident_calls, [self.GAME])
+        self.ident_calls.clear()
+        cpupin.pin_tree(self.BOOST)
+        self.assertEqual(sorted(self.ident_calls), sorted([self.ME, self.WORKER]))
 
     def test_windows_cpu_sets_are_the_players(self):
         # r256a P1: Process Lasso's CPU Sets leave the affinity mask whole; a hard mask over them would win
-        masks = {None: self.ALL, 7: self.ALL, 8: self.ALL}
+        masks = {self.ME: self.ALL, 7: self.ALL, 8: self.ALL, self.WORKER: self.ALL}
         sets = []
+        cpusets = {7}
         with mock.patch.object(cpupin, "WIN", True), \
                 mock.patch.object(cpupin, "_win_get", side_effect=lambda pid: masks.get(pid)), \
-                mock.patch.object(cpupin, "_win_cpu_sets", side_effect=lambda pid: 2 if pid == 7 else 0), \
+                mock.patch.object(cpupin, "_win_cpu_sets", side_effect=lambda pid: 2 if pid in cpusets else 0), \
                 mock.patch.object(cpupin, "_win_set", side_effect=lambda pid, cpus: sets.append((pid, set(cpus))) or 1):
             self.games = [7, 8]
-            cpupin.pin_self(self.SERVER)
-            self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1, "pid 7 has CPU Sets: left; pid 8 pinned")
-            self.assertEqual([pid for pid, _ in sets], [None, 8])
-            self.assertEqual(cpupin.hand_set("game"), self.ALL)
-
-    def test_a_declined_boost_is_not_recorded_as_on(self):
-        # r256a P2: pin_tree declines over a hand-set server set; the boosts' flags, logs and the game's squeeze
-        # (BNGE_FULL_PIN_GAME) followed as if it had been applied
-        cpupin.pin_self(self.SERVER)
-        self.aff[self.ME] = frozenset({0, 1, 2, 3})
-        self.assertEqual(cpupin.pin_tree(self.SERVER | {5, 13}), 0)
-        self.assertTrue(cpupin.tree_declined())
-        import types
-        import earthd
-        games = []
-        for full in (True, False):
-            s = types.SimpleNamespace(boost_on=False, boost_full=False, split_on=False, server_cpus=self.SERVER,
-                                      game_cpus=self.GAME_CPUS, boost_cpus=self.SERVER | {5, 13}, user_dir=None)
-            with self.subTest(full=full), mock.patch.object(earthd, "FULL_PIN_GAME", True), \
-                    mock.patch.object(cpupin, "pin_game", side_effect=lambda cpus: games.append(cpus) or 1), \
-                    mock.patch.object(cpupin, "player_settings", return_value={"teleport_full": full}):
-                earthd.Server.load_boost(s, True, "teleport")
-                self.assertFalse(s.boost_on or s.boost_full)
-                self.assertFalse(earthd.Server.split_boost(s, True, "edge hold"))
-                self.assertFalse(s.split_on)
-        self.assertEqual(games, [], "the game not squeezed")
-        self.aff[self.ME] = frozenset(self.SERVER)              # (back on the set pin_self set: its own again)
-        self.assertGreater(cpupin.pin_tree(self.SERVER), 0)
-        self.assertFalse(cpupin.tree_declined())
+            self.assertTrue(cpupin.pin_self(self.SERVER).on)
+            r = cpupin.pin_game(self.GAME_CPUS)
+            self.assertEqual((r.n, r.hand), (1, 1), "pid 7 has CPU Sets: left; pid 8 pinned")
+            self.assertEqual([pid for pid, _ in sets], [self.ME, 8])
+            self.assertIsNone(self.owned("game", 7))
+            # CPU Sets on a worker: never written; on the server itself: no split (earthd), nothing written
+            cpusets.add(self.WORKER)
+            sets.clear()
+            r = cpupin.pin_tree(self.BOOST)
+            self.assertEqual([pid for pid, _ in sets], [self.ME])
+            self.assertEqual(r.hand, 1)
+            self.new_process()
+            cpusets.add(self.ME)
+            sets.clear()
+            r = cpupin.pin_self(self.SERVER)
+            self.assertEqual((r.main, r.on, sets), ("hand", False, []))
 
     def test_game_set_by_hand_is_kept(self):
         cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1, "a fresh game (every CPU): pinned")
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1, "a fresh game (every CPU): pinned")
         self.assertEqual(self.aff[self.GAME], self.GAME_CPUS)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1, "the next hello: ours, set again")
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 1, "full priority loading's game set")
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1, "and back")
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1, "the next hello: ours, set again")
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 1, "full priority loading's game set")
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1, "and back")
         self.aff[self.GAME] = frozenset({0, 1, 2, 3, 4, 5})      # Process Lasso's rule
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 0)
+        r = cpupin.pin_game(self.GAME_CPUS)
+        self.assertEqual((r.n, r.hand), (0, 1))
         self.assertEqual(self.aff[self.GAME], {0, 1, 2, 3, 4, 5})
-        self.assertEqual(cpupin.hand_set("game"), {0, 1, 2, 3, 4, 5})
+        self.assertEqual(len([x for x in self.logged if "set by hand" in x]), 1)
         self.games = [self.GAME + 1]                            # the game started again: every CPU, pinned
         self.aff[self.GAME + 1] = self.ALL
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1)
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1)
         self.assertEqual(self.aff[self.GAME + 1], self.GAME_CPUS)
 
-    def test_server_restart_keeps_pinning_the_game(self):
+    def state_file(self):
         import tempfile
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        state = os.path.join(tmp.name, "cpupin.json")
+        return os.path.join(tmp.name, "cpupin.json")
+
+    def test_server_restart_keeps_pinning_the_game(self):
+        state = self.state_file()
         self.new_process(state)
         cpupin.pin_self(self.SERVER)
         cpupin.pin_game(self.GAME_CPUS)
@@ -1016,20 +1143,36 @@ class HandSetAffinityTest(unittest.TestCase):
         self.new_process(state)
         server2, game2 = {4, 5, 6, 7, 12, 13, 14, 15}, {0, 1, 2, 3, 8, 9, 10, 11}
         cpupin.pin_self(server2)
-        self.assertEqual(cpupin.pin_game(game2), 1, "the old server's set is not the player's")
+        self.assertEqual(cpupin.pin_game(game2).n, 1, "the old server's set is not the player's")
         self.assertEqual(self.aff[self.GAME], game2)
         # without the file it would read as the player's (and a bad file is no file)
         with open(state, "w") as f:
             f.write('{"game": {"%d": ["x"]}}' % self.GAME)
         self.new_process(state)
         cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 0)
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 0)
 
-    def state_file(self):
-        import tempfile
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        return os.path.join(tmp.name, "cpupin.json")
+    def test_the_file_is_read_before_the_first_write(self):
+        # r256b P1: an empty first scan (the game not found yet) wrote an empty file over the old server's records
+        import json
+        state = self.state_file()
+        self.new_process(state)
+        cpupin.pin_self(self.SERVER)
+        cpupin.pin_game(self.GAME_CPUS)
+        self.new_process(state)
+        cpupin._save_state()                                    # (never before the file was read)
+        self.games = []
+        cpupin.pin_self(self.SERVER)
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
+        with open(state) as f:
+            self.assertIn(str(self.GAME), json.load(f)["game"], "a scan that missed the game keeps its record")
+        self.games = [self.GAME]
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 1)
+        self.idents[self.GAME] = None                           # the game ended: its record goes
+        self.games = []
+        cpupin.pin_game({0, 1, 8, 9})
+        with open(state) as f:
+            self.assertEqual(json.load(f)["game"], {})
 
     def test_a_reused_pid_is_not_the_old_game(self):
         # r256a P2: the restart file keyed by pid alone; a new game with the old one's pid and a hand-set mask equal to
@@ -1042,18 +1185,28 @@ class HandSetAffinityTest(unittest.TestCase):
         self.idents[self.GAME] = 2                              # (another game, the same pid)
         self.aff[self.GAME] = frozenset(self.GAME_CPUS)         # (the player's Process Lasso rule: the same CPUs)
         cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 0)
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
         self.assertEqual(self.aff[self.GAME], self.GAME_CPUS)
+        # and within one server's life: the record of the old process is dropped the moment its start time differs
+        self.new_process()
+        self.idents[self.GAME] = 1
+        self.aff[self.GAME] = self.ALL
+        cpupin.pin_self(self.SERVER)
+        cpupin.pin_game(self.GAME_CPUS)
+        self.idents[self.GAME] = 3
+        self.aff[self.GAME] = frozenset(self.GAME_CPUS)
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
 
     def test_a_failed_write_is_not_ownership(self):
         # r256a P2: pin_game recorded the set even when no thread took it
         cpupin.pin_self(self.SERVER)
         self.fail.add(self.GAME)
-        self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 0)
-        self.assertNotIn(("game", self.GAME), cpupin._LAST)
+        r = cpupin.pin_game(self.GAME_CPUS)
+        self.assertEqual((r.n, r.failed, r.on), (0, 1, False))
+        self.assertEqual(self.owned("game", self.GAME), {self.ALL}, "what it still holds, not what was asked")
         self.fail.clear()
         self.aff[self.GAME] = frozenset(self.GAME_CPUS)         # (now set by someone else: not ours)
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 0)
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 0)
 
     def test_the_file_is_written_only_when_it_changes(self):
         # r256a P2 / the brief: a hello rewrote temp/beamngEarth/cpupin.json every time
@@ -1069,7 +1222,7 @@ class HandSetAffinityTest(unittest.TestCase):
             self.new_process(state)                             # (a restart: the file as it is, not written again)
             cpupin.pin_self(self.SERVER)
             self.aff[self.GAME] = frozenset({0, 1, 8, 9})
-            self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 1)
+            self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 1)
             self.assertEqual(rep.call_count, 2)
         import json
         with open(state) as f:
@@ -1088,17 +1241,17 @@ class HandSetAffinityTest(unittest.TestCase):
         self.aff[self.GAME] = frozenset(self.GAME_CPUS)
         self.aff[self.GAME + 5] = self.ALL
         cpupin.pin_self(self.SERVER)
-        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}), 2)
+        self.assertEqual(cpupin.pin_game({0, 1, 8, 9}).n, 2)
 
     def test_unreadable_affinity_pins_as_before(self):
         cpupin.pin_self(self.SERVER)
         self.aff[self.GAME] = frozenset({0, 1})
-        with mock.patch.object(cpupin, "_affinity", return_value=None):
-            self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1)
+        self.unreadable.add(self.GAME)
+        self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1)
         self.assertEqual(self.aff[self.GAME], self.GAME_CPUS)
 
     def test_windows_rule(self):
-        masks = {None: self.ALL, 7: frozenset({0, 1})}
+        masks = {self.ME: self.ALL, 7: frozenset({0, 1})}
         sets = []
         with mock.patch.object(cpupin, "WIN", True), \
                 mock.patch.object(cpupin, "_win_get", side_effect=lambda pid: masks.get(pid)), \
@@ -1107,9 +1260,8 @@ class HandSetAffinityTest(unittest.TestCase):
             self.games = [7, 8]
             masks[8] = self.ALL
             cpupin.pin_self(self.SERVER)
-            self.assertEqual(cpupin.pin_game(self.GAME_CPUS), 1, "pid 7 hand-set, pid 8 pinned")
+            self.assertEqual(cpupin.pin_game(self.GAME_CPUS).n, 1, "pid 7 hand-set, pid 8 pinned")
             self.assertEqual(sets[-1], (8, self.GAME_CPUS))
-
 
 
 class GamePidsTest(unittest.TestCase):

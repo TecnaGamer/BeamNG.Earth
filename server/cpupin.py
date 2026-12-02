@@ -515,42 +515,37 @@ def apply_player_settings(user_dir, nice, default_nice, environ=None):
     return nice, notes
 
 
-def pin_self(cpus):
-    if cpus:
-        _START["cpus"] = _affinity()      # (what the server inherited: the launcher's, a taskset's or start /affinity's)
-    if cpus and WIN:
-        _win_set(None, cpus)
-    elif cpus and hasattr(os, "sched_setaffinity"):
-        os.sched_setaffinity(0, cpus)
-    if cpus:
-        _remember("server", os.getpid(), cpus)
-
-
-# --- the player's own affinity (tq256: "any way to get the server off of the e-cores without setting the affinity
-# every time?"; a set made in Task Manager or by Process Lasso was undone at the next teleport, catch-up or hello) ----
-# The rule: a process's CPU set is replaced only when it is one this module set on it last (requested, or read back
-# after setting it), or, before this module set any on it, when it is the widest the process may have (_unrestricted:
-# every CPU of its cgroup / of the machine, a process nobody narrowed) or the set the server itself started on (a game
-# the same launcher started with the same mask), or when it cannot be read (as before). Anything else (r256a: also a
-# set that merely holds the server's inherited one, a rule putting the server back on its inherited set, Windows CPU
-# Sets on the process) was set by hand: left alone and said once (LOG). The server's own tree: a hand-set CPU set of its
-# main process is also given once to its worker processes (so a lend in force when the player set it does not stay on
-# them) and the boosts leave it alone from then on. The game's last sets are kept in STATE["path"] (the game's
-# temp/beamngEarth/cpupin.json) across the server's restarts (the settings page's restart button: the game still holds
-# the old server's split, which must not read as the player's).
+# --- what BeamNG.Earth set, and only that (tq256: "any way to get the server off of the e-cores without setting the
+# affinity every time?": a set made in Task Manager or by Process Lasso was undone at the next teleport, catch-up or
+# hello; tq257: one rule, one record, one result for every write) ----------------------------------------------------
+# The rule (_apply): a target's CPU set (a Linux thread's, a Windows process's) is replaced only when it is one this
+# module confirmed on that process at its last write (the set asked for and the set read back after it), or what the
+# kernel makes of one when CPUs go (hotplug, a cpuset that shrank or moved: the set's CPUs still allowed, or every
+# allowed CPU where none is left), or, before any write to the process, the widest set it may have (_unrestricted), the
+# set the server started on (_START: a game the same launcher started), or for a worker process a set its server holds
+# from this module (inherited when it started); or when it cannot be read (as before). Anything else is the player's:
+# left, and said once. Windows CPU Sets on a process (Process Lasso's CPU Sets rules) are the player's whatever its mask
+# says: a hard mask would take their place. Not distinguishable, accepted: the player setting by hand the very set this
+# module set last (read as ours).
+# The record (_OWN): (kind, pid) -> (the process's start time, the sets its threads hold from this module after the
+# last apply: the set asked and the set read back on each thread written or already on it, and on a thread whose write
+# was refused the set it still holds). It changes only from those outcomes, never from what was asked. A pid whose start
+# time differs is another process (a reused pid): its record is dropped. The game's records are kept in STATE["path"]
+# (the game's temp/beamngEarth/cpupin.json) across the server's restarts (the settings page's restart button: the game
+# still holds the old server's split, which must not read as the player's), read once before anything is written there.
+# The result (Applied): what was done, which earthd's startup, boosts and catch-up act on instead of what they asked.
 LOG = None                  # earthd: log.info
 STATE = {"path": None}
 _START = {}                 # "cpus": the server's CPU set before pin_self
-_LAST = {}                  # (kind, pid): {frozenset} this module set on that process last (requested, read back)
-_HAND = {}                  # kind: the hand-set CPU set noticed last
-_IDENT = {}                 # (kind, pid): that process's start time when _LAST's sets were recorded (a reused pid)
-_SAVED = {}                 # "text": STATE["path"]'s content as last read or written (written only when it changes)
-_LOADED = []
+_OWN = {}                   # (kind, pid): (start time, frozenset of frozensets): the record above
+_SAID = {}                  # a key: the hand-set CPU set (or count) said last: the log once per change, no ownership
+_SAVED = {}                 # "text": STATE["path"]'s content as last read or written; "loaded": the path read
 
 
 def _ident(pid=None):
     """Process pid's (None: this one's) start time, an int that tells a reused pid from the process that had it before
-    (Linux: /proc/<pid>/stat's starttime; Windows: GetProcessTimes' creation time); None when it cannot be read."""
+    (Linux: /proc/<pid>/stat's starttime; Windows: GetProcessTimes' creation time); None when it cannot be read (a
+    process gone)."""
     pid = os.getpid() if pid is None else int(pid)
     try:
         if WIN:
@@ -605,63 +600,192 @@ def _unrestricted(pid=None):
         return None
 
 
-def _remember(kind, pid, cpus):
-    """After a successful write: the set requested and the set read back are this module's on that process."""
-    sets = {frozenset(c for c in cpus if not WIN or 0 <= c < 64)}
-    back = _affinity(pid)
-    if back:
-        sets.add(back)
-    _LAST[(kind, pid)] = sets
-    _IDENT[(kind, pid)] = _ident(pid)
+class Applied:
+    """What one pin_self / pin_tree / pin_game call did, from the writes' outcomes (tq257). n: the threads (Windows:
+    processes) on the target after it; hand: targets left as the player set them; failed: targets whose write was
+    refused (one that ended meanwhile is neither); main: this process's own outcome for pin_self / pin_tree ("ok",
+    "hand", "failed", "partial": some of its threads refused; None for pin_game or when nothing was asked)."""
+    __slots__ = ("n", "hand", "failed", "main")
+
+    def __init__(self, main=None):
+        self.n = self.hand = self.failed = 0
+        self.main = main
+
+    @property
+    def on(self):
+        """The target in force: this process wholly on it (pin_self / pin_tree) or some game thread (pin_game), and
+        no write refused."""
+        return (self.main == "ok" if self.main is not None else self.n > 0) and not self.failed
+
+    def add(self, n, hand, failed):
+        self.n, self.hand, self.failed = self.n + n, self.hand + hand, self.failed + failed
+
+    def why(self):
+        """Why not on, for the log."""
+        if self.main == "hand":
+            return "the server's CPUs set by hand"
+        if self.failed:
+            return f"{self.failed} of the writes refused"
+        if self.hand and not self.n:
+            return "set by hand"
+        return "nothing to set" if not self.n else "on"
+
+    def __repr__(self):
+        return f"Applied(main={self.main}, n={self.n}, hand={self.hand}, failed={self.failed})"
 
 
-def _owned(kind, pid, cur, unres=None):
-    """Is CPU set cur (process pid's, or one of its threads') this module's to replace (the rule above)? unres: the
-    process's _unrestricted, when the caller has it."""
-    sets = _LAST.get((kind, pid))
-    if sets is not None and _IDENT.get((kind, pid)) is not None:
-        now = _ident(pid)
-        if now is not None and now != _IDENT[(kind, pid)]:      # (a reused pid: another process, nothing of ours)
-            _LAST.pop((kind, pid), None)
-            _IDENT.pop((kind, pid), None)
-            sets = None
-    if sets is not None and cur in sets:
-        return True
-    unres = _unrestricted(pid) if unres is None else unres
-    if sets is None:
-        return cur == unres or cur == _START.get("cpus")
-    # (a CPU taken away since this module set it: hotplug, a cpuset that shrank. The rest of its own set is no choice)
-    return bool(unres) and any(cur == s & unres for s in sets)
-
-
-def _may_pin(kind, pid):
-    """True when process pid's CPU set may be replaced (the rule above); False and said once when set by hand."""
-    if kind == "game" and not _LOADED:
-        _LOADED.append(1)
-        _load_state()
-    cur = _affinity(pid)
-    ok = cur is None or _owned(kind, pid, cur)
-    if ok and WIN and _win_cpu_sets(pid):       # (CPU Sets: a mask over them would take their place)
-        ok, cur = False, cur or frozenset()
-    if ok:
-        _HAND.pop((kind, pid), None)
-        return True
-    if _HAND.get((kind, pid)) != cur:
-        _HAND[(kind, pid)] = cur
+def _say(key, text, cur):
+    """LOG(text) once per change of cur under key."""
+    if _SAID.get(key) != cur:
+        _SAID[key] = cur
         if LOG:
-            LOG("cores: %s %d's CPUs %s were set by hand (not by BeamNG.Earth): left as they are", kind, pid,
-                ",".join(map(str, sorted(cur))) + (" (Windows CPU Sets)" if WIN and _win_cpu_sets(pid) else ""))
-    return False
+            LOG(text)
+
+
+def _apply(kind, pid, target, inherit=frozenset()):
+    """target on process pid where the rule above allows it (Linux: thread by thread; Windows: the process's mask), the
+    record from the outcomes. (process outcome, threads on the target, threads left as the player's, threads refused);
+    the outcome is "ok", "hand", "failed" (its main thread's write refused), "partial" (another thread's) or "gone"."""
+    target = frozenset(target)
+    key = (kind, pid)
+    ident = _ident(pid)
+    rec = _OWN.get(key)
+    if rec is not None and rec[0] is not None and ident is not None and rec[0] != ident:
+        del _OWN[key]                   # (a reused pid: another process, nothing of ours)
+        rec = None
+    sets = rec[1] if rec is not None else None
+    base = frozenset(s for s in (_START.get("cpus"),) if s) | frozenset(inherit)
+    unres = []
+
+    def allowed():                      # (read once per process, and only when needed)
+        if not unres:
+            unres.append(_unrestricted(pid))
+        return unres[0]
+
+    def derived(cur, among):            # (cur is one of among, or what the kernel made of one when CPUs went)
+        if cur in among:
+            return True
+        a = allowed()
+        return bool(a) and any(cur == ((s & a) or a) for s in among)
+
+    def ours(cur):
+        if cur is None:
+            return True
+        if sets is not None:
+            return derived(cur, sets)
+        return cur == allowed() or derived(cur, base)
+
+    held, n, hand, failed, lead = set(), 0, 0, 0, "gone"
+    if WIN:
+        cur = _affinity(pid)
+        if _win_cpu_sets(pid):
+            _say(key, f"cores: {kind} {pid} has Windows CPU Sets (set by hand, not by BeamNG.Earth): left as they are",
+                 "cpusets")
+            return "hand", 0, 1, 0
+        if not ours(cur):
+            _say(key, f"cores: {kind} {pid}'s CPUs {_fmt(cur)} were set by hand (not by BeamNG.Earth): left as they are",
+                 cur)
+            return "hand", 0, 1, 0
+        want = frozenset(c for c in target if 0 <= c < 64)         # (processor group 0: _mask)
+        if cur == want:
+            held.add(want)
+        elif _win_set(pid, target):
+            back = _affinity(pid)
+            held |= {want} | ({back} if back else set())
+        elif _ident(pid) is None:
+            return "gone", 0, 0, 0
+        else:
+            if cur:
+                held.add(cur)           # (still ours: tried again next time)
+                _OWN[key] = (ident, frozenset(held))
+            return "failed", 0, 0, 1
+        _OWN[key] = (ident, frozenset(held))
+        _SAID.pop(key, None)
+        return "ok", 1, 0, 0
+    try:
+        tids = sorted(int(t) for t in os.listdir(f"/proc/{pid}/task"))
+    except (OSError, ValueError):
+        return "gone", 0, 0, 0
+    # (the main thread first: a CPU set the player gave it (taskset -p sets that thread alone) is the whole process's,
+    # none of its other threads touched then, as on Windows, where the mask is the process's; r256a)
+    tids = [pid] * (pid in tids) + [t for t in tids if t != pid]
+    for tid in tids:
+        try:
+            cur = frozenset(os.sched_getaffinity(tid)) or None
+        except ProcessLookupError:
+            continue                    # (the thread ended)
+        except OSError:
+            cur = None
+        if not ours(cur):
+            hand += 1
+            if tid == pid:
+                _say(key, f"cores: {kind} {pid}'s CPUs {_fmt(cur)} were set by hand (not by BeamNG.Earth): left as "
+                          f"they are", cur)
+                return "hand", 0, 1, 0
+            continue
+        if cur != target:
+            try:
+                os.sched_setaffinity(tid, target)
+            except ProcessLookupError:
+                continue
+            except OSError:
+                failed += 1
+                if cur:
+                    held.add(cur)       # (still ours: tried again next time)
+                if tid == pid:
+                    lead = "failed"
+                continue
+            try:
+                back = frozenset(os.sched_getaffinity(tid)) or None
+            except OSError:
+                back = None
+            if back:
+                held.add(back)
+        held.add(target)
+        n += 1
+        if tid == pid:
+            lead = "ok"
+    if held:
+        _OWN[key] = (ident, frozenset(held))
+    _SAID.pop(key, None)
+    if hand:
+        _say(("threads",) + key, f"cores: {hand} of {kind} {pid}'s threads have CPU sets of their own: left as "
+                                 f"they are", hand)
+    if lead == "ok" and failed:
+        lead = "partial"
+    return lead, n, hand, failed
+
+
+def _fmt(cpus):
+    return ",".join(map(str, sorted(cpus or ())))
+
+
+def pin_self(cpus):
+    """This process on cpus (its threads; the worker processes started later inherit it). Applied: main "ok" when in
+    force; "hand" (Windows CPU Sets on the server: the player's) or "failed": earthd then splits nothing."""
+    out = Applied()
+    if not cpus or not (WIN or hasattr(os, "sched_setaffinity")):
+        return out
+    _START["cpus"] = _affinity()      # (what the server inherited: the launcher's, a taskset's or start /affinity's)
+    out.main, n, hand, failed = _apply("server", os.getpid(), cpus)
+    out.add(n, hand, failed)
+    return out
 
 
 def _good_set(cpus):
     return isinstance(cpus, list) and 0 < len(cpus) <= 4096 and all(type(c) is int and 0 <= c < 4096 for c in cpus)
 
 
+def _ensure_loaded():
+    if STATE["path"] and _SAVED.get("loaded") != STATE["path"]:
+        _SAVED["loaded"] = STATE["path"]
+        _load_state()
+
+
 def _load_state():
-    """The game's last sets from STATE["path"] ({"game": {"<pid>": {"start": <start time>, "sets": [[cpus], ...]}}}),
-    those of running games whose start time still matches (a reused pid is another game). Each entry and each set
-    checked on its own: a bad one is skipped, the others kept."""
+    """The game's records from STATE["path"] ({"game": {"<pid>": {"start": <start time>, "sets": [[cpus], ...]}}}),
+    those whose process still has that start time (a pid reused, or a game that ended, is no record; no scan of the
+    running games, which may come back empty). Each entry and each set checked on its own: a bad one is skipped."""
     try:
         with open(STATE["path"], encoding="utf-8") as f:
             text = f.read()
@@ -671,28 +795,28 @@ def _load_state():
         return
     if not isinstance(game, dict):
         return
-    running = set(game_pids())
     for pid, entry in game.items():
         try:
             pid = int(pid)
-            if pid not in running or not isinstance(entry, dict):
+            if not 0 < pid < 1 << 32 or not isinstance(entry, dict):
                 continue
             start, sets = entry.get("start"), entry.get("sets")
-            if type(start) is not int or start != _ident(pid) or not isinstance(sets, list):
+            if type(start) is not int or not isinstance(sets, list) or start != _ident(pid):
                 continue
-            good = {frozenset(c) for c in sets if _good_set(c)}
-            if good and ("game", pid) not in _LAST:
-                _LAST[("game", pid)], _IDENT[("game", pid)] = good, start
+            good = frozenset(frozenset(c) for c in sets if _good_set(c))
+            if good and ("game", pid) not in _OWN:
+                _OWN[("game", pid)] = (start, good)
         except (ValueError, TypeError, OverflowError):
             continue
 
 
 def _save_state():
-    """The game's sets to STATE["path"] when they differ from what the file holds (a hello pins the game each time)."""
-    if not STATE["path"]:
+    """The game's records to STATE["path"] when they differ from what the file holds (a hello pins the game each time);
+    never before the file was read (_ensure_loaded)."""
+    if not STATE["path"] or _SAVED.get("loaded") != STATE["path"]:
         return
-    game = {str(pid): {"start": _IDENT.get((kind, pid)), "sets": sorted(sorted(c) for c in sets)}
-            for (kind, pid), sets in sorted(_LAST.items()) if kind == "game" and _IDENT.get((kind, pid)) is not None}
+    game = {str(pid): {"start": start, "sets": sorted(sorted(c) for c in sets)}
+            for (kind, pid), (start, sets) in sorted(_OWN.items()) if kind == "game" and start is not None}
     text = json.dumps({"game": game}, sort_keys=True)
     if text == _SAVED.get("text"):
         return
@@ -704,12 +828,6 @@ def _save_state():
         _SAVED["text"] = text
     except OSError:
         pass
-
-
-def hand_set(kind):
-    """A CPU set the player set by hand on one of the game's processes or on the server's (None: none in force)."""
-    return next((cur for key, cur in sorted(_HAND.items(), key=lambda kv: str(kv[0]))
-                 if isinstance(key, tuple) and key[0] == kind), None)
 
 
 WINE_LOADERS = ("wine64-preloader", "wine-preloader", "wine64", "wine")
@@ -746,47 +864,21 @@ def game_pids():
 
 
 def pin_game(cpus):
-    """Every thread of the game on cpus; the number of threads set (0: no game, or not allowed). Windows: the number
-    of processes (a process's mask holds all its threads)."""
+    """Every thread of the game on cpus where the rule allows (_apply). Applied (n: threads, Windows: processes)."""
+    out = Applied()
     if not cpus or not (WIN or hasattr(os, "sched_setaffinity")):
-        return 0
-    n, pids = 0, game_pids()
+        return out
+    _ensure_loaded()                    # (before any write of the file: r256b, an empty first scan erased it)
+    pids = game_pids()
     for pid in pids:
-        if not _may_pin("game", pid):       # (Task Manager's or Process Lasso's: the player's)
-            continue
-        n0 = n
-        if WIN:
-            n += _win_set(pid, cpus)
-        else:
-            try:
-                tids = os.listdir(f"/proc/{pid}/task")
-            except OSError:
-                continue
-            unres, own = None, 0
-            for tid in tids:
-                try:
-                    tid = int(tid)
-                    if tid != pid:          # (a thread with a set of its own: the player's, or the game's own choice)
-                        cur = frozenset(os.sched_getaffinity(tid))
-                        unres = _unrestricted(pid) if unres is None else unres
-                        if not _owned("game", pid, cur, unres):
-                            own += 1
-                            continue
-                    os.sched_setaffinity(tid, cpus)
-                    n += 1
-                except (OSError, ValueError):
-                    pass
-            if own and _HAND.get(("threads", pid)) != own:
-                _HAND[("threads", pid)] = own
-                if LOG:
-                    LOG("cores: %d of the game's threads have CPU sets of their own: left as they are", own)
-        if n > n0:                          # (only a set that took is this module's; a failed write owns nothing)
-            _remember("game", pid, cpus)
-    for key in [k for k in _LAST if k[0] == "game" and k[1] not in pids]:
-        del _LAST[key]                      # (games that ended)
-        _IDENT.pop(key, None)
+        _state, n, hand, failed = _apply("game", pid, cpus)
+        out.add(n, hand, failed)
+    for key in [k for k in _OWN if k[0] == "game" and k[1] not in pids]:
+        now = _ident(key[1])
+        if now is None or now != _OWN[key][0]:  # (ended or reused; a scan that missed a running game keeps its record)
+            del _OWN[key]
     _save_state()
-    return n
+    return out
 
 
 # --- the loading boost ------------------------------------------------------------------------------------------------
@@ -839,100 +931,50 @@ def boosted(server_cpus, game_cpus, share=LEND_SHARE):
     return set(server_cpus) | {c for cpus in cores[-k:] for c in cpus}
 
 
-def _children():
-    kids = {}
-    for d in os.listdir("/proc"):
-        if not d.isdigit():
-            continue
-        try:
-            with open(f"/proc/{d}/stat") as f:
-                ppid = int(f.read().rsplit(")", 1)[1].split()[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        kids.setdefault(ppid, []).append(int(d))
-    return kids
+def _workers():
+    """This process's worker processes as multiprocessing knows them (no read of every process: ~470 /proc/<pid>/stat
+    reads were 2 s event loop stalls as a teleport's boost came on, 2026-11-07; a Windows Toolhelp snapshot of every
+    process 6-9 s, 2026-11-15)."""
+    import multiprocessing
+    return [p.pid for p in multiprocessing.active_children() if p.pid]
 
 
-def pin_tree(cpus, root=None):
-    """Every thread of this process (or root) and of its descendants on cpus; the number of threads set (Windows: of
-    processes). This process's tree: not over a CPU set the player gave the server by hand (_may_pin), which its
-    worker processes are given once instead (0 returned)."""
-    if cpus and (root is None or root == os.getpid()):
-        _TREE["declined"] = False
-        if not _may_pin("server", os.getpid()):
-            _TREE["declined"] = True
-            cur = _affinity()
-            if cur and _HAND.get("tree") != cur:
-                _HAND["tree"] = cur
-                _pin_tree(cur, workers_only=True)   # (the server's own threads keep what the player gave them)
-            return 0
-        _HAND.pop("tree", None)
-    n = _pin_tree(cpus, root)
-    if cpus and n and (root is None or root == os.getpid()):
-        _remember("server", os.getpid(), cpus)
-    return n
+def pin_tree(cpus):
+    """This process and its worker processes on cpus where the rule allows (_apply). Over a CPU set the player gave
+    this process by hand (main "hand"), its own threads are left and its workers given that set instead (a lend in force
+    when the player set it does not stay on them). Applied: on only when this process is wholly on cpus and no worker's
+    write was refused."""
+    out = Applied()
+    if not cpus or not (WIN or hasattr(os, "sched_setaffinity")):
+        return out
+    me = os.getpid()
+    out.main, n, hand, failed = _apply("server", me, cpus)
+    out.add(n, hand, failed)
+    target = cpus
+    if out.main == "hand":
+        target = _affinity()
+        if not target:
+            return out
+    inherit = _OWN.get(("server", me), (None, frozenset()))[1]
+    kids = _workers()
+    for pid in kids:
+        _state, n, hand, failed = _apply("worker", pid, target, inherit)
+        out.add(n, hand, failed)
+    for key in [k for k in _OWN if k[0] == "worker" and k[1] not in kids]:
+        del _OWN[key]                   # (workers that ended)
+    if out.main == "ok" and out.failed:
+        out.main = "partial"            # (on stays false: a worker refused)
+    return out
 
 
-_TREE = {"declined": False}
-
-
-def tree_declined():
-    """Did the last pin_tree of this process's tree leave it as it was (a CPU set the player gave the server by hand)?
-    The boosts then neither count themselves on nor squeeze the game (r256a)."""
-    return _TREE["declined"]
-
-
-def _pin_tree(cpus, root=None, workers_only=False):
-    """pin_tree without the rule (workers_only: this process's worker processes, not this process itself)."""
-    if cpus and WIN:
-        if root is None or root == os.getpid():
-            # (this process's tree: its worker processes as multiprocessing knows them, no snapshot of all running
-            # processes on the machine: CreateToolhelp32Snapshot across thousands of processes was a 6-9 s event
-            # loop stall while a teleport or catch-up boost came on under heavy CPU load, 2026-11-15)
-            import multiprocessing
-            pids = [] if workers_only else [os.getpid()]
-            pids += [p.pid for p in multiprocessing.active_children() if p.pid]
-            return sum(_win_set(pid, cpus) for pid in pids)
-        procs = _win_processes()
-        kids = {}
-        for pid, pp, _exe in procs:
-            kids.setdefault(pp, []).append(pid)
-        todo, n, seen = [root], 0, set()
-        while todo:
-            pid = todo.pop()
-            if pid in seen:
-                continue
-            seen.add(pid)
-            todo += kids.get(pid, [])
-            n += _win_set(pid, cpus)
-        return n
-    if not cpus or not hasattr(os, "sched_setaffinity"):
-        return 0
-    if root is None or root == os.getpid():
-        # (this process's tree: its worker processes as multiprocessing knows them, no read of every process's
-        # /proc/<pid>/stat: ~470 file reads, each giving the interpreter lock away, were 2 s event loop stalls while a
-        # teleport's boost came on, 2026-11-07)
-        import multiprocessing
-        kids = {os.getpid(): [p.pid for p in multiprocessing.active_children() if p.pid]}
-    else:
-        kids = _children()
-    todo, n = [root or os.getpid()], 0
-    while todo:
-        pid = todo.pop()
-        todo += kids.get(pid, [])
-        if workers_only and pid == os.getpid():
-            continue
-        try:
-            tids = os.listdir(f"/proc/{pid}/task")
-        except OSError:
-            continue
-        for tid in tids:
-            try:
-                os.sched_setaffinity(int(tid), cpus)
-                n += 1
-            except OSError:
-                pass
-    return n
+def boost_tree(cpus, base):
+    """pin_tree(cpus) for a boost, or back on base (the server's own set) when it did not wholly take (Applied.on false)
+    and this process's set is not the player's: a boost half in force would otherwise stay so with nothing recorded to
+    end it. The boost's Applied (its caller records the boost on only when .on)."""
+    r = pin_tree(cpus)
+    if not r.on and r.main != "hand" and base and set(base) != set(cpus):
+        pin_tree(base)
+    return r
 
 
 # --- Windows (KyzoFox 1.5.56) -----------------------------------------------------------------------------------------
