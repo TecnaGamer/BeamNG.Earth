@@ -15,7 +15,7 @@ Liechtenstein: swisstopo's File Geodatabase per map sheet); EE (Estonia's LoD2 C
 (Vienna's generalised roof model, CityGML per 1:1000 sheet, roofType by name). Where a model has no roofType,
 tools/lod2_classify.py reads the shape from the roof faces into the same AdV code. Each country's shards go to a
 folder of their own: lod2/ Germany, lod2-ch/, lod2-ee/, lod2-wien/, and in it to the revision the server reads,
-lod2/r2/ (server/lod2roofs.SOURCES, namespace()). Shards of another content are published under a new revision (its
+lod2/r3/ (server/lod2roofs.SOURCES, namespace()). Shards of another content are published under a new revision (its
 number raised in SOURCES), never over a published one: the servers' caches and building tiles are keyed by it.
 
 The root is BNE_LOD2_ROOT. Niedersachsen's tile list is its index GeoJSON, saved as <root>/ni.geojson.

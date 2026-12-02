@@ -294,6 +294,21 @@ class RevisionTest(Base):
             with open(old, "rb") as fh:
                 self.assertEqual(lr.decode(fh.read()), {})              # (left as it was, never read)
 
+    def test_a_revision_2_shard_of_a_country_at_revision_3_is_not_read(self):
+        """Germany's and Vienna's shards with the "mixed" / "other" roofs read from their faces are revision 3 (PR
+        #1578); a warm cache's revision 2 shard of PR #1577's classification is left as it was."""
+        self.assertEqual({c.key: c.rev for c in lr.SOURCES}, {"de": 3, "ch": 2, "ee": 2, "wien": 3})
+        with tempfile.TemporaryDirectory() as d:
+            x, y = lr.tile_of(LAT, LON)
+            old = os.path.join(d, "pagesdata", "lod2", "r2", f"{x}_{y}.npz")
+            os.makedirs(os.path.dirname(old))
+            with open(old, "wb") as fh:
+                fh.write(shard([(LAT, LON, 5000, 30.0, 0.0)]))
+            f = Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)]))
+            rec = lr.Source(d, f).tile(geodesy.EnuFrame(LAT, LON), -200, -200, 200, 200)
+            self.assertEqual(rec.fill({"roof_shape": None, "height": None}, *ring(0, 0))["roof_shape"], "gabled")
+            self.assertIn(f"{lr.railtags.PAGES}/lod2/r3/{x}/{y}.npz", f.urls)
+
     def test_the_shards_in_memory_are_keyed_by_revision(self):
         src = lr.Source(None, Fetcher(shard([(LAT, LON, 3100, 9.0, 3.0, 0)])))
         x, y = lr.tile_of(LAT, LON)
