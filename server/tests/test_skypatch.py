@@ -409,6 +409,35 @@ class LinkTest(CacheFixture, unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(shaders + ".moved", "shaders.db" + skypatch.OLD_SUFFIX)))
         self.assertEqual([n for n, _ in failed], ["temp/shaders"])      # (the change seen: not certified)
 
+    def test_cache_name_casing(self):
+        """Codex r249b P2: Windows finds Shaders.D3D12.db under the lowercase name (and Wine / Proton too): matched
+        without regard to case, renamed under its own spelling."""
+        os.rename(os.path.join(self.shaders, "shaders.d3d12.db"), os.path.join(self.shaders, "Shaders.D3D12.db"))
+        for fd_mode in (True, False):
+            with self.subTest(fd_mode=fd_mode), mock.patch.object(skypatch, "_fd_ok", return_value=fd_mode):
+                moved, failed = skypatch.refresh_cache(self.user)
+                self.assertIn("Shaders.D3D12.db", moved)
+                self.assertEqual(failed, [])
+                self.assertIn("Shaders.D3D12.db" + skypatch.OLD_SUFFIX, self.names())
+                self.assertNotIn("Shaders.D3D12.db", self.names())
+                self.fill("old")
+                os.rename(os.path.join(self.shaders, "shaders.d3d12.db"),
+                          os.path.join(self.shaders, "Shaders.D3D12.db"))
+
+    @unittest.skipIf(os.name != "posix", "symlinks")
+    def test_user_folder_alias_one_reset(self):
+        """Another spelling of the same user folder (an 8.3 name on Windows; a link here): one key and one profile,
+        both from the folder resolved once - no reset again."""
+        alias = os.path.join(self._d.name, "alias")
+        os.symlink(self.user, alias)
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.assertEqual(cache["state"], "reset")
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, alias, cache=cache)
+        self.assertEqual(cache["state"], "done")
+        self.assertEqual(skypatch.cache_key(self.game), skypatch.cache_key(self.game))
+
     def test_descriptor_mode_on_posix(self):
         if os.name == "posix":
             self.assertTrue(skypatch._fd_ok())
@@ -782,7 +811,7 @@ class BoundedReadTest(CacheFixture, unittest.TestCase):
 
     def test_fifo_shader(self):
         f = self.fifo(os.path.join(self.game, *skypatch.SKY.split("/")))
-        self.finishes(f, skypatch.cache_key, self.game, self.user)
+        self.finishes(f, skypatch.cache_key, self.game)
         self.assertEqual(self.finishes(f, skypatch.apply, self.game, self.mod, self.bak, self.user), "current")
 
     def test_renderer_line_past_the_first_mib(self):

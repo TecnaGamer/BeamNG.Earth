@@ -257,6 +257,12 @@ OLD_SUFFIX = ".bnge-old"                 # the copy set aside (one generation: t
 # folder since is a new reset); cleared whenever a shader file is written again or restored. A new name: the earlier
 # launcher (vk caches only, no marker) did not cover D3D12 / DirectX 11, so every player gets the full set aside once.
 RESET_MARKER = "shader-cache-reset.v2"
+
+
+def _known(name):
+    """One of CACHE_FILES in any case (Windows' and Wine's lookups ignore case: Shaders.D3D12.db is the game's
+    shaders.d3d12.db; renamed under its own spelling: Codex r249b)."""
+    return name.lower() in CACHE_FILES
 RESET_KEEP = 8                      # user folders kept
 
 
@@ -304,11 +310,11 @@ def graphics_api(user_dir, gfx=""):
     return f"{found[-1].decode('ascii', 'replace')} (last run)" if found else "unknown"
 
 
-def cache_key(game_dir, user_dir):
-    """What the set-aside is once per: the text of the patched sky shaders, the game's build and the user folder."""
-    h = hashlib.sha256(b"skypatch cache reset 2\0")
+def cache_key(game_dir):
+    """What the set-aside is once per: the text of the patched sky shaders and the game's build (the user folder is
+    the marker entry's profile, from the folder resolved once: no second spelling of it in the key, Codex r249b)."""
+    h = hashlib.sha256(b"skypatch cache reset 3\0")
     h.update(game_build(game_dir).encode("utf-8") + b"\0")
-    h.update(_norm_dir(user_dir).encode("utf-8") + b"\0")
     for rel in (SHADER, MAIN, SKY):
         try:
             got = _read_regular(os.path.join(game_dir, *rel.split("/")), READ_MAX)
@@ -412,7 +418,7 @@ def _forget_other(game_dir, user_dir, backup_dir):
     prof, entries = _profile(root), _marker_entries(backup_dir)
     if not any(p == prof for p, _, _ in entries):
         return
-    key = cache_key(game_dir, root)
+    key = cache_key(game_dir)
     if all(k == key for p, k, _ in entries if p == prof):
         return
     rest = [e for e in entries if e[0] != prof]
@@ -491,7 +497,7 @@ class _Dir:
             n = min(len(fresh.ids), len(self.ids))
             if fresh.ids[:n] != self.ids[:n] or (self.present and not fresh.present):
                 raise Refused("changed while its caches were set aside: left alone")
-            return [x for x in fresh.listdir() if x in CACHE_FILES] if fresh.present else []
+            return [x for x in fresh.listdir() if _known(x)] if fresh.present else []
         finally:
             fresh.close()
 
@@ -808,7 +814,7 @@ def cache_files(user_dir):
     except (OSError, Refused):
         return []
     try:
-        return sorted(n for n in d.listdir() if n in CACHE_FILES and _check(d, n) is None)
+        return sorted(n for n in d.listdir() if _known(n) and _check(d, n) is None)
     except (OSError, Refused):
         return []
     finally:
@@ -850,7 +856,7 @@ def _refresh(root, running):
 
     try:
         # the snapshot: listed and checked before the game is asked about (a game started during the scan is seen)
-        snap = [(n, _check(d, n)) for n in sorted(n for n in d.listdir() if n in CACHE_FILES)]
+        snap = [(n, _check(d, n)) for n in sorted(n for n in d.listdir() if _known(n))]
         todo = []
         for name, why in snap:
             if why == "gone":
@@ -910,7 +916,7 @@ def reset_cache(game_dir, user_dir, backup_dir, game_running=False, still_runnin
     if not user_dir or not backup_dir:
         return out
     root = os.path.realpath(user_dir)       # (resolved once: the key, the scan, the renames and the marker)
-    key = cache_key(game_dir, root)
+    key = cache_key(game_dir)
     if _marker_done(backup_dir, root, key):
         out["state"] = "done"
         return out
