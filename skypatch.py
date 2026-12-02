@@ -263,8 +263,9 @@ def _is_link(st):
 
 
 def _fd_ok():
-    """The descriptor-relative calls are there (Linux, macOS; not Windows)."""
-    return (os.replace in os.supports_dir_fd and os.stat in os.supports_dir_fd and os.listdir in os.supports_fd
+    """The descriptor-relative calls are there (Linux, macOS; not Windows). (os.replace shares os.rename's code and
+    its src_dir_fd / dst_dir_fd, but only os.rename is listed in supports_dir_fd.)"""
+    return (os.rename in os.supports_dir_fd and os.stat in os.supports_dir_fd and os.listdir in os.supports_fd
             and hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_DIRECTORY"))
 
 
@@ -401,6 +402,10 @@ def _open_cache_dir(user_dir):
     return d
 
 
+def _err(e):
+    return e.strerror or type(e).__name__
+
+
 def _check(d, name):
     """None when name and its set-aside slot are plain files (or the slot is free), 'gone' when name vanished, else
     why it is left alone."""
@@ -408,6 +413,8 @@ def _check(d, name):
         st = d.lstat(name)
     except FileNotFoundError:
         return "gone"
+    except OSError as e:                # (not "no file": reported, the reset left pending)
+        return _err(e)
     if _is_link(st):
         return "a link or junction: left alone"
     if not stat.S_ISREG(st.st_mode):
@@ -416,6 +423,8 @@ def _check(d, name):
         st = d.lstat(name + OLD_SUFFIX)
     except FileNotFoundError:
         return None
+    except OSError as e:
+        return _err(e)
     if _is_link(st) or not stat.S_ISREG(st.st_mode):
         return f"its {OLD_SUFFIX} is not a plain file: left alone"
     return None
@@ -440,8 +449,9 @@ def cache_files(user_dir):
 def refresh_cache(user_dir):
     """The game's compiled shaders set aside (renamed *.bnge-old, the previous such copy replaced), so it builds them
     again from the patched files; the game's next start takes longer once. (moved, failed): names, and (name, error)
-    for each that could not be moved (Windows: open in a running game; a link) - never swallowed. Never outside
-    temp/shaders (see above)."""
+    for each that could not be moved (Windows: open in a running game; a link) or ('temp/shaders', error) when the
+    folder could not be opened or listed - never swallowed: only a folder confirmed absent is "nothing to move".
+    Never outside temp/shaders (see above)."""
     moved, failed = [], []
     if not user_dir:
         return moved, failed
@@ -449,8 +459,8 @@ def refresh_cache(user_dir):
         d = _open_cache_dir(user_dir)
     except Refused as e:
         return moved, [(CACHE_DIR, str(e))]
-    except OSError:
-        return moved, failed
+    except OSError as e:                # (not readable: not "no caches"; only a folder confirmed absent is)
+        return moved, [(CACHE_DIR, _err(e))]
     if d is None:
         return moved, failed
     try:
@@ -465,11 +475,11 @@ def refresh_cache(user_dir):
                 d.replace(name, name + OLD_SUFFIX)
                 moved.append(name)
             except OSError as e:
-                failed.append((name, e.strerror or type(e).__name__))
+                failed.append((name, _err(e)))
     except Refused as e:
         failed.append((CACHE_DIR, str(e)))
-    except OSError:
-        pass
+    except OSError as e:                # (the listing failed: reported, never taken as an empty folder)
+        failed.append((CACHE_DIR, _err(e)))
     finally:
         d.close()
     return moved, failed

@@ -133,10 +133,10 @@ class AllCachesTest(CacheFixture, unittest.TestCase):
         real = os.replace
         locked = os.path.join(self.shaders, "shaders.d3d12.db")
 
-        def replace(a, b):
-            if os.path.abspath(a) == os.path.abspath(locked):
+        def replace(a, b, **kw):      # (POSIX: names relative to the folder's descriptor)
+            if os.path.basename(a) == os.path.basename(locked):
                 raise PermissionError(32, "The process cannot access the file", a)
-            return real(a, b)
+            return real(a, b, **kw)
 
         cache = {}
         with mock.patch.object(skypatch.os, "replace", side_effect=replace):
@@ -305,6 +305,10 @@ class LinkTest(CacheFixture, unittest.TestCase):
         self.assertEqual([n for n, _ in failed], ["temp/shaders"])
         self.assertEqual(self.names(), sorted(self.ALL))
 
+    def test_descriptor_mode_on_posix(self):
+        if os.name == "posix":
+            self.assertTrue(skypatch._fd_ok())
+
     def test_path_mode_moves_plain_files(self):
         with mock.patch.object(skypatch, "_fd_ok", return_value=False):
             moved, failed = skypatch.refresh_cache(self.user)
@@ -334,6 +338,69 @@ class LinkTest(CacheFixture, unittest.TestCase):
         self.assertEqual(cache["state"], "reset")
         with open(victim) as fh:
             self.assertEqual(fh.read(), "precious")
+
+
+class ScanErrorTest(CacheFixture, unittest.TestCase):
+    """Codex r249a P1: a listing or stat that fails is not "no caches": reported, the reset left pending (no
+    marker); only a folder confirmed absent or empty counts as done."""
+
+    def marker(self):
+        return os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER))
+
+    def test_listing_error_leaves_reset_pending(self):
+        real = os.listdir
+
+        def listdir(p="."):
+            if isinstance(p, int) or os.path.basename(str(p)) == "shaders":
+                raise PermissionError(13, "Permission denied", "shaders")
+            return real(p)
+
+        for fd_mode in (True, False):
+            with self.subTest(fd_mode=fd_mode):
+                cache = {}
+                with mock.patch.object(skypatch.os, "listdir", side_effect=listdir), \
+                        mock.patch.object(skypatch, "_fd_ok", return_value=fd_mode):
+                    skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+                self.assertEqual(cache["state"], "failed")
+                self.assertEqual([n for n, _ in cache["failed"]], ["temp/shaders"])
+                self.assertFalse(self.marker())
+                self.assertEqual(self.names(), sorted(self.ALL))
+
+    @unittest.skipIf(os.name != "posix" or os.geteuid() == 0, "needs a non-root POSIX user")
+    def test_unreadable_folder_leaves_reset_pending(self):
+        os.chmod(self.shaders, 0)
+        try:
+            cache = {}
+            skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        finally:
+            os.chmod(self.shaders, 0o755)
+        self.assertEqual(cache["state"], "failed")
+        self.assertFalse(self.marker())
+        self.assertIn("temp/shaders", skypatch.cache_line(cache))
+
+    def test_entry_stat_error_reported(self):
+        real = skypatch._FdDir.lstat
+
+        def lstat(d, name):
+            if name == "shaders.vk.db":
+                raise PermissionError(13, "Permission denied", name)
+            return real(d, name)
+
+        cache = {}
+        with mock.patch.object(skypatch._FdDir, "lstat", lstat):
+            skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.assertEqual(cache["state"], "failed")
+        self.assertEqual([n for n, _ in cache["failed"]], ["shaders.vk.db"])
+        self.assertFalse(self.marker())
+
+    def test_absent_folder_is_done(self):
+        for n in self.ALL:
+            os.remove(os.path.join(self.shaders, n))
+        os.rmdir(self.shaders)
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache)
+        self.assertEqual((cache["state"], cache["failed"]), ("reset", []))
+        self.assertTrue(self.marker())
 
 
 class SkyColourTest(unittest.TestCase):
