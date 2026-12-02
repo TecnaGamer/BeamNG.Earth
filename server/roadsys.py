@@ -109,9 +109,9 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 685        # earthfast.roadsys_heights_reads / roadsys_heights (685: QP_FORMAT 8, the crossing floor over the crossed face)
+HEIGHTS_KERNEL = 686        # earthfast.roadsys_heights_reads / roadsys_heights (685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points)
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
-SURFACE_KERNEL = 685        # earthfast.roadsys_decks (685: decks over the face floors, QP_FORMAT 8)
+SURFACE_KERNEL = 686        # earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9)
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
 # (native/roadsys skew.rs, roadshape's: a structure of 100 m or less, a crossing 5 degrees or more off square, the US
 # bridge inventory's skew first) says so: the hand-over's ends (RoadsysEnds' crossed / nbi) and the deck faces' end rows

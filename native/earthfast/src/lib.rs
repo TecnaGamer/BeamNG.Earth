@@ -8059,6 +8059,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // saved-state caps and snowpack_sample(h0) for server/snowpack.py (W5 J5; the dev 679 binary lacks them).
     // 685 (682 and 683 are claimed on other branches, 684 by tq230 speed5): roadsys prof.rs QP_FORMAT 8, a crossing's
     // floor held over the crossed face (FACE_*), BNE_ROADSYS heights / surface only (HEIGHTS_KERNEL, SURFACE_KERNEL).
-    m.add("VERSION", 685)?;
+    // 686: QP_FORMAT 9 (685's constant stayed 7): the face floors at matching points of the two roads (prof.rs
+    // face_pairs: the lower road's point under the deck's, not its crossing station; a skewed crossing over a graded road).
+    m.add("VERSION", 686)?;
     Ok(())
 }

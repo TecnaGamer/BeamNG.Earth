@@ -43,7 +43,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub const H_M: f64 = 5.0;
-pub const QP_FORMAT: u64 = 7;            // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*)
+pub const QP_FORMAT: u64 = 9;            // 2 (M2): split components, feasible floors, measured decks, the chord; 5 (M3): cut zones on the trunk, shallow and along crossings beside a deck; 6 (M5): twin decks coupled, structure runs across strokes; 7: clearances by class and sign, digs to 5 m; 8: the crossing floor held over the crossed face (FACE_*; the constant stayed 7 in 685); 9: the face floors at matching points of the two roads (face_pairs)
 const ROUNDS: usize = 24;              // (M3: 12 -> 24, the active set's releases)
 const RELEASES: u8 = 2;
 const RELEASE_MULT: f64 = 1e-2;       // (M3) a multiplier past this, wrong-signed: the limit leaves the active set
@@ -72,6 +72,54 @@ const FLOOR_SLACK: f64 = 0.05;
 const FACE_MARGIN_M: f64 = 1.0;
 const FACE_SIN_MIN: f64 = 0.25;         // (a shallower crossing's face taken at this angle: the along floors hold the rest)
 const FACE_REACH_MAX_M: f64 = 20.0;     // (m from the crossing point at most)
+
+/// (QP 8) The face of a crossing: (du, dl, c): m along the upper stroke from its crossing station us to the lower road's
+/// edges (+ FACE_MARGIN_M), m along the lower stroke from ls to the upper's edges, and the signed cosine between the two
+/// strokes' directions there (a step t along one is a step t c along the other). square.rs holds the same du
+/// (chain_heights' holds). Pure: abs / dot / cross / min.
+pub(crate) fn face_reach(net: &Net, up: usize, us: f64, lo: usize, ls: f64) -> (f64, f64, f64) {
+    let (tu, tl) = (net.strokes[up].line.at(us).1, net.strokes[lo].line.at(ls).1);
+    let sin = { let v = absf(cross(tu, tl)); if v < FACE_SIN_MIN { FACE_SIN_MIN } else { v } };
+    let c = dot(tu, tl);
+    let cos = absf(c);
+    let half = |si: usize, s: f64| -> f64 {
+        let mut off = Vec::new();
+        net.strokes[si].offsets(s, &mut off);
+        if off.is_empty() { 3.5 } else { off[0].max(-off[off.len() - 1]) }
+    };
+    let (hu, hl) = (half(up, us), half(lo, ls));
+    let du = ((hl + hu * cos) / sin + FACE_MARGIN_M).min(FACE_REACH_MAX_M);
+    let dl = ((hu + hl * cos) / sin + FACE_MARGIN_M).min(FACE_REACH_MAX_M);
+    (du, dl, c)
+}
+
+/// (QP 9) The four face floors' stations (upper, lower): the upper's two points du from the crossing with the lower
+/// road's point under each (its foot: t along the upper is t c along the lower), and the lower's two points dl from the
+/// crossing with the upper's point over each. QP 8 paired every one with the other road's CROSSING station: at a skewed
+/// crossing the point under the deck lies up to ~19 m from there along the lower road, so over a graded road the floor
+/// was held against the wrong height (too high on its downhill side: a steeper approach; too low uphill: the floor not
+/// kept). ru, rl: the stations each road's section allows; a pair cut by either keeps matching points (the step t is cut,
+/// both stations move), the last clamp only for rounding. Pure: + - * / and comparisons.
+pub(crate) fn face_pairs(us: f64, ls: f64, du: f64, dl: f64, c: f64, ru: (f64, f64), rl: (f64, f64)) -> [(f64, f64); 4] {
+    // t: the step along road a (station sa, range ra), t c along road b; cut to both ranges
+    let cut = |t: f64, sa: f64, ra: (f64, f64), sb: f64, rb: (f64, f64)| -> f64 {
+        let mut t = clampf(t, ra.0 - sa, ra.1 - sa);
+        let tb = t * c;
+        let tb2 = clampf(tb, rb.0 - sb, rb.1 - sb);
+        if tb2 != tb && absf(c) > 1e-9 { t = clampf(tb2 / c, ra.0 - sa, ra.1 - sa); }
+        t
+    };
+    let mut out = [(0.0, 0.0); 4];
+    for (k, t) in [-du, du].into_iter().enumerate() {
+        let t = cut(t, us, ru, ls, rl);
+        out[k] = (clampf(us + t, ru.0, ru.1), clampf(ls + t * c, rl.0, rl.1));
+    }
+    for (k, t) in [-dl, dl].into_iter().enumerate() {
+        let t = cut(t, ls, rl, us, ru);
+        out[2 + k] = (clampf(us + t * c, ru.0, ru.1), clampf(ls + t, rl.0, rl.1));
+    }
+    out
+}
 const MEASURED_APART_M: f64 = 2.0;
 const MEASURED_MIN_CLEAR_M: f64 = 2.0;
 const RAIL_UNDER_M: f64 = 0.5;      // (M5) m a railway line's ground lies under the deck's own ground at least to be under it  // (M5) m a measured deck stands over the road under it at least for its floor to hold
@@ -1294,24 +1342,16 @@ pub fn solve_obs(net: &Net, g_of: &dyn Fn(&[P2]) -> Vec<f64>, obs_of: Option<&dy
                     // upper's edges under the upper's; each relaxed to its own reach as the centre is (a measured
                     // deck keeps its measurement; the along floors are every 10 m already)
                     if !cr.along && !measured {
-                        let (tu, tl) = (net.strokes[up].line.at(us).1, net.strokes[lo].line.at(ls_).1);
-                        let sin = { let v = absf(cross(tu, tl)); if v < FACE_SIN_MIN { FACE_SIN_MIN } else { v } };
-                        let cos = absf(dot(tu, tl));
-                        let half = |si: usize, s: f64| -> f64 {
-                            let mut off = Vec::new();
-                            net.strokes[si].offsets(s, &mut off);
-                            if off.is_empty() { 3.5 } else { off[0].max(-off[off.len() - 1]) }
-                        };
-                        let (hu, hl) = (half(up, us), half(lo, ls_));
-                        let du = ((hl + hu * cos) / sin + FACE_MARGIN_M).min(FACE_REACH_MAX_M);
-                        let dl = ((hu + hl * cos) / sin + FACE_MARGIN_M).min(FACE_REACH_MAX_M);
+                        let (du, dl, c) = face_reach(net, up, us, lo, ls_);
                         let gl_up = grade_limit(net, up);
                         let (u0, u1) = (spu.i0 as f64 * h[up], spu.i1 as f64 * h[up]);
                         let spl = if joint { sec_at(lo, ls_).map(|sl| spans.iter().find(|sp| sp.si == lo && sp.i0 == secs[sl].i0).copied().unwrap()) } else { None };
                         let gl_lo = grade_limit(net, lo);
                         let lo_len = net.strokes[lo].len();
-                        for (xu, xl) in [(us - du, ls_), (us + du, ls_), (us, ls_ - dl), (us, ls_ + dl)] {
-                            let xu = clampf(xu, u0, u1);
+                        // (QP 9) matching points: the lower road under the upper's point, not at the crossing's centre
+                        // (face_pairs); a point moved by its section's end takes its partner with it
+                        let (l0, l1) = match spl { Some(spl) => (spl.i0 as f64 * h[lo], spl.i1 as f64 * h[lo]), None => (0.0, lo_len) };
+                        for (xu, xl) in face_pairs(us, ls_, du, dl, c, (u0, u1), (l0, l1)) {
                             let mut te = Vec::new();
                             lin_sec(&spu, h[up], xu, 1.0, &mut te);
                             let ach = { let (a, b) = (tier_a[up][spu.i0] + gl_up * (xu - u0).max(0.0), tier_a[up][spu.i1] + gl_up * (u1 - xu).max(0.0)); if a < b { a } else { b } };
@@ -1607,6 +1647,54 @@ mod tests {
             let z = pr.at(up, su);
             assert!(z - z_lo >= cr.floor - 0.06, "x {x}: {z} over {z_lo}, floor {}", cr.floor);
         }
+    }
+
+    /// (QP 9) The face floors pair matching points: a step t along one road is t c along the other; a pair cut by a
+    /// section's end keeps matching points.
+    #[test]
+    fn face_pairs_match_the_point_under_the_deck() {
+        let far = (-1e9, 1e9);
+        let p = face_pairs(100.0, 50.0, 20.0, 10.0, -0.5, far, far);
+        assert_eq!(p, [(80.0, 60.0), (120.0, 40.0), (105.0, 40.0), (95.0, 60.0)]);
+        // square on: the other road's crossing station (QP 8's pairs)
+        let p = face_pairs(100.0, 50.0, 20.0, 10.0, 0.0, far, far);
+        assert_eq!(p, [(80.0, 50.0), (120.0, 50.0), (100.0, 40.0), (100.0, 60.0)]);
+        // the upper's section ends 8 m on, the lower's 5 m back: the steps are cut, the points still match
+        let p = face_pairs(100.0, 50.0, 20.0, 10.0, 0.5, (0.0, 108.0), (45.0, 1e9));
+        assert_eq!(p, [(90.0, 45.0), (108.0, 54.0), (97.5, 45.0), (105.0, 60.0)]);
+    }
+
+    /// (QP 9) A deck crossing a graded road at a skew keeps its floor over the road's point UNDER each face edge, and is
+    /// not held up over the wrong one: a 72 m deck 30 degrees off a 4-lane motorway climbing at 3 %. The lower road under
+    /// the deck's point 20 m from the crossing lies 17 m along it from the crossing, 0.52 m lower on the downhill side:
+    /// QP 8 held the deck there over the crossing's own height (0.5 m too high: the deck off its road's slope, a steeper
+    /// approach) (tq238 F1).
+    #[test]
+    fn a_skewed_deck_over_a_graded_road_holds_its_floor_over_the_point_under_it() {
+        let mut lo = seg("q", &[[0.0, -600.0], [0.0, 600.0]], None);
+        lo.cls_s = "motorway".into(); lo.cls = 1; lo.lanes = 4; lo.pave = 16.0; lo.drive = 14.0; lo.kmh = 110.0;
+        let (sx, cx) = (0.5, 0.8660254037844386);
+        let place = crate::io::Place { segs: vec![seg("p", &[[-600.0 * sx, -600.0 * cx], [600.0 * sx, 600.0 * cx]], Some((0.47, 0.53))), lo], ..Default::default() };
+        let net = crate::net::build(&place, &[0, 1]);
+        store_clear();
+        // (the ground climbs along the lower road only)
+        let g = |p: &[P2]| -> Vec<f64> { p.iter().map(|q| 30.0 + 0.03 * q[1]).collect() };
+        let pr = solve(&net, &g, None);
+        // (a skewed crossing has along floors beside its own)
+        assert_eq!(net.crossings.iter().filter(|c| !c.along).count(), 1);
+        let cr = net.crossings.iter().find(|c| !c.along).unwrap();
+        let (up, us, lo, ls) = if cr.upper == cr.a { (cr.a, cr.sa, cr.b, cr.sb) } else { (cr.b, cr.sb, cr.a, cr.sa) };
+        let (du, _dl, c) = face_reach(&net, up, us, lo, ls);
+        assert!(absf(absf(c) - cx) < 1e-6 && du > 15.0, "{c} {du}");
+        // (QP 8: 7.675 downhill, 7.154 uphill of a floor of 7.2; QP 9: 7.200 and 7.277; the deck's crown is over the centre)
+        let (mut lo_gap, mut hi_gap) = (f64::INFINITY, f64::NEG_INFINITY);
+        for t in [-du, 0.0, du] {
+            let gap = pr.at(up, us + t) - pr.at(lo, ls + t * c);
+            if gap < lo_gap { lo_gap = gap; }
+            if t != 0.0 && gap > hi_gap { hi_gap = gap; }
+        }
+        assert!(lo_gap >= cr.floor - 0.02, "short of its floor: {lo_gap} of {}", cr.floor);
+        assert!(hi_gap <= cr.floor + 0.25, "a face edge held over the wrong point: {hi_gap} over a floor of {}", cr.floor);
     }
 
     /// (T1, Opts.tunnels) Twin tunnels side by side take one floor (their tubes overlapped where their floors parted,
