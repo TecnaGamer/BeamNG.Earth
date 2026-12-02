@@ -56,11 +56,11 @@ class HashTest(unittest.TestCase):
                 bmb.hash_copy(f"https://{SRC}/x/6-1-2.pmtiles", len(data), chunk=999, ahead=4)
             self.assertEqual(len(f.calls), 1, "nothing read past the first range")
 
-    def _run(self, copies, items, args):
+    def _run(self, copies, items, args, version="0.0.13"):
         with tempfile.TemporaryDirectory() as d:
             lst = os.path.join(d, "urls.json")
             with open(lst, "w") as fh:
-                json.dump({"version": "t", "items": items}, fh)
+                json.dump({"version": version, "items": items}, fh)
             out = os.path.join(d, "out.json")
             f = FakeCopies(copies)
             argv = ["build_mt_bindings.py", "--list", lst, "--out", out] + args
@@ -90,6 +90,36 @@ class HashTest(unittest.TestCase):
         self.assertEqual((code, doc["archives"]), (3, {}), "asked and nothing bound: a failed run")
         code, doc, f = self._run({}, items, ["--mirrors", "example.org"])
         self.assertTrue(code and doc is None and not f.calls, "an unknown mirror: refused before any read")
+
+    def test_a_list_the_client_refuses_is_not_bound(self):
+        """Codex r205n: the list is put through the client's own checks (dem.check_release_list) first: one every
+        client refuses whole (a max_zoom of 31, a tile 6-64-0, no valid version, past the client's cap) binds
+        nothing it reads, so exit status 2, nothing read or written."""
+        good = b"archive bytes" * 100
+        ok = {"name": "6-1-2.pmtiles", "md5sum": hashlib.md5(good).hexdigest(), "size": len(good),
+              "min_zoom": 13, "max_zoom": 14}
+        copies = {SRC: (good, '"a"'), MTD: (good, '"b"')}
+        for items, version in (([ok, dict(ok, name="6-3-4.pmtiles", max_zoom=31)], "0.0.13"),
+                               ([ok, dict(ok, name="6-64-0.pmtiles")], "0.0.13"), ([ok], "t")):
+            code, doc, f = self._run(copies, items, [], version)
+            self.assertEqual((code, doc, f.calls), (2, None, []), (items, version))
+        with mock.patch.object(mtarchive, "LIST_MAX_BYTES", 50):
+            code, doc, f = self._run(copies, [ok], [])
+        self.assertEqual((code, doc, f.calls), (2, None, []), "past the client's cap")
+        code, doc, f = self._run(copies, [ok], [])
+        self.assertEqual((code, sorted(doc["archives"]["6-1-2.pmtiles"]["mirrors"])), (0, sorted(copies)))
+
+    def test_a_binding_the_client_would_not_read_whole_is_not_written(self):
+        """The output is read back by the client's parser and cap (mtarchive.bindings_of, BINDINGS_MAX_BYTES)."""
+        good = b"archive bytes" * 100
+        ok = {"name": "6-1-2.pmtiles", "md5sum": hashlib.md5(good).hexdigest(), "size": len(good),
+              "min_zoom": 13, "max_zoom": 14}
+        with mock.patch.object(mtarchive, "BINDINGS_MAX_BYTES", 50):
+            code, doc, _f = self._run({SRC: (good, '"a"')}, [ok], ["--mirrors", SRC])
+        self.assertEqual((code, doc), (2, None))
+        with mock.patch.object(mtarchive, "bindings_of", return_value={}):
+            code, doc, _f = self._run({SRC: (good, '"a"')}, [ok], ["--mirrors", SRC])
+        self.assertEqual((code, doc), (2, None))
 
 
 if __name__ == "__main__":

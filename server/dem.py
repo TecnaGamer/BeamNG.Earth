@@ -233,6 +233,19 @@ def read_file_list(body, release):
     return doc, idx
 
 
+def check_release_list(body, release):
+    """read_file_list's (document, index) of release's file list body when every client would accept it, for the
+    tools that stage or bind a release (tools/mirror_mt_release.py --out, tools/build_mt_bindings.py; Codex r205n:
+    staging had checked less than the client, so it could approve a list every client then rejected whole). The
+    client's own checks, not a copy: its read cap (mtarchive.LIST_MAX_BYTES, which its reads apply before parsing)
+    and read_file_list (the JSON, the version, the items, check_coverage_items on every z6 entry, a nonempty native
+    coverage index). Raises ValueError (fast.NativeMissing, a RuntimeError, without the native module)."""
+    if len(body) > mtarchive.LIST_MAX_BYTES:
+        raise ValueError(f"list of {len(body)} bytes is past the client's cap of {mtarchive.LIST_MAX_BYTES} "
+                         "(mtarchive.LIST_MAX_BYTES)")
+    return read_file_list(body, release)
+
+
 # The file list refused for its size (past mtarchive.LIST_MAX_BYTES, Codex r205l P2-1): the first such refusal, so a
 # session that ends up with no list says why, once (warn_list_too_large), instead of falling silent
 _list_too_large = {}

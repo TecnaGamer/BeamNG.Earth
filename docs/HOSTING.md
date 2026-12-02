@@ -303,7 +303,12 @@ decision blocks (see below).
   warning (`dem.warn_list_too_large`). **Condition of activating a release:** the release's `download_urls.json` must
   be at most `LIST_MAX_BYTES`; the client's switch (`cdn.dem_release`) cannot check it, so it is checked when the
   list is staged: `tools/mirror_mt_release.py --out` refuses a larger list (exit 2): switch `dem.bngmt.release` on only
-  after it staged the list. A larger list needs a client release with a larger cap first.
+  after it staged the list. A larger list needs a client release with a larger cap first. The staging check is the
+  client's own (`dem.check_release_list`: the cap, then everything `dem.read_file_list` refuses, such as a `max_zoom`
+  of 31 or a tile `6-64-0`), so it refuses (exit 2) any list every client would reject whole; run it with the
+  project's Python (it needs the native module). `tools/build_mt_bindings.py` puts its `--list` through the same
+  check and reads its own output back with the client's parser and cap (`mtarchive.bindings_of`,
+  `BINDINGS_MAX_BYTES`) before writing it (exit 2 otherwise, nothing written).
   A binding that gains the archive mid-run changes nothing until the
   next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
   endpoint for that run (slower first visit there, nothing kept, heights consistent).

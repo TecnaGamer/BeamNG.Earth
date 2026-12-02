@@ -3,8 +3,10 @@
 
 The original JSON includes every archive's metadata. Only this file is downloaded.
 Use --source FILE to stage a saved upstream list after the live version advances.
-A list larger than the client's cap (mtarchive.LIST_MAX_BYTES) is refused: the client would read no regional archive
-for that release, so it must not be activated (docs/HOSTING.md).
+--out refuses (exit 2) a list any client would refuse, the client's own checks (dem.check_release_list: its size cap
+mtarchive.LIST_MAX_BYTES, the zoom-6 entries' max_zoom and tile names, ...): the client would read no regional
+archive for that release, so it must not be activated (docs/HOSTING.md). Run it with the project's Python (the
+server's native module).
 """
 import argparse
 import json
@@ -50,13 +52,18 @@ def main(argv=None):
             print(f"Mapterhorn list matches pin {version}")
             return 0
 
+        # (the client's own checks of the list, its size cap included: dem.check_release_list, one function, not a
+        # copy; a list it refuses is refused by every client, whole, so it is never staged: Codex r205n)
+        import dem
+        import fast
         import mtarchive
-        if len(body) > mtarchive.LIST_MAX_BYTES:
-            raise ValueError(f"list of {len(body)} bytes is past the client's cap of {mtarchive.LIST_MAX_BYTES} "
-                             "(mtarchive.LIST_MAX_BYTES): this release must not be activated")
-        items = doc.get("items")
-        if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
-            raise ValueError("invalid archive list")
+        try:
+            doc = dem.check_release_list(body, version)[0]
+        except fast.NativeMissing as e:
+            raise ValueError(f"the client's checks need the native module: {e}") from None
+        except ValueError as e:
+            raise ValueError(f"{e}: every client would reject this list, this release must not be activated") from None
+        items = doc["items"]
         archives = mtarchive.archives_of(doc)
         regions = sum(str(item.get("name", "")).startswith("6-") for item in items)
         if not archives or len(archives) != regions:
@@ -72,7 +79,7 @@ def main(argv=None):
             Path(tmp.name).unlink(missing_ok=True)
         print(f"Staged {path} ({len(archives)} regional archives)")
         return 0
-    except (OSError, ValueError, TypeError) as e:
+    except (OSError, ValueError, TypeError, RecursionError) as e:
         parser.exit(2, f"Mapterhorn list: {e}\n")
 
 

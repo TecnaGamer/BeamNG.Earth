@@ -575,6 +575,47 @@ class ArchivesOfTest(unittest.TestCase):
             with mock.patch.object(mtarchive, "LIST_MAX_BYTES", len(body)):
                 self.assertEqual(main(args), 0)
 
+    def test_mirror_tool_runs_the_clients_list_checks(self):
+        """Codex r205n: --out runs the client's own checks of the list (dem.check_release_list), not looser ones: a
+        list every client refuses whole (a max_zoom of 31, a tile 6-64-0) is never staged (exit 2); a list of the
+        real 0.0.13 list's shape stages."""
+        tool = Path(__file__).resolve().parents[2] / "tools" / "mirror_mt_release.py"
+        main = runpy.run_path(str(tool))["main"]
+
+        def item(x, y, maxz):
+            n = 1 << 6
+            return {"name": f"6-{x}-{y}.pmtiles", "url": f"https://download.mapterhorn.com/6-{x}-{y}.pmtiles",
+                    "md5sum": f"{x:02x}{y:02x}".ljust(32, "a"), "size": 31749705 + x + y,
+                    "min_lon": x * 360.0 / n - 180.0, "min_lat": 48.92249926375824,
+                    "max_lon": (x + 1) * 360.0 / n - 180.0, "max_lat": 52.48278022207821,
+                    "min_zoom": 13, "max_zoom": maxz}
+        planet = {"name": "planet.pmtiles", "url": "https://download.mapterhorn.com/planet.pmtiles",
+                  "md5sum": "4bf586b043f7619d9a9442b43c163f36", "size": 355579263191, "min_lon": -180.0,
+                  "min_lat": -85.0511287798066, "max_lon": 180.0, "max_lat": 85.0511287798066, "min_zoom": 0,
+                  "max_zoom": 12}
+        good = [planet, item(0, 21, 13), item(18, 24, 16), item(33, 22, 17), item(63, 63, 14)]
+        with tempfile.TemporaryDirectory() as root, contextlib.redirect_stdout(io.StringIO()) as out, \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            source = Path(root, "source.json")
+            staged = Path(root, "dem/mapterhorn/0.0.13/download_urls.json")
+            args = ["--release", "0.0.13", "--source", str(source), "--out", root]
+            for bad in (item(18, 25, 31), dict(item(18, 25, 16), name="6-64-0.pmtiles")):
+                body = json.dumps({"version": "0.0.13", "items": good + [bad]}).encode()
+                self.assertEqual(len(mtarchive.archives_of(json.loads(body))), len(good), "archives_of takes it")
+                with self.assertRaises(ValueError):
+                    demmod.read_file_list(body, "0.0.13")
+                source.write_bytes(body)
+                with self.assertRaises(SystemExit) as failed:
+                    main(args)
+                self.assertEqual(failed.exception.code, 2, bad)
+                self.assertIn("every client would reject this list", err.getvalue())
+                self.assertFalse(staged.exists())
+            body = json.dumps({"version": "0.0.13", "items": good}).encode()
+            source.write_bytes(body)
+            self.assertEqual(main(args), 0)
+            self.assertEqual(staged.read_bytes(), body)
+            self.assertIn("4 regional archives", out.getvalue())
+
     def test_archives_of(self):
         doc = {"items": [{"name": "planet.pmtiles", "md5sum": "0" * 32, "size": 5, "min_zoom": 0, "max_zoom": 12},
                          {"name": "6-18-24.pmtiles", "md5sum": "A" * 32, "size": 7, "min_zoom": 13, "max_zoom": 16},
