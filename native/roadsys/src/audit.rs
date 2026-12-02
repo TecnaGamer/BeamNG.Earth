@@ -162,7 +162,9 @@ pub fn classify(p: &[[f64; 3]; 3]) -> u8 {
 /// that. Crafted inputs just under the cap with every entry in a cell of its own (narrow tops, wide tops, wide lanes)
 /// peaked at 0.8-1.0 GB resident in the whole audit (real tiles share cells: 24-76 MB for the two largest).
 /// Within these bounds a crafted input can still be slow, not unbounded: some checks visit every triangle listed in a
-/// cell for every sample there (quadratic in the triangles stacked over one place: minutes, not a hang).
+/// cell for every sample there (quadratic in the triangles stacked over one place). The caps bound memory, not time: a crafted input under them
+/// (say 1.6M 2 m lines stacked on one cell plus 2.6M tiny colliding deck tops: ~1e7 samples x 2.6M ray tests) can
+/// still take hours. The audit is for our own generated files, not for untrusted ones.
 const ORIGIN_MAX: i64 = 1 << 40;
 const LINE_LEN_MAX: f64 = 1e8;
 const SAMPLE_WORK_MAX: f64 = 1e7;
@@ -309,9 +311,11 @@ fn clip_z(t: &Tri, x0: f64, y0: f64, x1: f64, y1: f64) -> Option<(f64, f64)> {
     Some((lo, hi))
 }
 
-/// The cells of the span i0..=i1 x j0..=j1, None when over `max` (exact for any i64 bounds: no overflow).
+/// The cells of the span i0..=i1 x j0..=j1, None when over `max` (exact for any i64 bounds: no overflow). An empty
+/// span (i1 < i0 or j1 < j0: a lane of negative width shrinks its box) has 0 cells, never a negative count.
 fn span_cells(i0: i64, i1: i64, j0: i64, j1: i64, max: i128) -> Option<i128> {
     let (ni, nj) = (i1 as i128 - i0 as i128 + 1, j1 as i128 - j0 as i128 + 1);
+    if ni <= 0 || nj <= 0 { return Some(0); }
     if ni > max || nj > max || ni * nj > max { None } else { Some(ni * nj) }
 }
 
@@ -360,13 +364,15 @@ const TRI_GRIDS: [fn(&Tri) -> bool; 7] = [keep_col_flat, keep_col_steep, keep_de
 /// and the LaneMask's segments' cells), counted before anything is allocated (i128: no overflow). parse refuses an
 /// input past BUCKET_ENTRIES_MAX.
 pub fn bucket_entries(tris: &[Tri], lines: &[Line], near: &[Tri]) -> i128 {
+    // (every term is a count: saturating, and a negative one is refused as the largest count, never subtracted)
     let mut n: i128 = 0;
+    let mut add = |c: i128| { n = if c < 0 { i128::MAX } else { n.saturating_add(c) }; };
     for t in tris {
         let k = TRI_GRIDS.iter().filter(|keep| keep(t)).count() as i128;
-        if k > 0 { if let Some((_, _, c)) = tri_place(t) { n += k * c; } }
+        if k > 0 { if let Some((_, _, c)) = tri_place(t) { add(k.saturating_mul(c)); } }
     }
-    for t in near { if keep_near_flat(t) { if let Some((_, _, c)) = tri_place(t) { n += c; } } }
-    for l in lines { for j in 0..l.xy.len().saturating_sub(1) { if let Some((_, c)) = seg_span(l, j) { n += c; } } }
+    for t in near { if keep_near_flat(t) { if let Some((_, _, c)) = tri_place(t) { add(c); } } }
+    for l in lines { for j in 0..l.xy.len().saturating_sub(1) { if let Some((_, c)) = seg_span(l, j) { add(c); } } }
     n
 }
 
@@ -416,11 +422,12 @@ impl Grid {
         let (i, j) = ((x / GRID).floor() as i64, (y / GRID).floor() as i64);
         let narrow = self.cells.get(&(i, j)).map(|v| v.as_slice()).unwrap_or(&[]);
         let Some(ws) = self.blocks.get(&(i.div_euclid(COARSE), j.div_euclid(COARSE))) else { return narrow.into() };
-        let mut hit = ws.iter().map(|&w| self.wide[w as usize]).filter(|(_, b)| b[0] <= i && i <= b[1] && b[2] <= j && j <= b[3])
-            .map(|(k, _)| k).peekable();
-        if hit.peek().is_none() { return narrow.into(); }
+        let hits: Vec<u32> = ws.iter().map(|&w| self.wide[w as usize])
+            .filter(|(_, b)| b[0] <= i && i <= b[1] && b[2] <= j && j <= b[3]).map(|(k, _)| k).collect();
+        if hits.is_empty() { return narrow.into(); }
+        let mut hit = hits.iter().copied().peekable();
         // (two ascending lists, no triangle in both: merged)
-        let mut out = Vec::with_capacity(narrow.len() + ws.len());
+        let mut out = Vec::with_capacity(narrow.len() + hits.len());
         let mut a = narrow.iter().copied().peekable();
         loop {
             match (a.peek(), hit.peek()) {
@@ -1698,6 +1705,32 @@ mod tests {
         // points 0.5 mm apart (under 1 mm: no sample work) each in 126 x 126 cells: 3.2e8 entries, refused at once
         let zig: Vec<[f64; 2]> = (0..20000).map(|i| [if i % 2 == 0 { 0.0 } else { 0.0005 }, 0.0]).collect();
         assert_eq!(bucket_entries(&[], &[wide_lane(&zig)], &[]), 19999 * 126 * 126);
+        // (Codex r240g) a negative width shrinks a segment's box to an empty span: 0 cells, never a negative count that
+        // would offset the zig lane's entries; a negative-width line next to the zig lane is still refused
+        let neg = || Line { level: 0, width: -2e5, xy: vec![[1e7, 0.0], [1e7, 3.5e5]], cls: String::new() };
+        assert_eq!(seg_span(&neg(), 0).map(|s| s.1), Some(0));
+        assert_eq!(bucket_entries(&[], &[neg()], &[]), 0);
+        assert_eq!(bucket_entries(&[], &[wide_lane(&zig), neg()], &[]), 19999 * 126 * 126);
+        assert!(bucket_entries(&[], &[wide_lane(&zig), neg()], &[]) > BUCKET_ENTRIES_MAX);
+        // the same through parse: the zig lane plus the negative one is refused; the negative one alone parses and runs
+        let two = |lines: &[(f64, Vec<[f64; 2]>)]| {
+            let mut b = head(0);
+            b.extend(0u32.to_le_bytes());
+            b.extend((lines.len() as u32).to_le_bytes());
+            for (w, pts) in lines {
+                b.push(0);
+                b.extend(w.to_le_bytes());
+                b.extend((pts.len() as u32).to_le_bytes());
+                for p in pts { b.extend(p[0].to_le_bytes()); b.extend(p[1].to_le_bytes()); }
+            }
+            b
+        };
+        let negpts = vec![[1e7, 0.0], [1e7, 3.5e5]];
+        let e = parse(&two(&[(1000.0, zig.clone()), (-2e5, negpts.clone())])).err().expect("refused");
+        assert!(e.starts_with("audit input: triangles or lanes too wide"), "{e}");
+        assert!(parse(&two(&[(-2e5, negpts)])).is_ok());
+        assert_eq!(span_cells(5, 4, 0, 9, 100), Some(0));
+        assert_eq!(span_cells(0, 9, 5, 2, 100), Some(0));
         let t0 = std::time::Instant::now();
         let e = parse(&lane_blob(1000.0, &zig)).err().expect("refused");
         assert!(e.starts_with("audit input: triangles or lanes too wide"), "{e}");
