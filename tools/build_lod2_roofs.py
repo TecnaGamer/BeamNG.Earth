@@ -17,7 +17,8 @@ lod2/r2/ (server/lod2roofs.SOURCES, namespace()). Shards of another content are 
 number raised in SOURCES), never over a published one: the servers' caches and building tiles are keyed by it.
 
 The root is BNE_LOD2_ROOT. Niedersachsen's tile list is its index GeoJSON, saved as <root>/ni.geojson.
-Needs lxml and pyproj; CH also pyogrio (for the GDAL its wheel bundles). Licences and credits: CREDITS.md.
+Needs lxml (reading the models) and pyproj (the shards' coordinates); CH also pyogrio (for the GDAL its wheel bundles).
+Licences and credits: CREDITS.md.
 """
 import csv
 import ctypes
@@ -43,8 +44,12 @@ try:        # (first: numpy's AVX-512 kernels held back before anything imports 
 except ImportError:     # (loaded by its path into another process, a test: that process's entry point guards)
     pass
 import numpy as np
-from lxml import etree
-from pyproj import Geod, Transformer
+try:        # (only reading the models needs lxml (parse), only the shards' coordinates pyproj (to_wgs84): the rest, a
+    # state's rows, the ridges' convergence, the import's bookkeeping, runs without them, as the tests do in CI and
+    # the server's venv, which have neither (server/requirements.txt; the review of PR #1577, 2026-12-02)
+    from lxml import etree
+except ImportError:
+    etree = None
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import lod2_classify  # noqa: E402
@@ -74,9 +79,10 @@ RIDGED = {2100, 2200, 3100, 3200, 3300, 3400, 3800, 3900}
 # degrees at the edges of a UTM zone in Germany (gamma = atan(tan(lon - lon0) * sin(lat)) on the sphere, Snyder, Map
 # Projections - A Working Manual, USGS PP 1395, 1987, ch. 8; 3.0 degrees at 48.6 N 13.0 E in EPSG:25832), enough to
 # turn a roof near the 45 degree decision (the maintainer's review of PR #1577, 2026-12-01). It is measured for any of
-# the grids: the true azimuth (WGS84 geodesic) of a step of GRID_STEP_M along grid north at the record.
+# the grids: the true azimuth of a step of GRID_STEP_M along grid north at the record, its east and north in metres
+# from the WGS84 ellipsoid's radii of curvature (true_ridge).
 GRID_STEP_M = 10.0          # m along grid north (the convergence changes by < 1e-4 degrees over it)
-GEOD = Geod(ellps="WGS84")
+WGS84_E2 = 0.00669437999014     # WGS84's first eccentricity squared (NIMA TR8350.2, 2000, table 3.3)
 
 
 FIELDS = ("x", "y", "epsg", "area", "roof", "height", "z0", "zr", "zt", "ridge", "part")
@@ -254,6 +260,8 @@ def clear(el):
 
 def parse(f, default_epsg=None):
     """Rows of the CityGML file object f."""
+    if etree is None:
+        raise SystemExit("reading the LoD2 models needs lxml (pip install lxml)")
     epsg = default_epsg
     for _, el in etree.iterparse(f, events=("end",), huge_tree=True, recover=True):
         n = local(el.tag)
@@ -624,24 +632,34 @@ def tiles(lat, lon):
     return ((lon + 180) / 360 * n).astype(np.int32), ((1 - np.arcsinh(np.tan(r)) / math.pi) / 2 * n).astype(np.int32)
 
 
+def to_wgs84(epsg):
+    """The transformer of grid epsg to EPSG:4326 (.transform(x, y) -> lon, lat)."""
+    from pyproj import Transformer
+    return Transformer.from_crs(epsg, 4326, always_xy=True)
+
+
 def true_ridge(tr, x, y, lon, lat, az):
     """Whole degrees 0..179 from true north of the ridges az (degrees from the grid's north, NaN: none -> NO_RIDGE) of
-    records at grid x, y (lon, lat: the same in degrees; tr: the grid -> EPSG:4326 transformer). The grid convergence
-    (GRID_STEP_M) added: in a conformal grid an angle from grid north is the same angle from the grid north's true
-    azimuth."""
+    records at grid x, y (lon, lat: the same in degrees; tr: the grid -> EPSG:4326 transformer, to_wgs84). The grid
+    convergence added: in a conformal grid an angle from grid north is the same angle from the grid north's true
+    azimuth, that of a GRID_STEP_M step along it: east N cos(lat) dlon, north M dlat, whose ratio needs only the
+    ellipsoid's eccentricity (N / M = (1 - e2 sin^2 lat) / (1 - e2))."""
     out = np.full(len(az), NO_RIDGE, np.uint8)
     k = np.isfinite(az)
     if k.any():
         lon2, lat2 = tr.transform(x[k], y[k] + GRID_STEP_M)
-        north, _, _ = GEOD.inv(lon[k], lat[k], lon2, lat2)
-        out[k] = np.round(np.mod(az[k] + np.asarray(north), 180.0)) % 180
+        phi = np.radians(lat[k])
+        s = np.sin(phi)
+        east = (np.asarray(lon2, np.float64) - lon[k]) * np.cos(phi) * (1.0 - WGS84_E2 * s * s) / (1.0 - WGS84_E2)
+        north = np.degrees(np.arctan2(east, np.asarray(lat2, np.float64) - lat[k]))
+        out[k] = np.round(np.mod(az[k] + north, 180.0)) % 180
     return out
 
 
 def spool(tmp, epsg, v):
     """Rows onto the end of their tiles' files: a country does not have to fit in memory."""
     a = np.array(v, np.float64)
-    tr = Transformer.from_crs(epsg, 4326, always_xy=True)
+    tr = to_wgs84(epsg)
     lon, lat = tr.transform(a[:, 0], a[:, 1])
     r = np.empty(len(a), RECORD)
     r["lat"], r["lon"] = np.round(lat * 1e6), np.round(lon * 1e6)
@@ -682,8 +700,9 @@ def build(dest, states):
             total += os.path.getsize(p)
             files += 1
             records += len(r)
-    json.dump({"built": time.strftime("%Y-%m-%d"), "states": per, "records": records, "shards": files},
-              open(os.path.join(dest, "manifest.json"), "w"), indent=1)
+    with open(os.path.join(dest, "manifest.json"), "w", encoding="utf-8") as fh:
+        json.dump({"built": time.strftime("%Y-%m-%d"), "states": per, "records": records, "shards": files}, fh,
+                  indent=1)
     print("records", records, "shards", files, "MB", round(total / 1e6, 1), "bytes/record", round(total / records, 1))
 
 
