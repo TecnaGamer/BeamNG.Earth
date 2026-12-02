@@ -60,6 +60,10 @@ class AdapterTests(unittest.TestCase):
 
 @unittest.skipUnless(hasattr(fast._ef, "nvdb_sign_page"), "build earthfast with the NVDB sign kernel")
 class NativeTests(unittest.TestCase):
+    def test_empty_page_ends_pagination_even_with_a_cursor(self):
+        page = {"objekter": [], "metadata": {"neste": {"start": "previous-cursor"}}}
+        self.assertEqual(fast._ef.nvdb_sign_page(json.dumps(page).encode()), (None, []))
+
     def test_tunnel_name_uses_metered_side_and_length(self):
         sign = {
             "id": 42, "metadata": {"type": {"id": 96}},
@@ -74,7 +78,7 @@ class NativeTests(unittest.TestCase):
                 {"id": 1910, "verdi": "@Øvingstunnelen@Lengden 1,1 km@"},
             ],
         }
-        page = {"objekter": [sign], "metadata": {"neste": {"start": "page2"}}}
+        page = {"objekter": [sign], "metadata": {"sidestørrelse": 125, "neste": {"start": "page2"}}}
         cursor, rows = fast._ef.nvdb_sign_page(json.dumps(page).encode())
         self.assertEqual(cursor, "page2")
         self.assertEqual(rows, [(42, [60.0, 5.0001, 60.0, 5.0], 6, "blue", "Øvingstunnelen", "Lengden 1,1 km")])

@@ -113,6 +113,10 @@ pub fn nvdb_sign_page(body: &[u8]) -> PyResult<(Option<String>, Vec<Board>)> {
     let objects = data["objekter"].as_array()
         .filter(|rows| rows.len() <= MAX_PAGE)
         .ok_or_else(|| PyValueError::new_err("invalid NVDB sign page"))?;
+    // NVDB can echo the request cursor on the terminal empty page.
+    if objects.is_empty() {
+        return Ok((None, Vec::new()));
+    }
     let next = match &data["metadata"]["neste"] {
         Value::Null => None,
         value => Some(value["start"].as_str().filter(|s| !s.is_empty() && s.len() <= 512)
