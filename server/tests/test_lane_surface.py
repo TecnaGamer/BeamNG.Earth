@@ -20,11 +20,17 @@ def _plan(y, z0, z1, road_half=3.5, rank=5, bank=None, **flags):
     return p
 
 
-def _at(plans, pts, lift=0.0):
-    """(surface, share) at the points."""
+def _at(plans, pts, lift=0.0, decks=None):
+    """(surface, share) at the points. decks: [(line (k, 3), slab half width)] over them."""
     pts = np.asarray(pts, np.float64)
-    got = grading.lane_surface(pts[:, 0], pts[:, 1], grading.PlanPack(plans), lift)
+    got = grading.lane_surface(pts[:, 0], pts[:, 1], grading.PlanPack(plans), lift,
+                               None if decks is None else grading.DeckPack(decks))
     return (np.full(len(pts), np.nan), np.zeros(len(pts))) if got is None else got
+
+
+def _deck(x0, x1, z0, z1, y=0.0, half=4.35):
+    x = np.linspace(x0, x1, 24)
+    return np.c_[x, np.full_like(x, y), np.linspace(z0, z1, len(x))], half
 
 
 def test_the_carriageway_is_the_solved_line_its_shoulder_fades_and_its_core_ends_round():
@@ -111,3 +117,74 @@ def test_a_trench_s_floor_holds_beside_its_line_not_round_past_its_ends():
     bent.rank, bent.tunnel_section = 114, True
     _z, share = _at([bent], [(-6.0, -17.5), (-8.6, -25.0)])
     assert share[0] == 0.0 and share[1] == 1.0
+
+
+def test_past_its_end_a_road_s_ground_stays_under_the_deck_it_goes_on_into():
+    # (#235, Mount Fuji's Subaru Line at 35.39279 N 138.72339 E: an 8 m deck falling at 10 % from the road it comes
+    # off. The road ended round under the deck's first 5 m at its own last height: a half circle of earth on the
+    # deck's asphalt, 0.42 m over it 4 m in)
+    road = _plan(0.0, 10.0, 10.0)                               # (ends at (100, 0), level at 10)
+    deck = _deck(100.0, 123.0, 10.0, 7.7)
+    pts = [(98.0, 0.0), (100.0, 3.0), (102.0, 0.0), (104.0, 2.0), (103.0, -3.0)]
+    z, share = _at([road], pts)
+    assert np.allclose(z, 10.0)                                 # (with no deck: its last height, round past its end)
+    z2, share2 = _at([road], pts, decks=[deck])
+    assert np.array_equal(share2, share)
+    assert np.allclose(z2[:2], 10.0)                            # (beside its line, up to its end: its solved surface)
+    assert np.allclose(z2[2:], [9.8, 9.6, 9.7])                 # (past it: the deck's top there, no higher)
+    # (and no dip at the joint: the road drives on the terrain up to it, and held DECK_UNDER_M under the deck's top
+    # past it, as the ground further in, a square of the lattice across the joint went down 0.14 m before the deck)
+    x = np.linspace(99.0, 101.0, 41)
+    zj, _share = _at([road], np.c_[x, np.zeros_like(x)], lift=0.04, decks=[deck])
+    assert np.allclose(zj, 0.04 + np.minimum(10.0, 10.0 - 0.1 * (x - 100.0)))
+
+
+def test_past_its_end_a_road_s_ground_is_under_the_deck_it_goes_on_into_not_any_deck_over_the_point():
+    # (Boston's Bowker Overpass: a ramp's deck climbs from its road's end, a wide deck beside it lies lower, its band
+    # over the ramp's end too: by the lowest deck over the point the road's end went 0.14 m down before its own deck.
+    # Prague: two decks forking from one point end 6 m apart, 0.6 m apart in height)
+    road = _plan(0.0, 10.0, 10.0)
+    own = _deck(100.0, 123.0, 10.0, 12.3)
+    wide = _deck(60.0, 140.0, 9.0, 9.0, y=10.0, half=18.0)       # (its band reaches over the road's end, 1 m lower)
+    z, _share = _at([road], [(102.0, 0.0), (104.0, 2.0)], decks=[own, wide])
+    assert np.allclose(z, 10.0)
+    z, _share = _at([road], [(102.0, 0.0)], decks=[wide])       # (and a deck the road does not go on into: none)
+    assert np.isclose(z[0], 10.0)
+    fork = (np.c_[np.linspace(100.0, 123.0, 24), np.linspace(0.0, 6.0, 24), np.linspace(10.0, 8.0, 24)], 4.35)
+    z, _share = _at([road], [(102.0, 0.0)], decks=[own, fork])  # (two decks from its end: under the lower of the two)
+    assert 9.8 < z[0] < 9.9
+
+
+def test_a_road_s_end_line_is_its_own_whichever_side_of_it_a_point_s_round_off_falls():
+    # (a side road meeting a deck's end square to it (#967's site in Italy): along its end line the deck's line runs
+    # back from the node, falling at 10 %. A wheel track's first point lies on that line, and by the round-off of its
+    # coordinates it was the road's or past its end, 0.25 m lower)
+    road = _plan(0.0, 10.0, 10.0)
+    deck = (np.c_[np.full(31, 100.0), np.linspace(-30.0, 0.0, 31), np.linspace(7.0, 10.0, 31)], 4.35)
+    z, _share = _at([road], [(100.0 - 1e-7, -2.5), (100.0, -2.5), (100.0 + 1e-7, -2.5), (100.5, -2.5)], decks=[deck])
+    assert np.allclose(z[:3], 10.0)
+    assert np.isclose(z[3], 9.75)
+
+
+def test_a_banked_road_s_end_goes_on_under_its_deck_tilted_as_the_road():
+    # (the deck's top is its line's: the road's line goes on no higher than that, and tilts as the road did, as the
+    # deck it joins does; capped as a whole, the low side stayed at the road's last height over the falling deck)
+    z, _share = _at([_plan(0.0, 10.0, 10.0, bank=0.05)], [(102.0, 2.0), (102.0, -2.0)], decks=[_deck(100.0, 123.0, 10.0, 7.7)])
+    assert np.allclose(z, [9.8 + 0.1, 9.8 - 0.1])
+
+
+def test_a_road_s_end_stays_beside_the_deck_and_under_a_deck_that_climbs_from_it():
+    wide = _plan(0.0, 10.0, 10.0, road_half=8.0)
+    band = 4.35 + grading.DECK_UNDER_PAST_M
+    z, _share = _at([wide], [(102.0, band + 0.2), (102.0, band - 0.2)], decks=[_deck(100.0, 123.0, 10.0, 7.7)])
+    assert np.isclose(z[0], 10.0)                               # (beside the deck: the abutment's ground)
+    assert np.isclose(z[1], 9.8)                                # (under its slab and the lattice's square past it)
+    z, _share = _at([_plan(0.0, 10.0, 10.0)], [(102.0, 0.0), (104.0, 2.0)], decks=[_deck(100.0, 123.0, 10.0, 12.3)])
+    assert np.allclose(z, 10.0)                                 # (a deck climbing away: the ground is under it already)
+
+
+def test_beside_its_line_a_road_keeps_its_solved_surface_whatever_deck_is_over_the_point():
+    # (the solve laid both: a road on the ground beside its own line is its decision, #154; only round past its end,
+    # where it has no solved line, is its last height ground as any other)
+    z, share = _at([_plan(0.0, 10.0, 10.0)], [(60.0, 1.0), (70.0, -2.0)], decks=[_deck(50.0, 80.0, 9.0, 9.0, y=3.0)])
+    assert np.allclose(z, 10.0) and np.allclose(share, 1.0)

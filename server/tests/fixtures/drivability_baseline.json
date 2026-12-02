@@ -448,6 +448,21 @@
    }
   }
  },
+ "fuji_subaru_235": {
+  "steps": 0,
+  "parts": {
+   "bridge:d83f33bb-016f-473e-8a14-ec6dc28e4b5e": {
+    "step_m": 0.0469,
+    "grade": 0.1334,
+    "lift_g": 0.2902
+   },
+   "ground:d83f33bb-016f-473e-8a14-ec6dc28e4b5e": {
+    "step_m": 0.0174,
+    "grade": 0.1416,
+    "lift_g": 0.2193
+   }
+  }
+ },
  "italy_967": {
   "steps": 5,
   "parts": {

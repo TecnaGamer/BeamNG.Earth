@@ -6387,7 +6387,7 @@ class _Planner:
             out = under_decks(e, n, out, decks)
         if plans:
             # (the solve is the decision: under a road's carriageway the ground is that road's solved surface, #154)
-            lanes = lane_surface(e, n, pack, lift)
+            lanes = lane_surface(e, n, pack, lift, decks)
             if lanes is not None:
                 surf, share = lanes
                 on = share > 0
@@ -7743,11 +7743,21 @@ LANE_HELD = 1.0e6       # m added to a road's depth where its line holds the poi
 LANE_LINE_M = 0.01      # m: a point this near a road's line is on it (_lane_pick's weights)
 
 
-def lane_surface(px, py, pack, lift=0.0):
+def lane_surface(px, py, pack, lift=0.0, decks=None):
     """(surface (n,), share (n,)) of the roads at the points, or None (#154: the solve is the decision, the build only
     realises it). Under a road plan's carriageway (road_half each side) the ground is its solved line, tilted by its
     bank, plus lift: share 1. Over its shoulder (to its core's half width, round past its ends as the grading's core)
-    the share falls to 0, the grading round it taking over. What is no road (a railway's bed) holds nothing. A tunnel's
+    the share falls to 0, the grading round it taking over. Round past its end a road has no solved line: its last
+    height goes on there, and under the deck it goes on into (decks: a DeckPack; joined_tops) no higher than that
+    deck's own top, the road its ground goes on under. The road a deck comes off ended round under the deck's first
+    5 m at its own last height, and where the deck falls away from it that ground stood over the deck's asphalt: a
+    half circle of earth 0.42 m high on a bridge of Mount Fuji's Subaru Line, which falls at 10 % there (#235). At the
+    deck's top and not under it as the ground further in (DECK_UNDER_M): the road drives on the terrain up to the
+    joint, and a square of the lattice across it going down 0.14 m is a dip before the deck (measured: a 0.14 m step
+    on the road's wheel tracks at the joints of 15 sites). The deck it goes on into, not any deck over the point: by
+    the lowest, a road's end at Boston's Bowker Overpass went 0.14 m down to a wide deck beside its own, and one at
+    Prague 0.6 m to the deck forking from its own. Beside the deck the road's end stays (the abutment's ground).
+    What is no road (a railway's bed) holds nothing. A tunnel's
     section in the open (PLAN_TUNNEL, PLAN_OPEN_TUNNEL: a trench, drawn on the ground as any road, roads._tunnel_chunks)
     is a carriageway on the ground and holds its floor: left out, the floor of Paris's Voie AX at its trench's mouth
     under the Porte Maillot was the ground of the ramp forking from it, 10 cm under the floor at the portal (#229). A
@@ -7767,7 +7777,7 @@ def lane_surface(px, py, pack, lift=0.0):
         return None
     surf, share = np.full(len(px), np.nan), np.zeros(len(px))
     for k in range(0, len(px), LANE_CHUNK):
-        got = _lane_pick(px[k:k + LANE_CHUNK], py[k:k + LANE_CHUNK], segs, lift)
+        got = _lane_pick(px[k:k + LANE_CHUNK], py[k:k + LANE_CHUNK], segs, lift, decks)
         if got is not None:
             surf[k:k + LANE_CHUNK], share[k:k + LANE_CHUNK] = got
     return surf, share
@@ -7817,8 +7827,8 @@ def _lane_pairs(px, py, a, b, reach):
     return np.repeat(pi, m), seg[starts]
 
 
-def _lane_pick(px, py, segs, lift):
-    """lane_surface's (surface, share) at the points from _lane_segments' segs."""
+def _lane_pick(px, py, segs, lift, decks=None):
+    """lane_surface's (surface, share) at the points from _lane_segments' segs, under the decks (a DeckPack or None)."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
     a, b, za, zb, h, rh, rid, ba, bb, ends, links, trench = segs
@@ -7846,10 +7856,20 @@ def _lane_pick(px, py, segs, lift):
         return None
     beside = ((t >= 0.0) | ((links[S] & 1) > 0)) & ((t <= 1.0) | ((links[S] & 2) > 0))
     held = np.isfinite(line) & beside
-    P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held, beside = (
-        P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on], ln[on], hs[on], rs[on], held[on], beside[on])
+    # (past its end by more than LANE_LINE_M: the end's own line is the road's, whichever side of it the round-off of
+    # a point on it falls)
+    ended = ~beside & (np.maximum(-t, t - 1.0) * ln > LANE_LINE_M)
+    P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held, beside, ended = (
+        P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on], ln[on], hs[on], rs[on], held[on], beside[on],
+        ended[on])
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
-    z = za[S] + tc * (zb[S] - za[S]) + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
+    z = za[S] + tc * (zb[S] - za[S])
+    past = np.flatnonzero(ended) if decks is not None else ()
+    if len(past):               # (round past its end: its line's last height, no higher than the top of the deck it
+        k = S[past]             # goes on into, #235; tilted and lifted as the road, as the deck it joins is)
+        end = np.where((tc[past] <= 0.0)[:, None], a[k], b[k])
+        z[past] = np.minimum(z[past], joined_tops(px[P[past]], py[P[past]], end, decks))
+    z = z + (ba[S] + tc * (bb[S] - ba[S])) * off + lift
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
@@ -7966,6 +7986,7 @@ class DeckPack:
             after.append(np.where(f1, gap[2 * i + 1], 0.0))
         self.before, self.after = np.concatenate(before), np.concatenate(after)
         self.n = len(lines)
+        self.ends = ends                # (2 n, 2): deck i's start, then its end (joined_tops)
         self.a = np.ascontiguousarray(np.concatenate([ln[:-1, :2] for ln in lines]), f64)
         self.b = np.ascontiguousarray(np.concatenate([ln[1:, :2] for ln in lines]), f64)
         self.za = np.concatenate([ln[:-1, 2] for ln in lines])
@@ -7995,12 +8016,14 @@ def under_decks(px, py, z, decks):
     return out
 
 
-def _under_pick(px, py, z, decks):
-    """under_decks' heights at the points, or None where no deck lowers any."""
-    reach = decks.flat + DECK_UNDER_REACH_M
+def _under_pairs(px, py, decks, reach):
+    """(point, segment, tc, d) of each point and each deck it lies under or beside: once per deck, by its segment
+    nearest the point, tc the place along that segment, d (m) from the deck's line, at most reach (m, per segment).
+    Past a deck's own end only as far as the deck it goes on into starts (the rule above)."""
+    none = np.zeros(0, np.int64), np.zeros(0, np.int64), np.zeros(0), np.zeros(0)
     P, S = _lane_pairs(px, py, decks.a, decks.b, reach)
     if not len(P):
-        return None
+        return none
     abx, aby = decks.b[S, 0] - decks.a[S, 0], decks.b[S, 1] - decks.a[S, 1]
     ln = np.sqrt(np.maximum(abx * abx + aby * aby, 1e-12))
     qx, qy = px[P] - decks.a[S, 0], py[P] - decks.a[S, 1]
@@ -8017,7 +8040,12 @@ def _under_pick(px, py, z, decks):
     past = np.where(before, -t, np.where(after, t - 1.0, 0.0)) * ln
     d = np.where(before | after, np.abs(qy * abx - qx * aby) / ln, near)
     on = (d <= reach[S]) & (past <= np.where(before, decks.before[S], decks.after[S]))
-    P, S, tc, d = P[on], S[on], tc[on], d[on]
+    return P[on], S[on], tc[on], d[on]
+
+
+def _under_pick(px, py, z, decks):
+    """under_decks' heights at the points, or None where no deck lowers any."""
+    P, S, tc, d = _under_pairs(px, py, decks, decks.flat + DECK_UNDER_REACH_M)
     if not len(P):
         return None
     top = decks.za[S] + tc * (decks.zb[S] - decks.za[S])
@@ -8027,6 +8055,29 @@ def _under_pick(px, py, z, decks):
         return None
     out = np.array(z, np.float64, copy=True)
     np.minimum.at(out, P[hit], held[hit])
+    return out
+
+
+def joined_tops(px, py, end, decks):
+    """(n,) the top, over each point (px, py), of the deck the road ending at end (n, 2) goes on into: a deck (of a
+    DeckPack) one of whose ends is within APPROACH_TOUCH_M of the road's end (the lowest of them over the point),
+    across its band (under_decks'); inf where none is over the point. Not any deck over it: a wider deck beside the
+    one a road goes on into, or one forking from the same point, lies at another height (lane_surface, #235). Pure."""
+    out = np.full(len(px), np.inf)
+    ends = decks.ends
+    for c0 in range(0, len(px), LANE_CHUNK):
+        r = slice(c0, c0 + LANE_CHUNK)
+        joined = dnp.hypot(end[r, None, 0] - ends[None, :, 0], end[r, None, 1] - ends[None, :, 1]) <= APPROACH_TOUCH_M
+        joined = joined[:, 0::2] | joined[:, 1::2]             # (row, deck): by either of the deck's ends
+        rows = np.flatnonzero(joined.any(axis=1))
+        if not len(rows):
+            continue
+        P, S, tc, _d = _under_pairs(px[r][rows], py[r][rows], decks, decks.flat)
+        mine = joined[rows[P], decks.of[S]]
+        P, S, tc = P[mine], S[mine], tc[mine]
+        got = np.full(len(rows), np.inf)
+        np.minimum.at(got, P, decks.za[S] + tc * (decks.zb[S] - decks.za[S]))
+        out[c0 + rows] = got
     return out
 
 
