@@ -412,10 +412,11 @@ class RunningTest(CacheFixture, unittest.TestCase):
         return os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER))
 
     def run_apply(self, answers):
-        calls = iter(answers)
+        calls = list(answers)               # (asked after the listing, before each rename, before the last listing;
+                                            # the last answer repeats)
         cache = {}
         state = skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache,
-                               still_running=lambda: next(calls))
+                               still_running=lambda: calls.pop(0) if len(calls) > 1 else calls[0])
         return state, cache
 
     def test_started_before_the_renames_defers(self):
@@ -429,7 +430,7 @@ class RunningTest(CacheFixture, unittest.TestCase):
     def test_started_during_the_renames_no_marker(self):
         state, cache = self.run_apply([False, True])
         self.assertEqual(cache["state"], "running")
-        self.assertEqual(sorted(cache["moved"]), sorted(self.ALL))
+        self.assertEqual(len(cache["moved"]), 1)       # (stopped right before the second rename)
         self.assertFalse(self.marker())
         self.fill("stale")                  # (the game wrote its cache back at exit: the next start sets it aside)
         state, cache = self.run_apply([False, False])
@@ -454,6 +455,65 @@ class RunningTest(CacheFixture, unittest.TestCase):
         self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache), "current")
         self.assertEqual(cache["state"], "reset")
 
+
+
+class RunningOrderTest(CacheFixture, unittest.TestCase):
+    """Codex r249b P1 #4: the game is asked about only after the folder's listing and checks (a game started during
+    the scan is seen), again right before each rename, and the folder is listed once more before the marker: a game
+    that started, wrote its cache and exited between two closed answers leaves the reset pending."""
+
+    def marker(self):
+        return os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER))
+
+    def test_first_question_after_the_listing(self):
+        events = []
+        real = os.listdir
+
+        def listdir(p="."):
+            events.append("list")
+            return real(p)
+
+        def still():
+            events.append("ask")
+            return False
+
+        cache = {}
+        with mock.patch.object(skypatch.os, "listdir", side_effect=listdir):
+            skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache, still_running=still)
+        self.assertEqual(cache["state"], "reset")
+        self.assertIn("list", events)
+        self.assertLess(events.index("list"), events.index("ask"))
+
+    def test_asked_before_each_rename(self):
+        n = {"asks": 0}
+
+        def still():                        # (closed after the snapshot and for two renames, then started)
+            n["asks"] += 1
+            return n["asks"] > 2
+
+        cache = {}
+        skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache, still_running=still)
+        self.assertEqual(cache["state"], "running")
+        self.assertEqual(len(cache["moved"]), 2)
+        self.assertEqual(len([x for x in self.names() if x in self.ALL]), 3)     # (the rest left for the game)
+        self.assertFalse(self.marker())
+
+    def test_cache_written_back_between_closed_answers(self):
+        real = os.replace
+        shaders = self.shaders
+
+        def replace(a, b, **k):
+            real(a, b, **k)
+            if str(a).endswith("shaders.vk.db"):        # (a game started, wrote its old build, exited meanwhile)
+                with open(os.path.join(shaders, "shaders.db"), "w") as fh:
+                    fh.write("stale")
+
+        cache = {}
+        with mock.patch.object(skypatch.os, "replace", side_effect=replace):
+            skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache, still_running=lambda: False)
+        self.assertNotEqual(cache["state"], "reset")
+        self.assertFalse(self.marker())
+        self.assertIn("shaders.db", [n for n, _ in cache["failed"]])
 
 @unittest.skipIf(not hasattr(os, "mkfifo"), "needs FIFOs")
 class BoundedReadTest(CacheFixture, unittest.TestCase):

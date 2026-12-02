@@ -566,12 +566,19 @@ def cache_files(user_dir):
         d.close()
 
 
-def refresh_cache(user_dir):
+RUNNING = "the game started: tried again at the next start with it closed"
+WRITTEN = "written again meanwhile (the game ran?): tried again at the next start"
+
+
+def refresh_cache(user_dir, running=None):
     """The game's compiled shaders set aside (renamed *.bnge-old, the previous such copy replaced), so it builds them
     again from the patched files; the game's next start takes longer once. (moved, failed): names, and (name, error)
     for each that could not be moved (Windows: open in a running game; a link) or ('temp/shaders', error) when the
     folder could not be opened or listed - never swallowed: only a folder confirmed absent is "nothing to move".
-    Never outside temp/shaders (see above)."""
+    Never outside temp/shaders (see above). running (a callable; True, or None for unknown, is "running") is asked
+    after the folder's listing and checks and again right before each rename (Codex r249b): a game seen stops the
+    renames, the rest reported as (name, RUNNING); after the last rename it is asked once more and the folder listed
+    again: a known cache file there (a game that started, wrote it and exited between two answers) is reported."""
     moved, failed = [], []
     if not user_dir:
         return moved, failed
@@ -583,8 +590,25 @@ def refresh_cache(user_dir):
         return moved, [(CACHE_DIR, _err(e))]
     if d is None:
         return moved, failed
+
+    def alive():
+        return running is not None and running() is not False
+
     try:
-        for name in sorted(n for n in d.listdir() if n in CACHE_FILES):
+        # the snapshot: listed and checked before the game is asked about (a game started during the scan is seen)
+        snap = [(n, _check(d, n)) for n in sorted(n for n in d.listdir() if n in CACHE_FILES)]
+        todo = []
+        for name, why in snap:
+            if why == "gone":
+                continue
+            if why:
+                failed.append((name, why))
+            else:
+                todo.append(name)
+        for k, name in enumerate(todo):
+            if alive():                 # (right before each rename: a game started meanwhile keeps the rest)
+                failed += [(n, RUNNING) for n in todo[k:]]
+                return moved, failed
             why = _check(d, name)
             if why == "gone":
                 continue
@@ -596,6 +620,13 @@ def refresh_cache(user_dir):
                 moved.append(name)
             except OSError as e:
                 failed.append((name, _err(e)))
+        if alive():
+            failed.append((CACHE_DIR, RUNNING))
+            return moved, failed
+        # after the last answer: listed again (a cache written back between two closed answers is not certified)
+        for name in sorted(n for n in d.listdir() if n in CACHE_FILES):
+            if name not in [n for n, _ in failed]:
+                failed.append((name, WRITTEN))
     except Refused as e:
         failed.append((CACHE_DIR, str(e)))
     except OSError as e:                # (the listing failed: reported, never taken as an empty folder)
@@ -613,9 +644,10 @@ def _running(game_running, still_running):
 
 def reset_cache(game_dir, user_dir, backup_dir, game_running=False, still_running=None):
     """The caches of every graphics API set aside once per patched sky (cache_key), only while the game is not
-    running; the marker written only when every cache file there was moved, so a failure is tried again at the next
-    start. still_running (a callable: True / False / None for unknown) is asked right before the renames (the
-    caller's game_running is from before its prompts and the mod install) and again before the marker: a game started
+    running; the marker written only when every cache file there was moved and none came back, so a failure is tried
+    again at the next start. The game (the caller's game_running, from before its prompts and the mod install, or
+    still_running: a callable, True / False / None for unknown) is asked only after the folder's listing, again
+    right before each rename and once more before the folder is listed a last time (refresh_cache): a game started
     meanwhile may still write its old cache back, so the set-aside is done again at the next start (a game started
     after that reads the patched shaders with no cache). {'state': 'done' | 'reset' | 'failed' | 'running' | 'none',
     'moved': [...], 'failed': [(name, error)]}."""
@@ -626,13 +658,12 @@ def reset_cache(game_dir, user_dir, backup_dir, game_running=False, still_runnin
     if _marker_done(backup_dir, user_dir, key):
         out["state"] = "done"
         return out
-    if _running(game_running, still_running):
-        out["state"] = "running"
-        return out
-    out["moved"], out["failed"] = refresh_cache(user_dir)
+    moved, failed = refresh_cache(user_dir, running=lambda: _running(game_running, still_running))
+    out["moved"] = moved
+    out["failed"] = [f for f in failed if f[1] != RUNNING]
     if out["failed"]:
         out["state"] = "failed"
-    elif _running(False, still_running):
+    elif failed:
         out["state"] = "running"
     elif not _write_marker(backup_dir, user_dir, key):
         out["state"] = "failed"
@@ -762,5 +793,4 @@ def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running
 
 def _undone(user_dir, backup_dir, game_running, still_running=None):
     _clear_marker(backup_dir)
-    if not _running(game_running, still_running):
-        refresh_cache(user_dir)
+    refresh_cache(user_dir, running=lambda: _running(game_running, still_running))
