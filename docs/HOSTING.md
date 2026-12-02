@@ -241,12 +241,112 @@ decision blocks (see below).
   each other in the archive come in one read.
 - **Binding file:** `dem/mapterhorn/archives.json` on the tile host, built by `tools/build_mt_bindings.py --out
   archives.json [--names ...] [--mirrors data.source.coop ...] [--max-gb N] [--merge old.json]` (exit status 3 when it
-  was asked to hash and bound nothing): each mirror's copy of each archive read whole (4 range reads of 64 MiB in
+  was asked to hash and bound nothing; exit status 2 for a `--names` the list does not hold; it never writes a binding
+  of no entry, nor replaces `--out` with one: an empty binding is a withdrawal, published only by hand, below): each mirror's copy of each archive read whole (4 range reads of 64 MiB in
   flight on kept connections, `If-Match` its ETag) through MD5; a copy whose MD5 is the list's gets its ETag recorded. Without an entry (and
   for multipart copies, whose ETag is not their MD5) the client uses the tile endpoint for that archive. Every archive
   once per mirror per Mapterhorn release (8.9 TiB per mirror for release 0.0.13): start with the regions players
   visit; `--merge` keeps the entries still valid for a new release. `Cache-Control`: a day (`max-age=86400`); the
   client reads it again daily.
+- **Endpoint sessions (tq187, tq205b/tq205c):** the elevation source of a server run is chosen once, at its start, before
+  any worker process and any cache key (`dem.start_endpoint_session`), and never changes in the run. The run is an
+  *endpoint session* (the live tile endpoint is its complete source of zooms 13 and deeper; no archive or mirror
+  is asked; everything it builds is keyed by a random token of that start, so no built item, plan or block is found
+  under the pinned release's keys, shared, baked or mirrored, and every such start is cold for them; its heights
+  can still come from the pinned DEM cache: a decoded tile of the pinned release already in the local decoded-tile
+  cache, `dem/decoded/`, is read as a hit, only none is written) when
+  - the binding file is empty, or definitively absent (404, the CDN's HTML page, not a binding) with no older copy
+    on disk (with one, the older copy is kept, as the workers keep it), or
+  - the **start place** (`startplace.start_point`: the level select's place, else where the car was last, else the
+    newest recent place) needs an archive with no readable copy: one of the file list's archives under the start
+    point or within about 25 km of it (`mtarchive.START_REACH_M`; an approximation: the great-circle distance on
+    the mean sphere to the nearest point of each neighbouring zoom-6 tile, ~0.5 %, `dem.start_tiles`), by the file
+    list and the binding the workers will read (below), that the binding does not tie to the listed MD5 and
+    size, or whose bound copies an earlier run all found changed (`If-Match` answered 412, kept in the archive's
+    `meta.json`). An unbound archive counts as readable only once a run has proven a one-part copy of it (ETag =
+    MD5).
+
+  Anything unknown at the start (no start place yet, no file list, no binding to be read, offline, a host down) is
+  a pinned session, as before. The start's reads (binding, file list; CDN, then Mapterhorn) share one 20 s budget
+  (`dem.START_DEADLINE_S`, inside the launcher's 120 s wait for the server). A read the budget cuts short is one
+  more failed read: an older copy on disk is kept (stale-if-error) as for any other failure and the choice rests on
+  it (either mode, an endpoint session included); with no older copy to keep the start is unknown, a pinned
+  session, and says so in the log. A snapshot already saved (the binding, when the budget runs out on the file
+  list) stays the run's (r205i). **One snapshot per run (r205h):** the start keeps its copy of the binding
+  or the file list while it is younger than the age at which a worker would read it again (a day, seven days),
+  otherwise reads it again and writes it there (a copy's bytes and age come from one open file). The exact bytes the
+  choice read are then this run's snapshot: written under `dem/mtarchive/<ns>/start/` in files of
+  that launch's own (a per-launch token in the name, never another launch's file, even with the same bytes; r205j)
+  and named to
+  every worker by `BNGE_MT_START_BINDINGS` / `BNGE_MT_START_LIST` (set by the start, never inherited; the cache
+  never evicts nor clears that folder, `cache.RUN_KEEP`, and the server's main process touches its snapshots every
+  10 minutes and writes one again if it is gone, so the 30-day prune any start makes there, by the age it reads
+  just before each removal, never removes a running server's; r205i), and every
+  process of the run reads them and never refreshes either for the rest of the run, so no worker sees newer
+  metadata than the choice (another server sharing the cache and rewriting the files changes nothing either). A
+  read that fails at the start keeps the older copy (stale-if-error) and that copy is the run's, logged once; a
+  newer answer waits for the next start. A snapshot that cannot be written is none (the workers read as before) and
+  a place's choice that would rest on it is unknown, a pinned session. A start with no place reads no file list,
+  which is then not frozen. An empty binding (`{"format": 1, "archives": {}}`), like an absent one with no older
+  copy on disk, binds no archive anywhere: an endpoint session on every launch, whatever copy was on disk before.
+  **A 404 does not withdraw a binding (by design):** a player with a valid older binding on disk keeps those bytes
+  when the file answers 404 (or the CDN's HTML page, or something that is no binding), as for any failed refresh,
+  and its place choice rests on them, so a bound start can stay pinned. To withdraw the archives, publish an empty
+  binding (`{"format": 1, "archives": {}}`), never delete the file: the empty one replaces the older copy at each
+  player's next refresh of it (once their copy is a day old).
+  Only an empty `archives` withdraws: a nonempty one none of whose entries is valid (every mirror unsupported or its ETag not exactly one strong tag `"..."`: no weak `W/"x"`, bare token or `*`; a bad
+  MD5, a name no file list the client accepts can hold, such as `6-64-0.pmtiles` (the list's own tile rule,
+  `mtarchive.z6_coord`: digits under 64), a size that is no positive JSON integer such as `1e999`; `mtarchive.NoValidEntry`) is a failed refresh, logged once as a warning, the older copy kept and never
+  replaced (with none, the start is unknown: pinned). The file list's zoom-6 entries likewise: a `max_zoom` that is no JSON integer in 0-30 (`1e999`, `16.0`, `"16"`) or a tile name out of range makes the whole list a failed read (`dem.check_coverage_items`: the live list, then the older copy). **Size caps (r205k):** the binding is read to 1 MiB at most
+  (`mtarchive.BINDINGS_MAX_BYTES`; 3.4 KB holds 18 archives) and the file list to 4 MiB (`LIST_MAX_BYTES`, ~26x the
+  0.0.13 list's 162 KB): a larger answer, `BNGE_MT_BINDINGS` file, copy on disk or run snapshot is a failed read
+  (stale-if-error, never a withdrawal, never saved). A list refused for its size leaves that release with no
+  regional archive at all (every zoom 13+ read is the tile endpoint's stand-in, builds short), logged once as a
+  warning (`dem.warn_list_too_large`). **Condition of activating a release:** the release's `download_urls.json` must
+  be at most `LIST_MAX_BYTES`; the client's switch (`cdn.dem_release`) cannot check it, so it is checked when the
+  list is staged: `tools/mirror_mt_release.py --out` refuses a larger list (exit 2): switch `dem.bngmt.release` on only
+  after it staged the list. A larger list needs a client release with a larger cap first. The staging check is the
+  client's own (`dem.check_release_list`: the cap, then everything `dem.read_file_list` refuses, such as a `max_zoom`
+  of 31 or a tile `6-64-0`), so it refuses (exit 2) any list every client would reject whole; run it with the
+  project's Python (it needs the native module). `tools/build_mt_bindings.py` puts its `--list` through the same
+  check and reads its own output back with the client's parser and cap (`mtarchive.bindings_of`,
+  `BINDINGS_MAX_BYTES`) before writing it (exit 2 otherwise, nothing written).
+  A binding that gains the archive mid-run changes nothing until the
+  next start; a player who starts in an unbound region and drives or teleports into a bound one stays on the
+  endpoint for that run (slower first visit there, nothing kept, heights consistent).
+
+  **Known limitation (tq205c, by decision): the mode is never changed in a run and the server is never restarted to
+  change it.** The start place is a prediction made before the game connects (the server starts before the level
+  select; the prediction is the last session's pick or position). A pinned session whose first place, or a later
+  teleport or long drive, lands in an unbound archive still builds short there for the rest of the run: its zoom 13
+  and deeper reads fault, and the roads wait out the short-retry backoff (`roads.short_retry_s`: 3 s doubling to
+  120 s, tq206) instead of looping. The log names the archive once ("which this session cannot read"; read from
+  the start's binding and file list on disk). The next start whose start place is there is an endpoint session.
+  The reverse (a predicted unbound start whose real first place is bound) is a cold endpoint session for that run.
+
+  **Publishing `archives.json`:** with this rule a published binding decides every start's mode, so republish it
+  only together with bound copies of the archives covering the regions players start in. A binding that covers few
+  regions makes every start outside them an endpoint session (cold, nothing shared or baked, all of zoom 13 and
+  deeper from the live endpoint), and players whose prediction is in a bound region but who pick an unbound one get
+  the short builds above. **Binding an archive is what ends its players' endpoint sessions**: bind the regions
+  players start in first.
+  Removing an archive from the binding changes no kept item: what was kept from it is the listed release's bytes
+  (MD5-checked), under that release's keys.
+  **Known gap (pre-existing, not from tq205):** the file list's coverage is in no key. A deeper tile the list does not
+  name is made from its parent and kept in the decoded-tile cache (keyed by release) and in plans (keyed by
+  `PLANS_FORMAT` and `mapdata.dem_identity`, which hold the release, not the list). If Mapterhorn adds coverage to the
+  same release, kept tiles and plans keep the upsampled heights while new ones use the new data. A code-key bump
+  does not reach those keys; only `dem.DECODED_VERSION` (in both) does. The fix would be a coverage revision (for
+  example a hash of the list's z6 coverage index) in the DEM identity and the decoded cache's folder; it is left
+  out of tq205c on purpose (it moves every player's keys: the user's decision).
+  **Known gap (pre-existing, tq187; more runs reach it with tq205c):** an endpoint session still reads the decoded
+  tiles of the pinned release in `dem/decoded/` as hits (tq187 only stops writing them), beside tiles it makes from
+  the live endpoint, which may serve another release or more coverage than the pinned one. Within such a run the
+  heights at a seam between a decoded hit and a live-built tile can disagree, and the build takes both as complete.
+  Nothing of it outlives the run under shared keys (its plans and items are under the start's own token), but
+  tq205c sends more starts into endpoint sessions (any start with an unreadable archive in reach), so more runs see
+  it. Not changed here: skipping those reads would make every endpoint start cold at zoom 13 and deeper, a design
+  change of tq187.
 - **Size:** about the size of the source archive (331 GiB for release 0.0.13).
 
 ### 1 m aerial packs: `aerial/v1/`

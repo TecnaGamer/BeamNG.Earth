@@ -154,7 +154,7 @@ class LiveAudioTest(unittest.TestCase):
         self.la.on_message(c, {"mode": "prerecorded"})
         self.lines(2)
         self.la.queue.put({"mode": "end"})
-        self.assertEqual(self.lines(3)[-1], "ENDED")
+        self.assertEqual(self.lines(4)[-1], "ENDED")
         end = time.monotonic() + 5
         while self.la.proc is not None and time.monotonic() < end:
             time.sleep(0.02)
