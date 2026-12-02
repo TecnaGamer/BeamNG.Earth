@@ -567,7 +567,7 @@ class RoadStageTest(unittest.TestCase):
         def make(todo, decks_, now, fail):
             if fail:
                 revisit.fault()
-            return {k: (None, True, ()) for k in todo}, ((1, 0) if fail else (0, 0))
+            return {k: (None, True, ()) for k in todo}, ((1, 0, 0) if fail else (0, 0, 0))
         with mock.patch.object(pl, "_deck_patches_make", lambda t, d, n: make(t, d, n, True)):
             with revisit.scope() as b1:
                 pl._deck_patches(decks)
@@ -609,7 +609,7 @@ class RoadStageTest(unittest.TestCase):
             fail = state["fail"] and (state["fail_keys"] is None or any(k in state["fail_keys"] for k in todo))
             if fail:
                 revisit.fault()
-            return {k: (None, True, ()) for k in todo}, ((1, 0) if fail else (0, 0))
+            return {k: (None, True, ()) for k in todo}, ((1, 0, 0) if fail else (0, 0, 0))
         for name, fn in (("_decks_in", decks_in), ("_deck_patches_make", make)):
             pch = mock.patch.object(grading._Planner, name, fn)
             pch.start()
@@ -828,7 +828,8 @@ class RoadStageTest(unittest.TestCase):
                 pl._deck_patches(decks)
             self.assertEqual(b2.n, 0)
             self.assertTrue(b2.lidar)
-            self.assertEqual({k: v[2] for k, v in pl.__dict__["_dg_faulted"].items()}, {k: True for k in decks},
+            self.assertEqual({k: v[2] for k, v in pl.__dict__["_dg_faulted"].items()},
+                             {k: (False, True, False) for k in decks},
                              "short of the lidar alone now")
             self.assertFalse(set(decks) & set(pl.__dict__["_dg_memo"]))
             self.assertEqual(state["calcs"], made, "the geometry itself was read from memory throughout")

@@ -8845,11 +8845,11 @@ class BridgeProfiles:
                 self.__dict__.get("profile_of", {}).pop(k, None)
             return True
 
-    def _note_short(self, k, n, lidar):
-        """Under self.lock: part k's solve read n things short (lidar: built on the lidar rule)."""
+    def _note_short(self, k, n, lidar, standin=0):
+        """Under self.lock: part k's solve read n things short (lidar: built on the lidar rule; standin of the n:
+        stand-ins, revisit.fault(standin=True))."""
         table = self.__dict__.setdefault("short", {})
-        old = table.get(k, (0, 0))
-        table[k] = (max(old[0], int(n)), max(old[1], int(lidar)))
+        table[k] = _merge_note(table.get(k), (int(n), int(lidar), int(standin)))
 
     def _take(self, key):
         """Part key from `done` (or None) WITH its note: when its solve was made short, the calling thread's builds
@@ -8867,7 +8867,7 @@ class BridgeProfiles:
             note = self.__dict__.get("short", {}).get(key)
             if note is not None:
                 import revisit
-                revisit.carry(note[0], note[1])
+                revisit.carry(note[0], note[1], note[2])
         return got
 
     def _raw_len(self, k, v):
@@ -9108,10 +9108,10 @@ class BridgeProfiles:
                 old = self._take_locked(k)
                 if v is not None and (old is None or len(v[1]) > self._raw_len(k, old)):
                     publish.append(k)
-            n_short, n_lidar = short.n, short.lidar     # (final: nothing of this chain is read after this)
+            n_short, n_lidar, n_standin = short.n, short.lidar, short.standin   # (final: nothing read after this)
             for k in publish:
                 if n_short or n_lidar:                  # (before the part itself: never a part without its note)
-                    self._note_short(k, n_short, n_lidar)
+                    self._note_short(k, n_short, n_lidar, n_standin)
                 self.done[k] = shaped[k]                # (a shape rides on its line: _shaped_line)
                 self._commit(k, ground, pre.get(k))
                 if prof is not None:                    # (P3b: its heights are the profile's; the sheet's pins held)
@@ -9207,7 +9207,7 @@ class BridgeProfiles:
             extra = owner._adopt_extra(comp)
         mp = ChainView.mapper(owner.frame, self.frame)
         with self.lock:
-            mine_n, mine_l = (short.n, short.lidar) if short is not None else (0, 0)
+            mine = (short.n, short.lidar, short.standin) if short is not None else (0, 0, 0)
             local = []
             for k, (spec, xy, z, lon) in done.items():
                 # (a part another thread published here meanwhile is kept, and TAKEN: its note, perhaps a short local
@@ -9217,9 +9217,9 @@ class BridgeProfiles:
                     local.append(k)
                     continue
                 xyz = mp.pts(np.c_[np.asarray(xy, np.float64)[:, :2], np.asarray(z, np.float64)])
-                n_s, n_l = max(mine_n, (theirs[k] or (0, 0))[0]), max(mine_l, (theirs[k] or (0, 0))[1])
+                n_s, n_l, n_st = _merge_note(theirs[k], mine)
                 if n_s or n_l:                          # (before the part itself: never a part without its note)
-                    self._note_short(k, n_s, n_l)
+                    self._note_short(k, n_s, n_l, n_st)
                 if retry[k] is not None:                # (P3c: the owner's short profile: asked again when due)
                     self.__dict__.setdefault("profile_retry", {})[k] = retry[k]
                 xy2 = xyz[:, :2].copy()
@@ -11387,6 +11387,16 @@ class _Mapper:
             return b
         a = self.pts(np.array([np.asarray(b[0], np.float64)[:3], np.asarray(b[1], np.float64)[:3]]))
         return (a[0].copy(), a[1].copy()) + tuple(b[2:])
+
+
+def _merge_note(a, b):
+    """Two notes of a part's solves read short ((faults, lidar rule faults, stand-ins of the faults) or None) as one:
+    the most of each kind, the faults other than stand-ins kept apart from the stand-ins (a solve that read a stand-in
+    never hides another's short read, nor the reverse)."""
+    a, b = a or (0, 0, 0), b or (0, 0, 0)
+    other = max(a[0] - a[2], b[0] - b[2])
+    standin = max(a[2], b[2])
+    return other + standin, max(a[1], b[1]), standin
 
 
 class ChainView:
@@ -13924,7 +13934,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
                     import logging
                     revisit.fault()
                     logging.getLogger("earthd.roadsurf3").warning("deck surface: %s", ex)
-            surface["deck_short"] = not deck_scope.kept_until()[0]
+            surface["deck_short"] = deck_scope.process_short    # (a stand-in's: not kept, not short, #222)
         depth = {d[0]: dd(d[0]) for d in got} if dd else None
         if not covered:
             return _deck_chunks(got, exact, bridges._ground, depth, walks, shift_of, width_of, context_m,
@@ -16893,7 +16903,7 @@ def build_tile(frame, tx, ty, cells, elev, urban_fn=None, walks=None, bridges=No
                                      float(frame.lon0), SURFACE_V2, log=logging.getLogger("earthd.roadsurf3"),
                                      build_memo=v3.pop("lane_memo"), terrain_pavement=ROADS_IN_GROUND and terrain_paint,
                                      signal_fn=v3.get("signal_fn"))
-        v3["short"] = v3.get("deck_short", False) or not surface_build.kept_until()[0]
+        v3["short"] = v3.get("deck_short", False) or surface_build.process_short
     return roadmarkings.paint(chunks)
 
 

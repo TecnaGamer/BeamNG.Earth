@@ -4992,7 +4992,7 @@ class Server:
                                     self.surface, None if provisional else self.sea, bc, g, keep, self.out_dir,
                                     name, ter_name, heightmap.SQUARE, blockworker.WATER_BED_M,
                                     False)
-        if seat is not None and seat.key is None:
+        if seat is not None and seat.inputs_short:
             info["seatComplete"] = False
         return self._finish_heightmap(anchor, cx, cy, info, t0, base, urgent=True,       # (a teleport's, a first block:
                                       ground=ground)                                    # waited for)

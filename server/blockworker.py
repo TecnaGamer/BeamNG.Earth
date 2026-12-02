@@ -1106,7 +1106,7 @@ def _build(aid, lat, lon, hm_zoom, q, cx, cy, size, out_dir, name, ter_name=None
     info = fast._ef.build_block(heights, paint, None if provisional else holes, frame, (cx, cy), _s.surface,
                                 None if provisional else getattr(_s, "sea", None), bc, g, keep, out_dir,
                                 name, ter_name, heightmap.SQUARE, WATER_BED_M, True)
-    if seat is not None and seat.key is None:
+    if seat is not None and seat.inputs_short:
         info["seatComplete"] = False
     info["started"], info["finished"] = started, time.time()
     return info
@@ -2885,7 +2885,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
                             pole_profile=pole_profile, cache_dir=os.path.dirname(out_dir), out_dir=private,
                             vfs_dir=vfs_dir, de_junctions=de_junctions, towns_on=towns_on, wear=wear)
             P.walks_raw = walks_raw
-            P.surface_short = getattr(P, "surface_short", False) or bool(f0.n or f0.lidar)
+            P.surface_short = getattr(P, "surface_short", False) or f0.short       # (a stand-in: not short, #222)
             P.surface_until = f0.until
             path, n, info = _write_geo_content(private, vfs_dir, tile, P)
         info = dict(info or {}, fuel_tried=[list(t) for t in getattr(P, "fuel_tried", ())])     # (the station finder)
@@ -2928,7 +2928,7 @@ def _geo_content(gx, gy, zoom, out_dir, vfs_dir, buildings, left_hand, mph, gas_
             if name != names["json"]:
                 _write_bytes(os.path.join(out_dir, name), data)
         _write_bytes(os.path.join(out_dir, names["json"]), blobs[names["json"]])
-        if P.surface_short or f0.n or f0.lidar:
+        if P.surface_short or f0.short:       # (built on a stand-in: not kept (keep), complete for this run, #222)
             info["complete"] = False
     return path, n, info, P.fuel_pads
 
@@ -3184,7 +3184,7 @@ def _geo_skin(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, sidewalks, lift, q,
         except Exception as ex:
             res[1]["complete"] = False
             log.debug("revisit: skin of geotile %s not kept: %s: %s", tile.key, type(ex).__name__, ex)
-        if f0.n or f0.lidar or (seat is not None and seat.key is None):
+        if f0.short or (seat is not None and seat.inputs_short):     # (a stand-in's: not kept, complete, #222)
             res[1]["complete"] = False
         for p in sorted(Path(private).iterdir(), key=lambda p: (p.name == names["json"], p.name)):
             if p.is_file():
@@ -3881,7 +3881,7 @@ def roads_geo(aid, lat, lon, zoom, gx, gy, gzoom, out_dir, vfs_dir, sidewalks, l
             with revisit.scope() as exact_reads:
                 out["exact"] = _geo_exact(aid, lat, lon, gx, gy, out_dir, vfs_dir, exact, zoom, q, follow,
                                           result=out if isolated else None)
-            if exact_reads.n or exact_reads.lidar:
+            if exact_reads.short:
                 out["exact_short"] = True
             if not isolated and follow and skin and out.get("skin") is not None:
                 # (t1k: the road drawn over the deck follows its hand-over's rebuilt top: the skin written just now,

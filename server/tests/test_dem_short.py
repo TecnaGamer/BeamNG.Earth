@@ -500,5 +500,49 @@ except (TypeError, ValueError) as e:
             self.assertFalse(lat.flags.aligned)
             np.testing.assert_array_equal(dem.sample(lat, lon, z), dem.sample(lat.copy(), lon.copy(), z))
 
+
+class EndpointStandInTest(unittest.TestCase):
+    """#222: a tile the pinned Mapterhorn archive lacks, read from the unversioned endpoint (Dem._endpoint_standin): what
+    is built on it is not kept, but not short, whichever thread reads it and whenever (the kept copy's marks)."""
+
+    class Unversioned(demmod.Dem):
+        def __init__(self, cache_dir, endpoint=(), failing=()):
+            super().__init__(cache_dir, fetch_workers=4)
+            self.endpoint, self.failing = set(endpoint), set(failing)
+
+            class Fetcher:
+                @staticmethod
+                def get(url, kind=None):
+                    return type("R", (), {"body": None})()
+            self.fetcher = Fetcher()
+
+        def _load_tile(self, key):
+            if key in self.endpoint:
+                self._endpoint_standin(("mapterhorn",) + key, "https://example.invalid/%d/%d/%d" % key, "demand")
+            if key in self.failing:
+                revisit.fault()
+            return np.full((T, T), float(key[1]), np.float32)
+
+    def test_a_stand_in_tile_is_not_kept_and_not_short(self):
+        key = (12, 5, 7)
+        with tempfile.TemporaryDirectory() as d:
+            dem = self.Unversioned(d, endpoint={key})
+            _r, first = in_thread(lambda: dem.tiles([key]))
+            self.assertFalse(first.complete)
+            self.assertFalse(first.short)
+            _r, later = in_thread(lambda: dem.tiles([key]))
+            self.assertFalse(later.complete, "the kept copy's reader is not kept either")
+            self.assertFalse(later.short, "the kept copy's reader is not short")
+
+    def test_a_failed_read_beside_a_stand_in_is_short(self):
+        key = (12, 5, 7)
+        with tempfile.TemporaryDirectory() as d:
+            dem = self.Unversioned(d, endpoint={key}, failing={key})
+            _r, first = in_thread(lambda: dem.tiles([key]))
+            self.assertTrue(first.short)
+            _r, later = in_thread(lambda: dem.tiles([key]))
+            self.assertTrue(later.short)
+
+
 if __name__ == "__main__":
     unittest.main()

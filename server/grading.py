@@ -2055,6 +2055,13 @@ _UNSET = object()
 _MAKING = threading.local()     # .stack: the fault scopes of the kept answers this thread is making now (_marked)
 
 
+def _union_marks(marks):
+    """The marks (revisit.marks_of's (short, lidar, stand-in); None: none) of several kept answers read together, as
+    one: each kind that any of them has."""
+    got = [m for m in marks if m]
+    return tuple(any(m[i] for m in got) for i in range(3))
+
+
 def _marked(memo, keyfn):
     """A planner's method whose answer is kept in its memory under self.<memo>[keyfn(self, ...)]: what the making
     read short of something (a failed read, the lidar rule: the thread's faults while it ran) is kept with the answer
@@ -2080,11 +2087,7 @@ def _marked(memo, keyfn):
                         st.pop()
             finally:
                 m = seen.pop()
-            if m:
-                if m[0]:
-                    revisit.fault(here=True)
-                if m[1]:
-                    revisit.fault(lidar=True)
+            revisit.replay(m)
             return out
         run.__name__, run.__doc__, run.__qualname__ = fn.__name__, fn.__doc__, fn.__qualname__
         run.marked = (memo, keyfn)
@@ -2211,10 +2214,10 @@ class _Planner:
         # (cell key -> its road stage's plans, where its plans replaced some of them (an underwater tunnel's approaches
         # lowered under their own ids, _approach_plans): what a tunnel's portals are graded by, _cell_road_plans)
         self.stages = {}
-        # (cell keys whose plans / road stage were made short of something, this session's: whatever reads them is not
-        # kept either, _short_read; their own plans not kept for later visits)
-        self.short = set()
-        self.stage_short = set()
+        # (cell key -> the marks (revisit.marks_of's) of its plans / road stage made short of something, this session's:
+        # whatever reads them is short, or not kept, as they are, _short_read; their own plans not kept for later visits)
+        self.short = {}
+        self.stage_short = {}
         self._dg_local = threading.local()  # (stack: the corrected decks of the cells this thread is planning)
 
     # the store's settings (set on the anchors' Graders after they are made): shared: plancache.PlanCache (the cells'
@@ -2254,7 +2257,7 @@ class _Planner:
                 return []
             if key in src.short:
                 with self.lock:
-                    self.short.add(key)
+                    self.short[key] = src.short[key]
             keeps, covers, opens = src.keeps.get(key, []), src.covers.get(key, []), src.opens.get(key, [])
             dg = src.dgcells.get(key, [])
             stage = src.stages.get(key)
@@ -2282,11 +2285,13 @@ class _Planner:
         """With self.lock held, as self.<memo>[key] is put in: its marks, from the scope of the making this thread is
         in (_marked's, _MAKING): read short of something, on the lidar rule; none when it was made complete (or put in
         outside any making: nothing to say of it)."""
+        import revisit
         st = getattr(_MAKING, "stack", None)
         marks = self.__dict__.setdefault("_marks", {})
         b = st[-1] if st else None
-        if b is not None and (b.n or b.lidar):
-            marks[(memo, key)] = (bool(b.n), bool(b.lidar))
+        m = revisit.marks_of(b) if b is not None else None
+        if m:
+            marks[(memo, key)] = m
         else:
             marks.pop((memo, key), None)
         self._marks_seen(memo, key)     # (the maker returns the entry it has just put in)
@@ -2300,12 +2305,12 @@ class _Planner:
 
     def _short_read(self, keys):
         """Plans (or road stages: stages) of cells keys read: those made short of something make the build reading them
-        short too (revisit.fault, in this thread: its own builds alone)."""
+        short (or not kept) too (revisit.replay, in this thread: its own builds alone)."""
         with self.lock:
-            short = any(k in self.short or k in self.stage_short for k in keys)
-        if short:
+            marks = _union_marks([self.short.get(k) for k in keys] + [self.stage_short.get(k) for k in keys])
+        if any(marks):
             import revisit
-            revisit.fault(here=True)
+            revisit.replay(marks)
 
     def _cell_plans(self, key):
         with self.lock:
@@ -2350,8 +2355,8 @@ class _Planner:
             b = revisit.begin()
             if shared is not None:
                 got = shared
-                if self.shared.is_short(key):      # (another process's, made short of something: read so)
-                    revisit.fault(here=True)
+                # (another process's, made short of something: read so, its stand-ins as stand-ins)
+                revisit.replay(self.shared.is_short(key))
             else:
                 import stackdump    # (a slow plan holds every process waiting for it: say where it waits)
                 watch = stackdump.watch(PLAN_SLOW_S, f"cell {key}'s plans still being made after {PLAN_SLOW_S:.0f} s")
@@ -2389,19 +2394,20 @@ class _Planner:
                 _note_plans(key, whole)
             with self.lock:
                 if whole:
-                    self.stage_short.discard(key)       # (its plans hold its roads' now: _road_stages dropped below)
+                    self.stage_short.pop(key, None)     # (its plans hold its roads' now: _road_stages dropped below)
                 else:
-                    self.short.add(key)
+                    self.short[key] = revisit.marks_of(b)
             if not whole and revisit.SITES:
                 log.info("revisit: cell %s's plans made short: %s", key, b.why_not())
             if mine:        # (kept for later visits too when complete: nothing it read failed or was missing)
-                self.shared.store(key, *got[:6], stage=got[6] if len(got) > 6 else None, persist=whole)
+                self.shared.store(key, *got[:6], stage=got[6] if len(got) > 6 else None, persist=whole,
+                                  marks=revisit.marks_of(b))
                 refused = getattr(self.shared, "refused", None)
                 if whole and refused is not None and refused(key):
                     # (planned across a change of the map data's versions: short here too, plancache.store)
                     _note_plans(key, False)
                     with self.lock:
-                        self.short.add(key)
+                        self.short[key] = (True, False, False)
         finally:
             revisit.end(b)
             if mine:
@@ -2535,15 +2541,15 @@ class _Planner:
                 if got is not None:
                     with self.lock:
                         if b.n or b.lidar:
-                            self.stage_short.add(key)
+                            self.stage_short[key] = revisit.marks_of(b)
                         else:
-                            self.stage_short.discard(key)
+                            self.stage_short.pop(key, None)
                         memo[key] = got
                         while len(memo) > self.ROAD_STAGES_KEPT:
                             memo.popitem(last=False)
                     if mine:
                         try:
-                            self.shared.stage_store(key, got[1], got[2], bool(b.n or b.lidar), deck_patches_id(dg))
+                            self.shared.stage_store(key, got[1], got[2], revisit.marks_of(b), deck_patches_id(dg))
                         except Exception as e:      # (the others make it themselves)
                             log.debug("grading: road stage of %s not kept for the run: %s: %s", key,
                                       type(e).__name__, e)
@@ -2555,8 +2561,8 @@ class _Planner:
             return got
 
     def _stage_adopt(self, key, plans, keeps, short, decks=None):
-        """Cell key's road stage as another process of the run made it (plans, keeps; short: made short of something,
-        read so; decks: the identity of the corrected decks it was made under, checked against this process's own
+        """Cell key's road stage as another process of the run made it (plans, keeps; short: the marks of one made short
+        of something (revisit.marks_of's; True: a fault other than a stand-in), read so; decks: the identity of the corrected decks it was made under, checked against this process's own
         when it plans the cell: _plan_cell) taken as this process's: (feats, plans, keeps) with the cell's roads as
         _make_cell_roads fetches them, or None when they cannot be fetched (made here then: its failure handled
         there)."""
@@ -2570,9 +2576,9 @@ class _Planner:
             memo = self.__dict__.setdefault("_road_stages", OrderedDict())
             self.__dict__.setdefault("_stage_decks", {})[key] = decks
             if short:
-                self.stage_short.add(key)
+                self.stage_short[key] = (True, False, False) if short is True else tuple(short)
             else:
-                self.stage_short.discard(key)
+                self.stage_short.pop(key, None)
             got = memo.setdefault(key, got)
             while len(memo) > self.ROAD_STAGES_KEPT:
                 memo.popitem(last=False)
@@ -2580,12 +2586,13 @@ class _Planner:
         return got
 
     def _stage_read(self, key):
-        """Cell key's road stage read from memory: made short of something, the reader is short too (_short_read)."""
+        """Cell key's road stage read from memory: made short of something, the reader is short (or not kept) too
+        (_short_read)."""
         with self.lock:
-            short = key in self.stage_short
-        if short:
+            marks = self.stage_short.get(key)
+        if marks:
             import revisit
-            revisit.fault(here=True)
+            revisit.replay(marks)
 
     def _cell_road_plans(self, key):
         """[(fid, Plan)] of cell key's roads alone, without its tunnels' plans (TUNNEL_TAG): its road stage's, whether the
@@ -2622,11 +2629,12 @@ class _Planner:
                 if kept is not None:        # (read once: the cell's own planning takes them in later, _plan_cell)
                     got = (kept[6] if len(kept) > 6 and kept[6] is not None else
                            [(fid, p) for fid, p in kept[0] if TUNNEL_TAG not in fid])
-                    if self.shared.is_short(key):  # (another process's, made short of something)
+                    marks = self.shared.is_short(key)  # (another process's, made short of something)
+                    if marks:
                         with self.lock:
-                            self.short.add(key)
+                            self.short[key] = marks
                         import revisit
-                        revisit.fault(here=True)
+                        revisit.replay(marks)
                     with self.lock:
                         read[key] = got
                         while len(read) > self.ROAD_STAGES_KEPT:
@@ -4107,11 +4115,7 @@ class _Planner:
             # (made while something it read failed, or on the lidar rule: who reads the kept copy is short of it too,
             # as _short_read. It was read again without a word: a deck's correction made again from the kept geometry
             # of a cell on the rule counted as complete)
-            if short:
-                if short[0]:
-                    revisit.fault(here=True)
-                if short[1]:
-                    revisit.fault(lidar=True)
+            revisit.replay(short)
             return got
         try:
             with revisit.scope() as made:
@@ -4120,8 +4124,9 @@ class _Planner:
                 self.enu_cache[key] = out
                 self.enu_cache.move_to_end(key)
                 marks = self.__dict__.setdefault("enu_short", {})
-                if made.n or made.lidar:
-                    marks[key] = (bool(made.n), bool(made.lidar))
+                m = revisit.marks_of(made)
+                if m:
+                    marks[key] = m
                 else:
                     marks.pop(key, None)
                 while len(self.enu_cache) > ENU_CACHE_MAX:
@@ -4373,13 +4378,13 @@ class _Planner:
         urgent = dem is not None and getattr(dem, "is_urgent", lambda: False)()
 
         def one(k):
-            f0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
+            f0, l0, s0 = revisit.thread_faults(), revisit.thread_lidar_faults(), revisit.thread_standin_faults()
             if mode:                    # (the caller's ranges, the map's alone in the 3D solve: map_only)
                 with roadsmod.map_only():
-                    return _one(k, f0, l0)
-            return _one(k, f0, l0)
+                    return _one(k, f0, l0, s0)
+            return _one(k, f0, l0, s0)
 
-        def _one(k, f0, l0):
+        def _one(k, f0, l0, s0):
             try:
                 if urgent:
                     with dem.urgent():
@@ -4388,10 +4393,11 @@ class _Planner:
                     self._cell_enu(k, ground=False)
             except Exception as e:      # (the caller makes it again and handles it)
                 log.debug("grading: bridges of %s ahead: %s: %s", k, type(e).__name__, e)
-            return revisit.thread_faults() - f0, revisit.thread_lidar_faults() - l0
+            return (revisit.thread_faults() - f0, revisit.thread_lidar_faults() - l0,
+                    revisit.thread_standin_faults() - s0)
         with ThreadPoolExecutor(min(len(todo), ENU_AHEAD_THREADS), thread_name_prefix="enu-ahead") as ex:
             got = list(ex.map(one, todo))
-        revisit.carry(sum(n for n, _ in got), sum(m for _, m in got))
+        revisit.carry(sum(g[0] for g in got), sum(g[1] for g in got), sum(g[2] for g in got))
 
     def _decks_in(self, keys):
         """({key: (line, half width)} of the decks of cells keys, each once (the first cell's copy); whether a cell was
@@ -4468,10 +4474,11 @@ class _Planner:
         now = time.monotonic()
         # (the corrections made while something they read failed, or stood on the lidar rule: never among the kept
         # ones. Each is used, and said to its reader (as _short_read), for DECK_GROUND_RETRY_S at most, then made
-        # again: once its inputs are there it is complete and kept. key -> (monotonic time, patch, lidar only))
+        # again: once its inputs are there it is complete and kept. key -> (monotonic time, patch, its marks:
+        # revisit.marks_of's (short, lidar, stand-in)))
         faulted = self.__dict__.setdefault("_dg_faulted", {})
         stats = self.__dict__.setdefault("_dg_stats", {"batches": 0, "faulted": 0, "alone": 0, "short": 0})
-        was_short, was_lidar = False, False
+        seen = []
         with self.lock:
             for k in decks:
                 if k in memo:
@@ -4479,17 +4486,14 @@ class _Planner:
                     out[k] = memo[k]
                 elif k in faulted and now - faulted[k][0] < DECK_GROUND_RETRY_S:
                     out[k] = faulted[k][1]
-                    was_short, was_lidar = was_short or not faulted[k][2], was_lidar or faulted[k][2]
+                    seen.append(faulted[k][2])
                 elif k in short_memo and now - short_memo[k][0] < RETRY_S:
                     out[k] = short_memo[k][1]
-                    was_short = True
+                    seen.append((True, False, False))
                 else:
                     todo.append(k)
         import revisit
-        if was_short:
-            revisit.fault(here=True)
-        if was_lidar:
-            revisit.fault(lidar=True)
+        revisit.replay(_union_marks(seen))
         if not todo:
             return out
         with revisit.scope() as made:       # (what making them reads short: its faults reach the reader's scope too)
@@ -4500,7 +4504,7 @@ class _Planner:
         # this batch made them or read the kept copies) and the batch's elevation read. That read is one call for the
         # whole batch: when it failed, each correction is made alone to see whose read it was.
         own = {k: elev for k in todo}
-        if (elev[0] or elev[1]) and len(todo) > 1:
+        if (elev[0] or elev[1]) and len(todo) > 1:     # (elev: the read's faults, lidar rule faults, stand-ins)
             stats["faulted"] += 1
             for k in todo:
                 with revisit.scope():
@@ -4509,20 +4513,19 @@ class _Planner:
                 stats["alone"] += 1
         marks = {}
         for k in todo:
-            dn, dl = self._enu_marks(got[k][2])
-            marks[k] = (bool(own[k][0] or dn), bool(own[k][1] or dl))
+            n, lidar, standin = own[k]
+            marks[k] = _union_marks([(n > standin, lidar > 0, standin > 0), self._enu_marks(got[k][2])])
         # (a fault of the batch that none of them accounts for, read through something kept without its mark: all of
         # them are short of it, never none)
-        for kind, seen in ((0, made.n), (1, made.lidar)):
-            if seen and not any(m[kind] for m in marks.values()):
-                marks = {k: ((True, m[1]) if kind == 0 else (m[0], True)) for k, m in marks.items()}
+        for kind, any_ in enumerate((made.n > made.standin, made.lidar > 0, made.standin > 0)):
+            if any_ and not any(m[kind] for m in marks.values()):
+                marks = {k: tuple(True if i == kind else m[i] for i in range(3)) for k, m in marks.items()}
         with self.lock:
             for k, (patch, ok, _deps) in got.items():
-                n, lidar = marks[k]
                 if not ok:          # (a neighbour cell missing: made again after RETRY_S, as the cell is asked again)
                     short_memo[k] = (now, patch)
-                elif n or lidar:
-                    faulted[k] = (now, patch, not n)
+                elif any(marks[k]):
+                    faulted[k] = (now, patch, marks[k])
                     stats["short"] += 1
                 else:
                     memo[k] = patch
@@ -4539,11 +4542,11 @@ class _Planner:
         return out
 
     def _enu_marks(self, cells):
-        """(something failed, the lidar rule) of the kept geometry of cells (_cell_enu's marks)."""
+        """(something failed, the lidar rule, a stand-in) of the kept geometry of cells (_cell_enu's marks)."""
         with self.lock:
             marks = self.__dict__.get("enu_short", {})
             got = [m for c in cells for m in (marks.get((str(c), False)), marks.get((str(c), True))) if m]
-        return any(m[0] for m in got), any(m[1] for m in got)
+        return _union_marks(got)
 
     def _deck_patches_make(self, todo, decks, now):
         """({key: (patch or None, whether every cell round it was read, the cells its making read)}, (faults, lidar
@@ -4583,12 +4586,12 @@ class _Planner:
         dirs = np.radians(np.asarray(DECK_GROUND_DIRS_DEG, np.float64))
         args = (DECK_GROUND_STEP_M, DECK_GROUND_OFFS_M, DECK_GROUND_FIX_M, dirs, DECK_GROUND_REACH_M)
         pts = fast.deck_ground_probe(lines, *args)
-        elev = (0, 0)
+        elev = (0, 0, 0)
         if len(pts):
             la, lo, _ = self.frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
             with revisit.scope() as read:
                 z = np.asarray(self.elev_raw(np.asarray(la, np.float64), np.asarray(lo, np.float64)), np.float64).ravel()
-            elev = (read.n, read.lidar)
+            elev = (read.n, read.lidar, read.standin)
         else:
             z = np.zeros(0)
         active, soff, rows = fast.deck_ground_fit(lines, *args, z, masks, mask_of, DECK_GROUND_SLOPE,
@@ -4786,10 +4789,7 @@ class _Planner:
         if got is not None:
             # (a pack of corrections short of something says so at every read, as they do themselves: it was handed
             # to the next cell's planning in a clean scope, whose plans were kept, or shared, as complete)
-            if got[2][0]:
-                revisit.fault(here=True)
-            if got[2][1]:
-                revisit.fault(lidar=True)
+            revisit.replay(got[2])
             return got[0]
         with revisit.scope() as b:
             patches = self._deck_patches({keys[i]: lines[i] for i in hit})
@@ -4800,7 +4800,7 @@ class _Planner:
             # (of corrections short of something, or made from a missing cell's neighbours: made again after
             # DECK_GROUND_RETRY_S, as _deck_patches makes them again)
             whole = all(k in dm for k in mk) and not (b.n or b.lidar)
-            memo[mk] = (pack, None if whole else time.monotonic(), (bool(b.n), bool(b.lidar)))
+            memo[mk] = (pack, None if whole else time.monotonic(), revisit.marks_of(b))
             while len(memo) > DECK_GROUND_PACKS_KEPT:
                 memo.popitem(last=False)
         return pack
@@ -5143,7 +5143,7 @@ class _Planner:
         first is the one returned, with its marks."""
         st = getattr(_MAKING, "stack", None)
         b = st[-1] if st else None
-        if b is not None and (b.n or b.lidar):
+        if b is not None and b.short:      # (a stand-in's answer is kept, with its marks: nothing better comes, #222)
             return res
         with self.lock:
             memo = self.__dict__.setdefault(name, {})
@@ -6554,10 +6554,7 @@ class _Planner:
         if got is not None:
             # (a read that was short or on the lidar rule stays so for every query that uses it: Codex review of
             # d40a5fcb, as the surfaces' memo)
-            if was and was[0]:
-                revisit.fault(here=True)
-            if was and was[1]:
-                revisit.fault(lidar=True)
+            revisit.replay(was)
             return got
         st = _MAKING.__dict__.setdefault("stack", [])
         with revisit.scope() as b:
@@ -6663,10 +6660,7 @@ class _Planner:
                         st.pop()
             elif was:
                 import revisit
-                if was[0]:
-                    revisit.fault(here=True)
-                if was[1]:
-                    revisit.fault(lidar=True)
+                revisit.replay(was)
             if got:
                 zones.append(got)
                 kept.append((key, xy, hw))

@@ -235,7 +235,7 @@ class _Set:
                 self.pending.pop(name, None)
             fut.set_result(None)
             return got
-        n0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
+        n0, l0, s0 = revisit.thread_faults(), revisit.thread_lidar_faults(), revisit.thread_standin_faults()
         try:
             got, clean = self._shared(name, build)
         except BaseException as e:
@@ -251,7 +251,8 @@ class _Set:
                 while len(self.parts) > PARTS_PER_SET:
                     self.parts.popitem(last=False)
             else:
-                self._keep_short(name, got, revisit.thread_faults() - n0, revisit.thread_lidar_faults() - l0)
+                self._keep_short(name, got, revisit.thread_faults() - n0, revisit.thread_lidar_faults() - l0,
+                                 revisit.thread_standin_faults() - s0)
         fut.set_result(got if clean else None)
         return got
 
@@ -264,15 +265,17 @@ class _Set:
             got = self.shorts.get(name)
         if got is None:
             return None
-        revisit.carry(max(got[2], 1 if not got[3] else 0), got[3])
+        n = max(got[2], 1 if not got[3] else 0)
+        revisit.carry(n, got[3], min(got[4], n))
         _count("reused_short")
         return got[1]
 
-    def _keep_short(self, name, got, faults, lidar):
-        """(under the lock) A part made short kept for SHORT_KEEP_S: the expired ones dropped, at most SHORTS_KEPT."""
+    def _keep_short(self, name, got, faults, lidar, standin=0):
+        """(under the lock) A part made short kept for SHORT_KEEP_S (standin: of its faults, the stand-ins): the
+        expired ones dropped, at most SHORTS_KEPT."""
         self._expire_shorts()
         self.shorts.pop(name, None)
-        self.shorts[name] = (time.monotonic(), got, faults, lidar)
+        self.shorts[name] = (time.monotonic(), got, faults, lidar, standin)
         while len(self.shorts) > SHORTS_KEPT:
             self.shorts.popitem(last=False)
 
@@ -333,7 +336,7 @@ class _Set:
         got = self._short(name)
         if got is not None:
             return got
-        n0, l0 = revisit.thread_faults(), revisit.thread_lidar_faults()
+        n0, l0, s0 = revisit.thread_faults(), revisit.thread_lidar_faults(), revisit.thread_standin_faults()
         got, clean = self._shared(name, lambda: _clean(lambda: _build_corners(self.view(roads, ()), bounds)))
         with self.lock:
             if clean:
@@ -342,7 +345,8 @@ class _Set:
                 while len(self.corner_groups) > CORNER_GROUPS_KEPT:
                     self.corner_groups.popitem(last=False)
             else:
-                self._keep_short(name, got, revisit.thread_faults() - n0, revisit.thread_lidar_faults() - l0)
+                self._keep_short(name, got, revisit.thread_faults() - n0, revisit.thread_lidar_faults() - l0,
+                                 revisit.thread_standin_faults() - s0)
         return got
 
 
