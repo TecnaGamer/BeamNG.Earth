@@ -194,11 +194,12 @@ CACHE_FILES = ("shaders.db",                                    # DirectX 11
                "shaders.d3d12.db", "pipelinecache.d3d12.db",    # DirectX 12
                "shaders.vk.db", "pipelinecache.vk.db")          # Vulkan
 OLD_SUFFIX = ".bnge-old"                 # the copy set aside (one generation: the next one replaces it)
-# once per patched sky: done when this file (in backup_dir: <data dir>/skypatch) holds the key of the patched shaders'
-# text, the game's build and the user folder. A new name: the earlier launcher (vk caches only, no marker) did not
-# cover D3D12 / DirectX 11, so every player gets the full set aside once.
+# once per patched sky: done when this file (in backup_dir: <data dir>/skypatch) holds, for this user folder, the key
+# of its last reset (the patched shaders' text, the game's build and the user folder; another build used in the same
+# folder since is a new reset); cleared whenever a shader file is written again or restored. A new name: the earlier
+# launcher (vk caches only, no marker) did not cover D3D12 / DirectX 11, so every player gets the full set aside once.
 RESET_MARKER = "shader-cache-reset.v2"
-RESET_KEEP = 8                      # keys kept (several user folders)
+RESET_KEEP = 8                      # user folders kept
 
 
 def _norm_dir(path, mod=os.path):
@@ -261,19 +262,37 @@ def cache_key(game_dir, user_dir):
     return h.hexdigest()[:32]
 
 
-def _marker_keys(backup_dir):
+def _profile(user_dir):
+    """The user folder's id in the marker (resolved: links and, on Windows, case and slashes do not matter)."""
+    return hashlib.sha256(_norm_dir(os.path.realpath(user_dir)).encode("utf-8")).hexdigest()[:16]
+
+
+def _marker_entries(backup_dir):
+    """[(profile, key)]: the last successful reset per user folder, oldest first (lines of another format ignored)."""
     try:
         got = _read_regular(os.path.join(backup_dir, RESET_MARKER), 64 << 10)
-        return [k for k in got[0].decode("utf-8").split() if k] if got else []
+        lines = got[0].decode("utf-8").splitlines() if got else []
     except (OSError, TypeError, UnicodeDecodeError):
         return []
+    out = []
+    for line in lines:
+        f = line.split()
+        if len(f) == 2:
+            out.append((f[0], f[1]))
+    return out
 
 
-def _write_marker(backup_dir, key):
-    keys = [k for k in _marker_keys(backup_dir) if k != key][-(RESET_KEEP - 1):] + [key]
+def _marker_done(backup_dir, user_dir, key):
+    """The last reset of this user folder was for key (another build or text since, in this folder: not done)."""
+    return dict(_marker_entries(backup_dir)).get(_profile(user_dir)) == key
+
+
+def _write_marker(backup_dir, user_dir, key):
+    prof = _profile(user_dir)
+    entries = [e for e in _marker_entries(backup_dir) if e[0] != prof][-(RESET_KEEP - 1):] + [(prof, key)]
     try:
         os.makedirs(backup_dir, exist_ok=True)
-        _write(os.path.join(backup_dir, RESET_MARKER), "\n".join(keys) + "\n")
+        _write(os.path.join(backup_dir, RESET_MARKER), "".join(f"{p} {k}\n" for p, k in entries))
     except OSError:
         return False
     return True
@@ -546,7 +565,7 @@ def reset_cache(game_dir, user_dir, backup_dir, game_running=False, still_runnin
     if not user_dir or not backup_dir:
         return out
     key = cache_key(game_dir, user_dir)
-    if key in _marker_keys(backup_dir):
+    if _marker_done(backup_dir, user_dir, key):
         out["state"] = "done"
         return out
     if _running(game_running, still_running):
@@ -557,7 +576,7 @@ def reset_cache(game_dir, user_dir, backup_dir, game_running=False, still_runnin
         out["state"] = "failed"
     elif _running(False, still_running):
         out["state"] = "running"
-    elif not _write_marker(backup_dir, key):
+    elif not _write_marker(backup_dir, user_dir, key):
         out["state"] = "failed"
     else:
         out["state"] = "reset"
@@ -583,11 +602,16 @@ def cache_line(cache):
 def apply(game_dir, mod_dir, backup_dir, user_dir=None, game_running=False, cache=None, still_running=None):
     """Patch the game's shader in place (its original kept in backup_dir) and set our mod's flag: 'patched',
     'current' (patched already), 'skipped' (no game folder or file, or code we do not know: the flag removed) or
-    'failed' (the game's folder not writable, a shader write failed: no cache reset then). With the shader patched, the game's shader caches
-    are set aside once (reset_cache; not while game_running or still_running() says so); its outcome goes into the
-    dict cache. (The shader files are written while a game runs too: each a whole-file os.replace, so the game reads
+    'failed' (the game's folder not writable, a shader write failed: no cache reset then). With the shader
+    patched, the game's shader caches are set aside once (reset_cache; not while game_running or still_running()
+    says so; the marker cleared first when a shader file was written this start); its outcome goes into the dict
+    cache. (The shader files are written while a game runs too: each a whole-file os.replace, so the game reads
     the old text or the new; the caches wait for a start with the game closed.)"""
     state = _apply(game_dir, mod_dir, backup_dir)
+    if state == "patched":
+        # a shader file written this start: it was stock (a game update, Steam's repair, a restore), so every user
+        # folder's caches may hold builds of that stock text since its last reset, even under a key seen before
+        _clear_marker(backup_dir)
     if state in ("patched", "current"):
         out = reset_cache(game_dir, user_dir, backup_dir, game_running, still_running)
         if cache is not None:
@@ -657,6 +681,7 @@ def restore(game_dir, mod_dir=None, user_dir=None, backup_dir=None, game_running
     once-per-patch marker reset, so a later patch sets them aside again."""
     if mod_dir:
         _flag(mod_dir, False)
+    _clear_marker(backup_dir)       # (whatever the outcome; without backup_dir the next patch's write clears it)
     sky = "done"
     if game_dir:
         _mark_main(game_dir, False)

@@ -576,6 +576,69 @@ class PatchFailureTest(CacheFixture, unittest.TestCase):
             self.assertEqual(launcher.game_install_dir(), os.path.dirname(os.path.dirname(exe)))
 
 
+class MarkerHistoryTest(CacheFixture, unittest.TestCase):
+    """Codex r249a P2: the marker holds the last reset per user folder, not every key ever seen (A -> B -> A with two
+    builds sharing one user folder resets each time), and is cleared whenever a shader file is written again (a
+    Steam repair, a stock start, a repatch to the same text) or restored."""
+
+    def state(self, game=None, user=None):
+        cache = {}
+        skypatch.apply(game or self.game, self.mod, self.bak, user or self.user, cache=cache)
+        return cache.get("state")
+
+    def second_game(self, build):
+        import shutil
+        other = os.path.join(self._d.name, "gameB")
+        shutil.copytree(self.game, other)
+        with open(os.path.join(other, "integrity.json"), "w") as fh:
+            fh.write('{"buildinfo": "buildbot %d on GitLab", "integritydata": [], "version": "0.40.%d.0"}'
+                     % (build, build))
+        return other
+
+    def test_two_builds_one_user_folder(self):
+        b = self.second_game(7)
+        self.assertEqual(self.state(), "reset")
+        self.fill("A")
+        self.assertEqual(self.state(b), "reset")
+        self.fill("B")
+        self.assertEqual(self.state(), "reset")         # (B used the cache since A's reset)
+        self.assertEqual(self.state(), "done")
+
+    def test_two_user_folders_kept_apart(self):
+        other = os.path.join(self._d.name, "user2")
+        os.makedirs(os.path.join(other, "temp", "shaders"))
+        self.assertEqual(self.state(), "reset")
+        self.assertEqual(self.state(user=other), "reset")
+        self.assertEqual(self.state(), "done")
+        self.assertEqual(self.state(user=other), "done")
+
+    def stock_files(self):
+        with open(os.path.join(self.game, *skypatch.SHADER.split("/")), "w") as fh:
+            fh.write(SHADER)
+        with open(os.path.join(self.game, *skypatch.MAIN.split("/")), "w") as fh:
+            fh.write("x\n")
+
+    def test_steam_repair_then_repatch_resets(self):
+        self.assertEqual(self.state(), "reset")
+        self.stock_files()                              # (Steam's repair: the stock shaders back)
+        self.fill("stock build")                        # (a start through Steam: the unpatched camera volume cached)
+        cache = {}
+        self.assertEqual(skypatch.apply(self.game, self.mod, self.bak, self.user, cache=cache), "patched")
+        self.assertEqual(cache["state"], "reset")
+
+    def test_restore_three_arguments_then_repatch_resets(self):
+        self.assertEqual(self.state(), "reset")
+        self.assertEqual(skypatch.restore(self.game, self.mod, self.user), "restored")
+        self.fill("stock build")
+        self.assertEqual(self.state(), "reset")
+
+    def test_restore_original_clears_marker(self):
+        self.assertEqual(self.state(), "reset")
+        self.stock_files()
+        self.assertEqual(skypatch.restore(self.game, self.mod, self.user, backup_dir=self.bak), "original")
+        self.assertFalse(os.path.exists(os.path.join(self.bak, skypatch.RESET_MARKER)))
+
+
 class SkyColourTest(unittest.TestCase):
     """skyLutSkyP.hlsl: the sky's colour from the camera's own place on the planet (curved world far from the
     origin), patched, upgraded on an already patched game, backed up and restored."""
