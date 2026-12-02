@@ -507,6 +507,8 @@ WHERE_PLACE_RETRY_S, WHERE_PLACE_TRIES = 5.0, 60
 PLACES_FOLLOWUPS, PLACES_TRIES = 4, 24
 # the modding API's towns (Connection.towns): the radius and count when the request names none (placenames caps both)
 TOWNS_RADIUS_DEFAULT_M, TOWNS_LIMIT_DEFAULT = 20000.0, 50
+# the junction tour's set (Connection.junctions, the mod's tour.lua): the eval junctions (server/evals/, #224)
+JUNCTIONS_SET = os.path.join(os.path.dirname(os.path.abspath(__file__)), "evals", "junctions.json")
 # The modding API's ground heights (api.groundHeight 1.13, the mod's ground.lua; the 2026-11-27 AWS Tornado study):
 # at most this many points a request; each read from the DEM at the zoom whose pixels are about its distance from the
 # origin / GROUND_FAR_PX_DIV (the far tiles' own scale), at least GROUND_FAR_PX_MIN m.
@@ -8967,6 +8969,17 @@ class Connection:
             return
         self.send({"type": "place_previews_ready", "keys": keys})
 
+    def junctions(self):
+        """{} -> junctions_result {"set": the eval junctions (JUNCTIONS_SET)} or {"error"}: the mod's junction tour
+        (tour.lua) drives them (#224)."""
+        try:
+            with open(JUNCTIONS_SET, encoding="utf-8") as fh:
+                got = json.load(fh)
+        except (OSError, ValueError) as e:
+            self.send({"type": "junctions_result", "error": f"{JUNCTIONS_SET}: {type(e).__name__}: {e}"})
+            return
+        self.send({"type": "junctions_result", "set": got})
+
     async def random_place(self, msg):
         """{"id"} -> random_place_result {"id", "lat", "lon", "name"} on a road near a random town (randomplace.pick),
         or without lat / lon when none was found (the mod then starts where it would have)."""
@@ -10199,6 +10212,8 @@ class Connection:
             self.spawn(self.places(msg))
         elif kind == "towns":                   # the modding API's towns round a point (placenames.py; api.towns)
             self.spawn(self.towns(msg))
+        elif kind == "junctions":               # the junction tour's set (the mod's tour.lua, #224)
+            self.junctions()
         elif kind == "ground":                  # the modding API's ground heights past the block (ground.lua)
             self.spawn(self.ground(msg))
         elif kind == "map_focus":              # the 3D map flying: where the view will end (map3d.flyHint)
