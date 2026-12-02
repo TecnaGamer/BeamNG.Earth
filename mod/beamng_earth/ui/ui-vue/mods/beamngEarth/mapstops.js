@@ -1,0 +1,87 @@
+// The GPS route's stops on the maps (GitHub #935 / #886: a charging stop on the way, a route with several stops).
+// Pure: no timers or engine calls. The stops live in gps.lua (its waypoints still ahead, M.setRoute); the maps send
+// the whole list again on every change (settings.uiMapRoute), in the order of the list, the destination last.
+
+export const MAX_STOPS = 10       // (gps.lua MAX_VIA, server routing.MAX_VIA)
+export const DUP_M = 30           // a stop this close to another or to the destination is the same place
+
+const toArray = v => (Array.isArray(v) ? v : v && typeof v === "object" ? Object.values(v) : [])
+const valid = p => !!p && Number.isFinite(p.lat) && Number.isFinite(p.lon) && Math.abs(p.lat) <= 90 && Math.abs(p.lon) <= 180
+
+function metres(a, b) {
+  const rad = Math.PI / 180, x = Math.sin((b.lat - a.lat) * rad / 2), y = Math.sin((b.lon - a.lon) * rad / 2)
+  const h = Math.min(1, Math.max(0, x * x + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * y * y))
+  return 2 * 6371008.8 * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h))
+}
+
+// gps.status().waypoints as the page gets it (a Lua array may come as an object keyed "1", "2", ...)
+export function toStops(waypoints) {
+  return toArray(waypoints).map(w => ({ lat: Number(w && w.lat), lon: Number(w && w.lon),
+    name: w && typeof w.name === "string" ? w.name : "" })).filter(valid)
+}
+
+// { stops } with stop appended (before the destination), or { error } (no destination, bad place, full, duplicate)
+export function addStop(stops, stop, dest) {
+  if (!valid(dest)) return { error: "Set a destination first" }
+  const s = stop && { lat: Number(stop.lat), lon: Number(stop.lon), name: typeof stop.name === "string" ? stop.name : "" }
+  if (!valid(s)) return { error: "Not a place on the map" }
+  if (stops.length >= MAX_STOPS) return { error: `At most ${MAX_STOPS} stops on a route` }
+  if ([...stops, dest].some(p => metres(p, s) < DUP_M)) return { error: "Already on the route" }
+  return { stops: [...stops, s] }
+}
+
+export function removeStop(stops, i) {
+  return i >= 0 && i < stops.length ? stops.filter((_, k) => k !== i) : stops.slice()
+}
+
+// the stop at i one place earlier (dir -1) or later (dir 1)
+export function moveStop(stops, i, dir) {
+  const j = i + dir, out = stops.slice()
+  if (i < 0 || i >= stops.length || j < 0 || j >= stops.length) return out
+  out[i] = stops[j]
+  out[j] = stops[i]
+  return out
+}
+
+export function routePoints(stops, dest) { return [...stops, dest] }
+
+// a Lua string literal (control characters become spaces), as EarthMap.vue's luaStr
+function luaStr(v) {
+  return '"' + String(v).replace(/[\x00-\x1f\x7f]/g, " ").replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"'
+}
+
+// points as the Lua table settings.uiMapRoute takes ({{lat, lon, "name"}, ...}), or null when one is not a place or
+// there are none or too many
+export function luaPoints(points) {
+  if (!points.length || points.length > MAX_STOPS + 1 || !points.every(valid)) return null
+  return "{" + points.map(p => `{${String(p.lat)},${String(p.lon)},${luaStr(p.name || "")}}`).join(",") + "}"
+}
+
+// The rows of the stops' list: { dist m, dur s } to each stop still ahead, then to the destination. legs: the planned
+// route's [[dist, dur]...] from where it was planned through each stop (gps.status().legs); the stops passed since
+// are its first legs; the current leg is what remains less the later legs (at least 0). null when the legs do not
+// fit the stops (still planning a new list).
+export function legRows(legs, stopsLeft, remaining, eta) {
+  const all = toArray(legs).map(g => { const a = toArray(g); return [Number(a[0]) || 0, Number(a[1]) || 0] })
+  const passed = all.length - 1 - stopsLeft
+  if (!all.length || stopsLeft < 1 || passed < 0) return null
+  const ahead = all.slice(passed)
+  let laterD = 0, laterT = 0
+  for (let k = 1; k < ahead.length; k++) { laterD += ahead[k][0]; laterT += ahead[k][1] }
+  const cur = {
+    dist: remaining == null ? null : Math.max(0, remaining - laterD),
+    dur: eta == null ? null : Math.max(0, eta - laterT),
+  }
+  return [cur, ...ahead.slice(1).map(g => ({ dist: g[0], dur: g[1] }))]
+}
+
+// where each stop is along the planned route, scaled to a profile of length total (the elevation box's)
+export function stopTicks(legs, total) {
+  const all = toArray(legs).map(g => Number(toArray(g)[0]) || 0)
+  const sum = all.reduce((s, d) => s + d, 0)
+  if (all.length < 2 || !(sum > 0) || !(total > 0)) return []
+  const out = []
+  let s = 0
+  for (let k = 0; k < all.length - 1; k++) { s += all[k]; out.push(s / sum * total) }
+  return out
+}

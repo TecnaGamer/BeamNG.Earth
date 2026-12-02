@@ -1,0 +1,66 @@
+// node --test mod/tests/test_mapstops.mjs — the map's GPS stops (mapstops.js): the list, the setRoute call, the legs.
+import assert from 'node:assert/strict'
+import * as st from '../beamng_earth/ui/ui-vue/mods/beamngEarth/mapstops.js'
+
+const dest = { lat: 40, lon: -75, name: 'Home' }
+const a = { lat: 40.1, lon: -75, name: 'Charger' }
+const b = { lat: 40.2, lon: -75.1, name: '' }
+
+// the waypoints as uiMapState hands them over (a Lua array may come as an object keyed "1", "2", ...)
+assert.deepEqual(st.toStops({ 1: { lat: 1, lon: 2, name: 'A' }, 2: { lat: 3, lon: 4 } }),
+  [{ lat: 1, lon: 2, name: 'A' }, { lat: 3, lon: 4, name: '' }])
+assert.deepEqual(st.toStops([{ lat: 'x', lon: 2 }, { lat: 1, lon: 2 }]), [{ lat: 1, lon: 2, name: '' }])
+assert.deepEqual(st.toStops(null), [])
+
+// add: appended before the destination; at most MAX_STOPS; not a duplicate of a stop or the destination
+assert.equal(st.MAX_STOPS, 10)
+let r = st.addStop([], a, dest)
+assert.deepEqual(r.stops, [a])
+r = st.addStop([a], b, dest)
+assert.deepEqual(r.stops, [a, b])
+assert.ok(st.addStop([a], { lat: 40.1001, lon: -75 }, dest).error, 'within 30 m of a stop: refused')
+assert.ok(st.addStop([], { lat: 40.0001, lon: -75 }, dest).error, 'within 30 m of the destination: refused')
+assert.ok(!st.addStop([], { lat: 40.001, lon: -75 }, dest).error, '110 m away: a stop')
+const ten = Array.from({ length: 10 }, (_, k) => ({ lat: 41 + k, lon: 0, name: '' }))
+assert.match(st.addStop(ten, a, dest).error, /10 stops/)
+assert.ok(st.addStop([], { lat: NaN, lon: 0 }, dest).error, 'bad coordinates: refused')
+assert.ok(st.addStop([], { lat: 91, lon: 0 }, dest).error, 'out of range: refused')
+assert.ok(st.addStop([], a, null).error, 'no destination: refused')
+const before = [a]
+st.addStop(before, b, dest)
+assert.deepEqual(before, [a], 'the list given is not changed')
+
+// remove and move: new lists, out-of-range indexes leave it as it was
+assert.deepEqual(st.removeStop([a, b], 0), [b])
+assert.deepEqual(st.removeStop([a, b], 5), [a, b])
+assert.deepEqual(st.moveStop([a, b], 1, -1), [b, a])
+assert.deepEqual(st.moveStop([a, b], 0, 1), [b, a])
+assert.deepEqual(st.moveStop([a, b], 0, -1), [a, b])
+assert.deepEqual(st.moveStop([a, b], 1, 1), [a, b])
+
+// the setRoute call: the stops in order, then the destination, as a Lua table literal
+assert.deepEqual(st.routePoints([a, b], dest), [a, b, dest])
+assert.equal(st.luaPoints([a, dest]), '{{40.1,-75,"Charger"},{40,-75,"Home"}}')
+assert.equal(st.luaPoints([{ lat: 1, lon: 2, name: 'a"b\\c\nd' }]), '{{1,2,"a\\"b\\\\c d"}}')
+assert.equal(st.luaPoints([{ lat: 1, lon: 2 }]), '{{1,2,""}}')
+assert.equal(st.luaPoints([{ lat: Infinity, lon: 2 }]), null, 'a non-number refuses the call')
+assert.equal(st.luaPoints([]), null)
+assert.equal(st.luaPoints(Array.from({ length: 12 }, () => a)), null, 'more than 11 points: refused')
+
+// per-leg rows: legs are the plan's [dist m, dur s] from its start through each stop; stops passed since are left
+// out; the current leg is what remains less the later legs (never below 0)
+const legs = [[1000, 60], [2000, 120], [3000, 180]]
+assert.deepEqual(st.legRows(legs, 2, 5500, 330), [{ dist: 500, dur: 30 }, { dist: 2000, dur: 120 }, { dist: 3000, dur: 180 }])
+assert.deepEqual(st.legRows(legs, 1, 4000, 250), [{ dist: 1000, dur: 70 }, { dist: 3000, dur: 180 }],
+  'the first stop passed: its leg left out')
+assert.deepEqual(st.legRows(legs, 2, 4000, 200)[0], { dist: 0, dur: 0 }, 'clamped')
+assert.deepEqual(st.legRows(legs, 2, null, null)[0], { dist: null, dur: null }, 'no position yet')
+assert.equal(st.legRows(null, 2, 1, 1), null, 'no legs (still planning)')
+assert.equal(st.legRows(legs, 3, 1, 1), null, 'more stops than the plan has (a new list, not planned yet)')
+assert.deepEqual(st.legRows({ 1: { 1: 1000, 2: 60 }, 2: { 1: 2000, 2: 120 } }, 1, 2500, 150),
+  [{ dist: 500, dur: 30 }, { dist: 2000, dur: 120 }], 'Lua tables keyed "1", "2"')
+
+// the stops' places on the elevation profile (its length: the whole plan's)
+assert.deepEqual(st.stopTicks(legs, 12000), [2000, 6000])
+assert.deepEqual(st.stopTicks([[1000, 60]], 1000), [])
+assert.deepEqual(st.stopTicks(null, 1000), [])
