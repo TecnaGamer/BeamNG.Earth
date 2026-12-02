@@ -239,7 +239,7 @@ class GateLifecycleTest(unittest.TestCase):
         budget.OVER_LIMIT, budget.GATE_RELAXED = True, False
 
     def _held(self):
-        """A gated pool whose one slot is taken (a job handed over just now, a count only) and a job held at its gate."""
+        """A gated pool whose one slot is taken (a job handed over just now, a count only), a job held at its gate."""
         import time
         p = pools.RespawningPool("test", 1, mp_context=SPAWN, over_limit_gate=True)
         self.addCleanup(p.shutdown, wait=False, cancel_futures=True)
