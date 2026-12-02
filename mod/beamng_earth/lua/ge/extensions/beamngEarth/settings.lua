@@ -1244,6 +1244,13 @@ function M.uiMapGps(lat, lon, name)
   return { ok = gps.setDestination(lat, lon, name) }
 end
 
+-- The maps' GPS stops (tq250, GitHub #935 / #886): points { {lat, lon, name}... }, the stops in order, the destination
+-- last (gps.setRoute). { ok, error }.
+function M.uiMapRoute(points)
+  local ok, why = require('beamngEarth/gps').setRoute(points)
+  return { ok = ok == true, error = (not ok) and why or nil }
+end
+
 -- The map's GPS "Autodrive": the player's car drives itself along the route (gps.lua) / stops doing so.
 function M.uiGpsAutodrive(on)
   return { ok = true, autodrive = require('beamngEarth/gps').setAutodrive(on) }

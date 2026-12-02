@@ -920,4 +920,21 @@ do
   local q = settings.detectQuality({ name = 'AMD Custom GPU 0405 (RADV VANGOGH)', memoryMB = 1024 }, 16e9)
   T.check(q == 'medium' and settings.PRESETS[q].plumeDetail == 'low', 'a Steam Deck starts on the lightest plumes')
 end
+-- tq250: the maps' GPS stops go to gps.setRoute; its refusal comes back as the error
+do
+  local savedGps = package.loaded['beamngEarth/gps']
+  local got
+  package.loaded['beamngEarth/gps'] = { setRoute = function(points)
+    got = points
+    if #points > 11 then return false, 'at most 11 points' end
+    return true
+  end }
+  local r = settings.uiMapRoute({ { 1, 2, 'Stop' }, { 3, 4, 'Home' } })
+  T.check(r.ok == true and r.error == nil and got[2][3] == 'Home', 'stops and destination passed through')
+  local many = {}
+  for k = 1, 12 do many[k] = { k, k, '' } end
+  r = settings.uiMapRoute(many)
+  T.check(r.ok == false and r.error == 'at most 11 points', 'a refusal says why')
+  package.loaded['beamngEarth/gps'] = savedGps
+end
 T.done('test_settings')

@@ -440,6 +440,37 @@ do
   G.clear()
   beamngEarth_core, getPlayerVehicle, beamngEarth_api = savedCore, savedGet, savedApi
 end
+-- tq250: a stop picked off the road (in a field beside it) is passed where the planned route comes nearest it: OSRM
+-- snaps the route to the road, and 40 m from the clicked spot was never reached, so the destination never arrived
+do
+  local la, lo, d = G.nearestOnRoute({ { 0, 0 }, { 2, 0 } }, 1, 0.002)
+  T.check(la and math.abs(la - 1) < 1e-9 and math.abs(lo) < 1e-9 and math.abs(d - 222.6) < 1, 'nearest on a segment')
+  la, lo = G.nearestOnRoute({ { 0, 0 }, { 1, 0 }, { 1, 1 } }, 2, 0.5)
+  T.check(math.abs(la - 1) < 1e-9 and math.abs(lo - 0.5) < 1e-9, 'the nearest of several segments')
+  la, lo = G.nearestOnRoute({ { 0, 0 }, { 1, 0 } }, -1, 0)
+  T.check(la == 0 and lo == 0, 'past the end: the end')
+  T.check(G.nearestOnRoute({ { 0, 0 } }, 1, 1) == nil and G.nearestOnRoute(nil, 1, 1) == nil, 'no line: none')
+
+  local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')
+  local check = G.CHECK_S
+  G.CHECK_S = 0
+  local answer = nil
+  beamngEarth_core = { requestRoute = function() return true end,
+    takeRoute = function() local r = answer; answer = nil return r end }
+  getPlayerVehicle = function() return nil end
+  local anchor = { geodeticToEnu = function(_, lat, lon) return lon * 1000, lat * 1000, 0 end }
+  G.clear()
+  T.check(G.setRoute({ { lat = 1, lon = 0.2, name = 'Field' }, { lat = 2, lon = 0, name = 'End' } }), 'route set')
+  G.update(anchor, { x = 0, y = 0, lat = 0, lon = 0 })
+  answer = { points = { { 0, 0 }, { 2, 0 } }, dist = 2000, dur = 100, legs = { { 1000, 50 }, { 1000, 50 } } }
+  G.update(anchor, { x = 0, y = 0, lat = 0, lon = 0 })
+  T.check(G.route() and #G.status().waypoints == 1, 'planned, the stop ahead')
+  G.update(anchor, { x = 0, y = 995, lat = 0.995, lon = 0 })
+  T.check(G.status().waypoints == nil, 'passed on the road beside it (200 m from the clicked spot)')
+  G.clear()
+  G.CHECK_S = check
+  beamngEarth_core, getPlayerVehicle = savedCore, savedGet
+end
 -- Maneuvers follow the accepted plan, survive a failed replan and disappear with a new destination.
 do
   local savedCore, savedGet = rawget(_G, 'beamngEarth_core'), rawget(_G, 'getPlayerVehicle')

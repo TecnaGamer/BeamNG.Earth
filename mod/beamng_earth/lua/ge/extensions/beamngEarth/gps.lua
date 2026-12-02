@@ -319,6 +319,28 @@ function M.routeStops(points)
   return out
 end
 
+-- Pure: the point of the line points {{lat, lon}...} nearest (lat, lon): its lat, lon and distance (m, a local flat
+-- projection round (lat, lon)); nil without a line. (A waypoint off the road is passed where the route comes nearest
+-- it: OSRM snaps the route to the road, tq250.)
+function M.nearestOnRoute(points, lat, lon)
+  if type(points) ~= 'table' or #points < 2 then return nil end
+  local ky = 111320
+  local kx = ky * math.cos(math.rad(lat))
+  local bd, bla, blo = math.huge, nil, nil
+  for i = 2, #points do
+    local p, q = points[i - 1], points[i]
+    local ax, ay = (p[2] - lon) * kx, (p[1] - lat) * ky
+    local bx, by = (q[2] - lon) * kx, (q[1] - lat) * ky
+    local dx, dy = bx - ax, by - ay
+    local l2 = dx * dx + dy * dy
+    local t = l2 > 0 and math.max(0, math.min(1, -(ax * dx + ay * dy) / l2)) or 0
+    local x, y = ax + t * dx, ay + t * dy
+    local d = x * x + y * y
+    if d < bd then bd, bla, blo = d, lat + y / ky, lon + x / kx end
+  end
+  return bla, blo, math.sqrt(bd)
+end
+
 -- The GPS through waypoints: points as M.routeStops takes them, the last the destination. True, or false and why.
 function M.setRoute(points)
   local stops, why = M.routeStops(points)
@@ -1344,6 +1366,10 @@ function M.update(anchor, player)
         routeVersion = routeVersion + 1
         route = { points = r.points, dist = r.dist, dur = r.dur, version = routeVersion, elev = r.elev, legs = r.legs,
         avoided = r.avoided, steps = r.steps }
+        for _, w in ipairs(vias) do          -- (each waypoint still ahead: where this route passes nearest it)
+          local la, lo, off = M.nearestOnRoute(r.points, w.lat, w.lon)
+          w.snap = la and off > M.ARRIVE_M and { lat = la, lon = lo } or nil
+        end
         routeError, enu, routedTo, leastRemaining, routeFails = nil, nil, nil, nil, 0
         autoForce = true
       else
@@ -1361,7 +1387,13 @@ function M.update(anchor, player)
   -- the next waypoint reached: passed on (the route through it stays; re-routes leave it out from now on)
   while vias[1] do
     local wx, wy = anchor:geodeticToEnu(vias[1].lat, vias[1].lon, 0)
-    if math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2) >= M.ARRIVE_M then break end
+    local near = math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2) < M.ARRIVE_M
+    local sn = vias[1].snap
+    if not near and sn then
+      wx, wy = anchor:geodeticToEnu(sn.lat, sn.lon, 0)
+      near = math.sqrt((wx - player.x) ^ 2 + (wy - player.y) ^ 2) < M.ARRIVE_M
+    end
+    if not near then break end
     local w = table.remove(vias, 1)
     if ui_message then pcall(ui_message, 'Waypoint: ' .. (w.name or 'reached'), 5, 'beamngEarthGps') end
     local api = rawget(_G, 'beamngEarth_api')
