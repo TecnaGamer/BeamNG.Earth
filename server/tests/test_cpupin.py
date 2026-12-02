@@ -503,6 +503,23 @@ class CoreClassDetectionTest(unittest.TestCase):
         alike = cpupin.parse_core_classes(self.slpi_ex([(m, 0) for m, _ in recs]))
         self.assertIsNone(cpupin.core_capacities(cores, win=True, win_records=alike)[0])
 
+    def test_windows_one_processor_group_only(self):
+        # r256a P2: a machine of several processor groups (over 64 CPUs): the classes' masks and the affinity masks
+        # may be of different groups, so no classes ... and no split at all (the masks reach group 0 only)
+        recs = [(0, 0b11 << (2 * i), 1) for i in range(8)] + [(1, 1 << e, 0) for e in range(4)]
+        self.assertEqual(cpupin.win_cpu_capacities(recs), ({}, "several processor groups"))
+        masks = [0b11 << (2 * i) for i in range(6)]
+        with mock.patch.object(cpupin, "_win_core_masks", return_value=masks), \
+                mock.patch.object(cpupin.os, "cpu_count", return_value=12):
+            with mock.patch.object(cpupin, "_win_groups", return_value=1):
+                self.assertEqual(len(cpupin._win_cores(list(range(12)))), 6)
+            with mock.patch.object(cpupin, "_win_groups", return_value=2):
+                self.assertEqual(cpupin._win_cores(list(range(12))), [])
+        # 32-bit Python (WOW64 folds the masks to 32 bits): only where every CPU fits in one
+        self.assertTrue(cpupin._masks_whole(8, 64))
+        self.assertTrue(cpupin._masks_whole(4, 32))
+        self.assertFalse(cpupin._masks_whole(4, 48))
+
     def test_windows_bad_buffers(self):
         buf = self.slpi_ex([(0b11, 1), (0b1100, 0)])
         # cut short, a record's size under its header, too short for a header: nothing (one class)

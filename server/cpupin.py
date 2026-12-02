@@ -358,17 +358,24 @@ def parse_core_classes(buf, ptr=8):
 
 
 def win_cpu_capacities(records):
-    """({cpu: 1.0 for the highest EfficiencyClass, SLOW_WORTH below it}, source) of processor group 0's CPUs from
-    parse_core_classes' records ({}, "one class" when all are alike, as on every non-hybrid CPU)."""
+    """({cpu: 1.0 for the highest EfficiencyClass, SLOW_WORTH below it}, source) from parse_core_classes' records of a
+    machine of one processor group ({}, "one class" when all are alike, as on every non-hybrid CPU)."""
     eff = {}
+    if any(group != 0 for group, _mask, _e in records):
+        # (over 64 CPUs: the classes' masks and the affinity masks this module sets can be of different groups, r256a)
+        return {}, "several processor groups"
     for group, mask, e in records:
-        if group == 0:
-            for c in _bits(mask):
-                eff[c] = e
+        for c in _bits(mask):
+            eff[c] = e
     if len(set(eff.values())) < 2:
         return {}, "one class"
     top = max(eff.values())
     return {c: (1.0 if e == top else SLOW_WORTH) for c, e in eff.items()}, "EfficiencyClass"
+
+
+def _masks_whole(ptr, ncpu):
+    """Does a KAFFINITY of ptr bytes hold all ncpu CPUs? (32-bit Python under WOW64 gets masks folded to 32 bits.)"""
+    return ncpu <= ptr * 8
 
 
 def _win_core_classes():
@@ -380,7 +387,7 @@ def _win_core_classes():
     f.restype = ctypes.c_int
     n = ctypes.c_ulong(0)
     f(0, None, ctypes.byref(n))
-    if not 0 < n.value < (1 << 22):
+    if not 0 < n.value < (1 << 22) or not _masks_whole(ctypes.sizeof(ctypes.c_void_p), os.cpu_count() or 0):
         return []
     buf = ctypes.create_string_buffer(n.value)
     if not f(0, buf, ctypes.byref(n)):
@@ -1036,8 +1043,24 @@ def _win_core_masks():
     return [buf[i].ProcessorMask for i in range(n.value // ctypes.sizeof(SLPI)) if buf[i].Relationship == 0]
 
 
-def _win_cores(usable=None):
+def _win_groups():
+    """GetActiveProcessorGroupCount (1 on a machine of 64 CPUs or fewer); 1 when it cannot be read."""
     try:
+        import ctypes
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.GetActiveProcessorGroupCount.restype = ctypes.c_ushort
+        return int(k.GetActiveProcessorGroupCount()) or 1
+    except Exception:
+        return 1
+
+
+def _win_cores(usable=None):
+    """The cores as _siblings gives them; [] (no split) on a machine of several processor groups, where an affinity
+    mask reaches only one of them and the game may run in another (r256a), or where 32-bit masks miss CPUs."""
+    try:
+        import ctypes
+        if _win_groups() > 1 or not _masks_whole(ctypes.sizeof(ctypes.c_void_p), os.cpu_count() or 0):
+            return []
         if usable is None:
             import ctypes
             k = _k32()
