@@ -16,6 +16,13 @@ thread of its own) is the process's: every build running then is not kept. Until
 process's: on a first visit the lidar rule's (roads.level_ranges, 100k-500k a visit) and the worker processes' other
 threads' kept nearly nothing, and a place was warm only on its third visit.
 
+A stand-in (fault(standin=True)) is a fault whose answer nothing in this run can better: the elevation of a tile the
+pinned Mapterhorn archive lacks, read from the unversioned endpoint (dem._endpoint_standin). What is built on it is not
+kept (a later visit builds it again and reads the data if it has come), but it is not short either (Build.short): it
+is sent and not built again in this run, where nothing it lacks will come in (#222: Popoli's road tiles, rebuilt every
+3 s for minutes and never shown). A stand-in counts as a fault too (Build.n), so a memo that keeps a fault's mark without
+its stand-in count reads it as short: built again as before, never kept.
+
 The key holds the server's code (code_key: a hash of its source files and native module), so any change to how things
 are built starts afresh.
 
@@ -65,13 +72,24 @@ class Build:
     """One build's faults (scope / begin): fault() in the thread it runs in and in the pool tasks it submitted or whose
     results it took (task). complete: none, and no fault of the process's (an uncovered thread's) meanwhile, and
     nothing it read expires (expires: until); kept_until() for a store that keeps an item only until then."""
-    __slots__ = ("n", "lidar", "orphans0", "sites", "until")
+    __slots__ = ("n", "lidar", "standin", "orphans0", "sites", "until")
 
     def __init__(self):
-        self.n = self.lidar = 0
+        self.n = self.lidar = self.standin = 0
         self.orphans0 = _orphans[0]
         self.sites = {} if SITES else None
         self.until = None
+
+    @property
+    def short(self):
+        """Did it read something short that a build again in this run may read whole: a fault other than a stand-in
+        (n counts the stand-ins too), or the lidar rule's? A stand-in's build is not short, only not kept."""
+        return self.n > self.standin or self.lidar > 0
+
+    @property
+    def process_short(self):
+        """short, or a fault of the process's (an uncovered thread's) since it began."""
+        return self.short or _orphans[0] != self.orphans0
 
     @property
     def inputs_complete(self):
@@ -95,7 +113,7 @@ class Build:
         parts = [f"{k} x{v}" for k, v in sorted((self.sites or {}).items(), key=lambda kv: -kv[1])[:6]]
         if _orphans[0] != self.orphans0:
             parts.append(f"process x{_orphans[0] - self.orphans0}")
-        return ", ".join(parts) or f"{self.n} faults, {self.lidar} lidar"
+        return ", ".join(parts) or f"{self.n} faults ({self.standin} stand-ins), {self.lidar} lidar"
 
 
 def _stack():
@@ -170,15 +188,18 @@ def _site():
     return "<".join(out) or "?"
 
 
-def fault(lidar=False, here=False):
+def fault(lidar=False, here=False, standin=False):
     """Something a build read failed or was not there yet (lidar: built on the lidar rule for want of the lidar): the
     builds whose scope this thread is in are not kept (and the thread's own count: thread_faults, thread_lidar_faults).
     In a thread no scope covers: the process's (every build running now), unless lidar or here: said where the short
     thing is read, in the reader's thread (the lidar rule in level_ranges, plans made short of something), so nothing
-    else read it."""
+    else read it. standin: a fault whose answer nothing in this run can better (the module's doc): counted in n and in
+    standin (thread_standin_faults), not kept, not short (Build.short)."""
     _faults[0] += 1
     if not lidar:
         _tl.n = getattr(_tl, "n", 0) + 1
+        if standin:
+            _tl.standin = getattr(_tl, "standin", 0) + 1
     else:
         _tl.lidar = getattr(_tl, "lidar", 0) + 1
     st = getattr(_tl, "stack", None)
@@ -189,6 +210,8 @@ def fault(lidar=False, here=False):
                 b.lidar += 1
             else:
                 b.n += 1
+                if standin:
+                    b.standin += 1
             if site is not None and b.sites is not None:
                 b.sites[site] = b.sites.get(site, 0) + 1
     elif not (lidar or here):
@@ -203,10 +226,10 @@ def fault(lidar=False, here=False):
 
 class _Task:
     """A pool task's own faults (task): handed to the threads that take its result."""
-    __slots__ = ("n", "lidar", "sites", "until")
+    __slots__ = ("n", "lidar", "standin", "sites", "until")
 
     def __init__(self):
-        self.n = self.lidar = 0
+        self.n = self.lidar = self.standin = 0
         self.sites = {} if SITES else None
         self.until = None
 
@@ -262,6 +285,7 @@ def take(own):
             continue
         b.n += own.n
         b.lidar += own.lidar
+        b.standin += own.standin
         b.until = _min_until(b.until, own.until)
         if b.sites is not None and own.sites:
             for k, v in own.sites.items():
@@ -287,15 +311,39 @@ def bind(fut, own):
     return fut
 
 
-def carry(n, lidar=0):
-    """This thread takes the faults (thread_faults, thread_lidar_faults) a helper thread counted for work it did for it
-    (grading's cells' bridge tables made side by side): its scopes too."""
+def marks_of(b):
+    """The faults of a making (a Build or _Task) as a memo keeps them with what it made, for replay to say again to
+    each later reader of the kept answer: (short, lidar, standin): a fault other than a stand-in, the lidar rule's, a
+    stand-in; None when it had none."""
+    if not (b.n or b.lidar):
+        return None
+    return (b.n > b.standin, b.lidar > 0, b.standin > 0)
+
+
+def replay(marks):
+    """A kept answer's marks (marks_of) said again in the reading thread (here: its own builds alone): what is built
+    on it is short, or not kept, as the making was."""
+    if marks:
+        if marks[0]:
+            fault(here=True)
+        if marks[2]:
+            fault(here=True, standin=True)
+        if marks[1]:
+            fault(lidar=True)
+
+
+def carry(n, lidar=0, standin=0):
+    """This thread takes the faults (thread_faults, thread_lidar_faults, thread_standin_faults: standin of the n) a
+    helper thread counted for work it did for it (grading's cells' bridge tables made side by side): its scopes too."""
     if n:
         _tl.n = getattr(_tl, "n", 0) + n
+    if standin:
+        _tl.standin = getattr(_tl, "standin", 0) + standin
     if lidar:
         _tl.lidar = getattr(_tl, "lidar", 0) + lidar
     for b in getattr(_tl, "stack", None) or ():
         b.n += n
+        b.standin += standin
         b.lidar += lidar
 
 
@@ -307,6 +355,11 @@ def faults():
 def thread_faults():
     """This thread's faults (fault): what a computation done in this thread alone read short (roads._cell_ranges)."""
     return getattr(_tl, "n", 0)
+
+
+def thread_standin_faults():
+    """This thread's stand-ins (fault(standin=True)), of its thread_faults."""
+    return getattr(_tl, "standin", 0)
 
 
 def thread_lidar_faults():

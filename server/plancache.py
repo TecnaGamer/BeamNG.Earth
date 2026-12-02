@@ -206,6 +206,32 @@ def versions_tag(versions):
     return hashlib.sha256(json.dumps(versions, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:12]
 
 
+# The marks of plans or a road stage made short of something that says no more of it (a run file's ".short" marker
+# without them, plancache.store refusing complete plans): a fault other than a stand-in (revisit.marks_of's order:
+# short, lidar, stand-in).
+SHORT = (True, False, False)
+
+
+def _as_marks(short):
+    """revisit.marks_of's marks from short: None or False (made complete), True (short: SHORT), or the marks."""
+    if not short:
+        return None
+    if short is True:
+        return SHORT
+    return tuple(bool(v) for v in short)
+
+
+def _marks(data):
+    """The marks a ".short" marker holds (store), SHORT for one that says no more (empty, damaged)."""
+    try:
+        got = json.loads(data) if data else None
+    except ValueError:
+        got = None
+    if isinstance(got, list) and len(got) == 3 and any(got):
+        return tuple(bool(v) for v in got)
+    return SHORT
+
+
 class PlanCache:
     def __init__(self, root, signature, versions=None):
         """root: the run's folder; versions: the map data's versions the run's plans are of (None: a folder of the
@@ -458,9 +484,10 @@ class PlanCache:
             return None
         return io.BytesIO(got[0]["plans.npz"])
 
-    def store(self, key, plans, keeps, covers, opens, decks=None, unders=None, persist=False, stage=None):
+    def store(self, key, plans, keeps, covers, opens, decks=None, unders=None, persist=False, stage=None, marks=None):
         """Write cell key's plans for the run's other processes; persist: also into the revisit cache (complete plans:
-        nothing they read failed or was missing, Grader._plan_cell). unders: the decks the 3D solve laid
+        nothing they read failed or was missing, Grader._plan_cell); else marks (revisit.marks_of's: short, lidar,
+        stand-in) are what the run's other processes read them as (is_short). unders: the decks the 3D solve laid
         (grading._deck_unders, #195). stage: the cell's road stage's plans where its plans replaced some of them
         (grading._Planner._make_cell), kept beside them in the same file (its groups s*): never one without the
         other."""
@@ -525,8 +552,8 @@ class PlanCache:
                 except FileNotFoundError:
                     pass
             else:
-                with open(p + ".short", "wb"):
-                    pass
+                with open(p + ".short", "wb") as fh:
+                    fh.write(json.dumps(list(_as_marks(marks) or SHORT)).encode("ascii"))
             os.replace(tmp, p)
             # (known_complete: only plans whose complete inputs the grader saw; the digest binds the marker to this
             # file, and an interrupted replacement leaves none)
@@ -564,12 +591,20 @@ class PlanCache:
         return False
 
     def is_short(self, key):
-        """Were cell key's plans in this run's folder made short of something (store's persist false)? Read so, the
-        reader's builds are not kept either (grading.Grader._plan_cell). The revisit cache's and baked packs' never are:
-        nor the run's short plans once load read their complete copy instead (latework.py)."""
+        """Were cell key's plans in this run's folder made short of something (store's persist false)? Their marks
+        (revisit.marks_of's: short, lidar, stand-in; revisit.replay says them to the reader: its builds are not kept
+        either, grading.Grader._plan_cell), else False. The revisit cache's and baked packs' never are: nor the run's
+        short plans once load read their complete copy instead (latework.py)."""
         if self._final(key):
             return False
-        return os.path.exists(self._path(key) + ".short")
+        try:
+            with open(self._path(key) + ".short", "rb") as fh:
+                data = fh.read()
+        except FileNotFoundError:
+            return False
+        except OSError:
+            return SHORT
+        return _marks(data)
 
     def claim(self, key):
         """Before planning cell key: (state, False) when it is in the cache (or another process planned it while we
@@ -692,8 +727,9 @@ class PlanCache:
             ef.stage_release(self._stage_path(key), token)
 
     def stage_store(self, key, plans, keeps, short, decks=None):
-        """Cell key's road stage for the run's other processes (short: made short of something, read so; decks: the
-        identity of the corrected decks it was made under, grading.deck_patches_id). False when it could not be
+        """Cell key's road stage for the run's other processes (short: its marks, revisit.marks_of's, None or False when
+        it was made complete: read so; decks: the identity of the corrected decks it was made under,
+        grading.deck_patches_id). False when it could not be
         written, or the claim is no longer this process's (they make it themselves)."""
         ef = _stage_ef()
         if ef is None:
@@ -709,7 +745,8 @@ class PlanCache:
                            **({"surface_width": True} if getattr(p, "surface_width", False) else {}),
                            "widen": getattr(p, "widen", None) is not None}
                           for fid, p in plans],
-                "keeps": [float(hw) for _xy, hw in keeps], "short": bool(short), "decks": decks}
+                "keeps": [float(hw) for _xy, hw in keeps], "short": bool(short),
+                "marks": list(_as_marks(short) or ()) or None, "decks": decks}
         arrays = {}
         try:
             _pack(arrays, "p", [p.xy for _f, p in plans])
@@ -730,8 +767,8 @@ class PlanCache:
         return ok
 
     def stage_load(self, key):
-        """(plans, keeps, short, the identity of the corrected decks it was made under) of cell key's road stage as
-        a process of this run made it, or None."""
+        """(plans, keeps, its marks (stage_store's short) or False, the identity of the corrected decks it was made
+        under) of cell key's road stage as a process of this run made it, or None."""
         from grading import Plan, set_widen
         ef = _stage_ef()
         if ef is None:
@@ -762,7 +799,8 @@ class PlanCache:
             return None
         with self._lock:
             self.stats["stage_read"] = self.stats.get("stage_read", 0) + 1
-        return plans, keeps, bool(meta.get("short")), meta.get("decks")
+        marks = meta.get("marks")
+        return plans, keeps, (tuple(bool(v) for v in marks) if marks else bool(meta.get("short"))), meta.get("decks")
 
 
     # ---- the 3D solve's blocks (grade3d.region.block): solved once a run, read by every process ----

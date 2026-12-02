@@ -360,8 +360,8 @@ class ChainShortTest(unittest.TestCase):
             st.done = Watch()
             with revisit.scope() as b:
                 st._chain_of(("f", 0), ENDS)
-            self.assertEqual(seen, [(("f", 0), (1, 0))], where)
-            self.assertEqual(st.short[("f", 0)], (1, 0), f"{where}: nothing was added after")
+            self.assertEqual(seen, [(("f", 0), (1, 0, 0))], where)
+            self.assertEqual(st.short[("f", 0)], (1, 0, 0), f"{where}: nothing was added after")
             self.assertFalse(b.complete)
 
     def test_a_short_profile_is_solved_again_when_due(self):
