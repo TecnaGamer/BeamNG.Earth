@@ -915,6 +915,34 @@ class SquareDiskKeyTest(unittest.TestCase):
         self.assertEqual(keys[2], ("rssq", "sq", {"osm": 1}, "embank", ""))
 
 
+class SquareMemoGroundTest(unittest.TestCase):
+    """(tq255, Codex r238a #4) A worker made again at the same place with the plan ground's optional inputs changed
+    (tunnel lids made only where grading is on) gives the same map stamps and the same plan_elev name: the road
+    system's in-process memos (_squares, _pins) took the last state's squares before the disk key (SquareDiskKeyTest)
+    was ever read. init hands the new state's ground to roadsys, which lets its memos go and keys them by it."""
+
+    def test_a_new_state_with_lids_never_reads_the_last_ones_squares(self):
+        import logging
+        from unittest import mock
+        roadsys = blockworker._roadsys
+        old = getattr(roadsys, "GROUND_STATE", None)
+        try:
+            for lids, want in ((None, ()), (object(), ("lids",))):
+                with roadsys._memo_lock:
+                    roadsys._squares[("f", (0, 0), (), "plan_elev")] = "the last state's square"
+                    roadsys._pins[("f", (0, 0), "plan_elev")] = ((), ["the last state's pins"])
+                with mock.patch.object(blockworker, "_State", lambda *a, _l=lids, **k: SimpleNamespace(grading=_l is not None, lids=_l, widths=None)), \
+                        mock.patch.object(blockworker, "_s", None), \
+                        mock.patch.object(blockworker.embankfield, "of", lambda st: None):
+                    blockworker.init(tempfile.gettempdir(), True, True, True, True, False, None, logging.WARNING)
+                self.assertEqual(roadsys.GROUND_STATE, want)
+                self.assertEqual(roadsys._squares, {})
+                self.assertEqual(roadsys._pins, {})
+        finally:
+            if old is not None:
+                roadsys.set_ground_state(old)
+
+
 class TestStateAgain(unittest.TestCase):
     def test_a_new_state_never_grades_through_the_last_ones_frames(self):
         """init made again in a process (tools/widecorpus build.py: one per place) starts its geotile frames' graders

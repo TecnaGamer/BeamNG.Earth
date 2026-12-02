@@ -711,6 +711,21 @@ LEGACY_REACH_M = 250.0      # (636, T1) m along its stroke a line's nearest tunn
                             # past HAND_MAX_M and TUNNEL_FADE_M, the reach of a mouth's dig and of the old fade)
 
 
+GROUND_STATE = ()           # (tq255, Codex r238a #4) the plan ground's optional inputs (blockworker._ground_state: tunnel
+                            # lids, embankments): in the memos' keys (_squares, _pins), as in the squares' disk key
+
+
+def set_ground_state(state):
+    """(tq255, Codex r238a #4) A worker state made again (blockworker.init) hands its ground's optional inputs here: the
+    memos are let go and keyed by them. A state at the same place with tunnel lids on and grading toggled read the
+    same map stamps and the same plan_elev name, and _squares / _pins gave the last state's squares and weights before
+    the disk key (which carries the state) was read."""
+    global GROUND_STATE
+    clear_memory()
+    with _memo_lock:
+        GROUND_STATE = tuple(state)
+
+
 def clear_memory():
     """This process's road system memos let go (budget.register_shed): the cells' tables, the ceilings, the deck ends,
     the profile squares (read again from DISK) and their pins. None was dropped by a shed before: a Baltimore road
@@ -802,7 +817,7 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
         revisit.fault(here=True)        # (the caller's scope too: what is made from this square is not kept)
     stamps = tuple(cc.rows.get(str(k), (None,))[0] for k in cells)
     gfn = ground_ll or GROUND
-    mk = (fid, sq, stamps, getattr(gfn, "tag", getattr(gfn, "__name__", ""))) + (("tun1",) if TUNNELS else ())
+    mk = (fid, sq, stamps, getattr(gfn, "tag", getattr(gfn, "__name__", ""))) + (("tun1",) if TUNNELS else ()) + (GROUND_STATE,)
     with _memo_lock:
         got = _squares.get(mk)
         lk = _sq_locks.setdefault((fid, sq), threading.Lock())
@@ -831,7 +846,7 @@ def square(fid, frame, sq, cell_fn, ground_ll=None):
         if disk is not None and b.complete:
             import hashlib
             name = "sq%d.%d_%d_%d_%s" % (FORMAT, int(getattr(fast._ef, "VERSION", 0)), sq[0], sq[1],
-                                          hashlib.sha256(repr((fid, stamps, mk[3]) if not TUNNELS else (fid, stamps, mk[3:])).encode()).hexdigest()[:24])
+                                          hashlib.sha256(repr((fid, stamps, mk[3]) if not TUNNELS else (fid, stamps, mk[3:5])).encode()).hexdigest()[:24])
             try:
                 data = disk[0](name)
                 if data is not None:
@@ -1341,7 +1356,7 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
     """_square_pins' work, in its own revisit scope: (lines or None, memo entry or None)."""
     import fast
     import revisit
-    mk = (fid, tuple(sq), getattr(ground_ll or GROUND, "tag", getattr(ground_ll or GROUND, "__name__", "")))
+    mk = (fid, tuple(sq), getattr(ground_ll or GROUND, "tag", getattr(ground_ll or GROUND, "__name__", "")), GROUND_STATE)
     with _memo_lock:
         got = _pins.get(mk)
     if got is not None:

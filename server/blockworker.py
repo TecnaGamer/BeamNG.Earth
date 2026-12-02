@@ -441,6 +441,9 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
     _s.regional_poles = regional_poles
+    # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
+    # this one's optional inputs; the disk key carries them too, _square_disk)
+    _roadsys.set_ground_state(_ground_state(_s))
     with _geo_lock:
         # (the geotile frames' graders are views of the state's plan store: a state made again (a test harness's next
         # place, tools/widecorpus build.py) never reads the last one's plans through a frame it saw)
