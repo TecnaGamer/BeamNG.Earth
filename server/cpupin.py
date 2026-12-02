@@ -187,9 +187,14 @@ def describe():
         return ""
     if not INFO.get("slow"):
         src = INFO.get("source")
-        return "core classes: one" + (f" ({src})" if src and src != "one class" else "")
-    return (f"core classes: {INFO['fast']} fast + {INFO['slow']} slow ({INFO.get('source')}), "
-            f"{CORE_CLASS_ENV}={INFO.get('mode')}: {INFO.get('how')}")
+        out = "core classes: one" + (f" ({src})" if src and src != "one class" else "")
+    else:
+        out = (f"core classes: {INFO['fast']} fast + {INFO['slow']} slow ({INFO.get('source')}), "
+               f"{CORE_CLASS_ENV}={INFO.get('mode')} -> {INFO.get('how')}")
+    start, total = _START.get("cpus"), os.cpu_count()
+    if start and total and len(start) < total:      # (a taskset / start /affinity mask: the split is inside it)
+        out += f"; inside the {len(start)} of {total} CPUs the server was started on"
+    return out
 
 
 # --- core classes (tq256) ---------------------------------------------------------------------------------------------

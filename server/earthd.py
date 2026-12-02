@@ -13933,8 +13933,10 @@ def run(ap, args):
                 os.environ["BNGE_NATIVE_THREADS"] = str(cap)
             cpupin.pin_self(server_cpus)
             if server_cpus:
-                log.info("cores: the server on CPUs %s, the game on %s (cpupin.py; --pin off)",
-                         ",".join(map(str, sorted(server_cpus))), ",".join(map(str, sorted(game_cpus))))
+                # (tools/session_report.py reads the start of this line; tq256: the core classes and choice after it)
+                log.info("cores: the server on CPUs %s, the game on %s (cpupin.py; --pin off); %s",
+                         ",".join(map(str, sorted(server_cpus))), ",".join(map(str, sorted(game_cpus))),
+                         cpupin.describe())
         except OSError as e:
             log.warning("could not split the cores: %s", e)
             game_cpus = None
