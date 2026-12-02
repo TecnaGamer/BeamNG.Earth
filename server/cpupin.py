@@ -59,7 +59,102 @@ def native_threads(server_cpus):
         return None
 
 
-def split(share=SERVER_SHARE):
+def _want(environ=None):
+    """BNGE_SERVER_CORES (the player's count, or the settings page's through apply_player_settings), 0 when unset."""
+    try:
+        return int((os.environ if environ is None else environ).get("BNGE_SERVER_CORES", "") or 0)
+    except ValueError:
+        return 0
+
+
+def _k(cores, share, want):
+    """The server's share in cores: share of them, at least one, at most half (want > 0: the player's count)."""
+    k = max(1, min(len(cores) // 2, int(round(len(cores) * share))))
+    if want > 0:
+        k = max(1, min(len(cores) // 2, want))
+    return k
+
+
+def _by_position(cores, k, cpu_cap=False):
+    """(server, game): the last cores (with their siblings) until they hold k cores of the widest core's CPUs, never
+    more than half of the cores (cpu_cap: never more than half of the CPUs, at least one core). Pure."""
+    need = k * max(len(cpus) for _, cpus in cores)
+    n = have = 0
+    if not cpu_cap:                     # (one class of cores: the split as it always was, byte for byte)
+        while n < len(cores) // 2 and have < need:
+            n += 1
+            have += len(cores[-n][1])
+    else:
+        half = sum(len(cpus) for _, cpus in cores) // 2
+        while n < len(cores) - 1 and have < need and (n == 0 or have + len(cores[-n - 1][1]) <= half):
+            n += 1
+            have += len(cores[-n][1])
+    server = {c for _, cpus in cores[-n:] for c in cpus}
+    game = {c for _, cpus in cores[:-n] for c in cpus}
+    return server, game
+
+
+def plan_split(cores, caps=None, share=SERVER_SHARE, want=0, mode="auto"):
+    """(server CPU set, game CPU set, how) for cores [(key, [cpus])] in core order and caps (core_capacities: each
+    core's capacity, 1.0 for the fast ones, or None when the cores are of one class). Pure.
+
+    One class (AMD, Intel before the 12th generation, a Steam Deck, or no detection): split_by_position as always.
+    Two classes (Intel 12th generation and later, numbered P-cores first and E-cores last):
+    - "efficiency": by position (the E-cores first, as before), capped at half of the CPUs, not of the cores (an
+      i5-12450H's "8 cores" gave its 4 one-thread E-cores and no more: half of its 8 cores);
+    - "auto" (the default): every slow core and the last fast core (the server's main process runs its event loop and
+      serial plan path on one thread: on an E-core that path is roughly 0.6 of the speed), then more fast cores from
+      the end until the server holds k fast cores' worth, never more than half of the CPUs and never leaving the game
+      fewer than GAME_MIN_FAST fast cores. Fewer than GAME_MIN_FAST + 1 fast cores: "efficiency" (the game needs its
+      fast cores more than the server's main process does);
+    - "performance": the last k fast cores, the slow cores to the game, the game keeping GAME_MIN_FAST fast cores
+      (else "auto")."""
+    if len(cores) < 4:
+        return None, None, "too few cores"
+    k = _k(cores, share, want)
+    if not caps or len(caps) != len(cores) or all(c >= 1.0 for c in caps):
+        s, g = _by_position(cores, k)
+        return s, g, "one class"
+    fast = [i for i, c in enumerate(caps) if c >= 1.0]
+    slow = [i for i, c in enumerate(caps) if c < 1.0]
+    half = sum(len(cpus) for _, cpus in cores) // 2
+
+    def sets(idx):
+        idx = set(idx)
+        return ({c for i, (_, cpus) in enumerate(cores) if i in idx for c in cpus},
+                {c for i, (_, cpus) in enumerate(cores) if i not in idx for c in cpus})
+    if mode == "performance":
+        take, used = [], 0
+        for i in reversed(fast):
+            if len(take) >= min(k, len(fast) - GAME_MIN_FAST) or used + len(cores[i][1]) > half:
+                break
+            take.append(i)
+            used += len(cores[i][1])
+        if take:
+            return (*sets(take), f"performance: {len(take)} fast cores")
+        mode = "auto"
+    if mode == "auto" and len(fast) > GAME_MIN_FAST:
+        take, used = [fast[-1]], len(cores[fast[-1]][1])
+        for i in reversed(slow):        # every slow core that fits under half of the CPUs
+            if used + len(cores[i][1]) <= half:
+                take.append(i)
+                used += len(cores[i][1])
+        worth, nf = 1.0 + sum(caps[i] for i in take[1:]), 1
+        while worth < k and len(fast) - nf > GAME_MIN_FAST and used + len(cores[fast[-nf - 1]][1]) <= half:
+            nf += 1
+            take.append(fast[-nf])
+            used += len(cores[fast[-nf]][1])
+            worth += 1.0
+        return (*sets(take), f"auto: {len(take) - nf} slow + {nf} fast cores")
+    s, g = _by_position(cores, k, cpu_cap=True)
+    why = "efficiency" if mode == "efficiency" else f"auto: only {len(fast)} fast cores, by position"
+    return s, g, why
+
+
+INFO = {}                   # the last split's detection and choice (describe(); the server's startup line)
+
+
+def split(share=SERVER_SHARE, read=None):
     """(server CPU set, game CPU set): the last cores (with their hyperthread siblings) for the server.
 
     The share is counted in whole cores, a core being as many CPUs as the machine's widest core has. Where the cores
@@ -68,25 +163,191 @@ def split(share=SERVER_SHARE):
     last three efficiency cores: 3 of 20 CPUs for the server and its worker processes (a recorded session 2026-11-13:
     the event loop stalled 53 times, 555 s in all, a terrain block queued 812 s). So cores are taken from the end until
     they hold that many CPUs, still never more than half of the cores: there the four efficiency cores and one
-    performance core. On a machine whose cores are alike this is the same split as before."""
+    performance core. On a machine whose cores are alike this is the same split as before.
+
+    Where the cores are of two classes (core_capacities; tq256: a player's server could not keep up with a city on
+    the E-cores and could on the P-cores), BNGE_SERVER_CORE_CLASS / the settings page's "World server CPU core type"
+    chooses (plan_split; "auto" by default). read: the /sys reader (tests)."""
     cores = _siblings()
-    if len(cores) < 4:
-        return None, None              # too few cores to split usefully
-    k = max(1, min(len(cores) // 2, int(round(len(cores) * share))))
-    try:                                # (the player's choice: BNGE_SERVER_CORES=<n>, still at most half)
-        want = int(os.environ.get("BNGE_SERVER_CORES", "") or 0)
-        if want > 0:
-            k = max(1, min(len(cores) // 2, want))
-    except ValueError:
-        pass
-    need = k * max(len(cpus) for _, cpus in cores)
-    n = have = 0
-    while n < len(cores) // 2 and have < need:
-        n += 1
-        have += len(cores[-n][1])
-    server = {c for _, cpus in cores[-n:] for c in cpus}
-    game = {c for _, cpus in cores[:-n] for c in cpus}
+    caps, source = (None, "")
+    if len(cores) >= 4:
+        caps, source = core_capacities(cores, read)
+    mode = core_class()
+    server, game, how = plan_split(cores, caps, share, _want(), mode)
+    INFO.clear()
+    INFO.update(source=source, mode=mode, how=how, cores=len(cores),
+                fast=sum(1 for c in caps if c >= 1.0) if caps else len(cores),
+                slow=sum(1 for c in caps if c < 1.0) if caps else 0)
     return server, game
+
+
+def describe():
+    """The last split's core classes and choice, for the server's startup `cores:` line."""
+    if not INFO:
+        return ""
+    if not INFO.get("slow"):
+        src = INFO.get("source")
+        return "core classes: one" + (f" ({src})" if src and src != "one class" else "")
+    return (f"core classes: {INFO['fast']} fast + {INFO['slow']} slow ({INFO.get('source')}), "
+            f"{CORE_CLASS_ENV}={INFO.get('mode')}: {INFO.get('how')}")
+
+
+# --- core classes (tq256) ---------------------------------------------------------------------------------------------
+CORE_CLASS_ENV = "BNGE_SERVER_CORE_CLASS"
+CORE_CLASSES = ("auto", "performance", "efficiency")   # (the settings page's serverCoreClass, the default first)
+SLOW_RATIO = 0.8            # a core under this share of the fastest core's capacity is slow (an Intel E-core ~0.6-0.75;
+                            # preferred / favoured cores, ~4 %, and AMD's prefcore ranking, 166-196, are not a class)
+SLOW_WORTH = 0.6            # a slow core's worth in fast cores where the source gives no ratio (the PMU lists, Windows)
+GAME_MIN_FAST = 4           # fast cores the game keeps whatever the server's class choice
+
+
+def core_class(environ=None):
+    v = str((os.environ if environ is None else environ).get(CORE_CLASS_ENV, "")).strip().lower()
+    return v if v in CORE_CLASSES else "auto"
+
+
+def _read_sys(path):
+    try:
+        with open(path, encoding="ascii") as f:
+            return f.read()
+    except (OSError, ValueError):
+        return None
+
+
+def cpu_list(text):
+    """The CPU ids of a Linux cpu list ("0-15,20"), [] when it does not parse."""
+    out = []
+    try:
+        for part in (text or "").strip().split(","):
+            if not part:
+                continue
+            a, _, b = part.partition("-")
+            lo, hi = int(a), int(b or a)
+            if hi < lo or hi - lo > 4096:
+                return []
+            out.extend(range(lo, hi + 1))
+    except ValueError:
+        return []
+    return out
+
+
+def _numbers(cpus, read, fmt):
+    """{cpu: value} of a per-CPU /sys file, or None unless every CPU has a positive number."""
+    out = {}
+    for c in cpus:
+        try:
+            v = float((read(fmt.format(c)) or "").strip())
+        except ValueError:
+            return None
+        if not v > 0:
+            return None
+        out[c] = v
+    return out
+
+
+def linux_cpu_capacities(cpus, read=None):
+    """({cpu: capacity relative to the fastest, 0..1}, source) from the first /sys source that tells the CPUs apart
+    by more than SLOW_RATIO ({}, "one class" when none does). Missing or unreadable files: the next source."""
+    read = read or _read_sys
+    cpus = sorted(set(cpus))
+    if not cpus:
+        return {}, "one class"
+    base = "/sys/devices/system/cpu/cpu{}/"
+    for fmt, name in ((base + "cpu_capacity", "cpu_capacity"), (None, "cpu_core/cpu_atom"),
+                      (base + "cpufreq/cpuinfo_max_freq", "cpuinfo_max_freq")):
+        if fmt is None:     # the hybrid PMUs' CPU lists (Intel, kernel 5.13+): no ratio, SLOW_WORTH for the atoms
+            big, small = set(cpu_list(read("/sys/devices/cpu_core/cpus"))), set(cpu_list(read("/sys/devices/cpu_atom/cpus")))
+            if not (big & set(cpus)) or not (small & set(cpus)) or any(c not in big and c not in small for c in cpus):
+                continue
+            vals = {c: (1.0 if c in big else SLOW_WORTH) for c in cpus}
+        else:
+            vals = _numbers(cpus, read, fmt)
+            if not vals:
+                continue
+        top = max(vals.values())
+        rel = {c: v / top for c, v in vals.items()}
+        if min(rel.values()) < SLOW_RATIO:
+            return rel, name
+    return {}, "one class"
+
+
+def parse_core_classes(buf, ptr=8):
+    """[(group, mask, EfficiencyClass)] of the RelationProcessorCore records in a GetLogicalProcessorInformationEx
+    buffer (bytes; ptr: the size of a KAFFINITY), [] when a record does not fit. Pure: every read bound-checked."""
+    import struct
+    out, off, gsz = [], 0, ptr + 8
+    while off + 8 <= len(buf):
+        rel, size = struct.unpack_from("<II", buf, off)
+        if size < 8 or off + size > len(buf):
+            return []
+        if rel == 0:                    # RelationProcessorCore: Flags, EfficiencyClass, Reserved[20], GroupCount
+            if size < 32 + gsz:
+                return []
+            eff = buf[off + 9]
+            count = struct.unpack_from("<H", buf, off + 30)[0]
+            for i in range(count):
+                at = off + 32 + i * gsz
+                if at + gsz > off + size:
+                    return []
+                mask = int.from_bytes(buf[at:at + ptr], "little")
+                group = struct.unpack_from("<H", buf, at + ptr)[0]
+                out.append((group, mask, eff))
+        off += size
+    return out
+
+
+def win_cpu_capacities(records):
+    """({cpu: 1.0 for the highest EfficiencyClass, SLOW_WORTH below it}, source) of processor group 0's CPUs from
+    parse_core_classes' records ({}, "one class" when all are alike, as on every non-hybrid CPU)."""
+    eff = {}
+    for group, mask, e in records:
+        if group == 0:
+            for c in _bits(mask):
+                eff[c] = e
+    if len(set(eff.values())) < 2:
+        return {}, "one class"
+    top = max(eff.values())
+    return {c: (1.0 if e == top else SLOW_WORTH) for c, e in eff.items()}, "EfficiencyClass"
+
+
+def _win_core_classes():
+    """GetLogicalProcessorInformationEx(RelationProcessorCore) as parse_core_classes' records ([] on any failure)."""
+    import ctypes
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    f = k.GetLogicalProcessorInformationEx
+    f.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
+    f.restype = ctypes.c_int
+    n = ctypes.c_ulong(0)
+    f(0, None, ctypes.byref(n))
+    if not 0 < n.value < (1 << 22):
+        return []
+    buf = ctypes.create_string_buffer(n.value)
+    if not f(0, buf, ctypes.byref(n)):
+        return []
+    return parse_core_classes(buf.raw[:n.value], ctypes.sizeof(ctypes.c_void_p))
+
+
+def core_capacities(cores, read=None, win=None, win_records=None):
+    """([capacity per core of cores: 1.0 for a fast core, its share of the fastest for a slow one] or None when the
+    cores are of one class or nothing tells, source). Never raises: any failure is one class (the old split).
+    read: the Linux /sys reader, win / win_records: the Windows path and its records (tests)."""
+    try:
+        if WIN if win is None else win:
+            per_cpu, source = win_cpu_capacities(_win_core_classes() if win_records is None else win_records)
+        else:
+            per_cpu, source = linux_cpu_capacities([c for _, cpus in cores for c in cpus], read)
+        if not per_cpu:
+            return None, source
+        caps = []
+        for _, cpus in cores:
+            if any(c not in per_cpu for c in cpus):
+                return None, source + " incomplete"
+            caps.append(max(per_cpu[c] for c in cpus))
+        top = max(caps)
+        caps = [1.0 if c >= SLOW_RATIO * top else round(c / top, 3) for c in caps]
+        return (caps if any(c < 1.0 for c in caps) else None), source
+    except Exception as e:      # (a /sys or kernel32 surprise: the split as before)
+        return None, f"not detected ({type(e).__name__})"
 
 
 # The settings page's Performance section (GitHub #529: an i5-3470's map loading paused 10-20 s with the server on one of

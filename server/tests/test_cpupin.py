@@ -8,6 +8,20 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import cpupin  # noqa: E402
 
 CORES = [((0, c), [c, c + 8]) for c in range(8)]     # 8 cores, 16 CPUs, siblings c and c + 8
+_PATCHES = []
+
+
+def setUpModule():
+    # no test reads this machine's /sys or kernel32 for the core classes: one class unless a test gives its own reader
+    for p in (mock.patch.object(cpupin, "_read_sys", return_value=None),
+              mock.patch.object(cpupin, "_win_core_classes", return_value=[])):
+        p.start()
+        _PATCHES.append(p)
+
+
+def tearDownModule():
+    while _PATCHES:
+        _PATCHES.pop().stop()
 
 
 def fake_siblings(usable=None):
@@ -274,3 +288,264 @@ class HybridCoresTest(unittest.TestCase):
         server, game = self.split(self.NO_SECOND_THREADS)
         self.assertEqual(server, {15, 16, 17, 18, 19})
         self.assertEqual(game, set(range(15)))
+
+
+def old_split(cores, share=cpupin.SERVER_SHARE, environ=None):
+    """cpupin.split as it was before tq256 (dev 6de4fa08e), verbatim but for _siblings() and os.environ given."""
+    environ = os.environ if environ is None else environ
+    if len(cores) < 4:
+        return None, None
+    k = max(1, min(len(cores) // 2, int(round(len(cores) * share))))
+    try:
+        want = int(environ.get("BNGE_SERVER_CORES", "") or 0)
+        if want > 0:
+            k = max(1, min(len(cores) // 2, want))
+    except ValueError:
+        pass
+    need = k * max(len(cpus) for _, cpus in cores)
+    n = have = 0
+    while n < len(cores) // 2 and have < need:
+        n += 1
+        have += len(cores[-n][1])
+    server = {c for _, cpus in cores[-n:] for c in cpus}
+    game = {c for _, cpus in cores[:-n] for c in cpus}
+    return server, game
+
+
+def sys_reader(files):
+    """A /sys reader of {path: text}: what a test machine's files say (missing: None, as an absent file)."""
+    return lambda path: files.get(path)
+
+
+def capacity_files(caps, name="cpu_capacity"):
+    sub = "cpufreq/cpuinfo_max_freq" if name == "freq" else name
+    return {f"/sys/devices/system/cpu/cpu{c}/{sub}": f"{v}\n" for c, v in caps.items()}
+
+
+def hybrid(p, e, smt=True, lp=0):
+    """(cores, /sys files): p performance cores (two threads each when smt), then e efficiency cores and lp low-power
+    efficiency cores of one thread, numbered in that order as Intel does; cpu_capacity 1024 / 640 / 400."""
+    cores, caps, c = [], {}, 0
+    for i in range(p):
+        cpus = [c, c + 1] if smt else [c]
+        cores.append(((0, i), cpus))
+        caps.update({x: 1024 for x in cpus})
+        c += len(cpus)
+    for i in range(e + lp):
+        cores.append(((0, p + i), [c]))
+        caps[c] = 640 if i < e else 400
+        c += 1
+    return cores, capacity_files(caps)
+
+
+HOMOGENEOUS = {
+    "single-CCD AMD 8c16t (5800XT)": [((0, c), [c, c + 8]) for c in range(8)],
+    "dual-CCD X3D 16c32t (7950X3D)": [((0, c), [c, c + 16]) for c in range(16)],
+    "dual-CCD 12c24t (7900X3D)": [((0, c), [c, c + 12]) for c in range(12)],
+    "Steam Deck 4c8t": [((0, c), [c, c + 4]) for c in range(4)],
+    "8-core SMT, adjacent siblings": [((0, c), [2 * c, 2 * c + 1]) for c in range(8)],
+    "6-core no SMT": [((0, c), [c]) for c in range(6)],
+    "two packages 2x8c": [((p, c), [p * 16 + c, p * 16 + c + 8]) for p in range(2) for c in range(8)],
+    "mixed widths, one class (Intel hybrid with no detection)": hybrid(8, 4)[0],
+    "3 cores (too few)": [((0, c), [c]) for c in range(3)],
+}
+
+
+class OneClassSameSplitTest(unittest.TestCase):
+    """tq256: where every core is of one class the split is today's, byte for byte, whatever the class setting."""
+
+    def test_same_as_before_on_every_homogeneous_machine(self):
+        readers = {"no /sys": sys_reader({}),
+                   "cpu_capacity alike": None,      # (filled per machine below)
+                   "max freq within 4 %": None}
+        for name, cores in HOMOGENEOUS.items():
+            cpus = [c for _, cs in cores for c in cs]
+            readers["cpu_capacity alike"] = sys_reader(capacity_files({c: 1024 for c in cpus}))
+            readers["max freq within 4 %"] = sys_reader(capacity_files(
+                {c: 4850000 if c % 3 else 4650000 for c in cpus}, "freq"))
+            for rname, read in readers.items():
+                for share in (cpupin.SERVER_SHARE, 0.5):
+                    for want in ("", "1", "2", "3", "4", "6", "8", "x", "-1"):
+                        for mode in ("", "auto", "performance", "efficiency", "junk"):
+                            env = {"BNGE_SERVER_CORES": want, cpupin.CORE_CLASS_ENV: mode}
+                            with self.subTest(machine=name, read=rname, share=share, want=want, mode=mode), \
+                                    mock.patch.object(cpupin, "_siblings", return_value=cores), \
+                                    mock.patch.dict(os.environ, env):
+                                new = cpupin.split(share, read=read)
+                                old = old_split(cores, share, env)
+                                self.assertEqual(repr([sorted(x) if x is not None else x for x in new]),
+                                                 repr([sorted(x) if x is not None else x for x in old]))
+                                if len(cores) >= 4:
+                                    self.assertTrue(cpupin.describe().startswith("core classes: one"))
+
+
+class CoreClassDetectionTest(unittest.TestCase):
+    def test_cpu_capacity_first(self):
+        cores, files = hybrid(8, 4)
+        caps, src = cpupin.core_capacities(cores, sys_reader(files), win=False)
+        self.assertEqual(src, "cpu_capacity")
+        self.assertEqual(caps, [1.0] * 8 + [0.625] * 4)
+
+    def test_pmu_lists_when_capacity_is_alike(self):
+        cores, _ = hybrid(8, 4)
+        files = capacity_files({c: 1024 for c in range(20)})       # (an older kernel: no asymmetric capacity)
+        files.update({"/sys/devices/cpu_core/cpus": "0-15\n", "/sys/devices/cpu_atom/cpus": "16-19\n"})
+        caps, src = cpupin.core_capacities(cores, sys_reader(files), win=False)
+        self.assertEqual(src, "cpu_core/cpu_atom")
+        self.assertEqual(caps, [1.0] * 8 + [cpupin.SLOW_WORTH] * 4)
+
+    def test_max_freq_last(self):
+        cores, _ = hybrid(6, 4)
+        f = {c: 4400000 for c in range(12)}
+        f.update({c: 3300000 for c in range(12, 16)})               # (an i5-12450H: 0.75)
+        f[0] = f[1] = 4600000                                       # a favoured core ~4 % faster: still fast
+        caps, src = cpupin.core_capacities(cores, sys_reader(capacity_files(f, "freq")), win=False)
+        self.assertEqual(src, "cpuinfo_max_freq")
+        self.assertEqual(caps[:6], [1.0] * 6)
+        self.assertTrue(all(0.7 < c < 0.8 for c in caps[6:]))
+
+    def test_one_class_or_unreadable(self):
+        cores, files = hybrid(8, 4)
+        for name, fs in (("nothing", {}),
+                         ("one CPU missing", {k: v for k, v in files.items() if "cpu19/" not in k}),
+                         ("garbage", {k: "fast\n" for k in files}),
+                         ("zero", {k: "0\n" for k in files}),
+                         ("lists that miss CPUs", {"/sys/devices/cpu_core/cpus": "0-15",
+                                                   "/sys/devices/cpu_atom/cpus": "16-18"}),
+                         ("bad lists", {"/sys/devices/cpu_core/cpus": "15-0", "/sys/devices/cpu_atom/cpus": "x"})):
+            with self.subTest(name):
+                self.assertIsNone(cpupin.core_capacities(cores, sys_reader(fs), win=False)[0])
+
+        def boom(path):
+            raise RuntimeError("no /sys")
+        caps, src = cpupin.core_capacities(cores, boom, win=False)
+        self.assertIsNone(caps)
+        self.assertIn("not detected", src)
+
+    def test_cpu_list(self):
+        self.assertEqual(cpupin.cpu_list("0-3,8,10-11\n"), [0, 1, 2, 3, 8, 10, 11])
+        for bad in ("", None, "a-b", "5-2", "0-99999"):
+            self.assertEqual(cpupin.cpu_list(bad), [])
+
+    @staticmethod
+    def slpi_ex(cores, ptr=8):
+        """A GetLogicalProcessorInformationEx(RelationProcessorCore) buffer: [(mask, EfficiencyClass)] in group 0."""
+        import struct
+        out = b""
+        for mask, eff in cores:
+            rec = struct.pack("<BB20sH", 0, eff, b"\0" * 20, 1) + mask.to_bytes(ptr, "little") + struct.pack("<H6x", 0)
+            out += struct.pack("<II", 0, 8 + len(rec)) + rec
+        return out
+
+    def test_windows_efficiency_class(self):
+        # an i7-12700K as Windows reports it: 8 cores of class 1 with two threads, 4 of class 0 with one
+        recs = [(0b11 << (2 * i), 1) for i in range(8)] + [(1 << (16 + e), 0) for e in range(4)]
+        buf = self.slpi_ex(recs)
+        parsed = cpupin.parse_core_classes(buf)
+        self.assertEqual(parsed, [(0, m, e) for m, e in recs])
+        cores = cpupin.cores_from_masks([m for m, _ in recs], list(range(20)))
+        caps, src = cpupin.core_capacities(cores, win=True, win_records=parsed)
+        self.assertEqual(src, "EfficiencyClass")
+        self.assertEqual(caps, [1.0] * 8 + [cpupin.SLOW_WORTH] * 4)
+        # 32-bit Python: a 4-byte KAFFINITY
+        self.assertEqual(cpupin.parse_core_classes(self.slpi_ex(recs, 4), 4), parsed)
+        # every class alike (every non-hybrid CPU): one class
+        alike = cpupin.parse_core_classes(self.slpi_ex([(m, 0) for m, _ in recs]))
+        self.assertIsNone(cpupin.core_capacities(cores, win=True, win_records=alike)[0])
+
+    def test_windows_bad_buffers(self):
+        buf = self.slpi_ex([(0b11, 1), (0b1100, 0)])
+        # cut short, a record's size under its header, too short for a header: nothing (one class)
+        for bad in (buf[:-1], buf[:20], buf[:4] + b"\x03\0\0\0" + buf[8:], b"\0" * 7):
+            with self.subTest(n=len(bad)):
+                self.assertEqual(cpupin.parse_core_classes(bad), [])
+        with mock.patch.object(cpupin, "_win_core_classes", side_effect=OSError("no kernel32")):
+            self.assertIsNone(cpupin.core_capacities([((0, 0), [0])], win=True)[0])
+
+
+class HybridSplitTest(unittest.TestCase):
+    """tq256 on two classes of cores (mocked: no hybrid CPU here; the PC is a Ryzen 7 5800XT)."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def split(self, machine, mode="", want="", share=cpupin.SERVER_SHARE):
+        cores, files = machine
+        os.environ[cpupin.CORE_CLASS_ENV] = mode
+        os.environ["BNGE_SERVER_CORES"] = want
+        with mock.patch.object(cpupin, "_siblings", return_value=cores):
+            return cpupin.split(share, read=sys_reader(files))
+
+    def check_game_fast(self, machine, game, n=cpupin.GAME_MIN_FAST):
+        cores, files = machine
+        fast = [cpus for _, cpus in cores if files[f"/sys/devices/system/cpu/cpu{cpus[0]}/cpu_capacity"] == "1024\n"]
+        self.assertGreaterEqual(sum(1 for cpus in fast if set(cpus) <= game), n)
+
+    def test_auto_12700k_unchanged(self):
+        server, game = self.split(hybrid(8, 4))
+        self.assertEqual(server, {14, 15, 16, 17, 18, 19}, "4 E + 1 P, as before")
+        self.assertIn("auto: 4 slow + 1 fast", cpupin.describe())
+
+    def test_auto_takes_every_e_core_and_one_p_core(self):
+        for name, machine, want_server in (
+                ("12600K 6P+4E", hybrid(6, 4), {10, 11, 12, 13, 14, 15}),
+                ("13600K 6P+8E", hybrid(6, 8), {10, 11} | set(range(12, 20))),
+                ("14900K 8P+16E: half of 32 CPUs", hybrid(8, 16), {14, 15} | set(range(18, 32))),
+                ("285K 8P+16E no SMT", hybrid(8, 16, smt=False), {7} | set(range(13, 24)))):
+            with self.subTest(name):
+                server, game = self.split(machine)
+                self.assertEqual(server, want_server)
+                self.assertEqual(server | game, {c for _, cs in machine[0] for c in cs})
+                self.assertFalse(server & game)
+                self.assertLessEqual(len(server), len(server | game) // 2, "half of the CPUs at most")
+                self.check_game_fast(machine, game)
+
+    def test_auto_lp_e_cores(self):
+        # a Core Ultra 7 155H: 6 P (two threads), 8 E, 2 LP-E (numbered last): 22 CPUs, at most 11 for the server
+        server, game = self.split(hybrid(6, 8, lp=2))
+        self.assertEqual(len(server), 11)
+        self.assertTrue({10, 11, 20, 21} <= server, "the last P-core and both LP-E cores")
+        self.assertIn(12, game, "the E-core that did not fit under half of the CPUs")
+
+    def test_auto_more_fast_cores_for_a_bigger_count(self):
+        # a 12600K at "4 cores": 4 E = 2.5 P-cores' worth + 1 P < 4: one more P-core, the game keeping 4
+        server, game = self.split(hybrid(6, 4), want="4")
+        self.assertEqual(server, {8, 9, 10, 11, 12, 13, 14, 15})
+        self.check_game_fast(hybrid(6, 4), game)
+        server, game = self.split(hybrid(6, 4), want="8")              # (never fewer than 4 P-cores for the game)
+        self.check_game_fast(hybrid(6, 4), game)
+
+    def test_auto_too_few_p_cores_falls_back_to_position(self):
+        # an i5-12450H, 4P+4E: the game would keep 3 P-cores, so by position (the E-cores) as before ...
+        server, game = self.split(hybrid(4, 4))
+        self.assertEqual(server, {8, 9, 10, 11})
+        self.assertIn("only 4 fast cores", cpupin.describe())
+        # ... but "8 cores" now reaches past the E-cores: half of the 12 CPUs, not of the 8 cores (it stopped at 4)
+        self.assertEqual(old_split(hybrid(4, 4)[0], environ={"BNGE_SERVER_CORES": "8"})[0], {8, 9, 10, 11})
+        self.assertEqual(self.split(hybrid(4, 4), want="8")[0], {6, 7, 8, 9, 10, 11})
+
+    def test_efficiency_is_by_position(self):
+        # the last cores as before, the cap now half of the CPUs: the same split, or more E-cores where the old cap of
+        # half of the cores stopped short of k cores' worth (a 13600K: 7 E-cores of 14 cores, now all 8)
+        for machine in (hybrid(8, 4), hybrid(8, 16), hybrid(8, 16, smt=False)):
+            with self.subTest(n=len(machine[0])):
+                self.assertEqual(self.split(machine, "efficiency"), old_split(machine[0]))
+        self.assertIn("efficiency", cpupin.describe())
+        server, game = self.split(hybrid(6, 8), "efficiency")
+        self.assertEqual(server, set(range(12, 20)))
+        self.assertEqual(old_split(hybrid(6, 8)[0])[0], set(range(13, 20)))
+
+    def test_performance_avoids_e_cores(self):
+        server, game = self.split(hybrid(8, 16), "performance")      # k = 6 of 24 cores, the game keeps 4 P-cores
+        self.assertEqual(server, set(range(8, 16)))
+        self.assertTrue(set(range(16, 32)) <= game)
+        server, game = self.split(hybrid(6, 8), "performance", want="1")
+        self.assertEqual(server, {10, 11})
+        # 4 P-cores: none to spare, so auto, and auto by position
+        self.assertEqual(self.split(hybrid(4, 4), "performance"), old_split(hybrid(4, 4)[0]))
+
+    def test_unknown_class_setting_is_auto(self):
+        self.assertEqual(self.split(hybrid(6, 8), "turbo"), self.split(hybrid(6, 8), "auto"))
+        self.assertEqual(cpupin.core_class({cpupin.CORE_CLASS_ENV: " Performance "}), "performance")
