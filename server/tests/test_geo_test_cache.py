@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))     # (server/: mtrelease; the gate sets no PYTHONPATH)
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import geo_test_cache
 import mtrelease
