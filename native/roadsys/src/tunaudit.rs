@@ -157,7 +157,8 @@ pub fn mouths(sc: &Scene, heights: &Heights, roofed: &BTreeMap<(u32, i64, i64), 
             let mut zout: Option<f64> = None;
             let mut seen = false;
             for di in -1..=1 { for dj in -1..=1 {
-                if let Some(v) = by_pos.get(&(key.0 + di, key.1 + dj)) {
+                let (Some(kx), Some(ky)) = (key.0.checked_add(di), key.1.checked_add(dj)) else { continue };
+                if let Some(v) = by_pos.get(&(kx, ky)) {
                     for &z in v {
                         seen = true;
                         if z.is_finite() && zout.map_or(true, |w| (z - zin).abs() < (w - zin).abs()) { zout = Some(z); }
@@ -195,7 +196,10 @@ pub fn mouths(sc: &Scene, heights: &Heights, roofed: &BTreeMap<(u32, i64, i64), 
                             let (x, y) = (p[0] + outv[0] * far + nrm[0] * ac as f64 * 0.5, p[1] + outv[1] * far + nrm[1] * ac as f64 * 0.5);
                             if !(f.in_quad)(x, y) { break; }
                             let key = ((x / 0.5).floor() as i64, (y / 0.5).floor() as i64);
-                            let lane = (-1..=1).any(|di| (-1..=1).any(|dj| by_pos.contains_key(&(key.0 + di, key.1 + dj))));
+                            let lane = (-1..=1).any(|di| (-1..=1).any(|dj| match (key.0.checked_add(di), key.1.checked_add(dj)) {
+                                (Some(kx), Some(ky)) => by_pos.contains_key(&(kx, ky)),
+                                _ => false,     // (a cell past i64: no lane cell is there)
+                            }));
                             if !lane { break; }
                             let prev = *prof.last().unwrap();
                             let mut best: Option<f64> = None;
@@ -347,7 +351,7 @@ mod tests {
         let mut t = Terrain { n, ox: -20, oy: -20, z: vec![10.0; n * n], hole: vec![0; n * n] };
         for y in 20..23 { for x in 20..23 { t.hole[y * n + x] = 1; } }       // squares (0..3, 0..3)
         Scene { quad: [[-15.0, -15.0], [15.0, -15.0], [15.0, 15.0], [-15.0, 15.0]], terrain: t, tris,
-                lines: vec![Line { level: 0, width: 4.0, xy: vec![[-14.0, -10.0], [14.0, -10.0]] }], near: vec![] }
+                lines: vec![Line { level: 0, width: 4.0, xy: vec![[-14.0, -10.0], [14.0, -10.0]], cls: String::new() }], near: vec![] }
     }
 
     fn plate(x0: f64, y0: f64, x1: f64, y1: f64, z: f64) -> Vec<Tri> {
@@ -391,8 +395,8 @@ mod tests {
             mk([[x0, y0, f(x0) + 5.0], [x0, y1, f(x0) + 5.0], [x1, y1, f(x1) + 5.0]]),
         ];
         Scene { quad: [[-25.0, -25.0], [25.0, -25.0], [25.0, 25.0], [-25.0, 25.0]], terrain: t, tris,
-                lines: vec![Line { level: 2, width: 4.0, xy: vec![[0.0, 0.0], [20.0, 0.0]] },
-                            Line { level: 0, width: 4.0, xy: vec![[-20.0, 0.0], [0.0, 0.0]] }], near: vec![] }
+                lines: vec![Line { level: 2, width: 4.0, xy: vec![[0.0, 0.0], [20.0, 0.0]], cls: String::new() },
+                            Line { level: 0, width: 4.0, xy: vec![[-20.0, 0.0], [0.0, 0.0]], cls: String::new() }], near: vec![] }
     }
 
     #[test]
