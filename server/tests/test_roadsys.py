@@ -2209,7 +2209,8 @@ class PinVoteInvariantTest(unittest.TestCase):
     def _square(self, fid, frame, sq, lines, blend_of, gone=()):
         """run(variant) -> field at the points: lines [(feat, pts, low)], blend_of(feat, p) -> z; variant (kind, line
         index, station): 'x'/'y' (NaN), 'xinf', 'xfar', 'blend', 'today', 'blendk' (station: a list, each NaN blended,
-        matched by its point) or None (all finite); gone: squares not at hand (square() None, as a short read)."""
+        matched by its point), ('todayraise', line, station, exception class: today's read raises for any batch
+        holding that station) or None (all finite); gone: squares not at hand (square() None, as a short read)."""
         import grading
         import roadsys
         state = {"var": None}
@@ -2257,7 +2258,10 @@ class PinVoteInvariantTest(unittest.TestCase):
             assert np.isfinite(a).all() and np.isfinite(b).all()
             t = np.full(len(a), 7.0)
             if "ll" in miss:
-                t[(a == miss["ll"][0]) & (b == miss["ll"][1])] = np.nan
+                at = (a == miss["ll"][0]) & (b == miss["ll"][1])
+                if "raise" in miss and at.any():
+                    raise miss["raise"]("today not at hand")
+                t[at] = np.nan
             return t
         def sqfn(f, fr, q, c, g):
             if tuple(q) in gone:
@@ -2276,10 +2280,12 @@ class PinVoteInvariantTest(unittest.TestCase):
         def run(var, pe, pn):
             state["var"] = var
             miss.clear()
-            if var is not None and var[0] == "today":
+            if var is not None and var[0] in ("today", "todayraise"):
                 k = lines[var[1]][1][var[2]]
                 la, lo, _ = frame.enu_to_geodetic(np.array([k[0]]), np.array([k[1]]), 0.0)
                 miss["ll"] = (round(float(np.asarray(la)[0]), 9), round(float(np.asarray(lo)[0]), 9))
+                if var[0] == "todayraise":
+                    miss["raise"] = var[3]
             roadsys._pins.clear()
             box = (float(np.min(pe)) - 5.0, float(np.min(pn)) - 5.0, float(np.max(pe)) + 5.0, float(np.max(pn)) + 5.0)
             return PinBoxTest._field(self, frame, pe, pn, box)
@@ -2419,6 +2425,79 @@ class PinVoteInvariantTest(unittest.TestCase):
         got = self._square(fid, frame, (0, 0), lines, dig, gone={(1, 0)})(None, pe, pn)
         self.assertEqual(got.tobytes(), ref.tobytes(), (got, ref))
         self.assertAlmostEqual(float(got[0]), -5.0, places=3)
+
+    def test_today_not_at_hand_at_one_square_station_takes_only_that_station(self):
+        """Codex r259d P2 1 (square lines): today's read raising dem.DemUnavailable / netfetch.FetchError for any batch
+        holding station K (each K of the sole yes-voting line B, ends included) is the field of K's today NaN (that
+        station missing, its vote kept), the build faulted; c502aaa55 raised out of pins_near (blockworker dropped
+        every pin of the query: an unrelated -5 m cut became 0 m)."""
+        import dem
+        import netfetch
+        import roadsys
+        fid, frame = roadsys.region(40.0, -74.0)
+        nk = 12
+        n = 100.0 + 2.5 * np.arange(nk)
+        a_pts = np.stack([np.full(nk, 100.0), n], axis=1)
+        b_pts = np.stack([np.full(nk, 106.0), n], axis=1)
+        pe, pn = np.array([106.0, 103.0, 106.0]), np.array([120.0, 120.0, 101.0])
+        checked = 0
+        for K in range(nk):
+            low = np.zeros(nk)
+            low[K] = 1.0
+            run = self._square(fid, frame, (0, 0), [("A", a_pts, np.ones(nk)), ("B", b_pts, low)],
+                               lambda f, p: np.full(len(p), 2.0 if f == "A" else 7.0))
+            ref = run(("today", 1, K), pe, pn)
+            for kind in (dem.DemUnavailable, netfetch.FetchError):
+                with self.subTest(K=K, kind=kind.__name__):
+                    f0 = revisit.faults()
+                    got = run(("todayraise", 1, K, kind), pe, pn)
+                    self.assertGreater(revisit.faults(), f0)
+                    self.assertEqual(got.tobytes(), ref.tobytes(), (K, got, ref))
+                    checked += 1
+        f0 = revisit.faults()
+        run(None, pe, pn)
+        self.assertEqual(revisit.faults(), f0)
+        self.assertEqual(checked, 2 * nk)
+
+    def test_today_not_at_hand_at_one_ramp_station_takes_only_that_station(self):
+        """Codex r259d P2 1 (kept ramps): today's read raising for any batch holding ramp station K is exactly K's
+        today NaN (MISSING_MARK in its values, every other station's bytes, the other ramp whole), the build faulted;
+        c502aaa55 raised out of _ramp_pins."""
+        import dem
+        import netfetch
+        import roadsys
+        nk = 21
+        ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
+        ll2 = np.ascontiguousarray(np.stack([ll[:, 0], np.full(nk, -74.0001)], axis=1))
+        arc = np.ascontiguousarray(2.5 * np.arange(nk))
+        found = [(ll, arc, 2.0, 50.0, 4.0), (ll2, arc, -1.0, 50.0, 4.0)]
+        checked = 0
+        for K in range(nk):
+            bad = (float(ll[K, 0]), float(ll[K, 1]))
+
+            def nan_today(a, b):
+                a, b = np.asarray(a), np.asarray(b)
+                return np.where((a == bad[0]) & (b == bad[1]), np.nan, 7.0)
+            for kind in (dem.DemUnavailable, netfetch.FetchError):
+                def raising(a, b, kind=kind):
+                    a, b = np.asarray(a), np.asarray(b)
+                    if np.any((a == bad[0]) & (b == bad[1])):
+                        raise kind("today not at hand")
+                    return np.full(len(a), 7.0)
+                with self.subTest(K=K, kind=kind.__name__), mock.patch.object(roadsys, "_kept_near", lambda *a: found):
+                    ref = roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, nan_today)
+                    f0 = revisit.faults()
+                    got = roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, raising)
+                    self.assertGreater(revisit.faults(), f0)
+                    self.assertEqual(len(got), 2)
+                    self.assertEqual(len(got), len(ref))
+                    for g, r in zip(got, ref):
+                        for c in range(7):
+                            self.assertEqual(np.asarray(g[c], np.float64).tobytes(), np.asarray(r[c], np.float64).tobytes(), c)
+                    mark = np.float64(roadsys.MISSING_MARK).tobytes()
+                    self.assertEqual(np.asarray(got[0][2])[K].tobytes(), mark)
+                    checked += 1
+        self.assertEqual(checked, 2 * nk)
 
     def test_a_non_finite_converted_coordinate_is_that_station_missing(self):
         """Codex r259c P2 1 (second probe): one station's converted latitude (or longitude) NaN with finite x/y is that
