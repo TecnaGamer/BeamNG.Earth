@@ -264,9 +264,11 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                     continue;
                 }
                 let (target, side, centre) = match by_sides {
-                    Some((t, c, side, _)) => {
-                        if (t - w).abs() < 1e-6 && (c - at[[i, 12 + e]]).abs() < 1e-6 {
-                            continue;           // (the road with fewer lanes keeps its own: the other tapers)
+                    Some((t, c, side, a)) => {
+                        // (the road with fewer lanes on every side keeps its own: the other tapers; lanes changing
+                        // sides at one width open each on its own side, from the joint's 1 + 1)
+                        if (t - w).abs() < 1e-6 && (c - at[[i, 12 + e]]).abs() < 1e-6 && a < 0.5 {
+                            continue;
                         }
                         (t, side, c)
                     }

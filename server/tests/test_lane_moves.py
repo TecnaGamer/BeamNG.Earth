@@ -197,19 +197,23 @@ class LaneLinesGoOnTest(unittest.TestCase):
         self.assertTrue(np.allclose(edges, edges[0], atol=0.01), edges)
 
     def test_two_plus_one_passing_lane_changing_sides(self):
-        """2 + 1 into 1 + 2 at one width (a 2 + 1 road's passing lane changing sides): the centre line stays on the
-        line, each road's passing lane opening at its edge; the kernel tapers both at one width."""
+        """2 + 1 into 1 + 2 at one width (a 2 + 1 road's passing lane changing sides): neither goes on from a road of
+        fewer lanes, so both stand in the middle of their line (as OpenStreetMap draws a way without placement); the
+        edges go on and the centre line crosses over, one lane, along the lines' joint taper (lane_moves)."""
         f = road_pair((3, 3), ({"lanes:forward": "2", "lanes:backward": "1"},
                                {"lanes:forward": "1", "lanes:backward": "2"}))
         specs = roads.road_specs(f)
         self.assertAlmostEqual(specs[0].width, specs[1].width)
-        self.assertTrue(all(roads.road_tapers(f)), "a taper at one width")
+        self.assertEqual([lay[2:] for lay in roads.road_layout(f)], [(0.0, 0.0), (0.0, 0.0)])
         self.assertTrue(all(roads.lane_moves(f)))
         a, b = painted(f, 0, JOINT), painted(f, 1, JOINT)
         self.assertTrue(np.allclose(a[[0, -1]], b[[0, -1]], atol=0.01), (a, b))
-        for x in (JOINT - 200.0, JOINT, JOINT + 200.0):
-            i = 0 if x <= JOINT else 1
-            self.assertAlmostEqual(centre(f, i, painted(f, i, x)), 0.0, delta=0.01, msg=x)
+        lw = roads.lane_counts(roads.lane_lines(specs[0], roads.lane_tags(f, 0)), specs[0])[2]
+        far = [centre(f, i, painted(f, i, x)) for i, x in ((0, JOINT - 300.0), (1, JOINT + 300.0))]
+        for i, c in enumerate(far):
+            sp = specs[i]
+            self.assertAlmostEqual(c, -roads.centre_offset(sp, roads.lane_lines(sp, roads.lane_tags(f, i))), delta=0.01)
+        self.assertAlmostEqual(abs(far[0] - far[1]), lw, delta=0.01, msg="the centre line crosses one lane")
 
     def test_taper_as_long_as_the_added_lane_asks(self):
         """The road adding a lane tapers over the length a lane's width asks at its speed (not half the width change)."""
