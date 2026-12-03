@@ -905,16 +905,25 @@ class FakeProcess:
         use = self.cur if usable is None else set(usable)
         return [(k, [c for c in cs if c in use]) for k, cs in self.cores if any(c in use for c in cs)]
 
+    def topo(self, cpus):
+        """cpupin._topology: each CPU's core key (topology False: every CPU unreadable)."""
+        key = {c: k for k, cs in self.cores for c in cs}
+        return {c: (key[c] if self.topology else None) for c in cpus}
+
+    def masks(self):
+        return [sum(1 << c for c in cs) for _, cs in self.cores]
+
     def patches(self, read, win=False, cpu_sets=True, win_records=None):
         ps = [mock.patch.object(cpupin, "WIN", win),
               mock.patch.object(cpupin, "_siblings", side_effect=self.siblings),
               mock.patch.object(cpupin, "_read_sys", side_effect=read),
               mock.patch.object(cpupin, "_tasks", return_value=self.tasks),
-              mock.patch.object(cpupin, "_topology_known", return_value=self.topology)]
+              mock.patch.object(cpupin, "_topology", side_effect=self.topo)]
         if win:
             ps += [mock.patch.object(cpupin, "_win_own_mask", side_effect=lambda: frozenset(self.get())),
                    mock.patch.object(cpupin, "_win_cpu_sets_clear", return_value=cpu_sets),
                    mock.patch.object(cpupin, "_win_set", side_effect=self.win_set),
+                   mock.patch.object(cpupin, "_win_core_masks", side_effect=self.masks),
                    mock.patch.object(cpupin, "_win_core_classes", return_value=win_records or [])]
         else:
             ps += [mock.patch.object(cpupin.os, "sched_getaffinity", side_effect=self.get, create=True),
@@ -1226,12 +1235,21 @@ class StartInvariantTest(unittest.TestCase):
     def start(self, proc, files, **kw):
         for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
             d.clear()
-        seen = {"sib": [], "fast_at_write": [], "fast_after_plan": []}
-        real_plan, real_sib = cpupin.plan, proc.siblings
+        seen = {"sib": [], "topo": [], "masks": 0, "fast_at_write": [], "fast_after_plan": []}
+        real_plan, real_sib, real_topo, real_masks = cpupin.plan, proc.siblings, proc.topo, proc.masks
 
         def sib(usable=None):
             seen["sib"].append(None if usable is None else frozenset(usable))
             return real_sib(usable)
+
+        def topo(cpus):
+            seen["topo"].append(frozenset(cpus))
+            return real_topo(cpus)
+
+        def masks():
+            seen["masks"] += 1
+            return real_masks()
+        proc.topo, proc.masks = topo, masks
 
         def plan(*a, **k):
             out = real_plan(*a, **k)
@@ -1318,11 +1336,12 @@ class StartInvariantTest(unittest.TestCase):
         proc = FakeProcess(cores)
         proc.topology = False
         s, _ = self.start(proc, dict(files, **pmu_files(cores, set(range(12)))))
-        self.assertEqual((s.server, s.game), old_split(cores))
+        guessed = [((0, c), [c]) for _, cs in cores for c in cs]       # (dev's _siblings: a core per unreadable CPU)
+        self.assertEqual((s.server, s.game), old_split(guessed))
         self.assertEqual(proc.calls, [frozenset(s.server)])
         self.assertFalse(cpupin.FAST)
         self.assertIn("core topology unreadable", cpupin.describe())
-        self.assertTrue(cpupin._topology_known([0]) in (True, False))      # (the real reader runs)
+        self.assertTrue(isinstance(cpupin._topology([0]), dict))      # (the real reader runs)
 
     def test_one_snapshot_feeds_plan_cap_rollback_and_read_back(self):
         # the CPU set reads differently after the first read (a cpuset changed during the start): every use is the
@@ -1341,8 +1360,11 @@ class StartInvariantTest(unittest.TestCase):
                 proc = FakeProcess(cores, later=set(range(8)), **extra)
                 s, seen = self.start(proc, pmu if not kw else {}, **kw)
                 self.assertEqual(cpupin._START["cpus"], allc, "the snapshot: the first read")
-                self.assertTrue(seen["sib"], "the topology read")
-                self.assertEqual(set(seen["sib"]), {allc}, "every topology read is of the snapshot's CPUs")
+                self.assertEqual(seen["sib"], [], "no second topology read (round 3: _snapshot's one read)")
+                if kw:
+                    self.assertEqual(seen["masks"], 1, "the cores' masks read once")
+                else:
+                    self.assertEqual(seen["topo"], [allc], "the topology read once, of the snapshot's CPUs")
                 if "mismatch" in name:
                     self.assertEqual(proc.calls[-1], allc, "the rollback writes the snapshot")
                     self.assertEqual(s, cpupin.NO_SPLIT)
@@ -1442,7 +1464,7 @@ class StartInvariantTest(unittest.TestCase):
                 with self.subTest(name, pid=pid):
                     k, err = k32(**kk)
                     with mock.patch.object(cpupin, "_k32", return_value=k), \
-                            mock.patch.object(cpupin, "_win_threads", return_value=tids), \
+                            mock.patch.object(cpupin, "_win_threads", return_value=(tids, True)), \
                             mock.patch.object(ctypes, "get_last_error", side_effect=lambda: err["e"], create=True):
                         self.assertIs(cpupin._win_cpu_sets_clear(pid), want)
 
@@ -1466,6 +1488,161 @@ class StartInvariantTest(unittest.TestCase):
             self.assertEqual((env[cpupin.CORE_CLASS_ENV], out["serverCoreClass"]), ("efficiency", "efficiency"))
             self.assertEqual(srvrestart.start_view(d, environ=env)[0]["serverCoreClass"], "performance",
                              "(no snapshot given: read now, as before)")
+
+
+class Round3FailFirstTest(unittest.TestCase):
+    """tq259 round 3 (Codex r259b-ecore): the reproductions, fail-first."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+            self.addCleanup(d.clear)
+
+    def test_windows_cpu_sets_checked_when_the_mask_is_unreadable(self):
+        # P1: GetProcessAffinityMask unreadable skipped the CPU Sets query; a legacy mask went over a CPU Set
+        cores, _ = hybrid(6, 8)
+        masks = [sum(1 << c for c in cs) for _, cs in cores]
+        writes, queried = [], []
+        with mock.patch.object(cpupin, "WIN", True), \
+                mock.patch.object(cpupin, "_win_own_mask", return_value=None), \
+                mock.patch.object(cpupin, "_win_core_masks", return_value=masks), \
+                mock.patch.object(cpupin, "_win_cores", side_effect=lambda usable=None: cpupin.cores_from_masks(
+                    masks, usable)), \
+                mock.patch.object(cpupin, "_win_cpu_sets_clear",
+                                  side_effect=lambda pid: queried.append(pid) or False), \
+                mock.patch.object(cpupin, "_win_set", side_effect=lambda pid, cpus: writes.append(cpus) or 1):
+            s = cpupin.start_split()
+        self.assertEqual(queried, [None], "the server's CPU Sets read whatever its mask read")
+        self.assertEqual(writes, [], "a CPU Set on the server: nothing written")
+        self.assertIsNone(s.server)
+
+    def win_k32(self, proc_sets, thread_sets, entries=(), end_error=18, first_error=18, sizes=None):
+        """A kernel32 of a process whose default CPU Sets count is proc_sets and whose threads' are thread_sets
+        ({tid: count, None: the query fails, "closed": OpenThread fails}); entries: the Toolhelp list
+        [(tid, owner pid)], ended by end_error (18: ERROR_NO_MORE_FILES)."""
+        import ctypes
+        err = {"e": 0}
+        it = {"i": 0}
+
+        class Fn:
+            def __init__(self, fn):
+                self.fn = fn
+
+            def __call__(self, *a):
+                return self.fn(*a)
+
+        def query(get):
+            def f(h, buf, size, need):
+                v = get(h)
+                if v is None:
+                    err["e"] = 5
+                    return 0
+                if v == 0:
+                    return 1
+                need._obj.value = v
+                err["e"] = 122
+                return 0
+            return f
+
+        def entry(ref):
+            if it["i"] >= len(entries):
+                err["e"] = end_error if it["i"] else first_error
+                return 0
+            tid, owner = entries[it["i"]]
+            ref._obj.th32ThreadID, ref._obj.th32OwnerProcessID = tid, owner
+            if sizes is not None:
+                ref._obj.dwSize = sizes[it["i"]]
+            it["i"] += 1
+            return 1
+        k = mock.Mock()
+        k.GetCurrentProcess = Fn(lambda: -1)
+        k.OpenProcess = Fn(lambda acc, inh, pid: 7)
+        k.OpenThread = Fn(lambda acc, inh, tid: 0 if thread_sets.get(tid) == "closed" else tid)
+        k.CloseHandle = Fn(lambda h: 1)
+        k.CreateToolhelp32Snapshot = Fn(lambda flags, pid: 99)
+        k.Thread32First = Fn(lambda snap, ref: entry(ref))
+        k.Thread32Next = Fn(lambda snap, ref: entry(ref))
+        k.GetProcessDefaultCpuSets = Fn(query(lambda h: proc_sets))
+        k.GetThreadSelectedCpuSets = Fn(query(lambda h: thread_sets.get(h, 0)))
+        return k, err
+
+    def cpu_sets(self, pid, **kw):
+        import ctypes
+        k, err = self.win_k32(**kw)
+        with mock.patch.object(cpupin, "_k32", return_value=k), \
+                mock.patch.object(ctypes, "get_last_error", side_effect=lambda: err["e"], create=True):
+            return cpupin._win_cpu_sets_clear(pid)
+
+    def test_a_cpu_set_after_an_unreadable_thread_is_found(self):
+        # P1: the first unreadable thread returned None before a later thread's CPU Set was seen
+        for bad in (None, "closed"):
+            with self.subTest(bad=bad):
+                self.assertIs(self.cpu_sets(4242, proc_sets=0, thread_sets={100: bad, 101: 1},
+                                            entries=[(100, 4242), (101, 4242)]), False)
+        self.assertIs(self.cpu_sets(4242, proc_sets=None, thread_sets={101: 2},
+                                    entries=[(100, 4242), (101, 4242)]), False, "after an unreadable process query")
+
+    def test_thread_list_complete_only_on_no_more_files(self):
+        # P1: any Thread32Next failure ended the list; a partial list could read clear
+        self.assertIs(self.cpu_sets(4242, proc_sets=0, thread_sets={}, entries=[(100, 4242)], end_error=18), True)
+        self.assertIsNone(self.cpu_sets(4242, proc_sets=0, thread_sets={}, entries=[(100, 4242)], end_error=31))
+        self.assertIsNone(self.cpu_sets(4242, proc_sets=0, thread_sets={}, entries=[], first_error=6),
+                          "Thread32First failing: nothing listed")
+        self.assertIsNone(self.cpu_sets(4242, proc_sets=0, thread_sets={}, entries=[(100, 4242), (101, 4242)],
+                                        sizes=[28, 12]), "an entry too short for its owner pid: incomplete")
+
+    @unittest.skipUnless(hasattr(os, "sched_getaffinity"), "Linux")
+    def test_topology_read_once(self):
+        # P2: _topology_known and _siblings read the topology apart; CPU 11 readable then not split siblings 10/11
+        import io
+        counts = {}
+
+        def sim_open(path, *a, **k):
+            bits = path.split("/")
+            if bits[-2] != "topology":
+                raise AssertionError(path)
+            cpu = int(bits[-3][3:])
+            if bits[-1] == "core_id":
+                counts[cpu] = counts.get(cpu, 0) + 1
+                if cpu == 11 and counts[cpu] == 2:
+                    raise OSError("core_id gone between two reads")
+                return io.StringIO(str(cpu // 2 if cpu < 12 else cpu + 20))
+            return io.StringIO("0")
+        files = {"/sys/devices/cpu_core/cpus": "0-11", "/sys/devices/cpu_atom/cpus": "12-19"}
+        masks = [frozenset(range(20))]
+        with mock.patch.object(cpupin, "WIN", False), mock.patch.object(cpupin, "_tasks", return_value=1), \
+                mock.patch.object(cpupin, "_read_sys", side_effect=files.get), \
+                mock.patch.object(os, "sched_getaffinity", side_effect=lambda _: masks[-1]), \
+                mock.patch.object(os, "sched_setaffinity", side_effect=lambda _, c: masks.append(frozenset(c))), \
+                mock.patch.object(cpupin, "open", create=True, side_effect=sim_open):
+            s = cpupin.start_split()
+        self.assertEqual(max(counts.values()), 1, "each CPU's topology read once")
+        self.assertEqual(10 in s.server, 11 in s.server, "siblings on one side")
+
+    def test_windows_cores_must_cover_the_start_set(self):
+        # P2: core masks not covering the process mask: the class plan dropped CPUs 0 and 1 from both sets
+        cores, _ = hybrid(6, 8)
+        part = cores[1:]
+        masks = [sum(1 << c for c in cs) for _, cs in part]
+        recs = [(0, m, 1 if i < 5 else 0) for i, m in enumerate(masks)]
+        proc = FakeProcess(cores, tasks=None)
+        ps = proc.patches(sys_reader({}), win=True, win_records=recs)
+        del ps[1]                   # (the real _siblings: the cores from the masks, as Windows reads them)
+        ps += [mock.patch.object(cpupin, "_win_core_masks", return_value=masks),
+               mock.patch.object(cpupin, "_win_cores", side_effect=lambda usable=None: cpupin.cores_from_masks(
+                   masks, usable))]
+        for p in ps:
+            p.start()
+        try:
+            s = cpupin.start_split()
+        finally:
+            for p in reversed(ps):
+                p.stop()
+        self.assertFalse(cpupin.FAST, "no class-aware split over a partial topology")
+        self.assertEqual((s.server, s.game), old_split(cpupin.cores_from_masks(masks, range(20))), "dev's split")
 
 
 class EntryOrderTest(unittest.TestCase):
