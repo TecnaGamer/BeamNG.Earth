@@ -3930,7 +3930,7 @@ class _Planner:
         and roadmesh.PARAPET_W each side). A deck the solve makes of a road on the ground over a tube (grade3d.decks:
         its "set" piece's points on the deck, cell_profiles' on) is one of them: left out, the ground stood over it,
         the slope of the road beside the Peripherique's trunk at Porte Maillot 0.6 m over the deck the solve made of it
-        over the tube under it (#339)."""
+        over the tube under it (#339). A track's span over a road tunnel too, at its deck's underside (_span_unders)."""
         from grade3d import outputs as _g3o
         half, ghalf = {}, {}    # (by the road: the solve lays its lane sections, the cell may list its unsplit copy)
         for m in self._shape_members(key):
@@ -3938,10 +3938,10 @@ class _Planner:
                 road = _g3o.fid_of(m).partition("~lanes")[0]
                 into = half if m.kind == "deck" else ghalf
                 into[road] = max(into.get(road, 0.0), float(m.half))
+        out = self._span_unders(key)
         if not half and not ghalf:
-            return []
+            return out
         reg = self._shape_region(key)
-        out = []
 
         def add(xy, z, h):
             if len(xy) >= 2 and np.isfinite(z).all() and float(dnp.hypot(*np.diff(xy, axis=0).T).sum()) > 0.0:
@@ -3966,6 +3966,26 @@ class _Planner:
                         add(xy[i:j + 1], z[i:j + 1], ghalf[road])
                         i = j + 1
         return out
+
+    def _span_unders(self, key):
+        """[(line (k, 3), half width)] as _deck_unders' of the tracks' spans over road tunnels in cell key
+        (railways.span_undersides), each line's height its deck's underside and DECK_UNDER_M (under_decks holds the
+        ground that far under a deck's top): the ground never stands over a span's deck, as over a road's (#269)."""
+        if not RAIL_GRADE_ON:
+            return []
+        feats = self.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
+        sub = None if feats is None else feats.attrs.get("subtype")
+        if sub is None or not (np.asarray(sub).astype(str) == "rail").any():
+            return []
+        import railways
+        own = self._clip_box(key, 0.0)
+        rcells = [self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads")
+                  for k in railways.cells_near(self.frame, own)]
+        return [(np.ascontiguousarray(np.c_[xy, under + DECK_UNDER_M]), railways.DECK_HALF_M)
+                for xy, under in railways.span_undersides(
+                    self.frame, rcells, own, self.elev,
+                    load=lambda k: self.md.cell(k, layers=("roads",), kind="demand").layers.get("roads"))
+                if len(xy) >= 2 and np.isfinite(under).all()]
 
     def _cell_unders(self, key):
         """_deck_unders of cell key: its plans' own (kept with them; another region's cell: that region's, in this
