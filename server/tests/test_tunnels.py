@@ -1344,6 +1344,40 @@ class NoRecordTunnels(unittest.TestCase):
                     out.add(id(b.value))
         return out
 
+    def test_no_server_module_reads_a_global_it_never_binds(self):
+        """(tq259 round 14, own pass) The cut's WIP commit 2cdf4fd13 deleted roadsys._square_pins beside the record helpers
+        while pins_near still called it: every BNE_ROADSYS=heights pins query raised NameError, and grading._pin_field
+        swallowed it (graded without pins), on a path no default test ran. A deleted name read only on a rarely run path
+        is found here statically: per scope (symtable), a name read as a global that the module never binds (an
+        assignment, import, def or class at its top level, or a `global` name assigned in a function) and builtins lack.
+        A module with `import *` is skipped (it binds names this cannot see)."""
+        import builtins
+        import symtable
+        known = set(dir(builtins)) | {"__file__", "__name__", "__doc__", "__builtins__", "__spec__", "__loader__",
+                                      "__path__", "__annotations__", "__package__", "__cached__"}
+        bad = []
+        for p in sorted(self.SERVER.glob("*.py")):
+            src = p.read_text(encoding="utf-8")
+            if "import *" in src:
+                continue
+            top = symtable.symtable(src, str(p), "exec")
+            bound = {s.get_name() for s in top.get_symbols() if s.is_assigned() or s.is_imported()}
+            reads = []
+
+            def walk(t, bound=bound, reads=reads, top=top):
+                for s in t.get_symbols():
+                    if t is not top and s.is_declared_global() and s.is_assigned():
+                        bound.add(s.get_name())
+                    # (is_local: a method named "top" reads its own locals as module-scope in symtable's eyes)
+                    if s.is_referenced() and s.is_global() and not (t is not top and s.is_local()):
+                        reads.append((s.get_name(), t.get_name(), t.get_lineno()))
+                for c in t.get_children():
+                    walk(c)
+            walk(top)
+            bad += [f"{p.name}:{line} {name} (in {scope})" for name, scope, line in reads
+                    if name not in bound and name not in known and not (name.startswith("__") and name.endswith("__"))]
+        self.assertEqual(sorted(set(bad)), [])
+
     def test_no_server_code_names_the_record(self):
         """Code, not comments or docstrings: no name, attribute, import or string of a server module (tests aside)
         names tunnelrec, the record's kernel calls or the deleted Python; no square reads tunnel_lines; the old switch's
