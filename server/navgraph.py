@@ -54,6 +54,16 @@ MPH = 0.44704
 LANE_W_M = 3.3
 SIMPLIFY_M = 0.6            # a shape point is kept where the chord would be off by more than this
 MAX_EDGE_M = 80.0           # long straight edges are split (the AI and the spawner like shorter ones)
+# The AI's road widens and narrows as the road's lanes do, by the road tiles' taper rule (roads.road_tapers, a deck's
+# deck_tapers: one road going on as another of another lane count, a lane section's auxiliary lane, a pass road's
+# hairpin) run on the driving widths (driving_width: the lanes', not the parking or shoulders the drawn width tapers
+# too): each edge carries its two ends' half widths (edge[7] at edge[0], edge[8] at edge[1]: the stock AI's inRadius /
+# outRadius), read off the taper every TAPER_STEP_M along the road, with a node wherever a straight run between two
+# would be more than TAPER_TOL_M off it. An edge held one half width, its road's: where the SR17 delle Svolte di Popoli
+# goes from one lane each way to two up and one down, the AI's half width stepped 3.3 -> 4.95 m at the joint node
+# while the road drawn tapered over 78 m; its lanes jumped 1.65 m sideways there (GitHub #259: "traffic jerks").
+TAPER_STEP_M = 1.0
+TAPER_TOL_M = 0.1
 WINDOW_M = 1100.0           # half size of the square around the player the graph covers
 CURVE_ACCEL = 2.0           # m/s^2: comfortable lateral acceleration, a driving target rather than a posted limit
 BRAKE_ACCEL = 2.5           # m/s^2: spread a tight bend's target back along its approaches
@@ -289,6 +299,27 @@ def _rdp(p, tol):
             keep[a + 1 + k] = True
             stack += [(a, a + 1 + k), (a + 1 + k, b)]
     return np.flatnonzero(keep)
+
+
+def end_radius(e, nm):
+    """An edge's half width at its node nm: edge[7] at its in node, edge[8] (where it has one) at its out node."""
+    return e[8] if nm == e[1] and len(e) > 8 and e[8] is not None else e[7]
+
+
+def _taper_half(frame, p, s, width, tapers):
+    """(stations (k,), m (k,)): how much wider than width / 2 a road width m wide is along its line p (k, 2) in the
+    frame (s: its stations), every TAPER_STEP_M, where its tapers (roads.road_tapers / deck_tapers rows) reach; None:
+    nowhere."""
+    if not tapers:
+        return None
+    L = float(s[-1])
+    st = np.linspace(0.0, L, max(2, int(math.ceil(L / TAPER_STEP_M)) + 1))
+    la, lo, _ = frame.enu_to_geodetic(dnp.interp(st, s, p[:, 0]), dnp.interp(st, s, p[:, 1]), 0.0)
+    ws = roads.taper_widths(width, tapers, np.asarray(lo, np.float64), np.asarray(la, np.float64))
+    if ws is None:
+        return None
+    dh = (np.asarray(ws, np.float64) - float(width)) / 2
+    return (st, dh) if np.any(np.abs(dh) > 1e-3) else None
 
 
 def _speed_profile(xy, width, oneway, limit=math.inf, urban=True):
@@ -720,6 +751,16 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                 sk = round(float(s[k]), 2)
                 if not any(abs(sk - m) < 0.05 for m in marks):
                     marks[sk] = f"s{fid}_{k}"
+            # (where its lanes taper: nodes where their width bends, TAPER_*)
+            taper = _taper_half(frame, p, s, w, roads.joint_desc(
+                copies.get(fid, [(feats, i)]), (lambda f: roads.road_tapers(f, urban_fn, widths, left_hand, driving_width))
+                if rspecs[i] is not None else (lambda f: roads.deck_tapers(f, driving_width))))
+            if taper is not None:
+                st, dh = taper
+                for k in _rdp(np.column_stack(taper), TAPER_TOL_M)[1:-1].tolist():
+                    sk = round(float(st[k]), 2)
+                    if not any(abs(sk - m) < 0.05 for m in marks):
+                        marks[sk] = f"s{fid}_w{int(round(sk * 10))}"
             if 0.0 not in marks and not any(m < 1.0 for m in marks):
                 marks[0.0] = f"s{fid}_0"
             if not any(m > L - 1.0 for m in marks):
@@ -768,11 +809,8 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             if abs(offset) > 1e-6:
                 xy = roads.offset_polyline(np.c_[xy, np.zeros(len(xy))], offset)[:, :2]
             names = [marks[v] for v in full]
-            section_width = None
-            if lanesections.profile(feats, i):
-                la, lon, _ = frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.)
-                section_width = roads.taper_widths(spec.width, roads.road_tapers(
-                    feats, urban_fn, widths, left_hand)[i], lon, la)
+            # (each node's half width over its road's: its lanes' taper there, TAPER_*)
+            wide = np.zeros(len(full)) if taper is None else dnp.interp(full, taper[0], taper[1])
             # this road's edge attributes
             mid = 0.5
             driv = DRIVE[spec.cls][0]
@@ -794,9 +832,6 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             else:
                 lo, li = _lanes(w, direction != 0, spec.lanes)
             profile = _speed_profile(xy, w, direction != 0, urban=bool(getattr(spec, "urban", True)))
-            # (a pass road's widened hairpins: its half width there, roads.hairpin_extra on its whole line)
-            hx = roads.hairpin_extra(frame, spec, np.asarray(p, np.float64)[:, :2])
-            hxm = np.zeros(len(full)) if hx is None else dnp.interp(full, s, hx)
             # this road's approaches at its two ends (the graph node next to the junction, whether traffic comes in)
             for end in (0, -1):
                 j, nb = (0, 1) if end == 0 else (len(names) - 1, len(names) - 2)
@@ -852,9 +887,12 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                         deck_centres[nm] = deck_xy[dk]
                         pending_by[nm] = (-w, fid)
                 target = min(legal, float(profile[j]), float(profile[j + 1]))
-                half = w / 2 - (MOUNTAIN_EDGE_M if getattr(spec, "mountain", False) else 0.0) + float(max(hxm[j], hxm[j + 1]))
-                if section_width is not None:
-                    half += float(max(section_width[j], section_width[j + 1]) - spec.width) / 2.
+                # (its half width at its in and out nodes: the lanes' edge, a pass road's MOUNTAIN_EDGE_M inside it,
+                # tapered with its lanes at each: TAPER_*)
+                base = w / 2 - (MOUNTAIN_EDGE_M if getattr(spec, "mountain", False) else 0.0)
+                halves = [base + float(wide[j]), base + float(wide[j + 1])]
+                if direction < 0:
+                    halves.reverse()
                 if in_tunnel:
                     # (the AI keeps TUNNEL_AI_WALL_M off the walls of the tube built, from where its lanes run: with
                     # the road's half width it ran 5.3 m off its line at 56 mph into the Fort Pitt Tunnel's portal
@@ -862,8 +900,10 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
                     # tube built for 8.3 m at Porte Maillot, the replay of 2026-12-03, GitHub fork #242)
                     walls = list({id(f[1]): f[1] for f in along + ends if f is not None and f[0] == "tube"}.values())
                     room = min(_wall_room(walls, float(q_[0]), float(q_[1])) for q_ in (xy[j], xy[j + 1]))
-                    half = max(1.5, min(half, room - TUNNEL_AI_WALL_M))
-                edges.append([a, b, 1 if direction else 0, lo, li, round(target, 2), driv, round(half, 2)])
+                    halves = [max(1.5, min(h, room - TUNNEL_AI_WALL_M)) for h in halves]
+                r_in, r_out = round(halves[0], 2), round(halves[1], 2)
+                edges.append([a, b, 1 if direction else 0, lo, li, round(target, 2), driv, r_in]
+                             + ([r_out] if r_out != r_in else []))
                 edge_fids.append(fid)
                 pf = posted_field(legal, target, mapped_limit(feats, i, (full[j] + full[j + 1]) / (2 * L)))
                 if pf is not None:
@@ -907,8 +947,10 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
             if not e[2]:             # a mapped one-way takes precedence over inferred circulation
                 if ring[fid] < 0:
                     e[0], e[1] = e[1], e[0]
+                    if len(e) > 8:
+                        e[7], e[8] = e[8], e[7]
                 e[2] = 1
-                e[3], e[4] = _lanes(e[7] * 2, True)
+                e[3], e[4] = _lanes(max(e[7:9]) * 2, True)
             e[5], e[6] = min(e[5], round(RING_MS, 2)), 1.0
         elif any(nm in ring_nodes for nm in e[:2]):
             # Yield through the stock AI's priority mechanism, not action 4 (which it ignores).
@@ -940,7 +982,7 @@ def build(frame, feats_list, elev, centre, urban_fn=None, window=WINDOW_M, decks
         radius = {}
         for e in edges:
             for nm in e[:2]:
-                radius[nm] = max(radius.get(nm, 0.0), e[7])
+                radius[nm] = max(radius.get(nm, 0.0), end_radius(e, nm))
         for nm, x, y, z in zip(used, X, Y, Z):
             nodes[nm] = [round(float(x), 2), round(float(y), 2), round(float(z), 2), radius[nm]]
     de_ctx = None               # Germany's junctions (de_on, the window touching Germany): the road tiles' decision
@@ -1100,7 +1142,7 @@ def portal_taper(nodes, edges, tube_edges, inside):
         if id(e) in tube_edges:
             for nm in e[:2]:
                 if nm not in inside and nm in nodes:
-                    portal[nm] = min(portal.get(nm, math.inf), e[7])
+                    portal[nm] = min(portal.get(nm, math.inf), end_radius(e, nm))
     if not portal:
         return
     # how far each node near a portal is from it along the roads outside (Dijkstra, PORTAL_LEAD_M at most), with the
@@ -1133,9 +1175,11 @@ def portal_taper(nodes, edges, tube_edges, inside):
     for e in edges:
         if id(e) in tube_edges:
             continue
-        r0, r1 = at(e[0], e[7]), at(e[1], e[7])
-        if r0 != e[7] or r1 != e[7]:
-            e[7] = r0
+        r0, r1 = at(e[0], e[7]), at(e[1], end_radius(e, e[1]))
+        e[7] = r0
+        if len(e) > 8:
+            e[8] = r1
+        elif r1 != r0:
             e.append(r1)
     for nm, r in portal.items():
         nodes[nm][3] = min(nodes[nm][3], r)

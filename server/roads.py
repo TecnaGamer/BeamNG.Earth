@@ -1739,15 +1739,20 @@ _SPEED_RANK = {"motorway": 0, "trunk": 1, "primary": 2, "secondary": 3, "tertiar
                "residential": 5, "living_street": 5, "service": 6, "track": 6, "unknown": 5}
 
 
-def road_tapers(feats, urban_fn=None, widths=None, left_hand=False):
+def road_tapers(feats, urban_fn=None, widths=None, left_hand=False, width_of=None):
     """Per feature: its tapers ((lon, lat, width at the joint m, length m), ...) (TAPER_*), with the widths of
-    road_specs(feats, urban_fn, widths, left_hand); () none. Pure; remembered on feats."""
+    road_specs(feats, urban_fn, widths, left_hand); () none. width_of(spec) -> the width tapered, a road's and its
+    deck's (None: the drawn width, spec.width; navgraph: the driving lanes', so the AI's road tapers between the lanes
+    of the roads joined, not their parking or shoulders). Pure; remembered on feats."""
     memo = feats.__dict__.setdefault("_road_tapers", {})
-    k = _street_spec_key(urban_fn, widths, left_hand)
+    k = _street_spec_key(urban_fn, widths, left_hand) + ((width_of,) if width_of is not None else ())
     got = memo.get(k)
     if got is None:
         specs = road_specs(feats, urban_fn, widths, left_hand)
-        got = _tapers(feats, specs)
+        bridge = None
+        if width_of is not None:
+            specs, bridge = _width_specs(specs, width_of), _width_specs(bridge_specs(feats), width_of)
+        got = _tapers(feats, specs, bridge=bridge)
         for i, sp in enumerate(specs):          # (a pass road's hairpins: hairpin_tapers)
             if sp is not None and sp.mountain:
                 a = feats.coord_off[feats.ring_off[feats.part_off[i]]]
@@ -1763,13 +1768,19 @@ def road_tapers(feats, urban_fn=None, widths=None, left_hand=False):
     return got
 
 
-def _tapers(feats, specs, decks=False):
-    """road_tapers' kernel (earthfast.road_tapers): the per-road rows marshalled, the joints found in Rust."""
+def _width_specs(specs, width_of):
+    """specs with each one's width width_of(spec) (road_tapers)."""
+    return [None if sp is None else sp._replace(width=float(width_of(sp))) for sp in specs]
+
+
+def _tapers(feats, specs, decks=False, bridge=None):
+    """road_tapers' kernel (earthfast.road_tapers): the per-road rows marshalled, the joints found in Rust. bridge: the
+    decks' specs (None: bridge_specs')."""
     import fast
     fast.require(341, "road_tapers (speed tapers)")
     n = len(feats)
     out = [()] * n
-    bridge = bridge_specs(feats)
+    bridge = bridge_specs(feats) if bridge is None else bridge
     if not n:
         return out
     starts = feats.coord_off[feats.ring_off[feats.part_off[:-1]]]
@@ -1893,14 +1904,18 @@ def copies_of(cells):
     return _Copies(cells)
 
 
-def deck_tapers(feats):
+def deck_tapers(feats, width_of=None):
     """Per feature: the tapers of its deck where it meets another deck end to end at another width (both run to half
-    way: _tapers' deck mode), as road_tapers. A deck kept its width at such a joint: the I-95 viaduct by the Middle
-    Branch stepped 1.8 m where a 24.0 m deck went on as a 20.4 m one (deckedges.py, the user 2026-10-31). Pure;
-    remembered on feats."""
-    got = feats.__dict__.get("_deck_tapers")
+    way: _tapers' deck mode), as road_tapers (width_of: as its). A deck kept its width at such a joint: the I-95 viaduct
+    by the Middle Branch stepped 1.8 m where a 24.0 m deck went on as a 20.4 m one (deckedges.py, the user 2026-10-31).
+    Pure; remembered on feats."""
+    memo = feats.__dict__.setdefault("_deck_tapers", {})
+    got = memo.get(width_of)
     if got is None:
-        got = feats.__dict__["_deck_tapers"] = _tapers(feats, road_specs(feats), decks=True)
+        specs, bridge = road_specs(feats), None
+        if width_of is not None:
+            specs, bridge = _width_specs(specs, width_of), _width_specs(bridge_specs(feats), width_of)
+        got = memo[width_of] = _tapers(feats, specs, decks=True, bridge=bridge)
     return got
 
 

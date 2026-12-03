@@ -640,6 +640,70 @@ class GraphTest(unittest.TestCase):
 
 
 
+class LaneChangeTaperTest(unittest.TestCase):
+    """Where a road goes on as one of another lane count, the AI's road widens or narrows with the drawn taper
+    (navgraph.TAPER_*; GitHub #259, the SR17 delle Svolte di Popoli: its half width stepped 3.3 -> 4.95 m at the joint
+    node, the road drawn tapering over 78 m)."""
+
+    def _graph(self, lanes, oneway=0, cls="primary", urban_fn=None):
+        import test_roads
+        lines = [[(0, 0), (300, 0)], [(300, 0), (600, 0)]]
+        f = test_roads.features(lines, [cls, cls])
+        f.attrs["osm_lanes"] = np.array(lanes, np.float64)
+        f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "J", 1.0, 1.0), (1, "J", 0.0, 0.0), (1, "B", 1.0, 1.0)])
+        f.rules["oneway"] = rules([(0, oneway), (1, oneway)] if oneway else [], "float")
+        return f, navgraph.build(FRAME, [f], flat, (300.0, 0.0), urban_fn=urban_fn, window=1100.0)
+
+    @staticmethod
+    def _profile(g):
+        """[(x, half width)] of each edge's two ends, along the road."""
+        return sorted((g["nodes"][nm][0], navgraph.end_radius(e, nm)) for e in g["edges"] for nm in e[:2])
+
+    def test_half_width_follows_the_drawn_taper(self):
+        for lanes, oneway in (((2, 3), 0), ((3, 2), 0), ((2, 3), 1), ((2, 3), -1)):
+            with self.subTest(lanes=lanes, oneway=oneway):
+                f, g = self._graph(lanes, oneway)
+                specs = roads.road_specs(f)
+                self.assertNotEqual(specs[0].width, specs[1].width)
+                self.assertTrue(all(roads.road_tapers(f)), "the road tiles taper the drawn width there")
+                drive = [navgraph.driving_width(sp) for sp in specs]
+                tapers = roads.road_tapers(f, width_of=navgraph.driving_width)
+                prof = self._profile(g)
+                # (each road's own half width away from the joint, its lanes' taper between: within TAPER_TOL_M)
+                for x, r in prof:
+                    i = 0 if x < 300 else 1
+                    la, lo, _ = FRAME.enu_to_geodetic(np.array([x]), np.array([0.0]), 0.0)
+                    ws = roads.taper_widths(drive[i], tapers[i], np.asarray(lo), np.asarray(la))
+                    want = (drive[i] if ws is None else float(ws[0])) / 2
+                    self.assertAlmostEqual(r, want, delta=navgraph.TAPER_TOL_M + 0.011, msg=(x, prof))
+                joint = min(prof, key=lambda q: abs(q[0] - 300))[1]
+                self.assertAlmostEqual(joint, sum(drive) / 4, delta=0.02, msg="the lanes' mean at the joint")
+                # (no step at the joint: every edge meeting there has one half width at it)
+                at_joint = {round(r, 1) for x, r in prof if abs(x - 300) < 0.5}
+                self.assertEqual(len(at_joint), 1, prof)
+                # (never steeper than the drawn taper: the half width changes over metres, not at a node)
+                steps = [abs(r1 - r0) / max(x1 - x0, 1e-6) for (x0, r0), (x1, r1) in zip(prof, prof[1:])
+                         if x1 - x0 > 0.5]
+                self.assertLess(max(steps), 0.1, prof)
+                ends = {round(r, 2) for x, r in prof if x < 50 or x > 550}
+                self.assertEqual(ends, {round(d / 2, 2) for d in drive})
+
+    def test_parking_lanes_starting_keep_the_lanes(self):
+        """A rural road going on into town as one with parking lanes and the same lanes (a secondary: 7.1 m, then 11.2 m
+        with its parking): the road tiles taper its drawn width, the AI's lanes stay as they are (its parking is no
+        lane: tapered with the drawn width, the AI's half width stepped 4.3 -> 2.3 m at the joint)."""
+        from test_roads import LON, M_LON
+
+        def town(lat, lon):
+            return np.asarray(lon) > LON + 300 / M_LON
+        f, g = self._graph((2, 2), cls="secondary", urban_fn=town)
+        specs = roads.road_specs(f, town)
+        self.assertGreater(specs[1].width - specs[0].width, 2.0)
+        self.assertTrue(roads.parking_width(specs[1]) > 0 and not roads.parking_width(specs[0]))
+        self.assertTrue(all(roads.road_tapers(f, town)), "the road tiles taper the drawn width there")
+        self.assertEqual({r for _x, r in self._profile(g)}, {navgraph.driving_width(specs[0]) / 2})
+
+
 class SignalsTest(unittest.TestCase):
     def test_no_stop_on_a_link_inside_one_intersection(self):
         import roads
