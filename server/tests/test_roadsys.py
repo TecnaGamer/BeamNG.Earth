@@ -3522,6 +3522,27 @@ class CopyProvenanceTest(unittest.TestCase):
             with self.subTest(order=order):
                 self.assertEqual(sorted(r["tag"] for r in got), [1, 2])
 
+    def test_box_test_on_the_merged_member(self):
+        """(r12 own pass) The box test reads the MERGED member: a copy whose holes (non-finite coordinates) put its
+        finite knots outside the box neither drops its present stations from the member nor changes the owner."""
+        import roadshape
+        nan = float("nan")
+        la = 10.0 + 0.001 * np.arange(5)
+        lo = np.full(5, 20.0)
+
+        def copy(missing):
+            m = np.zeros(5, bool)
+            m[list(missing)] = True
+            f = lambda v: np.where(m, nan, v)
+            return (f(la), f(lo), f(np.full(5, -1.0)), f(np.full(5, 7.0)), 4.0, f(np.full(5, 1.0)), f(np.full(5, 1.0)))
+        a = {"pins": [copy((0, 1))], "pin_ids": [b"x"], "pin_owner": "o"}
+        b = {"pins": [copy((3, 4))], "pin_ids": [b"x"], "pin_owner": "o"}
+        for recs in ([a, b], [b, a]):
+            got = roadshape.pins_near(recs, 10.0, 20.0, 10.0, 20.0, 30.0)
+            self.assertEqual(len(got), 1)
+            self.assertTrue(np.isfinite(got[0][2]).all(), got[0][2])
+            self.assertEqual(_pins_bytes(got), _pins_bytes(roadshape.pins_near([a, b], 10.0, 20.0, 10.0, 20.0, 30.0)))
+
 
 class FaultNeverCachedTest(unittest.TestCase):
     """(tq259 r12, Codex r259e P2 2; I2) A faulted or unavailable read is never cached as a complete result and degrades

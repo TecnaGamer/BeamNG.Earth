@@ -7517,7 +7517,7 @@ def cells_of_tile(frame, tx, ty, margin=OVERLAP):
     x0, y0, x1, y1 = tile_bbox(tx, ty)
     lat, lon, _ = frame.enu_to_geodetic(np.array([x0 - margin, x1 + margin, x0 - margin, x1 + margin]),
                                         np.array([y0 - margin, y0 - margin, y1 + margin, y1 + margin]), 0.0)
-    return mapcells.cells_for_bbox(float(np.min(lat)), float(np.min(lon)), float(np.max(lat)), float(np.max(lon)))
+    return mapcells.cells_for_coords(lat, lon)
 
 
 TILE_BUILDING_LAYERS = ("buildings", "building_parts", "water")   # a road tile's own cells, with its buildings
@@ -11954,7 +11954,7 @@ def mouth_ends(tunnels, cell_fn, frame, box):
     reg = (x0 - MOUTH_REACH_M, y0 - MOUTH_REACH_M, x1 + MOUTH_REACH_M, y1 + MOUTH_REACH_M)
     la, lo, _ = frame.enu_to_geodetic(np.array([reg[0], reg[2], reg[2], reg[0]]), np.array([reg[1], reg[1], reg[3], reg[3]]),
                                       np.zeros(4))
-    keys = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
+    keys = sorted(mapcells.cells_for_coords(la, lo),
                   key=str)
     cells = [cell_fn(k) for k in keys]
     parts = tunnels.parts(cells, reg)
@@ -12033,7 +12033,7 @@ def mouth_tops(tunnels, cell_fn, frame, box):
     reg = (x0 - MOUTH_REACH_M, y0 - MOUTH_REACH_M, x1 + MOUTH_REACH_M, y1 + MOUTH_REACH_M)
     la, lo, _ = frame.enu_to_geodetic(np.array([reg[0], reg[2], reg[2], reg[0]]), np.array([reg[1], reg[1], reg[3], reg[3]]),
                                       np.zeros(4))
-    keys = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)), float(np.max(lo))),
+    keys = sorted(mapcells.cells_for_coords(la, lo),
                   key=str)
     parts = tunnels.parts([cell_fn(k) for k in keys], reg)
     subsea = _subsea_of(tunnels)
@@ -13605,7 +13605,7 @@ def _bridge_chunks(frame, bseen, elev, exact, bridges=None, cells=None, walks=No
                 # so a fork just across a source-cell boundary would still be missing from one tile's surface.
                 la, lo, _ = frame.enu_to_geodetic(np.array([x0-reach, x1+reach, x0-reach, x1+reach]),
                                                   np.array([y0-reach, y0-reach, y1+reach, y1+reach]), 0.0)
-                keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
+                keys = mapcells.cells_for_coords(la, lo)
                 cells = list(cells or ())
                 known = {str(meta[0]) for f in cells if f is not None
                          for meta in [getattr(f, '_bnge_cell', None)] if meta}
@@ -14388,7 +14388,7 @@ def _sheet_window_parts(bridges, frame, cells, exact, reader=None):
     if cell_fn is not None:
         la, lo, _ = frame.enu_to_geodetic(np.array([x0 - reach, x1 + reach, x0 - reach, x1 + reach]),
                                           np.array([y0 - reach, y0 - reach, y1 + reach, y1 + reach]), 0.0)
-        keys = mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max()))
+        keys = mapcells.cells_for_coords(la, lo)
         known = {str(meta[0]) for f in cells if f is not None for meta in [getattr(f, '_bnge_cell', None)] if meta}
         for key in keys:
             if str(key) not in known:

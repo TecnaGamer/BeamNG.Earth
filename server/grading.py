@@ -4251,8 +4251,7 @@ class _Planner:
         cla, clo, _ = self.frame.enu_to_geodetic(np.array([lo[0] - pad, hi[0] + pad] * 2),
                                                  np.array([lo[1] - pad] * 2 + [hi[1] + pad] * 2), 0.0)
         cla, clo = np.asarray(cla, f64), np.asarray(clo, f64)
-        keys = sorted(set(mapcells.cells_for_bbox(float(cla.min()), float(clo.min()), float(cla.max()),
-                                                  float(clo.max()))) | {key}, key=str)
+        keys = sorted(set(mapcells.cells_for_coords(cla, clo)) | {key}, key=str)    # (tq259 r12: lon_span)
         bridges, ground, over, limits = [], {}, [], []
         for k in keys:
             c = self._cell_enu(k)
@@ -7397,8 +7396,7 @@ class _Planner:
             return []
         la, lo, _ = self.frame.enu_to_geodetic(np.array([box[0], box[2], box[2], box[0]]),
                                                np.array([box[1], box[1], box[3], box[3]]), np.zeros(4))
-        cells = sorted(mapcells.cells_for_bbox(float(np.min(la)), float(np.min(lo)), float(np.max(la)),
-                                               float(np.max(lo))), key=str)
+        cells = sorted(mapcells.cells_for_coords(la, lo), key=str)     # (tq259 r12: lon_span)
         out, seen, cs = [], set(), None
         for ck in cells:
             try:

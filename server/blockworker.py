@@ -3184,7 +3184,7 @@ def _snow_lines(frame, bbox, ground_only=False, bridges=False):
     la, lo, _ = frame.enu_to_geodetic(gx, gy, np.zeros(4))
     la, lo = np.asarray(la), np.asarray(lo)
     feats = []
-    for key in mapcells.cells_for_bbox(float(la.min()), float(lo.min()), float(la.max()), float(lo.max())):
+    for key in mapcells.cells_for_coords(la, lo):
         try:
             f = _s.md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
         except Exception:

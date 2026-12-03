@@ -1249,9 +1249,6 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
         owner = str((b or {}).get("pin_owner") or "")
         for n, p in enumerate(pins):
             pla, plo = p[0], p[1]
-            # (tq259: by the finite knots, roadsys._box_out: a missing knot's NaN lat made max() NaN, never outside)
-            if roadsys._box_out(pla, plo, la0 - dla, la1 + dla, lo0 - dlo, lo1 + dlo):
-                continue
             k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes(),
                  p[7].tobytes() if len(p) > 7 else b"")    # (690, tq252 R2: a dig's own taper)
             ident = (b"I", bytes(ids[n])) if ids is not None else (b"P",) + k
@@ -1261,7 +1258,16 @@ def pins_near(recs, la0, lo0, la1, lo1, pad_m):
                 out[ident] = (own, {k: p})
             elif own == got[0]:
                 got[1][k] = p
-    return [_merge_copies([c[kk] for kk in sorted(c)]) for _o, c in (out[i] for i in sorted(out))]
+    keep = []
+    for i in sorted(out):
+        c = out[i][1]
+        p = _merge_copies([c[kk] for kk in sorted(c)])
+        # (tq259: by the finite knots, roadsys._box_out: a missing knot's NaN lat made max() NaN, never outside.
+        # r12 own pass: the box test on the MERGED member, after its owner is chosen: a copy whose holes put its
+        # finite knots outside the box neither picks the owner nor drops its present stations from the member)
+        if not roadsys._box_out(p[0], p[1], la0 - dla, la1 + dla, lo0 - dlo, lo1 + dlo):
+            keep.append(p)
+    return keep
 
 
 def _merge_copies(copies):
