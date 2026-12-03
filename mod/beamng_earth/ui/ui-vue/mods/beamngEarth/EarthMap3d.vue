@@ -105,7 +105,7 @@
           </div>
           <div class="gps-stop">
             <button class="map-btn small" @click="clearStops">Clear stops</button>
-            <span v-if="ms.gps.avoidHighways" class="gps-warn">Avoid highways does not apply to routes with stops</span>
+            <span v-if="ms.gps.avoidHighways && !ms.gps.queue" class="gps-warn">Avoid highways does not apply to an add-on's route through waypoints</span>
           </div>
         </div>
       </div>
