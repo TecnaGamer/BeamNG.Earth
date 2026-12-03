@@ -71,6 +71,71 @@ class TwinFloors(unittest.TestCase):
         self.assertLess(b, 2.6)
 
 
+class RecordJoints(unittest.TestCase):
+    """(694, tq257, Codex r238b #5) tunnelrec._joints: the one answer solve's stub rule, hand-over and portals read."""
+
+    A = np.array([[0.0, 0.0], [100.0, 0.0]])            # ends at (100, 0) going east
+    B_STRAIGHT = np.array([[100.0, 0.0], [200.0, 0.0]])
+    B_PERP = np.array([[100.0, 0.0], [100.0, 100.0]])   # starts at A's end going north
+
+    def test_cases(self):
+        J = tunnelrec._joints
+        east = (100.0, 0.0, 1.0, 0.0, 30.0, "a")
+        # straight on, no portal: a joint at the shared end only
+        self.assertEqual(J([self.A, self.B_STRAIGHT], ["a", "a"], []), [(False, True), (True, False)])
+        # perpendicular part sharing the end, the record's portal facing out of A: A's end is a portal, B's a joint
+        # (the portal does not face out of B: its way out there is south)
+        self.assertEqual(J([self.A, self.B_PERP], ["a", "b"], [east]), [(False, False), (True, False)])
+        self.assertEqual(J([self.A, self.B_PERP], ["a", "a"], [east]), [(False, False), (True, False)])
+        # a portal of another feature, or facing into A, or past MOUTH_NEAR_M: not A's
+        for m in [(100.0, 0.0, 1.0, 0.0, 30.0, "b"), (100.0, 0.0, -1.0, 0.0, 30.0, "a"),
+                  (100.0 - tunnelrec.MOUTH_NEAR_M - 0.01, 0.0, 1.0, 0.0, 30.0, "a")]:
+            self.assertEqual(J([self.A, self.B_PERP], ["a", "b"], [m])[0], (False, True), m)
+        near = (100.0 - tunnelrec.MOUTH_NEAR_M + 0.01, 0.0, 1.0, 0.0, 30.0, "a")
+        self.assertEqual(J([self.A, self.B_PERP], ["a", "b"], [near])[0], (False, False))
+        # a lone part: both ends portals with or without the record's portals
+        self.assertEqual(J([self.A], ["a"], [east]), [(False, False)])
+        self.assertEqual(J([self.A], ["a"], []), [(False, False)])
+
+    def test_whole_invariant_over_random_networks(self):
+        """For random networks and portals: an end is joined iff another part's end is within JOIN_M and no portal of
+        its feature within MOUTH_NEAR_M faces out of it (brute force); the answer does not depend on the portals'
+        order; portals only ever turn joints into portals."""
+        rng = np.random.default_rng(2575)
+        J = tunnelrec._joints
+        for trial in range(300):
+            n = int(rng.integers(1, 5))
+            pts = rng.choice([0.0, 1.0, 50.0], (n, 2, 2)) + rng.choice([0.0, 0.5, 3.0], (n, 2, 2))
+            lines = [np.array(p) for p in pts]
+            feats = [str(rng.choice(["a", "b"])) for _ in range(n)]
+            ms = []
+            for _ in range(int(rng.integers(0, 4))):
+                ang = float(rng.uniform(0.0, 2.0 * np.pi))
+                c = lines[int(rng.integers(0, n))][int(rng.integers(0, 2))] + rng.choice([0.0, 2.0, 7.0], 2)
+                ms.append((float(c[0]), float(c[1]), float(np.cos(ang)), float(np.sin(ang)), 10.0, str(rng.choice(["a", "b"]))))
+            got = J(lines, feats, ms)
+            self.assertEqual(J(lines, feats, ms[::-1]), got)
+            bare = J(lines, feats, [])
+            for i, ln in enumerate(lines):
+                for e in (0, 1):
+                    p = ln[-1] if e else ln[0]
+                    met = any(j != i and min(np.hypot(*(lines[j][0] - p)), np.hypot(*(lines[j][-1] - p))) < tunnelrec.JOIN_M
+                              for j in range(n))
+                    w = tunnelrec._out_way(ln, bool(e))
+                    faced = w is not None and any(f == feats[i] and np.hypot(mx - p[0], my - p[1]) < tunnelrec.MOUTH_NEAR_M
+                                                  and dx * w[0] + dy * w[1] > tunnelrec.PORTAL_FACE_COS
+                                                  for mx, my, dx, dy, _r, f in ms)
+                    self.assertEqual(got[i][e], met and not faced, (trial, i, e))
+                    self.assertTrue(bare[i][e] or not got[i][e])
+
+    def test_solve_reads_only_joints(self):
+        """Every joint test of solve (stub, hand-over, portals) goes through _joints: no distance-only joint left."""
+        import inspect
+        src = inspect.getsource(tunnelrec.solve)
+        self.assertIn("_joints(", src)
+        self.assertNotIn("JOIN_M", src)
+
+
 class LegacyPins(unittest.TestCase):
     def test_round_a_tunnel_the_record_does_not_build_the_targets_are_the_old_ones(self):
         # (636) a line with the record's dig at a mouth (low 1) and its legacy variant (the tunnel fade, no mouth low):

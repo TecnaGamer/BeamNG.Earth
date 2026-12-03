@@ -25,6 +25,7 @@ log = logging.getLogger("earthd.tunnelrec")
 KERNEL = 637                # earthfast roadsys_square(tunnels=), roadsys_tunnel_kinds / _mouths, tunnel_record_holes (631: mouths dig the approach; 636: lids under a road over the tube kept; 637: tunnel_lines, roadsys_pins_legacy)
 JOIN_M = 2.0                # m: two parts' ends this close are one joint of the network (no portal there)
 MOUTH_NEAR_M = 6.0          # m a record portal may lie from a section's end vertex to be that end's
+PORTAL_FACE_COS = 0.5       # (694, tq257) a record portal faces out of a part's end when its outward way is within 60 deg of the part's (_joints)
 HOLE_MARGIN_M = 0.5         # m round the tube's footprint the holes reach (tunnel plan 4.4)
 HOLE_OVER_M = 1.0           # m: a square is kept where the vault top + this is under all its corners' ground
 END_PAST_M = 0.5            # m past a portal end the approach's graded ground is read (the hand-over)
@@ -60,6 +61,45 @@ def _runs(kinds):
         secs.append((i, j, int(kinds[i])))
         i = j + 1
     return [(a if n == 0 else a - 1, b, kd) for n, (a, b, kd) in enumerate(secs)]
+
+
+def _out_way(line, at_end):
+    """The unit way out of a part's line at one end (from its last vertex that is not at the end point), or None."""
+    p = line[-1] if at_end else line[0]
+    for q in (line[::-1] if at_end else line)[1:]:
+        dv = p - q
+        n = float(dnp.hypot(dv[0], dv[1]))
+        if n > 1e-9:
+            return dv / n
+    return None
+
+
+def _joints(lines, feats, mouths):
+    """(694, tq257, Codex r238b #5) [(start joined, end joined)] per part of a network (lines in the region frame, each
+    part's map feature, the record's portals roadsys_tunnel_mouths gives): an end is a joint (no portal, no hole, no
+    hand-over: solve's stub rule, hand-over and portals read this one answer) when another part's end lies within JOIN_M
+    of it AND the record puts no portal there. The record's portal at that end: one of the part's feature within
+    MOUTH_NEAR_M (the radius solve's hole lookup reads it from) facing out of it (PORTAL_FACE_COS). The record's own
+    continuity (square.rs tunnel_goes_on) decides: a perpendicular part sharing the end point is not the tunnel going
+    on, and the portal and its hole the record emits there stay. An end no part meets is a portal, as before (the
+    record's portal may lie off this square's strokes: solve's hole fallback)."""
+    ends = [(np.asarray(ln[0], np.float64), np.asarray(ln[-1], np.float64)) for ln in lines]
+    out = []
+    for i, ln in enumerate(lines):
+        pair = []
+        for e, at_end in ((0, False), (1, True)):
+            p = ends[i][e]
+            met = any(j != i and float(dnp.hypot(*(q - p))) < JOIN_M for j, pr in enumerate(ends) for q in pr)
+            if met:
+                w = _out_way(np.asarray(ln, np.float64), at_end)
+                for mx, my, dx, dy, _reach, f in mouths:
+                    if (f == feats[i] and float(dnp.hypot(mx - p[0], my - p[1])) < MOUTH_NEAR_M and w is not None
+                            and float(dx) * float(w[0]) + float(dy) * float(w[1]) > PORTAL_FACE_COS):
+                        met = False
+                        break
+            pair.append(met)
+        out.append(tuple(pair))
+    return out
 
 
 def _covered_way(store, keys, pool):
@@ -172,18 +212,12 @@ def solve(store, comp, pool, ground=None):
     keys, lls, lines, sqs, per = got
     sf = store.frame
     mouths = fast._ef.roadsys_tunnel_mouths(sqs)
-    # the network's joints: part ends another part's end meets (no portal, no hole there)
-    ends = [(lines[i][0], lines[i][-1]) for i in range(len(keys))]
+    # the network's joints (no portal, no hole there): part ends another part's end meets where the record puts no
+    # portal (_joints, Codex r238b #5: one answer for the stub rule, the hand-over and the portals)
+    jn = _joints(lines, [p[0] for p in per], mouths)
 
     def joined(i, at_end):
-        p = ends[i][1 if at_end else 0]
-        for j, (a, b) in enumerate(ends):
-            if j == i:
-                continue
-            for q in (a, b):
-                if float(dnp.hypot(*(q - p))) < JOIN_M:
-                    return True
-        return False
+        return jn[i][1 if at_end else 0]
     out = {}
     pre = []
     for i, k in enumerate(keys):
