@@ -76,7 +76,6 @@ class StandIn:
     of its executor and its arrival)."""
     made, faults, born_broken, procs, gap, cb = [], [], False, False, None, []
     mgr_fails = submit_fails = 0     # (the next manager start()s / submits that raise, the job registered first)
-    shut_raises = []                # (exceptions the next shutdown calls raise, one each, before anything is done)
     lock = threading.RLock()
 
     @staticmethod
@@ -195,8 +194,6 @@ class StandIn:
             StandIn.faults.append("shutdown under _L")
         if StandIn.own_thread(self, breaking=True) or (wait and StandIn.own_thread(self)):
             StandIn.faults.append("shutdown from its own thread (CPython: waits for itself)")
-        if StandIn.shut_raises:
-            raise StandIn.shut_raises.pop(0)
         with StandIn.lock:
             self.shut.append((wait, cancel_futures))
             self._executor_manager_thread = None        # (CPython drops its references at the end of a shutdown)
@@ -220,7 +217,6 @@ def stand_in():
     memory watch thread; the stopped bursts listed meanwhile forgotten after."""
     StandIn.made, StandIn.faults, StandIn.born_broken, StandIn.procs, StandIn.gap = [], [], False, False, None
     StandIn.mgr_fails = StandIn.submit_fails = 0
-    StandIn.shut_raises = []
     with pools._L:
         before = list(pools._draining)
     try:
@@ -535,20 +531,10 @@ class ThreadEndTest(unittest.TestCase):
         self.assertFalse(reaper[0].is_alive(), "the reaper kept after shutdown")
 
 
-class _HeldPickle:
-    """An argument whose pickling (in the executor's queue feeder thread) waits for gate, then fails."""
-
-    def __init__(self, gate):
-        self.gate = gate
-
-    def __reduce__(self):
-        self.gate.wait(30)
-        raise TypeError("on purpose: not picklable")
-
-
 class ExecutorThreadsTest(unittest.TestCase):
-    """CPython's own threads behind a ProcessPoolExecutor (3.12, 3.14), Codex r259-ram: its manager thread that cannot
-    start (P1), a done callback on its queue feeder thread or on a slot's loop that shuts the pool down waiting (P2)."""
+    """CPython's own threads behind a ProcessPoolExecutor (3.12, 3.14), Codex r259-ram P1: its manager thread that
+    cannot start. (P2 5, a done callback on its queue feeder thread or on two slot loops shutting the pool down
+    waiting, is a stated residual: tq259 cut-back, p259-ram.md.)"""
 
     def _manager_fails_once(self):
         import concurrent.futures.process as cfp
@@ -591,55 +577,6 @@ class ExecutorThreadsTest(unittest.TestCase):
                     self._shut(p)
                 self.assertIsNot(p._pool, first)
                 self.assertFalse([q for q in procs if q.is_alive()], "a process of the executor left running")
-
-    def test_a_callback_on_the_feeder_thread_may_shut_down_waiting(self):
-        """A job that cannot be pickled fails on the executor's queue feeder thread, its done callbacks there; one that
-        shut the pool down waiting joined the manager, whose end joins that feeder thread: it waited for itself."""
-        p = pools.RespawningPool("tf", 1, mp_context=SPAWN)
-        try:
-            self.assertEqual(p.submit(abs, -1).result(timeout=60), 1)
-            gate, back = threading.Event(), []
-
-            def cb(_f):
-                p.shutdown(wait=True)
-                back.append(threading.current_thread().name)
-            f = p.submit(abs, _HeldPickle(gate))
-            f.add_done_callback(cb)
-            gate.set()
-            with self.assertRaises(TypeError):
-                f.result(timeout=30)
-            import time
-            deadline = time.monotonic() + 30
-            while not back and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertEqual(back, ["QueueFeederThread"], "shutdown(wait=True) on the feeder thread came back")
-        finally:
-            self._shut(p)
-
-    def test_slot_callbacks_shutting_down_waiting_do_not_join_each_other(self):
-        """SlotPool (no scheduler): a done callback runs on the slot's loop; two of them shutting the pool down waiting
-        each joined the other's loop."""
-        import time
-        sp = pools.SlotPool(None, "tsl", 2, mp_context=SPAWN)
-        try:
-            barrier, back = threading.Barrier(2, timeout=20), []
-
-            def cb(_f):
-                try:
-                    barrier.wait()
-                except threading.BrokenBarrierError:
-                    pass
-                sp.shutdown(wait=True)
-                back.append(threading.current_thread().name)
-            futs = [sp.submit(time.sleep, 1.0) for _ in range(2)]
-            for f in futs:
-                f.add_done_callback(cb)
-            deadline = time.monotonic() + 40
-            while len(back) < 2 and time.monotonic() < deadline:
-                time.sleep(0.01)
-            self.assertEqual(sorted(back), ["tsl-slot0", "tsl-slot1"], "the slot loops waited for each other")
-        finally:
-            self._shut(sp)
 
 
 class BusyTest(unittest.TestCase):
@@ -783,11 +720,12 @@ class GateLifecycleTest(unittest.TestCase):
             ex.born_broken = False
             # (tq259, Codex r259-ram P1: any other error before the executor's manager thread started leaves the job
             # where nobody hands it to a process: poisoned, made again as a broken one is, once; the second error is
-            # the caller's)
+            # the caller's, as BrokenProcessPool: the job never ran, callers retry that)
             q = pools.RespawningPool("test", 1)
             ex.submit_fails = 2
-            with self.assertLogs("earthd.pools", "WARNING"), self.assertRaises(OSError):
+            with self.assertLogs("earthd.pools", "WARNING"), self.assertRaises(BrokenProcessPool) as got:
                 q.submit(abs, -1)
+            self.assertIsInstance(got.exception.__cause__, OSError)
             self.assertEqual((len(ex.made), q.respawns, q.inflight), (4, 1, 0), "tried on one new executor")
             self.assertEqual(ex.made[2].shut, [(False, False)], "the poisoned one shut down (its job never ran)")
             # (with its manager thread started the job may be queued and run there: the error is the caller's at
@@ -1230,15 +1168,11 @@ class OverLimitTest(unittest.TestCase):
                 self.assertIsNone(p.extra, f"{how}: the job submitted meanwhile started no burst")
                 self.assertEqual(p.extra_starts, 1)
                 self.assertEqual(ex._state, pools.SHUT)
-                # (tq259, Codex r259-ram P2 2: a stopped burst's manager thread runs and completes its jobs: listed
-                # until it has ended; an idle one's ends with its shutdown)
-                self.assertEqual(pools.bursts_draining(), 1 if how == "stop" else 0,
-                                 f"{how}: no process of its own: listed while its manager thread has jobs to run")
+                self.assertEqual(pools.bursts_draining(), 0, f"{how}: no process of its own: forgotten once shut")
                 self.assertEqual(p.inflight, 4 if how == "stop" else 2, f"{how}: its jobs counted until done")
                 for e in made.made:
                     e.finish()
                 self.assertEqual(p.inflight, 0)
-                self.assertEqual(pools.bursts_draining(), 0, f"{how}: forgotten once its manager thread ended")
                 self.assertTrue(all(f.done() for f in futs))
             self.assertEqual(made.faults, [])
 
@@ -1348,12 +1282,12 @@ class OverLimitTest(unittest.TestCase):
             a.set_result(1)                                 # (the base's job ends)
             self.assertEqual((p.inflight, p.base.inflight), (1, 0))
             self.assertTrue(p.stop_burst("test"))
-            self.assertEqual((p.extra, p.draining(), burst._state), (None, 1, pools.SHUT),
-                             "no burst, the stopped one listed (its manager thread has its job to run)")
+            self.assertEqual((p.extra, p.draining(), burst._state), (None, 0, pools.SHUT),
+                             "no burst, none listed (a stand-in has no process)")
             self.assertEqual(p.inflight, 1, "the burst's job counted")
             self.assertEqual((p.extra_starts, p.extra_stops), (1, 1))
             burst._pool.finish()
-            self.assertEqual((p.inflight, p.draining()), (0, 0), "its job done: forgotten")
+            self.assertEqual(p.inflight, 0)
             self.assertEqual(made.faults, [])
 
     def test_a_hung_stopped_burst_does_not_block_replacements_for_good(self):
@@ -1778,7 +1712,6 @@ class World:
         st.enter_context(unittest.mock.patch.object(
             pools, "_offload", lambda fn: not w.no_offload and (w.offloaded.append(fn) or True)))
         st.enter_context(unittest.mock.patch.object(pools, "_on_manager_thread", StandIn.own_thread))
-        st.enter_context(unittest.mock.patch.object(pools, "_on_feeder_thread", lambda: False))
         st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_make", make))
         st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_install", install))
         st.enter_context(unittest.mock.patch.object(pools.ElasticPool, "_start_burst", start_burst))
@@ -1921,8 +1854,8 @@ class World:
             for c in m._old:        # (rule 8: forward-only, no job chosen for a retired executor)
                 t.assertIsNotNone(c.closing, f"{what}: a retired executor not closing")
                 t.assertEqual(c.handing, 0, f"{what}: a job on its way to a retired executor at rest")
-                if not self.offloaded:      # (or its call raised: owed again at the next look, _retry)
-                    t.assertTrue(c.down or c.fails, f"{what}: a retired executor at rest not shut down")
+                if not self.offloaded:
+                    t.assertTrue(c.down, f"{what}: a retired executor at rest not shut down")
             if m._state == pools.SHUT:
                 t.assertEqual((len(m._held), len(m._gen), m._spare), (0, 0, None), f"{what}: shut")
                 if not self.offloaded:
@@ -2186,7 +2119,7 @@ class TransitionTableTest(unittest.TestCase):
 
     def e_rotate(self, w, p, idle=False):
         for m in list(w.members):
-            due = m._state == pools.RUNNING and not m._pool._broken \
+            due = m._state == pools.RUNNING and not m._cell.unusable() \
                 and (idle or not pools.bursts_draining(now=w.now()))
             old = m._pool
             self.assertEqual(m.rotate("test", idle=idle), due, f"rotate {m._state} idle={idle}")
@@ -2210,6 +2143,21 @@ class TransitionTableTest(unittest.TestCase):
         w.job(p, expect=False)
         w.pump()
         w.make_fails = 0
+
+    def e_manager_fails(self, w, p):
+        """The next manager thread cannot start (CPython: in an executor's first submit, the job queued, the thread
+        kept stored, never started, the executor not broken: Codex r259-ram P1): every pool rotated to fresh
+        executors, jobs submitted, the queue threads' turn. The job goes to a new executor (or the caller gets
+        BrokenProcessPool); none is left where nobody hands it to a process, and the poisoned executor's processes
+        end (end: every job run, no process left)."""
+        StandIn.mgr_fails = 1
+        try:
+            for m in list(w.members):
+                m.rotate("test", idle=True)
+            w.jobs(p, 2, expect=False)
+            w.pump()
+        finally:
+            StandIn.mgr_fails = 0
 
     def e_callback_reenters(self, w, p):
         """A done callback, on the executor's own thread (StandIn.own_thread; while it breaks, CPython holds its
@@ -2340,7 +2288,7 @@ class TransitionTableTest(unittest.TestCase):
 
     def test_every_event_in_every_state(self):
         states, events = self._names("s_"), self._names("e_")
-        self.assertEqual((len(states), len(events)), (21, 28))
+        self.assertEqual((len(states), len(events)), (21, 29))
         played = 0
         for state in states:
             for event in events:
@@ -2373,7 +2321,7 @@ class TransitionTableTest(unittest.TestCase):
     def test_random_orders(self):
         import random
         often = ["submit", "submit", "burst", "done", "done", "done", "stop", "reap", "rotate", "rotate_idle",
-                 "rotate_then_stop", "make_fails", "stale_sample",
+                 "rotate_then_stop", "make_fails", "stale_sample", "manager_fails",
                  "recycle", "watchdog", "death", "death_then_submit", "cancel", "callback_raises", "callback_submits",
                  "over_limit", "under_limit", "clock", "burst_no_room"]
         rare = ["shutdown", "shutdown_cancel", "callback_shuts_down", "callback_reenters", "offload_fails"]

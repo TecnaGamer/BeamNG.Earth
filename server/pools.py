@@ -10,7 +10,6 @@ import concurrent.futures
 import budget
 import functools
 import logging
-import multiprocessing.queues
 import os
 import sys
 import runtimeprofiler
@@ -32,12 +31,6 @@ GATE_SLOT_S = 120.0
 # A stopped burst's processes still finishing their jobs hold every pool's replacement back (rotate) this long at most
 # (s): past it they are taken for hung and the replacements go on beside them
 DRAIN_BLOCK_S = 600.0
-# Spare executors that could not be made in a row (RespawningPool._pump) before the jobs waiting for one in
-# tasks_per_child's queue get the error: without it a machine that cannot make one any more (out of threads, of file
-# descriptors) left them pending for good, no timeout counted (Codex r259-ram P2)
-STOCK_TRIES = 3
-# Shutdown calls of an executor that raised (RespawningPool._shut_cell) before its processes are killed instead
-SHUT_TRIES = 3
 
 
 def tasks_per_child_kw(n):
@@ -403,18 +396,17 @@ class _StateLock:
 #      uses a spare executor made outside it (_stock) and installed by the decision (_install); a burst's pool is made
 #      outside it and installed by the decision (ElasticPool.submit), discarded when the decision refuses it.
 #   8. Every executor is one _Cell with one owner and a forward-only state: in use (_cell) -> retired (in _old, no job
-#      chosen for it) -> down (its shutdown call made without waiting by the one thread that claimed it: `calling`,
-#      set and released inside _shut_cell, so an interrupt or a call that raised leaves it owed, not claimed; a call
-#      raising SHUT_TRIES times has the processes killed instead) -> settled (down, none of its processes running and
-#      its manager thread ended: dropped from _old). An executor whose submit raised other than BrokenProcessPool, or
-#      whose manager thread was stored but never started (CPython starts it in the first submit, after the job is
-#      queued), is poisoned: no job is chosen for it, it is made again as a broken one is, and once down without a
-#      manager its processes are killed and reaped here (orphan: no other thread would). Its processes are read live
-#      from the executor's own dict (a worker a late job starts in a replaced executor is in it), never from a
-#      snapshot; every reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell. Nothing called from
-#      an executor's own thread (a done callback on its manager or its call queue's feeder) calls that executor or
-#      waits for it (_on_executor_thread: a shutdown offloaded, no wait; shutdown(wait=True) joins only managers that
-#      started).
+#      chosen for it) -> down (its one shutdown call made, by the one thread that set `calling`, never waiting) ->
+#      settled (down and none of its processes running: dropped from _old). An executor whose submit raised other than
+#      BrokenProcessPool, or whose manager thread was stored but never started (CPython starts it in the first submit,
+#      after the job is queued), is poisoned: no job is chosen for it, it is made again as a broken one is (the job
+#      whose submit met it goes to the new one only when its manager thread never started: else it may run in the old
+#      one, and the error is the caller's), and once down without a manager its processes are killed and reaped here
+#      (orphan: no other thread would). Every submitted job is thus handed to a process or failed (rule 6). Its
+#      processes are read live from the executor's own dict (a worker a late job starts in a replaced executor is in
+#      it), never from a snapshot; every reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell.
+#      Nothing called from an executor's own thread (a done callback) calls that executor (_on_manager_thread: its
+#      shutdown offloaded, no wait; shutdown(wait=True) joins only managers that started).
 # Other locks (_low_cv, _live_lock, SlotPool's _queue_cv and _free_cv, CpuWatch's) are leaves of their own features;
 # _L is never held while one of them is taken (SlotPool takes _L under _queue_cv, for its count alone; _low_loop under
 # _low_cv, for the pool's state alone).
@@ -423,41 +415,20 @@ RUNNING, DRAINING, SHUT = "running", "draining", "shut"
 
 
 def _after(calls):
-    """The calls collected under _L, made now it is released (rule 3). Every one of them, even when one is interrupted
-    (a BaseException: the rest made, then it is raised): a call left unmade is a future never completed or an executor
-    never shut down (Codex r259-ram P2)."""
-    stop = None
+    """The calls collected under _L, made now it is released (rule 3)."""
     for call in calls:
         try:
             call()
         except Exception as e:      # (an executor already broken, a process already gone)
             log.debug("pools: %s: %s", type(e).__name__, e)
-        except BaseException as e:
-            stop = stop or e
-    if stop is not None:
-        raise stop
 
 
 def _on_manager_thread():
-    """Whether the calling thread is an executor's manager thread (concurrent.futures': a done callback of a job that
-    ended or of a broken executor, run while that thread holds the executor's shutdown lock: a shutdown of that
+    """Whether the calling thread is an executor's own (concurrent.futures' manager thread: a done callback of a job
+    that ended or of a broken executor, run while that thread holds the executor's shutdown lock: a shutdown of that
     executor from there would wait for itself, rule 8)."""
     kind = getattr(getattr(concurrent.futures, "process", None), "_ExecutorManagerThread", None)
     return kind is not None and isinstance(threading.current_thread(), kind)
-
-
-def _on_feeder_thread():
-    """Whether the calling thread is a multiprocessing queue's feeder thread (an executor's call queue: a job that
-    cannot be pickled fails there, its done callbacks run there; the manager's end joins that thread)."""
-    t = threading.current_thread()
-    return getattr(t, "_target", None) is getattr(multiprocessing.queues.Queue, "_feed", None) \
-        or t.name == "QueueFeederThread"
-
-
-def _on_executor_thread():
-    """Whether the calling thread is one of an executor's own (its manager, its call queue's feeder): a shutdown that
-    waits from there would wait for itself (rule 8). CPython 3.12 / 3.14 complete futures on those two alone."""
-    return _on_manager_thread() or _on_feeder_thread()
 
 
 def _offload(fn):
@@ -495,22 +466,19 @@ def _reap(proc):
 class _Cell:
     """One executor of a RespawningPool (rule 8), its fields under _L: handing, the jobs chosen for it and not yet in
     it; closing, None while in use, else the cancel_futures its shutdown is to have (only ever grows: False -> True);
-    calling, a thread is making its shutdown call now (_shut_cell alone sets it, inside its try: released on any
-    exception, an interrupt's too); sent, the cancel_futures of the last call returned (None before); fails, the calls
-    that raised; down, no call is owed any more (one returned, or SHUT_TRIES raised and its processes were killed);
-    manager, the executor's own thread taken before the first call (the call drops the executor's reference to it);
+    calling, a thread is making its shutdown call (the only one that makes it); sent, the cancel_futures of the last
+    call returned (None before); down, a call returned; manager, the executor's own thread taken before the first call (the call drops the executor's reference to it);
     poisoned, a submit to it raised other than BrokenProcessPool, or returned while its manager thread was never
     started: no job is chosen for it any more, and it is made again as a broken one is; orphan, down without a manager
     thread ever started: its processes (idle: nothing ever handed them a job) killed and reaped here, no other thread
     would. procs: the executor's own dict of processes, kept when its shutdown drops the executor's reference to it
     (CPython keeps that one dict for the executor's life: the manager thread holds it, a late submit's process is
     added to it)."""
-    __slots__ = ("ex", "procs", "handing", "closing", "calling", "sent", "fails", "down", "manager", "poisoned",
-                 "orphan")
+    __slots__ = ("ex", "procs", "handing", "closing", "calling", "sent", "down", "manager", "poisoned", "orphan")
 
     def __init__(self, ex):
         self.ex, self.procs = ex, {}
-        self.handing, self.closing, self.calling, self.sent, self.fails = 0, None, False, None, 0
+        self.handing, self.closing, self.calling, self.sent = 0, None, False, None
         self.down, self.manager, self.poisoned, self.orphan = False, None, False, False
         self._dict()
 
@@ -536,22 +504,13 @@ class _Cell:
                 _reap(p)
         return [p for p in procs if _running(p)]
 
-    def owed(self):
-        """(under _L) Whether its shutdown call is to be made now: retired, no job on its way to it (rule 4), no call
-        being made, not down, and none returned yet or the last one without the cancel asked for since."""
-        return self.closing is not None and self.handing == 0 and not self.calling \
-            and (self.sent is None or (self.closing and not self.sent)) and not (self.down and self.sent is None)
-
     def unusable(self):
         """Broken (CPython's own flag) or poisoned: no job is to be given to it."""
         return self.poisoned or bool(getattr(self.ex, "_broken", False))
 
     def settled(self):
-        """(under _L) Down, none of its processes running and its manager thread ended (it completes the futures of
-        its jobs, their callbacks run on it: a shutdown(wait=True) still joins it until then, Codex r259-ram P2):
-        nothing of it is left to watch."""
-        m = self.manager
-        return self.down and not self.running() and not (m is not None and m.is_alive())
+        """(under _L) Down and none of its processes running: nothing of it is left to watch."""
+        return self.down and not self.running()
 
 
 class _Job:
@@ -588,7 +547,6 @@ class RespawningPool:
         self._cv = threading.Condition(_L)      # (the queue thread's and shutdown(wait=True)'s wait)
         self._thread = None         # the queue thread (_pump), started here for a pool whose jobs can wait
         self._busy = False          # a waiting job is on its way to the executor (one at a time: their order kept)
-        self._stock_fails = 0       # spare executors that could not be made in a row (_pump: STOCK_TRIES)
         self._cancel = False        # shutdown's cancel_futures (only ever grows)
         self._last = -float("inf")
         self.respawns = 0
@@ -666,66 +624,48 @@ class RespawningPool:
         """(under _L) An executor no longer in use: shut down (after, _shut_cell) once no job is on its way to it (rule
         4), by one thread (calling); called again with cancel when a later shutdown asks for it (closing only grows)."""
         cell.closing = bool(cancel) or bool(cell.closing)
-        if cell.owed():                 # (no claim here: _shut_cell claims it, a dropped `after` claims nothing)
+        if cell.handing == 0 and not cell.calling and (cell.sent is None or (cell.closing and not cell.sent)):
+            cell.calling = True
             after.append(functools.partial(self._shut_cell, cell))
 
     def _shut_cell(self, cell):
-        """(outside _L) The executor's shutdown call, without waiting, by the one thread that claims it (calling, set
-        here and released in this call's finally: an interrupt anywhere leaves no claim behind, Codex r259-ram P2);
-        sent again while a cancel asked for meanwhile was not in the last one (CPython: a second call's cancel_futures
-        replaces the first's). A call that raised is owed again (the next look: _retry); after SHUT_TRIES its processes
-        are killed instead (its manager thread fails its jobs and ends). An executor whose manager thread never started
-        has its processes killed and reaped here (orphan). On an executor's own thread the call is made by another
-        (rule 8; none could start: the next look)."""
+        """(outside _L; the thread that set cell.calling) The executor's shutdown call, without waiting, sent again
+        while a cancel asked for meanwhile was not in the last one (CPython: a second call's cancel_futures replaces
+        the first's); then down. An executor whose manager thread never started (poisoned, _to_pool) has its
+        processes killed and reaped here (orphan: idle, nothing ever handed them a job, no other thread would end
+        them). On an executor's own thread the call is made by another (rule 8)."""
         if _on_manager_thread():
-            _offload(functools.partial(self._shut_cell, cell))
-            return
-        with _L:
-            if not cell.owed():
+            if _offload(functools.partial(self._shut_cell, cell)):
                 return
-            cell.calling = True
-            if cell.manager is None:
-                cell.manager = getattr(cell.ex, "_executor_manager_thread", None)
-        kill = []
-        try:
-            while True:
-                with _L:
-                    cancel = bool(cell.closing)
-                try:
-                    cell.ex.shutdown(wait=False, cancel_futures=cancel)
-                    failed = None
-                except Exception as e:
-                    failed = e
-                with _L:
-                    if failed is not None:
-                        cell.fails += 1
-                        if cell.fails < SHUT_TRIES:
-                            break       # (owed again: the next look)
-                        kill = list(cell.running())
-                    else:
-                        cell.sent = bool(cell.sent) or cancel
-                        if cell.closing and not cell.sent:
-                            continue
-                    cell.orphan = not _started(cell.manager)
-                    if cell.orphan:
-                        kill = list(cell.running())
-                    cell.down = True
-                    break
-        finally:
             with _L:
-                cell.calling = False
-                self._cv.notify_all()
-        if failed is not None:
-            log.debug("%s shutdown (%d): %s: %s", self.name, cell.fails, type(failed).__name__, failed)
-        for p in kill:
+                cell.calling = False        # (no thread now: the next look tries again, _retry)
+            return
+        if cell.manager is None:
+            cell.manager = getattr(cell.ex, "_executor_manager_thread", None)
+        while True:
+            with _L:
+                cancel = bool(cell.closing)
             try:
-                p.kill()
-            except Exception:
-                pass
+                cell.ex.shutdown(wait=False, cancel_futures=cancel)
+            except Exception as e:          # (an executor already broken)
+                log.debug("%s shutdown: %s: %s", self.name, type(e).__name__, e)
+            with _L:
+                cell.sent = bool(cell.sent) or cancel
+                if cell.closing and not cell.sent:
+                    continue
+                cell.orphan = not _started(cell.manager)
+                kill = list(cell.running()) if cell.orphan else []
+                cell.calling, cell.down = False, True
+                self._cv.notify_all()
+            for p in kill:
+                try:
+                    p.kill()
+                except Exception:
+                    pass
+            return
 
     def _retry(self, after):
-        """(under _L) Settled cells dropped; a cell whose call is owed (one that raised, could not be offloaded, or
-        whose `after` was dropped by an interrupt) asked again."""
+        """(under _L) Settled cells dropped; a closing cell whose call could not be made (no thread) asked again."""
         self._old = [c for c in self._old if not c.settled()]
         for c in self._old + [self._cell]:
             if c.closing is not None:
@@ -747,7 +687,6 @@ class RespawningPool:
             log.warning("%s: no new executor (%s: %s)", self.name, type(e).__name__, e)
             return False
         with _L:
-            self._stock_fails = 0
             if self._spare is None and not self._fixed():
                 self._spare, ex = ex, None
         if ex is not None:
@@ -767,10 +706,12 @@ class RespawningPool:
         return [p for c in [self._cell] + self._old for p in c.running()]
 
     def _alive(self):
-        """(under _L) The processes of this pool still alive, at least 1 until it has ended (_ended: SHUT, every
-        executor's shutdown made, its manager thread ended; a stopped burst alive: _drain_count)."""
+        """(under _L) The processes of this pool still alive, at least 1 while it is not SHUT or one of its executors'
+        shutdown calls has not returned (a stopped burst alive: _drain_count)."""
         n = len(self._procs_now())
-        return n or (0 if self._ended() else 1)
+        if n or (self._state == SHUT and all(c.down for c in [self._cell] + self._old)):
+            return n
+        return 1
 
     def _look(self):
         """(outside _L: the pool's own watch threads, every look) A retired cell whose shutdown call could not be
@@ -781,15 +722,12 @@ class RespawningPool:
         with _L:
             self._retry(after)
             ended = self._ended()
-            if ended:               # (a stopped burst's entry, once it has ended: no later scan needed to drop it)
-                _draining[:] = [d for d in _draining if d.pool is not self]
         _after(after)
         return ended
 
     def _ended(self):
-        """(under _L) SHUT with every executor settled (its manager thread ended too): the pool's own threads
-        (watchdog, memory) end, a stopped burst's entry is dropped."""
-        return self._state == SHUT and all(c.settled() for c in [self._cell] + self._old)
+        """(under _L) SHUT with every executor settled: the pool's own threads (watchdog, memory) end."""
+        return self._state == SHUT and not self._procs_now() and all(c.down for c in [self._cell] + self._old)
 
     def _to_pool(self, cell, fn, args, kwargs):
         """A job chosen for cell's executor under _L (cell.handing counted there) given to it: the executor's future.
@@ -814,6 +752,11 @@ class RespawningPool:
                 # executor too (it would run twice), the error is the caller's)
                 fut, error, poison = None, e, True
                 sent = _started(getattr(cell.ex, "_executor_manager_thread", None))
+                if not sent and isinstance(e, Exception):
+                    # (never dispatched: to its caller the executor broke, the job never ran; BrokenProcessPool is
+                    # what callers retry, and what this job gets when no new executor may be made now)
+                    error = BrokenProcessPool(f"{self.name}: submit failed before dispatch ({type(e).__name__}: {e})")
+                    error.__cause__ = e
             if error is None and not _dispatching(cell.ex):
                 # (its manager thread stored but never started, by this submit or one before it: nobody would hand
                 # this job to a process; the job goes to a new executor, as from a broken one)
@@ -826,8 +769,7 @@ class RespawningPool:
                 self._release(cell, after)
                 stopping = self._state != RUNNING
             _after(after)
-            retry = isinstance(error, BrokenProcessPool) or (poison and not sent and isinstance(error, Exception))
-            if first and retry:
+            if first and isinstance(error, BrokenProcessPool):
                 try:
                     again = self._renewed(cell)
                 except BrokenProcessPool as e:
@@ -964,7 +906,6 @@ class RespawningPool:
                         return
                 elif step is _STOCK:
                     if not self._stock():
-                        self._stock_failed()
                         if not block:
                             return
                         with _L:
@@ -978,28 +919,6 @@ class RespawningPool:
                     return
                 with _L:
                     self._cv.wait(timeout=1.0)
-
-    def _stock_failed(self):
-        """(outside _L) A spare executor the queue needed could not be made: counted; the STOCK_TRIES-th in a row, or
-        one while the pool is being shut down, gives the jobs waiting in tasks_per_child's queue the error (a machine
-        that cannot make one any more left them pending for good, no timeout counting: Codex r259-ram P2 4). True when
-        it gave up (the count starts again: the jobs that come later get their own tries)."""
-        failed = []
-        with _L:
-            self._stock_fails += 1
-            if self._stock_fails < STOCK_TRIES and self._state == RUNNING:
-                return False
-            self._stock_fails = 0
-            while self._gen:
-                job = self._gen.popleft()
-                self._unhand(job.token)
-                failed.append(job.outer)
-            self._cv.notify_all()
-        err = BrokenProcessPool(f"{self.name} pool: no new executor could be made")
-        if failed:
-            _after([functools.partial(f.set_exception, err) for f in failed])
-            log.warning("%s: %d waiting job(s) failed: no new executor could be made", self.name, len(failed))
-        return True
 
     def _select(self, now, after):
         """(under _L) The next waiting job to give to the executor: (job, cell), counted on its way (_busy,
@@ -1421,8 +1340,7 @@ class RespawningPool:
         this call or the queue thread, and the last executor shut down once none is left (rule 6). wait: until every
         executor's shutdown call has returned (made by its cell's one owner, never by this call: rule 8), then their
         own threads joined (which end once their jobs are done and their processes have exited) and their processes
-        seen to end. From an executor's own thread (its manager, its call queue's feeder: _on_executor_thread): no wait
-        (it would wait for itself, Codex r259-ram P2 5)."""
+        seen to end. From an executor's own thread: no wait (it would wait for itself)."""
         after = []
         with _L:
             self._stop(cancel_futures, after)
@@ -1431,7 +1349,7 @@ class RespawningPool:
                     self._close(c, True, after)
         _after(after)
         self._pump()
-        if not wait or _on_executor_thread():
+        if not wait or _on_manager_thread():
             return None
         seen = {}
         while True:
@@ -1940,7 +1858,7 @@ class SlotPool:
         """As an executor's: no new jobs; the queued ones run (cancel_futures: cancelled), then the slots' processes are
         shut. sched None: the loops stop taking jobs once the queue is empty and the slots are shut only after every
         loop has ended (a job a loop had just taken was handed to a closed slot: RuntimeError, Gemini on 01df0d0f);
-        wait False, or a call from one of the loops, returns at once, the rest done by a thread of its own."""
+        wait False returns at once, the rest done by a thread of its own."""
         if self.sched is not None:
             for p in self.slots:
                 p.shutdown(wait=wait, cancel_futures=cancel_futures)
@@ -1962,22 +1880,10 @@ class SlotPool:
                     t.join()
             for p in self.slots:
                 p.shutdown(wait=True)
-        if wait and threading.current_thread() not in self._loops and not _on_executor_thread():
+        if wait:
             finish()
-            return
-        # wait False, or asked from one of the loops (a done callback runs on the loop that ran the job: two of them
-        # waiting would join each other, Codex r259-ram P2 5) or from a slot executor's own thread (rule 8): the rest
-        # done by a thread of its own. One that cannot start: the slots are shut down without waiting (their jobs
-        # still run), then the caller has the error
-        try:
+        else:           # (a thread that cannot start: its caller's error; a later shutdown runs finish again)
             threading.Thread(target=finish, daemon=True, name=f"{self.name}-shutdown").start()
-        except BaseException:
-            for p in self.slots:
-                try:
-                    p.shutdown(wait=False)
-                except Exception as e:
-                    log.debug("%s slot shutdown: %s: %s", self.name, type(e).__name__, e)
-            raise
 
 
 def busy(pools):
