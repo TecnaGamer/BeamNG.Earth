@@ -395,6 +395,22 @@ impl SqStroke {
         let u = if l > 0.0 { (s - self.s[k]) / l } else { 0.0 };
         self.z[k] * (1.0 - u) + self.z[k + 1] * u
     }
+    /// (T1) The record's (kind, least inner cover) at station s: the run holding s (the first, at a shared end), else,
+    /// strictly between two runs of one range (the record's stations are its knots: a vertex may fall between a run's
+    /// last station and the next one's first), (695, tq259, Codex r259-roadfix #2) a daylight gap's when either run is
+    /// one (the portal is the covered run's end: past it is daylight, never 255 for Python to fill with the covered
+    /// kind, which made a covered sliver on the gap's side), else the earlier run's; (255, NaN) off every range.
+    pub fn run_at(&self, s: f64) -> (u8, f64) {
+        if let Some(r) = self.tun.iter().find(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6) { return (r.kind, r.cmin); }
+        for w in self.tun.windows(2) {
+            let (p, q) = (&w[0], &w[1]);
+            if s > p.s1 && s < q.s0 && p.own1.range == q.own0.range {
+                let r = if p.kind == 0 { p } else if q.kind == 0 { q } else { p };
+                return (r.kind, r.cmin);
+            }
+        }
+        (255, f64::NAN)
+    }
     fn feature_at(&self, s: f64) -> Option<&str> {
         self.feats.iter().find(|f| s >= f.0 - 1e-6 && s <= f.1 + 1e-6).map(|f| f.2.as_str())
     }
@@ -527,7 +543,7 @@ impl Square {
             if d > ROAD_MATCH_M { continue; }
             if !st.feats.iter().any(|f| f.2 == feat && s >= f.0 - FEAT_TOL_M && s <= f.1 + FEAT_TOL_M) { continue; }
             if let Some(t) = t { if absf(dot(t, ts)) < MATCH_COS { continue; } }
-            let got = st.tun.iter().find(|r| s >= r.s0 - 1e-6 && s <= r.s1 + 1e-6).map(|r| (r.kind, r.cmin)).unwrap_or((255, f64::NAN));
+            let got = st.run_at(s);
             if best.map(|b| (d, st.uid) < (b.0, b.1)).unwrap_or(true) { best = Some((d, st.uid, got)); }
         }
         best.map(|b| b.2)
@@ -1981,6 +1997,24 @@ mod tests {
         bad.strokes[k].tq[0][1].feat.push('x');
         assert!(Square::from_bytes(&bad.to_bytes()).is_err());
         assert!(Square::from_bytes(&sq.to_bytes()).is_ok());
+    }
+
+    /// (695, tq259, Codex r259-roadfix #2) A station between two runs of one range reads the record's answer: a gap's
+    /// next to a gap (past a covered run's last station is daylight: 694 read 255 and Python filled it with the covered
+    /// kind, a covered sliver past the portal on the gap's side), the earlier run's between two covered ones, 255 between
+    /// two ranges or off them; a run's own stations (a shared end the first run's) as before.
+    #[test]
+    fn a_vertex_between_a_portal_and_its_gap_reads_the_gap() {
+        use crate::tunnel::{End, Run};
+        let run = |s0: f64, s1: f64, kind: u8, range: usize| Run { s0, s1, kind, mouth0: false, mouth1: false, cmin: kind as f64,
+                                                                  hole0: 0.0, hole1: 0.0, own0: End { range, hi: false, inner: false },
+                                                                  own1: End { range, hi: true, inner: false } };
+        let st = SqStroke { tun: vec![run(10.0, 95.0, 2, 0), run(100.0, 150.0, 0, 0), run(155.0, 200.0, 1, 0),
+                                      run(203.0, 240.0, 2, 0), run(300.0, 320.0, 2, 1)], ..Default::default() };
+        let k = |s: f64| st.run_at(s).0;
+        assert_eq!((k(95.0), k(99.0), k(100.0), k(152.0), k(156.0)), (2, 0, 0, 0, 1));
+        assert_eq!((k(201.0), k(203.0), k(260.0), k(5.0), k(330.0), k(310.0)), (1, 2, 255, 255, 255, 2));
+        assert_eq!(st.run_at(99.0).1, 0.0);
     }
 
     #[test]

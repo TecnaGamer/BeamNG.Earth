@@ -88,6 +88,43 @@ def _ends(lines, feats, mouths):
     return out
 
 
+def _seams(lines, feats, kinds, mouths, own):
+    """(695, tq259, Codex r259-roadfix #2) A record gap mouth (inner: a covered run's end next to a daylight gap) whose
+    point is a part's end, at a feature seam the pool cut there: (own, kinds) with each such end settled from the
+    record. The end whose next vertex is covered (kinds after the 255 fill) and lies inward of the mouth (against its
+    outward direction, the record's) owns that portal: its reach, as an outer one's (_ends); an end whose next vertex
+    is the gap's (kind 0) IS the mouth seen from the gap: its own vertex reads 0 (no covered sliver on the gap's side,
+    no portal, no hole). Matched on the point (OWN_M) and on the mouth's feature being one of the parts meeting there
+    (the record names the feature at the seam's station, either side's); a mouth two ends would both own is owned by
+    neither (counted "unowned"). own: _ends' list (tuples), kinds: per part arrays; both copied, never changed."""
+    own = [list(o) for o in own]
+    kinds = [np.array(k, copy=True) for k in kinds]
+    for mx, my, dx, dy, reach, f, _of, _ox, _oy, inner in mouths:
+        if not inner:
+            continue
+        at = []
+        for i, ln in enumerate(lines):
+            if len(ln) < 2:
+                continue
+            for e, (j, nb) in enumerate(((0, 1), (len(ln) - 1, len(ln) - 2))):
+                if float(dnp.hypot(float(ln[j][0]) - float(mx), float(ln[j][1]) - float(my))) < OWN_M:
+                    at.append((i, e, j, nb))
+        if not at or f not in {feats[i] for i, _e, _j, _nb in at}:
+            continue
+        claim = []
+        for i, e, j, nb in at:
+            if int(kinds[i][nb]) == 0:
+                kinds[i][j] = 0
+            elif (float(lines[i][nb][0]) - float(lines[i][j][0])) * float(dx) + \
+                    (float(lines[i][nb][1]) - float(lines[i][j][1])) * float(dy) < 0.0:
+                claim.append((i, e))
+        if len(claim) == 1:
+            own[claim[0][0]][claim[0][1]] = float(reach)
+        elif claim:
+            _count("unowned")
+    return [tuple(o) for o in own], kinds
+
+
 def _gap_reach(mouths, feat, q):
     """The hole reach of the record's gap mouth (inner: a portal next to a daylight gap inside a range) of map feature
     feat nearest q within MOUTH_NEAR_M (ties the first), or None. Matched on the mouth's own feature (an inner mouth's
@@ -217,6 +254,17 @@ def solve(store, comp, pool, ground=None):
     # each part end's own record portal (_ends): the one answer for the hand-over, the portals and their holes; an end
     # owning none is a joint (695: no distance or facing inference, no stub rule here: the record's)
     own = _ends(lines, [p[0] for p in per], mouths)
+    # a vertex on no covered run (a part's end a hair past its run's): its neighbour's kind (a vertex between two runs of
+    # one range reads the record's own answer, SqStroke::run_at: a gap's next to a gap)
+    fill = []
+    for i in range(len(keys)):
+        kinds = per[i][3].copy()
+        for j in range(len(kinds)):
+            if kinds[j] == 255:
+                kinds[j] = kinds[j - 1] if j > 0 and kinds[j - 1] != 255 else 2
+        fill.append(kinds)
+    # (695, tq259, Codex r259-roadfix #2) a gap mouth at a part's end (a feature seam): the covered side's end owns it
+    own, fill = _seams(lines, [p[0] for p in per], fill, mouths, own)
     for i in range(len(keys)):
         for e in (0, 1):
             # (a diagnostic only: an end owning no portal although a portal of its feature lies near; were the two
@@ -232,12 +280,8 @@ def solve(store, comp, pool, ground=None):
     out = {}
     pre = []
     for i, k in enumerate(keys):
-        feat, _tg, z, kinds, cmin = per[i]
-        kinds = kinds.copy()
-        # a vertex on no covered run (a part's end a hair past its run's): its neighbour's kind
-        for j in range(len(kinds)):
-            if kinds[j] == 255:
-                kinds[j] = kinds[j - 1] if j > 0 and kinds[j - 1] != 255 else 2
+        feat, _tg, z, _kinds, cmin = per[i]
+        kinds = fill[i]
         # ((636) a stub, a lone mapped tunnel shorter than 5 m, is drawn open: since 695 the record's own rule
         # (tunnel.rs stroke_record: one kind-0 run, no portal), so its kinds arrive 0 and its ends own no portal)
         la, lo = lls[i]

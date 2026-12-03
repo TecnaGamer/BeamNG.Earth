@@ -160,6 +160,72 @@ class RecordEnds(unittest.TestCase):
         self.assertFalse(hasattr(tunnelrec, "_joints"))
 
 
+class SeamMouths(unittest.TestCase):
+    """(695, tq259, Codex r259-roadfix #2) A record gap mouth at a part's end (a feature seam the pool cut at the
+    mouth's station): the covered side's end owns the portal and its hole; the gap side's end reads daylight (no
+    covered sliver, no portal). Codex's fixture: covered part A ends at the inner mouth at station 95, B runs 95 99 100
+    104 into the gap; the record's mouth (12 m reach) is named for A's feature."""
+
+    A = np.array([[0.0, 0.0], [50.0, 0.0], [95.0, 0.0]])
+    B = np.array([[95.0, 0.0], [99.0, 0.0], [100.0, 0.0], [104.0, 0.0]])
+    GAP = (95.0, 0.0, 1.0, 0.0, 12.0, "a", "a", 0.0, 0.0, True)       # (inner: owner point the range's far end)
+    OUT = (0.0, 0.0, -1.0, 0.0, 20.0, "a", "a", 0.0, 0.0, False)
+
+    def test_the_covered_side_owns_the_gap_mouth(self):
+        S = tunnelrec._seams
+        kin = [np.array([2, 2, 2]), np.array([2, 0, 0, 0])]           # (B: SqStroke::run_at's 99 is the gap's)
+        own, kinds = S([self.A, self.B], ["a", "b"], kin, [self.GAP], [(20.0, None), (None, None)])
+        self.assertEqual(own, [(20.0, 12.0), (None, None)])
+        self.assertEqual([k.tolist() for k in kinds], [[2, 2, 2], [0, 0, 0, 0]])
+        self.assertEqual(kin[1].tolist(), [2, 0, 0, 0], "inputs untouched")
+        # (either way round, and the mouth named for the gap side's feature at the seam: the same answer)
+        rA, rB = self.A[::-1].copy(), self.B[::-1].copy()
+        gap_b = self.GAP[:5] + ("b",) + self.GAP[6:]
+        for m in (self.GAP, gap_b):
+            own, kinds = S([rB, rA], ["b", "a"], [np.array([0, 0, 0, 2]), np.array([2, 2, 2])], [m], [(None, None), (None, 20.0)])
+            self.assertEqual(own, [(None, None), (12.0, 20.0)], m)
+            self.assertEqual(kinds[0].tolist(), [0, 0, 0, 0])
+        # not settled: a mouth of a feature meeting nowhere here, past OWN_M, an outer portal; an end whose covered
+        # neighbour lies outward of the mouth (the record says the gap is that way) owns nothing
+        for m in (self.GAP[:5] + ("z",) + self.GAP[6:], (95.0 + tunnelrec.OWN_M + 0.01,) + self.GAP[1:], self.GAP[:9] + (False,)):
+            own, kinds = S([self.A, self.B], ["a", "b"], kin, [m], [(20.0, None), (None, None)])
+            self.assertEqual(own, [(20.0, None), (None, None)], m)
+        flip = (95.0, 0.0, -1.0, 0.0) + self.GAP[4:]
+        own, _k = S([self.A], ["a"], [np.array([2, 2, 2])], [flip], [(20.0, None)])
+        self.assertEqual(own, [(20.0, None)])
+        # two ends both on the covered side of one mouth: owned by neither
+        A2 = np.array([[90.0, 3.0], [95.0, 0.0]])
+        own, _k = S([self.A, A2], ["a", "a"], [np.array([2, 2, 2]), np.array([2, 2])], [self.GAP], [(None, None), (None, None)])
+        self.assertEqual(own, [(None, None), (None, None)])
+
+    def test_solve_gives_the_portal_to_the_covered_part(self):
+        """solve end to end on the fixture (Codex's source probe): A keeps its 12 m hole and portal at 95, B is all
+        daylight (no frame at 99, no 4 m fallback hole on the gap's side)."""
+        from types import SimpleNamespace
+        from unittest import mock
+        import fast
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        keys = [("a", 0), ("b", 0)]
+        lines = [self.A, self.B]
+        per = [("a", None, np.zeros(3), np.array([2, 2, 2]), np.full(3, 20.0)),
+               ("b", None, np.zeros(4), np.array([2, 0, 0, 0]), np.full(4, 0.0))]
+        lls = [(np.zeros(3), np.zeros(3)), (np.zeros(4), np.zeros(4))]
+        pool = {keys[0]: (Spec(7.0, "primary"), self.A), keys[1]: (Spec(7.0, "primary"), self.B)}
+        frame = SimpleNamespace(geodetic_to_enu=lambda la, lo, z: (None, None, np.asarray(z, np.float64)))
+        store = SimpleNamespace(frame=frame, raw=None, _ground=lambda xy: np.where(np.asarray(xy)[:, 0] < 95.5, 30.0, 0.5),
+                                _ends_ground=lambda q: np.zeros(len(q)), _road_caps=None)
+        with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: (keys, lls, lines, [None], per)), \
+                mock.patch.object(fast._ef, "roadsys_tunnel_mouths", lambda sqs: [self.OUT, self.GAP], create=True):
+            out = tunnelrec.solve(store, set(keys), pool)
+        floor, secs, subs, holes, joints = out[keys[0]]
+        self.assertEqual((secs, holes, joints), ([(0, 2, 2)], {0: (20.0, 12.0)}, (False, False)))
+        self.assertEqual(subs[0][3], (True, True))
+        floor, secs, subs, holes, joints = out[keys[1]]
+        self.assertEqual((secs, holes), ([(0, 3, 0)], {}))
+        self.assertEqual(subs, {0: (0, None, None, None, None)})
+
+
 class LegacyPins(unittest.TestCase):
     def test_round_a_tunnel_the_record_does_not_build_the_targets_are_the_old_ones(self):
         # (636) a line with the record's dig at a mouth (low 1) and its legacy variant (the tunnel fade, no mouth low):
