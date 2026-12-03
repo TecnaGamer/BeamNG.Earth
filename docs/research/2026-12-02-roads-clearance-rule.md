@@ -1,6 +1,6 @@
 # Roads: the landing rule for low clearance and jutting decks (tq252 item 5), 2026-12-02
 
-Status: DESIGN ONLY. Nothing implemented. Base 3eb988c33 (roads-worse-fix, label ag4). Surface mode only
+Status: written as a design (base 3eb988c33); as built: R1 only (section 5, tq259 r15). Base 3eb988c33 (roads-worse-fix, label ag4). Surface mode only
 (BNE_ROADSYS heights / structures / surface); the default mode never runs this code.
 
 ## 1. Diagnosis (ag4 tiles, audit dump, aerials)
@@ -83,11 +83,13 @@ pins are today.
 | R4 | - | - | SURFACE_KERNEL, same build | same bump | unchanged |
 | R3 | 11 | 6 (seg tags) | later | later | unchanged |
 One bump for R1 + R2 + R4 together. Native numbers to be re-checked against roads-worse-fix's claims at merge.
-As built (tq259 round 14, the scope cut): R1 and R2 only (R3 and R4 not built). QP_FORMAT 11 (10: R1, 11: the
-landing's knot bounds, Codex r252r P2); SQ_FORMAT unchanged at 4 (the square does not store the credited dig);
-earthfast 694 (697 at the merge with roads-worse-fix), HEIGHTS / SURFACE / PIN_TAPER_KERNEL 694; BNE_ROADSYS 15 (17
-at that merge); BNE_ROADSHAPE (P3b) unchanged: its pins carry no taper and take the same bits. Squares on disk are
-re-keyed by the earthfast VERSION in their rssq name (roadsys square cache), not by QP_FORMAT itself.
+As built (tq259 round 15, Codex r259m cut): R1 only, plus the landing's knot bounds (QP_FORMAT 11, Codex r252r P2).
+R2 (the dig's own taper, qtaper) is CUT: the nearest segment was chosen before its own taper (r259m P2-1, a 3.125 m
+step across 2 cm). The r252r P1 line membership is cut with it (identity members counted a seam packet both squares
+emit twice, r259m P2-3); pins_near is the per-run rule and byte dedup again. tq238 F2's face-edge holds are cut too
+(r259m P2-2). SQ_FORMAT unchanged at 4; earthfast 694 (697 at the merge with roads-worse-fix), HEIGHTS / SURFACE
+694 (PIN_TAPER_KERNEL deleted); BNE_ROADSYS 15 (17 at that merge); BNE_ROADSHAPE (P3b) unchanged (roadshape.py is
+dev's file). Squares on disk are keyed by code_key() and the earthfast VERSION in their rssq name.
 
 ## 6. Risks
 - R1 gives clearance back at real underpasses that sit close to a mapped bridge end (short bridges over a sunken

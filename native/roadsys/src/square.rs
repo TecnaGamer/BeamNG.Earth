@@ -800,17 +800,6 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             let (sa_, sb_) = (if c.a == si { Some(c.sa) } else { None }, if c.b == si { Some(c.sb) } else { None });
             for x in [sa_, sb_].into_iter().flatten() { if c.upper == si { ss.hand.push(x); ss.floors.push(x); } else { ss.lows.push(x); } }
         }
-        // (QP 9) and the edges of each crossed face (the profile's face floors, prof::face_reach's du): holds as the
-        // crossing's own station is, so a deck end dropped onto its approach's ground stops at the face's near edge.
-        // Held at the centre only, the drop took the deck 1-1.5 m under its floor over the lower road's near side
-        // (a 75 m deck's ends dropped 6 m over a motorway carriageway, tq238 F2). Holds only: the ground the profile
-        // owns (hand) stays the crossing's
-        for c in &net.crossings {
-            if c.along || c.upper != si || c.a == c.b { continue; }
-            let (us, lo, ls) = if c.a == si { (c.sa, c.b, c.sb) } else { (c.sb, c.a, c.sa) };
-            let (du, _, _) = prof::face_reach(&net, si, us, lo, ls);
-            for x in [us - du, us + du] { if x > 0.0 && x < len { ss.floors.push(x); } }
-        }
         // (M5) its floors over railway lines: held too (a deck end dropped onto its approach stops there)
         for r in net.rail_floors.iter().filter(|r| r.si == si) { ss.hand.push(r.s); ss.floors.push(r.s); }
         ss.floors.sort_by(|a, b| a.partial_cmp(b).unwrap());
@@ -1220,37 +1209,6 @@ mod tests {
         m.insert((0, 0), &b);
         let z = blend(&m, [-100.0, 0.0], Some([0.0, 1.0]), "m", true).unwrap();
         assert!(absf(z - za) < 0.01);
-    }
-
-    /// (QP 9, tq238 F2) The holds of a deck over a wide road are the crossed face's edges too, so a deck end dropped
-    /// onto its approach's ground keeps the floor over the whole road under it. The numbers of the place it was found at:
-    /// a 75 m secondary deck square over a 14 m motorway carriageway, the profile's deck ends 6 m over the plans'
-    /// approach ground. Held at the crossing's centre only, the drop ran from there: 6 m x 8 / 37.5 = 1.3 m under the
-    /// floor over the carriageway's edge + 1 m.
-    #[test]
-    fn a_dropped_deck_end_keeps_the_floor_over_the_whole_crossed_face() {
-        let up = seg("m|0", &[[400.0, 1000.0], [1600.0, 1000.0]], 4, 0, 60.0, &[], Some((0.46875, 0.53125)));
-        let mut lo = seg("q|0", &[[1000.0, 400.0], [1000.0, 1600.0]], 1, 1, 110.0, &[], None);
-        lo.cls_s = "motorway".into(); lo.lanes = 4; lo.pave = 16.0; lo.drive = 14.0;
-        let p = Place { segs: vec![up, lo], ..Default::default() };
-        prof::store_clear();
-        let sq = solve(&p, (0, 0), &|q: &[P2]| vec![656.0; q.len()], Opts::default());
-        let st = sq.strokes.iter().find(|s| s.feature_at(600.0) == Some("m")).expect("the deck's stroke");
-        let us = 600.0;
-        assert!(st.floors.iter().any(|&x| absf(x - us) < 0.5), "{:?}", st.floors);
-        // the deck part (the mapped bridge, 562.5 - 637.5) and its heights; both ends dropped 6 m
-        let (s0, s1) = (562.5, 637.5);
-        let (mut pts, mut z) = (Vec::new(), Vec::new());
-        let mut x = s0;
-        while x <= s1 + 1e-9 { pts.push([400.0 + x, 1000.0]); z.push(st.at(x)); x += 2.5; }
-        let holds: Vec<f64> = st.floors.iter().map(|&x| x - s0).collect();
-        let ends = (z[0] - 6.0, z[z.len() - 1] - 6.0);
-        let lifts = crate::endmatch::lifts_held(&[(pts.clone(), z)], &[ends], 3.0, 12.0, &[holds]);
-        assert!(absf(lifts[0][0] + 6.0) < 1e-9 && absf(lifts[0][lifts[0].len() - 1] + 6.0) < 1e-9, "{:?}", lifts[0]);
-        // over the carriageway (7 m each side of its centre) + 1 m: no drop
-        for (q, l) in pts.iter().zip(&lifts[0]) {
-            if absf(q[0] - 1000.0) <= 8.0 { assert!(absf(*l) < 1e-9, "x {}: dropped {} under its floor", q[0], l); }
-        }
     }
 
     /// (687, tq240 S1) A road that leaves its own deck and passes under another road's deck 30 m on is the lower road of

@@ -659,6 +659,7 @@ def keyed_env(k):
 # the heights and left this at 4), its face floors at matching points of the two roads (a skewed crossing).
 # BNE_ROADSYS 6 (tq238 F2, earthfast 686): the crossed faces' edges are holds of a dropped deck end too (square.rs
 # SqStroke.floors, chain_heights' holds): the drop stops at the face's near edge, not at the crossing's centre.
+# (Cut in tq259 r15, Codex r259m P2-2: the holds were not derived from the face constraints the solve admitted.)
 # BNE_ROADSYS 7 (tq240 S1, earthfast 687): the ground at a floor's lower road is dug to the profile also inside the
 # reach of that road's own structure end (square.rs dig_w); a deck end's abutment ground is the dug one (chain_heights).
 # BNE_ROADSYS 8 (tq240, earthfast 688): not round a deck end at a tunnel's mouth (square.rs keep), and a deck end's
@@ -667,10 +668,15 @@ def keyed_env(k):
 # tunnel's mouth, or a deck-tunnel joint at a node), the record mouth's dig never kept away (dig_w = max), SQ_FORMAT 4.
 # BNE_ROADSYS 11 (tq252, earthfast 690; 10 is roads-worse-fix's, tq238 B: whichever lands second renumbers): no dig
 # credited to a floor at a deck's landing (prof.rs landing_dig, QP_FORMAT 10), dig pins tapered at most 8 % (R2).
+# (R2 cut in tq259 r15, Codex r259m P2-1: the pins take the plans' 12 m taper again.)
 # BNE_ROADSYS 15 (tq255, Codex r252r; earthfast 694): pins_near's members a property of the line, not of the query box
 # (a line that can dig is one member wherever the box cuts it, ordered by its identity); the landing's knot bounds also
 # where only the face is in it. Renumbering: roads-worse-fix holds earthfast 693 / BNE_ROADSYS 14 / SQ_FORMAT 5; the
 # branch landing second takes numbers above the other's.
+# (tq259 r15, Codex r259m: R2, the face-edge holds and 15's line membership cut (membership back to the per-run rule
+# and byte dedup; P2-3: identity membership counted a seam packet both squares emit twice). Kept vs 11: R1, the
+# landing's knot bounds (QP_FORMAT 11). Output differs from 87485f12d's; 15 stays a branch number, the merge takes 17,
+# a number no build of either branch keyed.)
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want

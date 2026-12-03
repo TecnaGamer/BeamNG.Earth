@@ -109,7 +109,7 @@ SURFACE = MODE == "surface"             # (M4 surface: structures, and the decks
 STRUCTURES = MODE in ("structures", "surface")      # (M3 structures: heights and the deck ends' hand-over, below)
 HEIGHTS = MODE in ("heights", "structures", "surface")
 FORMAT = 2                  # the shadow records' JSON (their folder name; 2: M2's profiles, whole components read)
-HEIGHTS_KERNEL = 694        # earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; the faces' edges in roadsys_floor_points)
+HEIGHTS_KERNEL = 694        # earthfast.roadsys_heights_reads / roadsys_heights (694: QP_FORMAT 11, the landing's knot bounds whatever the centre's credit, tq255; 690: QP_FORMAT 10, no dig credited at a deck's landing, tq252 R1; 687: the pins' hand 0 where a low digs; 688: but round a deck end at a tunnel's mouth (square.rs keep, SQ_FORMAT 3), chain_heights' end dig gone; 689: keep_ends after the solve, dig_w = max(kept base, mouth), SQ_FORMAT 4; 685: the crossing floor over the crossed face; 686: QP_FORMAT 9, at matching points; roadsys_floor_points: the crossings' own stations only, the faces' edges are not holds (tq259 r15 cut of tq238 F2))
 STRUCTURES_KERNEL = 603     # earthfast.RoadsysEnds / roadsys_handover_zone, road_exact's "ho" parts
 SURFACE_KERNEL = 694        # earthfast.roadsys_decks (685: decks over the face floors; 686: QP_FORMAT 9; 690: QP_FORMAT 10; 694: QP_FORMAT 11)
 # (627, the deck-end skew audit 2026-11-25) BNE_ROADSYS=surface's deck ends cut along the line they cross where the rule
@@ -707,18 +707,6 @@ _STYLE = ("white", "", 0.12, 0.15, 0.15, 0.2, (3.0, 9.0), (3.0, 9.0), (3.0, 9.0)
 SQUARE_M = 2000.0           # native/roadsys square.rs SQUARE_M
 FIELD_REACH_M = 300.0       # m round a shadow tile its knots take the squares' heights (product.rs FIELD_REACH_M)
 CLIP_PAD_M = 5.0            # m past a query's reach its targets' lines are kept (pins_near)
-DIG_TAPER_GRADE = 0.08     # (690, tq252 R2) a dig pin's wall at most this across (its own taper |dz| / this)
-DIG_TAPER_MIN_M = 12.0      # m: never under the plans' own fade (grading.PIN_TAPER_M)
-DIG_TAPER_MAX_M = 62.5      # m: prof.rs DIG_MAX (5 m) / DIG_TAPER_GRADE (grading.pin_pad: every query sees these pins)
-
-
-def dig_taper(dz):
-    """(690, tq252 R2) a dig pin's own taper per knot (earthfast.profile_pin_field qtaper): |dz| / DIG_TAPER_GRADE
-    clamped to DIG_TAPER_MIN_M .. DIG_TAPER_MAX_M, rounded as the pins are (one IEEE division per knot). The fade's
-    smoothstep peaks at 1.5x the mean slope: walls at most 12 %, under the plans' 12 m fade's 0.125 * |dz| per metre."""
-    return np.round(np.clip(np.abs(np.asarray(dz, np.float64)) / DIG_TAPER_GRADE, DIG_TAPER_MIN_M, DIG_TAPER_MAX_M), 4)
-
-
 LEGACY_REACH_M = 250.0      # (636, T1) m along its stroke a line's nearest tunnel decides its legacy weights (pins_near:
                             # past HAND_MAX_M and TUNNEL_FADE_M, the reach of a mouth's dig and of the old fade)
 
@@ -1419,13 +1407,10 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
 
 def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, legacy=None):
     """grading.PROFILE_PINS under BNE_ROADSYS=heights: the terrain targets of the profile squares within pad_m of the box
-    (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share[, taper])]:
+    (degrees), as roadshape._built's pins [(lat, lon, dz against today_ll, height today, half width, fade, share)]:
     each line cut to the box grown by pad_m + CLIP_PAD_M (one point past each cut: every segment within pad_m of a
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
-    region's squares. (694, Codex r252r P1) A line that can dig anywhere along it is a member whatever part of it the box
-    shows (one per line, its knots between the box's runs of it with no change and no weight), the members in the order
-    of their lines' identities (region, square, line), then the kept ends' ramps sorted by content (roadshape.pins_near):
-    membership and the field's sums the same in every box. today_ll is read only at the kept points.
+    region's squares, sorted by content (roadshape.pins_near). today_ll is read only at those points.
     legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): round a tunnel range on a line's stroke (within
     LEGACY_REACH_M along it; asked at the range's end nearest the line) that the record does not build (under water, or a
     record fallback: TunnelProfiles.feature_legacy) the line takes the weights and lows it had without the record (that
@@ -1458,7 +1443,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                 if got is None:
                     revisit.fault(here=True)
                     continue
-                for li, (xy, pla, plo, z, half, w, share, hand, low, *extra) in enumerate(got):
+                for xy, pla, plo, z, half, w, share, hand, low, *extra in got:
                     if extra and legacy is not None:
                         # (640: each tunnel range on the line's stroke on its own: a tunnel the record does not build as
                         # without the record, the record's own round the rest)
@@ -1468,39 +1453,26 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                             w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, kw, hand_m, [t[4] for t in tuns],
                                                                     [t[5] for t in tuns], flags)
                             w, low = np.round(np.asarray(w2, np.float64), 4), np.round(np.asarray(low2, np.float64), 4)
-                    # (694, Codex r252r P1: a line is a member or not by what it is, not by what the box shows of it: one
-                    # that can dig anywhere along it (its zero change where it does not dig holds its own ground against
-                    # a neighbour's dig taper); round 690 a line was dropped where the box's part of it had no dig, so a
-                    # point beside it moved 4.27 m in a small query and 0.0025 m in a larger one that saw its dig)
-                    if not ((1.0 - hand) * low * w > 0.0).any():
-                        continue
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
                         continue
                     keep = inn.copy()
                     keep[1:] |= inn[:-1]
                     keep[:-1] |= inn[1:]
-                    # (694: one member per line, from its first kept knot to its last: a knot between two of the box's
-                    # runs of it, beyond every point's reach, keeps its place with no change and no weight, so a line
-                    # leaving the box and coming back is still one member, its nearest segment once; its identity
-                    # (region, square, line) orders the members: the field's sums run in the same order in every box)
                     idx = np.flatnonzero(keep)
-                    a, b = int(idx[0]), int(idx[-1]) + 1
-                    lines.append(((fid, i, j, li), pla[a:b], plo[a:b], z[a:b], half, w[a:b], share[a:b], hand[a:b],
-                                  low[a:b], keep[a:b]))
+                    for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):
+                        if len(run) >= 2:
+                            lines.append((pla[run], plo[run], z[run], half, w[run], share[run], hand[run], low[run]))
     pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
-    ramps = roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
     if not lines:
-        return ramps
-    today = np.asarray(today_ll(np.concatenate([x[1][x[9]] for x in lines]), np.concatenate([x[2][x[9]] for x in lines])),
-                       np.float64)
+        return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
+    alla = np.concatenate([x[0] for x in lines])
+    allo = np.concatenate([x[1] for x in lines])
+    today = np.asarray(today_ll(alla, allo), np.float64)
     k = 0
-    own = []
-    for key, pla, plo, z, half, w, share, hand, low, keep in lines:
-        t = np.full(len(pla), np.nan)
-        nk = int(keep.sum())
-        t[keep] = today[k:k + nk]
-        k += nk
+    for pla, plo, z, half, w, share, hand, low in lines:
+        t = today[k:k + len(pla)]
+        k += len(pla)
         # (M3: the plans' ground stays the plans' (their approach fills: the chains meet them, chain_heights) but round a
         # floor under a structure, where the profile digs the road under (low), fading back over the approach reach; not
         # round its own structures' ends (hand). M2 laid the whole section's profile over the plans' ground: the two
@@ -1510,19 +1482,12 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
         # lower road is dug also inside the reach of its own structure's end; 688/689: hand is 0 and low is the dig weight
         # dig_w wherever a low digs: a kept deck end (at its own tunnel's mouth or a deck-tunnel joint, square.rs keep_ends)
         # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)))
-        dz = (1.0 - hand) * low * np.minimum(z - t, 0.0)
-        # (694: a knot without today's height (or between the box's runs) no change and no weight: each knot's own, where
-        # 690 dropped the whole run the box showed)
-        ok = np.isfinite(dz)
-        dz = np.round(np.where(ok, dz, 0.0), 4)
-        # (690, tq252 R2: a dig's own taper, its wall drivable; the kept ends' ramps above take the plans' 12 m)
-        own.append((key, (pla, plo, dz, np.round(np.where(ok, t, z), 4), half, np.where(ok, w, 0.0),
-                          np.where(ok, share, 0.0), dig_taper(dz))))
-    dla = pad_m / 110574.0
-    dlo = pad_m / (111320.0 * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
-    near = [p for key, p in sorted(own, key=lambda x: x[0])
-            if not (p[0].max() < la0 - dla or p[0].min() > la1 + dla or p[1].max() < lo0 - dlo or p[1].min() > lo1 + dlo)]
-    return near + ramps
+        d0 = z - t
+        dz = (1.0 - hand) * low * np.minimum(d0, 0.0)
+        if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < 0.001:
+            continue
+        pins.append((pla, plo, np.round(dz, 4), np.round(t, 4), half, w, share))
+    return roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m)
 
 
 _kept_memo = {}
