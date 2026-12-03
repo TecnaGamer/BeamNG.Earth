@@ -1009,6 +1009,12 @@ class KillTest(unittest.TestCase):
             with self.subTest(name):
                 proc = self._fake(returncode=kw.pop("returncode", None))
                 self.assertEqual(self._run(proc, **kw), want)
+        for pid in (None, 0, -1, "12"):     # (no worker's: os.kill(0 or -1) would signal a process group, everyone)
+            for kw in ({}, {"pidfd": False}, {"windows": True}):
+                with self.subTest(pid=pid, **kw):
+                    proc = self._fake()
+                    proc._popen.pid = pid
+                    self.assertEqual(self._run(proc, **kw), (False, []))
 
     def test_a_kill_refused_everywhere_is_warned_once_and_never_raises(self):
         """pidfd refused and the kill by pid refused too (a sandbox; Windows: TerminateProcess denied): False, one

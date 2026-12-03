@@ -512,8 +512,8 @@ def _kill(proc):
     True when a signal was sent; never raises."""
     popen = getattr(proc, "_popen", None)
     pid = getattr(popen, "pid", None)
-    if pid is None or _exited(popen):
-        return False
+    if not isinstance(pid, int) or pid <= 0 or _exited(popen):
+        return False                # (a pid of 0 or below names a process group: never a worker)
     if not _WINDOWS:
         done = _kill_bound(popen, pid)
         if done is not None:
