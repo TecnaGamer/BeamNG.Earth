@@ -7,6 +7,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import cpupin  # noqa: E402
 _REAL_READ_SYS = cpupin._read_sys       # (setUpModule replaces it; the round 4 tests read through it, open faked)
+_REAL_WIN_CORE_CLASSES = cpupin._win_core_classes   # (likewise; the round 5 tests call it with kernel32 faked)
 
 CORES = [((0, c), [c, c + 8]) for c in range(8)]     # 8 cores, 16 CPUs, siblings c and c + 8
 _PATCHES = []
@@ -1903,6 +1904,56 @@ class Round5CapacityReadTest(unittest.TestCase):
         det = cpupin.detect_classes(list(range(20)), read_denied, win=False)
         self.assertFalse(det.ok)
         self.assertEqual(len([p for p in seen if p.endswith("/cpu_capacity")]), 20)
+
+
+class Round5WindowsExTest(unittest.TestCase):
+    """tq259 round 5 (Codex r259d P3): the GetLogicalProcessorInformationEx query and its records validated whole, and
+    caps_for wants a fast core in the CPU set."""
+
+    def ex(self, size_ret=0, err=122, fill=None, ok=1, buf=None):
+        import ctypes
+        buf = CoreClassDetectionTest.slpi_ex([(0b11, 1), (0b1100, 1), (0b10000, 0), (0b100000, 0)]) \
+            if buf is None else buf
+
+        class Fn:
+            def __call__(self, rel, out, n):
+                if out is None:
+                    n._obj.value = len(buf)
+                    return size_ret
+                ctypes.memmove(out, buf, len(buf))
+                n._obj.value = len(buf) if fill is None else fill
+                return ok
+        k = mock.Mock()
+        k.GetLogicalProcessorInformationEx = Fn()
+        with mock.patch.object(ctypes, "WinDLL", create=True, return_value=k), \
+                mock.patch.object(ctypes, "get_last_error", create=True, return_value=err), \
+                mock.patch.object(cpupin.os, "cpu_count", return_value=6):
+            return _REAL_WIN_CORE_CLASSES()
+
+    def test_query_statuses(self):
+        self.assertEqual(self.ex(), [(0, 0b11, 1), (0, 0b1100, 1), (0, 0b10000, 0), (0, 0b100000, 0)])
+        self.assertIsNone(self.ex(size_ret=1), "the sizing call succeeded: not the documented status")
+        self.assertIsNone(self.ex(err=5), "the sizing call failed for another reason")
+        self.assertIsNone(self.ex(ok=0), "the fill failed")
+        rec = len(CoreClassDetectionTest.slpi_ex([(1, 1)]))
+        self.assertIsNone(self.ex(fill=3 * rec), "a shorter fill ending on a record boundary (a core dropped)")
+
+    def test_records(self):
+        import struct
+        good = CoreClassDetectionTest.slpi_ex([(0b11, 1)])
+        no_group = bytearray(good)
+        struct.pack_into("<H", no_group, 30, 0)
+        self.assertEqual(cpupin.parse_core_classes(bytes(no_group)), [], "GroupCount 0")
+        self.assertEqual(cpupin.parse_core_classes(CoreClassDetectionTest.slpi_ex([(0b11, 1), (0, 0)])), [],
+                         "a core of no CPU")
+
+    def test_caps_for_wants_a_fast_core(self):
+        cores = [((0, i), [i]) for i in range(6)]
+        det = cpupin.Detected({c: (cpupin.SLOW_WORTH if c < 4 else cpupin.LOWPOWER_WORTH) for c in range(6)},
+                              "cpu_core/cpu_atom/cpu_lowpower", True)
+        caps, src = cpupin.caps_for(cores, det)
+        self.assertIsNone(caps, "E + LP-E only: the E-cores are no fast class")
+        self.assertIn("no fast core", src)
 
 
 class StartMatrixTest(unittest.TestCase):

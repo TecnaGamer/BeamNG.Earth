@@ -433,12 +433,16 @@ def parse_core_classes(buf, ptr=8):
                 return []
             eff = buf[off + 9]
             count = struct.unpack_from("<H", buf, off + 30)[0]
+            if count == 0:              # (a core of no group: malformed, round 5 Codex r259d P3)
+                return []
             for i in range(count):
                 at = off + 32 + i * gsz
                 if at + gsz > off + size:
                     return []
                 mask = int.from_bytes(buf[at:at + ptr], "little")
                 group = struct.unpack_from("<H", buf, at + ptr)[0]
+                if not mask:            # (a core of no CPU)
+                    return []
                 out.append((group, mask, eff))
         off += size
     return out if off == len(buf) else []       # (bytes left over too short for a record header: a malformed buffer)
@@ -476,13 +480,17 @@ def _win_core_classes():
     f.argtypes = [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
     f.restype = ctypes.c_int
     n = ctypes.c_ulong(0)
-    f(0, None, ctypes.byref(n))
+    # (the sizing call must fail with ERROR_INSUFFICIENT_BUFFER and the fill write exactly that size: any other
+    # status, or a shorter fill that could end on a record boundary and drop cores, is unreadable; round 5 P3)
+    if f(0, None, ctypes.byref(n)) or ctypes.get_last_error() != 122:
+        return None
     if not 0 < n.value < (1 << 22) or not _masks_whole(ctypes.sizeof(ctypes.c_void_p), os.cpu_count() or 0):
         return None
-    buf = ctypes.create_string_buffer(n.value)
-    if not f(0, buf, ctypes.byref(n)):
+    size = n.value
+    buf = ctypes.create_string_buffer(size)
+    if not f(0, buf, ctypes.byref(n)) or n.value != size:
         return None
-    return parse_core_classes(buf.raw[:n.value], ctypes.sizeof(ctypes.c_void_p)) or None
+    return parse_core_classes(buf.raw[:size], ctypes.sizeof(ctypes.c_void_p)) or None
 
 
 Detected = namedtuple("Detected", "per_cpu source ok")    # ok False: an input could not be read (never a plan)
@@ -521,6 +529,8 @@ def caps_for(cores, det):
         if len({det.per_cpu[c] for c in cpus}) != 1:
             return None, det.source + ": hyperthread siblings differ"     # (unclear: the split of one class)
         caps.append(det.per_cpu[cpus[0]])
+    if caps and not any(c >= 1.0 for c in caps):    # (a CPU set of slow cores only, E + LP-E: the E-cores are no
+        return None, det.source + ": no fast core in the CPU set"   # fast class; dev's split, round 5 P3)
     return (caps if any(c < 1.0 for c in caps) else None), det.source
 
 
