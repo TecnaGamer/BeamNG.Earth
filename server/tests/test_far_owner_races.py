@@ -9,6 +9,7 @@ Seeded variants vary the order of independent events (which bypass asks, shield 
 WholeInvariant enumerates every ordered pair of the five writer families (build, re-render, renewal, restore, eviction
 delete) in both release orders; LeaseTable checks farowner O1-O4 directly."""
 import asyncio
+import dataclasses
 import itertools
 import os
 import random
@@ -493,7 +494,8 @@ class WholeInvariant(unittest.TestCase):
                     raise AssertionError("reslot gate not opened")
                 if h.reslot_fails:
                     raise OSError("disk full")
-                return earthd.Server._write_reslot(s, ck, info)
+                h._write(ck, wid)              # (the restamp's copy under a new name: a write of the slot)
+                return dataclasses.replace(info, material=s.matslots.take(ck))
             finally:
                 h._leave(ck, wid)
         s._write_reslot = reslot
@@ -588,6 +590,33 @@ class WholeInvariant(unittest.TestCase):
         asyncio.run(run())
         self.assertEqual(h.violations, [])
         return out["b_asked"]
+
+    def test_restamp_keeps_a_stale_mark_and_its_rerender(self):
+        """A record marked stale while its renewal restamps it (best photos, a region's correction, snow): the re-render
+        request passed over meanwhile (the slot busy) is asked again once the renewal's lease goes (adversarial pass)."""
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 1, 2)
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck])
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            info = self.cache(ck, tile)
+            req = s.renew_slot(ck, info, h.anchor, tile)
+            w = await h.entered_n("reslot", ck, 1)
+            info.stale = True
+            s.retex_request(ck)
+            await asyncio.sleep(0.01)
+            self.assertEqual(s.retex_busy, 0)           # (passed over: the renewal holds the slot)
+            h.open(w)
+            await asyncio.wait_for(req, WAIT_S)
+            await h.entered_n("build", ck, 1)           # the re-render, asked again
+            h.open_all()
+            await h.until(lambda: not s.far_owner and not s.retex_busy, "the slot idle")
+            self.assertFalse(s.tiles[ck].stale)
+        asyncio.run(run())
+        self.assertEqual(h.violations, [])
 
     def test_every_writer_pair_in_every_order(self):
         asked = {}

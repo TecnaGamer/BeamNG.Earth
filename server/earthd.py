@@ -8117,6 +8117,7 @@ class Server:
         cancelled."""
         ck = lease.ck
         work = loop.run_in_executor(self.tile_pool, self._write_reslot, ck, info)
+        requeue = False
         try:
             try:
                 renewed = await asyncio.shield(work)
@@ -8128,10 +8129,20 @@ class Server:
                 return await asyncio.shield(work)
             if not farowner.holds(self, lease):
                 return self.tiles.get(ck, renewed)
-            return matslotsmod.finish_renewal(self, ck, info, renewed)
+            out = matslotsmod.finish_renewal(self, ck, info, renewed)
+            if info.stale and not out.stale:
+                # marked stale during the restamp (a region's correction, best photos, snow) after the worker's copy
+                # read the flag: kept
+                out.stale, out.retex_repeat = True, info.retex_repeat
+            # a stale record's re-render request made while the renewal held the slot was passed over (busy): asked
+            # again once the lease is released, below
+            requeue = out.stale
+            return out
         finally:
             if work.done():
                 farowner.release(self, lease)
+                if requeue and getattr(self.tiles.get(ck), "stale", False):
+                    self.retex_request(ck)
             else:
                 work.add_done_callback(lambda f: (f.cancelled() or f.exception(), farowner.release(self, lease)))
 
