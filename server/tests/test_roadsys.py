@@ -1643,12 +1643,10 @@ class PinBoxTest(unittest.TestCase):
 
 
 class PinMissingTest(unittest.TestCase):
-    """(tq255 r3, Codex r252r2 finding 1) a knot with any non-finite input to its decision (today's height, the plans'
-    height z, hand, low, fade w, share) is a MISSING knot: no change, no weight, its place kept. Round 694 masked only
-    np.isfinite(dz): today = -inf gave z - today = +inf, min(., 0) = 0, so a finite dz carried h = -inf with a live
-    fade and share, and the native field's gate turned the nearest segment off: the same point moved 4.232 m with a
-    NaN today and 0 m with -inf. A missing knot's height is NaN, the native field's missing height (its neighbour's):
-    694 gave it z, and on a dig (z 5 m under today) that gated its two segments down to a fifth of their fade."""
+    """(tq259, Codex r252r2 finding 1 / r252r3) ONE rule for a pin knot: a knot with any non-finite input (today's
+    height, the plans' height z, hand, low, fade w, share, or the dz they make) is MISSING: every value of it
+    roadsys.MISSING_MARK, and the native field takes its two segments out of its member and nothing else (no fill from a
+    neighbour: round 3's fill read a knot the query might not have clipped in, 1.25 m vs 0 m by the box)."""
 
     K = 80                              # (the bad knot: 200 m along a 400 m line dug 5 m all along)
     _setup = PinBoxTest._setup
@@ -1685,25 +1683,43 @@ class PinMissingTest(unittest.TestCase):
         pins = roadsys.pins_near(float(la0[0]), float(lo0[0]), float(la1[0]), float(lo1[0]), 80.0, None, today)
         self.assertEqual(len(pins), 1)
         blob = b"".join(np.asarray(v, np.float64).tobytes() for v in pins[0])
-        return self._field(frame, pe, pn, (e0 - 5.0, yk - 5.0, e0 + 5.0, yk + 5.0)), blob
+        return self._field(frame, pe, pn, (e0 - 5.0, yk - 5.0, e0 + 5.0, yk + 5.0)), blob, pins[0]
 
     def test_every_non_finite_input_is_a_missing_knot(self):
-        ref, rblob = self._run()                        # (today NaN at the knot: a missing knot)
+        import roadsys
+        ref, rblob, pin = self._run()                   # (today NaN at the knot: a missing knot)
         self.assertTrue(np.isfinite(ref).all(), ref)
-        self.assertLess(ref[1], -1.0, ref)              # (the adjacent segments still dig: half their fade)
-        self.assertLess(ref[2], -1.0, ref)
+        # (beside the missing knot and in its two segments: the next segments' full dig (their foot at the knot
+        # before or after, within the half width), never a notch toward 0)
+        self.assertEqual(ref[0], -5.0, ref)
+        self.assertEqual(ref[1], -5.0, ref)
+        self.assertEqual(ref[2], -5.0, ref)
         self.assertAlmostEqual(ref[3], -5.0, places=3)
+        # (the missing knot's every value is the one mark, its taper too: never read; its neighbours' finite)
+        kk = int(np.flatnonzero(np.isnan(pin[2]))[0])
+        mark = np.float64(roadsys.MISSING_MARK).tobytes()
+        for c in (2, 3, 5, 6, 7):
+            self.assertEqual(np.asarray(pin[c], np.float64)[kk].tobytes(), mark, c)
+            self.assertEqual(int(np.isnan(np.asarray(pin[c], np.float64)).sum()), 1, c)
         for name in ("today", "z", "hand", "low", "w", "share"):
             for bad in (np.nan, np.inf, -np.inf):
                 with self.subTest(name=name, bad=bad):
-                    got, blob = self._run(name, bad)
+                    got, blob, _ = self._run(name, bad)
                     self.assertEqual(blob, rblob)
                     self.assertEqual(got.tobytes(), ref.tobytes(), (name, bad, got, ref))
+        # (finite operands whose dz overflows (Codex r252r3: NaN dz then raised 'bad qtaper'): the same missing knot)
+        for name, bad in (("hand", -1e308), ("low", 1e308)):
+            with self.subTest(name=name, bad=bad):
+                got, blob, _ = self._run(name, bad)
+                self.assertEqual(blob, rblob)
+                self.assertEqual(got.tobytes(), ref.tobytes())
 
-
-    def test_a_line_is_a_member_by_its_finite_knots(self):
-        """A line that digs nowhere (hand 1) beside a dug one is no member; one knot's +inf low or -inf hand (which
-        made (1 - hand) low w = +inf > 0) is a missing knot, not a dig: still no member, the field as without it."""
+    def test_membership_is_one_rule_for_every_missing_input(self):
+        """(tq259, Codex r252r3 P2) A line B whose only knot that could dig is K, beside a dug line A: B is a member
+        (its zero change holds its ground against A's dig) whichever input of K is missing: today's height (never read
+        along the whole line, so it cannot rule B out) and so no other unknown input may (roadsys.could_dig); a known
+        factor still rules a knot out (hand 1, low 0). Round 3: missing hand dropped B, missing today kept it (Codex:
+        1.61 vs 4.98 m)."""
         import grading
         import roadsys
         e0, n0, nk = 100.0, 100.0, 161
@@ -1711,43 +1727,261 @@ class PinMissingTest(unittest.TestCase):
         frame, _, _ = self._setup([(np.full(nk, e0), n, np.full(nk, 2.0)), (np.full(nk, e0 + 6.0), n, np.full(nk, 7.0))])
         fid = roadsys.region(40.0, -74.0)[0]
         a, b = roadsys._square_pins(fid, frame, (0, 0), None, None)
-        today = lambda la, lo: np.full(len(la), 7.0)
+        bk = (float(b[1][self.K]), float(b[2][self.K]))
+        state = {"tv": 7.0}
+        today = lambda la, lo: np.array([state["tv"] if (x, y) == bk else 7.0 for x, y in zip(la, lo)], np.float64)
         patch = mock.patch.object(grading, "PROFILE_PINS",
                                   lambda pl, x0, y0, x1, y1, pad: roadsys.pins_near(x0, y0, x1, y1, pad, None, today))
         patch.start()
         self.addCleanup(patch.stop)
         yk = n0 + 2.5 * self.K
-        # (10 m along from the bad knot: there a member's zero change at full weight would hold its ground)
+        # (10 m along from K: there a member's zero change at full weight holds its ground)
         pe, pn = np.array([e0 + 6.0, e0 + 4.5, e0 + 3.0]), np.full(3, yk + 10.0)
 
-        def field(lines):
+        def field(lines, tv=7.0):
+            state["tv"] = tv
             roadsys._square_pins = lambda f, fr, q, cell_fn, ground_ll: list(lines) if (f, tuple(q)) == (fid, (0, 0)) else []
             return self._field(frame, pe, pn, (e0 - 5.0, yk - 5.0, e0 + 10.0, yk + 15.0))
+
+        def at(ln, col, v):
+            ln = list(ln)
+            ln[col] = np.array(ln[col], np.float64)
+            ln[col][self.K] = v
+            return tuple(ln)
         alone = field([a])
-        held = b[:7] + (np.where(np.arange(nk) == self.K, 0.0, 1.0), b[8])      # (one finite knot can dig: a member)
-        self.assertGreater(float(field([a, held])[0]), float(alone[0]) + 1.0)
-        nodig = b[:7] + (np.ones(nk), b[8])               # (hand 1: digs nowhere)
-        self.assertEqual(field([a, nodig]).tobytes(), alone.tobytes())
-        for col, bad in ((7, -np.inf), (8, np.inf), (7, np.nan), (8, np.nan)):
-            with self.subTest(col=col, bad=bad):
-                ln = list(nodig)
-                ln[col] = np.array(ln[col], np.float64)
-                ln[col][self.K] = bad
-                self.assertEqual(field([a, tuple(ln)]).tobytes(), alone.tobytes(), (col, bad))
+        hand1 = b[:7] + (np.ones(nk), b[8])               # (hand 1: no knot can dig: no member)
+        self.assertEqual(field([a, hand1]).tobytes(), alone.tobytes())
+        onlyk = at(hand1, 7, 0.0)                          # (K alone could dig: a member, its ground held)
+        held = field([a, onlyk], tv=np.nan)               # (the reference: K's today missing)
+        self.assertGreater(float(held[0]), float(alone[0]) + 1.0, (held, alone))
+        self.assertEqual(field([a, onlyk]).tobytes(), held.tobytes())     # (K holds 0 dz itself: the same field)
+        cols = {"z": 3, "share": 6, "w": 5, "hand": 7, "low": 8}
+        for name, col in cols.items():
+            for bad in (np.nan, np.inf, -np.inf):
+                with self.subTest(name=name, bad=bad):
+                    self.assertEqual(field([a, at(onlyk, col, bad)]).tobytes(), held.tobytes(), (name, bad))
+        # (a known factor rules K out: missing today, z or share at a hand-1 knot is no member; a missing low at it
+        # neither (1 - hand = 0 is known); a missing hand at it is unknown: a member, as K with hand 0)
+        for name, col in (("today", None), ("z", 3), ("share", 6), ("low", 8), ("w", 5)):
+            with self.subTest(ruled_out=name):
+                got = field([a, hand1], tv=np.nan) if col is None else field([a, at(hand1, col, np.nan)])
+                self.assertEqual(got.tobytes(), alone.tobytes(), name)
+        self.assertEqual(field([a, at(hand1, 7, np.nan)]).tobytes(), held.tobytes())
+        self.assertEqual(roadsys.could_dig([0.0, 1.0, 0.2, np.nan, np.nan, np.inf], [1.0, 1.0, 0.0, 1.0, 0.0, 1.0],
+                                           [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]).tolist(),
+                         [True, False, False, True, False, True])     # (+inf hand: unknown, as NaN)
+
+    def test_a_point_changes_alike_in_every_box_whatever_is_missing(self):
+        """(tq259, Codex r252r3 P1) The same points asked through different boxes take bit-identical changes with runs of
+        missing knots anywhere (today or z missing, runs of 1 to 60 knots: longer than a small box's clip, a straight line
+        and a U whose legs leave and re-enter the box; today's height steps 5 m every 20 knots, so the heights before and
+        after a run differ): a missing knot's segments are out, nothing of it is read, so nothing depends on which knots
+        a box clipped in. Codex's case: a run of missing heights, the point at the first segment back to valid ground,
+        cut 1.25 m in a small box and 0 m in a larger one (round 3's fill took the height before the run)."""
+        import roadsys
+        e0, n0 = 100.0, 100.0
+        rng = np.random.default_rng(259)
+        up = n0 + 2.5 * np.arange(121)
+        shapes = {
+            "straight": (np.full(161, e0), n0 + 2.5 * np.arange(161)),
+            "u": (np.concatenate([np.full(121, e0), e0 + 2.5 * np.arange(1, 12), np.full(121, e0 + 30.0)]),
+                  np.concatenate([up, np.full(11, up[-1]), up[::-1]])),
+        }
+        checked = 0
+        for name, (e, n) in shapes.items():
+            nk = len(e)
+            for trial in range(4):
+                miss_t = np.zeros(nk, bool)
+                miss_z = np.zeros(nk, bool)
+                for _ in range(3):
+                    s0 = int(rng.integers(2, nk - 30))
+                    (miss_t if rng.random() < 0.6 else miss_z)[s0:s0 + int(rng.integers(1, 61))] = True
+                miss_t[-2:] = miss_z[-2:] = False
+                tv = 7.0 + 5.0 * ((np.arange(nk) // 20) % 2)
+                z = np.where(miss_z, np.nan, np.where(np.arange(nk) % 40 < 25, tv - 5.0, tv))
+                frame, _, _ = self._setup([(e, n, z)])
+                fid = roadsys.region(40.0, -74.0)[0]
+                ln = roadsys._square_pins(fid, frame, (0, 0), None, None)[0]
+                hts = {(float(x), float(y)): (np.nan if m else float(h)) for x, y, m, h in zip(ln[1], ln[2], miss_t, tv)}
+                import grading
+                today = lambda la, lo, hts=hts: np.array([hts.get((x, y), 7.0) for x, y in zip(la, lo)])
+                with mock.patch.object(grading, "PROFILE_PINS",
+                                       lambda pl, a, b, c, d, pad, t=today: roadsys.pins_near(a, b, c, d, pad, None, t)):
+                    # (points at the first and last knots of each missing run and the segments next to them)
+                    ks = np.flatnonzero(miss_t | miss_z)
+                    edge = np.unique(np.concatenate([ks[np.r_[True, np.diff(ks) > 1]] - 1, ks[np.r_[np.diff(ks) > 1, True]] + 1]))
+                    edge = edge[(edge > 0) & (edge < nk - 1)]
+                    pe = np.concatenate([e[edge] + 1.0, (e[edge] + e[edge - 1]) / 2 + 1.0, (e[edge] + e[edge + 1]) / 2 - 1.0])
+                    pn = np.concatenate([n[edge], (n[edge] + n[edge - 1]) / 2, (n[edge] + n[edge + 1]) / 2])
+                    ref = None
+                    for v in range(len(pe)):
+                        boxes = [(pe[v] - 3.0, pn[v] - 3.0, pe[v] + 3.0, pn[v] + 3.0),
+                                 (pe[v] - 40.0, pn[v] - 2.0, pe[v] + 2.0, pn[v] + 70.0),
+                                 (e0 - 60.0, n0 - 60.0, e0 + 90.0, n0 + 460.0)]
+                        got = [self._field(frame, pe[v:v + 1], pn[v:v + 1], bx) for bx in boxes]
+                        for g in got[1:]:
+                            self.assertEqual(g.tobytes(), got[0].tobytes(), (name, trial, v, got))
+                        checked += 1
+                    # (and all the points in one small box round each: the same bits as each asked alone, largest box)
+                    whole = self._field(frame, pe, pn, (e0 - 60.0, n0 - 60.0, e0 + 90.0, n0 + 460.0))
+                    self.assertTrue(np.isfinite(whole).all())
+        self.assertGreater(checked, 50)
+
+
+class PinProducersTest(unittest.TestCase):
+    """(tq259, Codex r252r3 P2) Every producer of pins marks a missing knot the same way and keeps the rest: a station
+    without a blended height (roadsys_blend NaN) stays in its line (round 3 split the line there into two members), a
+    kept ramp's knot without today's height is a missing knot in the ramp (round 3 dropped the whole ramp)."""
+
+    def test_a_station_without_a_blended_height_is_a_missing_knot_like_a_missing_today(self):
+        import grading
+        import roadsys
+        e0, n0, nk, K = 100.0, 100.0, 161, 80
+        fid, frame = roadsys.region(40.0, -74.0)
+        n = n0 + 2.5 * np.arange(nk)
+        pts = np.ascontiguousarray(np.stack([np.full(nk, e0), n], axis=1))
+        tans = np.ascontiguousarray(np.tile([0.0, 1.0], (nk, 1)))
+        one = np.ones(nk)
+
+        class Sq:
+            def pins(self):
+                return [("w1", pts, tans, one, one, 4.0, np.zeros(nk), one)]
+
+            def info(self):
+                return (0, 0, 0)
+        state = {"blend": np.full(nk, 2.0), "tv": 7.0}
+        la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
+        tk = float(np.asarray(la)[K])
+        today = lambda a, b: np.where(np.asarray(a) == tk, state["tv"], 7.0)
+        sq = (int(e0 // roadsys.SQUARE_M), int(n0 // roadsys.SQUARE_M))
+        for p in (mock.patch.object(roadsys, "square", lambda f, fr, q, c, g: Sq()),
+                  mock.patch.object(roadsys, "TUNNELS", False), mock.patch.object(roadsys, "KEEP_ON", False),
+                  mock.patch.object(roadsys, "HEIGHTS", True),
+                  mock.patch.object(fast._ef, "roadsys_blend", lambda nb, p_, t_, f_, d_: state["blend"].copy()),
+                  mock.patch.object(grading, "PROFILE_PINS",
+                                    lambda pl, a, b, c, d, pad: roadsys.pins_near(a, b, c, d, pad, None, today))):
+            p.start()
+            self.addCleanup(p.stop)
+
+        def run(blend, tv):
+            state["blend"], state["tv"] = blend, tv
+            roadsys._pins.clear()
+            lines = roadsys._square_pins(fid, frame, sq, None, None)
+            pe, pn = np.full(3, e0 + 1.0), n0 + 2.5 * K + np.array([0.0, 1.25, -1.25])
+            f = PinBoxTest._field(self, frame, pe, pn, (e0 - 5.0, pn[0] - 5.0, e0 + 5.0, pn[0] + 5.0))
+            return len(lines), f
+        self.addCleanup(roadsys._pins.clear)
+        nl, ref = run(np.full(nk, 2.0), np.nan)
+        bz = np.full(nk, 2.0)
+        bz[K] = np.nan
+        nl2, got = run(bz, 7.0)
+        self.assertEqual((nl, nl2), (1, 1))             # (one line: not split at the missing station)
+        self.assertEqual(got.tobytes(), ref.tobytes(), (got, ref))
+        self.assertEqual(ref.tolist(), [-5.0, -5.0, -5.0])
+
+    def test_a_kept_ramp_keeps_its_other_knots(self):
+        import roadsys
+        nk = 21
+        ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
+        arc = np.ascontiguousarray(2.5 * np.arange(nk))
+        found = [(ll, arc, 2.0, 50.0, 4.0)]
+        bad = float(ll[7, 0])
+        today = lambda a, b: np.where(np.asarray(a) == bad, np.nan, 7.0)
+        with mock.patch.object(roadsys, "_kept_near", lambda *a: found):
+            got = roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, today)
+            ok = roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, lambda a, b: np.full(len(a), 7.0))
+        self.assertEqual(len(got), 1)
+        mark = np.float64(roadsys.MISSING_MARK).tobytes()
+        for c in (2, 3, 5, 6):
+            self.assertEqual(np.asarray(got[0][c])[7].tobytes(), mark, c)
+            self.assertEqual(np.delete(np.asarray(got[0][c]), 7).tobytes(), np.delete(np.asarray(ok[0][c]), 7).tobytes(), c)
+        with mock.patch.object(roadsys, "_kept_near", lambda *a: found):
+            self.assertEqual(roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, lambda a, b: np.full(len(a), np.nan)), [])
+
+
+def _ref_pin_field(pxy, pz, qxy, qoff, cols, half, prm, qtaper=None, drop=()):
+    """(tq259) A plain-Python earthfast pins.rs field_core (the same IEEE operations in the same order, sqrt correctly
+    rounded in both): the missing-knot reference, knots in drop taking their two segments out explicitly."""
+    import math
+
+    def smooth(f):
+        f = min(max(f, 0.0), 1.0)
+        return f * f * (3.0 - 2.0 * f)
+
+    def c01(v):
+        return min(max(v, 0.0), 1.0)
+    taper0, g0, g1 = prm[0], prm[1], prm[2]
+    out = []
+    for v in range(len(pxy)):
+        px, py = float(pxy[v][0]), float(pxy[v][1])
+        sw2 = swdz = wmax = 0.0
+        for i in range(len(half)):
+            ks = list(range(qoff[i], qoff[i + 1]))
+            ok = [k not in drop for k in ks]
+            own = qtaper is not None
+            tmax = max([0.0] + [float(qtaper[k]) for k, o in zip(ks, ok) if o]) if own else 0.0
+            xs = [float(qxy[k][0]) for k, o in zip(ks, ok) if o]
+            ys = [float(qxy[k][1]) for k, o in zip(ks, ok) if o]
+            reach = half[i] + (tmax if own else taper0)
+            if not xs or px < min(xs) - reach or px > max(xs) + reach or py < min(ys) - reach or py > max(ys) + reach:
+                continue
+            best, bdz, bh, bw, bs, bt = math.inf, 0.0, 0.0, 0.0, 0.0, taper0
+            for j in range(len(ks) - 1):
+                if not (ok[j] and ok[j + 1]):
+                    continue
+                a, b = ks[j], ks[j + 1]
+                s0x, s0y, s1x, s1y = float(qxy[a][0]), float(qxy[a][1]), float(qxy[b][0]), float(qxy[b][1])
+                ex, ey = s1x - s0x, s1y - s0y
+                l2 = ex * ex + ey * ey
+                t = min(max(((px - s0x) * ex + (py - s0y) * ey) / l2, 0.0), 1.0) if l2 > 1e-12 else 0.0
+                fx, fy = s0x + t * ex - px, s0y + t * ey - py
+                d = math.sqrt(fx * fx + fy * fy)
+                if d < best:
+                    best = d
+                    col = {c: (float(cols[c][a]), float(cols[c][b])) for c in ("dz", "h", "w", "s")}
+                    bdz = col["dz"][0] + t * (col["dz"][1] - col["dz"][0])
+                    bh = col["h"][0] + t * (col["h"][1] - col["h"][0])
+                    bw = col["w"][0] + t * (col["w"][1] - col["w"][0])
+                    bs = col["s"][0] + t * (col["s"][1] - col["s"][0])
+                    if own:
+                        bt = float(qtaper[a]) + t * (float(qtaper[b]) - float(qtaper[a]))
+            tp, rch = (bt, half[i] + bt) if own else (taper0, reach)
+            if not best < rch:
+                continue
+            wl = 1.0 if best <= half[i] else smooth(1.0 - (best - half[i]) / tp)
+            residual = float(pz[v]) + (prm[3] if len(prm) == 4 else 0.0) - bh
+            if len(prm) == 4:
+                cr = 0.08 * best
+                cl = -cr if residual < -cr else cr if residual > cr else residual
+                bdz += cl - residual
+            dh = abs(residual)
+            wg = 1.0 if dh <= g0 else smooth(1.0 - (dh - g0) / (g1 - g0))
+            w = wl * wg * c01(bw)
+            if w > 0.0:
+                wa = smooth(1.0 - best / rch) * wg * c01(bw) * c01(bs)
+                w2 = wa * wa
+                w8 = (w2 * w2) * (w2 * w2)
+                w8 = (w8 * w8) * (w8 * w8)
+                sw2 += w8
+                swdz += w8 * bdz
+                if w > wmax:
+                    wmax = w
+        out.append(swdz / sw2 * wmax if sw2 > 0.0 else 0.0)
+    return np.array(out, np.float64)
 
 
 class NativePinMissingTest(unittest.TestCase):
-    """(tq255 r3) earthfast.profile_pin_field: a knot with a non-finite dz, height today, fade or share is a missing
-    knot (no change, no weight, its place kept, its height its nearest finite neighbour's along the member: the one
-    before, else after), whichever caller built the pins; a point with a non-finite graded height takes no change.
-    Finite inputs: the same bits as before (PinBoxTest, the module's own tests)."""
+    """(tq259) earthfast.profile_pin_field: a knot with a non-finite x, y, dz, height today, fade, share or own taper is
+    MISSING: its two segments are out of its member, nothing else changes (_ref_pin_field with the knot dropped, bit
+    for bit), whichever caller built the pins; a point with a non-finite graded height takes no change; configuration
+    that is not finite raises. Finite inputs: the reference's bits too (and PinBoxTest, the module's own tests)."""
 
     def setUp(self):
         if getattr(fast._ef, "VERSION", 0) < 694:
             self.skipTest("earthfast 694")
         self.pxy = np.array([[50.0, 1.0], [51.25, 1.0], [48.75, 1.0], [50.0, 8.0], [10.0, 0.5], [90.0, 6.0],
-                             [1.0, 1.0], [99.0, 1.0]])
-        self.pz = np.full(len(self.pxy), 10.0)
+                             [1.0, 1.0], [99.0, 1.0], [26.0, 2.0], [74.0, -3.0], [37.0, 4.5]])
+        self.pz = np.array([10.0, 10.2, 9.8, 10.0, 11.5, 10.0, 10.0, 10.0, 10.4, 9.0, 10.0])
         # (two members: one along y = 0 with 5 knots, a second along y = 6 with 3)
         self.qxy = np.array([[0.0, 0.0], [25.0, 0.0], [50.0, 0.0], [75.0, 0.0], [100.0, 0.0],
                              [0.0, 6.0], [50.0, 6.0], [100.0, 6.0]])
@@ -1756,42 +1990,68 @@ class NativePinMissingTest(unittest.TestCase):
                      "h": np.array([10.0, 10.5, 10.0, 9.5, 10.0, 10.0, 10.0, 10.0]),
                      "w": np.array([1.0, 1.0, 1.0, 0.8, 0.5, 1.0, 1.0, 1.0]),
                      "s": np.array([1.0, 1.0, 0.9, 0.8, 0.7, 1.0, 1.0, 1.0])}
+        self.tp = np.array([12.0, 20.0, 30.0, 20.0, 12.0, 12.0, 62.5, 12.0])
 
-    def _field(self, cols, pz=None, robust=False, qtaper=None, qxy=None, qoff=None, half=(4.0, 4.0)):
+    def _prm(self, robust):
+        return [12.0, 1.0, 3.0] + ([0.0] if robust else [])
+
+    def _field(self, cols, pz=None, robust=False, qtaper=None, qxy=None, qoff=None, half=(4.0, 4.0), prm=None):
         kw = {} if qtaper is None else {"qtaper": np.ascontiguousarray(qtaper, np.float64)}
-        prm = [12.0, 1.0, 3.0] + ([0.0] if robust else [])
         return np.asarray(fast._ef.profile_pin_field(
             np.ascontiguousarray(self.pxy), np.ascontiguousarray(self.pz if pz is None else pz),
             np.ascontiguousarray(self.qxy if qxy is None else qxy), self.qoff if qoff is None else qoff,
-            *(np.ascontiguousarray(cols[c], np.float64) for c in ("dz", "h", "w", "s")), list(half), prm, **kw),
-            np.float64)
+            *(np.ascontiguousarray(cols[c], np.float64) for c in ("dz", "h", "w", "s")), list(half),
+            self._prm(robust) if prm is None else prm, **kw), np.float64)
 
-    def test_a_non_finite_knot_input_is_a_missing_knot(self):
-        tp = np.array([12.0, 20.0, 30.0, 20.0, 12.0, 12.0, 12.0, 12.0])
-        for k in (0, 2, 4, 6):                           # (first, middle, last of a member; another member's middle)
-            fill = k + 1 if k == 0 else k - 1
-            miss = {c: v.copy() for c, v in self.cols.items()}
-            miss["dz"][k], miss["w"][k], miss["s"][k], miss["h"][k] = 0.0, 0.0, 0.0, self.cols["h"][fill]
+    def _ref(self, robust=False, qtaper=None, drop=()):
+        return _ref_pin_field(self.pxy, self.pz, self.qxy, self.qoff, self.cols, [4.0, 4.0], self._prm(robust),
+                              qtaper, set(drop))
+
+    def test_finite_inputs_are_the_references_bits(self):
+        for robust in (False, True):
+            for qtaper in (None, self.tp):
+                got = self._field(self.cols, robust=robust, qtaper=qtaper)
+                ref = self._ref(robust, qtaper)
+                self.assertEqual(got.tobytes(), ref.tobytes(), (robust, qtaper is not None, got, ref))
+                self.assertTrue((got != 0.0).sum() >= 6, got)
+
+    def test_a_non_finite_knot_input_takes_its_segments_out(self):
+        for k in range(8):                               # (every knot: ends and middles of both members)
             for robust in (False, True):
-                for qtaper in (None, tp):
-                    ref = self._field(miss, robust=robust, qtaper=qtaper)
+                for qtaper in (None, self.tp):
+                    ref = self._ref(robust, qtaper, drop=(k,))
                     self.assertTrue(np.isfinite(ref).all())
-                    for c in ("dz", "h", "w", "s"):
+                    for c in ("x", "y", "dz", "h", "w", "s") + (("tp",) if qtaper is not None else ()):
                         for bad in (np.nan, np.inf, -np.inf):
                             with self.subTest(k=k, c=c, bad=bad, robust=robust, tp=qtaper is not None):
                                 cols = {cc: v.copy() for cc, v in self.cols.items()}
-                                cols[c][k] = bad
-                                got = self._field(cols, robust=robust, qtaper=qtaper)
+                                qxy, tp = self.qxy.copy(), None if qtaper is None else qtaper.copy()
+                                if c in ("x", "y"):
+                                    qxy[k, "xy".index(c)] = bad
+                                elif c == "tp":
+                                    tp[k] = bad
+                                else:
+                                    cols[c][k] = bad
+                                got = self._field(cols, robust=robust, qtaper=tp, qxy=qxy)
                                 self.assertEqual(got.tobytes(), ref.tobytes(), (got, ref))
 
-    def test_two_missing_knots_in_a_row_take_the_height_before(self):
-        miss = {c: v.copy() for c, v in self.cols.items()}
-        for k in (2, 3):
-            miss["dz"][k], miss["w"][k], miss["s"][k], miss["h"][k] = 0.0, 0.0, 0.0, self.cols["h"][1]
-        ref = self._field(miss)
+    def test_the_missing_knots_taper_is_never_read(self):
+        """(Codex r252r3 P2: round 3 kept the supplied taper at a missing knot: 62.5 m vs 12 m moved a point 0.421 m)"""
+        cols = {c: v.copy() for c, v in self.cols.items()}
+        cols["h"][2] = np.nan
+        outs = set()
+        for t in (12.0, 30.0, 62.5, np.inf, np.nan):
+            tp = self.tp.copy()
+            tp[2] = t
+            outs.add(self._field(cols, qtaper=tp).tobytes())
+        self.assertEqual(len(outs), 1)
+
+    def test_runs_of_missing_knots(self):
         cols = {c: v.copy() for c, v in self.cols.items()}
         cols["h"][2], cols["dz"][3] = -np.inf, np.nan
-        self.assertEqual(self._field(cols).tobytes(), ref.tobytes())
+        self.assertEqual(self._field(cols).tobytes(), self._ref(drop=(2, 3)).tobytes())
+        cols["w"][1] = np.nan
+        self.assertEqual(self._field(cols).tobytes(), self._ref(drop=(1, 2, 3)).tobytes())
 
     def test_a_member_with_every_knot_missing_is_none(self):
         cols = {c: v.copy() for c, v in self.cols.items()}
@@ -1810,6 +2070,22 @@ class NativePinMissingTest(unittest.TestCase):
                 got = self._field(self.cols, pz=pz, robust=robust)
                 self.assertEqual(got[1], 0.0, (bad, got))
                 self.assertEqual(np.delete(got, 1).tobytes(), np.delete(base, 1).tobytes())
+
+    def test_configuration_that_is_not_finite_raises(self):
+        """(Codex r252r3 P3: a +inf taper, gate or half width silently extended every cut)"""
+        for prm in ([np.inf, 1.0, 3.0], [12.0, 1.0, np.inf], [12.0, -np.inf, 3.0], [np.nan, 1.0, 3.0],
+                    [12.0, 1.0, 3.0, np.nan], [12.0, 1.0, 3.0, np.inf], [0.0, 1.0, 3.0], [12.0, 3.0, 3.0]):
+            with self.subTest(prm=prm), self.assertRaises(ValueError):
+                self._field(self.cols, prm=prm)
+        for half in ((np.inf, 4.0), (4.0, np.nan), (-1.0, 4.0)):
+            with self.subTest(half=half), self.assertRaises(ValueError):
+                self._field(self.cols, half=half)
+        for t in (0.0, -5.0):
+            tp = self.tp.copy()
+            tp[3] = t
+            with self.subTest(tp=t), self.assertRaises(ValueError):
+                self._field(self.cols, qtaper=tp)
+
 
 class PinTaperVersionTest(unittest.TestCase):
     """(694, Codex r252r P2) a dig pin's own taper (qtaper) needs a native module that has it: an R1-only build claimed

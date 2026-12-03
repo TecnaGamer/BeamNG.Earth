@@ -20,8 +20,11 @@
 //! (690, tq252 R2) A member may carry its own taper per knot (qtaper: a dig's at most 8 % across, roadsys.dig_taper),
 //! linear between its knots at the foot like dz, for both its distance weight and its share's reach; without it every
 //! member takes params' taper (the same bits as before).
-//! (tq255 r3) A knot with a non-finite dz, height today, fade or share is missing (mend): no change, no weight, its
-//! place kept, its height its nearest finite knot's; a point with a non-finite graded height takes no change.
+//! (tq259) A knot with a non-finite x/y, dz, height today, fade, share or own taper is MISSING: its two segments are
+//! not part of its member (a segment's change is its own two knots' alone: no fill from another knot, so the field is a
+//! function of the line, never of which of its knots a query clipped in); the member stays one member, its nearest
+//! segment among the rest. A point with a non-finite graded height takes no change. Configuration that is not finite
+//! (params, a half width) or a finite taper <= 0 raises ValueError.
 //! Pure, basic IEEE operations and sqrt only (no FMA, no libm), fixed loop order: the same on every platform.
 use numpy::{PyReadonlyArray1, PyReadonlyArray2};
 use pyo3::exceptions::PyValueError;
@@ -36,7 +39,8 @@ pub struct Pin {
     pub w: Vec<f64>,
     pub sh: Vec<f64>,       // (its share along it: 1 at its abutment, less away from it, 523)
     pub tp: Vec<f64>,       // (690: its taper per knot; empty: params' taper)
-    pub tmax: f64,          // (the largest of tp; 0 when empty)
+    pub tmax: f64,          // (the largest of tp over its present knots; 0 when empty)
+    pub ok: Vec<bool>,      // (tq259: a knot present: every input finite; a segment counts only with both ends present)
     pub half: f64,
     pub lo: [f64; 2],
     pub hi: [f64; 2],
@@ -46,45 +50,35 @@ pub fn pin(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f6
     pin_t(xy, dz, h, w, sh, Vec::new(), half)
 }
 
-/// (tq255 r3, Codex r252r2) The one rule for a knot's inputs: a knot whose dz, height today, fade or share is not
-/// finite is MISSING: no change, no weight (dz, w, sh 0), its place kept, its height its nearest finite knot's along the
-/// member (the one before, else the one after; a member with none: 0, every knot weightless, so no member at all).
-/// Before, the knot's raw values went into the foot's interpolation: a NaN or infinite height made the gate's
-/// residual NaN or infinite, so the knot's two segments, the member's nearest, gave nothing (one -inf today moved a point
-/// 4.232 m less than a NaN one did), a NaN dz with a finite height made the change NaN, a NaN share raised wmax with no
-/// share of the mean. With every input finite: untouched (the same bits).
-fn mend(dz: &mut [f64], h: &mut [f64], w: &mut [f64], sh: &mut [f64]) {
-    let m = dz.len();
-    let ok: Vec<bool> = (0..m).map(|k| dz[k].is_finite() && h[k].is_finite() && w[k].is_finite() && sh[k].is_finite()).collect();
-    let mut last = match ok.iter().position(|&o| o) {
-        Some(f) => h[f],
-        None => 0.0,
-    };
-    for k in 0..m {
-        if ok[k] {
-            last = h[k];
-        } else {
-            dz[k] = 0.0;
-            h[k] = last;
-            w[k] = 0.0;
-            sh[k] = 0.0;
-        }
-    }
+/// (tq259, Codex r252r3) The one rule for a knot's inputs: a knot whose x/y, dz, height today, fade, share or own taper
+/// (when the member has one) is not finite is MISSING; its two segments are skipped by field_core. Round 3 (tq255) gave
+/// it its nearest finite knot's height instead: that knot could lie outside the part of the line a query clipped in, so
+/// the same point's change depended on the box (Codex: 1.25 m vs 0 m), and its own taper still steered its segments.
+/// With every input finite: every knot present, the same bits as before.
+pub fn present(xy: &[[f64; 2]], dz: &[f64], h: &[f64], w: &[f64], sh: &[f64], tp: &[f64]) -> Vec<bool> {
+    (0..xy.len()).map(|k| {
+        xy[k][0].is_finite() && xy[k][1].is_finite() && dz[k].is_finite() && h[k].is_finite() && w[k].is_finite()
+            && sh[k].is_finite() && (tp.is_empty() || tp[k].is_finite())
+    }).collect()
 }
 
 /// (690) A member with its own taper per knot (tp: as many as its knots, each > 0).
-pub fn pin_t(xy: Vec<[f64; 2]>, mut dz: Vec<f64>, mut h: Vec<f64>, mut w: Vec<f64>, mut sh: Vec<f64>, tp: Vec<f64>,
+pub fn pin_t(xy: Vec<[f64; 2]>, dz: Vec<f64>, h: Vec<f64>, w: Vec<f64>, sh: Vec<f64>, tp: Vec<f64>,
              half: f64) -> Pin {
-    mend(&mut dz, &mut h, &mut w, &mut sh);
+    let ok = present(&xy, &dz, &h, &w, &sh, &tp);
     let mut tmax = 0.0f64;
-    for &t in &tp {
-        if t > tmax {
+    for (k, &t) in tp.iter().enumerate() {
+        if ok[k] && t > tmax {
             tmax = t;
         }
     }
+    // (the box of its present knots: every segment that counts lies in it)
     let mut lo = [f64::INFINITY; 2];
     let mut hi = [f64::NEG_INFINITY; 2];
-    for p in &xy {
+    for (k, p) in xy.iter().enumerate() {
+        if !ok[k] {
+            continue;
+        }
         for d in 0..2 {
             if p[d] < lo[d] {
                 lo[d] = p[d];
@@ -94,7 +88,7 @@ pub fn pin_t(xy: Vec<[f64; 2]>, mut dz: Vec<f64>, mut h: Vec<f64>, mut w: Vec<f6
             }
         }
     }
-    Pin { xy, dz, h, w, sh, tp, tmax, half, lo, hi }
+    Pin { xy, dz, h, w, sh, tp, tmax, ok, half, lo, hi }
 }
 
 fn smooth(f: f64) -> f64 {
@@ -117,6 +111,9 @@ pub fn field_core(pts: &[[f64; 2]], z: &[f64], pins: &[Pin], prm: &[f64]) -> Vec
             let m = q.xy.len();
             let (mut best, mut bdz, mut bh, mut bw, mut bs, mut bt) = (f64::INFINITY, 0.0f64, 0.0f64, 0.0f64, 0.0f64, taper);
             for j in 0..m.saturating_sub(1) {
+                if !(q.ok[j] && q.ok[j + 1]) {
+                    continue;           // (tq259: a segment with a missing end is not part of the member)
+                }
                 let (s0, s1) = (q.xy[j], q.xy[j + 1]);
                 let (ex, ey) = (s1[0] - s0[0], s1[1] - s0[1]);
                 let l2 = ex * ex + ey * ey;
@@ -199,14 +196,22 @@ pub fn profile_pin_field<'py>(py: Python<'py>, pxy: PyReadonlyArray2<'py, f64>, 
     if pxy.ncols() != 2 || qxy.ncols() != 2 || pz.len() != pxy.nrows() || !check_off(&qoff, qxy.nrows())
         || qhalf.len() + 1 != qoff.len() || qdz.len() != qxy.nrows() || qh.len() != qxy.nrows() || qw.len() != qxy.nrows()
         || qs.len() != qxy.nrows()
-        || !(PIN_PARAMS..=PIN_PARAMS + 1).contains(&params.len()) || !(params[0] > 0.0) || !(params[2] > params[1]) {
+        || !(PIN_PARAMS..=PIN_PARAMS + 1).contains(&params.len()) {
         return Err(PyValueError::new_err("profile_pin_field: bad shapes"));
+    }
+    // (tq259, Codex r252r3 P3: configuration is never data: a non-finite taper, gate or lift, or half width, raised
+    // nothing and silently widened or closed every member's reach (+inf taper extended a cut; +inf gate admitted a point
+    // 13 m above its pin))
+    if !params.iter().all(|v| v.is_finite()) || !(params[0] > 0.0) || !(params[2] > params[1])
+        || !qhalf.iter().all(|&v| v.is_finite() && v >= 0.0) {
+        return Err(PyValueError::new_err("profile_pin_field: bad params"));
     }
     let qt: Vec<f64> = match &qtaper {
         Some(a) => a.as_array().iter().copied().collect(),
         None => Vec::new(),
     };
-    if qtaper.is_some() && (qt.len() != qxy.nrows() || !qt.iter().all(|&t| t > 0.0 && t.is_finite())) {
+    // (a non-finite taper is a missing knot's (present); a finite one <= 0 is a caller's error)
+    if qtaper.is_some() && (qt.len() != qxy.nrows() || qt.iter().any(|&t| t.is_finite() && !(t > 0.0))) {
         return Err(PyValueError::new_err("profile_pin_field: bad qtaper"));
     }
     let pts: Vec<[f64; 2]> = (0..pxy.nrows()).map(|k| [pxy[[k, 0]], pxy[[k, 1]]]).collect();
@@ -260,6 +265,47 @@ mod tests {
         for k in 1..40 {
             assert!((f[k] - f[k - 1]).abs() <= 1.5 * 2.0 / 25.0 + 1e-9, "{k}: {:?}", f);
         }
+    }
+
+    /// (tq259) A missing knot removes its two segments and nothing else: whatever its values (NaN, inf, any finite
+    /// number) the field is the same; a point whose nearest segments were the missing knot's takes the next segment's
+    /// (its foot at the knot before, its full change), never a fill; the member's other segments keep their bits.
+    #[test]
+    fn missing_knot_removes_its_segments() {
+        let xy = vec![[0.0, 0.0], [2.5, 0.0], [5.0, 0.0], [7.5, 0.0], [10.0, 0.0]];
+        let mk = |k: usize, v: f64, which: usize| {
+            let (mut dz, mut h, mut w, mut sh) = (vec![-2.0; 5], vec![10.0; 5], vec![1.0; 5], vec![1.0; 5]);
+            let mut p = xy.clone();
+            match which {
+                0 => dz[k] = v,
+                1 => h[k] = v,
+                2 => w[k] = v,
+                3 => sh[k] = v,
+                _ => p[k][0] = v,
+            }
+            pin(p, dz, h, w, sh, 4.0)
+        };
+        let pts = [[5.0, 1.0], [3.0, 1.0], [0.5, 1.0], [9.5, 1.0], [5.0, 30.0]];
+        let z = [10.0; 5];
+        let ref_ = field_core(&pts, &z, &[mk(2, f64::NAN, 1)], &PRM);
+        // (beside the missing knot: the knot before's full change, 2.5 m along the line, within the half width)
+        assert_eq!(ref_[0], -2.0);
+        for which in 0..5 {
+            for v in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert_eq!(field_core(&pts, &z, &[mk(2, v, which)], &PRM), ref_, "{which} {v}");
+            }
+        }
+        // (every knot missing: no member)
+        let none = pin(xy.clone(), vec![f64::NAN; 5], vec![10.0; 5], vec![1.0; 5], vec![1.0; 5], 4.0);
+        assert_eq!(field_core(&pts, &z, &[none], &PRM), vec![0.0; 5]);
+        // (a missing knot's own taper is never read; a non-finite own taper is a missing knot)
+        let tp = |t: f64| pin_t(xy.clone(), vec![-2.0; 5], vec![10.0, 10.0, f64::NAN, 10.0, 10.0], vec![1.0; 5],
+                                vec![1.0; 5], vec![12.0, 12.0, t, 12.0, 12.0], 4.0);
+        let a = field_core(&pts, &z, &[tp(12.0)], &PRM);
+        assert_eq!(a, field_core(&pts, &z, &[tp(62.5)], &PRM));
+        let b = pin_t(xy.clone(), vec![-2.0; 5], vec![10.0; 5], vec![1.0; 5], vec![1.0; 5],
+                      vec![12.0, 12.0, f64::INFINITY, 12.0, 12.0], 4.0);
+        assert_eq!(a, field_core(&pts, &z, &[b], &PRM));
     }
 
     #[test]

@@ -1057,18 +1057,26 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         f = np.clip((PIN_REACH_M - d) / (PIN_REACH_M - PIN_FULL_M), 0.0, 1.0)
         w = f * f * (3.0 - 2.0 * f)
         dz = zs - gz[a:b]
-        if not np.isfinite(dz).all() or float(np.abs(dz * w).max()) < PIN_MIN_DZ_M:
+        # (tq259, Codex r252r3 P2: a station without the solve's height or the ground's is a missing knot (roadsys
+        # finite / MISSING_MARK: its two segments out, earthfast pins.rs present), the rest of the approach kept: round 3
+        # dropped the whole approach for one missing ground sample)
+        import roadsys
+        ok = roadsys.finite(dz, qla[a:b], qlo[a:b], qh[a:b])
+        with np.errstate(invalid="ignore", over="ignore"):
+            moved = np.abs(np.where(ok, dz * w, 0.0))
+        if not ok.any() or float(moved.max()) < PIN_MIN_DZ_M:
             continue
         nz = np.flatnonzero(w > 0.0)
         sl = slice(max(0, int(nz.min()) - 1), min(len(d), int(nz.max()) + 2))
         if sl.stop - sl.start < 2:
             continue
+        miss, ok = roadsys.MISSING_MARK, ok[sl]
         pla = np.round(qla[a:b][sl], 9)
         plo = np.round(qlo[a:b][sl], 9)
-        pdz = np.round(dz[sl], 4)
-        ph = np.round(qh[a:b][sl], 4)
-        pw = np.round(w[sl], 4)
-        psh = np.round(1.0 - PIN_SHARE_DROP * np.minimum(d[sl], PIN_REACH_M) / PIN_REACH_M, 4)
+        pdz = np.where(ok, np.round(dz[sl], 4), miss)
+        ph = np.where(ok, np.round(qh[a:b][sl], 4), miss)
+        pw = np.where(ok, np.round(w[sl], 4), miss)
+        psh = np.where(ok, np.round(1.0 - PIN_SHARE_DROP * np.minimum(d[sl], PIN_REACH_M) / PIN_REACH_M, 4), miss)
         hw = round(min(PIN_HALF_MAX_M, float(halves[int(ameta[i][0])])), 3)
         pins.append((pla, plo, pdz, ph, hw, pw, psh))
         for arr in (pla, plo, pdz, ph, pw, np.array([hw]), psh):

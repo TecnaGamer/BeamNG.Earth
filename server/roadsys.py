@@ -710,18 +710,37 @@ CLIP_PAD_M = 5.0            # m past a query's reach its targets' lines are kept
 DIG_TAPER_GRADE = 0.08     # (690, tq252 R2) a dig pin's wall at most this across (its own taper |dz| / this)
 DIG_TAPER_MIN_M = 12.0      # m: never under the plans' own fade (grading.PIN_TAPER_M)
 DIG_TAPER_MAX_M = 62.5      # m: prof.rs DIG_MAX (5 m) / DIG_TAPER_GRADE (grading.pin_pad: every query sees these pins)
+MISSING_MARK = float("nan")  # (tq259) a missing pin knot's every value (dz, height, fade, share, taper): one canonical NaN
 
 
 def finite(*a):
     """(tq255 r3, Codex r252r2) True where EVERY operand is finite (numpy broadcast): the one rule for the inputs of a
-    pin knot's decision (pins_near, _ramp_pins). Round 694 masked np.isfinite(dz) alone: today = -inf gives z - today =
-    +inf, min(., 0) = 0, a finite dz with h = -inf, a live fade and share, and the native field's gate turned the
-    knot's two segments off. A knot that fails it is MISSING: no change, no weight, its place kept, its height NaN (the
-    native field's one rule for a missing height, earthfast pins.rs mend: its nearest finite neighbour's)."""
+    pin knot (pins_near, _ramp_pins, roadshape._built). Round 694 masked np.isfinite(dz) alone: today = -inf gives
+    z - today = +inf, min(., 0) = 0, a finite dz with h = -inf. A knot that fails it is MISSING (tq259, Codex r252r3):
+    its dz, height, fade, share and taper np.nan (MISSING_MARK), and the native field (earthfast pins.rs present)
+    takes its two segments out of its member and nothing else: no fill from a neighbour (round 3's fill read a knot the
+    query might not have clipped in: the field depended on the box)."""
     ok = np.isfinite(np.asarray(a[0], np.float64))
     for x in a[1:]:
         ok = ok & np.isfinite(np.asarray(x, np.float64))
     return ok
+
+
+def could_dig(hand, low, w):
+    """(tq259, Codex r252r3 P2) Per knot, whether a line can dig there for pins_near's membership (a line is a member iff
+    some knot could): (1 - hand) low w > 0 where all three are finite (694's rule, the same bits); where one is not, every
+    FINITE factor among (1 - hand), low, w is > 0: an unknown input never rules a knot out, a known one can. Today's
+    height is never read along the whole line (the plans' first stage outside the query), so a knot missing today's
+    height cannot rule its line out: no other missing input may either, or the member set (and a neighbour's dig beside
+    it: Codex 1.61 vs 4.98 m) depends on which input went missing. z and share are no membership factors (z is dz's
+    other height, as today is)."""
+    hand, low, w = (np.asarray(v, np.float64) for v in (hand, low, w))
+    one = 1.0 - hand
+    with np.errstate(invalid="ignore", over="ignore"):
+        prod = one * low * w > 0.0
+    known = finite(hand, low, w)
+    fac = (~np.isfinite(one) | (one > 0.0)) & (~np.isfinite(low) | (low > 0.0)) & (~np.isfinite(w) | (w > 0.0))
+    return np.where(known, prod, fac)
 
 
 def dig_taper(dz):
@@ -1396,7 +1415,11 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         z = np.asarray(fast._ef.roadsys_blend(nb, pts, tans, [feat] * len(pts), False), np.float64)
         la, lo, _ = frame.enu_to_geodetic(pts[:, 0], pts[:, 1], 0.0)
         la, lo = np.asarray(la, np.float64), np.asarray(lo, np.float64)
-        ok = np.isfinite(z) & (_regions_of(la, lo) == fid)
+        # (tq259, Codex r252r3 P2: a line is cut by region only (structural, a property of the point); a station
+        # without a blended height (roadsys_blend NaN: no square answers) stays, a missing knot downstream (pins_near:
+        # its two segments out of one member); round 3 split the line there into two members, each with its own
+        # nearest segment, where a missing today kept the station)
+        ok = _regions_of(la, lo) == fid
         idx = np.flatnonzero(ok)
         if len(idx) < 2:
             continue
@@ -1435,7 +1458,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
     each line cut to the box grown by pad_m + CLIP_PAD_M (one point past each cut: every segment within pad_m of a
     point in the box is whole, so a point's change is the same whichever query asks), each point's from its own
     region's squares. (694, Codex r252r P1) A line that can dig anywhere along it is a member whatever part of it the box
-    shows (one per line, its knots between the box's runs of it with no change and no weight), the members in the order
+    shows (one per line, its knots between the box's runs of it missing: their segments out), the members in the order
     of their lines' identities (region, square, line), then the kept ends' ramps sorted by content (roadshape.pins_near):
     membership and the field's sums the same in every box. today_ll is read only at the kept points.
     legacy(feature, lat, lon) -> bool (636, T1, BNE_ROADSYS_TUNNELS): round a tunnel range on a line's stroke (within
@@ -1484,11 +1507,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     # that can dig anywhere along it (its zero change where it does not dig holds its own ground against
                     # a neighbour's dig taper); round 690 a line was dropped where the box's part of it had no dig, so a
                     # point beside it moved 4.27 m in a small query and 0.0025 m in a larger one that saw its dig)
-                    # (tq255 r3: a knot can dig by finite inputs only (finite, as below): one +inf low or -inf hand made a
-                    # line that digs nowhere a member, holding its ground against a neighbour's dig)
-                    with np.errstate(invalid="ignore", over="ignore"):
-                        can = finite(z, hand, low, w, share) & ((1.0 - hand) * low * w > 0.0)
-                    if not can.any():
+                    # (tq259, Codex r252r3 P2: could_dig: an unknown factor never rules a knot out, a known one can, so
+                    # the member set is the same whichever input of a knot went missing; a half width that is not
+                    # finite places no segment: every knot missing, the same as no member)
+                    if not (could_dig(hand, low, w).any() and math.isfinite(half) and half >= 0.0):
                         continue
                     inn = (pla >= g0) & (pla <= g1) & (plo >= h0) & (plo <= h1)
                     if not inn.any():
@@ -1497,8 +1519,9 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     keep[1:] |= inn[:-1]
                     keep[:-1] |= inn[1:]
                     # (694: one member per line, from its first kept knot to its last: a knot between two of the box's
-                    # runs of it, beyond every point's reach, keeps its place with no change and no weight, so a line
-                    # leaving the box and coming back is still one member, its nearest segment once; its identity
+                    # runs of it, beyond every point's reach, is a missing knot (no today read: tq259, its two segments
+                    # out, nothing filled from it), so a line leaving the box and coming back is still one member, its
+                    # nearest segment once; its identity
                     # (region, square, line) orders the members: the field's sums run in the same order in every box)
                     idx = np.flatnonzero(keep)
                     a, b = int(idx[0]), int(idx[-1]) + 1
@@ -1526,17 +1549,20 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
         # lower road is dug also inside the reach of its own structure's end; 688/689: hand is 0 and low is the dig weight
         # dig_w wherever a low digs: a kept deck end (at its own tunnel's mouth or a deck-tunnel joint, square.rs keep_ends)
         # takes (1 - keep_w) of the base dig there, a record mouth its whole dig (dig_w = max(kept base, mouth)))
-        # (694: a knot without today's height (or between the box's runs) no change and no weight: each knot's own, where
-        # 690 dropped the whole run the box showed; tq255 r3, Codex r252r2: missing by EVERY input of its decision
-        # (finite), not by dz alone, and its height NaN (the native field's missing height, its neighbour's), where 694
-        # gave it z: a missing knot on a dig (z under today) gated its neighbours' segments down)
-        ok = finite(t, z, hand, low, w, share)
+        # (694: a knot without today's height (or between the box's runs: today is read only at the kept knots) is
+        # each knot's own, where 690 dropped the whole run the box showed; tq255 r3, Codex r252r2: missing by EVERY input
+        # (finite), not by dz alone)
+        # (tq259, Codex r252r3: the derived dz too: finite operands can overflow to inf or NaN, which then reached
+        # dig_taper and raised 'bad qtaper' natively; a missing knot is MISSING_MARK in every value: its taper is
+        # never read, its segments are out (earthfast pins.rs present))
         with np.errstate(invalid="ignore", over="ignore"):
             dz = (1.0 - hand) * low * np.minimum(z - t, 0.0)
+        ok = finite(pla, plo, t, z, hand, low, w, share, dz)
         dz = np.round(np.where(ok, dz, 0.0), 4)
         # (690, tq252 R2: a dig's own taper, its wall drivable; the kept ends' ramps above take the plans' 12 m)
-        own.append((key, (pla, plo, dz, np.round(np.where(ok, t, np.nan), 4), half, np.where(ok, w, 0.0),
-                          np.where(ok, share, 0.0), dig_taper(dz))))
+        own.append((key, (pla, plo, np.where(ok, dz, MISSING_MARK), np.where(ok, np.round(t, 4), MISSING_MARK), half,
+                          np.where(ok, w, MISSING_MARK), np.where(ok, share, MISSING_MARK),
+                          np.where(ok, dig_taper(dz), MISSING_MARK))))
     dla = pad_m / 110574.0
     dlo = pad_m / (111320.0 * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
     near = [p for key, p in sorted(own, key=lambda x: x[0])
@@ -1567,11 +1593,15 @@ def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll):
         tt = t[k:k + len(ll)]
         k += len(ll)
         dz = np.asarray(fast._ef.roadsys_ramp_dz(arc, float(dz0), float(ramp)), np.float64)
-        if not finite(tt, dz).all():     # (a ramp is whole or none: the same in every query; its dz too, tq255 r3)
+        # (a ramp is whole, the same in every query; tq259, Codex r252r3 P2: a knot without today's height or a change
+        # is a missing knot (MISSING_MARK), its two segments out, the rest of the ramp kept: round 3 dropped the whole
+        # ramp for one missing sample, a deck end kept at its height with no approach to it)
+        ok = finite(ll[:, 0], ll[:, 1], tt, dz)
+        if not ok.any():
             continue
-        one = np.ones(len(ll))
-        out.append((np.ascontiguousarray(ll[:, 0]), np.ascontiguousarray(ll[:, 1]), np.round(dz, 4), np.round(tt, 4),
-                    float(half), one, one))
+        one = np.where(ok, 1.0, MISSING_MARK)
+        out.append((np.ascontiguousarray(ll[:, 0]), np.ascontiguousarray(ll[:, 1]), np.where(ok, np.round(dz, 4), MISSING_MARK),
+                    np.where(ok, np.round(tt, 4), MISSING_MARK), float(half), one, one))
     return out
 
 
