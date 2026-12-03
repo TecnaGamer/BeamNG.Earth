@@ -1633,6 +1633,24 @@ class Round8EnvTest(unittest.TestCase):
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", preps[1])
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", runs[0], "the preparation's alone")
 
+    def test_preparation_cache_is_earthds_for_every_value(self):
+        # tq259 round 9 (Codex r259n P2 #1, the attached-value part): the folder launcher.start_server tells the cliff
+        # preparation is the one earthd's parse of the same options takes, for every value it takes
+        # ("--cache-dir=--maps" was rebuilt as two tokens, "--maps" refused, and the saved folder was looked in)
+        import launcher
+        values = ["--maps", "-", "-x", "~/c", "rel/dir", "/abs/d", "a=b", "--offline", "--cache-dir"]
+        for v in values:
+            with self.subTest(v=v):
+                opts = [f"--cache-dir={v}"]
+                parsed = launcher.server_profile("", opts)
+                self.assertIsNone(parsed.refused, v)
+                self.assertEqual(parsed.args.cache_dir, v, "earthd takes the attached value as written")
+                with mock.patch.object(launcher, "app_settings", return_value={"cacheDir": "/saved-now"}):
+                    _env, prep, _ = self.launch(opts, {"BNE_CLIFFS": "on", "BNGE_SERVER_ENV": ""})
+                self.assertEqual(prep["BNGE_CACHE_DIR"],
+                                 os.path.abspath(os.path.join(launcher.ROOT, os.path.expanduser(v))))
+                self.assertNotIn("BNGEARTH_PREP_OFFLINE", prep, "no value read as --offline")
+
 
 
 class Round9FailedFreezeTest(unittest.TestCase):
