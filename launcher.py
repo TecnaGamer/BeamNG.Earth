@@ -1532,6 +1532,36 @@ def split_launch_options(line):
     return env, wrapper, post.split()
 
 
+# The game's compiled-shader cache (tq262). In one game test (tq260: native Vulkan, 0.40.6, one PC) BeamNG seemed to key
+# temp/shaders/shaders.vk.db by shader path, stage and macros, not by the text, so after the sky patch it could keep
+# serving the old build; -noLoadShaderCache made the game skip loading that cache for one start (it compiled the shaders
+# it used and wrote its cache again; about 3 s longer). Every native Linux game argv the launcher spawns itself
+# (start_game's and direct_start's, both through native_game_argv) has it right after the game's program. Steam,
+# Proton, Flatpak/snap, Windows and a game already running get nothing from the launcher (tq262 r13: the flag only).
+SHADER_CACHE_FLAG = "-noLoadShaderCache"
+
+
+def native_game_argv(prefix, exe, options):
+    """The argv of a native Linux game the launcher spawns: prefix (a wrapper command, the Steam runtime), the game's
+    program, -noLoadShaderCache, then options (ours, BNGE_GAME_ARGS, Steam's launch options) exactly as given. A
+    player's own copy of the flag stays where it was (the game then sees it twice; not tested in game). First after the
+    program, so no option before it can take it as a value."""
+    return [*prefix, exe, SHADER_CACHE_FLAG, *options]
+
+
+def _spawn_native_game(argv, **kw):
+    """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag (the run's row)."""
+    proc = subprocess.Popen(argv, **kw)
+    proc.bnge_shader_flag = True
+    return proc
+
+
+def started_with_shader_flag(proc):
+    """The game process start_game returned was spawned here with -noLoadShaderCache (False: through Steam, a Windows
+    start, no process)."""
+    return proc is not None and getattr(proc, "bnge_shader_flag", False) is True
+
+
 def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({}, [], []), meanwhile=None,
                launch=None):
     """Start the game; returns a Popen when this process started it directly, else None (through Steam).
@@ -1613,12 +1643,11 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             # 2026-10-26 — without it the game made a second "current" in it, without the mod). A player's own
             # folder without the version naming goes as it is.
             game_user = gameinstall.user_base(user_dir)      # (one rule for the game and BeamMP: bmplaunch.start)
-            proc = subprocess.Popen(([*wrapper] if wrapper else []) +
-                                    ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []) +
-                                    [exe] + (["-userpath", game_user] if game_user else []) + extra +
-                                    list(steam_opts),
-                                    cwd=os.path.dirname(os.path.dirname(exe)), env=env,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            argv = native_game_argv(([*wrapper] if wrapper else []) +
+                                    ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
+                                    exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts))
+            proc = _spawn_native_game(argv, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
+                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             if meanwhile:
                 meanwhile()
             t0 = time.time()
@@ -1677,14 +1706,15 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         # (the Steam Linux Runtime of a Steam library's copy, when there: the game's UI needs its libraries on SteamOS;
         # it is files, not the Steam client)
         runtime = steam_runtime(exe)
-        cmd = list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []) + [exe] + \
-            gameinstall.direct_args(launch.user_base, list(game_args or []) + list(steam_opts or []))
+        cmd = native_game_argv(list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
+                               exe, gameinstall.direct_args(launch.user_base,
+                                                            list(game_args or []) + list(steam_opts or [])))
         kw = {"cwd": os.path.dirname(os.path.dirname(exe)), "env": env, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL, "start_new_session": True}
         if lib:
             row("Game", "with the grass patch")
     try:
-        proc = subprocess.Popen(cmd, **kw)
+        proc = subprocess.Popen(cmd, **kw) if IS_WIN else _spawn_native_game(cmd, **kw)
     except OSError as e:
         problem(f"BeamNG.drive could not be started without Steam: {exe} ({e})",
                 "Check that the folder is the game's, or start through Steam with --launch steam.")
@@ -2924,6 +2954,8 @@ def run(args):
             started_at = time.time()
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
                               meanwhile=follow_server if early else None, launch=launch)
+            if started_with_shader_flag(proc):      # (what the launcher did; whether the game honoured it: unchecked)
+                row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}")
             if user_dir and not args.no_gcpatch:
                 try:
                     optional = optional_patches(pick_cache_dir(None, extra))
