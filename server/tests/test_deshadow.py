@@ -446,9 +446,19 @@ class DeshadowObjectTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def copy_cache(self):
+    def copy_cache(self, region=None):
+        """A copy of the class cache (region: only that region's finished files). setUpClass's worker and fetches can
+        still be writing in it (im.close() only signals): a temporary file ("<path>[.<thread>].tmp", deshadow and
+        imagery atomic writes) listed and then renamed made copytree raise; a finished file is only ever replaced
+        whole (os.replace), so the copy skips the temporary names."""
         dst = tempfile.mkdtemp(dir=self.tmp.name)
-        shutil.copytree(self.cache, dst, dirs_exist_ok=True)
+        if region is None:
+            shutil.copytree(self.cache, dst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("*.tmp"))
+            return dst
+        rel = os.path.join("deshadow", ds.SOURCE, str(ds.REGION_Z), str(region[0]))
+        os.makedirs(os.path.join(dst, rel))
+        for name in (f"{region[1]}.json", f"{region[1]}.npz"):
+            shutil.copy2(os.path.join(self.cache, rel, name), os.path.join(dst, rel, name))
         return dst
 
     def test_region_fitted_in_the_background(self):
@@ -656,7 +666,7 @@ class DeshadowObjectTest(unittest.TestCase):
         """A queued region whose parameters are already on disk (an earlier session) is reported to the listeners
         once, from the worker, as a computed one is (deshadow._report: a texture rendered while it was queued waits
         for that report, earthd cm_waiting); queued twice before the worker gets to it, still once."""
-        root = self.copy_cache()            # (setUpClass computed RK: on disk, relights)
+        root = self.copy_cache(RK)          # (setUpClass computed RK: on disk, relights; only its files)
         dem = FakeDem(fail=True)            # (a recompute would fail: no report, and RK would not say True)
         d = ds.Deshadow(root, dem, "full", wait_s=0)
         heard, done = [], threading.Event()
@@ -664,6 +674,7 @@ class DeshadowObjectTest(unittest.TestCase):
         with d._lock:
             d._enqueue(RK)
             d._enqueue(RK)
+            self.assertEqual([e[2] for e in d._queue], [RK], "queued once")     # (the worker waits for the lock)
         self.assertTrue(done.wait(30))
         d.close()
         d._thread.join(30)                  # (the worker exits only between regions: no report still to come)
@@ -682,10 +693,11 @@ class DeshadowObjectTest(unittest.TestCase):
         d.prepare(*region_xy(1800, -4000))
         self.assertFalse(d.region(RK).params["ok"])     # waits for the worker
         for _ in range(200):
-            if heard:
+            if any(h[0] == RK for h in heard):
                 break
             time.sleep(0.01)
-        self.assertEqual(heard, [(RK, False)])          # gated off: tiles rendered raw stay right
+        # gated off: tiles rendered raw stay right (the queued neighbours are reported too as each is done: RK's only)
+        self.assertEqual([h for h in heard if h[0] == RK], [(RK, False)])
         self.assertIs(d.status(RK), False)
 
 
