@@ -1402,6 +1402,8 @@ class Server:
         self._retex_timer = None
         self._retex_refused_n = 0      # refused live re-renders in a row (the wake after one: RETEX_REFUSED_S doubling)
         self.renew_refused = {}        # ck -> refused restamps in a row (_renew_refused)
+        self.renew_waits = {}          # ck -> the slot's ONE pending backoff after a refused restamp (_renew_refused)
+        self.retex_want = {}           # ck -> the largest texture px its viewers need, for its running re-render
         self.tile_refused = 0          # refused far builds (the first few warned)
         self.retex_stats = {"started": 0, "sent": 0, "dropped": 0}
         self.tone = tone
@@ -7795,7 +7797,10 @@ class Server:
         under the next revision's file name; the shape and its material name stay. Network trouble:
         the previous TileInfo, still stale."""
         t0 = time.perf_counter()
-        px = self.tile_tex_px(anchor, tile)
+        # (at the largest size its viewers need: a global tile two games show from different anchors rendered at the
+        # first viewer's size was short for the other, whose size check asked again after every render, Codex r259h S4)
+        px = max(self.tile_tex_px(anchor, tile), self.__dict__.get("retex_want", {}).get(
+            self.far_ck(anchor.id, tile.key), 0))
         pending = set()
         snow = self.far_snow(anchor, tile)     # (one spec: the texture and its key)
         # (a global tile sharpened from a small texture, the coarse cover's or a hidden one's (farpvs.py): in a far-tile
@@ -8039,7 +8044,10 @@ class Server:
     def _tile_done(self, ck, fut, lease):
         """Event loop: a write of slot ck under lease done (fut: its TileInfo). Released first, and only a lease that
         still holds the slot publishes (farowner O2): a finished writer whose lease went changes nothing."""
-        if not farowner.release(self, lease):
+        held = farowner.release(self, lease)
+        if lease.kind == "retex" and ck not in self.far_owner:
+            self.__dict__.get("retex_want", {}).pop(ck, None)  # (its size need: read by that render only, _retex_pump)
+        if not held:
             if not fut.cancelled():
                 fut.exception()             # (retrieved: no "never retrieved" warning)
             return
@@ -8047,6 +8055,10 @@ class Server:
         moved = gen0 is not None and gen0 != getattr(self, "snow_gen", 0)
         if fut.cancelled() or fut.exception() is not None:
             prev = self.tiles.get(ck)
+            if lease.kind == "retex" and prev is not None:
+                # (a re-render that raised or was cancelled is an attempt: the RETEX_REPEAT cap counts it, or a periodic
+                # size check marking the lease asked again forever, Codex r259h S4; an event still starts it over)
+                prev.retex_repeat += 1
             if moved and prev is not None and prev.stale:   # (its last texture, marked stale meanwhile: queued now)
                 self.retex_request(ck)
             self._far_redo(lease)
@@ -8067,14 +8079,16 @@ class Server:
             self.degraded_fails[ck] = fails
             backoff = min(300.0, 15.0 * (2 ** min(fails - 1, 5)))
             self.degraded_retry[ck] = time.monotonic() + backoff
+        if before is not None and info is not before:     # a re-render: stale at once again, or not
+            info.retex_repeat = (0 if recovered else before.retex_repeat) + 1 if info.stale else 0
+        # (after the repeat count: a region ready meanwhile that changes the texture is an event and starts the count
+        # over (retex_request); counted after it, the new record went back to the cap and never rendered, Codex r259h S3)
         for rk in sorted(info.cm_pending, key=str):     # regions it was rendered without
             st = self._region_status(rk)
             if st is None:
                 self.cm_waiting.setdefault(rk, set()).add(ck)
             else:                           # ready meanwhile (while the texture was being rendered)
                 self._cm_settle(ck, rk, st, pump=False)
-        if before is not None and info is not before:     # a re-render: stale at once again, or not
-            info.retex_repeat = (0 if recovered else before.retex_repeat) + 1 if info.stale else 0
         if moved and info.material is not None and info.texture is not None and not info.stale and \
                 Server._snow_since(self, gen0, ck, info):
             # (submitted before a snow change that changes its look, a first build too: it may have read the old
@@ -8125,6 +8139,11 @@ class Server:
     def renew_slot(self, ck, info, anchor, tile):
         """One producer holds the slot through I/O and publication, even across a disconnect."""
         fast.require_far_lease("far tile renewal")
+        wait = self.__dict__.get("renew_waits", {}).get(ck)
+        if wait is not None and not wait.done():
+            # (the slot's restamp was refused and its ONE backoff is running: every streamer waits for it, none admits
+            # a new renewal that would be refused and counted on its own, Codex r259h S1)
+            return asyncio.shield(wait)
         return matslotsmod.start_renewal(self, ck, info, anchor, tile)
 
     def far_live(self, ck):
@@ -8228,15 +8247,36 @@ class Server:
             if n == 1:
                 log.warning("far tile %s of anchor %d: material name renewal not started (%r), again in %.1f s",
                             ck[1], ck[0], exc, wait)
-            await asyncio.sleep(wait)
-            return self.tiles.get(ck)
+            # ONE backoff per slot (Codex r259h S1): renew_slot hands every streamer this future while it is pending
+            # (a sleep per task let each streamer's renewal admit a new task and count its own refusal), resolved by
+            # one timer to the record cached then (collect renews again if its name is still not owned)
+            loop = asyncio.get_running_loop()
+            waits = self.__dict__.setdefault("renew_waits", {})
+            w = waits[ck] = loop.create_future()
+
+            def resolve():
+                if waits.get(ck) is w:
+                    del waits[ck]
+                if not w.done():
+                    w.set_result(self.tiles.get(ck))
+            loop.call_later(wait, resolve)
+            return await asyncio.shield(w)
         counts.pop(ck, None)
         rec = self.tiles.get(ck)
         if rec is not None and not farowner.busy(self, ck) and \
                 (rec.material is None or not self.matslots.owns(ck, rec.material)):
-            self.tiles.pop(ck, None)
-            self.matslots.release(ck)
+            self._drop_record(ck)
         raise RuntimeError(f"far tile renewal refused {n} times ({exc!r}): its record dropped, built again when asked")
+
+    def _drop_record(self, ck):
+        """A slot's record dropped as an eviction does (its texture revision counted, files queued for the paced delete,
+        degraded bookkeeping cleared); with no record cached only its pooled name goes. (the renewal's terminal refusal
+        and native rebuild_renewal: a bare tiles.pop let a later build reuse a texture name the game cached, Codex r259h
+        S2)"""
+        if ck in self.tiles:
+            self._evict_tile(ck)
+        else:
+            self.matslots.release(ck)
 
     def _evict_tile(self, ck):
         info = self.tiles.pop(ck)
@@ -8391,6 +8431,12 @@ class Server:
             lease.dirty = True
             if event:
                 lease.event = True
+        if event:
+            # (the cached record's count too, idle or leased: an idle record at the cap whose region turned ready and
+            # changed was dropped by _retex_pick, the reset only reached a lease, Codex r259h S3)
+            info = self.tiles.get(ck)
+            if info is not None:
+                info.retex_repeat = 0
         if self.retex_rate <= 0 or self.imagery is None:
             return
         self.retex_todo.add(ck)
@@ -8452,9 +8498,15 @@ class Server:
             if anchor is None:
                 continue
             loop = self.loop
+            # (rendered at the largest size any viewer's active anchor needs, not the first viewer's: _retexture reads
+            # it, this lease's _tile_done pops it; Codex r259h S4)
+            wants = self.__dict__.setdefault("retex_want", {})
+            wants[ck] = max((self.tile_tex_px(self.anchors[c.active], tile) for c in viewers
+                             if c.active in self.anchors), default=0)
             try:
                 lease = farowner.start(self, ck, "retex", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
             except Exception as e:          # refused (a shut pool, no thread to start): fn never runs, ck stays free
+                wants.pop(ck, None)
                 # (the raise went to retex_request, the done callbacks and Connection._stream's pump: it ended that
                 # game's far stream); asked again at the next pump, rate-bounded by _retex_next above
                 # (and ONE wake armed, RETEX_REFUSED_S doubling: outside the map nothing pumped it again, Codex r259c S2)
@@ -8467,6 +8519,7 @@ class Server:
                                                     self._retex_wake)
                 return
             if lease is None:               # (_retex_pick passed over busy slots: not reached)
+                wants.pop(ck, None)
                 continue
             self._retex_refused_n = 0
             fut = lease.fut

@@ -1375,7 +1375,7 @@ class TerminalCleanup(unittest.TestCase):
         far = earthd.msgs.FarState(earthd._far_cfg())
         far.set_desired({key: tile})
         far.set_inflight({ck: (fut, tile)})
-        conn = SimpleNamespace(send=sent.append, slot_holds={})
+        conn = SimpleNamespace(send=sent.append, slot_holds={}, tex_short=lambda info, t: False)
         with self.assertLogs(earthd.log, "WARNING") as logs:
             far.collect(conn, s, 1, False, "", True)
         self.assertEqual(far.failed, set(), "a failed re-render blocked a slot whose record is cached")
@@ -2369,7 +2369,7 @@ class SlotRefusalAndIntent(unittest.TestCase):
         far.set_desired({key: tile})
         far.set_inflight({ck: (failed, tile)})
         sent = []
-        conn = SimpleNamespace(send=sent.append, slot_holds={})
+        conn = SimpleNamespace(send=sent.append, slot_holds={}, tex_short=lambda info, t: False)
         with self.assertLogs(earthd.log, "DEBUG") as logs:
             earthd.log.debug("(marker)")
             far.collect(conn, s, 1, False, "", True)
@@ -2472,9 +2472,9 @@ class SlotRefusalAndIntent(unittest.TestCase):
             s._retex_next = 0
             s.retex_request(ck)
             w = await h.entered_n("build", ck, 1)
-            h.cm_pending = frozenset()
-            h.open(w)
+            h.open(w)                           # (its record: made without the region, ready now)
             await h.entered_n("build", ck, 2)
+            h.cm_pending = frozenset()          # (the re-render's record: its region is in)
             h.open_all()
             await h.until(lambda: not s.far_owner and not s.retex_busy, "the re-render done")
         asyncio.run(run())

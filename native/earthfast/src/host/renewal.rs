@@ -143,9 +143,10 @@ fn rebuild_renewal<'py>(
     tile: &Obj<'py>,
     loop_: &Obj<'py>,
 ) -> PyResult<Obj<'py>> {
-    s.getattr("tiles")?
-        .call_method1("pop", (ck, s.py().None()))?;
-    s.getattr("matslots")?.call_method1("release", (ck,))?;
+    // the record dropped as an eviction drops it (Server._drop_record: texture revision counted, files
+    // queued for the paced delete, degraded cleared; a bare pop let the rebuild reuse a texture name the
+    // game cached, Codex r259h S2)
+    s.call_method1("_drop_record", (ck,))?;
     // (through farowner.dispatch: a refused submit raises and the build never runs, so the
     // renewal's release cannot leave a writer behind; Codex r259b #1)
     s.call_method1(
