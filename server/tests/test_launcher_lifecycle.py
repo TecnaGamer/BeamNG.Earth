@@ -632,10 +632,14 @@ class Round8ReapRaceTest(unittest.TestCase):
     RestartingServer._follow) polling the same Popen during stop_server's row() reaped it first, and the killpg then
     named a group number that may have been reused. Real short child in its own session; killpg checked, then real."""
 
-    def spawn(self, seconds):
+    def spawn(self, seconds, private_lock=True):
         p = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({seconds})"], start_new_session=True)
         self.addCleanup(lambda: p.poll() is None and (p.kill(), p.wait()))
-        return p
+        if not private_lock:    # (another Python's Popen: its reap lock is no _thread.LockType or not there at all)
+            import threading
+            p._waitpid_lock = threading.RLock()
+        wrap = getattr(launcher, "ServerProc", None)     # (start_server's own handle: the launcher's reap lock)
+        return wrap(p) if wrap else p
 
     def stop_with_follower(self, proc, row_s):
         import threading
@@ -644,7 +648,7 @@ class Round8ReapRaceTest(unittest.TestCase):
         real_killpg = os.killpg
 
         def checked(pgid, sig):
-            lock = getattr(proc, "_waitpid_lock", None)
+            lock = getattr(proc, "_reap_lock", None)     # (the launcher's own lock, never CPython's private one)
             if proc.returncode is not None or lock is None or not lock.locked():
                 bad.append((pgid, sig, proc.returncode))
                 return              # (never a real signal to a reaped group)
@@ -677,6 +681,51 @@ class Round8ReapRaceTest(unittest.TestCase):
         self.assertEqual(bad, [])
         self.assertEqual(sent[:1], [launcher.signal.SIGTERM])
         self.assertIsNotNone(proc.returncode)
+
+    def test_no_private_popen_lock_needed(self):
+        """tq259 round 8 own pass: the guarantee is the launcher's own reap lock (ServerProc), not CPython's private
+        Popen._waitpid_lock: on a Python without it the signal is still sent only under a lock every reap takes."""
+        proc = self.spawn(30, private_lock=False)
+        bad, sent = self.stop_with_follower(proc, 0.0)
+        self.assertEqual(bad, [])
+        self.assertEqual(sent[:1], [launcher.signal.SIGTERM])
+        self.assertIsNotNone(proc.returncode)
+
+    def test_follower_poll_waits_for_the_signal(self):
+        """A follower's poll() during the group signal waits until the signal was sent (it cannot reap in between)."""
+        import signal
+        import threading
+        proc = self.spawn(30)
+        seen = []
+
+        def checked(pgid, sig):
+            t = threading.Thread(target=lambda: seen.append(proc.poll()), daemon=True)
+            t.start()
+            t.join(0.3)
+            seen.append(("follower done before the signal", not t.is_alive()))
+            os.kill(proc.pid, signal.SIGKILL)       # (the test's own child, unreaped: its pid is still its own)
+        with mock.patch.object(launcher.os, "killpg", side_effect=checked):
+            self.assertTrue(launcher.signal_group(proc, signal.SIGTERM))
+        self.assertEqual(seen[0], ("follower done before the signal", False))
+        self.assertIsNotNone(proc.wait(5))
+
+    def test_server_proc_wait_polls_and_times_out(self):
+        """ServerProc.wait never holds the reap lock across a blocking waitpid; a timeout raises TimeoutExpired."""
+        proc = self.spawn(30)
+        with self.assertRaises(subprocess.TimeoutExpired):
+            proc.wait(0.2)
+        self.assertFalse(proc._reap_lock.locked())
+        proc.kill()
+        self.assertIsNotNone(proc.wait(5))
+
+    def test_start_server_returns_its_own_handle(self):
+        raw = mock.Mock(pid=77)
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=raw), \
+                mock.patch.object(launcher.threading, "Thread"):
+            got = launcher.start_server(folder, [], os.path.join(folder, "server.log"))
+        self.assertIsInstance(got, launcher.ServerProc)
+        self.assertEqual(got.pid, 77)
 
     def test_restart_published_during_a_stop_is_stopped(self):
         """RestartingServer: a stop arriving while a restart starts the next server stops that server (stop_server

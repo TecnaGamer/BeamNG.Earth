@@ -28,7 +28,6 @@ terminal when started from a file manager (else it logs to ~/.cache/beamng-earth
     launcher.py -- --verbose     anything after -- goes to the server
 """
 
-import _thread
 import argparse
 import multiprocessing
 import os
@@ -947,7 +946,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     keep_previous_log(log_path)
     with open(log_path, "w", encoding="utf-8") as out:
         kw.update(stdout=out, stderr=subprocess.STDOUT)
-        proc = subprocess.Popen(cmd, **kw)
+        proc = ServerProc(subprocess.Popen(cmd, **kw))     # (its reaps and group signals under one lock)
     threading.Thread(target=echo_server_log, args=(log_path, proc), daemon=True).start()
     return proc
 
@@ -1109,34 +1108,76 @@ def server_up(server, log_path, port, game_started):
     raise SystemExit(1)
 
 
+class ServerProc:
+    """The world server's Popen behind a reap lock the launcher owns (tq259 round 8 own pass, Codex r259j #1): every
+    reap of the server (poll, wait: echo_server_log, wait_server_ready, RestartingServer._follow, stop_server, the run
+    loop) goes through this handle and takes the lock, and signal_group decides "unreaped" and sends under it, so no
+    thread can reap in between; an unreaped server, even a zombie, keeps its pid and group number. Nothing holds the
+    lock across a blocking waitpid: wait() polls. The raw Popen is never handed out (start_server returns this), so
+    CPython's private Popen._waitpid_lock is not relied on and any Python gives the same guarantee."""
+
+    WAIT_STEP_S = 0.05
+
+    def __init__(self, popen):
+        self._p = popen
+        self._reap_lock = threading.Lock()
+
+    @property
+    def pid(self):
+        return self._p.pid
+
+    @property
+    def returncode(self):
+        return self._p.returncode
+
+    @property
+    def args(self):
+        return self._p.args
+
+    def poll(self):
+        with self._reap_lock:
+            return self._p.poll()
+
+    def wait(self, timeout=None):
+        deadline = None if timeout is None else time.monotonic() + timeout
+        while True:
+            code = self.poll()
+            if code is not None:
+                return code
+            if deadline is not None and time.monotonic() >= deadline:
+                raise subprocess.TimeoutExpired(self._p.args, timeout)
+            time.sleep(self.WAIT_STEP_S)
+
+    def kill(self):
+        with self._reap_lock:
+            if self._p.poll() is None:
+                self._p.kill()
+
+    def signal_group(self, sig):
+        """Linux: sig to the server's process group only while it is unreaped (decided and sent under the reap
+        lock). True when sent."""
+        with self._reap_lock:
+            if self._p.poll() is not None:
+                return False
+            os.killpg(self._p.pid, sig)
+            return True
+
+
 def signal_group(proc, sig):
-    """Linux: sig to the server's process group (proc.pid, its session leader) only while proc is unreaped, decided
-    under proc's own reap lock (tq259 round 8, Codex r259j #1). CPython's Popen reaps (poll, wait) and sets returncode
-    only while holding Popen._waitpid_lock; held here, no thread (echo_server_log, RestartingServer._follow,
-    wait_for_game) can reap in between, and an unreaped server, even a zombie, keeps its pid and group number, so the
-    signal cannot reach a group that took the number later. True when sent. A Popen without that lock (another
-    Python, a test double) is dev's poll-then-signal. Nothing in the launcher holds the lock across a blocking wait
-    (wait_server polls), so the acquire waits only for a WNOHANG poll."""
-    lock = getattr(proc, "_waitpid_lock", None)
-    if not isinstance(lock, _thread.LockType):
-        if proc.poll() is not None:
-            return False
-        os.killpg(proc.pid, sig)
-        return True
-    if not lock.acquire(timeout=5):
-        return False                    # (a reaper holding it this long: the server is being reaped, no signal)
-    try:
-        if proc.returncode is not None:
-            return False
-        os.killpg(proc.pid, sig)
-        return True
-    finally:
-        lock.release()
+    """Linux: sig to the server's process group (proc.pid, its session leader) only while proc is unreaped. A
+    ServerProc (every server start_server makes) decides and sends under its own reap lock; anything else (a test
+    double) is poll-then-signal. True when sent."""
+    if isinstance(proc, ServerProc):
+        return proc.signal_group(sig)
+    if proc.poll() is not None:
+        return False
+    os.killpg(proc.pid, sig)
+    return True
 
 
 def wait_server(server):
-    """Until the server (a RestartingServer: its restarts included) has ended, by polling: never a blocking wait(),
-    which holds the Popen's reap lock across waitpid and would hold off stop_server's signal (signal_group)."""
+    """Until the server (a RestartingServer: its restarts included) has ended, by polling (ServerProc.wait polls too:
+    nothing holds its reap lock across a blocking waitpid, which would hold off stop_server's signal)."""
     while server.poll() is None:
         time.sleep(0.5)
 
