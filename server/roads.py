@@ -12734,6 +12734,47 @@ def wall_taper(xy, run):
     return f
 
 
+WALL_LINE_T_MAX = 0.8   # share of the way from the coping to the back edge up to which wall_top_over reads the ground
+
+
+def lattice_high(ground, P):
+    """Per point of P (k, 2) (the frame's m): the highest of the terrain's lattice samples (roadmesh.GRID_M apart, on
+    the frame's multiples of it: heightmap.lattice_coords) within one square of it, ground(points (n, 2)) -> heights:
+    the most the terrain stands there as its lattice draws the ground, between the reads a wall takes 1 m across and
+    WALL_STEP along it. A steep blend's squares stood up to 0.8 m over the graded ground read at the wall's own steps
+    at Popoli (GitHub fork #265). Pure given ground."""
+    import roadmesh
+    P = np.asarray(P, np.float64).reshape(-1, 2)
+    if not len(P):
+        return np.zeros(0)
+    G = roadmesh.GRID_M
+    c = np.rint(P / G).astype(np.int64)
+    off = np.array([(dx, dy) for dx in (-1, 0, 1) for dy in (-1, 0, 1)], np.int64)
+    nodes = (c[:, None, :] + off[None, :, :]).reshape(-1, 2)
+    uniq, inv = np.unique(nodes, axis=0, return_inverse=True)
+    h = np.asarray(ground(uniq.astype(np.float64) * G), np.float64)
+    return h[np.asarray(inv).reshape(len(P), len(off))].max(axis=1)
+
+
+def wall_top_over(top, back_top, face, thick, steps, gs):
+    """Per point of a wall (k,): the least coping height (m) at which its top, a straight line across its body from the
+    coping (roadmesh.WALL_COPING_M behind the face) up to back_top at its back edge (face + thick), stands WALL_TOP_M
+    over the graded ground gs (k, len(steps)) read at the offsets steps (m from the road's line) under it; top where
+    no step lies under it. The bank behind a short wall at Popoli climbed steeply and then eased (the grading's blend,
+    no cutting there), and the straight top between its tapered coping and its back edge ran under it: the earth stood
+    up to 0.8 m through it in shards beside the street between the A25's boxes (GitHub fork #265). Pure."""
+    import roadmesh
+    top = np.asarray(top, np.float64)
+    face = np.asarray(face, np.float64)[:, None]
+    thick = np.asarray(thick, np.float64)[:, None]
+    cop = np.minimum(roadmesh.WALL_COPING_M, thick)
+    t = (np.asarray(steps, np.float64)[None, :] - face - cop) / np.maximum(thick - cop, 1e-6)
+    under = (t >= 0.0) & (t <= WALL_LINE_T_MAX)
+    bt = np.asarray(back_top, np.float64)[:, None]
+    need = (np.asarray(gs, np.float64) + WALL_TOP_M - bt * t) / np.maximum(1.0 - t, 1e-6)
+    return np.maximum(top, np.where(under, need, -np.inf).max(axis=1))
+
+
 class _Segs:
     """others {fid: (centreline (m, 2), half width)} as one table of segments (a, b, half width, its road's fid), with
     each segment's box: the carriageway tests below in one Rust call each (one per road cost retaining_walls ~2 s of
@@ -13441,6 +13482,20 @@ def retaining_walls(frame, roads, elev, exact, decks=()):
                 # standing out in front of the slope read as a thick freestanding wall, the user 2026-10-31)
                 back_top = top if ground_at is None else np.maximum(top, np.minimum(np.minimum(
                     ground_at(face[sl] + th, range(i, j + 1)), z[sl] + cap + BACK_TOP_OVER_M), floor_n[sl]))
+                if ground_at is not None:
+                    # (and its top over the ground as the terrain's lattice draws it, all through its body: the back
+                    # edge over the highest lattice sample round it, the coping no lower than the soil's line from it
+                    # to the back edge needs to pass over those round each step; up to the wall's own height and a
+                    # deck's underside: its ends come down only as far as the earth behind them does)
+                    ext = xy[sl][:, None, :] + out_n[sl][:, None, :] * steps[None, :, None]
+                    hi = lattice_high(ground, ext.reshape(-1, 2)).reshape(len(base), len(steps))
+                    bk = lattice_high(ground, xy[sl] + out_n[sl] * (face[sl] + th)[:, None])
+                    back_top = np.maximum(back_top, np.minimum(np.minimum(
+                        bk + WALL_TOP_M, z[sl] + cap + BACK_TOP_OVER_M), floor_n[sl]))
+                    top = np.maximum(top, np.minimum(np.minimum(
+                        wall_top_over(top, back_top, face[sl], th, steps, hi),
+                        z[sl] + max_h + WALL_TOP_M), floor_n[sl]))
+                    back_top = np.maximum(back_top, top)
                 out.append({"base": base, "top": top, "back_top": back_top, "foot": z[sl] - WALL_FOOT_M,
                             "mountain": bool(mountain),
                             "toward": -out_n[sl], "thick": th,
