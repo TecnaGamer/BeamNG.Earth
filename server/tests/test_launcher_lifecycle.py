@@ -452,6 +452,52 @@ class RunServerWatchTest(unittest.TestCase):
 
 
 
+class WatchParentStopTest(unittest.TestCase):
+    """tq259 round 6 (Codex r259e #1): the parent watcher's line is said aside; a print that blocks or raises never
+    holds back (or ends) the stop: killpg and _exit are reached whatever the console does."""
+
+    def stop_with(self, say, release=lambda: None):
+        """watch_parent with the launcher gone and the stop faked; every thread it started is let go (release) and
+        joined while the fakes are still in place, so no real killpg can run after the test (a watcher held in its
+        print reaches the stop only once released)."""
+        import threading
+        import time as _time
+        sleep = _time.sleep
+        calls = []
+        with mock.patch.object(launcher, "IS_WIN", False), \
+                mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "4242"}), \
+                mock.patch.object(launcher.os, "getppid", return_value=1), \
+                mock.patch.object(launcher.os, "killpg", side_effect=lambda *a: calls.append("killpg")), \
+                mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: calls.append("exit")), \
+                mock.patch.object(launcher.time, "sleep"), \
+                mock.patch.object(launcher, "print", side_effect=say, create=True):
+            before = set(threading.enumerate())
+            launcher.watch_parent()
+            deadline = _time.monotonic() + 3
+            while "exit" not in calls and _time.monotonic() < deadline:
+                sleep(0.01)
+            got = list(calls)
+            release()
+            for t in set(threading.enumerate()) - before:
+                t.join(5)
+                self.assertFalse(t.is_alive(), f"{t.name} still running after the test")
+        return got
+
+    def test_blocked_print_does_not_hold_the_stop(self):
+        import threading
+        gate = threading.Event()
+        try:
+            calls = self.stop_with(lambda *a, **k: gate.wait(30), release=gate.set)
+        finally:
+            gate.set()
+        self.assertEqual(calls, ["killpg", "exit"])
+
+    def test_failing_print_does_not_end_the_watcher(self):
+        def broken(*a, **k):
+            raise OSError("stdout gone")
+        self.assertEqual(self.stop_with(broken), ["killpg", "exit"])
+
+
 class ParentDeathTest(unittest.TestCase):
     """tq259 round 4 (Codex r259c #2): Linux, arm_parent_death covers the server from its first line to START_GUARD
     with the kernel's parent-death signal. The kernel sends it when the launcher's THREAD that started the server ends

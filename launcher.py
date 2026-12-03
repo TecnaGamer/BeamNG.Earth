@@ -250,6 +250,21 @@ def clear_cache(extra):
 
 # --- the server -----------------------------------------------------------------------------------
 
+def _say_aside(text):
+    """text printed from a thread of its own that nothing waits on (tq259 round 6, Codex r259e #1): the parent
+    watcher's lines were printed and flushed on its way to the kill, and a console or log pipe that blocks or fails
+    held back (or, raising, ended) the server's stop. A line that cannot be written is lost; the stop is not."""
+    def say_it():
+        try:
+            print(text, flush=True)
+        except Exception:
+            pass
+    try:
+        threading.Thread(target=say_it, name="watch-parent-log", daemon=True).start()
+    except Exception:               # (no thread to be had: the line is lost, the stop goes on)
+        pass
+
+
 def watch_parent(world_server=False):
     """The server's guard: it ends (with its worker processes) when the launcher that started it is gone, e.g. its
     terminal closed (SIGHUP) or it was killed. A server left behind kept the port, so the next start's server could
@@ -296,8 +311,7 @@ def watch_parent(world_server=False):
                 # Access denied or a failed wait does not establish that the
                 # launcher exited. Retry without killing a possibly live session.
                 if not warned:
-                    print(f"[BeamNG.Earth] cannot confirm launcher state (Windows error {error}); retrying",
-                          flush=True)
+                    _say_aside(f"[BeamNG.Earth] cannot confirm launcher state (Windows error {error}); retrying")
                     warned = True
                 time.sleep(2)
         while os.getppid() == parent:
@@ -305,8 +319,8 @@ def watch_parent(world_server=False):
         return True
 
     def run():
-        if gone():
-            print("[BeamNG.Earth] the launcher is gone: the world server stops", flush=True)
+        if gone():      # (said aside: a blocked or failed log write never holds back the stop below)
+            _say_aside("[BeamNG.Earth] the launcher is gone: the world server stops")
         if IS_WIN:
             if world_server:
                 cleanup = threading.Thread(target=_srvrestart().drain_before_kill, args=(10,),
@@ -356,10 +370,14 @@ def arm_parent_death():
     at once. disarm_parent_death at START_GUARD hands over to the watch thread (dev's, which lets the log drain).
     Returns True when armed (False: run_server starts dev's watch thread instead, never no guard).
     The stop is killpg and _exit only (round 5, Codex r259d #2: no print or flush in the death path, a full or
-    blocked stdout pipe never holds it). Its limit: Python runs the handler between bytecodes of the main thread, so a
-    long native call there (a numpy or earthfast call) delays the stop until it returns; a strict guarantee would need
-    a helper process blocked on a launcher-owned pipe (EOF when the launcher dies), more code than this (the launcher's
-    every server start and restart passing the pipe, the helper's own end with the server), so not done."""
+    blocked stdout pipe never holds it). Its limits (residual, tq259 round 6, Codex r259e #1, kept with this guard):
+    (1) Python runs the handler between bytecodes of the main thread, so one long native call there before
+    START_GUARD (a numpy or earthfast call, a blocking open) delays the stop until it returns; (2) the window before
+    this runs (the bootloader and the launcher's own imports) has no guard at all. The player's cost in either: a
+    server left behind for that long, holding the port (the next start's port check says so and asks to close it).
+    A strict guarantee would need a helper process blocked on a launcher-owned pipe (EOF when the launcher dies), in
+    the server's process group, passed through every start and restart, with its own TERM-then-KILL (earthd's TERM
+    handler is deferred by the same native call): more than this round could build and prove, so not done."""
     parent = _launcher_pid()
     if IS_WIN or not sys.platform.startswith("linux") or parent <= 0 or PDEATH_SIG is None:
         return False
