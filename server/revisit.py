@@ -396,6 +396,8 @@ NOT_SWITCHES = ("BNE_CW_BUDGET_S",  # retired wall-clock solver budget
                 "BNE_ROADS_LEAD_S", "BNE_ROADS_LEAD_M", "BNE_NETSTATS_PROC", "BNE_LIDAR_GAPS_WAIT",
                 "BNE_TELEMETRY",
                 "BNE_PHOTO_SURFACE",        # (retired 2026-11-26: a player's old setting is ignored, the default's keys)
+                "BNE_ROADSYS_TUNNELS",      # (retired 2026-12-03, tq259 round 14: the record-built tunnels are removed;
+                                            # nothing reads it, a leftover value keys as unset: the default's items)
                 "BNE_ROADSHAPE_DEBUG",      # (v2 P2a's fork records written beside the build: nothing built reads them)
                 "BNE_ROADSURF_V3_DEBUG",    # (v3 S1's lane graphs written beside the build: nothing built reads them)
                 # (which process makes a cell's plans and road stage: the same plans, earthd.Server.plan_first,
@@ -450,7 +452,7 @@ UNKEYED_VALUES = {"BNE_ROADSYS": ("", "off", "shadow"), "BNE_ROADSYS_AREAS": (""
 # on its own keys with the record off, 2026-11-26)
 ON_VALUES = ("on", "1", "true", "yes")
 OFF_VALUES = ("", "off", "0", "false", "no")
-ON_ONLY = ("BNE_ROADSYS_TUNNELS", "BNE_MT_ENDPOINT")
+ON_ONLY = ("BNE_MT_ENDPOINT",)
 # The elevation's endpoint session (tq187): earthd's start sets BNE_MT_ENDPOINT (a token of its own) before any worker starts when the
 # project's binding of Mapterhorn's regional archives is definitively absent (mtarchive.endpoint_session: its file 404 or
 # invalid, none on disk). The live tile endpoint, whose release is unknown, then serves the deeper tiles as complete
@@ -645,6 +647,10 @@ def keyed_env(k):
 # BNE_ROADSYS_TUNNELS 5 (T1 round 5, earthfast 654): legacy per tunnel: each tunnel range on a terrain target line's
 # stroke on its own (roadsys tunnel_lines / roadsys_pins_legacy), and TunnelProfiles.feature_legacy asks only about
 # the tunnel at the point (a feature can be several tunnels: I-395's motorway).
+# BNE_ROADSYS_TUNNELS RETIRED (tq259 round 14, 2026-12-03, after Codex r259k: THE CUT): the record-built tunnels are
+# removed from the server (tunnelrec.py, roadsys.TUNNELS, the record's pins, portals and holes): every tunnel is
+# TunnelProfiles' own solve. The switch is read by nothing and is no build switch (NOT_SWITCHES); it has no version
+# (its .rst plan key part is gone with it: no output had it with the switch off). The notes 1-5 above are history.
 # BNE_ROADSYS=surface 11 (M5 round 7): ... the end at its 0.1 m key and its direction to 1e-4 instead, the same
 # whichever cells were read, and a batch of pins planned with the union's landings again (9's per-part landings and
 # 10's reads of every end's own cell cost 2-5x the CPU where the map's reads are short and never kept).
@@ -677,6 +683,21 @@ def keyed_env(k):
 # and byte dedup; P2-3: identity membership counted a seam packet both squares emit twice). Kept vs 11: R1, the
 # landing's knot bounds (QP_FORMAT 11). Output differs from 87485f12d's; 15 stays a branch number, the merge takes 17,
 # a number no build of either branch keyed.)
+# BNE_ROADSYS 16 (tq259 Codex r238c / d259, earthfast 695; roads-general-rule renumbers above, 17): a portal at the
+# mapped tunnel end (rule P's move shelved), each part end a portal only where it owns the record's portal, the stub
+# rule in the record, one legacy question per tunnel range, nodes over 16 arms keep nothing, floors in the square key.
+# (tq259 rounds 13-18 keep this 16, no new number; round 18 cut the joint floor rule: the floor is dev's in every mode)
+# BNE_ROADSYS 15 (tq257 Codex r238b, earthfast 694; roads-general-rule renumbers above, 16): one pairing rule at a
+# node (the active mouths by the legacy flags first, then a maximum matching of deck arms to mouth arms), one legacy
+# question per tunnel end (feature just inside it, its mapped point), the ramp hand-over only with traffic passing.
+# BNE_ROADSYS 14 (tq255 Codex r238a #3, earthfast 693): a tunnel flagged legacy takes its mapped mouth's keep (each keep
+# entry tagged with its tunnel), a crossing low at a record mouth's station stays a crossing low (SQ_FORMAT 5).
+# BNE_ROADSYS 13 (tq255 Codex r238a, earthfast 692; 10 was B, 11 / 12 are roads-general-rule / waterfloor): a joint is one
+# deck arm and one tunnel arm (most opposite first, one-way flow passing), a ground road keeps only handing over to that
+# deck, a side tunnel no longer hides a portal (tunnel_goes_on), a loop's ends read per end.
+# BNE_ROADSYS 17 (tq265 friday merge of roads-general-rule's 15 and roads-worse-fix's 16, earthfast 697): both change
+# the heights output; 17 was never keyed by a build of either branch. BNE_ROADSYS_TUNNELS dropped (the record-built
+# tunnels removed in roads-worse-fix round 14: NOT_SWITCHES there). No tunnel plan key.
 ROADSYS_STRUCTURES_VERSION = 2
 # (the tunnel branch's own numbers, 12-16, beside M5 round 8's 12-14 above)
 # BNE_ROADSYS=surface 12 (earthfast 654): an underwater tunnel's dry stretches a box under the ground, never open for want
@@ -728,8 +749,7 @@ ROADSYS_STRUCTURES_VERSION = 2
 ROADSYS_SURFACE_VERSION = 24
 SWITCH_VERSIONS = {"BNE_LEVEL_SPACING": 5, "BNE_FAST_DECK_GROUND": 2, "BNE_UNDER_SPEED": 2, "BNE_FAST_GAP": 5,
                    "BNE_RACEWAY_DIG": 2, "BNE_DIRT_BUMP": 2, "BNE_DIRT_BANK": 2, "BNE_DECK_STRUCT": 5,
-                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 15, "BNE_ROADSYS_XSEC": 1,
-                   "BNE_ROADSYS_TUNNELS": 5}
+                   "BNE_ROADSHAPE": 11, "BNE_DECK_SKEW": 1, "BNE_ROADSYS": 17, "BNE_ROADSYS_XSEC": 1}
 
 
 def keyed_value(k, v):
@@ -1013,15 +1033,34 @@ def generation():
     import blockcache
     import plancache
     g = {"code": code_key(), "block": blockcache._code_id(), "plans": plancache.plans_format(),
-         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version())}
+         "switches": switches_key(), "read": dict(READ_FORMAT, mod=mod_version()),
+         "names": sorted(k for k in os.environ if keyed_env(k))}
     g["id"] = hashlib.sha1(repr((g["code"], g["block"], g["plans"])).encode()).hexdigest()[:16]
     return g
 
 
+# (tq259 round 15, Codex r259o-roadfix B1) The plan-format parts of RETIRED outputs (plancache.plans_format once
+# appended them; no code makes those outputs any more): "rst" (".rst1" - ".rst7", BNE_ROADSYS_TUNNELS, the road system's
+# tunnel record, removed in round 14). A generation whose plans carry one is never an older version to show: its road
+# tiles and terrain blocks (their stored hole masks) are the retired output's. Add a part here when its output goes.
+RETIRED_PLAN_PARTS = ("rst",)
+
+
+def retired(gen):
+    """Does generation gen carry a key part of an output this code no longer makes: a retired plan part
+    (RETIRED_PLAN_PARTS) or, when its record names its build switches ("names"), one retired since (NOT_SWITCHES)?"""
+    toks = str(gen.get("plans", "")).split(".")
+    if any(re.fullmatch(re.escape(p) + r"\d*", t) for p in RETIRED_PLAN_PARTS for t in toks):
+        return True
+    names = gen.get("names")
+    return isinstance(names, list) and any(n in NOT_SWITCHES for n in names)
+
+
 def readable(gen, kind):
-    """Can this code (and the mod) read generation gen's items of kind?"""
+    """Can this code (and the mod) read generation gen's items of kind? Never a retired generation's (retired()):
+    every older item read goes through here (_alias for each kind, blockcache.Build.stale_hit for a block)."""
     r = gen.get("read") or {}
-    return r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version()
+    return r.get(kind) == READ_FORMAT.get(kind) and r.get("mod") == mod_version() and not retired(gen)
 
 
 def _gens_path(cache_dir):
@@ -1061,18 +1100,22 @@ def register(cache_dir, now=None):
 
 def older(cache_dir, now=None):
     """The generations a stale scope may fall back to: those of the file that are not this one, were the server's own
-    within STALE_DAYS and had the same build switches, newest first, STALE_GENS at most. [] with the switch off, the
-    revisit cache off or a pinned world."""
+    within STALE_DAYS and had the same build switches, newest first, STALE_GENS at most; never a retired one
+    (retired(): a key part of an output no code makes, whatever the override). [] with the switch off, the revisit cache
+    off or a pinned world."""
     if not (STALE_ON and ON):
         return []
     now = time.time() if now is None else now
     cur = generation()
     keep_s = stale_days() * 86400.0
     # (BNGE_STALE_ANY_SWITCHES: tests only, a generation of other build switches counts too: a real change of
-    # the roads and the ground to swap, made with a switch instead of an update)
+    # the roads and the ground to swap, made with a switch instead of an update. Only one whose record names its
+    # switches, none retired: a record written before generations named theirs is of unknown switches, and a switch
+    # retired since keys as unset here, so its generation's items are an output nothing makes now; tq259 round 15)
     any_switches = bool(os.environ.get("BNGE_STALE_ANY_SWITCHES"))
     gens = [g for g in _read_gens(cache_dir)
-            if g["id"] != cur["id"] and (any_switches or g["switches"] == cur["switches"]) and now - g["t"] <= keep_s]
+            if g["id"] != cur["id"] and not retired(g) and now - g["t"] <= keep_s
+            and (g["switches"] == cur["switches"] or (any_switches and isinstance(g.get("names"), list)))]
     gens.sort(key=lambda g: -g["t"])
     return gens[:STALE_GENS]
 

@@ -129,9 +129,12 @@ class EnvReadTest(unittest.TestCase):
         self.assertFalse(revisit.keyed_env("BNE_TELEMETRY"))
         self.assertTrue(revisit.keyed_env("BNE_ROADSURF"))
 
-    def test_on_only_switch(self):
-        """BNE_ROADSYS_TUNNELS: on at 1 / true / yes / on (one key for all), off and unrecognised values keyed as the
-        switch unset (the 2026-11-26 playtest ran =1, read as off, keyed apart)."""
+    def test_retired_tunnels_switch_keys_as_unset(self):
+        """BNE_ROADSYS_TUNNELS is retired (tq259 round 14: the record-built tunnels are removed from the server): any
+        leftover value, on or off or garbage, keys exactly as the variable unset (a server or a developer's shell with
+        the 2026-11-26 playtest's =1 still set builds and finds the default's items), it is no build switch, it has no
+        version, and nothing reads it as an on-only switch. (Was test_on_only_switch: on at 1 / true / yes / on keyed
+        apart; that requirement went with the switch.)"""
         name = "BNE_ROADSYS_TUNNELS"
         env = {k: v for k, v in os.environ.items() if k != name}
 
@@ -140,23 +143,21 @@ class EnvReadTest(unittest.TestCase):
             with mock.patch.dict(os.environ, e, clear=True):
                 revisit._switches.clear()
                 try:
-                    return revisit.switches_key(), revisit.switch_on(name)
+                    return revisit.switches_key()
                 finally:
                     revisit._switches.clear()
         unset = key(None)
-        self.assertFalse(unset[1])
-        on = key("on")
-        self.assertTrue(on[1])
-        self.assertNotEqual(on[0], unset[0])
-        for v in ("1", "true", "YES", " On "):
-            self.assertEqual(key(v), on, v)
-        for v in ("off", "0", "false", "no", "", "2", "onn"):
+        for v in ("on", "1", "true", "YES", " On ", "off", "0", "", "onn", "7"):
             self.assertEqual(key(v), unset, v)
-        self.assertEqual(revisit.keyed_value(name, "1"), revisit.keyed_value(name, "on"))
-        with mock.patch.dict(os.environ, dict(env, **{name: "onn"}), clear=True):
-            with self.assertLogs("t", level="WARNING"):
-                self.assertFalse(revisit.switch_on(name, __import__("logging").getLogger("t")))
+        self.assertFalse(revisit.keyed_env(name))
+        self.assertIn(name, revisit.NOT_SWITCHES)
+        self.assertNotIn(name, revisit.ON_ONLY)
+        self.assertNotIn(name, revisit.SWITCH_VERSIONS)
+        self.assertNotIn(name, revisit.UNKEYED_VALUES)
 
+    def test_on_only_switch(self):
+        """BNE_MT_ENDPOINT, the one on-only name left: keyed only when on (one spelling for every on value)."""
+        self.assertEqual(revisit.ON_ONLY, ("BNE_MT_ENDPOINT",))
 
 def _md():
     """A MapData's attributes versions() reads, nothing loaded."""

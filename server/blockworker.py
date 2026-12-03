@@ -106,12 +106,23 @@ def attach_main(server):
     """earthd.Server (its __init__): this process's state for the reads above is the server's own (_MainState)."""
     global _main
     _main = _MainState(server)
+    _ground_changed()
 
 
 def detach_main():
     """No server's own state any more (tests)."""
     global _main
     _main = None
+    _ground_changed()
+
+
+def _ground_changed():
+    """(694, tq257, Codex r238b #6) THE one place this process's effective state (_st: a worker's, else the server's own)
+    is handed to the road system when it is made, attached or let go (init, attach_main, detach_main): its memos let go
+    and keyed by the state's ground inputs. attach_main never did: the server's own process graded with the squares,
+    pins, ramps and bridge views of whatever state it had before, keyed () whatever its lids and embankments."""
+    st = _st()
+    _roadsys.set_ground_state(_ground_state(st) if st is not None else ())
 
 
 def _st():
@@ -441,6 +452,9 @@ def init(cache_dir, offline, roads, grading, road_widths, surface, warm_q, log_l
     xproc.PRIORITY = nice
     _s = _State(cache_dir, offline, roads, grading, road_widths, surface, airports, sea, gas_stations)
     _s.regional_poles = regional_poles
+    # (tq255, Codex r238a #4: the road system's squares and pins memos are of the last state's ground: let go, keyed by
+    # this one's optional inputs; the disk key carries them too, _square_disk)
+    _ground_changed()
     with _geo_lock:
         # (the geotile frames' graders are views of the state's plan store: a state made again (a test harness's next
         # place, tools/widecorpus build.py) never reads the last one's plans through a frame it saw)
@@ -1250,19 +1264,6 @@ def _roads_cell(key):
     return _st().md.cell(key, layers=("roads",), kind="demand").layers.get("roads")
 
 
-def _pins_legacy(planner):
-    """(636, T1, BNE_ROADSYS_TUNNELS) roadsys.pins_near's legacy(feature, lat, lon): round a tunnel the record does not
-    build (under water: T3; a record fallback) the squares' targets as without the record; the planner's own tunnel networks say which, as
-    its tunnel sections do (TunnelProfiles.feature_legacy). None without the record."""
-    import roadsys
-    if not roadsys.TUNNELS or not hasattr(planner, "_tunnel_chains"):
-        return None
-
-    def legacy(feat, la, lo):
-        return planner._tunnel_chains().store_at(la, lo).feature_legacy(feat, la, lo)
-    return legacy
-
-
 def _profile_pins(planner, la0, lo0, la1, lo1, pad):
     """grading.PROFILE_PINS (BNE_ROADSHAPE=profile, P3b; BNE_ROADSYS=heights, M2): the approach pins of the bridge
     chains whose parts come within pad + roadshape.PIN_REACH_M of the box (heights: roadsys.pins_near), each chain solved (or taken) in this process's bridge
@@ -1274,7 +1275,7 @@ def _profile_pins(planner, la0, lo0, la1, lo1, pad):
     if roadsys.HEIGHTS and not roadshape.PROFILE_BUILT:
         # (BNE_ROADSYS=heights: the profile squares' terrain targets, by square: no chain is asked)
         try:
-            return roadsys.pins_near(la0, lo0, la1, lo1, pad, _roads_cell, _elev_stage1, legacy=_pins_legacy(planner))
+            return roadsys.pins_near(la0, lo0, la1, lo1, pad, _roads_cell, _elev_stage1)
         except (netfetch.FetchError, demmod.DemUnavailable):     # (short, not kept)
             import revisit
             revisit.fault()

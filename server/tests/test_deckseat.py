@@ -546,7 +546,7 @@ class SeatReadTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, patch.object(blockworker, "_s", state), \
                 patch.object(blockworker, "_frame_grader", return_value=None), \
                 patch.object(blockworker, "_bridges", view), patch.object(roadsys, "CEIL", True), \
-                patch.object(roadsys, "STRUCTURES", True), patch.object(roadsys, "_decks_view", lambda fr: view(None, fr, None)), \
+                patch.object(roadsys, "STRUCTURES", True), patch.object(roadsys, "_decks_view", lambda fr, gs: view(None, fr, None)), \
                 patch.object(blockworker, "tunnel_profiles", return_value=SimpleNamespace(parts=lambda *a: [])), \
                 patch.object(blockworker, "_tunnel_holes", side_effect=lambda a, f, e, k, x, y, idx, info, g: idx):
             def build(cache, out, reset=True):
