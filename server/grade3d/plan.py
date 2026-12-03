@@ -117,15 +117,14 @@ def nodes(samples):
 
 
 class _Program:
-    """The moves of the paths within REACH_M of the shortfalls rows as one linear program (the module's laws): columns
+    """The moves of the paths within REACH_M of the points at (reach) as one linear program (the module's laws): columns
     p, q (n each: each sample's move d = p - q, + to its path's left), (vx, vy) per free node, then extra (the caller's);
     rows <= (taper, the shortfalls) and = (the nodes)."""
 
-    def __init__(self, network, samples, c, rows, lids_p, extra=0):
+    def __init__(self, network, samples, c, at, lids_p, extra=0):
         mem = network.members
         self.c, self.samples = c, samples
         self.sign = _sign_of(c)
-        at = np.array([c.P[k] for k, *_r in rows])
         near = cKDTree(at).query_ball_point(samples.xy, REACH_M, return_length=True) > 0
         self.paths = sorted({int(p) for p in np.searchsorted(samples.off, np.flatnonzero(near), side="right") - 1})
         self.base, flat = {}, []
@@ -268,21 +267,35 @@ def _sign_of(c):
     return out
 
 
-def laws(network, samples, problem):
+def reach(network, samples, problem):
+    """(n, 2): the points the roads that may move lie within REACH_M of: of every two roads on the ground beside each
+    other short of room for a wall, at any heights (laws', problem.plan_reach), the same for the room's laws and the
+    moves: a node a path beyond it meets is held, so the two programs hold the same ones."""
+    got = getattr(problem, "plan_reach", None)
+    if got is None:
+        laws(network, samples, problem, add=False)
+        got = problem.plan_reach
+    return got
+
+
+def laws(network, samples, problem, add=True):
     """Add to problem the room's laws (the module's: couplings (path a, sample i, path b, sample j, "within",
     grading.WALL_CUT_M), why ("room", (path a, path b))) where no move gives two roads on the ground beside each other
-    the wall's room between their lanes, whatever their heights. The number added."""
+    the wall's room between their lanes, whatever their heights (add=False: only problem.plan_reach, reach's). The
+    number added."""
     import grading
     from .solve import NotSolved
+    problem.plan_reach = np.zeros((0, 2))
     pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)))
     if not pcs:
         return 0
     c = shoulders.contacts(network, pcs, None)
     none = np.zeros(len(c.P), bool)
     rows = shortfalls(samples, problem, c, none, walled=False)
-    if not rows:
+    problem.plan_reach = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
+    if not rows or not add:
         return 0
-    pr = _Program(network, samples, c, rows, none, extra=len(rows))
+    pr = _Program(network, samples, c, problem.plan_reach, none, extra=len(rows))
     for i, row in enumerate(rows):          # (room_i <= the two moves apart: room_i + apart <= 0)
         pr.le(pr.apart(row), 0.0, [(pr.X + i, 1.0)])
     unit = TIE / max(float(pr.cost.max()), 1e-9)
@@ -324,7 +337,7 @@ def moves(network, samples, problem, pieces, lids=None, where=None):
     rows = shortfalls(samples, problem, c, lids_p)
     if not rows:
         return out
-    pr = _Program(network, samples, c, rows, lids_p)
+    pr = _Program(network, samples, c, reach(network, samples, problem), lids_p)
     short_rows = [pr.le(pr.apart(row), -row[5]) for row in rows]
     cvec = np.r_[pr.cost, pr.cost, np.zeros(pr.X - 2 * pr.n)]
     bounds = pr.bounds()
