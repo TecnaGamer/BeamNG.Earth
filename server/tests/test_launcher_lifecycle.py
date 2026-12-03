@@ -467,7 +467,9 @@ class WatchParentStopTest(unittest.TestCase):
         with mock.patch.object(launcher, "IS_WIN", False), \
                 mock.patch.dict(os.environ, {"BNGEARTH_PARENT": "4242"}), \
                 mock.patch.object(launcher.os, "getppid", return_value=1), \
-                mock.patch.object(launcher.os, "killpg", side_effect=kill or (lambda *a: calls.append("killpg"))), \
+                mock.patch.object(launcher.os, "getpgid", return_value=77, create=True), \
+                mock.patch.object(launcher.os, "killpg", create=True,
+                                  side_effect=kill or (lambda *a: calls.append("killpg"))), \
                 mock.patch.object(launcher.os, "_exit", side_effect=lambda *a: calls.append("exit")), \
                 mock.patch.object(launcher.time, "sleep"), \
                 mock.patch.object(launcher, "print", side_effect=say, create=True):
@@ -1266,6 +1268,10 @@ class ParentDeathTest(unittest.TestCase):
     too (a restart from a short-lived thread), so the handler stops only when the parent pid is not the launcher."""
 
     def arm(self, ppid, prctl=True, parent="4242", prev="PREV", inherited=(), disarm_prctl=None):
+        if launcher.PDEATH_SIG is None or not hasattr(launcher.signal, "pthread_sigmask"):
+            # (Windows: arm_parent_death returns False at its first line there (IS_WIN; PDEATH_SIG is None, no
+            # SIGUSR2), and signal has no pthread_sigmask / SIG_UNBLOCK for this fake: test_windows_arms_nothing)
+            self.skipTest("arm_parent_death is Linux only (PR_SET_PDEATHSIG, SIGUSR2, pthread_sigmask)")
         seen = []
         printed = []
         handlers = {}
