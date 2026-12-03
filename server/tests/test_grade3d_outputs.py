@@ -158,7 +158,7 @@ def test_a_road_on_the_ground_over_a_tube_with_its_soil_is_its_lid_not_its_roof(
     assert outputs.ceilings(net, sm, pr, z) == {}
 
 
-def test_under_a_deck_the_tube_goes_on_its_vault_under_the_deck_and_its_soil_where_there_is_room():
+def test_under_a_deck_or_track_the_tube_goes_on_its_section_of_its_own():
     import roads
     s = np.arange(0.0, 401.0, 2.0)
     floor = np.full(len(s), 100.0)
@@ -171,15 +171,9 @@ def test_under_a_deck_the_tube_goes_on_its_vault_under_the_deck_and_its_soil_whe
     assert (got > 0).all(), "never opened under them: no cutting in the hill beside the deck"
     assert (got[low] == 1).all() and (got[high] == 1).all(), "the piece under each a section of its own"
     assert (got[(s < 120) | (s > 330)] == 2).all() and (got[(s > 170) & (s < 280)] == 2).all()
-    cap = roads.vault_cap(np.array([4.5, 6.0, np.nan]), 5.0)
-    assert cap[0] == 4.5, "the deck the box's lid, the solve's headroom under it"
-    assert abs(cap[1] - (6.0 - roads.ARCH_SOIL_MIN)) < 1e-9, "its soil under the track where there is room"
-    assert np.isnan(cap[2])
-    import gradeshapes as gsh
-    truck = gsh.HEADROOM_M + gsh.HEADROOM_MARGIN_M
-    low = roads.vault_cap(np.array([4.2, truck + roads.ARCH_SOIL_MIN + 0.1]), roads.TUNNEL_LOW_H)
-    assert low[0] == 4.2, "a low box's soil never under the solve's truck headroom: the deck its lid"
-    assert abs(low[1] - (truck + 0.1)) < 1e-9
+    roomy = np.full(len(s), np.nan)
+    roomy[low] = 100.0 + 7.0                # (a deck 7 m over the floor: a full tube fits under it, nothing split)
+    assert (roads.under_ceiling(s, kinds, floor, roomy) == 2).all()
 
 
 def test_a_track_over_what_passes_under_it_is_a_rail_decks_depth():
