@@ -4490,7 +4490,8 @@ def _tie_ease(x, delta, slope, span, radius):
     p = _tie_plan(d, r, L, radius)
     if p is None:
         t = x / L
-        return d * (2 * t ** 3 - 3 * t * t + 1) + r * L * (t ** 3 - 2 * t * t + t)
+        t3 = t * t * t      # (exact, as dnp.sq: ** is the C library's pow)
+        return d * (2 * t3 - 3 * t * t + 1) + r * L * (t3 - 2 * t * t + t)
     v, a1, a2 = p
     if x <= a1:
         return d + r * x + (v - r) / (2.0 * a1) * x * x

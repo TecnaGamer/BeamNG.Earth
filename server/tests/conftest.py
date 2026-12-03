@@ -20,8 +20,8 @@ import webbrowser
 
 import pytest
 
-from bnge_timeouts import (pytest_configure, pytest_runtest_logreport,       # noqa: F401  (the hooks)
-                           pytest_runtest_protocol)
+from bnge_timeouts import (pytest_collection_modifyitems, pytest_configure,       # noqa: F401  (the hooks)
+                           pytest_runtest_logreport, pytest_runtest_protocol)
 
 if os.environ.get("BNGE_TEST_GPU") != "1":
     os.environ["BNGE_GPU"] = "0"
