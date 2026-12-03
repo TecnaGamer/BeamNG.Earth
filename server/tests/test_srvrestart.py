@@ -1097,6 +1097,139 @@ class StartPyTest(unittest.TestCase):
             self.assertEqual(start.run_restarting(["server"], folder, {}, run=lambda c, p, e: calls.append(1) or 1), 1)
             self.assertEqual(len(calls), 1, "a crash is not restarted")
 
+def case_variants(name, n, seed):
+    """lower, upper, title and n seeded random case variants of name (the exact name included once)."""
+    import random
+    rnd = random.Random(seed)
+    out = {name, name.lower(), name.upper(), name.title()}
+    while len(out) < n + 4:
+        out.add("".join(c.upper() if rnd.random() < 0.5 else c.lower() for c in name))
+    return sorted(out)
+
+
+def win_view(env):
+    """What a Windows child sees of env: one entry per case-folded name, the last-inserted one winning (CPython's
+    _winapi environment dedup)."""
+    out = {}
+    for k, v in env.items():
+        out[k.upper()] = v
+    return out
+
+
+class Round7EnvTest(unittest.TestCase):
+    """tq259 round 7 (Codex r259f-ecore #1): one child environment. On Windows a spawn env holds one key per
+    case-folded name and every launcher-owned name the launcher's value, whatever case variants BNGE_SERVER_ENV, an
+    add-on's extra variables or a start.py base env carry; every write goes through childenv.put."""
+
+    def assertOneKeyPerName(self, env):
+        ups = [k.upper() for k in env]
+        dup = sorted({u for u in ups if ups.count(u) > 1})
+        self.assertEqual(dup, [], "one key per case-folded name")
+
+    def test_put_every_case_variant(self):
+        import childenv
+        name = "BNE_CLIFFS"
+        import itertools
+        letters = [i for i, c in enumerate(name) if c.isalpha()]
+        variants = []
+        for mask in itertools.product((0, 1), repeat=len(letters)):
+            chars = list(name)
+            for bit, i in zip(mask, letters):
+                chars[i] = chars[i].lower() if bit else chars[i]
+            variants.append("".join(chars))
+        self.assertEqual(len(variants), 2 ** len(letters))
+        for v in variants:
+            # an alias inserted after the real name, then the launcher's write of the real name
+            env = {"PATH": "p", name: "old", v: "alias", "Z": "z"}
+            childenv.put(env, name, "on", win=True)
+            self.assertOneKeyPerName(env)
+            self.assertEqual(win_view(env)[name], "on", v)
+            self.assertEqual(win_view(env)["PATH"], "p")
+            # the variant written over the real name: the variant's value under the upper-case key
+            env = {name: "old", "PATH": "p"}
+            childenv.put(env, v, "x", win=True)
+            self.assertEqual(env, {"PATH": "p", name: "x"}, v)
+            # off Windows: a plain assignment, case-sensitive
+            env = {name: "old"}
+            childenv.put(env, v, "x", win=False)
+            self.assertEqual(env[v], "x")
+            if v != name:
+                self.assertEqual(env[name], "old")
+        env = {}
+        childenv.overlay(env, "bne_cliffs=on  =x novalue LD_PRELOAD=/a=b Bne_Cliffs=1", win=True)
+        self.assertEqual(env, {"LD_PRELOAD": "/a=b", "BNE_CLIFFS": "1"}, "items in order through put")
+
+    def launch(self, server_env, extra_os=None, cliffs=False):
+        """One launcher.start_server with BNGE_SERVER_ENV=server_env under childenv.WIN; (child env, the env the cliff
+        preparation was handed or None)."""
+        import childenv
+        import cliffsettings
+        import cliffstock
+        import launcher
+        seen = {}
+
+        def prep(game_dir, user_dir, env=None, diagnostic=None):
+            seen["env"] = dict(env)
+        osenv = {"BNGE_SERVER_ENV": server_env}
+        osenv.update(extra_os or {})
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.object(launcher, "telemetry_on", return_value=False), \
+                mock.patch.object(launcher, "pick_cache_dir", return_value="/cache"), \
+                mock.patch.object(childenv, "WIN", True), \
+                mock.patch.object(cliffstock, "prepare_enabled", side_effect=prep), \
+                mock.patch.dict(os.environ, osenv, clear=False):
+            for k in [k for k in os.environ if k.upper().startswith(("BNE_", "BNGEARTH_"))]:
+                os.environ.pop(k, None)
+            if cliffs:
+                os.environ["BNE_CLIFFS"] = "on"
+            write_settings(folder, {"version": 4})
+            launcher.start_server(folder, [], os.path.join(folder, "server.log"))
+        return popen.call_args.kwargs["env"], seen.get("env")
+
+    OWNED = ("BNGEARTH_PARENT", "BNGEARTH_SETTINGS_SNAPSHOT", srvrestart.ENV, srvrestart.START_ENV,
+             srvrestart.TIMES_ENV)
+
+    def test_launcher_owned_names_win_over_overlay_aliases(self):
+        base, _ = self.launch("")
+        self.assertEqual(base["BNGEARTH_PARENT"], str(os.getpid()))
+        for i, name in enumerate(self.OWNED):
+            for v in case_variants(name, 12, i):
+                env, _ = self.launch(f"{v}=bogus")
+                self.assertOneKeyPerName(env)
+                self.assertEqual(win_view(env)[name], base[name], v)
+
+    def test_launcher_cliff_names(self):
+        import cliffsettings
+        base, prep = self.launch("", cliffs=True)
+        self.assertIn(cliffsettings.CHOICES_ENV, base)
+        for v in case_variants(cliffsettings.CHOICES_ENV, 12, 7):
+            env, prep = self.launch(f"{v}=bogus", cliffs=True)
+            self.assertOneKeyPerName(env)
+            self.assertEqual(win_view(env)[cliffsettings.CHOICES_ENV], base[cliffsettings.CHOICES_ENV], v)
+            self.assertEqual(win_view(prep)[cliffsettings.CHOICES_ENV], base[cliffsettings.CHOICES_ENV], v)
+        for v in case_variants("BNE_CLIFFS", 12, 8):
+            env, prep = self.launch(f"{v}=on")
+            self.assertOneKeyPerName(env)
+            self.assertEqual(win_view(env).get("BNE_CLIFFS"), "on", v)
+            self.assertEqual(prep.get("BNE_CLIFFS"), "on", "the preparation reads what the child will: " + v)
+            self.assertEqual(env.get("BNGE_CACHE_DIR"), "/cache", v)
+            self.assertIn(cliffsettings.CHOICES_ENV, env, v)
+
+    def test_start_py_server_env(self):
+        import childenv
+        import start
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(childenv, "WIN", True):
+            write_settings(folder, {"version": 4})
+            base, _ = start.server_env(folder, {"PATH": "x"}, overture_release="r1")
+            for i, name in enumerate(self.OWNED[1:] + ("BNGE_OVERTURE_RELEASE",)):
+                for v in case_variants(name, 12, 20 + i):
+                    # the real name earlier, an alias after it (a hand-made base env)
+                    env, _ = start.server_env(folder, {"PATH": "x", name: "early", v: "bogus"}, overture_release="r1")
+                    self.assertOneKeyPerName(env)
+                    self.assertEqual(win_view(env)[name], base[name], v)
+
 
 if __name__ == "__main__":
     unittest.main()

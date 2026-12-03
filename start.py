@@ -150,7 +150,8 @@ def run_restarting(cmd, user_dir, base_env, run=None, limiter=None, pick=None, m
         # Use the same lazy game lookup and private cache as the app launcher.
         # Complete conversion before the child starts, also on --keep-mod/restart.
         if pick is not None and env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
-            env["BNGE_CACHE_DIR"] = pick.cache_dir
+            import childenv
+            childenv.put(env, "BNGE_CACHE_DIR", pick.cache_dir)
         cliffstock.prepare_enabled(game_install_dir, mod_dir or user_dir, env=env, diagnostic=install.say)
         if not first and ids:
             install.say("  Experimental features on (the settings page): " + ", ".join(ids))
@@ -196,13 +197,16 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
     the app's launcher applies them (the Experimental switches, the ground grid, the Ground's source: a variable set by
     hand wins), marked
     as a server this script starts again when it asks (srvrestart.supervisor_env, from what was applied)."""
-    env = dict(base_env)
+    here = os.path.join(ROOT, "server")
+    if here not in sys.path:
+        sys.path.insert(0, here)
+    import childenv     # (one key per case-folded name on Windows, the last of base_env's as Windows would keep: the
+    env = {}            # writes below are the ones the child sees, tq259 round 7, Codex r259f #1)
+    for k, v in base_env.items():
+        childenv.put(env, k, v)
     if overture_release:        # (the run's map data release: overture_pick)
-        env["BNGE_OVERTURE_RELEASE"] = overture_release
+        childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
     try:
-        here = os.path.join(ROOT, "server")
-        if here not in sys.path:
-            sys.path.insert(0, here)
         import experimental
     except Exception:
         experimental = None
@@ -217,10 +221,10 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
         text, fits = cpupin.snapshot_text(settings)
         if not fits:
             settings = {}
-        env[cpupin.SNAPSHOT_ENV] = text
+        childenv.put(env, cpupin.SNAPSHOT_ENV, text)
     except Exception:
         settings = {}
-        env["BNGEARTH_SETTINGS_SNAPSHOT"] = "{}"
+        childenv.put(env, "BNGEARTH_SETTINGS_SNAPSHOT", "{}")
     ids = experimental_env(user_dir, env, settings)
     try:
         if experimental is None:        # (the restart button's status, apart from the snapshot)

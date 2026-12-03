@@ -740,18 +740,18 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     ground_source_env(user_dir, env, settings)  # ... its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
     # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
     # alone, not the game, e.g. a heap profiler)
-    for kv in os.environ.get("BNGE_SERVER_ENV", "").split():
-        k, sep, v = kv.partition("=")
-        if sep and k:
-            env[k] = v
+    # (through childenv: on Windows a case variant, "bngearth_parent=", is the same name and becomes the upper-case
+    # key, so the writes below and the cliff preparation's reads see what the child will: tq259 round 7, r259f #1)
+    import childenv
+    childenv.overlay(env, os.environ.get("BNGE_SERVER_ENV", ""))
     # the launcher's own variables after that overlay, which cannot replace them (tq259 round 6, Codex r259e #4: an
     # empty BNGEARTH_PARENT turned both parent guards off, a snapshot of its own made the server's a second view)
-    env["BNGEARTH_PARENT"] = str(os.getpid())      # the server ends when this launcher does (watch_parent)
+    childenv.put(env, "BNGEARTH_PARENT", str(os.getpid()))     # the server ends when this launcher does (watch_parent)
     try:            # (the server applies the same read: cpupin.start_snapshot; {} of a failed read passed as well)
         import cpupin
-        env[cpupin.SNAPSHOT_ENV] = cpupin.snapshot_text(settings)[0]
+        childenv.put(env, cpupin.SNAPSHOT_ENV, cpupin.snapshot_text(settings)[0])
     except Exception:
-        env[SNAPSHOT_ENV] = "{}"
+        childenv.put(env, SNAPSHOT_ENV, "{}")
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
     if not settings_ok:
         say("The settings file could not be read; the world server starts with the default settings.")
@@ -765,10 +765,10 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.
     import cliffstock
     if env.get("BNE_CLIFFS", "off").strip().lower() in {"1", "on", "true"}:
-        env["BNGE_CACHE_DIR"] = pick_cache_dir(None, extra)
+        childenv.put(env, "BNGE_CACHE_DIR", pick_cache_dir(None, extra))
     cliffstock.prepare_enabled(game_install_dir, mod_dir, env=env, diagnostic=lambda text: row("Cliffs", text))
     if overture_release:        # the session's map data release (overture_pick: the same for every start of it)
-        env["BNGE_OVERTURE_RELEASE"] = overture_release
+        childenv.put(env, "BNGE_OVERTURE_RELEASE", overture_release)
     kw = {"cwd": ROOT, "env": env}
     if IS_WIN:
         kw["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
