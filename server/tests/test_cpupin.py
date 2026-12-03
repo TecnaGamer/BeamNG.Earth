@@ -1519,7 +1519,7 @@ class Round3FailFirstTest(unittest.TestCase):
         self.assertEqual(writes, [], "a CPU Set on the server: nothing written")
         self.assertIsNone(s.server)
 
-    def win_k32(self, proc_sets, thread_sets, entries=(), end_error=18, first_error=18, sizes=None):
+    def win_k32(self, proc_sets, thread_sets, entries=(), end_error=18, first_error=18, sizes=None, open_proc=True):
         """A kernel32 of a process whose default CPU Sets count is proc_sets and whose threads' are thread_sets
         ({tid: count, None: the query fails, "closed": OpenThread fails}); entries: the Toolhelp list
         [(tid, owner pid)], ended by end_error (18: ERROR_NO_MORE_FILES)."""
@@ -1559,7 +1559,7 @@ class Round3FailFirstTest(unittest.TestCase):
             return 1
         k = mock.Mock()
         k.GetCurrentProcess = Fn(lambda: -1)
-        k.OpenProcess = Fn(lambda acc, inh, pid: 7)
+        k.OpenProcess = Fn(lambda acc, inh, pid: 7 if open_proc else 0)
         k.OpenThread = Fn(lambda acc, inh, tid: 0 if thread_sets.get(tid) == "closed" else tid)
         k.CloseHandle = Fn(lambda h: 1)
         k.CreateToolhelp32Snapshot = Fn(lambda flags, pid: 99)
@@ -1643,6 +1643,217 @@ class Round3FailFirstTest(unittest.TestCase):
                 p.stop()
         self.assertFalse(cpupin.FAST, "no class-aware split over a partial topology")
         self.assertEqual((s.server, s.game), old_split(cpupin.cores_from_masks(masks, range(20))), "dev's split")
+
+
+class StartMatrixTest(unittest.TestCase):
+    """tq259 round 3: the whole start invariant over every read result (ok / unknown / error) at every read site of
+    _snapshot() and every write outcome. The oracle, written apart from decide(): Windows, a CPU Set on the server ->
+    nothing written; a class-aware write (FAST) only when every read succeeded and is clear and the detection saw two
+    classes; anything else writes what dev wrote (dev's split of one class over dev's cores: Linux the grouping of the
+    same topology read, an unreadable CPU a core of its own keyed (0, cpu); Windows the cores' masks within the CPU set;
+    the CPU set unreadable: dev's own _siblings())."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+            self.addCleanup(d.clear)
+        self.cores, files = hybrid(6, 8)
+        self.allc = frozenset(c for _, cs in self.cores for c in cs)
+        self.detect = {"two": dict(files, **pmu_files(self.cores, set(range(12)))),
+                       "unclear": dict(files, **{"/sys/devices/cpu_core/cpus": "0-10\n",      # (CPU 11 in no list)
+                                                 "/sys/devices/cpu_atom/cpus": "12-19\n"}),
+                       "none": {}}
+        self.records = {"two": [(0, sum(1 << c for c in cs), 1 if i < 6 else 0)
+                                for i, (_, cs) in enumerate(self.cores)], "none": []}
+        self.writes = {"ok": {}, "refused": dict(fail="first"), "other": dict(readback={0, 1})}
+
+    def run_case(self, proc, ps):
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+        for p in ps:
+            p.start()
+        try:
+            return cpupin.start_split()
+        finally:
+            for p in reversed(ps):
+                p.stop()
+
+    def check(self, s, proc, every_read_ok, dev_cores, write, win=False):
+        """The oracle's common part: classes (every read ok) or dev's writes."""
+        if every_read_ok:
+            self.assertTrue(s.server and s.game and not s.server & s.game or write != "ok")
+            if write == "ok":
+                self.assertEqual(proc.calls, [frozenset(s.server)])
+                self.assertEqual(proc.cur, frozenset(s.server))
+                self.assertEqual(frozenset(s.server) | frozenset(s.game), self.allc, "a partition of the start set")
+                self.assertTrue(cpupin.FAST)
+                self.assertIsNone(s.error)
+            else:
+                self.assertEqual(s, cpupin.NO_SPLIT)
+                self.assertEqual(proc.calls[-1], self.allc, "put back")
+                self.assertEqual(proc.cur, self.allc)
+                self.assertFalse(cpupin.FAST)
+            return
+        self.assertFalse(cpupin.FAST, "no class-aware split unless every read was ok and clear")
+        server, game = old_split(dev_cores)
+        self.assertEqual((s.server, s.game), (server, game), "dev's split")
+        self.assertEqual(proc.calls, [frozenset(server)] if server else [], "dev's one write (pin_self)")
+        self.assertEqual(isinstance(s.error, OSError), bool(server) and write == "refused" and not win,
+                         "dev: a refused pin_self is the error earthd logs (Windows: _win_set answers 0)")
+
+    @unittest.skipUnless(hasattr(os, "sched_getaffinity"), "Linux")
+    def test_linux_every_read_result(self):
+        bad_cpu = 3                 # (its guessed key (0, 3) is the real core (0, 3)'s: dev merged it with CPUs 6, 7)
+        n = 0
+        for aff in ("ok", "raise"):
+            for tasks in (1, 2, None):
+                for topo in ("ok", "one unreadable"):
+                    for det in ("two", "unclear", "none"):
+                        for write in ("ok", "refused", "other"):
+                            with self.subTest(aff=aff, tasks=tasks, topo=topo, det=det, write=write):
+                                proc = FakeProcess(self.cores, tasks=tasks, **self.writes[write])
+                                key = {c: k for k, cs in self.cores for c in cs}
+                                topo_reads = []
+
+                                def read_topo(cpus, topo=topo):
+                                    topo_reads.append(tuple(cpus))
+                                    return {c: None if topo != "ok" and c == bad_cpu else key[c] for c in cpus}
+                                get = proc.get if aff == "ok" else mock.Mock(side_effect=OSError(22, "x"))
+                                ps = proc.patches(sys_reader(self.detect[det])) + [
+                                    mock.patch.object(cpupin, "_topology", side_effect=read_topo),
+                                    mock.patch.object(cpupin.os, "sched_getaffinity", side_effect=get, create=True)]
+                                own = proc.siblings()           # (dev's own read, of the start set)
+                                s = self.run_case(proc, ps)
+                                self.assertLessEqual(len(topo_reads), 1, "the topology read once")
+                                if aff == "ok":
+                                    groups = {}
+                                    for c in sorted(self.allc):
+                                        k = None if topo != "ok" and c == bad_cpu else key[c]
+                                        groups.setdefault(k or (0, c), []).append(c)
+                                    dev_cores = sorted(groups.items())
+                                else:
+                                    dev_cores = own
+                                ok = aff == "ok" and tasks == 1 and topo == "ok" and det == "two"
+                                self.check(s, proc, ok, dev_cores, write)
+                                self.assertEqual(cpupin._START["cpus"], self.allc if aff == "ok" else None)
+                                n += 1
+        self.assertEqual(n, 108)
+
+    def test_windows_every_read_result(self):
+        part = [sum(1 << c for c in cs) for _, cs in self.cores[1:]]
+        whole = [sum(1 << c for c in cs) for _, cs in self.cores]
+        n = 0
+        for aff in ("ok", None):
+            for sets in (True, False, None):
+                for masks in ("ok", "partial", "empty", "raise"):
+                    for recs in ("two", "none"):
+                        for write in ("ok", "refused", "other"):
+                            with self.subTest(aff=aff, sets=sets, masks=masks, recs=recs, write=write):
+                                proc = FakeProcess(self.cores, tasks=None, **self.writes[write])
+                                got = {"ok": whole, "partial": part, "empty": []}.get(masks)
+                                counts = {"masks": 0, "sets": 0}
+
+                                def read_masks(got=got):
+                                    counts["masks"] += 1
+                                    if got is None:
+                                        raise OSError("GetLogicalProcessorInformation")
+                                    return got
+
+                                def read_sets(pid, sets=sets):
+                                    counts["sets"] += 1
+                                    self.assertIsNone(pid)
+                                    return sets
+                                ps = proc.patches(sys_reader({}), win=True, win_records=self.records[recs]) + [
+                                    mock.patch.object(cpupin, "_win_core_masks", side_effect=read_masks),
+                                    mock.patch.object(cpupin, "_win_cpu_sets_clear", side_effect=read_sets)]
+                                if aff is None:
+                                    ps.append(mock.patch.object(cpupin, "_win_own_mask", return_value=None))
+                                own = proc.siblings()           # (dev's own read, of the start set)
+                                s = self.run_case(proc, ps)
+                                self.assertEqual(counts, {"masks": 1, "sets": 1}, "each read once, whatever else")
+                                if sets is False:
+                                    self.assertEqual(proc.calls, [], "a CPU Set on the server: nothing written")
+                                    self.assertEqual(s, cpupin.NO_SPLIT)
+                                    self.assertFalse(cpupin.FAST)
+                                    n += 1
+                                    continue
+                                dev_cores = cpupin.cores_from_masks(got or [], self.allc) if aff else own
+                                ok = aff and sets is True and masks == "ok" and recs == "two"
+                                self.check(s, proc, ok, dev_cores, write, win=True)
+                                n += 1
+        self.assertEqual(n, 144)
+
+    def test_decide_table(self):
+        cpus = frozenset(range(8))
+        topo = {c: (0, c // 2) for c in cpus}
+        masks = [0b11 << (2 * i) for i in range(4)]
+        W, L = True, False
+        rows = [
+            # Snap(win, cpus, tasks, topo, masks, cpu_sets) -> action, cores given
+            (cpupin.Snap(W, cpus, None, None, masks, False), "leave", False),
+            (cpupin.Snap(W, None, None, None, masks, False), "leave", False),
+            (cpupin.Snap(W, None, None, None, None, False), "leave", False),
+            (cpupin.Snap(W, None, None, None, masks, True), "dev", False),
+            (cpupin.Snap(W, cpus, None, None, masks, None), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, masks[1:], True), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, [], True), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, None, True), "dev", True),
+            (cpupin.Snap(W, cpus, None, None, masks + [0b11], True), "dev", True),     # (a CPU in two cores)
+            (cpupin.Snap(W, cpus, None, None, masks, True), "classes", True),
+            (cpupin.Snap(L, None, 1, None, None, None), "dev", False),
+            (cpupin.Snap(L, cpus, 2, topo, None, None), "dev", True),
+            (cpupin.Snap(L, cpus, None, topo, None, None), "dev", True),
+            (cpupin.Snap(L, cpus, 0, topo, None, None), "dev", True),
+            (cpupin.Snap(L, cpus, 1, {**topo, 3: None}, None, None), "dev", True),
+            (cpupin.Snap(L, cpus, 1, None, None, None), "dev", True),
+            (cpupin.Snap(L, cpus, 1, topo, None, None), "classes", True),
+            (cpupin.Snap(L, cpus, 1, topo, None, False), "classes", True),     # (cpu_sets: Windows only)
+        ]
+        for snap, want, has_cores in rows:
+            with self.subTest(snap=snap):
+                action, why, cores = cpupin.decide(snap)
+                self.assertEqual(action, want)
+                self.assertEqual(bool(why), want != "classes")
+                self.assertEqual(cores is not None, has_cores)
+                if want == "classes":
+                    self.assertTrue(cpupin._partitions(cores, snap.cpus))
+                    self.assertEqual(sorted(c for _, cs in cores for c in cs), sorted(cpus))
+        self.assertEqual(cpupin.decide(cpupin.Snap(L, cpus, 1, {**topo, 3: None}, None, None))[2],
+                         sorted({(0, 0): [0, 1], (0, 1): [2], (0, 3): [3, 6, 7], (0, 2): [4, 5]}.items()),
+                         "dev's guessed key for the unreadable CPU, of the same read")
+
+    def test_win_cpu_sets_clear_matrix(self):
+        import itertools
+        r3 = Round3FailFirstTest()
+        tids = (100, 101, 102)
+        n = 0
+        for proc_state in (0, 3, None, "closed"):
+            for states in itertools.product((0, 2, None, "closed"), repeat=len(tids)):
+                for listing in ("complete", "cut", "empty"):
+                    for pid in (4242, None):
+                        if pid is None and proc_state == "closed":
+                            continue        # (this process: its pseudo handle, never opened)
+                        own = os.getpid() if pid is None else pid
+                        entries = [] if listing == "empty" else [(t, own) for t in tids] + [(999, own + 1)]
+                        kw = dict(proc_sets=0 if proc_state == "closed" else proc_state,
+                                  thread_sets=dict(zip(tids, states)), entries=entries,
+                                  end_error=31 if listing == "cut" else 18, first_error=18,
+                                  open_proc=proc_state != "closed")
+                        seen = states if entries else ()
+                        if proc_state not in (0, None, "closed") or any(v not in (0, None, "closed") for v in seen):
+                            want = False
+                        elif proc_state is not None and proc_state != "closed" and listing == "complete" and \
+                                all(v == 0 for v in seen):
+                            want = True
+                        else:
+                            want = None
+                        with self.subTest(proc=proc_state, threads=states, listing=listing, pid=pid):
+                            self.assertIs(r3.cpu_sets(pid, **kw), want)
+                        n += 1
+        self.assertGreater(n, 1000)
 
 
 class EntryOrderTest(unittest.TestCase):
