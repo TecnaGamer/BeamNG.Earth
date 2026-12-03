@@ -1991,5 +1991,67 @@ class Round17SpawnOwnedTest(unittest.TestCase):
         self.start(opener=opener)
 
 
+
+class Round17OwnPassTest(unittest.TestCase):
+    """tq259 round 17 own pass. (a) A read handed to start_server without its text (a 2-tuple) is serialized there,
+    once, before anything is applied: a failure or a dict too large is the {} applied AND published. (b) A restart
+    whose new child's log echo cannot start still publishes that child (the restart no longer points at the old pid)."""
+
+    SETTINGS = Round17OneSerializationTest.SETTINGS
+
+    def child_env(self, text=None, settings=None):
+        import cpupin
+        import launcher
+        real, calls = cpupin.snapshot_text, []
+
+        def wrapped(d):
+            calls.append(1)
+            return text(d) if text else real(d)
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        clean = {k: v for k, v in os.environ.items() if not k.upper().startswith(("BNE_", "BNGEARTH_", "BNGE_"))}
+        with mock.patch.dict(os.environ, clean, clear=True), \
+                mock.patch.object(cpupin, "snapshot_text", side_effect=wrapped), \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"):
+            launcher.start_server(folder, [], os.path.join(folder, "server.log"),
+                                  read=(dict(settings or self.SETTINGS), True))
+        return popen.call_args.kwargs["env"], len(calls)
+
+    def test_read_without_text(self):
+        import cpupin
+        env, calls = self.child_env()
+        self.assertEqual((calls, json.loads(env[cpupin.SNAPSHOT_ENV]), env.get("BNGE_GROUND_SQUARE")),
+                         (1, self.SETTINGS, "2"))
+        for name, text in (("raises", mock.Mock(side_effect=MemoryError())),
+                           ("too large", lambda d: ("{}", False))):
+            with self.subTest(name):
+                env, calls = self.child_env(text=text)
+                self.assertEqual(calls, 1)
+                self.assertEqual(env[cpupin.SNAPSHOT_ENV], "{}")
+                self.assertNotIn("BNGE_GROUND_SQUARE", env, "the {} applied, as published")
+
+    def test_restart_publishes_a_child_whose_echo_failed(self):
+        import launcher
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        kids = [FakeProc(srvrestart.EXIT_CODE), FakeProc(None)]
+        thread = mock.MagicMock()
+        thread.return_value.start.side_effect = RuntimeError("can't start new thread")
+        with mock.patch.object(launcher.subprocess, "Popen", side_effect=kids), \
+                mock.patch.object(launcher.threading, "Thread", thread), \
+                mock.patch.object(launcher, "say"), mock.patch.object(launcher, "row"), \
+                mock.patch.object(launcher, "problem"), \
+                mock.patch.object(launcher, "server_port_busy", return_value=False):
+            def start():
+                return launcher.start_server(folder, [], os.path.join(folder, "server.log"),
+                                             read=({}, True, "{}", None))
+            rs = launcher.RestartingServer(start, 47613, None)
+            self.assertIs(rs.proc._p, kids[0])
+            rs.poll()
+            self.assertIsNone(rs.poll(), "restarted, the new child running")
+            self.assertIs(rs.proc._p, kids[1], "the restart owns the new child")
+
+
 if __name__ == "__main__":
     unittest.main()
