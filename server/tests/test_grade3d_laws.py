@@ -41,9 +41,17 @@ def test_a_faster_road_has_the_gentler_laws_and_costs_more_to_move():
     per_m = {p: lw.w[sm.of(p)][1:-1] / sm.h[p] for p in (mw, st)}
     assert np.allclose(per_m[mw], 8.0 * (110 / laws.REF_KMH) ** 2)
     assert np.allclose(per_m[st], 8.0 * (30 / laws.REF_KMH) ** 2)
-    # (a major road's curve no tighter than a car drives it at its class's driving speed)
-    v = laws.DRIVE_KMH["motorway"] / 3.6
-    assert lw.R[sm.of(mw)].min() >= v * v / (laws.DRIVE_LIFT_G * 9.81) - 1e-9
+    # (a major road driven over at its class's driving speed: its drive law; a street has none)
+    v = laws.DRIVE_MS["motorway"]
+    assert np.allclose(lw.drive[sm.of(mw)], v * v / (laws.DRIVE_LIFT_G * laws.DRIVE_G))
+    assert np.all(lw.drive[sm.of(st)] == 0.0)
+
+
+def test_the_drive_law_is_the_drivability_measures():
+    # (#321: one law, the solve's and the measure's: its speeds, its chord and its g)
+    import drivability as dv
+    assert laws.DRIVE_MS == dv.SPEED_MS and laws.DRIVE_CHORD_M == dv.LIFT_HALF and laws.DRIVE_G == dv.G
+    assert laws.DRIVE_LIFT_G == dv.METRICS["lift_g"][0]
 
 
 def test_a_link_going_on_into_its_motorway_keeps_its_own_laws():
@@ -124,6 +132,6 @@ def test_a_road_may_follow_ground_steeper_than_its_grade():
 def test_the_chain_is_what_the_solve_reads():
     net, sm, lw = _lay([_m("a", _line(0, 0, 200, 0))])
     ch = lw.chain(sm, 0)
-    assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "step"}
+    assert set(ch) == {"t", "w", "xy", "ds", "glim", "R", "drive", "step"}
     assert len(ch["t"]) == len(sm) and len(ch["ds"]) == len(ch["glim"]) == len(sm) - 1
     assert abs(ch["step"] - sm.h[0]) < 1e-12

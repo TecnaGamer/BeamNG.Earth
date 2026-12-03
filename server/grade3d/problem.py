@@ -16,8 +16,8 @@ and the clearances), every coupling a constraint.
   pavement between them leaning that much); more is earth moved between the two, which costs as the earthwork does (
   "near": never a contradiction). So how far from the node each road is on the junction's ground depends on that grade
   and on how far the two move apart there. Not on a stretch where one passes over the other (a clearance of the two).
-- A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve: its samples
-  are too close for one."""
+- A path shorter than MIN_STEP_M a step (a stub of a few cm between two members) has no vertical curve nor drive law:
+  its samples are too close for one."""
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -139,6 +139,7 @@ def pose(network, samples, laws):
         ch = laws.chain(samples, p)
         if samples.h[p] < MIN_STEP_M:
             ch["R"] = np.zeros(len(ch["t"]))
+            ch["drive"] = np.zeros(len(ch["t"]))
         chains.append(ch)
     pr = Problem(chains, names=[name(network, path) for path in network.paths])
 

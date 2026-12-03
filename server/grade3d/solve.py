@@ -11,9 +11,10 @@
 
 The earthwork is linear in depth: a sample's |z - t| times its w (laws: length x width x speed^2), so a conflict goes
 whole to where it costs least, not shared out as a squared pull shares it. Known and never bent: the joins (one
-height), the clearances (the upper over the lower by its need at least), each path's grade (per segment, laws.glim)
-and vertical curve (its change of grade between two segments at most their mean length over R). Among answers of one
-earthwork, the one whose grades change least (TIE of the median sample's cost per m of path and unit of grade change).
+height), the clearances (the upper over the lower by its need at least), each path's grade (per segment, laws.glim),
+vertical curve (its change of grade between two segments at most their mean length over R) and a major road's drive
+law as the drivability measure reads it (chords: every chord of the line straight between its samples). Among answers
+of one earthwork, the one whose grades change least (TIE of the median sample's cost per m of path and unit of grade change).
 Among those, a free piece (_free: paths the map's joins hold together, all decks and tunnels, which cost no
 earthwork) sits with its mean height nearest its ground's (TIE_FREE per m): nothing else puts it at a height, and
 HiGHS gave such a tunnel whatever vertex it reached (a street mapped as a tunnel under a deck, joined to nothing:
@@ -128,6 +129,44 @@ class _Rows:
                               shape=(self.n, ncol)), np.concatenate(self.b))
 
 
+def chords(c):
+    """The drive law's rows of chain c (laws.Laws.drive): (cols (k, 6) its own sample indices, coef (k, 6), bound (k,)):
+    |sum of coef x z at cols| <= bound, z(s - C) - 2 z(s) + z(s + C) read on the line straight between its samples, at
+    most C^2 / the drive radius where s lies (C: laws.DRIVE_CHORD_M), at every point s the measure can take: the line's
+    second difference over the chord is straight in s between the samples and the samples' places C either side of
+    them, so those points (all three chords inside the chain) hold every other. The radius where s lies: its segment's
+    two samples', the stricter (a segment across a joint of two members, either's, as laws.glim's grade). No row where
+    neither has one (0). Read at the samples alone, as a change of grade at most the step over the radius, a city's
+    50 km/h primary (its own curve gentler than its drive radius) was held to the drive radius at each 4 m sample and
+    measured up to 7 x 4 / 25 = 1.12 times the limit on the line between them: Vienna's Suedtiroler Platz, 0.216 g
+    (#321)."""
+    from . import laws as _laws
+    drive = np.asarray(c.get("drive", ()), np.float64)
+    n = len(c["t"])
+    none = np.zeros((0, 6), np.int64), np.zeros((0, 6)), np.zeros(0)
+    if n < 2 or not (drive > 0).any():
+        return none
+    C = _laws.DRIVE_CHORD_M
+    s = np.r_[0.0, np.cumsum(np.asarray(c["ds"], np.float64))]
+    t = np.unique((s[:, None] + np.array([-C, 0.0, C])[None, :]).ravel())
+    t = t[(t - C >= -1e-9) & (t + C <= s[-1] + 1e-9)]
+    if not len(t):
+        return none
+    u = np.stack([t - C, t, t + C], axis=1)                         # (k, 3) the chord's three points
+    j = np.clip(np.searchsorted(s, u, side="right") - 1, 0, n - 2)
+    f = np.clip((u - s[j]) / np.maximum(s[j + 1] - s[j], 1e-9), 0.0, 1.0)
+    rad = np.maximum(drive[j[:, 1]], drive[j[:, 1] + 1])
+    on = rad > 0
+    if not on.any():
+        return none
+    j, f, rad = j[on], f[on], rad[on]
+    w = np.array([1.0, -2.0, 1.0])[None, :]
+    cols = np.stack([j[:, 0], j[:, 0] + 1, j[:, 1], j[:, 1] + 1, j[:, 2], j[:, 2] + 1], axis=1)
+    coef = np.stack([(1 - f[:, 0]) * w[:, 0], f[:, 0] * w[:, 0], (1 - f[:, 1]) * w[:, 1], f[:, 1] * w[:, 1],
+                     (1 - f[:, 2]) * w[:, 2], f[:, 2] * w[:, 2]], axis=1)
+    return cols, coef, C * C / rad
+
+
 def program(chains, couplings, why):
     """The linear program of the chains and couplings: (c, A_ub, b_ub, A_eq, b_eq, bounds, groups, n), x = [z (n), p, q
     (m each: z - t = p - q at the samples that cost, the earthwork's p + q), vp, vq (k each: the grade change at each
@@ -198,6 +237,13 @@ def program(chains, couplings, why):
         VP, VQ = VP0 + np.arange(kv), VQ0 + np.arange(kv)
         eqs.add([mid - 1, mid, mid + 1, VP, VQ], [ca, -(ca + cb), cb, -1.0, 1.0], np.zeros(kv), ("earth",))
         rows.add([VP, VQ], [1.0, 1.0], (a_ds + b_ds) / 2.0 / rad, [("curve", int(p)) for p in p_of])
+    for p, c in enumerate(chains):
+        # (the drive law as the measure reads it: chords; |.| <= bound as two rows)
+        cols, coef, bound = chords(c)
+        if len(bound):
+            cj = [off[p] + cols[:, k] for k in range(6)]
+            rows.add(cj, [coef[:, k] for k in range(6)], bound, ("drive", p))
+            rows.add(cj, [-coef[:, k] for k in range(6)], bound, ("drive", p))
     if ge:
         g = np.asarray(ge)
         rows.add([ab[g, 1], ab[g, 0]], [1.0, -1.0], [-float(couplings[k][5]) for k in ge], [why[k] for k in ge])
@@ -337,8 +383,11 @@ def _named(chains, couplings, why, names, core):
         else:
             c = chains[g[1]]
             xy = np.asarray(c["xy"])
+            from . import laws as _laws
             law = ("grade %.3f" % float(np.min(c["glim"]))) if g[0] == "grade" else \
-                ("vertical curve %.0f m" % float(np.max(c["R"])))
+                ("vertical curve %.0f m" % float(np.max(c["R"]))) if g[0] == "curve" else \
+                ("drive %.2f g over a %.0f m chord (%.0f m)" % (_laws.DRIVE_LIFT_G, 2 * _laws.DRIVE_CHORD_M,
+                                                               float(np.max(c["drive"]))))
             out.append("%s of [%s], (%.1f, %.1f) to (%.1f, %.1f)" % (law, names[g[1]], xy[0, 0], xy[0, 1], xy[-1, 0],
                                                                        xy[-1, 1]))
     return out
@@ -399,9 +448,10 @@ def _value(z, off, c):
 
 def measure(problem, z):
     """{earthwork (the cost), moved_mean, moved_p99, moved_max (m off the terrain where that costs), grade_excess_max,
-    curve_excess_max (past the laws), join_gap_max (m), clear_short_max (m), clear_short_count (more than 0.05 m)}."""
+    curve_excess_max, drive_excess_max (past the laws; the drive law's in m of the chord's second difference),
+    join_gap_max (m), clear_short_max (m), clear_short_count (more than 0.05 m)}."""
     off = np.r_[0, np.cumsum([len(c["t"]) for c in problem.chains])].astype(np.int64)
-    moved, gx, cx, work = [], [0.0], [0.0], 0.0
+    moved, gx, cx, dx, work = [], [0.0], [0.0], [0.0], 0.0
     for p, c in enumerate(problem.chains):
         zp = z[off[p]:off[p + 1]]
         w, t = np.asarray(c["w"]), np.asarray(c["t"])
@@ -416,6 +466,9 @@ def measure(problem, z):
             if len(zp) >= 3 and (r > 0).any():
                 on = r > 0
                 cx.append(float(max(0.0, (np.abs(np.diff(g)) - (ds[:-1] + ds[1:]) / 2.0 / np.where(on, r, 1.0))[on].max())))
+            cols, coef, bound = chords(c)
+            if len(bound):
+                dx.append(float(max(0.0, (np.abs((coef * zp[cols]).sum(1)) - bound).max())))
     moved = np.concatenate(moved) if moved else np.zeros(1)
     gap, short, n_short = 0.0, 0.0, 0
     for c, (what, _k) in zip(problem.couplings, problem.why):
@@ -427,7 +480,8 @@ def measure(problem, z):
             short = max(short, s)
             n_short += s > 0.05
     return dict(earthwork=work, moved_mean=float(moved.mean()), moved_p99=float(np.percentile(moved, 99)),
-                moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx), join_gap_max=gap,
+                moved_max=float(moved.max()), grade_excess_max=max(gx), curve_excess_max=max(cx),
+                drive_excess_max=max(dx), join_gap_max=gap,
                 clear_short_max=short, clear_short_count=n_short)
 
 
@@ -521,8 +575,9 @@ def _chains_of(problem, b):
     chains = []
     for p, a, e in b.runs:
         ch = dict(problem.chains[p])
-        for key in ("t", "w", "xy", "R"):
-            ch[key] = np.asarray(ch[key])[a:e + 1]
+        for key in ("t", "w", "xy", "R", "drive"):
+            if key in ch:
+                ch[key] = np.asarray(ch[key])[a:e + 1]
         for key in ("ds", "glim"):
             ch[key] = np.asarray(ch[key])[a:e]
         chains.append(ch)
