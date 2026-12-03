@@ -857,7 +857,7 @@ class ExitsAndIntent(unittest.TestCase):
                         farowner.deleting(s, ck)
                     else:
                         s.far_waiters[ck] = [lambda: None]
-                    with mock.patch.object(s, "schedule_prune") as again:
+                    with mock.patch.object(s, "_prune_again") as again:
                         s.prune(3)
                     again.assert_called_once_with(3)
                     self.assertEqual(sorted(s.anchors), [1])
@@ -1417,7 +1417,7 @@ class PruneAnchors(unittest.TestCase):
         out = []
         for active, preparing in states:
             c = Conn()
-            c.__dict__.update(active=active, preparing_aid=preparing)
+            c.__dict__.update(active=active, anchor_pins={} if preparing is None else {preparing: 1})
             self.s.connections.add(c)
             out.append(c)
         return out
@@ -1436,7 +1436,7 @@ class PruneAnchors(unittest.TestCase):
                     s.anchors[aid] = SimpleNamespace(id=aid, lat=0.0, lon=0.0)
                 self.conns(sa, sb)
                 refs = {a for a in (*sa, *sb) if a is not None}
-                with mock.patch.object(s, "schedule_prune") as again:
+                with mock.patch.object(s, "_prune_again") as again:
                     s.prune(keep_from)
                 want = {a for a in range(1, 5) if a >= keep_from or a in refs}
                 self.assertEqual(set(s.anchors), want, (sa, sb, keep_from))
@@ -1450,7 +1450,7 @@ class PruneAnchors(unittest.TestCase):
 
     def test_two_games_advancing_in_every_order(self):
         """A on anchor 1, B on anchor 2; each prepares a new anchor and commits it (the Connection's order: new_anchor
-        then preparing_aid, at the commit preparing_aid cleared and active moved). Every interleaving of the four
+        then its pin in anchor_pins, at the commit the pin gone and active moved). Every interleaving of the four
         steps, with both connections' far_done prune (keep_from its own active anchor, in both orders) after every
         step: no connection's active or preparing anchor is ever gone; at the end only the two committed ones stay."""
         s = self.s
@@ -1472,15 +1472,16 @@ class PruneAnchors(unittest.TestCase):
                     if steps[who][done[who]] == "prep":
                         aid = next(ids)
                         s.anchors[aid] = SimpleNamespace(id=aid, lat=0.0, lon=0.0)
-                        conn.preparing_aid = aid
+                        conn.anchor_pins[aid] = 1
                     else:
-                        conn.active, conn.preparing_aid = conn.preparing_aid, None
+                        (conn.active,) = conn.anchor_pins
+                        conn.anchor_pins.clear()
                     done[who] += 1
                     for p in prune_order:
-                        with mock.patch.object(s, "schedule_prune"):
+                        with mock.patch.object(s, "_prune_again"):
                             s.prune(c[p].active)
                         for name, other in c.items():
-                            for a in (other.active, other.preparing_aid):
+                            for a in (other.active, *other.anchor_pins):
                                 if a is not None:
                                     self.assertIn(a, s.anchors, (order, prune_order, who, name, a))
                 self.assertEqual(set(s.anchors), {ca.active, cb.active}, (order, prune_order))
@@ -1953,10 +1954,12 @@ class RefusalRearm(unittest.TestCase):
                     return False
                 await asyncio.sleep(0.002)
             taken[0] += 1
-            self.assertIn(ck, s.far_owner)
+            lease = s.far_owner.get(ck)
+            self.assertIsNotNone(lease, "a render ran without its lease")
             during()
             gate.release()
-            await h.until(lambda: ck not in s.far_owner, "the render done")
+            # (its lease gone; the next render may start in its release callback: compared by lease, not by key)
+            await h.until(lambda: s.far_owner.get(ck) is not lease, "the render done")
             return True
 
         async def run():
@@ -2069,7 +2072,7 @@ class AnchorPinLifetime(unittest.TestCase):
     def other_prunes(self, cb):
         """Another game's far_done: it is on a new anchor, newest of all, and prunes every older one it may."""
         cb.active = self.anchor().id
-        with mock.patch.object(self.s, "schedule_prune"), mock.patch.object(self.s, "_prune_again", create=True):
+        with mock.patch.object(self.s, "schedule_prune"), mock.patch.object(self.s, "_prune_again"):
             self.s.prune(cb.active)
 
     def msg(self, req, purpose, place=False):
@@ -2234,9 +2237,15 @@ class CallerSignatures(unittest.TestCase):
                 continue
             for node in ast.walk(tree):
                 if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and \
-                        node.func.attr == "_tile_done" and not any(isinstance(a, ast.Starred) for a in node.args) \
-                        and len(node.args) + len(node.keywords) != 3:
-                    bad.append(f"{os.path.relpath(p, self.ROOT)}:{node.lineno}")
+                        node.func.attr == "_tile_done" and not any(isinstance(a, ast.Starred) for a in node.args):
+                    # (ck, fut, lease) on an instance; through the class (`Server._tile_done(srv, ...)`, `S` bound to
+                    # earthd.Server: a capitalised receiver name) self is passed too
+                    recv = node.func.value
+                    name = recv.id if isinstance(recv, ast.Name) else recv.attr if isinstance(recv, ast.Attribute) \
+                        else ""
+                    want = 4 if name[:1].isupper() else 3
+                    if len(node.args) + len(node.keywords) != want:
+                        bad.append(f"{os.path.relpath(p, self.ROOT)}:{node.lineno}")
         self.assertEqual(bad, [])
 
     def test_farfail_tile_done_on_a_lease_tree_and_a_dev_tree(self):

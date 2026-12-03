@@ -1602,7 +1602,11 @@ class Server:
         self.delete_max_rate = DELETE_MAX_RATE if near_visual in MESH_LAYOUT else 1.0 / DELETE_INTERVAL
         self.delete_queue = deque()     # (path, tile key or None) waiting for a rate-limited delete
         self._deleting = False
-        self._prune_scheduled = set()
+        self._prune_scheduled = set()   # keep_from values waiting out prune_delay (schedule_prune)
+        # keep_from values past prune_delay, waiting for a held or busy anchor: ONE recheck timer for all (_prune_pass;
+        # Codex r259c S5: a timer chain per keep_from behind one pinned anchor grew with every far_done)
+        self._prune_ready = set()
+        self._prune_timer = None
         # Real weather at the player (weather.py): a weathermod.Service, or None (--weather off)
         self.weather = weather
         # Live air traffic (airtraffic.py): asked by the mod only while the player turned it on; the answers shared by
@@ -8454,23 +8458,52 @@ class Server:
             c.credits.poke(c)               # the new texture's sources (the corrected one names S2 too)
 
     def schedule_prune(self, keep_from):
-        """prune(keep_from) after prune_delay seconds (once per keep_from)."""
-        if keep_from in self._prune_scheduled or not any(a < keep_from for a in self.anchors):
+        """prune(keep_from) after prune_delay seconds (once per keep_from), then whenever no held anchor is older
+        (_prune_pass)."""
+        if keep_from in self._prune_scheduled or keep_from in self._prune_ready or \
+                not any(a < keep_from for a in self.anchors):
             return
         self._prune_scheduled.add(keep_from)
 
-        loop = asyncio.get_running_loop()
-
-        def run():
-            # the mod may still show a previous anchor's tiles long after far_done (it applies
-            # far_removes only once every tile received before them is shown; a rebase reload
-            # can take minutes at speed): a file deleted under a live TSStatic gets reloaded
-            if any(a < keep_from for a in self.held_anchors()):
-                loop.call_later(self.prune_recheck, run)
-                return
+        def due():
             self._prune_scheduled.discard(keep_from)
-            self.prune(keep_from)
-        loop.call_later(self.prune_delay, run)
+            self._prune_ready.add(keep_from)
+            self._prune_pass()
+        asyncio.get_running_loop().call_later(self.prune_delay, due)
+
+    def _prune_again(self, keep_from):
+        """prune(keep_from) kept a busy anchor: asked again at the next recheck (one timer for every keep_from)."""
+        self._prune_ready.add(keep_from)
+        if self._prune_timer is None:
+            self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
+
+    def _prune_pass(self):
+        """The ready keep_from values that no held anchor blocks run as ONE prune (the largest: it forgets every anchor
+        the smaller ones would); the blocked ones wait for one recheck timer. The mod may still show a previous anchor's
+        tiles long after far_done (it applies far_removes only once every tile received before them is shown; a rebase
+        reload can take minutes at speed): a file deleted under a live TSStatic gets reloaded."""
+        if self._prune_timer is not None:
+            self._prune_timer.cancel()
+            self._prune_timer = None
+        held = set(self.held_anchors())
+        floor = min(held) if held else None
+        runnable = [k for k in self._prune_ready if floor is None or k <= floor]
+        if runnable:
+            self._prune_ready.difference_update(runnable)
+            self.prune(max(runnable))       # (a busy anchor: _prune_again adds it back)
+        # (of two blocked values with no anchor and no held anchor between them, the larger one does all the smaller
+        # one would, as soon as it may: the set stays as small as the distinct anchors behind the held ones)
+        points = sorted(set(self.anchors) | held)
+        keep = []
+        for k in sorted(self._prune_ready):
+            if not any(a < k for a in self.anchors):
+                continue                    # (nothing older left to forget)
+            if keep and not any(keep[-1] <= a < k for a in points):
+                keep.pop()
+            keep.append(k)
+        self._prune_ready = set(keep)
+        if self._prune_ready and self._prune_timer is None:
+            self._prune_timer = asyncio.get_running_loop().call_later(self.prune_recheck, self._prune_pass)
 
     def prune(self, keep_from):
         """Forget anchors older than keep_from and delete their files."""
@@ -8480,11 +8513,15 @@ class Server:
         busy.update(k[0] for k in self.hm_inflight)
         busy.update(k[0] for k in self.prov_info)
         busy.update(aid for aid, anchor in self.anchors.items() if getattr(anchor, "swap_gate", None) is not None)
-        # every connection's active anchor and the one it prepares (Codex r259b #5): keep_from is one connection's far
-        # field done, and the mod's held report leaves out its own current anchor, so B's done pruned A's active anchor
-        # (A's stream then stopped serving its queue and its pose code met a missing anchor)
+        # every connection's active anchor and the ones its prepare requests pin (Codex r259b #5, r259c S4): keep_from
+        # is one connection's far field done, and the mod's held report leaves out its own current anchor, so B's done
+        # pruned A's active anchor (A's stream then stopped serving its queue and its pose code met a missing anchor);
+        # and A's view anchor between its anchor_ready and the commit (the commit was then ignored as unknown)
         for c in list(self.connections):
-            busy.update(a for a in (getattr(c, "active", None), getattr(c, "preparing_aid", None)) if a is not None)
+            a = getattr(c, "active", None)
+            if a is not None:
+                busy.add(a)
+            busy.update(getattr(c, "anchor_pins", ()))
         retry = False
         # (the session folders listed once: a glob per anchor and file kind, ~10 each, scanned folders of thousands of
         # files on the event loop, 2 s stalls when the 3D map's view moved the origin often, 2026-11-07)
@@ -8576,7 +8613,7 @@ class Server:
                 doomed += starting(self.out_dir, stem, aid)
             self.queue_delete(p for p in dict.fromkeys(doomed) if listed(p))     # (there when listed: no stat each)
         if retry:
-            self.schedule_prune(keep_from)
+            self._prune_again(keep_from)
 
 
 def discard_private_block(server, future):
@@ -8758,6 +8795,12 @@ class Connection:
         self.tasks = set()
         self.lease = None
         self.closing = False
+        # anchors this game's prepare requests pin against prune: {anchor id: request seq} (Codex r259c S4); a pin goes
+        # at its commit, when its prepare fails or is cancelled, once a newer request is made (the mod keeps ONE
+        # pending request: an older reply is never committed) and at the disconnect
+        self.anchor_pins = {}
+        self._prep_seq = 0
+        self._prep_running = set()
         self.active = None              # committed anchor id
         self.block = None               # farfield.Block of the committed terrain
         self.confirmed_terrain = None   # last commit_terrain on this transport (commit_anchor can be view-only)
@@ -10001,6 +10044,7 @@ class Connection:
             self.closing = True
             self.route_dl_version += 1          # (a running route_download stops: no one to show its bar to)
             self.s.connections.discard(self)
+            self.__dict__.get("anchor_pins", {}).clear()    # (its prepare requests' anchors: no reply is committed now)
             if getattr(self.s, "roadstate", None) is not None:
                 self.s.roadstate.drop_connection(self)
             if self.radio is not None:
@@ -10995,7 +11039,8 @@ class Connection:
     def abandon_old(self, aid):
         """A teleport leaves anchor aid: its queued work is dropped (Server.abandoned), unless another connection is
         on it (BeamMP: a player still there); the road plans warmed ahead for it are dropped too."""
-        if any(c is not self and getattr(c, "active", None) == aid for c in list(self.s.connections)):
+        if any(c is not self and (getattr(c, "active", None) == aid or aid in getattr(c, "anchor_pins", ()))
+               for c in list(self.s.connections)):
             return
         Server.set_abandoned(self.s, add=[aid])
         self.abandoned_from = (getattr(self, "abandoned_from", None) or []) + [aid]
@@ -11018,7 +11063,7 @@ class Connection:
     async def prepare_anchor(self, msg):
         """Every first-ground preparation has progress and a terminal reply, including setup/finalization errors."""
         req = msg.get("requestId")
-        progress = {"stage": "preparing", "done": False}
+        progress = {"stage": "preparing", "done": False, "seq": self._prep_begin()}
         started = time.monotonic()
 
         def report():
@@ -11045,6 +11090,7 @@ class Connection:
                 self.send({"type": "anchor_error", "requestId": req, "stage": progress["stage"],
                            "error": f"{type(e).__name__}: {e}"})
         finally:
+            self._prep_end(progress)
             tick.cancel()
             try:
                 await tick
@@ -11053,6 +11099,35 @@ class Connection:
             for aid in [aid for aid, a in self.s.anchors_preparing.items() if aid not in self.s.anchors
                         and getattr(a, "prep_req", None) == (id(self), req)]:
                 self.s.anchors_preparing.pop(aid, None)     # (a failed one: its grid and tiles are not kept for it)
+
+    def _prep_begin(self):
+        """A prepare request starts: its seq. The mod keeps ONE pending request (core.lua), so the anchors of the
+        finished older requests (replied, never to be committed) are let go now; a running one's at its end."""
+        self._prep_seq = getattr(self, "_prep_seq", 0) + 1     # (getattr / setdefault: tests' bare connections)
+        self.__dict__.setdefault("_prep_running", set()).add(self._prep_seq)
+        self._unpin_stale()
+        return self._prep_seq
+
+    def _prep_end(self, progress):
+        """A prepare request's every exit: its anchor's pin goes unless it replied anchor_ready and is still the
+        newest request (then it goes at the commit, at the next request or at the disconnect)."""
+        seq = progress.get("seq")
+        self.__dict__.setdefault("_prep_running", set()).discard(seq)
+        aid = progress.get("aid")
+        pins = self.__dict__.setdefault("anchor_pins", {})
+        if aid is not None and (not progress["done"] or seq != getattr(self, "_prep_seq", 0)) and pins.get(aid) == seq:
+            del pins[aid]
+
+    def _pin_anchor(self, aid, progress):
+        """The anchor a prepare request made: kept from prune until that request's pin goes (_prep_end)."""
+        progress["aid"] = aid
+        if not getattr(self, "closing", False):
+            self.__dict__.setdefault("anchor_pins", {})[aid] = progress.get("seq")
+
+    def _unpin_stale(self):
+        pins, running = self.__dict__.setdefault("anchor_pins", {}), self.__dict__.get("_prep_running", ())
+        for aid in [aid for aid, seq in pins.items() if seq not in running and seq != getattr(self, "_prep_seq", 0)]:
+            del pins[aid]
 
     async def _prepare_anchor(self, msg, progress):
         req = msg.get("requestId")
@@ -11081,6 +11156,7 @@ class Connection:
             # view's ground, and took 13 s of a fresh place (Milan) before anything could be drawn
             t0 = time.perf_counter()
             anchor = self.s.new_anchor(lat, lon)
+            self._pin_anchor(anchor.id, progress)
             # (its height quantum without the survey: no block is ever driven on in this frame (the car goes back to
             # its own, 'carback'; Drive here is a teleport, a new anchor), and every far tile waited on the survey's
             # DEM, queued behind the last view's road and tree work: Turin's far field started 35 s late, 2026-11-07)
@@ -11123,6 +11199,7 @@ class Connection:
         if prev is not None and prev != self.active and teleport:
             self.abandon_old(prev)
         anchor = self.s.new_anchor(lat, lon)
+        self._pin_anchor(anchor.id, progress)
         anchor.ramp = teleport
         if teleport:
             # (a log line only, on a thread: it may read the start's file list from disk; the mode is the start's)
@@ -11413,6 +11490,8 @@ class Connection:
     def commit_anchor(self, aid):
         if aid == self.active:
             return
+        self.__dict__.setdefault("anchor_pins", {}).pop(aid, None)     # (active from here on, or unknown)
+        self._unpin_stale()
         if self.teleport_pending:
             self.teleport_pending = False
             self.wake.set()
