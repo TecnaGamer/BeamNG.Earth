@@ -736,8 +736,9 @@ class ExitsAndIntent(unittest.TestCase):
     def publish_failing(self, before):
         """A restore chunk of two slots whose first slot's publication raises (after its release and publish, or
         before it released): every other slot still handled, the streamers woken, the first error raised, and the
-        request waiting for the failed slot served (by the published record, or by a build once restore_finished
-        releases the lease the failed publication left)."""
+        request waiting for the failed slot served (by the published record, or by a build at once: the failed slot's
+        lease is released by restore_publish itself, Codex r259b #4: it used to stay held until restore_finished, so
+        the waiter sat behind the batch's later chunks; the batch end then has nothing left to release)."""
         h = self.h = Harness(self)
         s = h.s
         t1, t2 = ff.Tile(1, 0, 0), ff.Tile(1, 1, 0)
@@ -767,17 +768,13 @@ class ExitsAndIntent(unittest.TestCase):
             self.assertTrue(conn.wake.is_set(), "a publication that raised left the streamers asleep")
             self.assertIs(s.tiles.get(ck2), infos[ck2], "the slot after the failed one not published")
             self.assertNotIn(ck2, s.far_owner)
+            self.assertEqual(s.far_owner, {}, "a slot whose publication raised held its lease past the chunk")
+            got = await asyncio.wait_for(waiter, WAIT_S)       # (no batch end yet: later chunks may be slow)
             if before:
-                self.assertIs(s.far_owner.get(ck1), leases[ck1])
-                await asyncio.sleep(0.01)
-                self.assertFalse(waiter.done())
-                conn.wake.clear()
                 done = loop.create_future()
                 done.set_result(None)
-                fast._ef.restore_finished(s, leases, done, earthd.log)
-                self.assertTrue(conn.wake.is_set(), "restore_finished released a lease without a wake")
-            self.assertEqual(s.far_owner, {})
-            got = await asyncio.wait_for(waiter, WAIT_S)
+                fast._ef.restore_finished(s, leases, done, earthd.log)  # (nothing of its own left: no-op)
+                self.assertNotEqual(getattr(s.far_owner.get(ck1), "kind", None), "restore")
             if before:
                 self.assertEqual([(k, c) for k, c, _ in h.entered], [("build", ck1)])
                 self.assertIs(s.tiles[ck1], got)
@@ -791,7 +788,7 @@ class ExitsAndIntent(unittest.TestCase):
     def test_publication_raising_after_release_wakes_and_serves(self):
         self.publish_failing(before=False)
 
-    def test_publication_raising_before_release_is_released_by_the_batch_end(self):
+    def test_publication_raising_before_release_is_released_at_once(self):
         self.publish_failing(before=True)
 
     # --- P3: submissions to a shut pool -------------------------------------------------------------------------
@@ -1232,6 +1229,170 @@ class LeaseInterface(unittest.TestCase):
         self.assertEqual(len(told), 1)
         self.assertIn("far tiles stopped", told[0])
         self.assertEqual(s.far_owner, {})
+
+
+class TerminalCleanup(unittest.TestCase):
+    """Codex r259b #4, the native exits (earthfast restore.rs, renewal.rs, farstate.rs): a batch end whose log or one
+    release raises still releases every lease and wakes; one connection whose wake fails does not keep the others
+    asleep; a renewal started with no running loop admits nothing; a build's error for a slot no longer wanted (a pruned
+    anchor's AnchorGone after a rebase) is dropped before it can mark the key failed under the active anchor."""
+
+    class Wake:
+        def __init__(self, fails=False):
+            self.fails, self.n = fails, 0
+
+        def set(self):
+            if self.fails:
+                raise RuntimeError("wake gone")
+            self.n += 1
+
+    def setUp(self):
+        fast.require_far_lease("far owner tests")
+        h = self.h = Harness(self)
+        self.addCleanup(h.close)
+        self.s = h.s
+        self.tiles = [ff.Tile(1, i, 0) for i in range(2)]
+        self.cks = [self.s.far_ck(1, t.key) for t in self.tiles]
+
+    def finished(self, log, connections=None, release=None):
+        """restore_finished over two restore leases of a batch that failed: (its raise or None, far_owner after)."""
+        s = self.s
+        if connections is not None:
+            s.connections = connections         # (a list: the failing connection is tried first)
+        if release is not None:
+            s._far_release = release
+        leases = {ck: farowner.admit(s, ck, "restore") for ck in self.cks}
+        done = concurrent.futures.Future()
+        done.set_exception(OSError("disk gone"))
+        try:
+            fast._ef.restore_finished(s, leases, done, log)
+        except Exception as e:
+            return e, dict(s.far_owner)
+        return None, dict(s.far_owner)
+
+    def test_restore_finished_releases_and_wakes_before_a_log_that_raises(self):
+        good = SimpleNamespace(wake=self.Wake())
+
+        class Log:
+            def warning(self, *a):
+                raise ValueError("log handler broke")
+        err, owner = self.finished(Log(), connections=[good])
+        self.assertIsInstance(err, ValueError)          # (the log's error is still raised, after the cleanup)
+        self.assertEqual(owner, {}, "the batch end's log raised before the leases were released")
+        self.assertEqual(self.s.restoring, set())
+        self.assertEqual(good.wake.n, 1, "the batch end's log raised before the streamers were woken")
+
+    def test_restore_finished_releases_every_lease_when_one_release_raises(self):
+        s = self.s
+        good = SimpleNamespace(wake=self.Wake())
+        real = s._far_release
+
+        def release(lease):
+            if lease.ck == self.cks[0]:
+                raise RuntimeError("release broke")
+            return real(lease)
+        logged = []
+        err, owner = self.finished(SimpleNamespace(warning=lambda *a: logged.append(a)), connections=[good],
+                                   release=release)
+        self.assertIsInstance(err, RuntimeError)
+        self.assertEqual(list(owner), [self.cks[0]], "a release that raised stopped the later ones")
+        self.assertEqual((good.wake.n, len(logged)), (1, 1), "woken and logged after a release raised")
+
+    def test_wake_reaches_every_connection_even_if_one_fails(self):
+        bad, good = SimpleNamespace(wake=self.Wake(fails=True)), SimpleNamespace(wake=self.Wake())
+        logged = []
+        err, owner = self.finished(SimpleNamespace(warning=lambda *a: logged.append(a)), connections=[bad, good])
+        self.assertIsInstance(err, RuntimeError)
+        self.assertEqual(owner, {})
+        self.assertEqual(good.wake.n, 1, "the connection after a failing wake stayed asleep")
+        self.assertEqual(len(logged), 1, "the batch's own error went unlogged after a failing wake")
+
+    def test_start_renewal_with_no_running_loop_admits_nothing(self):
+        """earthfast start_renewal outside the event loop raises (no running loop) with ck still free: admitted first
+        (as before), the lease had no task to release it and the slot stayed owned for good."""
+        s = self.s
+        tile, ck = self.tiles[0], self.cks[0]
+        info = s.tiles[ck] = earthd.TileInfo([0.0, 0.0, 0.0], 0.0, None, 0.0, None, 0, 0.0, "m", s.texture_name(*ck),
+                                             1, tile=tile)
+        with self.assertRaisesRegex(RuntimeError, "no running event loop"):
+            s.renew_slot(ck, info, self.h.anchor, tile)
+        self.assertEqual((s.far_owner, s.renewing), ({}, set()), "a renewal with no loop left its lease behind")
+
+    # --- collect: demand before a failed future -----------------------------------------------------------------
+    def collect(self, aid, inflight, desired, sent=()):
+        """FarState.collect over `inflight` ({ck: future}) with `desired` keys wanted under active anchor aid: (the
+        state, its ERROR lines)."""
+        s = self.s
+        far = earthd.msgs.FarState(earthd._far_cfg())
+        tiles = {t.key: t for t in self.tiles}
+        far.set_desired({k: tiles[k] for k in desired})
+        far.set_sent({k: tiles[k] for k in sent})
+        far.set_inflight({ck: (fut, tiles[ck[1]]) for ck, fut in inflight.items()})
+        conn = SimpleNamespace(send=lambda m: None, slot_holds={})
+        with self.assertLogs(earthd.log, "ERROR") as logs:
+            earthd.log.error("(marker)")
+            far.collect(conn, s, aid, False, "", True)
+        return far, [line for line in logs.output if "(marker)" not in line]
+
+    def test_pruned_anchors_error_does_not_block_the_active_anchors_key(self):
+        """The bug found in r259b #4's trace: a build asked under anchor 1, which a rebase to anchor 2 then pruned,
+        answers AnchorGone (Server.tile for a dead anchor, the production future). Its key is wanted again under anchor
+        2: the error marked the KEY failed and blocked() counted anchor 2's group holding it (the far field never whole,
+        its swap held back). Dropped as superseded; the same error under the active anchor still marks the key."""
+        s = self.s
+        tile, key = self.tiles[0], self.tiles[0].key
+        s.anchors[2] = SimpleNamespace(id=2, lat=0.0, lon=0.0)
+
+        async def run():
+            del s.anchors[1]                    # (pruned: its slots get no writer)
+            fut = s.tile(self.h.anchor, tile)
+            with self.assertRaises(farowner.AnchorGone):
+                await fut
+            far, errors = self.collect(2, {(1, key): fut}, desired=[key])
+            self.assertEqual(far.failed, set(), "a pruned anchor's error marked the active anchor's key failed")
+            self.assertEqual(errors, [])
+            far, errors = self.collect(1, {(1, key): fut}, desired=[key])   # (control: the wanted slot's own error)
+            self.assertEqual(far.failed, {key})
+            self.assertEqual(len(errors), 1)
+            self.assertIn("AnchorGone", errors[0])
+        asyncio.run(run())
+
+    def test_a_failed_rerender_with_a_cached_record_sends_the_record(self):
+        """A live re-render that fails (joined by Server.tile on the stale record) while the slot's published record
+        stays cached: that record is sent (far_tile) and the key is not failed; with no record cached it still is."""
+        s = self.s
+        tile, key, ck = self.tiles[0], self.tiles[0].key, self.cks[0]
+        fut = concurrent.futures.Future()
+        fut.set_exception(OSError("re-render failed"))
+        s.tiles[ck] = earthd.TileInfo([0.0, 0.0, 0.0], 0.0, None, 0.0, None, 0, 0.0, None, s.texture_name(*ck), 1,
+                                      tile=tile)
+        sent = []
+        far = earthd.msgs.FarState(earthd._far_cfg())
+        far.set_desired({key: tile})
+        far.set_inflight({ck: (fut, tile)})
+        conn = SimpleNamespace(send=sent.append, slot_holds={})
+        with self.assertLogs(earthd.log, "WARNING") as logs:
+            far.collect(conn, s, 1, False, "", True)
+        self.assertEqual(far.failed, set(), "a failed re-render blocked a slot whose record is cached")
+        self.assertTrue(far.is_sent(key))
+        self.assertEqual([m.get("type") for m in sent], ["far_tile"])
+        self.assertTrue(any("cached record sent" in line for line in logs.output), logs.output)
+        s.tiles.pop(ck)
+        far, errors = self.collect(1, {ck: fut}, desired=[key])
+        self.assertEqual(far.failed, {key})
+        self.assertEqual(len(errors), 1)
+
+    def test_a_failed_build_of_a_key_sent_meanwhile_is_dropped(self):
+        """Superseded another way: the key was sent already (another build of it delivered) or is no longer wanted;
+        the stray build's error is dropped with its result (the file stays cached), never a blocked group."""
+        key = self.tiles[0].key
+        ck = self.cks[0]
+        fut = concurrent.futures.Future()
+        fut.set_exception(OSError("disk gone"))
+        for desired, sent in (([key], [key]), ([], [])):
+            far, errors = self.collect(1, {ck: fut}, desired=desired, sent=sent)
+            self.assertEqual((far.failed, errors), (set(), []), (desired, sent))
+            self.assertFalse(far.is_inflight(ck))
 
 
 class RaisingPool(concurrent.futures.Executor):
