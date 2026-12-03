@@ -578,6 +578,8 @@ def main():
         print("\n".join(score_table((n, baseline[n], None) for n in names if n in baseline)))
         return 0
     report = sys.stderr if a.json else sys.stdout
+    import heavylock
+    heavylock.take("drivability " + (" ".join(a.names) or "all sites"), report)
     print(f"baseline measured on {baseline_commit() or 'an unrecorded commit'}; measuring {_head()}", file=report,
           flush=True)
     results, failed, worse, better = {}, {}, {}, {}

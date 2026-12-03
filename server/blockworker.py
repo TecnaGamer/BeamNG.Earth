@@ -3525,11 +3525,12 @@ HANDOVER_GRID_MAX = 400_000     # lattice nodes one deck's hand-over may read (b
 def _deck_handover(blob, pos, tile, frame, piv, aid, lat, lon, zoom, q, follow=None):
     """The deck's exact variant (blob: its sheared shape) rebuilt round its ground ends on anchor aid's terrain lattice
     (BNE_ROADSYS=structures, native/roadsys handover.rs zone): the lattice nodes round each end (roadsys.ends_for_box)
-    read as the anchor's terrain blocks read them (heightmap.surface over its drawn ground, quantised by q; their drop,
-    roadsys.handover_drop, from the same points), the shape placed rigidly in the anchor's world as the mod places it
-    (geotiles.placement), rebuilt there and placed back. Returns the new shape's bytes, or None (no ground end near it,
-    a shape it does not take). follow: a list (old tops, new tops) is appended to, the drivable tops' up faces (k, 3, 3)
-    in the anchor's world before and after (_skin_follow: the road drawn over them follows the rebuilt slab)."""
+    read as the anchor's terrain blocks read them (heightmap.surface over its drawn ground, despiked, quantised by q;
+    their drop, roadsys.handover_drop, from the same points), the shape placed rigidly in the anchor's world as the mod
+    places it (geotiles.placement), rebuilt there and placed back. Returns the new shape's bytes, or None (no ground end
+    near it, a shape it does not take). follow: a list (old tops, new tops) is appended to, the drivable tops' up
+    faces (k, 3, 3) in the anchor's world before and after (_skin_follow: the road drawn over them follows the rebuilt
+    slab)."""
     import cdae
     import fast
     import geotiles
@@ -3773,9 +3774,11 @@ def _handover_group(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, bo
             # (M5: a node the ceiling lowers is the deck's as a dropped one is; 666: the lattice as without the seat,
             # through the terrain's own path and quantisation, then the seat's raise at its planned nodes, exactly as
             # the terrain block's final pass raises them; the zone decides by the unseated one, zpre)
-            el, u = heightmap.surface(fr, pre.unseated, xs, ys, keep)
+            # (both despiked, as the block's lattice is: heightmap.generate; a spike the block takes out is no lowering)
+            el, u = heightmap.surface(fr, heightmap.despiked(fr, pre.unseated), xs, ys, keep)
             u = np.asarray(u, np.float64)
-            low = np.asarray(pre(np.asarray(keep["lat"], np.float64), np.asarray(keep["lon"], np.float64)),
+            low = np.asarray(heightmap.despiked(fr, pre)(np.asarray(keep["lat"], np.float64),
+                                                         np.asarray(keep["lon"], np.float64)),
                              np.float64).reshape(u.shape) - np.asarray(el, np.float64).reshape(u.shape)
             R = np.zeros(u.shape)
             for (i, j), d in rais.items():
@@ -3788,7 +3791,7 @@ def _handover_group(ends, W, UV, T, M, top, fr, drawn, cell_fn, pre, tunnels, bo
                     zp = np.full((ny, nx), np.nan)
                 zp[b0:b1 + 1, a0:a1 + 1] = np.where(R > 0.0, np.rint(u * (1.0 / q)) * q, np.nan)
         else:
-            _el, u = heightmap.surface(fr, drawn, xs, ys, keep)
+            _el, u = heightmap.surface(fr, heightmap.despiked(fr, drawn), xs, ys, keep)    # (despiked: the block's)
             zq = np.rint(np.asarray(u, np.float64) * (1.0 / q)) * q
             dr = roadsys.handover_drop(fr, cell_fn, keep["lat"], keep["lon"])
             if roadsmod.MOUTH_HANDOVER:     # (a node a box's mouth lowers is its floor slab's, as a dropped one is the deck's)

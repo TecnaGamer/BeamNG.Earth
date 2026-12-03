@@ -1,6 +1,6 @@
 """Step 9 of the 3D solve: the solve in the build, what _Planner._shape_region gives a map cell.
 
-    cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow[, deck])]}  a cell's heights (outputs' form), from the
+    cell_profiles(planner, home) -> {fid: [(xy, z, mode, narrow[, deck, on])]}  a cell's heights (outputs' form), from the
                                                                     blocks, and what its sides are narrowed by (shoulders)
     block(planner, bx, by) -> Block                             one block of the planning frame's grid, solved once
 
@@ -289,25 +289,46 @@ def _segments_of(blk, key, store="prof"):
 
 
 def z_at(blk, fid, mode, pts, tan):
-    """The height of block blk's piece of (fid, mode) at the points pts (n, 2) whose line runs along tan (n, 2): its
-    segment nearest each within NEAR_M running the same way (of those as near, the first); NaN where none is."""
+    """The height of block blk's piece of road fid's (mode) at the points pts (n, 2) whose line runs along tan (n, 2):
+    its segment nearest each within NEAR_M running the same way (of those as near, the first; fid's own id first);
+    NaN where none is. The road's family, as the build reads it (grading._shape_pick): a block keeps whichever copy
+    one_road kept of the cells it reads, the road's lane section "<road>~lanes<a>-<b>" or the road itself, and a cell's
+    region another where it reads other cells. Read by its own id alone, the A25's ground west of its viaduct at Popoli,
+    solved by its block under the road's own id and asked for as its lane section, had no height in the cell, and the
+    cell's plans could not be made (SolveMissing)."""
     return _value_at(blk, "prof", fid, mode, pts, tan, np.full(len(pts), np.nan))
 
 
 def move_at(blk, fid, mode, pts, tan):
-    """(n, 2): block blk's move in plan (Block.moves) of its piece of (fid, mode) at the points pts (n, 2) whose line
-    runs along tan (n, 2), as z_at reads a height; 0 where it moves none."""
+    """(n, 2): block blk's move in plan (Block.moves) of road fid's piece (mode) at the points pts (n, 2) whose line
+    runs along tan (n, 2), read as z_at reads a height (the road's family); 0 where it moves none."""
     return _value_at(blk, "moves", fid, mode, pts, tan, np.zeros((len(pts), 2)))
 
 
 def _value_at(blk, store, fid, mode, pts, tan, out):
-    if (fid, mode) not in getattr(blk, store) or not len(pts):
+    """z_at's reading of block blk's store ("prof": heights, "moves": moves in plan) into out, where it gives one."""
+    have = getattr(blk, store)
+    road = str(fid).partition("~lanes")[0]
+    keys = sorted((k for k in have if k[1] == mode and str(k[0]).partition("~lanes")[0] == road),
+                  key=lambda k: (k[0] != fid, str(k[0])))
+    if not keys or not len(pts):
         return out
-    sg = _segments_of(blk, (fid, mode), store)
+    best = np.full(len(pts), np.inf)
+    for key in keys:
+        v, d = _z_near(_segments_of(blk, key, store), pts, tan)
+        take = d < best
+        out[take], best[take] = v[take], d[take]
+    return out
+
+
+def _z_near(sg, pts, tan):
+    """(value, d) of z_at on one piece's segments sg: per point the value (a height, or a move (2,)) on its nearest
+    segment within NEAR_M running its way and that distance; NaN and inf where none is."""
+    z_out, d_out = np.full((len(pts),) + sg.za.shape[1:], np.nan), np.full(len(pts), np.inf)
     near = sg.tree.query_ball_point(pts, sg.r)
     cnt = np.fromiter(map(len, near), np.int64, len(near))
     if not cnt.any():
-        return out
+        return z_out, d_out
     qi = np.repeat(np.arange(len(pts)), cnt)
     j = np.fromiter(itertools.chain.from_iterable(near), np.int64, int(cnt.sum()))
     q, a, ab = pts[qi], sg.a[j], sg.ab[j]
@@ -316,13 +337,14 @@ def _value_at(blk, store, fid, mode, pts, tan, out):
     ok = (np.abs((tan[qi] * sg.u[j]).sum(1)) >= DIR_COS) & (d <= NEAR_M)
     qi, j, t, d = qi[ok], j[ok], t[ok], d[ok]
     if not len(qi):
-        return out
+        return z_out, d_out
     order = np.lexsort((j, d, qi))
     first = order[np.r_[True, qi[order][1:] != qi[order][:-1]]]
     jj = j[first]
     tt = t[first] if sg.za.ndim == 1 else t[first][:, None]
-    out[qi[first]] = sg.za[jj] + (sg.zb[jj] - sg.za[jj]) * tt
-    return out
+    z_out[qi[first]] = sg.za[jj] + (sg.zb[jj] - sg.za[jj]) * tt
+    d_out[qi[first]] = d[first]
+    return z_out, d_out
 
 
 def _tangents(xy):
@@ -425,10 +447,11 @@ def _on_decks(xy, spans):
 
 
 def cell_profiles(planner, home):
-    """{fid: [(xy, z, mode, narrow[, deck])]} of map cell home: its members' pieces, their heights the blocks' blended,
-    and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the blocks
-    make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along the
-    piece), its narrow then the road's on the ground all along. The members as the solve has them, the
+    """{fid: [(xy, z, mode, narrow[, deck, on])]} of map cell home: its members' pieces, their heights the blocks'
+    blended, and what the band on its left and right is narrowed by there (shoulders.narrowing); a road on the ground the
+    blocks make a deck of also what that deck's is (deck (k, 2): its deck's points', each other point its nearest's along
+    the piece), its narrow then the road's on the ground all along, and which of its points are on the deck (on (k,)
+    bool, _on_decks of the blocks' decks: the one answer to where the solve made a deck of it). The members as the solve has them, the
     map's own ranges (a deck the solve made is still its road's "set" piece: grading's deck heights read it there)."""
     import roads as _roads
     lo, hi = cell_box(planner, home)
@@ -485,6 +508,6 @@ def cell_profiles(planner, home):
             s = np.asarray(s, np.float64)
             near = on[np.abs(s[:, None] - s[on][None]).argmin(1)]
             item = (xy, z, outputs.MODE[m.kind], np.where(lids[n][:, None], np.stack(grounded[n], axis=1), narrow),
-                    narrow[near])
+                    narrow[near], lids[n].copy())
         prof.setdefault(outputs.fid_of(m), []).append(item)
     return prof
