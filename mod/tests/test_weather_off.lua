@@ -31,13 +31,13 @@ end, __newindex = function(_, k, v) store[k] = v end })
 
 local env = { fog = 4e-5, fogH = 1000, ground = vec3(0, 0, 0), gravity = -9.81 }
 core_environment = {}
-local function engine(name, f) core_environment[name] = function(...) hit(); if env.fail == name then error('injected ' .. name) end return f(...) end end
+local function engine(name, f) core_environment[name] = function(...) hit(); if env.fail == name then E.failed = (E.failed or 0) + 1; error('injected ' .. name) end return f(...) end end
 engine('getCloudCover', function() return 0.5 end); engine('setCloudCover', function() end)
 engine('getCloudCirrusCoverage', function() return 0 end); engine('setCloudCirrusCoverage', function() end)
 engine('getCloudCirrusDensity', function() return 0 end); engine('setCloudCirrusDensity', function() end)
 engine('getWindSpeed', function() return 0 end); engine('setWindSpeed', function() end)
 engine('getCloudWindDirection', function() return vec3(1, 0, 0) end); engine('setCloudWindDirection', function() end)
-engine('getFogDensity', function() return env.fog, {} end); engine('setFogDensity', function(v) env.fog = v end)
+engine('getFogDensity', function() E.fogReads = (E.fogReads or 0) + 1; return env.fog, {} end); engine('setFogDensity', function(v) env.fog = v end)
 engine('getFogAtmosphereHeight', function() return env.fogH end); engine('setFogAtmosphereHeight', function(v) env.fogH = v end)
 engine('getGroundWind', function() return vec3(env.ground.x, env.ground.y, 0) end)
 engine('setGroundWind', function(x, y, z) env.ground = vec3(x, y, z) end)
@@ -160,6 +160,58 @@ do
   local ok = pcall(run, 1, 0.01)
   check(ok, 'Off, no MissionGroup: no error escapes onUpdate')
   store.MissionGroup = plain.MissionGroup
+end
+
+-- 6. the view fog check (0.25 s) with no fixed view distance (the default 'horizon') and no floor owned: no engine read,
+-- no allocation, in Off and with the 3D map open; only the gravity and ground timers' frames make a call (tq265 F2)
+do
+  W.setMode('manual')
+  run(600, 0.1)
+  local f0 = E.fogReads
+  local w6 = window(4, 0.005)
+  check(E.fogReads == f0, 'Off, horizon: the view fog check read the engine fog ' .. (E.fogReads - f0) .. ' times')
+  local bound = math.ceil(4 / W.GRAVITY_CHECK_S) + math.ceil(4 / W.GROUND_CHECK_S) + 2
+  check(w6.callFrames <= bound and w6.allocNoCall == 0, string.format(
+    'Off, horizon: %d call frames (gravity and ground allow %d), %d allocating frames', w6.callFrames, bound, w6.allocNoCall))
+  f0 = E.fogReads
+  W._viewFog(core_environment, true); W._viewFog(core_environment, false)
+  check(E.fogReads == f0, 'viewFog, not owned, map open or no floor: no engine read: ' .. (E.fogReads - f0))
+  -- the default getter: one function, no closure per call (the old code allocated one at every call)
+  settings.viewDistanceMode = 'fixed'
+  W.viewFogFloor(nil, 0, 1000)
+  collectgarbage('collect'); collectgarbage('stop')
+  local k0 = collectgarbage('count')
+  local fl
+  for _ = 1, 1000 do fl = W.viewFogFloor(nil, 0, 1000) end
+  local k1 = collectgarbage('count')
+  collectgarbage('restart')
+  check(k1 == k0 and fl > 0, string.format('viewFogFloor(nil) x1000: %.3f KB allocated, floor %s', k1 - k0, tostring(fl)))
+  settings.viewDistanceMode = 'horizon'
+end
+
+-- 7. a floor owned (fixed 1 km in Off), then the engine read fails while the setting goes back to horizon: viewFog
+-- keeps reading (ownership is live state, nothing recorded as done), and once the read works the fog goes back to the
+-- base and the reads stop
+do
+  env.fog = 4e-5
+  settings.viewDistanceMode = 'fixed'; settings.viewDistanceKm = 1
+  run(1, 0.05)
+  local base, set = W._viewFogOwned()
+  check(base == 4e-5 and set and env.fog > 1e-3, 'fixed 1 km in Off: the floor raised and owned: ' .. tostring(env.fog))
+  settings.viewDistanceMode = 'horizon'
+  env.fail = 'getFogDensity'
+  local f0 = E.failed or 0
+  run(1, 0.05)
+  check(E.failed - f0 >= 3 and W._viewFogOwned() == 4e-5, 'owned, read failing: still reading, still owned: '
+    .. (E.failed - f0))
+  env.fail = nil
+  run(0.5, 0.05)
+  check(W._viewFogOwned() == nil and env.fog == 4e-5, 'read back: the floor released, fog back to the base: '
+    .. tostring(env.fog))
+  f0 = E.fogReads
+  local w7 = window(2, 0.005)
+  check(E.fogReads == f0 and w7.allocNoCall == 0, 'released: no more fog reads: ' .. (E.fogReads - f0))
+  settings.viewDistanceKm = 20
 end
 
 T.done('test_weather_off')

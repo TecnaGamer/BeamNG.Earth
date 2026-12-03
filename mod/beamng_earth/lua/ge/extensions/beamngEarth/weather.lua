@@ -269,11 +269,12 @@ end
 M.VIEW_FOG_DEPTH = 3.0
 -- The engine's density for that (groundZ, fogHeight: as fogDensityFor, the engine thins its fog with height: 2 km up
 -- under a 1 km fog height a raw 3 / D would give 0.4 optical depths, Codex 2026-11-14), at most FOG_DENSITY_MAX.
+local function settingGet(k)    -- (viewFogFloor's default getter: one function, not a new closure every call, tq265)
+  local st = rawget(_G, 'beamngEarth_settings')
+  return st and st.get and st.get(k)
+end
 function M.viewFogFloor(get, groundZ, fogHeight)
-  get = get or (function(k)
-    local st = rawget(_G, 'beamngEarth_settings')
-    return st and st.get and st.get(k)
-  end)
+  get = get or settingGet
   if get('viewDistanceMode') ~= 'fixed' then return 0 end
   local km = tonumber(get('viewDistanceKm'))
   if not km or km <= 0 then return 0 end
@@ -1593,6 +1594,11 @@ end
 -- paused weather never runs apply): raised to the floor while driving, the density it replaced put back when the floor
 -- goes (the setting, or the 3D map open), unless something else set the fog meanwhile.
 viewFog = function(e, mapOn)
+  -- (no floor wanted and none owned: no engine read, nothing written, read from the settings every time: the cases below
+  -- that return without a write, a strict subset of them. viewFogBase and viewFogSet are only ever set and cleared
+  -- together, so base nil = not owned; a floor of 0 from the settings alone (not 'fixed', or no valid km) is 0 whatever
+  -- the ground and the fog height, tq265)
+  if S.viewFogBase == nil and (mapOn or M.viewFogFloor(nil) == 0) then return end
   if not (e.getFogDensity and e.setFogDensity) then return end
   local have = tonumber((e.getFogDensity()))
   if not have then return end
