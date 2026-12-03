@@ -6428,7 +6428,8 @@ class _Planner:
             out = under_decks(e, n, out, decks)
         if plans:
             # (the solve is the decision: under a road's carriageway the ground is that road's solved surface, #154)
-            lanes = lane_surface(e, n, pack, lift, decks)
+            portals = np.concatenate([np.zeros((0, 2))] + [self._cell_enu(k, ground=False)["mouths"] for k in keys])
+            lanes = lane_surface(e, n, pack, lift, decks, portals)
             if lanes is not None:
                 surf, share = lanes
                 on = share > 0
@@ -7787,7 +7788,7 @@ LANE_HELD = 1.0e6       # m added to a road's depth where its line holds the poi
 LANE_LINE_M = 0.01      # m: a point this near a road's line is on it (_lane_pick's weights)
 
 
-def lane_surface(px, py, pack, lift=0.0, decks=None):
+def lane_surface(px, py, pack, lift=0.0, decks=None, portals=None):
     """(surface (n,), share (n,)) of the roads at the points, or None (#154: the solve is the decision, the build only
     realises it). Under a road plan's carriageway (road_half each side) the ground is its solved line, tilted by its
     bank, plus lift: share 1. Over its shoulder (to its core's half width, round past its ends as the grading's core)
@@ -7808,7 +7809,10 @@ def lane_surface(px, py, pack, lift=0.0, decks=None):
     trench's floor gives way to any other road there at another level, however deep in its core the point lies: the
     streets on its cover keep their ground (held as any road, it was their ground metres down, a 7 to 14 m step on the
     Porte Maillot's primaries, DC's Capitol Crossing and Vienna's Mooslacken). It holds beside its line only, not round
-    past its ends, where the portal, the deck or the road it goes on into hold the ground.
+    past its ends, where the portal, the deck or the road it goes on into hold the ground. So does a road ending at a
+    tunnel's portal (portals: (k, 2), the tunnels' ends in the frame; a plan's end within roads.PORTAL_JOIN_M of one):
+    past it lies the tube's cover, and the portal's mouth plan holds the ground there. Its last height laid round past
+    its end cut the cover 1.33 m, 4 m in from the portal (#368).
     Where the cores of several roads overlap, the point is the road's whose core it lies deepest in, with the roads at
     its level (within LANE_UNDER_M): those the solve has not made one surface yet (#155), the surface going from one to
     the other across the overlap (each weighted by how deep in its core the point lies, so it is continuous at every
@@ -7821,7 +7825,7 @@ def lane_surface(px, py, pack, lift=0.0, decks=None):
         return None
     surf, share = np.full(len(px), np.nan), np.zeros(len(px))
     for k in range(0, len(px), LANE_CHUNK):
-        got = _lane_pick(px[k:k + LANE_CHUNK], py[k:k + LANE_CHUNK], segs, lift, decks)
+        got = _lane_pick(px[k:k + LANE_CHUNK], py[k:k + LANE_CHUNK], segs, lift, decks, portals)
         if got is not None:
             surf[k:k + LANE_CHUNK], share[k:k + LANE_CHUNK] = got
     return surf, share
@@ -7871,8 +7875,9 @@ def _lane_pairs(px, py, a, b, reach):
     return np.repeat(pi, m), seg[starts]
 
 
-def _lane_pick(px, py, segs, lift, decks=None):
-    """lane_surface's (surface, share) at the points from _lane_segments' segs, under the decks (a DeckPack or None)."""
+def _lane_pick(px, py, segs, lift, decks=None, portals=None):
+    """lane_surface's (surface, share) at the points from _lane_segments' segs, under the decks (a DeckPack or None),
+    with the tunnels' portals (k, 2) or None."""
     px = np.asarray(px, np.float64)
     py = np.asarray(py, np.float64)
     a, b, za, zb, h, rh, rid, ba, bb, ends, links, trench = segs
@@ -7906,6 +7911,19 @@ def _lane_pick(px, py, segs, lift, decks=None):
     P, S, tc, d, qx, qy, abx, aby, ln, hs, rs, held, beside, ended = (
         P[on], S[on], tc[on], d[on], qx[on], qy[on], abx[on], aby[on], ln[on], hs[on], rs[on], held[on], beside[on],
         ended[on])
+    # (past a segment's end that lies within PORTAL_JOIN_M of a tunnel's portal: the road goes on into the tube there,
+    # whether its plan stops at the portal or goes on as the tube's section (a segment after it, so "beside"), #368.
+    # Only where none of the road's segments has the point beside it: a road going on on the ground past a vertex by
+    # a portal keeps its lanes there)
+    portal = np.zeros(len(P), bool)
+    tt = (qx * abx + qy * aby) / (ln * ln)
+    inside = (tt >= 0.0) & (tt <= 1.0)
+    if portals is not None and len(portals):
+        away = np.flatnonzero(~inside)
+        if len(away):
+            pe = np.where((tt[away] < 0.0)[:, None], a[S[away]], b[S[away]])
+            pd = dnp.hypot(pe[:, None, 0] - portals[None, :, 0], pe[:, None, 1] - portals[None, :, 1])
+            portal[away] = (pd <= roadsmod.PORTAL_JOIN_M).any(axis=1)
     off = np.clip((qy * abx - qx * aby) / ln, -rs, rs)      # (m to the segment's left, as gradebins' bank)
     z = za[S] + tc * (zb[S] - za[S])
     past = np.flatnonzero(ended) if decks is not None else ()
@@ -7917,14 +7935,21 @@ def _lane_pick(px, py, segs, lift, decks=None):
     # (each road once per point: its nearest segment; a road's pieces share its rid)
     r = rid[S]
     order = np.lexsort((d, r, P))
-    P, z, d, S, r, hs, rs, held, beside = (P[order], z[order], d[order], S[order], r[order], hs[order], rs[order],
-                                           held[order], beside[order])
+    P, z, d, S, r, hs, rs, held, beside, portal, inside = (
+        P[order], z[order], d[order], S[order], r[order], hs[order], rs[order], held[order], beside[order],
+        portal[order], inside[order])
     first = np.r_[True, (P[1:] != P[:-1]) | (r[1:] != r[:-1])]
+    if portal.any():
+        grp = np.cumsum(first) - 1
+        beside_any = np.zeros(int(grp[-1]) + 1, bool)
+        np.logical_or.at(beside_any, grp, inside)
+        portal &= ~beside_any[grp]
     # (a trench's floor beside its line only, by its segment nearest the point, never round past its ends: it ends at
     # a portal, at the deck its road comes off or at its road on the ground, each holding the ground past it. Past its
     # end, its segment before the last (a segment after it, so "beside" on a bend's outside) held the points 6 m on:
     # the floor's height there stood the ground 0.6 m over Casagranda's deck, #229)
     first &= beside | ~trench[S]
+    first &= ~portal                # (past a road's end at a portal: the mouth plan holds the ground there, #368)
     P, z, S, deep, hs, rs, held = (P[first], z[first], S[first], hs[first] - d[first], hs[first], rs[first],
                                    held[first])
     # (the level the point keeps: a road's whose line holds it, before the deepest core's: a road at another level
