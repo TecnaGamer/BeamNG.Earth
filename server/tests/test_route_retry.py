@@ -138,6 +138,31 @@ class RouteRetryTest(unittest.TestCase):
                                                     "routeVer": c.route_points_ver}))
         self.assertEqual(sent[-1]["result"]["ok"], True, "the current route's estimate: saved")
 
+    def test_a_confirmation_from_before_a_reconnect_is_refused(self):
+        self.answers(self.PLANNED)
+
+        def ready(c):
+            c.s.areas = types.SimpleNamespace(add_route=lambda *a: (True, {"id": "r1"}),
+                                              plan_route=lambda *a: {"ok": True, "km2": 1.0})
+            c.s.areas_message = lambda res: {"type": "areas", "result": res}
+            c._area_route = lambda msg: earthd.Connection._area_route(c, msg)
+            return c
+        a, sent_a = connection()
+        ready(a)
+        asyncio.run(earthd.Connection.route(a, dict(self.MSG)))                 # (the first route on the connection)
+        asyncio.run(earthd.Connection.area_plan(a, {"id": 4, "route": "current", "half": 500}))
+        token = sent_a[-1]["routeVer"]
+        b, sent_b = connection()                                               # (the mod reconnected)
+        ready(b)
+        asyncio.run(earthd.Connection.route(b, dict(self.MSG, id=1, lat1=63.3, lon1=-19.0)))   # (its first route)
+        asyncio.run(earthd.Connection.area_plan(b, {"id": 5, "route": "current", "half": 500}))
+        self.assertNotEqual(sent_b[-1]["routeVer"], token, "each connection's first route: another version")
+        asyncio.run(earthd.Connection.area_add(b, {"id": 9, "route": "current", "half": 500, "routeVer": token}))
+        self.assertEqual(sent_b[-1]["result"]["stale"], True, "the old connection's estimate: refused")
+        asyncio.run(earthd.Connection.area_add(b, {"id": 10, "route": "current", "half": 500,
+                                                    "routeVer": sent_b[-2]["routeVer"]}))
+        self.assertEqual(sent_b[-1]["result"]["ok"], True, "the new connection's estimate: saved")
+
 
 if __name__ == "__main__":
     unittest.main()
