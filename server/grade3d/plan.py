@@ -78,7 +78,11 @@ def approaches(network, samples, problem, z=None):
     the upper's path the pair's shortfalls (shortfalls: both on the ground beside each other, the wall's room short
     between their lanes; at the heights z those at other levels, without z any) run on over unbroken from the samples
     the clearance holds, sample after sample on the upper's path; its ends the samples next past them, where the
-    room's rule is met again. None where no shortfall of the pair touches the clearance."""
+    room's rule is met again. The lower road: its path and the paths it goes on in where it ends (the map's joins at
+    its path's ends: Marseille by the Vieux-Port, the service road out of its tube under the trunk, ending at a node of
+    the street the trunk then runs beside, a clearance over the one and a shortfall beside the other). One entry per
+    lower path the stretch is measured against. None where no shortfall
+    of the pair touches the clearance."""
     pcs = outputs.pieces_on_paths(network, samples, np.zeros(len(samples)) if z is None else z)
     if not pcs:
         return []
@@ -92,20 +96,32 @@ def approaches(network, samples, problem, z=None):
             pu, iu, pl = cp[0], cp[1] % (samples.of(cp[0]).stop - samples.of(cp[0]).start), cp[2]
             if network.members[int(samples.member[samples.of(pu).start + iu])].kind in UPPER_KINDS:
                 clear.setdefault((pu, pl), set()).add(iu)
-    on = {}                         # (upper path, lower path) -> {upper sample the pair is short at}
+    def end(p, i):
+        n = samples.of(p).stop - samples.of(p).start
+        return i % n in (0, n - 1)
+    tied = {}                       # path -> the paths it goes on in at its ends
+    for pa, ia, pb, ib in samples.joins:
+        if pa != pb:
+            if end(pa, ia):
+                tied.setdefault(pa, set()).add(pb)
+            if end(pb, ib):
+                tied.setdefault(pb, set()).add(pa)
+    uppers = {pu for pu, _pl in clear}
+    on = {}                         # (upper path, other path) -> {upper sample the pair is short at}
     for k, _side, a, b, t, _short in rows:
         pk, po = int(c.PA[k]), int(c.PA[a])
         for (pu, pl), s_at in (((pk, po), float(c.S[k])), ((po, pk), float(c.S[a] + (c.S[b] - c.S[a]) * t))):
-            if (pu, pl) in clear:
+            if pu in uppers:
                 ss = samples.s[samples.of(pu)]
                 i = int(np.clip(np.searchsorted(ss, s_at), 0, len(ss) - 1))
                 on.setdefault((pu, pl), set()).update({max(i - 1, 0), i})
     out = []
     for (pu, pl), held in sorted(clear.items()):
-        short = on.get((pu, pl), set())
+        lower = sorted(({pl} | tied.get(pl, set())) - {pu})
+        short = set().union(*(on.get((pu, p), set()) for p in lower))
         ss = samples.s[samples.of(pu)]
         idx = np.array(sorted(held))
-        close = _close(network, samples, pu, pl, c.wall)
+        close = np.logical_or.reduce([_close(network, samples, pu, p, c.wall) for p in lower])
         for run in np.split(idx, np.flatnonzero(np.diff(idx) > 1) + 1):    # (each crossing of the two: its own)
             ends = []
             for step, edge in ((-1, int(run[0])), (1, int(run[-1]))):
@@ -117,7 +133,7 @@ def approaches(network, samples, problem, z=None):
                 ends.append(int(np.clip(last + step, 0, len(ss) - 1)) if last != edge or edge + step in short
                             else edge)
             if ends[0] < int(run[0]) or ends[1] > int(run[-1]):
-                out.append((pu, pl, float(ss[ends[0]]), float(ss[ends[1]]), int(run[len(run) // 2])))
+                out.extend((pu, p, float(ss[ends[0]]), float(ss[ends[1]]), int(run[len(run) // 2])) for p in lower)
     return out
 
 
