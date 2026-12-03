@@ -770,6 +770,44 @@ def knots(ok, *cols):
     return ok, [np.where(ok, v, MISSING_MARK) for v in got]
 
 
+def station_reads(read, cols, offs):
+    """(tq259 r259d, Codex P2 1) THE rule for every read of pin stations' heights (pins_near's today at square lines'
+    kept stations, _ramp_pins' today along the kept ramps, roadshape._station_ground's ground under P3b's approaches):
+    read(*cols) once (cols: arrays of one length n, sliced together; offs: the runs' offsets 0 .. n, one run per line,
+    ramp or approach). A read that is not at hand (dem.DemUnavailable, netfetch.FetchError) takes out only the stations
+    it fails at: revisit.fault(here=True) (the build not kept, asked again), read again per run, then per station in a
+    run that fails, a failing station NaN (a missing knot: its two segments out, its vote by its own membership inputs
+    kept). Round 4 recovered so at P3b alone: one failing station in the square or ramp batch raised to
+    blockworker._profile_pins, which dropped every pin of the query (an unrelated -5 m cut became 0 m). Any other
+    exception is not data: raised. Every read at hand: the one call, the same bits (the providers are per point)."""
+    import dem
+    import netfetch
+    import revisit
+    miss = (dem.DemUnavailable, netfetch.FetchError)
+    n = int(offs[-1])
+    try:
+        return np.asarray(read(*cols), np.float64).reshape(n)
+    except miss:
+        pass
+    revisit.fault(here=True)
+    out = np.full(n, np.nan)
+    for a, b in zip(offs[:-1], offs[1:]):
+        a, b = int(a), int(b)
+        if b <= a:
+            continue
+        try:
+            out[a:b] = np.asarray(read(*(np.ascontiguousarray(c[a:b]) for c in cols)), np.float64).reshape(b - a)
+            continue
+        except miss:
+            pass
+        for k in range(a, b):
+            try:
+                out[k] = np.asarray(read(*(np.ascontiguousarray(c[k:k + 1]) for c in cols)), np.float64).reshape(1)[0]
+            except miss:
+                pass
+    return out
+
+
 def lon_in(lo, h0, h1):
     """(tq259 r259c, Codex P2 3) Per value, longitude lo (degrees) within [h0, h1] as it is or shifted a turn either way
     (+-360): a query box grown past +-180 (h0 < -180 or h1 > 180) meets the knots across the antimeridian, which the
@@ -1052,6 +1090,7 @@ DECK_HALF_MIN_M = 2.0       # m: a deck part's half width at least, for the ends
 # RAMP_CLEAR_M more: the ramp ends that far short of a junction, so the roads there (and their own pins) keep theirs.
 KEEP_ON = SURFACE
 KEPT_KERNEL = 649
+PIN_READS_KERNEL = 694      # earthfast.roadsys_blend_squares (tq259 r259d): renumbered with grading.PIN_TAPER_KERNEL at the merge (697)
 # (the roads built to a design grade, not their links: a track's or a path's profile follows its ground, and a 12 m
 # track deck kept at its profile over a gully stood 15 m off it, Stelvio; a motorway link's kept end at Vancouver's
 # interchange left its 4 m end 0.1 m off the ramped ground at its corners: lips over 20 mm 156 -> 176)
@@ -1473,11 +1512,16 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         fin = (pts[:, 0] >= x0) & (pts[:, 0] <= x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1)
         if not (fin[1:] & fin[:-1]).any():
             continue                        # (no segment can be present: an inert member, field_core skips it)
-        fp = pts[fin]
-        box = [float(fp[:, 0].min()), float(fp[:, 1].min()), float(fp[:, 0].max()), float(fp[:, 1].max())]
+        # (tq259 r259d, Codex P2 1: a station's blended height depends on exactly the squares square.rs weights(q)
+        # gives it (roadsys_blend_squares: the function blend itself loops over), so those are the squares read (their
+        # union over the present stations; blend skips any other: the same bits) and an unavailable one takes out
+        # exactly its consumers. Round 4 took roadsys_squares_of_box of each point, a superset: at a band's edge
+        # (x = 1750 m) it named a square of weight 0, whose fault removed a station that never reads it (0 vs -5 m))
+        fast.require(PIN_READS_KERNEL, "roadsys_blend_squares")
+        idx = np.flatnonzero(fin)
+        reads = fast._ef.roadsys_blend_squares(np.ascontiguousarray(pts[idx]))
         nb, gone = [], set()
-        for q in fast._ef.roadsys_squares_of_box(box):
-            q = tuple(q)
+        for q in sorted({tuple(q) for r in reads for q in r}):
             if q not in cache:
                 cache[q] = square(fid, frame, q, cell_fn, ground_ll)
             if cache[q] is None:
@@ -1487,17 +1531,15 @@ def _square_pins_in(fid, frame, sq, cell_fn, ground_ll):
         if gone:
             # (tq259 r259c, Codex P2 1: an unavailable square takes out only the stations that read it, never the
             # square's every line: round 4 returned None for the whole square when one station's band reached a
-            # neighbour not at hand (another line's -5 m cut lost). A station reads the squares roadsys_squares_of_box
-            # gives for its own point (the rule the box above uses: a superset of square.rs weights(q), the only squares
-            # blend reads at q); one needing a square not at hand is not present (a missing knot, its vote kept), the
-            # rest blended over the squares at hand: blend is per point, so their heights are the same bits)
-            for k in np.flatnonzero(fin):
-                x, y = float(pts[k, 0]), float(pts[k, 1])
-                if any(tuple(q) in gone for q in fast._ef.roadsys_squares_of_box([x, y, x, y])):
+            # neighbour not at hand (another line's -5 m cut lost). A station reading a square not at hand is not
+            # present (a missing knot, its vote kept), the rest blended over the squares at hand: blend is per point,
+            # so their heights are the same bits)
+            for k, r in zip(idx, reads):
+                if any(tuple(q) in gone for q in r):
                     fin[k] = False
             if not (fin[1:] & fin[:-1]).any():
                 continue
-            fp = pts[fin]
+        fp = pts[fin]
         allf = bool(fin.all())
         if allf:
             z = np.asarray(fast._ef.roadsys_blend(nb, pts, tans, [feat] * len(pts), False), np.float64)
@@ -1601,7 +1643,7 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                         # (tq259 r259b, Codex note: a range whose mouth point did not convert (non-finite) is not
                         # asked, the record's own, as a range past LEGACY_REACH_M: a NaN latitude faulted the query)
                         flags = [t[1] <= LEGACY_REACH_M and math.isfinite(t[2]) and math.isfinite(t[3])
-                                 and bool(legacy(t[0], t[2], t[3])) for t in tuns]
+                                 and _legacy_asked(legacy, t[0], t[2], t[3]) for t in tuns]
                         if any(flags):
                             w2, low2 = fast._ef.roadsys_pins_legacy(wf, dbase, kw, hand_m, [t[4] for t in tuns],
                                                                     [t[5] for t in tuns], flags)
@@ -1639,8 +1681,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
     # (tq259, Codex r259 P2: today read only at the kept knots with finite coordinates: a missing station's NaN lat/lon
     # is never a provider's input, its today stays unread)
     reads = [x[9] & finite(x[1], x[2]) for x in lines]
-    today = np.asarray(today_ll(np.concatenate([x[1][r] for x, r in zip(lines, reads)]),
-                                np.concatenate([x[2][r] for x, r in zip(lines, reads)])), np.float64)
+    # (tq259 r259d, Codex P2 1: station_reads, the one rule: a read not at hand takes out only its own stations)
+    today = station_reads(today_ll, (np.concatenate([x[1][r] for x, r in zip(lines, reads)]),
+                                     np.concatenate([x[2][r] for x, r in zip(lines, reads)])),
+                          np.r_[0, np.cumsum([int(r.sum()) for r in reads])])
     k = 0
     own = []
     for (key, pla, plo, z, half, w, share, hand, low, keep), rd in zip(lines, reads):
@@ -1679,6 +1723,21 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
     return near + ramps
 
 
+def _legacy_asked(legacy, feat, la, lo):
+    """(tq259 r259d sweep, Codex P2 1's scope) pins_near's legacy(feat, la, lo) for one tunnel range: a read not at
+    hand there (dem.DemUnavailable, netfetch.FetchError: the tunnel store's cells or solve) is that range not asked, the
+    record's own (as a range whose mouth point did not convert, or past LEGACY_REACH_M), the build faulted (here: not
+    kept, asked again); it raised to blockworker._profile_pins and every pin of the query was lost."""
+    import dem
+    import netfetch
+    import revisit
+    try:
+        return bool(legacy(feat, la, lo))
+    except (dem.DemUnavailable, netfetch.FetchError):
+        revisit.fault(here=True)
+        return False
+
+
 def _box_out(la, lo, g0, g1, h0, h1):
     """(tq259) A pin line wholly outside the box (degrees) by its finite knots (finite_box); one without any: outside.
     Longitude by lon_overlap (r259c: across +-180 too)."""
@@ -1705,8 +1764,11 @@ def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll, ids=None):
         return []
     fast.require(KEPT_KERNEL, "roadsys_ramp_dz")
     reads = [finite(f[0][:, 0], f[0][:, 1]) for f in found]
-    t = np.asarray(today_ll(np.concatenate([f[0][r, 0] for f, r in zip(found, reads)]),
-                            np.concatenate([f[0][r, 1] for f, r in zip(found, reads)])), np.float64)
+    # (tq259 r259d, Codex P2 1: station_reads: one ramp station not at hand is that station missing, never every ramp's
+    # and square line's pin of the query)
+    t = station_reads(today_ll, (np.concatenate([f[0][r, 0] for f, r in zip(found, reads)]),
+                                 np.concatenate([f[0][r, 1] for f, r in zip(found, reads)])),
+                      np.r_[0, np.cumsum([int(r.sum()) for r in reads])])
     out, k = [], 0
     for (ll, arc, dz0, ramp, half), rd in zip(found, reads):
         tt = np.full(len(ll), np.nan)

@@ -2038,18 +2038,21 @@ class PinProducersTest(unittest.TestCase):
         OOM-killed 63231f7cc)."""
         import roadsys
         run, base, nk, K = self._square_run()
-        real = fast._ef.roadsys_squares_of_box
+        real = fast._ef.roadsys_blend_squares
         asked = []
 
-        def bounded(box):
-            asked.append(list(box))
-            if not (box[2] - box[0] <= roadsys.SQUARE_M + 2 * roadsys.PIN_OUT_M
-                    and box[3] - box[1] <= roadsys.SQUARE_M + 2 * roadsys.PIN_OUT_M):
-                raise MemoryError("an unbounded squares box: %r" % (box,))
-            return real(box)
+        def bounded(p):
+            # (r259d: the squares read are the present stations' own (roadsys_blend_squares), each within PIN_OUT_M of
+            # the square: never a far or non-finite point)
+            p = np.asarray(p)
+            asked.append(len(p))
+            lo, hi = -roadsys.PIN_OUT_M, roadsys.SQUARE_M + roadsys.PIN_OUT_M
+            if not (np.isfinite(p).all() and (p >= lo).all() and (p <= hi).all()):
+                raise MemoryError("a point out of its square: %r" % (p,))
+            return real(p)
         bz = np.full(nk, 2.0)
         bz[K] = np.nan
-        with mock.patch.object(fast._ef, "roadsys_squares_of_box", bounded):
+        with mock.patch.object(fast._ef, "roadsys_blend_squares", bounded):
             _lines, ref = run(blend_z=bz)
             for c in (0, 1):
                 for bad in (1e12, -1e12, 1e308, roadsys.SQUARE_M + roadsys.PIN_OUT_M + 1.0):
@@ -2380,11 +2383,11 @@ class PinVoteInvariantTest(unittest.TestCase):
         bx = 1730.0 + 2.5 * np.arange(17)
         a_pts = np.stack([ax, np.full(len(ax), 1000.0)], axis=1)
         b_pts = np.stack([bx, np.full(len(bx), 1006.0)], axis=1)
-        need = [k for k in range(len(bx)) if (1, 0) in [tuple(q) for q in fast._ef.roadsys_squares_of_box(
-            [float(bx[k]), 1006.0, float(bx[k]), 1006.0])]]
+        # (r259d: the stations that READ (1, 0) are square.rs weights' (roadsys_blend_squares), not squares_of_box's)
+        need = [k for k in range(len(bx)) if (1, 0) in [tuple(q) for q in fast._ef.roadsys_blend_squares(
+            np.array([[float(bx[k]), 1006.0]]))[0]]]
         self.assertTrue(0 < len(need) < len(bx))
-        self.assertFalse(any((1, 0) in [tuple(q) for q in fast._ef.roadsys_squares_of_box([float(x), 1000.0, float(x), 1000.0])]
-                             for x in ax))
+        self.assertFalse(any((1, 0) in [tuple(q) for q in r] for r in fast._ef.roadsys_blend_squares(a_pts)))
         pe, pn = np.array([1720.0, 1740.0, 1755.0, 1765.0]), np.array([1000.0, 1003.0, 1006.0, 1004.0])
         dig = lambda f, p: np.full(len(p), 2.0)
         votes = [("none", np.zeros(len(bx))), ("all", np.ones(len(bx)))] + [
@@ -2396,6 +2399,26 @@ class PinVoteInvariantTest(unittest.TestCase):
                 got = self._square(fid, frame, (0, 0), lines, dig, gone={(1, 0)})(None, pe, pn)
                 self.assertEqual(got.tobytes(), ref.tobytes(), (name, got, ref))
                 self.assertAlmostEqual(got[0], -5.0, places=3)
+
+    def test_a_zero_weight_square_at_a_band_edge_takes_out_no_station(self):
+        """Codex r259d P2 1: at x = 1750 m (a band's edge) square.rs gives square (1, 0) weight exactly 0, so a line
+        with stations at 1747.5, 1750, 1752.5 m reads (1, 0) only at 1752.5: (1, 0) not at hand is that one station
+        missing (the field -5 m from the first segment), never also the 1750 m station (c502aaa55: 0 m)."""
+        import fast
+        import roadsys
+        if not hasattr(fast._ef, "roadsys_blend_squares"):
+            self.skipTest("earthfast roadsys_blend_squares (697 at the merge)")
+        fid, frame = roadsys.region(40.0, -74.0)
+        pts = np.array([[1747.5, 1000.0], [1750.0, 1000.0], [1752.5, 1000.0]])
+        self.assertEqual([(1, 0) in [tuple(q) for q in r] for r in fast._ef.roadsys_blend_squares(pts)],
+                         [False, False, True])
+        pe, pn = np.array([1748.5]), np.array([1000.5])
+        lines = [("A", pts, np.ones(3))]
+        dig = lambda f, p: np.full(len(p), 2.0)
+        ref = self._square(fid, frame, (0, 0), lines, dig)(("blendk", 0, [2]), pe, pn)
+        got = self._square(fid, frame, (0, 0), lines, dig, gone={(1, 0)})(None, pe, pn)
+        self.assertEqual(got.tobytes(), ref.tobytes(), (got, ref))
+        self.assertAlmostEqual(float(got[0]), -5.0, places=3)
 
     def test_a_non_finite_converted_coordinate_is_that_station_missing(self):
         """Codex r259c P2 1 (second probe): one station's converted latitude (or longitude) NaN with finite x/y is that
