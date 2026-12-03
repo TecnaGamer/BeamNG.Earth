@@ -144,25 +144,110 @@ class NoNewUserpathInferenceTest(unittest.TestCase):
                         line = sep.join(combo)
                         self.assertEqual(launcher.steam_user_path(line), dev(line), repr(line))
 
-    def test_disagreeing_steam_configs_adopt_no_profile(self):
-        # (r262 cut 2: several Steam configs with different lines are unknown; dev adopted the first root's line.
-        # Fewer adoptions, never another folder: the profile is then the launcher's own, as with no -userpath)
+
+def dev_launch_options(roots, appid):
+    """An independent copy of dev's (bb9014a92) Steam launch options lookup, the oracle of ProfileRuleTest: the first
+    non-empty LaunchOptions of appid over roots in order, config/config.vdf before registry.vdf, each file parsed by
+    dev's lenient reader; "" when a file was read and none had a line; None when no file was read."""
+    import re
+
+    def vdf(text):
+        text = re.sub(r"(^|\s)//[^\n]*", r"\1", text)
+        out, stack, key = {}, [], None
+        cur = out
+        for quoted, brace in re.findall(r'"((?:\\.|[^"\\])*)"|([{}])', text):
+            if brace == "{":
+                stack.append((cur, key))
+                cur, key = {}, None
+            elif brace == "}":
+                done, (cur, key) = cur, stack.pop()
+                cur[key] = done
+                key = None
+            elif key is None:
+                key = re.sub(r"\\(.)", r"\1", quoted)
+            else:
+                cur[key] = re.sub(r"\\(.)", r"\1", quoted)
+                key = None
+        return out
+
+    def first(node):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == appid and isinstance(v, dict) and "LaunchOptions" in v:
+                    return str(v["LaunchOptions"] or "")
+                got = first(v)
+                if got is not None:
+                    return got
+        return None
+
+    seen = False
+    for root in roots:
+        for name in (os.path.join("config", "config.vdf"), "registry.vdf"):
+            try:
+                with open(os.path.join(root, name), encoding="utf-8", errors="replace") as f:
+                    tree = vdf(f.read())
+            except OSError:
+                continue
+            seen = True
+            line = first(tree) or ""
+            if line:
+                return line
+    return "" if seen else None
+
+
+class ProfileRuleTest(unittest.TestCase):
+    """tq262 r12 (Codex r262b P2 #1, INTRODUCED by the r262 cut: two configs that agree on -userpath but differ in
+    another option adopted no profile, so the mod and the server used the default folder while Steam used the
+    player's). The lookup is dev's again: EVERY combination of two Steam roots x {config.vdf, registry.vdf} x each
+    file state gives the line and the profile of an independent copy of dev's rule (dev_launch_options). The
+    PRE-EXISTING gaps of that rule (no client identity, an explicit empty line loses to a stale one) are kept: they
+    are the documented cost of the cut, not fixed here."""
+    STATES = ("missing", "folder", "no app", "empty", "-console", "-userpath {A}", "-userpath {A} -console",
+              "-userpath {B}")
+
+    def test_every_combination_is_dev_s(self):
+        import itertools
         import launcher
         from server.tests.test_launcher_linux import SteamLaunchOptionsTest
-        reg = SteamLaunchOptionsTest.REGISTRY
         with tempfile.TemporaryDirectory() as d:
-            mine = os.path.join(d, "mine")
-            os.makedirs(os.path.join(mine, "current"))
-            one, two = os.path.join(d, "one"), os.path.join(d, "two")
-            for root, line in ((one, f"-userpath {mine}"), (two, "-gfx dx11")):
-                os.makedirs(root)
-                with open(os.path.join(root, "registry.vdf"), "w") as f:
-                    f.write(reg.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", line))
-            self.assertEqual(launcher.steam_user_path(launcher.steam_launch_options([one])),
-                             os.path.join(mine, "current"), "one config: adopted, as on dev")
-            self.assertIsNone(launcher.steam_launch_options([one, two]))
-            self.assertIsNone(launcher.steam_user_path(launcher.steam_launch_options([one, two])),
-                              "two that disagree: none adopted (dev: the first)")
+            prof = {"A": os.path.join(d, "profA"), "B": os.path.join(d, "profB")}
+            os.makedirs(os.path.join(prof["A"], "current"))
+            os.makedirs(prof["B"])
+            roots = {}
+            for cs, rs in itertools.product(self.STATES, repeat=2):
+                root = os.path.join(d, f"r{len(roots)}")
+                os.makedirs(os.path.join(root, "config"))
+                for name, state, text in ((os.path.join("config", "config.vdf"), cs, SteamLaunchOptionsTest.CONFIG),
+                                          ("registry.vdf", rs, SteamLaunchOptionsTest.REGISTRY)):
+                    path = os.path.join(root, name)
+                    if state == "missing":
+                        continue
+                    if state == "folder":
+                        os.makedirs(path)
+                        continue
+                    if state == "no app":
+                        text = text.replace(f'"{launcher.APP_ID}"', '"1"')
+                    line = "" if state in ("empty", "no app") else state.format(**prof)
+                    with open(path, "w") as f:
+                        f.write(text.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", line))
+                roots[(cs, rs)] = root
+            n = 0
+            for a, b in itertools.product(sorted(roots), repeat=2):
+                pair = [roots[a], roots[b]]
+                want = dev_launch_options(pair, launcher.APP_ID)
+                got = launcher.steam_launch_options(pair)
+                self.assertEqual(got, want, (a, b))
+                self.assertEqual(launcher.steam_user_path(got), launcher.steam_user_path(want), (a, b))
+                n += 1
+            self.assertEqual(n, len(self.STATES) ** 4)
+            # (the cases r262b named: two configs agreeing on the profile adopt it; the first non-empty line wins)
+            agree = [roots[("-userpath {A} -console", "missing")], roots[("-userpath {A}", "missing")]]
+            self.assertEqual(launcher.steam_user_path(launcher.steam_launch_options(agree)),
+                             os.path.join(prof["A"], "current"))
+            # (CARRIED, dev: an explicit empty line in the first root loses to a stale line in the second)
+            self.assertEqual(launcher.steam_launch_options([roots[("empty", "missing")],
+                                                            roots[("-userpath {B}", "missing")]]),
+                             "-userpath " + prof["B"])
 
 
 if __name__ == "__main__":

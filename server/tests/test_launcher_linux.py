@@ -665,6 +665,7 @@ class WaitForGameTest(unittest.TestCase):
 F = "-noLoadShaderCache"
 EXE = "/g/BeamNG/BinLinux/BeamNG.drive.x64"
 WIN_ROOT = "C:/BeamNG"
+STEAM = "/usr/bin/steam"
 
 
 def flags(argv, start=0):
@@ -706,7 +707,12 @@ class StartSpy:
     (else it 'ends at once', the launcher's fallback); fail: the first Popen raises OSError."""
 
     def __init__(self, alive=True, fail=False):
-        self.popens, self.steam, self.links, self.alive, self.fail = [], [], [], alive, fail
+        self.popens, self.links, self.alive, self.fail = [], [], alive, fail
+
+    @property
+    def steam(self):
+        """The game arguments of each Steam hand-off, seen at the real Popen boundary (steam_launch not mocked)."""
+        return [a[3:] for a in self.popens if a[:3] == [STEAM, "-applaunch", launcher.APP_ID]]
 
     def popen(self, argv, **kw):
         self.popens.append(list(argv))
@@ -731,7 +737,8 @@ class ShaderFlagRoutesTest(unittest.TestCase):
         with mock.patch.object(launcher, "IS_WIN", False), \
                 mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=own), \
                 mock.patch.object(launcher.apppaths, "in_steam_library", return_value=False), \
-                mock.patch.object(launcher, "steam_launch", side_effect=lambda a=(): spy.steam.append(list(a))), \
+                mock.patch.object(launcher.shutil, "which", side_effect=lambda n, *a, **k: STEAM if n == "steam"
+                                  else None), \
                 mock.patch.object(launcher, "linux_game_exe", return_value=exe), \
                 mock.patch.object(launcher, "sandboxed_game", return_value=sandboxed), \
                 mock.patch.object(launcher, "steam_running", return_value=steam_running), \
@@ -746,8 +753,11 @@ class ShaderFlagRoutesTest(unittest.TestCase):
                 mock.patch.object(launcher.os.path, "isfile", return_value=True), \
                 mock.patch.object(launcher.subprocess, "Popen", spy.popen), \
                 mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": game_args, "BNGE_GAME_WRAPPER": ""}):
-            return launcher.start_game(False, build=build, user_dir=user_dir,
+            proc = launcher.start_game(False, build=build, user_dir=user_dir,
                                        steam_args=({}, list(wrapper), list(steam_opts)), launch=launch)
+        # every process the start asked for is the game or a Steam hand-off (the real Popen boundary)
+        self.assertEqual(len(spy.game_argvs(exe)) + len(spy.steam), len(spy.popens), spy.popens)
+        return proc
 
     def assert_flagged(self, argv, exe=EXE):
         i = argv.index(exe)         # (the wrapper's and runtime's words before it are not the game's)
@@ -793,20 +803,31 @@ class ShaderFlagRoutesTest(unittest.TestCase):
             with self.subTest(name):
                 spy = StartSpy()
                 proc = self.start(spy, **kw)
-                self.assertEqual(spy.popens, [])
-                self.assertEqual(spy.steam, [want])
+                self.assertEqual(spy.popens, [[STEAM, "-applaunch", launcher.APP_ID] + want])
                 self.assertIsNone(proc)
                 self.assertFalse(launcher.started_with_shader_flag(proc))
 
     def test_fallback_after_a_flagged_attempt_is_unflagged(self):
-        for name, spy in (("ended at once", StartSpy(alive=False)), ("could not start", StartSpy(fail=True))):
+        spy = StartSpy(alive=False)
+        proc = self.start(spy)
+        self.assertEqual(len(spy.popens), 2)
+        self.assert_flagged(spy.popens[0])
+        self.assertEqual(spy.popens[1], [STEAM, "-applaunch", launcher.APP_ID], "Steam gets no flag from the launcher")
+        self.assertIsNone(proc)
+        self.assertFalse(launcher.started_with_shader_flag(proc))
+
+    def test_spawn_error_stops_the_start(self):
+        # (Codex r262b P2 #5: OSError from the native spawn (a missing wrapper, a runtime gone) went to Steam's app id
+        # after the selected copy was patched. Dev's behaviour again: the original error, no Steam hand-off; for the
+        # player's own folder too)
+        for name, kw in (("Steam library copy", {}), ("own folder", {"steam_running": False, "own": "/g/BeamNG"}),
+                         ("folder mode", {"launch": self.launch(mode="folder", store="other")})):
             with self.subTest(name):
-                proc = self.start(spy)
+                spy = StartSpy(fail=True)
+                with self.assertRaises(OSError):
+                    self.start(spy, **kw)
                 self.assertEqual(len(spy.popens), 1)
                 self.assert_flagged(spy.popens[0])
-                self.assertEqual(spy.steam, [[]], "Steam gets no flag from the launcher")
-                self.assertIsNone(proc)
-                self.assertFalse(launcher.started_with_shader_flag(proc))
 
     def launch(self, mode="direct", root="/g/BeamNG", exe=EXE, store="steam"):
         inst = launcher.gameinstall.Install(root, store, "steam")
@@ -871,7 +892,7 @@ class WindowsRoutesUnflaggedTest(unittest.TestCase):
 class LaunchWordsTest(unittest.TestCase):
     """tq262 r262 cut: Steam's line and BNGE_GAME_ARGS are split at whitespace only (the documented subset: no
     quoting, as before tq262); the profile's -userpath keeps its own rule (steam_user_path, unchanged: a quoted
-    folder for Steam's own start); the line is never printed."""
+    folder for Steam's own start)."""
 
     def test_whitespace_only(self):
         self.assertEqual(launcher.split_launch_options('%command% -userpath "/a b" -gfx vk'),
@@ -885,88 +906,46 @@ class LaunchWordsTest(unittest.TestCase):
         ShaderFlagRoutesTest().start(spy, game_args=f'-bngetest "car, damage" {F}')
         self.assertEqual(spy.popens[0], [EXE, F, "-userpath", "/u/BeamNG.drive", "-bngetest", '"car,', 'damage"', F])
 
-    def test_summary_never_says_the_line(self):
-        line = 'SECRET=hunter2 mangohud %command% -userpath "/home/x/private"'
-        text = launcher.options_summary(launcher.split_launch_options(line))
-        for word in ("hunter2", "SECRET", "mangohud", "private", "-userpath"):
-            self.assertNotIn(word, text)
-        self.assertIn("1 variable", text)
+    def test_no_summary(self):
+        # (r12 cut: the Steam options row is dev's again, the words as split; options_summary deleted)
+        self.assertFalse(hasattr(launcher, "options_summary"))
 
 
-class VdfStrictTest(unittest.TestCase):
-    """tq262 r262 cut: Steam's VDF files read whole or not at all (one linear pass, every character a token: a file
-    cut short, half rewritten or with anything but strings, braces and comments is no config); a LaunchOptions that
-    is not a string is no answer; several roots or files with different lines are unknown (None), never the first
-    one's. localconfig.vdf is not read. Never the real ~/.local/share/Steam: each test its own folder."""
+class VdfDevSyntaxTest(unittest.TestCase):
+    """tq262 r12 (Codex r262b P2 #4, INTRODUCED by the r262 strict tokenizer: an unrelated `[$WIN32]` sibling or a
+    BOM dropped a valid line). The lookup is dev's again: these sanitized shapes give dev's answer (the oracle
+    test_user_dir.dev_launch_options, an independent copy of dev's reader). Kept beside dev: the read bound (a FIFO is
+    never waited on, a file over install.VDF_MAX is skipped like an unreadable one). Never the real Steam folder."""
+    LINE = "%command% -console"
 
     def write(self, d, name, text):
         os.makedirs(os.path.dirname(os.path.join(d, name)), exist_ok=True)
-        with open(os.path.join(d, name), "w") as f:
+        with open(os.path.join(d, name), "w", encoding="utf-8", newline="") as f:
             f.write(text)
 
-    def registry(self, d, line="-gfx dx11"):
-        self.write(d, "registry.vdf", SteamLaunchOptionsTest.REGISTRY.replace(
-            "DRI_PRIME=1 gamemoderun %command% -gfx dx11", line))
-
-    def test_malformed_documents_are_no_config(self):
-        good = SteamLaunchOptionsTest.REGISTRY.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", "-console")
-        cut = good.rindex("}")
-        for name, text in (("cut short", good[:cut]), ("cut in a string", good[:good.index("-console") + 3]),
-                           ("extra brace", good + "}"), ("unquoted word", good.replace('"HKCU"', "HKCU")),
-                           ("conditional", good + '"x" "y" [$WIN32]'), ("block without key", "{" + good + "}"),
-                           ("key without value", good + '"dangling"'), ("users block shapes", '{} "users" {}')):
+    def test_dev_shapes(self):
+        from server.tests.test_user_dir import dev_launch_options
+        good = SteamLaunchOptionsTest.REGISTRY.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", self.LINE)
+        shapes = {"conditional sibling": good.replace('"SteamPath"', '"x" "y" [$WIN32]\n\t"SteamPath"'),
+                  "BOM": "\ufeff" + good, "unquoted word": good.replace('"HKCU"', 'HKCU "HKCU"'),
+                  "comment": good + "// a comment\n",
+                  "escaped quote in a value": good.replace('"/home/u/.local/share/Steam"', '"a \\"b\\" c"'),
+                  "cut short after the line": good[:good.index(self.LINE) + len(self.LINE) + 1],
+                  "CRLF": good.replace("\n", "\r\n"), "tabs as spaces": good.replace("\t", "  ")}
+        for name, text in shapes.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as d:
                 self.write(d, "registry.vdf", text)
-                self.assertIsNone(launcher._read_vdf(os.path.join(d, "registry.vdf")))
-                self.assertIsNone(launcher.steam_launch_options([d]))
-        with tempfile.TemporaryDirectory() as d:
-            self.write(d, "registry.vdf", good.replace("\t", "  ") + "// a comment\n")
-            self.assertEqual(launcher.steam_launch_options([d]), "-console")
-
-    def test_non_string_launch_options_no_answer(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.write(d, "registry.vdf", SteamLaunchOptionsTest.REGISTRY.replace(
-                '"LaunchOptions" "DRI_PRIME=1 gamemoderun %command% -gfx dx11"', '"LaunchOptions" { "a" "b" }'))
-            self.assertEqual(launcher.steam_launch_options([d]), "", "read, no line")
-
-    def test_disagreeing_configs_unknown(self):
-        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
-            self.registry(a, "-console")
-            self.registry(b, "-gfx vk")
-            self.assertIsNone(launcher.steam_launch_options([a, b]), "two clients, two lines: unknown")
-            self.assertIsNone(launcher.steam_launch_options([b, a]))
-            self.registry(b, "-console")
-            self.assertEqual(launcher.steam_launch_options([a, b]), "-console", "the same line: that line")
-            os.makedirs(os.path.join(a, "config"))
-            with open(os.path.join(a, "config", "config.vdf"), "w") as f:
-                f.write(SteamLaunchOptionsTest.CONFIG.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11", "-x"))
-            self.assertIsNone(launcher.steam_launch_options([a]), "config.vdf and registry.vdf differ: unknown")
-
-    def test_localconfig_not_read(self):
-        with tempfile.TemporaryDirectory() as d:
-            self.write(d, os.path.join("userdata", "1", "config", "localconfig.vdf"),
-                       f'"U" {{ "{launcher.APP_ID}" {{ "LaunchOptions" "-console" }} }}')
-            self.assertIsNone(launcher.steam_launch_options([d]))
-
-    def test_deep_nesting_and_long_input(self):
-        import time as _time
-        depth = 5000
-        tree = launcher._vdf('"a" {' * depth + f'"{launcher.APP_ID}" {{ "LaunchOptions" "-console" }}' + "}" * depth)
-        self.assertEqual(launcher._vdf_apps_options(tree, launcher.APP_ID), "-console")
-        for text in ('"' + "x" * (1 << 20), '"a" "' + "\\" * (1 << 19), "/" * (1 << 20), '"a" ' * (1 << 17)):
-            t0 = _time.monotonic()
-            try:
-                launcher._vdf(text)
-            except ValueError:
-                pass
-            self.assertLess(_time.monotonic() - t0, 5, "one pass over a MiB")
+                want = dev_launch_options([d], launcher.APP_ID)
+                self.assertEqual(want, self.LINE, "dev reads the line")
+                self.assertEqual(launcher.steam_launch_options([d]), want)
 
     @unittest.skipIf(os.name == "nt", "FIFOs")
     def test_fifo_and_oversize_never_read(self):
         with tempfile.TemporaryDirectory() as d:
             os.makedirs(os.path.join(d, "config"))
             os.mkfifo(os.path.join(d, "config", "config.vdf"))
-            self.registry(d)
-            self.assertEqual(launcher.steam_launch_options([d]), "-gfx dx11", "a FIFO: never waited on")
+            self.write(d, "registry.vdf", SteamLaunchOptionsTest.REGISTRY)
+            self.assertEqual(launcher.steam_launch_options([d]), "DRI_PRIME=1 gamemoderun %command% -gfx dx11",
+                             "a FIFO: never waited on")
             with mock.patch.object(install, "VDF_MAX", 16):
-                self.assertIsNone(launcher.steam_launch_options([d]), "over the bound: none read")
+                self.assertIsNone(launcher.steam_launch_options([d]), "over the bound: skipped as unreadable")

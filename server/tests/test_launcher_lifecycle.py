@@ -562,6 +562,7 @@ def _skypatch_tests():
 
 EXE262 = "/g/BeamNG/BinLinux/BeamNG.drive.x64"
 F262 = "-noLoadShaderCache"
+STEAM262 = "/usr/bin/steam"
 
 
 @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "resolves descriptors through /proc (Linux)")
@@ -570,7 +571,9 @@ class RunShaderFlagTest(unittest.TestCase):
     the launcher spawns carries -noLoadShaderCache exactly once; the row says what the launcher did (it passed the
     flag; no claim about the cache) or the static hint saying who started the game (cache freshness unknown); nothing
     at all is opened, created, written, renamed or removed under the user folder's temp/shaders (every file call
-    spied, the tree compared), and the game's log is not opened after the spawn (r262 cut 3: the log watcher deleted)."""
+    spied, the tree compared). The shader feature has no reader of the game's log after the spawn (r262 cut 3 deleted its
+    watcher); dev's mods-off watcher (watch_game_log) still opens the log after the spawn: it is mocked here, and
+    test_mods_off_watcher_kept says it is still started (Codex r262b P3: the old wording claimed no open at all)."""
 
     def setUp(self):
         self.sp = _skypatch_tests()
@@ -589,7 +592,10 @@ class RunShaderFlagTest(unittest.TestCase):
 
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
                      alive=True, fail=False, sky="patched", options="%command% -noLoadShaderCache -console",
-                     user_arg=True):
+                     user_arg=True, roots=None):
+        """One real run(); roots: Steam roots for the REAL steam_launch_options (else options is its answer). Steam
+        hand-offs are seen at the real Popen boundary (steam_launch not mocked: `steam -applaunch 284160 ...`).
+        self.raised: an OSError run() let through (r12: a native spawn's own error stops the start, never Steam)."""
         popens, steam, rows, holder = [], [], [], {}
 
         def popen(argv, **kw):
@@ -606,12 +612,13 @@ class RunShaderFlagTest(unittest.TestCase):
         server = mock.Mock()
         server.poll.return_value = None
         before = self.sp.snapshot(self.shaders)
+        self.mocked = {}
         with ExitStack() as st:
             p = lambda name, **kw: st.enter_context(mock.patch.object(launcher, name, **kw))
             p("IS_WIN", new=False)
             for name in ("title", "support_notice", "memory_notice", "say", "watch_game_log", "problem",
                          "watch_patch_status"):
-                p(name)
+                self.mocked[name] = p(name)
             p("row", side_effect=lambda label, value: rows.append((label, value)))
             p("overture_pick", return_value=None)
             p("telemetry_on", return_value=False)
@@ -619,8 +626,11 @@ class RunShaderFlagTest(unittest.TestCase):
             p("under_wine", return_value=False)
             p("steam_compat_tool", return_value=None)
             p("linux_build", return_value=("native", self.user))
-            p("steam_launch_options", **({"side_effect": options} if callable(options) else
-                                         {"return_value": options}))
+            if roots is None:
+                p("steam_launch_options", **({"side_effect": options} if callable(options) else
+                                             {"return_value": options}))
+            else:
+                st.enter_context(mock.patch("install._steam_roots", return_value=list(roots)))
             p("gpu_plan", return_value=({}, None))
             p("game_still_running", return_value=running)
             p("resolve_launch", return_value=None)
@@ -632,11 +642,12 @@ class RunShaderFlagTest(unittest.TestCase):
             p("under_gamescope", return_value=False)
             p("gcpatch_lib", return_value=None)
             p("DIRECT_FAIL_S", new=0.01)
-            p("steam_launch", side_effect=lambda a=(): steam.append(list(a)))
+            st.enter_context(mock.patch.object(launcher.shutil, "which",
+                                               side_effect=lambda n, *a, **k: STEAM262 if n == "steam" else None))
             p("cache_dir_arg", return_value=None)
             p("server_port_busy", return_value=False)
             p("data_dir", return_value=self._d.name)
-            p("start_server", return_value=server)
+            self.start_server = p("start_server", return_value=server)
             p("wait_server_ready", return_value=True)
             p("beammp_up", return_value=None)
             p("wait_for_game", return_value=True)
@@ -647,7 +658,7 @@ class RunShaderFlagTest(unittest.TestCase):
             st.enter_context(mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None))
             st.enter_context(mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": "", "BNGE_GAME_WRAPPER": ""}))
             st.enter_context(mock.patch("install.clear_reload_files"))
-            st.enter_context(mock.patch("install.install_mod", return_value="current"))
+            self.install_mod = st.enter_context(mock.patch("install.install_mod", return_value="current"))
             st.enter_context(mock.patch("install.reload_running_game", return_value=True))
             st.enter_context(mock.patch("skypatch.apply", return_value=sky))
             looked = []         # (listing and stat calls too: "never looks at temp/shaders", not only "never writes")
@@ -660,13 +671,18 @@ class RunShaderFlagTest(unittest.TestCase):
                     return _real(path, *a, **k)
                 st.enter_context(mock.patch.object(os, name, look))
             spy = holder["spy"] = st.enter_context(self.sp.FileCallSpy())
-            launcher.run(args)
+            self.raised = None
+            try:
+                launcher.run(args)
+            except OSError as e:
+                self.raised = e
         self.assertEqual([x for x in looked if self.sp.under(x, self.shaders)], [])
         log = os.path.join(self.user, "beamng.log")
         # (before the start the diagnostics row reads the last log for its renderer (skypatch.graphics_api); after
-        # the spawn nothing opens it: the log watcher is deleted, r262 cut 3)
+        # the spawn nothing of the shader feature opens it (r262 cut 3); watch_game_log, dev's mods-off watcher, is
+        # mocked in this harness and does open it later)
         after = spy.opens[holder.get("opens_before_spawn", len(spy.opens)):]
-        self.assertEqual([x for x in after if x == log], [], "the game's log is not opened after the spawn")
+        self.assertEqual([x for x in after if x == log], [], "no shader-feature read of the log after the spawn")
         if not update and not keep_mod:     # (--keep-mod: with the log watcher gone nothing looks at the user folder)
             self.assertTrue(any(self.sp.under(x, self.user) for x in looked + spy.opens), "the spies saw the run")
         for what, path in spy.mutations:
@@ -674,11 +690,13 @@ class RunShaderFlagTest(unittest.TestCase):
         self.assertEqual([o for o in spy.opens if self.sp.under(o, self.shaders)], [])
         self.assertEqual(self.sp.snapshot(self.shaders), before)
         game = [a for a in popens if EXE262 in a]
+        steam = [a[3:] for a in popens if a[:3] == [STEAM262, "-applaunch", launcher.APP_ID]]
+        self.assertEqual(len(game) + len(steam), len(popens), popens)        # (no other process: every spawn seen)
         for argv in game:
             i = argv.index(EXE262)
             self.assertEqual(argv[i + 1], F262, argv)
             # (r262 cut: no dedupe; the player's own copies pass as given, ours is the one after the program)
-            line = options if isinstance(options, str) else ""
+            line = options if isinstance(options, str) and roots is None else ""    # (roots: no player copy)
             self.assertEqual(argv[i + 2:].count(F262), line.split().count(F262), argv)
         for a in steam:
             self.assertNotIn(F262, a, "Steam gets no flag from the launcher")
@@ -716,15 +734,27 @@ class RunShaderFlagTest(unittest.TestCase):
         self.assertEqual((game, steam, shader_rows), ([], [], []))
 
     def test_steam_fallback(self):
-        for name, kw in (("ended at once", {"alive": False}), ("could not start", {"fail": True})):
-            with self.subTest(name):
-                game, steam, shader_rows = self.run_launcher(**kw)
-                self.assertEqual(len(game), 1, "the flagged attempt")
-                self.assertEqual(steam, [[]])
-                self.assertEqual(len(shader_rows), 1)
-                self.assertTrue(shader_rows[0].startswith("the launcher handed the start to Steam: shader-cache "
-                                                          "freshness unknown"), shader_rows[0])
-                self.assertNotIn("Steam started the game", shader_rows[0], "not known: Steam may not start it")
+        game, steam, shader_rows = self.run_launcher(alive=False)
+        self.assertIsNone(self.raised)
+        self.assertEqual(len(game), 1, "the flagged attempt")
+        self.assertEqual(steam, [[]])
+        self.assertEqual(len(shader_rows), 1)
+        self.assertTrue(shader_rows[0].startswith("the launcher handed the start to Steam: shader-cache "
+                                                  "freshness unknown"), shader_rows[0])
+        self.assertNotIn("Steam started the game", shader_rows[0], "not known: Steam may not start it")
+
+    def test_spawn_error_stops_the_start(self):
+        # (Codex r262b P2 #5: an OSError from the native spawn (a missing wrapper or runtime) went to Steam's app id
+        # after the selected copy was patched. Dev's behaviour again: the original error stops the start, no Steam)
+        game, steam, shader_rows = self.run_launcher(fail=True)
+        self.assertIsInstance(self.raised, OSError)
+        self.assertEqual((len(game), steam, shader_rows), (1, [], []))
+
+    def test_mods_off_watcher_kept(self):
+        # (dev's watch_game_log, the mods-off message: still started for a launcher-made start; it reads the log
+        # after the spawn. Only the shader feature's own log reader is gone)
+        self.run_launcher()
+        self.assertTrue(self.mocked["watch_game_log"].called)
 
     def test_steam_down(self):
         game, steam, shader_rows = self.run_launcher(steam_running=False)
@@ -749,6 +779,47 @@ class RunShaderFlagTest(unittest.TestCase):
         game, _, shader_rows = self.run_launcher(sky="failed")
         self.assertEqual(len(game), 1)
         self.assertIn("passed", shader_rows[0])
+
+    def profile_roots(self, lines):
+        """Steam roots, one registry.vdf each with the given LaunchOptions line ({A}, {B}: two profiles)."""
+        from server.tests.test_launcher_linux import SteamLaunchOptionsTest
+        prof = {"A": os.path.join(self._d.name, "profA"), "B": os.path.join(self._d.name, "profB")}
+        for v in prof.values():
+            os.makedirs(os.path.join(v, "current"), exist_ok=True)
+        roots = []
+        for i, line in enumerate(lines):
+            root = os.path.join(self._d.name, f"steam{len(os.listdir(self._d.name))}_{i}")
+            os.makedirs(root)
+            with open(os.path.join(root, "registry.vdf"), "w") as f:
+                f.write(SteamLaunchOptionsTest.REGISTRY.replace("DRI_PRIME=1 gamemoderun %command% -gfx dx11",
+                                                                line.format(**prof)))
+            roots.append(root)
+        return roots, prof
+
+    def test_profile_binding(self):
+        # (Codex r262b P2 #1: the mod, the server and the game must name ONE profile. Real run(), real
+        # steam_launch_options over temp Steam roots (dev's rule: the first non-empty line). For each case the
+        # folder install_mod writes, start_server's folder and the spawned game's -userpath agree)
+        cases = {
+            "agree on A, differ otherwise": (["%command% -userpath {A} -console", "%command% -userpath {A}"], "A"),
+            "disagree: the first wins (dev)": (["%command% -userpath {A}", "%command% -userpath {B}"], "A"),
+            "first without -userpath (dev)": (["%command% -console", "%command% -userpath {B}"], None),
+            "first empty, a stale line after (CARRIED, dev)": (["", "%command% -userpath {B}"], "B"),
+            "none": ([""], None),
+        }
+        for name, (lines, want) in cases.items():
+            with self.subTest(name):
+                roots, prof = self.profile_roots(lines)
+                game, _, _ = self.run_launcher(user_arg=False, roots=roots)
+                folder = os.path.join(prof[want], "current") if want else self.user
+                self.assertEqual(self.install_mod.call_args[0][0], folder)
+                self.assertEqual(self.start_server.call_args[0][0], folder)
+                argv = game[0][game[0].index(EXE262) + 1:]
+                self.assertEqual(argv[:3], [F262, "-userpath", os.path.dirname(folder)])
+                for i, w in enumerate(argv):        # (a -userpath of the player's own after ours: the same folder)
+                    if w == "-userpath":
+                        self.assertTrue(launcher.apppaths.same_dir(argv[i + 1], os.path.dirname(folder)) or
+                                        launcher.apppaths.same_dir(argv[i + 1], folder), argv)
 
     def test_launch_options_read_once(self):
         # (own pass F, Codex d262 5 "the same parsed options for profile selection and argv construction": run read
