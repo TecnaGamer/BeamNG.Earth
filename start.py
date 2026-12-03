@@ -187,11 +187,19 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
     env = dict(base_env)
     if overture_release:        # (the run's map data release: overture_pick)
         env["BNGE_OVERTURE_RELEASE"] = overture_release
-    ids = experimental_env(user_dir, env)
     try:
+        here = os.path.join(ROOT, "server")
+        if here not in sys.path:
+            sys.path.insert(0, here)
         import experimental
+        settings = experimental.read_settings(user_dir)     # (read once: every setting below of one file, tq259)
+    except Exception:
+        settings = None
+    ids = experimental_env(user_dir, env, settings)
+    try:
+        if settings is None:
+            raise ValueError("the settings reader did not load")
         sr = _srvrestart()
-        settings = experimental.read_settings(user_dir)
         sr.apply_ground(env, settings)
         sr.apply_ground_source(env, settings)     # (the Ground setting: the photos' BNE_GEN_GROUND=off)
         sr.supervisor_env(env, settings, base_env=base_env, times=times)
@@ -200,7 +208,7 @@ def server_env(user_dir, base_env, times=(), overture_release=None):
     return env, ids
 
 
-def experimental_env(user_dir, env):
+def experimental_env(user_dir, env, settings=None):
     """The settings page's Experimental switches (server/experimental.py) into env before the server starts, as the
     app's launcher does (launcher.experimental_env): its modules read them at import, in every process alike. Returns
     the ids turned on ([] when the file cannot be read: the defaults)."""
@@ -209,7 +217,7 @@ def experimental_env(user_dir, env):
         if here not in sys.path:
             sys.path.insert(0, here)
         import experimental
-        return experimental.apply(env, user_dir)
+        return experimental.apply(env, user_dir, d=settings)
     except Exception:
         return []
 

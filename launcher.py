@@ -357,7 +357,22 @@ def telemetry_on():
     return os.environ.get("BNE_TELEMETRY", "on").lower() not in ("off", "0", "false", "no")
 
 
-def ground_square_setting(user_dir):
+def start_settings(user_dir):
+    """The settings file read once for a server start (experimental.read_settings: {} when absent or unreadable), the
+    one dict the ground grid, the Experimental switches, the Ground's source and the restart page's start view are all
+    applied from (tq259: a file saved between two reads gave a server env and a START_ENV of different files); None
+    when the reader cannot be loaded (each then reads for itself, as before)."""
+    try:
+        here = os.path.join(ROOT, "server")
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        import experimental
+        return experimental.read_settings(user_dir)
+    except Exception:
+        return None
+
+
+def ground_square_setting(user_dir, settings=None):
     """The terrain block's square the player's settings page chose (cpupin.player_settings' ground_square: "2" for
     the lighter ground of the Low and Medium presets), or None (1 m, the server's default). Read at every server start:
     a change on the page holds from the next one (the block size is fixed for a server's run)."""
@@ -366,12 +381,12 @@ def ground_square_setting(user_dir):
         if here not in sys.path:
             sys.path.insert(0, here)
         import cpupin
-        return cpupin.player_settings(user_dir).get("ground_square")
+        return cpupin.player_settings(user_dir, d=settings).get("ground_square")
     except Exception:           # (an unreadable file: the default)
         return None
 
 
-def experimental_env(user_dir, env):
+def experimental_env(user_dir, env, settings=None):
     """The settings page's Experimental switches (server/experimental.py: the BNE_* build switches the player turned
     on) into env, the server's environment, before it starts: its modules read them at import, in every process alike.
     A switch that is off adds nothing (the cache keys and the shared archives stay the defaults'); one set by hand
@@ -381,7 +396,7 @@ def experimental_env(user_dir, env):
         if here not in sys.path:
             sys.path.insert(0, here)
         import experimental
-        ids = experimental.apply(env, user_dir)
+        ids = experimental.apply(env, user_dir, d=settings)
     except Exception as e:      # (an unreadable file: the defaults)
         say(f"The experimental settings were not read ({type(e).__name__}: {e}); they stay off.")
         return []
@@ -390,13 +405,13 @@ def experimental_env(user_dir, env):
     return ids
 
 
-def ground_source_env(user_dir, env):
+def ground_source_env(user_dir, env, settings=None):
     """The settings page's Ground (srvrestart.apply_ground_source): "Aerial photos" puts BNE_GEN_GROUND=off into env,
     the server's environment, before it starts; the generated ground (the default) adds nothing. A variable set by
     hand stays. Read at every server start."""
     try:
         import experimental         # (experimental_env put the server folder on the path)
-        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir))
+        _srvrestart().apply_ground_source(env, experimental.read_settings(user_dir) if settings is None else settings)
     except Exception as e:          # (an unreadable file: the default, the generated ground, unless set by hand)
         off = (env.get("BNE_GEN_GROUND") or "on").strip().lower() in ("off", "0", "no", "false")
         say(f"The Ground setting was not read ({type(e).__name__}: {e}); the ground is "
@@ -414,14 +429,15 @@ def _srvrestart():
     return srvrestart
 
 
-def restart_env(user_dir, env, times=()):
+def restart_env(user_dir, env, times=(), settings=None):
     """The server's environment (its settings applied) marked as one this launcher starts again when it asks
     (srvrestart.ENV: the settings page's "Restart world server"), with what was applied here (srvrestart.START_ENV:
     the page shows the button when one differs from the player's settings; the ones set by hand in this launcher's own
     environment are left out) and the restarts so far (times: the server refuses one this launcher would not honour)."""
     try:
         import experimental         # (experimental_env put the server folder on the path)
-        _srvrestart().supervisor_env(env, experimental.read_settings(user_dir), base_env=os.environ, times=times)
+        _srvrestart().supervisor_env(env, experimental.read_settings(user_dir) if settings is None else settings,
+                                     base_env=os.environ, times=times)
     except Exception as e:          # (no button then; the server runs as before)
         say(f"(the restart button is off: {type(e).__name__}: {e})")
 
@@ -534,12 +550,13 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         pass
     if game_running is not None:    # (whether a game ran before this start: earthd.game_running, its earlier sessions)
         env["BNGEARTH_GAME_AT_START"] = "1" if game_running else "0"
+    settings = start_settings(user_dir)     # (one read of the settings file for everything below, tq259)
     if not env.get("BNGE_GROUND_SQUARE"):   # the settings page's ground grid (the Low / Medium presets: 2 m, GitHub #943)
-        sq = ground_square_setting(user_dir)
+        sq = ground_square_setting(user_dir, settings)
         if sq:
             env["BNGE_GROUND_SQUARE"] = sq
-    experimental_env(user_dir, env)     # the settings page's Experimental switches (server/experimental.py)
-    ground_source_env(user_dir, env)    # ... and its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
+    experimental_env(user_dir, env, settings)   # the settings page's Experimental switches (server/experimental.py)
+    ground_source_env(user_dir, env, settings)  # ... and its Ground: the aerial photos' BNE_GEN_GROUND=off (srvrestart.py)
     # (dev: BNGE_SERVER_ENV="LD_PRELOAD=/usr/lib/libjemalloc.so MALLOC_CONF=prof:true": variables for the server
     # alone, not the game, e.g. a heap profiler)
     for kv in os.environ.get("BNGE_SERVER_ENV", "").split():
@@ -547,7 +564,7 @@ def start_server(user_dir, extra, log_path, game_running=None, restart_times=(),
         if sep and k:
             env[k] = v
     # ... and its "Restart world server" (server/srvrestart.py; RestartingServer), from what is applied now
-    restart_env(user_dir, env, restart_times)
+    restart_env(user_dir, env, restart_times, settings)
     # Prepare with the actual child environment, including server-only flags,
     # before its workers can stream. Cached maps also cover --keep-mod/restarts.
     import cliffstock

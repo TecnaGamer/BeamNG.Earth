@@ -137,10 +137,12 @@ def env_for(settings):
     return out
 
 
-def apply(environ, user_dir):
+def apply(environ, user_dir, d=None):
     """The player's Experimental switches (the settings file in user_dir) put into environ (a server's environment,
-    before it starts), a variable already set there kept. Returns the ids turned on, for the log."""
-    d = read_settings(user_dir)
+    before it starts), a variable already set there kept. Returns the ids turned on, for the log. d: the file as
+    read_settings read it (a supervisor's one read of a start, shared with its other settings), else read now."""
+    if d is None:
+        d = read_settings(user_dir)
     ids = chosen(d)
     for k, v in env_for(d).items():
         environ.setdefault(k, v)

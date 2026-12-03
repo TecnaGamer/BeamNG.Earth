@@ -538,6 +538,70 @@ class LauncherServerEnvTest(unittest.TestCase):
                 self.assertEqual("groundGrid" in json.loads(env[srvrestart.START_ENV])["fixed"], want, server_env)
 
 
+class SettingsReadOnceTest(unittest.TestCase):
+    """tq259 (Codex r259b P2, carried from dev): a supervisor reads the settings file once per start; the server's
+    environment and START_ENV (the restart page's start view) are of that one read even when the file is saved
+    between what used to be separate reads."""
+    A = {"version": 4, "expAiTunnels": True, "groundGrid": "2", "groundSource": "photos"}
+    B = {"version": 4}
+
+    def reads(self):
+        """experimental.read_settings: A first, B after (the game saved the page meanwhile); cpupin's reader counted."""
+        import cpupin
+        got = []
+
+        def read(user_dir):
+            got.append("experimental")
+            return dict(self.A if len(got) == 1 else self.B)
+
+        def other(user_dir):
+            got.append("cpupin")
+            return dict(self.B)
+        return got, [mock.patch.object(experimental, "read_settings", side_effect=read),
+                     mock.patch.object(cpupin, "settings_file", side_effect=other)]
+
+    def check(self, env, got):
+        self.assertEqual(got, ["experimental"], "one read")
+        part = json.loads(env[srvrestart.START_ENV])
+        self.assertEqual(env.get("BNE_AI_TUNNELS"), "on")
+        self.assertTrue(part["values"]["expAiTunnels"], "START_ENV of the same read")
+        self.assertEqual(env.get(srvrestart.GROUND_ENV), "2")
+        self.assertEqual(env.get(srvrestart.GEN_GROUND_ENV), "off")
+        self.assertEqual(part["fixed"], [], "nothing looks set by hand")
+
+    def test_launcher_start_server(self):
+        import launcher
+        got, ps = self.reads()
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(launcher.subprocess, "Popen", return_value=FakeProc(None)) as popen, \
+                mock.patch.object(launcher.threading, "Thread"), mock.patch.object(launcher, "say"), \
+                mock.patch.dict(os.environ, {"BNGE_SERVER_ENV": ""}, clear=False):
+            for k in [k for k in os.environ if k.startswith("BNE_")] + [srvrestart.GROUND_ENV]:
+                os.environ.pop(k, None)
+            for p in ps:
+                p.start()
+            try:
+                launcher.start_server(folder, [], os.path.join(folder, "server.log"))
+            finally:
+                for p in reversed(ps):
+                    p.stop()
+        self.check(popen.call_args.kwargs["env"], got)
+
+    def test_start_py_server_env(self):
+        import start
+        got, ps = self.reads()
+        with tempfile.TemporaryDirectory() as folder:
+            for p in ps:
+                p.start()
+            try:
+                env, ids = start.server_env(folder, {"PATH": "x"})
+            finally:
+                for p in reversed(ps):
+                    p.stop()
+        self.check(env, got)
+        self.assertEqual(ids, ["expAiTunnels"])
+
+
 class RestartExtraTest(unittest.TestCase):
     def test_cache_folder_read_again(self):
         import launcher
