@@ -12,7 +12,10 @@
   - The runner picks each test module that imports one of them (itself or through the tests' helpers) or names a changed data file. Name the area's other modules too.
 - **The whole suite runs on main after merges**, with `--slow`, by its one owner, who files each failure as an issue. Don't run it for a pull request.
 - **Too slow to run unasked.** The tests in `bnge_timeouts.SLOW` (the long integration drives, the geotile RealData builds) are skipped unless `--slow` (`BNGE_SLOW=1`).
-- **One heavy run per machine.** Drivability, an eval build and the whole suite (`tools/run_tests.py` with no modules) each take the machine's heavy-run lock (`server/tests/heavylock.py`), so a second one waits for the first. It prints who holds the lock, and the wait counts against its time limit.
+- **One heavy run per machine.** Drivability, an eval build and the whole suite (`tools/run_tests.py` with no modules) each take the machine's heavy-run lock (`server/tests/heavylock.py`).
+  - The waiters queue first come, first served. A waiter prints who holds the lock and who is ahead of it.
+  - An eval build gives its turn between junctions: a run queued behind it goes in between, and the build goes on after.
+  - Bound a heavy run by its own limit (drivability's `--timeout`), which counts from when it has the lock. An outer `timeout N` also counts the wait in the queue: if you add one, make it generous.
 - **Drivability.** `python server/tests/drivability.py [SITE ...]` (BNE_SHAPES=1) measures all sites in minutes.
   - Its last line is the summary. It exits 1 when a site failed, crashed, timed out or got worse.
   - The baseline (`server/tests/fixtures/drivability_baseline.json`) is main's measurement, and `_measured_on` names the commit. Compare a branch against it directly; don't re-measure main.
