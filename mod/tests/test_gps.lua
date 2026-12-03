@@ -714,9 +714,9 @@ do
   G.CHECK_S = check
   beamngEarth_core, getPlayerVehicle, beamngEarth_api, core_groundMarkers = savedCore, savedGet, savedApi, savedGm
 end
--- tq266 (Codex r250c #7, v266a P1): a fresh load's revisions are above every one an earlier load gave: a codeswap
--- (globals kept, no time between), a Ctrl+L (globals gone) after a burst whose lead over the clock is far larger than
--- the time the reload takes, in the same wall second
+-- tq266 (Codex r250c #7, v266a / v266b P1): a revision is epoch * 2^32 + count, the epoch drawn once per fresh load.
+-- A codeswap (globals kept) goes on past the old load; a Ctrl+L (globals gone) in the same wall second, after many
+-- edits, draws a new epoch: none of the old load's revisions comes again unless both drew the same epoch (1 in 16383)
 do
   local savedClock, savedTime = os.clock, os.time
   local wall, clock = 1800000000, 100
@@ -726,39 +726,61 @@ do
     package.loaded['beamngEarth/gps'] = nil
     return require('beamngEarth/gps')
   end
+  local C = 2 ^ 32
+  local function epoch(r) return math.floor(r / C) end
   rawset(_G, 'beamngEarthGpsRev', nil)
   local a = load()
-  a.setDestination(1, 1, 'A')
-  local seen = { [a.stopsRev()] = true }
-  for k = 1, 3000 do a.setDestination(1, k / 1000, 'A') seen[a.stopsRev()] = true end
+  local r0 = a.stopsRev()
+  T.check(r0 % C == 0 and epoch(r0) >= 1 and epoch(r0) < 2 ^ 14, 'a fresh load: count 0 of an epoch in 1 .. 2^14 - 1')
+  for k = 1, 3000 do a.setDestination(1, k / 1000, 'A') end
+  T.check(a.stopsRev() - r0 >= 3000 and epoch(a.stopsRev()) == epoch(r0), 'each change counts on in the epoch')
   local b = load()                      -- (a codeswap: the global kept, the clocks not moved)
-  T.check(not seen[b.stopsRev()] and b.stopsRev() > a.stopsRev(), 'codeswap after a burst: the new revision is above')
-  seen[b.stopsRev()] = true
-  b.setDestination(2, 2, 'B')
-  T.check(not seen[b.stopsRev()], 'and its next one too')
-  seen[b.stopsRev()] = true
-  -- the session goes on (10 min, a minute of CPU), then a burst of 50000 edits in no time: the count runs 50000 ms
-  -- ahead of the clock, far more than the reload moves it (the old process-clock seed gave these again)
-  wall, clock = wall + 600, clock + 60
-  for k = 1, 50000 do b.setDestination(2, k / 100000, 'B') seen[b.stopsRev()] = true end
-  local last = b.stopsRev()
-  rawset(_G, 'beamngEarthGpsRev', nil)  -- (Ctrl+L: globals gone)
-  clock = clock + 0.01                  -- (even a 10 ms reload; the wall clock still in the same second)
-  local c = load()
-  local fresh = not seen[c.stopsRev()] and c.stopsRev() > last
-  for k = 1, 100 do c.setDestination(3, k / 1000, 'C') fresh = fresh and not seen[c.stopsRev()] end
-  T.check(fresh, 'Ctrl+L after the burst, same wall second: the new load gives none of the old revisions')
-  -- two Ctrl+L in one wall second, a few edits each: the process clock (a reload's CPU) keeps them apart
-  rawset(_G, 'beamngEarthGpsRev', nil)
-  clock = clock + 0.5
-  local c2 = load()
-  T.check(c2.stopsRev() > c.stopsRev(), 'a second Ctrl+L in the same wall second: above the first')
-  c = c2
-  wall, clock = 4102444800, 3e6         -- (the year 2100, 35 days of CPU: the page gets it through %.14g)
-  c.setDestination(3, 3, 'C')
+  T.check(b.stopsRev() == a.stopsRev() + 1, 'codeswap after a burst: goes on past the old load')
+  -- 1000 Ctrl+L, all in the same wall second, each with another process clock (another seed); the first load made
+  -- 50000 edits, the others a few each. A revision two loads both gave must come from loads that drew one epoch.
+  local by, ep, shared, nShared, crossBad = {}, {}, {}, 0, 0
+  local function give(i, r)
+    local j = by[r]
+    if j and j ~= i and not shared[j .. ':' .. i] then
+      shared[j .. ':' .. i], nShared = true, nShared + 1
+      if ep[j] ~= ep[i] then crossBad = crossBad + 1 end
+    end
+    by[r] = i
+  end
+  ep[0] = epoch(b.stopsRev())
+  give(0, b.stopsRev())
+  for k = 1, 50000 do b.setDestination(2, k / 100000, 'B') give(0, b.stopsRev()) end
+  local loads, perEpoch = 1000, { [ep[0]] = 1 }
+  for i = 1, loads do
+    rawset(_G, 'beamngEarthGpsRev', nil)  -- (Ctrl+L: globals gone)
+    clock = clock + 0.001 * (i % 37 + 1)
+    local c = load()
+    ep[i] = epoch(c.stopsRev())
+    perEpoch[ep[i]] = (perEpoch[ep[i]] or 0) + 1
+    give(i, c.stopsRev())
+    for k = 1, i % 5 do c.setDestination(3, k / 1000, 'C') give(i, c.stopsRev()) end
+  end
+  local pairs_ = 0
+  for _, n in pairs(perEpoch) do pairs_ = pairs_ + n * (n - 1) / 2 end
+  -- (1001 loads: C(1001, 2) / 16383 = 30.6 pairs of one epoch expected; the clock seeds gave every load a revision
+  -- of the first one's burst)
+  T.check(nShared <= 60 and crossBad == 0,
+    'Ctrl+L, same wall second, after many edits: only loads of one epoch share a revision')
+  T.check(pairs_ >= 10 and pairs_ <= 60, 'epochs collide as often as 1 in 16383 predicts')
+  print('  (epoch pairs: ' .. pairs_ .. ', load pairs sharing a revision: ' .. nShared .. ')')
+  -- the top of the range prints exactly through the game's JSON (%.14g) and a count at 2^32 draws another epoch
+  local top = (2 ^ 14 - 1) * C + C - 2
+  rawset(_G, 'beamngEarthGpsRev', top)
+  local c = load()                      -- (a codeswap from there)
   local r = c.stopsRev()
-  T.check(tostring(r) == string.format('%d', r) and string.format('%.14g', r) == string.format('%d', r)
-    and r < 2 ^ 53, 'a long session: the revision prints exactly')
+  T.check(r == 2 ^ 46 - 1 and string.format('%.14g', r) == string.format('%d', r) and r < 1e14,
+    'the largest revision prints exactly')
+  c.setDestination(3, 3, 'C')
+  T.check(c.stopsRev() % C == 0 and epoch(c.stopsRev()) ~= 2 ^ 14 - 1 and epoch(c.stopsRev()) >= 1,
+    'the count wraps into another epoch')
+  rawset(_G, 'beamngEarthGpsRev', 1.8e12 + 0.5)  -- (not one of ours: a fresh epoch)
+  c = load()
+  T.check(c.stopsRev() % C == 0, 'a global that is no revision: a fresh epoch')
   c.clear()
   c.setQueue({ { 1, 0, 'S' }, { 2, 0, 'H' } })
   require('beamngEarth/codeswap').keepGps()          -- (a codeswap's carry of the running GPS)

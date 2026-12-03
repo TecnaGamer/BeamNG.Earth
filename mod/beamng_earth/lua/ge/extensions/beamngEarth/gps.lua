@@ -75,20 +75,37 @@ local dest = nil        -- { lat, lon, name }
 local vias = {}         -- { { lat, lon, name }... } the waypoints still ahead, in order (M.setRoute)
 local chained = false   -- the waypoints are the maps' queue (M.setQueue): the route goes to vias[1] only
 -- The GPS state's revision (the maps' writes are made from one, settings.uiMapRoute): every change of the destination
--- or the stops moves it on by at least one, never back. Its clock is the wall clock in ms plus the process clock in ms
--- (os.time() ticks in whole seconds; os.clock() moves within one): neither goes back in the game's process, across a
--- Ctrl+L too (which drops every global). A load starts REV_AHEAD (11.6 days) above that clock and past the global
--- copy (a codeswap reloads without a gap and keeps globals). So a load's revisions are above every one an earlier
--- load gave unless the loads since that clock was last read for a seed made more changes than it has moved since (ms;
--- an add-on setting the GPS over a thousand times a second all along) or the wall clock was set back across the
--- reload by more than that (Codex r250c #7, v266a P1). About 1.8e12: under 1e14, so the game's JSON (%.14g) carries it to
--- the page exactly, and under 2^53.
-local REV_G, REV_AHEAD = 'beamngEarthGpsRev', 1e9
-local function clockRev() return os.time() * 1000 + math.floor(os.clock() * 1000) end
-local stopsRev = math.max(clockRev() + REV_AHEAD, (tonumber(rawget(_G, REV_G)) or 0) + 1)
+-- or the stops moves it on. It is epoch * 2^32 + count. epoch: a random id drawn once per fresh load, 1 .. 2^14 - 1,
+-- mixed from os.time, os.clock, a new table's address and math.random (the shared PRNG is not reseeded); count: 0, 1,
+-- 2... from there, no clock in it. A codeswap (globals kept) goes on from the global copy, so the new load is past the
+-- old one. A Ctrl+L (drops every global) draws a new epoch, so a revision a page kept from an earlier load is never
+-- taken by the new one, however many changes either made. The residual: two loads drawing the same epoch (1 in 16383
+-- per reload) while the new load's count equals the page's. A count reaching 2^32 draws another epoch (not the same
+-- one). Below 2^46 (7.04e13): under 1e14, so the game's JSON (%.14g) carries it to the page exactly, and under 2^53.
+local REV_G, EPOCHS, COUNTS = 'beamngEarthGpsRev', 2 ^ 14 - 1, 2 ^ 32
+local function drawEpoch(avoid)
+  local addr = tonumber((tostring({}):match('0x(%x+)')) or '0', 16) or 0
+  local h = 0
+  for _, v in ipairs({ os.time() or 0, os.clock() * 1e6, addr, math.random() * COUNTS, avoid or 0 }) do
+    h = (h * 31 + math.floor(v) % COUNTS) % 4294967291
+  end
+  local e = h % EPOCHS + 1
+  if e == avoid then e = e % EPOCHS + 1 end
+  return e
+end
+local function nextRev(r)
+  if r % COUNTS == COUNTS - 1 then return drawEpoch(math.floor(r / COUNTS)) * COUNTS end
+  return r + 1
+end
+local stopsRev
+do
+  local prior = tonumber(rawget(_G, REV_G))
+  stopsRev = (prior and prior >= COUNTS and prior < (EPOCHS + 1) * COUNTS and prior == math.floor(prior))
+    and nextRev(prior) or drawEpoch() * COUNTS
+end
 rawset(_G, REV_G, stopsRev)
 local function changed()
-  stopsRev = math.max(stopsRev + 1, clockRev())
+  stopsRev = nextRev(stopsRev)
   rawset(_G, REV_G, stopsRev)
 end
 local route = nil       -- { points = {{lat, lon}...}, dist, dur, version } | false (no route: steering) | nil (none yet)
