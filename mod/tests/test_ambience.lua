@@ -428,4 +428,27 @@ do
     'Generated rain: own cabin and open-shelter loops')
 end
 
+-- tq263: the expiry scan runs only when the tiles or the anchor changed or a ghost's time ran out; each still expires.
+do
+  amb.clear()
+  clock = 1000
+  amb.onTile(7, '0_0', { biome = { 0, 0 }, audio = {} })
+  amb.update(7); amb.update(7)
+  T.check(amb.status().tiles == 1, 'expiry gate: the current anchor\'s tile stays')
+  amb.onTile(6, '1_0', { biome = { 0, 0 }, audio = {} })      -- (a late message for the old anchor: goes next update)
+  amb.update(7)
+  T.check(amb.status().tiles == 1, 'expiry gate: a tile added for another anchor goes at once')
+  amb.update(8)
+  T.check(amb.status().tiles == 0, 'expiry gate: an anchor change without a tile change still expires')
+  amb.onTile(8, '0_0', { biome = { 0, 0 }, audio = {} })
+  amb.transform({ apply = function(_, x, y, z) return x, y, z end })   -- (a ghost from clock 1000)
+  amb.onTile(9, '5_5', { biome = { 0, 0 }, audio = {} })
+  clock = 1000 + amb.GHOST_MAX_S
+  amb.update(9)
+  T.check(amb.status().tiles == 2, 'expiry gate: a ghost at exactly GHOST_MAX_S stays')
+  clock = 1000 + amb.GHOST_MAX_S + 0.001
+  amb.update(9)
+  T.check(amb.status().tiles == 1, 'expiry gate: the ghost goes once past GHOST_MAX_S with nothing else changed')
+end
+
 T.done('test_ambience')

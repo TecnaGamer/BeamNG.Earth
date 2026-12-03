@@ -193,4 +193,36 @@ sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('b', 0, 0, 0, 512) } 
 sea.update(5, p4); sea.update(5, p4)
 T.check(blocks()[sea.PREFIX .. 'a'] == nil and blocks()[sea.PREFIX .. 'b'] ~= nil, 'the server\'s new set replaces it')
 
+-- tq263: the reconcile passes run only when want / made / madeRivers changed (setVer). Settled, an update scans no tile
+-- set (pairs is counted: tileAt's one scan under the player stays); a new message, a rebase, a clear each wake it.
+do
+  local p0 = { x = 5000, y = 5000, z = 50, vx = 0, vy = 0, vz = 0 }      -- (off every tile: tileAt scans them all)
+  sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('c', 0, 0, 0, 512), tile('d', 512, 0, 0, 512) } })
+  sea.update(5, p0); sea.update(5, p0); sea.update(5, p0)
+  local realPairs, scans = pairs, 0
+  pairs = function(t) scans = scans + 1; return realPairs(t) end
+  sea.update(5, p0)
+  pairs = realPairs
+  T.check(scans <= 2, 'settled: no reconcile scans (only tileAt and the river cull): ' .. scans)
+  T.check(blocks()[sea.PREFIX .. 'c'] and blocks()[sea.PREFIX .. 'd'] and not blocks()[sea.PREFIX .. 'b'], 'settled set kept')
+  sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('c', 0, 0, 0, 512) } })
+  sea.update(5, p0)
+  T.check(blocks()[sea.PREFIX .. 'd'] == nil and blocks()[sea.PREFIX .. 'c'] ~= nil, 'a new message wakes the passes')
+  local cpf = sea.CREATE_PER_FRAME
+  sea.CREATE_PER_FRAME = 0          -- nothing may be made: never settled while a tile is missing
+  sea.onMessage({ type = 'sea', anchorId = 5, tiles = { tile('c', 0, 0, 0, 512), tile('e', 1024, 0, 0, 512) } })
+  sea.update(5, p0); sea.update(5, p0)
+  sea.CREATE_PER_FRAME = cpf
+  sea.update(5, p0)
+  T.check(blocks()[sea.PREFIX .. 'e'] ~= nil, 'a tile left missing by the per-frame cap is made later')
+  sea.transform(shift, 6)
+  sea.update(6, p0)
+  T.check(blocks()[sea.PREFIX .. 'e'] ~= nil, 'after a rebase the set is still there')
+  sea.clear(); sea.update(6, p0)
+  T.check(next(blocks()) == nil, 'clear removes everything')
+  sea.onMessage({ type = 'sea', anchorId = 6, tiles = { tile('f', 0, 0, 0, 512) } })
+  sea.update(6, p0)
+  T.check(blocks()[sea.PREFIX .. 'f'] ~= nil, 'made again after a clear')
+end
+
 T.done('test_sea')

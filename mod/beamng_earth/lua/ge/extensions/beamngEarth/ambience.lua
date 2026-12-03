@@ -40,6 +40,10 @@ local roomtone = nil    -- its SFXEmitter (ours: it follows the listener; the st
 local listener = vec3()
 local moveSpaces         -- (the tunnels' and bridges' sound spaces, below)
 M.nodes, M.builds, M.buildMs = 0, 0, 0
+-- The tiles' expiry scan in update (another anchor's tile, a ghost past GHOST_MAX_S) can only find something when the
+-- tiles changed (tilesVer: every write to tiles bumps it), the anchor changed, or a ghost's time ran out (ghostDue: the
+-- earliest one seen by the last scan). Nothing of that: the scan is skipped (it was O(tiles) every frame).
+local tilesVer, scan = 0, { ver = -1, anchor = nil, ghostDue = math.huge }
 
 -- Pure: the events of a tile's biome { set, variant } (nil for an unknown set).
 function M.events(biome)
@@ -59,21 +63,21 @@ function M.onTile(anchorId, key, data)
     local cx, cy = tonumber(data.geo.cx) or 0, tonumber(data.geo.cy) or 0
     tiles['g:' .. tostring(key)] = { geo = true, nodes = nodes, biome = data.biome, weight = w, cx = cx, cy = cy,
       gx = math.floor(cx / TILE), gy = math.floor(cy / TILE) }
-    dirty = true
+    dirty, tilesVer = true, tilesVer + 1
     return
   end
   local tx, ty = tostring(key):match('(%-?%d+)_(%-?%d+)$')
   tx, ty = tonumber(tx) or 0, tonumber(ty) or 0
   tiles[anchorId .. ':' .. tostring(key)] = { anchor = anchorId, nodes = nodes, biome = data.biome, weight = w,
     cx = tx * TILE + TILE / 2, cy = ty * TILE + TILE / 2, gx = tx, gy = ty }
-  dirty = true
+  dirty, tilesVer = true, tilesVer + 1
 end
 
 function M.onDrop(anchorId, key)
   local k = (tostring(key):match('^g%d+_') and 'g' or anchorId) .. ':' .. tostring(key)
   if tiles[k] then
     tiles[k] = nil
-    dirty = true
+    dirty, tilesVer = true, tilesVer + 1
   end
 end
 
@@ -92,7 +96,7 @@ function M.transform(xf)
       t.ghost = t.ghost or os.clockhp()
     end
   end
-  dirty = true
+  dirty, tilesVer = true, tilesVer + 1
   moveSpaces(xf)            -- (the road tiles' sound spaces: their tiles stay as ghosts the same way, roads.lua)
 end
 
@@ -1059,11 +1063,17 @@ function M.update(anchorId, sea)
   updateRain()
   if not next(tiles) and not current then return end
   local now = os.clockhp()
-  for k, t in pairs(tiles) do
-    if (t.ghost and now - t.ghost > M.GHOST_MAX_S) or (not t.ghost and not t.geo and t.anchor ~= anchorId) then
-      tiles[k] = nil
-      dirty = true
+  if scan.ver ~= tilesVer or scan.anchor ~= anchorId or now - scan.ghostDue > M.GHOST_MAX_S then
+    local due = math.huge         -- (the oldest ghost kept: the next scan once it is past GHOST_MAX_S)
+    for k, t in pairs(tiles) do
+      if (t.ghost and now - t.ghost > M.GHOST_MAX_S) or (not t.ghost and not t.geo and t.anchor ~= anchorId) then
+        tiles[k] = nil
+        dirty = true
+      elseif t.ghost and t.ghost < due then
+        due = t.ghost
+      end
     end
+    scan.ver, scan.anchor, scan.ghostDue = tilesVer, anchorId, due
   end
   if roomtone then
     if simObjectExists(roomtone) then roomtone:setPosition(listener) else roomtone, current = nil, nil; dirty = true end
@@ -1088,6 +1098,7 @@ function M.clear()
   wet, dryAt = 0, nil
   rainEm, rainVol, rainAt = nil, 0, nil
   tiles, dirty, builtAt, biome, current = {}, false, nil, nil, nil
+  tilesVer = tilesVer + 1
   setRoomtone(nil)
   local af = forest()
   if af then af.setEnabled(false) end

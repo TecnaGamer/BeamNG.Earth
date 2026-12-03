@@ -83,6 +83,11 @@ local want = nil         -- { anchorId, tiles = { key -> tile }, rivers = { key 
 local rawWant = nil      -- server geometry before finite-column tunnel exclusions
 local guardOwners, guardRecords = {}, {} -- road tile instances, retained until their last mesh is deleted
 local segments, fluidDirty = {}, false
+-- The reconcile passes of update (made vs want, missing tiles and rivers made) cost O(tiles + rivers) a frame. They can
+-- change nothing until want, made or madeRivers changes: every function that changes them bumps setVer (bump()), and a
+-- pass that found every wanted tile and river made (none missing) records settledVer. Equal: the passes are skipped.
+local setVer, settledVer = 0, -1
+local function bump() setVer = setVer + 1 end
 M.riversVersion = 0      -- counts changes of want's rivers (ambience.lua's river sounds follow them)
 local made = {}         -- key -> { id, t }
 local madeRivers = {}   -- key -> id
@@ -127,6 +132,7 @@ local function removeAll()
   made, madeRivers, riverData, madeAnchor = {}, {}, {}, nil
   riverBox, riverHidden = {}, {}
   removePhys()
+  bump()
 end
 
 -- A River along a river's or stream's centreline (server riverlines.py): its nodes {x, y, z, width,
@@ -273,6 +279,7 @@ local function replan(protectionChanged)
   end
   if protectionChanged or fluidDirty then removePhys(); physStale, fluidDirty = true, true end
   M.riversVersion = M.riversVersion + 1
+  bump()
 end
 local function rebuildGuards()
   local records = {}; for id, r in pairs(guardRecords) do records[id] = r.record end
@@ -402,44 +409,52 @@ function M.update(anchorId, player)
     return
   end
   if madeAnchor ~= anchorId then removeAll(); madeAnchor = anchorId end
-  for key, m in pairs(made) do
-    if not want.tiles[key] then
-      local o = m.id and scenetree.findObjectById(m.id)
-      if o then o:delete() end
-      made[key] = nil
-    end
-  end
-  for key, id in pairs(madeRivers) do
-    if not want.rivers[key] then
-      local o = scenetree.findObjectById(id)
-      if o then o:delete() end
-      madeRivers[key], riverBox[key], riverHidden[key] = nil, nil, nil
-    end
-  end
-  -- (a rebuilt water volume re-places a slow car only when it is in that water: with "nudge = fluidDirty" every
-  -- tunnel or water-guard change of the streamed road tiles reset a stopped car in place, wherever it was, every few
-  -- seconds or minutes: players' reports on the dev builds since PR #822, 2026-11-08)
   local n, nudge = 0, false
-  if fluidDirty and player then
-    for _, t in pairs(want.tiles) do
-      if inside(t, player) and player.z < t.z + 1 then nudge = true; break end
+  -- (settled: nothing changed since a pass that found every wanted tile and river made, setVer above; fluidDirty is
+  -- only set by replan, which bumps setVer, so the nudge test below runs whenever it would have)
+  if settledVer ~= setVer or fluidDirty then
+    local missing = false
+    for key, m in pairs(made) do
+      if not want.tiles[key] then
+        local o = m.id and scenetree.findObjectById(m.id)
+        if o then o:delete() end
+        made[key] = nil
+      end
     end
-  end
-  fluidDirty = false
-  for key, r in pairs(want.rivers) do
-    if not madeRivers[key] then
-      if n >= M.CREATE_PER_FRAME then break end
-      createRiver(key, r)
-      n = n + 1
+    for key, id in pairs(madeRivers) do
+      if not want.rivers[key] then
+        local o = scenetree.findObjectById(id)
+        if o then o:delete() end
+        madeRivers[key], riverBox[key], riverHidden[key] = nil, nil, nil
+      end
     end
-  end
-  for key, t in pairs(want.tiles) do
-    if not made[key] then
-      if n >= M.CREATE_PER_FRAME then break end
-      create(key, t)
-      n = n + 1
-      if player and inside(t, player) and player.z < t.z + 1 then nudge = true end
+    -- (a rebuilt water volume re-places a slow car only when it is in that water: with "nudge = fluidDirty" every
+    -- tunnel or water-guard change of the streamed road tiles reset a stopped car in place, wherever it was, every few
+    -- seconds or minutes: players' reports on the dev builds since PR #822, 2026-11-08)
+    if fluidDirty and player then
+      for _, t in pairs(want.tiles) do
+        if inside(t, player) and player.z < t.z + 1 then nudge = true; break end
+      end
     end
+    fluidDirty = false
+    for key, r in pairs(want.rivers) do
+      if not madeRivers[key] then
+        missing = true
+        if n >= M.CREATE_PER_FRAME then break end
+        createRiver(key, r)
+        n = n + 1
+      end
+    end
+    for key, t in pairs(want.tiles) do
+      if not made[key] then
+        missing = true
+        if n >= M.CREATE_PER_FRAME then break end
+        create(key, t)
+        n = n + 1
+        if player and inside(t, player) and player.z < t.z + 1 then nudge = true end
+      end
+    end
+    if not missing then settledVer = setVer end
   end
   if player then
     local t = tileAt(player)
@@ -504,6 +519,7 @@ function M.transform(xf, newAnchorId, anchor)
     want.anchorId = newAnchorId
     M.riversVersion = M.riversVersion + 1
   end
+  bump()                    -- (madeRivers emptied below: made again by update)
   for key, m in pairs(made) do
     if m.t ~= (want and want.tiles or {})[key] then mapTile(m.t) end   -- (the same table as want's: mapped above)
     local o = m.id and scenetree.findObjectById(m.id)
@@ -553,7 +569,7 @@ end
 function M.clear()
   want, rawWant = nil, nil
   M.riversVersion = M.riversVersion + 1
-  removeAll()
+  removeAll()               -- (bumps setVer)
 end
 
 -- Level end: the level deletes its objects itself.
@@ -562,6 +578,7 @@ function M.reset()
   guardOwners, guardRecords, segments, fluidDirty = {}, {}, {}, false
   riverBox, riverHidden = {}, {}
   M.riversVersion = M.riversVersion + 1
+  bump()
 end
 
 function M.status()
