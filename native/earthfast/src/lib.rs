@@ -8102,6 +8102,8 @@ fn earthfast(m: &Bound<'_, PyModule>) -> PyResult<()> {
     // 682: dev's 681 merged with the fork's 640-644 (LineNet, carriageway_profiles' soft laws and bounds): both sets
     // of kernels in one build, past both; the carriageway solve is the fork's (its own budget, its soft laws), not
     // dev's 677 rewrite of it
-    m.add("VERSION", 682)?;
+    // 683: road_tapers' one rule (GitHub fork #274): every taper as long as the road's design speed asks (the 12:1
+    // length and its params gone: params (share, least change, most turn, deck mode), attrs (n, 9) always)
+    m.add("VERSION", 683)?;
     Ok(())
 }

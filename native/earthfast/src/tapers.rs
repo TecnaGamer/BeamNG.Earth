@@ -31,17 +31,16 @@ pub(crate) fn speed_taper_m(w: f64, v_kmh: f64) -> f64 {
     l_std.max(l_acc).clamp(20.0, 400.0)
 }
 
-/// lonlat (P, 2) of the roads' lines, off (n + 1) into it; attrs (n, 5 or 9): width (NaN: no ground spec), class code
-/// (< 0: none), deck at start (0/1), deck at end (0/1), deck width (NaN: no bridge), and in speed mode its speed limit
-/// (km/h, NaN none), class rank, urban (0/1), link (0/1) (design_speed_kmh); own (R, 2): (road, fraction along it) of
-/// its own deck's ends inside it (roads taper only where two meet); params: m per m, shortest, longest, share of the
-/// road, least change, most turn (deg), and (optional) 1: deck mode, a deck's end meeting another deck's end to end, both
-/// tapering to half way (no own rows), and (optional) 1: speed mode (BNE_SPEED_TAPERS: each taper as long as
-/// speed_taper_m for the change on its own side at the road's design speed, the share of the road at most, and its
-/// line given). Returns ((T, 5): road, lon, lat, width at the joint, length (m), in road order then end 0, end 1, own
-/// decks; line_off (T + 1), line_ll (Q, 2), s_joint (T,)): in speed mode each taper's stretch of its road's line (its
-/// points within its length of the joint, the vertices just past) and the joint's distance along that stretch (m), for
-/// taper_widths_along; else empty.
+/// lonlat (P, 2) of the roads' lines, off (n + 1) into it; attrs (n, 9): width (NaN: no ground spec), class code
+/// (< 0: none), deck at start (0/1), deck at end (0/1), deck width (NaN: no bridge), its speed limit (km/h, NaN none),
+/// class rank, urban (0/1), link (0/1) (design_speed_kmh); own (R, 2): (road, fraction along it) of its own deck's ends
+/// inside it (roads taper only where two meet); params: share of the road, least change, most turn (deg), and 1: deck
+/// mode, a deck's end meeting another deck's end to end, both tapering to half way (no own rows). Each taper is as long
+/// as speed_taper_m for the change on its own side at the road's design speed, the share of the road at most (GitHub
+/// fork #274: the one rule for every road). Returns ((T, 5): road, lon, lat, width at the joint, length (m), in road
+/// order then end 0, end 1, own decks; line_off (T + 1), line_ll (Q, 2), s_joint (T,)): each taper's stretch of its
+/// road's line (its points within its length of the joint, the vertices just past) and the joint's distance along that
+/// stretch (m), for taper_widths_along.
 #[pyfunction]
 pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off: PyReadonlyArray1<'py, i64>,
                         attrs: PyReadonlyArray2<'py, f64>, own: PyReadonlyArray2<'py, f64>,
@@ -49,16 +48,15 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                         -> PyResult<(Bound<'py, PyArray2<f64>>, Bound<'py, PyArray1<i64>>, Bound<'py, PyArray2<f64>>,
                                      Bound<'py, PyArray1<f64>>)> {
     let (ll, off, at, own, p) = (lonlat.as_array(), off.as_array(), attrs.as_array(), own.as_array(), params.as_array());
-    let (m_per_m, min_l, max_l, share, min_dw, max_turn) = (p[0], p[1], p[2], p[3], p[4], p[5]);
-    let decks = p.len() > 6 && p[6] > 0.5;     // (deck mode: decks meeting decks, at their deck widths)
-    let speed = p.len() > 7 && p[7] > 0.5;     // (speed mode: BNE_SPEED_TAPERS)
-    if speed && at.ncols() < 9 {
-        return Err(pyo3::exceptions::PyValueError::new_err("road_tapers: speed mode needs attrs (n, 9)"));
+    if p.len() < 4 || at.ncols() < 9 {
+        return Err(pyo3::exceptions::PyValueError::new_err("road_tapers: params (4,) and attrs (n, 9)"));
     }
+    let (share, min_dw, max_turn) = (p[0], p[1], p[2]);
+    let decks = p[3] > 0.5;                    // (deck mode: decks meeting decks, at their deck widths)
     let n = off.len().saturating_sub(1);
     let (rows, lines) = py.detach(|| {
         let mut rows: Vec<[f64; 5]> = Vec::new();
-        // per row in speed mode: (road, the joint's distance from the road's start, m)
+        // per row: (road, the joint's distance from the road's start, m)
         let mut joints: Vec<(usize, f64)> = Vec::new();
         let ok: Vec<bool> = (0..n).map(|i| (off[i + 1] - off[i]) >= 2 && at[[i, 1]] >= 0.0).collect();
         if !ok.iter().any(|&b| b) {
@@ -104,14 +102,10 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
             (if l > 1e-6 { Some([v[0] / l, v[1] / l]) } else { None }, s)
         };
         let cos_max = max_turn.to_radians().dcos();
-        // (dw: the width change the joint makes, side: the part of it on this road's side)
-        let span = |i: usize, dw: f64, side: f64, length: f64| {
-            if speed {
-                let v = design_speed_kmh(at[[i, 5]], at[[i, 6]], at[[i, 7]] > 0.5, at[[i, 8]] > 0.5);
-                speed_taper_m(side, v).min(share * length)
-            } else {
-                (dw * m_per_m).clamp(min_l, max_l).min(share * length)
-            }
+        // (side: the part of the joint's width change on this road's side)
+        let span = |i: usize, side: f64, length: f64| {
+            let v = design_speed_kmh(at[[i, 5]], at[[i, 6]], at[[i, 7]] > 0.5, at[[i, 8]] > 0.5);
+            speed_taper_m(side, v).min(share * length)
         };
         for i in 0..n {
             let w = if decks { at[[i, 4]] } else { at[[i, 0]] };
@@ -150,7 +144,7 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                         continue;
                     }
                     let wj = at[[j, 4]];
-                    rows.push([i as f64, lon, lat, 0.5 * (w + wj), span(i, (w - wj).abs(), 0.5 * (w - wj).abs(), length)]);
+                    rows.push([i as f64, lon, lat, 0.5 * (w + wj), span(i, 0.5 * (w - wj).abs(), length)]);
                     joints.push((i, if e == 0 { 0.0 } else { length }));
                     continue;
                 }
@@ -165,7 +159,7 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
                     continue;
                 }
                 let target = if deck { wj } else { 0.5 * (w + wj) };
-                rows.push([i as f64, lon, lat, target, span(i, (w - wj).abs(), (w - target).abs(), length)]);
+                rows.push([i as f64, lon, lat, target, span(i, (w - target).abs(), length)]);
                 joints.push((i, if e == 0 { 0.0 } else { length }));
             }
         }
@@ -190,27 +184,25 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
             let u = if s[k] > s[k - 1] { (t - s[k - 1]) / (s[k] - s[k - 1]) } else { 0.0 };
             let lon = ll[[a + k - 1, 0]] + u * (ll[[a + k, 0]] - ll[[a + k - 1, 0]]);
             let lat = ll[[a + k - 1, 1]] + u * (ll[[a + k, 1]] - ll[[a + k - 1, 1]]);
-            rows.push([i as f64, lon, lat, bw, span(i, (w - bw).abs(), (w - bw).abs(), total)]);
+            rows.push([i as f64, lon, lat, bw, span(i, (w - bw).abs(), total)]);
             joints.push((i, t));
         }
-        // speed mode: each taper's stretch of its road's line, within its length of the joint (the vertices just past
-        // it kept), and the joint's distance along the stretch
+        // each taper's stretch of its road's line, within its length of the joint (the vertices just past it kept),
+        // and the joint's distance along the stretch
         let mut lines: Vec<(Vec<[f64; 2]>, f64)> = Vec::new();
-        if speed {
-            for (r, &(i, sj)) in joints.iter().enumerate() {
-                let span_m = rows[r][4];
-                let (a, b) = (off[i] as usize, off[i + 1] as usize);
-                let mut s = vec![0.0f64; b - a];
-                for k in 1..(b - a) {
-                    s[k] = s[k - 1] + ((ll[[a + k, 0]] - ll[[a + k - 1, 0]]) * mx)
-                        .dhypot((ll[[a + k, 1]] - ll[[a + k - 1, 1]]) * my);
-                }
-                let (lo, hi) = (sj - span_m, sj + span_m);
-                let first = s.partition_point(|&x| x <= lo).saturating_sub(1);
-                let last = s.partition_point(|&x| x < hi).min(b - a - 1);
-                let pts: Vec<[f64; 2]> = (first..=last).map(|k| [ll[[a + k, 0]], ll[[a + k, 1]]]).collect();
-                lines.push((pts, sj - s[first]));
+        for (r, &(i, sj)) in joints.iter().enumerate() {
+            let span_m = rows[r][4];
+            let (a, b) = (off[i] as usize, off[i + 1] as usize);
+            let mut s = vec![0.0f64; b - a];
+            for k in 1..(b - a) {
+                s[k] = s[k - 1] + ((ll[[a + k, 0]] - ll[[a + k - 1, 0]]) * mx)
+                    .dhypot((ll[[a + k, 1]] - ll[[a + k - 1, 1]]) * my);
             }
+            let (lo, hi) = (sj - span_m, sj + span_m);
+            let first = s.partition_point(|&x| x <= lo).saturating_sub(1);
+            let last = s.partition_point(|&x| x < hi).min(b - a - 1);
+            let pts: Vec<[f64; 2]> = (first..=last).map(|k| [ll[[a + k, 0]], ll[[a + k, 1]]]).collect();
+            lines.push((pts, sj - s[first]));
         }
         (rows, lines)
     });
@@ -222,9 +214,6 @@ pub fn road_tapers<'py>(py: Python<'py>, lonlat: PyReadonlyArray2<'py, f64>, off
         line_ll.extend(pts.iter().flatten().copied());
         line_off[r + 1] = line_off[r] + pts.len() as i64;
         s_joint[r] = *sj;
-    }
-    if lines.is_empty() {
-        line_off.iter_mut().for_each(|v| *v = 0);
     }
     let q = line_ll.len() / 2;
     Ok((numpy::ndarray::Array2::from_shape_vec((rows.len(), 5), flat).unwrap().into_pyarray(py),
@@ -241,11 +230,10 @@ pub(crate) fn smootherstep(u: f64) -> f64 {
     u * u * u * (10.0 + u * (-15.0 + 6.0 * u))
 }
 
-/// roads.taper_widths for the speed tapers (BNE_SPEED_TAPERS): per point (lon, lat (P,)) of a road `width` m wide, the
-/// width with these tapers: rows (T, 4): width at the joint, length (m), the joint's distance along its line stretch
-/// (m), the joint's latitude; line_off (T + 1) / line_ll (Q, 2): each taper's stretch of the road's line (road_tapers'
-/// speed mode). A point's distance from the joint is measured along the road (its nearest point on the stretch), not
-/// in a straight line, and the width runs from the joint's to the road's own over the length by the quintic
+/// roads.taper_widths for road_tapers' tapers: per point (lon, lat (P,)) of a road `width` m wide, the width with these
+/// tapers: rows (T, 4): width at the joint, length (m), the joint's distance along its line stretch (m), the joint's
+/// latitude; line_off (T + 1) / line_ll (Q, 2): each taper's stretch of the road's line (road_tapers). A point's
+/// distance from the joint is measured along the road (its nearest point on the stretch), not in a straight line, and the width runs from the joint's to the road's own over the length by the quintic
 /// smootherstep. Returns ((P,) widths, whether any point is within a taper).
 #[pyfunction]
 pub fn taper_widths_along<'py>(py: Python<'py>, width: f64, rows: PyReadonlyArray2<'py, f64>,

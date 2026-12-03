@@ -206,16 +206,31 @@ def edge(cells, rows, fid, xs):
     return np.array(out)
 
 
+def drawn_width(cells, fid, x, y, sp):
+    """The drawn width of piece fid at (x, y): its spec's, tapered (road_tapers)."""
+    tp = roads.joint_desc(roads.copies_of(cells).get(fid, []), lambda f: roads.road_tapers(f))
+    la, lo, _ = FRAME.enu_to_geodetic(np.array([x]), np.array([y]), 0.0)
+    ws = roads.taper_widths(sp.width, tp, lo, la)
+    return sp.width if ws is None else float(ws[0])
+
+
+def taper_span(cells, fid):
+    """The longest of piece fid's tapers (m: its speed's, roads.road_tapers)."""
+    return max(t[3] for t in roads.joint_desc(roads.copies_of(cells).get(fid, []), lambda f: roads.road_tapers(f)))
+
+
 class TileTest(unittest.TestCase):
     def test_carriageways_do_not_overlap(self):
-        """The 3-lane stretch's gap edge to edge no worse than its 2-lane neighbours' (-0.6 m, as mapped)."""
-        rows = roads_out(carriageways())
+        """The 3-lane stretch's gap edge to edge, as drawn (its tapers too), no worse than its 2-lane neighbours'
+        (-0.6 m, as mapped): the centre eased with the width (placement_shift's taper_ease)."""
+        cells = carriageways()
+        rows = roads_out(cells)
 
         def gap(e, w, x):
             (ye, se), (yw, sw) = at_x(rows, e, x), at_x(rows, w, x)
-            return (yw - sw.width / 2) - (ye + se.width / 2)
-        ref = gap("eA", "wA", -300.0)
-        for x in np.arange(-100.0, 101.0, 10.0):
+            return (yw - drawn_width(cells, w, x, yw, sw) / 2) - (ye + drawn_width(cells, e, x, ye, se) / 2)
+        ref = gap("eA", "wA", -450.0)
+        for x in np.arange(-150.0, 151.0, 10.0):
             self.assertGreaterEqual(gap("eB", "wB", x), ref - 0.01, x)
 
     def test_median_barrier_continuous(self):
@@ -245,14 +260,16 @@ class TileTest(unittest.TestCase):
     def test_joints_meet(self):
         """Both pieces at each joint on one centre, so both edges continuous (both run to 16 m there): the mean of
         theirs, -7.7 (eA's -6.7, eB's -8.7); each where it was past its taper."""
-        rows = roads_out(carriageways())
+        cells = carriageways()
+        rows = roads_out(cells)
         for a, b, x in (("eA", "eB", -150.0), ("eB", "eC", 150.0)):
             ya, yb = at_x(rows, a, x)[0], at_x(rows, b, x)[0]
             self.assertAlmostEqual(ya, yb, delta=0.05, msg=(a, b))
             self.assertAlmostEqual(ya, -7.7, delta=0.05, msg=(a, b))
-        self.assertAlmostEqual(at_x(rows, "eA", -250.0)[0], -6.7, delta=0.05)
+        # (past its taper: its speed's length, 45 % of a piece at most)
+        self.assertAlmostEqual(at_x(rows, "eA", -150.0 - taper_span(cells, "eA") - 1.0)[0], -6.7, delta=0.05)
         self.assertAlmostEqual(at_x(rows, "eB", 0.0)[0], -8.7, delta=0.05)
-        self.assertAlmostEqual(at_x(rows, "eC", 250.0)[0], -6.7, delta=0.05)
+        self.assertAlmostEqual(at_x(rows, "eC", 150.0 + taper_span(cells, "eC") + 1.0)[0], -6.7, delta=0.05)
 
     def test_one_width_joint_eased(self):
         """3 lanes all along, the middle piece placed: no taper; both centres run to the mean at the joints, eased
@@ -326,9 +343,13 @@ class ConsumersTest(unittest.TestCase):
         were, away from the joints)."""
         import navgraph
 
+        cells = carriageways()
+        mid = 150.0 - taper_span(cells, "eB")           # (past its tapers' reach: its speed's length)
+        far = -150.0 - taper_span(cells, "eA")
+
         def nodes(placed):
             g = navgraph.build(FRAME, carriageways(placed=placed), flat, (0.0, 0.0))
-            return {k: v for k, v in g["nodes"].items() if -100.0 <= v[0] <= 100.0 or v[0] <= -250.0}
+            return {k: v for k, v in g["nodes"].items() if -mid <= v[0] <= mid or v[0] <= far}
         a, b = nodes(False), nodes(True)
         moved = [b[k][1] - a[k][1] for k in a if k.startswith("seB_") and k in b]
         kept = [b[k][1] - a[k][1] for k in a if k.startswith("seA_") and k in b]
