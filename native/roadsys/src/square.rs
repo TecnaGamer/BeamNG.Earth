@@ -55,6 +55,7 @@ const FEAT_TOL_M: f64 = 2.0;
 /// semi-minor axis of the ellipse with foci the knots and major axis ds (every path of length ds between them lies in
 /// it). 0 for a straight stretch; at most ds / 2 (prof::H_M / 2 for road knots).
 fn chord_slack(ds: f64, c: f64) -> f64 { 0.5 * (ds * ds - c * c).max(0.0).sqrt() }
+const CORNER_LEG_M: f64 = 0.25;         // (695, tq259) m: a corner's leg this short has no direction of its own (SqStroke::corner)
 /// (695, tq259) the grid radius round a point that holds every stroke whose envelope (project_env) is within r of it.
 const ENV_M: f64 = prof::H_M / 2.0;
 const PIN_STEP_M: f64 = 2.5;
@@ -496,6 +497,43 @@ impl SqStroke {
         if self.pts.len() == 1 { g = norm(sub(q, self.pts[0])); }
         (best.1, best.0, best.2, g)
     }
+    /// (695, tq259, Codex r259c-roadfix #3) q as a CORNER of the line between two knots: for a match the envelope
+    /// accepts and the chord does not (project_env: g within the radius, d over it; the readers call this only then),
+    /// the knot segment whose envelope q is nearest (the least g; ties the first): the line runs a -> q -> b there, so
+    /// q's station is the knot's plus the segment's length shared by the two legs (|q - a| : |q - b|; exact for a
+    /// vertex of a two-leg stretch, where the legs sum to ds), and its tangent is a leg's (a leg under CORNER_LEG_M
+    /// has none): the nearest chord point's station and the chord's direction, off by up to half a knot spacing and
+    /// by half the turn (a 120 degree turn: the chord 60 degrees off the part's end tangent, the match refused).
+    /// (station, the leg in, the leg out). None: no segment.
+    fn corner(&self, q: P2) -> Option<(f64, Option<P2>, Option<P2>)> {
+        let mut best: Option<(f64, usize)> = None;
+        for k in 0..self.pts.len().saturating_sub(1) {
+            let c = norm(sub(self.pts[k + 1], self.pts[k]));
+            let (a, b) = (self.pts[k], self.pts[k + 1]);
+            let ab = sub(b, a);
+            let l2 = dot(ab, ab);
+            let u = if l2 > 0.0 { clampf(dot(sub(q, a), ab) / l2, 0.0, 1.0) } else { 0.0 };
+            let g = norm(sub(q, lerp(a, b, u))) - chord_slack(self.s[k + 1] - self.s[k], c);
+            if best.map(|bst| g < bst.0).unwrap_or(true) { best = Some((g, k)); }
+        }
+        let (_g, k) = best?;
+        let (a, b) = (self.pts[k], self.pts[k + 1]);
+        let (la, lb) = (norm(sub(q, a)), norm(sub(b, q)));
+        let ds = self.s[k + 1] - self.s[k];
+        let st = if la + lb > 0.0 { self.s[k] + ds * (la / (la + lb)) } else { self.s[k] };
+        let leg = |v: P2, l: f64| if l >= CORNER_LEG_M { unit(v) } else { None };
+        Some((st, leg(sub(q, a), la), leg(sub(b, q), lb)))
+    }
+}
+
+/// (695, tq259, Codex r259c-roadfix #3) sample's / tunnel_at's tangent gate: the chord's direction ts, or (a corner
+/// match: SqStroke::corner) either leg's, within MATCH_COS of the asked tangent t.
+fn tangent_ok(t: P2, ts: P2, legs: Option<(Option<P2>, Option<P2>)>) -> bool {
+    if absf(dot(t, ts)) >= MATCH_COS { return true; }
+    match legs {
+        Some((a, b)) => a.map(|v| absf(dot(t, v)) >= MATCH_COS).unwrap_or(false) || b.map(|v| absf(dot(t, v)) >= MATCH_COS).unwrap_or(false),
+        None => false,
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -541,13 +579,17 @@ impl Square {
         // knots' chord, which cuts a corner by up to H_M / 2; a deck's knots are KNOT_M apart, within MATCH_M anyway)
         for k in self.near(q, if deck { r } else { r + ENV_M }) {
             let st = &self.strokes[k];
-            let (s, d, ts, g) = st.project_env(q);
+            let (mut s, d, ts, g) = st.project_env(q);
             if if deck { d > r } else { g > r } { continue; }
+            // (r259c #3: a match by the envelope alone is a corner between two knots: its station and tangent the
+            // two legs'; every match within r of the chord reads exactly as before)
+            let mut legs = None;
+            if !deck && d > r { if let Some((sc, la, lb)) = st.corner(q) { s = sc; legs = Some((la, lb)); } }
             // (its feature there, give or take FEAT_TOL_M: a deck's end vertex is its feature's end, where the knots'
             // chord may put the foot on the next feature)
             if !st.feats.iter().any(|f| f.2 == feat && s >= f.0 - FEAT_TOL_M && s <= f.1 + FEAT_TOL_M) { continue; }
             if deck && !st.on_structure(s) { continue; }
-            if let Some(t) = t { if absf(dot(t, ts)) < MATCH_COS { continue; } }
+            if let Some(t) = t { if !tangent_ok(t, ts, legs) { continue; } }
             if best.map(|b| (d, st.uid) < (b.0, b.1)).unwrap_or(true) { best = Some((d, st.uid, st.at(s))); }
         }
         best.map(|b| b.2)
@@ -560,10 +602,12 @@ impl Square {
         let mut best: Option<(f64, u64, (u8, f64))> = None;
         for k in self.near(q, ROAD_MATCH_M + ENV_M) {
             let st = &self.strokes[k];
-            let (s, d, ts, g) = st.project_env(q);
+            let (mut s, d, ts, g) = st.project_env(q);
             if g > ROAD_MATCH_M { continue; }       // (695: as sample's, the envelope's)
+            let mut legs = None;                    // (r259c #3: a corner between two knots, as sample's)
+            if d > ROAD_MATCH_M { if let Some((sc, la, lb)) = st.corner(q) { s = sc; legs = Some((la, lb)); } }
             if !st.feats.iter().any(|f| f.2 == feat && s >= f.0 - FEAT_TOL_M && s <= f.1 + FEAT_TOL_M) { continue; }
-            if let Some(t) = t { if absf(dot(t, ts)) < MATCH_COS { continue; } }
+            if let Some(t) = t { if !tangent_ok(t, ts, legs) { continue; } }
             let got = st.run_at(s);
             if best.map(|b| (d, st.uid) < (b.0, b.1)).unwrap_or(true) { best = Some((d, st.uid, got)); }
         }
@@ -2056,6 +2100,57 @@ mod tests {
         let (a, b) = (own(&sq), own(&up));
         assert_eq!((a.len(), b.len()), (1, 0), "the portal in the square of its exact point only: {:?} / {:?}", a, b);
         assert!(a[0].0[1] >= 2000.0, "the fixture's chord point lies in the next square: {:?}", a[0].0);
+    }
+
+    /// (695, tq259, Codex r259c-roadfix #3) A part's end vertex at a 120 degree turn halfway between two knots 5 m
+    /// apart along the line: inside the envelope (g 0), 2.17 m off the chord, the chord 60 degrees off the part's end
+    /// tangent (|dot| 0.5 < MATCH_COS: refused, the network "unmatched"). Read as the corner it is: accepted on either
+    /// leg's tangent, refused across both, its station the knot's + 2.5 m (here the chord's foot too; a corner 1.5 m
+    /// past a knot: the chord's foot is the knot, the corner's station 1.5 m on); a match within ROAD_MATCH_M of the
+    /// chord reads as before (the chord's station and tangent only).
+    #[test]
+    fn a_corner_between_two_knots_takes_its_station_and_tangent_from_the_legs() {
+        use crate::tunnel::{End, Run};
+        let (c, sn) = (-0.5f64, 0.866_025_403_784_438_6f64);
+        let v = [12.5, 0.0];
+        let b = [v[0] + 2.5 * c, v[1] + 2.5 * sn];
+        let far = [b[0] + 5.0 * c, b[1] + 5.0 * sn];
+        let run = |s0: f64, s1: f64, kind: u8| Run { s0, s1, kind, mouth0: false, mouth1: false, cmin: 9.0, hole0: 0.0, hole1: 0.0,
+                                                    own0: End { range: 0, hi: false, inner: false }, own1: End { range: 0, hi: true, inner: false } };
+        let st = SqStroke { uid: 7, s: vec![0.0, 5.0, 10.0, 15.0, 20.0], pts: vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], b, far],
+                            z: vec![0.0, 5.0, 10.0, 15.0, 20.0], half: vec![3.5; 5], feats: vec![(0.0, 12.5, "a".into()), (12.5, 20.0, "b".into())],
+                            tun: vec![run(0.0, 12.0, 2), run(12.0, 20.0, 1)], ..Default::default() };
+        let (s, d, _t, g) = st.project_env(v);
+        assert!(d > 2.0 && g.abs() < 1e-9 && (s - 12.5).abs() < 1e-9, "chord offset {}, envelope gap {}, chord station {}", d, g, s);
+        assert!(absf(dot([1.0, 0.0], _t)) < MATCH_COS, "the chord is 60 degrees off the end tangent");
+        let (sc, la, lb) = st.corner(v).unwrap();
+        assert!((sc - 12.5).abs() < 1e-12 && la == Some([1.0, 0.0]) && lb.is_some(), "{} {:?} {:?}", sc, la, lb);
+        let mut sq = Square { strokes: vec![st], ..Default::default() };
+        sq.index();
+        // the part ending at the vertex along the incoming leg, the one leaving it along the outgoing leg
+        assert_eq!(sq.tunnel_at(v, Some([1.0, 0.0]), "a").map(|x| x.0), Some(1), "refused on the chord's tangent before");
+        assert_eq!(sq.tunnel_at(v, Some([c, sn]), "b").map(|x| x.0), Some(1));
+        assert!((sq.sample(v, Some([1.0, 0.0]), "a", false).unwrap() - 12.5).abs() < 1e-9, "the height at the corner's station");
+        // (at this turn the chord and the two legs lie 60 degrees apart: every direction is within 45 of one; the gate
+        // itself: neither the chord nor a leg within MATCH_COS: refused; a leg under CORNER_LEG_M has no say)
+        assert!(!tangent_ok([0.0, 1.0], [1.0, 0.0], Some((Some([1.0, 0.0]), None))));
+        assert!(tangent_ok([0.0, 1.0], [1.0, 0.0], Some((None, Some([c, sn])))) && !tangent_ok([0.0, 1.0], [1.0, 0.0], None));
+        // on a straight stretch (within ROAD_MATCH_M of the chord) nothing changed: the chord's station and tangent
+        assert_eq!(sq.tunnel_at([7.0, 0.4], Some([1.0, 0.0]), "a").map(|x| x.0), Some(2));
+        assert!((sq.sample([7.0, 0.4], Some([1.0, 0.0]), "a", false).unwrap() - 7.0).abs() < 1e-12);
+        assert!(sq.tunnel_at([7.0, 0.4], Some([0.0, 1.0]), "a").is_none());
+        // a deck's match stays the chord's (MATCH_M, no corner rule)
+        assert!(sq.sample(v, Some([1.0, 0.0]), "a", true).is_none());
+        // the station: a corner 1.5 m past the knot at 10 (3.5 m before the next): the chord's foot is the knot (10)
+        let v2 = [11.5, 0.0];
+        let b2 = [v2[0] + 3.5 * c, v2[1] + 3.5 * sn];
+        let st2 = SqStroke { uid: 8, s: vec![0.0, 5.0, 10.0, 15.0], pts: vec![[0.0, 0.0], [5.0, 0.0], [10.0, 0.0], b2],
+                             z: vec![0.0, 5.0, 10.0, 15.0], half: vec![3.5; 4], feats: vec![(0.0, 15.0, "a".into())], ..Default::default() };
+        let (s, d, _t, g) = st2.project_env(v2);
+        assert!(d > ROAD_MATCH_M && g <= 0.0 && (s - 10.0).abs() < 1e-12, "{} {} {}", d, g, s);
+        let mut sq2 = Square { strokes: vec![st2], ..Default::default() };
+        sq2.index();
+        assert!((sq2.sample(v2, Some([1.0, 0.0]), "a", false).unwrap() - 11.5).abs() < 1e-9, "the corner's own station");
     }
 
     /// (695, tq259, Codex r259-roadfix #2) A station between two runs of one range reads the record's answer: a gap's
