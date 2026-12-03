@@ -1714,12 +1714,10 @@ class PinMissingTest(unittest.TestCase):
                 self.assertEqual(blob, rblob)
                 self.assertEqual(got.tobytes(), ref.tobytes())
 
-    def test_membership_is_one_rule_for_every_missing_input(self):
-        """(tq259, Codex r252r3 P2) A line B whose only knot that could dig is K, beside a dug line A: B is a member
-        (its zero change holds its ground against A's dig) whichever input of K is missing: today's height (never read
-        along the whole line, so it cannot rule B out) and so no other unknown input may (roadsys.could_dig); a known
-        factor still rules a knot out (hand 1, low 0). Round 3: missing hand dropped B, missing today kept it (Codex:
-        1.61 vs 4.98 m)."""
+    def _two_lines(self):
+        """(tq259 r259) Line A dug 5 m all along and line B 6 m beside it (z 7 m: no dig), one square's; field(lines,
+        tv, at_k) the change 10 m along from B's knot K (where a member's zero change at full weight holds its ground)
+        with today tv at B's knot K (at_k: B's K by its lat/lon)."""
         import grading
         import roadsys
         e0, n0, nk = 100.0, 100.0, 161
@@ -1735,41 +1733,97 @@ class PinMissingTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         yk = n0 + 2.5 * self.K
-        # (10 m along from K: there a member's zero change at full weight holds its ground)
         pe, pn = np.array([e0 + 6.0, e0 + 4.5, e0 + 3.0]), np.full(3, yk + 10.0)
 
         def field(lines, tv=7.0):
             state["tv"] = tv
             roadsys._square_pins = lambda f, fr, q, cell_fn, ground_ll: list(lines) if (f, tuple(q)) == (fid, (0, 0)) else []
             return self._field(frame, pe, pn, (e0 - 5.0, yk - 5.0, e0 + 10.0, yk + 15.0))
+        return a, b, nk, field
 
-        def at(ln, col, v):
-            ln = list(ln)
-            ln[col] = np.array(ln[col], np.float64)
-            ln[col][self.K] = v
-            return tuple(ln)
+    @staticmethod
+    def _at(ln, col, v, k):
+        ln = list(ln)
+        ln[col] = np.array(ln[col], np.float64)
+        ln[col][k] = v
+        return tuple(ln)
+
+    VALUE_COLS = {"today": None, "lat": 1, "lon": 2, "z": 3, "share": 6}       # (a knot's value inputs)
+    VOTE_COLS = {"w": 5, "hand": 7, "low": 8}                                  # (its membership inputs: could_dig)
+
+    def _knock(self, field, line, name, bad, k):
+        """The field with line's knot k missing input name (bad), line B the second line."""
+        a, ln = line
+        if name == "today":
+            return field([a, ln], tv=bad)
+        col = self.VALUE_COLS.get(name, self.VOTE_COLS.get(name))
+        return field([a, self._at(ln, col, bad, k)])
+
+    def test_membership_is_one_rule_for_every_missing_input(self):
+        """(tq259, Codex r259 P2) ONE rule: a missing knot takes only its own two segments out; each knot votes for its
+        line's membership by its OWN membership inputs (hand, low, w: could_dig), and a knot lacking one votes no,
+        whichever it is. B's only knot that could dig is K, beside a dug line A:
+        - a value input of K missing (today, lat, lon, z, share; NaN, +inf, -inf): K votes by its factors: B a member
+          (held), K's segments out;
+        - a membership input of K missing (hand, low, w): K votes no, whichever: B no member (alone), the same as K with
+          a known zero factor and today missing (its segments out, no vote);
+        - Codex r259's case (hand 0, low 0, w 1 at K: missing today kept B out, missing low brought B in, -4.999 vs
+          -2.967 m): out whichever input is missing.
+        Round 1 (could_dig "an unknown factor never rules out") let a missing membership input ADD a member."""
+        import roadsys
+        a, b, nk, field = self._two_lines()
         alone = field([a])
         hand1 = b[:7] + (np.ones(nk), b[8])               # (hand 1: no knot can dig: no member)
         self.assertEqual(field([a, hand1]).tobytes(), alone.tobytes())
-        onlyk = at(hand1, 7, 0.0)                          # (K alone could dig: a member, its ground held)
+        onlyk = self._at(hand1, 7, 0.0, self.K)            # (K alone could dig: a member, its ground held)
         held = field([a, onlyk], tv=np.nan)               # (the reference: K's today missing)
         self.assertGreater(float(held[0]), float(alone[0]) + 1.0, (held, alone))
         self.assertEqual(field([a, onlyk]).tobytes(), held.tobytes())     # (K holds 0 dz itself: the same field)
-        cols = {"z": 3, "share": 6, "w": 5, "hand": 7, "low": 8}
-        for name, col in cols.items():
-            for bad in (np.nan, np.inf, -np.inf):
-                with self.subTest(name=name, bad=bad):
-                    self.assertEqual(field([a, at(onlyk, col, bad)]).tobytes(), held.tobytes(), (name, bad))
-        # (a known factor rules K out: missing today, z or share at a hand-1 knot is no member; a missing low at it
-        # neither (1 - hand = 0 is known); a missing hand at it is unknown: a member, as K with hand 0)
-        for name, col in (("today", None), ("z", 3), ("share", 6), ("low", 8), ("w", 5)):
-            with self.subTest(ruled_out=name):
-                got = field([a, hand1], tv=np.nan) if col is None else field([a, at(hand1, col, np.nan)])
-                self.assertEqual(got.tobytes(), alone.tobytes(), name)
-        self.assertEqual(field([a, at(hand1, 7, np.nan)]).tobytes(), held.tobytes())
-        self.assertEqual(roadsys.could_dig([0.0, 1.0, 0.2, np.nan, np.nan, np.inf], [1.0, 1.0, 0.0, 1.0, 0.0, 1.0],
-                                           [1.0, 1.0, 1.0, 1.0, 1.0, 1.0]).tolist(),
-                         [True, False, False, True, False, True])     # (+inf hand: unknown, as NaN)
+        novote = field([a, self._at(onlyk, 8, 0.0, self.K)], tv=np.nan)    # (K: low 0 known, today missing)
+        self.assertEqual(novote.tobytes(), alone.tobytes())
+        codex = self._at(self._at(hand1, 7, 0.0, self.K), 8, 0.0, self.K)    # (Codex r259: hand 0, low 0, w 1 at K)
+        for bad in (np.nan, np.inf, -np.inf):
+            for name in self.VALUE_COLS:
+                with self.subTest(value=name, bad=bad):
+                    self.assertEqual(self._knock(field, (a, onlyk), name, bad, self.K).tobytes(), held.tobytes())
+                    self.assertEqual(self._knock(field, (a, hand1), name, bad, self.K).tobytes(), alone.tobytes())
+                    self.assertEqual(self._knock(field, (a, codex), name, bad, self.K).tobytes(), alone.tobytes())
+            for name in self.VOTE_COLS:
+                with self.subTest(vote=name, bad=bad):
+                    for ln in (onlyk, hand1, codex):
+                        self.assertEqual(self._knock(field, (a, ln), name, bad, self.K).tobytes(), alone.tobytes())
+        self.assertEqual(roadsys.could_dig([0.0, 1.0, 0.2, np.nan, np.nan, np.inf, 0.0], [1.0, 1.0, 0.0, 1.0, 0.0, 1.0, np.nan],
+                                           [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]).tolist(),
+                         [True, False, False, False, False, False, False])
+
+    def test_membership_property_whichever_single_input_is_missing(self):
+        """(tq259, Codex r259 P2) Property over random lines B (hand, low, w per knot from {0, 0.3, 1} x {0, 1} x {0, 0.5,
+        1}, z 2 or 7 m) and every knot k near the point: the field with k missing ONE input equals, bit for bit, the
+        reference made of finite factors only: a value input -> k's today missing (k votes by its factors); a
+        membership input -> k's low 0 and today missing (k votes no). So the other knots' votes and segments never
+        depend on which input of k went missing, and within each class nothing depends on which input it was."""
+        a, b, nk, field = self._two_lines()
+        rng = np.random.default_rng(259)
+        for trial in range(6):
+            hand = rng.choice([0.0, 0.3, 1.0], nk)
+            low = rng.choice([0.0, 1.0], nk, p=[0.85, 0.15])
+            w = rng.choice([0.0, 0.5, 1.0], nk)
+            z = rng.choice([2.0, 7.0], nk, p=[0.3, 0.7])
+            ln = (b[0], b[1], b[2], z, b[4], w, b[6], hand, low)
+            for k in (self.K - 1, self.K, self.K + 1, self.K + 4):
+                ka = self._at(ln, 1, ln[1][k], k)
+                ref_v = field([a, ka], tv=np.nan) if k == self.K else None
+                if k != self.K:     # (today's NaN is K's alone (_two_lines): the value reference by z's own NaN)
+                    ref_v = field([a, self._at(ln, 3, np.nan, k)])
+                ref_m = field([a, self._at(self._at(ln, 8, 0.0, k), 3, np.nan, k)])
+                for name in list(self.VALUE_COLS) + list(self.VOTE_COLS):
+                    if name == "today" and k != self.K:
+                        continue
+                    bad = (np.nan, np.inf, -np.inf)[(trial + k) % 3]
+                    with self.subTest(trial=trial, k=k, name=name, bad=bad):
+                        got = self._knock(field, (a, ln), name, bad, k)
+                        ref = ref_m if name in self.VOTE_COLS else ref_v
+                        self.assertEqual(got.tobytes(), ref.tobytes(), (name, got, ref))
 
     def test_a_point_changes_alike_in_every_box_whatever_is_missing(self):
         """(tq259, Codex r252r3 P1) The same points asked through different boxes take bit-identical changes with runs of
@@ -1897,6 +1951,179 @@ class PinProducersTest(unittest.TestCase):
             self.assertEqual(np.delete(np.asarray(got[0][c]), 7).tobytes(), np.delete(np.asarray(ok[0][c]), 7).tobytes(), c)
         with mock.patch.object(roadsys, "_kept_near", lambda *a: found):
             self.assertEqual(roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, lambda a, b: np.full(len(a), np.nan)), [])
+
+    def _square_run(self):
+        """A one-line square through the REAL _square_pins_in (square and roadsys_blend mocked): run(pts, blend, tv)
+        -> (lines, field beside knot K)."""
+        import grading
+        import roadsys
+        e0, n0, nk, K = 100.0, 100.0, 161, 80
+        fid, frame = roadsys.region(40.0, -74.0)
+        n = n0 + 2.5 * np.arange(nk)
+        base = np.ascontiguousarray(np.stack([np.full(nk, e0), n], axis=1))
+        tans = np.ascontiguousarray(np.tile([0.0, 1.0], (nk, 1)))
+        one = np.ones(nk)
+        state = {"pts": base, "blend": np.full(nk, 2.0), "tv": 7.0, "seen": []}
+
+        class Sq:
+            def pins(self):
+                return [("w1", state["pts"], tans, one, one, 4.0, np.zeros(nk), one)]
+
+            def info(self):
+                return (0, 0, 0)
+
+        def blend(nb, p_, t_, f_, d_):
+            state["seen"].append(np.asarray(p_).copy())
+            if not np.isfinite(np.asarray(p_)).all():
+                raise ValueError("a non-finite station reached the blend")
+            return state["blend"][:len(p_)].copy() if len(p_) == nk else np.full(len(p_), 2.0)
+        la, lo, _ = frame.enu_to_geodetic(base[:, 0], base[:, 1], 0.0)
+        tk = float(np.asarray(la)[K])
+
+        def today(a, b):
+            a = np.asarray(a)
+            if not np.isfinite(a).all():
+                raise ValueError("Web Mercator: a non-finite latitude")
+            return np.where(a == tk, state["tv"], 7.0)
+        sq = (int(e0 // roadsys.SQUARE_M), int(n0 // roadsys.SQUARE_M))
+        for p in (mock.patch.object(roadsys, "square", lambda f, fr, q, c, g: Sq()),
+                  mock.patch.object(roadsys, "TUNNELS", False), mock.patch.object(roadsys, "KEEP_ON", False),
+                  mock.patch.object(roadsys, "HEIGHTS", True), mock.patch.object(fast._ef, "roadsys_blend", blend),
+                  mock.patch.object(grading, "PROFILE_PINS",
+                                    lambda pl, a, b, c, d, pad: roadsys.pins_near(a, b, c, d, pad, None, today))):
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(roadsys._pins.clear)
+
+        def run(pts=base, blend_z=None, tv=7.0):
+            state["pts"], state["blend"], state["tv"] = pts, np.full(nk, 2.0) if blend_z is None else blend_z, tv
+            roadsys._pins.clear()
+            lines = roadsys._square_pins(fid, frame, sq, None, None)
+            pe, pn = np.full(3, e0 + 1.0), n0 + 2.5 * K + np.array([0.0, 1.25, -1.25])
+            f = PinBoxTest._field(self, frame, pe, pn, (e0 - 5.0, pn[0] - 5.0, e0 + 5.0, pn[0] + 5.0))
+            return lines, f
+        return run, base, nk, K
+
+    def test_a_station_without_coordinates_is_a_missing_knot(self):
+        """(tq259, Codex r259 P2) A station whose x or y is not finite is a missing knot like any other value: never an
+        input of the square box, the blend, the region cut (round 2: ValueError in Web Mercator, the provider's
+        fallback lost every pin of the query) or today's read; the line stays one, the field the missing-blend one's."""
+        run, base, nk, K = self._square_run()
+        bz = np.full(nk, 2.0)
+        bz[K] = np.nan
+        lines, ref = run(blend_z=bz)
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(ref.tolist(), [-5.0, -5.0, -5.0])
+        for c in (0, 1):
+            for bad in (np.nan, np.inf, -np.inf):
+                with self.subTest(col=c, bad=bad):
+                    pts = base.copy()
+                    pts[K, c] = bad
+                    lines, got = run(pts)
+                    self.assertEqual(len(lines), 1)               # (one line: not split, not dropped)
+                    self.assertTrue(np.isnan(lines[0][1][K]) and np.isnan(lines[0][2][K]))
+                    self.assertEqual(got.tobytes(), ref.tobytes(), (got, ref))
+        # (at the line's ends: trimmed, the rest kept)
+        pts = base.copy()
+        pts[0, 0] = pts[-1, 1] = np.nan
+        lines, _ = run(pts)
+        self.assertEqual((len(lines), len(lines[0][1])), (1, nk - 2))
+
+    def test_rounding_never_packs_a_non_finite_value(self):
+        """(tq259, Codex r259 P2) roadsys.knots rounds first, then masks: a finite value that rounds to inf (1e308 to 4
+        decimals) is a missing knot, MISSING_MARK in every value; round 2 packed a ramp's height inf with a live dz and
+        fade (and an own pin's dz -inf from today 1e308)."""
+        import roadsys
+        nk = 21
+        ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
+        found = [(ll, np.ascontiguousarray(2.5 * np.arange(nk)), 2.0, 50.0, 4.0)]
+        bad = float(ll[7, 0])
+        mark = np.float64(roadsys.MISSING_MARK).tobytes()
+        for big in (1e308, -1e308):
+            with self.subTest(big=big), mock.patch.object(roadsys, "_kept_near", lambda *a: found):
+                got = roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, lambda a, b: np.where(np.asarray(a) == bad, big, 7.0))
+                for c in (2, 3, 5, 6):
+                    self.assertEqual(np.asarray(got[0][c])[7].tobytes(), mark, c)
+                    self.assertEqual(int(np.isfinite(np.asarray(got[0][c])).sum()), nk - 1, c)
+        ok, (v,) = roadsys.knots(np.ones(3, bool), (np.array([1.0, 1e308, np.nan]), 4))
+        self.assertEqual(ok.tolist(), [True, False, False])
+        self.assertEqual(v[1].tobytes(), mark)
+
+    def test_a_half_width_that_places_nothing_is_no_line(self):
+        """(tq259, Codex r259 P2) One rule (roadsys.half_ok: finite and >= 0) at every producer: a kept ramp, a square
+        line (pins_near) and a P3b approach (test_built_*) with a NaN, infinite or negative half width are no line (P3b
+        made NaN and +inf 15 m; a negative one aborted the whole native call)."""
+        import roadsys
+        nk = 21
+        ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
+        for half in (np.nan, np.inf, -np.inf, -1.0):
+            with self.subTest(half=half):
+                self.assertFalse(roadsys.half_ok(half))
+                found = [(ll, np.ascontiguousarray(2.5 * np.arange(nk)), 2.0, 50.0, half)]
+                with mock.patch.object(roadsys, "_kept_near", lambda *a: found):
+                    self.assertEqual(roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, lambda a, b: np.full(len(a), 7.0)), [])
+        self.assertTrue(roadsys.half_ok(0.0) and roadsys.half_ok(4.0))
+
+    def _built(self, ground_bad=(), zsol_bad=(), half=4.0, lift=None):
+        """roadshape._built on one approach (60 knots 2 m apart, the solve 0.5 m over today's 7 m, or lift per knot),
+        ground NaN at the stations in ground_bad, the solve NaN at the knots in zsol_bad."""
+        import roadshape
+        import roadsys
+        frame = roadsys.region(40.0, -74.0)[1]
+        nk = 60
+        xy = np.ascontiguousarray(np.stack([np.full(nk, 100.0), 100.0 + 2.0 * np.arange(nk)], axis=1))
+        zsol = np.full(nk, 7.5) if lift is None else 7.0 + np.asarray(lift, np.float64)
+        zsol[list(zsol_bad)] = np.nan
+        st = {}
+
+        def ground(q):
+            q = np.asarray(q, np.float64)
+            st["q"] = q
+            g = np.full(len(q), 7.0)
+            for y in ground_bad:
+                g[np.abs(q[:, 1] - y) < 1e-9] = np.nan
+            return g
+        got = roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, zsol, [half], frame, ground)
+        return got["pins"], st.get("q")
+
+    def test_built_a_missing_station_is_the_same_knot_whichever_input(self):
+        """(tq259, Codex r259 P2) P3b: a station without the solve's height and one without the ground's are the same
+        missing knot, coordinates included (round 2 converted with the missing ground: NaN coordinates for one, finite
+        for the other, and byte dedup kept both as two members, -3.000 vs -2.333 m): its lat/lon its geometry's at
+        height 0, every value MISSING_MARK; one member after roadshape.pins_near's dedup."""
+        import roadshape
+        import roadsys
+        pins_z, q = self._built(zsol_bad=(40,))
+        dz = np.asarray(pins_z[0][2])
+        self.assertTrue(np.isnan(dz).any())
+        # (the stations the solve's NaN made missing: the ground NaN at exactly those)
+        sl0 = len(q) - len(dz)
+        ys = [float(q[sl0 + i, 1]) for i in np.flatnonzero(np.isnan(dz))]
+        pins_g, _ = self._built(ground_bad=ys)
+        self.assertEqual(len(pins_g), 1)
+        for c in range(7):
+            self.assertEqual(np.asarray(pins_g[0][c], np.float64).tobytes(), np.asarray(pins_z[0][c], np.float64).tobytes(), c)
+        self.assertTrue(np.isfinite(np.asarray(pins_g[0][0])).all() and np.isfinite(np.asarray(pins_g[0][1])).all())
+        recs = [{"pins": pins_g}, {"pins": pins_z}]
+        la, lo = float(np.nanmean(pins_g[0][0])), float(np.nanmean(pins_g[0][1]))
+        self.assertEqual(len(roadshape.pins_near(recs, la, lo, la, lo, 50.0)), 1)
+
+    def test_built_membership_by_the_present_stations(self):
+        """(tq259, Codex r259 P2) P3b's membership is could_dig's rule: the approach is pinned iff a PRESENT station moved
+        (PIN_MIN_DZ_M); a missing one adds no movement whichever input it lacks (the solve's or the ground's), and never
+        adds a member. A NaN / infinite / negative half width: no line."""
+        lift = np.zeros(60)
+        lift[45] = 5.0                       # (the one station that moves: knot 45, past the fine stations)
+        full, q = self._built(lift=lift)
+        self.assertEqual(len(full), 1)
+        y45 = 100.0 + 2.0 * 45
+        self.assertEqual(self._built(lift=lift, ground_bad=(y45,))[0], [])
+        lz = lift.copy()
+        lz[45] = np.nan
+        self.assertEqual(self._built(lift=lz)[0], [])
+        for half in (np.nan, np.inf, -1.0):
+            with self.subTest(half=half):
+                self.assertEqual(self._built(half=half)[0], [])
 
 
 def _ref_pin_field(pxy, pz, qxy, qoff, cols, half, prm, qtaper=None, drop=()):
@@ -2117,6 +2344,45 @@ class PinTaperVersionTest(unittest.TestCase):
         with self.assertRaises(fast.NativeMissing):
             self._ask(690)
         self.assertIn("qtaper", self._ask(694).call_args.kwargs)
+
+    def test_every_call_site_refuses_an_older_kernel(self):
+        """(tq259, Codex r259 P2) The field's missing-knot semantics are required at EVERY call of profile_pin_field
+        (grading.require_pin_field), with or without qtaper: a P3b-only / ramp-only batch (no taper) and the
+        embankments refuse a module under PIN_TAPER_KERNEL (round 2 asked those for 523/562/649 only); a native
+        ValueError (an older module's 'bad qtaper') is the provider's fault: graded without pins, never escaping."""
+        import grading
+        import embankfield
+        from types import SimpleNamespace
+        old = grading.PIN_TAPER_KERNEL - 1
+        frame = __import__("roadsys").region(40.0, -74.0)[1]
+        la = np.linspace(40.0, 40.0005, 3)
+        lo = np.full(3, -74.0)
+        pin7 = (la, lo, np.full(3, -2.0), np.full(3, 7.0), 4.0, np.ones(3), np.ones(3))
+        real = fast._ef
+
+        def ef(version, field):
+            class Ef:
+                VERSION = version
+                profile_pin_field = field
+
+                def __getattr__(self, name):
+                    return getattr(real, name)
+            return Ef()
+        with mock.patch.object(fast, "_ef", ef(old, mock.Mock(return_value=[0.0, 0.0]))), \
+                mock.patch.object(grading, "PROFILE_PINS", lambda *a: [pin7]):
+            with self.assertRaises(fast.NativeMissing):
+                grading._Planner._pin_field(SimpleNamespace(frame=frame), la[:2], lo[:2], None, None, np.full(2, 7.0))
+        fld = embankfield.Field(None, None, None)
+        fld._lines = lambda key: [(la, lo, np.full(3, 1.0), 4.0)]
+        with mock.patch.object(fast, "_ef", ef(old, mock.Mock(return_value=[0.0, 0.0]))):
+            with self.assertRaises(fast.NativeMissing):
+                fld.apply(la[:2], lo[:2], np.full(2, 7.0))
+        boom = mock.Mock(side_effect=ValueError("profile_pin_field: bad qtaper"))
+        with mock.patch.object(fast, "_ef", ef(grading.PIN_TAPER_KERNEL, boom)), \
+                mock.patch.object(grading, "PROFILE_PINS", lambda *a: [pin7]), mock.patch.object(revisit, "fault"), \
+                self.assertLogs(grading.log, "ERROR"):
+            self.assertIsNone(grading._Planner._pin_field(SimpleNamespace(frame=frame), la[:2], lo[:2], None, None,
+                                                         np.full(2, 7.0)))
 
     def test_the_kernels_name_694(self):
         import grading

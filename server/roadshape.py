@@ -1057,12 +1057,21 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         b = a + len(d)
         f = np.clip((PIN_REACH_M - d) / (PIN_REACH_M - PIN_FULL_M), 0.0, 1.0)
         w = f * f * (3.0 - 2.0 * f)
-        dz = zs - gz[a:b]
+        with np.errstate(invalid="ignore", over="ignore"):
+            dz = zs - gz[a:b]
         # (tq259, Codex r252r3 P2: a station without the solve's height or the ground's is a missing knot (roadsys
         # finite / MISSING_MARK: its two segments out, earthfast pins.rs present), the rest of the approach kept: round 3
-        # dropped the whole approach for one missing ground sample)
+        # dropped the whole approach for one missing ground sample. r259: the one packer (roadsys.knots: rounded first,
+        # then the mask); a half width that places nothing is no line (roadsys.half_ok: NaN was 15 m, a negative one
+        # aborted the native call); the approach is a member by its present stations' movement only (roadsys.could_dig's
+        # rule: a missing station adds none, whichever input it lacks))
         import roadsys
-        ok = roadsys.finite(dz, qla[a:b], qlo[a:b], qh[a:b])
+        half = halves[int(ameta[i][0])]
+        if not roadsys.half_ok(half):
+            continue
+        ok, (pla_g, plo_g, pdz, ph, pw, psh) = roadsys.knots(
+            roadsys.finite(dz, qla[a:b], qlo[a:b], qh[a:b]), (qla[a:b], 9), (qlo[a:b], 9), (dz, 4), (qh[a:b], 4), (w, 4),
+            (1.0 - PIN_SHARE_DROP * np.minimum(d, PIN_REACH_M) / PIN_REACH_M, 4))
         with np.errstate(invalid="ignore", over="ignore"):
             moved = np.abs(np.where(ok, dz * w, 0.0))
         if not ok.any() or float(moved.max()) < PIN_MIN_DZ_M:
@@ -1071,14 +1080,18 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         sl = slice(max(0, int(nz.min()) - 1), min(len(d), int(nz.max()) + 2))
         if sl.stop - sl.start < 2:
             continue
-        miss, ok = roadsys.MISSING_MARK, ok[sl]
-        pla = np.round(qla[a:b][sl], 9)
-        plo = np.round(qlo[a:b][sl], 9)
-        pdz = np.where(ok, np.round(dz[sl], 4), miss)
-        ph = np.where(ok, np.round(qh[a:b][sl], 4), miss)
-        pw = np.where(ok, np.round(w[sl], 4), miss)
-        psh = np.where(ok, np.round(1.0 - PIN_SHARE_DROP * np.minimum(d[sl], PIN_REACH_M) / PIN_REACH_M, 4), miss)
-        hw = round(min(PIN_HALF_MAX_M, float(halves[int(ameta[i][0])])), 3)
+        # (r259: a station's lat/lon are its geometry's: a present one's at its ground (the same bits as before), a
+        # missing one's at height 0 whichever input it lacks (the ground went into the conversion: a missing ground
+        # made NaN coordinates, a missing solved height did not, and byte dedup (pins_near) kept both as two members))
+        okk = ok[sl]
+        pla, plo = pla_g[sl], plo_g[sl]
+        if not okk.all():
+            q = allq[a:b][sl]
+            la0, lo0, _h0 = frame.enu_to_geodetic(q[:, 0], q[:, 1], np.zeros(len(q)))
+            pla = np.where(okk, pla, np.round(np.asarray(la0, np.float64), 9))
+            plo = np.where(okk, plo, np.round(np.asarray(lo0, np.float64), 9))
+        pdz, ph, pw, psh = pdz[sl], ph[sl], pw[sl], psh[sl]
+        hw = round(min(PIN_HALF_MAX_M, float(half)), 3)
         pins.append((pla, plo, pdz, ph, hw, pw, psh))
         for arr in (pla, plo, pdz, ph, pw, np.array([hw]), psh):
             h.update(np.ascontiguousarray(arr, np.float64).tobytes())
@@ -1117,13 +1130,15 @@ def profile_built(store, comp, parts, ground, reqs):
 def pins_near(recs, la0, lo0, la1, lo1, pad_m):
     """The pins [(lat, lon, dz)] of profile records' built outputs (an iterable of _built dicts) coming within pad_m of
     the box (degrees), each once, sorted by content (the order every caller sees)."""
+    import roadsys
     dla = pad_m / _M_PER_DEG_LAT
     dlo = pad_m / (_M_PER_DEG_LON * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
     out = {}
     for b in recs:
         for p in (b or {}).get("pins", ()):
             pla, plo = p[0], p[1]
-            if (pla.max() < la0 - dla or pla.min() > la1 + dla or plo.max() < lo0 - dlo or plo.min() > lo1 + dlo):
+            # (tq259: by the finite knots, roadsys._box_out: a missing knot's NaN lat made max() NaN, never outside)
+            if roadsys._box_out(pla, plo, la0 - dla, la1 + dla, lo0 - dlo, lo1 + dlo):
                 continue
             k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes(),
                  p[7].tobytes() if len(p) > 7 else b"")    # (690, tq252 R2: a dig's own taper)

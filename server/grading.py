@@ -152,6 +152,16 @@ PROFILE_PINS = None
 PIN_TAPER_M = 12.0          # m (T_MAX) past an approach's road edge its change fades out over (the plans' own)
 PIN_GATE_M = (1.0, 3.0)     # m: a point this far from the approach's height today keeps its change in full / none
 PIN_TAPER_KERNEL = 694      # earthfast.profile_pin_field(qtaper=): a dig pin's own taper (tq252 R2; 694: an R1-only build claimed 690 too, Codex r252r)
+                            # (tq259: also the field's missing-knot semantics, pins.rs present: every call, require_pin_field)
+
+
+def require_pin_field(base, what="profile_pin_field"):
+    """(tq259, Codex r259 P2) Every caller of earthfast.profile_pin_field (_pin_field, embankfield) requires the field's
+    missing-knot semantics (a knot with a non-finite value takes its two segments out, nothing filled: pins.rs present)
+    with or without qtaper: max(base, PIN_TAPER_KERNEL). Round 694 guarded only the qtaper callers, so P3b, ramp-only and
+    embankment batches ran on an older module's minimums. The merge's renumber of PIN_TAPER_KERNEL covers every caller."""
+    import fast
+    fast.require(max(int(base), PIN_TAPER_KERNEL), what)
 
 
 def pin_pad():
@@ -162,6 +172,27 @@ def pin_pad():
     import roadsys
     taper = roadsys.DIG_TAPER_MAX_M if roadsys.HEIGHTS and not roadshape.PROFILE_BUILT else PIN_TAPER_M
     return max(PIN_TAPER_M, taper) + roadshape.PIN_HALF_MAX_M + 1.0
+
+
+def _pin_fault(ex):
+    """_pin_field's fallback (the provider's or the native field's exception): None, the build not kept."""
+    import pools
+    import revisit
+    if isinstance(ex, (pools.Abandoned, revisit.StaleMiss)):    # (the build's own control flow: not a fault)
+        raise ex
+    # (graded on the first stage alone, never kept (a fault: built again on a later visit), logged at ERROR with
+    # its traceback once per exception type (a bounded set, whatever the messages): a block whose pins threw
+    # failed whole, and an anchor's first block with it, asked again every 6 s for ever; the server's own
+    # process's missing state, a player's log 2026-11-26. Everything is caught, programming errors too: the
+    # player gets a world whichever bug it is; tests see the ERROR line (assertNoLogs))
+    revisit.fault()
+    sig = type(ex).__name__
+    with _PIN_FAILED_LOCK:
+        first = sig not in _PIN_FAILED
+        _PIN_FAILED.add(sig)
+    if first:
+        log.error("road profile pins failed (%s: %s): graded without them, not kept", sig, ex, exc_info=True)
+    return None
 
 
 PIN_STATS = {"calls": 0, "pinned": 0, "pins_s": 0.0, "field_s": 0.0}      # (measurements: _pin_field's calls, seconds)
@@ -7700,29 +7731,13 @@ class _Planner:
         try:
             pins = PROFILE_PINS(self, float(lat.min()), float(lon.min()), float(lat.max()), float(lon.max()), pad)
         except Exception as ex:
-            import pools
-            import revisit
-            if isinstance(ex, (pools.Abandoned, revisit.StaleMiss)):    # (the build's own control flow: not a fault)
-                raise
-            # (graded on the first stage alone, never kept (a fault: built again on a later visit), logged at ERROR with
-            # its traceback once per exception type (a bounded set, whatever the messages): a block whose pins threw
-            # failed whole, and an anchor's first block with it, asked again every 6 s for ever; the server's own
-            # process's missing state, a player's log 2026-11-26. Everything is caught, programming errors too: the
-            # player gets a world whichever bug it is; tests see the ERROR line (assertNoLogs))
-            revisit.fault()
-            sig = type(ex).__name__
-            with _PIN_FAILED_LOCK:
-                first = sig not in _PIN_FAILED
-                _PIN_FAILED.add(sig)
-            if first:
-                log.error("road profile pins failed (%s: %s): graded without them, not kept", sig, ex, exc_info=True)
-            return None
+            return _pin_fault(ex)
         t1 = time.perf_counter()
         PIN_STATS["calls"] += 1
         PIN_STATS["pins_s"] += t1 - t0      # (the chains' solves it asked included)
         if not pins:
             return None
-        fast.require(562 if roadshape.ROBUST_PROFILE else roadshape.PIN_KERNEL, "profile_pin_field")
+        require_pin_field(562 if roadshape.ROBUST_PROFILE else roadshape.PIN_KERNEL)
         qxy, qoff = [], [0]
         for p in pins:
             x, y, _ = self.frame.geodetic_to_enu(p[0], p[1], 0.0)
@@ -7731,17 +7746,21 @@ class _Planner:
         kw = {}
         if any(len(p) > 7 for p in pins):
             # (690, tq252 R2: a dig pin's own taper per knot (roadsys.dig_taper); the others the plans' (the same bits))
-            fast.require(PIN_TAPER_KERNEL, "profile_pin_field(qtaper=)")
             kw["qtaper"] = np.ascontiguousarray(np.concatenate(
                 [np.asarray(p[7], np.float64) if len(p) > 7 else np.full(len(p[0]), PIN_TAPER_M) for p in pins]))
-        got = fast._ef.profile_pin_field(
-            np.ascontiguousarray(np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)),
-            np.ascontiguousarray(z, np.float64), np.ascontiguousarray(np.concatenate(qxy)), qoff,
-            np.ascontiguousarray(np.concatenate([p[2] for p in pins]), np.float64),
-            np.ascontiguousarray(np.concatenate([p[3] for p in pins]), np.float64),
-            np.ascontiguousarray(np.concatenate([p[5] for p in pins]), np.float64),
-            np.ascontiguousarray(np.concatenate([p[6] for p in pins]), np.float64), [float(p[4]) for p in pins],
-            [PIN_TAPER_M, *PIN_GATE_M] + ([ROAD_LIFT - lift] if roadshape.ROBUST_PROFILE else []), **kw)
+        # (tq259, Codex r259 P2: the native call inside the same fallback as the provider: its ValueError (a caller's
+        # configuration, or a module whose semantics differ under the same number) is a fault, graded without pins)
+        try:
+            got = fast._ef.profile_pin_field(
+                np.ascontiguousarray(np.stack([np.asarray(e, np.float64), np.asarray(n, np.float64)], axis=1)),
+                np.ascontiguousarray(z, np.float64), np.ascontiguousarray(np.concatenate(qxy)), qoff,
+                np.ascontiguousarray(np.concatenate([p[2] for p in pins]), np.float64),
+                np.ascontiguousarray(np.concatenate([p[3] for p in pins]), np.float64),
+                np.ascontiguousarray(np.concatenate([p[5] for p in pins]), np.float64),
+                np.ascontiguousarray(np.concatenate([p[6] for p in pins]), np.float64), [float(p[4]) for p in pins],
+                [PIN_TAPER_M, *PIN_GATE_M] + ([ROAD_LIFT - lift] if roadshape.ROBUST_PROFILE else []), **kw)
+        except Exception as ex:
+            return _pin_fault(ex)
         PIN_STATS["field_s"] += time.perf_counter() - t1
         PIN_STATS["pinned"] += 1
         return np.asarray(got, np.float64)

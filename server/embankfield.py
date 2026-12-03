@@ -85,6 +85,7 @@ class Field:
     def apply(self, la, lo, z):
         import fast
         import mapcells
+        import roadsys
         la = np.asarray(la, np.float64)
         lo = np.asarray(lo, np.float64)
         z = np.asarray(z, np.float64)
@@ -120,7 +121,7 @@ class Field:
                 # a non-finite lift is a missing knot there, its two segments out. The embankment's own detector
                 # (embank_lift: an unmeasurable DEM sample is no lift; embank_along bridges short gaps) is upstream of
                 # the field's missing-knot rule, which starts at the published lift)
-                if not (math.isfinite(float(half)) and float(half) >= 0.0):
+                if not roadsys.half_ok(half):
                     continue
                 qe, qn, _u = fr.geodetic_to_enu(lla, llo, 0.0)
                 qxy.append(np.column_stack((np.asarray(qe, np.float64), np.asarray(qn, np.float64))))
@@ -132,7 +133,8 @@ class Field:
             q = np.ascontiguousarray(np.concatenate(qxy))
             d = np.ascontiguousarray(np.concatenate(dz), np.float64)
             one = np.ones(len(d))
-            fast.require(EMBANK_KERNEL, "profile_pin_field")
+            import grading          # (tq259, Codex r259 P2: every caller requires the field's missing-knot semantics)
+            grading.require_pin_field(EMBANK_KERNEL)
             got = np.asarray(fast._ef.profile_pin_field(pxy, np.ascontiguousarray(fz[idx]), q, qoff, d,
                                                         np.ascontiguousarray(np.zeros(len(d))), one, one, halves,
                                                         [EMBANK_TAPER_M, 1e9, 2e9]), np.float64)
