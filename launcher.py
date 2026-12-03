@@ -766,55 +766,11 @@ def game_install_dir():
             return windows_game_dir()
         except Exception:
             return None
-    found = None
     for lib in install._steam_roots():
         d = os.path.join(lib, "steamapps", "common", "BeamNG.drive")
-        if gameinstall.valid_root(d, False) or gameinstall.valid_root(d, True):
-            return d                    # (a library with the game itself first: a leftover shaders/ does not win)
-        if found is None and os.path.isdir(os.path.join(d, "shaders")):
-            found = d
-    return found
-
-
-def proton_game_dir():
-    """The copy Steam starts by app id under Proton, or None: the Windows build named by the game's appmanifest
-    (its installdir under steamapps/common), only when exactly one Steam library of every Steam found (desktop,
-    Flatpak, Snap) holds that manifest. Two manifests (two Steam installs with the game, a stale one in another
-    library), a manifest without an installdir, or not the Windows build there: nothing is patched - which Steam
-    starts the game, and from where, is not guessed (Codex r249a, r249b, r249c). The manifest is read bounded and
-    only as a regular file (never a FIFO: skypatch._read_regular); only a missing one is "not in this library": one
-    that cannot be read (permissions, a folder in the way) or fills the bound (cut short) is not guessed either
-    (Codex r259-skypatch #6)."""
-    import re
-    import gameinstall
-    import install
-    import skypatch
-    found = []
-    for lib in install._steam_roots():
-        try:
-            got = skypatch._read_regular(os.path.join(lib, "steamapps", f"appmanifest_{APP_ID}.acf"), 1 << 16)
-        except FileNotFoundError:
-            continue
-        except OSError:
-            return None
-        if got is None or len(got[0]) >= 1 << 16:
-            return None                         # (not a file, or cut short where the manifest is: not guessed)
-        m = re.search(rb'"installdir"[ \t]+"([^"\\/\r\n]{1,200})"', got[0])
-        found.append(os.path.join(lib, "steamapps", "common", m.group(1).decode("utf-8", "replace")) if m else None)
-    if len(found) != 1 or found[0] is None:
-        return None
-    return found[0] if gameinstall.valid_root(found[0], True) else None
-
-
-def sky_game_dir(launch, build=None):
-    """The copy skypatch patches: the one this start resolved (resolve_launch); under Proton (started through Steam
-    by app id, launch.install unset) the copy Steam starts (proton_game_dir: never a saved native copy or another
-    library: Codex r249b), else game_install_dir()."""
-    if launch is not None and launch.install:
-        return launch.install.root
-    if build == "proton":
-        return proton_game_dir()
-    return game_install_dir()
+        if os.path.isdir(os.path.join(d, "shaders")):
+            return d
+    return None
 
 
 def linux_game_exe():
@@ -1532,9 +1488,8 @@ def steam_launch_options(roots=None):
     for root in roots if roots is not None else install._steam_roots():
         for name in (os.path.join("config", "config.vdf"), "registry.vdf"):
             try:
-                # (dev's read, bounded: a regular file under install.VDF_MAX, never a FIFO; anything else is skipped
-                # like an unreadable file. tq262 r12: the lookup itself is dev's, Codex r262b)
-                tree = _vdf(install.read_text(os.path.join(root, name), install.VDF_MAX))
+                with open(os.path.join(root, name), encoding="utf-8", errors="replace") as f:
+                    tree = _vdf(f.read())
             except OSError:
                 continue
             seen = True
@@ -1575,40 +1530,6 @@ def split_launch_options(line):
         else:
             wrapper.append(t)
     return env, wrapper, post.split()
-
-
-# The game's compiled-shader cache (tq262, Codex d262). BeamNG seemed to key temp/shaders/shaders.vk.db by shader path,
-# stage and macros, not by the shader's text (tq260 game test: native Vulkan, 0.40.6, one PC; an edited include and an
-# edited top-level file both kept the old SPIR-V), so after the sky patch it kept serving the old build. In that test
-# -noLoadShaderCache made the game skip loading that cache for one start (it compiled the shaders it used and wrote its
-# cache again; about 3 s longer). Every native Linux game argv this launcher builds for its own spawn (start_game's and
-# direct_start's, both through native_game_argv) has it right after the game's program. The launcher never opens,
-# lists, writes, renames or deletes anything in temp/shaders, and says nothing about the cache: only that it passed the
-# flag. Steam, Proton, Flatpak/snap, Windows and a game already running get nothing from the launcher.
-SHADER_CACHE_FLAG = "-noLoadShaderCache"
-
-
-def native_game_argv(prefix, exe, options):
-    """The argv of a native Linux game the launcher spawns: prefix (a wrapper command, the Steam runtime), the game's
-    program, -noLoadShaderCache, then options (already merged: ours, BNGE_GAME_ARGS, Steam's launch options) exactly
-    as given. Nothing is looked at, removed or reordered: a player's own copy of the flag stays where it was (the game
-    then sees it twice; it is a bare switch in the game's program beside -nosteam, so a second copy should be the same
-    switch: not tested in game). First after the program, so no option before it can take it as a value."""
-    return [*prefix, exe, SHADER_CACHE_FLAG, *options]
-
-
-def _spawn_native_game(argv, **kw):
-    """subprocess.Popen of a native_game_argv argv, the process marked as started with the flag (started_with_shader_flag;
-    the run's Sky rows)."""
-    proc = subprocess.Popen(argv, **kw)
-    proc.bnge_shader_flag = True
-    return proc
-
-
-def started_with_shader_flag(proc):
-    """The game process start_game returned was spawned here with -noLoadShaderCache (False: through Steam, a Windows
-    start, no process)."""
-    return proc is not None and getattr(proc, "bnge_shader_flag", False) is True
 
 
 def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({}, [], []), meanwhile=None,
@@ -1692,13 +1613,12 @@ def start_game(use_gcpatch, build="native", gfx="", user_dir=None, steam_args=({
             # 2026-10-26 — without it the game made a second "current" in it, without the mod). A player's own
             # folder without the version naming goes as it is.
             game_user = gameinstall.user_base(user_dir)      # (one rule for the game and BeamMP: bmplaunch.start)
-            argv = native_game_argv(([*wrapper] if wrapper else []) +
-                                    ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
-                                    exe, (["-userpath", game_user] if game_user else []) + extra + list(steam_opts))
-            # (an OSError here - a wrapper or the runtime missing - stops the start with its own error, as on dev:
-            # never Steam's app id after the chosen copy was patched; Codex r262b #5)
-            proc = _spawn_native_game(argv, cwd=os.path.dirname(os.path.dirname(exe)), env=env,
-                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+            proc = subprocess.Popen(([*wrapper] if wrapper else []) +
+                                    ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []) +
+                                    [exe] + (["-userpath", game_user] if game_user else []) + extra +
+                                    list(steam_opts),
+                                    cwd=os.path.dirname(os.path.dirname(exe)), env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
             if meanwhile:
                 meanwhile()
             t0 = time.time()
@@ -1757,15 +1677,14 @@ def direct_start(launch, use_gcpatch=False, game_args=(), user_dir=None, steam_a
         # (the Steam Linux Runtime of a Steam library's copy, when there: the game's UI needs its libraries on SteamOS;
         # it is files, not the Steam client)
         runtime = steam_runtime(exe)
-        cmd = native_game_argv(list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []),
-                               exe, gameinstall.direct_args(launch.user_base,
-                                                            list(game_args or []) + list(steam_opts or [])))
+        cmd = list(wrapper or []) + ([runtime, "--verb=waitforexitandrun", "--"] if runtime else []) + [exe] + \
+            gameinstall.direct_args(launch.user_base, list(game_args or []) + list(steam_opts or []))
         kw = {"cwd": os.path.dirname(os.path.dirname(exe)), "env": env, "stdout": subprocess.DEVNULL,
               "stderr": subprocess.DEVNULL, "start_new_session": True}
         if lib:
             row("Game", "with the grass patch")
     try:
-        proc = subprocess.Popen(cmd, **kw) if IS_WIN else _spawn_native_game(cmd, **kw)
+        proc = subprocess.Popen(cmd, **kw)
     except OSError as e:
         problem(f"BeamNG.drive could not be started without Steam: {exe} ({e})",
                 "Check that the folder is the game's, or start through Steam with --launch steam.")
@@ -1836,16 +1755,6 @@ def watch_game_log(user_dir, since):
                 return
 
     threading.Thread(target=run, name="watch-game-log", daemon=True).start()
-
-
-def shader_cache_hint(sky, who):
-    """The static 'Shader cache' row of a start the launcher did not pass -noLoadShaderCache to (skypatch.cache_hint),
-    when a game shader file may be patched (sky: skypatch.apply's result; None: not looked at, --keep-mod). 'failed'
-    too: it can come after a game file was written (the camera volume patched, the sky's colour file not; own pass F);
-    'skipped' removed our flag and wrote nothing."""
-    if sky in ("patched", "current", "failed"):
-        import skypatch
-        row("Shader cache", skypatch.cache_hint(who))
 
 
 # The engine patches' status files (tools/gcpatch: Linux; enginepatch.py / enginepatch_terfast.py: Windows), one line
@@ -2154,7 +2063,8 @@ def steam_compat_tool():
     import re
     for root in install._steam_roots():
         try:
-            text = install.read_text(os.path.join(root, "config", "config.vdf"), install.VDF_MAX)
+            with open(os.path.join(root, "config", "config.vdf"), encoding="utf-8", errors="replace") as f:
+                text = f.read()
         except OSError:
             continue
         m = re.search(r'"CompatToolMapping"\s*\{(.*?)\n\t{4}\}', text, re.S)
@@ -2868,26 +2778,21 @@ def run(args):
     else:
         user_dir = user_folder()
     tool = steam_compat_tool() if not IS_WIN and not args.user_dir else None
-    # Steam's launch options line, read ONCE for this start: the profile's -userpath below and the direct start's
-    # words (steam_args) come from the same line (own pass F, Codex d262 5: two reads could straddle a save by Steam).
-    # Which line: dev's rule, unchanged by tq262 (steam_launch_options: the first non-empty one); which Steam client
-    # the player uses is not known (PRE-EXISTING, Codex r262b: the cost of keeping the lookup out of the flag change)
-    want_profile = not args.user_dir and build != "proton"
-    options_line = steam_launch_options() if want_profile or not IS_WIN else None
-    if want_profile:
+    if not args.user_dir and build != "proton":
         # the player's own -userpath in Steam's launch options: the game uses that folder whatever we pass, so the
         # mod and the world's files go there too (GitHub #770; Discord 2026-11-05: "the fix was removing the custom
         # launch option from steam")
-        own = steam_user_path(options_line)
+        own = steam_user_path(steam_launch_options())
         if own and not apppaths.same_dir(own, user_dir):
             row("Game folder", f"{own}  (your Steam launch options' -userpath)")
             user_dir = own
     steam_args = ({}, [], [])
     if not IS_WIN:
-        if options_line:
-            steam_args = split_launch_options(options_line)
+        line = steam_launch_options()
+        if line:
+            steam_args = split_launch_options(line)
             if any(steam_args):
-                row("Steam options", options_line)
+                row("Steam options", line)
         gpu_env, gpu_note = gpu_plan(args.gpu, environ=dict(os.environ, **steam_args[0]))
         if gpu_env:
             os.environ.update(gpu_env)      # the server inherits them too (its own GPU work: earthfast's compute)
@@ -2909,7 +2814,6 @@ def run(args):
     if not running:
         install.clear_reload_files(user_dir)
     reload_game = False
-    sky = None                          # (skypatch.apply's result; None: not looked at)
     if not args.keep_mod:
         status = install.install_mod(user_dir, True, dry_run=False, quiet=True, game_running=running)
         # the game read its mod list without this copy: its Lua is reloaded once the server runs (install.py)
@@ -2919,20 +2823,11 @@ def run(args):
         # the sky's haze from above the atmosphere (the 3D map from orbit; skypatch.py): from the game's own shader
         try:
             import skypatch
-            gdir = sky_game_dir(launch, build)      # (the copy this start runs: Codex r249a, r249b)
-            sky = skypatch.apply(gdir, os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
-                                 os.path.join(apppaths.data_dir(), "skypatch"))
+            sky = skypatch.apply(game_install_dir(), os.path.join(user_dir, "mods", "unpacked", install.MOD_NAME),
+                                 os.path.join(apppaths.data_dir(), "skypatch"), user_dir)
             if sky == "patched":
-                row("Sky", "sky shader files patched (two lines of the game's sky shader; original kept)")
-            # the game's compiled-shader cache is never opened, listed, moved or deleted by the launcher (tq262, Codex
-            # d262): its own native Linux spawns pass -noLoadShaderCache (start_game, direct_start), every other start
-            # gets the static 'Shader cache' row (shader_cache_hint) after the start below
-            if build == "proton" and gdir is None:
-                row("Sky", "not patched: the game's Steam copy could not be told apart (its app manifest in none or "
-                           "in more than one Steam library)")
-            # diagnostics for reports (a log line only, nothing sent): the game's build, its renderer, the patch
-            row("Sky shader", f"{sky}; game {skypatch.game_build(gdir) or '?'}; "
-                              f"graphics API {skypatch.graphics_api(user_dir, getattr(args, 'gfx', ''))}")
+                row("Sky", "the view from orbit fixed (two lines of the game's sky shader; original kept; the game "
+                           "builds its shaders again once)")
         except Exception as e:      # (never in the way of a start)
             row("Sky", f"not patched ({type(e).__name__}: {e})")
     extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra
@@ -3004,7 +2899,6 @@ def run(args):
                                "%LOCALAPPDATA% (BeamNG.Earth downloads it again)")
             beammp = None
         if args.no_game:
-            shader_cache_hint(sky, "you start BeamNG.drive yourself")
             say()
             say("Start BeamNG.drive and pick 'BeamNG.Earth' in Freeroam. Ctrl+C stops the server.")
             server.wait()
@@ -3022,7 +2916,6 @@ def run(args):
                 row("Game", "already running: reloaded its Lua so it loads the mod")
             else:
                 row("Game", "already running: it loads the mod on its next start")
-            shader_cache_hint(sky, "BeamNG.drive was already running")
             proc = None
         else:
             if wine:
@@ -3031,16 +2924,6 @@ def run(args):
             started_at = time.time()
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
                               meanwhile=follow_server if early else None, launch=launch)
-            if started_with_shader_flag(proc):
-                # (what the launcher did, nothing more: whether the game honoured the flag is not checked; r262 cut 3
-                # deleted the log watcher, a shared log does not prove which start wrote it)
-                row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}")
-            else:
-                # (proc None: the start went to Steam, which may or may not start the game, with its own options. A
-                # child of the launcher's without the flag (Windows) may still get the player's own copy from the
-                # options: "did not add", never "without"; Codex r262b P3)
-                shader_cache_hint(sky, "the launcher handed the start to Steam" if proc is None else
-                                  "the launcher did not add " + SHADER_CACHE_FLAG)
             if user_dir and not args.no_gcpatch:
                 try:
                     optional = optional_patches(pick_cache_dir(None, extra))

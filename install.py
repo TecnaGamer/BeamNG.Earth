@@ -18,7 +18,6 @@ Run it again at any time: it only changes what is out of date.
 """
 
 import argparse
-import errno
 import glob
 import hashlib
 import json
@@ -87,21 +86,6 @@ def homes():
     return uniq
 
 
-VDF_MAX = 16 << 20          # a Steam config file over this is not read (they are KB to a few MB)
-LIBS_MAX = 1 << 20          # libraryfolders.vdf (a few KB)
-
-
-def read_text(path, limit):
-    """The text of the regular file at path (utf-8, bad bytes replaced, newlines as \\n like a text-mode open), or
-    OSError: anything but a regular file (a FIFO or a device: opened O_NONBLOCK, then fstat, so it never waits:
-    skypatch._read_regular) or a file over limit bytes (never read without a bound; never cut short)."""
-    import skypatch
-    got = skypatch._read_regular(path, limit + 1)
-    if got is None or len(got[0]) > limit:
-        raise OSError(errno.EINVAL if got is None else errno.EFBIG, "not a regular file under the size limit", path)
-    return got[0].decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
-
-
 def _steam_roots():
     roots = []
     for home in homes():
@@ -119,7 +103,8 @@ def _steam_roots():
         libs.append(r)
         vdf = os.path.join(r, "steamapps", "libraryfolders.vdf")
         try:
-            libs += re.findall(r'"path"\s+"([^"]+)"', read_text(vdf, LIBS_MAX))
+            with open(vdf, encoding="utf-8", errors="replace") as f:
+                libs += re.findall(r'"path"\s+"([^"]+)"', f.read())
         except OSError:
             pass
     out, seen = [], set()
@@ -244,14 +229,6 @@ def choose_user_dir(args):
 GENERATED = ("lua/ge/extensions/beamngEarth/skypatch_flag.lua",)
 
 
-def _generated_tmp(rel):
-    """A temporary file of a GENERATED file's atomic write (skypatch._write: <name>.<random>.bnge-tmp) a hard kill
-    left behind: not a change of the mod (Codex r249b)."""
-    if not rel.endswith(".bnge-tmp"):
-        return False
-    return any(rel.startswith(g + ".") and "/" not in rel[len(g):] for g in GENERATED)
-
-
 def tree_hash(path, skip=()):
     h = hashlib.sha256()
     for dirpath, dirnames, filenames in os.walk(path):
@@ -259,34 +236,12 @@ def tree_hash(path, skip=()):
         for name in sorted(filenames):
             full = os.path.join(dirpath, name)
             rel = os.path.relpath(full, path).replace(os.sep, "/")
-            if rel in GENERATED or rel in skip or _generated_tmp(rel):
+            if rel in GENERATED or rel in skip:
                 continue
             h.update(rel.encode())
-            d = _file_digest(full)
-            h.update(d if d is not None else b"\0not a regular file")     # (a change of the mod: installed again)
+            with open(full, "rb") as f:
+                h.update(hashlib.sha256(f.read()).digest())
     return h.hexdigest()
-
-
-def _file_digest(path):
-    """sha256 of the regular file at path, read in 1 MiB pieces (never whole into memory), or None for anything else:
-    a FIFO or a device is never waited on (opened O_NONBLOCK, then fstat; Windows has no FIFOs in the file system,
-    a stat first). OSError raised."""
-    import stat
-    if os.name == "nt" and not stat.S_ISREG(os.stat(path).st_mode):
-        return None
-    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
-                 | getattr(os, "O_CLOEXEC", 0))
-    try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
-            return None
-        h = hashlib.sha256()
-        while True:
-            b = os.read(fd, 1 << 20)
-            if not b:
-                return h.digest()
-            h.update(b)
-    finally:
-        os.close(fd)
 
 
 def ensure_mod_active(user_dir):

@@ -557,27 +557,6 @@ and remembered; `default` goes back. Move the old cache folder there first to ke
 deleted in the background while you play (no long wait for the many small files). The in-game **Clear cache** button
 keeps the area around you.
 
-**Sky shader cache (cars or the ground black from orbit, the 3D map):** the game may still be using an old compiled
-copy of the sky shader the app patches (in one test, Vulkan on Linux, its cache kept the old copy after the shader's
-text changed). When the app starts the native Linux game itself, it adds `-noLoadShaderCache`. In that one test
-(one PC, Vulkan, a stock map) the game then skipped loading its shader cache for that start and compiled the shaders
-it used from their text; loading took about 3 s longer. This should help in some cases, but it is not confirmed to
-fix black objects: other maps, the Steam Deck and other drivers may differ, starts through Steam, the Windows build
-under Proton and Windows are untested, and a later start through Steam may still use an old copy. When the app adds
-the option, its "Shader cache" line at start says only that ("the launcher passed -noLoadShaderCache"); it does not
-check whether the game used it. On starts where the app did not add it (through Steam, a game already running,
-`--no-game`, Windows and Proton) the line says the cache's freshness is unknown, and only when the app's sky patch
-ran: there is no such line with `--keep-mod`, when the game's sky shader was missing or not one the app knows, or
-when the patch step crashed. If objects are black: close BeamNG.drive, then in the `temp/shaders` folder of the user
-folder the game really uses (its `beamng.log` names it on the "user path" line) delete `shaders.db`,
-`shaders.d3d12.db`, `pipelinecache.d3d12.db`, `shaders.vk.db` and `pipelinecache.vk.db`. That is where the game keeps
-them by default; a game set to keep its shader cache elsewhere has them there instead. The next start may take longer
-while the game builds its shaders again. (Adding `-noLoadShaderCache` to the game's Steam launch options is
-untested; note that the app passes your Steam launch options on to the native Linux game it starts itself, so the
-game then gets the option twice, and whether it minds is unknown. Every start with it may load slower.) The
-shader-cache feature never touches `temp/shaders` itself (the app still writes its mod, settings and its own
-temporary files in the user folder as before).
-
 **BeamNG.drive installed somewhere else** (not in a Steam library the app finds, e.g. another launcher): the app also
 looks where BeamNG itself records its folder and, on Windows, in the Epic Games Launcher's list of installed games.
 Not found anywhere: the app asks where it is the first time (Enter opens your system's folder window, or type or paste
