@@ -899,23 +899,40 @@ class ExitsAndIntent(unittest.TestCase):
 
     # --- P3: submissions to a shut pool -------------------------------------------------------------------------
     def test_restore_submission_failure_falls_through_to_builds(self):
-        h = self.h = Harness(self)
-        s = h.s
-        tiles = [ff.Tile(1, i, 0) for i in range(3)]
-        conn = h.connect(queue=tiles)
-        h.auto.add("build")
-        s.restore_pool.shutdown(wait=True)
+        """The restore refused (a shut pool): its slots go to the ordinary build, whose record is published. Both
+        schedules of the build: still running when Server.tile returns (the pool's thread), or done before it returns
+        (inline: Python 3.14's wrap_future then hands back a future already done, its _tile_done only scheduled)."""
+        for build in ("thread", "inline"):
+            with self.subTest(build=build):
+                if self.h is not None:
+                    self.h.close()
+                h = self.h = Harness(self)
+                s = h.s
+                tiles = [ff.Tile(1, i, 0) for i in range(3)]
+                conn = h.connect(queue=tiles)
+                h.auto.add("build")
+                s.restore_pool.shutdown(wait=True)
+                if build == "inline":
+                    real, s.tile_pool = s.tile_pool, SimpleNamespace(submit=lambda fn, *a, **k: fn(*a, **k))
+                    real.shutdown(wait=True)
+                    s.tile_pool.shutdown = lambda wait=True: None
 
-        async def run():
-            s.loop = asyncio.get_running_loop()
-            with self.assertLogs(earthd.log, "WARNING") as logs:
-                s.maybe_restore(conn, h.anchor)         # (no raise into Connection._stream)
-            self.assertIn("far restore not started", logs.output[0])
-            self.assertEqual((s.far_owner, s.restoring, s.restore_tried, s.tile_inflight), ({}, set(), set(), {}))
-            info = await asyncio.wait_for(s.tile(h.anchor, tiles[0]), WAIT_S)     # the ordinary build goes on
-            self.assertIs(s.tiles[s.far_ck(1, tiles[0].key)], info)
-        asyncio.run(run())
-        self.assertEqual(h.violations, [])
+                async def run():
+                    s.loop = asyncio.get_running_loop()
+                    with self.assertLogs(earthd.log, "WARNING") as logs:
+                        s.maybe_restore(conn, h.anchor)         # (no raise into Connection._stream)
+                    self.assertIn("far restore not started", logs.output[0])
+                    self.assertEqual((s.far_owner, s.restoring, s.restore_tried, s.tile_inflight),
+                                     ({}, set(), set(), {}))
+                    info = await asyncio.wait_for(s.tile(h.anchor, tiles[0]), WAIT_S)     # the ordinary build goes on
+                    # (one loop turn: a future already done when Server.tile returned it is awaited without yielding,
+                    # and its publication (_tile_done, a done callback) runs on the next turn; production's readers
+                    # take a done future whose record is not cached yet as not sent: test_collect_sends_only_...)
+                    await asyncio.sleep(0)
+                    self.assertEqual(s.far_owner, {})
+                    self.assertIs(s.tiles[s.far_ck(1, tiles[0].key)], info)
+                asyncio.run(run())
+                self.assertEqual(h.violations, [])
 
     def test_renewal_submission_failure_releases_its_lease(self):
         h = self.harness()
