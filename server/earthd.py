@@ -8319,7 +8319,10 @@ class Server:
         # the next build can write other bytes there (a re-render, a region finished meanwhile, restore choosing
         # another size from the cache, a renewal rebuild at another size: Codex r259p S2, the revision-zero case).
         # (anchor-scoped names: prune drops the anchor's tex_rev entries with it)
-        self.tex_rev[ck] = info.rev + 1
+        # Never backwards (Codex r259u S2): a palette-only record (material None) keeps rev 0, so rev + 1 alone moved
+        # a slot whose textured r1 was evicted (next 2) back to 1, and its next textured build reused r1's path. (the
+        # ONLY writer of tex_rev; readers: _make_tile's names, prune deletes the anchor's entries whole)
+        self.tex_rev[ck] = max(self.tex_rev.get(ck, 0), info.rev + 1)
         # through the rate-limited queue: the mod loaded most of these files once (P9)
         files = self.tile_files(self.tile_name(*ck), info.texture if info.rev else None, info.rev)
         if info.shape is not None and not info.shape.startswith("slot_"):   # pooled files stay (re-used)

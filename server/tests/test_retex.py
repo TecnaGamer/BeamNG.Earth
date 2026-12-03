@@ -929,6 +929,36 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual([n for n in seen if os.path.exists(os.path.join(s.out_dir, n))], [])
         self.assertEqual(self.starts, [])
 
+    def test_s2_r16_palette_interlude_never_moves_the_revision_back(self):
+        """Codex r259u S2 (invariant: the texture revision of a slot never goes backwards and every textured build's
+        name is new). A palette-only record (an offline build: material None, rev 0) evicted between textured ones
+        set tex_rev to rev + 1 = 1 below a textured r1's next 2, and the next textured build reused r1's path with
+        other bytes. Every order of textured (T), re-rendered (R: a live retexture, rev + 1 with tex_rev untouched)
+        and palette (P) records, each evicted: tex_rev never drops and no textured name repeats."""
+        import itertools
+        s = self.s
+        for n, order in enumerate(itertools.product("TRP", repeat=4)):
+            ck = (1, f"0_{n}_9")
+            s.tex_rev.pop(ck, None)
+            seen, last = [], 0
+            for kind in order:
+                if kind == "P":
+                    s.tiles[ck] = earthd.TileInfo([0, 0, 0], 0.0, None, 0.0, None, 0, 0.0)   # (rev 0, no material)
+                else:
+                    rev = s.tex_rev.get(ck, 0)
+                    name = s.texture_name(*ck, rev)
+                    info = earthd.TileInfo([0, 0, 0], 0.0, None, 0.0, None, 0, 0.0, s.matslots.take(ck), name, rev=rev)
+                    seen.append(name)
+                    if kind == "R":                 # (re-rendered once in place: the next revision's name)
+                        info = replace(info, texture=s.texture_name(*ck, rev + 1), rev=rev + 1)
+                        seen.append(info.texture)
+                    s.tiles[ck] = info
+                s._evict_tile(ck)
+                self.assertGreaterEqual(s.tex_rev.get(ck, 0), last, (order, kind))
+                last = s.tex_rev.get(ck, 0)
+            self.assertEqual(len(seen), len(set(seen)), (order, seen))
+        self.assertEqual(self.starts, [])           # (bookkeeping only: no render started)
+
     def test_s3_deshadow_cache_hit_reports_once(self):
         """A region queued while its parameters are on disk (built in an earlier session): the worker's cache-hit load
         reports it to its listeners once, as a computed region; a texture rendered while it was queued waited in
