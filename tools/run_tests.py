@@ -3,11 +3,18 @@
 
   python3 tools/run_tests.py                     every server/tests/test_*.py
   python3 tools/run_tests.py test_roads test_dem  just these modules
+  python3 tools/run_tests.py --changed server/roads.py server/grade3d/laws.py [test_x ...]
+                                                 the modules a change to these files can affect, and any named
+
+  --changed F..  the files a change touches (repository paths: what `git diff --name-only <default branch>...` lists,
+                 or the work tools' git_diff): the test modules whose imports reach one of them (affected()), with the
+                 modules named. A pull request runs these and drivability, not the whole suite (CLAUDE.md, #396)
 
   --par N        modules at a time (default 6)
   --timeout S    a module still running after S seconds is killed with its child processes (default 1500);
                  shortly before, faulthandler prints every thread's stack (where it hangs)
   --logs DIR     one live log per module (pytest -v): tail -f DIR/<module>.log (default build/test-logs)
+  --slow         also the tests too slow to run unasked (bnge_timeouts.SLOW: BNGE_SLOW=1); the whole suite on main asks
 
 Every module runs under pytest, unittest TestCases and plain test functions alike, with server/tests/conftest.py's
 guards (BNGE_GPU=0, no browser, the per-test time limits of bnge_timeouts.py). (The modules written for pytest alone,
@@ -41,6 +48,111 @@ SLOW_S = 5.0            # a passing test this slow gets its own line
 STATUS_S = 30.0
 # the worker's own lines (_Report), each on a line of its own whatever the test printed before it
 MARK = re.compile(r"^BNGE-TEST (start|ok|FAIL|ERROR|skipped|xfail|xpass) (.*)$")
+SERVER = os.path.join(REPO_ROOT, "server")
+ROOTS = (SERVER, TESTS, HERE)   # where a top-level import is found, in this order (the tests put server/ first)
+NATIVE = ("native/", "server/fast.py")      # a change to the native sources is one to fast, the module that loads them
+
+
+def _module_files():
+    """{module name: file} of the server's own Python modules: each root's files, server/'s packages (grade3d, ix ...)
+    as "pkg" and "pkg.sub"."""
+    out = {}
+    for root in reversed(ROOTS):        # (the first root wins a name)
+        for f in glob.glob(os.path.join(root, "*.py")):
+            out[os.path.basename(f)[:-3]] = f
+    for init in glob.glob(os.path.join(SERVER, "*", "__init__.py")):
+        pkg = os.path.dirname(init)
+        name = os.path.basename(pkg)
+        out[name] = init
+        for f in glob.glob(os.path.join(pkg, "*.py")):
+            if not f.endswith("__init__.py"):
+                out[name + "." + os.path.basename(f)[:-3]] = f
+    return out
+
+
+def _imports(path, files):
+    """The files of the server's own modules that the file at path imports, at any depth of its code (the tests import
+    much inside their functions): import a.b and from a import b, from . import x in a package."""
+    import ast
+    try:
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read(), path)
+    except (OSError, SyntaxError, ValueError):
+        return set()
+    here = os.path.dirname(path)
+    pkg = os.path.basename(here) if os.path.exists(os.path.join(here, "__init__.py")) else None
+    names = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                parts = a.name.split(".")
+                names.update(".".join(parts[:i]) for i in range(1, len(parts) + 1))
+        elif isinstance(node, ast.ImportFrom):
+            base = node.module or ""
+            if node.level and pkg:
+                base = pkg + ("." + base if base else "")
+            if base:
+                names.add(base)
+            names.update((base + "." if base else "") + a.name for a in node.names)
+    return {files[n] for n in names if n in files}
+
+
+def affected(changed):
+    """The test modules (names) a change to the files changed (repository paths) can affect: each test module that
+    imports a changed file, itself or through the tests' own helpers (server/tests' other modules, tools/: part of the
+    test); a changed test module itself; and, for a changed file that is not Python (a fixture, a golden), each test
+    module whose code or helpers name the file. Not followed through the server's own modules: they import one another
+    round (grading, roads, ...), so every module would reach every file; what one server module does through another is
+    drivability's to measure. A change to the native sources is one to fast.py; to the runner, conftest.py or a helper
+    of conftest.py's (bnge_timeouts: its hooks run under every module), one to every module."""
+    files = _module_files()
+
+    def norm(q):
+        return os.path.normcase(os.path.abspath(q))
+    helpers = (norm(TESTS) + os.sep, norm(HERE) + os.sep)
+    want, names = set(), set()
+    for c in changed:
+        c = c.replace(os.sep, "/")
+        if c.startswith(NATIVE[0]):
+            c = NATIVE[1]
+        if c.endswith(".py"):
+            want.add(norm(os.path.join(REPO_ROOT, c)))
+        else:
+            names.add(os.path.basename(c))
+    mods = sorted(glob.glob(os.path.join(TESTS, "test_*.py")))
+    deps, texts = {}, {}
+
+    def reach(f):
+        """f, the files it imports, and theirs through the tests' helpers only."""
+        seen, todo = set(), [f]
+        while todo:
+            g = todo.pop()
+            if g in seen:
+                continue
+            seen.add(g)
+            if g == f or g.startswith(helpers):
+                if g not in deps:
+                    deps[g] = {norm(h) for h in _imports(g, files)}
+                todo.extend(deps[g] - seen)
+        return seen
+
+    def names_one(g):
+        if g not in texts:
+            try:
+                with open(g, encoding="utf-8") as fh:
+                    texts[g] = fh.read()
+            except (OSError, ValueError):
+                texts[g] = ""
+        return any(n in texts[g] for n in names)
+    every = {g for g in reach(norm(os.path.join(TESTS, "conftest.py"))) if g.startswith(helpers)} | {norm(__file__)}
+    if want & every:
+        return [os.path.basename(m)[:-3] for m in mods]
+    out = []
+    for m in mods:
+        got = reach(norm(m))
+        if got & want or (names and any(names_one(g) for g in got if g == norm(m) or g.startswith(helpers))):
+            out.append(os.path.basename(m)[:-3])
+    return out
 
 
 class Runner:
@@ -274,9 +386,19 @@ def main():
     ap.add_argument("--par", type=int, default=6)
     ap.add_argument("--timeout", type=int, default=1500)
     ap.add_argument("--logs", default=os.path.join(BUILD, "test-logs"))
+    ap.add_argument("--changed", nargs="+", metavar="FILE", help="the files a change touches: the modules it can affect")
+    ap.add_argument("--slow", action="store_true", help="also the tests too slow to run unasked (bnge_timeouts.SLOW)")
     a = ap.parse_args()
-    mods = [m[:-3] if m.endswith(".py") else m for m in a.modules] or \
-        sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(TESTS, "test_*.py")))
+    if a.slow:
+        os.environ["BNGE_SLOW"] = "1"           # (the workers' environment)
+    named = [m[:-3] if m.endswith(".py") else m for m in a.modules]
+    if a.changed:
+        named += affected(a.changed)
+        if not named:
+            print("no test module imports or names those files")
+            return 0
+        print("%d modules: %s" % (len(set(named)), " ".join(sorted(set(named)))))
+    mods = named or sorted(os.path.basename(p)[:-3] for p in glob.glob(os.path.join(TESTS, "test_*.py")))
     os.makedirs(a.logs, exist_ok=True)
     try:
         with open(HISTORY, encoding="utf-8") as f:
@@ -287,7 +409,7 @@ def main():
     if not mods:
         ap.error("no Python test modules found")
     mods.sort(key=lambda m: -hist.get(m, {}).get("secs", DEFAULT_S))     # longest first: none ends the run alone
-    if not a.modules:           # (the whole suite: a heavy run, one at a time on the machine, #326)
+    if not named:               # (the whole suite: a heavy run, one at a time on the machine, #326)
         sys.path.append(TESTS)
         import heavylock
         heavylock.take("tools/run_tests.py, the whole suite")
