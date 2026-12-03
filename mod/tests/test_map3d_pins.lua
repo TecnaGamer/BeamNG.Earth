@@ -14,8 +14,9 @@ local m3 = require('beamngEarth/map3d')
 function ColorF(r, g, b, a) return { r = r, g = g, b = b, a = a } end
 function ColorI(r, g, b, a) return { r = r, g = g, b = b, a = a } end
 function String(s) return tostring(s) end
+local camCalls = 0
 core_camera = { getGlobalCameras = function() return { [m3.CAMERA] = { ground = 0 } } end,
-  getPosition = function() return vec3(0, 0, 500) end }
+  getPosition = function() camCalls = camCalls + 1 return vec3(0, 0, 500) end }
 local queries = 0
 be = { getSurfaceHeightBelow = function() queries = queries + 1 return 10 end }
 local calls = { cyl = 0, sph = 0, text = {} }
@@ -36,12 +37,17 @@ m3.setMarker(nil)
 status = nil
 m3._drawPins(anchor)
 T.check(calls.cyl == 0 and calls.sph == 0 and #calls.text == 0, 'no gps, no marker: nothing drawn')
+-- tq266 (Codex v266f P3): the open map with no pins fetches no camera position, frame after frame
+camCalls = 0
+for _ = 1, 30 do m3._drawPins(anchor) end
+T.check(camCalls == 0 and calls.cyl == 0, 'no pins, 30 frames: no camera fetch (' .. camCalls .. ')')
 
 -- a destination only: its pin, no numbers
 status = { lat = 40.1, lon = -105.1 }
 rev = rev + 1
 m3._drawPins(anchor)
 T.check(calls.cyl == 1 and calls.sph == 1 and #calls.text == 0, 'a destination only: one pin and no text')
+T.check(camCalls == 1, 'a pin appears: the camera fetched for its size')
 
 -- stops: a pin and a number each, in order
 reset()
@@ -98,8 +104,10 @@ do
   m3.setMarker(nil)
   status, rev = nil, rev + 1
   reset()
+  camCalls = 0
   m3._drawPins(other)
   T.check(calls.cyl == 0, 'cleared: no pins')
+  T.check(camCalls == 0, 'cleared: no camera fetch')
 end
 
 T.done()

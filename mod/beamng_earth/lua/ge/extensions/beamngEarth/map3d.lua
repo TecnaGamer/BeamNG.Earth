@@ -386,6 +386,7 @@ end
 local function drawPins(a)
   if not debugDrawer then return end
   placePins(a)
+  if pins.list[1] == nil then return end    -- (no pins: no camera fetch per frame)
   local cam = core_camera.getPosition()
   for _, p in ipairs(pins.list) do
     local base, number = p.base, p.number

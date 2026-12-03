@@ -1574,7 +1574,7 @@ end
 function M.update(anchor, player)
   if not dest then return end      -- (no destination: nothing per frame; a check's events are flushed by that check)
   step(anchor, player)
-  flushEvents()
+  if events[1] ~= nil then flushEvents() end    -- (between checks the queue is empty: one field test, no call)
 end
 
 -- The level ended: the arrows went with it (the destination and its route stay for the next level start).
