@@ -1054,6 +1054,8 @@ class TileInfo:
     frame: tuple | None = None  # a global tile's frame (lat, lon): its geometry is in that frame's world
     err_n: float | None = None  # its error along the normal (farfield.Built.lod_err: the screen-space LOD's)
     grid_faults: tuple | None = None    # grid's fault record (revisit.record; None: none): a retexture takes it (rule K)
+    # (the bulk restore's tiles, native restore_tiles.rs, have none: their grids are kept whole, but a retexture of one
+    # is not kept, rendered once more next visit: speed only)
 
 
 def warm_cell_key(frame, key, x, y, vx, vy):
@@ -7652,9 +7654,10 @@ class Server:
             if sq[2] / max(px, 1) > surfacemod.PHOTO_ROADS_MAX_TEXEL:
                 return None
             return surfacemod._square_pads(anchor.frame, *sq, self.surface)
-        except Exception as e:          # (painted without them)
+        except Exception as e:          # (painted without them: the far-tile process keeps nothing of it, rule K)
             log.debug("pads of %s: %s: %s", tile.key, type(e).__name__, e)
-            return None
+            revisitmod.fault(here=True)
+            return blockworker.PADS_SHORT
 
     def road_faces(self, anchor, tile, px, rgb):
         """The far tile's photo with the carriageways painted in (roads.ROADS_IN_GROUND, surface.paint_square: the

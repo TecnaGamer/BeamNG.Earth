@@ -5121,6 +5121,11 @@ def _far_tile(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, ma
 _geo_t = threading.local()
 
 
+# tex["pads"] when the server's pads round the square failed (earthd.Server.tile_pads): the roads painted without them,
+# the texture not kept (rule K; a string, unlike a pad list, survives the pickling as itself)
+PADS_SHORT = "short"
+
+
 def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, mask):
     import imagery as imagerymod
     import revisit
@@ -5130,6 +5135,10 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         built = _far_geometry(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout)    # (its CPU counted here)
     built.revisit_faults = revisit.record(gb)
     _geo_t.v = time.perf_counter() - tg
+    pads = tex.get("pads")
+    if isinstance(pads, str):       # (PADS_SHORT: the server's pads failed, painted without them: not kept, rule K)
+        revisit.fault(here=True)
+        pads = None
     im = _imagery(tex)
     frame = geodesy.EnuFrame(lat, lon)
     x0, y0, _, _ = tile.bbox
@@ -5168,7 +5177,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
         if surfacemod.far_photo_roads(tile.size, px):
             try:
                 paint = surfacemod.square_paint_layers(frame, *sq, px, px, _paint_surface(), _s.widths,
-                                                       pads=tex.get("pads") or ())
+                                                       pads=pads or ())
             except Exception as e:      # (no roads painted: not kept, rule K)
                 log.debug("road faces of %s: %s", tile.key, e)
                 revisit.fault(here=True)
@@ -5192,7 +5201,7 @@ def _far_tile_(aid, lat, lon, tile, zoom, q, ref_zoom, with_sink, layout, tex, m
             import surface as surfacemod
             # (the server's pads with the job; a helper's: none. The far pool's processes had no Surface, and the
             # textures made here went without their roads painted in)
-            rgb = surfacemod.paint_square(rgb, frame, *sq, _paint_surface(), _s.widths, pads=tex.get("pads") or ())
+            rgb = surfacemod.paint_square(rgb, frame, *sq, _paint_surface(), _s.widths, pads=pads or ())
         except Exception as e:      # (no roads painted: not kept, rule K)
             log.debug("road faces of %s: %s", tile.key, e)
             revisit.fault(here=True)

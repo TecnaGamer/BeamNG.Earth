@@ -119,6 +119,36 @@ class GridTest(_ServerCase):
 
 
 @mock.patch.object(gg, "ON", False)
+class PadsShortTest(unittest.TestCase):
+    """The server's pads round a far tile's square failing (Server.tile_pads): the far-tile process paints the roads
+    without them and keeps nothing of that render (its key has no pads in it)."""
+
+    def test_server_side(self):
+        import roads as roadsmod
+        import surface as surfacemod
+        stub = types.SimpleNamespace(surface=object())
+        with mock.patch.object(roadsmod, "ROADS_IN_GROUND", True), \
+                mock.patch.object(surfacemod, "PHOTO_ROADS_MAX_TEXEL", 1e12), \
+                mock.patch.object(surfacemod, "_square_pads", mock.Mock(side_effect=RuntimeError("boom"))):
+            with revisit.scope() as b:
+                got = earthd.Server.tile_pads(stub, types.SimpleNamespace(frame=None), ff.tile_of(NODE), 8)
+        self.assertEqual(got, blockworker.PADS_SHORT)
+        self.assertFalse(b.complete)
+
+    def test_worker_side(self):
+        built = types.SimpleNamespace(grid=None)
+        for pads, whole in ((blockworker.PADS_SHORT, False), (None, True)):
+            with mock.patch.object(blockworker, "_far_geometry", lambda *a: built), \
+                    mock.patch.object(blockworker, "_imagery",
+                                      lambda tex: types.SimpleNamespace(quick_all=False, render=None)), \
+                    mock.patch.object(imagery, "render_far", mock.Mock(side_effect=imagery.ImageryError("x"))):
+                with revisit.scope() as b:
+                    blockworker._far_tile_(1, 0.0, 0.0, ff.tile_of(NODE), 14, None, None, False, ff.V131,
+                                           {"px": 8, "pads": pads}, None)
+            self.assertEqual(b.complete, whole, pads)
+
+
+@mock.patch.object(gg, "ON", False)
 class SiblingTokenTest(_ServerCase):
     """A piece's texture handed to its sibling keeps the quick render's photo token, analyses off (P2-5)."""
 
@@ -259,7 +289,7 @@ LINTED = {
     "earthd.py": ("Server.write_base", "Server.write_base.prepare", "Server.write_base.detail", "Server._base_photo",
                   "Server._base_in", "Server._base_elsewhere", "Server._make_tile", "Server.render_tile",
                   "Server.finish_tile_texture", "Server.rock_faces", "Server.road_faces", "Server.write_road_mask",
-                  "Server._retexture", "Server.coarse_texture", "Server._tile_geometry"),
+                  "Server._retexture", "Server.coarse_texture", "Server._tile_geometry", "Server.tile_pads"),
     "genground.py": ("render", "render_far", "_far_square", "inputs", "_layer", "tree_floor", "cell_sun", "_cell_sun",
                      "_render_square", "_occluders"),
     "snowcover.py": ("masks",),
