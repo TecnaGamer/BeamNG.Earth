@@ -402,7 +402,8 @@ class _StateLock:
 #      reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell. Nothing called from an executor's
 #      own thread (a done callback) calls that executor (_on_manager_thread: its shutdown offloaded, no wait).
 # Other locks (_low_cv, _live_lock, SlotPool's _queue_cv and _free_cv, CpuWatch's) are leaves of their own features;
-# _L is never held while one of them is taken (SlotPool takes _L under _queue_cv, for its count alone).
+# _L is never held while one of them is taken (SlotPool takes _L under _queue_cv, for its count alone; _low_loop under
+# _low_cv, for the pool's state alone).
 _L = _StateLock()
 RUNNING, DRAINING, SHUT = "running", "draining", "shut"
 
@@ -660,6 +661,18 @@ class RespawningPool:
         if n or (self._state == SHUT and all(c.down for c in [self._cell] + self._old)):
             return n
         return 1
+
+    def _look(self):
+        """(outside _L: the pool's own watch threads, every look) A retired cell whose shutdown call could not be
+        offloaded (no thread could start: calling reset) asked again from here, a thread of ours that is no executor's
+        (_retry); without it only a shutdown(wait=True) asked again, and the executor and its processes stayed. True
+        once the pool has ended (its watch threads end)."""
+        after = []
+        with _L:
+            self._retry(after)
+            ended = self._ended()
+        _after(after)
+        return ended
 
     def _ended(self):
         """(under _L) SHUT with every executor settled: the pool's own threads (watchdog, memory) end."""
@@ -981,6 +994,12 @@ class RespawningPool:
         while True:
             with self._low_cv:
                 while not (self._low and (self.inflight < self.workers or self._low_active == 0)):
+                    if not self._low:
+                        with _L:            # (under _low_cv: its one other user, like SlotPool's _queue_cv)
+                            shut = self._state == SHUT
+                        if shut:            # (nothing waits and no job can be given any more: the thread ends; a
+                            self._low_thread = None     # later submit_low starts one, whose submit raises)
+                            return
                     self._low_cv.wait(timeout=1.0)
                 outer, fn, args, kwargs, make_args = self._low.popleft()
                 if not outer.set_running_or_notify_cancel():
@@ -1049,9 +1068,8 @@ class RespawningPool:
         more recycles the pool; its waiters and those of the rest in flight get BrokenProcessPool (they retry)."""
         while True:
             time.sleep(self.WATCH_S)
-            with _L:
-                if self._ended():
-                    return
+            if self._look():
+                return
             try:
                 self._watch_step(time.monotonic())
             except Exception as e:      # (never let the watchdog die)
@@ -1160,9 +1178,8 @@ class RespawningPool:
         import budget
         while True:
             time.sleep(budget.ROTATE_CHECK_S)
-            with _L:
-                if self._ended():
-                    return
+            if self._look():
+                return
             try:
                 self._mem_step(time.monotonic())
             except Exception as e:      # (never let the watch die)
@@ -1479,6 +1496,9 @@ class ElasticPool:
     def _reap_loop(self):
         while True:
             time.sleep(REAP_CHECK_S)
+            with _L:
+                if self._closed and self.extra is None:
+                    return              # (shut down: no burst from now on, nothing left to reap)
             try:
                 self.reap_step(time.monotonic())
             except Exception as e:      # (never let the reaper die)

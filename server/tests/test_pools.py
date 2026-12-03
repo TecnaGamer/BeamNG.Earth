@@ -456,6 +456,30 @@ class ThreadStartTest(unittest.TestCase):
         self.assertTrue(p._low_thread.is_alive())
 
 
+class ThreadEndTest(unittest.TestCase):
+    """The threads a pool starts end with it: submit_low's and an ElasticPool's reaper looped for good after the pool
+    was shut down (a thread kept for every pool made)."""
+
+    def test_the_low_and_reaper_threads_end_with_their_pool(self):
+        p = pools.RespawningPool("te-low", 1, mp_context=SPAWN)
+        self.assertEqual(p.submit_low(abs, -1).result(timeout=60), 1)
+        low = p._low_thread
+        p.shutdown()
+        low.join(10)
+        self.assertFalse(low.is_alive(), "submit_low's thread kept after shutdown")
+        self.assertIsNone(p._low_thread)
+        with self.assertRaises(RuntimeError):       # (a later one: a thread again, its caller given the error)
+            p.submit_low(abs, -2).result(timeout=30)
+        with unittest.mock.patch.object(pools, "REAP_CHECK_S", 0.05):
+            e = pools.ElasticPool("te-e", 1, 1, mp_context=SPAWN)
+            reaper = [t for t in threading.enumerate() if t.name == "te-e reaper"]
+            self.assertEqual(len(reaper), 1)
+            self.assertEqual(e.submit(abs, -3).result(timeout=60), 3)
+            e.shutdown()
+            reaper[0].join(10)
+        self.assertFalse(reaper[0].is_alive(), "the reaper kept after shutdown")
+
+
 class BusyTest(unittest.TestCase):
     def test_every_count_read_in_one_lock_step(self):
         """pools.busy (Server.live_busy, the saved areas' gate): every pool's inflight read inside ONE hold of _L, so no
@@ -1564,8 +1588,9 @@ class World:
         def wake(pool):
             w.woken.add(id(pool))
             return real_wake(pool)
-        w.offloaded = []
-        st.enter_context(unittest.mock.patch.object(pools, "_offload", lambda fn: w.offloaded.append(fn) or True))
+        w.offloaded, w.no_offload = [], False
+        st.enter_context(unittest.mock.patch.object(
+            pools, "_offload", lambda fn: not w.no_offload and (w.offloaded.append(fn) or True)))
         st.enter_context(unittest.mock.patch.object(pools, "_on_manager_thread", StandIn.own_thread))
         st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_make", make))
         st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_install", install))
@@ -2010,6 +2035,18 @@ class TransitionTableTest(unittest.TestCase):
             left[0].add_done_callback(lambda _f: (w.job(p, expect=False), p.shutdown(wait=StandIn.own_thread())))
             self.e_death(w, p)
 
+    def e_offload_fails(self, w, p):
+        """callback_reenters while no thread can be started (pools._offload False): the cells' shutdowns that could not
+        be offloaded are asked again by the pools' own watch threads' next look (RespawningPool._look), not left to
+        a shutdown(wait=True) that may never come (the executors and their processes kept for good)."""
+        w.no_offload = True
+        try:
+            self.e_callback_reenters(w, p)
+        finally:
+            w.no_offload = False
+        for m in list(w.members):       # (the watch threads' turn: every WATCH_S / ROTATE_CHECK_S)
+            m._look()
+
     def e_stale_sample(self, w, p):
         """A rotation asked for on a sample of an executor replaced since, or with a backlog come since, is refused
         (rule 1: memwatch's and the memory watch's decisions re-read under _L)."""
@@ -2116,7 +2153,7 @@ class TransitionTableTest(unittest.TestCase):
 
     def test_every_event_in_every_state(self):
         states, events = self._names("s_"), self._names("e_")
-        self.assertEqual((len(states), len(events)), (21, 27))
+        self.assertEqual((len(states), len(events)), (21, 28))
         played = 0
         for state in states:
             for event in events:
@@ -2152,7 +2189,7 @@ class TransitionTableTest(unittest.TestCase):
                  "rotate_then_stop", "make_fails", "stale_sample",
                  "recycle", "watchdog", "death", "death_then_submit", "cancel", "callback_raises", "callback_submits",
                  "over_limit", "under_limit", "clock", "burst_no_room"]
-        rare = ["shutdown", "shutdown_cancel", "callback_shuts_down", "callback_reenters"]
+        rare = ["shutdown", "shutdown_cancel", "callback_shuts_down", "callback_reenters", "offload_fails"]
         for seed in range(60):
             rng = random.Random(seed)
             with self.subTest(seed=seed), World(self) as w:
