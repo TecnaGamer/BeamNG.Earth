@@ -8107,7 +8107,9 @@ class Server:
                 info.cm_pending = info.cm_pending - {rk}
         if before is not None and info is not before:     # a re-render: stale at once again, or not
             info.retex_repeat = (0 if recovered else before.retex_repeat) + 1 if info.stale else 0
-        if marked:                          # (asked under the cap: _retex_pick drops it at RETEX_REPEAT)
+        if marked and ck not in self.degraded:
+            # (asked under the cap: _retex_pick drops it at RETEX_REPEAT; a degraded slot has no cap, its retries go by
+            # retex_degraded's backoff: a failed render's copy still lists the region, asked here it looped)
             self.retex_request(ck, pump=False)
         for rk, st in events:
             self._cm_settle(ck, rk, st, pump=False)

@@ -297,6 +297,36 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual([m["type"] for m in self.conn.msgs], ["far_retex"])
         self.assertFalse(s.tiles[ck].stale)
 
+    def test_degraded_failed_render_on_a_ready_region_does_not_loop(self):
+        """A degraded tile (no RETEX_REPEAT cap: its retries go by retex_degraded's backoff) whose re-render fails (no
+        photos: _retexture returns the previous record, counted) while it still lists a region whose status says ready
+        without a new report is not asked again at once: that was a re-render loop at RETEX_RATE (the record keeps the
+        region pending until its report, so every failed copy saw it ready again)."""
+        s = self.s
+        s.retex_rate = 200.0
+        s.colormatch = types.SimpleNamespace(status=lambda r: True)
+        renders = []
+
+        def make_tile(anchor, tile, prev=None):
+            renders.append(tile.key)
+            if len(renders) > 8:                # (bounded: a loop fails with its count)
+                return replace(prev, texture=s.texture_name(anchor.id, tile.key, prev.rev + 1), rev=prev.rev + 1,
+                               stale=False, cm_pending=frozenset())
+            return replace(prev, retex_repeat=prev.retex_repeat + 1)   # (_retexture's ImageryError branch)
+        s.make_tile = make_tile
+
+        async def body():
+            s._cm_ready(R, True)                # (reported before: the record below still lists it, untrusted)
+            ck = self.add("0_1_0")
+            s.degraded.add(ck)
+            s.tiles[ck].stale = True
+            s.retex_degraded()
+        self.run_loop(body, settle=1.0)
+        ck = (1, "0_1_0")
+        self.assertLessEqual(len(renders), 2, renders)
+        self.assertTrue(s.tiles[ck].stale)
+        self.assertIn(ck, s.degraded)
+
     def test_region_report_orderings_against_an_oracle(self):
         """Every ordering of region ready reports, ready statuses seen before their report (the report still queued),
         render admissions and completions, and observations (re-asks without an input), on a record starting below,
