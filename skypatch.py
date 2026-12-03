@@ -28,9 +28,11 @@ FUNC = "float4 RenderCameraVolumePS(GeometryOutput Input)"
 OLD = "return float4(0.0, 0.0, 0.0, 1.0);"
 NEW = "return float4(0.0, 0.0, 0.0, 0.0); // BeamNG.Earth skypatch.py: no air on the way, no haze (alpha = fog)"
 MARK = "BeamNG.Earth skypatch.py"
-# the compute shader that includes it gets a marker line: with that file's text unchanged the old build of the include
-# was used (black again on a clean start, 2026-11-07), so the game's compiled-shader cache (temp/shaders/shaders.vk.db)
-# seemed keyed by that file's own text; whether any renderer's cache is, is not known (tq259: the game test, unrun)
+# the compute shader that includes it gets a marker line (black again on a clean start, 2026-11-07, without it). The
+# game test (tq260, native Vulkan, 0.40.6) showed the marker does NOT make the game rebuild it: the Vulkan cache
+# (temp/shaders/shaders.vk.db) kept the old SPIR-V after an edited include and after an edited top-level file alike
+# (keyed by path, stage and macros, not the text). Only -noLoadShaderCache made it compile the new text (launcher.py
+# SHADER_CACHE_FLAG). Other renderers' caches: untested. The marker stays (harmless, and restore removes it).
 MAIN = "shaders/common/sky/skyCameraVolume.hlsl"
 MAIN_MARK = "// BeamNG.Earth skypatch.py: its include RenderSkyRayMarching.h.hlsl is patched (no haze from above the air)\n"
 # copies an earlier version of this put in our mod (the game never read them): removed
@@ -288,7 +290,8 @@ def apply(game_dir, mod_dir, backup_dir):
     """Patch the game's shaders in place (originals kept in backup_dir) and set our mod's flag: 'patched' (a game
     file written this start), 'current' (patched already), 'skipped' (no game folder or file, or code we do not
     know: the flag removed) or 'failed' (a game file could not be written). The game's shader caches are never
-    touched here or anywhere else (tq259 C0-minus: stale_caches only tells; the player deletes them). (The shader files
+    touched or looked at here (tq262: the launcher passes -noLoadShaderCache to its own native Linux spawns, else
+    cache_hint's line). (The shader files
     are written while a game runs too, as before: each a whole-file rename, so the game reads the old text or the
     new.)"""
     return _apply(game_dir, mod_dir, backup_dir)
@@ -353,7 +356,7 @@ def _apply(game_dir, mod_dir, backup_dir):
 
 def restore(game_dir, mod_dir=None):
     """The game's original shaders back (our lines undone) and our flag removed: 'restored', 'original' (not
-    patched) or 'failed'. The caches are not touched (stale_caches only tells, as after a patch)."""
+    patched) or 'failed'. The caches are not touched or looked at (as after a patch)."""
     if mod_dir:
         _flag(mod_dir, False)
     changed = False
@@ -388,8 +391,7 @@ def restore(game_dir, mod_dir=None):
 # The game's compiled-shader caches in the user folder's temp/shaders, one set per graphics API (listed on a Windows test
 # PC and on Linux, 2026-12-02): it keeps serving the old build of the camera volume from them after the patch (tq249: a
 # shaders.d3d12.db written days after the patch still drew objects black above the atmosphere on D3D12; moving it aside
-# fixed it). Exactly these names (in any case: Wine's lookups ignore it) are looked at; nothing here moves them.
-CACHE_DIR = "temp/shaders"
+# fixed it). The README's manual step lists these names; nothing here opens, lists or moves them (tq262).
 CACHE_FILES = ("shaders.db",                                    # DirectX 11
                "shaders.d3d12.db", "pipelinecache.d3d12.db",    # DirectX 12
                "shaders.vk.db", "pipelinecache.vk.db")          # Vulkan
@@ -472,130 +474,12 @@ def _gfx_device(line):
     return None
 
 
-# The hint (tq259 C0-minus, Codex r259-skypatch): READ ONLY. Nothing here creates, opens, writes, renames or removes
-# anything in the user folder; the caches are found by listing their folders and looked at with lstat, and what
-# that finds changes only the text the launcher prints. Races (the game or the player changing temp/shaders while
-# it is listed) change only the hint. The player deletes the files by hand (the launcher's line says which).
-ENTRY_MAX = 4096                    # entries listed in one folder at most (temp/shaders holds a handful)
-
-
-class _Odd(Exception):
-    """Something where temp/shaders or a cache file should be that the hint does not look into (a link, a file or
-    FIFO for a folder, a cache name that is not a plain file, two names differing only in case, too many
-    entries): stale_caches says 'unknown' with it."""
-
-
-def _entries(path):
-    """{lower-case name: [DirEntry, ...]} of the folder at path, at most ENTRY_MAX entries (more: _Odd, never an
-    unbounded listing). One opendir (O_DIRECTORY: a FIFO or a file fails ENOTDIR, it never waits); nothing inside
-    is opened."""
-    out, n = {}, 0
-    with os.scandir(path) as it:
-        for e in it:
-            n += 1
-            if n > ENTRY_MAX:
-                raise _Odd(f"more than {ENTRY_MAX} entries in {os.path.basename(path) or path}")
-            out.setdefault(e.name.lower(), []).append(e)
-    return out
-
-
-def _subfolder(path, part):
-    """The folder named part (in any case: Wine's lookups ignore it) in the folder at path, or None when there is
-    none; _Odd for a link, anything that is not a folder, or two entries of that name (never descended into)."""
-    found = _entries(path).get(part, [])
-    if len(found) > 1:
-        raise _Odd(f"{len(found)} entries named {part} (differing in case)")
-    if not found:
-        return None
-    e = found[0]
-    if e.is_symlink() or not e.is_dir(follow_symlinks=False):
-        raise _Odd(f"{e.name} is a link or not a folder")
-    return e.path
-
-
-def _err(e):
-    return e.strerror or type(e).__name__
-
-
-def stale_caches(game_dir, user_dir, patched_now):
-    """Whether the game's shader caches in user_dir MAY still hold the unpatched sky: a hint for the launcher's line,
-    never proof either way, never a reason to change anything (see above). {'state', 'names', 'newer', 'folder',
-    'why'}: 'may' (cache files there - names - and a game shader written this start, or a cache file older than
-    the newest of the three patched shader files), 'none' (no cache file; or every one newer than the patch, those
-    in 'newer': a cache rewritten after the patch can still hold the old build, which is why the README keeps the
-    manual step), 'unknown' (temp/shaders or the game's files could not be looked at: the reason in 'why').
-    'folder' is the temp/shaders path looked at (the user folder the launcher found; it is named, not trusted to be
-    the one the game opens)."""
-    out = {"state": "none", "names": [], "newer": [], "folder": None, "why": ""}
-    if not user_dir:
-        return out
-    out["folder"] = os.path.join(user_dir, *CACHE_DIR.split("/"))
-    try:
-        path = user_dir
-        for part in CACHE_DIR.split("/"):
-            path = _subfolder(path, part)
-            if path is None:
-                return out
-        out["folder"] = path
-        found = []
-        for key, es in sorted(_entries(path).items()):
-            if key not in CACHE_FILES:
-                continue
-            if len(es) > 1:
-                raise _Odd(f"two entries named {key} (differing in case)")
-            st = es[0].stat(follow_symlinks=False)
-            if not stat.S_ISREG(st.st_mode):
-                raise _Odd(f"{es[0].name} is not a plain file")
-            found.append((es[0].name, st.st_mtime))
-    except FileNotFoundError:
-        return out
-    except _Odd as e:
-        out["state"], out["why"] = "unknown", str(e)
-        return out
-    except OSError as e:
-        out["state"], out["why"] = "unknown", _err(e)
-        return out
-    if not found:
-        return out
-    if patched_now:
-        out["state"], out["names"] = "may", [n for n, _ in found]
-        return out
-    newest = None
-    for rel in (SHADER, MAIN, SKY):
-        try:
-            m = os.stat(_game_path(game_dir, rel)).st_mtime
-        except (OSError, TypeError, ValueError):
-            continue
-        newest = m if newest is None else max(newest, m)
-    if newest is None:
-        out["state"], out["why"] = "unknown", "the game's shader files could not be looked at"
-        return out
-    out["names"] = [n for n, m in found if m < newest]
-    out["newer"] = [n for n, m in found if m >= newest]
-    if out["names"]:
-        out["state"] = "may"
-    return out
-
-
-def _and(names):
-    names = list(names)
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
-
-
-def stale_line(stale):
-    """The launcher's 'Sky' line for stale_caches, '' when there is nothing to say: the manual step in plain words
-    (game closed; which files; which folder). The launcher never deletes them."""
-    stale = stale or {}
-    st = stale.get("state")
-    if st not in ("may", "unknown"):
-        return ""
-    folder = stale.get("folder") or "temp/shaders in BeamNG.drive's user folder"
-    tail = (f" in {folder} (if BeamNG.drive uses another user folder: the same files in its temp/shaders). The game "
-            "builds them again, so its next start takes longer once. The launcher never deletes them itself.")
-    if st == "may":
-        names = stale.get("names") or list(CACHE_FILES)
-        return ("the game's old shader caches may still hold the sky from before the patch. If cars or the ground "
-                f"are black from orbit: close BeamNG.drive, then delete {_and(names)}" + tail)
-    return (f"could not look at the game's shader caches ({stale.get('why') or 'unknown reason'}). If cars or the "
-            "ground are black from orbit: close BeamNG.drive, then delete the files named "
-            f"{_and(CACHE_FILES)} (only plain files with those names)" + tail)
+# The launcher's static hint where it did not pass -noLoadShaderCache itself (tq262, Codex d262 3): the cache is never
+# looked at (no listing, no stat, no mtime: a rewritten stale cache can look newer than the patch), so the line says
+# only that its freshness is unknown and points at the README's manual step (the game closed, its confirmed active
+# user folder, the CACHE_FILES names, or the flag in Steam's launch options). No folder is guessed, no restart promised.
+def cache_hint(who):
+    """The launcher's 'Shader cache' line for a start it did not pass -noLoadShaderCache to: who says why (e.g.
+    "Steam started the game")."""
+    return (f"{who}: shader-cache freshness unknown. If cars or the ground are black from orbit, see the README "
+            "(Sky shader cache), with the game closed")

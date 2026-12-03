@@ -1056,3 +1056,153 @@ class LocalConfigTest(unittest.TestCase):
             self.local(d, self.ACCT, "-console")
             with mock.patch.object(install, "VDF_MAX", 16):
                 self.assertIsNone(launcher.steam_launch_options([d]), "over the bound: none read")
+
+
+def game_log(user_path, skip=True, start=True):
+    """A beamng.log head as the game writes it (0.40.6, tq260 game test's beamng.1.log)."""
+    return ((("  0.00023|D|logging| -- Log started - v 0.40.6.0 - x64 - build 312033 -----\n" if start else "") +
+             "  0.00024|D|logging| -- buildbot 312033 on GitLab\n"
+             f"  0.21020|I|engine| Virtual Filesystem: user path: {user_path}/ (Command line argument (-userpath))\n"
+             "  0.58163|D|gfx| GFX Init:\n") +
+            ("  0.58182|I|shaderCache| -noLoadShaderCache: skipping shader cache load, all shaders will be recompiled\n"
+             if skip else "") + "  0.58186|D|fmod| FMOD API version: 2.03.14\n")
+
+
+@unittest.skipIf(os.name == "nt", "the Linux start: POSIX files")
+class ShaderLogWatchTest(unittest.TestCase):
+    """tq262 step C (Codex d262 3): the log is positive evidence of THIS start only: a pre-spawn (dev, ino, size)
+    baseline, rotation and truncation handled, complete lines only, the launcher's user folder, bounded reads of a
+    regular file opened without following links or waiting on a FIFO."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.user = os.path.join(self._d.name, "BeamNG.drive", "current")
+        os.makedirs(self.user)
+        self.log = os.path.join(self.user, "beamng.log")
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def write(self, text, mode="w", path=None):
+        with open(path or self.log, mode) as f:
+            f.write(text)
+
+    def ok(self, base):
+        return launcher.shader_flag_confirmed(self.user, base)
+
+    def test_old_log_ignored(self):
+        self.write(game_log(self.user))
+        base = launcher.shader_log_baseline(self.user)
+        self.assertFalse(self.ok(base), "the last start's log (even a flagged one)")
+        self.write("  9.0|I|x| more\n", "a")
+        self.assertFalse(self.ok(base), "the same file grown: not provably this start's")
+
+    def test_rotation(self):
+        self.write(game_log(self.user, skip=False) + "x" * 5000 + "\n")
+        base = launcher.shader_log_baseline(self.user)
+        os.rename(self.log, os.path.join(self.user, "beamng.1.log"))
+        self.assertFalse(self.ok(base), "no log yet")
+        self.write(game_log(self.user))
+        self.assertTrue(self.ok(base))
+
+    def test_truncation(self):
+        self.write(game_log(self.user, skip=False) + "x" * 5000 + "\n")
+        base = launcher.shader_log_baseline(self.user)
+        with open(self.log, "r+") as f:
+            f.truncate(0)
+            f.write(game_log(self.user))
+        self.assertEqual(os.stat(self.log).st_ino, base[1])
+        self.assertTrue(self.ok(base), "the same file cut shorter: this start's")
+
+    def test_no_log_before(self):
+        base = launcher.shader_log_baseline(self.user)
+        self.assertIsNone(base)
+        self.assertFalse(self.ok(base))
+        self.write(game_log(self.user))
+        self.assertTrue(self.ok(base))
+        self.assertFalse(launcher.shader_flag_confirmed(None, None))
+
+    def test_missing_lines(self):
+        base = None
+        for name, text in (("no skip line", game_log(self.user, skip=False)),
+                           ("start line not first", game_log(self.user, start=False)),
+                           ("start line second", "  0.0|D|x| junk\n" + game_log(self.user)),
+                           ("renamed skip line", game_log(self.user).replace("-noLoadShaderCache:", "-noLoad:")),
+                           ("empty", "")):
+            with self.subTest(name):
+                self.write(text)
+                self.assertFalse(self.ok(base))
+
+    def test_split_line(self):
+        text = game_log(self.user)
+        cut = text.index("skipping shader cache load") + 10
+        self.write(text[:cut])
+        self.assertFalse(self.ok(None), "half a line is not the line")
+        self.write(text[cut:], "a")
+        self.assertTrue(self.ok(None))
+        self.write(text.replace(f"{self.user}/ (", f"{self.user}"), "w")
+        self.assertFalse(self.ok(None), "a user path line without its end")
+
+    def test_user_path(self):
+        self.write(game_log(os.path.join(self._d.name, "other", "current")))
+        self.assertFalse(self.ok(None), "another user folder")
+        link = os.path.join(self._d.name, "link")
+        os.symlink(os.path.dirname(self.user), link)
+        self.write(game_log(os.path.join(link, "current")))
+        self.assertTrue(self.ok(None), "the same folder through a link (realpath)")
+        odd = os.path.join(self._d.name, "a (b)", "current")
+        os.makedirs(odd)
+        with open(os.path.join(odd, "beamng.log"), "w") as f:
+            f.write(game_log(odd))
+        self.assertTrue(launcher.shader_flag_confirmed(odd, None), "a folder name with ' (' in it")
+
+    def test_fifo_and_link_log(self):
+        os.mkfifo(self.log)
+        done = []
+        t = launcher.threading.Thread(target=lambda: done.append(self.ok(None)), daemon=True)
+        t.start()
+        t.join(5)
+        if t.is_alive():
+            os.close(os.open(self.log, os.O_WRONLY | os.O_NONBLOCK))
+            self.fail("waited on a FIFO")
+        self.assertEqual(done, [False])
+        os.remove(self.log)
+        real = os.path.join(self._d.name, "real.log")
+        self.write(game_log(self.user), path=real)
+        os.symlink(real, self.log)
+        self.assertFalse(self.ok(None), "a link: never followed")
+        os.remove(self.log)
+        os.mkdir(self.log)
+        self.assertFalse(self.ok(None), "a folder")
+
+    def test_byte_bound(self):
+        self.write(game_log(self.user, skip=False) + ("  1.0|I|filler| " + "x" * 100 + "\n") * 4000 +
+                   "  9.0|I|shaderCache| -noLoadShaderCache: skipping shader cache load\n")
+        real, taken = os.read, []
+
+        def spy(fd, n):
+            b = real(fd, n)
+            taken.append(len(b))
+            return b
+        with mock.patch.object(launcher.os, "read", spy):
+            self.assertFalse(launcher.shader_flag_confirmed(self.user, None, limit=64 << 10))
+        self.assertLessEqual(sum(taken), 64 << 10)
+        self.assertTrue(launcher.shader_flag_confirmed(self.user, None, limit=1 << 20))
+
+    def test_watcher_rows(self):
+        got = []
+        launcher.watch_shader_flag(self.user, None, deadline_s=0, poll_s=0, report=got.append).join(5)
+        self.assertEqual(got, ["flag passed; the game's log did not confirm the cache bypass (cache freshness unknown)"])
+        got.clear()
+        self.write(game_log(self.user))
+        launcher.watch_shader_flag(self.user, None, deadline_s=5, poll_s=0.01, report=got.append).join(5)
+        self.assertEqual(got, ["the game's log says it skipped loading its shader cache (this start)"])
+        got.clear()
+        base = launcher.shader_log_baseline(self.user)
+        t = launcher.watch_shader_flag(self.user, base, deadline_s=5, poll_s=0.01, report=got.append)
+        time.sleep(0.05)
+        os.rename(self.log, os.path.join(self.user, "beamng.1.log"))
+        self.write(game_log(self.user))
+        t.join(5)
+        self.assertEqual(got, ["the game's log says it skipped loading its shader cache (this start)"])
+        self.assertTrue(t.daemon)
