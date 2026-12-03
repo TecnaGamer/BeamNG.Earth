@@ -1726,6 +1726,7 @@ function askRoute(half) {
   engineLua(`beamngEarth_settings and beamngEarth_settings.uiRoutePlan and beamngEarth_settings.uiRoutePlan(${half}, ${luaStr(areaMode())}) or nil`, r => {
     if (seq !== areaSeq || !areaAsk.value) return
     if (!r || r.error || !r.id) { areaAsk.value = { ...areaAsk.value, error: (r && r.error) || "BeamNG.Earth is not loaded" }; return }
+    areaAsk.value = { ...areaAsk.value, gpsRev: r.gpsRev }     // (the GPS leg it estimates: confirmArea sends it back)
     let tries = 0
     const poll = () => {
       if (seq !== areaSeq || !areaAsk.value) return
@@ -1779,9 +1780,10 @@ function confirmArea() {
   areaAsk.value = { ...a, busy: true }
   const b = a.box
   const call = a.route
-    ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"}, ${Number.isInteger(a.plan.routeVer) ? a.plan.routeVer : "nil"})`
+    ? `beamngEarth_settings.uiRouteAdd and beamngEarth_settings.uiRouteAdd(${a.half}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"}, ${Number.isInteger(a.plan.routeVer) ? a.plan.routeVer : "nil"}, ${Number.isInteger(a.gpsRev) ? a.gpsRev : "nil"})`
     : `beamngEarth_settings.uiAreaAdd and beamngEarth_settings.uiAreaAdd(${b.s}, ${b.w}, ${b.n}, ${b.e}, ${luaStr(areaName.value)}, ${luaStr(areaMode())}, ${areaFast.value ? "true" : "false"})`
   engineLua(`beamngEarth_settings and ${call} or nil`, r => {
+    if (r && r.stale && a.route && areaAsk.value) { askRoute(a.half); return }   // (the GPS changed: estimated again)
     if (!r || r.error) { areaAsk.value = { ...a, busy: false, error: (r && r.error) || "BeamNG.Earth is not loaded" }; return }
     let tries = 0
     const poll = () => {

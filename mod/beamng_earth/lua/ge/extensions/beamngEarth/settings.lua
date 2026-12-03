@@ -1405,10 +1405,20 @@ function M.uiAreaAdd(s, w, n, e, name, mode, fast)
 end
 -- A saved route: the GPS's planned route with half m each side (the estimate, then the download, as an area's).
 -- routeVer: the estimate's (its plan's routeVer): a route planned since (the next stop's leg) is refused, stale.
+-- gpsRev: the GPS state's revision the estimate was made for (uiRoutePlan's): a confirmation from another (Clear, a stop
+-- reached, an edit) is refused, stale, before the server is asked; no estimate while the GPS has no planned route
+-- (cleared, or the next leg still planning: the server still holds the last one).
 function M.uiRoutePlan(half, mode)
-  return areaSend('requestRoutePlan', tonumber(half), areaMode(mode))
+  local gps = require('beamngEarth/gps')
+  if not gps.route() then return { error = 'The GPS has no planned route yet' } end
+  local r = areaSend('requestRoutePlan', tonumber(half), areaMode(mode))
+  r.gpsRev = gps.stopsRev()
+  return r
 end
-function M.uiRouteAdd(half, name, mode, fast, routeVer)
+function M.uiRouteAdd(half, name, mode, fast, routeVer, gpsRev)
+  if gpsRev ~= require('beamngEarth/gps').stopsRev() then
+    return { error = 'The GPS changed meanwhile: estimate again', stale = true }
+  end
   return areaSend('routeAdd', tonumber(half), tostring(name or ''), areaMode(mode), fast == true, tonumber(routeVer))
 end
 function M.uiAreaCmd(area, op)

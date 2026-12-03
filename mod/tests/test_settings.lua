@@ -978,4 +978,28 @@ do
   T.check(r.ok and gps.status() == nil, 'Clear from the current one: cleared')
   gps.clear()
 end
+-- tq266 (Codex v266c P2): Pre-cache route: the estimate is of the GPS leg it was made for. No planned route (Clear, or
+-- the next leg still planning: the server still holds the last one): no estimate; a confirmation made from another GPS
+-- revision (Clear, a stop reached, an edit) is refused stale before the server is asked
+do
+  local savedGps, savedCore = package.loaded['beamngEarth/gps'], rawget(_G, 'beamngEarth_core')
+  local rev, planned, sent = 7, nil, {}
+  package.loaded['beamngEarth/gps'] = { stopsRev = function() return rev end, route = function() return planned end }
+  beamngEarth_core = {
+    requestRoutePlan = function() sent[#sent + 1] = 'plan' return true end,
+    routeAdd = function(_, _, _, _, _, routeVer) sent[#sent + 1] = routeVer return true end }
+  local r = settings.uiRoutePlan(200, 'data')
+  T.check(r.error and not r.id and #sent == 0, 'no planned route: no estimate asked')
+  planned = { version = 1, points = { { 0, 0 }, { 1, 0 } } }
+  r = settings.uiRoutePlan(200, 'data')
+  T.check(r.id and r.gpsRev == 7 and sent[1] == 'plan', 'an estimate carries the GPS revision it was made for')
+  rev = 8                                       -- (Clear, a stop reached, an edit)
+  r = settings.uiRouteAdd(200, 'x', 'data', false, 5, 7)
+  T.check(r.stale and r.error and not r.id and #sent == 1, 'a confirmation from an older GPS revision: refused, stale')
+  r = settings.uiRouteAdd(200, 'x', 'data', false, 5, nil)
+  T.check(r.stale and #sent == 1, 'none given: refused')
+  r = settings.uiRouteAdd(200, 'x', 'data', false, 5, 8)
+  T.check(r.id and sent[2] == 5, 'from the current revision: sent, with its routeVer')
+  package.loaded['beamngEarth/gps'], beamngEarth_core = savedGps, savedCore
+end
 T.done('test_settings')
