@@ -157,6 +157,7 @@ class RecordEnds(unittest.TestCase):
         # (695, tq259: _prep decides each end (_decide: _ends, _seams, _free_ends) for builds() and solve() alike)
         self.assertIn("_decide(", inspect.getsource(tunnelrec._prep))
         self.assertIn("_ends(", inspect.getsource(tunnelrec._decide))
+        self.assertFalse(hasattr(tunnelrec, "_seams"))
         self.assertNotIn("roadsys_tunnel_mouths", src)
         for gone in ("JOIN_M", "_joints", "STUB_M", "PORTAL_FACE_COS"):
             self.assertNotIn(gone, src)
@@ -164,9 +165,9 @@ class RecordEnds(unittest.TestCase):
 
 
 class SeamMouths(unittest.TestCase):
-    """(695, tq259, Codex r259-roadfix #2) A record gap mouth at a part's end (a feature seam the pool cut at the
-    mouth's station): the covered side's end owns the portal and its hole; the gap side's end reads daylight (no
-    covered sliver, no portal). Codex's fixture: covered part A ends at the inner mouth at station 95, B runs 95 99 100
+    """(695, tq259, Codex r259-roadfix #2, r259c #1) A record gap mouth at a part's end (a feature seam the pool cut at
+    the mouth's station): the covered side's end is the joint's gap portal with the mouth's hole; the gap side's end
+    reads daylight (no covered sliver, no portal). Codex's fixture: covered part A ends at the inner mouth at station 95, B runs 95 99 100
     104 into the gap; the record's mouth (12 m reach) is named for A's feature."""
 
     A = np.array([[0.0, 0.0], [50.0, 0.0], [95.0, 0.0]])
@@ -174,32 +175,85 @@ class SeamMouths(unittest.TestCase):
     GAP = (95.0, 0.0, 1.0, 0.0, 12.0, "a", "a", 0.0, 0.0, True)       # (inner: owner point the range's far end)
     OUT = (0.0, 0.0, -1.0, 0.0, 20.0, "a", "a", 0.0, 0.0, False)
 
-    def test_the_covered_side_owns_the_gap_mouth(self):
-        S = tunnelrec._seams
+    def test_the_covered_end_is_the_joints_gap_portal(self):
+        """(r259c-roadfix #1: _seams gave the covered end the mouth's reach AND a lift target while its vertex could
+        read daylight; now the joint's vertex kinds decide the frame, the hole and the missing hand-over together)"""
+        D = tunnelrec._decide
         kin = [np.array([2, 2, 2]), np.array([2, 0, 0, 0])]           # (B: SqStroke::run_at's 99 is the gap's)
-        own, kinds = S([self.A, self.B], ["a", "b"], kin, [self.GAP], [(20.0, None), (None, None)])
-        self.assertEqual(own, [(20.0, 12.0), (None, None)])
-        self.assertEqual([k.tolist() for k in kinds], [[2, 2, 2], [0, 0, 0, 0]])
+        own, fill, free, jm, groups = D([self.A, self.B], ["a", "b"], kin, [self.OUT, self.GAP])
+        self.assertEqual((own, free, jm), ([(20.0, None), (None, None)], [], [(False, True), (False, False)]))
+        self.assertEqual(groups, [[(0, 0)], [(0, 1), (1, 0)], [(1, 1)]])
+        self.assertEqual([k.tolist() for k in fill], [[2, 2, 2], [0, 0, 0, 0]], "B's sliver at the joint reads daylight")
         self.assertEqual(kin[1].tolist(), [2, 0, 0, 0], "inputs untouched")
-        # (either way round, and the mouth named for the gap side's feature at the seam: the same answer)
+        # either way round; no mouth is matched to the end (the record's kinds decide): the same without the mouth
         rA, rB = self.A[::-1].copy(), self.B[::-1].copy()
-        gap_b = self.GAP[:5] + ("b",) + self.GAP[6:]
-        for m in (self.GAP, gap_b):
-            own, kinds = S([rB, rA], ["b", "a"], [np.array([0, 0, 0, 2]), np.array([2, 2, 2])], [m], [(None, None), (None, 20.0)])
-            self.assertEqual(own, [(None, None), (12.0, 20.0)], m)
-            self.assertEqual(kinds[0].tolist(), [0, 0, 0, 0])
-        # not settled: a mouth of a feature meeting nowhere here, past OWN_M, an outer portal; an end whose covered
-        # neighbour lies outward of the mouth (the record says the gap is that way) owns nothing
-        for m in (self.GAP[:5] + ("z",) + self.GAP[6:], (95.0 + tunnelrec.OWN_M + 0.01,) + self.GAP[1:], self.GAP[:9] + (False,)):
-            own, kinds = S([self.A, self.B], ["a", "b"], kin, [m], [(20.0, None), (None, None)])
-            self.assertEqual(own, [(20.0, None), (None, None)], m)
-        flip = (95.0, 0.0, -1.0, 0.0) + self.GAP[4:]
-        own, _k = S([self.A], ["a"], [np.array([2, 2, 2])], [flip], [(20.0, None)])
-        self.assertEqual(own, [(20.0, None)])
-        # two ends both on the covered side of one mouth: owned by neither
-        A2 = np.array([[90.0, 3.0], [95.0, 0.0]])
-        own, _k = S([self.A, A2], ["a", "a"], [np.array([2, 2, 2]), np.array([2, 2])], [self.GAP], [(None, None), (None, None)])
-        self.assertEqual(own, [(None, None), (None, None)])
+        for ms in ([self.OUT, self.GAP], [self.OUT]):
+            own, fill, free, jm, _g = D([rB, rA], ["b", "a"], [np.array([0, 0, 0, 2]), np.array([2, 2, 2])], ms)
+            self.assertEqual((own, free, jm), ([(None, None), (None, 20.0)], [], [(False, False), (True, False)]))
+            self.assertEqual(fill[0].tolist(), [0, 0, 0, 0])
+        # Codex r259c #1: the mouth at 95, the seam at 95.5: A's end vertex is daylight, so is the joint: no joint
+        # portal, no owned reach on A's end (the frame is A's last covered vertex, a gap portal inside the part)
+        A2, B2 = np.array([[0.0, 0.0], [91.5, 0.0], [95.5, 0.0]]), np.array([[95.5, 0.0], [99.5, 0.0]])
+        own, fill, free, jm, _g = D([A2, B2], ["a", "b"], [np.array([2, 2, 0]), np.array([0, 0])], [self.OUT, self.GAP])
+        self.assertEqual((own, free, jm), ([(20.0, None), (None, None)], [], [(False, False), (False, False)]))
+        # a sliver on its own at a joint (the run ends inside the other part's last segment) reads daylight
+        own, fill, free, jm, _g = D([A2, B2], ["a", "b"], [np.array([2, 2, 0]), np.array([2, 0])], [self.OUT, self.GAP])
+        self.assertEqual((free, jm, fill[1].tolist()), ([], [(False, False), (False, False)], [0, 0]))
+        # the legacy solve: two covered ends next to a daylight one; a gap shorter than a segment at a joint (a
+        # daylight end going on covered, next to a covered end); an owned portal whose end reads daylight or a sliver
+        A3 = np.array([[50.0, 40.0], [90.0, 3.0], [95.0, 0.0]])
+        self.assertEqual(D([self.A, A3, self.B], ["a", "c", "b"], [np.full(3, 2), np.full(3, 2), np.zeros(4, int)], [self.OUT])[2],
+                         [(1, 0), (0, 1), (1, 1)])            # (A3's free start, then the joint's two)
+        self.assertEqual(D([self.A, self.B], ["a", "b"], [np.full(3, 2), np.array([0, 2, 2, 0])], [self.OUT])[2], [(0, 1)])
+        end = (95.0, 0.0, 1.0, 0.0, 9.0, "a", "a", 95.0, 0.0, False)
+        self.assertEqual(D([self.A], ["a"], [np.array([2, 2, 0])], [self.OUT, end])[2], [(0, 1)])
+        self.assertEqual(D([self.A], ["a"], [np.array([2, 0, 2])], [self.OUT, end])[2], [(0, 0), (0, 1)])
+        # all covered, all daylight: plain joints
+        for kk in (2, 0):
+            own, fill, free, jm, _g = D([self.A, self.B], ["a", "b"], [np.full(3, kk), np.full(4, kk)], [])
+            self.assertEqual((free, jm), ([(0, 0), (1, 1)] if kk else [], [(False, False), (False, False)]))
+
+    def test_groups_are_the_components_within_own_m(self):
+        G = tunnelrec._groups
+        P = lambda x0, x1: np.array([[x0, 0.0], [x1, 0.0]])
+        self.assertEqual(G([P(0, 50), P(50.3, 90)]), [[(0, 0)], [(0, 1), (1, 0)], [(1, 1)]])
+        self.assertEqual(G([P(0, 50), P(50 + tunnelrec.OWN_M, 90)]), [[(0, 0)], [(0, 1)], [(1, 0)], [(1, 1)]])
+        # transitive (0.9 + 0.9 m), whatever the order; a loop's two ends are one group
+        want = [{(0, 1), (1, 0), (2, 0)}]
+        for order in ([0, 1, 2], [2, 1, 0], [1, 2, 0]):
+            ls = [P(0, 50), P(50.9, 90), P(51.8, 120)]
+            got = G([ls[o] for o in order])
+            self.assertEqual([{(order[i], e) for i, e in g} for g in got if len(g) > 1], want)
+        loop = np.array([[0.0, 0.0], [50.0, 0.0], [50.0, 50.0], [0.0, 0.0]])
+        self.assertEqual(G([loop]), [[(0, 0), (0, 1)]])
+
+    def test_joint_floors(self):
+        """(r259c-roadfix #2) Codex's probe: coincident covered ends on the record's 0 m, only A measured at -3 m:
+        both 0 at the joint (was -3 / 0); both measured: the lower, on both; a portal end keeps the hull's."""
+        import fast
+        if not fast.AVAILABLE:
+            self.skipTest("earthfast")
+        J = tunnelrec._joint_floors
+        n = 26
+        arcs = [np.arange(n) * 4.0] * 2
+        secs = [[(0, n - 1, 2)]] * 2
+        recs = [np.zeros(n), np.zeros(n)]
+        groups = [[(0, 0)], [(0, 1), (1, 0)], [(1, 1)]]
+        jends = [(False, True), (True, False)]
+        a, b = J(groups, jends, recs, [np.full(n, -3.0), None], arcs, secs)
+        self.assertEqual((a[-1], b[0], a[0]), (0.0, 0.0, 0.0))
+        self.assertLess(float(a.min()), -2.9, "measured inside (eased onto the portal and the joint)")
+        self.assertEqual(b.tolist(), [0.0] * n)
+        a, b = J(groups, jends, recs, [np.full(n, -3.0), np.full(n, -5.0)], arcs, secs)
+        self.assertEqual((a[-1], b[0], a[0], b[-1]), (-5.0, -5.0, 0.0, 0.0))
+        self.assertTrue((np.diff(a[n // 2:]) <= 1e-12).all(), "A eases down onto the joint")
+        # one end there a portal (a joint's gap portal): the record's height, whatever is measured
+        a, b = J(groups, [(False, False), (True, False)], recs, [np.full(n, -3.0), np.full(n, -5.0)], arcs, secs)
+        self.assertEqual((a[-1], b[0]), (0.0, 0.0))
+        # unequal record heights: the lower, on both ends
+        a, b = J(groups, jends, [np.zeros(n), np.full(n, -0.05)], [None, None], arcs, secs)
+        self.assertEqual((a[-1], b[0], a[-2]), (-0.05, -0.05, 0.0))
+        self.assertEqual(recs[0].tolist(), [0.0] * n, "inputs untouched")
 
     def test_solve_gives_the_portal_to_the_covered_part(self):
         """solve end to end on the fixture (Codex's source probe): A keeps its 12 m hole and portal at 95, B is all
@@ -217,11 +271,12 @@ class SeamMouths(unittest.TestCase):
         pool = {keys[0]: (Spec(7.0, "primary"), self.A), keys[1]: (Spec(7.0, "primary"), self.B)}
         frame = SimpleNamespace(geodetic_to_enu=lambda la, lo, z: (None, None, np.asarray(z, np.float64)))
         store = SimpleNamespace(frame=frame, raw=None, _ground=lambda xy: np.where(np.asarray(xy)[:, 0] < 95.5, 30.0, 0.5),
-                                _ends_ground=lambda q: np.zeros(len(q)), _road_caps=None)
+                                _ends_ground=lambda q: np.zeros(len(q)), _road_caps=None,
+                                _observed_heights=lambda k, pool, xy: None)
         mouths = [self.OUT, self.GAP]
-        own, fill, free = tunnelrec._decide(lines, ["a", "b"], [p[3] for p in per], mouths)
+        own, fill, free, jm, groups = tunnelrec._decide(lines, ["a", "b"], [p[3] for p in per], mouths)
         self.assertEqual(free, [])
-        with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: (keys, lls, lines, [None], per, mouths, own, fill)):
+        with mock.patch.object(tunnelrec, "_prep", lambda *a, **k: (keys, lls, lines, [None], per, mouths, own, fill, jm, groups)):
             out = tunnelrec.solve(store, set(keys), pool)
         floor, secs, subs, holes, joints = out[keys[0]]
         self.assertEqual((secs, holes, joints), ([(0, 2, 2)], {0: (20.0, 12.0)}, (False, False)))
@@ -322,7 +377,9 @@ class JointInvariant(unittest.TestCase):
                         holes.append(float(x[at]))
                     self.assertEqual(hol[n][e] > 0, bool(subs[n][3][e]), "a hole exactly where a frame is")
         allx = np.unique(np.concatenate([ln[:, 0] for ln in lines]))
-        lo, hi = float(allx[allx < M].max()), float(allx[allx >= M].min())
+        # (a frame is a vertex: the last covered one or, against the part's direction, the first daylight one; a vertex
+        # at M's own station reads either)
+        lo, hi = float(allx[allx < M].max()), float(allx[allx > M].min())
         at_mouth = [f for f in frames if f > 1e-9]
         self.assertEqual(sorted(frames)[:1], [0.0], "the outer portal's frame")
         self.assertEqual(len(at_mouth), 1, f"one frame for the mouth: {frames}")

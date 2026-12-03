@@ -9866,6 +9866,56 @@ def _shallow_full_low(s, g, floor, kinds):
     return floor, kinds
 
 
+def _observed_section(zg, s, a, b, kd):
+    """The measured heights of the covered section (a, b, kd) with their gaps filled along the arc, or None where the
+    measurement does not decide it (open, under three samples, under roadz.MIN_COVER of them measured)."""
+    import roadz
+    seg = zg[a:b + 1]
+    if not kd or b - a < 2 or np.isfinite(seg).mean() < roadz.MIN_COVER:
+        return None
+    ok = np.isfinite(seg)
+    ss = s[a:b + 1]
+    return dnp.interp(ss, ss[ok], seg[ok])
+
+
+def observed_end(zg, s, secs, end):
+    """The measured floor at a part's end (0 start, 1 end) as observed_blend would leave it at a joint: the filled
+    measured height there of the part's first / last section, or NaN where that section takes no measurement
+    (_observed_section) or zg is None."""
+    if zg is None or not secs:
+        return float("nan")
+    a, b, kd = secs[-1 if end else 0]
+    filled = _observed_section(zg, s, a, b, kd)
+    return float("nan") if filled is None else float(filled[-1 if end else 0])
+
+
+def observed_blend(s, floor, secs, zg, joints=(False, False), targets=(float("nan"), float("nan"))):
+    """floor with each covered section (kind 1 / 2) at the measured height zg (TunnelProfiles._observed_heights) where
+    it is deeper: never over the ground's lower hull (the cover stays); at a portal (next to an open section, or the
+    part's first / last section's outer end where it is no joint: joints (start, end)) at the hull's (the portals,
+    the open sections and the grader's mouth plans keep theirs), eased in as the decks are (earthfast.deck_blend); at a
+    joint inside the hill as measured (the legacy solve: the next part reads the same source), or eased onto that
+    joint's one height where targets has it (tunnelrec.solve: one floor per joint). A part's end is its first / last
+    SECTION's (n, not the vertex index: a covered section after a zero-length open one starts at a portal)."""
+    import fast
+    out = np.array(floor, np.float64)
+    for n, (a, b, kd) in enumerate(secs):
+        filled = _observed_section(zg, s, a, b, kd)
+        if filled is None:
+            continue
+        ss = s[a:b + 1]
+        t0 = (float(targets[0]) if joints[0] else float(out[a])) if n == 0 else float(out[a])
+        t1 = (float(targets[1]) if joints[1] else float(out[b])) if n == len(secs) - 1 else float(out[b])
+        if n > 0 and secs[n - 1][2]:            # (another covered section before it: no portal between)
+            t0 = float("nan")
+        if n + 1 < len(secs) and secs[n + 1][2]:
+            t1 = float("nan")
+        eased = np.asarray(fast._ef.deck_blend(ss - ss[0], np.ascontiguousarray(filled), t0, t1,
+                                               OBS_BLEND_DG, OBS_BLEND_MIN_M, 0.5), np.float64)
+        out[a:b + 1] = np.minimum(eased, out[a:b + 1])
+    return out
+
+
 class TunnelProfiles(BridgeProfiles):
     """Floor heights per tunnel part for one anchor frame, each chain (joined parts: a tunnel split over several
     segments) resolved once, as BridgeProfiles; each part cut into its sections (tunnel_sections): open roads
@@ -10471,11 +10521,9 @@ class TunnelProfiles(BridgeProfiles):
                         if got is None:
                             out.append(np.full(len(pool[k][1]), np.nan))
                             continue
-                        floor, secs, subs, holes, joints = got
-                        xy = np.asarray(pool[k][1], np.float64)
-                        s = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(xy[:, :2], axis=0).T))]
-                        # (695, tq259: the record's boundary state, the ends owning no portal, as solve reads it)
-                        floor = self._observed_floor(k, pool, xy, s, floor, secs, joints)
+                        # (695, tq259, Codex r259c-roadfix #2: the measured floor is in the record's solve, each
+                        # joint's one height decided there before the network's lift; nothing here moves a floor)
+                        floor, secs, subs, holes, _joints = got
                         self._tls.staged[k] = (secs, subs, False, holes)
                         out.append(floor)
                     return out
@@ -10989,49 +11037,40 @@ class TunnelProfiles(BridgeProfiles):
         return racedig.dig_part(self.frame, elev, xy, s, floor, kinds, races,
                                 spec.width / 2 + roadmesh.TUNNEL_SHOULDER, low_h, roadmesh.TUNNEL_H)
 
-    def _observed_floor(self, k, pool, xy, s, floor, secs, joints=(False, False)):
-        """floor with each covered section (kind 1 / 2) at the measured height where a source has one (roadz.py,
-        level < 0: BD TOPO, NVDB) and it is deeper: never over the ground's lower hull (the cover stays); at a portal
-        (next to an open section, or the part's end where no other part of the chain goes on: joints (start, end))
-        at the hull's (the portals, the open sections and the grader's mouth plans keep theirs), eased in as the decks
-        are (earthfast.deck_blend); at a joint inside the hill as measured (the next part reads the same source).
-        Pure given the provider's cached data."""
+    def _observed_heights(self, k, pool, xy):
+        """The measured floor heights of the part k at its vertices (roadz.py, level < 0: BD TOPO, NVDB) in the
+        store's frame, NaN where no source has one; None: no provider, none covers the part, or the read failed (the
+        hull rather than no tunnel). Pure given the provider's cached data."""
         import roadz
         prov = roadz.PROVIDER
-        if prov is None or not prov.enabled or not any(kd for _a, _b, kd in secs):
-            return floor
+        if prov is None or not prov.enabled:
+            return None
         try:
             spec = pool[k][0]
             nm = pool[k][5] if len(pool[k]) > 5 else ""
             z = prov.observed(self.frame, xy, spec.width / 2, -1, "" if nm in ("None", "nan") else nm)
             if z is None:
-                return floor
-            import fast
+                return None
             la, lo, _ = self.frame.enu_to_geodetic(xy[:, 0], xy[:, 1], 0.0)
             z = np.asarray(z, np.float64)
             zf = np.where(np.isfinite(z), z, 0.0)
-            zg = np.where(np.isfinite(z), np.asarray(self.frame.geodetic_to_enu(la, lo, zf)[2], np.float64), np.nan)
-            out = np.array(floor, np.float64)
-            last = len(s) - 1
-            for n, (a, b, kd) in enumerate(secs):
-                seg = zg[a:b + 1]
-                if not kd or b - a < 2 or np.isfinite(seg).mean() < roadz.MIN_COVER:
-                    continue
-                ok = np.isfinite(seg)
-                ss = s[a:b + 1]
-                filled = dnp.interp(ss, ss[ok], seg[ok])
-                inside0 = a == 0 and joints[0]
-                inside1 = b == last and joints[1]
-                if n > 0 and secs[n - 1][2]:            # (another covered section before it: no portal between)
-                    inside0 = True
-                if n + 1 < len(secs) and secs[n + 1][2]:
-                    inside1 = True
-                eased = np.asarray(fast._ef.deck_blend(ss - ss[0], np.ascontiguousarray(filled),
-                                                       float("nan") if inside0 else float(out[a]),
-                                                       float("nan") if inside1 else float(out[b]),
-                                                       OBS_BLEND_DG, OBS_BLEND_MIN_M, 0.5), np.float64)
-                out[a:b + 1] = np.minimum(eased, out[a:b + 1])
-            return out
+            return np.where(np.isfinite(z), np.asarray(self.frame.geodetic_to_enu(la, lo, zf)[2], np.float64), np.nan)
+        except Exception as ex:
+            log.debug("observed tunnel floor %s: %s: %s", k, type(ex).__name__, ex)
+            return None
+
+    def _observed_floor(self, k, pool, xy, s, floor, secs, joints=(False, False)):
+        """floor with each covered section (kind 1 / 2) at the measured height where a source has one (roadz.py,
+        level < 0: BD TOPO, NVDB) and it is deeper: observed_blend on _observed_heights (the legacy solve's caller;
+        the record's solve decides each joint's one floor first, tunnelrec.solve). Pure given the provider's cached
+        data."""
+        if not any(kd for _a, _b, kd in secs):
+            return floor
+        zg = self._observed_heights(k, pool, xy)
+        if zg is None:
+            return floor
+        try:
+            return observed_blend(s, floor, secs, zg, joints)
         except Exception as ex:             # the hull rather than no tunnel
             log.debug("observed tunnel floor %s: %s: %s", k, type(ex).__name__, ex)
             return floor
