@@ -159,19 +159,22 @@ def _within(a, b, r):
     if len(a) < 2 or len(b) < 2:
         return False
     for _i, q, runs in _blocks(a, b, 0.0, 1):
-        if len(q) < 2:
-            continue
-        ax0, ay0, ax1, ay1 = q[:-1, 0][:, None], q[:-1, 1][:, None], q[1:, 0][:, None], q[1:, 1][:, None]
-        j = np.concatenate([np.arange(j0, j1) for j0, j1 in runs])
-        bx0, by0, bx1, by1 = b[j, 0], b[j, 1], b[j + 1, 0], b[j + 1, 1]
-        # (which side of b's segment each end of a's lies on, and of a's each end of b's)
-        d1 = (bx1 - bx0) * (ay0 - by0) - (by1 - by0) * (ax0 - bx0)
-        d2 = (bx1 - bx0) * (ay1 - by0) - (by1 - by0) * (ax1 - bx0)
-        d3 = (ax1 - ax0) * (by0 - ay0) - (ay1 - ay0) * (bx0 - ax0)
-        d4 = (ax1 - ax0) * (by1 - ay0) - (ay1 - ay0) * (bx1 - ax0)
-        if bool((((d1 > 0) != (d2 > 0)) & ((d1 < 0) != (d2 < 0)) & ((d3 > 0) != (d4 > 0)) & ((d3 < 0) != (d4 < 0))).any()):
+        if len(q) >= 2 and bool(_cross(q, b, np.concatenate([np.arange(j0, j1) for j0, j1 in runs])).any()):
             return True
     return False
+
+
+def _cross(q, b, j):
+    """[len(q) - 1, len(j)]: does the segment q[i] q[i + 1] properly cross b's segment j (each one's ends strictly on
+    both sides of the other; a touch is a vertex at 0 m: _near's)? Products and differences only."""
+    ax0, ay0, ax1, ay1 = q[:-1, 0][:, None], q[:-1, 1][:, None], q[1:, 0][:, None], q[1:, 1][:, None]
+    bx0, by0, bx1, by1 = b[j, 0], b[j, 1], b[j + 1, 0], b[j + 1, 1]
+    # (which side of b's segment each end of q's lies on, and of q's each end of b's)
+    d1 = (bx1 - bx0) * (ay0 - by0) - (by1 - by0) * (ax0 - bx0)
+    d2 = (bx1 - bx0) * (ay1 - by0) - (by1 - by0) * (ax1 - bx0)
+    d3 = (ax1 - ax0) * (by0 - ay0) - (ay1 - ay0) * (bx0 - ax0)
+    d4 = (ax1 - ax0) * (by1 - ay0) - (ay1 - ay0) * (bx1 - ax0)
+    return ((d1 > 0) != (d2 > 0)) & ((d1 < 0) != (d2 < 0)) & ((d3 > 0) != (d4 > 0)) & ((d3 < 0) != (d4 < 0))
 
 
 def _folds(line, r):
@@ -179,7 +182,7 @@ def _folds(line, r):
     than r to another point of it (the nearest of each segment) that lies more than twice that distance along the line
     from it? A bend never does (two points of a straight line or of a corner up to ~127 degrees of turn are at least
     half their arc apart; a doubled vertex is its neighbour's point); a hairpin's legs inside each other's tube, a
-    leg returning past the start, a line crossing itself, a spiral over itself do. 1e-6 m: a point against its own
+    leg returning past the start, a line crossing itself (any two segments not neighbours: exact), a spiral over itself do. 1e-6 m: a point against its own
     segment reads 0 m at an arc of 0 up to rounding."""
     arc = np.r_[0.0, np.cumsum(dnp.hypot(*np.diff(line, axis=0).T))]
     sa = np.unique(np.r_[np.arange(0.0, arc[-1], ALONE_SELF_STEP_M), arc])
@@ -189,6 +192,13 @@ def _folds(line, r):
         for j0, j1 in runs:
             d, t = _near(q, line[j0:j1 + 1])
             if bool(((d < r) & (d < 0.5 * np.abs(arc[j0] + t - s_) - 1e-6)).any()):
+                return True
+    # (a loop too small for the samples: two of its segments, not neighbours, crossing: a triangle of 1 m sides has
+    # no point under half its arc from another; the design note's segment rule refused it, so this does too)
+    for i, q, runs in _blocks(line, line, 0.0, 1):
+        if len(q) >= 2:
+            j = np.concatenate([np.arange(j0, j1) for j0, j1 in runs])
+            if bool((_cross(q, line, j) & (np.abs((i + np.arange(len(q) - 1))[:, None] - j) > 1)).any()):
                 return True
     return False
 

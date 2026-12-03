@@ -588,6 +588,7 @@ class LoneBore(unittest.TestCase):
         for name, ln, want in (("folded onto its start", L([0, 0], [20, 0], [20, 0.4], [0.3, 0.4], [-30, 0.4]), False),
                                ("hairpin, legs 6 m apart", L([0, 0], [80, 0], [83, 3], [80, 6], [0, 6]), False),
                                ("crossing itself", L([0, 0], [100, 0], [100, 50], [50, 50], [50, -50]), False),
+                               ("a 0.2 m loop, too small for the samples", L([0, 0], [49.934, 0], [49.903, 0.054], [29.871, -34.694], [9.871, -80]), False),
                                ("a right angle", L([0, 0], [100, 0], [100, 100]), True),
                                ("hairpin, legs 60 m apart", L([0, 0], [200, 0], [230, 30], [200, 60], [0, 60]), True),
                                ("1 m segments on an arc", np.column_stack((60 * np.sin(np.arange(0, 120) / 60.0),
