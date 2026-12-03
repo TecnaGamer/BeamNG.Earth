@@ -326,12 +326,8 @@ class GraphTest(unittest.TestCase):
         f = features([[(0, 0), (300, 0)]], ["primary"], levels=[(0, -1.0, 0.4, 0.7)])
         f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])
         fid = str(f.ids[0])
-        floor = (np.array([[110.0, 0.0], [220.0, 0.0]]), np.array([3.0, 3.0]))
+        floor = (np.array([[110.0, 0.0], [220.0, 0.0]]), np.array([3.0, 3.0]), 5.5)
         g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [floor]})
-        if not navgraph.AI_TUNNELS:     # (off until the portals fit their roads: the minimap's line only)
-            self.assertTrue(g["lines"])
-            with mock.patch.object(navgraph, "AI_TUNNELS", True):
-                g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [floor]})
         inside = [n for n in g["nodes"].values() if 130 < n[0] < 200]
         self.assertTrue(inside, "nodes in the tunnel")
         self.assertTrue(all(abs(n[2] - 3.0) < 0.05 for n in inside), [n[2] for n in inside])
@@ -339,7 +335,7 @@ class GraphTest(unittest.TestCase):
         self.assertTrue(any(130 < m < 200 for m in mids), "an edge through it")
         self.assertFalse(g["lines"], "nothing left for the minimap alone")
 
-    def test_open_underpass_uses_the_rendered_road_with_tube_ai_off(self):
+    def test_open_underpass_uses_the_rendered_road(self):
         # (an open section: with tunnels under flat ground buried by default, PLANS_FORMAT 57, this flat fixture is
         # only open without the burial)
         self.enterContext(mock.patch.object(roads, "BURY_ON", False))
@@ -349,9 +345,8 @@ class GraphTest(unittest.TestCase):
         box = (-256, -128, 256, 128)
         chunks = roads._tunnel_chunks(profiles, [f], box)
         self.assertTrue(chunks and not any(c.get("tunnel") for c in chunks), "the renderer builds an open road")
-        with mock.patch.object(navgraph, "AI_TUNNELS", False):
-            closed, opened = navgraph.tunnel_floors(profiles, [f], box)
-            g = navgraph.build(FRAME, [f], flat, (0, 0), tunnels=closed, open_tunnels=opened)
+        closed, opened = navgraph.tunnel_floors(profiles, [f], box)
+        g = navgraph.build(FRAME, [f], flat, (0, 0), tunnels=closed, open_tunnels=opened)
         self.assertTrue(opened)
         self.assertFalse(closed)
         self.assertFalse(g["lines"], "the rendered ground road is connected in the AI graph")
@@ -373,41 +368,33 @@ class GraphTest(unittest.TestCase):
         profiles = roads.TunnelProfiles(FRAME, lambda key: f, missing)
         box = (-256, -128, 256, 128)
         self.assertFalse(roads._tunnel_chunks(profiles, [f], box), "the renderer skips the invalid floor")
-        with mock.patch.object(navgraph, "AI_TUNNELS", False):
-            closed, opened = navgraph.tunnel_floors(profiles, [f], box)
-            g = navgraph.build(FRAME, [f], flat, (0, 0), tunnels=closed, open_tunnels=opened)
+        closed, opened = navgraph.tunnel_floors(profiles, [f], box)
+        g = navgraph.build(FRAME, [f], flat, (0, 0), tunnels=closed, open_tunnels=opened)
         self.assertFalse(opened, "an unbuilt open floor cannot supply AI heights")
+        self.assertFalse(closed, "nor a tube's")
         self.assertFalse(g["edges"], "no AI road crosses the unbuilt section")
         self.assertTrue(all(np.isfinite(n).all() for n in g["nodes"].values()))
 
     def test_tunnel_floors_skip_invalid_sections_without_losing_valid_ones(self):
         xy = np.array([[0., 0.], [100., 0.]])
         heights = ([3., 4.], [3., np.nan], [np.inf, 4.], [3., -np.inf])
-        parts = [(f"road.0#{i}", None, xy, z, 0.) for i, z in enumerate(heights)]
+        parts = [(f"road.0#{i}", SimpleNamespace(width=8.0), xy, z, 0.) for i, z in enumerate(heights)]
         profiles = SimpleNamespace(parts=lambda *_: parts, open_parts=lambda *_: parts)
-        with mock.patch.object(navgraph, "AI_TUNNELS", True):
-            closed, opened = navgraph.tunnel_floors(profiles, [], (0, 0, 100, 100))
+        closed, opened = navgraph.tunnel_floors(profiles, [], (0, 0, 100, 100))
         for floors in (closed, opened):
             self.assertEqual(set(floors), {"road"})
             self.assertEqual(len(floors["road"]), 1, "skip invalid parts, keeping their valid sibling")
             np.testing.assert_array_equal(floors["road"][0][1], [3., 4.])
-
-    def test_open_profiles_do_not_enable_closed_or_missing_tunnels(self):
-        f = features([[(0, 0), (300, 0)]], ["primary"], levels=[(0, -1.0, 0.4, 0.7)])
-        fid = str(f.ids[0])
-        floor = (np.array([[110.0, 0.0], [220.0, 0.0]]), np.array([3.0, 3.0]))
-        with mock.patch.object(navgraph, "AI_TUNNELS", False):
-            g = navgraph.build(FRAME, [f], flat, (0, 0), tunnels={fid: [floor]}, open_tunnels={})
-        self.assertTrue(g["lines"], "built closed tubes still require their separate opt-in")
-        self.assertFalse(any(130 < n[0] < 200 for n in g["nodes"].values()))
+        import roadmesh
+        self.assertEqual(closed["road"][0][2], 4.0 + roadmesh.TUNNEL_SHOULDER, "a tube's: its inside half width")
+        self.assertEqual(len(opened["road"][0]), 2, "an open section has no walls")
 
     def test_open_floor_coverage_cannot_join_separate_open_sections(self):
         f = features([[(0, 0), (300, 0)]], ["primary"], levels=[(0, -1.0, 0.2, 0.8)])
         fid = str(f.ids[0])
         opened = {fid: [(np.array([[60., 0.], [140., 0.]]), np.array([3., 3.])),
                         (np.array([[150., 0.], [240., 0.]]), np.array([3., 3.]))]}
-        with mock.patch.object(navgraph, "AI_TUNNELS", False):
-            g = navgraph.build(FRAME, [f], flat, (0, 0), open_tunnels=opened)
+        g = navgraph.build(FRAME, [f], flat, (0, 0), open_tunnels=opened)
         self.assertTrue(any(min(ln[0], ln[2]) < 140 and max(ln[0], ln[2]) > 150 for ln in g["lines"]),
                         "two open sections cannot bridge an unbuilt closed section between them")
         self.assertFalse(navgraph._one_floor([]))
@@ -419,10 +406,9 @@ class GraphTest(unittest.TestCase):
         f = features([[(0, 0), (300, 0)]], ["primary"], levels=[(0, -1.0, 0.2, 0.8)])
         f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])
         fid = str(f.ids[0])
-        tube = (np.array([[60.0, 0.0], [200.0, 0.0]]), np.array([3.0, 3.0]))
+        tube = (np.array([[60.0, 0.0], [200.0, 0.0]]), np.array([3.0, 3.0]), 5.5)
         cutting = (np.array([[200.0, 0.0], [240.0, 0.0]]), np.array([3.0, 4.0]))
-        with mock.patch.object(navgraph, "AI_TUNNELS", True):
-            g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]}, open_tunnels={fid: [cutting]})
+        g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]}, open_tunnels={fid: [cutting]})
         self.assertFalse(g["lines"], "nothing of it left for the minimap alone")
         links = {}
         for e in g["edges"]:
@@ -442,9 +428,67 @@ class GraphTest(unittest.TestCase):
                 self.assertAlmostEqual(n[2], 3.0 + (n[0] - 200.0) / 40.0, delta=0.05, msg="in the cutting: on its floor")
         # (and with a stretch between them that nothing is built on, neither carries the road across it)
         apart = (np.array([[210.0, 0.0], [240.0, 0.0]]), np.array([3.0, 4.0]))
-        with mock.patch.object(navgraph, "AI_TUNNELS", True):
-            g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]}, open_tunnels={fid: [apart]})
+        g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]}, open_tunnels={fid: [apart]})
         self.assertTrue(any(min(ln[0], ln[2]) <= 200 and max(ln[0], ln[2]) >= 210 for ln in g["lines"]))
+
+    def test_the_ais_road_stays_inside_the_tube_built(self):
+        """GitHub fork #242 (the replays of Porte Maillot and the Bowker Overpass): the AI's road in a tube keeps
+        TUNNEL_AI_WALL_M off the walls of the tube the road tiles built (its inside half width, tunnel_floors), from
+        where the AI's lanes run. Capped by the graph road's own width instead (17 m and 18.6 m), it reached 2.7 m and
+        1.4 m past the walls of tubes built for 8.3 m and 13.9 m: Fort Pitt's pier again."""
+        f = features([[(0, 0), (300, 0)]], ["motorway"], levels=[(0, -1.0, 0.2, 0.8)])
+        f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])
+        fid = str(f.ids[0])
+
+        def in_tube(g):
+            return [e for e in g["edges"] if 70 < (g["nodes"][e[0]][0] + g["nodes"][e[1]][0]) / 2 < 230]
+        wide = navgraph.build(FRAME, [f], flat, (0.0, 0.0),
+                              tunnels={fid: [(np.array([[60.0, 0.0], [240.0, 0.0]]), np.array([3.0, 3.0]), 20.0)]})
+        road = max(e[7] for e in in_tube(wide))
+        self.assertGreater(road, 5.35 - navgraph.TUNNEL_AI_WALL_M + 0.5, "(the road is wider than the narrow tube's room)")
+        for off in (0.0, 1.0):          # (a tube built for 8.3 m, on the road's line / 1 m off it)
+            tube = (np.array([[60.0, off], [240.0, off]]), np.array([3.0, 3.0]), 5.35)
+            g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [tube]})
+            edges = in_tube(g)
+            self.assertTrue(edges and not g["lines"], "the AI's through it")
+            for e in edges:         # (its lanes' line: the nodes, off the tube's by the road's driving offset and more)
+                room = min(5.35 - abs(g["nodes"][n][1] - off) for n in e[:2])
+                self.assertAlmostEqual(e[7], room - navgraph.TUNNEL_AI_WALL_M, delta=0.011, msg=(off, e))
+                self.assertLess(e[7], 5.35 - navgraph.TUNNEL_AI_WALL_M - abs(off) + 0.33)
+        self.assertEqual({e[7] for e in in_tube(wide)}, {road}, "a tube with room for it: the road's own")
+
+    def test_floor_parts_joined_end_to_end_are_one_floor(self):
+        """GitHub fork #242 (Capitol Crossing's replay, Washington): a tube built in parts, one of them a few metres long
+        (or a short dry open section between two tubes). An edge's three floor checks fall on the parts either side of
+        the short one, whose own ends are metres apart: the edge was left out though the floor goes on all the way."""
+        f = features([[(0, 0), (300, 0)]], ["primary"], levels=[(0, -1.0, 0.2, 0.8)])
+        f.rules["connectors"] = rules([(0, "A", 0.0, 0.0), (0, "B", 1.0, 1.0)])
+        fid = str(f.ids[0])
+
+        def part(x0, x1, *walls):
+            return (np.array([[x0, 0.0], [x1, 0.0]]), np.array([3.0, 3.0])) + walls
+
+        def way_through(g):
+            links = {}
+            for e in g["edges"]:
+                links.setdefault(e[0], set()).add(e[1])
+                links.setdefault(e[1], set()).add(e[0])
+            seen, todo = {"cA"}, ["cA"]
+            while todo:
+                for nxt in links.get(todo.pop(), ()):
+                    if nxt not in seen:
+                        seen.add(nxt)
+                        todo.append(nxt)
+            return "cB" in seen
+        for tubes, opened in (([part(60, 118, 5.5), part(118, 121, 5.5), part(121, 240, 5.5)], []),
+                              ([part(60, 118, 5.5), part(121, 240, 5.5)], [part(118, 121)])):
+            g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: tubes}, open_tunnels={fid: opened})
+            self.assertFalse(g["lines"], "nothing of it left for the minimap alone")
+            self.assertTrue(way_through(g))
+        # (and where nothing is built between two parts, the road is not carried across)
+        g = navgraph.build(FRAME, [f], flat, (0.0, 0.0), tunnels={fid: [part(60, 118, 5.5), part(121, 240, 5.5)]})
+        self.assertTrue(g["lines"])
+        self.assertFalse(way_through(g))
 
     def test_tunnel_ranges_are_where_the_road_tiles_cut_them(self):
         """GitHub fork #242: the map gives a tunnel's range as shares of its road. The road tiles cut the road's lon / lat
@@ -469,8 +513,7 @@ class GraphTest(unittest.TestCase):
         f = features([[(0, 0), (300, 0)]], ["primary"], levels=[(0, -1.0, 0.4, 0.7)])
         fid = str(f.ids[0])
         opened = {fid: [(np.array([[120., 0.], [210., 0.]]), np.array([3., 3.]))]}
-        with mock.patch.object(navgraph, "AI_TUNNELS", False):
-            g = navgraph.build(FRAME, [f], flat, (0, 0), open_tunnels=opened)
+        g = navgraph.build(FRAME, [f], flat, (0, 0), open_tunnels=opened)
         self.assertFalse(g["lines"], "a partly ordinary-road edge needs coverage only over its mapped tunnel range")
         inside = [n for n in g["nodes"].values() if 130 < n[0] < 200]
         self.assertTrue(inside)

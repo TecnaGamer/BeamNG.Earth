@@ -862,7 +862,6 @@ PLAN_NEUTRAL = {
     "BNE_WATERTIGHT": "shells.ON: closed collision / building / deck meshes (cdae, buildings, roadmesh): tiles only",
     "BNE_CATENARY": "catenary.ENABLED: masts and wires in the road tiles (blockworker), nothing planned",
     "BNE_WEAR_STRIPS": "roadwear.STRIPS_ON: the wear strips drawn on the road tiles' surface",
-    "BNE_AI_TUNNELS": "navgraph.AI_TUNNELS: the AI graph through tunnels (navgraph reads the plans, never writes them)",
     "BNE_RAIL_COLLIDE": "railways.RAIL_COLLIDE: the rails' own collision boxes in the rail tiles (collision_mesh)",
     "BNE_PRIORITY_STOPS": "furniture.PRIORITY_STOPS: stop signs / AI right of way at junctions (props, AI graph)",
     "BNE_CLIFF_WALLS": "roads.CLIFF_WALLS_ON: rock faces for tall rural cuts' walls (road tiles' retaining_walls)",

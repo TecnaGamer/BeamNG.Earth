@@ -251,10 +251,10 @@ class WiringTest(unittest.TestCase):
     def test_start_py(self):
         import start
         with tempfile.TemporaryDirectory() as folder:
-            write_settings(folder, {"version": 3, "expAiTunnels": True})
+            write_settings(folder, {"version": 3, "expRailCollide": True})
             env = {}
-            self.assertEqual(start.experimental_env(folder, env), ["expAiTunnels"])
-            self.assertEqual(env, {"BNE_AI_TUNNELS": "on"})
+            self.assertEqual(start.experimental_env(folder, env), ["expRailCollide"])
+            self.assertEqual(env, {"BNE_RAIL_COLLIDE": "on"})
             env = {}
             self.assertEqual(start.experimental_env(os.path.join(folder, "none"), env), [])
             self.assertEqual(env, {})

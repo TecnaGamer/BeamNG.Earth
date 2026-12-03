@@ -11,16 +11,16 @@ local sr = require('beamngEarth/srvrestart')
 local banner = require('beamngEarth/banner')
 
 -- pending
-local order = { 'groundGrid', 'expAiTunnels', 'serverCores', 'maxRamGb', 'trees' }
-local start = { groundGrid = '1', expAiTunnels = false, serverCores = 'auto', unknownNew = true }
-local p = sr.pending({ groundGrid = '2', expAiTunnels = false, serverCores = 'auto', trees = 'high' }, start, false, order)
+local order = { 'groundGrid', 'expRailCollide', 'serverCores', 'maxRamGb', 'trees' }
+local start = { groundGrid = '1', expRailCollide = false, serverCores = 'auto', unknownNew = true }
+local p = sr.pending({ groundGrid = '2', expRailCollide = false, serverCores = 'auto', trees = 'high' }, start, false, order)
 T.check(#p == 1 and p[1] == 'groundGrid', 'pending: the one that differs (settings the server does not name never count)')
-p = sr.pending({ groundGrid = '1', expAiTunnels = true, serverCores = '4' }, start, true, order)
-T.check(#p == 3 and p[1] == 'expAiTunnels' and p[2] == 'serverCores' and p[3] == 'maxRamGb',
+p = sr.pending({ groundGrid = '1', expRailCollide = true, serverCores = '4' }, start, true, order)
+T.check(#p == 3 and p[1] == 'expRailCollide' and p[2] == 'serverCores' and p[3] == 'maxRamGb',
   'pending: in the page\'s order, Max RAM from the memory answer')
 T.check(#sr.pending({ groundGrid = '2' }, nil, false, order) == 0, 'an older server (no startSettings): nothing')
-p = sr.pending({ groundGrid = '2', expAiTunnels = true, serverCores = 'auto' }, start, false, order, { 'groundGrid' })
-T.check(#p == 1 and p[1] == 'expAiTunnels', 'set by hand in the server\'s environment (startFixed): never pending')
+p = sr.pending({ groundGrid = '2', expRailCollide = true, serverCores = 'auto' }, start, false, order, { 'groundGrid' })
+T.check(#p == 1 and p[1] == 'expRailCollide', 'set by hand in the server\'s environment (startFixed): never pending')
 p = sr.pending({ groundGrid = '2' }, start, false, order, {})
 T.check(#p == 1, 'startFixed as Lua\'s empty table: nothing left out')
 

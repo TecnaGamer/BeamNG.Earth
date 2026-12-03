@@ -71,7 +71,8 @@ FEATURES = (
     ("expCliffWalls", {"BNE_CLIFF_WALLS": "on"}, None),                   # roads.CLIFF_WALLS_ON
     ("expTunnelLids", {"BNE_TUNNEL_LIDS": "on"}, None),                   # tunnellids.ON
     ("expSubseaTunnels", {"BNE_SUBSEA_RELAX": "on"}, None),               # subsea.RELAX
-    ("expAiTunnels", {"BNE_AI_TUNNELS": "on"}, None),                     # navgraph.AI_TUNNELS
+    # (expAiTunnels, "Traffic through tunnels", left the page on 2026-12-03: the AI drives through every tunnel built,
+    # navgraph's rule, GitHub fork #242; an old file's value is ignored, settings.lua RETIRED)
     ("expRailCollide", {"BNE_RAIL_COLLIDE": "on"}, None),                 # railways.RAIL_COLLIDE
     ("expCatenary", {"BNE_CATENARY": "1"}, None),                         # catenary.ENABLED
     ("expRailCrossings", {"BNE_RAIL_XING": "1"}, None),                   # railxing.ENABLED
