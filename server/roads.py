@@ -1807,11 +1807,11 @@ def road_layout(feats, urban_fn=None, widths=None, left_hand=False):
         if lines[i] is None or is_placed(feats, i, sp) or (sections and lanesections.profile(feats, i)) or                 any(kind == "tunnel" for _a, _b, kind in level_ranges(feats, i)):
             got.append((False, 0, 0.0, 0.0))     # (a tunnel stays on its line: placement_shift's rule)
             continue
-        if not sp.oneway:
-            c = centre_offset(sp, lines[i])
+        tags = lane_tags(feats, i)
+        if not sp.oneway:               # (the centre line on the line where the map splits the lanes: split_mapped)
+            c = centre_offset(sp, lines[i]) if split_mapped(tags) else 0.0
             got.append((True, 0, c, c))
             continue
-        tags = lane_tags(feats, i)
         side = added_side(tags, len(lines[i]) + 1, left_hand) * _one_way_travel(feats, i, sp)
         got.append((True, side, 0.0, 0.0))
     if any(e and s for e, s, _a, _b in got):    # (one-way roads: beside a narrower one they go on from)
@@ -1890,7 +1890,9 @@ def _tapers(feats, specs, decks=False, bridge=None, lines=None, lane_specs=None,
         counts = lane_counts(lines[i], lane_specs[i]) if lines is not None else None
         if counts is not None:                  # (its lanes: a lane opens from nothing, tapers::lanes_added)
             attrs[i, 9] = counts[0]
-            attrs[i, 10] = np.nan if counts[1] is None else counts[1]
+            # (a two-way road's lanes on its left: the map's split, else half each way, split_mapped)
+            attrs[i, 10] = np.nan if counts[1] is None else \
+                counts[1] if split_mapped(lane_tags(feats, i)) else 0.5 * counts[0]
             attrs[i, 11] = counts[2]
         if layout is not None and layout[i][0]:     # (laid by lanes: tapers::joint_sides)
             attrs[i, 12], attrs[i, 13] = layout[i][2], layout[i][3]
@@ -7799,6 +7801,14 @@ def lane_lines(spec, osm=None, left_hand=False):
     lw = drive / 2 / n
     return ([(0.0, k * lw, "lane") for k in range(n - 1, 0, -1)] + [(0.0, 0.0, "centre")]
             + [(0.0, -k * lw, "lane") for k in range(1, n)])
+
+
+def split_mapped(tags):
+    """Whether the map gives a two-way road's lanes by direction (lanes:forward / lanes:backward). Without it a road of
+    an odd count's split is lane_plan's guess, taken from the way's own direction (two pieces of one road drawn
+    against each other guessed it on opposite sides: the Tamar Bridge's A38, 3 lanes): the road's lanes then stand
+    evenly about its line, as OpenStreetMap draws a way along the road's middle (GitHub fork #331)."""
+    return bool(tags) and any(tags.get(k) not in (None, "") for k in ("lanes:forward", "lanes:backward"))
 
 
 def centre_offset(spec, lines):

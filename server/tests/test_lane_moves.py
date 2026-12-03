@@ -171,6 +171,20 @@ class LaneLinesGoOnTest(unittest.TestCase):
         far = in_x(f, 1, painted(f, 1, JOINT + span + 1.0))
         self.assertAlmostEqual(far[0], a[0], delta=0.01, msg="the median edge stays")
 
+    def test_split_not_mapped_stays_on_the_line(self):
+        """3 lanes without lanes:forward / backward, two pieces drawn against each other (the Tamar Bridge's A38): no
+        piece moves off its line (the split is a guess from each way's own direction: they guessed it on opposite
+        sides, and the joint read a passing lane changing sides, 3.8 m), both drawn as one road."""
+        f = road_pair((3, 3), reverse_second=True)
+        self.assertFalse(roads.split_mapped(roads.lane_tags(f, 0)))
+        self.assertEqual([lay[2:] for lay in roads.road_layout(f)], [(0.0, 0.0), (0.0, 0.0)])
+        pl = roads.placement_context([f])
+        for i, x in ((0, 100.0), (0, JOINT), (1, JOINT), (1, 500.0)):
+            la, lo, _ = FRAME.enu_to_geodetic(np.array([x]), np.array([0.0]), 0.0)
+            sh = pl.shift(f, i, lo, la, roads.road_specs(f)[i])
+            self.assertTrue(sh is None or abs(float(sh[0])) < 1e-6, (i, x, sh))
+        self.assertEqual(list(roads.road_tapers(f)), [(), ()])
+
     def test_one_way_chain(self):
         """1 into 2 into 3 lanes: each road keeps the median edge of the one it goes on from."""
         f = features([[(0.0, 0.0), (300.0, 0.0)], [(300.0, 0.0), (600.0, 0.0)], [(600.0, 0.0), (900.0, 0.0)]],
