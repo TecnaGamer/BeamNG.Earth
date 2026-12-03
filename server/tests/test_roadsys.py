@@ -2678,6 +2678,108 @@ def _ref_pin_field(pxy, pz, qxy, qoff, cols, half, prm, qtaper=None, drop=()):
     return np.array(out, np.float64)
 
 
+class PinIdentityTest(unittest.TestCase):
+    """(tq259 r259c, Codex P2 2) A member is identified and ordered by its SOURCE, never by its packet: two P3b approaches
+    of one geometry are one member whichever of them misses which input (round 4 dedup by packet bytes: three records'
+    members became two when the second took the first's hole, a point well away from it moved -1 vs -2 m), the same
+    member count and the same field away from the hole, in every record order; a station missing the solve's height and
+    one missing the ground's give the same identity. Kept ramps: ordered by their kept end, not by a hole's bytes."""
+
+    def _built(self, e0, lift, ground_bad=(), zsol_bad=()):
+        import roadshape
+        import roadsys
+        frame = roadsys.region(40.0, -74.0)[1]
+        nk = 60
+        xy = np.ascontiguousarray(np.stack([np.full(nk, e0), 100.0 + 2.0 * np.arange(nk)], axis=1))
+        zsol = np.full(nk, 7.0 + lift)
+        zsol[list(zsol_bad)] = np.nan
+        st = {}
+
+        def ground(q):
+            q = np.asarray(q, np.float64)
+            st["q"] = q
+            g = np.full(len(q), 7.0)
+            for y in ground_bad:
+                g[np.abs(q[:, 1] - y) < 1e-9] = np.nan
+            return g
+        got = roadshape._built([], {}, [], [], [0, nk], 0, [(0, 0, -1, 1)], xy, zsol, [4.0], frame, ground)
+        return got, st["q"], frame
+
+    def _field(self, recs, frame, pe, pn):
+        import grading
+        import roadshape
+        import roadsys
+        with mock.patch.object(roadsys, "HEIGHTS", False), mock.patch.object(
+                grading, "PROFILE_PINS", lambda pl, a, b, c, d, pad: roadshape.pins_near(recs, a, b, c, d, pad)):
+            return PinBoxTest._field(self, frame, pe, pn, (pe[0] - 2.0, pn[0] - 2.0, pe[0] + 2.0, pn[0] + 2.0))
+
+    def test_one_member_per_source_whichever_inputs_are_missing(self):
+        import itertools
+        import roadshape
+        if getattr(fast._ef, "VERSION", 0) < 694:
+            self.skipTest("earthfast 694")
+        ref, q, frame = self._built(100.0, -1.0)
+        yh = float(q[60, 1])                     # (the hole: one station mid-approach)
+        far = (np.array([101.5]), np.array([float(q[120, 1])]))   # (beside both approaches, 20 m on from the hole)
+        y_rec = self._built(103.0, -2.0)[0]      # (a second source 3 m over, its own identity)
+        la, lo, _ = frame.enu_to_geodetic(far[0], far[1], 0.0)
+        la, lo = float(np.asarray(la)[0]), float(np.asarray(lo)[0])
+        seen = set()
+        for ha, hb in itertools.product((False, True), repeat=2):
+            xa = self._built(100.0, -1.0, ground_bad=(yh,) if ha else ())[0]
+            xb = self._built(100.0, -1.0, ground_bad=(yh,) if hb else ())[0]
+            self.assertEqual(xa.get("pin_ids"), ref.get("pin_ids"))
+            for perm in itertools.permutations([xa, xb, y_rec]):
+                with self.subTest(ha=ha, hb=hb):
+                    n = len(roadshape.pins_near(list(perm), la, lo, la, lo, 50.0))
+                    f = self._field(list(perm), frame, *far)
+                    seen.add((n, f.tobytes()))
+        self.assertEqual(len(seen), 1, seen)
+        self.assertEqual(next(iter(seen))[0], 2)
+
+    def test_a_missing_solve_and_a_missing_ground_give_one_identity(self):
+        got_z, q, _f = self._built(100.0, -1.0, zsol_bad=(30,))
+        dz = np.asarray(got_z["pins"][0][2])
+        ys = [float(q[i, 1]) for i in np.flatnonzero(np.isnan(dz))]
+        self.assertTrue(ys)
+        got_g = self._built(100.0, -1.0, ground_bad=ys)[0]
+        full = self._built(100.0, -1.0)[0]
+        self.assertEqual(got_z["pin_ids"], got_g["pin_ids"])
+        self.assertEqual(got_z["pin_ids"], full["pin_ids"])
+        self.assertEqual(len(got_z["pin_ids"]), len(got_z["pins"]))
+
+    def test_kept_ramps_order_by_their_kept_end(self):
+        import roadshape
+        import roadsys
+        nk = 21
+        ll = np.ascontiguousarray(np.stack([40.0 + 2.5 / 110574.0 * np.arange(nk), np.full(nk, -74.0)], axis=1))
+        arc = np.ascontiguousarray(2.5 * np.arange(nk))
+        found = [(ll, arc, -2.0, 50.0, 4.0), (ll, arc, -3.0, 50.0, 4.0)]
+        out = []
+        for bad in (None, 0, 1):
+            calls = {"n": 0}
+
+            def today(a, b):
+                calls["n"] += 1
+                t = np.full(len(a), 7.0)
+                if bad is not None and calls["n"] == 1:
+                    t[bad * nk + 0] = np.nan       # (a hole at the first knot of ramp `bad`)
+                return t
+            # (through the producer's own path: roadsys.pins_near, no square lines)
+            with mock.patch.object(roadsys, "_kept_near", lambda *a: found), \
+                    mock.patch.object(roadsys, "KEEP_ON", True), \
+                    mock.patch.object(roadsys, "_square_pins", lambda *a: []):
+                got = roadsys.pins_near(40.0, -74.0, 40.0, -74.0, 50.0, None, today)
+            out.append([float(np.asarray(p[2])[1]) for p in got])      # (each ramp by its second knot's dz: present)
+        self.assertEqual(out[0], out[1])
+        self.assertEqual(out[0], out[2])
+        ids = []
+        with mock.patch.object(roadsys, "_kept_near", lambda *a: found):
+            pins = roadsys._ramp_pins(39.9, -74.1, 40.1, -73.9, None, lambda a, b: np.full(len(a), 7.0), ids)
+        self.assertEqual(len(ids), len(pins))
+        self.assertEqual(len(set(ids)), 2)
+
+
 class NativePinMissingTest(unittest.TestCase):
     """(tq259) earthfast.profile_pin_field: a knot with a non-finite x, y, dz, height today, fade, share or own taper is
     MISSING: its two segments are out of its member, nothing else changes (_ref_pin_field with the knot dropped, bit

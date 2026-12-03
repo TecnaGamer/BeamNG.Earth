@@ -1087,12 +1087,18 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         lines.append((d, np.asarray(dnp.interp(t, s, zsol[a:b]), np.float64), poff[-1]))
         pxy.append(q)
         poff.append(poff[-1] + len(q))
-    pins = []
+    import roadsys
+    pins, pid = [], []
     h = hashlib.sha256()
     if pxy:
         allq = np.ascontiguousarray(np.concatenate(pxy), np.float64)
         gz = _station_ground(ground, allq, poff)
         qla, qlo, qh = (np.asarray(v, np.float64) for v in frame.enu_to_geodetic(allq[:, 0], allq[:, 1], gz))
+        # (tq259 r259c, Codex P2 2: the stations' geometry at height 0, one conversion: a missing station's coordinates
+        # and every approach's source identity (pin_ids). Rounded as the pins are, a non-finite one canonical)
+        zla, zlo = (np.asarray(v, np.float64) for v in frame.enu_to_geodetic(allq[:, 0], allq[:, 1], np.zeros(len(allq)))[:2])
+        with np.errstate(invalid="ignore", over="ignore"):
+            zla, zlo = (np.where(np.isfinite(v), np.round(v, 9), roadsys.MISSING_MARK) for v in (zla, zlo))
     for i in range(len(ameta)):
         if lines[i] is None:
             continue
@@ -1108,7 +1114,6 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         # then the mask); a half width that places nothing is no line (roadsys.half_ok: NaN was 15 m, a negative one
         # aborted the native call); the approach is a member by its stations' votes (roadsys.could_dig's rule: a station
         # lacking a membership input adds no movement, whichever it lacks))
-        import roadsys
         half = halves[int(ameta[i][0])]
         if not roadsys.half_ok(half):
             continue
@@ -1134,19 +1139,30 @@ def _built(comp, parts, keys, decks, koff, nd, ameta, allxy, zsol, halves, frame
         # (r259: a station's lat/lon are its geometry's: a present one's at its ground (the same bits as before), a
         # missing one's at height 0 whichever input it lacks (the ground went into the conversion: a missing ground
         # made NaN coordinates, a missing solved height did not, and byte dedup (pins_near) kept both as two members))
+        # (r259c: from the one height-0 conversion above, elementwise: the same bits as round 4's per-approach call)
         okk = ok[sl]
         pla, plo = pla_g[sl], plo_g[sl]
+        za, zo = zla[a:b][sl], zlo[a:b][sl]
         if not okk.all():
-            q = allq[a:b][sl]
-            la0, lo0, _h0 = frame.enu_to_geodetic(q[:, 0], q[:, 1], np.zeros(len(q)))
-            pla = np.where(okk, pla, np.round(np.asarray(la0, np.float64), 9))
-            plo = np.where(okk, plo, np.round(np.asarray(lo0, np.float64), 9))
+            pla = np.where(okk, pla, za)
+            plo = np.where(okk, plo, zo)
         pdz, ph, pw, psh = pdz[sl], ph[sl], pw[sl], psh[sl]
         hw = round(min(PIN_HALF_MAX_M, float(half)), 3)
         pins.append((pla, plo, pdz, ph, hw, pw, psh))
+        # (tq259 r259c, Codex P2 2: the member's SOURCE identity, what pins_near dedups and orders by: the approach's
+        # own geometry (its stations at height 0, the fade and share of their distances, the half width), nothing a
+        # station's reads decide (the solve's height, the ground, the conversion at the ground). A station missing the
+        # solve's height and one missing the ground's are the same knot of the same member (r259); a hole never changes
+        # the identity, so two approaches merge, or not, and keep their order, whichever inputs are missing (round 4
+        # dedup by the packet bytes: three members became two when a second record took the same hole, -1 vs -2 m))
+        with np.errstate(invalid="ignore", over="ignore"):
+            fw, fs = np.round(w[sl], 4), np.round(1.0 - PIN_SHARE_DROP * np.minimum(d[sl], PIN_REACH_M) / PIN_REACH_M, 4)
+        pid.append(b"".join([np.array([len(za)], np.int64).tobytes()]
+                            + [np.ascontiguousarray(np.where(np.isfinite(v), v, roadsys.MISSING_MARK), np.float64).tobytes()
+                               for v in (za, zo, fw, fs, np.array([hw]))]))
         for arr in (pla, plo, pdz, ph, pw, np.array([hw]), psh):
             h.update(np.ascontiguousarray(arr, np.float64).tobytes())
-    return {"deck_z": out, "pins": pins, "digest": h.hexdigest()[:16], "knots": back}
+    return {"deck_z": out, "pins": pins, "pin_ids": pid, "digest": h.hexdigest()[:16], "knots": back}
 
 
 def profile_built(store, comp, parts, ground, reqs):
@@ -1180,21 +1196,32 @@ def profile_built(store, comp, parts, ground, reqs):
 
 def pins_near(recs, la0, lo0, la1, lo1, pad_m):
     """The pins [(lat, lon, dz)] of profile records' built outputs (an iterable of _built dicts) coming within pad_m of
-    the box (degrees), each once, sorted by content (the order every caller sees)."""
+    the box (degrees), each member once, in the order of the members' identities (the order every caller sees).
+    (tq259 r259c, Codex P2 2) A member is its SOURCE: a dict's "pin_ids" (parallel to its "pins": _built's approach
+    geometry, roadsys._ramp_pins' kept end), never its packet, so a hole (a missing knot) never merges, splits or
+    reorders members; two pins of one identity are one member, the least packet of them (whichever record holds which:
+    order independent). A dict without ids (one of another producer): its packet bytes are its identity, as before."""
     import roadsys
     dla = pad_m / _M_PER_DEG_LAT
     dlo = pad_m / (_M_PER_DEG_LON * max(0.05, dmath.cos(math.radians(max(abs(la0), abs(la1))))))
     out = {}
     for b in recs:
-        for p in (b or {}).get("pins", ()):
+        pins = (b or {}).get("pins", ())
+        ids = (b or {}).get("pin_ids")
+        if ids is None or len(ids) != len(pins):
+            ids = None
+        for n, p in enumerate(pins):
             pla, plo = p[0], p[1]
             # (tq259: by the finite knots, roadsys._box_out: a missing knot's NaN lat made max() NaN, never outside)
             if roadsys._box_out(pla, plo, la0 - dla, la1 + dla, lo0 - dlo, lo1 + dlo):
                 continue
             k = (pla.tobytes(), plo.tobytes(), p[2].tobytes(), p[3].tobytes(), p[4], p[5].tobytes(), p[6].tobytes(),
                  p[7].tobytes() if len(p) > 7 else b"")    # (690, tq252 R2: a dig's own taper)
-            out.setdefault(k, p)
-    return [out[k] for k in sorted(out)]
+            ident = (b"I", bytes(ids[n])) if ids is not None else (b"P",) + k
+            got = out.get(ident)
+            if got is None or k < got[0]:
+                out[ident] = (k, p)
+    return [out[k][1] for k in sorted(out)]
 
 
 def profile_skipped(why):

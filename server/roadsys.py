@@ -1611,8 +1611,10 @@ def pins_near(la0, lo0, la1, lo1, pad_m, cell_fn, today_ll, ground_ll=None, lega
                     a, b = int(idx[0]), int(idx[-1]) + 1
                     lines.append(((fid, i, j, li), pla[a:b], plo[a:b], z[a:b], half, w[a:b], share[a:b], hand[a:b],
                                   low[a:b], keep[a:b]))
-    pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll) if KEEP_ON else []
-    ramps = roadshape.pins_near([{"pins": pins}], la0, lo0, la1, lo1, pad_m) if pins else []
+    rid = []
+    pins = _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll, rid) if KEEP_ON else []
+    # (tq259 r259c, Codex P2 2: each ramp a member by its kept end (rid), never by its packet: a hole keeps its order)
+    ramps = roadshape.pins_near([{"pins": pins, "pin_ids": rid}], la0, lo0, la1, lo1, pad_m) if pins else []
     if not lines:
         return ramps
     # (tq259, Codex r259 P2: today read only at the kept knots with finite coordinates: a missing station's NaN lat/lon
@@ -1668,12 +1670,13 @@ _kept_memo = {}
 RAMP_SNAP_M = 64.0          # m: the grid a query's box is snapped out to for its kept ends' read (_kept_near's memo)
 
 
-def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll):
+def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll, ids=None):
     """(M5 round 8) The kept deck ends' approach ramps (KEEP_*) whose lines come into the box (degrees, grown by the
     caller's reach) as pins_near's pins: each whole (the same whichever query asks), its change native/roadsys
     endmatch.rs ramp_dz along its arc (the deck end's height at its read point, back to the plans' own at its ramp's
     length), its height today the plans' first stage there, the deck's half width, fade and share 1 (_kept_near: the
-    kept ends of the chains near the box)."""
+    kept ends of the chains near the box). ids (a list): each returned ramp's source identity appended, parallel
+    (tq259 r259c: its kept end, _kept_near's key: the line, its arc, dz, ramp and half width; roadshape.pins_near)."""
     import fast
     # (tq259, Codex r259 P2: a ramp whose half width places nothing is no line (half_ok); the box test by its finite
     # knots; today read only at finite coordinates)
@@ -1700,6 +1703,10 @@ def _ramp_pins(g0, h0, g1, h1, cell_fn, today_ll):
             continue
         one = np.where(ok, 1.0, MISSING_MARK)
         out.append((np.ascontiguousarray(ll[:, 0]), np.ascontiguousarray(ll[:, 1]), pdz, pt, float(half), one, one))
+        if ids is not None:
+            src = [np.asarray(ll, np.float64).ravel(), np.asarray(arc, np.float64), np.array([dz0, ramp, half], np.float64)]
+            ids.append(b"".join([np.array([len(ll)], np.int64).tobytes()] + [
+                np.ascontiguousarray(np.where(np.isfinite(v), v, MISSING_MARK), np.float64).tobytes() for v in src]))
     return out
 
 
