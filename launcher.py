@@ -227,16 +227,15 @@ def overture_pick(args):
         return None
 
 
-def clear_cache(extra):
+def clear_cache(given):
     """--clear-cache (GitHub #1081: deleting the cache's many small files took a player very long): the download cache
-    the server is about to use (its --cache-dir in extra, else the default) moved aside at once (cache.clear_all); the
-    server deletes it in the background after it starts. Only while no server runs (the caller checked the port)."""
-    path = apppaths.default_cache_dir()
-    for i, a in enumerate(extra):
-        if a == "--cache-dir" and i + 1 < len(extra):
-            path = extra[i + 1]
-        elif a.startswith("--cache-dir="):
-            path = a.split("=", 1)[1]
+    the server is about to use (given: its --cache-dir as earthd's own parse of the final argv took it, else the
+    default) moved aside at once (cache.clear_all); the server deletes it in the background after it starts. Only while
+    no server runs (the caller checked the port). given is resolved by earthd's rules (home expanded, relative to its
+    folder ROOT), no longer by a scan of the options' text (tq259 round 7 own pass: "--cache-d X", "--cache-dir=~/c" or a
+    relative folder from another cwd cleared another folder than the server's)."""
+    path = apppaths.default_cache_dir() if given is None else \
+        os.path.abspath(os.path.join(ROOT, os.path.expanduser(given)))
     sys.path.insert(0, os.path.join(ROOT, "server"))
     try:
         import cache as cachemod
@@ -3153,6 +3152,7 @@ def run(args):
     extra =args.extra[1:] if args.extra[:1] == ["--"] else args.extra
     port = served.args.port     # (earthd's parse: "--po 1" is its --port too, round 7 F5)
     own_extra = list(extra)             # (the player's own server options; the cache folder below, again at a restart)
+    cache_given = served.args.cache_dir     # (the folder --clear-cache clears: earthd's parse, round 7 own pass)
     if served.args.cache_dir is None:      # (the player gave none, in any form earthd takes)
         try:
             cache = cache_dir_arg(args.cache_dir)
@@ -3162,6 +3162,7 @@ def run(args):
             sys.exit(1)
         if cache:
             extra = ["--cache-dir", cache] + extra
+            cache_given = cache
             row("Download cache", cache)
     if server_port_busy(port):
         problem(f"another BeamNG.Earth world server is already running (port {port} is in use), maybe "
@@ -3169,7 +3170,7 @@ def run(args):
                 "Close its window (or end 'BeamNG.Earth' in the task manager), then start again.")
         sys.exit(1)
     if getattr(args, "clear_cache", False):
-        clear_cache(extra)
+        clear_cache(cache_given)
     log_path = os.path.join(data_dir(), "logs", "server.log")
     starts = []
     limiter = _srvrestart().Limiter()   # (its restarts so far go to each server: it refuses one past the limit)

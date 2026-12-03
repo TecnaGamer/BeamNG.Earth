@@ -941,10 +941,11 @@ class StartOrderTest(unittest.TestCase):
     """The game starts before the world server is waited for (a ten-second Windows start, Discord 2026-11-12); BeamMP
     before the game; a game already running waits for the server first."""
 
-    def run_launcher(self, running=False, server_ok=True, game_first=True, watched=False):
+    def run_launcher(self, running=False, server_ok=True, game_first=True, watched=False, extra=(), clear=False,
+                     cleared=None):
         order = []
-        args = argparse.Namespace(user_dir="/u", build="native", keep_mod=True, game_dir=None, no_game=False, extra=[],
-                                  cache_dir=None, clear_cache=False, no_gcpatch=True, gfx="", gpu="off",
+        args = argparse.Namespace(user_dir="/u", build="native", keep_mod=True, game_dir=None, no_game=False,
+                                  extra=list(extra), cache_dir=None, clear_cache=clear, no_gcpatch=True, gfx="", gpu="off",
                                   no_update_check=True, no_beammp=False)
         server = mock.Mock()
         server.poll.return_value = None
@@ -979,6 +980,8 @@ class StartOrderTest(unittest.TestCase):
             p("stop_server")
             st.enter_context(mock.patch("install.clear_reload_files"))
             st.enter_context(mock.patch("install.reload_running_game", return_value=True))
+            if cleared is not None:
+                st.enter_context(mock.patch("cache.clear_all", side_effect=lambda root: cleared.append(root) or []))
             if server_ok:
                 launcher.run(args)
             else:
@@ -988,6 +991,21 @@ class StartOrderTest(unittest.TestCase):
 
     def test_game_first(self):
         self.assertEqual(self.run_launcher(), ["server spawned", "beammp", "game", "server waited", "follow"])
+
+    def test_clear_cache_clears_the_folder_earthd_parses(self):
+        """tq259 round 7 own pass: --clear-cache cleared the folder a scan of the options' text found ("--cache-dir"
+        literally, joined to the launcher's cwd, no home expansion), not the one earthd's parse serves: an abbreviation
+        cleared the default cache, "~" and a relative folder another folder."""
+        here = os.path.join(launcher.ROOT, "server")
+        if here not in sys.path:
+            sys.path.insert(0, here)
+        for extra, want in ((["--cache-d", "abbr"], os.path.join(launcher.ROOT, "abbr")),
+                            (["--cache-dir=~/tilde"], os.path.expanduser("~/tilde")),
+                            (["--cache-dir", "rel"], os.path.join(launcher.ROOT, "rel")),
+                            (["--cache-dir", "a", "--cache-dir=b"], os.path.join(launcher.ROOT, "b"))):
+            cleared = []
+            self.run_launcher(extra=extra, clear=True, cleared=cleared)
+            self.assertEqual(cleared, [os.path.abspath(want)], extra)
 
     def test_server_followed_while_the_start_is_watched(self):
         self.assertEqual(self.run_launcher(watched=True),
