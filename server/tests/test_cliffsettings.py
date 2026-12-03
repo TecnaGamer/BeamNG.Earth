@@ -98,3 +98,105 @@ class PlanReadsOnceTest(unittest.TestCase):
             todo = modtextures.plan(entries=entries, env={"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/u"})
         self.assertEqual(reads, ["/u"])
         self.assertEqual(set(todo), {"art/cliff/a.dds"})
+
+
+class Round7NoImportReadTest(unittest.TestCase):
+    """tq259 round 7 (Codex r259f-ecore #2): no import and no first use reads the settings file; the only reader is
+    cliffsettings.frozen_env of an explicit start point (the supervisors, earthd's own start, the installer), once."""
+
+    def setUp(self):
+        import os
+        import sys
+        from unittest import mock
+        import experimental
+        self.reads = []
+        self.saved = sys.modules.get("cliffsettings")
+        self.patches = [mock.patch.object(experimental, "read_settings",
+                                          side_effect=lambda u: self.reads.append(u) or {"naturalCliffs": True,
+                                                                                          "cliffTextures": "4k"}),
+                        mock.patch.dict(os.environ, {"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/inherited"})]
+        for p in self.patches:
+            p.start()
+        for k in ("BNGEARTH_CLIFF_CHOICES", "BNGEARTH_START_SETTINGS"):
+            os.environ.pop(k, None)
+
+    def tearDown(self):
+        import sys
+        for p in reversed(self.patches):
+            p.stop()
+        if self.saved is not None:          # (the module every other import holds)
+            sys.modules["cliffsettings"] = self.saved
+
+    def cold(self):
+        import importlib
+        import sys
+        sys.modules.pop("cliffsettings", None)
+        return importlib.import_module("cliffsettings")
+
+    def test_cold_import_reads_nothing(self):
+        cs = self.cold()
+        self.assertEqual(self.reads, [], "no read at import")
+        self.assertEqual(cs.SETTINGS, cs.CliffSettings.from_env({"BNE_CLIFFS": "1"}, {}), "the defaults")
+
+    def test_cold_plan_reads_the_explicit_folder_only(self):
+        import types
+        from unittest import mock
+        import modtextures
+        self.cold()
+        entries = {"art/cliff/a.dds": {"source": "cliff/a.png", "format": "BC7", "role": "color"}}
+        with mock.patch.object(modtextures, "native", return_value=types.SimpleNamespace(TEXDDS_ID="t")), \
+                mock.patch.object(modtextures, "_sha256_file", return_value="h"):
+            todo = modtextures.plan(entries=entries, env={"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/installer"})
+        self.assertEqual(self.reads, ["/installer"], "the process's inherited folder never opened")
+        self.assertEqual(set(todo), {"art/cliff/a.dds"})
+
+    def test_first_uses_read_nothing(self):
+        import clifftextures
+        cs = self.cold()
+        env = {"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/u"}
+        self.assertEqual(cs.CliffSettings.from_env(env), cs.CliffSettings.from_env(env, {}))
+        cs.CliffSettings.from_env()
+        clifftextures.source_overrides({"art/cliff/a.dds": {"source": "cliff/a.png"}}, env)
+        cs.capture_startup()            # (earthd passes its start's read; none: the published choice or defaults)
+        self.assertEqual(self.reads, [])
+
+    def test_frozen_env_is_the_one_reader(self):
+        import json
+        cs = self.cold()
+        env = {"BNE_CLIFFS": "1", "BNGE_USER_DIR": "/u"}
+        got = cs.frozen_env(env)
+        self.assertEqual(self.reads, ["/u"], "nothing published: one read of the env's folder")
+        self.assertEqual(json.loads(got[cs.CHOICES_ENV])["cliffTextures"], "4k")
+        self.assertEqual(cs.frozen_env(got), got, "frozen again: the same, no read")
+        cs.frozen_env(env, {"naturalCliffs": False})
+        cs.frozen_env(dict(env, BNGEARTH_START_SETTINGS=json.dumps({"values": {}})))
+        cs.frozen_env(dict(env, BNGEARTH_CLIFF_CHOICES="not json"))
+        off = {"BNGE_USER_DIR": "/u"}
+        self.assertIs(cs.frozen_env(off), off, "cliffs off: unchanged")
+        self.assertEqual(self.reads, ["/u"])
+
+    def test_installer_freezes_once(self):
+        import os
+        import sys
+        from unittest import mock
+        import cliffstock
+        import install
+        cs = self.cold()
+        seen = []
+
+        def plan_like(user_dir, yes, dry):           # (install_mod's modtextures.plan: frozen_env of this env)
+            seen.append(os.environ.get(cs.CHOICES_ENV))
+            cs.frozen_env(dict(os.environ, BNGE_USER_DIR=user_dir))
+
+        def prep_like(game_dir, user_dir, env=None, diagnostic=None):     # (cliffstock's frozen_env)
+            seen.append(os.environ.get(cs.CHOICES_ENV))
+            cs.frozen_env(dict(os.environ if env is None else env, BNGE_USER_DIR=str(user_dir)))
+        with mock.patch.object(sys, "argv", ["install.py", "--no-venv"]), \
+                mock.patch.object(install, "choose_user_dir", return_value="/installer"), \
+                mock.patch.object(install, "install_mod", side_effect=plan_like), \
+                mock.patch.object(cliffstock, "prepare_enabled", side_effect=prep_like), \
+                mock.patch.object(install, "save_config"), mock.patch.object(install, "say"):
+            install.main()
+        self.assertEqual(self.reads, ["/installer"], "one read per installer run, of its folder")
+        self.assertTrue(seen and all(seen), "both steps see the frozen choice")
+        self.assertEqual(len(set(seen)), 1)

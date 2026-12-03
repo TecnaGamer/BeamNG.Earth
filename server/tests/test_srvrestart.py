@@ -1231,5 +1231,20 @@ class Round7EnvTest(unittest.TestCase):
                     self.assertEqual(win_view(env)[name], base[name], v)
 
 
+class Round7WorkerProfileTest(unittest.TestCase):
+    """tq259 round 7 (Codex r259f-ecore #3): earthd's workers (aerialpacks.consent) read the folder earthd serves,
+    never an inherited BNGE_USER_DIR of another profile; no folder: none inherited either."""
+
+    def test_served_folder_replaces_inherited(self):
+        import argparse
+        import earthd
+        with tempfile.TemporaryDirectory() as a, tempfile.TemporaryDirectory() as b:
+            for given, want in ((b, os.path.abspath(b)), ("", None), (None, None)):
+                args = argparse.Namespace(max_ram_gb=None, user_dir=given, nice=earthd.NICE, pin="off")
+                with mock.patch.dict(os.environ, {"BNGE_USER_DIR": a}, clear=False):
+                    earthd.start_cores(args)
+                    self.assertEqual(os.environ.get("BNGE_USER_DIR"), want, repr(given))
+
+
 if __name__ == "__main__":
     unittest.main()

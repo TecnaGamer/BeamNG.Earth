@@ -71,11 +71,17 @@ def _published(env):
 
 
 def frozen_env(env, settings=None):
-    """env with this start's cliff choice frozen in CHOICES_ENV (from settings, a start's one read, else from_env):
-    what a supervisor hands its cliff preparation and its server, so no later step reads the file. env itself when
-    the cliffs are not available (nothing added: the off path unchanged)."""
+    """env with this start's cliff choice frozen in CHOICES_ENV: from settings (a start's one read), else the choice
+    already published in env, else, the ONE place that reads the settings file, env's BNGE_USER_DIR read once (an
+    explicit start point that is its own start: the installer, cliffstock.prepare_enabled outside a supervisor). What a
+    supervisor hands its cliff preparation and its server, so no later step reads the file. env itself when the cliffs
+    are not available (nothing added, nothing read: the off path unchanged). No import and no CliffSettings.from_env
+    reads the file (tq259 round 7, Codex r259f #2: a cold import read the process's own folder first)."""
     if not available(env):
         return env
+    if settings is None and _published(env) is None:
+        from experimental import read_settings
+        settings = read_settings(env.get("BNGE_USER_DIR"))
     return dict(env, **{CHOICES_ENV: CliffSettings.from_env(env, settings).published()})
 
 
@@ -89,18 +95,14 @@ class CliffSettings:
     @classmethod
     def from_env(cls, env=None, settings=None):
         """The cliff choice of a process: settings (a start's one read) when given, else the frozen choice published
-        for it (CHOICES_ENV, then START_ENV's values), else, only when neither variable exists (a process that is its
-        own start: the installer, a tool), the settings file read once. A published value that does not parse is the
-        defaults, never the file read again (tq259 round 6, Codex r259e #2: a missing or bad START_ENV made the cliff
-        preparation and the server read a second, newer settings version)."""
+        for it (CHOICES_ENV, then START_ENV's values), else the defaults. Never reads the settings file (frozen_env is
+        the one reader, at a start point: tq259 round 7, Codex r259f #2); a published value that does not parse is the
+        defaults too (round 6, r259e #2)."""
         env = os.environ if env is None else env
         if not available(env):
             return cls()
         if settings is None:
             settings = _published(env)
-        if settings is None:
-            from experimental import read_settings
-            settings = read_settings(env.get("BNGE_USER_DIR"))
         values = choices(settings if isinstance(settings, dict) else {})
         return cls(values["naturalCliffs"], values["cliffRoadCuts"], values["cliffDetail"], values["cliffTextures"])
 
@@ -154,4 +156,4 @@ def capture_startup(settings=None):
         os.environ[START_ENV] = json.dumps(snapshot)
 
 
-SETTINGS = CliffSettings.from_env()
+SETTINGS = CliffSettings.from_env()     # (the published choice or the defaults: no file read at import, round 7)

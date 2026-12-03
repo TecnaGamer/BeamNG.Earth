@@ -13548,8 +13548,13 @@ def start_cores(args):
     # restart page's start_view read a newer file than the split saw, tq259 round 4 #3)
     args.hand, args.chosen, args.settings_error, args.settings_file = [], [], None, {}
     try:                            # the settings page's Performance choices (GitHub #529): before the priority and
-        if args.user_dir:               # (aerialpacks.consent in every process: the player's statistics choice)
-            os.environ.setdefault("BNGE_USER_DIR", os.path.abspath(args.user_dir))
+        # (aerialpacks.consent in every process: the player's statistics choice) the folder this server serves,
+        # always: an inherited BNGE_USER_DIR of another profile gave the workers that profile's consent (tq259 round 7,
+        # Codex r259f #3); no folder, none inherited either
+        if args.user_dir:
+            os.environ["BNGE_USER_DIR"] = os.path.abspath(args.user_dir)
+        else:
+            os.environ.pop("BNGE_USER_DIR", None)
         # (set by hand, so the page's value cannot change them: the restart button leaves them out, srvrestart.py)
         args.hand = [k for k, on in (("serverCores", os.environ.get("BNGE_SERVER_CORES")),
                                      ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),

@@ -607,6 +607,22 @@ def load_config():
         return {}
 
 
+def freeze_cliff_choice(user_dir):
+    """This installer run's cliff choice, the settings file of user_dir read once (cliffsettings.frozen_env) and
+    frozen into this process's environment, so the texture plan (install_mod) and the cliff preparation that follow
+    share it and neither reads the file again (tq259 round 7, Codex r259f #2). Nothing when the cliffs are off."""
+    try:
+        server = os.path.join(ROOT, "server")
+        if server not in sys.path:
+            sys.path.insert(0, server)
+        import cliffsettings
+        got = cliffsettings.frozen_env(dict(os.environ, BNGE_USER_DIR=user_dir))
+        if cliffsettings.CHOICES_ENV in got:
+            os.environ[cliffsettings.CHOICES_ENV] = got[cliffsettings.CHOICES_ENV]
+    except Exception:
+        pass        # (each step then freezes its own: the old behaviour)
+
+
 def main():
     ap = argparse.ArgumentParser(description=f"Install BeamNG.Earth {version()}: the mod into BeamNG.drive and "
                                              "the companion server's Python packages into .venv.")
@@ -624,6 +640,7 @@ def main():
     say(f"BeamNG.Earth {version()} installer")
     say("")
     user_dir = choose_user_dir(args)
+    freeze_cliff_choice(user_dir)
     try:
         install_mod(user_dir, args.yes, args.dry_run)
         if not args.dry_run:
