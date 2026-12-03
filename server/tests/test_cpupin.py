@@ -839,6 +839,35 @@ class PlanInvariantTest(unittest.TestCase):
         # 4P+4E auto: the E-cores only, the game keeps its 4 P-cores
         self.assertEqual(cpupin.plan_split(*topology(4, 4))[0], {8, 9, 10, 11})
 
+    def test_auto_more_p_cores_only_while_short_of_the_share(self):
+        """tq259 round 4 (Codex r259c #4; decided: the policy is "every E-core + at least one P-core", the capacity
+        top-up to the share k is intended): auto without a count takes a P-core past the first only while the worth
+        held (fast 1.0, slow its capacity) is under k. Pinned: 10P+2E at the usual share -> 2P+2E; 8P+4E at the small
+        machine's share -> 3P+4E (half of the CPU threads stops the fourth)."""
+        server, game, how = cpupin.plan_split(*topology(10, 2))
+        self.assertEqual(server, {16, 17, 18, 19, 20, 21}, how)
+        self.assertIn("auto: 2 slow + 2 fast", how)
+        import budget
+        server, game, how = cpupin.plan_split(*topology(8, 4), share=budget.SMALL_SERVER_SHARE)
+        self.assertEqual(server, set(range(10, 20)), how)
+        self.assertIn("auto: 4 slow + 3 fast", how)
+        checked = 0
+        for name, cores, caps in plan_grid():
+            if len(set(caps)) < 2 or len(cores) < 4:
+                continue
+            ncaps = [c / max(caps) for c in caps]
+            for share in (cpupin.SERVER_SHARE, 0.5):
+                server = cpupin.plan_split(cores, caps, share, 0, "auto")[0]
+                k = cpupin._k(cores, share, 0)
+                held = [cap for (_, cpus), cap in zip(cores, ncaps) if set(cpus) <= server]
+                nfast = sum(1 for cap in held if cap >= 1.0)
+                worth = sum(min(1.0, cap) for cap in held)
+                with self.subTest(name, share=share):
+                    if nfast >= 2:          # (the last P-core was taken while the worth before it was short of k)
+                        self.assertLess(worth - 1.0, k, server)
+                checked += 1
+        self.assertGreater(checked, 1000)
+
 
 class GamePidsTest(unittest.TestCase):
     def test_native_game_only(self):
