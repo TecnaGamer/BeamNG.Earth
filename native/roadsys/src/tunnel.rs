@@ -5,10 +5,12 @@
 //! re-decides a tunnel.
 //!
 //! Per mapped tunnel range of a stroke (net.rs SUP_TUNNEL: the map's tag, MAPPED_RANGES):
-//! - Rule P (4.1): the tag decides that the road is covered from its mapped end inwards; nothing moves a portal inward.
-//!   Outward: where the bare ground just outside a mapped end stands more than D_CUT over the profile (a cutting deeper
-//!   than the approach allows: 15 m (49 ft) on roads of a rural design speed, 8 m (26 ft) else), the covered range grows
-//!   outward to where it no longer does, at most X_MAX (30 m, 100 ft), along the same stroke only.
+//! - Rule P (4.1): the tag decides that the road is covered from its mapped end inwards; nothing moves a portal.
+//!   (695, tq259, user decision 2026-12-02: the OUTWARD move is shelved. 629-694 grew the covered range outward, at most
+//!   30 m, where the ground just outside a mapped end stood over the deepest approach cut (15 m rural, 8 m else). The
+//!   builder's parts end at the mapped end, so the moved portal had no shell, its hole reach was measured from a point
+//!   the part does not reach, and every reader had to tell the built end from the mapped one (Codex d259). A portal is
+//!   the mapped end. Cost: such a mouth's approach is graded as the deep cut it was before the rule.)
 //! - Sections per knot (4.2, the part T1 decides): a daylight gap (kind 0: the axis cover under 2 m and both sides'
 //!   ground under the floor + 2 m for 40 m or more), else a full tube (kind 2: the cover over the tube's height
 //!   + 0.5 m: a bore or a box under ground), else a lid (kind 1: the tube sized under the thin cover, its roof at the
@@ -24,10 +26,6 @@
 
 pub const TUBE_H: f64 = 6.8;        // m: today's mesher's tube (roadmesh.TUNNEL_H): its outer height over the floor
 pub const LID_MARGIN: f64 = 0.5;    // m of cover over the tube for a full tube (else a lid)
-pub const X_MAX: f64 = 30.0;        // m (100 ft): a portal's outward snap at most (rule P, calibrated on the references)
-pub const D_CUT_RURAL: f64 = 15.0;  // m (49 ft): the deepest approach cut with sloped sides
-pub const D_CUT_TOWN: f64 = 8.0;    // m (26 ft): the deepest approach cut between walls
-pub const RURAL_KMH: f64 = 60.0;    // a design speed over this: rural cut sides (no town flag in the lane graph yet)
 pub const GAP_COVER: f64 = 2.0;     // m: a daylight gap's ground over the floor at most (axis and both sides)
 pub const GAP_MIN_M: f64 = 40.0;    // m: a daylight gap's length at least
 pub const MIN_RUN_M: f64 = 10.0;    // m: a section shorter than this joins the one before it
@@ -39,10 +37,9 @@ pub const STUB_M: f64 = 5.0;        // (695, tq259) m: a lone mapped range short
 
 /// (695, tq259, Codex r238c #1) Which tunnel end a run's end is: the mapped range it was made from (range: its index
 /// in StrokeIn::ranges AS GIVEN, so the caller's own index space), that range's lower (hi false) or upper end, and
-/// whether it is the range's own end (inner false: rule P's moved portal or a joint) or a mouth at a daylight gap
-/// inside the range (inner true: the range's nearer mapped end, ties the lower). Decided here, where the run is made,
-/// and carried with it: no reader finds the owner again from a built station (a portal rule P moved 15 m out lay
-/// nearer the next range, and took that range's legacy flag).
+/// whether it is the range's own end (inner false: its portal at the mapped end, or a joint) or a mouth at a daylight
+/// gap inside the range (inner true: the range's nearer mapped end, ties the lower). Decided here, where the run is
+/// made, and carried with it: no reader finds the owner again from a station.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct End { pub range: usize, pub hi: bool, pub inner: bool }
 
@@ -60,14 +57,10 @@ impl Run {
     }
 }
 
-/// A mapped range's ends as the record moved them: (mapped station, built station). Rule P's outward snaps.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Snap { pub mapped: f64, pub built: f64, pub cut: f64 }
-
 /// The inputs of one stroke: knot stations s (h apart from 0, the last at the stroke's length), the profile z, the
 /// ground over the axis g, the side ground (left / right, one per SIDE_OFFS, NaN where not read), its mapped tunnel
 /// ranges (stations), whether each range end at the stroke's start / end goes on into another stroke's tunnel, and its
-/// design speed. held (636): the station intervals under a road crossing over it on the ground (net.rs crossings' floors):
+/// design speed (kmh: read by nothing since 695, rule P's cut depth went with the move). held (636): the station intervals under a road crossing over it on the ground (net.rs crossings' floors):
 /// a lid there stays a lid however short (MIN_RUN_M never joins it to a full tube).
 pub struct StrokeIn<'a> {
     pub s: &'a [f64],
@@ -100,71 +93,31 @@ fn knot_of(s: &[f64], x: f64) -> usize {
     if k == 0 { 0 } else { (k - 1).min(n - 1) }
 }
 
-/// The record of one stroke: its covered runs (in station order) and the snaps of its ranges' ends.
-pub fn stroke_record(inp: &StrokeIn) -> (Vec<Run>, Vec<Snap>) {
+/// The record of one stroke: its covered runs (in station order; each within its mapped range, 695).
+pub fn stroke_record(inp: &StrokeIn) -> Vec<Run> {
     let n = inp.s.len();
     let mut runs = Vec::new();
-    let mut snaps = Vec::new();
-    if n < 2 { return (runs, snaps); }
+    if n < 2 { return runs; }
     let len = inp.s[n - 1];
-    let d_cut = if inp.kmh > RURAL_KMH { D_CUT_RURAL } else { D_CUT_TOWN };
     // (each range with its index as given: the owner the runs carry; a stable sort, so equal starts keep that order)
     let mut ranges: Vec<(f64, f64, usize)> = inp.ranges.iter().enumerate().filter(|(_, r)| r.1 > r.0).map(|(i, r)| (r.0, r.1, i)).collect();
     ranges.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut prev_b = f64::NEG_INFINITY;
-    for (ri, &(a0, b0, src)) in ranges.iter().enumerate() {
+    for &(a0, b0, src) in ranges.iter() {
         let at_start = a0 <= 1.0;
         let at_end = b0 >= len - 1.0;
         let join0 = at_start && inp.joined0;
         let join1 = at_end && inp.joined1;
         // (695, tq259, Codex r238c #3: the stub rule, here once. A mapped range shorter than STUB_M that no tunnel goes
         // on from (a garage ramp's mouth in a building's wall, Milchbuck's) is no tunnel: one open run over the mapped
-        // range, no portal, no hole, no snap; so the square digs no mouth for it and the builder draws none. 636-694
+        // range, no portal, no hole; so the square digs no mouth for it and the builder draws none. 636-694
         // decided it in tunnelrec.solve per part, after the square had dug its mouths)
         if b0 - a0 < STUB_M && !join0 && !join1 {
             runs.push(Run { s0: a0, s1: b0, kind: 0, mouth0: false, mouth1: false, cmin: 0.0, hole0: 0.0, hole1: 0.0,
                             own0: End { range: src, hi: false, inner: false }, own1: End { range: src, hi: true, inner: false } });
             continue;
         }
-        // rule P: outward over the stroke's own knots, never into the previous / next range, never past X_MAX
-        // (695, tq259: nor into the range before it AS BUILT: its upper portal may have moved out towards this one, and
-        // two runs of two owners over the same stations would be two answers for one place)
-        let lo_lim = if ri > 0 { ranges[ri - 1].1.max(prev_b) } else { 0.0 };
-        let hi_lim = if ri + 1 < ranges.len() { ranges[ri + 1].0 } else { len };
-        let mut a = a0;
-        let mut b = b0;
-        if !join0 && !at_start {
-            let mut cut_first = f64::NAN;
-            let mut k = knot_of(inp.s, a0);
-            if inp.s[k] >= a0 && k > 0 { k -= 1; }
-            loop {
-                let sk = inp.s[k];
-                if sk < a0 - X_MAX || sk < lo_lim { break; }
-                let c = cover_at(inp, k);
-                if cut_first.is_nan() { cut_first = c; }
-                if c <= d_cut { break; }
-                a = sk;
-                if k == 0 { break; }
-                k -= 1;
-            }
-            if a < a0 { snaps.push(Snap { mapped: a0, built: a, cut: cut_first }); }
-        }
-        if !join1 && !at_end {
-            let mut cut_first = f64::NAN;
-            let mut k = knot_of(inp.s, b0);
-            if inp.s[k] <= b0 { k += 1; }
-            while k < n {
-                let sk = inp.s[k];
-                if sk > b0 + X_MAX || sk > hi_lim { break; }
-                let c = cover_at(inp, k);
-                if cut_first.is_nan() { cut_first = c; }
-                if c <= d_cut { break; }
-                b = sk;
-                k += 1;
-            }
-            if b > b0 { snaps.push(Snap { mapped: b0, built: b, cut: cut_first }); }
-        }
-        prev_b = b;
+        // (695: the covered range is the mapped one; rule P's outward move is shelved, see the module's comment)
+        let (a, b) = (a0, b0);
         // the knots inside [a, b] (both ends as stations of their own)
         let mut st: Vec<f64> = vec![a];
         for &x in inp.s.iter() { if x > a + 1e-6 && x < b - 1e-6 { st.push(x); } }
@@ -266,7 +219,7 @@ pub fn stroke_record(inp: &StrokeIn) -> (Vec<Run>, Vec<Snap>) {
             runs.push(Run { s0, s1, kind: kd, mouth0, mouth1, cmin, hole0, hole1, own0, own1 });
         }
     }
-    (runs, snaps)
+    runs
 }
 
 #[cfg(test)]
@@ -283,8 +236,7 @@ mod tests {
         let g: Vec<f64> = s.iter().map(|&x| if x < 300.0 || x > 700.0 { 100.0 } else { 100.0 + 60.0 * (1.0 - ((x - 500.0) / 200.0).abs()) }).collect();
         let side: Vec<[f64; 3]> = g.iter().map(|&v| [v, v, v]).collect();
         let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &[(320.0, 680.0)], joined0: false, joined1: false, kmh: 80.0, held: &[] };
-        let (runs, snaps) = stroke_record(&inp);
-        assert!(snaps.is_empty(), "{:?}", snaps);
+        let runs = stroke_record(&inp);
         // thin cover at the ends (lid) then a full tube
         assert!(runs.iter().all(|r| r.kind != 0), "{:?}", runs);
         assert!(runs.first().unwrap().mouth0 && runs.last().unwrap().mouth1);
@@ -304,73 +256,47 @@ mod tests {
         let mut g = vec![101.0; 101];         // 1 m of cover all along (I-395 under its lid)
         let mut side: Vec<[f64; 3]> = g.iter().map(|&v| [v, v, v]).collect();
         let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &[(50.0, 450.0)], joined0: false, joined1: false, kmh: 50.0, held: &[] };
-        let (runs, _) = stroke_record(&inp);
+        let runs = stroke_record(&inp);
         // the side ground is 1 m over the floor too: a candidate gap all along, but one touching both ends is no gap
         assert_eq!(runs.len(), 1, "{:?}", runs);
         assert_eq!(runs[0].kind, 1);
         // now a valley in the middle (200..300 m) with the ground on both sides low: a daylight gap
         for i in 0..101 { if s[i] >= 200.0 && s[i] <= 300.0 { g[i] = 100.5; side[i] = [100.5, 100.5, 100.5]; } else { g[i] = 110.0; side[i] = [110.0, 110.0, 110.0]; } }
         let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &[(50.0, 450.0)], joined0: false, joined1: false, kmh: 50.0, held: &[] };
-        let (runs, _) = stroke_record(&inp);
+        let runs = stroke_record(&inp);
         let kinds: Vec<u8> = runs.iter().map(|r| r.kind).collect();
         assert_eq!(kinds, vec![2, 0, 2], "{:?}", runs);
         assert!(runs[0].mouth1 && runs[2].mouth0, "{:?}", runs);
     }
 
+    /// (695, tq259: rule P's outward move shelved) A portal is the mapped end however deep the ground outside it, and
+    /// every run end names its tunnel end: two mapped ranges 16 m apart under 30 m of ground, given in either order,
+    /// each run inside its own range, no run over the gap.
     #[test]
-    fn rule_p_moves_a_portal_out_at_most_x_max_and_never_in_and_not_at_a_joint() {
-        let s = line(101, 5.0);
-        let z = vec![100.0; 101];
-        // the ground stays 20 m over the floor for 20 m past the mapped start (200 m), then drops
-        let g: Vec<f64> = s.iter().map(|&x| if x >= 180.0 { 120.0 } else { 101.0 }).collect();
-        let side: Vec<[f64; 3]> = g.iter().map(|&v| [v, v, v]).collect();
-        let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &[(200.0, 400.0)], joined0: false, joined1: false, kmh: 80.0, held: &[] };
-        let (runs, snaps) = stroke_record(&inp);
-        assert_eq!(snaps.len(), 2, "{:?}", snaps);       // (the far end too: the hill goes on past 400 m)
-        assert_eq!(snaps[0].built, 180.0);
-        assert_eq!(runs[0].s0, 180.0);
-        assert_eq!(runs.last().unwrap().s1, 430.0);       // X_MAX past the mapped end
-        // a town road: the same 20 m cut is over D_CUT_TOWN too; joined ends never move
-        let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &[(0.0, 400.0)], joined0: true, joined1: false, kmh: 30.0, held: &[] };
-        let (runs, _) = stroke_record(&inp);
-        assert_eq!(runs[0].s0, 0.0);
-        assert!(!runs[0].mouth0);
-    }
-
-    /// (695, tq259, Codex r238c #1) Every run end names its tunnel end. Two mapped ranges 20 m apart, the ground deep
-    /// just past the first one's upper end: rule P moves that portal out, nearer the second range than
-    /// its own (160: 6 m from range 1, 10 m from range 0). Its owner is still range 0's upper end (the nearest range by station is range 1: what keep_ends and
-    /// pins took until 694). The ranges given in the other order keep their own indices.
-    #[test]
-    fn a_moved_portal_is_owned_by_its_own_range_and_every_run_end_has_an_owner() {
+    fn a_portal_is_the_mapped_end_and_every_run_end_has_an_owner() {
         let s = line(81, 5.0);
         let z = vec![100.0; 81];
-        let g: Vec<f64> = s.iter().map(|&x| if x > 150.0 && x < 163.0 { 130.0 } else { 108.0 }).collect();
+        let g = vec![130.0; 81];
         let side: Vec<[f64; 3]> = g.iter().map(|&v| [v, v, v]).collect();
         for ranges in [vec![(100.0, 150.0), (166.0, 230.0)], vec![(166.0, 230.0), (100.0, 150.0)]] {
             let first = if ranges[0].0 == 100.0 { 0 } else { 1 };
-            let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &ranges, joined0: false, joined1: false, kmh: 80.0, held: &[] };
-            let (runs, snaps) = stroke_record(&inp);
-            assert!(snaps.iter().any(|q| q.mapped == 150.0 && q.built == 160.0), "{:?}", snaps);
-            let r = runs.iter().find(|r| r.s1 == 160.0).unwrap_or_else(|| panic!("{:?}", runs));
-            assert!(r.mouth1 && r.own1 == End { range: first, hi: true, inner: false }, "{:?}", r);
-            let r = runs.iter().find(|r| r.s0 == 166.0).unwrap_or_else(|| panic!("{:?}", runs));
-            assert!(r.mouth0 && r.own0 == End { range: 1 - first, hi: false, inner: false }, "{:?}", r);
-            // (every run lies in its owner's range as built, its ends in station order)
-            for r in &runs {
-                assert_eq!(r.own0.range, r.own1.range, "{:?}", r);
-                let (a, b) = ranges[r.own0.range];
-                assert!(r.s0 >= a - X_MAX && r.s1 <= b + X_MAX && r.s0 < r.s1, "{:?}", r);
-                assert_eq!(r.mouths().count(), r.mouth0 as usize + r.mouth1 as usize);
+            for kmh in [30.0, 80.0] {
+                let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &ranges, joined0: false, joined1: false, kmh, held: &[] };
+                let runs = stroke_record(&inp);
+                let r = runs.iter().find(|r| r.s1 == 150.0).unwrap_or_else(|| panic!("{:?}", runs));
+                assert!(r.mouth1 && r.own1 == End { range: first, hi: true, inner: false }, "{:?}", r);
+                let r = runs.iter().find(|r| r.s0 == 166.0).unwrap_or_else(|| panic!("{:?}", runs));
+                assert!(r.mouth0 && r.own0 == End { range: 1 - first, hi: false, inner: false }, "{:?}", r);
+                for r in &runs {
+                    assert_eq!(r.own0.range, r.own1.range, "{:?}", r);
+                    let (a, b) = ranges[r.own0.range];
+                    assert!(r.s0 >= a && r.s1 <= b && r.s0 < r.s1, "{:?}", r);
+                    assert_eq!(r.mouths().count(), r.mouth0 as usize + r.mouth1 as usize);
+                    for (x, _, own, _) in r.mouths() { if !own.inner { assert_eq!(x, if own.hi { b } else { a }, "{:?}", r); } }
+                }
+                for w in runs.windows(2) { assert!(w[0].s1 <= w[1].s0, "{:?}", runs); }
             }
-            for w in runs.windows(2) { assert!(w[0].s1 <= w[1].s0, "{:?}", runs); }
         }
-        // (two portals moving towards each other never overlap: the second stops at the first's built end)
-        let g: Vec<f64> = s.iter().map(|_| 130.0).collect();
-        let side: Vec<[f64; 3]> = g.iter().map(|&v| [v, v, v]).collect();
-        let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &[(100.0, 150.0), (170.0, 230.0)], joined0: false, joined1: false, kmh: 80.0, held: &[] };
-        let (runs, _) = stroke_record(&inp);
-        for w in runs.windows(2) { assert!(w[0].s1 <= w[1].s0, "{:?}", runs); }
     }
 
     /// (695, tq259) A daylight gap's mouths are inner ends of their range, each the nearer mapped end's.
@@ -381,7 +307,7 @@ mod tests {
         let (mut g, mut side) = (vec![110.0; 101], vec![[110.0; 3]; 101]);
         for i in 0..101 { if s[i] >= 100.0 && s[i] <= 160.0 { g[i] = 100.5; side[i] = [100.5; 3]; } }
         let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &[(50.0, 450.0)], joined0: false, joined1: false, kmh: 50.0, held: &[] };
-        let (runs, _) = stroke_record(&inp);
+        let runs = stroke_record(&inp);
         assert_eq!(runs.iter().map(|r| r.kind).collect::<Vec<u8>>(), vec![2, 0, 2], "{:?}", runs);
         assert_eq!(runs[0].own0, End { range: 0, hi: false, inner: false });
         assert_eq!(runs[0].own1, End { range: 0, hi: false, inner: true });      // (100 m: nearer 50 than 450)
@@ -390,7 +316,7 @@ mod tests {
     }
 
     /// (695, tq259, Codex r238c #3) The stub rule is the record's: a lone range under STUB_M is one open run with no
-    /// portal, hole or snap, whatever the ground; one a tunnel goes on from, or STUB_M long, is a tunnel as before.
+    /// portal or hole, whatever the ground; one a tunnel goes on from, or STUB_M long, is a tunnel as before.
     #[test]
     fn a_lone_range_under_stub_m_is_one_open_run_without_a_portal() {
         let s = line(41, 5.0);
@@ -401,15 +327,14 @@ mod tests {
             let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges, joined0: j0, joined1: false, kmh: 50.0, held: &[] };
             stroke_record(&inp)
         };
-        let (runs, snaps) = rec(&[(100.0, 104.0)], false);
-        assert!(snaps.is_empty(), "{:?}", snaps);
+        let runs = rec(&[(100.0, 104.0)], false);
         assert_eq!(runs.len(), 1);
         assert!(runs[0].kind == 0 && !runs[0].mouth0 && !runs[0].mouth1 && runs[0].hole0 == 0.0 && runs[0].hole1 == 0.0 && runs[0].s0 == 100.0 && runs[0].s1 == 104.0, "{:?}", runs);
-        let (runs, _) = rec(&[(100.0, 105.0)], false);
+        let runs = rec(&[(100.0, 105.0)], false);
         assert!(runs.iter().any(|r| r.kind != 0 && (r.mouth0 || r.mouth1)), "{:?}", runs);
-        let (runs, _) = rec(&[(0.0, 4.0)], true);            // (another stroke's tunnel goes on from its start: no stub)
+        let runs = rec(&[(0.0, 4.0)], true);            // (another stroke's tunnel goes on from its start: no stub)
         assert!(runs.iter().all(|r| r.kind != 0) && !runs[0].mouth0 && runs.last().unwrap().mouth1, "{:?}", runs);
-        let (runs, _) = rec(&[(0.0, 4.0)], false);
+        let runs = rec(&[(0.0, 4.0)], false);
         assert!(runs.len() == 1 && runs[0].kind == 0, "{:?}", runs);
     }
 
@@ -423,7 +348,7 @@ mod tests {
         let side: Vec<[f64; 3]> = g.iter().map(|&v| [v, v, v]).collect();
         let run = |held: &[(f64, f64)]| {
             let inp = StrokeIn { s: &s, z: &z, g: &g, side_l: &side, side_r: &side, ranges: &[(0.0, 110.0)], joined0: false, joined1: false, kmh: 80.0, held };
-            stroke_record(&inp).0
+            stroke_record(&inp)
         };
         // not held: joined to the full tube before it (the tube through the road over it)
         let free = run(&[]);

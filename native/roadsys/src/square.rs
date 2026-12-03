@@ -35,6 +35,13 @@ const MATCH_M: f64 = 3.0;               // m a deck vertex may lie off its struc
 const ROAD_MATCH_M: f64 = 1.0;          // m a point of a road may lie off the same road's knots in another square
 const MATCH_COS: f64 = 0.7071067811865476;
 const SUP_TOL_M: f64 = 3.0;
+/// (695, tq259, Codex r238c #6) The most arms a node may have for a keep case to be stated at it. The pairing is an
+/// exact maximum matching, first by rank (lex_max_matching): at most 8 x 8 = 64 edges here, 65 matchings of at most 16
+/// searches of at most 64 adjacency visits: 66,560 visits per resolution, whatever the map. Over it no case is stated
+/// (keep_ends), resolve_joint keeps nothing and both byte readers refuse the case: the deck end at such a node and the
+/// ramps handing over to it are dug as any low is (the pre-688 dip); a deck end at its own stroke's mouth still keeps.
+/// An integer count of the node's whole arm list, taken before any candidate: the same on every platform.
+pub const KEEP_ARMS_MAX: usize = 16;
 const JOINT_COS: f64 = 0.7071067811865476;   // (689) cos 45 degrees: a tunnel going on from a deck at a node (keep_ends)
 const HELD_SIN: f64 = 0.3;              // (636, T1) a road over a tunnel: its crossing's sine at least this ...
 const HELD_PAD_M: f64 = 2.0;            // ... and this past its half width either side: the stretch the tube stays a lid ...
@@ -208,8 +215,14 @@ pub fn lex_max_matching(n: usize, edges: &[(usize, usize)]) -> Vec<(usize, usize
 /// 693 paired greedily (decks 180 / 205, mouths 0 / -25: one joint where two fit), paired the record's mouths and the
 /// mapped ends in two passes and picked from their union by flag (a pairing some flag mixes need was in neither), and
 /// handed a one-way ramp to a deck no traffic could pass to.
+/// (695, tq259, Codex r238c #5) A mouth arm is a mouth arm only: never a ramp (4.'s receiver; 694 kept an unmatched
+/// mouth arm's end as a ramp's) and never the deck a ramp hands over to (694: a mouth arm whose deck reached the node
+/// could win that scan and, being no joint's deck, leave the ramp unkept beside the real joint).
+/// (695, Codex r238c #6) Over KEEP_ARMS_MAX arms: nothing kept, no joint (the bound of the matching's work; both byte
+/// readers refuse such a case, keep_ends states none).
 pub fn resolve_joint(arms: &[KArm], leg: &dyn Fn(&TunEnd) -> bool) -> (Vec<bool>, Vec<(usize, usize)>) {
     let n = arms.len();
+    if n > KEEP_ARMS_MAX { return (vec![false; n], Vec::new()); }
     let mouth_in: Vec<bool> = arms.iter().map(|a| a.mouths.active(leg)).collect();
     let mut ord: Vec<usize> = (0..n).collect();
     let key = |i: usize| { let a = &arms[i]; (a.id.0, a.id.1, a.out[0].to_bits(), a.out[1].to_bits(), a.fin, a.fout, a.deck, a.reach, mouth_in[i]) };
@@ -233,10 +246,10 @@ pub fn resolve_joint(arms: &[KArm], leg: &dyn Fn(&TunEnd) -> bool) -> (Vec<bool>
     let mut paired = vec![false; n];
     for &(d, t) in &joints { kept[d] = true; paired[d] = true; paired[t] = true; }
     for r in 0..n {
-        if a[r].deck || paired[r] { continue; }
+        if a[r].deck || paired[r] || mouth[r] { continue; }
         let mut best: Option<(f64, usize)> = None;
         for o in 0..n {
-            if o == r || !a[o].reach || !flow(a[r], a[o]) { continue; }
+            if o == r || mouth[o] || !a[o].reach || !flow(a[r], a[o]) { continue; }
             let c = dot(a[r].out, a[o].out);
             if c.is_nan() { continue; }
             if best.map(|b| c < b.0).unwrap_or(true) { best = Some((c, o)); }
@@ -312,6 +325,7 @@ impl Rd<'_> {
             let own = self.mouths()?;
             let me = self.u()?;
             let na = self.n(56)?;
+            if na > KEEP_ARMS_MAX { return Err("roadsys square: keep arms over the cap".into()); }
             if (na == 0 && me != 0) || (na > 0 && me >= na as u64) { return Err("roadsys square: keep arm".into()); }
             let mut arms = Vec::with_capacity(na);
             for _ in 0..na {
@@ -367,7 +381,6 @@ pub struct SqStroke {
     pub hand_m: f64,                        // (M3) m from those over which the ground goes back to the plans' own
     pub floors: Vec<f64>,                   // (M3) stations of the floors it is the upper road of (chain_heights' holds)
     pub tun: Vec<crate::tunnel::Run>,       // (T1, BNE_ROADSYS_TUNNELS) its tunnel record: covered runs (tunnel.rs)
-    pub tsnap: Vec<crate::tunnel::Snap>,    // (T1) rule P's outward snaps of its mapped ranges' ends
 }
 
 impl SqStroke {
@@ -521,9 +534,11 @@ impl Square {
 
     /// (T1) The portals of the record whose point lies in this square itself (each portal in exactly one square):
     /// (point, outward unit direction, hole reach in (m), map feature there, stroke uid, owner), in stroke order.
-    /// (695, tq259, Codex r238c #3) owner: the tunnel end the record made the portal for (tunnel::End: its range's
-    /// end question, st.tq, and whether it is a daylight gap's mouth inside the range): the builder finds a part end's
-    /// portal by that mapped end, not by the built point (rule P moves it up to X_MAX, onto another feature too).
+    /// (695, tq259, Codex r238c #3) owner: the tunnel end the record made the portal for (tunnel::End): the map
+    /// feature of its range just inside that mapped end and the mapped end's point (a portal that is no inner one IS
+    /// at that point: rule P's move is shelved), and whether it is a daylight gap's mouth inside the range. The
+    /// builder takes a part end's portal by this owner (tunnelrec._ends), never by what is near. Not the legacy
+    /// question (st.tq: one per range).
     pub fn tunnel_mouths(&self) -> Vec<(P2, P2, f64, String, u64, TunEnd, bool)> {
         let b = bounds(self.sq);
         let mut out = Vec::new();
@@ -537,14 +552,20 @@ impl Square {
                 let u = if l > 0.0 { clampf((s - st.s[k]) / l, 0.0, 1.0) } else { 0.0 };
                 Some((lerp(st.pts[k], st.pts[k + 1], u), unit(sub(st.pts[k + 1], st.pts[k])).unwrap_or([1.0, 0.0])))
             };
+            let tunnels: Vec<(f64, f64)> = st.sup.iter().filter(|u| u.2 == SUP_TUNNEL).map(|u| (u.0, u.1)).collect();
             for r in &st.tun {
                 for (s, hole, own, sign) in r.mouths() {
                     let Some((p, t)) = at(s) else { continue };
                     if !(p[0] >= b[0] && p[0] < b[2] && p[1] >= b[1] && p[1] < b[3]) { continue; }
                     let f = st.feature_at(s).unwrap_or("").to_string();
-                    // (from_bytes and keep_ends hold own.range < tq.len())
-                    let Some(q) = st.tq.get(own.range) else { continue };
-                    out.push((p, [t[0] * sign, t[1] * sign], hole, f, st.uid, q[own.hi as usize].clone(), own.inner));
+                    // (the owner's range: SqStroke.sup's tunnel intervals are the record's ranges in order; from_bytes
+                    // and keep_ends hold own.range < tq.len(), pins holds tq.len() == the intervals')
+                    let Some(&(ra, rb)) = tunnels.get(own.range) else { continue };
+                    let e = if own.hi { rb } else { ra };
+                    let inside = if own.hi { (e - 0.01).max(ra) } else { (e + 0.01).min(rb) };
+                    let of = st.feature_at(inside).or(st.feature_at(s)).unwrap_or("").to_string();
+                    let op = if own.inner { at(e).map(|x| x.0).unwrap_or(p) } else { p };
+                    out.push((p, [t[0] * sign, t[1] * sign], hole, f, st.uid, TunEnd { feat: of, p: op }, own.inner));
                 }
             }
         }
@@ -651,7 +672,7 @@ impl Square {
         if self.tunnels {
             b.extend_from_slice(b"TUN1");
             for (k, st) in self.strokes.iter().enumerate() {
-                if st.tun.is_empty() && st.tsnap.is_empty() { continue; }
+                if st.tun.is_empty() { continue; }
                 u(&mut b, k as u64);
                 u(&mut b, st.tun.len() as u64);
                 for r in &st.tun {
@@ -661,8 +682,6 @@ impl Square {
                     f(&mut b, r.cmin); f(&mut b, r.hole0); f(&mut b, r.hole1);
                     u(&mut b, r.own0.range as u64); u(&mut b, r.own1.range as u64);
                 }
-                u(&mut b, st.tsnap.len() as u64);
-                for q in &st.tsnap { f(&mut b, q.mapped); f(&mut b, q.built); f(&mut b, q.cut); }
             }
             u(&mut b, u64::MAX);
         }
@@ -760,9 +779,6 @@ impl Square {
                     let own = |r: u64, sh: u32| crate::tunnel::End { range: r as usize, hi: fb >> sh & 1 != 0, inner: fb >> (sh + 1) & 1 != 0 };
                     sqr.strokes[k].tun.push(crate::tunnel::Run { s0, s1, kind: (fb & 0xff) as u8, mouth0: fb & 0x100 != 0, mouth1: fb & 0x200 != 0, cmin, hole0, hole1, own0: own(r0, 10), own1: own(r1, 12) });
                 }
-                let n = rd(&mut pos)? as usize;
-                if n > 1_000_000 { return Err("roadsys square: size".into()); }
-                for _ in 0..n { let (a, b2, c) = (fl(&mut pos)?, fl(&mut pos)?, fl(&mut pos)?); sqr.strokes[k].tsnap.push(crate::tunnel::Snap { mapped: a, built: b2, cut: c }); }
             }
         }
         if pos != body.len() { return Err("roadsys square: trailing bytes".into()); }
@@ -802,16 +818,17 @@ pub fn need(net: &Net) -> Vec<bool> {
 /// (T1) The tunnel record of stroke si (tunnel.rs) from its profile and ground, the side ground read for the knots
 /// round its tunnels (one g_of call, the knots' order: replayed as asked).
 fn tunnel_record(net: &Net, si: usize, pr: &prof::Profiles, arms: &[Vec<(usize, bool)>], g_of: &dyn Fn(&[P2]) -> Vec<f64>)
-                 -> (Vec<crate::tunnel::Run>, Vec<crate::tunnel::Snap>) {
-    use crate::tunnel::{stroke_record, StrokeIn, SIDE_OFFS, X_MAX};
+                 -> Vec<crate::tunnel::Run> {
+    use crate::tunnel::{stroke_record, StrokeIn, SIDE_OFFS};
+    const SIDE_NEAR_M: f64 = 40.0;      // m round a mapped range the side ground is read (as 629-694: rule P's 30 m + 10)
     let st = &net.strokes[si];
     let (z, g, h) = (&pr.z[si], &pr.g[si], pr.h[si]);
     let m = z.len();
-    if m < 2 || g.len() != m { return (Vec::new(), Vec::new()); }
+    if m < 2 || g.len() != m { return Vec::new(); }
     let len = st.len();
     let s: Vec<f64> = (0..m).map(|i| (i as f64 * h).min(len)).collect();
     let ranges: Vec<(f64, f64)> = st.sup.iter().filter(|u| u.kind == SUP_TUNNEL).map(|u| (u.s0, u.s1)).collect();
-    let near = |x: f64| ranges.iter().any(|&(a, b)| x >= a - X_MAX - 10.0 && x <= b + X_MAX + 10.0);
+    let near = |x: f64| ranges.iter().any(|&(a, b)| x >= a - SIDE_NEAR_M && x <= b + SIDE_NEAR_M);
     let mut pts: Vec<P2> = Vec::new();
     let mut at: Vec<usize> = Vec::new();
     let mut offs = Vec::new();
@@ -923,7 +940,10 @@ fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mu
     let ranges: Vec<Vec<(f64, f64)>> = net.strokes.iter().map(|st| st.sup.iter().filter(|u| u.kind == SUP_TUNNEL).map(|u| (u.s0, u.s1)).collect()).collect();
     let rec: Vec<bool> = (0..ns).map(|si| at.get(&si).map(|&k| !strokes[k].tun.is_empty()).unwrap_or(false)).collect();
     // (range r of stroke t at its lower (hi false) or upper end: its question)
-    let tend = |t: usize, r: usize, hi: bool| -> TunEnd {
+    // (695, tq259, user decision 2026-12-02: ONE question per range, its lower end's, for both ends. Legacy is decided
+    // per tunnel, not per end: no mix of flags inside a range can be asked or answered)
+    let tend = |t: usize, r: usize, _hi: bool| -> TunEnd {
+        let hi = false;
         let (a, b) = ranges[t][r];
         let so = &net.strokes[t];
         let mid = 0.5 * (a + b);
@@ -978,7 +998,7 @@ fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mu
     let mut cases: Vec<Vec<KeepCase>> = vec![Vec::new(); sis.len()];
     // (the nodes with a deck end and a mouth: one case per kept stroke's arm there)
     for a in arms.iter() {
-        if a.len() < 2 { continue; }
+        if a.len() < 2 || a.len() > KEEP_ARMS_MAX { continue; }
         let decks: Vec<Option<f64>> = a.iter().map(|&(o, os)| deck_end(o, os)).collect();
         if decks.iter().all(|d| d.is_none()) { continue; }
         let karms: Vec<KArm> = a.iter().enumerate().map(|(i, &(o, os))| KArm {
@@ -1011,6 +1031,12 @@ fn keep_ends(net: &Net, arms: &[Vec<(usize, bool)>], sis: &[usize], strokes: &mu
         strokes[k].kcases = cs;
         if tunnels { strokes[k].tq = (0..ranges[si].len()).map(|r| [tend(si, r, false), tend(si, r, true)]).collect(); }
     }
+}
+
+/// (695) The key h with every stroke's floors (stations, in order) hashed in; h itself where no stroke has any.
+fn floors_key(mut h: u64, strokes: &[SqStroke]) -> u64 {
+    for st in strokes { if !st.floors.is_empty() { h = net::uid_of("floors", &[h, st.uid]); for &x in &st.floors { h = net::uid_of("fl", &[h, x.to_bits()]); } } }
+    h
 }
 
 /// A square solved from its window's segments (the caller reads the map cells covering window(sq)); g_of: ground
@@ -1112,10 +1138,12 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         for u in &st.sup { if u.kind == SUP_STRUCT { ss.hand.push(u.s0); ss.hand.push(u.s1); } }
         // (and its ends at a node where another stroke's structure ends: the deck end it hands over to)
         for (start, node) in [(true, st.n0), (false, st.n1)] {
-            let deck_there = ends[node].iter().any(|&o| o != si && {
+            // (695, tq259, Codex r238c #5: every end at the node, by (stroke, end). 694 read a loop's start only, and
+            // never the stroke's own other end: a loop whose far end is its only deck neighbour handed nothing over)
+            let deck_there = ends[node].iter().any(|&o| {
                 let so = &net.strokes[o];
-                let e = if so.n0 == node { 0.0 } else { so.len() };
-                so.sup.iter().any(|u| u.kind == SUP_STRUCT && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M)
+                [(so.n0 == node, true, 0.0), (so.n1 == node, false, so.len())].iter().any(|&(on, os, e)| on && (o, os) != (si, start)
+                    && so.sup.iter().any(|u| u.kind == SUP_STRUCT && e >= u.s0 - SUP_TOL_M && e <= u.s1 + SUP_TOL_M))
             });
             if deck_there { ss.hand.push(if start { 0.0 } else { len }); }
         }
@@ -1141,7 +1169,7 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
         ss.lows.sort_by(|a, b| a.partial_cmp(b).unwrap());
         ss.hand_m = clampf(0.5 * reach, HAND_MIN_M, HAND_MAX_M);
         if opts.tunnels && st.sup.iter().any(|u| u.kind == SUP_TUNNEL) {
-            let (runs, snaps) = tunnel_record(&net, si, &pr, &arms, g_of);
+            let runs = tunnel_record(&net, si, &pr, &arms, g_of);
             // (the portals are where the profile owns the ground: the approach meets the floor there, dug down to it
             // where the profile lies under the plans' own (a lows entry: pins_near's dig, faded over hand_m). As hand
             // entries they kept the plans' ground at the mouth, the tunnel's floor was then lifted onto it (tunnelrec's
@@ -1151,7 +1179,6 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
             for r in &runs { for m in r.mouths() { ss.mlows.push(m.0); } }
             ss.mlows.sort_by(|a, b| a.total_cmp(b));
             ss.tun = runs;
-            ss.tsnap = snaps;
         }
         out.strokes.push(ss);
         sis.push(si);
@@ -1220,6 +1247,8 @@ pub fn solve_obs(place: &Place, sq: (i64, i64), g_of: &dyn Fn(&[P2]) -> Vec<f64>
     // (689, Codex r240c: the stations whose ground is kept (keep) are in the bytes' checksum and so in the key; squares
     // without any keyed as before)
     for st in &out.strokes { if !st.keep.is_empty() { h = net::uid_of("keep", &[h, st.uid]); for &x in &st.keep { h = net::uid_of("k", &[h, x.to_bits()]); } } }
+    // (695, tq259, Codex d259: and the floors (chain_heights' holds): in the bytes since M3, never in the key)
+    h = floors_key(h, &out.strokes);
     // (694, tq257: and the keep cases and the tunnel ends' questions, legacy_weights' inputs)
     for st in &out.strokes {
         if st.kcases.is_empty() && st.tq.is_empty() { continue; }
@@ -1783,7 +1812,7 @@ mod tests {
             seen_both = true;
             let dts: Vec<&[f64]> = l.tuns.iter().map(|u| u.dt.as_slice()).collect();
             let dms: Vec<Vec<f64>> = l.tuns.iter().map(|u| (0..u.dt.len()).map(|i| u.dm[0][i].min(u.dm[1][i])).collect()).collect();
-            assert_eq!(l.qs.len(), 4, "two ranges, two ends each: {:?}", l.qs);
+            assert_eq!(l.qs.len(), 2, "(695) two ranges, one question each: {:?}", l.qs);
             let (w0, low0) = leg(l, &none(l));
             for i in 0..w0.len() {
                 assert_eq!(w0[i].to_bits(), l.w[i].to_bits(), "w at {}", i);
@@ -1872,67 +1901,64 @@ mod tests {
         assert!(a.strokes.iter().any(|x| !x.keep.is_empty()));
     }
 
-    /// (689) Rule P moves a portal out (the ground just outside the mapped end stands over D_CUT): the built mouth is
-    /// the mouth keep_ends reads. The mapped end is 6 m past the deck's end (494; no keep by it), the built one within
-    /// SUP_TOL_M of the deck's end: the deck end keeps.
+    /// (695, tq259: rule P's outward move shelved) A portal is the mapped end however deep the ground outside it: the
+    /// mapped end 6 m past the deck's end (494) keeps nothing, with the record as without, flagged or not.
     #[test]
-    fn a_deck_end_at_a_mouth_rule_p_moved_out_keeps() {
+    fn a_mouth_6_m_past_a_deck_end_keeps_nothing_whatever_the_ground() {
         let cliff = |pts: &[P2]| -> Vec<f64> {
             pts.iter().map(|q| if q[0] > 893.0 && q[0] < 1120.0 { 250.0 } else { 50.0 }).collect()
         };
-        prof::store_clear();
-        let sq = solve(&gap_place(494.0, 6.0), (0, 0), &cliff, Opts { tunnels: true, ..Default::default() });
-        let st = sq.strokes.iter().find(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
-        assert!(st.tsnap.iter().any(|s| absf(s.mapped - 500.0) < 0.5 && s.built < 496.5), "snaps {:?} tun {:?}", st.tsnap, st.tun);
-        let mouths = st.mouths();
-        assert!(mouths.iter().any(|&x| absf(x - 494.0) < 2.5), "mouths {:?}", mouths);
-        assert!(st.keep.iter().any(|&x| absf(x - 494.0) < 0.5), "keep {:?}", st.keep);
-        // (record off: the mapped end, 6 m off, keeps nothing)
-        prof::store_clear();
-        let sq0 = solve(&gap_place(494.0, 6.0), (0, 0), &cliff, Opts::default());
-        let st0 = sq0.strokes.iter().find(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
-        assert!(st0.keep.is_empty(), "keep {:?}", st0.keep);
+        for tunnels in [true, false] {
+            prof::store_clear();
+            let sq = solve(&gap_place(494.0, 6.0), (0, 0), &cliff, Opts { tunnels, ..Default::default() });
+            let st = sq.strokes.iter().find(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
+            if tunnels { assert!(st.mouths().iter().any(|&x| absf(x - 500.0) < 1e-6) && !st.mouths().iter().any(|&x| x < 499.0), "mouths {:?}", st.mouths()); }
+            assert!(st.keep.is_empty(), "keep {:?}", st.keep);
+            assert!(!st.kcases.iter().any(|c| c.active(&|_| true)), "kcases {:?}", st.kcases);
+        }
     }
 
-    /// (695, tq259, Codex r238c #1) ONE END RECORD. Two tunnels of one road 16 m apart, the ground deep just past the
-    /// first one's east end: rule P moves that portal out, nearer the second tunnel than its own. Its owner is still
-    /// the first tunnel's east end, for every reader: the portal Python gets (tunnel_mouths' owner), the pin lines'
-    /// per-end mouth distances (dm) and so legacy_weights, and the bytes. 694's keep_ends and pins found the owner
-    /// again as the range nearest the built station: the second tunnel's west end, whose legacy flag then took the
-    /// first tunnel's portal dig while the first tunnel's own flag still decided its fade.
+    /// (695, tq259, Codex r238c #1) ONE END RECORD. Two tunnels of one road 16 m apart under deep ground: each portal
+    /// is at its mapped end and names its own tunnel's end, for every reader: the portal Python gets (tunnel_mouths'
+    /// owner: the feature and that mapped end's point), the pin lines' mouth distances (dm) and so legacy_weights, and
+    /// the bytes. One legacy question per tunnel (tq[r][0] == tq[r][1]), the two tunnels' apart.
     #[test]
-    fn a_moved_portal_keeps_its_own_tunnels_end_for_every_reader() {
+    fn a_portal_names_its_own_tunnels_end_for_every_reader() {
         let mut t = seg("t|0", &[[100.0, 1000.0], [1900.0, 1000.0]], 4, 0, 60.0, &[], None);
         t.tunnel = vec![(500.0 / 1800.0, 600.0 / 1800.0), (616.0 / 1800.0, 800.0 / 1800.0)];
         t.level = vec![(500.0 / 1800.0, 600.0 / 1800.0, -1.0), (616.0 / 1800.0, 800.0 / 1800.0, -1.0)];
         let p = Place { segs: vec![t], ..Default::default() };
-        let cliff = |pts: &[P2]| -> Vec<f64> { pts.iter().map(|q| if q[0] > 701.0 && q[0] < 712.0 { 80.0 } else { 50.0 }).collect() };
+        let cliff = |pts: &[P2]| -> Vec<f64> { pts.iter().map(|q| if q[0] > 590.0 && q[0] < 912.0 { 80.0 } else { 50.0 }).collect() };
         prof::store_clear();
         let sq = solve(&p, (0, 0), &cliff, Opts { tunnels: true, ..Default::default() });
         let st = sq.strokes.iter().find(|s| !s.tun.is_empty()).expect("a tunnel record");
         assert_eq!(st.tq.len(), 2, "sup {:?}", st.sup);
-        let moved = st.tun.iter().flat_map(|r| r.mouths()).find(|m| m.0 > 601.0 && m.0 < 615.0).unwrap_or_else(|| panic!("no moved portal: tun {:?} snaps {:?}", st.tun, st.tsnap));
-        let x = moved.0;
-        assert!(x - 600.0 > 616.0 - x, "the moved portal {} is not nearer the second tunnel", x);
-        assert_eq!(moved.2, crate::tunnel::End { range: 0, hi: true, inner: false });
-        // (the invariant over the whole square: every run end's owner is a range of its stroke; mlows are the mouths)
+        assert!(st.tq.iter().all(|q| q[0] == q[1]) && st.tq[0][0] != st.tq[1][0], "tq {:?}", st.tq);
+        let end = st.tun.iter().flat_map(|r| r.mouths()).find(|m| absf(m.0 - 600.0) < 1e-6).unwrap_or_else(|| panic!("no portal at the mapped end: tun {:?}", st.tun));
+        assert_eq!(end.2, crate::tunnel::End { range: 0, hi: true, inner: false });
+        // (the invariant over the whole square: every run end's owner is a range of its stroke, every portal that is
+        // no inner one at its range's mapped end; mlows are the mouths)
         for s in &sq.strokes {
-            for r in &s.tun { for o in [r.own0, r.own1] { assert!(o.range < s.tq.len(), "{:?}", r); } }
+            let tun: Vec<(f64, f64)> = s.sup.iter().filter(|u| u.2 == SUP_TUNNEL).map(|u| (u.0, u.1)).collect();
+            for r in &s.tun {
+                for o in [r.own0, r.own1] { assert!(o.range < s.tq.len() && o.range < tun.len(), "{:?}", r); }
+                for (x, _, o, _) in r.mouths() { if !o.inner { assert_eq!(x, if o.hi { tun[o.range].1 } else { tun[o.range].0 }, "{:?}", r); } }
+            }
             let mut m = s.mouths();
             m.sort_by(|a, b| a.total_cmp(b));
             assert_eq!(m, s.mlows);
         }
-        // (Python's portal: owned by the first tunnel's mapped east end, x 700)
+        // (Python's portals: four, each its own owner: feature t, the owner's point the portal's own)
         let pm = sq.tunnel_mouths();
-        let got = pm.iter().find(|m| absf(m.0[0] - (100.0 + x)) < 1e-6).unwrap_or_else(|| panic!("{:?}", pm));
-        assert!(got.5 == st.tq[0][1] && absf(got.5.p[0] - 700.0) < 1e-6 && !got.6, "{:?}", got);
-        // (the pin lines: the moved portal is among the first tunnel's east end's mouths, not the second's west end's)
+        assert_eq!(pm.len(), 4, "{:?}", pm);
+        for m in &pm { assert!(m.5.feat == "t" && m.5.p == m.0 && !m.6, "{:?}", m); }
+        for x in [600.0, 700.0, 716.0, 900.0] { assert!(pm.iter().any(|m| absf(m.0[0] - x) < 1e-6), "{} in {:?}", x, pm); }
         let mut seen = 0;
         for l in pins(&sq).into_iter().filter(|l| l.feat == "t") {
             assert_eq!(l.tuns.len(), 2);
             for (i, q) in l.pts.iter().enumerate() {
                 let s = q[0] - 100.0;
-                assert!(absf(l.tuns[0].dm[1][i] - absf(s - x)) < 1e-6, "station {}: {}", s, l.tuns[0].dm[1][i]);
+                assert!(absf(l.tuns[0].dm[1][i] - absf(s - 600.0)) < 1e-6, "station {}: {}", s, l.tuns[0].dm[1][i]);
                 assert!(absf(l.tuns[1].dm[0][i] - absf(s - 616.0)) < 1e-6, "station {}: {}", s, l.tuns[1].dm[0][i]);
                 seen += 1;
             }
@@ -1945,38 +1971,6 @@ mod tests {
         let k = bad.strokes.iter().position(|s| !s.tun.is_empty()).unwrap();
         bad.strokes[k].tun[0].own0.range = 2;
         assert!(Square::from_bytes(&bad.to_bytes()).is_err());
-    }
-
-    /// (tq255, Codex r238a #3) The tunnel of the rule-P test flagged legacy (Python's TunnelProfiles.feature_legacy: the
-    /// record does not build it; the old solve builds it from its mapped ends): the keep its built mouth gave the deck end
-    /// (494) goes with it. The mapped end is 6 m off the deck's end and keeps nothing, so the crossing low at 470 is dug
-    /// whole (low = lw(dbase)). 689-692 kept the built mouth's kw under legacy (the crossing cut lost beside a mouth the
-    /// legacy builder never digs).
-    #[test]
-    fn a_legacy_tunnel_takes_the_keep_of_its_mapped_mouth() {
-        let cliff = |pts: &[P2]| -> Vec<f64> {
-            pts.iter().map(|q| if q[0] > 893.0 && q[0] < 1120.0 { 250.0 } else { 50.0 }).collect()
-        };
-        prof::store_clear();
-        let sq = solve(&gap_place(494.0, 6.0), (0, 0), &cliff, Opts { tunnels: true, ..Default::default() });
-        let st = sq.strokes.iter().find(|x| x.feature_at(470.0) == Some("r")).expect("the ramp's stroke");
-        assert!(st.keep_w(470.0) > 0.05, "keep_w(470) {} keep {:?}", st.keep_w(470.0), st.keep);
-        // (the case is the deck end's own: the built mouth of r's tunnel at its mapped west end (900, 1000); no mapped one)
-        assert!(st.kcases.iter().any(|c| absf(c.x - 494.0) < 0.5 && c.arms.is_empty() && !c.own.fixed && c.own.mapped.is_empty()
-                                     && c.own.built.iter().any(|e| e.feat == "r" && absf(e.p[0] - 900.0) < 0.5)), "kcases {:?}", st.kcases);
-        assert!(st.tq.iter().any(|q| q[0].feat == "r" && absf(q[0].p[0] - 900.0) < 0.5), "tq {:?}", st.tq);
-        // (all flagged: the stations kept are the record-less solve's, none)
-        assert!(!st.kcases.iter().any(|c| c.active(&|_| true)), "kcases {:?}", st.kcases);
-        let mut seen = 0;
-        for l in pins(&sq).into_iter().filter(|l| l.feat == "r") {
-            let lw = |d: f64| if d.is_finite() { smooth(1.0 - d / l.hand_m.max(1.0)) } else { 0.0 };
-            let (_, low) = leg(&l, &all(&l));
-            for i in 0..low.len() {
-                if lw(l.dbase[i]) > 0.05 { seen += 1; }
-                assert!(low[i] >= lw(l.dbase[i]) - 1e-12, "station {}: low {} lw(dbase) {}", l.pts[i][0] - 400.0, low[i], lw(l.dbase[i]));
-            }
-        }
-        assert!(seen > 0, "no pin point round the crossing low");
     }
 
     /// (tq255, Codex r238a #3) A crossing low at the very station of a record mouth stays a crossing low: 689-692 told the
@@ -2020,7 +2014,7 @@ mod tests {
     /// that end flagged, it digs nothing (all flagged: the lows the recordless square has); the other end flagged only,
     /// the near end's approach keeps its dig unchanged.
     #[test]
-    fn a_crossing_low_over_a_tunnel_goes_with_the_nearer_end() {
+    fn a_crossing_low_over_a_tunnel_goes_with_its_tunnel() {
         let mut t = seg("t|0", &[[100.0, 1000.0], [1900.0, 1000.0]], 4, 0, 60.0, &[], None);
         t.tunnel = vec![(0.4, 0.6)];
         t.level = vec![(0.4, 0.6, -1.0)];
@@ -2042,6 +2036,7 @@ mod tests {
             let (w0, low0) = leg(&l, &none(&l));
             for i in 0..w0.len() { assert_eq!(low0[i].to_bits(), l.low[i].to_bits(), "none flagged: low at {}", i); }
             let q = l.tuns[0].q;
+            assert_eq!(q[0], q[1], "(695) one question per tunnel");
             let (_, low1) = leg(&l, &all(&l));
             let (_, low_near) = leg(&l, &(0..l.qs.len()).map(|k| k == q[0]).collect::<Vec<bool>>());
             let (_, low_far) = leg(&l, &(0..l.qs.len()).map(|k| k == q[1]).collect::<Vec<bool>>());
@@ -2056,7 +2051,7 @@ mod tests {
                 if absf(s - x) < 0.5 * l.hand_m {
                     near += 1;
                     assert!(low_near[i] < low0[i], "near end flagged at s {}: low {} (record {})", s, low_near[i], low0[i]);
-                    assert_eq!(low_far[i].to_bits(), low0[i].to_bits(), "far end flagged at s {}", s);
+                    assert_eq!(low_far[i].to_bits(), low_near[i].to_bits(), "(695) the tunnel's one flag at s {}", s);
                 }
             }
         }
@@ -2271,10 +2266,10 @@ mod tests {
             { let mut used = vec![false; n]; let mut g = 0; for e in &es { if !used[e.3] && !used[e.4] { used[e.3] = true; used[e.4] = true; g += 1; } } if g < joints.len() { strand += 1; } }
             // the kept arms from the joints
             for r in 0..n {
-                let want_k = if joints.iter().any(|j| j.0 == r) { true } else if arms[r].deck || joints.iter().any(|j| j.1 == r) { false } else {
+                let want_k = if joints.iter().any(|j| j.0 == r) { true } else if arms[r].deck || joints.iter().any(|j| j.1 == r) || arms[r].mouths.active(&leg) { false } else {
                     let mut b: Option<(f64, (u64, bool), usize)> = None;
                     for o in 0..n {
-                        if o == r || !arms[o].reach || !flow(r, o) { continue; }
+                        if o == r || arms[o].mouths.active(&leg) || !arms[o].reach || !flow(r, o) { continue; }
                         let c = arms[r].out[0] * arms[o].out[0] + arms[r].out[1] * arms[o].out[1];
                         if b.map(|x| c < x.0 || (c == x.0 && arms[o].id < x.1)).unwrap_or(true) { b = Some((c, arms[o].id, o)); }
                     }
@@ -2356,14 +2351,13 @@ mod tests {
         st.kcases.iter().filter(|c| c.active(&|e: &TunEnd| leg(&e.feat))).map(|c| c.x).collect()
     }
 
-    /// (Codex r238b #1, square level; fails at 3a3528c96) Decks end at a four-arm node, ways out 180 (d1) and 210 (d2);
-    /// tunnel a leaves it at 0, its mapped range 6 m on, its built mouth moved out to the node by rule P (a 600 m
-    /// ridge over both tunnels, starting at the node: the profile cannot follow it there);
-    /// tunnel b at 5, its mouth 2.6 m on (built and mapped). Nothing flagged: d1-a and d2-b. a flagged legacy: a's mouth
-    /// is gone (its mapped end 6 m off), b goes on from d1 (the most opposite) and d2 keeps nothing; 693 filtered the
-    /// union of a built and a mapped pass and kept d2 (built pass: d2-b) and dropped d1.
+    /// (Codex r238b #1 at square level, restated for 695: rule P's move shelved, so a record's portal and the mapped end
+    /// are one place.) Decks end at a four-arm node, ways out 180 (d1) and 210 (d2); tunnel a leaves it at 0, its mapped
+    /// end 6 m on (no mouth at the node, record or not, however deep the ridge over it); tunnel b at 5, its mouth 2.6 m
+    /// on. b goes on from d1 (the most opposite); d2 keeps nothing. No legacy flag changes that: a flag chooses between
+    /// the record's mouth and the mapped end, the same place (the flags' own cases: resolve_joint's unit tests).
     #[test]
-    fn a_flagged_mouth_at_a_node_hands_its_deck_to_the_tunnel_left() {
+    fn a_mouth_at_a_node_is_the_same_under_every_flag() {
         let deg = |d: f64| [1000.0 + 600.0 * d.to_radians().cos(), 1000.0 + 600.0 * d.to_radians().sin()];
         let d1 = seg("d1|0", &[deg(180.0), [1000.0, 1000.0]], 4, 0, 60.0, &[("n", 1)], Some((0.8, 1.0)));
         let d2 = seg("d2|0", &[deg(210.0), [1000.0, 1000.0]], 4, 0, 60.0, &[("n", 1)], Some((0.8, 1.0)));
@@ -2379,10 +2373,11 @@ mod tests {
         let at = |f: &str| sq.strokes.iter().find(|x| x.feature_at(590.0) == Some(f) && x.on_structure(590.0)).unwrap_or_else(|| panic!("{}", f));
         let kept = |f: &str, leg: &dyn Fn(&str) -> bool| kept_under(at(f), leg).iter().any(|&x| absf(x - 600.0) < 0.5);
         let ta = sq.strokes.iter().find(|x| x.feature_at(10.0) == Some("a") && !x.tun.is_empty()).expect("a's record");
-        assert!(ta.tsnap.iter().any(|s| absf(s.mapped - 6.0) < 0.5 && s.built < 3.0), "a's snaps {:?} tun {:?}", ta.tsnap, ta.tun);
-        assert!(kept("d1", &|_| false) && kept("d2", &|_| false), "nothing flagged: d1 {:?} d2 {:?}", at("d1").keep, at("d2").keep);
-        assert!(kept("d1", &|f| f == "a"), "a flagged: d1 keeps (b goes on from it)");
-        assert!(!kept("d2", &|f| f == "a"), "a flagged: d2 keeps nothing");
+        assert!(ta.mouths().iter().all(|&x| x > 5.9), "a's mouths {:?} tun {:?}", ta.mouths(), ta.tun);
+        for flags in [[false, false], [true, false], [false, true], [true, true]] {
+            let leg = |f: &str| (f == "a" && flags[0]) || (f == "b" && flags[1]);
+            assert!(kept("d1", &leg) && !kept("d2", &leg), "flags {:?}: d1 {:?} d2 {:?}", flags, at("d1").kcases, at("d2").kcases);
+        }
     }
 
     /// (Codex r238b #2, square level; fails at 3a3528c96) Two decks end at a four-arm node, their ways out at 180 and 205
@@ -2480,4 +2475,59 @@ mod tests {
         let ls = sq.strokes.iter().find(|x| x.uid == net.strokes[li].uid).expect("the loop's stroke");
         assert!(ls.keep.iter().any(|&x| absf(x - len) < 0.5), "loop len {} keep {:?}", len, ls.keep);
     }
+    /// (695, tq259, Codex r238c #5 #6) The role rule and the cap, over the whole rule: a mouth arm is never kept as a
+    /// ramp and never a ramp's deck; at KEEP_ARMS_MAX arms the node is resolved, one arm more and nothing is kept and
+    /// no joint made, whatever the flags (100 and 200 arms: the same, no matching run); both byte readers refuse a
+    /// case over the cap; a case of a stroke's own mouth (no arms) is not the cap's business.
+    #[test]
+    fn a_mouth_arm_is_only_a_mouth_arm_and_a_node_over_the_cap_keeps_nothing() {
+        // deck d (way out 180), tunnel t going on from it (0), a second mouth arm u at 90 whose deck reaches the node,
+        // a ground ramp r at 200: r hands over to d (u is no deck to hand over to), u is not kept as a ramp
+        let mut u = arm(3, 90.0, false, fixed());
+        u.reach = true;
+        let arms = vec![arm(1, 180.0, true, Mouths::default()), arm(2, 0.0, false, fixed()), u, arm(4, 200.0, false, Mouths::default())];
+        let (kept, joints) = resolve_joint(&arms, &|_| false);
+        assert_eq!(joints, vec![(0, 1)]);
+        assert_eq!(kept, vec![true, false, false, true], "{:?}", arms);
+        // the cap: n / 2 decks at 180 +- a little, n / 2 mouths opposite
+        let node = |n: usize| -> Vec<KArm> { (0..n).map(|i| if i % 2 == 0 { arm(i as u64, 180.0 + 0.1 * i as f64, true, Mouths::default()) } else { arm(i as u64, 0.1 * i as f64, false, fixed()) }).collect() };
+        let at_cap = resolve_joint(&node(KEEP_ARMS_MAX), &|_| false);
+        assert_eq!(at_cap.1.len(), KEEP_ARMS_MAX / 2);
+        assert_eq!(at_cap.0.iter().filter(|&&k| k).count(), KEEP_ARMS_MAX / 2);
+        for n in [KEEP_ARMS_MAX + 1, 100, 200] {
+            for flag in [false, true] {
+                let (k, j) = resolve_joint(&node(n), &|_| flag);
+                assert!(k.len() == n && k.iter().all(|&x| !x) && j.is_empty(), "{} arms", n);
+            }
+            let case = KeepCase { x: 1.0, own: Mouths::default(), me: 0, arms: node(n) };
+            assert!(!case.active(&|_| false));
+            assert!(legacy_unblob(&legacy_blob(&[], &[case])).is_err(), "{} arms: the blob reader", n);
+        }
+        let ok = KeepCase { x: 1.0, own: Mouths::default(), me: 0, arms: node(KEEP_ARMS_MAX) };
+        assert!(legacy_unblob(&legacy_blob(&[], &[ok.clone()])).is_ok());
+        // (the square's reader: the same case written into a square's stroke)
+        prof::store_clear();
+        let mut sq = solve(&gap_place(494.0, 2.6), (0, 0), &gap_hill, Opts { tunnels: true, ..Default::default() });
+        let k = sq.strokes.iter().position(|s| !s.kcases.is_empty()).expect("a stroke with keep cases");
+        assert!(sq.strokes[k].kcases.iter().any(|c| c.arms.is_empty() && c.active(&|_| false)), "the own-stroke keep");
+        sq.strokes[k].kcases.push(ok);
+        assert!(Square::from_bytes(&sq.to_bytes()).is_ok());
+        sq.strokes[k].kcases.push(KeepCase { x: 2.0, own: Mouths::default(), me: 0, arms: node(KEEP_ARMS_MAX + 1) });
+        assert!(Square::from_bytes(&sq.to_bytes()).is_err());
+    }
+
+    /// (695, Codex d259) The floors are in the key: a floor moved, added or on another stroke is another key; none, the
+    /// key as it was.
+    #[test]
+    fn the_floors_are_in_the_key() {
+        let st = |uid: u64, floors: &[f64]| SqStroke { uid, floors: floors.to_vec(), ..Default::default() };
+        assert_eq!(floors_key(7, &[st(1, &[]), st(2, &[])]), 7);
+        let base = floors_key(7, &[st(1, &[10.0, 20.0]), st(2, &[])]);
+        for other in [vec![st(1, &[10.0, 20.5]), st(2, &[])], vec![st(1, &[10.0]), st(2, &[])], vec![st(1, &[10.0, 20.0, 30.0]), st(2, &[])],
+                      vec![st(1, &[10.0]), st(2, &[20.0])], vec![st(1, &[]), st(2, &[10.0, 20.0])]] {
+            assert!(floors_key(7, &other) != base && floors_key(7, &other) != 7);
+        }
+        assert_eq!(base, floors_key(7, &[st(1, &[10.0, 20.0]), st(2, &[])]));
+    }
+
 }
