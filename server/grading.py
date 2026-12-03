@@ -7351,10 +7351,13 @@ class Grader:
         keys = self._keys(lat, lon)
         got = {}
         for key in keys:
-            for fid_part, p in self._cell_plans(key):
+            # (keyed by where each plan starts in its region's frame, as _plan_set keys them: by its start in this
+            # frame two plans of one road part level in x there were ordered by the anchor's rotation)
+            region = self.store.planner_of_cell(key)._cell_plans(key)
+            for (fid_part, r), (_fid, p) in zip(region, self._cell_plans(key)):
                 if roads_only and TUNNEL_TAG in fid_part:
                     continue
-                got.setdefault((fid_part, float(p.xy[0, 0]), float(p.xy[0, 1])), p)
+                got.setdefault((fid_part, float(r.xy[0, 0]), float(r.xy[0, 1])), p)
         return [got[k] for k in sorted(got)]
 
     def prepare(self, lat, lon):
