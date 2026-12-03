@@ -9,6 +9,7 @@ Seeded variants vary the order of independent events (which bypass asks, shield 
 WholeInvariant enumerates every ordered pair of the five writer families (build, re-render, renewal, restore, eviction
 delete) in both release orders; LeaseTable checks farowner O1-O4 directly."""
 import asyncio
+import concurrent.futures
 import dataclasses
 import itertools
 import os
@@ -714,6 +715,286 @@ class WholeInvariant(unittest.TestCase):
             if prune_at == "drained":
                 want = a == "restore" and hit
             self.assertEqual(got, want, (a, b, b_first, prune_at, hit))
+
+
+class ExitsAndIntent(unittest.TestCase):
+    """P3 every exit releases and wakes (restore publication that raises, submissions to a shut pool), prune keeping a
+    busy anchor's retry, O6 dirty intent (an input changed while a writer holds the slot: asked again after it) and P4
+    (collect sends only a published record). Codex r259 #2 (sibling), #3, #4, #5."""
+    harness = WholeInvariant.harness
+    cache = WholeInvariant.cache
+
+    def setUp(self):
+        fast.require_far_lease("far owner tests")
+        self.h = None
+
+    def tearDown(self):
+        if self.h is not None:
+            self.h.close()
+
+    # --- P3: restore_publish that raises ------------------------------------------------------------------------
+    def publish_failing(self, before):
+        """A restore chunk of two slots whose first slot's publication raises (after its release and publish, or
+        before it released): every other slot still handled, the streamers woken, the first error raised, and the
+        request waiting for the failed slot served (by the published record, or by a build once restore_finished
+        releases the lease the failed publication left)."""
+        h = self.h = Harness(self)
+        s = h.s
+        t1, t2 = ff.Tile(1, 0, 0), ff.Tile(1, 1, 0)
+        ck1, ck2 = s.far_ck(1, t1.key), s.far_ck(1, t2.key)
+        conn = h.connect()
+        h.auto.add("build")
+        real = s._tile_done
+
+        def tile_done(ck, fut, lease):
+            fails = ck == ck1 and lease.kind == "restore"       # (the waiter's later build publishes normally)
+            if fails and before:
+                raise RuntimeError("publish failed")
+            real(ck, fut, lease)
+            if fails:
+                raise RuntimeError("publish failed")
+        s._tile_done = tile_done
+
+        async def run():
+            s.loop = loop = asyncio.get_running_loop()
+            leases = {ck: farowner.admit(s, ck, "restore") for ck in (ck1, ck2)}
+            waiter = s.tile(h.anchor, t1)               # (waits for the restore: after())
+            self.assertEqual(list(s.far_waiters), [ck1])
+            infos = {ck1: h.info(ck1, t1, 101), ck2: h.info(ck2, t2, 102)}
+            conn.wake.clear()
+            with self.assertRaisesRegex(RuntimeError, "publish failed"):
+                fast._ef.restore_publish(s, [ck1, ck2], infos, leases)
+            self.assertTrue(conn.wake.is_set(), "a publication that raised left the streamers asleep")
+            self.assertIs(s.tiles.get(ck2), infos[ck2], "the slot after the failed one not published")
+            self.assertNotIn(ck2, s.far_owner)
+            if before:
+                self.assertIs(s.far_owner.get(ck1), leases[ck1])
+                await asyncio.sleep(0.01)
+                self.assertFalse(waiter.done())
+                conn.wake.clear()
+                done = loop.create_future()
+                done.set_result(None)
+                fast._ef.restore_finished(s, leases, done, earthd.log)
+                self.assertTrue(conn.wake.is_set(), "restore_finished released a lease without a wake")
+            self.assertEqual(s.far_owner, {})
+            got = await asyncio.wait_for(waiter, WAIT_S)
+            if before:
+                self.assertEqual([(k, c) for k, c, _ in h.entered], [("build", ck1)])
+                self.assertIs(s.tiles[ck1], got)
+            else:
+                self.assertIs(got, infos[ck1])
+                self.assertEqual(h.entered, [])
+            await h.until(lambda: not s.far_owner and not s.far_waiters and not s.far_draining, "the table empty")
+        asyncio.run(run())
+        self.assertEqual(h.violations, [])
+
+    def test_publication_raising_after_release_wakes_and_serves(self):
+        self.publish_failing(before=False)
+
+    def test_publication_raising_before_release_is_released_by_the_batch_end(self):
+        self.publish_failing(before=True)
+
+    # --- P3: submissions to a shut pool -------------------------------------------------------------------------
+    def test_restore_submission_failure_falls_through_to_builds(self):
+        h = self.h = Harness(self)
+        s = h.s
+        tiles = [ff.Tile(1, i, 0) for i in range(3)]
+        conn = h.connect(queue=tiles)
+        h.auto.add("build")
+        s.restore_pool.shutdown(wait=True)
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            with self.assertLogs(earthd.log, "WARNING") as logs:
+                s.maybe_restore(conn, h.anchor)         # (no raise into Connection._stream)
+            self.assertIn("far restore not started", logs.output[0])
+            self.assertEqual((s.far_owner, s.restoring, s.restore_tried, s.tile_inflight), ({}, set(), set(), {}))
+            info = await asyncio.wait_for(s.tile(h.anchor, tiles[0]), WAIT_S)     # the ordinary build goes on
+            self.assertIs(s.tiles[s.far_ck(1, tiles[0].key)], info)
+        asyncio.run(run())
+        self.assertEqual(h.violations, [])
+
+    def test_renewal_submission_failure_releases_its_lease(self):
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 2, 0)
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck])
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            info = self.cache(ck, tile)
+            s.tile_pool.shutdown(wait=True)
+            req = s.renew_slot(ck, info, h.anchor, tile)
+            self.assertEqual(s.far_owner[ck].kind, "renew")
+            with self.assertRaises(RuntimeError):
+                await asyncio.wait_for(req, WAIT_S)
+            await asyncio.sleep(0)
+            self.assertEqual((s.far_owner, s.renewing, s.tile_inflight), ({}, set(), {}))
+            self.assertIsNotNone(farowner.admit(s, ck, "build"))    # (the slot free again: a later request writes)
+        asyncio.run(run())
+        self.assertEqual(h.entered, [])
+
+    # --- prune: a busy anchor's retry kept (the repaint dict no longer overwrites it) ---------------------------
+    def test_prune_retries_a_busy_anchor_after_pruning_a_free_one(self):
+        """Anchor 1 held (a lease, a dispatched delete or a waiting request of one of its slots), anchor 2 free: prune
+        forgets 2 and schedules itself again for 1 (the `retry` flag was overwritten by the repaint dict, {} here,
+        and the busy anchor was never revisited: Codex r259 #2 sibling)."""
+        for holder in ("lease", "delete", "waiter"):
+            with self.subTest(holder=holder):
+                if self.h is not None:
+                    self.h.close()
+                h = self.h = Harness(self)
+                s = h.s
+                s.anchors[2] = SimpleNamespace(id=2, lat=0.0, lon=0.0)
+                s.repaint_retry = {}
+                ck = (1, ff.Tile(1, 0, 0).key)
+
+                async def run():
+                    s.loop = asyncio.get_running_loop()
+                    if holder == "lease":
+                        farowner.admit(s, ck, "build")
+                    elif holder == "delete":
+                        farowner.deleting(s, ck)
+                    else:
+                        s.far_waiters[ck] = [lambda: None]
+                    with mock.patch.object(s, "schedule_prune") as again:
+                        s.prune(3)
+                    again.assert_called_once_with(3)
+                    self.assertEqual(sorted(s.anchors), [1])
+                asyncio.run(run())
+
+    # --- O6: dirty intent -------------------------------------------------------------------------------------
+    def test_best_photos_during_a_rerender_ask_again(self):
+        """The best photos arrive (far_lazy_done) while a re-render (the live pump's, or Server.tile's of a stale
+        record) holds the slot: the record is already stale, the request marks the lease, and a second re-render runs
+        after the first's release, which installed a fresh record rendered from the old photos."""
+        for kind in ("retex", "rerender"):
+            with self.subTest(kind=kind):
+                if self.h is not None:
+                    self.h.close()
+                h = self.harness()
+                s = h.s
+                tile = ff.Tile(1, 2, 1)
+                ck = h.ck = s.far_ck(1, tile.key)
+                h.connect(shown=[ck])
+
+                async def run():
+                    s.loop = asyncio.get_running_loop()
+                    info = self.cache(ck, tile)
+                    info.stale = True
+                    req = None
+                    if kind == "retex":
+                        s.retex_request(ck)
+                    else:
+                        req = s.tile(h.anchor, tile)
+                    w = await h.entered_n("build", ck, 1)
+                    lease = s.far_owner[ck]
+                    self.assertEqual((lease.kind, lease.dirty), ("retex" if kind == "retex" else "build", False))
+                    s.far_lazy_done(ck)
+                    self.assertTrue(lease.dirty, "a request during the re-render lost (the record was stale)")
+                    h.open(w)
+                    if req is not None:
+                        await asyncio.wait_for(req, WAIT_S)
+                    await h.entered_n("build", ck, 2)   # asked again after the release
+                    h.open_all()
+                    await h.until(lambda: not s.far_owner and not s.retex_busy, "the slot idle")
+                    self.assertFalse(s.tiles[ck].stale)
+                asyncio.run(run())
+                self.assertEqual(h.violations, [])
+
+    def test_far_stale_asks_again_only_when_a_writer_holds_the_slot(self):
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 3, 1)
+        ck = s.far_ck(1, tile.key)
+        info = self.cache(ck, tile)
+        self.assertTrue(s.far_stale(ck, info, pump=False))             # fresh: marked and asked
+        self.assertEqual((info.stale, s.retex_todo), (True, {ck}))
+        s.retex_todo.clear()
+        self.assertFalse(s.far_stale(ck, info, pump=False))            # stale, unowned: its request stands
+        self.assertEqual(s.retex_todo, set())
+        lease = farowner.admit(s, ck, "build")
+        self.assertFalse(s.far_stale(ck, info, pump=False))            # stale, owned: asked again, the lease marked
+        self.assertEqual((s.retex_todo, lease.dirty), ({ck}, True))
+        farowner.release(s, lease)
+
+    def test_stale_mark_after_the_restamp_copy_rerenders(self):
+        """The record marked stale (and its re-render asked) AFTER the renewal's worker copied it: the restamped record
+        installed fresh is still re-rendered once the renewal's lease goes (Codex r259 tests: the earlier test marked
+        stale before the copy)."""
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 1, 3)
+        ck = h.ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck])
+        copied, gate = threading.Event(), threading.Event()
+
+        def reslot(ck_, info_):
+            out = dataclasses.replace(info_, material=s.matslots.take(ck_))     # (the copy reads stale False)
+            copied.set()
+            if not gate.wait(WAIT_S):
+                raise AssertionError("reslot gate not opened")
+            h._write(ck_, 999)
+            return out
+        s._write_reslot = reslot
+
+        async def run():
+            s.loop = asyncio.get_running_loop()
+            info = self.cache(ck, tile)
+            req = s.renew_slot(ck, info, h.anchor, tile)
+            await h.until(copied.is_set, "the worker's copy")
+            s.far_lazy_done(ck)
+            self.assertTrue(info.stale)
+            await asyncio.sleep(0.01)
+            self.assertEqual(s.retex_busy, 0)           # (passed over: the renewal holds the slot)
+            gate.set()
+            await asyncio.wait_for(req, WAIT_S)
+            await h.entered_n("build", ck, 1)           # the re-render, asked again after the release
+            h.open_all()
+            await h.until(lambda: not s.far_owner and not s.retex_busy, "the slot idle")
+            self.assertFalse(s.tiles[ck].stale)
+        asyncio.run(run())
+        self.assertEqual(h.violations, [])
+
+    def test_pick_passing_over_a_busy_slot_marks_writers_without_a_new_texture(self):
+        """_retex_pick drops a request for a busy slot; a renewal or a restore writes no new texture, so its lease is
+        marked (asked again after it); a build or re-render renders from inputs read after the request, unmarked."""
+        h = self.harness()
+        s = h.s
+        tile = ff.Tile(1, 0, 2)
+        ck = s.far_ck(1, tile.key)
+        h.connect(shown=[ck])
+        info = self.cache(ck, tile)
+        info.stale = True
+        for kind in ("renew", "restore", "build", "retex"):
+            with self.subTest(kind=kind):
+                lease = farowner.admit(s, ck, kind)
+                s.retex_todo.add(ck)
+                self.assertIsNone(s._retex_pick())
+                self.assertEqual((lease.dirty, s.retex_todo), (kind in ("renew", "restore"), set()))
+                farowner.release(s, lease)
+
+    # --- P4: collect sends only a published record -------------------------------------------------------------
+    def test_collect_sends_only_a_published_record(self):
+        """A done build future whose record is not in the tile cache (not published, evicted, pruned) is not sent and
+        not failed: the tile stays desired and is picked again (restore_wait). Native collect used to fall back to the
+        future's own result (Codex r259 #5)."""
+        far = earthd.msgs.FarState(earthd._far_cfg())
+        t = ff.tile_of("0_1_2")
+        far.set_desired({t.key: t})
+        done = concurrent.futures.Future()
+        done.set_result(SimpleNamespace(material=None, stale=False, texture="t.dds", shape=None))
+        far.set_inflight({(1, t.key): (done, t)})
+        sent = []
+        conn = SimpleNamespace(send=sent.append, tex_short=lambda info, tile: False)
+        server = SimpleNamespace(tiles={}, matslots=SimpleNamespace(owns=lambda ck, m: True), renewing=set(),
+                                 anchors={1: SimpleNamespace(id=1)}, degraded=set(), imagery_down=lambda: False,
+                                 retex_request=lambda ck: None,
+                                 renew_slot=lambda *a: self.fail("renewal of an unpublished record"))
+        far.collect(conn, server, 1, False, "vfs", True)
+        self.assertEqual((sent, far.sent, far.inflight), ([], {}, {}))
+        self.assertIs(far.next_tile(1, True, 0, set()), t)
 
 
 class LeaseInterface(unittest.TestCase):
