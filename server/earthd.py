@@ -975,6 +975,7 @@ RETEX_REPEAT = 3
 # A refused dispatch (a shut tile pool, no thread to start; Codex r259c S1, S2): asked again after a bounded wait.
 RENEW_REFUSED_S = 1.0       # s; a refused restamp waits this, doubling, before collect renews again
 RENEW_REFUSED_MAX = 3       # refusals of one slot's restamp in a row: its record dropped, the tile failed (one ERROR)
+CM_READY_KEEP = 64          # region ready reports kept before the first prune (Server._cm_ready)
 RETEX_REFUSED_S = 1.0       # s; a refused live re-render: the pump woken after this, doubling
 RETEX_REFUSED_MAX_S = 30.0
 SNOW_HIST_MAX = 64          # snow generations whose fields are kept (Server._snow_since; older: made again)
@@ -8070,6 +8071,10 @@ class Server:
             return
         before = self.tiles.get(ck)
         info = self.tiles[ck] = fut.result()
+        if before is not None and before is not info:
+            # (the replaced record's waits: the new one's regions are subscribed below as they stand now; a record
+            # replaced by a re-render stayed in cm_waiting for a region whose report may never come, Codex r259p S3)
+            self._cm_unwait(ck, before.cm_pending)
         self.__dict__.get("renew_refused", {}).pop(ck, None)   # (a published write ends a run of refused restamps)
         self.note_lod_err(ck, info)
         recovered = False                   # (a degraded tile's new texture: its stale re-render count starts over)
@@ -8309,6 +8314,7 @@ class Server:
         self.degraded_fails.pop(ck, None)
         self.degraded_retry.pop(ck, None)
         self.matslots.release(ck)
+        self._cm_unwait(ck, info.cm_pending)    # (gone: nothing waits for its regions; Codex r259p S3)
         # A later build never reuses its texture's name, whatever the record: the game may have cached that path, and
         # the next build can write other bytes there (a re-render, a region finished meanwhile, restore choosing
         # another size from the cache, a renewal rebuild at another size: Codex r259p S2, the revision-zero case).
@@ -8319,6 +8325,16 @@ class Server:
         if info.shape is not None and not info.shape.startswith("slot_"):   # pooled files stay (re-used)
             files.append(os.path.join(self.out_dir, info.shape))
         self.queue_delete((p for p in files if os.path.exists(p)), ck)
+
+    def _cm_unwait(self, ck, pending):
+        """Slot ck no longer waits for the regions `pending` (its record replaced or evicted): cm_waiting[rk] holds ck
+        only while the slot's cached record lists rk pending (Codex r259p S3)."""
+        for rk in pending:
+            waiting = self.cm_waiting.get(rk)
+            if waiting is not None:
+                waiting.discard(ck)
+                if not waiting:
+                    del self.cm_waiting[rk]
 
     def _cm_listener(self, rk, changed):
         """ColorMatch worker thread: a region's correction is ready."""
@@ -8393,8 +8409,18 @@ class Server:
         shows (or holds, sent) is re-rendered live and swapped with far_retex (_retex_pump).
         The report is numbered (cm_ready_seq): a render admitted before it settles the region as an event too
         (_tile_done), a ready status without a report does not restart the RETEX_REPEAT count."""
+        seqs = self.__dict__.setdefault("cm_ready_seq", {})
+        if len(seqs) >= self.__dict__.get("_cm_ready_cap", CM_READY_KEEP):
+            # A report is kept only while a lease admitted before it can still finish (_tile_done reads it as
+            # seen[rk] > lease.cm_seq, the lease still held; leases go inside _tile_done, synchronously): amortised,
+            # the cap doubles over what stays (every fetch_later batch is a region of its own, Codex r259p S3).
+            floor = min((getattr(lease, "cm_seq", 0) for lease in getattr(self, "far_owner", {}).values()),
+                        default=getattr(self, "cm_seq", 0))
+            for k in [k for k, n in seqs.items() if n <= floor]:
+                del seqs[k]
+            self._cm_ready_cap = max(CM_READY_KEEP, 2 * len(seqs) + 1)
         self.cm_seq = getattr(self, "cm_seq", 0) + 1
-        self.__dict__.setdefault("cm_ready_seq", {})[rk] = self.cm_seq
+        seqs[rk] = self.cm_seq
         for ck in sorted(self.cm_waiting.pop(rk, ())):
             self._cm_settle(ck, rk, changed, pump=False)
         self._retex_pump()                  # once all are queued: the nearest goes first

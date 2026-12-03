@@ -781,6 +781,130 @@ class SchedulerTest(unittest.TestCase):
         self.assertEqual([n for n in names if os.path.exists(os.path.join(s.out_dir, n))], [])
         self.assertEqual(s.tex_rev[ck], 3)
 
+    # --- round 15 S3 (Codex r259p): token retention. cm_waiting[rk] holds ck only while the slot's cached record lists
+    # rk pending; cm_ready_seq keeps a report only while a lease admitted before it can still finish; a token complete
+    # at creation keeps no state. Every test also bounds the renders (round 14's S3 regression was a render loop).
+    def img_status_only(self):
+        later = types.SimpleNamespace(_later={})
+        self.s.imagery.img_status = lambda tok: imagery.Imagery.img_status(later, tok)
+        return later
+
+    def test_s3_done_token_keeps_no_state_and_its_record_leaves_the_wait_when_replaced(self):
+        """A quick render's done token is ready at creation: no _later entry. Its record is stale at once (no report
+        ever comes for it) and waits; the re-render replaces the record with one that lists nothing pending, and the
+        slot leaves cm_waiting (it stayed there for good)."""
+        s = self.s
+        s.retex_rate = 200.0
+        stub = types.SimpleNamespace(_lock=threading.Lock(), _later_seq=0, _later={})
+        tok = imagery.Imagery.done_token(stub)
+        self.assertEqual(stub._later, {}, "a done token kept a _later entry")
+        self.assertTrue(imagery.Imagery.img_status(stub, tok))
+        self.img_status_only()
+        s.colormatch = types.SimpleNamespace(status=lambda r: True)
+        renders = []
+
+        def make_tile(anchor, tile, prev=None):
+            renders.append(tile.key)
+            pending = frozenset({tok}) if len(renders) == 1 else frozenset()
+            return replace(prev, texture=s.texture_name(anchor.id, tile.key, prev.rev + 1), rev=prev.rev + 1,
+                           stale=False, cm_pending=pending)
+        s.make_tile = make_tile
+        ck = self.add("0_1_0")
+
+        async def body():
+            s._cm_ready(R, True)            # re-render 1: a quick texture (the done token); 2: finished
+        self.run_loop(body)
+        self.assertLessEqual(len(renders), earthd.RETEX_REPEAT, renders)
+        self.assertEqual(len(renders), 2, renders)
+        self.assertEqual(s.cm_waiting, {}, "a replaced record's slot still waits for its done token")
+        self.assertFalse(s.tiles[ck].stale)
+
+    def test_s3_a_replaced_record_unsubscribes_a_region_that_never_reports(self):
+        """A record waits for regions R (never reported) and R2; R2's report re-renders it into a record with nothing
+        pending: the slot no longer waits for R."""
+        s = self.s
+        s.retex_rate = 200.0
+        s.colormatch = types.SimpleNamespace(status=lambda r: None if r == R else True)
+        ck = self.add("0_1_0", regions=(R, R2))
+
+        async def body():
+            s._cm_ready(R2, True)
+        self.run_loop(body)
+        self.assertEqual(len(self.starts), 1, self.starts)          # (bounded: one re-render)
+        self.assertEqual(s.tiles[ck].cm_pending, frozenset())
+        self.assertEqual(s.cm_waiting, {}, "the re-rendered slot still waits for R")
+
+    def test_s3_an_evicted_record_leaves_the_wait(self):
+        s = self.s
+        s.colormatch = types.SimpleNamespace(status=lambda r: None)
+        ck = self.add("0_1_0", regions=(R, R2))
+        keep = self.add("0_2_0", regions=(R,))
+        s._evict_tile(ck)
+        self.assertEqual(s.cm_waiting, {R: {keep}})
+        self.assertEqual(self.starts, [])
+
+    def test_s3_ready_reports_are_pruned_once_no_lease_predates_them(self):
+        """1000s of fetch_later batch reports (each its own region) with no lease: cm_ready_seq stays bounded; a lease
+        admitted before a report still sees it (an event, _tile_done's seen[rk] > lease.cm_seq) after pruning, and its
+        record's region settles as the event; released, the kept reports go at the next prune."""
+        s = self.s
+        keep = getattr(earthd, "CM_READY_KEEP", 64)
+        s.colormatch = types.SimpleNamespace(status=lambda r: True)
+        ck = self.add("0_1_0", regions=(), shown=False)
+
+        async def body():
+            for i in range(500):
+                s._cm_ready((imagery.IMG_PENDING, i), False)
+            self.assertLessEqual(len(s.cm_ready_seq), keep, "reports with no lease were all kept")
+            lease = farowner.admit(s, ck, "retex")
+            s._cm_ready(R, True)
+            for i in range(500, 1500):
+                s._cm_ready((imagery.IMG_PENDING, i), False)
+            self.assertGreater(s.cm_ready_seq.get(R, 0), lease.cm_seq, "a report the lease must see was pruned")
+            self.assertTrue(all(n > lease.cm_seq for n in s.cm_ready_seq.values()), "reports before the lease kept")
+            fut = s.loop.create_future()
+            fut.set_result(replace(s.tiles[ck], cm_pending=frozenset({R})))
+            s._tile_done(ck, fut, lease)    # (the region reported while it rendered: settled as the event)
+            self.assertEqual(s.tiles[ck].cm_pending, frozenset())
+            self.assertNotIn(R, s.cm_waiting)
+            for i in range(1500, 4500):
+                s._cm_ready((imagery.IMG_PENDING, i), False)
+            self.assertLessEqual(len(s.cm_ready_seq), keep, "reports kept after the lease went")
+        self.run_loop(body)
+        self.assertLessEqual(len(self.starts), 1, self.starts)       # (bounded: at most the event's one re-render)
+
+    def test_s3_deshadow_cache_hit_reports_once(self):
+        """A region queued while its parameters are on disk (built in an earlier session): the worker's cache-hit load
+        reports it to its listeners once, as a computed region; a texture rendered while it was queued waited in
+        cm_waiting for a report that never came."""
+        import deshadow as deshadowmod
+        s = self.s
+        ds = deshadowmod.Deshadow(os.path.join(self.tmp.name, "dscache"), dem=None, mode="full")
+        self.addCleanup(ds.close)
+        rk = (2100, 1500)
+        jp, _ = ds._paths(rk)
+        os.makedirs(os.path.dirname(jp), exist_ok=True)
+        with open(jp, "w") as f:
+            f.write('{"version": %d, "ok": false, "reason": "test"}' % deshadowmod.VERSION)
+        s.deshadow = ds
+        heard = []
+        ds.add_listener(lambda r, ch: heard.append((r, ch)))
+        ds.add_listener(s._ds_listener)
+        ck = self.add("0_1_0", regions=((imagery.DS_PENDING,) + rk,))
+
+        async def body():
+            with ds._lock:
+                ds._events.pop(rk, None)
+                ds._enqueue(rk)
+            t0 = time.monotonic()
+            while s.cm_waiting and time.monotonic() - t0 < 5.0:
+                await asyncio.sleep(0.01)
+        self.run_loop(body)
+        self.assertEqual(heard, [(rk, False)])
+        self.assertEqual(s.cm_waiting, {}, "the slot still waits for a region loaded from disk")
+        self.assertEqual(s.tiles[ck].cm_pending, frozenset())
+        self.assertEqual(self.starts, [])   # (bounded: a region that changes nothing renders nothing)
+
 
 class RegionStatusTest(unittest.TestCase):
     """status() of a region a render reported pending (earthd's _tile_done asks it on the event loop).

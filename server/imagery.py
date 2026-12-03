@@ -1438,7 +1438,9 @@ class Imagery:
 
     def img_status(self, token):
         """None while a fetch_later batch downloads, True once done (a texture rendered without it can be better)."""
-        return self._later.get(token[1]) if len(token) == 2 else True
+        if len(token) != 2 or token[1] < 0:     # (done_token's: complete at creation)
+            return True
+        return self._later.get(token[1])
 
     def done_token(self):
         """A pending token that is ready at once ((IMG_PENDING, batch id), img_status True): a texture rendered raw
@@ -1446,8 +1448,7 @@ class Imagery:
         with self._lock:
             self._later_seq += 1
             bid = self._later_seq
-            self._later[bid] = True
-        return (IMG_PENDING, bid)
+        return (IMG_PENDING, -bid)      # (negative: ready by construction, no _later entry kept; Codex r259p S3)
 
     def fetch_later(self, frame, x0, y0, size, px, gutter=False):
         """The tiles a quick render of render(frame, x0, y0, size, px) leaves out (the sources before the chain's
