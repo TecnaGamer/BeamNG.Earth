@@ -1890,129 +1890,6 @@ def watch_game_log(user_dir, since):
     threading.Thread(target=run, name="watch-game-log", daemon=True).start()
 
 
-# The flag's evidence (tq262, Codex d262 3): the game's own log of THIS start, read as positive evidence only. The
-# game moves the last log to beamng.1.log and writes beamng.log anew at each start (a new file: another inode), so
-# the log's (device, inode, size) is taken before the spawn (shader_log_baseline, lstat) and a log only counts as this
-# start's when it is another file, or the same one cut shorter, or there was none. Then its first SHADER_LOG_MAX bytes
-# (from offset 0, complete lines only) must hold the start line first, the user path the launcher gave (realpath) and
-# the game's skip line. Anything else (an old log, a link, a FIFO, a line not yet written whole, another user folder,
-# a renamed or filtered line, the deadline) says only that it was not confirmed. Read through one non-blocking,
-# no-follow open of a regular file; nothing else in the user folder is opened (an lstat of the log before each look:
-# unchanged since the last look, it is not read again). Conservative by design (own pass F): a game that truncates
-# the same file and has written past the old size before the first look is never confirmed; a log that is not in
-# the launcher's user folder (a second -userpath of the player's that the game honours, a folder without the
-# version naming) is never confirmed either.
-SHADER_LOG_START = "|logging| -- Log started"
-SHADER_LOG_USER = "|engine| Virtual Filesystem: user path: "
-SHADER_LOG_SKIP = "|shaderCache| -noLoadShaderCache: skipping shader cache load"   # (0.40.6, tq260 game test)
-SHADER_LOG_MAX = 256 << 10          # bytes of the log read per look (the lines come in its first KB)
-SHADER_LOG_WATCH_S = 120            # s the log is looked at after the start
-SHADER_LOG_POLL_S = 1
-
-
-def shader_log_baseline(user_dir):
-    """(st_dev, st_ino, st_size) of user_dir/beamng.log before the game's start (lstat: a link is its own), or None
-    when there is none (or no user folder)."""
-    if not user_dir:
-        return None
-    try:
-        st = os.lstat(os.path.join(user_dir, "beamng.log"))
-    except OSError:
-        return None
-    return (st.st_dev, st.st_ino, st.st_size)
-
-
-def _log_head(path, limit):
-    """((st_dev, st_ino, st_size), first `limit` bytes) of the regular file at path, or None: opened O_RDONLY |
-    O_NONBLOCK | O_NOFOLLOW (a link fails, a FIFO never waits), anything but a regular file refused after fstat."""
-    import stat as _stat
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0) | \
-        getattr(os, "O_BINARY", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError:
-        return None
-    try:
-        st = os.fstat(fd)
-        if not _stat.S_ISREG(st.st_mode):
-            return None
-        out = b""
-        while len(out) < limit:
-            b = os.read(fd, limit - len(out))
-            if not b:
-                break
-            out += b
-        return (st.st_dev, st.st_ino, st.st_size), out
-    except OSError:
-        return None
-    finally:
-        os.close(fd)
-
-
-def shader_flag_confirmed(user_dir, baseline, limit=SHADER_LOG_MAX):
-    """True when user_dir/beamng.log is this start's (see above) and its first `limit` bytes' complete lines hold the
-    start line first, the user path user_dir (realpath) and the game's skip line; else False (never a negative
-    claim: only 'not confirmed')."""
-    if not user_dir:
-        return False
-    got = _log_head(os.path.join(user_dir, "beamng.log"), limit)
-    if got is None:
-        return False
-    (dev, ino, size), data = got
-    if baseline is not None and (dev, ino) == tuple(baseline[:2]) and size >= baseline[2]:
-        return False                    # the log from before the start (or the same file grown: not provably ours)
-    lines = data.decode("utf-8", "replace").split("\n")[:-1]       # (the last piece: not a whole line yet)
-    if not lines or SHADER_LOG_START not in lines[0]:
-        return False
-    want = os.path.realpath(user_dir)
-    user = skip = False
-    for line in lines:
-        if SHADER_LOG_SKIP in line:
-            skip = True
-        i = line.find(SHADER_LOG_USER)
-        if i >= 0 and not user:
-            rest = line[i + len(SHADER_LOG_USER):].rstrip("\r")
-            j = rest.find(" (")                         # "<path> (Command line argument (-userpath))"
-            while j > 0 and not user:
-                user = os.path.realpath(rest[:j]) == want
-                j = rest.find(" (", j + 1)
-    return user and skip
-
-
-def watch_shader_flag(user_dir, baseline, deadline_s=SHADER_LOG_WATCH_S, poll_s=SHADER_LOG_POLL_S, report=None):
-    """In the background (a daemon thread, off the start's path): the game's log looked at every poll_s until it
-    confirms the flag (shader_flag_confirmed) or deadline_s passes; one 'Shader cache' row either way. Returns the
-    thread."""
-    report = report or (lambda text: row("Shader cache", text))
-    path = os.path.join(user_dir, "beamng.log") if user_dir else None
-
-    def look():
-        """The log's lstat (device, inode, size, mtime) now, or None (none, no user folder)."""
-        try:
-            st = os.lstat(path)
-        except (OSError, TypeError):
-            return None
-        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns)
-
-    def run():
-        t0, last = time.monotonic(), None
-        while True:
-            now = look()
-            # (the same file, size and time as the last look: its head is the one already read; read nothing)
-            if (now is None or now != last) and shader_flag_confirmed(user_dir, baseline):
-                report("the game's log says it skipped loading its shader cache (this start)")
-                return
-            last = now
-            if time.monotonic() - t0 >= deadline_s:
-                report("flag passed; the game's log did not confirm the cache bypass (cache freshness unknown)")
-                return
-            time.sleep(poll_s)
-
-    t = threading.Thread(target=run, name="watch-shader-flag", daemon=True)
-    t.start()
-    return t
-
-
 def shader_cache_hint(sky, who):
     """The static 'Shader cache' row of a start the launcher did not pass -noLoadShaderCache to (skypatch.cache_hint),
     when a game shader file may be patched (sky: skypatch.apply's result; None: not looked at, --keep-mod). 'failed'
@@ -3202,16 +3079,16 @@ def run(args):
                 say("(under Wine / Proton: on Linux the AppImage runs the server natively, faster)")
             clear_level_flag(user_dir)
             started_at = time.time()
-            log_before = shader_log_baseline(user_dir)      # (before the spawn: the log of this start is another)
             proc = start_game(not args.no_gcpatch, build, args.gfx, user_dir, steam_args,
                               meanwhile=follow_server if early else None, launch=launch)
             if started_with_shader_flag(proc):
-                row("Shader cache", f"{SHADER_CACHE_FLAG} passed: the game should compile the shaders it uses from "
-                                    "their text (about 3 s longer to load on one test PC); its log is checked next")
-                watch_shader_flag(user_dir, log_before)
+                # (what the launcher did, nothing more: whether the game honoured the flag is not checked; r262 cut 3
+                # deleted the log watcher, a shared log does not prove which start wrote it)
+                row("Shader cache", f"the launcher passed {SHADER_CACHE_FLAG}")
             else:
-                shader_cache_hint(sky, "Steam started the game" if proc is None else
-                                  "the game was started without " + SHADER_CACHE_FLAG)
+                # (proc None: the start went to Steam, which may or may not start the game, with its own options)
+                shader_cache_hint(sky, "the launcher handed the start to Steam" if proc is None else
+                                  "the launcher started the game without " + SHADER_CACHE_FLAG)
             if user_dir and not args.no_gcpatch:
                 try:
                     optional = optional_patches(pick_cache_dir(None, extra))

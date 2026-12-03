@@ -480,6 +480,6 @@ def _gfx_device(line):
 # user folder, the CACHE_FILES names, or the flag in Steam's launch options). No folder is guessed, no restart promised.
 def cache_hint(who):
     """The launcher's 'Shader cache' line for a start it did not pass -noLoadShaderCache to: who says why (e.g.
-    "Steam started the game")."""
+    "the launcher handed the start to Steam")."""
     return (f"{who}: shader-cache freshness unknown. If cars or the ground are black from orbit, see the README "
             "(Sky shader cache), with the game closed")

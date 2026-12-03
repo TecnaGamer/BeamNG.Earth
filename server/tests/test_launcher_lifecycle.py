@@ -567,9 +567,10 @@ F262 = "-noLoadShaderCache"
 @unittest.skipUnless(os.path.isdir("/proc/self/fd"), "resolves descriptors through /proc (Linux)")
 class RunShaderFlagTest(unittest.TestCase):
     """tq262 step D (Codex d262 'Before approval' 1, 2): the real run() and start_game on every branch: each game argv
-    the launcher spawns carries -noLoadShaderCache exactly once; the row says what happened (passed + the log watcher
-    with a pre-spawn baseline, or the static hint saying who started the game); nothing at all is opened, created,
-    written, renamed or removed under the user folder's temp/shaders (every file call spied, the tree compared)."""
+    the launcher spawns carries -noLoadShaderCache exactly once; the row says what the launcher did (it passed the
+    flag; no claim about the cache) or the static hint saying who started the game (cache freshness unknown); nothing
+    at all is opened, created, written, renamed or removed under the user folder's temp/shaders (every file call
+    spied, the tree compared), and the game's log is not opened after the spawn (r262 cut 3: the log watcher deleted)."""
 
     def setUp(self):
         self.sp = _skypatch_tests()
@@ -589,10 +590,11 @@ class RunShaderFlagTest(unittest.TestCase):
     def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
                      alive=True, fail=False, sky="patched", options="%command% -noLoadShaderCache -console",
                      user_arg=True):
-        popens, steam, rows, watchers = [], [], [], []
+        popens, steam, rows, holder = [], [], [], {}
 
         def popen(argv, **kw):
             popens.append(list(argv))
+            holder.setdefault("opens_before_spawn", len(holder["spy"].opens))
             if fail and len(popens) == 1:
                 raise OSError(2, "No such file")
             up = alive and len(popens) == 1
@@ -631,7 +633,6 @@ class RunShaderFlagTest(unittest.TestCase):
             p("gcpatch_lib", return_value=None)
             p("DIRECT_FAIL_S", new=0.01)
             p("steam_launch", side_effect=lambda a=(): steam.append(list(a)))
-            p("watch_shader_flag", side_effect=lambda *a, **k: watchers.append(a))
             p("cache_dir_arg", return_value=None)
             p("server_port_busy", return_value=False)
             p("data_dir", return_value=self._d.name)
@@ -658,10 +659,15 @@ class RunShaderFlagTest(unittest.TestCase):
                         looked.append(os.path.abspath(os.fsdecode(path)))
                     return _real(path, *a, **k)
                 st.enter_context(mock.patch.object(os, name, look))
-            spy = st.enter_context(self.sp.FileCallSpy())
+            spy = holder["spy"] = st.enter_context(self.sp.FileCallSpy())
             launcher.run(args)
         self.assertEqual([x for x in looked if self.sp.under(x, self.shaders)], [])
-        if not update:
+        log = os.path.join(self.user, "beamng.log")
+        # (before the start the diagnostics row reads the last log for its renderer (skypatch.graphics_api); after
+        # the spawn nothing opens it: the log watcher is deleted, r262 cut 3)
+        after = spy.opens[holder.get("opens_before_spawn", len(spy.opens)):]
+        self.assertEqual([x for x in after if x == log], [], "the game's log is not opened after the spawn")
+        if not update and not keep_mod:     # (--keep-mod: with the log watcher gone nothing looks at the user folder)
             self.assertTrue(any(self.sp.under(x, self.user) for x in looked + spy.opens), "the spies saw the run")
         for what, path in spy.mutations:
             self.assertFalse(self.sp.under(path, self.shaders), (what, path))
@@ -676,76 +682,71 @@ class RunShaderFlagTest(unittest.TestCase):
             self.assertEqual(argv[i + 2:].count(F262), line.split().count(F262), argv)
         for a in steam:
             self.assertNotIn(F262, a, "Steam gets no flag from the launcher")
-        return game, steam, [v for k, v in rows if k == "Shader cache"], watchers
+        return game, steam, [v for k, v in rows if k == "Shader cache"]
 
     def test_default(self):
-        game, steam, shader_rows, watchers = self.run_launcher()
+        game, steam, shader_rows = self.run_launcher()
         self.assertEqual(len(game), 1)
         self.assertIn("-console", game[0])
         self.assertEqual(steam, [])
-        self.assertEqual(len(shader_rows), 1)
-        self.assertIn("-noLoadShaderCache passed", shader_rows[0])
-        self.assertEqual(len(watchers), 1)
-        user, base = watchers[0]
-        self.assertEqual(user, self.user)
-        st = os.lstat(os.path.join(self.user, "beamng.log"))
-        self.assertEqual(base, (st.st_dev, st.st_ino, st.st_size), "the baseline: the log before the spawn")
+        self.assertEqual(shader_rows, ["the launcher passed -noLoadShaderCache"], "what we did; no cache claim")
+        for gone in ("watch_shader_flag", "shader_flag_confirmed", "shader_log_baseline", "_log_head", "SHADER_LOG_SKIP"):
+            self.assertFalse(hasattr(launcher, gone), gone)
 
     def test_keep_mod(self):
-        game, _, shader_rows, watchers = self.run_launcher(keep_mod=True)
+        game, _, shader_rows = self.run_launcher(keep_mod=True)
         self.assertEqual(len(game), 1)
-        self.assertEqual(len(shader_rows), 1)
-        self.assertIn("passed", shader_rows[0])
-        self.assertEqual(len(watchers), 1)
+        self.assertEqual(shader_rows, ["the launcher passed -noLoadShaderCache"])
 
     def test_no_game(self):
-        game, steam, shader_rows, watchers = self.run_launcher(no_game=True)
-        self.assertEqual((game, steam, watchers), ([], [], []))
+        game, steam, shader_rows = self.run_launcher(no_game=True)
+        self.assertEqual((game, steam), ([], []))
         self.assertEqual(len(shader_rows), 1)
         self.assertIn("you start BeamNG.drive yourself", shader_rows[0])
         self.assertIn("freshness unknown", shader_rows[0])
 
     def test_already_running(self):
-        game, steam, shader_rows, watchers = self.run_launcher(running=True)
-        self.assertEqual((game, steam, watchers), ([], [], []))
+        game, steam, shader_rows = self.run_launcher(running=True)
+        self.assertEqual((game, steam), ([], []))
         self.assertEqual(len(shader_rows), 1)
         self.assertIn("already running", shader_rows[0])
 
     def test_update_re_entry(self):
-        game, steam, shader_rows, watchers = self.run_launcher(update=True)
-        self.assertEqual((game, steam, shader_rows, watchers), ([], [], [], []))
+        game, steam, shader_rows = self.run_launcher(update=True)
+        self.assertEqual((game, steam, shader_rows), ([], [], []))
 
     def test_steam_fallback(self):
         for name, kw in (("ended at once", {"alive": False}), ("could not start", {"fail": True})):
             with self.subTest(name):
-                game, steam, shader_rows, watchers = self.run_launcher(**kw)
+                game, steam, shader_rows = self.run_launcher(**kw)
                 self.assertEqual(len(game), 1, "the flagged attempt")
                 self.assertEqual(steam, [[]])
-                self.assertEqual(watchers, [], "no watcher: the game that runs is Steam's")
                 self.assertEqual(len(shader_rows), 1)
-                self.assertIn("Steam started the game", shader_rows[0])
+                self.assertTrue(shader_rows[0].startswith("the launcher handed the start to Steam: shader-cache "
+                                                          "freshness unknown"), shader_rows[0])
+                self.assertNotIn("Steam started the game", shader_rows[0], "not known: Steam may not start it")
 
     def test_steam_down(self):
-        game, steam, shader_rows, watchers = self.run_launcher(steam_running=False)
-        self.assertEqual((game, steam, watchers), ([], [[]], []))
-        self.assertIn("Steam started the game", shader_rows[0])
+        game, steam, shader_rows = self.run_launcher(steam_running=False)
+        self.assertEqual((game, steam), ([], [[]]))
+        self.assertTrue(shader_rows[0].startswith("the launcher handed the start to Steam: "), shader_rows[0])
 
     def test_unpatched_sky_no_hint(self):
         for sky in ("skipped", None):
             with self.subTest(sky):
-                _, _, shader_rows, _ = self.run_launcher(running=True, sky=sky)
+                _, _, shader_rows = self.run_launcher(running=True, sky=sky)
                 self.assertEqual(shader_rows, [])
-                game, _, shader_rows, _ = self.run_launcher(sky=sky)
+                game, _, shader_rows = self.run_launcher(sky=sky)
                 self.assertEqual(len(game), 1, "the flag is passed whatever the patch did")
                 self.assertIn("passed", shader_rows[0])
 
     def test_partial_patch_gets_the_hint(self):
         # (own pass F: 'failed' can come after a game shader file was written (the camera volume patched, the sky's
         # colour file not): the cache may be stale there too, so an unflagged start says so)
-        _, _, shader_rows, _ = self.run_launcher(running=True, sky="failed")
+        _, _, shader_rows = self.run_launcher(running=True, sky="failed")
         self.assertEqual(len(shader_rows), 1)
         self.assertIn("freshness unknown", shader_rows[0])
-        game, _, shader_rows, _ = self.run_launcher(sky="failed")
+        game, _, shader_rows = self.run_launcher(sky="failed")
         self.assertEqual(len(game), 1)
         self.assertIn("passed", shader_rows[0])
 
@@ -761,7 +762,7 @@ class RunShaderFlagTest(unittest.TestCase):
         def options(*a):
             calls.append(a)
             return next(lines)
-        game, _, _, _ = self.run_launcher(options=options, user_arg=False)
+        game, _, _ = self.run_launcher(options=options, user_arg=False)
         self.assertEqual(len(calls), 1, "one read of Steam's launch options per start")
         self.assertEqual(game[0][game[0].index(EXE262) + 1:], [F262, "-userpath", os.path.dirname(self.user),
                                                                "-console"])

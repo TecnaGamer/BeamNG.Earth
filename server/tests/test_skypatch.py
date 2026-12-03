@@ -198,8 +198,8 @@ class CacheHintTest(unittest.TestCase):
     the module has no cache scan left."""
 
     def test_static_text(self):
-        line = skypatch.cache_hint("Steam started the game")
-        for want in ("Steam started the game", "freshness unknown", "README", "Sky shader cache", "game closed"):
+        line = skypatch.cache_hint("the launcher handed the start to Steam")
+        for want in ("the launcher handed the start to Steam", "freshness unknown", "README", "Sky shader cache", "game closed"):
             self.assertIn(want, line)
         for not_there in ("temp/shaders", "temp" + os.sep + "shaders", "restart", "delete"):
             self.assertNotIn(not_there, line)
@@ -344,7 +344,7 @@ class NoUserFolderChangeTest(CacheFixture, unittest.TestCase):
     whole tree compared, in every cache state and with every odd object."""
 
     def hint_calls(self):
-        skypatch.cache_hint("Steam started the game")
+        skypatch.cache_hint("the launcher handed the start to Steam")
         skypatch.graphics_api(self.user)
         skypatch.game_build(self.game)
 
