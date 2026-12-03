@@ -3312,6 +3312,13 @@ class PinTaperVersionTest(unittest.TestCase):
     """(694, Codex r252r P2) a dig pin's own taper (qtaper) needs a native module that has it: an R1-only build claimed
     690 too and passed the check, then rejected qtaper. Every distinct native behaviour its own version."""
 
+    def test_pin_reads_kernel_moves_with_the_pin_taper_kernel(self):
+        """(tq259 r259d) roadsys.PIN_READS_KERNEL (earthfast roadsys_blend_squares) is renumbered with
+        grading.PIN_TAPER_KERNEL at the merge (694 -> 697): one constant's value, the binding rebuilt with it."""
+        import grading
+        import roadsys
+        self.assertEqual(roadsys.PIN_READS_KERNEL, grading.PIN_TAPER_KERNEL)
+
     def _ask(self, version):
         import grading
         import roadsys
