@@ -664,6 +664,10 @@ class RespawningPool:
         first = True
         while True:
             try:
+                if getattr(cell.ex, "_broken", False):
+                    # (its submit would raise this; asked anyway from the executor's own thread breaking it, a done
+                    # callback there, it would wait for good for the lock that thread holds: rule 8)
+                    raise BrokenProcessPool(f"{self.name} executor broken")
                 fut = runtimeprofiler.collector.submit(_shedding(cell.ex.submit), self.name, fn, args, kwargs)
                 error = again = None
             except BaseException as e:
@@ -1705,8 +1709,11 @@ class SlotPool:
     def recycle(self, why, force=False):
         return any([p.recycle(why, force) for p in self.slots])
 
-    def rotate(self, why, now=None):
-        return any([p.rotate(why, now) for p in self.slots])
+    def rotate(self, why, now=None, cell=None, no_backlog=False):
+        """Every slot rotated (cell: a slot's executor sampled, memwatch's members: that slot alone)."""
+        if cell is not None:
+            return any([p.rotate(why, now, cell=cell, no_backlog=no_backlog) for p in self.slots if p._cell is cell])
+        return any([p.rotate(why, now, no_backlog=no_backlog) for p in self.slots])
 
     def worker_mb(self):
         out = {}

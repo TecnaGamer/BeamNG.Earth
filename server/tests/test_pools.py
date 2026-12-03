@@ -45,8 +45,22 @@ class StandIn:
     dict, which its manager thread keeps (CPython's spawn context: a job on its way to a replaced executor can start a
     process in it). gap: called once inside the next submit, before the job is in (the moment between a job's choice
     of its executor and its arrival)."""
-    made, faults, born_broken, procs, gap = [], [], False, False, None
+    made, faults, born_broken, procs, gap, cb = [], [], False, False, None, []
     lock = threading.RLock()
+
+    @staticmethod
+    def own_thread(ex=None, breaking=False):
+        """Whether the calling thread is completing futures of ex (any executor) now, as its manager thread does
+        (breaking: while it breaks, where CPython holds the executor's shutdown lock)."""
+        me = threading.get_ident()
+        return any(t == me and (ex is None or e is ex) and (b or not breaking) for t, e, b in StandIn.cb)
+
+    def _complete(self, f, breaking, how, value):
+        StandIn.cb.append((threading.get_ident(), self, breaking))
+        try:
+            getattr(f, how)(value)
+        finally:
+            StandIn.cb.pop()
 
     def __init__(self, *args, **kwargs):
         self._max_workers = args[0] if args else 1
@@ -57,6 +71,8 @@ class StandIn:
     def submit(self, call, fn, args, kwargs):
         if pools._L.held():
             StandIn.faults.append("submit under _L")
+        if StandIn.own_thread(self, breaking=True):
+            StandIn.faults.append("submit from its own thread breaking it (CPython: waits for good)")
         with StandIn.lock:
             self.tries += 1
             gap, StandIn.gap = StandIn.gap, None
@@ -103,9 +119,11 @@ class StandIn:
                 self._start()
                 f, fn, args, kwargs, _running = self.left()[0]
                 try:
-                    f.set_result(fn(*args, **kwargs))
+                    r = fn(*args, **kwargs)
                 except Exception as e:
-                    f.set_exception(e)
+                    self._complete(f, False, "set_exception", e)
+                else:
+                    self._complete(f, False, "set_result", r)
                 done += 1
             self._start()
             self.settle()
@@ -120,11 +138,13 @@ class StandIn:
                 if q._popen.returncode is None:
                     q._popen.returncode = -9
             for j in self.left():
-                j[0].set_exception(BrokenProcessPool("stand-in: died"))
+                self._complete(j[0], True, "set_exception", BrokenProcessPool("stand-in: died"))
 
     def shutdown(self, wait=True, *, cancel_futures=False):
         if pools._L.held():
             StandIn.faults.append("shutdown under _L")
+        if StandIn.own_thread(self, breaking=True) or (wait and StandIn.own_thread(self)):
+            StandIn.faults.append("shutdown from its own thread (CPython: waits for itself)")
         with StandIn.lock:
             self.shut.append((wait, cancel_futures))
             if StandIn.procs:
@@ -462,7 +482,8 @@ class GateLifecycleTest(unittest.TestCase):
             with self.assertLogs("earthd.pools", "WARNING"):
                 with self.assertRaises(BrokenProcessPool):
                     p.submit(abs, -1)
-            self.assertEqual(([e.tries for e in ex.made], p.respawns, p.inflight), ([1, 1], 1, 0))
+            # (tq259: a broken executor's submit is not called at all, it would raise the same: rule 8)
+            self.assertEqual(([e.tries for e in ex.made], p.respawns, p.inflight), ([0, 0], 1, 0))
             self.assertEqual(ex.made[0].shut, [(False, True)], "the broken one shut down")
             ex.born_broken = False
             q = pools.RespawningPool("test", 1)
@@ -1380,12 +1401,12 @@ class World:
         def make(pool):
             if pools._L.held():
                 w.bad.append("an executor made under _L")      # (rule 7)
-            if not hasattr(pool, "_cell"):
-                w.members.append(pool)
-                w.woken.add(id(pool))   # (its queue thread, when it has one, started with it)
             if w.make_fails:
                 w.make_fails -= 1
                 raise OSError("stand-in: no executor")
+            if not hasattr(pool, "_cell"):
+                w.members.append(pool)
+                w.woken.add(id(pool))   # (its queue thread, when it has one, started with it)
             ex = real_make(pool)
             w.exs.setdefault(id(pool), []).append(ex)
             return ex
@@ -1415,6 +1436,7 @@ class World:
             return real_wake(pool)
         w.offloaded = []
         st.enter_context(unittest.mock.patch.object(pools, "_offload", lambda fn: w.offloaded.append(fn) or True))
+        st.enter_context(unittest.mock.patch.object(pools, "_on_manager_thread", StandIn.own_thread))
         st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_make", make))
         st.enter_context(unittest.mock.patch.object(pools.RespawningPool, "_install", install))
         st.enter_context(unittest.mock.patch.object(pools.ElasticPool, "_start_burst", start_burst))
@@ -1834,6 +1856,43 @@ class TransitionTableTest(unittest.TestCase):
         self.e_rotate(w, p)
         self.e_stop(w, p)
 
+    def e_make_fails(self, w, p):
+        """The next two executors cannot be made (a spare's, a burst's pool's): a rotation says False, every executor
+        dies, a job is submitted and the queue threads take their turn: no exception escapes but a running pool's
+        BrokenProcessPool for that job; the jobs still run once executors can be made again (end)."""
+        w.make_fails = 2
+        for m in list(w.members):
+            old = m._pool
+            self.assertEqual(m.rotate("test", idle=True), m._pool is not old)
+        self.e_death(w, p)
+        w.job(p, expect=False)
+        w.pump()
+        w.make_fails = 0
+
+    def e_callback_reenters(self, w, p):
+        """A done callback, on the executor's own thread (StandIn.own_thread; while it breaks, CPython holds its
+        shutdown lock), submits a job and shuts the pool down waiting: nothing calls that executor from there, the
+        wait returns at once and the cells' shutdowns are made by another thread (pools._offload: World.pump)."""
+        left = w.pending()
+        if left:
+            # (waiting only on an executor's own thread: elsewhere, a queue thread's, it would wait for the jobs that
+            # this test's one thread runs)
+            left[0].add_done_callback(lambda _f: (w.job(p, expect=False), p.shutdown(wait=StandIn.own_thread())))
+            self.e_death(w, p)
+
+    def e_stale_sample(self, w, p):
+        """A rotation asked for on a sample of an executor replaced since, or with a backlog come since, is refused
+        (rule 1: memwatch's and the memory watch's decisions re-read under _L)."""
+        for m in list(w.members):
+            cell, _pids = m.sample()
+            if m.rotate("test", idle=True):
+                self.assertFalse(m.rotate("test", idle=True, cell=cell), "rotated on a replaced executor's sample")
+            old, backlog = m._pool, m.inflight > m.workers
+            got = m.rotate("test", idle=True, cell=m._cell, no_backlog=True)
+            if backlog:
+                self.assertFalse(got, "rotated with a backlog")
+            self.assertEqual(m._pool is not old, got)
+
     def e_rotate_idle(self, w, p):
         self.e_rotate(w, p, idle=True)
 
@@ -1927,7 +1986,7 @@ class TransitionTableTest(unittest.TestCase):
 
     def test_every_event_in_every_state(self):
         states, events = self._names("s_"), self._names("e_")
-        self.assertEqual((len(states), len(events)), (21, 24))
+        self.assertEqual((len(states), len(events)), (21, 27))
         played = 0
         for state in states:
             for event in events:
@@ -1960,9 +2019,10 @@ class TransitionTableTest(unittest.TestCase):
     def test_random_orders(self):
         import random
         often = ["submit", "submit", "burst", "done", "done", "done", "stop", "reap", "rotate", "rotate_idle",
+                 "rotate_then_stop", "make_fails", "stale_sample",
                  "recycle", "watchdog", "death", "death_then_submit", "cancel", "callback_raises", "callback_submits",
                  "over_limit", "under_limit", "clock", "burst_no_room"]
-        rare = ["shutdown", "shutdown_cancel", "callback_shuts_down"]
+        rare = ["shutdown", "shutdown_cancel", "callback_shuts_down", "callback_reenters"]
         for seed in range(60):
             rng = random.Random(seed)
             with self.subTest(seed=seed), World(self) as w:

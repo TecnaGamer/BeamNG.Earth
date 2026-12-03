@@ -124,7 +124,7 @@ class _Pool:
         self.inflight, self.workers = inflight, workers
         self.rotated = []
 
-    def rotate(self, why, now=None):
+    def rotate(self, why, now=None, cell=None, no_backlog=False):
         self.rotated.append(why)
         return True
 
@@ -250,14 +250,14 @@ class WatchTest(unittest.TestCase):
         """pools.RespawningPool.rotate refuses (False) while a stopped burst drains or its pool is broken: asked
         again at the next check, not after ROTATE_GAP_S."""
         a = _Pool([11])
-        a.rotate = lambda why, now=None: False
+        a.rotate = lambda why, now=None, **_kw: False
         mbs = {1: 1500, 11: 2900}
         memwatch._state["setting"] = 4.0
         self.assertEqual(self.w.step(mbs, 4400, 8000, [a]), "shed")
         self.t[0] += 25
         self.assertEqual(self.w.step(mbs, 4400, 8000, [a]), "wait")
         self.assertEqual(memwatch._state["rotations"], 0)
-        a.rotate = lambda why, now=None: True
+        a.rotate = lambda why, now=None, **_kw: True
         self.t[0] += 5
         self.assertEqual(self.w.step(mbs, 4400, 8000, [a]), "rotate")
 
