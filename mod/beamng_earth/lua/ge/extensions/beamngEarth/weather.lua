@@ -1720,7 +1720,15 @@ end
 M._phaseB = function(e, dt) phaseB(e, dt) end    -- (tests)
 
 local function update(dt)
-  if not S.inOurLevel or not scenetree.MissionGroup then return end
+  if not S.inOurLevel then return end
+  -- (the level's MissionGroup is looked up by name, an engine call: ge_utils.lua's scenetree.__index -> findObject; not
+  -- with the weather Off and nothing of it left to wind down (no storm, wet look, aquaplaning, streak shell or rain /
+  -- snow object shown), where a frame only adds to the timers below: S.inOurLevel is cleared by onClientEndMission,
+  -- before the level's objects go, and what a due timer runs then needs no level and is inside onUpdate's pcall.
+  -- Read from the live state every frame: nothing recorded that could go stale, tq265)
+  if not (mode == 'manual' and not (S.storming or S.wetActive or S.aquaActive) and not streaks.shown()
+      and S.precip[M.RAIN_NAME].hidden ~= false and S.precip[M.SNOW_NAME].hidden ~= false)
+    and not scenetree.MissionGroup then return end
   local e = env()
   if not e then return end
   if S.pending and S.clock >= S.pending.at + M.MISSION_SETUP_S then switchToManual() end
