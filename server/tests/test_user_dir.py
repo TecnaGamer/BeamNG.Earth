@@ -85,7 +85,9 @@ class NoNewUserpathInferenceTest(unittest.TestCase):
     """tq262 own pass (Codex r262 P2 'effective -userpath still unresolved': CARRIED, dev behaviour). The skypatch
     branch must not make it worse: no new place reads, guesses or passes a -userpath, and the one rule that reads it
     from Steam's launch options is dev's. The effective profile stays unresolved exactly as on dev (relative paths,
-    BNGE_GAME_ARGS, -nouserpath, a later -userpath in Steam's options beside ours)."""
+    BNGE_GAME_ARGS, -nouserpath, a later -userpath in Steam's options beside ours). Which Steam line is read is dev's
+    rule too (tq262 r12, ProfileRuleTest): the r262 cut's "configs that disagree adopt no -userpath" is gone, the
+    first non-empty line wins again as on dev."""
     ROOT = os.path.join(HERE, "..", "..")
     # (module, enclosing function): what each -userpath site does (the same set as dev at bb9014a92)
     DEV_SITES = {("launcher.py", "run"): "adopts steam_user_path(Steam's line) as the profile (GitHub #770)",

@@ -940,6 +940,27 @@ class VdfDevSyntaxTest(unittest.TestCase):
                 self.assertEqual(want, "" if name == "cut short after the line" else self.LINE, "dev's answer")
                 self.assertEqual(launcher.steam_launch_options([d]), want)
 
+    def test_bounded_read_decodes_as_dev(self):
+        # (own pass r12: install.read_text must give exactly the text of dev's text-mode open (utf-8, bad bytes
+        # replaced, universal newlines), across the 8 KiB chunks of a text-mode read too: \r at a chunk's end before
+        # \n, a multi-byte character cut by a chunk, invalid bytes, a BOM)
+        import random
+        rnd = random.Random(26212)
+        parts = [b"\r", b"\n", b"\r\n", b"\xef\xbb\xbf", b"\xc3\xa9", b"\xe2\x82\xac", b"\xff", b"\xc3", b"\x80",
+                 b'"LaunchOptions"', b"\t", b"a", b" ", b"\\", b'"']
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "f.vdf")
+            for i in range(300):
+                n = rnd.choice((rnd.randrange(0, 40), rnd.randrange(8100, 8300), rnd.randrange(16300, 16500)))
+                data = b"".join(rnd.choice(parts) for _ in range(n))
+                if i % 3 == 0 and len(data) > 8192:
+                    data = data[:8191] + b"\r" + b"\n" + data[8193:]          # (\r\n across the first chunk)
+                with open(p, "wb") as f:
+                    f.write(data)
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    want = f.read()
+                self.assertEqual(install.read_text(p, install.VDF_MAX), want, repr(data[:80]))
+
     @unittest.skipIf(os.name == "nt", "FIFOs")
     def test_fifo_and_oversize_never_read(self):
         with tempfile.TemporaryDirectory() as d:
