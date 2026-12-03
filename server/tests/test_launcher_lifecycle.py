@@ -549,3 +549,304 @@ class StartOrderTest(unittest.TestCase):
 
     def test_server_failing_after_the_game_started(self):
         self.assertEqual(self.run_launcher(server_ok=False), ["server spawned", "beammp", "game", "server waited"])
+
+
+F262 = "-noLoadShaderCache"
+STEAM262 = "/usr/bin/steam"
+
+
+def _steam_library(root, native=False, windows_stub=False, manifest=False):
+    """A Steam root/library at root: steamapps/common/BeamNG.drive with shaders/ (a leftover too), the native program
+    (native), the Windows build's launcher (windows_stub), the game's appmanifest (manifest). -> the game folder."""
+    game = os.path.join(root, "steamapps", "common", "BeamNG.drive")
+    os.makedirs(os.path.join(game, "shaders"), exist_ok=True)
+    if native:
+        os.makedirs(os.path.join(game, "BinLinux"), exist_ok=True)
+        Path(game, "BinLinux", "BeamNG.drive.x64").write_text("x")
+    if windows_stub:
+        Path(game, "BeamNG.drive.exe").write_text("x")
+    if manifest:
+        Path(root, "steamapps", f"appmanifest_{launcher.APP_ID}.acf").write_text(
+            '"AppState"\n{\n\t"appid"\t\t"284160"\n\t"installdir"\t\t"BeamNG.drive"\n}\n')
+    return game
+
+
+@unittest.skipIf(os.name == "nt", "the Linux start: POSIX paths")
+class RunFlagTest(unittest.TestCase):
+    """tq262 r13 (the cut: dev + the flag only): the real run() and the real start_game on every Linux branch. Each
+    native game argv the launcher spawns has exactly one -noLoadShaderCache, right after the program (Steam's options
+    here carry no copy); a Steam hand-off (seen at the real Popen boundary: steam_launch is not mocked) gets none; the
+    'Shader cache' row says only that the launcher passed it, and there is no such row otherwise (r13: the hint rows
+    were tq259 base code)."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.user = os.path.join(self._d.name, "BeamNG.drive", "current")
+        os.makedirs(self.user)
+        self.exe = _steam_library(os.path.join(self._d.name, "lib"), native=True)
+        self.exe = os.path.join(self.exe, launcher.GAME_EXE_LINUX)
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    def run_launcher(self, keep_mod=False, no_game=False, running=False, update=False, steam_running=True,
+                     alive=True, fail=False, mode=None, start=None, options="%command% -console"):
+        popens, rows = [], []
+
+        def popen(argv, **kw):
+            popens.append(list(argv))
+            if fail and len(popens) == 1:
+                raise OSError(2, "No such file")
+            up = alive and len(popens) == 1
+            return mock.Mock(spec=["poll", "returncode", "pid"], poll=lambda: None if up else 1, returncode=1, pid=7)
+
+        game_root = os.path.dirname(os.path.dirname(self.exe))
+        launch = None if mode is None else launcher.gameinstall.Launch(
+            launcher.gameinstall.Install(game_root, "steam", "steam"), "native", os.path.dirname(self.user), mode,
+            mode, self.exe)
+        args = argparse.Namespace(user_dir=self.user, build="native", keep_mod=keep_mod, game_dir=None,
+                                  no_game=no_game, extra=[], cache_dir=None, clear_cache=False, no_gcpatch=True,
+                                  gfx="", gpu="off", no_update_check=True, no_beammp=True)
+        server = mock.Mock()
+        server.poll.return_value = None
+        self.raised = None
+        with ExitStack() as st:
+            p = lambda name, **kw: st.enter_context(mock.patch.object(launcher, name, **kw))
+            p("IS_WIN", new=False)
+            for name in ("title", "support_notice", "memory_notice", "say", "watch_game_log", "problem",
+                         "watch_patch_status"):
+                p(name)
+            p("row", side_effect=lambda label, value: rows.append((label, value)))
+            p("overture_pick", return_value=None)
+            p("telemetry_on", return_value=False)
+            p("update_at_start", return_value=update)
+            p("under_wine", return_value=False)
+            p("steam_compat_tool", return_value=None)
+            p("linux_build", return_value=("native", self.user))
+            p("steam_launch_options", return_value=options)
+            p("gpu_plan", return_value=({}, None))
+            p("game_still_running", return_value=running)
+            p("resolve_launch", return_value=launch)
+            p("game_install_dir", return_value=game_root)
+            p("linux_game_exe", return_value=self.exe)
+            p("sandboxed_game", return_value=False)
+            p("steam_running", return_value=steam_running)
+            p("steam_runtime", return_value=None)
+            p("under_gamescope", return_value=False)
+            p("gcpatch_lib", return_value=None)
+            p("DIRECT_FAIL_S", new=0.01)
+            if start is not None:       # (a start_game stand-in: a route this harness cannot reach, e.g. Windows)
+                p("start_game", new=start)
+            st.enter_context(mock.patch.object(launcher.shutil, "which",
+                                               side_effect=lambda n, *a, **k: STEAM262 if n == "steam" else None))
+            p("cache_dir_arg", return_value=None)
+            p("server_port_busy", return_value=False)
+            p("data_dir", return_value=self._d.name)
+            p("start_server", return_value=server)
+            p("wait_server_ready", return_value=True)
+            p("beammp_up", return_value=None)
+            p("wait_for_game", return_value=True)
+            p("stop_server")
+            st.enter_context(mock.patch.object(launcher.time, "sleep"))
+            st.enter_context(mock.patch.object(launcher.subprocess, "Popen", popen))
+            st.enter_context(mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None))
+            st.enter_context(mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": "", "BNGE_GAME_WRAPPER": ""}))
+            st.enter_context(mock.patch("install.clear_reload_files"))
+            st.enter_context(mock.patch("install.install_mod", return_value="current"))
+            st.enter_context(mock.patch("install.reload_running_game", return_value=True))
+            st.enter_context(mock.patch("skypatch.apply", return_value="patched"))
+            try:
+                launcher.run(args)
+            except (OSError, SystemExit) as e:
+                self.raised = e
+        game = [a for a in popens if self.exe in a]
+        steam = [a[3:] for a in popens if a[:3] == [STEAM262, "-applaunch", launcher.APP_ID]]
+        self.assertEqual(len(game) + len(steam), len(popens), popens)        # (every spawn is one of the two)
+        for argv in game:
+            i = argv.index(self.exe)
+            self.assertEqual(argv[i + 1], F262, argv)
+            self.assertEqual(argv.count(F262), 1, argv)
+        for a in steam:
+            self.assertNotIn(F262, a, "Steam gets no flag from the launcher")
+        return game, steam, [v for k, v in rows if k == "Shader cache"]
+
+    PASSED = ["the launcher passed -noLoadShaderCache"]
+
+    def test_first_start(self):
+        game, steam, shader = self.run_launcher()
+        self.assertEqual((len(game), steam, shader), (1, [], self.PASSED))
+        self.assertEqual(game[0][game[0].index(self.exe) + 1:],
+                         [F262, "-userpath", os.path.dirname(self.user), "-console"])
+
+    def test_keep_mod(self):
+        game, steam, shader = self.run_launcher(keep_mod=True)
+        self.assertEqual((len(game), steam, shader), (1, [], self.PASSED))
+
+    def test_launch_modes(self):
+        for mode in ("steam", "folder"):
+            with self.subTest(mode):
+                game, steam, shader = self.run_launcher(mode=mode)
+                self.assertEqual((len(game), steam, shader), (1, [], self.PASSED))
+
+    def test_direct_start(self):
+        game, steam, shader = self.run_launcher(mode="direct")
+        self.assertEqual((len(game), steam, shader), (1, [], self.PASSED))
+        self.assertEqual(game[0][game[0].index(self.exe) + 1:][:2], [F262, "-nosteam"])
+        game, steam, shader = self.run_launcher(mode="direct", alive=False)
+        self.assertIsInstance(self.raised, SystemExit, "a failed direct start stops, never Steam")
+        self.assertEqual((len(game), steam, shader), (1, [], []))
+
+    def test_steam_handoff_after_a_flagged_attempt(self):
+        game, steam, shader = self.run_launcher(alive=False)
+        self.assertIsNone(self.raised)
+        self.assertEqual((len(game), steam, shader), (1, [[]], []))
+
+    def test_steam_down(self):
+        game, steam, shader = self.run_launcher(steam_running=False)
+        self.assertEqual((game, steam, shader), ([], [[]], []))
+
+    def test_spawn_error_stops_the_start(self):
+        game, steam, shader = self.run_launcher(fail=True)
+        self.assertIsInstance(self.raised, OSError, "dev: the native spawn's own error, never Steam")
+        self.assertEqual((len(game), steam, shader), (1, [], []))
+
+    def test_no_game_spawn(self):
+        for name, kw in (("--no-game", {"no_game": True}), ("already running", {"running": True}),
+                         ("update re-entry", {"update": True})):
+            with self.subTest(name):
+                self.assertEqual(self.run_launcher(**kw), ([], [], []))
+
+    def test_unflagged_child(self):
+        # (a child the launcher spawned without the flag - a Windows start - gets no row: the row says only what the
+        # launcher did)
+        game, steam, shader = self.run_launcher(start=mock.Mock(return_value=mock.Mock(spec=["poll"])))
+        self.assertEqual((game, steam, shader), ([], [], []))
+
+
+@unittest.skipIf(os.name == "nt", "the Linux start: POSIX paths")
+class InstallIdentityTest(unittest.TestCase):
+    """tq262 r13, Codex r262c P2 (install identity, NEW in the tq259 base): in one start, the game folder the sky patch
+    writes, the world server's BNGEARTH_GAME_DIR on its first start AND on a restart (the settings page's "Restart
+    world server": run's start() closure again), and cliffstock's game folder are ONE folder: dev's
+    game_install_dir() over the Steam roots (the first library with steamapps/common/BeamNG.drive/shaders). Real run(),
+    real start_server, real game_install_dir over temp Steam roots: a native copy B and a leftover Windows stub A in
+    another library, in both orders, on every route (first start, Steam hand-off, Steam down, direct start, folder
+    mode, Proton). At 145b592fc the patch went to the started copy B and the server to the stub A.
+    PRE-EXISTING (dev, kept by the cut): that one folder can be the stub while the game runs B - the sky patch then
+    misses the started copy; the flag is in the started copy's argv either way."""
+
+    def setUp(self):
+        self._d = tempfile.TemporaryDirectory()
+        self.user = os.path.join(self._d.name, "BeamNG.drive", "current")
+        os.makedirs(self.user)
+
+    def tearDown(self):
+        self._d.cleanup()
+
+    @staticmethod
+    def dev_game_dir(roots):
+        """Oracle (dev's rule, written independently): the first root whose game folder has shaders/."""
+        for r in roots:
+            d = os.path.join(r, "steamapps", "common", "BeamNG.drive")
+            if os.path.isdir(os.path.join(d, "shaders")):
+                return d
+        return None
+
+    def run_launcher(self, roots, native_root, mode=None, alive=True, steam_running=True, build="native"):
+        exe = os.path.join(native_root, "steamapps", "common", "BeamNG.drive", launcher.GAME_EXE_LINUX)
+        launch = None if mode is None else launcher.gameinstall.Launch(
+            launcher.gameinstall.Install(os.path.dirname(os.path.dirname(exe)), "steam", "steam"), "native",
+            os.path.dirname(self.user), mode, mode, exe)
+        seen = {"sky": [], "server": [], "cliffs": [], "game": []}
+
+        def popen(argv, **kw):
+            if "--server" in argv:
+                seen["server"].append(kw["env"].get("BNGEARTH_GAME_DIR"))
+            elif exe in argv:
+                seen["game"].append(list(argv))
+            up = alive or "--server" in argv
+            return mock.Mock(spec=["poll", "returncode", "pid", "wait"], poll=lambda: None if up else 1,
+                             returncode=1, pid=7)
+
+        real_init = launcher.RestartingServer.__init__
+
+        def init(srv, start, *a, **k):          # (the first start, then one restart: start() again)
+            real_init(srv, start, *a, **k)
+            srv.proc = srv.start()
+
+        args = argparse.Namespace(user_dir=self.user, build=build, keep_mod=False, game_dir=None, no_game=False,
+                                  extra=[], cache_dir=None, clear_cache=False, no_gcpatch=True, gfx="", gpu="off",
+                                  no_update_check=True, no_beammp=True)
+        with ExitStack() as st:
+            p = lambda name, **kw: st.enter_context(mock.patch.object(launcher, name, **kw))
+            p("IS_WIN", new=False)
+            for name in ("title", "support_notice", "memory_notice", "say", "row", "watch_game_log", "problem",
+                         "watch_patch_status", "echo_server_log", "keep_previous_log", "restart_env",
+                         "experimental_env", "ground_source_env"):
+                p(name)
+            p("overture_pick", return_value=None)
+            p("telemetry_on", return_value=False)
+            p("update_at_start", return_value=False)
+            p("under_wine", return_value=False)
+            p("steam_compat_tool", return_value=None)
+            p("linux_build", return_value=(build, self.user))
+            p("steam_launch_options", return_value="")
+            p("gpu_plan", return_value=({}, None))
+            p("game_still_running", return_value=False)
+            p("resolve_launch", return_value=launch)
+            p("linux_game_exe", return_value=exe)
+            p("sandboxed_game", return_value=False)
+            p("steam_running", return_value=steam_running)
+            p("steam_runtime", return_value=None)
+            p("under_gamescope", return_value=False)
+            p("gcpatch_lib", return_value=None)
+            p("ground_square_setting", return_value=None)
+            p("DIRECT_FAIL_S", new=0.01)
+            st.enter_context(mock.patch.object(launcher.shutil, "which",
+                                               side_effect=lambda n, *a, **k: STEAM262 if n == "steam" else None))
+            p("cache_dir_arg", return_value=None)
+            p("server_port_busy", return_value=False)
+            p("data_dir", return_value=self._d.name)
+            p("wait_server_ready", return_value=True)
+            p("beammp_up", return_value=None)
+            p("wait_for_game", return_value=True)
+            p("stop_server")
+            st.enter_context(mock.patch.object(launcher.RestartingServer, "__init__", init))
+            st.enter_context(mock.patch.object(launcher.time, "sleep"))
+            st.enter_context(mock.patch.object(launcher.subprocess, "Popen", popen))
+            st.enter_context(mock.patch.object(launcher.apppaths, "saved_game_dir", return_value=None))
+            st.enter_context(mock.patch.dict(os.environ, {"BNGE_GAME_ARGS": "", "BNGE_GAME_WRAPPER": "",
+                                                          "BNE_CLIFFS": "off"}))
+            st.enter_context(mock.patch("install._steam_roots", return_value=list(roots)))
+            st.enter_context(mock.patch("install.clear_reload_files"))
+            st.enter_context(mock.patch("install.install_mod", return_value="current"))
+            st.enter_context(mock.patch("install.reload_running_game", return_value=True))
+            st.enter_context(mock.patch("skypatch.apply", side_effect=lambda g, *a, **k: seen["sky"].append(g)
+                                        or "current"))
+            st.enter_context(mock.patch("cliffstock.prepare_enabled", side_effect=lambda gd, *a, **k:
+                                        seen["cliffs"].append(gd())))
+            try:
+                launcher.run(args)
+            except SystemExit:
+                pass
+        return seen
+
+    def test_one_folder_on_every_route(self):
+        a, b = os.path.join(self._d.name, "libA"), os.path.join(self._d.name, "libB")
+        _steam_library(a, windows_stub=True, manifest=True)        # (a leftover Windows stub with shaders/)
+        _steam_library(b, native=True)
+        routes = {
+            "first start": {}, "Steam mode": {"mode": "steam"}, "Steam hand-off": {"alive": False},
+            "Steam down": {"steam_running": False}, "direct start": {"mode": "direct"},
+            "folder mode": {"mode": "folder"}, "Proton": {"build": "proton"},
+        }
+        for roots in ([a, b], [b, a]):
+            want = self.dev_game_dir(roots)
+            for name, kw in routes.items():
+                with self.subTest(roots=[os.path.basename(r) for r in roots], route=name):
+                    seen = self.run_launcher(roots, b, **kw)
+                    self.assertEqual(seen["sky"], [want], "the patched folder is dev's game_install_dir()")
+                    self.assertEqual(seen["server"], [want, want], "first start and restart")
+                    self.assertEqual(seen["cliffs"], [want, want])
+                    for argv in seen["game"]:       # (the flag in the started copy's argv, whichever folder that is)
+                        self.assertEqual(argv[1], F262, argv)
