@@ -13544,7 +13544,7 @@ def start_cores(args):
     if args.max_ram_gb is not None:     # (the settings page's choice otherwise: cpupin.apply_player_settings)
         import budget as _b
         os.environ[_b.SETTING_ENV] = str(args.max_ram_gb) if args.max_ram_gb > 0 else "auto"
-    args.hand, args.chosen, args.settings_error = [], [], None
+    args.hand, args.chosen, args.settings_error, args.settings_file = [], [], None, None
     try:                            # the settings page's Performance choices (GitHub #529): before the priority and
         if args.user_dir:               # (aerialpacks.consent in every process: the player's statistics choice)
             os.environ.setdefault("BNGE_USER_DIR", os.path.abspath(args.user_dir))
@@ -13553,7 +13553,9 @@ def start_cores(args):
                                      ("serverCoreClass", os.environ.get(cpupin.CORE_CLASS_ENV)),
                                      ("models3dmr", os.environ.get("BNE_3DMR")), ("serverPriority", args.nice != NICE))
                      if on]
-        args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE)    # the cores' split
+        # (the file read once: the split and the restart page's start-time view, srvrestart.start_view, see one read)
+        args.settings_file = cpupin.settings_file(args.user_dir)
+        args.nice, args.chosen = cpupin.apply_player_settings(args.user_dir, args.nice, NICE, d=args.settings_file)
     except Exception as e:          # (the defaults then)
         args.settings_error = e
     args.cpu_split = cpupin.NO_SPLIT
@@ -13904,7 +13906,8 @@ def run(ap, args):
     cliffsettings.capture_startup()
     try:            # (the same moment's start-time values for the settings page's restart button: srvrestart.py)
         args.start_settings, args.start_fixed = (srvrestartmod.start_view(
-            args.user_dir, square=heightmap.SQUARE, hand=hand) if args.user_dir else (None, []))
+            args.user_dir, square=heightmap.SQUARE, hand=hand, settings=getattr(args, "settings_file", None))
+            if args.user_dir else (None, []))
     except Exception as e:
         log.warning("could not read the settings for the restart button: %s", e)
         args.start_settings, args.start_fixed = None, []
@@ -13957,7 +13960,7 @@ def run(ap, args):
             log.info("cores: the server on CPUs %s, the game on %s (cpupin.py; --pin off); %s",
                      ",".join(map(str, sorted(server_cpus))), ",".join(map(str, sorted(game_cpus))),
                      cpupin.describe())
-        elif cpupin.INFO.get("slow"):           # (two classes and no split: why)
+        elif cpupin.INFO.get("slow") or "not applied" in cpupin.INFO.get("how", ""):    # (no split: why)
             log.info("cores: not split; %s", cpupin.describe())
     args.game_cpus = game_cpus
     args.server_cpus = server_cpus if game_cpus else None

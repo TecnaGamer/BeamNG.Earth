@@ -51,7 +51,7 @@ def _siblings(usable=None):
 FEW_CORES = 4               # a machine of this many physical cores or fewer (a Steam Deck): native_threads' rule
 
 
-def native_threads(server_cpus):
+def native_threads(server_cpus, cores=None):
     """The cap on the native kernels' threads per call (earthfast par.rs, BNGE_NATIVE_THREADS) for the server's CPU set,
     or None for no cap of its own (the kernels stop at the process's CPU set and at 8 anyway). On a machine of FEW_CORES
     physical cores or fewer, one thread per physical core of the server's set: the hyperthread siblings are left to the
@@ -59,6 +59,10 @@ def native_threads(server_cpus):
     if not server_cpus:
         return None
     try:
+        if cores is not None:       # (start_split: the cores of its one start snapshot, no second read)
+            if len(cores) > FEW_CORES:
+                return None
+            return max(1, sum(1 for _, cpus in cores if set(cpus) & set(server_cpus)))
         if len(_siblings()) > FEW_CORES:
             return None
         return max(1, len(_siblings(sorted(server_cpus))))
@@ -184,8 +188,11 @@ INFO = {}                   # the last split's detection and choice (describe();
 FAST = {}                   # "cpus": the fast cores' CPUs where the last split saw two classes (the boosts' choice)
 
 
-def split(share=SERVER_SHARE, read=None, classes=True, why=""):
-    """(server CPU set, game CPU set): the last cores (with their hyperthread siblings) for the server.
+Plan = namedtuple("Plan", "server game fast info")   # fast: the fast cores' CPUs where the plan used two classes
+
+
+def plan(share=SERVER_SHARE, read=None, classes=True, why="", cores=None):
+    """Plan(server CPU set, game CPU set, fast, info): the last cores (with their hyperthread siblings) for the server.
 
     The share is counted in whole cores, a core being as many CPUs as the machine's widest core has. Where the cores
     are not all alike (Intel since the 12th generation: efficiency cores of one thread, numbered after the performance
@@ -197,22 +204,32 @@ def split(share=SERVER_SHARE, read=None, classes=True, why=""):
 
     Where the cores are of two classes (core_capacities; tq256: a player's server could not keep up with a city on
     the E-cores and could on the P-cores), BNGE_SERVER_CORE_CLASS / the settings page's "World server CPU core type"
-    chooses (plan_split; "auto" by default). read: the /sys reader (tests). Pure planning: nothing is set here
-    (start_split puts it on). classes=False: no detection, the split of one class (why: the reason, for describe)."""
-    cores = _siblings()
+    chooses (plan_split; "auto" by default). read: the /sys reader (tests); cores: start_split's snapshot (default:
+    this process's now). Pure: nothing is set or published here, not FAST (start_split publishes it once the set
+    read back) and not INFO (info is its value). classes=False: no detection, the split of one class (why: the reason,
+    for describe). fast: frozenset of the fast cores' CPUs only where plan_split used two classes, else None."""
+    cores = _siblings() if cores is None else cores
     caps, source = (None, "")
     if len(cores) >= 4:
         caps, source = core_capacities(cores, read) if classes else (None, why)
     mode = core_class()
     server, game, how = plan_split(cores, caps, share, _want(), mode)
-    FAST.clear()
-    if caps and len(caps) == len(cores) and any(c < 1.0 for c in caps):
-        FAST["cpus"] = frozenset(c for (_, cpus), cap in zip(cores, caps) if cap >= 1.0 for c in cpus)
+    fast = None
+    if caps and len(caps) == len(cores) and how not in ("one class", "too few cores"):
+        top = max(caps)         # (plan_split's normalisation: the fastest present is the fast class)
+        fast = frozenset(c for (_, cpus), cap in zip(cores, caps) if cap >= top for c in cpus) or None
+    info = dict(source=source, mode=mode, how=how, cores=len(cores),
+                fast=sum(1 for c in caps if c >= max(caps)) if caps and fast else len(cores),
+                slow=sum(1 for c in caps if c < max(caps)) if caps and fast else 0)
+    return Plan(server, game, fast, info)
+
+
+def split(share=SERVER_SHARE, read=None, classes=True, why=""):
+    """(server CPU set, game CPU set) of plan() (INFO set for describe; FAST untouched: planning only)."""
+    p = plan(share, read, classes, why)
     INFO.clear()
-    INFO.update(source=source, mode=mode, how=how, cores=len(cores),
-                fast=sum(1 for c in caps if c >= 1.0) if caps else len(cores),
-                slow=sum(1 for c in caps if c < 1.0) if caps else 0)
-    return server, game
+    INFO.update(p.info)
+    return p.server, p.game
 
 
 def describe():
@@ -222,6 +239,8 @@ def describe():
     if not INFO.get("slow"):
         src = INFO.get("source")
         out = "core classes: one" + (f" ({src})" if src and src != "one class" else "")
+        if "not applied" in INFO.get("how", ""):
+            out += "; " + INFO["how"]
     else:
         out = (f"core classes: {INFO['fast']} fast + {INFO['slow']} slow ({INFO.get('source')}), "
                f"{CORE_CLASS_ENV}={INFO.get('mode')} -> {INFO.get('how')}")
@@ -454,20 +473,30 @@ CORE_CHOICES = ("1", "2", "3", "4", "6", "8")
 PRIORITIES = ("low", "normal")
 
 
-def player_settings(user_dir):
-    """{"cores": n, "priority": "normal", "models3dmr": False} of the player's choices on the settings page (absent:
-    "auto" / "low" / on, or no settings file). The game writes its file names in lower case on Linux (settings/beamngearth.json)."""
-    out = {}
+def settings_file(user_dir):
+    """The settings page's file as a dict ({} when there is none, it is unreadable or not an object). The game writes
+    its file names in lower case on Linux (settings/beamngearth.json)."""
     if not user_dir:
-        return out
-    d = None
+        return {}
     for name in (MOD_SETTINGS[1], MOD_SETTINGS[1].lower()):
         try:
             with open(os.path.join(user_dir, MOD_SETTINGS[0], name), encoding="utf-8") as f:
                 d = json.load(f)
-            break
         except (OSError, ValueError):
             continue
+        return d if isinstance(d, dict) else {}
+    return {}
+
+
+def player_settings(user_dir, d=None):
+    """{"cores": n, "priority": "normal", "models3dmr": False} of the player's choices on the settings page (absent:
+    "auto" / "low" / on, or no settings file). d: the file as settings_file read it (earthd.start_cores: one read for
+    the split and the restart page's start-time view), else it is read now."""
+    out = {}
+    if d is None:
+        if not user_dir:
+            return out
+        d = settings_file(user_dir)
     if not isinstance(d, dict):
         return out
     cores = str(d.get("serverCores", "auto"))
@@ -513,13 +542,13 @@ def player_settings(user_dir):
     return out
 
 
-def apply_player_settings(user_dir, nice, default_nice, environ=None):
+def apply_player_settings(user_dir, nice, default_nice, environ=None, d=None):
     """The settings page's choices (player_settings) applied where the player set nothing by hand: the cores as
     BNGE_SERVER_CORES in environ (default os.environ; split reads it), the core type as BNGE_SERVER_CORE_CLASS, "normal" priority as niceness 0 when nice is
     still default_nice (a --nice given wins), the 3dmr.eu models off as BNE_3DMR=off (threedmr.enabled). Returns (the
     niceness to use, [what changed] for the log)."""
     environ = os.environ if environ is None else environ
-    chosen, notes = player_settings(user_dir), []
+    chosen, notes = player_settings(user_dir, d), []
     if chosen.get("cores") and not environ.get("BNGE_SERVER_CORES"):
         environ["BNGE_SERVER_CORES"] = str(chosen["cores"])
         notes.append(f"{chosen['cores']} cores")
@@ -582,51 +611,74 @@ def _set_whole(cpus):
 
 
 def _put_back(cpus):
+    """The start set written back; True only when it reads back as exactly cpus (an unconfirmed restore is said apart
+    from a clean one: the server may be left narrowed)."""
     try:
-        if cpus and WIN:
-            _win_set(None, cpus)
-        elif cpus:
+        if WIN:
+            if not _win_set(None, cpus):
+                return False
+        else:
             os.sched_setaffinity(0, cpus)
     except (OSError, ValueError):
-        pass
+        return False
+    return _affinity() == frozenset(cpus)
 
 
 def start_split(share=SERVER_SHARE, read=None):
     """Split(server, game, cap, error): the split planned once and put on this server process (earthd.main; one call per
-    process, a second returns the first's result). The class-aware plan only where the whole process can take its set
-    at once and it reads back: Linux with exactly one thread in the process (no other can exist or start between the
-    check and the write), Windows through the process mask with no CPU Sets on the process (GetProcessDefaultCpuSets
-    none) and no query failing. A plan of two classes that does not read back: the start set put back and no split.
-    Otherwise (more threads, a query failing, one class or an unclear detection) the split of one class with dev's
-    pin_self, as before (an OSError there is returned as error with the plan, as earthd always logged it). cap is
-    native_threads' value, from the topology before the pin."""
+    process, a second returns the first's result).
+
+    One snapshot: the process's CPU set is read once; the plan, the detection, native_threads' cap (cap, from the
+    cores before the pin), the rollback and every read-back use it. The class-aware plan only where the whole process
+    can take its set at once and it reads back: Linux with exactly one thread in the process (no other can exist or
+    start between the check and the write), Windows through the process mask with no CPU Sets on the process or any of
+    its threads (_win_cpu_sets_clear True). FAST is published only after that write read back. A two-class plan that
+    does not read back: the snapshot put back and no split (error set when the put-back did not read back either).
+    Windows with a CPU Set on the server: no split, nothing written (the hard mask would beat the CPU Set). Otherwise
+    (more threads, a query failing, one class, an unclear detection) the split of one class with dev's pin_self, as
+    before (an OSError there is returned as error with the plan, as earthd always logged it)."""
     if "split" in _START:
         return _START["split"]
     start = _affinity()
     _START.clear()
     _START["cpus"] = start
+    FAST.clear()
+    leave = False
     if start is None:
         why = "CPU set unreadable: one class"
     elif WIN:
-        sets = _win_own_cpu_sets()
-        why = ("" if sets == 0 else "CPU Sets unreadable: one class" if sets is None
-               else f"{sets} CPU Sets on the server: one class")
+        clear = _win_cpu_sets_clear(None)
+        why = "" if clear else "CPU Sets unreadable: one class" if clear is None else "CPU Sets on the server"
+        leave = clear is False
     else:
         n = _tasks()
         why = "" if n == 1 else f"{n} threads: one class" if n else "threads unreadable: one class"
     error = None
     try:
-        server, game = split(share, read, classes=not why, why=why)
-        cap = native_threads(server if game else None)
+        cores = _siblings(sorted(start)) if start else None     # (None: dev's own read, start unknown)
+        p = plan(share, read, classes=not why, why=why, cores=cores)
+        server, game = p.server, p.game
+        cap = native_threads(server if game else None, cores)
     except OSError as e:
         _START["split"] = Split(None, None, None, e)
         return _START["split"]
-    if server and FAST:                         # (two classes planned: the whole process on the server's set)
-        if not _set_whole(server):
-            _put_back(start)
-            FAST.clear()
-            INFO["how"] = INFO.get("how", "") + "; not applied (the CPU set did not read back): no split"
+    INFO.clear()
+    INFO.update(p.info)
+    if leave:
+        INFO["how"] = INFO.get("how", "") + "; not applied (CPU Sets on the server: its hard mask would beat them)"
+        server = game = cap = None
+    elif server and p.fast and start:           # (two classes planned: the whole process on the server's set)
+        if _set_whole(server):
+            FAST["cpus"] = p.fast               # (the one place FAST is published: after the write read back)
+        else:
             server = game = cap = None
+            if _put_back(start):
+                INFO["how"] = INFO.get("how", "") + "; not applied (the CPU set did not read back): no split"
+            else:
+                now = _affinity()
+                INFO["how"] = INFO.get("how", "") + "; not applied and the start set not confirmed back"
+                error = OSError(f"the two-class split did not read back and the start CPU set was not confirmed back"
+                                f" (on CPUs {','.join(map(str, sorted(now))) if now else 'unknown'})")
     elif server:
         try:
             pin_self(server)                    # (dev's, the calling thread; with one thread the whole process)
@@ -669,8 +721,16 @@ def game_pids():
 
 def pin_game(cpus):
     """Every thread of the game on cpus; the number of threads set (0: no game, or not allowed). Windows: the number
-    of processes (a process's mask holds all its threads)."""
+    of processes (a process's mask holds all its threads). Windows under the class-aware split (FAST, published once
+    start_split's write read back): only the start's game set is written (never full_split's squeeze,
+    BNGE_FULL_PIN_GAME: a restore skipped below cannot leave one), and a game process only when its CPU Sets read
+    clear (_win_cpu_sets_clear True: a hard mask beats a CPU Set a game thread chose); the one-class split as before."""
     if cpus and WIN:
+        if FAST:
+            base = _START.get("split")
+            if base is None or base.game is None or frozenset(cpus) != frozenset(base.game):
+                return 0
+            return sum(_win_set(pid, cpus) for pid in game_pids() if _win_cpu_sets_clear(pid) is True)
         return sum(_win_set(pid, cpus) for pid in game_pids())
     if not cpus or not hasattr(os, "sched_setaffinity"):
         return 0
@@ -823,6 +883,8 @@ def _k32():
     k.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     k.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
     k.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.Thread32First.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+    k.Thread32Next.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
     k.GetLogicalProcessorInformation.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_ulong)]
     k.SetProcessAffinityMask.restype = wintypes.BOOL
     k.GetProcessAffinityMask.restype = wintypes.BOOL
@@ -900,22 +962,86 @@ def _win_own_mask():
         return None
 
 
-def _win_own_cpu_sets():
-    """How many default CPU Sets this process has (SetProcessDefaultCpuSets: Process Lasso's CPU Sets rules; Windows 10
-    and later), 0 for none, None when it cannot be told (the call missing or failing otherwise)."""
+def _win_cpu_sets_clear(pid):
+    """Process pid's (None: this one's) CPU Sets read clear: True when GetProcessDefaultCpuSets says none and
+    GetThreadSelectedCpuSets says none for every one of its threads (a Toolhelp thread snapshot, at least one); False
+    when any CPU Set is there (Process Lasso's rules, a game thread's own choice); None when it cannot be told (a call
+    missing or failing, a process or thread that cannot be opened, no thread listed). Windows 10 and later."""
     import ctypes
     from ctypes import wintypes
     try:
         k = _k32()
-        f = k.GetProcessDefaultCpuSets
-        f.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
-        f.restype = wintypes.BOOL
-        need = wintypes.ULONG(0)
-        if f(k.GetCurrentProcess(), None, 0, ctypes.byref(need)):
-            return 0                        # (no CPU Sets: the call needs no buffer)
-        return int(need.value) if ctypes.get_last_error() == 122 and need.value else None   # ERROR_INSUFFICIENT_BUFFER
+        fp, ft = k.GetProcessDefaultCpuSets, k.GetThreadSelectedCpuSets
+        for f in (fp, ft):
+            f.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.ULONG, ctypes.POINTER(wintypes.ULONG)]
+            f.restype = wintypes.BOOL
+        k.OpenThread.restype = wintypes.HANDLE
+        k.OpenThread.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+
+        def count(f, h):            # 0 none, n > 0 that many, None unknown (the documented zero-buffer call)
+            need = wintypes.ULONG(0)
+            if f(h, None, 0, ctypes.byref(need)):
+                return 0
+            return int(need.value) if ctypes.get_last_error() == 122 and need.value else None  # INSUFFICIENT_BUFFER
+
+        own = pid is None or pid == os.getpid()
+        pid = os.getpid() if own else int(pid)
+        h = k.GetCurrentProcess() if own else k.OpenProcess(0x1000, False, pid)   # QUERY_LIMITED_INFORMATION
+        if not h:
+            return None
+        try:
+            n = count(fp, h)
+        finally:
+            if not own:
+                k.CloseHandle(h)
+        if n is None or n:
+            return None if n is None else False
+        tids = _win_threads(pid)
+        if not tids:
+            return None
+        for tid in tids:
+            th = k.OpenThread(0x0800, False, tid)       # THREAD_QUERY_LIMITED_INFORMATION
+            if not th:
+                return None
+            try:
+                n = count(ft, th)
+            finally:
+                k.CloseHandle(th)
+            if n is None or n:
+                return None if n is None else False
+        return True
     except Exception:
         return None
+
+
+def _win_threads(pid):
+    """The thread ids of process pid (a Toolhelp TH32CS_SNAPTHREAD snapshot), [] on any failure."""
+    import ctypes
+    from ctypes import wintypes
+
+    class TE(ctypes.Structure):
+        _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD), ("th32ThreadID", wintypes.DWORD),
+                    ("th32OwnerProcessID", wintypes.DWORD), ("tpBasePri", ctypes.c_long),
+                    ("tpDeltaPri", ctypes.c_long), ("dwFlags", wintypes.DWORD)]
+    out = []
+    try:
+        k = _k32()
+        snap = k.CreateToolhelp32Snapshot(0x4, 0)       # TH32CS_SNAPTHREAD (every process's threads)
+        if not snap or snap == wintypes.HANDLE(-1).value:
+            return out
+        try:
+            e = TE()
+            e.dwSize = ctypes.sizeof(TE)
+            ok = k.Thread32First(snap, ctypes.byref(e))
+            while ok:
+                if int(e.th32OwnerProcessID) == pid:
+                    out.append(int(e.th32ThreadID))
+                ok = k.Thread32Next(snap, ctypes.byref(e))
+        finally:
+            k.CloseHandle(snap)
+    except Exception:
+        return []
+    return out
 
 
 def _win_set(pid, cpus):

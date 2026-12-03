@@ -156,15 +156,17 @@ def supervisor_env(env, settings, base_env=None, times=()):
     return env
 
 
-def start_view(user_dir, environ=None, square=None, hand=()):
+def start_view(user_dir, environ=None, square=None, hand=(), settings=None):
     """This server's start-time view: ({setting id: value}, [ids the page cannot change]). The values: the server's
     own settings as it read them now (cpupin), the ground grid as it is in force (square: heightmap.SQUARE), the
     experimental switches as the supervisor applied them (START_ENV; it read the file before this process started).
-    hand: the server's own settings set by hand (an environment variable or option the page's value cannot beat)."""
+    hand: the server's own settings set by hand (an environment variable or option the page's value cannot beat).
+    settings: the file as the server read it at its start (earthd.start_cores, cpupin.settings_file: the read its
+    split used; a choice changed since is a pending restart, not a value in force); None: read now."""
     import experimental
     environ = os.environ if environ is None else environ
     import cliffsettings
-    out = view(experimental.read_settings(user_dir), environ)
+    out = view(experimental.read_settings(user_dir) if settings is None else settings, environ)
     if square is not None:
         out["groundGrid"] = "2" if float(square) == 2.0 else "1"
     out["groundSource"] = _source_of(environ.get(GEN_GROUND_ENV))     # (the one in force, as genground.ON read it)

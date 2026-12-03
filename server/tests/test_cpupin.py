@@ -535,8 +535,14 @@ class HybridSplitTest(unittest.TestCase):
         cores, files = machine
         os.environ[cpupin.CORE_CLASS_ENV] = mode
         os.environ["BNGE_SERVER_CORES"] = want
+        cpupin.FAST.clear()         # (a previous call's hand publication below)
         with mock.patch.object(cpupin, "_siblings", return_value=cores):
-            return cpupin.split(share, read=sys_reader(files))
+            server, game = cpupin.split(share, read=sys_reader(files))
+            fast = cpupin.plan(share, read=sys_reader(files)).fast
+        self.assertFalse(cpupin.FAST, "planning publishes no FAST (start_split does, after the write read back)")
+        if fast:                    # (as start_split publishes it once its write read back: the boosts' choice)
+            cpupin.FAST["cpus"] = fast
+        return server, game
 
     def check_game_fast(self, machine, game, n=cpupin.GAME_MIN_FAST):
         cores, files = machine
@@ -867,17 +873,24 @@ def pmu_files(cores, fast_ids, lp_ids=()):
 class FakeProcess:
     """This process's CPU set and threads (Linux sched_*affinity / Windows mask calls): what start_split sees."""
 
-    def __init__(self, cores, tasks=1, readback=None, fail=False, start=None):
-        self.cores, self.tasks, self.readback, self.fail = cores, tasks, readback, fail
+    def __init__(self, cores, tasks=1, readback=None, fail=False, start=None, sticky=False, later=None):
+        # readback: what reads back after the first write (sticky: after every write); fail: every write refused,
+        # "first": the first only; later: what the CPU set reads as after the first read (a cpuset changed meanwhile)
+        self.cores, self.tasks, self.readback, self.fail, self.sticky = cores, tasks, readback, fail, sticky
         self.cur = frozenset(start if start is not None else (c for _, cs in cores for c in cs))
-        self.calls = []
+        self.calls, self.reads, self.later = [], 0, later
 
     def get(self, pid=0):
-        return set(self.readback) if self.readback is not None and self.calls else set(self.cur)
+        self.reads += 1
+        if self.readback is not None and (len(self.calls) == 1 or self.sticky and self.calls):
+            return set(self.readback)
+        if self.later is not None and self.reads > 1 and not self.calls:
+            return set(self.later)
+        return set(self.cur)
 
     def set(self, pid, cpus):
         self.calls.append(frozenset(cpus))
-        if self.fail:
+        if self.fail is True or self.fail == "first" and len(self.calls) == 1:
             raise OSError(22, "Invalid argument")
         self.cur = frozenset(cpus)
 
@@ -892,14 +905,14 @@ class FakeProcess:
         use = self.cur if usable is None else set(usable)
         return [(k, [c for c in cs if c in use]) for k, cs in self.cores if any(c in use for c in cs)]
 
-    def patches(self, read, win=False, cpu_sets=0, win_records=None):
+    def patches(self, read, win=False, cpu_sets=True, win_records=None):
         ps = [mock.patch.object(cpupin, "WIN", win),
               mock.patch.object(cpupin, "_siblings", side_effect=self.siblings),
               mock.patch.object(cpupin, "_read_sys", side_effect=read),
               mock.patch.object(cpupin, "_tasks", return_value=self.tasks)]
         if win:
             ps += [mock.patch.object(cpupin, "_win_own_mask", side_effect=lambda: frozenset(self.get())),
-                   mock.patch.object(cpupin, "_win_own_cpu_sets", return_value=cpu_sets),
+                   mock.patch.object(cpupin, "_win_cpu_sets_clear", return_value=cpu_sets),
                    mock.patch.object(cpupin, "_win_set", side_effect=self.win_set),
                    mock.patch.object(cpupin, "_win_core_classes", return_value=win_records or [])]
         else:
@@ -965,15 +978,28 @@ class StartSplitTest(unittest.TestCase):
         cores, files = self.hybrid_pmu()
         start = frozenset(c for _, cs in cores for c in cs)
         for name, proc in (("read back other", FakeProcess(cores, readback={0, 1})),
-                           ("write refused", FakeProcess(cores, fail=True))):
+                           ("write refused", FakeProcess(cores, fail="first"))):
             with self.subTest(name):
                 for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
                     d.clear()
                 s = self.run_start(proc, files)
                 self.assertEqual(s, cpupin.NO_SPLIT, "no split: the game left, idle scheduling (earthd)")
                 self.assertEqual(proc.calls[-1], start, "the start set put back")
+                self.assertEqual(proc.cur, start, "and it read back")
                 self.assertFalse(cpupin.FAST)
                 self.assertIn("not applied", cpupin.describe())
+        # r259 #2: a put-back that does not read back (every write refused, or the set stuck elsewhere) is said apart
+        for name, proc in (("every write refused", FakeProcess(cores, fail=True)),
+                           ("stuck", FakeProcess(cores, readback={0, 1}, sticky=True))):
+            with self.subTest(name):
+                for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                    d.clear()
+                s = self.run_start(proc, files)
+                self.assertEqual((s.server, s.game, s.cap), (None, None, None))
+                self.assertIsInstance(s.error, OSError, "earthd warns: the server may be left narrowed")
+                self.assertIn("not confirmed back", str(s.error))
+                self.assertFalse(cpupin.FAST)
+                self.assertIn("not confirmed back", cpupin.describe())
 
     def test_one_class_pin_error_keeps_the_plan_as_dev(self):
         cores = [((0, c), [c, c + 8]) for c in range(8)]
@@ -1030,20 +1056,26 @@ class StartSplitTest(unittest.TestCase):
     def test_windows_process_mask(self):
         cores, files = hybrid(6, 8)
         recs = self.windows_records(cores, set(range(6)))
-        for cpu_sets, classes in ((0, True), (3, False), (None, False)):
-            with self.subTest(cpu_sets=cpu_sets):
+        for clear in (True, False, None):
+            with self.subTest(clear=clear):
                 for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
                     d.clear()
                 proc = FakeProcess(cores, tasks=None)       # (Windows: the thread count is not asked)
-                s = self.run_start(proc, {}, win=True, cpu_sets=cpu_sets, win_records=recs)
-                if classes:
+                s = self.run_start(proc, {}, win=True, cpu_sets=clear, win_records=recs)
+                if clear:
                     self.assertEqual(s.server, {10, 11} | set(range(12, 20)))
                     self.assertTrue(cpupin.FAST)
-                else:
-                    self.assertEqual((s.server, s.game), old_split(cores), "CPU Sets on the server or unknown")
+                    self.assertEqual(proc.calls, [frozenset(s.server)])
+                elif clear is None:
+                    self.assertEqual((s.server, s.game), old_split(cores), "CPU Sets unknown: dev's split and write")
                     self.assertFalse(cpupin.FAST)
-                    self.assertIn("CPU Sets", cpupin.describe())
-                self.assertEqual(proc.calls, [frozenset(s.server)])
+                    self.assertIn("CPU Sets unreadable", cpupin.describe())
+                    self.assertEqual(proc.calls, [frozenset(s.server)])
+                else:       # (r259 P1: a CPU Set on the server: no hard mask at all, not dev's either)
+                    self.assertEqual(s, cpupin.NO_SPLIT)
+                    self.assertFalse(cpupin.FAST)
+                    self.assertEqual(proc.calls, [], "nothing written over the CPU Sets")
+                    self.assertIn("CPU Sets on the server", cpupin.describe())
         # the mask unreadable (several groups, a failing call): one class
         for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
             d.clear()
@@ -1074,7 +1106,10 @@ class DetectionTableTest(unittest.TestCase):
     def split(self, cores, files, want=""):
         os.environ["BNGE_SERVER_CORES"] = want
         with mock.patch.object(cpupin, "_siblings", return_value=cores):
-            return cpupin.split(read=sys_reader(files))
+            server, game = cpupin.split(read=sys_reader(files))
+            self.fast = cpupin.plan(read=sys_reader(files)).fast
+        self.assertFalse(cpupin.FAST, "planning publishes no FAST")
+        return server, game
 
     def test_table(self):
         def with_pmu(machine, p, lp=()):
@@ -1123,12 +1158,12 @@ class DetectionTableTest(unittest.TestCase):
                 allc = {c for _, cs in cores for c in cs}
                 if want is None:
                     self.assertEqual((server, game), old_split(cores))
-                    self.assertFalse(cpupin.FAST, "unclear: no class choice anywhere")
+                    self.assertIsNone(self.fast, "unclear: no class choice anywhere")
                     continue
                 self.assertEqual(server | game, allc)
                 self.assertFalse(server & game)
                 self.assertLessEqual(len(server), len(allc) // 2)
-                fast = cpupin.FAST["cpus"]
+                fast = self.fast
                 self.assertGreaterEqual(sum(1 for _, cs in cores if set(cs) <= fast and set(cs) <= game),
                                         min(cpupin.GAME_MIN_FAST, sum(1 for _, cs in cores if set(cs) <= fast)))
                 if want == "11 CPUs":
@@ -1171,6 +1206,253 @@ class DetectionTableTest(unittest.TestCase):
                     old = old_split(cores)
                     self.assertEqual((s.server, s.game), old)
                     self.assertEqual(proc.calls, [frozenset(old[0])] if old[0] and old[1] else [])
+
+
+class StartInvariantTest(unittest.TestCase):
+    """tq259 round 2 (Codex r259-ecore): the whole start invariant, every path. One CPU set snapshot feeds the plan, the
+    cap, the rollback and the read-backs; FAST is never published before the class-aware write read back; on Windows
+    no hard mask goes over a CPU Set (server at start, game under the class-aware split); a homogeneous machine is
+    dev's split, write and cap."""
+
+    def setUp(self):
+        p = mock.patch.dict(os.environ, {"BNGE_SERVER_CORES": "", cpupin.CORE_CLASS_ENV: ""})
+        p.start()
+        self.addCleanup(p.stop)
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+            self.addCleanup(d.clear)
+
+    def start(self, proc, files, **kw):
+        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+            d.clear()
+        seen = {"sib": [], "fast_at_write": [], "fast_after_plan": []}
+        real_plan, real_sib = cpupin.plan, proc.siblings
+
+        def sib(usable=None):
+            seen["sib"].append(None if usable is None else frozenset(usable))
+            return real_sib(usable)
+
+        def plan(*a, **k):
+            out = real_plan(*a, **k)
+            seen["fast_after_plan"].append(bool(cpupin.FAST))
+            return out
+
+        def watch(fn):
+            def w(*a):
+                seen["fast_at_write"].append(bool(cpupin.FAST))
+                return fn(*a)
+            return w
+        proc.set, proc.win_set = watch(proc.set), watch(proc.win_set)
+        ps = proc.patches(sys_reader(files), **kw) + [mock.patch.object(cpupin, "plan", side_effect=plan)]
+        ps[1] = mock.patch.object(cpupin, "_siblings", side_effect=sib)
+        for p in ps:
+            p.start()
+        try:
+            return cpupin.start_split(), seen
+        finally:
+            for p in reversed(ps):
+                p.stop()
+
+    def machines(self):
+        cores, files = hybrid(6, 8)
+        pmu = dict(files, **pmu_files(cores, set(range(12))))
+        recs = [(0, sum(1 << c for c in cs), 1 if i < 6 else 0) for i, (_, cs) in enumerate(cores)]
+        allc = frozenset(c for _, cs in cores for c in cs)
+        e_only = frozenset(range(12, 20))
+        inf_cores = [((0, 0), [0]), ((0, 1), [1]), ((0, 2), [2]), ((0, 3), [3, 4, 5, 6])]
+        inf_files = capacity_files({0: 1024, 1: 1024, 2: 1024, 3: 600, 4: 600, 5: 600, 6: 600})
+        homo = HOMOGENEOUS[next(iter(HOMOGENEOUS))]
+        # name, FakeProcess kwargs, files, start kwargs, expected: "classes" / "dev" / "none" / "error"
+        return [
+            ("linux two classes", dict(cores=cores), pmu, {}, "classes"),
+            ("linux refused once", dict(cores=cores, fail="first"), pmu, {}, "none"),
+            ("linux read back other", dict(cores=cores, readback={0, 1}), pmu, {}, "none"),
+            ("linux stuck", dict(cores=cores, readback={0, 1}, sticky=True), pmu, {}, "error"),
+            ("linux every write refused", dict(cores=cores, fail=True), pmu, {}, "error"),
+            ("linux 2 threads", dict(cores=cores, tasks=2), pmu, {}, "dev"),
+            ("linux E-cores only (taskset)", dict(cores=cores, start=e_only), pmu, {}, "dev"),
+            ("linux infeasible", dict(cores=inf_cores), inf_files, {}, "none"),
+            ("linux homogeneous", dict(cores=homo), {}, {}, "dev"),
+            ("windows two classes", dict(cores=cores, tasks=None), {}, dict(win=True, win_records=recs), "classes"),
+            ("windows CPU Sets unknown", dict(cores=cores, tasks=None), {},
+             dict(win=True, win_records=recs, cpu_sets=None), "dev"),
+            ("windows CPU Sets present", dict(cores=cores, tasks=None), {},
+             dict(win=True, win_records=recs, cpu_sets=False), "none"),
+            ("windows E-cores only mask", dict(cores=cores, tasks=None, start=e_only), {},
+             dict(win=True, win_records=recs), "dev"),
+            ("windows E-cores only mask, refused", dict(cores=cores, tasks=None, start=e_only, fail=True), {},
+             dict(win=True, win_records=recs), "dev"),
+            ("windows read back other", dict(cores=cores, tasks=None, readback={0, 1}), {},
+             dict(win=True, win_records=recs), "none"),
+        ], allc
+
+    def test_fast_never_published_before_the_write_reads_back(self):
+        rows, _ = self.machines()
+        for name, pk, files, kw, want in rows:
+            with self.subTest(name):
+                proc = FakeProcess(**pk)
+                s, seen = self.start(proc, files, **kw)
+                self.assertNotIn(True, seen["fast_after_plan"], "planning publishes nothing")
+                self.assertNotIn(True, seen["fast_at_write"], "no write ever sees FAST published")
+                self.assertEqual(bool(cpupin.FAST), want == "classes")
+                if want == "classes":
+                    self.assertEqual(proc.cur, frozenset(s.server), "FAST only with the server's set in force")
+                    self.assertEqual(len(proc.calls), 1)
+                elif want == "dev":
+                    start = frozenset(pk.get("start") or (c for _, cs in pk["cores"] for c in cs))
+                    inside = [(k, [c for c in cs if c in start]) for k, cs in pk["cores"] if set(cs) & start]
+                    self.assertEqual((s.server, s.game), old_split(inside), "dev's positional split")
+                    self.assertEqual(proc.calls, [frozenset(s.server)] if s.server else [], "dev's one write")
+                elif want == "none":
+                    self.assertEqual(s, cpupin.NO_SPLIT)
+                    start = frozenset(pk.get("start") or (c for _, cs in pk["cores"] for c in cs))
+                    self.assertEqual(proc.cur, start, "nothing in force but the start set (put back and read back)")
+                else:
+                    self.assertIsNone(s.server)
+                    self.assertIn("not confirmed back", str(s.error))
+
+    def test_one_snapshot_feeds_plan_cap_rollback_and_read_back(self):
+        # the CPU set reads differently after the first read (a cpuset changed during the start): every use is the
+        # first read's set (r259 #2: three reads could disagree)
+        cores, files = hybrid(6, 8)
+        pmu = dict(files, **pmu_files(cores, set(range(12))))
+        allc = frozenset(c for _, cs in cores for c in cs)
+        for name, extra, kw in (("linux", {}, {}), ("linux mismatch", dict(readback={0, 1}), {}),
+                                ("windows", dict(tasks=None), dict(win=True, win_records=[
+                                    (0, sum(1 << c for c in cs), 1 if i < 6 else 0)
+                                    for i, (_, cs) in enumerate(cores)])),
+                                ("windows mismatch", dict(tasks=None, readback={0, 1}), dict(win=True, win_records=[
+                                    (0, sum(1 << c for c in cs), 1 if i < 6 else 0)
+                                    for i, (_, cs) in enumerate(cores)]))):
+            with self.subTest(name):
+                proc = FakeProcess(cores, later=set(range(8)), **extra)
+                s, seen = self.start(proc, pmu if not kw else {}, **kw)
+                self.assertEqual(cpupin._START["cpus"], allc, "the snapshot: the first read")
+                self.assertTrue(seen["sib"], "the topology read")
+                self.assertEqual(set(seen["sib"]), {allc}, "every topology read is of the snapshot's CPUs")
+                if "mismatch" in name:
+                    self.assertEqual(proc.calls[-1], allc, "the rollback writes the snapshot")
+                    self.assertEqual(s, cpupin.NO_SPLIT)
+                else:
+                    self.assertEqual(s.server, {10, 11} | set(range(12, 20)), "planned from the snapshot")
+                    self.assertIsNone(s.cap, "14 cores: no cap, counted from the snapshot's cores")
+
+    def test_homogeneous_is_dev_split_write_and_cap(self):
+        for name, cores in HOMOGENEOUS.items():
+            for share in (cpupin.SERVER_SHARE, 0.5):
+                for win in (False, True):
+                    with self.subTest(machine=name, share=share, win=win):
+                        for d in (cpupin._START, cpupin.FAST, cpupin.INFO):
+                            d.clear()
+                        proc = FakeProcess(cores, tasks=None if win else 1)
+                        kw = dict(win=True, win_records=[(0, sum(1 << c for c in cs), 0) for _, cs in cores]) \
+                            if win else {}
+                        ps = proc.patches(sys_reader({}), **kw)
+                        for p in ps:
+                            p.start()
+                        try:
+                            old = old_split(cores, share)
+                            dev_cap = cpupin.native_threads(old[0] if old[1] else None)    # (dev: before its pin)
+                            s = cpupin.start_split(share)
+                        finally:
+                            for p in reversed(ps):
+                                p.stop()
+                        self.assertEqual((s.server, s.game), old)
+                        self.assertEqual(s.cap, dev_cap)
+                        self.assertIsNone(s.error)
+                        self.assertEqual(proc.calls, [frozenset(old[0])] if old[0] else [])
+                        self.assertFalse(cpupin.FAST)
+
+    def test_windows_game_mask_only_over_clear_cpu_sets(self):
+        writes = []
+        clear = {10: True, 11: False, 12: None}
+        with mock.patch.object(cpupin, "WIN", True), \
+                mock.patch.object(cpupin, "game_pids", return_value=[10, 11, 12]), \
+                mock.patch.object(cpupin, "_win_cpu_sets_clear", side_effect=lambda pid: clear[pid]), \
+                mock.patch.object(cpupin, "_win_set", side_effect=lambda pid, cpus: writes.append(pid) or 1):
+            cpupin.FAST["cpus"] = frozenset(range(12))     # (the class-aware split in force)
+            cpupin._START["split"] = cpupin.Split({4, 5}, {0, 1, 2, 3}, None, None)
+            self.assertEqual(cpupin.pin_game({0, 1, 2, 3}), 1)
+            self.assertEqual(writes, [10], "CPU Sets present (11) or unknown (12): the game process left alone")
+            writes.clear()
+            self.assertEqual(cpupin.pin_game({0, 1}), 0)
+            self.assertEqual(writes, [], "no squeeze (a set not the start's game set) under the class-aware split")
+            cpupin.FAST.clear()                             # (dev's split of one class: dev's writes)
+            self.assertEqual(cpupin.pin_game({0, 1, 2, 3}), 3)
+            self.assertEqual(writes, [10, 11, 12])
+
+    def test_win_cpu_sets_clear_reads_process_and_every_thread(self):
+        import ctypes
+
+        class Fn:
+            def __init__(self, fn):
+                self.fn = fn
+
+            def __call__(self, *a):
+                return self.fn(*a)
+
+        def k32(proc_sets, thread_sets, open_thread=True, open_proc=True):
+            err = {"e": 0}
+
+            def query(n):
+                def f(h, buf, size, need):
+                    v = n(h) if callable(n) else n
+                    if v is None:
+                        err["e"] = 5
+                        return 0
+                    if v == 0:
+                        return 1
+                    need._obj.value = v
+                    err["e"] = 122
+                    return 0
+                return f
+            k = mock.Mock()
+            k.GetCurrentProcess = Fn(lambda: -1)
+            k.OpenProcess = Fn(lambda acc, inh, pid: 7 if open_proc else 0)
+            k.OpenThread = Fn(lambda acc, inh, tid: tid if open_thread else 0)
+            k.CloseHandle = Fn(lambda h: 1)
+            k.GetProcessDefaultCpuSets = Fn(query(proc_sets))
+            k.GetThreadSelectedCpuSets = Fn(query(lambda h: thread_sets.get(h, 0)))
+            return k, err
+        cases = [("clear", dict(proc_sets=0, thread_sets={}), [100, 101], True),
+                 ("process default sets", dict(proc_sets=2, thread_sets={}), [100], False),
+                 ("process query fails", dict(proc_sets=None, thread_sets={}), [100], None),
+                 ("a thread selected one", dict(proc_sets=0, thread_sets={101: 1}), [100, 101], False),
+                 ("a thread query fails", dict(proc_sets=0, thread_sets={101: None}), [100, 101], None),
+                 ("a thread cannot be opened", dict(proc_sets=0, thread_sets={}, open_thread=False), [100], None),
+                 ("no thread listed", dict(proc_sets=0, thread_sets={}), [], None),
+                 ("the process cannot be opened", dict(proc_sets=0, thread_sets={}, open_proc=False), [100], None)]
+        for name, kk, tids, want in cases:
+            for pid in (None, 4242):
+                if name == "the process cannot be opened" and pid is None:
+                    continue        # (this process: its pseudo handle, never opened)
+                with self.subTest(name, pid=pid):
+                    k, err = k32(**kk)
+                    with mock.patch.object(cpupin, "_k32", return_value=k), \
+                            mock.patch.object(cpupin, "_win_threads", return_value=tids), \
+                            mock.patch.object(ctypes, "get_last_error", side_effect=lambda: err["e"], create=True):
+                        self.assertIs(cpupin._win_cpu_sets_clear(pid), want)
+
+    def test_settings_read_once_for_split_and_start_view(self):
+        # r259 #5: the restart page's start-time view is the read the split used, not a second read after the
+        # network setup (a choice changed meanwhile is a pending restart)
+        import json
+        import tempfile
+        import srvrestart
+        with tempfile.TemporaryDirectory() as d:
+            os.makedirs(os.path.join(d, "settings"))
+            path = os.path.join(d, "settings", "beamngEarth.json")
+            with open(path, "w") as f:
+                json.dump({"serverCoreClass": "efficiency"}, f)
+            first = cpupin.settings_file(d)
+            env = {}
+            cpupin.apply_player_settings(d, 5, 5, env, d=first)
+            with open(path, "w") as f:
+                json.dump({"serverCoreClass": "performance"}, f)
+            out, _ = srvrestart.start_view(d, environ=env, settings=first)
+            self.assertEqual((env[cpupin.CORE_CLASS_ENV], out["serverCoreClass"]), ("efficiency", "efficiency"))
+            self.assertEqual(srvrestart.start_view(d, environ=env)[0]["serverCoreClass"], "performance",
+                             "(no snapshot given: read now, as before)")
 
 
 class EntryOrderTest(unittest.TestCase):

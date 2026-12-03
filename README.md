@@ -417,7 +417,8 @@ You can help support development by reporting [issues](https://github.com/TecnaG
   data invalidates them; terrain slopes, underwater materials and road surfaces are still computed afresh.
 - **Performance** settings page: the world server's CPU cores (Auto: a quarter of your cores, at most half), the
   **World server CPU core type** for CPUs with performance and efficiency cores (Intel 12th gen and newer; Auto:
-  every efficiency core plus one performance core, the game keeping at least four performance cores; a core count
+  one performance core and the efficiency cores that fit in half of the CPU threads, the game keeping at least four
+  performance cores; a core count
   you pick counts cores of either kind and may leave the game fewer, at least one; Performance;
   Efficiency first, the old split; `BNGE_SERVER_CORE_CLASS=auto|performance|efficiency`; set when the server starts;
   CPUs whose cores are all alike, or whose core types it cannot tell apart, split as before) and its
