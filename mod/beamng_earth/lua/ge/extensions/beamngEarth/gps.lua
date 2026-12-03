@@ -75,12 +75,13 @@ local dest = nil        -- { lat, lon, name }
 local vias = {}         -- { { lat, lon, name }... } the waypoints still ahead, in order (M.setRoute)
 local chained = false   -- the waypoints are the maps' queue (M.setQueue): the route goes to vias[1] only
 -- The GPS state's revision (the maps' writes are made from one, settings.uiMapRoute): every change of the destination
--- or the stops moves it on, never back, to at least the process clock in 10 ns units. os.clock() never goes back in
--- the game's process, a change costs more than 10 ns of it (the count runs ahead of the clock by at most its own tick:
--- 1 ms on Windows), a Lua reload takes far longer, and the last one is kept in a global (codeswap reloads without a
--- gap): a load's revisions are above every one an earlier load gave, even in the same second (Codex r250c #7).
+-- or the stops moves it on, never back, to at least the process clock in us. os.clock() never goes back in the game's
+-- process; the count runs ahead of the clock only in a burst of more than one change a us (or, on Windows, more than
+-- a thousand in its 1 ms tick), a Lua reload takes 100 ms or more, and the last one is kept in a global (codeswap
+-- reloads without a gap): a load's revisions are above every one an earlier load gave, even in the same second (Codex
+-- r250c #7). Under 1e14 for 3 years of CPU time: the game's JSON (tostring, %.14g) carries it to the page exactly.
 local REV_G = 'beamngEarthGpsRev'
-local function clockRev() return math.floor(os.clock() * 1e8) end
+local function clockRev() return math.floor(os.clock() * 1e6) end
 local stopsRev = math.max(clockRev(), (tonumber(rawget(_G, REV_G)) or 0) + 1)
 rawset(_G, REV_G, stopsRev)
 local function changed()
@@ -1539,6 +1540,7 @@ local function step(anchor, player)
 end
 
 function M.update(anchor, player)
+  if not dest then return end      -- (no destination: nothing per frame; a check's events are flushed by that check)
   step(anchor, player)
   flushEvents()
 end
