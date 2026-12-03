@@ -63,6 +63,27 @@ def issues(out):
     return json.loads((out / "issues.json").read_text())["issues"]
 
 
+def scan_audit_version(out):
+    """The audit version the scan's tiles were measured with (issues.json, from the tiles' stamps), or None."""
+    v = json.loads((out / "issues.json").read_text()).get("audit_version")
+    try:
+        return float(v)
+    except (TypeError, ValueError):
+        return None
+
+
+def run_audit_versions(tiles):
+    """The audit versions of a stored run's tile metrics: a set of floats, "unversioned" for a tile without one."""
+    out = set()
+    for t in tiles.values():
+        v = t.get("metrics", {}).get("audit_version")
+        try:
+            out.add(float(v))
+        except (TypeError, ValueError):
+            out.add("unversioned")
+    return out
+
+
 def tunnel(args, jobs, threads, rep):
     places = {p["id"]: p for p in json.loads((TUNNEL / "places.json").read_text())}
     ids = sorted(places)
@@ -135,6 +156,10 @@ def m5(args, jobs, threads, rep):
            if i in places]
     out = scan_label(f"m5-{args.m5_label}", src, jobs, threads)
     found = issues(out)
+    # (the stored runs' sums are the truth only when measured by the audit the scanner runs: a place whose run has
+    # another audit version, or none, is left out of the classes and listed)
+    scan_v = scan_audit_version(out)
+    stale = []
     # every finding too (the lips' sizes), by tile
     recs = {}
     for f in (out / "tiles").glob("*.tsv"):
@@ -152,6 +177,10 @@ def m5(args, jobs, threads, rep):
         if not res.exists():
             continue
         tiles = json.loads(res.read_text())["tiles"]
+        vs = run_audit_versions(tiles)
+        if scan_v is None or vs != {scan_v}:
+            stale.append(dict(id=i, run=sorted(str(v) for v in vs), scan=scan_v))
+            continue
         # (the audit run's own tile metrics, over the place's tiles: the truth for each class)
         sums = {m: sum(float(t["metrics"].get(m, 0.0)) for t in tiles.values()) for m in CLASSES}
         mine = [x for k in tiles for x in by_tile.get(k, [])]
@@ -180,7 +209,13 @@ def m5(args, jobs, threads, rep):
     for x in found:
         if x["kind"] in per:
             per[x["kind"]][x["severity"] - 1] += 1
+    if stale:
+        print(f"m5: {len(stale)} places left out: their runs' audit version is not the scanner's ({scan_v}): "
+              f"{', '.join(x['id'] for x in stale[:5])}{' ..' if len(stale) > 5 else ''}; re-measure them", file=sys.stderr)
+    if not rows:
+        sys.exit(f"m5: no place's run was measured with the scanner's audit version ({scan_v}): nothing to validate")
     rep["m5"] = dict(label=args.m5_label, places=len(rows), classes=conf, own_checks=per, rows=rows,
+                     scan_audit_version=scan_v, stale_audit_version=stale,
                      lips_0bff=[r for r in rows if r["id"].endswith("0bff")])
 
 
@@ -203,6 +238,9 @@ def text(rep):
     if "m5" in rep:
         m = rep["m5"]
         s.append(f"Road corpus {m['label']}: {m['places']} places; audit sums vs located issues per place")
+        if m.get("stale_audit_version"):
+            s.append(f"  ({len(m['stale_audit_version'])} places left out: their runs' audit version is not the "
+                     f"scanner's {m['scan_audit_version']})")
         for k, c in m["classes"].items():
             s.append(f"  {k:28s} tp {c['tp']:3d} fn {c['fn']:3d} fp {c['fp']:3d} tn {c['tn']:3d}  recall {c['recall']} "
                      f"precision {c['precision']}")
