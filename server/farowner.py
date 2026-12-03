@@ -31,6 +31,7 @@ the table for their readers (native farstate next_tile / reserve_restore, farsel
 reclaim); only this module changes them.
 """
 import asyncio
+import concurrent.futures
 import itertools
 
 KINDS = ("build", "retex", "renew", "restore")
@@ -98,14 +99,44 @@ def bind(s, lease, fut):
         s.tile_inflight[lease.ck] = fut
 
 
-def start(s, ck, kind, submit):
-    """admit(ck, kind) and bind it to submit() (the work's future); None when ck is not free. A submit that raises
-    leaves ck free."""
+def dispatch(loop, pool, fn, *args):
+    """fn(*args) handed to executor pool: an asyncio future of its one result, or a raise, and then fn NEVER runs. The
+    one way a far slot writer (and the eviction's delete) reaches an executor (Codex r259b #1): ThreadPoolExecutor.submit
+    can queue the work item and then raise (it could not start a thread), so a caller that took the raise for "not
+    submitted" released its lease, or ran a delete inline, while a worker could still run the queued one. Here the
+    queued callable first claims its own future (set_running_or_notify_cancel) and a refused submit cancels it: exactly
+    one of the two wins. Cancelled before a worker claimed it, the callable never runs; a worker that claimed it first
+    makes the submit accepted after all, whatever submit raised. Event loop only."""
+    if loop.is_closed():                # (as run_in_executor: nothing submitted)
+        raise RuntimeError("Event loop is closed")
+    cf = concurrent.futures.Future()
+
+    def claimed():
+        if not cf.set_running_or_notify_cancel():
+            return                      # (refused, or cancelled before a worker took it: never runs)
+        try:
+            result = fn(*args)
+        except BaseException as e:      # (as concurrent.futures' own work item: the error goes to the future)
+            cf.set_exception(e)
+        else:
+            cf.set_result(result)
+    try:
+        pool.submit(claimed)
+    except BaseException:
+        if cf.cancel():                 # (not taken by a worker: it never will be)
+            raise
+        # a worker took it before the raise: accepted, its future is the answer
+    return asyncio.wrap_future(cf, loop=loop)
+
+
+def start(s, ck, kind, loop, pool, fn, *args):
+    """admit(ck, kind) and bind it to dispatch(loop, pool, fn, *args) (the work's future); None when ck is not free. A
+    refused dispatch (it raises: fn never runs) leaves ck free and raises."""
     lease = admit(s, ck, kind)
     if lease is None:
         return None
     try:
-        fut = submit()
+        fut = dispatch(loop, pool, fn, *args)
     except BaseException:
         release(s, lease)
         raise

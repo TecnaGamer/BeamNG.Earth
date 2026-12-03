@@ -2401,8 +2401,8 @@ class Server:
                 after()
                 return
             try:
-                fut = loop.run_in_executor(self._delete_pool, work)
-            except RuntimeError:            # (the pool shut down: at exit)
+                fut = farowner.dispatch(loop, self._delete_pool, work)
+            except Exception:               # (refused, so never run by the pool: at exit; the one run is this one)
                 work()
                 after()
                 return
@@ -5325,7 +5325,7 @@ class Server:
                     pass
             if not Server._snow_tile_changed(self, fields, uni, ck, getattr(info, "tile", None), info):
                 continue
-            info.stale = True
+            info.stale, info.retex_repeat = True, 0     # (a new input: the RETEX_REPEAT count starts over, Codex r259b #3)
             n += 1
             if callable(viewers) and not viewers(ck):
                 continue                # (nobody shows it: re-rendered when sent again)
@@ -7574,8 +7574,8 @@ class Server:
             return
         loop = asyncio.get_running_loop()
         try:
-            fut = loop.run_in_executor(self.restore_pool, self.restore_far, anchor, kept, loop, leases)
-        except Exception as e:          # (the pool shut down: the slots go to the usual builds, the stream goes on)
+            fut = farowner.dispatch(loop, self.restore_pool, self.restore_far, anchor, kept, loop, leases)
+        except Exception as e:          # (refused, never runs: the slots go to the usual builds, the stream goes on)
             for lease in leases.values():
                 farowner.release(self, lease)
             self.restore_tried.difference_update(leases)
@@ -7933,8 +7933,7 @@ class Server:
             # restored record then serves it, else a build starts), never a second writer meanwhile (farowner O3)
             fut = farowner.after(self, ck, lambda: self.tile(anchor, tile, shield=False))
         else:
-            lease = farowner.start(self, ck, "build",
-                                   lambda: loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev))
+            lease = farowner.start(self, ck, "build", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
             fut = lease.fut
             fut.add_done_callback(lambda f: self._tile_done(ck, f, lease))
         if not shield:
@@ -8114,9 +8113,14 @@ class Server:
         lease.dirty = False
         info = self.tiles.get(lease.ck)
         if info is None or info.material is None:
-            return
-        info.stale = True
+            return              # (nothing published: the next writer reads the changed input)
+        info.stale, info.retex_repeat = True, 0     # (a new input, not a loop: the RETEX_REPEAT count starts over)
         self.retex_request(lease.ck, pump)
+
+    def _far_dispatch(self, loop, fn, *args):
+        """(native rebuild_renewal) fn(*args) on the tile pool through farowner.dispatch: run exactly once, or refused
+        (a raise) and never run."""
+        return farowner.dispatch(loop, self.tile_pool, fn, *args)
 
     def _far_admit(self, ck, kind):
         """(native start_renewal) farowner.admit."""
@@ -8142,8 +8146,8 @@ class Server:
         cancelled."""
         ck = lease.ck
         try:
-            work = loop.run_in_executor(self.tile_pool, self._write_reslot, ck, info)
-        except BaseException:           # (not submitted: nothing writes; the lease goes with the task's failure)
+            work = farowner.dispatch(loop, self.tile_pool, self._write_reslot, ck, info)
+        except BaseException:           # (refused: it never runs; the lease goes with the task's failure)
             farowner.release(self, lease)
             raise
         try:
@@ -8284,24 +8288,38 @@ class Server:
                 and (c.far.is_shown(ck) or c.far.is_sent(key))]
 
     def far_lazy_done(self, ck):
-        """(event loop) A far tile's best photos are in (Connection.far_lazy_tick): rendered again with them."""
-        info = self.tiles.get(ck)
-        if info is None or info.material is None:
-            return
-        if self.far_stale(ck, info):
+        """(event loop) A far tile's best photos are in (Connection.far_lazy_tick): rendered again with them. A new input
+        (event): recorded with no cached record too (on the writer's lease) and asked again for a record stale already
+        (Codex r259b #3: the early return without a record and the stale dedupe dropped it)."""
+        if self.far_stale(ck, None, event=True):
             self.far_lazy_stats = getattr(self, "far_lazy_stats", 0) + 1
 
-    def far_stale(self, ck, info, pump=True):
-        """(event loop) An input of cached far tile ck's look changed: its record marked stale and its re-render asked
-        (True), or, already stale, asked again only when a writer holds the slot (it may have read the old input;
-        farowner O6: its release asks again). The sites that skipped a stale record lost that request."""
-        if not info.stale:
+    def far_stale(self, ck, info=None, pump=True, event=False):
+        """(event loop) An input of far slot ck's look changed; True when its cached record was fresh (now stale).
+        A writer holding ck has its lease marked (farowner O6) even when no record is cached (a renewal's rebuild popped
+        it, a first build has none yet): its release marks the record it publishes and asks again (_far_redo).
+        A cached record (info: it, or None to look it up) is marked stale and its re-render asked; one stale already is
+        asked again when a writer holds the slot (it may have read the old input), and for an event (a new input that
+        happens once: best photos in) always, its RETEX_REPEAT count started over (that cap stops re-renders that come
+        back stale at once, not new inputs; retex_todo is a set: asking twice is one re-render). The periodic checks (the
+        view-size upgrade, the PVS reveal) are not events: they re-ask a stale record only while a writer holds it, or
+        each check would restart the count and defeat the cap."""
+        lease = self.far_owner.get(ck)
+        if lease is not None:
+            lease.dirty = True
+        if info is None:
+            info = self.tiles.get(ck)
+        if info is None or info.material is None:
+            return False
+        fresh = not info.stale
+        if fresh or event:
             info.stale = True
+            if event:
+                info.retex_repeat = 0
             self.retex_request(ck, pump)
-            return True
-        if ck in self.far_owner:
+        elif lease is not None:
             self.retex_request(ck, pump)
-        return False
+        return fresh
 
     def retex_request(self, ck, pump=True):
         """A stale tile to re-render live if some mod shows it (event loop). Asked while a writer holds the slot: that
@@ -8370,8 +8388,7 @@ class Server:
             if anchor is None:
                 continue
             loop = self.loop
-            lease = farowner.start(self, ck, "retex",
-                                   lambda: loop.run_in_executor(self.tile_pool, self.make_tile, anchor, tile, prev))
+            lease = farowner.start(self, ck, "retex", loop, self.tile_pool, self.make_tile, anchor, tile, prev)
             if lease is None:               # (_retex_pick passed over busy slots: not reached)
                 continue
             fut = lease.fut
@@ -12719,6 +12736,16 @@ class Connection:
             pass
         except asyncio.CancelledError:
             self.far.cancel()
+            raise
+        except Exception as e:
+            # the far field stops for this game (a mixed install: Python and native module of different releases, whose
+            # NativeMissing a forced start without main()'s check only meets here; or a bug): logged and told to the
+            # game, never only gathered (return_exceptions) at the disconnect, as before (Codex r259b #2)
+            log.error("client %s: the far tile stream stopped: %s: %s", self.peer, type(e).__name__, e, exc_info=e)
+            try:
+                self.status(f"world server error, far tiles stopped: {type(e).__name__}: {e}")
+            except Exception:
+                pass
             raise
         finally:
             if self._stream_waker is not None:

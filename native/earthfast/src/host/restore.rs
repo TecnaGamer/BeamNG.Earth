@@ -42,11 +42,16 @@ fn args<'py, const N: usize>(what: &str, args: &Bound<'py, PyTuple>) -> PyResult
     })
 }
 
+/// Every connection's streamer woken: one that fails (its wake gone, a closed loop) does not keep
+/// the others asleep (Codex r259b #4); the first error is returned after all were tried.
 fn wake(s: &Obj<'_>) -> PyResult<()> {
+    let mut first: Option<PyErr> = None;
     for c in s.getattr("connections")?.try_iter()? {
-        c?.getattr("wake")?.call_method0("set")?;
+        if let Err(e) = c.and_then(|c| c.getattr("wake")?.call_method0("set").map(|_| ())) {
+            first.get_or_insert(e);
+        }
     }
-    Ok(())
+    first.map_or(Ok(()), Err)
 }
 
 /// The batch's end (its future done): the leases no chunk published released (their
@@ -57,20 +62,36 @@ pub(super) fn restore_finished(s: &Obj<'_>, rest: &Bound<'_, PyTuple>) -> PyResu
     lease_abi(s)?;
     let [leases, future, log] = args::<3>("restore_finished", rest)?;
     let leases = leases.cast::<PyDict>()?;
-    if !future.call_method0("cancelled")?.is_truthy()? {
-        let error = future.call_method0("exception")?;
-        if !error.is_none() {
-            log.call_method1("warning", ("far restore failed: %r", error))?;
+    // release first, every lease even when one raises, then wake, then log (Codex r259b #4: a log
+    // call that raised left the leases held and the streamers asleep)
+    let mut released = false;
+    let mut first: Option<PyErr> = None;
+    for lease in leases.values() {
+        match s.call_method1("_far_release", (lease,)).and_then(|r| r.is_truthy()) {
+            Ok(r) => released |= r,
+            Err(e) => {
+                first.get_or_insert(e);
+            }
         }
     }
-    let mut released = false;
-    for lease in leases.values() {
-        released |= s.call_method1("_far_release", (lease,))?.is_truthy()?;
-    }
     if released {
-        wake(s)?;
+        if let Err(e) = wake(s) {
+            first.get_or_insert(e);
+        }
     }
-    Ok(())
+    let logged = (|| -> PyResult<()> {
+        if !future.call_method0("cancelled")?.is_truthy()? {
+            let error = future.call_method0("exception")?;
+            if !error.is_none() {
+                log.call_method1("warning", ("far restore failed: %r", error))?;
+            }
+        }
+        Ok(())
+    })();
+    match (first, logged) {
+        (Some(e), _) | (None, Err(e)) => Err(e),
+        (None, Ok(())) => Ok(()),
+    }
 }
 
 /// A chunk on the loop: each slot's restored record published (as a build's: _tile_done,

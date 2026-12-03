@@ -919,6 +919,44 @@ class ExitsAndIntent(unittest.TestCase):
         self.assertEqual((s.retex_todo, lease.dirty), ({ck}, True))
         farowner.release(s, lease)
 
+    def test_new_input_kept_without_a_record_and_past_the_repeat_cap(self):
+        """Codex r259b #3: an input change (best photos in) is kept (a) on the writer's lease when no record is cached
+        (a renewal's rebuild popped it, a first build has none) and asked for the record the writer then publishes, and
+        (b) for a record stale already whose request was dropped (RETEX_REPEAT cap reached, nobody showed it then): asked
+        again with the count started over. The periodic checks (far_stale without event) keep the dedupe."""
+        h = self.h = Harness(self)
+        s = h.s
+        s.loop = None                       # (_retex_pump idle: retex_todo shows what was asked)
+        tile = ff.Tile(1, 4, 0)
+        ck = s.far_ck(1, tile.key)
+        # (a) a writer, no record
+        lease = farowner.admit(s, ck, "renew")
+        s.far_lazy_done(ck)
+        self.assertTrue(lease.dirty, "the input change was dropped: no record cached")
+        self.assertNotIn(ck, s.retex_todo)
+        info = s.tiles[ck] = earthd.TileInfo([0.0, 0.0, 0.0], 0.0, None, 0.0, None, 1, 0.0, "m", s.texture_name(*ck),
+                                             1, tile=tile)
+        info.retex_repeat = earthd.RETEX_REPEAT          # (the rebuild's record came back stale at once, capped)
+        self.assertTrue(farowner.release(s, lease))
+        s._far_redo(lease)
+        self.assertTrue(info.stale)
+        self.assertEqual(info.retex_repeat, 0, "the cap would drop the asked re-render")
+        self.assertIn(ck, s.retex_todo)
+        # (b) stale, capped, its request dropped, no writer: a new input asks again
+        s.retex_todo.clear()
+        info.retex_repeat = earthd.RETEX_REPEAT
+        self.assertFalse(s.far_stale(ck, info, pump=False))      # (a periodic check: the dedupe stands)
+        self.assertNotIn(ck, s.retex_todo)
+        self.assertEqual(info.retex_repeat, earthd.RETEX_REPEAT)
+        s.far_lazy_done(ck)
+        self.assertIn(ck, s.retex_todo, "a new input on a stale record was deduplicated away")
+        self.assertEqual(info.retex_repeat, 0)
+        # no writer, no record: nothing to keep (the next build reads the new input)
+        s.tiles.pop(ck)
+        s.retex_todo.clear()
+        s.far_lazy_done(ck)
+        self.assertEqual((s.retex_todo, s.far_owner), (set(), {}))
+
     def test_stale_mark_after_the_restamp_copy_rerenders(self):
         """The record marked stale (and its re-render asked) AFTER the renewal's worker copied it: the restamped record
         installed fresh is still re-rendered once the renewal's lease goes (Codex r259 tests: the earlier test marked
@@ -1171,6 +1209,30 @@ class LeaseInterface(unittest.TestCase):
                     call()
         self.assertEqual((s.far_owner, s.restore_tried, s.restoring), ({}, set(), set()))
 
+    def test_mixed_install_stream_error_is_logged_and_told(self):
+        """Codex r259b #2: a forced mixed install (dev's committed binary: VERSION 681, no FAR_LEASE_ABI) under this
+        Python. main() refuses to start; a server started without that check met NativeMissing at the stream's first
+        maybe_restore, and the streamer task's error was only gathered (return_exceptions) at the disconnect: the far
+        field stopped with nothing in the log. Now Connection.stream logs it at ERROR and tells the game (status)."""
+        h = Harness(self)
+        self.addCleanup(h.close)
+        s = h.s
+        told = []
+        conn = SimpleNamespace(peer="test-peer", status=told.append, far=SimpleNamespace(cancel=lambda: None))
+
+        async def stream_body():
+            s.maybe_restore(conn, h.anchor)         # (Connection._stream's first call into the lease code)
+        conn._stream = stream_body
+        dev_binary = SimpleNamespace(VERSION=681)   # (dev's earthfast.abi3.so: no FAR_LEASE_ABI)
+        with mock.patch.object(fast, "_ef", dev_binary), self.assertLogs(earthd.log, "ERROR") as logs:
+            with self.assertRaises(fast.NativeMissing):
+                asyncio.run(earthd.Connection.stream(conn))
+        self.assertTrue(any("far tile stream stopped" in line and "NativeMissing" in line for line in logs.output),
+                        logs.output)
+        self.assertEqual(len(told), 1)
+        self.assertIn("far tiles stopped", told[0])
+        self.assertEqual(s.far_owner, {})
+
 
 class RaisingPool(concurrent.futures.Executor):
     """An executor whose submit can raise AFTER queuing the callable, as ThreadPoolExecutor.submit does when it queued
@@ -1385,6 +1447,7 @@ class DispatchGuard(unittest.TestCase):
                 tp.submit(gate.wait, WAIT_S)                # (the one worker busy: the next one waits in the queue)
                 fut = farowner.dispatch(loop, tp, ran.append, "cancelled")
                 fut.cancel()
+                await asyncio.sleep(0)                      # (the cancel reaches the inner future in a loop callback)
                 gate.set()
             with concurrent.futures.ThreadPoolExecutor(1) as tp:
                 fut = farowner.dispatch(loop, tp, lambda: 1 / 0)

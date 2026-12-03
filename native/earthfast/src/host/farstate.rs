@@ -1751,6 +1751,16 @@ impl FarState {
                 continue;
             }
             let exc = fut.call_method0("exception")?;
+            // demand first (Codex r259b #4): a superseded tile's result is dropped, and so is its error (a
+            // pruned anchor's AnchorGone, a rebased-away build), which must not mark its KEY failed: the
+            // same key under the active anchor would count as blocked (blocked())
+            {
+                let st = self.lock(py)?;
+                if ck != st.ck(ga, aid, &t.key) || !st.desired.contains_key(&t.key) || st.shown.contains_key(&ck)
+                    || st.sent.contains_key(&t.key) {
+                    continue;           // superseded meanwhile; the file stays cached
+                }
+            }
             if !exc.is_none() {
                 let first = !self.lock(py)?.failed.contains(&t.key);
                 let kw = PyDict::new(py);
@@ -1758,13 +1768,6 @@ impl FarState {
                 log.call_method("error", ("far tile %s of anchor %d failed: %r", t.key.as_ref(), ck.0, &exc), Some(&kw))?;
                 self.lock(py)?.failed.insert(t.key.clone());
                 continue;
-            }
-            {
-                let st = self.lock(py)?;
-                if ck != st.ck(ga, aid, &t.key) || !st.desired.contains_key(&t.key) || st.shown.contains_key(&ck)
-                    || st.sent.contains_key(&t.key) {
-                    continue;           // superseded meanwhile; the file stays cached
-                }
             }
             let ckt = ck_tuple(py, &ck)?;
             // the server's latest record: a live retexture may have finished since this build. Only a
