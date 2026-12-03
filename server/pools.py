@@ -391,7 +391,10 @@ class _StateLock:
 #      have nothing left to run, recycle (a hung process: killed) and _renew (its processes died).
 #   6. No job is stranded: a DRAINING pool still hands its held and queued jobs to its own executors (the gate open,
 #      generations still swapped, a broken executor still made again), and is SHUT only with nothing held, queued or
-#      on its way; a job that cannot be handed over gets the exception.
+#      on its way; a job that cannot be handed over gets the exception. Stated residuals (tq259 cut-back, Codex
+#      r259b-ram accepted): a stopped burst's executor that needs making again fails its jobs (rule 5); a
+#      tasks_per_child pool whose spare executor can never be made keeps its queued jobs until the OS recovers or a
+#      cancelling shutdown.
 #   7. No executor is made and no thread started under _L (a slow or failing call inside a decision): a replacement
 #      uses a spare executor made outside it (_stock) and installed by the decision (_install); a burst's pool is made
 #      outside it and installed by the decision (ElasticPool.submit), discarded when the decision refuses it.
@@ -404,10 +407,13 @@ class _StateLock:
 #      one only when no thread can ever start the old one's manager (_replayable: never started, no other job on its
 #      way); else it may run there and is BrokenProcessPool to its caller. Once down without a manager its processes
 #      are killed (again at every look while one runs) and reaped here (orphan: no other thread would). Every
-#      submitted job is thus handed to a process or failed (rule 6), by one executor. Its processes are read live from the executor's own dict (a worker a late job starts in a replaced executor is in
-#      it), never from a snapshot; every reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell.
-#      Nothing called from an executor's own thread (a done callback) calls that executor (_on_manager_thread: its
-#      shutdown offloaded, no wait; shutdown(wait=True) joins only managers that started).
+#      submitted job is thus handed to a process or failed (rule 6), by one executor. Its processes are read live
+#      from the executor's own dict (a worker a late job starts in a replaced executor is in it), never from a
+#      snapshot; every reader (_procs_now: CPU, recycle, a stopped burst's count) reads every cell.
+#      Nothing called from an executor's manager thread (a done callback) calls that executor (_on_manager_thread: its
+#      shutdown offloaded, no wait; shutdown(wait=True) joins only managers that started). Stated residual: a callback
+#      on its queue feeder thread, or on two SlotPool loops at once, that calls shutdown(wait=True) waits for good
+#      (no caller does).
 # Other locks (_low_cv, _live_lock, SlotPool's _queue_cv and _free_cv, CpuWatch's) are leaves of their own features;
 # _L is never held while one of them is taken (SlotPool takes _L under _queue_cv, for its count alone; _low_loop under
 # _low_cv, for the pool's state alone).
@@ -466,11 +472,14 @@ def _reap(proc):
 
 class _Cell:
     """One executor of a RespawningPool (rule 8), its fields under _L: handing, the jobs chosen for it and not yet in
-    it; closing, None while in use, else the cancel_futures its shutdown is to have (only ever grows: False -> True);
+    it; closing, None while in use (a poisoned one's is set at its poisoning, in use or not), else the cancel_futures
+    its shutdown is to have (only ever grows: False -> True);
     calling, a thread is making its shutdown call (the only one that makes it); sent, the cancel_futures of the last
-    call returned (None before); down, a call returned; manager, the executor's own thread taken before the first call (the call drops the executor's reference to it);
+    call returned (None before); down, a call returned; manager, the executor's own thread taken before the first call
+    (the call drops the executor's reference to it);
     poisoned, a submit to it raised other than BrokenProcessPool, or returned while its manager thread was never
-    started: no job is chosen for it any more, and it is made again as a broken one is; orphan, down without a manager
+    started: no job is handed to it any more (a job chosen for it fails at its look and goes to a new one), it is shut
+    down once none is on its way, and made again as a broken one is; orphan, down without a manager
     thread ever started: its processes (idle: nothing ever handed them a job) killed and reaped here, no other thread
     would. procs: the executor's own dict of processes, kept when its shutdown drops the executor's reference to it
     (CPython keeps that one dict for the executor's life: the manager thread holds it, a late submit's process is
@@ -1032,7 +1041,8 @@ class RespawningPool:
             inner, error = None, e
         with _L:
             self._busy = False
-            if error is not None:               # (never handed to a process: not one of the generation's jobs)
+            if error is not None:               # (not one of the generation's jobs: never handed to a process, or an
+                # ambiguous one, BrokenProcessPool, that may run in a poisoned executor this generation leaves)
                 self._unhand(job.token)
                 if job.gen:
                     self._gen_active -= 1
