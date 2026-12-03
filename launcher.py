@@ -373,7 +373,10 @@ def arm_parent_death():
             stop()
     try:
         _PDEATH["prev"] = signal.signal(PDEATH_SIG, on)
-    except (OSError, ValueError):
+        # (a mask is inherited across fork and exec: a launcher thread with SIGUSR2 blocked would leave it pending)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {PDEATH_SIG})
+    except (OSError, ValueError, AttributeError):
+        disarm_parent_death()
         return False
     if not _set_pdeathsig(PDEATH_SIG):
         disarm_parent_death()

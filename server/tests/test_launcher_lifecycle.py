@@ -443,6 +443,8 @@ class ParentDeathTest(unittest.TestCase):
         stack.enter_context(mock.patch.object(launcher.os, "getppid",
                                               side_effect=lambda: next(ppids) if ppids else ppid))
         stack.enter_context(mock.patch.object(launcher.signal, "signal", side_effect=sig))
+        stack.enter_context(mock.patch.object(launcher.signal, "pthread_sigmask", create=True,
+                                              side_effect=lambda how, s: seen.append(("unblock", sorted(s)))))
         stack.enter_context(mock.patch.object(launcher, "_set_pdeathsig",
                                               side_effect=lambda n: seen.append(("prctl", n)) or prctl))
         stack.enter_context(mock.patch.object(launcher.os, "getpgid", return_value=77, create=True))
@@ -467,8 +469,10 @@ class ParentDeathTest(unittest.TestCase):
     def test_launcher_thread_ending_is_not_the_launcher(self):
         c = self.arm(4242)
         self.assertTrue(c["armed"])
-        self.assertEqual(c["seen"], [("signal", launcher.PDEATH_SIG, "handler"), ("prctl", launcher.PDEATH_SIG)],
-                         "the handler before the kernel's signal (a signal in between would kill the server)")
+        self.assertEqual(c["seen"], [("signal", launcher.PDEATH_SIG, "handler"),
+                                     ("unblock", [launcher.PDEATH_SIG]), ("prctl", launcher.PDEATH_SIG)],
+                         "the handler before the kernel's signal (a signal in between would kill the server); the "
+                         "signal unblocked (an inherited mask)")
         self.assertEqual(c["on_signal"], [], "the parent is still the launcher: a thread of it ended")
 
     def test_launcher_gone_stops_the_group(self):
@@ -488,8 +492,9 @@ class ParentDeathTest(unittest.TestCase):
     def test_prctl_refused_puts_the_handler_back(self):
         c = self.arm(4242, prctl=False)
         self.assertFalse(c["armed"])
-        self.assertEqual(c["seen"], [("signal", launcher.PDEATH_SIG, "handler"), ("prctl", launcher.PDEATH_SIG),
-                                     ("prctl", 0), ("signal", launcher.PDEATH_SIG, "PREV")])
+        self.assertEqual(c["seen"], [("signal", launcher.PDEATH_SIG, "handler"), ("unblock", [launcher.PDEATH_SIG]),
+                                     ("prctl", launcher.PDEATH_SIG), ("prctl", 0),
+                                     ("signal", launcher.PDEATH_SIG, "PREV")])
 
     def test_no_launcher_pid_arms_nothing(self):
         for parent in (None, "", "0", "x"):
@@ -541,6 +546,9 @@ def armed():
         time.sleep(0.02)
     return False
 def start():
+    if mode == "thread":        # (this thread forks with the signal blocked: an inherited mask, arm unblocks it)
+        import signal
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR2})
     box["p"] = subprocess.Popen([sys.executable, "-I", "-c", sys.argv[5], root, out, fifo], env=env,
                                 start_new_session=True)
     box["armed"] = armed()
