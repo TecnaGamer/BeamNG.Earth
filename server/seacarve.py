@@ -39,7 +39,10 @@ import staging
 
 log = logging.getLogger("earthd.seacarve")
 
-VERSION = 20                # (20: no river beds carved along underground rivers, riverlines.underground)
+VERSION = 21                # (20: no river beds carved along underground rivers, riverlines.underground; 21: rule K,
+                            # a v20 raster can hold a neighbour's failed water read as complete (its pool thread's
+                            # fault was lost before _waters): every raster built again. Only the folder's name reads
+                            # VERSION: no other key, digest or plan input changes)
 SEA_E = 0.0                 # m: the sea surface (the DEMs' heights are above mean sea level)
 DEPTH_SLOPE = 0.15          # floor depth per metre from the shoreline (1 : 6.7)
 DEPTH_CAP = 6.0             # m: the floor's depth away from the shore without bathymetry (Chesapeake mean

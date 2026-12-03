@@ -724,6 +724,36 @@ class SeaAtTest(unittest.TestCase):
 
 
 
+class OldRasterTest(unittest.TestCase):
+    """A raster kept by the code before rule K (seacarve/v20) is never read: a neighbour's water read failing in the
+    pool left no fault then, so a v20 raster can be one built short that looks complete (it is built again)."""
+
+    def test_a_v20_raster_is_not_loaded(self):
+        import glob
+        import shutil
+        import revisit
+        with tempfile.TemporaryDirectory() as d:
+            lat, lon = np.array([south(100)]), np.array([LON0])
+            seacarve.SeaCarver(BathyMapData(), d).depth(lat, lon)
+            cur = os.path.join(d, "seacarve", f"v{seacarve.VERSION}")
+            old = os.path.join(d, "seacarve", "v20")
+            kept = glob.glob(os.path.join(cur, "**", "*.npz"), recursive=True)
+            self.assertTrue(kept, "the raster was kept")
+            for p in kept:              # (the same raster where the code before rule K kept it)
+                q = os.path.join(old, os.path.relpath(p, cur))
+                if q != p:
+                    os.makedirs(os.path.dirname(q), exist_ok=True)
+                    shutil.copyfile(p, q)
+            if cur != old:
+                shutil.rmtree(cur)
+            md = FakeMapData(fail=True)     # (offline now: a raster read from the disk asks no map data)
+            sc = seacarve.SeaCarver(md, d)
+            with revisit.scope() as b:
+                sc.depth(lat, lon)
+            self.assertGreater(md.calls, 0, "the v20 raster was not read: the cell is built again")
+            self.assertFalse(b.complete, "and that build, offline, is short")
+
+
 class PlanAgainTest(unittest.TestCase):
     """earthd: the water planned again after SEA_CHECK_S only when the last plan lacked map data."""
 
