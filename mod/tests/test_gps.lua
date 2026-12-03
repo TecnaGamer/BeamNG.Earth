@@ -699,6 +699,21 @@ do
   G.update(anchor, at(0))
   T.check(G.status() == nil and #sent == n and G.stopsRev() > revC, 'Clear: no destination, no stops, no request, a new revision')
 
+  -- Codex v266c P2: the active stop edited (removed, moved) while Autodrive runs: it stops with the brakes, as at a
+  -- stop reached, not left driving the old path while the new leg plans
+  do
+    local cmds = {}
+    getPlayerVehicle = function() return { queueLuaCommand = function(_, c) cmds[#cmds + 1] = c end } end
+    G.setQueue({ { lat = 1, lon = 0, name = 'S1' }, { lat = 2, lon = 0, name = 'Home' } })
+    G.setAutodrive(true)
+    T.check(G.autodrive(), 'autodrive on toward S1')
+    G.setQueue({ { lat = 2, lon = 0, name = 'Home' } })        -- (S1 removed on the map)
+    T.check(not G.autodrive() and cmds[#cmds] and cmds[#cmds]:find('arrive()', 1, true),
+      'the active stop removed: autodrive stopped with the brakes')
+    getPlayerVehicle = function() return nil end
+    G.clear()
+  end
+
   -- the API's route through waypoints keeps its contract: one request through them, passed within ARRIVE_M
   G.setRoute({ { lat = 1, lon = 0, name = 'W' }, { lat = 2, lon = 0, name = 'Home' } })
   G.update(anchor, at(0))

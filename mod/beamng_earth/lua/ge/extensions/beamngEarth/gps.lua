@@ -335,7 +335,10 @@ local function placeOk(lat, lon)
 end
 
 -- A new leg: the planned route, its request and the car's place on it start again (planned at the next update).
+-- Autodrive stops there with the brakes (a stop reached, or the active one edited on the map: the car's old path
+-- would drive on toward it while the new leg plans).
 local function newLeg()
+  if auto then M.setAutodrive(false, true) end
   autoFinished = nil
   route, routeError, pendingId, enu, progress, info, progressS = nil, nil, nil, nil, 1, nil, nil
   leastRemaining, routeFails = nil, 0
@@ -1458,9 +1461,8 @@ local function step(anchor, player)
       chained = #vias > 0
       defer('message', 'Stop: ' .. (stop.name or 'reached'))
       defer('event', 'waypointReached', { lat = stop.lat, lon = stop.lon, name = stop.name, left = #vias })
-      if auto then M.setAutodrive(false, true) end   -- (stopped there with the brakes, as at the destination)
       clearArrows()       -- (its arrows go with it: the next leg may get no plan and no graph node to set new ones)
-      newLeg()
+      newLeg()            -- (autodrive stopped there with the brakes, as at the destination)
       changed()
       return
     end
