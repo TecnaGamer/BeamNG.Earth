@@ -96,7 +96,7 @@ def _moves(net, sm, pr, z, dk, where_):
     pcs = outputs.pieces_on_paths(net, sm, z)
     lids = [_on_decks(xy, [(a, b) for f, a, b in dk if f == outputs.fid_of(net.members[i])])
             if net.members[i].kind == "ground" else np.zeros(len(xy), bool) for i, xy, _z, _p, _s in pcs]
-    mv = plan.moves(net, sm, pr, pcs, lids, where_)
+    mv = plan.moves(net, sm, pr, pcs, lids, where_, z)
     got = {}
     for (i, xy, _z, _p, _s), v in zip(pcs, mv):
         if np.abs(v).max(initial=0.0) > 0.0:

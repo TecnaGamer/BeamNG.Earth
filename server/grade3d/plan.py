@@ -46,7 +46,7 @@ from scipy.spatial import cKDTree
 
 import fast
 import gradeshapes as _gsh
-from . import laws as _laws, outputs, problem as _problem, shoulders
+from . import decks, laws as _laws, outputs, problem as _problem, shoulders
 
 TOL_M = 0.01                # m of shortfall that is none
 TIE = 1.0e-4                # (laws: the moves' cost against a metre of room, between equal answers)
@@ -72,11 +72,18 @@ def _stacked(problem, samples):
     return out
 
 
-def shortfalls(samples, problem, c, lids_p, walled=True):
+def shortfalls(samples, problem, c, lids_p, walled=True, runs=()):
     """[(point k, side (+1 its piece's left, -1 its right), the other's segment's points a, b, t along it, shortfall
     (m))]: where two roads on the ground beside each other have less room than the wall's band between their travel
-    lanes (contacts c): those at other levels (walled), or any (not walled: laws, before the heights)."""
+    lanes (contacts c): those at other levels (walled), or any (not walled: laws, before the heights). Not on a
+    crossing's approach (runs: decks.approaches', the crossing's structure: the upper road a deck there)."""
     stacked = _stacked(problem, samples)
+    on_run = {}
+    for pu, pl, sa, sb, *_r in runs:
+        on_run.setdefault((pu, pl), []).append((sa, sb))
+
+    def approach(p, s, other):
+        return any(a - 1e-6 <= s <= b + 1e-6 for a, b in on_run.get((p, other), ()))
     cos_beside = float(np.sqrt(1.0 - BESIDE_SIN ** 2))
     out = []
     for col, side in ((0, 1.0), (1, -1.0)):
@@ -90,6 +97,8 @@ def shortfalls(samples, problem, c, lids_p, walled=True):
             ss = samples.s[samples.of(pa)]
             ia = int(np.clip(np.searchsorted(ss, c.S[k]), 0, len(ss) - 1))
             if (pa, ia, pb) in stacked or (pa, max(ia - 1, 0), pb) in stacked:
+                continue
+            if approach(pa, float(c.S[k]), pb) or approach(pb, float(c.S[h.a[n]]), pa) or                     approach(pb, float(c.S[h.b[n]]), pa):
                 continue
             out.append((k, side, int(h.a[n]), int(h.b[n]), float(h.t[n]), float(short[n])))
     return out
@@ -291,7 +300,7 @@ def laws(network, samples, problem, add=True):
         return 0
     c = shoulders.contacts(network, pcs, None)
     none = np.zeros(len(c.P), bool)
-    rows = shortfalls(samples, problem, c, none, walled=False)
+    rows = shortfalls(samples, problem, c, none, walled=False, runs=decks.approaches(network, samples))
     problem.plan_reach = np.array([c.P[k] for k, *_r in rows]).reshape(-1, 2)
     if not rows or not add:
         return 0
@@ -324,9 +333,10 @@ def laws(network, samples, problem, add=True):
     return len(problem.couplings) - n0
 
 
-def moves(network, samples, problem, pieces, lids=None, where=None):
+def moves(network, samples, problem, pieces, lids=None, where=None, z=None):
     """[(k, 2) move (m, frame)] per piece of pieces [(member, xy (k, 2), z (k,), path, s (k,))] (the module's rule;
-    lids as shoulders.edges'). Raises solve.NotSolved where it has no answer."""
+    lids as shoulders.edges'; z the solve's heights per sample, the pieces' own: the crossings' approaches,
+    decks.approaches). Raises solve.NotSolved where it has no answer."""
     from .solve import NotSolved
     out = [np.zeros((len(xy), 2)) for _i, xy, _z, _p, _s in pieces]
     if not pieces:
@@ -334,7 +344,7 @@ def moves(network, samples, problem, pieces, lids=None, where=None):
     lids_p = (np.concatenate([np.asarray(v, bool) for v in lids]) if lids is not None
               else np.zeros(sum(len(pc[1]) for pc in pieces), bool))
     c = shoulders.contacts(network, pieces, lids)
-    rows = shortfalls(samples, problem, c, lids_p)
+    rows = shortfalls(samples, problem, c, lids_p, runs=decks.approaches(network, samples, z))
     if not rows:
         return out
     pr = _Program(network, samples, c, reach(network, samples, problem), lids_p)
