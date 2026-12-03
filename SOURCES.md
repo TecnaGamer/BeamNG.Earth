@@ -103,7 +103,15 @@ Baden-Wurttemberg (`owsproxy.lgl-bw.de`), Lower Saxony (`opendata.lgln.niedersac
 |---|---|---|---|---|
 | ESA WorldCover (10 m land cover) | `esa-worldcover.s3.eu-central-1.amazonaws.com` | What covers the ground: forest, grass, fields, bare rock, sand, built-up land. It picks the ground materials (and their grip), rocks, which streets count as town streets, and the sounds of the landscape. | Places not visited before get a plain default ground until it answers; they are painted again once it does. | named |
 | Meta / WRI canopy heights | `dataforgood-fb-data.s3.amazonaws.com` | The trees: where each one stands and how tall it is, from a map of tree heights metre by metre (forests, gaps, clearings, street trees). | Places not visited before have no trees until it answers. | named |
+| SR16 dominant tree groups, NIBIO | `https://wms.nibio.no/cgi-bin/sr16`, layer `SRVTRESLAG` | With `BNE_SR16=on`, canopy vegetation in mainland Norway uses the mapped spruce, pine and broadleaf stands to choose stock tree models. | The normal vegetation rules supply tree groups. | optional |
 | NOAA NCEI bathymetry | `gis.ngdc.noaa.gov` | The depth of the sea along coasts (down to about 3 m detail along US coasts): the sea floor you can drive or sink into. | New coasts get a plain, evenly sloping sea floor. | named |
+
+The SR16 fetch uses WMS 1.3.0 `GetMap` with `CRS=EPSG:3857`, a map cell's bounds and a 256 × 256
+transparent PNG. The server requests these on demand through `netfetch` and caches them locally under
+`mapdata/sr16-wms-v1/`. The [published legend](https://register.geonorge.no/data/documents/tegneregler_sr16_v2_presentasjonsregler-nibio-sr16-20220128_.pdf)
+defines the three solid colours the native kernel reads. Mixed stands and cells without coverage
+keep the existing tree groups. The project uses its existing Overture country index to check the
+cell and tree locations. No SR16 data is bundled.
 
 ## Railways, airports and other details
 

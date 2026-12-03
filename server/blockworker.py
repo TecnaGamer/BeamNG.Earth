@@ -831,6 +831,7 @@ def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
     CPU-s of a Manhattan session's 250 on its one interpreter, beside the far textures, the road plans and the map
     layers (the user, 2026-11-01: "trees, poles, sidewalks struggle to keep up")."""
     import geotiles
+    import norway_sr16
     import revisit
     if _s.md is None:
         return None
@@ -840,7 +841,9 @@ def veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat=False):
         return _veg_geo(aid, lat, lon, zoom, gx, gy, out_dir, vfs_dir, flat)
     tkey = geotiles.key(gx, gy)
     name = f"veg_{tkey}.flat.json" if flat else f"veg_{tkey}.json"
-    k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()))
+    sr16 = norway_sr16.cell_tag(*geotiles.tile_cell(gx, gy)[1:]) if norway_sr16.ON else None
+    extra = (("sr16", sr16),) if sr16 else ()
+    k = revisit.key("vegg", str(tkey), int(zoom), bool(flat), _md_versions(), ("rules", _ground_rules()), *extra)
     got = revisit.load(_s.cache_dir, "vegg", k)
     if got is not None:
         blobs, extra = got
