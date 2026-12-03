@@ -1191,7 +1191,11 @@ class Round7EnvTest(unittest.TestCase):
                 mock.patch.object(childenv, "WIN", True), \
                 mock.patch.object(cliffstock, "prepare_enabled", side_effect=prep), \
                 mock.patch.dict(os.environ, osenv, clear=False):
-            for k in [k for k in os.environ if k.upper().startswith(("BNE_", "BNGEARTH_")) and k not in osenv]:
+            # (Windows' os.environ holds one upper-case key per name: "bne_cliffs" set above is "BNE_CLIFFS" there,
+            # so the names set here are compared folded, or the cleanup took them out again)
+            held = {k.upper() for k in osenv} if os.name == "nt" else set(osenv)
+            for k in [k for k in os.environ if k.upper().startswith(("BNE_", "BNGEARTH_"))
+                      and (k.upper() if os.name == "nt" else k) not in held]:
                 os.environ.pop(k, None)
             if cliffs:
                 os.environ["BNE_CLIFFS"] = "on"
@@ -1294,12 +1298,19 @@ class Round7WorkerProfileTest(unittest.TestCase):
         import aerialpacks
         import earthd
         import telemetry
+        # (Windows resolves ".." lexically before the kernel sees the path: there "link/.." is t itself, so
+        # earthd.served_dir is abspath on win32 and the served folder whose choice is read is t)
+        win = sys.platform == "win32"
         with tempfile.TemporaryDirectory() as t:
             real = os.path.join(t, "real")
             os.makedirs(os.path.join(real, "sub"))
-            os.symlink(os.path.join(real, "sub"), os.path.join(t, "link"))
-            write_settings(real, {"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": True})
-            write_settings(t, {"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": False})
+            try:
+                os.symlink(os.path.join(real, "sub"), os.path.join(t, "link"))
+            except OSError:
+                if not win:     # (Windows: a link needs a privilege there and its "..", lexical, never follows it)
+                    raise
+            write_settings(real, {"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": not win})
+            write_settings(t, {"telemetryChoice": telemetry.CONSENT_VERSION, "telemetry": win})
             given = os.path.join(t, "link", "..")
             args = argparse.Namespace(max_ram_gb=None, user_dir=given, nice=earthd.NICE, pin="off", telemetry="on",
                                       offline=False)
@@ -1308,12 +1319,13 @@ class Round7WorkerProfileTest(unittest.TestCase):
                 os.environ.pop("CI", None)
                 os.environ.pop("BNE_TELEMETRY", None)
                 earthd.start_cores(args)
-                self.assertEqual(os.environ["BNGE_USER_DIR"], given)
-                self.assertTrue(aerialpacks.consent(), "the served folder's choice (real), not the lexical parent's")
+                self.assertEqual(os.environ["BNGE_USER_DIR"], t if win else given)
+                self.assertTrue(aerialpacks.consent(), "the served folder's choice (POSIX: real, not the lexical "
+                                                       "parent's; Windows: the lexical parent t)")
             cwd = os.getcwd()
             try:
                 os.chdir(t)
-                self.assertEqual(earthd.served_dir("link/.."), os.path.join(t, "link/.."))
+                self.assertEqual(earthd.served_dir("link/.."), t if win else os.path.join(t, "link/.."))
             finally:
                 os.chdir(cwd)
 
@@ -1333,7 +1345,9 @@ class Round7FirstReadTest(unittest.TestCase):
                                   read=({"version": 4, "expAiTunnels": True}, True))
         env = popen.call_args.kwargs["env"]
         self.assertTrue(json.loads(env[srvrestart.START_ENV])["values"]["expAiTunnels"])
-        self.assertEqual(launcher.served_folder("/a", ["--user-dir", "/b"]), "/b")
+        # (on Windows "/b" is root-relative: the child's drive, its folder ROOT's; components kept as given)
+        self.assertEqual(launcher.served_folder("/a", ["--user-dir", "/b"]),
+                         os.path.splitdrive(launcher.ROOT)[0] + "/b")
 
     def test_start_py_first_env_used_once(self):
         import start
@@ -1377,8 +1391,9 @@ class Round7ArgvTest(unittest.TestCase):
         root = launcher.ROOT
         self.assertEqual(self.sp(["--user-dir=-v"]).profile, os.path.join(root, "-v"))
         self.assertEqual(self.sp(["--user-dir", "-1"]).profile, os.path.join(root, "-1"))
-        self.assertEqual(self.sp(["--user-dir", "/bin/.."]).profile, "/bin/..", "no abspath: /bin/.. is /usr")
-        self.assertEqual(self.sp(["--user-dir", "/a/./b//c/../d"]).profile, "/a/./b//c/../d")
+        drive = os.path.splitdrive(root)[0]     # (Windows: "/x" is root-relative, on the child's drive (ROOT's))
+        self.assertEqual(self.sp(["--user-dir", "/bin/.."]).profile, drive + "/bin/..", "no abspath: /bin/.. is /usr")
+        self.assertEqual(self.sp(["--user-dir", "/a/./b//c/../d"]).profile, drive + "/a/./b//c/../d")
         got = self.sp(["--user-dir="])
         self.assertEqual((got.profile, got.refused), ("", None), "an explicit empty folder stays empty")
         self.assertEqual(self.sp([], user_dir="").profile, "")
@@ -1630,7 +1645,8 @@ class Round8EnvTest(unittest.TestCase):
                                      first_env=first)
         self.assertEqual(preps[0]["BNGE_CACHE_DIR"], os.path.abspath("/given"))
         self.assertEqual(preps[0]["BNGEARTH_PREP_OFFLINE"], "1")
-        self.assertEqual(preps[1]["BNGE_CACHE_DIR"], "/saved-now", "the folder saved now, not the session's")
+        self.assertEqual(preps[1]["BNGE_CACHE_DIR"], os.path.abspath("/saved-now"),
+                         "the folder saved now, not the session's (absolute: Windows gives it the drive)")
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", preps[1])
         self.assertNotIn("BNGEARTH_PREP_OFFLINE", runs[0], "the preparation's alone")
 
